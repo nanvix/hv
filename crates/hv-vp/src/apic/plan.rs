@@ -67,22 +67,21 @@ pub struct Taken {
 /// Plans the next entry of a stage B VP, `vp`, whose APIC side and history are `lock`'s and
 /// `instance`'s, and takes what the plan injects fresh, in one hold. `vp` is the VP whose slot
 /// holds `lock` (`LocalPred::vp`): the timer's expiry pends its events from it. `redo` is the VP's
-/// delivery to redo, `state` what blocks its events, `debug` whether its entry delivers a
-/// debug exception first, `pic` the PIC's vector in its run page, if any, and
-/// `now` the time, if its timer is to expire when it's due. The plan injects
-/// what hv-virt's `plan` chooses from the delivery to redo, the VP's NMI, and
-/// the interrupt that its APIC side gives (`spec::interrupt`), and the take leaves the side as
-/// `spec::taken` says. The plan's windows are `plan`'s, but the PIC's vector, injected fresh,
-/// leaves the interrupt window open for the vLAPIC's pending vector, if any. It returns the plan,
-/// with whether it injects the PIC's vector fresh, which the caller takes from
-/// the run page, whether the vLAPIC accepts the PIC's interrupts, and the run
-/// page's deadline for the timer as the hold leaves it (`Taken`), or `None`
-/// for a slot that holds no APIC side, one whose VP isn't active, or one with
-/// a latched INIT or SIPI, which it leaves as it is: a halted VP's plan waits for hv's
-/// decision that it wakes (`halt`), which makes it active, and a latched one's for its next
-/// dispatch, which applies the latches. The vLAPICs of the side that the hold found and of the one
-/// that the plan read are as hv-vlapic's always are (`spec::vlapic_regs_wf`), so that hv-spec's
-/// model of the VP reads them (`switch::stage_b::side::lemma_apic_of_b`).
+/// delivery to redo, `state` what blocks its events, `debug` whether its entry delivers a debug
+/// exception first, `pic` the PIC's vector in its run page, if any, and `now` the time, if its
+/// timer is to expire when it's due. The plan injects what hv-virt's `plan` chooses from the
+/// delivery to redo, the VP's NMI, and the interrupt that its APIC side gives (`spec::interrupt`),
+/// and the take leaves the side as `spec::taken` says. The plan's windows are `plan`'s, but the
+/// PIC's vector, injected fresh, leaves the interrupt window open for the vLAPIC's pending vector,
+/// if any. It returns the plan, with whether it injects the PIC's vector fresh, which the caller
+/// takes from the run page, whether the vLAPIC accepts the PIC's interrupts, and the run page's
+/// deadline for the timer as the hold leaves it (`Taken`), or `None` for a slot that holds no APIC
+/// side, one whose VP isn't active, or one with a latched INIT or SIPI, which it leaves as it is: a
+/// halted VP's plan waits for hv's decision that it wakes (`halt`), which makes it active, and a
+/// latched one's for its next dispatch, which applies the latches. The vLAPICs of the side that the
+/// hold found and of the one that the plan read are as hv-vlapic's always are
+/// (`spec::vlapic_regs_wf`), so that hv-spec's model of the VP reads them
+/// (`switch::stage_b::side::lemma_apic_of_b`).
 // Only ghost code reads `instance`, and plain builds erase ghost code; the plan needs each of its
 // eight inputs.
 #[allow(unused_variables, clippy::too_many_arguments)]

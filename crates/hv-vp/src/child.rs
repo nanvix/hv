@@ -2983,19 +2983,18 @@ pub(crate) fn timer_now<B: ControlBlock, H: Host<B>>(host: &H) -> (now: Now)
 }
 
 /// Plans the next entry of the stage B VP of record `rec`, with blocking `state`, a debug exception
-/// first if `debug`, and the PIC's vector of its run page that `pic` keeps,
-/// from its APIC side, and takes what the plan injects fresh, in one hold of
-/// the VP's lock (`apic::plan::plan_take`), which expires the timer first if it's
-/// due now (`timer_now`), for the VP whose slot holds the lock (`apic::LocalPred::vp`); the run
-/// page's vector goes if the plan injects it, which makes it the PIC's delivery that the entry
-/// carries (`Pic::carried`). It returns the plan, the VMM's windows, whose interrupt window is for
-/// its PIC alone, so that it waits for the vLAPIC to accept the PIC's interrupts and for the run
-/// page's vector to go, whether the run ends before the entry so that hvdrv re-arms its timer at
-/// the timer's deadline as the hold left it (`apic::timer::rearms`), and what the run planned the
-/// entry from (T5), or `None` for a slot that holds no APIC side, which a dispatch never finds
-/// (`crate::apic`), a VP that isn't active, which a run never plans for (`apic::halt`), or one with
-/// a latched INIT or SIPI, which its next dispatch applies: the run then ends as hv's own return,
-/// with the VP as it was. `last` takes the hold's last entry.
+/// first if `debug`, and the PIC's vector of its run page that `pic` keeps, from its APIC side, and
+/// takes what the plan injects fresh, in one hold of the VP's lock (`apic::plan::plan_take`), which
+/// expires the timer first if it's due now (`timer_now`), for the VP whose slot holds the lock
+/// (`apic::LocalPred::vp`); the run page's vector goes if the plan injects it, which makes it the
+/// PIC's delivery that the entry carries (`Pic::carried`). It returns the plan, the VMM's windows,
+/// whose interrupt window is for its PIC alone, so that it waits for the vLAPIC to accept the PIC's
+/// interrupts and for the run page's vector to go, whether the run ends before the entry so that
+/// hvdrv re-arms its timer at the timer's deadline as the hold left it (`apic::timer::rearms`), and
+/// what the run planned the entry from (T5), or `None` for a slot that holds no APIC side, which a
+/// dispatch never finds (`crate::apic`), a VP that isn't active, which a run never plans for
+/// (`apic::halt`), or one with a latched INIT or SIPI, which its next dispatch applies: the run
+/// then ends as hv's own return, with the VP as it was. `last` takes the hold's last entry.
 fn plan_b<B: ControlBlock, H: Host<B>>(
     host: &H,
     bus: &HeldBus<'_, '_, Record<B>, H::Memory, H::Kicks>,
@@ -3164,15 +3163,15 @@ fn plan_entry<B: ControlBlock, H: Host<B>>(
 
 /// Decides what hv does with the stage B VP of record `rec` if it halts at its HLT, which hv
 /// completed (`halting`), or if its APIC side says that it's halted or waits for a SIPI, in one
-/// hold of the VP's lock (`apic::halt::hold`): the timer expires first if it's
-/// due now (`timer_now`), and the VMM's NMI pends if `nmi`; then hv decides
-/// from the record's deliveries and blocking, the PIC's vector `pic` in the run page, and
-/// the VMM's request for the interrupt window, as hv-spec's `halt_decision` decides for the VP's
-/// model (`Host::decided`). It returns the stop that ends the run (`stop_of`): hv's own return for
-/// a latched INIT or SIPI, which the VP's next dispatch applies, the interrupt window's exit, for
-/// the VMM, `Stop::Halted`, or hv's own return for a slot that holds no APIC side, which a dispatch
-/// never finds; or `None` if the VP runs, active or woken. A dispatch decides in the hold in which
-/// it applies the VP's latches instead (`dispatch::latch`). `last` takes the hold's last entry.
+/// hold of the VP's lock (`apic::halt::hold`): the timer expires first if it's due now
+/// (`timer_now`), and the VMM's NMI pends if `nmi`; then hv decides from the record's deliveries
+/// and blocking, the PIC's vector `pic` in the run page, and the VMM's request for the interrupt
+/// window, as hv-spec's `halt_decision` decides for the VP's model (`Host::decided`). It returns
+/// the stop that ends the run (`stop_of`): hv's own return for a latched INIT or SIPI, which the
+/// VP's next dispatch applies, the interrupt window's exit, for the VMM, `Stop::Halted`, or hv's
+/// own return for a slot that holds no APIC side, which a dispatch never finds; or `None` if the VP
+/// runs, active or woken. A dispatch decides in the hold in which it applies the VP's latches
+/// instead (`dispatch::latch`). `last` takes the hold's last entry.
 pub(crate) fn halt<B: ControlBlock, H: Host<B>>(
     host: &H,
     bus: &HeldBus<'_, '_, Record<B>, H::Memory, H::Kicks>,

@@ -110,15 +110,14 @@ pub(crate) fn decide(l: &Local, w: Waiting, pic: Option<u8>) -> (d: Halt)
 /// Decides, in one hold of the lock of stage B VP `vp`, whose APIC side and history are `lock`'s
 /// and `instance`'s, what hv does with the VP if it halts at its HLT (`halting`), or if its side
 /// says that it's halted or waits for a SIPI, as `spec::holds` says. `vp` is the VP whose slot
-/// holds `lock` (`LocalPred::vp`): the timer's expiry pends its events from it.
-/// The hold expires the timer first if it's due at `now`, with a write of its
-/// own; then it pends the VMM's NMI if `nmi` (the run page's, at a dispatch);
-/// then it decides from the side, `w` and the PIC's vector `pic` in the VP's run page
-/// (`spec::decision`): the VP is active again if it wakes, and halted at its HLT otherwise, and
-/// waits for a SIPI as it did; a latched INIT or SIPI, which the decision puts first, stays latched
-/// for the VP's next dispatch. Its last write is unchanged, a stutter, if nothing changed. It
-/// returns `Some` of the decision, `Some(None)` for an active VP that doesn't halt, and `None` for
-/// a slot that holds no APIC side, which it leaves as it is.
+/// holds `lock` (`LocalPred::vp`): the timer's expiry pends its events from it. The hold expires
+/// the timer first if it's due at `now`, with a write of its own; then it pends the VMM's NMI if
+/// `nmi` (the run page's, at a dispatch); then it decides from the side, `w` and the PIC's vector
+/// `pic` in the VP's run page (`spec::decision`): the VP is active again if it wakes, and halted at
+/// its HLT otherwise, and waits for a SIPI as it did; a latched INIT or SIPI, which the decision
+/// puts first, stays latched for the VP's next dispatch. Its last write is unchanged, a stutter, if
+/// nothing changed. It returns `Some` of the decision, `Some(None)` for an active VP that doesn't
+/// halt, and `None` for a slot that holds no APIC side, which it leaves as it is.
 // Only ghost code reads `instance`, and plain builds erase ghost code; the decision needs each of
 // its eight inputs.
 #[allow(unused_variables, clippy::too_many_arguments)]

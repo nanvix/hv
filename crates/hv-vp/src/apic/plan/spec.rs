@@ -103,11 +103,11 @@ pub open spec fn taken(v: LocalView, fresh: Option<Injection>, pic: Option<u8>) 
     }
 }
 
-/// APIC side `v` of VP `vp` becomes `after` as its timer expires at `now`, as
-/// hv-spec's `Step::Expire` has it (`exit::expire`, `exit::expired`): the timer is due; its expiry,
-/// in the mode that it's in (`timer::spec::ends`), and the error interrupt that
-/// it may raise, leave the vLAPIC, the deadline and the count as `after` holds
-/// them; and a vector that the IRR gains pends from the VP itself (`exit::written_events`).
+/// APIC side `v` of VP `vp` becomes `after` as its timer expires at `now`, as hv-spec's
+/// `Step::Expire` has it (`exit::expire`, `exit::expired`): the timer is due; its expiry, in the
+/// mode that it's in (`timer::spec::ends`), and the error interrupt that it may raise, leave the
+/// vLAPIC, the deadline and the count as `after` holds them; and a vector that the IRR gains pends
+/// from the VP itself (`exit::written_events`).
 pub open spec fn expires(v: LocalView, vp: VpRef, now: Now, after: LocalView) -> bool {
     &&& exists|mid: Apic| #[trigger]
         ends(v, now, mid, after) && error_allows(v.apic.ints.errors, mid, after.apic)

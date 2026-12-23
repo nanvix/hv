@@ -174,10 +174,11 @@ pub proof fn lemma_page_written(
     }
 }
 
-/// A store of `operand` to the xAPIC page at guest-physical address `gpa`, with effect `e`, which takes
-/// the vLAPIC's registers from `pre` to `post` as `lemma_page_written` says, and the timer's count
-/// from `c` to `after` with the timer's clock at `now`, is one that hv-spec's `exit::apic_allows`
-/// allows. It has a query of its own, since `serve`'s holds every other access too.
+/// A store of `operand` to the xAPIC page at guest-physical address `gpa`, with effect `e`, which
+/// takes the vLAPIC's registers from `pre` to `post` as `lemma_page_written` says, and the timer's
+/// count from `c` to `after` with the timer's clock at `now`, is one that hv-spec's
+/// `exit::apic_allows` allows. It has a query of its own, since `serve`'s holds every other access
+/// too.
 pub proof fn lemma_page_served(
     pre: Apic,
     post: Apic,

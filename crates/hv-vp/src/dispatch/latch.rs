@@ -76,24 +76,23 @@ verus! {
 /// Applies the latched INIT and SIPI of the stage B VP of record `rec`, whose dispatch took the
 /// VMM's inputs into the record, and decides what hv does with the VP, in one hold of the VP's
 /// lock `lock`, whose APIC side and history are `lock`'s and `instance`'s, with `nmi` the run
-/// page's NMI, `pic` the PIC's vector in the run page, `window` the VMM's request
-/// for the interrupt window, and `now` the time, at which the timer expires
-/// first if it's due. INIT applies first, then a SIPI that starts the VP: one
-/// that INIT left waiting for it, or that waited already (`apic::latch::spec::started`). The
-/// record that they give must pass DispatchVp's checks of its state, with MSR rules `rules`
-/// (`super::invalid`); it returns `None` if it fails them, with every place of the record holding
-/// its value from before the latches, and no write of the VP's history after the timer's expiry,
-/// whose write it states as for a dispatch that succeeds (`spec::expiry`). Otherwise it returns
-/// `Some` of hv's decision for the VP from the side and the record that the latches left, `None`
-/// for a VP that they leave active, as `spec::latch_holds` says, or of `Halt::Interrupt`, hv's own
-/// return, for a slot that holds no APIC side, which a dispatch never finds, and whether an INIT
-/// applied. A processor's INIT flushes its TLBs, so an INIT that applies leaves the record with no
-/// CPU whose translations are current for the VP (`Record::last_cpu`, as a call that sets the VP's
-/// registers does), and the dispatch's flush decision flushes the VP's tag before its next entry
-/// (`super::Binding::stale`). It also returns the entries of the VP's history that the hold found,
-/// that it wrote at the timer's expiry, or found if the timer didn't expire, and that it wrote
-/// last, all of `instance`'s. The expiry pends its events from the VP whose lock it is
-/// (`apic::LocalPred::vp`).
+/// page's NMI, `pic` the PIC's vector in the run page, `window` the VMM's request for the interrupt
+/// window, and `now` the time, at which the timer expires first if it's due. INIT applies first,
+/// then a SIPI that starts the VP: one that INIT left waiting for it, or that waited already
+/// (`apic::latch::spec::started`). The record that they give must pass DispatchVp's checks of its
+/// state, with MSR rules `rules` (`super::invalid`); it returns `None` if it fails them, with every
+/// place of the record holding its value from before the latches, and no write of the VP's history
+/// after the timer's expiry, whose write it states as for a dispatch that succeeds
+/// (`spec::expiry`). Otherwise it returns `Some` of hv's decision for the VP from the side and the
+/// record that the latches left, `None` for a VP that they leave active, as `spec::latch_holds`
+/// says, or of `Halt::Interrupt`, hv's own return, for a slot that holds no APIC side, which a
+/// dispatch never finds, and whether an INIT applied. A processor's INIT flushes its TLBs, so an
+/// INIT that applies leaves the record with no CPU whose translations are current for the VP
+/// (`Record::last_cpu`, as a call that sets the VP's registers does), and the dispatch's flush
+/// decision flushes the VP's tag before its next entry (`super::Binding::stale`). It also returns
+/// the entries of the VP's history that the hold found, that it wrote at the timer's expiry, or
+/// found if the timer didn't expire, and that it wrote last, all of `instance`'s. The expiry pends
+/// its events from the VP whose lock it is (`apic::LocalPred::vp`).
 // Only ghost code reads the history's instance, and plain builds erase ghost code; the hold needs
 // each of its ten inputs.
 #[allow(unused_variables, clippy::too_many_arguments)]
