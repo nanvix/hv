@@ -271,6 +271,10 @@ events that the VMM selects.
   the x2APIC MSRs (`0x800`–`0x8FF`). The APIC reads and writes the TPR as CR8: from the register
   page, and through `SetVpRegisters`.
 - The user-mode APIC has no TSC-deadline mode, so `virt_hv` hides the feature in CPUID.
+- The user-mode APIC's timer counts at 200 MHz, so where the root's CPUID leaf 15h gives the core
+  crystal clock's rate, `virt_hv` gives the child a leaf 15h with a 200 MHz crystal and a ratio
+  that keeps hv's TSC rate, and zeros where the root's gives the ratio alone. Linux takes that
+  crystal as its APIC timer's rate.
 
 **HLT wakeup:**
 - hv completes HLT (it advances RIP and clears STI blocking) and exits with a halt message. The
