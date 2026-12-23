@@ -29,6 +29,13 @@
 //! `completes` fixes every other field of the record, so the proof applies `lemma_completed` to the
 //! records on both sides of completion with the final delivery to redo and PIC mark in place,
 //! which `switch::exited::lemma_held_saved` shows satisfy `cut_held`.
+//!
+//! In stage B, the lemmas take one APIC side and one PIC vector for both records' models, but the
+//! handling can change both: a raised exception gives back the deliveries that it displaced, which
+//! changes the vLAPIC's registers and can restore a displaced PIC vector to the run page. So a
+//! handler's proof applies them with the side and the vector after those deliveries' `Untake`
+//! steps (`stage_b::untake`), for both records, as `switch::served::lemma_served_b` states its
+//! premise.
 
 use vstd::arithmetic::power2::{lemma2_to64, pow2};
 use vstd::prelude::*;
@@ -274,7 +281,8 @@ proof fn lemma_raised_written(regs: Regs, l: LocalView, vector: nat, error_code:
 /// and the fault as the record's delivery to redo, without its error code in real mode (CR0.PE
 /// clear), with any PIC mark, where hv owns no CR0.PE, so that the child reads the bit that hv
 /// checks. It is `raised` of the registers that `before` holds, and of its stage B model with any
-/// APIC side `l` and the PIC's vector `pic`.
+/// APIC side `l` and the PIC's vector `pic`, the same for both records: the ones after the `Untake`
+/// steps of the deliveries that the fault displaced (see the module's docs).
 pub proof fn lemma_raised<B: ControlBlock>(
     before: Record<B>,
     after: Record<B>,
