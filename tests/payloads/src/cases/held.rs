@@ -30,7 +30,7 @@ use hv_abi::register::{PendingInterruption, RegisterName};
 use hv_abi::vp::DispatchOutcome;
 
 use self::guest::{
-    AFTER_NMI, AFTER_PIC, DROPPED, HANDLER, HELD, HIGHER, HIGHEST, HOLDING, LAST, LEVEL, LOWERED,
+    AFTER_NMI, AFTER_PIC, BOTTOM, DROPPED, HANDLER, HELD, HIGHER, HIGHEST, HOLDING, LEVEL, LOWERED,
     MASKED, NMI, OFF, ON, PIC, PORT, RAISED, RESTORED, SAVED, STILL, TOP, VECTORS, WOKEN,
 };
 use crate::child::{
@@ -242,7 +242,7 @@ fn passes(h: &mut Harness, child: u64) {
     let lowered = set_register(child, RegisterName::CR8, 3) == Status::SUCCESS;
     h.check(
         "the VP's next dispatch injects the interrupt once the VMM sets CR8 below its class",
-        lowered && steps(child) == [Some((HELD, 3)), Some((LAST, 0))],
+        lowered && steps(child) == [Some((HELD, 3)), Some((BOTTOM, 0))],
     );
 }
 
@@ -267,15 +267,15 @@ fn registers(h: &mut Harness, child: u64) {
         (RegisterName::HELD_EVENTS0, 1, 0),
     ];
     h.check(
-        "a write of one of the first register's reserved bits fails with INVALID_REGISTER_VALUE, \
-         and drops nothing",
+        "a write of one of HELD_EVENTS0's reserved bits fails with INVALID_REGISTER_VALUE, and \
+         drops nothing",
         set_registers(child, &refused) == Status::INVALID_REGISTER_VALUE
             && held(child) == Some(events(&[HELD, HIGHEST])),
     );
     let dropped = set_held(child, (0, 0)) == Status::SUCCESS;
     h.check(
-        "with zeros written there, as a VMM's INIT does, the VP takes neither once it turns \
-         interrupts on",
+        "with zeros written to the held events' registers, as a VMM's INIT does, the VP takes \
+         neither interrupt once it turns interrupts on",
         dropped && held(child) == Some((0, 0)) && step(child) == Some((DROPPED, 0)),
     );
     let asserted = step(child) == Some((SAVED, 0))

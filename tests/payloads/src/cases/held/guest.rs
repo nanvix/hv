@@ -44,7 +44,7 @@ pub const TOP: u8 = 0x88;
 pub const AFTER_NMI: u8 = 0x89;
 pub const AFTER_PIC: u8 = 0x8a;
 /// It set CR8 to 0.
-pub const LAST: u8 = 0x8b;
+pub const BOTTOM: u8 = 0x8b;
 /// It turned interrupts off, and then nothing.
 pub const MASKED: u8 = 0x8c;
 pub const HOLDING: u8 = 0x8d;
@@ -106,7 +106,7 @@ held_guest:
     held_step {after_nmi}
     held_step {after_pic}
     held_cr8 0
-    held_step {last}
+    held_step {bottom}
     cli
     held_step {masked}
     held_step {holding}
@@ -145,7 +145,7 @@ held_guest_end:
     top = const TOP,
     after_nmi = const AFTER_NMI,
     after_pic = const AFTER_PIC,
-    last = const LAST,
+    bottom = const BOTTOM,
     masked = const MASKED,
     holding = const HOLDING,
     dropped = const DROPPED,
