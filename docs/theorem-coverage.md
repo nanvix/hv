@@ -1912,7 +1912,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   must then see in its CPUID. On 2026-12-04 the owner approved the local APIC's local interrupts (#1156) and hv-boot's
   table of host bridges and their locks (#1264, #1265), all on main, and the model of what a VMCS holds across
   VMWRITEs and entries (#1332, part of option B, which the owner deferred to v2 on 2026-12-21, #2084, closing its PRs
-  without merging them; their branches are kept). Option A's widening of that model to VMREADs (#1393) was
+  without merging them; their branches are kept). On 2026-12-23 the owner approved the local APIC timer's one-shot and
+  periodic modes (#2803). Option A's widening of the VMCS's model to VMREADs (#1393) was
   closed on 2026-12-05, when option A failed its performance gate on the Intel host. M8's SVM and AMD-only models
   (#1330, #1338, #1342, #1351, #1359, #1361, #1363, #1376, #1385, #1388, #1389, #1406, #1431, #1441, #1449, #1454,
   #1469, #1479, #1480, #1540's `svm::mtrr`, #1552, #1592, #1596, #1637 to #1640, #1729's narrowing, #1811, #1826, and

@@ -26,6 +26,19 @@ impl View for Rights {
     }
 }
 
+/// The held events' registers (hv-spec's `abi::held`) with the values that `low` and `high` give
+/// the first and the second, if any, as SetVpRegisters writes them.
+pub open spec fn held_regs(low: Option<u128>, high: Option<u128>) -> Regs {
+    let first = match low {
+        Some(v) => map![reg(name::HELD_EVENTS0) => v as int],
+        None => Map::empty(),
+    };
+    match high {
+        Some(v) => first.insert(reg(name::HELD_EVENTS1), v as int),
+        None => first,
+    }
+}
+
 /// The pool frames of `m` that hold metadata of partition `p`.
 pub open spec fn pool_of(m: Map<Frame, FrameState>, p: PartitionId) -> Set<Frame> {
     m.dom().filter(|f: Frame| m[f] == (FrameState::HvPool { user: Some(p) }))
