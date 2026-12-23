@@ -37,7 +37,7 @@ use crate::harness::Harness;
 use crate::{hypercall, smp};
 
 /// The ICR's MSR, and the IPIs that VP 0 writes there: INIT, and a SIPI, but for its page.
-const ICR: u64 = 0x830;
+pub(super) const ICR: u64 = 0x830;
 const INIT: u64 = 0x4500;
 const SIPI: u64 = 0x4600;
 /// The registers that the BSP sets for VP 1 before an INIT, with their values before and after it.

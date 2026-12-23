@@ -29,7 +29,8 @@
 //!   (`kicks`);
 //! - a VP that runs on another CPU, or halted there, takes another VP's INIT at its next dispatch,
 //!   and the SIPI then starts it there (`init`);
-//! - the root's own NMI, SIPI, and INIT reach the root on a CPU that runs a VP (`root`).
+//! - the root's own NMI, SIPI, and INIT reach the root on a CPU that runs a VP (`root`), and so do its
+//!   interrupts, its NMI, and its INIT while another VP kicks that VP without end (`storm`).
 //!
 //! It skips while hv's discovery leaf 4000_0002h doesn't report stage B.
 
@@ -37,6 +38,7 @@ mod guest;
 mod init;
 mod kicks;
 mod root;
+mod storm;
 
 use core::mem::offset_of;
 
@@ -48,7 +50,7 @@ use hv_abi::policy::{FAST_PATHS, LEAF_1_APIC, MSR_GUEST_OS_ID, MSR_HYPERCALL};
 use hv_abi::register::RegisterName;
 use hv_abi::vp::{DispatchOutcome, InterruptControllerState, StateType, WakeSet};
 
-use self::guest::{ASSERTED, IPI, PORT, TIMER, VECTORS, VIRTUAL};
+use self::guest::{ASSERTED, IPI, PORT, QUIET, TIMER, VECTORS, VIRTUAL};
 use crate::child::{
     Pages, RunPage, dispatch, fast, set_cpuid, set_vp_registers, status, unmap, vp_register,
     withdraw,
@@ -155,7 +157,10 @@ pub fn run(h: &mut Harness) {
         asserts(h, child);
         kicks::run(h, child);
         init::run(h, child);
-        root::run(h, child);
+        // A check of `root`'s that fails may leave its AP anywhere.
+        if root::run(h, child) {
+            storm::run(h, child);
+        }
     }
     match child {
         Some(child) => teardown(h, child),
@@ -280,9 +285,12 @@ fn write_pages() -> bool {
     }
     // A real-mode IVT entry: the handler's offset, then its segment, the code page's.
     let segment = (CODE << 8) as u16;
-    for (k, vector) in VECTORS.into_iter().enumerate() {
-        let offset = (guest::handlers() + 4 * k) as u16;
-        let entry = u32::from(segment) << 16 | u32::from(offset);
+    let handlers = VECTORS
+        .into_iter()
+        .enumerate()
+        .map(|(k, vector)| (vector, guest::handlers() + 4 * k));
+    for (vector, offset) in handlers.chain([(QUIET, guest::quiet())]) {
+        let entry = u32::from(segment) << 16 | u32::from(offset as u16);
         SHARED.write(LOW, (usize::from(vector) * 4, entry.to_le_bytes()));
     }
     true
@@ -357,9 +365,8 @@ fn init_sipi(h: &mut Harness, child: u64) {
 /// and VP 1 sets its deadline again with double the lead, up to [`LEADS`] times. Only a timer that
 /// fires before its deadline, or a host too slow for every lead, fails a check.
 fn timer(h: &mut Harness, child: u64) {
-    let frequency = x86::cpuid(LEAF_TSC_FREQUENCY, 0);
     // About 100 ms of the TSC.
-    let lead = ((u64::from(frequency.eax) | u64::from(frequency.ebx) << 32) / 10).max(1 << 20);
+    let lead = (tsc_frequency() / 10).max(1 << 20);
     let mut rearmed = false;
     let mut halted = Err(hypercall::RAISED);
     let mut deadline = 0;
@@ -618,6 +625,20 @@ fn write_state(state: &[u32; APIC_STATE as usize / 4]) {
         // SAFETY: the page is the case's, and no call reads it now.
         unsafe { SHARED.page(STATE).cast::<u32>().add(k).write_volatile(word) };
     }
+}
+
+/// The data page's doubleword at byte `at`, a count that a VP may be raising on an AP now.
+fn live(at: usize) -> u32 {
+    // SAFETY: the page is the case's. A VP may write the count now, but the doubleword is aligned,
+    // so a volatile read gives it as it was before or after a write, and the case looks only for a
+    // change.
+    unsafe { SHARED.page(DATA).add(at).cast::<u32>().read_volatile() }
+}
+
+/// The TSC's frequency, in Hz, which hv's discovery reports.
+fn tsc_frequency() -> u64 {
+    let frequency = x86::cpuid(LEAF_TSC_FREQUENCY, 0);
+    u64::from(frequency.eax) | u64::from(frequency.ebx) << 32
 }
 
 /// The data page's slot at byte `at`.
