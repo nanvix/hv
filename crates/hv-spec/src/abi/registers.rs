@@ -26,7 +26,7 @@ use hv_abi_verus::register::register_name as name;
 
 use super::decode::vp::in_names;
 use super::xsave::{self, table_result};
-use super::{U64_RANGE, field, reg};
+use super::{U64_RANGE, field, held, reg};
 use crate::prim::*;
 use crate::state::CpuidKey;
 
@@ -337,7 +337,8 @@ pub open spec fn exception_valid(value: int) -> bool {
 /// (`abi::register_value_valid`). Each of v0's registers (`decode::vp::known_register`) has its
 /// rule, and so do the partition's synthetic MSRs' (`hypercall::vp::page_registers`): any 64-bit
 /// value, but the hypercall MSR's and the reference TSC MSR's reserved bits; the pending
-/// interruption's PIC origin, hv's own register, 0 or 1; `xsave::XSAVE_REST`, whose area
+/// interruption's PIC origin, hv's own register, 0 or 1; the events that hv holds, hv's own two
+/// registers, any 128 bits but the reserved ones (`held::valid`); `xsave::XSAVE_REST`, whose area
 /// SET_VP_STATE checks (`xsave::area_valid`), any value; and other names none.
 pub open spec fn valid(t: Table, id: RegId, value: int) -> bool {
     if in_names(id, name::RAX, 0x10) || id == reg(name::CR2) || in_names(id, name::DR0, 3) || id
@@ -409,6 +410,8 @@ pub open spec fn valid(t: Table, id: RegId, value: int) -> bool {
         clear(value, reference_tsc_msr::RESERVED)
     } else if id == reg(name::PENDING_INTERRUPTION_ORIGIN) {
         0 <= value < 2
+    } else if id == reg(name::HELD_EVENTS0) || id == reg(name::HELD_EVENTS1) {
+        held::valid(id, value)
     } else {
         id == xsave::XSAVE_REST && 0 <= value
     }
