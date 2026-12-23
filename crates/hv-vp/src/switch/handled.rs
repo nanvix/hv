@@ -1,22 +1,26 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! hv's three ways to finish an exit that it serves itself (`child::Handled`) are hv-spec's helpers
-//! for `exit::handled_effect` (`exit::handled`), over the registers that the VP's record holds
-//! (`vps::regs::spec::held`), which are its view in stage A, and over its model in stage B
-//! (`Record::view_b`) (#2232):
-//! - hv keeps the delivery that the exit cut short, or else the one that the entry held back, as
-//!   the record's delivery to redo (`child::keep`), which the record's registers then hold
-//!   (`switch::exited::cut_held`, `lemma_held_saved`), and hv-spec's `redo` keeps such registers
-//!   (`lemma_redo`);
-//! - hv completes the instruction as it completes every instruction that it emulates
-//!   (`root::complete`), which is hv-spec's `completed` of such registers (`lemma_completed`);
-//! - hv raises a fault at the instruction: it sets RFLAGS.RF and makes the fault the record's
-//!   delivery to redo, without its error code in real mode, which is hv-spec's `raised`
-//!   (`lemma_raised`).
+//! Register results that hv's handlers for the exits that it serves itself (`child::Handled`)
+//! share, stated as hv-spec's helpers for `exit::handled_effect` (`exit::handled`), over the
+//! registers that the VP's record holds (`vps::regs::spec::held`), which are its view in stage A,
+//! and over its model in stage B (`Record::view_b`) (#2232). Each holds only under its premises,
+//! which the handlers' proofs discharge:
+//! - `lemma_redo`: hv-spec's `redo` leaves unchanged registers that already hold the delivery that
+//!   the exit cut short (`switch::exited::cut_held`). It doesn't prove that `child::keep` gives
+//!   such registers; `switch::exited::lemma_held_saved` does, for a record whose delivery to redo
+//!   is `child::spec_keep`'s and an exit that the backend reports as `m`.
+//! - `lemma_completed`: hv's completion of the instruction (`stage_b::hlt::completes`), with
+//!   IA32_DEBUGCTL at 0, from registers that satisfy `cut_held`, is hv-spec's `completed`.
+//! - `lemma_raised`: hv's raising of a fault at the instruction, which sets RFLAGS.RF and makes the
+//!   fault the record's delivery to redo, without its error code in real mode, is hv-spec's
+//!   `raised`, given that hv owns no CR0.PE.
 //!
-//! A handler's own writes, such as RDMSR's to RAX and RDX, come before these steps, and its proof
-//! against hv-spec's effect for its exit composes them.
+//! These aren't every way that hv finishes such an exit: for a reflected exception that shuts the
+//! child down, hv clears the delivery that it would redo (hv-spec's
+//! `exit::handled::reflect::proofs::lemma_shutdown`). A handler's own writes, such as RDMSR's to
+//! RAX and RDX, come before these steps, and its proof against hv-spec's effect for its exit
+//! composes them.
 
 use vstd::arithmetic::power2::{lemma2_to64, pow2};
 use vstd::prelude::*;
