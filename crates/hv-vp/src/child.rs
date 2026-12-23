@@ -79,6 +79,8 @@ use crate::apic::plan::plan_take;
 use crate::apic::plan::spec::{plans, tied_view, vlapic_regs_wf};
 #[cfg(verus_keep_ghost)]
 use crate::apic::shut::spec::unhalted;
+#[cfg(verus_keep_ghost)]
+use crate::apic::timer::spec::floor_of;
 use crate::apic::timer::{Now, floor, rearms, reported};
 #[cfg(verus_keep_ghost)]
 use crate::apic::untake::spec::{takes_back, untakes};
@@ -2968,8 +2970,11 @@ fn plan_a<B: ControlBlock, H: Host<B>>(
 
 /// The time at which a hold of a stage B VP's lock looks at the VP's timer: now, by the root's TSC,
 /// with the partition's TSC offset, which a call may set while the VP runs, and the floor for a
-/// periodic count (`apic::timer::floor`).
-pub(crate) fn timer_now<B: ControlBlock, H: Host<B>>(host: &H) -> Now {
+/// periodic count (`apic::timer::floor`), one of the two for the TSC's frequency.
+pub(crate) fn timer_now<B: ControlBlock, H: Host<B>>(host: &H) -> (now: Now)
+    ensures
+        exists|nested: bool| now.floor == #[trigger] floor_of(host.frequency(), nested),
+{
     Now {
         tsc: host.tsc(),
         offset: host.tsc_offset(),

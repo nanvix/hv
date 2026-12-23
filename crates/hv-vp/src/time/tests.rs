@@ -29,6 +29,23 @@ fn reference_time_counts_100_ns_units_rounded_down() {
     assert_eq!(scaled(u64::MAX, u64::MAX), u64::MAX - 1);
 }
 
+#[test]
+fn a_clock_reaches_its_rounded_up_time_at_no_earlier_tsc() {
+    // Clocks that tick once every two cycles, and once every five, a hair slower.
+    for (scale, tsc, up) in [
+        (1 << 63, 40, 20),
+        (1 << 63, 41, 21),
+        (u64::MAX / 5, 5, 1),
+        (u64::MAX / 5, 6, 2),
+        (0, 7, 0),
+        (u64::MAX, u64::MAX, u64::MAX),
+    ] {
+        assert_eq!(scaled_up(tsc, scale), up, "{tsc} at {scale}");
+        let reached = reached_at(up.into(), scale);
+        assert!(scale == 0 || reached.is_none_or(|first| tsc <= first));
+    }
+}
+
 /// Checks `reached_at` against its definition, at the value that it gives and the one before.
 fn check_reached_at(time: u128, scale: u64) {
     match reached_at(time, scale) {
