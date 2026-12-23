@@ -6,11 +6,13 @@
 //! about it. So hv may handle the kicks without the root (#2892), but not keep the CPU from it.
 //!
 //! VP 0 runs on an AP, and sends VP 1 an IPI over and over, while VP 1 counts on another AP. Then
-//! each of them sends the other one IPIs. The case checks that, meanwhile:
+//! the two send each other IPIs, in turns. The case checks that, meanwhile:
 //! - the root's interrupts, one after the other, and its NMI reach each AP that's kicked;
 //! - at last, the root's INIT resets VP 1's AP, which a SIPI then starts again.
 //!
-//! It also checks, as a control, that the kicks go on after that ([`Runner::go_on`]).
+//! As a control, the kicks go on after that ([`Runner::kicks`]). Where both VPs send, that takes the
+//! turns: a kick that comes while hv prepares a VP's entry holds the entry back, so VP 0 alone, which
+//! waits for nothing, may keep VP 1 from running at all (#2892). The checks say what the VPs did.
 
 use core::hint;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -20,9 +22,9 @@ use hv_abi::vp::DispatchOutcome;
 
 use super::guest::{self, QUIET};
 use super::init::ICR;
-use super::kicks::{AWAY_US, count};
+use super::kicks::AWAY_US;
 use super::root::stopped;
-use super::{CODE, RUN, live, resume, tsc_frequency};
+use super::{CODE, DATA, RUN, SHARED, live, resume, tsc_frequency};
 use crate::child::dispatch;
 use crate::harness::Harness;
 use crate::smp::{Sequence, Trampoline};
@@ -31,15 +33,15 @@ use crate::{apic, irq, nmi, smp, time, x86};
 /// The child, for the APs, and whether they stop.
 static CHILD: AtomicU64 = AtomicU64::new(0);
 static STOP: AtomicBool = AtomicBool::new(false);
-/// How many runs of each VP returned INTERRUPTED.
+/// How many runs of each VP returned INTERRUPTED since the storm began.
 static RETURNS: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
-/// How many kicks must come for the case to say that they go on.
+/// How much [`Runner::kicks`] must grow for the case to say that the kicks go on.
 const KICKS: u32 = 100;
 /// How many interrupts of the root's an AP must take, one after the other.
 const INTERRUPTS: u32 = 100;
 /// How long the BSP waits for an AP to take its NMI before it sends it again, in microseconds, and
-/// how often it does. hv's kick absorbs an NMI of the root's that arrives with it, an accepted cost
-/// (docs/architecture/vlapic.md).
+/// how often it sends it. hv's kick absorbs an NMI of the root's that arrives with it, an accepted
+/// cost (docs/architecture/vlapic.md).
 const RESEND_US: u64 = 100_000;
 const RESENDS: u32 = 100;
 
@@ -59,26 +61,29 @@ pub(super) fn run(h: &mut Harness, child: u64) {
         return;
     };
     CHILD.store(child, Ordering::Release);
-    let slowest = begin(child, &one, &zero, guest::target()).then(|| one.reached());
+    let reached = begin(child, &one, &zero, false).then(|| one.reached(false));
+    let tally = tally();
     let ended = end(&[&one, &zero]);
     h.check(
         format_args!(
             "while another VP kicks a VP without end, the root's interrupts and its NMI reach the \
-             VP's CPU (the slowest interrupt, in microseconds: {slowest:?})"
+             VP's CPU (the slowest interrupt, in microseconds, and the NMIs sent: {reached:?}; \
+             VP 0's IPIs, VP 1's count and IPIs taken, and both VPs' returns: {tally:?})"
         ),
-        slowest.flatten().is_some() && ended,
+        matches!(reached, Some(Ok(_))) && ended,
     );
-    let slowest =
-        begin(child, &one, &zero, guest::volley()).then(|| [one.reached(), zero.reached()]);
+    let reached = begin(child, &one, &zero, true).then(|| [one.reached(true), zero.reached(true)]);
+    let tally = self::tally();
     let ended = end(&[&one, &zero]);
     h.check(
         format_args!(
             "while two VPs kick each other without end, the root's interrupts and its NMI reach \
-             both CPUs (the slowest interrupts, in microseconds: {slowest:?})"
+             both CPUs (the slowest interrupt, in microseconds, and the NMIs sent: {reached:?}; \
+             VP 0's IPIs, VP 1's IPIs and IPIs taken, and both VPs' returns: {tally:?})"
         ),
-        slowest.is_some_and(|slowest| slowest.iter().all(Option::is_some)) && ended,
+        matches!(reached, Some([Ok(_), Ok(_)])) && ended,
     );
-    let started = begin(child, &one, &zero, guest::target()) && one.restarts(&trampoline);
+    let started = begin(child, &one, &zero, false) && one.restarts(child, &trampoline);
     // Should VP 1's AP not start again, it may be anywhere, so the case doesn't wait for it.
     let ended = end(&[&zero]);
     let listens = started && {
@@ -92,14 +97,34 @@ pub(super) fn run(h: &mut Harness, child: u64) {
     );
 }
 
-/// Has AP `one` run VP 1 from `entry`, and AP `zero` VP 0, which kicks it, and returns whether the
-/// kicks go on.
-fn begin(child: u64, one: &Runner, zero: &Runner, entry: usize) -> bool {
+/// Has AP `one` run VP 1, and AP `zero` VP 0, which sends VP 1 IPIs, or each sends the other one, in
+/// turns, if `both`. Returns whether VP 1's kicks go on.
+fn begin(child: u64, one: &Runner, zero: &Runner, both: bool) -> bool {
     STOP.store(false, Ordering::Release);
+    for returns in &RETURNS {
+        returns.store(0, Ordering::Release);
+    }
+    for count in [guest::SENT, guest::COUNT, guest::TOOK] {
+        SHARED.write(DATA, (count, 0u32.to_le_bytes()));
+    }
     RUN[0].set_rip((CODE << 12 | guest::barrage()) as u64);
-    // A fixed IPI to VP 1's x2APIC ID.
-    RUN[0].set_gp([(0, 0x4000 | u64::from(QUIET)), (1, ICR), (2, 1)]);
-    resume(child, entry) == Status::SUCCESS && one.post() && zero.post() && one.go_on()
+    // A fixed IPI to VP 1's x2APIC ID, and whether VP 0 takes turns with VP 1.
+    let ipi = 0x4000 | u64::from(QUIET);
+    RUN[0].set_gp([(0, ipi), (1, ICR), (2, 1), (3, u64::from(both))]);
+    let entry = if both {
+        guest::volley()
+    } else {
+        guest::target()
+    };
+    resume(child, entry) == Status::SUCCESS && one.post() && zero.post() && one.go_on(both)
+}
+
+/// What the VPs did since the storm began: the IPIs that VP 0 sent, VP 1's count, the IPIs that VP 1
+/// took, and the runs of VP 0 and of VP 1 that returned INTERRUPTED.
+fn tally() -> [u32; 5] {
+    let returns = |vp: usize| RETURNS[vp].load(Ordering::Acquire);
+    let [sent, counted, took] = [guest::SENT, guest::COUNT, guest::TOOK].map(live);
+    [sent, counted, took, returns(0), returns(1)]
 }
 
 /// Ends the runs of the VPs on the APs of `runners`, each by an IPI of the BSP's, and returns
@@ -141,46 +166,65 @@ impl Runner {
         unsafe { apic::send(self.id, irq::VECTOR as u32) }.is_ok()
     }
 
-    /// Whether [`KICKS`] more kicks come to the AP. For each, VP 1's run ends, or VP 1 takes the IPI
-    /// in the same run. VP 0 keeps its interrupts off and takes none, so the case looks at what VP 1
-    /// sent it, once each time that it counts.
-    fn go_on(&self) -> bool {
-        let taken = [guest::COUNT, guest::TOOK][self.vp];
-        let kicks = || {
-            RETURNS[self.vp]
-                .load(Ordering::Acquire)
-                .wrapping_add(live(taken))
-        };
-        let before = kicks();
-        time::wait_for(AWAY_US, || kicks().wrapping_sub(before) >= KICKS)
+    /// A count that only the kicks that come to the AP raise, where both VPs send if `both`. hv kicks
+    /// for each IPI to a VP that runs, even for a vector that already waits there. The count stands
+    /// still too if either AP no longer runs its VP.
+    fn kicks(&self, both: bool) -> u32 {
+        let [_, counted, took, _, returns] = tally();
+        match (self.vp, both) {
+            // VP 0 keeps its interrupts off and takes none, so this counts what VP 1 sends it: one
+            // each time that VP 1 counts, once VP 0 has sent as many.
+            (0, _) => counted,
+            // VP 1's own ICR writes end its runs too, after enough of them, so the returns don't count.
+            (_, true) => took,
+            // VP 0's IPI ends VP 1's run, or VP 1 takes it, or both, which counts twice.
+            (_, false) => took.wrapping_add(returns),
+        }
+    }
+
+    /// Whether the kicks to the AP go on: [`Self::kicks`] grows by [`KICKS`].
+    fn go_on(&self, both: bool) -> bool {
+        let before = self.kicks(both);
+        time::wait_for(AWAY_US, || self.kicks(both).wrapping_sub(before) >= KICKS)
     }
 
     /// Whether the root's interrupts and its NMI reach the AP, and the kicks go on after that: the
-    /// longest that an interrupt took, in microseconds.
-    fn reached(&self) -> Option<u64> {
+    /// longest that an interrupt took, in microseconds, and how many NMIs the BSP sent until the AP
+    /// took one, or the step that failed.
+    fn reached(&self, both: bool) -> Result<(u64, u32), &'static str> {
         let mut slowest = 0;
         for _ in 0..INTERRUPTS {
             let (before, sent) = (irq::taken(self.id), x86::rdtsc());
             if !self.interrupt() || !time::wait_for(AWAY_US, || irq::taken(self.id) != before) {
-                return None;
+                return Err("an interrupt didn't come");
             }
             slowest = slowest.max(x86::rdtsc().wrapping_sub(sent));
         }
         let before = nmi::taken(self.id);
-        let taken = (0..RESENDS).any(|_| {
+        let nmis = (1..=RESENDS).find(|_| {
             // SAFETY: an NMI only runs the AP's NMI handler.
             unsafe { apic::send(self.id, apic::NMI) }.is_ok()
                 && time::wait_for(RESEND_US, || nmi::taken(self.id) != before)
         });
-        (taken && self.go_on()).then(|| slowest.saturating_mul(1_000_000) / tsc_frequency().max(1))
+        let nmis = nmis.ok_or("the NMI didn't come")?;
+        if !self.go_on(both) {
+            return Err("the kicks ended");
+        }
+        let slowest = slowest.saturating_mul(1_000_000) / tsc_frequency().max(1);
+        Ok((slowest, nmis))
     }
 
-    /// Whether the root's INIT resets the AP, which then waits for a SIPI, and a SIPI starts it at
-    /// `trampoline`. VP 1, which it ran, stops.
-    fn restarts(&self, trampoline: &Trampoline) -> bool {
+    /// Whether the root's INIT resets the AP, which ran VP 1 of `child` and then waits for a SIPI,
+    /// and a SIPI starts it at `trampoline`.
+    fn restarts(&self, child: u64, trampoline: &Trampoline) -> bool {
+        // Where VP 0 keeps VP 1 from running, only its returns go on.
+        let progress = || {
+            let [_, counted, _, _, returns] = tally();
+            counted.wrapping_add(returns)
+        };
         trampoline.prepare(self.index, self.id);
         trampoline.signal(Sequence::Init)
-            && time::wait_for(AWAY_US, || stopped(CHILD.load(Ordering::Acquire), count))
+            && time::wait_for(AWAY_US, || stopped(child, progress))
             && trampoline.starts() == 0
             && trampoline.signal(Sequence::Sipi)
             && smp::reached(self.index, smp::ONLINE, AWAY_US)

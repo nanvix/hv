@@ -45,7 +45,8 @@ pub const VERSION: usize = 0x28;
 pub const BASE: usize = 0x30;
 pub const TSC_DEADLINE: usize = 0x38;
 pub const COUNT: usize = 0x40;
-/// How many of the IPIs on [`QUIET`] VP 1 took, and how many VP 0 sent, each a doubleword.
+/// How many of the IPIs on [`QUIET`] VP 1 took, and how many VP 0 sent, each a doubleword. VP 1 counts
+/// the ones that it sends in [`COUNT`].
 pub const TOOK: usize = 0x48;
 pub const SENT: usize = 0x50;
 /// How far ahead VP 1 sets its deadline before it counts (`stage_b_arm`), in its TSC's high
@@ -125,9 +126,10 @@ stage_b_spin:
     out {port}, al
     jmp stage_b_spin
 
-    /* VP 1 on an AP, against VP 0's IPIs on QUIET: it counts as stage_b_spin does, or also sends
-       VP 0 an IPI each time (stage_b_volley). First, it ends the interrupt whose handler it may have
-       been in, before the EOI, when the BSP last stopped it. */
+    /* VP 1 on an AP, against VP 0's IPIs on QUIET: it counts as stage_b_spin does, or it sends VP 0
+       an IPI each time that it counts, and then waits until VP 0 has sent as many (stage_b_volley).
+       First, it ends the interrupt whose handler it may have been in, before the EOI, when the BSP
+       last stopped it. */
     .global stage_b_target
 stage_b_target:
     call 8f
@@ -143,10 +145,14 @@ stage_b_volley:
     mov eax, 0x4000 | {quiet}
     wrmsr
     inc dword ptr [{count}]
-    rdtsc
+9:  rdtsc
     cmp edx, esi
-    jb 6b
-    xor eax, eax
+    jae 13f
+    mov eax, dword ptr [{sent}]
+    sub eax, dword ptr [{count}]
+    js 9b
+    jmp 6b
+13: xor eax, eax
     out {port}, al
     jmp stage_b_volley
 
@@ -280,7 +286,8 @@ stage_b_send:
     jmp 4b
 
     /* VP 0 on an AP: it sends the IPI in EDX:EAX, through the ICR in ECX, over and over, and counts.
-       It gives up in the end, as VP 1 does. */
+       If EBX isn't 0, it waits after each one until VP 1 has sent as many (stage_b_volley). It gives
+       up in the end, as VP 1 does. */
     .global stage_b_barrage
 stage_b_barrage:
     mov r8d, eax
@@ -291,10 +298,16 @@ stage_b_barrage:
     mov edx, r9d
     wrmsr
     inc dword ptr [{sent}]
-    rdtsc
+14: rdtsc
     cmp edx, esi
-    jb 7b
-    out {port}, al
+    jae 15f
+    test ebx, ebx
+    jz 7b
+    mov eax, dword ptr [{count}]
+    sub eax, dword ptr [{sent}]
+    js 14b
+    jmp 7b
+15: out {port}, al
     jmp 4b
     .global stage_b_guest_end
 stage_b_guest_end:
@@ -367,7 +380,7 @@ pub fn spin() -> usize {
 }
 
 /// The offsets of VP 1's entries for an AP against VP 0's IPIs on [`QUIET`]: the one that only
-/// counts, and the one that sends VP 0 an IPI each time.
+/// counts, and the one that sends VP 0 an IPI each time, in turns with it.
 pub fn target() -> usize {
     offset(&raw const stage_b_target)
 }
