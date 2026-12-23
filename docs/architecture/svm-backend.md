@@ -107,8 +107,17 @@ doesn't reach there. What remains:
   So one that booted on Zen 5 or later takes plain returns on Zen 4, where SRSO can steer them. Without the leaf, it
   would take the safe returns for Zen 1 and Zen 2, which Linux doesn't use on Zen 4. On Zen 3 and Zen 2, hv refuses the
   state of a child that uses AVX-512, as Linux does by default.
-- **CPUs may disagree.** OpenVMM reads the leaf on one CPU, and hv doesn't compare it across the CPUs that run children
-  (#2859).
+- **OpenVMM reads the leaf on one CPU,** though a child's VPs move between CPUs. hv doesn't compare these facts across
+  CPUs, as it does the ones that it offers itself, since it would find next to nothing (#2859). By AMD's references,
+  most of them are the same on every processor of a model. Microcode brings only VERW_CLEAR and, on Zen 3 and Zen 4,
+  IBPB_BRTYPE, which a child doesn't get there (#2872). hv checks every CPU for the fixes behind both, and [refuses to
+  start](partitions-and-world-switch.md#speculation-mitigations) on one that's known to lack a fix that it needs. That
+  leaves these cases, where a child may rely on what another CPU lacks:
+  - TSA on Zen 3 and Zen 4, whose CPUID doesn't report the fix. hv only warns there, and the root's Linux goes by its
+    boot CPU. If firmware updates only some of the CPUs, a child's VERW clears nothing on the others;
+  - a machine with different models of processors;
+  - an outer hypervisor that shows its CPUs differently;
+  - `unsafe_missing_microcode`, in a test setup, with which hv starts without the fixes.
 
 No nested run can show that these facts hold in a child: that waits for AMD's processors (#2073, item 16).
 

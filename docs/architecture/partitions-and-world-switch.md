@@ -426,7 +426,8 @@ children: elsewhere, hv's entry could fault loading a child's value with a contr
 enumerate the boot CPU's other facts about speculation that a child's CPUID offers, which the child relies on wherever
 its VP runs: Intel's MD_CLEAR in leaf 7 and MCDT_NO in leaf 7.2, and AMD's IBPB, hints, SSB_NO, BTC_NO, and IBPB_RET in
 leaf 8000_0008h's EBX. Real CPUs, hybrid ones included, enumerate the same controls on every core, so this costs no
-CPU in practice. hv doesn't compare the facts of AMD's leaf 8000_0021h that OpenVMM gives a child (#2859).
+CPU in practice. hv doesn't compare the facts of AMD's leaf 8000_0021h that OpenVMM gives a child, for the reasons in
+[the AMD-V backend](svm-backend.md#leaf-8000_0021h-in-a-child).
 
 A child's own IBPB, a write of 1 to `IA32_PRED_CMD`, exits, and hv issues it on the child's CPU, since the child's
 VMM can't: the MSR holds no state to switch. A write of 0 commands nothing, and hv completes it; a write that
