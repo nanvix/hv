@@ -10,9 +10,10 @@
 //! - the root's interrupts, one after the other, and its NMI reach each AP that's kicked;
 //! - at last, the root's INIT resets VP 1's AP, which a SIPI then starts again.
 //!
-//! Each way in which hv ends a run lets the root's NMI and INIT through: its look for what it owes the
-//! root, which `root` tests by itself, its bound on a run, and an entry that a kick holds back. So the
-//! case shows that they get through, not by which way.
+//! Whatever ends VP 1's run lets the root's NMI and INIT through. Today, each kick's exit does. Once a
+//! run goes on after a kick, that takes hv's look for what it owes the root, which `root` tests by
+//! itself, its bound on a run, or an entry that a kick holds back. So the case shows that they get
+//! through, not by which way.
 //!
 //! As a control, the kicks go on after that ([`Runner::kicks`]). Where both VPs send, that takes the
 //! turns: a kick that comes while hv prepares a VP's entry holds the entry back, so VP 0 alone, which
