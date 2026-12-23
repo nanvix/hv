@@ -17,7 +17,7 @@
 //! `child_guest`): that hv's exit is the model's, that the value an RDMSR reads and the WRMSRs that
 //! hv refuses are the model's, that the call that hv decodes is hv-spec's `child_call` of the VP's
 //! registers, that a child's IA32_DEBUGCTL is 0 and that hv owns no CR0.PE. A flush adds that the
-//! steps while hv waits for its targets keep the caller's registers and its flush
+//! steps while hv waits for its targets keep the caller's registers and its flush's reps
 //! (`lemma_flush_regs`).
 
 use vstd::prelude::*;
@@ -434,7 +434,8 @@ proof fn lemma_own_call<B: ControlBlock>(
 /// with any APIC side `l` and the PIC's vector `pic`, which `flushed::lemma_flushed_a` and
 /// `lemma_flushed_b` take, where the backend reports the flush's end as the call's exit (`n`).
 /// hv's call is the model's (`answered_as`), and the steps between `t` and `w`, while hv waits for
-/// the flush's targets, keep the caller's registers and its flush.
+/// the flush's targets, keep the caller's registers and its flush's reps, which `FlushDone`
+/// returns; a target that runs again meanwhile may leave the flush's targets.
 pub proof fn lemma_flush_regs<B: ControlBlock>(
     s: State,
     t: State,
@@ -461,8 +462,8 @@ pub proof fn lemma_flush_regs<B: ControlBlock>(
         ({
             let v = s.running(cpu);
             &&& w.vp(v).regs == t.vp(v).regs
-            &&& w.partitions[v.partition].flushes[v.index]
-                == t.partitions[v.partition].flushes[v.index]
+            &&& w.partitions[v.partition].flushes[v.index].reps
+                == t.partitions[v.partition].flushes[v.index].reps
         }),
     ensures
         ({

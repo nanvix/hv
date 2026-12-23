@@ -1296,7 +1296,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     (`call::spec::model`) is hv-spec's `child_call` of the VP's registers and XMMs (`answered_as` too); that a
     child's IA32_DEBUGCTL is 0 and hv owns no CR0.PE (`child_guest`), which `record::spec::determined` holds but
     `child::Exited` doesn't carry; and that the steps while hv waits for a flush's targets keep the caller's
-    registers and its flush.
+    registers and its flush's reps.
   - So DispatchVp's run and its exit are the model's step (#2231), world-switch, given four premises, for every
     return of the run (`child::run`), a stage A VP's after an entry that ran nothing included (#2783), on T5's links
     in the glue. Each return states the record that it leaves, and a lemma of `switch` proves that record the VP as
