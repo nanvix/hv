@@ -3,10 +3,11 @@
 
 # The root test payloads boot natively through the Linux boot protocol, the way hv's root loader
 # boots them (docs/PLAN.md sections 4.2 and 8.2): QEMU boots one through its PVH note, with the
-# payloads' flat image as its initrd, and `chain` has it boot that image at 17 MiB, not the
-# image's preferred 2 MiB, with a zero page, on a flat GDT with CS = 0x10 and DS = ES = SS = 0x18.
-# 17 MiB is off the 2 MiB alignment that the image asks for, as OpenVMM loads it for a child, so the
-# image moves itself up to 18 MiB. It then runs the native baseline, on every CPU.
+# payloads' flat image as its initrd, and `chain` has it boot that image a page below 18 MiB, not
+# at the image's preferred 2 MiB, with a zero page, on a flat GDT with CS = 0x10 and
+# DS = ES = SS = 0x18. That address is off the 2 MiB alignment that the image asks for, as
+# OpenVMM's is for a child's kernel, so the image moves itself up to 18 MiB: by one page, so that
+# the copy overlaps the original. It then runs the native baseline, on every CPU.
 timeout-secs = 120
 debug-exit = 0x20
 smp = 4
@@ -19,7 +20,7 @@ initrd = "payloads"
 [serial]
 com2 = [
     "payloads: booted through PVH",
-    "payloads: booting the module through the Linux boot protocol at 0x1100000",
+    "payloads: booting the module through the Linux boot protocol at 0x11ff000",
     "payloads: booted through the Linux boot protocol at 0x1200000, env native",
     "PASS: smp: cpu 1 runs the cases",
     "PASS: smp: cpu 2 runs the cases",

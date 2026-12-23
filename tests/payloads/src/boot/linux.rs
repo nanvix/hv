@@ -7,9 +7,9 @@
 //! The payload supports only the 64-bit entry, 0x200 bytes into the image, which the loader enters
 //! in long mode with RSI pointing at the zero page. The setup sector sits right below the image
 //! (`payloads.ld`), so the loadable segments, laid out by physical address, form the bzImage. The
-//! header asks for a 2 MiB-aligned image, as the boot page tables need it. A loader may put it
-//! elsewhere, as OpenVMM does, at 1 MiB: then the entry code moves it up to the next such address,
-//! as the protocol has a relocatable kernel do.
+//! header asks for a 2 MiB-aligned image, as the boot page tables need it. A loader may put it at
+//! any other page, as OpenVMM does, at 1 MiB: then the entry code moves it up to the next such
+//! address, as the protocol has a relocatable kernel do.
 
 use core::arch::global_asm;
 use core::ptr;
@@ -133,7 +133,7 @@ global_asm!(
     .long 0x7fffffff                /* initrd_addr_max */
     .long 0x200000                  /* kernel_alignment */
     .byte 1                         /* relocatable_kernel */
-    .byte 21                        /* min_alignment: 2 MiB, for the boot page tables */
+    .byte 12                        /* min_alignment: a page, since the entry moves the image */
     .short 0x0001                   /* xloadflags: XLF_KERNEL_64 */
     .long 2047                      /* cmdline_size */
     .long 0                         /* hardware_subarch */
@@ -161,11 +161,11 @@ linux_start32:
     /* The 64-bit entry: in long mode, with RSI pointing at the zero page. */
     .global linux_start64
 linux_start64:
-    /* Record the entry state on the boot stack before anything changes it. */
-    lea rsp, [rip + boot_stack_top]
+    /* Record the entry state before anything changes it. PUSHF writes RFLAGS right into the record:
+     * the boot stack lies past the loaded file, in memory that may not be the image's yet. */
+    lea rsp, [rip + linux_entry + 8]
     pushfq
     cli                             /* no IDT yet: the record keeps the loader's IF */
-    pop qword ptr [rip + linux_entry]
     mov word ptr [rip + linux_entry + 8], cs
     mov word ptr [rip + linux_entry + 10], ds
     mov word ptr [rip + linux_entry + 12], es
