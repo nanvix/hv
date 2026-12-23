@@ -435,13 +435,14 @@ that stays unproven; see each path's "Nothing checks".
   steps' MSRs and a child's exits but its CR accesses, and leaves opaque for the rest (`exit::handled_effect`,
   #2232). For the steps of their own, `switch::answered` proves that premise from what `child::run` ensures, under
   narrower premises that it names: that hv's exit, the value that an RDMSR reads, the WRMSRs that hv refuses and the
-  call that hv decodes are the model's (`answered_as`), and that a flush's wait keeps its reps and ends with the
-  caller's registers as the exit left the record (#2938). The run states that a child's IA32_DEBUGCTL is 0 and
-  hv owns no CR0.PE at each such exit (`record::spec::child_guest`, `child::handled_itself`), since it runs only
-  DispatchVp's checkable records and keeps them so. After a flush, it's also given that the wait ends at `flushed`,
-  which hv states only as the reads that ended it (below), and, for a stage B VP, that its APIC side and run page hold
-  the events that the steps in between left it with, which the flush's own steps keep (`switch::flushed`, below;
-  #2820).
+  call that hv decodes are the model's (`answered_as`), and that a stage B flush's wait ends with the caller's
+  registers as the exit left the record but for its APIC side, which the receipts below may change (#2938). hv-spec
+  proves that the steps in between keep the flush's reps and a stage A caller's registers (`system::keeps_wait`). The
+  run states that a child's IA32_DEBUGCTL is 0 and hv owns no CR0.PE at each such exit (`record::spec::child_guest`,
+  `child::handled_itself`), since it runs only DispatchVp's checkable records and keeps them so. After a flush, it's
+  also given that the wait ends at `flushed`, which hv states only as the reads that ended it (below), and, for a
+  stage B VP, that its APIC side and run page hold the events that the steps in between left it with, which the
+  flush's own steps keep (`switch::flushed`, below; #2820).
   For a stage B VP, the `Untake` steps of the deliveries
   that a raised or reflected exception displaced come first, as for the forwarded exits. A reflected exception that
   shuts the VP down (`Reflection::Shutdown`) is two of the model's steps for the one exit: `handled`, and then
