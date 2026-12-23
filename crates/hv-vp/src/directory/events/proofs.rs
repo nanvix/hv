@@ -11,7 +11,7 @@ use vstd::std_specs::bits::{axiom_u64_leading_zeros, u64_leading_zeros};
 use hv_spec::state::Event;
 use hv_virt::event::spec::highest;
 
-use super::protocol::{Words, grown, none, within};
+use super::protocol::{Words, grown, none, ordered, within};
 use super::spec::{
     ALL, after, asserted, cleared, collected, count, kept, low, ones, place, quiet, standing,
     vectors,
@@ -465,6 +465,52 @@ pub proof fn lemma_standing_unset(a: Words, b: Words, i: int, bits: u64)
             }
             assert(vectors(a.words).contains(v) == asserted(a.words, v));
             assert(vectors(b.words).contains(v) == asserted(b.words, v));
+        }
+    }
+}
+
+/// Words that gain bits grow.
+pub proof fn lemma_grown_set(a: Seq<u64>, i: int, bits: u64)
+    requires
+        a.len() == WORDS,
+        0 <= i < WORDS,
+    ensures
+        grown(a, a.update(i, a[i] | bits)),
+{
+    assert forall|j: int| 0 <= j < WORDS implies within(
+        #[trigger] a[j],
+        a.update(i, a[i] | bits)[j],
+    ) by {
+        lemma_within(a[j], a[j], bits);
+    }
+}
+
+/// History `h` until time `time` stays `ordered` in `next`, which has the next write's words too:
+/// the write only adds bits, or it's one that clears bits.
+pub proof fn lemma_recorded(h: Map<nat, Words>, next: Map<nat, Words>, time: nat)
+    requires
+        ordered(h, time),
+        forall|t: nat| #![trigger h[t]] #![trigger next[t]] t <= time ==> next[t] == h[t],
+        next[time + 1].words.len() == WORDS,
+        h[time].clears <= next[time + 1].clears,
+        h[time].clears == next[time + 1].clears ==> grown(h[time].words, next[time + 1].words),
+    ensures
+        ordered(next, time + 1),
+{
+    assert forall|t1: nat, t2: nat| #![trigger next[t1], next[t2]] t1 <= t2 <= time + 1 implies {
+        &&& next[t1].clears <= next[t2].clears
+        &&& next[t1].clears == next[t2].clears ==> grown(next[t1].words, next[t2].words)
+    } by {
+        if t2 <= time {
+            assert(next[t1] == h[t1] && next[t2] == h[t2]);
+        } else if t1 == t2 {
+            lemma_grown_refl(next[t2].words);
+        } else {
+            assert(next[t1] == h[t1] && next[time] == h[time]);
+            assert(h[t1].clears <= h[time].clears);
+            if next[t1].clears == next[t2].clears {
+                lemma_grown_trans(h[t1].words, h[time].words, next[t2].words);
+            }
         }
     }
 }
