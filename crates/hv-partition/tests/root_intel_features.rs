@@ -8,7 +8,7 @@
 //! (`root_amd_features`).
 //!
 //! The features that take bits of IA32_DEBUGCTL are left out, since hv answers its writes bit by
-//! bit: bus-lock detection, and the freezes of the LBRs and the counters.
+//! bit: bus-lock detection, and the freezes of the LBRs and the counters, at a PMI or in SMM.
 
 use hv_partition::root::cpuid::{Config, Regs, view};
 use hv_partition::root::msr::{self, Env, Kind, Outcome, Vendor};

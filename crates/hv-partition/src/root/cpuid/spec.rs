@@ -198,8 +198,9 @@ pub open spec fn ext_topology_count(c: Config, level_type: u32) -> u16 {
 ///   past those, and tells software that counters also have MSRs from 1900H on, which the policy
 ///   denies. Some of these turn on architectural PEBS, whose records go to a physical address. On a
 ///   hybrid processor, leaf 0AH lists only what all the cores have (22.2.9.2), so leaf 23H alone may
-///   list a performance core's fourth fixed counter, which the policy serves: for the root to see
-///   it there, hv has to filter leaf 23H instead of hiding it.
+///   list a performance core's fourth fixed counter. The policy serves that counter's old MSR, 30CH,
+///   so for the root to see it, hv has to filter leaf 23H instead of hiding it. On version 6, the
+///   SDM contradicts itself on whether 30CH is there for it (22.2.6.1, and Vol. 4, Table 2-2).
 /// - XSAVE state components outside `XCR0_VISIBLE` and `XSS_VISIBLE`, so MPX's, those whose
 ///   XRSTORS would load denied MSRs, and those whose XSETBV rules hv doesn't model, such as APX's
 ///   (with its feature bit). The IA32_XSS states go with XSAVES (`Config`). Leaf 0DH's sizes stay the

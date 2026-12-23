@@ -228,8 +228,9 @@ sequenceDiagram
     which enumerates it, as clear: that leaf lists the counters past those, and tells software that counters also
     have MSRs from 1900H on, which hv denies. Some of these turn on architectural PEBS, whose records go to a
     physical address. On the hybrid processors from Meteor Lake on, which hv doesn't start on yet, leaf 23H alone
-    lists the performance cores' fourth fixed counter, which hv serves, so the change that adds them should filter
-    the leaf instead of hiding it;
+    lists the performance cores' fourth fixed counter. hv serves that counter's old MSR (30CH), so the change that
+    adds them should filter the leaf instead of hiding it. For version 6, it first has to settle whether the old MSR
+    is there, since the SDM contradicts itself (Vol. 3B, 22.2.6.1, and Vol. 4, Table 2-2);
   - MSRLIST and the immediate forms of RDMSR and WRMSR, whose exits hv doesn't model;
   - AMD's (M8):
     - SVM and SKINIT, as VMX and SMX, with SVM's leaf 8000_000AH;
@@ -275,11 +276,14 @@ sequenceDiagram
   architectural LBRs, and HDC, whose MSRs the MSR policy denies; and any later one, such as APX, whose feature bit
   is hidden too.
 - `IA32_ARCH_CAPABILITIES` is always enumerated, because hv emulates its reads to report the x2APIC as locked.
-- What the root reads from the capability MSRs leaves out the bits that enumerate MSRs that hv denies it: in
-  `IA32_ARCH_CAPABILITIES`, the microcode controls' (bits 9 and 16), the package controls' (10 and 11), and the
-  overclocking status's (23); and in `IA32_CORE_CAPABILITIES`, those of Remote Action Requests (1) and of the
-  integrity capabilities, with in-field scan (2). Intel's white paper 341431 defines bit 1, which the SDM leaves
-  reserved, and its MSRs hold physical addresses that the processor reads and writes.
+- Two capability MSRs leave out the bits that enumerate MSRs that hv denies the root: `IA32_ARCH_CAPABILITIES` those
+  of the microcode controls (9 and 16), the package controls (10 and 11), and the overclocking status (23), and
+  `IA32_CORE_CAPABILITIES` those of Remote Action Requests (1) and of the integrity capabilities, with in-field scan
+  (2). Intel's white paper 341431 defines bit 1, which the SDM leaves reserved, and its MSRs hold physical addresses
+  that the processor reads and writes.
+- `IA32_PERF_CAPABILITIES` reads as the processor has it, though hv denies two of the things that it lists. PEBS needs
+  CPUID's DS flag (SDM, Vol. 3B, 20.4.9), which the view hides. The freeze of the counters in SMM (bit 12) is an
+  `IA32_DEBUGCTL` bit that hv refuses (#2927): Linux tries to set it at start-up, and goes on without it.
 - The bits that reflect CR4 (OSXSAVE, OSPKE) follow the root's own CR4.
 - The topology leaves (0BH and 1FH, and AMD's 8000_0026H) count only the root's logical processors, so the parked
   SMT siblings don't appear, but they keep the APIC-ID layout, since physical APIC IDs are exposed as-is.
