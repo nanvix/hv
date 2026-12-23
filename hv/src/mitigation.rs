@@ -9,8 +9,10 @@
 //! sets the bits of the configuration MSRs that hv-vp chooses for it, recording whether
 //! BpSpecReduce reads back set, and probes for SBPB (`settle`). Once the APs are online, the
 //! bootstrap processor has hv-vp choose hv's IA32_SPEC_CTRL from their records, one value for every
-//! CPU (`mitigation::SpecCtrl::shared`, `share`), and warns of what each CPU lacks against the
-//! vulnerabilities that affect it (`Enumerated::gaps`). Each CPU then checks that it can take the
+//! CPU (`mitigation::SpecCtrl::shared`, `share`), and decide whether hv starts on them
+//! (`SpecCtrl::refusal`): it refuses where a CPU is known to lack a fix against a vulnerability that
+//! affects it, unless hv.toml's development-only override lets it, and warns of each other gap
+//! (`Enumerated::gaps`). Each CPU then checks that it can take the
 //! value, has its NMI handler run with it, and hands its mitigations to hv-vmx's entry and exit
 //! (`apply`), or to hv-svm's VMRUN trampoline, with EFER's Automatic IBRS where hv-vp picks it
 //! (`apply_svm`), before its first guest entry through its processor. In test-child builds, the
@@ -24,10 +26,12 @@
 use core::fmt;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
+use hv_abi::boot::UnsafeSettings;
 use hv_intrinsics::{cpu, msr};
 use hv_vmx::cpu::{BhbClear, Cpu, Mitigations};
+use hv_vp::mitigation::refusal::Refused;
 use hv_vp::mitigation::{
-    ARCH_CAPABILITIES, Enumerated, Gaps, HYPERVISOR, Mitigations as Chosen, SpecCtrl,
+    ARCH_CAPABILITIES, Enumerated, HYPERVISOR, Mitigations as Chosen, SpecCtrl,
 };
 
 use crate::log::{error, info, warning};
@@ -157,11 +161,14 @@ static ENUMERATIONS: [Enumeration; MAX_CPUS] = [const {
     }
 }; MAX_CPUS];
 
-/// The `SpecCtrl` that the bootstrap processor shared, as bits: its fields and `PUBLISHED`.
+/// The `SpecCtrl` that the bootstrap processor shared, as bits: its fields, whether hv.toml's
+/// development-only override lets hv start on a CPU that's known to lack a fix (`WITHOUT_FIXES`),
+/// and `PUBLISHED`.
 static SHARED: AtomicU8 = AtomicU8::new(0);
 const MSR: u8 = 1 << 0;
 const IBRS: u8 = 1 << 1;
 const BHI_DIS_S: u8 = 1 << 2;
+const WITHOUT_FIXES: u8 = 1 << 3;
 const PUBLISHED: u8 = 1 << 7;
 
 /// The bootstrap processor's index, which `share` sets before it publishes `SHARED`: the CPUs whose
@@ -375,10 +382,13 @@ fn set(msr: u32, bit: u64) -> bool {
 /// Has hv-vp's verified `SpecCtrl::shared` choose hv's IA32_SPEC_CTRL from what the online CPUs
 /// enumerated, which each CPU then takes (`apply`): a CPU that lacks the MSR where another has it
 /// can't take it, nor can a CPU that comes online later with the MSR where none had it, and such a
-/// CPU runs no guest. It then warns, CPU by CPU, of what each lacks against the vulnerabilities
-/// that affect it, with that value (`warn_gaps`): hv still runs children there. The bootstrap
-/// processor runs this once the APs are online, and before any CPU enters a guest.
-pub fn share() {
+/// CPU runs no guest. hv-vp's verified `SpecCtrl::refusal` then decides whether hv starts: where a
+/// CPU is known to lack a fix that it needs against the vulnerabilities that affect it, with that
+/// value, hv refuses to, and names what each such CPU lacks, unless `unsafe_settings` lets it start,
+/// with a warning. Otherwise it warns, CPU by CPU, of what each lacks (`warn_gaps`), and runs
+/// children there. The bootstrap processor runs this once the APs are online, every CPU that runs a
+/// root vCPU among them, and before any CPU enters a guest.
+pub fn share(unsafe_settings: UnsafeSettings) {
     let mut cpus = [Enumerated {
         vendor: [0; 3],
         leaf1_eax: 0,
@@ -394,11 +404,13 @@ pub fn share() {
         auto_ibrs_set: false,
         lfence_set: false,
     }; MAX_CPUS];
+    let online = || {
+        percpu::cpus()
+            .iter()
+            .filter(|cpu| cpu.online.load(Ordering::Acquire))
+    };
     let mut n = 0;
-    for cpu in percpu::cpus()
-        .iter()
-        .filter(|cpu| cpu.online.load(Ordering::Acquire))
-    {
+    for cpu in online() {
         cpus[n] = enumerated(cpu.index as usize);
         n += 1;
     }
@@ -407,14 +419,32 @@ pub fn share() {
         Some(value) => info!("mitigations: hv's IA32_SPEC_CTRL is {value:#x}"),
         None => info!("mitigations: hv leaves IA32_SPEC_CTRL alone"),
     }
-    for cpu in percpu::cpus()
-        .iter()
-        .filter(|cpu| cpu.online.load(Ordering::Acquire))
-    {
+    let without_fixes = unsafe_settings.flags & UnsafeSettings::MISSING_MICROCODE != 0;
+    if without_fixes {
+        warning!(
+            "hv.toml's unsafe_missing_microcode is set: hv starts even on a CPU that's known to \
+             lack a fix against a speculation vulnerability, and a child may then read hv's memory \
+             or another partition's (development only)"
+        );
+    }
+    if allowed.refusal(&cpus[..n], without_fixes).is_some() {
+        stop::fatal(|| {
+            for cpu in online() {
+                if let Some(gaps) = enumerated(cpu.index as usize).missing(allowed) {
+                    let cpu = cpu.index;
+                    error!("{}", Refused { cpu, gaps });
+                }
+            }
+        });
+    }
+    for cpu in online() {
         warn_gaps(cpu.index as usize, allowed);
     }
     let bit = |set: bool, bit: u8| if set { bit } else { 0 };
-    let bits = bit(allowed.msr, MSR) | bit(allowed.ibrs, IBRS) | bit(allowed.bhi_dis_s, BHI_DIS_S);
+    let bits = bit(allowed.msr, MSR)
+        | bit(allowed.ibrs, IBRS)
+        | bit(allowed.bhi_dis_s, BHI_DIS_S)
+        | bit(without_fixes, WITHOUT_FIXES);
     BOOT.store(percpu::current().index, Ordering::Relaxed);
     SHARED.store(bits | PUBLISHED, Ordering::Release);
 }
@@ -431,10 +461,14 @@ fn warn_gaps(index: usize, allowed: SpecCtrl) {
     let e = enumerated(index);
     let gaps = e.gaps(allowed);
     if gaps.any() {
+        let runs = if e.below_floor() {
+            "the root"
+        } else {
+            "children"
+        };
         warning!(
-            "mitigations: CPU {index} runs children without {}; current microcode, or a newer CPU, \
-             may provide them",
-            Named(gaps)
+            "mitigations: CPU {index} runs {runs} without {gaps}; current microcode, or a newer \
+             CPU, may provide them"
         );
     }
     if e.btc_window() {
@@ -453,65 +487,6 @@ fn warn_gaps(index: usize, allowed: SpecCtrl) {
              the fill from counting; BP_CFG's BpSpecReduce, where it reads back set, has no such \
              window"
         );
-    }
-}
-
-/// The gaps that a CPU has (`Enumerated::gaps`), each named by its vulnerability and what's
-/// missing, separated by semicolons.
-struct Named(Gaps);
-
-impl fmt::Display for Named {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let g = self.0;
-        let named = [
-            (
-                g.branch_target,
-                "IBRS or Automatic IBRS, against branch target injection",
-            ),
-            (
-                g.ibpb,
-                "IBPB, against Spectre v2 across partitions (on AMD, as leaf 80000008H enumerates \
-                 it; hv issues none without it)",
-            ),
-            (
-                g.ibpb_brtype,
-                "an IBPB that drops the predicted branch types, against SRSO",
-            ),
-            (
-                g.ibpb_ret,
-                "an IBPB that clears the return predictions (IBPB_RET), which the RSB fill doesn't \
-                 under ERAPS",
-            ),
-            (g.tsa, "a VERW that clears what TSA reads"),
-            (
-                g.tsa_unknown,
-                "knowing whether VERW clears what TSA reads (family 19h doesn't say)",
-            ),
-            (
-                g.lfence,
-                "a dispatch-serializing LFENCE, which hv's fences need (DE_CFG's LFENCE_SERIALIZE \
-                 didn't read back set)",
-            ),
-            (g.l1tf, "L1D_FLUSH, against L1TF"),
-            (g.mds, "a VERW that clears the buffers, against MDS and TAA"),
-            (
-                g.mmio,
-                "a VERW that clears the fill buffers, against MMIO stale data",
-            ),
-            (
-                g.rfds,
-                "a VERW that clears the register files, against RFDS, which it doesn't say spares it",
-            ),
-        ];
-        let mut first = true;
-        for (_, name) in named.iter().filter(|(gap, _)| *gap) {
-            if !first {
-                f.write_str("; ")?;
-            }
-            f.write_str(name)?;
-            first = false;
-        }
-        Ok(())
     }
 }
 
@@ -627,8 +602,9 @@ fn taken(cpu: &PerCpu) -> Option<(Enumerated, Chosen, Option<u64>)> {
 }
 
 /// The controls of hv's IA32_SPEC_CTRL, as the bootstrap processor shared them, and the record of
-/// CPU `index`, where the CPU can take that value (`SpecCtrl::covers`), and None otherwise. Stops
-/// hv if the bootstrap processor hasn't shared the value yet.
+/// CPU `index`, where the CPU can take that value (`SpecCtrl::covers`), and None otherwise. None too
+/// where hv would have refused to start on the CPU (`SpecCtrl::refusal`), had it been online when
+/// the bootstrap processor decided. Stops hv if the bootstrap processor hasn't shared the value yet.
 fn covered(index: usize) -> Option<(SpecCtrl, Enumerated)> {
     let bits = SHARED.load(Ordering::Acquire);
     if bits & PUBLISHED == 0 {
@@ -640,6 +616,14 @@ fn covered(index: usize) -> Option<(SpecCtrl, Enumerated)> {
         bhi_dis_s: bits & BHI_DIS_S != 0,
     };
     let e = enumerated(index);
+    if (allowed.refusal(&[e], bits & WITHOUT_FIXES != 0)).is_some() {
+        error!(
+            "mitigations: CPU {index} came online once hv had started, and runs no guest, since it \
+             lacks {}",
+            e.gaps(allowed).known()
+        );
+        return None;
+    }
     allowed.covers(e).then_some((allowed, e))
 }
 
@@ -734,5 +718,16 @@ pub fn ibpb_missing() -> bool {
 pub fn xsaves_broken() -> bool {
     (0..MAX_CPUS).any(|index| {
         ENUMERATIONS[index].known.load(Ordering::Acquire) && enumerated(index).xsaves_broken()
+    })
+}
+
+/// Whether RDSEED may report success on some CPU for a number that isn't random, by its model
+/// (hv-vp's verified `Enumerated::rdseed_broken`), so that the root's CPUID and the children's hide
+/// RDSEED. On bare metal, Linux hides it there from its user space, through an MSR that hv gives
+/// neither the root nor a child. Only the CPUs that enumerated count: every CPU enumerates before it
+/// comes online.
+pub fn rdseed_broken() -> bool {
+    (0..MAX_CPUS).any(|index| {
+        ENUMERATIONS[index].known.load(Ordering::Acquire) && enumerated(index).rdseed_broken()
     })
 }

@@ -32,6 +32,7 @@ use hv_virt::exit::ExitInfo;
 use crate::apic::history::LocalView;
 use crate::child::{Exited, spec_keep};
 use crate::record::Record;
+use crate::switch::handled::lemma_redo;
 use crate::switch::stage_b::side::models;
 use crate::vps::regs::proofs::{lemma_loc, lemma_origin_pic};
 use crate::vps::regs::spec::{held, interruption, names};
@@ -75,15 +76,7 @@ pub proof fn lemma_saved_same(x: Exit, regs: Regs, m: Report)
         },
 {
     reveal(saved);
-    let (pending, origin, c) = (
-        reg(name::PENDING_INTERRUPTION),
-        reg(name::PENDING_INTERRUPTION_ORIGIN),
-        cut_short(m),
-    );
-    if c != 0 {
-        assert(regs.insert(pending, c) =~= regs);
-        assert(regs.insert(pending, c).insert(origin, regs[origin]) =~= regs);
-    }
+    lemma_redo(regs, m);
 }
 
 /// The registers that record `rec` holds (`vps::regs::spec::held`), whose delivery to redo is the

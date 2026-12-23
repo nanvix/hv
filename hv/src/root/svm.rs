@@ -81,6 +81,8 @@ pub(crate) fn block(index: usize, runner: &mut Runner<Wiring>, record: &Record<F
     let svm = runner.svm_caps().svm();
     let bits = GuestBits {
         spec_ctrl: mitigation::spec_ctrl_bits(index),
+        // The root's CPUID view shows the features of these bits, and hides those of the others but
+        // LMSLE's (hv-partition's tests/root_amd_features.rs).
         efer: svm.efer_supported & !EFER_SVME,
     };
     let virtualized = svm.features & SPEC_CTRL_VIRT != 0;

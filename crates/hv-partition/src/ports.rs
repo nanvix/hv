@@ -1110,12 +1110,13 @@ pub trait Iommu: Sized {
 
     spec fn wf(&self) -> bool;
 
-    /// A domain keeps itself (hv-iommu's `lemma_kept_by_refl`).
+    /// A domain keeps itself, and is itself after no write (hv-iommu's `lemma_kept_by_refl`).
     proof fn lemma_kept_by_refl(&self)
         requires
             self.wf(),
         ensures
             self.kept_by(self),
+            self.written(self),
     ;
 
     /// `kept_by` composes: if `mid` keeps what this domain had, and `new` keeps what `mid` had,
@@ -1436,6 +1437,34 @@ pub trait Iommu: Sized {
             Self::Model::dma_reaches(pm, self.unit_caps(i), cache, pa),
         ensures
             allowed.contains(frame_number(pa) as nat),
+    ;
+
+    /// A request that IOMMU `i` admits, from caches within frames `allowed` and tables that
+    /// physical memory `pm` holds after `j` of the writes that took this domain's tables to
+    /// `new`'s, is one that the drain's invalidation drains, and it reaches a frame in `allowed`
+    /// (hv-iommu's `lemma_admits_covered`). With `new` this domain and `j` zero, it covers the
+    /// states between calls.
+    proof fn lemma_admits_covered(
+        &self,
+        new: &Self,
+        j: nat,
+        pm: PhysMem,
+        i: nat,
+        allowed: Set<Frame>,
+        cache: Self::Cache,
+        p: <Self::Model as IommuModel>::Pending,
+    )
+        requires
+            self.wf(),
+            self.written(new),
+            j <= self.writes(new),
+            i < self.units(),
+            agrees(pm, self.memory_after(new, j)),
+            self.dma_within(pm, i, cache, allowed),
+            Self::Model::admits(pm, self.unit_caps(i), cache, p),
+        ensures
+            Self::Model::drain_covers(self.unit_caps(i), p),
+            allowed.contains(Self::Model::pending_frame(p)),
     ;
 
     /// The frames of the reserve: `r.0` up to `r.1`.

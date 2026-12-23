@@ -14,7 +14,9 @@
 //! Every event that hv was about to deliver stays pending across the return: a delivery to redo in
 //! the record, or an asserted event in the host's set. The VMM gets the windows that it asked
 //! for, once hv's own events are in, and never sees a nested fault that the partition's tables no
-//! longer cause.
+//! longer cause. An asserted interrupt that the VP's CR8 holds back (`hv_virt::event::above_cr8`)
+//! doesn't keep the VMM's window from it: hv opens none for it, and plans it again once the VP has
+//! lowered CR8, whose writes all exit.
 //!
 //! A stage B VP (`Record::apic`) keeps its events in its APIC side instead, behind its slot's lock
 //! (`crate::apic`): the run plans each entry from it and from the PIC's vector in the run page,
@@ -48,8 +50,10 @@ use hv_spec::exit::ExitInfo as Report;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps;
 #[cfg(verus_keep_ghost)]
-use hv_virt::event::spec::{agrees, chosen, debug_pending as debug_pending_spec};
-use hv_virt::event::{Injection, Interruptibility, Plan, debug_pending, plan};
+use hv_virt::event::spec::{
+    above_cr8 as above_cr8_spec, agrees, chosen, debug_pending as debug_pending_spec,
+};
+use hv_virt::event::{Injection, Interruptibility, Plan, above_cr8, debug_pending, plan};
 use hv_virt::exit::{CrOp, Disposition, Exit, ExitInfo, HANDLED_LIMIT, route};
 use hv_virt::flush::Flush;
 #[cfg(verus_keep_ghost)]
@@ -106,7 +110,7 @@ use crate::switch::IA32_SPEC_CTRL;
 #[cfg(verus_keep_ghost)]
 use crate::switch::exited::reports;
 #[cfg(verus_keep_ghost)]
-use crate::switch::halt::{lemma_halt_b, model_halt, waiting};
+use crate::switch::halt::{lemma_decided, model_halt, waiting};
 #[cfg(verus_keep_ghost)]
 use crate::switch::inject::lemma_record_agrees;
 #[cfg(verus_keep_ghost)]
@@ -219,13 +223,13 @@ impl<B: ControlBlock> Planned<B> {
     /// `plan` takes them, the NMI and the vectors standing for those events and `interrupt` the
     /// highest vector (`shows`); the blocking, the pending debug exception, and the delivery to
     /// redo are the record's, and the blocking agrees with hv-spec's of the record's view with
-    /// those events as its pending ones; and the injection is `plan`'s choice from them. With no
-    /// delivery to redo, and the glue's links (the snapshot quiet, and the slot's ghost events the
-    /// model VP's), the injection is the model's injection of the VP's first pending event that it
-    /// can take, or none while a debug exception goes first. Since `shows` fixes `nmi` and
-    /// `interrupt` from the ghost events, and the record fixes the blocking, the pending debug
-    /// exception, and the delivery to redo, the plan is a function of the record and its view,
-    /// which T6's planning argument takes (#1014).
+    /// those events as its pending ones; and the injection is `plan`'s choice from them, but for an
+    /// interrupt that the record's CR8 holds back (`above_cr8`). With no delivery to redo, and the
+    /// glue's links (the snapshot quiet, and the slot's ghost events the model VP's), the injection
+    /// is the model's injection of the VP's first pending event that it can take, or none while a
+    /// debug exception goes first. Since `shows` fixes `nmi` and `interrupt` from the ghost events,
+    /// and the record fixes the blocking, CR8, the pending debug exception, and the delivery to redo,
+    /// the plan is a function of the record and its view, which T6's planning argument takes (#1014).
     pub open spec fn ok(self) -> bool {
         let vp = self.rec.view(self.words.events);
         let g = self.rec.block.guest();
@@ -235,7 +239,13 @@ impl<B: ControlBlock> Planned<B> {
         &&& self.debug == debug_pending_spec(g.reg(Reg::PendingDebug), g.reg(Reg::Dr7))
         &&& self.redo == self.rec.redo
         &&& agrees(self.state, vp.regs, vp.activity)
-        &&& self.inject == chosen(self.redo, self.nmi, self.interrupt, self.state, self.debug)
+        &&& self.inject == chosen(
+            self.redo,
+            self.nmi,
+            above_cr8_spec(self.interrupt, self.rec.cr8),
+            self.state,
+            self.debug,
+        )
     }
 }
 
@@ -330,7 +340,9 @@ pub struct Decided<B> {
 
 impl<B: ControlBlock> Decided<B> {
     /// The decision is hv-spec's `exit::halt_decision` of the VP's model (`Record::view_b`), in
-    /// that activity and with that request (`switch::halt::lemma_halt_b`).
+    /// that activity and with that request (`switch::halt::lemma_decided`). It's opaque, so that
+    /// the holds that decide pass it on without unfolding the VP's model.
+    #[verifier::opaque]
     pub open spec fn ok(self) -> bool {
         model_halt(self.decision) == hv_spec::exit::halt_decision(
             hv_spec::state::Vp {
@@ -360,6 +372,8 @@ impl<B: ControlBlock> Latched<B> {
     /// record's model with that side and that PIC vector (`Record::view_b`), with any request for
     /// the interrupt window, the VP that its INIT and then its SIPI leave (`init_applied`,
     /// `sipi_applied`) has the latched record's model with the applied side, with that request.
+    /// It's opaque, as `Decided::ok` is.
+    #[verifier::opaque]
     pub open spec fn ok(self) -> bool {
         forall|s: hv_spec::state::State, v: hv_spec::prim::VpRef|
             #![trigger hv_spec::hypercall::vp::init_applied(s, v)]
@@ -2715,8 +2729,9 @@ impl<B: ControlBlock> Planning<B> {
     }
 }
 
-/// Plans from a stage A VP's asserted events and takes a fresh injection. The run loop needs the
-/// witnessed plan, not the snapshot and event-history proof that establish it.
+/// Plans from a stage A VP's asserted events, but for an interrupt that the VP's CR8 holds back
+/// (`above_cr8`), and takes a fresh injection. The run loop needs the witnessed plan, not the
+/// snapshot and event-history proof that establish it.
 fn plan_a<B: ControlBlock, H: Host<B>>(
     host: &mut H,
     rec: &Record<B>,
@@ -2736,7 +2751,7 @@ fn plan_a<B: ControlBlock, H: Host<B>>(
         r.2@.inject == r.0.inject,
 {
     let (events, Tracked(seen)) = host.events();
-    let mine = plan(rec.redo, events.nmi, events.interrupt, state, debug);
+    let mine = plan(rec.redo, events.nmi, above_cr8(events.interrupt, rec.cr8), state, debug);
     let ghost planned = Planned {
         words: seen.1.value(),
         quiet: quiet(seen.0, seen.2),
@@ -2995,8 +3010,9 @@ pub(crate) fn halt<B: ControlBlock, H: Host<B>>(
                 let before = entries.1.value()->Some_0;
                 let (read, activity) = (pended(before, nmi), asleep(before, halting));
                 assert(w == waiting(*rec, window));
-                lemma_halt_b(*rec, read, activity, pic, window);
-                host.decided(Decided { rec: *rec, apic: read, activity, pic, window, decision: d });
+                let decided = Decided { rec: *rec, apic: read, activity, pic, window, decision: d };
+                lemma_decided(decided);
+                host.decided(decided);
             }
             stop_of(d)
         },
