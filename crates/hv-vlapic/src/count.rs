@@ -6,7 +6,7 @@
 //! count ends. It counts on the timer's clock, whose value the caller gives with each access, and
 //! holds the end in that clock's ticks, so nothing drifts, however long it runs. The clock may go
 //! back between two accesses, as a TSC may between two CPUs: the count then reads at most its
-//! initial count. So far, a count can only be read: writes and the interrupt follow.
+//! initial count.
 
 use hv_hwspec::lapic::access::Apic;
 use vstd::prelude::*;
@@ -16,7 +16,9 @@ use crate::regs::Reg;
 
 #[cfg(verus_only)]
 use hv_hwspec::lapic::timer::{
-    after_ends, count_power_up, count_read_allows, counts_left, divide_value, settled, timer_mode,
+    after_ends, count_after_allows, count_due, count_power_up, count_read_allows,
+    count_write_allows, counts_from, counts_left, divide_value, proofs::lemma_counts_from,
+    settled, timer_mode,
 };
 
 #[cfg(verus_keep_ghost)]
@@ -44,7 +46,8 @@ pub struct Counter {
 }
 
 /// What the LVT timer entry says of the count: in which mode it runs, and whether its interrupt is
-/// masked.
+/// masked. A write to a register other than the timer's can change it: the caller takes this
+/// before the write, for `Counter::follow` after it.
 #[derive(Clone, Copy)]
 pub struct Entry {
     mode: u64,
@@ -75,6 +78,14 @@ impl Entry {
             r.describes(regs@),
     {
         Entry { mode: regs.timer_mode(), masked: regs.timer_masked() }
+    }
+
+    /// Whether the entry selects one of the two modes that count.
+    fn counts(&self) -> bool
+        returns
+            self.mode < 2,
+    {
+        self.mode < 2
     }
 }
 
@@ -179,6 +190,97 @@ impl Counter {
             _ => self.settle(Entry::of(regs), Ghost(regs@), now).current(now),
         }
     }
+
+    /// Writes `value`, without reserved bits, to the initial count or the DCR at clock value `now`
+    /// (`Effect::Timer`). A count starts with a whole first step, and goes on with one after a DCR
+    /// write. The modes that don't count ignore a write to the initial count.
+    pub fn write(&mut self, regs: &Registers, r: Reg, value: u32, now: u64)
+        requires
+            old(self).wf(regs@),
+            r is InitialCount || r is Dcr,
+        ensures
+            count_write_allows(regs@, old(self)@, r@, now as nat, value, final(self)@),
+            final(self).wf(regs@),
+    {
+        let entry = Entry::of(regs);
+        let s = self.settle(entry, Ghost(regs@), now);
+        match r {
+            Reg::InitialCount => {
+                if entry.counts() {
+                    self.initial = value;
+                    self.dcr = s.dcr;
+                    self.end = from(value, Ghost(value), s.dcr, now);
+                }
+            },
+            _ => {
+                self.initial = s.initial;
+                self.dcr = value;
+                self.end = match s.end {
+                    Some(end) if end <= now as u128 => Some(end),
+                    _ => from(s.current(now), Ghost(s.initial), value, now),
+                };
+            },
+        }
+    }
+
+    /// Follows a write at clock value `now` to a register other than the timer's, which found the
+    /// LVT timer entry as `entry` and left the registers as `regs`: a change to or from the modes
+    /// that count stops the count, and clears the initial count.
+    pub fn follow(&mut self, entry: Entry, Ghost(pre): Ghost<Apic>, regs: &Registers, now: u64)
+        requires
+            entry.describes(pre),
+            old(self).wf(pre),
+        ensures
+            count_after_allows(pre, regs@, old(self)@, now as nat, final(self)@),
+            final(self).wf(regs@),
+    {
+        let s = self.settle(entry, Ghost(pre), now);
+        if entry.counts() == Entry::of(regs).counts() {
+            *self = s;
+        } else {
+            *self = Counter { initial: 0, dcr: s.dcr, end: None };
+        }
+    }
+
+    /// The clock value from which the interrupt of an end is due, if one is or will be.
+    pub fn next(&self, regs: &Registers) -> (r: Option<u128>)
+        requires
+            self.wf(regs@),
+        ensures
+            r matches Some(next) ==> forall|now: nat|
+                next <= now <==> #[trigger] count_due(regs@, self@, now),
+            r is None ==> forall|now: nat| !#[trigger] count_due(regs@, self@, now),
+    {
+        if regs.timer_masked() {
+            None
+        } else {
+            self.end
+        }
+    }
+}
+
+/// Where a count with `n` counts to go, of `initial`, ends if it starts at clock value `now` with
+/// divide configuration `dcr`: nowhere for none, and otherwise after `n` whole steps.
+fn from(n: u32, Ghost(initial): Ghost<u32>, dcr: u32, now: u64) -> (r: Option<u128>)
+    requires
+        n <= initial,
+    ensures
+        counts_from(Counter { initial, dcr, end: r }@, now as nat, n as nat),
+        r is Some <==> n != 0,
+        r matches Some(end) ==> end <= TICKS_MAX,
+{
+    if n == 0 {
+        return None;
+    }
+    let divide = divisor(dcr);
+    proof {
+        lemma_period_fits(n, divide);
+    }
+    let end = Some(now as u128 + (n as u64 * divide) as u128);
+    proof {
+        lemma_counts_from(Counter { initial, dcr, end }@, now as nat, n as nat);
+    }
+    end
 }
 
 } // verus!
