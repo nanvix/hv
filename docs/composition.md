@@ -434,13 +434,16 @@ that stays unproven; see each path's "Nothing checks".
   given that its registers are the ones that the step gives, which hv-spec defines for the fast calls, CPUID, the own
   steps' MSRs and a child's exits but its CR accesses, and leaves opaque for the rest (`exit::handled_effect`,
   #2232). For the steps of their own, `switch::answered` proves that premise from what `child::run` ensures, under
-  narrower premises that it names: that hv's exit, what hv read of the host to answer a synthetic MSR
-  (`child::HostRead`) and the call that hv decodes are the model's (`answered_as`), and that a stage B flush's wait
-  ends with the caller's registers as the exit left the record but for its APIC side, which the receipts below may
+  narrower premises that it names: that hv's exit and what hv read of the host are the model's (`answered_as`): to
+  answer a synthetic MSR, and a call's input and XMMs, which are the ones that `Host::leave` saves
+  (`child::HostRead`, `switch::answered::saved`); and that a stage B flush's caller's registers, at the call and at the
+  wait's end, are the ones that the exit left the record with but for its APIC side, which the receipts below may
   change (#2938). hv-spec proves that the steps in between keep the flush's reps and a stage A caller's registers
-  (`system::keeps_wait`). From what hv read, it proves that an RDMSR reads the model's value and that hv refuses
-  exactly the WRMSRs that the model refuses; that what hv read is the model's rests on the word of hv's DispatchVp
-  glue (docs/TRUSTED.md), whose host's page MSRs and TSC offset are the partition's. The run states that a child's
+  (`system::keeps_wait`). From what hv read, it proves that an RDMSR reads the model's value, that hv refuses
+  exactly the WRMSRs that the model refuses, and that the call that hv decodes is hv-spec's `child_call` of the VP's
+  registers (`lemma_decoded`); that what hv read is the model's rests on the word of hv's DispatchVp glue
+  (docs/TRUSTED.md), whose host's page MSRs, TSC offset, input pages and XMMs are the partition's and the VP's. Of
+  #2938's premises, only that word and the stage B flush's end (#2820) stay open. The run states that a child's
   IA32_DEBUGCTL is 0 and hv owns no CR0.PE at each such exit (`record::spec::child_guest`, `child::handled_itself`),
   since it runs only DispatchVp's checkable records and keeps them so. After a flush, it's also given that the wait
   ends at `flushed`, which hv states only as the reads that ended it (below), and, for a stage B VP, that its APIC
