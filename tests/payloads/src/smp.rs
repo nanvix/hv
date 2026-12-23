@@ -123,7 +123,7 @@ static OUTCOMES: [[AtomicU32; 3]; APS] = [const { [const { AtomicU32::new(0) }; 
 static RETURNED: [AtomicU32; APS] = [const { AtomicU32::new(0) }; APS];
 /// What the BSP has each AP that listens run (`call`): a function's address, until the AP takes
 /// it, then [`RUNNING`] until the AP has run it, and 0 once it has, or once the BSP has withdrawn
-/// it.
+/// or forgotten it.
 static CALLS: [AtomicUsize; APS] = [const { AtomicUsize::new(0) }; APS];
 /// A [`CALLS`] entry while its AP runs the function, which no function's address is.
 const RUNNING: usize = usize::MAX;
@@ -403,6 +403,12 @@ pub fn join(index: usize, f: fn(), us: u64) -> bool {
         hint::spin_loop();
     }
     true
+}
+
+/// Forgets the call that the AP with mailbox `index` was running when an INIT reset it, since the
+/// AP never returns from it. The BSP does so before it has the AP, once restarted, `listen` again.
+pub fn forget(index: usize) {
+    CALLS[index].store(0, Ordering::Release);
 }
 
 /// Whether the AP with mailbox `index` has no call: it ran the last one, or the BSP withdrew it.

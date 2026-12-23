@@ -28,13 +28,15 @@
 //!   AssertInterrupt's, 0303h's, and a new TSC offset's, and for another VP's remote TLB flush
 //!   (`kicks`);
 //! - a VP that runs on another CPU, or halted there, takes another VP's INIT at its next dispatch,
-//!   and the SIPI then starts it there (`init`).
+//!   and the SIPI then starts it there (`init`);
+//! - the root's own NMI, SIPI, and INIT reach the root on a CPU that runs a VP (`root`).
 //!
 //! It skips while hv's discovery leaf 4000_0002h doesn't report stage B.
 
 mod guest;
 mod init;
 mod kicks;
+mod root;
 
 use core::mem::offset_of;
 
@@ -153,6 +155,7 @@ pub fn run(h: &mut Harness) {
         asserts(h, child);
         kicks::run(h, child);
         init::run(h, child);
+        root::run(h, child);
     }
     match child {
         Some(child) => teardown(h, child),
