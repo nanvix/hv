@@ -60,9 +60,9 @@ pub struct Raw {
     pub cpuid_8000000a_edx: u32,
     /// CPUID 8000_0021h EAX: Automatic IBRS (bit 8).
     pub cpuid_80000021_eax: u32,
-    /// SYSCFG (C001_0010h), where CPUID 8000_001Fh EAX[0] enumerates SME: MemEncryptionModEn (bit
-    /// 23) turns memory encryption on, and HostMultiKeyMemEncrModeEn (bit 26) turns it on with
-    /// several keys (SME-MK, which extends SME, §7.10.9).
+    /// SYSCFG (C001_0010h), or 0 where the processor doesn't have it: MemEncryptionModEn (bit 23)
+    /// turns memory encryption on, and HostMultiKeyMemEncrModeEn (bit 26) turns it on with several
+    /// keys (SME-MK, which extends SME, §7.10.9).
     pub syscfg: u64,
     /// VM_CR (C001_0114h), where CPUID enumerates SVM: SVMDIS (bit 4).
     pub vm_cr: u64,

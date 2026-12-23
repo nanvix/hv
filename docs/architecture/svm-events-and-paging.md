@@ -325,9 +325,10 @@ NPT is the interface's second nested-paging format, beside EPT, and reuses what 
   reports: hv refuses to start where that reaches past the NPT's, so with more than 48 bits (#2901).
 - **Memory encryption** must be off, with one key (SME) or with several (SME-MK). hv-hwspec's model of nested paging
   covers no other host (`svm::npt`), and with SME-MK, the width's top bits hold a key ID, so that each frame has an
-  address for every key. So each CPU's capability discovery checks SYSCFG (bits 23 and 26), hv runs no root where
-  firmware turned the encryption on, and the root can't turn it on later, since hv drops its writes of SYSCFG.
-  Supporting it takes a model of it first, which the owner approves.
+  address for every key. So each CPU's capability discovery reads SYSCFG (bits 23 and 26), whatever CPUID says, which
+  enumerates the two in different leaves. hv runs no root where firmware turned the encryption on, and the root can't
+  turn it on later, since hv drops its writes of SYSCFG. Supporting it takes a model of it first, which the owner
+  approves.
 - **Addresses past the walk's reach:** where the CPU has more than 48 physical-address bits, a guest can put addresses
   of up to 52 bits in its own tables, but the nested walk's four levels translate 48. The APM doesn't say what the CPU
   then does, so hv-hwspec's `svm::npt` allows both answers: the access faults, or goes where the address's low 48 bits

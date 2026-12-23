@@ -96,8 +96,8 @@ pub unsafe fn start(cpu: &'static PerCpu) {
     // VM_HSAVE_PA points at it.
     let area = unsafe { &mut (*areas)[cpu.index as usize] };
     let pa = vmx::physical(area as *const HostSave as u64);
-    // SAFETY: the caller guarantees the CPU's mode, and that hv's IDT, which handles #SX, is
-    // loaded, and the area is this CPU's own frame in hv's image, at `pa`. Each CPU has an index
+    // SAFETY: the caller guarantees the CPU's mode, and that hv's IDT, which handles #SX and #GP,
+    // is loaded, and the area is this CPU's own frame in hv's image, at `pa`. Each CPU has an index
     // of its own, and its own data's cell.
     match unsafe { cpu::enable(pa, cpu.index, &cpu.flush_asids) } {
         Ok(svm) => {

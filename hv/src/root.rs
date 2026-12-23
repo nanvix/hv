@@ -181,7 +181,9 @@ pub fn build_npt(
     regions: &[MapRegion],
     hiding: Hiding,
 ) -> Option<RootSpace<Npt>> {
-    let svm = match hv_svm::caps::discover(&hv_svm::cpu::read_raw()) {
+    // SAFETY: the bootstrap processor loaded hv's IDT before anything else.
+    let raw = unsafe { hv_svm::cpu::read_raw() };
+    let svm = match hv_svm::caps::discover(&raw) {
         Ok(svm) => svm,
         Err(missing) => {
             info!("root NPT: none, SVM lacks {missing:?}");
