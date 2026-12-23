@@ -192,8 +192,10 @@ pub open spec fn state_value(s: Seq<u32>, id: RegId) -> int {
 /// - with the APIC enabled, also the SVR, the ISR, the TMR, the ESR, the ICR, the LVT entries, and
 ///   the errors, and in xAPIC mode the LDR and the DFR's model field; x2APIC mode keeps them, as
 ///   it keeps the IDs and the TPR, which the state leaves out, since it's CR8;
-/// - IA32_TSC_DEADLINE as 0 if the timer's mode changes, which disarms the timer (hv-hwspec's
-///   `lapic::timer::deadline_after`).
+/// - with the APIC enabled, the timer's count, stopped, as the state's zeros for the counts and the
+///   divide configuration have it (`holds`; hv-hwspec's `lapic::timer::count_power_up`), and
+///   IA32_TSC_DEADLINE as 0 if the timer's mode changes, which disarms the timer
+///   (`lapic::timer::deadline_after`).
 ///
 /// With EN clear, the VP keeps every register: the state is the one that it reports.
 pub open spec fn state_regs(vp: Vp, s: Seq<u32>) -> Regs {
@@ -213,10 +215,12 @@ pub open spec fn state_regs(vp: Vp, s: Seq<u32>) -> Regs {
     let regs = Map::new(names, |id: RegId| state_value(s, id));
     // The LVT timer entry's mode, bits 18:17, as hv-hwspec's `lapic::timer::timer_mode` reads it.
     let (from, to) = (bits(lvt_entry(vp.regs, 1) as u64, 18, 17), bits(s[32] as u64, 18, 17));
-    if enabled(vp.regs) && from != to {
-        regs.insert(reg(name::TSC_DEADLINE), 0)
-    } else {
+    if !enabled(vp.regs) {
         regs
+    } else if from != to {
+        with_count(regs, count_power_up()).insert(reg(name::TSC_DEADLINE), 0)
+    } else {
+        with_count(regs, count_power_up())
     }
 }
 

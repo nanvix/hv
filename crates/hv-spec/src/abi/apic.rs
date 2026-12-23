@@ -25,7 +25,7 @@ use hv_abi_verus::register::register_name as name;
 use hv_hwspec::lapic::Lapic;
 use hv_hwspec::lapic::access::{Apic, LVT_MASK};
 use hv_hwspec::lapic::mode::init;
-use hv_hwspec::lapic::timer::{Count, timer_mode};
+use hv_hwspec::lapic::timer::{Count, count_power_up, timer_mode};
 use hv_hwspec::msr::{ApicMode, apic_mode};
 
 use super::latched;
@@ -131,6 +131,11 @@ pub open spec fn with_count(regs: Regs, c: Count) -> Regs {
     )
 }
 
+/// The name `id` is one of those that hold the timer's count (`with_count`).
+pub open spec fn count_name(id: RegId) -> bool {
+    id == APIC_INIT_COUNT || id == APIC_DIVIDE || id == APIC_COUNT_END
+}
+
 /// The mode that IA32_APIC_BASE selects.
 pub open spec fn mode(regs: Regs) -> ApicMode {
     apic_mode(base(regs))
@@ -209,11 +214,15 @@ pub open spec fn with_vlapic_regs(regs: Regs, before: Regs) -> Regs {
 
 /// The vLAPIC registers that INIT gives VP `vp`: every register at its power-up value but the
 /// IDs (hv-hwspec's `lapic::mode::init`), without the pending NMI or the IRR's words, which the
-/// VP's events hold, and IA32_TSC_DEADLINE 0 if INIT changes the timer's mode, which disarms the
-/// timer, as `base_effect` has it. IA32_APIC_BASE, and so the mode, stays.
+/// VP's events hold, the timer's count stopped (hv-hwspec's `lapic::timer::count_power_up`), and
+/// IA32_TSC_DEADLINE 0 if INIT changes the timer's mode, which disarms the timer, as `base_effect`
+/// has it. IA32_APIC_BASE, and so the mode, stays.
 pub open spec fn init_regs(vp: Vp) -> Regs {
     let a = apic_of(vp);
-    let regs = regs_of(init(a), false).remove_keys(Set::<nat>::range(APIC_IRR0, APIC_IRR0 + 8));
+    let regs = with_count(
+        regs_of(init(a), false).remove_keys(Set::<nat>::range(APIC_IRR0, APIC_IRR0 + 8)),
+        count_power_up(),
+    );
     if timer_mode(a) != timer_mode(init(a)) {
         regs.insert(reg(name::TSC_DEADLINE), 0)
     } else {
@@ -366,9 +375,10 @@ pub open spec fn to_x2apic(a: Apic) -> Apic {
 /// `vp`'s APIC, as the registers that it writes (docs/abi.md, "Stage B"): nothing within a mode;
 /// from xAPIC to x2APIC mode, `to_x2apic`, which changes the LDR and the ICR; and to or from the
 /// disabled state, INIT's registers (hv-hwspec's `lapic::mode::init`, which keeps both IDs), with
-/// the IRR's events dropped but the pending NMI, which the processor keeps. INIT's LVT timer entry
-/// may change the timer's mode, which disarms the timer: IA32_TSC_DEADLINE becomes 0, as
-/// hv-hwspec's `lapic::timer::deadline_after` says.
+/// the IRR's events dropped but the pending NMI, which the processor keeps, and the timer's count
+/// stopped (`lapic::timer::count_power_up`). INIT's LVT timer entry may change the timer's mode,
+/// which disarms the timer: IA32_TSC_DEADLINE becomes 0, as hv-hwspec's
+/// `lapic::timer::deadline_after` says.
 pub open spec fn base_effect(vp: Vp, value: u64) -> Regs {
     let (from, to) = (mode(vp.regs), apic_mode(value));
     let a = apic_of(vp);
@@ -377,10 +387,13 @@ pub open spec fn base_effect(vp: Vp, value: u64) -> Regs {
     } else if from is XApic && to is X2Apic {
         let b = to_x2apic(a);
         map![APIC_LDR => b.ldr as int, APIC_ICR => b.icr as int]
-    } else if timer_mode(a) != timer_mode(init(a)) {
-        regs_of(init(a), nmi_pending(vp.events)).insert(reg(name::TSC_DEADLINE), 0)
     } else {
-        regs_of(init(a), nmi_pending(vp.events))
+        let regs = with_count(regs_of(init(a), nmi_pending(vp.events)), count_power_up());
+        if timer_mode(a) != timer_mode(init(a)) {
+            regs.insert(reg(name::TSC_DEADLINE), 0)
+        } else {
+            regs
+        }
     }
 }
 
@@ -446,7 +459,7 @@ pub spec const INVALID: RegId = 0x1_0000_0004;
 /// The names whose values stage B's decoding checks itself, against the state that the call's
 /// earlier entries left, rather than one by one (`decode::vp::folded`, `state::state_valid`):
 /// IA32_APIC_BASE, `InitialApicId`, IA32_TSC_DEADLINE, the internal activity state, the latched
-/// INIT and SIPI, the APIC's stored registers, and the IRR's words.
+/// INIT and SIPI, the APIC's stored registers, the timer's count, and the IRR's words.
 pub open spec fn folded_name(id: RegId) -> bool {
     ||| id == reg(name::APIC_BASE)
     ||| id == reg(name::INITIAL_APIC_ID)
@@ -454,6 +467,7 @@ pub open spec fn folded_name(id: RegId) -> bool {
     ||| id == reg(name::INTERNAL_ACTIVITY_STATE)
     ||| id == reg(name::LATCHED_INIT_SIPI)
     ||| stored(id)
+    ||| count_name(id)
     ||| irr_word(id)
 }
 

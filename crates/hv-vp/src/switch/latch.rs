@@ -16,7 +16,7 @@ use vstd::prelude::*;
 
 use hv_abi_verus::register::register_name as name;
 use hv_hwspec::lapic::mode::init;
-use hv_hwspec::lapic::timer::deadline_after;
+use hv_hwspec::lapic::timer::{count_power_up, deadline_after};
 use hv_spec::abi::apic::{APIC_IRR0, apic_names, apic_of, init_regs, regs_of, with_count};
 use hv_spec::abi::reg;
 use hv_spec::abi::xsave::table_result;
@@ -129,8 +129,8 @@ proof fn lemma_sipi_over(r: Regs, x: Regs, vector: nat, cs: nat)
 
 /// The vLAPIC's registers that INIT gives a stage B VP's model `vp` (`abi::apic::init_regs`),
 /// whose APIC is side `apic`'s, written over the side's, are those of the side that INIT leaves
-/// (`latch::spec::init_side`): INIT's vLAPIC and timer deadline, with the side's IA32_APIC_BASE
-/// and ID.
+/// (`latch::spec::init_side`): INIT's vLAPIC and timer deadline and a stopped count, with the side's
+/// IA32_APIC_BASE and ID.
 proof fn lemma_init_written(vp: Vp, apic: LocalView)
     requires
         apic_of(vp) == apic.apic,
@@ -139,6 +139,7 @@ proof fn lemma_init_written(vp: Vp, apic: LocalView)
             LocalView {
                 apic: init(apic.apic),
                 deadline: deadline_after(apic.apic, init(apic.apic), apic.deadline),
+                count: count_power_up(),
                 ..apic
             },
         ),
@@ -148,6 +149,7 @@ proof fn lemma_init_written(vp: Vp, apic: LocalView)
     let after = LocalView {
         apic: init(apic.apic),
         deadline: deadline_after(apic.apic, init(apic.apic), apic.deadline),
+        count: count_power_up(),
         ..apic
     };
     assert(!apic_names().contains(reg(name::APIC_BASE)));

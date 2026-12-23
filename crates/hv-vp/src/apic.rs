@@ -103,6 +103,8 @@ use hv_spec::state::Event;
 #[cfg(verus_only)]
 use hv_spec::state::IrqSource;
 use hv_vlapic::count::Counter;
+#[cfg(test)]
+use hv_vlapic::regs::Reg;
 #[cfg(verus_only)]
 use hv_vlapic::regs::VERSION;
 use hv_vlapic::vlapic::Vlapic;
@@ -367,3 +369,19 @@ pub fn store(
 }
 
 } // verus!
+
+#[cfg(test)]
+impl Local {
+    /// Starts the timer's count from 10, in the entry's mode, as the guest's write of the initial
+    /// count does once it reaches the count.
+    pub(crate) fn start_count(&mut self) {
+        let regs = self.vlapic.registers();
+        self.count.write(regs, Reg::InitialCount, 10, 0);
+    }
+
+    /// What the timer's initial and current counts read as the count starts (`start_count`).
+    pub(crate) fn counts(&self) -> [u32; 2] {
+        let regs = self.vlapic.registers();
+        [Reg::InitialCount, Reg::CurrentCount].map(|r| self.count.read(regs, r, 0))
+    }
+}
