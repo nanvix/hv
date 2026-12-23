@@ -33,8 +33,9 @@ commits", which is what a future upstreaming proposal needs.
   `openvmm/openvmm_hypervisors`, `openvmm/openvmm_resources`, and `openvmm/openvmm`'s features, so
   that upstream syncs seldom conflict. As of 2026-12-23, the fork also changes some of OpenVMM's
   shared code, where they may: the user-mode APIC (`vmm_core/virt_support_apic`), the SynIC
-  (`vm/hv1/hv1_emulator`), and the saved state (`vmm_core/virt`), with a few lines in each of the
-  other backends. With the registration, that's about 30 files.
+  (`vm/hv1/hv1_emulator`), the saved state (`vmm_core/virt`), and the partitions' memory map
+  (`vmm_core/virt/src/generic/partition_memory_map.rs`, and `openvmm/membacking`, which uses it),
+  with a few lines in each of the other backends. With the registration, that's about 30 files.
 - New Rust files carry the Nanvix copyright header (`Copyright(c) The Maintainers of Nanvix.` and
   `Licensed under the MIT License.`), which OpenVMM's `xtask fmt` license check leaves alone. New
   `Cargo.toml` files carry Microsoft's header, because that check requires it in every manifest

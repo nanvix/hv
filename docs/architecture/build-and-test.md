@@ -196,6 +196,9 @@ flowchart LR
   waits exactly as each check needs, where a Linux child has work of its own. The payload asks for each event on its
   console, and the scenario's script types the command that sends it at OpenVMM's console. Both are on the KVM lane's
   image lists.
+- **Snapshots of children** (`child-tests`): `child-linux-snapshot` has OpenVMM save two running Linux children, one in
+  each stage, and restore them in a new process, where each must go on from where it was (#2980).
+  `svm-child-linux-snapshot` does so with the root under SVM. Both are on the KVM lane's image lists.
 
 ## CI topology
 

@@ -59,9 +59,10 @@ flowchart LR
 - **Where it lives:** `virt_hv` is a new crate on the public fork `nanvix/openvmm`, whose `hv/main` branch is
   upstream OpenVMM plus hv's commits, which land there through reviewed pull requests. Outside `virt_hv`, hv's work
   registers the backend, and changes some of OpenVMM's shared code: its user-mode APIC (`virt_support_apic`), the HV#1
-  interface's SynIC (`hv1_emulator`), and the saved state (`virt`), with a few lines in the other backends. Syncs with
-  upstream are merges, and may conflict there. hv pins the fork as a submodule. The fork takes `libhv`, and its
-  in-memory fake of `hvdrv` and hv, from hv's repository at a reviewed commit. The spike's skeleton stays on the fork's
+  interface's SynIC (`hv1_emulator`), the saved state (`virt`), and the partitions' memory map (`virt`, and `membacking`,
+  which uses it), with a few lines in the other backends. Syncs with upstream are merges, and may conflict there. hv
+  pins the fork as a submodule. The fork takes `libhv`, and its in-memory fake of `hvdrv` and hv, from hv's repository
+  at a reviewed commit. The spike's skeleton stays on the fork's
   `hv/virt-hv-spike` branch, as a reference.
 - **Selecting it:** OpenVMM picks the backend with `--hypervisor hv`, or finds it by opening `/dev/hv`. Its probe
   comes first among Linux's, since hv's root has `/dev/hv` but neither KVM's device nor MSHV's. A build feature
