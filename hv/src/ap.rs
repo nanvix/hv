@@ -117,11 +117,11 @@ extern "C" fn ap_main(cpu: &'static PerCpu, root: u64) -> ! {
         // VMX only where the bootstrap processor didn't pick SVM, as it does itself.
         if !backend::svm_root() {
             // SAFETY: this is the CPU's own data, it isn't online yet, it has moved onto hv's page
-            // tables, which it keeps, and the bootstrap processor recorded where hv's image is
-            // before it started the APs.
+            // tables, which it keeps, it loaded hv's IDT, and the bootstrap processor recorded where
+            // hv's image is before it started the APs.
             unsafe { vmx::start(cpu) };
         }
-        // SAFETY: as for `vmx::start`, and the CPU loaded hv's IDT.
+        // SAFETY: as for `vmx::start`.
         unsafe { svm::start(cpu) };
         #[cfg(feature = "test-vmx")]
         // SAFETY: this is the CPU's own data, and it isn't online yet.

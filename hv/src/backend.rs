@@ -419,6 +419,11 @@ pub trait RootBackend: Backend {
     /// None before the bootstrap processor publishes them, or if this CPU runs no guests.
     fn caps() -> Option<Caps>;
 
+    /// The IA32_DEBUGCTL bits that every CPU that runs guests takes, for the root's MSR policy
+    /// (`hv_partition::root::msr::Config`), once the bootstrap processor has published `caps`.
+    /// SVM's has none to give: AMD's table lets the root set BTF alone.
+    fn debugctl() -> u64;
+
     /// The root's intercept filter, once the backend's maps for it hold `policy`'s accesses that
     /// exit.
     ///
@@ -504,6 +509,10 @@ impl RootBackend for Vmx {
         vmx::shared()
     }
 
+    fn debugctl() -> u64 {
+        vmx::debugctl()
+    }
+
     unsafe fn root_filter<P: FilterPolicy>(policy: &P) -> Filter {
         // SAFETY: as the caller guarantees.
         unsafe { root::vmx_filter(policy) }
@@ -524,7 +533,7 @@ impl RootBackend for Vmx {
     }
 
     unsafe fn prepare(cpu: &'static PerCpu, vmx: &mut Cpu, caps: Caps) -> bool {
-        vmx.share(caps);
+        vmx.share(caps, vmx::debugctl());
         // SAFETY: as the caller guarantees.
         unsafe { mitigation::apply(cpu, vmx) }
     }
@@ -572,6 +581,10 @@ impl RootBackend for Svm {
 
     fn caps() -> Option<Caps> {
         svm::shared()
+    }
+
+    fn debugctl() -> u64 {
+        0
     }
 
     unsafe fn root_filter<P: FilterPolicy>(policy: &P) -> hv_svm::filter::Filter {

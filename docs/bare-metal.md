@@ -342,7 +342,9 @@ A refusal is a finding: record it in the table below without the machine's IDs, 
 | hv starts | hv's banner and the BootInfo summary on the GOP console | |
 | VT-d | DMAR parsed, RMRRs reserved, every unit meeting hv's [VT-d requirements](architecture/boot.md#vt-d-first) (hv refuses to start otherwise), VT-d on every DRHD, or firmware's VT-d taken over (if hv refuses because firmware's invalidation queue stays on, see [what hv refuses](#what-hv-refuses-on-bare-metal): revisit option (b) with the owner) | |
 | SMP and VMX | One hardware thread per core online in hv, and every sibling started once, then parked; VMX on each online thread; the `IA32_FEATURE_CONTROL` and TXT checks pass | |
+| `vmx-smoke`'s guests | hv's `test-vmx` variant, booted before any other: on every CPU, hv logs that the guest enters with IA32_DEBUGCTL `0x4803`, bits 11 and 14 among them, and that its exit leaves hv 0. The guest reads `0x4803` back on an 11th-generation Core, and `0x4802` from the 12th on, where the LBRs are architectural, so bit 0 always reads 0 (SDM, Vol. 3B, 21.4.2), and hv stops if it reads anything else. No nested run has set bits 11 and 14, and the root's Linux sets bit 14 on each CPU as it starts, so hv would stop there if a VM entry refused it (#2927) | |
 | The root boots | Azure Linux reaches `multi-user.target` with every root vCPU online | |
+| The root's freeze of its counters in SMM | In the root, after `modprobe msr`, MSR 1D9H reads 4000H on every CPU *N*: `dd if=/dev/cpu/N/msr bs=8 count=1 iflag=skip_bytes skip=$((0x1d9)) \| od -An -tx8`, or `rdmsr -a 0x1d9` with msr-tools, which the root image doesn't have. That shows that Linux's bit holds, not that the counters stop (#2927) | |
 | Root devices | Display (or the efifb/simpledrm fallback), USB, and network (or USB Ethernet) | |
 | `hvdrv` | The module loads, and `hvctl log` shows hv's log | |
 | A child | A Linux child runs | |

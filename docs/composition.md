@@ -475,7 +475,9 @@ that stays unproven; see each path's "Nothing checks".
   `cpuid_return` of `cpuid_result`, given the VP's CPUID table. `switch::msr_exit` composes them with hv's handlers
   for the WRMSRs to IA32_DEBUGCTL and the MTRRs that hv completes, which are `msr_written` (`lemma_debugctl`,
   `lemma_mtrr_written`), and for the accesses that hv refuses with #GP(0), which are `msr_refused`
-  (`lemma_refused`). The proofs of the other exits' handlers are still to come (#2232).
+  (`lemma_refused`), and `switch::xsave_exit` with the glue's answers to XSETBV, which are `xsetbv_effect`
+  (`lemma_xsetbv`, `lemma_xsetbv_refused`), and to an RDMSR of IA32_XSS and a WRMSR of 0 to it (`lemma_xss_read`,
+  `lemma_xss_written`). The proofs of the other exits' handlers are still to come (#2232).
 - **Kicks** aren't transitions of their own. The mailbox requests that a kick serves, such as a shootdown's flush,
   belong to the transition of the call that posted them.
 
@@ -686,8 +688,9 @@ Nothing checks:
 On `main`, after the kick round trips, the bootstrap processor has:
 - checked the platform's locks (#1257, #1262);
 - published, once the APs are online, the capabilities that the CPUs that run guests share (`hv_vmx::offer::meet`):
-  those online then whose entry capabilities are the bootstrap processor's (`Caps::same_entry_caps`); any other CPU,
-  such as a late AP, gets none and runs no guests (#508); under SVM, `svm::share` does the same for SVM's (#1599);
+  those online then whose entry capabilities are the bootstrap processor's (`Caps::same_entry_caps`), but for the
+  IA32_DEBUGCTL bits, which each narrows to the ones that all of them take (#2927); any other CPU, such as a late AP,
+  gets none and runs no guests (#508); under SVM, `svm::share` does the same for SVM's (#1599);
 - built the frame table and started VT-d (#544, #1235), or, where the firmware lists an IVRS and no DMAR, AMD-Vi
   (A7, and in production since A8d, #2037), with the identity domain's bound from hv-mm's verified
   `FrameTable::domain_bound`, and the run-time frames, with the deposit pool that hv.toml sizes (#549), through

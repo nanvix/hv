@@ -110,8 +110,9 @@ pub const ARCH_CAPABILITIES: u32 = 1 << 29;
 /// monitoring and allocation, which enumerate leaves 27H and 28H, ECX[5] MSR_IMM, the immediate
 /// forms of RDMSR and WRMSRNS, and ECX[8] SOC_CAPABILITIES, the MSR IA32_SOC_CAPABILITIES; and
 /// EDX[13] UINTR_MSRS, reserved but in the SDM's Vol. 4, Table 2-2, which ties the user interrupts'
-/// MSRs to it, EDX[15] USER_MSR (URDMSR and UWRMSR), EDX[21] APX, and EDX[24] SLSM, static
-/// lockstep.
+/// MSRs to it (until June 2026, Intel's extensions reference gave it to user-timer events, whose
+/// MSR, 1B00H, hv refuses too), EDX[15] USER_MSR (URDMSR and UWRMSR), EDX[21] APX, and EDX[24]
+/// SLSM, static lockstep.
 pub const ARCH_PERFMON_EXT: u32 = 1 << 8;
 
 pub const FRED: u32 = 1 << 17;
