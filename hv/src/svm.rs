@@ -130,6 +130,9 @@ fn reason(unusable: Unusable) -> &'static str {
         Unusable::Missing(Missing::Disabled) => "SVM is disabled (VM_CR.SVMDIS)",
         Unusable::Missing(Missing::NestedPaging) => "the CPU has no nested paging",
         Unusable::Missing(Missing::Asids) => "the CPU has no ASID for guests",
+        Unusable::Missing(Missing::MemoryEncryptionOff) => {
+            "firmware turned memory encryption on (SYSCFG's bit 23 or 26), which hv doesn't support"
+        }
         Unusable::Missing(Missing::AddressWidths) => "the CPU's address widths",
         Unusable::HostSave => "VM_HSAVE_PA doesn't take the host save area's address",
         Unusable::RInit => "VM_CR.R_INIT doesn't read back set, so an INIT would reset the CPU",

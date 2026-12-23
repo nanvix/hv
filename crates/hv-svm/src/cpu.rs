@@ -503,7 +503,7 @@ pub fn read_raw() -> Raw {
         0,
         max_extended,
     );
-    let (sme, cpuid_8000001f_ebx, _, _) = leaf(0x8000_001f, 0, max_extended);
+    let (sme, _, _, _) = leaf(0x8000_001f, 0, max_extended);
     let (cpuid_80000021_eax, _, _, _) = leaf(0x8000_0021, 0, max_extended);
     // SAFETY: SYSCFG exists where CPUID enumerates SME (Fn8000_001F_EAX[0]), and VM_CR where it
     // enumerates SVM (§15.30.1), and both read without side effects.
@@ -522,7 +522,6 @@ pub fn read_raw() -> Raw {
         cpuid_8000000a_eax,
         cpuid_8000000a_ebx,
         cpuid_8000000a_edx,
-        cpuid_8000001f_ebx,
         cpuid_80000021_eax,
         syscfg,
         vm_cr,

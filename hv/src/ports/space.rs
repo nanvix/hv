@@ -55,9 +55,9 @@ impl ChildFormat for Ept {
 
 impl ChildFormat for Npt {
     fn params(p: u16) -> (u64, bool, bool) {
-        // An NPT entry holds only the address bits that memory encryption leaves: the width that
-        // SVM's shared capabilities give (`phys_width`), which the root's NPT uses too. This CPU
-        // runs the root's VMMCALL, so it runs guests and has them.
+        // An NPT entry holds an address of the width that SVM's shared capabilities give
+        // (`phys_width`), which the root's NPT uses too. This CPU runs the root's VMMCALL, so it
+        // runs guests and has them.
         let Some(maxphyaddr) = svm::shared().map(|caps| caps.phys_width) else {
             stop::fatal(|| error!("child {p}'s NPT: this CPU has no shared SVM capabilities"))
         };
