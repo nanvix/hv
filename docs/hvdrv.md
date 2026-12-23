@@ -227,8 +227,9 @@ sleep for it. hvdrv reads the wake set
 once for each return, and wakes only the partition's VPs, since the VMM can write the run page too. A VP's wake flag,
 which hvdrv clears as a dispatch begins and checks once the thread is marked as sleeping, keeps a wake from getting
 lost; a spurious one costs a dispatch. While its thread sleeps, the VP still counts as running (`EBUSY`). An hvdrv that
-doesn't serve stage B leaves `APIC` out of `GET_INFO`'s features, and refuses the flag (`EINVAL`), so its VMMs keep
-stage A; so does this one under an hv that reports no TSC frequency, which the timer needs. `GET_VP_STATE` and
+doesn't serve stage B leaves `APIC` and `LATCHED_INIT_SIPI` out of `GET_INFO`'s features, and refuses the flag
+(`EINVAL`), so its VMMs keep stage A; so does this one under an hv that reports no TSC frequency, which the timer needs.
+`GET_VP_STATE` and
 `SET_VP_STATE` copy the state through pages that hvdrv lends hv, up to 509 of them, and need a VP that no thread runs
 (`EBUSY`). A get reports the state's size in `size`, even when the buffer is too small for it (`ENOSPC`,
 `INSUFFICIENT_BUFFER`), so an empty buffer asks for the size. hvdrv checks the buffer to the byte, though hv checks only

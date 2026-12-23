@@ -142,9 +142,10 @@ pub enum Exit {
     /// page-table walker for a string instruction (INS, OUTS), as for MMIO; empty for the others.
     PortIo { insn: Seq<u8> },
     /// An access to a guest frame that the child's address space doesn't translate with the
-    /// rights the access needs (MMIO), forwarded with the instruction bytes that hv fetched
-    /// through the guest page-table walker.
-    Mmio { gfn: Gfn, access: Perms, insn: Seq<u8> },
+    /// rights the access needs (MMIO), or an access at an address that the processor refuses,
+    /// whatever the space maps there (`refused`), forwarded with the instruction bytes that hv
+    /// fetched through the guest page-table walker.
+    Mmio { gfn: Gfn, access: Perms, refused: bool, insn: Seq<u8> },
     /// An access to an MSR that neither the policy nor the child's vLAPIC covers, forwarded.
     UnknownMsr { msr: nat },
     /// VMCALL other than a hypercall: a child's, which is a Hyper-V hypercall that hv forwards to
@@ -857,9 +858,9 @@ pub open spec fn exit(pre: State, post: State, cpu: CpuId, exit: Exit, info: Exi
                 },
             )
         },
-        Exit::Mmio { gfn, access, insn: _ } => {
+        Exit::Mmio { gfn, access, refused, insn: _ } => {
             &&& v.partition != ROOT
-            &&& !(a.contains_key(gfn) && access.within(a[gfn].perms))
+            &&& refused || !(a.contains_key(gfn) && access.within(a[gfn].perms))
             &&& post == to_root(pre, cpu, exit, info)
         },
         Exit::UnknownMsr { msr } => {

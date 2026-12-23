@@ -32,8 +32,8 @@ pub struct Scenario {
     #[serde(default)]
     pub persistent_variables: bool,
     /// QEMU CPU flags that a KVM run adds to `-cpu host`, such as `-spec-ctrl`, so that hv runs
-    /// on a CPU without what they hide. Only KVM runs take them, so the other accelerators refuse
-    /// the scenario rather than run hv on a CPU that has what they hide.
+    /// on a CPU without what they hide, or with what they set. Only KVM runs take them, so the
+    /// other accelerators refuse the scenario rather than run hv on another CPU.
     #[serde(default)]
     pub kvm_cpu_flags: Vec<String>,
     pub timeout_secs: u64,
