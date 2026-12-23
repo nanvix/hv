@@ -2,10 +2,12 @@
 //! (`[package.metadata.verus] verify = true`), as docs/verification.md prescribes.
 
 mod margins;
+pub mod table;
 
 use std::env::{self, consts::EXE_SUFFIX};
 use std::ffi::OsString;
 use std::iter;
+use std::path::PathBuf;
 
 use anyhow::{Context, Result, ensure};
 
@@ -21,11 +23,11 @@ const VERUS_RLIMIT: u64 = 10;
 
 #[derive(clap::Args)]
 pub struct Args {
-    /// Verify only this crate
+    /// Verify only this crate; more than one `--crate` verifies each of them
     #[arg(long = "crate", value_name = "CRATE")]
-    krate: Option<String>,
+    crates: Vec<String>,
     /// Verify only this module and its submodules
-    #[arg(long, value_name = "MODULE", requires = "krate")]
+    #[arg(long, value_name = "MODULE", requires = "crates")]
     verify_module: Option<String>,
     /// Verify only this function of the module (not its submodules)
     #[arg(long, value_name = "FUNCTION", requires = "verify_module")]
@@ -41,6 +43,9 @@ pub struct Args {
     /// 70%, and fail for one above 80% unless its crate's `above-margin` names it
     #[arg(long)]
     margins: bool,
+    /// Also write every function's share to this file, for `cargo xtask margins`
+    #[arg(long, value_name = "FILE", requires = "margins")]
+    save: Option<PathBuf>,
     /// More options for Verus, after `--`: for example `-- -V spinoff-all`
     #[arg(last = true, value_name = "VERUS_OPTIONS")]
     verus_options: Vec<String>,
@@ -49,11 +54,11 @@ pub struct Args {
 pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     let requested: Vec<_> = (workspace.packages.iter())
         .filter(|package| package.verified)
-        .filter(|package| (args.krate.as_ref()).is_none_or(|krate| *krate == package.name))
+        .filter(|package| args.crates.is_empty() || args.crates.contains(&package.name))
         .collect();
-    if let Some(krate) = &args.krate {
+    for krate in &args.crates {
         ensure!(
-            !requested.is_empty(),
+            requested.iter().any(|package| package.name == *krate),
             "{krate} isn't a verified crate ([package.metadata.verus] verify = true)"
         );
     }
@@ -106,7 +111,8 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     if args.margins {
         let logs = workspace.root.join("target").join("margins");
         let options = args.verus_options.join(" ");
-        return margins::run(commands, &logs, &z3, &options, args.verify_module.is_none());
+        let whole = args.verify_module.is_none();
+        return margins::run(commands, &logs, &options, whole, args.save.as_deref());
     }
     process::run_all(commands.into_iter().map(|(_, _, cargo)| cargo).collect())
 }

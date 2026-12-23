@@ -36,6 +36,7 @@ fn shown((leaf, reg, bit): Feature) -> bool {
         user_wait: false,
         hide_cet: true,
         hide_tsc_msrs: true,
+        hide_rdseed: false,
         topology: [0; 6],
         ext_topology: [0; 4],
     };

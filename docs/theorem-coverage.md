@@ -1267,9 +1267,14 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     it, and `msr_refused` raises #GP(0) (`handled::raised`); and `exit::flush::fast_return` defines them for the fast
     calls. hv-vp answers CPUID in verified code (`child::cpuid_exit`): it completes with the results that
     `exits::cpuid::answer` reads from the VP's table and registers, which `exits::cpuid::lemma_cpuid_result` ties to
-    hv-spec's `exit::cpuid_result`, in EAX to EDX (`child::spec::with_cpuid`). Neither that answer, hv-vp's MSR
-    handlers, nor its call path (`child::fast::returned_from`) is yet tied to these functions of the view's registers
-    (#2774).
+    hv-spec's `exit::cpuid_result`, in EAX to EDX (`child::spec::with_cpuid`). `switch::synthetic` ties hv-vp's
+    handlers of the synthetic MSRs (`child::synthetic_exit`) to these functions, over the record's registers and its
+    stage B model: an RDMSR that hv answers with a value in EDX:EAX and completes (`child::spec::msr_answered`) is
+    `msr_read` of that value (`lemma_msr_read`), a WRMSR that it completes is `msr_written` (`lemma_msr_written`),
+    and its #GP(0) is `msr_refused` (`lemma_msr_refused`), each on `switch::handled`'s lemmas. That the value is the
+    model's (the page's MSR, or `time::time_value`), and that the host takes a WRMSR exactly when hv-spec does
+    (`page_write_valid`, `time::tsc_page_write_valid`), is not yet proven, nor are CPUID's answer and the call path
+    (`child::fast::returned_from`) tied to their functions of the view's registers (#2774).
   - So DispatchVp's run and its exit are the model's step (#2231), world-switch, given four premises, for every
     return of the run (`child::run`), a stage A VP's after an entry that ran nothing included (#2783), on T5's links
     in the glue. Each return states the record that it leaves, and a lemma of `switch` proves that record the VP as
@@ -1679,7 +1684,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     that hv-abi's `feature_bits` doesn't cover, such as 8000_000AH and 8000_001FH, stay the VMM's, as the cache and
     topology leaves do, and a VMM that reports SVM or memory encryption there gives its child nothing that it can use,
     since hv intercepts the SVM instructions and denies their MSRs. A child's view hides XSAVES where a CPU has
-    erratum 1386 (#1594, vp-regs; #1616, world-switch), and offers AMD's speculation controls and facts (8000_0008H's
+    erratum 1386 (#1594, vp-regs; #1616, world-switch), hides RDSEED, as the root's does, where a CPU's may return a
+    number that isn't random (#2839, perf-hardening), and offers AMD's speculation controls and facts (8000_0008H's
     EBX) wherever the CPU enumerates them (#1587, vp-regs), as the orchestrator decided provisionally on 2026-12-05
     (#1502, #1531, design, svm-backend). The root's MSR policy takes a table per vendor, with AMD's, which the
     orchestrator approved provisionally on 2026-12-05 (#1511, root-vmx), and hv's root dispatcher runs the reads that

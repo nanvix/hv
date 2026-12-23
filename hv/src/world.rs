@@ -540,12 +540,15 @@ pub(crate) const NO_NATIVE: Native = Native {
 /// and 8000_0008h's ECX, are zeros, as is 0Dh's EBX in subleaves 0 and 1, which follows XCR0 and
 /// IA32_XSS. RDTSCP and RDPID, INVPCID, and XSAVES and XRSTORS are clear where a child can't run
 /// them natively, and XSAVES and XRSTORS also where a CPU may lose the XMM registers in XSAVES
-/// (AMD's erratum 1386, `mitigation::xsaves_broken`). Leaf 7's IBRS_IBPB and 8000_0008h's IBPB
-/// are clear where a CPU lacks the IBPB that hv takes (`mitigation::ibpb_missing`), since hv then
-/// refuses a child's IBPB (hv-vp's `exits::ibpb_announced`). A leaf beyond the CPU's last is
-/// zeros, since CPUID would answer it with the last one's results.
+/// (AMD's erratum 1386, `mitigation::xsaves_broken`). RDSEED is clear where a CPU may report
+/// success for a number that isn't random (`mitigation::rdseed_broken`). Leaf 7's IBRS_IBPB and
+/// 8000_0008h's IBPB are clear where a CPU lacks the IBPB that hv takes
+/// (`mitigation::ibpb_missing`), since hv then refuses a child's IBPB (hv-vp's
+/// `exits::ibpb_announced`). A leaf beyond the CPU's last is zeros, since CPUID would answer it
+/// with the last one's results.
 fn host_cpuid(native: Native) -> [[u32; 4]; HOST_LEAVES.len()] {
     const INVPCID: u32 = 1 << 10;
+    const RDSEED: u32 = 1 << 18;
     const RDPID: u32 = 1 << 22;
     const XSAVES: u32 = 1 << 3;
     const RDTSCP: u32 = 1 << 27;
@@ -582,6 +585,9 @@ fn host_cpuid(native: Native) -> [[u32; 4]; HOST_LEAVES.len()] {
     }
     if !native.xsaves || mitigation::xsaves_broken() {
         d1[0] &= !XSAVES;
+    }
+    if mitigation::rdseed_broken() {
+        seven[1] &= !RDSEED;
     }
     if mitigation::ibpb_missing() {
         seven[3] &= !IBRS_IBPB;

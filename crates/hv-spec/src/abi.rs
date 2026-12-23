@@ -319,9 +319,10 @@ pub proof fn lemma_max_gfn()
 /// a CPU or its topology (leaf 1's EAX and EBX, and 8000_0008h's ECX) are zeros, as is 0Dh's EBX
 /// in subleaves 0 and 1, which follows XCR0 and IA32_XSS. It leaves out the instructions that
 /// hv's CPUs can't let a child run natively (RDTSCP and RDPID, INVPCID, and XSAVES and XRSTORS,
-/// as their VM-execution controls allow), XSAVES and XRSTORS where a CPU may lose the XMM
-/// registers in XSAVES (AMD's erratum 1386), and IBPB (leaf 7's EDX[26] and 8000_0008h's EBX[12])
-/// where a CPU lacks the IBPB that hv's mitigations take. Every other leaf is zeros.
+/// as their VM-execution controls allow), XSAVES and XRSTORS where a CPU may lose the XMM registers
+/// in XSAVES (AMD's erratum 1386), RDSEED where a CPU may report success for a number that isn't
+/// random, and IBPB (leaf 7's EDX[26] and 8000_0008h's EBX[12]) where a CPU lacks the IBPB that
+/// hv's mitigations take. Every other leaf is zeros.
 #[verifier::opaque]
 pub open spec fn host_cpuid(query: (nat, nat)) -> (nat, nat, nat, nat) {
     arbitrary::<spec_fn((nat, nat)) -> (nat, nat, nat, nat)>()(query)

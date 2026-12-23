@@ -110,7 +110,7 @@ use crate::switch::IA32_SPEC_CTRL;
 #[cfg(verus_keep_ghost)]
 use crate::switch::exited::reports;
 #[cfg(verus_keep_ghost)]
-use crate::switch::halt::{lemma_halt_b, model_halt, waiting};
+use crate::switch::halt::{lemma_decided, model_halt, waiting};
 #[cfg(verus_keep_ghost)]
 use crate::switch::inject::lemma_record_agrees;
 #[cfg(verus_keep_ghost)]
@@ -340,7 +340,9 @@ pub struct Decided<B> {
 
 impl<B: ControlBlock> Decided<B> {
     /// The decision is hv-spec's `exit::halt_decision` of the VP's model (`Record::view_b`), in
-    /// that activity and with that request (`switch::halt::lemma_halt_b`).
+    /// that activity and with that request (`switch::halt::lemma_decided`). It's opaque, so that
+    /// the holds that decide pass it on without unfolding the VP's model.
+    #[verifier::opaque]
     pub open spec fn ok(self) -> bool {
         model_halt(self.decision) == hv_spec::exit::halt_decision(
             hv_spec::state::Vp {
@@ -370,6 +372,8 @@ impl<B: ControlBlock> Latched<B> {
     /// record's model with that side and that PIC vector (`Record::view_b`), with any request for
     /// the interrupt window, the VP that its INIT and then its SIPI leave (`init_applied`,
     /// `sipi_applied`) has the latched record's model with the applied side, with that request.
+    /// It's opaque, as `Decided::ok` is.
+    #[verifier::opaque]
     pub open spec fn ok(self) -> bool {
         forall|s: hv_spec::state::State, v: hv_spec::prim::VpRef|
             #![trigger hv_spec::hypercall::vp::init_applied(s, v)]
@@ -2072,8 +2076,8 @@ fn page_access<B: ControlBlock, H: Host<B>>(
     ensures
         final(block).placement() == old(block).placement(),
         if !write {
-            h == Handled::Done && exists|v: u64|
-                final(block).guest() == completed(with_edx_eax(old(block).guest(), v), len)
+            h == Handled::Done && exists|v: u64, mid: B|
+                spec::msr_answered(*old(block), mid, *final(block), v, len)
         } else if h == Handled::Done {
             final(block).guest() == completed(old(block).guest(), len)
         } else {
@@ -2093,12 +2097,13 @@ fn page_access<B: ControlBlock, H: Host<B>>(
         let v = host.page_read(msr);
         block.set_reg(Reg::Gpr(0), v & 0xffff_ffff);
         block.set_reg(Reg::Gpr(2), v >> 32);
+        let ghost mid = *block;
         proof {
             assert(block.guest() == with_edx_eax(before.guest(), v));
         }
         complete(block, len);
         proof {
-            assert(block.guest() == completed(with_edx_eax(before.guest(), v), len));
+            assert(spec::msr_answered(before, mid, *block, v, len));
         }
     }
     proof {
@@ -2148,20 +2153,19 @@ fn read_only_access<B: ControlBlock, H: Host<B>>(
     ensures
         final(block).placement() == old(block).placement(),
         if !write {
-            h == Handled::Done && exists|v: u64|
-                final(block).guest() == completed(with_edx_eax(old(block).guest(), v), len)
+            h == Handled::Done && exists|mid: B|
+                spec::msr_answered(
+                    *old(block),
+                    mid,
+                    *final(block),
+                    read_only_value(msr, vp, tsc, offset, host.frequency()),
+                    len,
+                )
         } else {
             h == (Handled::Raise { vector: 13, error_code: Some(0) }) && *final(block) == *old(
                 block,
             )
         },
-        !write ==> final(block).guest() == completed(
-            with_edx_eax(
-                old(block).guest(),
-                read_only_value(msr, vp, tsc, offset, host.frequency()),
-            ),
-            len,
-        ),
         forall|caps: Caps| ready(*old(block), caps) ==> #[trigger] ready(*final(block), caps),
 {
     if write {
@@ -2178,12 +2182,13 @@ fn read_only_access<B: ControlBlock, H: Host<B>>(
     assert(v == read_only_value(msr, vp, tsc, offset, host.frequency()));
     block.set_reg(Reg::Gpr(0), v & 0xffff_ffff);
     block.set_reg(Reg::Gpr(2), v >> 32);
+    let ghost mid = *block;
     proof {
         assert(block.guest() == with_edx_eax(before.guest(), v));
     }
     complete(block, len);
     proof {
-        assert(block.guest() == completed(with_edx_eax(before.guest(), v), len));
+        assert(spec::msr_answered(before, mid, *block, v, len));
         assert forall|caps: Caps| ready(before, caps) implies #[trigger] ready(*block, caps) by {
             proofs::lemma_kept(before, *block, caps);
         }
@@ -2234,8 +2239,8 @@ fn synthetic_access<B: ControlBlock, H: Host<B>>(
     ensures
         final(block).placement() == old(block).placement(),
         if !write {
-            h == Handled::Done && exists|v: u64|
-                final(block).guest() == completed(with_edx_eax(old(block).guest(), v), len)
+            h == Handled::Done && exists|v: u64, mid: B|
+                spec::msr_answered(*old(block), mid, *final(block), v, len)
         } else if h == Handled::Done {
             final(block).guest() == completed(old(block).guest(), len)
         } else {
@@ -2248,8 +2253,16 @@ fn synthetic_access<B: ControlBlock, H: Host<B>>(
     if places_page(msr) {
         page_access::<B, H>(block, host, msr, write, len)
     } else {
-        let (tsc, offset) = (host.tsc(), host.tsc_offset());
-        read_only_access::<B, H>(block, host, bus.vp(), tsc, offset, msr, write, len)
+        let (tsc, offset, vp) = (host.tsc(), host.tsc_offset(), bus.vp());
+        let ghost (before, v) = (*block, read_only_value(msr, vp, tsc, offset, host.frequency()));
+        let h = read_only_access::<B, H>(block, host, vp, tsc, offset, msr, write, len);
+        proof {
+            if !write {
+                let mid = choose|mid: B| spec::msr_answered(before, mid, *block, v, len);
+                assert(spec::msr_answered(before, mid, *block, v, len));
+            }
+        }
+        h
     }
 }
 
@@ -3006,8 +3019,9 @@ pub(crate) fn halt<B: ControlBlock, H: Host<B>>(
                 let before = entries.1.value()->Some_0;
                 let (read, activity) = (pended(before, nmi), asleep(before, halting));
                 assert(w == waiting(*rec, window));
-                lemma_halt_b(*rec, read, activity, pic, window);
-                host.decided(Decided { rec: *rec, apic: read, activity, pic, window, decision: d });
+                let decided = Decided { rec: *rec, apic: read, activity, pic, window, decision: d };
+                lemma_decided(decided);
+                host.decided(decided);
             }
             stop_of(d)
         },
@@ -3142,7 +3156,10 @@ fn msr_exit<B: ControlBlock, H: Host<B>>(
 
 /// Handles the child's RDMSR or WRMSR of the synthetic MSR `msr` that hv answers in the run
 /// (`synthetic`): one that places a page, or one that the guest only reads (`synthetic_access`).
-/// It keeps `handle_exit`'s frame of the record.
+/// It changes only the record's block: an RDMSR completes with a value in EDX:EAX
+/// (`spec::msr_answered`), and a WRMSR completes or raises #GP(0), as hv-spec's `msr_read`,
+/// `msr_written` and `msr_refused` have them (`switch::synthetic`). It keeps `handle_exit`'s frame
+/// of the record.
 fn synthetic_exit<B: ControlBlock, H: Host<B>>(
     rec: &mut Record<B>,
     host: &mut H,
@@ -3166,6 +3183,15 @@ fn synthetic_exit<B: ControlBlock, H: Host<B>>(
         ),
         steady(*old(rec), *final(rec)),
         !(h is Vmm),
+        *final(rec) == (Record { block: final(rec).block, ..*old(rec) }),
+        if !write {
+            h == Handled::Done && exists|v: u64, mid: B|
+                spec::msr_answered(old(rec).block, mid, final(rec).block, v, len)
+        } else if h == Handled::Done {
+            final(rec).block.guest() == completed(old(rec).block.guest(), len)
+        } else {
+            h == (Handled::Raise { vector: 13, error_code: Some(0) }) && *final(rec) == *old(rec)
+        },
 {
     // The VP's index comes from `bus` in `synthetic_access`, which keeps the bus's invariant out of
     // this query.
