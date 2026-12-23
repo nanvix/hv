@@ -6,8 +6,9 @@
 use vstd::prelude::*;
 
 use super::spec::{
-    ext_topology_count, ext1_edx_hidden, leaf1_ecx_hidden, leaf7_1_edx_hidden, leaf7_ebx_hidden,
-    leaf7_ecx_hidden, leaf7_edx_hidden, topology_count, view, xss_visible, zeroed,
+    at_most, ext_topology_count, ext1_edx_hidden, leaf1_ecx_hidden, leaf7_1_edx_hidden,
+    leaf7_ebx_hidden, leaf7_ecx_hidden, leaf7_edx_hidden, topology_count, view, xss_visible,
+    zeroed,
 };
 use super::*;
 
@@ -183,7 +184,8 @@ pub proof fn lemma_hidden(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Co
 
 /// The root sees no feature that the CPU lacks, except IA32_ARCH_CAPABILITIES, which hv
 /// emulates, and OSXSAVE and OSPKE, which mirror the root's CR4: in the leaves that hv changes,
-/// besides the topology counts, every bit the view sets, the CPU sets too.
+/// besides the counts of the topology leaves and of leaf 0AH (`lemma_counters`), every bit the view
+/// sets, the CPU sets too.
 pub proof fn lemma_no_new_features(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Config)
     ensures
         ({
@@ -226,6 +228,32 @@ pub proof fn lemma_no_new_features(leaf: u32, subleaf: u32, native: Regs, cr4: u
     lemma_within_self(n.ebx);
     lemma_within_self(n.ecx);
     lemma_within_self(n.edx);
+}
+
+/// Performance monitoring: of leaf 0AH, the root sees the CPU's version, its counts of general and
+/// of fixed counters, and its bitmap of fixed counters, each cut to what the root's MSR policy
+/// serves, and the rest as the CPU has it: the counters' widths, the events, and whether AnyThread
+/// is deprecated.
+pub proof fn lemma_counters(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Config)
+    requires
+        leaf == 0xa,
+    ensures
+        ({
+            let r = view(leaf, subleaf, native, cr4, c);
+            let n = native;
+            &&& r.eax & 0xff == at_most(n.eax & 0xff, PMU_VERSION)
+            &&& (r.eax >> 8) & 0xff == at_most((n.eax >> 8) & 0xff, PMU_GENERAL)
+            &&& r.eax >> 16 == n.eax >> 16 && r.ebx == n.ebx
+            &&& r.ecx & !PMU_FIXED_MASK == 0 && r.ecx & !n.ecx == 0
+            &&& r.edx & 0x1f == at_most(n.edx & 0x1f, PMU_FIXED)
+            &&& r.edx >> 5 == n.edx >> 5
+        }),
+{
+    let n = native;
+    let general = at_most((n.eax >> 8) & 0xff, PMU_GENERAL);
+    lemma_low_bytes(n.eax, general, at_most(n.eax & 0xff, PMU_VERSION));
+    lemma_low_bits(n.edx, at_most(n.edx & 0x1f, PMU_FIXED));
+    lemma_keep(n.ecx, PMU_FIXED_MASK);
 }
 
 /// AMD's leaves: the root sees none of the bits that `spec::view` hides there, and no bit that
@@ -379,6 +407,30 @@ proof fn lemma_within_self(x: u32)
     ensures
         x & !x == 0,
         0u32 & !x == 0,
+{
+}
+
+/// Replacing the low two bytes of `x` with `high` and `low` keeps its high 16 bits.
+#[verifier::bit_vector]
+proof fn lemma_low_bytes(x: u32, high: u32, low: u32)
+    requires
+        high <= 0xff,
+        low <= 0xff,
+    ensures
+        ((x & 0xffff_0000) | (high << 8) | low) & 0xff == low,
+        (((x & 0xffff_0000) | (high << 8) | low) >> 8) & 0xff == high,
+        ((x & 0xffff_0000) | (high << 8) | low) >> 16 == x >> 16,
+{
+}
+
+/// Replacing the low five bits of `x` with `low` keeps the others.
+#[verifier::bit_vector]
+proof fn lemma_low_bits(x: u32, low: u32)
+    requires
+        low <= 0x1f,
+    ensures
+        ((x & !0x1f) | low) & 0x1f == low,
+        ((x & !0x1f) | low) >> 5 == x >> 5,
 {
 }
 

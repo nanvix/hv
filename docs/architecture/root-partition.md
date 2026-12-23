@@ -222,6 +222,14 @@ sequenceDiagram
     fields, and only their dedicated leaves read as zero (DCA's 09H, RDT's 0FH and 10H, the architectural LBRs' 1CH,
     and HRESET's 20H, as do SGX's 12H, Processor Trace's 14H, and PCONFIG's 1BH): the leaves they share with other
     features keep the rest of their enumeration;
+  - performance monitoring past what the root's MSR policy serves (#2893). Leaf 0AH shows at most version 5, 8 general
+    counters, and fixed counters 0 to 3, and a processor with less keeps its own. The counters that it lists keep
+    working through their old MSRs on later versions too. Leaf 23H reads as zero, and CPUID.(EAX=07H,ECX=1):EAX[8],
+    which enumerates it, as clear: that leaf lists the counters past those, and tells software that counters also
+    have MSRs from 1900H on, which hv denies. Some of these turn on architectural PEBS, whose records go to a
+    physical address. On the hybrid processors from Meteor Lake on, which hv doesn't start on yet, leaf 23H alone
+    lists the performance cores' fourth fixed counter, which hv serves, so the change that adds them should filter
+    the leaf instead of hiding it;
   - MSRLIST and the immediate forms of RDMSR and WRMSR, whose exits hv doesn't model;
   - AMD's (M8):
     - SVM and SKINIT, as VMX and SMX, with SVM's leaf 8000_000AH;
@@ -239,7 +247,10 @@ sequenceDiagram
       interruptible WBINVD, and Upper Address Ignore, in both its versions.
 
     Intel's processors leave all of these bits clear, and lack these leaves, so the view hides them whatever the
-    vendor. Two AMD features stay visible, though hv denies the root their controls (#2848). Core Performance Boost
+    vendor. So it is with the limits on performance monitoring: AMD's processors reserve leaf 0AH and that bit of
+    leaf 07H, and have no leaf 23H.
+
+    Two AMD features stay visible, though hv denies the root their controls (#2848). Core Performance Boost
     is one: Linux's `amd-pstate` turns boost on and off through CPPC, which hv allows, but only where the CPU lists
     the feature. An `HWCR` bit turns it off too, but hv drops `HWCR`'s writes. So `acpi-cpufreq`, which has only
     that bit, changes nothing: its `boost` file reads 0 after a write of 0, while the CPU still boosts. The other is
@@ -264,6 +275,11 @@ sequenceDiagram
   architectural LBRs, and HDC, whose MSRs the MSR policy denies; and any later one, such as APX, whose feature bit
   is hidden too.
 - `IA32_ARCH_CAPABILITIES` is always enumerated, because hv emulates its reads to report the x2APIC as locked.
+- What the root reads from the capability MSRs leaves out the bits that enumerate MSRs that hv denies it: in
+  `IA32_ARCH_CAPABILITIES`, the microcode controls' (bits 9 and 16), the package controls' (10 and 11), and the
+  overclocking status's (23); and in `IA32_CORE_CAPABILITIES`, those of Remote Action Requests (1) and of the
+  integrity capabilities, with in-field scan (2). Intel's white paper 341431 defines bit 1, which the SDM leaves
+  reserved, and its MSRs hold physical addresses that the processor reads and writes.
 - The bits that reflect CR4 (OSXSAVE, OSPKE) follow the root's own CR4.
 - The topology leaves (0BH and 1FH, and AMD's 8000_0026H) count only the root's logical processors, so the parked
   SMT siblings don't appear, but they keep the APIC-ID layout, since physical APIC IDs are exposed as-is.
