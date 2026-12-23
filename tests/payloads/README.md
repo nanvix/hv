@@ -85,9 +85,12 @@ while the VP has interrupts off stays in hv while CR8 is above its class or at i
 interrupts are on, and goes in once the VP's own MOV takes CR8 below it. The BSP then runs the
 sequence in which a VMM could take the interrupt for delivered too early: an exit with interrupts
 on and CR8 at the class, and then an `STI; HLT` with CR8 below it, after which the VP's next
-dispatch must inject it. Last, at CR8 15, an NMI, the VMM's interrupt window, and the pending
+dispatch must inject it. At CR8 15, an NMI, the VMM's interrupt window, and the pending
 interruption go ahead of the interrupt that hv holds back, and it goes in once the BSP lowers CR8
-with SetVpRegisters.
+with SetVpRegisters. Last, the BSP reads what hv holds in the two registers of docs/abi.md, "The
+held events (stage A)". With zeros written there, as a VMM's INIT does, the VP takes none of it once
+it turns interrupts on; and an NMI and two interrupts that the BSP reads, drops, and writes back all
+go in.
 The `stage_b` case runs a stage B child, whose VPs' APICs hv keeps, and skips, saying so, where
 hv's discovery leaf 4000_0002h doesn't report stage B. Its two VPs run code that the case
 assembles and copies into the child: VP 0 in 64-bit mode, and VP 1 in real mode from the SIPI
@@ -109,6 +112,9 @@ while VP 1 counts, another once VP 1 halted, two in a row while it counts, and o
 had it wait for a SIPI. An INIT that finds VP 1 counting must end that run, after the same control.
 Each time, VP 1's next dispatch leaves INIT's values in its registers and its `APIC` state, and
 returns HALTED, and VP 0's SIPI then starts VP 1 on the AP, at the page that it names.
+Then the case saves and restores an active VP 1 while an INIT and a SIPI wait for its next dispatch:
+it reads both from their register (#2806), clears them with a write of VP 1's activity, writes the
+register back, and VP 1 must start at the SIPI's page. A SIPI alone must start nothing there.
 At the end, the BSP sends that AP three events of the root's own while VP 1 counts on it, which hv
 owes the AP's root vCPU: an NMI, which must end the run and which the AP takes once; a SIPI, which
 must end the run too, and which the AP ignores, since it waits for none; and an INIT, which must stop

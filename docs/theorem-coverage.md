@@ -976,7 +976,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     case checks that hv takes it, where hv runs stage B partitions.
   - In a stage B partition, the model's SetVpState drops a VP's latched INIT and SIPI when it writes the VP's internal
     activity state, even to its current activity, or its `APIC` state, and keeps them through every other write,
-    `ApicBase`'s included (`hypercall::vp::unlatched`, `lemma_set_state_latches`, #2042). hv-partition refines the
+    `ApicBase`'s included (`abi::latched::write`, `lemma_set_state_latches`, #2042). The register calls read and write
+    them as hv-abi's `LATCHED_INIT_SIPI` (#2806): once a VMM saved it, and wrote it back after the VP's other state, the
+    VP's next dispatch starts it as before (`abi::latched::proofs::lemma_restored`). hv-partition refines the
     call in stage A, where nothing latches, and a stage B VP's SetVpRegisters, XSAVE state, and `APIC` state (#2159).
     hv's VP port drops the latches that a VP's APIC side keeps, once INIT and SIPI latch there (#2046), in those same
     writes: the internal activity state's (`Vps::set_apic`) and the `APIC` state's (`Vps::set_apic_state`).

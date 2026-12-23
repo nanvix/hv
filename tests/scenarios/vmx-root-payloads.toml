@@ -15,11 +15,12 @@
 # markers too: a VP's write to a page that it may only read, and its fetch from a page that it may
 # read and write, but not execute, each reach the VMM as a GPA_INTERCEPT of that access type, as
 # the fetch does under SVM in svm-root-payloads. The held case's two injections that wait for the
-# VP's CR8 are markers as well: right after its MOV lowers CR8, and after an STI; HLT. hv runs
+# VP's CR8 are markers as well: right after its MOV lowers CR8, and after an STI; HLT. So are the
+# checks that the VP takes nothing that the VMM dropped, and everything that it restored. hv runs
 # stage B, so the stage_b case's checks of hv's kicks to a VP that runs on another CPU, which
-# docs/TRUSTED.md's kick rows cite, of INIT and SIPI to one there, and of the root's own events to
-# such a CPU, also while hv kicks it without end, are markers too: neither the case nor those checks
-# may skip.
+# docs/TRUSTED.md's kick rows cite, of INIT and SIPI to one there, of the two once a VMM restored
+# them, and of the root's own events to such a CPU, also while hv kicks it without end, are markers
+# too: neither the case nor those checks may skip.
 timeout-secs = 300
 debug-exit = 0x20
 vmx = true
@@ -57,6 +58,8 @@ com2 = [
     "PASS: world: a VP's fetch from a page that it may read and write, but not execute, exits to the VMM with GPA_INTERCEPT",
     "PASS: held: hv injects the interrupt once the VP's MOV takes CR8 below its class, before the VP's next exit",
     "PASS: held: the VP's next dispatch injects the interrupt, before the instruction after the HLT",
+    "PASS: held: with zeros written to the held events' registers, as a VMM's INIT does, the VP takes neither interrupt once it turns interrupts on",
+    "PASS: held: an NMI and two interrupts that the VMM read, dropped, and wrote back all go in, the NMI first and then the highest vector",
     "PASS: held: WithdrawMemory gives back exactly the pages that the case deposited",
     "PASS: stage_b: a VP's fixed IPI to a VP that runs on another CPU ends that run INTERRUPTED, and a later entry of the receiver delivers it",
     "PASS: stage_b: AssertInterrupt to a VP that runs on another CPU ends that run INTERRUPTED, and a later entry of the VP delivers it",
@@ -68,6 +71,7 @@ com2 = [
     "PASS: stage_b: an INIT to a VP that halted on another CPU: the sender's SIPI starts the VP there, in real mode at the SIPI's page",
     "PASS: stage_b: two INITs in a row to a VP that runs on another CPU: the sender's SIPI starts the VP there, in real mode at the SIPI's page",
     "PASS: stage_b: a second INIT to a VP that waits for a SIPI on another CPU: the sender's SIPI starts the VP there, in real mode at the SIPI's page",
+    "PASS: stage_b: the restored INIT and SIPI start the VP at its next dispatch, in real mode at the SIPI's page",
     "PASS: stage_b: the root's NMI to a CPU that runs a VP ends that run INTERRUPTED, and the CPU takes it once",
     "PASS: stage_b: the root's SIPI to a CPU that runs a VP ends that run INTERRUPTED, and the CPU, which waits for none, dispatches the VP again",
     "PASS: stage_b: the root's INIT to a CPU that runs a VP stops the VP, and the CPU waits for a SIPI",

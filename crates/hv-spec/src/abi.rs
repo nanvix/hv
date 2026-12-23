@@ -37,6 +37,7 @@ pub mod decode;
 pub mod encode;
 pub mod explain;
 pub mod held;
+pub mod latched;
 pub mod pages;
 pub mod registers;
 pub mod xsave;
@@ -588,9 +589,9 @@ pub open spec fn register_value_valid(
 /// EAX, EBX, ECX, and EDX of hv's discovery leaf `leaf` (`exit::discovery`), whatever the subleaf,
 /// on `platform`: the limits leaf reports the partition cap that hv set at boot, the root's
 /// included, and the TSC frequency leaf the frequency that hv calibrated then. The features leaf
-/// reports stage B where hv runs it, and the root may make every call. The fast-path leaf reports
-/// the enlightenments' fast paths that hv has, and an hv that has any reports it as its highest
-/// leaf.
+/// reports the held events' registers (`held`), and stage B with its latches' register (`latched`)
+/// where hv runs it, and the root may make every call. The fast-path leaf reports the
+/// enlightenments' fast paths that hv has, and an hv that has any reports it as its highest leaf.
 pub open spec fn discovery(platform: Platform, leaf: nat) -> (nat, nat, nat, nat) {
     if leaf == discovery::LEAF_VENDOR as nat {
         (
@@ -607,8 +608,8 @@ pub open spec fn discovery(platform: Platform, leaf: nat) -> (nat, nat, nat, nat
         (discovery::VERSION as nat, 0, 0, 0)
     } else if leaf == discovery::LEAF_FEATURES as nat {
         (
-            if platform.apic {
-                discovery::features::APIC.0 as nat
+            discovery::features::HELD_EVENTS.0 as nat + if platform.apic {
+                discovery::features::APIC.0 as nat + discovery::features::LATCHED_INIT_SIPI.0 as nat
             } else {
                 0
             },

@@ -49,8 +49,10 @@ use crate::{
 };
 
 /// The features of hv's that hvdrv serves too, and passes on: stage B, whose halted VPs' threads
-/// sleep in hvdrv.
-const SERVED: Features = Features::APIC;
+/// sleep in hvdrv, and the registers of the held events and of the latched INIT and SIPI, whose
+/// calls it passes through as any other register's.
+const SERVED: Features =
+    Features(Features::APIC.0 | Features::HELD_EVENTS.0 | Features::LATCHED_INIT_SIPI.0);
 
 /// `/dev/hv`, and what its files share.
 #[pin_data(PinnedDrop)]

@@ -74,7 +74,7 @@ use crate::partition::vp::spec::{
 };
 use crate::partition::{Error, Reason};
 use crate::ports::Vps;
-use crate::ports::spec::{apic_name, cpuid_of, msr_set};
+use crate::ports::spec::{cpuid_of, msr_set, stage_name};
 use crate::ports::vps::{CpuidEntry, INTERNAL_ACTIVITY_STATE, MAX_VPS};
 
 verus! {
@@ -632,11 +632,11 @@ pub(super) proof fn lemma_vp_stage_a(pre: State, lin: State, v: VpRef, me: CpuId
     }
 }
 
-/// The registers that the register calls name for VP `v` in `s`: v0's; IA32_APIC_BASE,
-/// `InitialApicId`, and the PIC origin if `v`'s partition is a stage B child, as `apic` says; and
-/// the synthetic MSRs' of `v`'s partition, a child, while hv keeps their page, as `kept` says of the
-/// hypercall page and the reference TSC page. The root is a stage A partition (hv-spec's
-/// `inv_root`), so `apic` says whether `v`'s partition is a stage B one.
+/// The registers that the register calls name for VP `v` in `s`: v0's; those that only the VPs of
+/// `v`'s stage have (`ports::spec::stage_name`), stage B if `v`'s partition is a stage B child, as
+/// `apic` says; and the synthetic MSRs' of `v`'s partition, a child, while hv keeps their page, as
+/// `kept` says of the hypercall page and the reference TSC page. The root is a stage A partition
+/// (hv-spec's `inv_root`), so `apic` says whether `v`'s partition is a stage B one.
 pub(super) proof fn lemma_vp_registers_named(s: State, v: VpRef, kept: (bool, bool), apic: bool)
     requires
         inv(s),
@@ -648,7 +648,7 @@ pub(super) proof fn lemma_vp_registers_named(s: State, v: VpRef, kept: (bool, bo
     ensures
         apic == apic_partition(s, v),
         forall|n: nat| #[trigger]
-            vp_register(s, v, n) == (known_register(n) || (apic && apic_name(n)) || page_named(
+            vp_register(s, v, n) == (known_register(n) || stage_name(apic, n) || page_named(
                 kept,
                 n,
             )),

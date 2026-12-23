@@ -160,6 +160,8 @@ pub const HELD_EVENTS0: RegisterName = RegisterName(0x8001_0004);
 
 pub const HELD_EVENTS1: RegisterName = RegisterName(0x8001_0005);
 
+pub const LATCHED_INIT_SIPI: RegisterName = RegisterName(0x8001_0006);
+
 } // verus!
 
 const _: () = {
@@ -239,4 +241,5 @@ const _: () = {
     assert!(PENDING_INTERRUPTION_ORIGIN.0 == RegisterName::PENDING_INTERRUPTION_ORIGIN.0);
     assert!(HELD_EVENTS0.0 == RegisterName::HELD_EVENTS0.0);
     assert!(HELD_EVENTS1.0 == RegisterName::HELD_EVENTS1.0);
+    assert!(LATCHED_INIT_SIPI.0 == RegisterName::LATCHED_INIT_SIPI.0);
 };
