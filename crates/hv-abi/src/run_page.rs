@@ -29,7 +29,9 @@ pub struct ControlPage {
     /// type, and vector set, for an external interrupt with a vector from 16 to 255 or an NMI
     /// (vector 2). Any other value fails `DISPATCH_VP` with `INVALID_PARAMETER`. hv takes it when
     /// the dispatch starts, as `ASSERT_INTERRUPT` would, and zeroes the field when the dispatch
-    /// ends. In a stage B partition, an NMI becomes the VP's pending NMI in the same way, but the
+    /// ends. So in a stage A partition, the external interrupt waits for CR8 as a fixed one does,
+    /// even if it's the PIC's, which the VMM then delivers another way (docs/abi.md, "The run
+    /// page"). In a stage B partition, an NMI becomes the VP's pending NMI in the same way, but the
     /// external interrupt is the PIC's: hv injects it outside the local APIC's IRR and ISR, only
     /// while the APIC accepts the PIC's interrupts, and takes it only once it has injected it.
     /// Then it zeroes the field when the dispatch ends; until then, the field stays as it is.
@@ -47,9 +49,10 @@ pub struct ControlPage {
     /// The priority class of the interrupt that the VMM waits to inject: its vector's high 4 bits,
     /// as the TLFS deliverability notifications' `InterruptPriority`. The VP can take it once
     /// RFLAGS.IF is set, no interrupt shadow or pending event blocks it, and CR8 is below the
-    /// class; class 0, as for ExtINT, skips the CR8 check. Values above 15 fail `DISPATCH_VP` with
-    /// `INVALID_PARAMETER`, and so does any value but 0 in a stage B partition, whose window waits
-    /// only for the PIC's interrupt, which the TPR doesn't hold back.
+    /// class; class 0, as for ExtINT, skips the CR8 check. An interrupt that hv holds back for CR8
+    /// doesn't block it. Values above 15 fail `DISPATCH_VP` with `INVALID_PARAMETER`, and so does
+    /// any value but 0 in a stage B partition, whose window waits only for the PIC's interrupt,
+    /// which the TPR doesn't hold back.
     pub interrupt_priority: u8,
     /// Zero; hv doesn't read it.
     pub reserved0: [u8; 4],

@@ -113,7 +113,8 @@ The backend's `stage=b` asks for stage B, where hv keeps the guest's local APICs
 VMM's, which is the default until #2052. Where hv doesn't offer stage B, the guest runs stage A all the same: the
 line "the partition runs in <stage>", which OpenVMM writes to the partition's journal once it has created the
 partition, says which stage it runs in, and why it's stage A where it is
-([OpenVMM on hv](architecture/openvmm.md#interrupts)).
+([OpenVMM on hv](architecture/openvmm.md#interrupts)). A snapshot of a guest restores only in the stage that saved
+it: in the other one, OpenVMM refuses it, with an error that names the option to pass.
 The root runs no other backend, so a manifest that names another is invalid.
 
 The partition's service ends with the guest. OpenVMM exits with status 0 when the guest powers off, so the service
@@ -143,8 +144,8 @@ starts, its VP threads among them: a core's threads then run one partition's VMM
 time, apart from the gaps that the [threat model](threat-model.md#residual-risks-and-known-limitations) lists, such as
 the time until the other threads take that interrupt and the root's kernel contexts. That isolation rests on the
 root's kernel, which has `CONFIG_SCHED_CORE` (kernel-hv pins it), and on [hvdrv](hvdrv.md#the-devhv-interface), which
-runs a partition's VPs only under a cookie that no other partition has. hvctl's VMMs have such a cookie, since only a
-VMM's own threads, and the processes that it starts, inherit it.
+runs a partition's VPs only under a cookie that no other partition has, and none where Linux doesn't pair a core's
+threads. hvctl's VMMs have such a cookie, since only a VMM's own threads, and the processes that it starts, inherit it.
 
 A VMM that starts any other way, such as `hv-testvmm` run by hand in [perf](perf.md)'s benchmarks, keeps its
 launcher's cookie, which is none unless the launcher took one. While any core has two threads online, hvdrv then

@@ -73,9 +73,16 @@ test-takeover = []
 test-queue-stays-on = ["test-takeover"]
 test-hvctl = []
 
-# `cargo xtask build` builds this package for this target only.
+# `cargo xtask build` builds this package for this target only. `cargo xtask lint` lints it once more
+# with each of these sets, which cover every test hook: test-root and test-shootdown on their own,
+# since each leaves code of hv's out, which may leave other code unused, and all the others together.
 [package.metadata.hv]
 target = "x86_64-unknown-none"
+lint-features = [
+    "test-root",
+    "test-shootdown",
+    "test-gp,test-db,test-ud,test-pf,test-vmx,test-svm,test-child,test-crash,test-hang,test-mce,test-dma,test-takeover,test-queue-stays-on,test-hvctl",
+]
 
 [lints]
 workspace = true

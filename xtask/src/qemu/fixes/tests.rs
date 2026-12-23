@@ -61,3 +61,18 @@ fn the_setting_goes_in_each_hv_toml_without_it() {
     assert_eq!(files[2].1, toml.as_bytes());
     assert!(!allow(&mut files).unwrap(), "each sets it already");
 }
+
+#[test]
+fn the_setting_fits_every_hv_toml_that_hvloader_takes() {
+    let default = "[hv]\nimage = '\\hv.elf'\nunsafe_missing_microcode = false # the default\n";
+    let header = "\u{feff}[ hv ] # hv's\nimage = '\\hv.elf'\n";
+    for hv in [default, header] {
+        let toml = format!("{hv}[root]\nkernel = '\\vmlinuz'\n");
+        let mut set = config::parse(&toml).unwrap();
+        assert!(!set.hv.unsafe_missing_microcode);
+        set.hv.unsafe_missing_microcode = true;
+        let mut files = [("EFI/hv/hv.toml".to_owned(), toml.into_bytes())];
+        assert!(allow(&mut files).unwrap());
+        assert_eq!(config::parse(str::from_utf8(&files[0].1).unwrap()), Ok(set));
+    }
+}

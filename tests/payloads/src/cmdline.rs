@@ -8,8 +8,8 @@
 //! - `console=ttyS<n>`, as Linux spells it (COM1 to COM4, optionally followed by `,` and the UART
 //!   settings): the console. The default is `ttyS1`, COM2.
 //! - `chain`: booted through PVH, boot the PVH loader's first module, the payload's own flat
-//!   image, through the Linux boot protocol, as hv's root loader would (`chain`), instead of
-//!   running the cases. The payload that boots ignores `chain`.
+//!   image, through the Linux boot protocol, as hv's root loader would but off the image's
+//!   alignment (`chain`), instead of running the cases. The payload that boots ignores `chain`.
 //! - `nested`: with `env=hv`, hv runs under another hypervisor that forces MWAIT and MONITOR exits,
 //!   as QEMU's WHPX does, so hv hides MONITOR and MWAIT from the root. `nested=kvm` instead: hv
 //!   runs under KVM, which forces neither, so hv leaves their leaf to the root. The cpuid case

@@ -1569,7 +1569,11 @@ pub open spec fn halted_return(root: Regs, len: nat) -> Regs {
 /// from whatever source, as an IRR bit, the pending NMI, or the run page's PIC vector stands for
 /// them all, and the other events stay pending (`untaken`). In stage B, the vLAPIC must let the
 /// event through (`delivers`), and the injection of its vector moves that vector into its ISR
-/// (`taken_regs`). A halted VP wakes: it's active once it takes the event.
+/// (`taken_regs`). In stage A, a child's fixed interrupt must be above the VP's CR8 (`above_cr8`).
+/// `first` doesn't ask that of the events that outrank `e`: all but the PIC's, which hv leaves no
+/// stage A child, are above CR8 whenever `e` is (`proofs::lemma_outranks_above_cr8`), so one that
+/// CR8 holds back never holds back one that it doesn't. A halted VP wakes: it's active once it
+/// takes the event.
 pub open spec fn inject(pre: State, post: State, cpu: CpuId, e: Event) -> bool {
     let v = pre.running(cpu);
     let apic = pre.partitions[v.partition].apic;
@@ -1577,6 +1581,7 @@ pub open spec fn inject(pre: State, post: State, cpu: CpuId, e: Event) -> bool {
     &&& pre.vp(v).events.contains(e)
     &&& can_take(pre.vp(v).regs, pre.vp(v).activity, e)
     &&& delivers(apic, pre.vp(v), e)
+    &&& v.partition != ROOT && !apic ==> above_cr8(pre.vp(v).regs, e)
     &&& first(apic, pre.vp(v), e)
     &&& post == pre.with_vp(
         v,
@@ -1593,8 +1598,8 @@ pub open spec fn inject(pre: State, post: State, cpu: CpuId, e: Event) -> bool {
 /// partition whose APICs hv keeps if `apic` (stage B, docs/abi.md): the PIC's interrupt only while
 /// the vLAPIC accepts the PIC's interrupts (`accepts_pic`), and the vLAPIC's own interrupt only as
 /// the vector that it dispatches, its highest pending one above its processor priority (hv-hwspec's
-/// `lapic::pending`). NMIs, and every event in stage A, where the VMM keeps the APIC, wait only for
-/// the VP (`can_take`).
+/// `lapic::pending`). An NMI waits only for the VP (`can_take`), and so does every event in stage A,
+/// where the VMM keeps the APIC, but for a child's CR8 (`above_cr8`).
 pub open spec fn delivers(apic: bool, vp: Vp, e: Event) -> bool {
     if !apic || e.vector == NMI_VECTOR {
         true
@@ -1605,6 +1610,22 @@ pub open spec fn delivers(apic: bool, vp: Vp, e: Event) -> bool {
             e.vector as u8,
         )
     }
+}
+
+/// CR8 of a VP with registers `regs`: its task-priority class.
+pub open spec fn cr8(regs: Regs) -> int {
+    reg_value(regs, reg(register_name::CR8))
+}
+
+/// CR8 lets a VP with registers `regs` take event `e`, as the processor's APIC decides for its own
+/// interrupts (SDM Vol. 3A §13.8.3.1): a fixed interrupt while CR8 is below its vector's class, the
+/// vector's bits 7:4, and an NMI always. hv decides so for a child in stage A, whose VMM keeps the
+/// APIC while hv holds the events that wait for the VP (`inject`). In stage B the vLAPIC decides
+/// (`delivers`), and the root's interrupts are those that its physical APIC let through. It's
+/// opaque, since only the proofs about hv's plan of an entry read it.
+#[verifier::opaque]
+pub open spec fn above_cr8(regs: Regs, e: Event) -> bool {
+    e.vector == NMI_VECTOR || cr8(regs) < e.vector / 16
 }
 
 /// The vLAPIC of VP `vp` accepts the PIC's interrupts: LINT0's LVT entry passes an ExtINT, or the

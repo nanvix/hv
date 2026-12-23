@@ -85,12 +85,13 @@ flowchart LR
   it, whatever its address ([boot](architecture/boot.md#amd-vi-first)). VT-d needs no such assumption: in legacy
   mode, as hv runs its units, a unit blocks every request that carries a PASID TLP prefix, whatever its address
   (VT-d Table 30's RTA.2), and `hv-hwspec`'s `vtd` model says so ([boot](architecture/boot.md#vt-d-first)).
-- Where a CPU doesn't say whether it has a fix against a speculation vulnerability, its microcode is current. Some of
-  hv's speculation mitigations need what only microcode gives, such as IBPB and a VERW that clears the CPU's buffers.
-  hv refuses to start on a CPU that's known to lack one that it needs (owner decision, 2026-12-22), unless `hv.toml`
-  sets `unsafe_missing_microcode`, which is for test setups whose outer hypervisor hides the fixes. It starts, and
-  only warns, where the CPU doesn't say, as for TSA on AMD's family 19h and for RFDS on some of Intel's CPUs, and below
-  v0's floor for AMD's CPUs, where it runs the root but no children
+- The microcode is current. hv loads none, and drops the root's loads, so every fix that only microcode brings has to
+  come from the firmware. hv doesn't check for all of them: not for Intel's against Gather Data Sampling
+  (CVE-2022-40982), for example. It checks for those that its own speculation mitigations need, such as IBPB and a VERW
+  that clears the CPU's buffers, and refuses to start on a CPU that's known to lack one (owner decision, 2026-12-22),
+  unless `hv.toml` sets `unsafe_missing_microcode`, which is for test setups whose outer hypervisor hides the fixes. It
+  starts, and only warns, where the CPU doesn't say, as for TSA on AMD's family 19h and for RFDS on some of Intel's
+  CPUs, and below v0's floor for AMD's CPUs, where it runs the root but no children
   ([speculation mitigations](architecture/partitions-and-world-switch.md#speculation-mitigations)).
 - On the host bridges that hv accepts, the locks that it checks at boot cover every chipset and firmware register
   that could remap memory or move the IOMMU's registers, as the host bridge's datasheet says: its lock bits, and
