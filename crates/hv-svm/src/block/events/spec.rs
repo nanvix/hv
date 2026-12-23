@@ -11,7 +11,7 @@ use hv_hwspec::svm::event::{
 };
 use hv_hwspec::svm::exit::VMEXIT_VINTR;
 use hv_virt::event::Injection;
-use hv_virt::event::spec::{debug_pending, enabled_breakpoints};
+use hv_virt::event::spec::{debug_pending, enabled_breakpoints, encoded};
 use hv_virt::exit::Exit;
 use hv_virt::guest::Reg;
 use hv_virt::guest::spec::Guest;
@@ -152,6 +152,20 @@ pub open spec fn exit_interrupted(
         g.injection
     } else {
         interrupted(info, insn)
+    }
+}
+
+/// The IDT-vectoring information and error code, in VMX's format, of the delivery that the exit of
+/// guest `g` cut short, entering at `entry_rip` and exiting at `rip` with EXITINTINFO `info`
+/// (`exit_interrupted`): the injection's own (hv-virt's `event::spec::encoded`) if `untaken`,
+/// which EXITINTINFO then reports, and otherwise EXITINTINFO's VMX form (`idt_vectoring`) with its
+/// error code. hv-spec's report of the exit holds them (`exit::spec::report`), and they give the
+/// event (`proofs::lemma_exit_vectoring`).
+pub open spec fn exit_vectoring(g: Guest, entry_rip: u64, rip: u64, info: u64) -> (u32, u32) {
+    if untaken(g, entry_rip, rip, info) {
+        encoded(g.injection)
+    } else {
+        (idt_vectoring(info), event_error_code(info) as u32)
     }
 }
 
