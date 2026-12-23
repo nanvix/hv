@@ -23,11 +23,12 @@
 //! them in its own order: RDMSR writes RAX and RDX before it completes, but a MOV to CR0
 //! (`child::write_cr0`) completes first and then writes CR0 and IA32_EFER. `completed` reads
 //! EFER.LMA to advance RIP, so that proof applies `lemma_completed` to the record before those
-//! writes. Nor does the record satisfy `cut_held` when the handler completes: `child::handle_exit`
-//! sets the delivery to redo (`child::keep`) only after the handler returns. Completion leaves the
-//! delivery to redo, and setting it changes no other part of the record, so the proof applies
-//! `lemma_completed` to the records on both sides of completion with the kept delivery in place,
-//! which `switch::exited::lemma_held_saved` shows satisfies `cut_held`.
+//! writes. Nor need the record satisfy `cut_held` when the handler completes: `child::handle_exit`
+//! sets the delivery to redo (`child::keep`) only after the handler returns, and
+//! `child::finish_exit` then sets its PIC mark (`redo_pic`). Completion changes only the block, and
+//! `completes` fixes every other field of the record, so the proof applies `lemma_completed` to the
+//! records on both sides of completion with the final delivery to redo and PIC mark in place,
+//! which `switch::exited::lemma_held_saved` shows satisfy `cut_held`.
 
 use vstd::arithmetic::power2::{lemma2_to64, pow2};
 use vstd::prelude::*;
