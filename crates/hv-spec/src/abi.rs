@@ -609,7 +609,8 @@ pub open spec fn discovery(platform: Platform, leaf: nat) -> (nat, nat, nat, nat
     } else if leaf == discovery::LEAF_FEATURES as nat {
         (
             discovery::features::HELD_EVENTS.0 as nat + if platform.apic {
-                discovery::features::APIC.0 as nat + discovery::features::LATCHED_INIT_SIPI.0 as nat
+                discovery::features::APIC.0 as nat + discovery::features::APIC_FREQUENCY.0 as nat
+                    + discovery::features::LATCHED_INIT_SIPI.0 as nat
             } else {
                 0
             },

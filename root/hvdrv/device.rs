@@ -49,10 +49,15 @@ use crate::{
 };
 
 /// The features of hv's that hvdrv serves too, and passes on: stage B, whose halted VPs' threads
-/// sleep in hvdrv, and the registers of the held events and of the latched INIT and SIPI, whose
+/// sleep in hvdrv, the frequency of its APIC timers' other modes, whose ends hvdrv's timer waits for
+/// as for a deadline, and the registers of the held events and of the latched INIT and SIPI, whose
 /// calls it passes through as any other register's.
-const SERVED: Features =
-    Features(Features::APIC.0 | Features::HELD_EVENTS.0 | Features::LATCHED_INIT_SIPI.0);
+const SERVED: Features = Features(
+    Features::APIC.0
+        | Features::HELD_EVENTS.0
+        | Features::APIC_FREQUENCY.0
+        | Features::LATCHED_INIT_SIPI.0,
+);
 
 /// `/dev/hv`, and what its files share.
 #[pin_data(PinnedDrop)]
@@ -199,13 +204,13 @@ impl MiscDevice for HvFile {
 
 impl HvFile {
     /// hv's features that hvdrv serves too. Stage B's timer needs the TSC's frequency, which hv's
-    /// discovery leaves report, in kHz at least, and only a stage B VP has the register of the
-    /// latched INIT and SIPI.
+    /// discovery leaves report, in kHz at least, and only stage B has a frequency for that timer and
+    /// the register of the latched INIT and SIPI.
     fn features(&self) -> Features {
         let hv = &self.device.hv;
         let mut served = SERVED.0;
         if hv.tsc_frequency < 1000 {
-            served &= !(Features::APIC.0 | Features::LATCHED_INIT_SIPI.0);
+            served &= Features::HELD_EVENTS.0;
         }
         Features(hv.features.0 & served)
     }

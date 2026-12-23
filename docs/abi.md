@@ -43,7 +43,7 @@ zero.
 |---|---|
 | `4000_0000h` | EAX: the highest leaf, `4000_0005h`. EBX, ECX, EDX: the signature `"Nanvix hv"`, padded with NULs |
 | `4000_0001h` | EAX: the ABI version, 0 |
-| `4000_0002h` | EAX: features, `0Bh`. Bit 0: hv's own APIC for children ([stage B](#stage-b-hvs-apic-for-children)). Bit 1: the registers of [the events that hv holds](#registers) for a stage A VP. Bit 3: the register of a stage B VP's latched INIT and SIPI ([stage B](#stage-b-hvs-apic-for-children)) |
+| `4000_0002h` | EAX: features, `0Fh`. Bit 0: hv's own APIC for children ([stage B](#stage-b-hvs-apic-for-children)). Bit 1: the registers of [the events that hv holds](#registers) for a stage A VP. Bit 2: that APIC's timer has its one-shot and periodic modes, at the partition's `APIC_FREQUENCY`. Bit 3: the register of a stage B VP's latched INIT and SIPI ([stage B](#stage-b-hvs-apic-for-children)) |
 | `4000_0003h` | EAX: the call classes this partition may use, bit `n` for class `n`: `3Fh` for the root |
 | `4000_0004h` | EAX: the most VPs a partition can have (256 in v0). EBX: the width of a child's guest-physical addresses, in bits (48 in v0). ECX: the most partitions hv hosts, the root's included (256 unless `hv.toml` sets it, or 1 where children can't run on the platform), so at most ECX − 1 children |
 | `4000_0005h` | EAX, EBX: the low and high halves of the TSC frequency, in Hz |
@@ -617,7 +617,7 @@ no kick call.
     sets it during setup, before it creates the partition's first VP; afterwards, `SetPartitionProperty` fails with
     `OBJECT_IN_USE`. Once `FinalizePartition` has ended setup, it fails with `INVALID_PARTITION_STATE` instead, as for
     every property. It fails with `PROPERTY_VALUE_OUT_OF_RANGE` for a value that isn't below the TSC's frequency, and
-    with `FEATURE_UNAVAILABLE` outside stage B.
+    with `FEATURE_UNAVAILABLE` outside stage B. Leaf `4000_0002h`'s EAX bit 2 is set when hv has the property.
   - **0, the default, is a clock that stands still:** the initial count and the divide configuration read as last
     written, the current count stays where the initial count put it, and the timer raises no interrupt.
   - **The clock follows the root's TSC,** so a new TSC offset doesn't move the end of a count.

@@ -72,6 +72,10 @@ impl Features {
     /// `RegisterName::HELD_EVENTS1` (docs/abi.md, "Registers"). An hv without them fails every
     /// register call that names one with `UNKNOWN_REGISTER_NAME`.
     pub const HELD_EVENTS: Self = Self(1 << 1);
+    /// The one-shot and periodic modes of the timer of hv's own local APIC, at the partition's
+    /// `Property::APIC_FREQUENCY` (docs/abi.md, "Stage B"). An hv without them fails the property's
+    /// calls with `UNKNOWN_PROPERTY`.
+    pub const APIC_FREQUENCY: Self = Self(1 << 2);
     /// The register of a stage B VP's latched INIT and SIPI, `RegisterName::LATCHED_INIT_SIPI`
     /// (docs/abi.md, "Stage B"). An hv without it fails every register call that names it with
     /// `UNKNOWN_REGISTER_NAME`.
