@@ -13,6 +13,7 @@ use std::arch::x86_64::{__cpuid, CpuidResult};
 
 use anyhow::{Context, Result, anyhow};
 use hvloader_core::config;
+use hvloader_core::toml::{Line, parse_line};
 
 use super::Accel;
 
@@ -24,6 +25,9 @@ const IBRS_IBPB: u32 = 1 << 26;
 
 /// CPUID.80000008H:EBX's IBPB, by which hv finds it on AMD's.
 const AMD_IBPB: u32 = 1 << 12;
+
+/// The setting's key, in hv.toml's table `[hv]`.
+const KEY: &str = "unsafe_missing_microcode";
 
 /// Why the CPU that a run under `accel` gives hv hides the fixes, if it does.
 pub fn hidden(accel: Accel) -> Option<&'static str> {
@@ -52,8 +56,14 @@ fn hidden_by(accel: Accel, cpuid: impl Fn(u32) -> CpuidResult) -> Option<&'stati
     }
 }
 
+/// A line of an hv.toml, as hvloader reads it: a byte-order mark may come before the first.
+fn read(line: &str) -> Result<Line<'_>, &'static str> {
+    parse_line(line.strip_prefix('\u{feff}').unwrap_or(line))
+}
+
 /// Sets `unsafe_missing_microcode` in each hv.toml among `files`, an ESP's, that doesn't set it.
-/// Returns whether there was one.
+/// Returns whether there was one. A line that says `false`, as the default does, makes way for it,
+/// since hvloader refuses a key that's there twice.
 pub fn allow(files: &mut [(String, Vec<u8>)]) -> Result<bool> {
     let mut any = false;
     for (path, data) in files {
@@ -66,10 +76,12 @@ pub fn allow(files: &mut [(String, Vec<u8>)]) -> Result<bool> {
             continue;
         }
         let mut lines: Vec<&str> = text.lines().collect();
+        lines.retain(|line| !matches!(read(line), Ok(Line::Pair(KEY, _))));
         let table = (lines.iter())
-            .position(|line| line.trim() == "[hv]")
-            .with_context(|| format!("{path} has no line [hv]"))?;
-        lines.insert(table + 1, "unsafe_missing_microcode = true");
+            .position(|line| read(line) == Ok(Line::Table("hv")))
+            .with_context(|| format!("{path} has no table [hv]"))?;
+        let set = format!("{KEY} = true");
+        lines.insert(table + 1, &set);
         *data = (lines.join("\n") + "\n").into_bytes();
         any = true;
     }

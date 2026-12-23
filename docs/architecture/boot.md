@@ -51,10 +51,10 @@ sequenceDiagram
     B->>IO: root identity domain on every DRHD (or take over firmware's VT-d)
     Note over B,IO: from here on, hv's memory is DMA-protected
     Note over B: the root's backend, by the CPU's vendor (VMX on Intel's, SVM on AMD's)<br/>the root's EPT, or its NPT under SVM<br/>the root kernel's boot setup, on the entry identity map
-    Note over B: own page tables
+    Note over B: own page tables<br/>x2APIC mode, VMXON or SVM
     B->>A: INIT-SIPI-SIPI through the trampoline, to every thread
     Note over A: per-CPU setup, with machine checks enabled<br/>SMT siblings park in hv for good, unless SMT is on<br/>x2APIC mode and VMXON, or SVM, on the others
-    Note over B: refuse to start if a CPU lacks a fix against speculation<br/>x2APIC mode, VMXON or SVM, finish the root partition
+    Note over B: refuse to start if a CPU lacks a fix against speculation that hv needs<br/>finish the root partition
     B->>A: root partition ready
     Note over A: park in hv as root vCPU i, until its SIPI
     B->>R: enter root vCPU 0 at the Linux 64-bit entry point
@@ -524,8 +524,8 @@ for that first. An SMT sibling that isn't online, with SMT off, parks as it woul
 with SMT on, it runs a root vCPU, so hv refuses to start without it. So every CPU that runs a root vCPU comes online
 and enters its root vCPU's loop (`root::run`), and every other AP parks in hv, where NMI kicks reach those online.
 
-Before any guest runs, hv also refuses to start where an online CPU is known to lack a fix against a speculation
-vulnerability that affects it, such as IBPB, and names what each such CPU lacks (hv-vp's verified `SpecCtrl::refusal`;
+Before any guest runs, hv also refuses to start where an online CPU is known to lack a fix that hv's speculation
+mitigations need there, such as IBPB, and names what each such CPU lacks (hv-vp's verified `SpecCtrl::refusal`;
 [speculation mitigations](partitions-and-world-switch.md#speculation-mitigations)). hv loads no microcode, so on a real
 machine, only newer firmware brings a fix. On a test setup whose outer hypervisor hides the fixes,
 `unsafe_missing_microcode = true` in `hv.toml` lets hv start.

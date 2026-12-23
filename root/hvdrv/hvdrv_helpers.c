@@ -33,6 +33,7 @@ void hvdrv_init_waitqueue_head(struct wait_queue_head *wq_head);
 void hvdrv_init_sleepers(struct wait_queue_head *wq_head);
 bool hvdrv_cpu_online(unsigned int cpu);
 unsigned int hvdrv_core(unsigned int cpu);
+bool hvdrv_sibling(unsigned int cpu, unsigned int other);
 unsigned long hvdrv_core_cookie(void);
 
 unsigned long hvdrv_page_to_pfn(struct page *page)
@@ -123,6 +124,12 @@ bool hvdrv_cpu_online(unsigned int cpu)
 unsigned int hvdrv_core(unsigned int cpu)
 {
 	return cpu_data(cpu).topo.apicid >> topology_get_domain_shift(TOPO_CORE_DOMAIN);
+}
+
+// Whether the CPU's sibling mask, by which the kernel's core scheduling goes, has the other one.
+bool hvdrv_sibling(unsigned int cpu, unsigned int other)
+{
+	return cpumask_test_cpu(other, topology_sibling_cpumask(cpu));
 }
 
 // The calling thread's core-scheduling cookie: 0 if it has none, and always in a kernel without core

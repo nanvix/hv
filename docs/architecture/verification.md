@@ -72,9 +72,9 @@ flowchart LR
   it, and the IOTLBs drain before the call returns. Deleting a partition drops its translations on every CPU, so a
   tag is reused only after every CPU has dropped its entries.
 - **Interrupts.** Pending events carry their source, and routes deliver a device's interrupts only to its own
-  partition's VPs. hv injects an event only once the VP can take it. An event that hv took for an entry, and that an
-  exit's handling displaces before the VP ran any of its handler, pends again at that VP, from a source that the VP
-  may have, in a step of its own before the exit's.
+  partition's VPs. hv injects an event only once the VP can take it, and a stage A child's fixed interrupt only above
+  the VP's CR8. An event that hv took for an entry, and that an exit's handling displaces before the VP ran any of its
+  handler, pends again at that VP, from a source that the VP may have, in a step of its own before the exit's.
 - **Hypercalls.** Only the root's kernel calls hv: VMCALL from the root's user mode gets #UD, and a child's VMCALL
   goes to its VMM. While hv keeps the child's hypercall page, though, hv raises #UD itself for a call that the TLFS
   refuses, and handles itself one that the child's hypercall policy names, a policy that stays empty while hv has no

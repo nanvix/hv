@@ -324,6 +324,7 @@ pub struct Unmodeled;
 impl IommuModel for Unmodeled {
     type Caps = ();
     type Cache = ();
+    type Pending = ();
 }
 
 /// The root's identity domain, which counts its drains and records no faults, with the frames of

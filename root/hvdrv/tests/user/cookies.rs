@@ -4,7 +4,8 @@
 //! The partitions' core-scheduling cookies (docs/hvdrv.md, "SMT siblings"):
 //! `hvdrv-test cookies [--fake]` runs these cases against hv, or the fake hv, on a root that has
 //! SMT siblings online. Their VPs spin, as the stress test's do. The last case takes the siblings
-//! offline and back.
+//! offline and back. `hvdrv-test unpaired [--fake]` runs the case for a root where the kernel
+//! doesn't pair one core's threads, as where the firmware's SRAT puts them on two NUMA nodes.
 
 use std::{
     ffi::{c_int, c_ulong},
@@ -22,7 +23,7 @@ use crate::{
     open,
     partitions::{delete, finalize, try_create},
     run::{IMMEDIATE_EXIT, run_vp, wait},
-    stress::guest,
+    stress::{affinity, guest},
     vps::{RunPage, create_vp, run_page},
 };
 
@@ -49,6 +50,8 @@ pub(crate) const CASES: [Case; 4] = [
     ("cookies-runs", runs),
     ("cookies-siblings", siblings),
 ];
+
+pub(crate) const UNPAIRED: [Case; 1] = [("cookies-unpaired", unpaired)];
 
 /// Gives the calling thread, and so the threads that it starts, a cookie that no partition has,
 /// where the root has siblings online: each partition needs one of its own there. A thread keeps it
@@ -192,15 +195,57 @@ fn runs(file: &File) -> Outcome {
 /// core has.
 fn siblings(file: &File) -> Outcome {
     no_cookie()?;
-    control("off")?;
+    runs_while_offline(file, control)?;
+    refused(file, "a thread without a cookie, once siblings are back")
+}
+
+/// While the kernel doesn't pair two online threads of a core, a thread gets no partition, even
+/// with a cookie; with one of the two offline, it does, which runs until that CPU is back.
+fn unpaired(file: &File) -> Outcome {
+    let online = format!("/sys/devices/system/cpu/cpu{}/online", unpaired_cpu()?);
+    give(0)?;
+    refused(file, "a thread with a cookie")?;
+    runs_while_offline(file, |state| {
+        let value = if state == "on" { "1" } else { "0" };
+        fs::write(&online, value).map_err(|e| format!("{online}={value}: {e}"))
+    })?;
+    give(0)?;
+    refused(file, "a thread with a cookie, once the CPU is back")
+}
+
+/// Creates a partition while `set("off")` keeps CPUs offline, and checks that it runs until
+/// `set("on")` brings them back.
+fn runs_while_offline(file: &File, set: impl Fn(&str) -> Outcome) -> Outcome {
+    set("off")?;
     let result = Guest::new(file).and_then(|guest| {
-        let run = guest.run(|| Ok(()), |_| control("on"))?;
-        expect(run, (Some(EPERM), true), "once siblings come online")?;
+        let run = guest.run(|| Ok(()), |_| set("on"))?;
+        expect(run, (Some(EPERM), true), "once the CPUs are back")?;
         guest.delete()
     });
-    control("on")?;
-    result?;
-    refused(file, "a thread without a cookie, once siblings are back")
+    set("on")?;
+    result
+}
+
+/// The first online CPU that's a thread of an earlier one's core, but not in its sibling mask.
+fn unpaired_cpu() -> Result<usize, String> {
+    let read = |cpu: usize, file: &str| {
+        fs::read_to_string(format!("/sys/devices/system/cpu/cpu{cpu}/topology/{file}"))
+            .map_err(|e| format!("CPU {cpu}'s {file}: {e}"))
+    };
+    let mut earlier = Vec::new();
+    for cpu in affinity().map_err(|e| format!("sched_getaffinity: {e}"))? {
+        let core = [
+            read(cpu, "physical_package_id")?,
+            read(cpu, "die_id")?,
+            read(cpu, "core_id")?,
+        ];
+        let siblings = read(cpu, "thread_siblings_list")?;
+        if (earlier.iter()).any(|(other, list)| *other == core && *list != siblings) {
+            return Ok(cpu);
+        }
+        earlier.push((core, siblings));
+    }
+    Err("the kernel pairs every core's threads".into())
 }
 
 /// A finalized partition that the calling thread created, whose VP 0 spins.
