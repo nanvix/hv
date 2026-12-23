@@ -23,21 +23,22 @@ source "$esp/lib/hv-test.sh"
 root_booted
 [[ -x $test ]] || fail "no $test: the root image has no hvdrv-kmod-tests"
 need_hv
-# Each core's two threads, as Linux pairs them.
+# Each core's two threads, as Linux pairs them. The checks of the kernel's log don't pipe dmesg into
+# grep -q, which stops at its first match: pipefail would report the write that dmesg then fails.
 pairs=$(sort -u /sys/devices/system/cpu/cpu*/topology/thread_siblings_list | paste -s -d ' ')
-dmesg | grep -q 'smt-sibling CPU #[0-9]* is not on the same node' ||
+grep -q 'smt-sibling CPU #[0-9]* is not on the same node' <(dmesg) ||
     fail "Linux keeps no core's threads apart for their NUMA nodes (sibling lists: $pairs)"
 [[ $(</sys/devices/system/cpu/smt/active) == 1 ]] ||
     fail "Linux pairs no core's threads (sibling lists: $pairs)"
 say "Linux pairs one core's threads, and not the other's (sibling lists: $pairs)"
-dmesg | grep -q 'hvdrv: CPUs [0-9]* and [0-9]* are threads of one core that the kernel' ||
+grep -q 'hvdrv: CPUs [0-9]* and [0-9]* are threads of one core that the kernel' <(dmesg) ||
     fail "hvdrv didn't log the core: $(dmesg | grep -F 'hvdrv: ' | tail -n 2 | paste -s -d '|')"
 
 "$test" unpaired 2>&1 | while IFS= read -r line; do
     kmsg "$line"
 done
 ((PIPESTATUS[0] == 0)) ||
-    fail "hvdrv-test unpaired failed: $(dmesg | grep -F 'FAIL cookies-' | tail -n 1)"
+    fail "hvdrv-test unpaired failed: $(dmesg | grep -F 'FAIL cookies' | tail -n 1)"
 say "hvdrv creates no partition, and runs no VP, while Linux doesn't pair a core's threads"
 say passed
 finish r

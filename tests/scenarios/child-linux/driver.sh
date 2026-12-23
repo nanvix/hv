@@ -144,7 +144,7 @@ if [[ -n $cookies ]]; then
         kmsg "$line"
     done
     ((PIPESTATUS[0] == 0)) ||
-        fail "hvdrv-test cookies failed: $(dmesg | grep -F 'FAIL cookies-' | paste -s -d '|')"
+        fail "hvdrv-test cookies failed: $(dmesg | grep -F 'FAIL cookies' | paste -s -d '|')"
     say "hvdrv runs a partition's VPs only under its cookie"
 fi
 
