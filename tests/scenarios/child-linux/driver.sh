@@ -267,13 +267,15 @@ fi
 # CPU time (in clock ticks) of each thread of the children's VMMs, the VPs' among them. Each
 # interrupt that comes while a child's VP runs on that CPU is an exit: hv switches to the root and
 # back, which is slow under nested virtualization. The driver logs one before it starts the
-# children and, if one isn't up in time, one at the deadline, whose differences cover the
-# children's run alone.
+# children, and another if a child isn't up by the deadline, or when it fails (`fail_child`): the
+# differences cover the children's run alone. The line that says what failed comes after the
+# snapshot, so hvctl gets only 10 s to answer.
 snapshot() {
     local name cgroup tid stat threads
-    hvctl stats --exits 2>&1 | while IFS= read -r line; do
+    timeout 10 hvctl stats --exits 2>&1 | while IFS= read -r line; do
         say "exits $1: $line"
     done
+    ((PIPESTATUS[0] != 124)) || say "exits $1: hvctl didn't answer in 10 s"
     say "exits $1: $(grep '^processes ' /proc/stat)"
     while IFS= read -r line; do
         say "interrupts $1: $line"
@@ -293,6 +295,14 @@ snapshot() {
         done <"/sys/fs/cgroup$cgroup/cgroup.threads"
         say "threads $1: $name: $threads"
     done
+}
+
+# fail_child <words>: `fail`, after a snapshot, for a child that OpenVMM stopped, that ended, or that
+# says that it failed. hv keeps its counts when a partition goes, so they have the child's exits even
+# then. Its VMM's threads are gone with it.
+fail_child() {
+    snapshot "at the failure"
+    fail "$@"
 }
 
 # The relay, and the checks below, take each child's line whole, even one that reached the journal in
@@ -362,7 +372,7 @@ while :; do
             ;;
         esac
         why=$(halted "$name" "$out")
-        [[ -z $why ]] || fail "$name: OpenVMM stopped the child ($now): $why"
+        [[ -z $why ]] || fail_child "$name: OpenVMM stopped the child ($now): $why"
         if [[ -n $fatal && $out == *"$fatal"* ]]; then
             fail "$name failed: $(grep -o -e "$fatal.*" <<<"$out" | head -n 1)"
         fi
@@ -378,18 +388,18 @@ while :; do
             if [[ -n $powers_off ]]; then
                 [[ $now == stopped ]] && continue
                 [[ $now == failed* ]] &&
-                    fail "$name: OpenVMM failed after the child was up ($now): $(last "$name")"
+                    fail_child "$name: OpenVMM failed after the child was up ($now): $(last "$name")"
             else
                 # A child that runs until `hvctl stop` must still run, so that the stop ends it.
                 [[ $now == running* ]] && continue
-                fail "$name ended by itself after it was up ($now): $(last "$name")"
+                fail_child "$name ended by itself after it was up ($now): $(last "$name")"
             fi
         elif [[ $out == *"$failed"* ]]; then
-            fail "$name failed: $(grep -o -e "$failed.*" -e 'failed unit: .*' <<<"$out" | paste -s -d '|')"
+            fail_child "$name failed: $(grep -o -e "$failed.*" -e 'failed unit: .*' <<<"$out" | paste -s -d '|')"
         else
             case $now in
             failed* | stopped)
-                fail "$name: OpenVMM ended before the child was up ($now): $(last "$name")"
+                fail_child "$name: OpenVMM ended before the child was up ($now): $(last "$name")"
                 ;;
             esac
         fi
@@ -553,9 +563,9 @@ fi
 if [[ -z $powers_off ]]; then
     for name in "${children[@]}"; do
         now=$(status "$name")
-        [[ $now == running* ]] || fail "$name ended by itself after it was up ($now)"
+        [[ $now == running* ]] || fail_child "$name ended by itself after it was up ($now)"
         why=$(halted "$name")
-        [[ -z $why ]] || fail "$name: OpenVMM stopped the child ($now): $why"
+        [[ -z $why ]] || fail_child "$name: OpenVMM stopped the child ($now): $why"
     done
     ((${#children[@]} == 1)) || say "${#children[@]} children run at once"
     for name in "${children[@]}"; do
@@ -563,12 +573,12 @@ if [[ -z $powers_off ]]; then
         # leaves it stopped too. OpenVMM mustn't have stopped it while the ones before it stopped,
         # which leaves its VMM, and so its service, running.
         now=$(status "$name")
-        [[ $now == running* ]] || fail "$name ended by itself before hvctl stop ($now)"
+        [[ $now == running* ]] || fail_child "$name ended by itself before hvctl stop ($now)"
         [[ $now != *restart* ]] || fail "$name restarted before hvctl stop ($now)"
         [[ -z $fatal || $(joined "$name") != *"$fatal"* ]] ||
             fail "$name failed before hvctl stop: its output has $fatal"
         why=$(halted "$name")
-        [[ -z $why ]] || fail "$name: OpenVMM stopped the child before hvctl stop ($now): $why"
+        [[ -z $why ]] || fail_child "$name: OpenVMM stopped the child before hvctl stop ($now): $why"
         hvctl stop "$name" || fail "hvctl stop $name failed"
         now=$(status "$name")
         [[ $now == stopped ]] || fail "hvctl stop left $name $now"
