@@ -657,7 +657,8 @@ fn raw(record: &Record<'_>) -> Result<Raw, Fail> {
 /// decision (`Enumerated::missing`) over what hv's `mitigation::enumerate` reads of it: hv refuses
 /// where it's known to lack one. Otherwise the replay can't tell, since the record doesn't show the
 /// other CPUs, nor, on AMD's, what hv's own writes tell it: whether IA32_PRED_CMD takes SBPB, and
-/// whether the bits that hv sets in EFER, BP_CFG, and DE_CFG read back set.
+/// whether the bits that hv sets in EFER, BP_CFG, and DE_CFG read back set. Where another CPU with
+/// IA32_SPEC_CTRL lacks IBRS, hv sets it on none, so hv's line for this CPU names IBRS too.
 fn fixes(record: &Record<'_>) -> Result<((), Option<String>), Fail> {
     let (max, max_extended) = (cpuid(record, 0, 0)?, cpuid(record, 0x8000_0000, 0)?.eax);
     let enumerated = |leaf: u32, subleaf: u32| {

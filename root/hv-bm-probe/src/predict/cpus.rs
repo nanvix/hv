@@ -252,7 +252,11 @@ fn mitigations(ctx: &Ctx) -> Result<Prediction> {
             let why = format!("only hv's own writes tell; where they don't take, hv logs: {first}");
             Prediction::unknown(IDS[2], why)
         }
-        (None, None) => Prediction::pass(IDS[2], "no CPU is known to lack a fix that it needs"),
+        (None, None) => {
+            let found = "no CPU is known to lack a fix that it needs, with the microcode that Linux \
+                         runs on";
+            Prediction::pass(IDS[2], found)
+        }
     })
 }
 
@@ -305,9 +309,9 @@ fn leaves(ctx: &Ctx, n: u32) -> Result<Leaves> {
 }
 
 /// What hv's mitigations read of a CPU, from its `leaves`, which hold each leaf only where the CPU
-/// has it, as hv reads them. `runs_children` reads neither IA32_ARCH_CAPABILITIES, which
-/// `mitigations` adds, nor what hv's own writes tell it, such as `sbpb`, which the read-only probe
-/// can't learn, so those stay unset, as does a field that hv-vp adds until the probe reads it.
+/// has it, as hv reads them. IA32_ARCH_CAPABILITIES, which `mitigations` adds, is 0, and what hv's
+/// own writes tell it, such as `sbpb`, is false, since the read-only probe can't learn it:
+/// `runs_children` reads neither, and `mitigations` tries both answers.
 fn enumerated(leaves: &Leaves) -> Enumerated {
     let register = |leaf, subleaf, index| cpu::register(leaves, leaf, subleaf, index);
     Enumerated {
@@ -320,9 +324,13 @@ fn enumerated(leaves: &Leaves) -> Enumerated {
         leaf1_ecx: register(1, 0, ECX),
         leaf7_edx: register(7, 0, EDX),
         leaf7_2_edx: register(7, 2, EDX),
+        arch_capabilities: 0,
         leaf8000_0008_ebx: register(0x8000_0008, 0, EBX),
         leaf8000_0021_eax: register(0x8000_0021, 0, EAX),
         leaf8000_0021_ecx: register(0x8000_0021, 0, ECX),
-        ..Default::default()
+        sbpb: false,
+        bp_spec_reduce_set: false,
+        auto_ibrs_set: false,
+        lfence_set: false,
     }
 }

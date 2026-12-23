@@ -1042,12 +1042,12 @@ The report holds:
   and run it again, is listed apart, as a test that went on: the next boot's run of it decides. For a boot of hv that
   stopped on a check's refusal, which the predictions find by hv's stop line, the report adds the facts that the
   check reads, from the records of the last probe before it: the host bridge's and the lock registers
-  (`hostbridge.json` and `locks.json`) for the locks' checks, `dmar.json` for the DMAR's, and the parts of `acpi.json`
-  that the ACPI tables' checks read (`acpi-*` and `survey-cpus`). A stop that names no check that the predictions
-  know gets a note instead. For a boot that hung, or
-  whose end nothing explained (`unknown`), the report adds the platform watchdog's evidence: how the boot's hvloader
-  armed the TCO ([section 12](#bootinfobin)), how the next boot's hvloader found it (section 11), and whether the
-  watchdog reset the machine, as the runner reads those records;
+  (`hostbridge.json` and `locks.json`) for the locks' checks, `dmar.json` for the DMAR's, the parts of `acpi.json`
+  that the ACPI tables' checks read (`acpi-*` and `survey-cpus`), and `cpu.json` for `mitigations`. A stop that names
+  no check that the predictions know gets a note instead. For a boot that hung, or whose end nothing explained
+  (`unknown`), the report adds the platform watchdog's evidence: how the boot's hvloader armed the TCO
+  ([section 12](#bootinfobin)), how the next boot's hvloader found it (section 11), and whether the watchdog reset the
+  machine, as the runner reads those records;
 - the machine's record, from the last probe's records: the CPUs, the firmware, `IA32_FEATURE_CONTROL`, the IOMMU,
   the host bridge, the watchdog, and the drivers of the display, storage, USB, and network devices, for the
   [table above](#machine-record), whose other items, such as the serial console, no probe records.

@@ -204,7 +204,9 @@ fn predicts_whether_each_cpu_has_the_fixes_that_it_needs() {
         let predictions = checks(&smrr_machine(&dir, online, cpu, KNOWN));
         predictions.unwrap().remove(2)
     };
-    let pass = Prediction::pass("mitigations", "no CPU is known to lack a fix that it needs");
+    let found_none = "no CPU is known to lack a fix that it needs, with the microcode that Linux \
+                      runs on";
+    let pass = Prediction::pass("mitigations", found_none);
     assert_eq!(found("0-3\n", &[]), pass);
     // Linux's CPU 1 is hv's CPU 2.
     let line = "hv refuses to start: CPU 2 lacks L1D_FLUSH, against L1TF; hv loads no microcode, so \
