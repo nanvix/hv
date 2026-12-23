@@ -177,13 +177,14 @@ hv-test: map-stress: FAIL: the stress failed: map-payload: reading and writing 1
 
 The driver now fails such a run with `hv-test: map-stress: FAIL: round 0: word 0 of the window's page 0 changed after
 its unmap returned: a stale write, through a translation that outlived the page's unmap, ...`: the write side of the
-stale reads above, on the same kind of runner. isolation-probes runs the same stress in its other partition, so
-either form can fail it too, with the payload's or hv-testvmm's last lines rather than a named verdict: its run
+stale reads above, on the same kind of runner. isolation-probes runs the same stress in its other partition, and
+root-reboot-children, whose first boot child-tests-stick runs too, in both of its children. So either form can fail
+them too, with the payload's or hv-testvmm's last lines rather than a named verdict: isolation-probes' run
 [49417709454](https://github.com/nanvix/hv/actions/runs/49417709454) `lane (3)`, on an 8573C runner, failed on a read
-that outlived hv's flush on the VP's CPU. Counted across both scenarios and both forms, every stale translation on
-the lane so far came on an 8573C runner. Such a run still fails, since a stale translation would let a child reach a
-page that its unmap gave away. The same stress on a VT-x machine without nesting, where neither form may ever show
-up, is deferred to v2, and unverified until then ([#2111](https://github.com/nanvix/hv/issues/2111)).
+that outlived hv's flush on the VP's CPU. Counted across map-stress and isolation-probes, in both forms, every stale
+translation on the lane so far came on an 8573C runner. Such a run still fails, since a stale translation would let a
+child reach a page that its unmap gave away. The same stress on a VT-x machine without nesting, where neither form may
+ever show up, is deferred to v2, and unverified until then ([#2111](https://github.com/nanvix/hv/issues/2111)).
 
 **root-smoke's failures.** Before root-smoke's guest, which svm-root-smoke and amdvi-boot run too, ends the run with
 0x21, the CPU that found a failed check writes a line to COM2, the root's console, which a run keeps as `root.log`
