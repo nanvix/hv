@@ -125,7 +125,11 @@ with RST_CPU (bit 2) to port CF9h, so no payload ends with 3 as its own status; 
 fault among them.
 
 OpenVMM stops its VM once its standard input ends, as a service's `/dev/null` does at once. So `hvctl exec` gives
-it a pipe that never ends: the VMM also inherits the pipe's write end, which nothing writes.
+it a pipe that never ends: the VMM also inherits the pipe's write end. OpenVMM reads its console's commands from its
+standard input, one a line, so root can type one into the pipe, through the process that `hvctl list` shows. For
+example, `echo nmi >/proc/<pid>/fd/0` sends the guest's first VP an NMI, on which a hung guest can write a crash dump,
+if it's set up to. The `child-events` scenario sends its NMIs this way. `hvctl` has no command for it yet
+([#2827](https://github.com/nanvix/hv/issues/2827)).
 
 Both VMMs write the guest's console, port 0xE9 for `hv-testvmm` and COM1 for OpenVMM, to the service's output,
 so the journal keeps it, and `hvctl console` shows it. The service binds to `dev-hv.device`, which hvdrv's

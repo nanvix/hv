@@ -97,6 +97,18 @@ a page of the root's to another by the device's DMA, then deposits the second pa
 read and a DMA write at it: VT-d blocks both, and the case finds hv's report of each fault in hv's
 log. Once withdrawn, the page takes the device's DMA again.
 
+## As a child's kernel
+
+With `child` on its command line, the payload is the kernel of one of hv's children under OpenVMM, as the
+`child-events` scenario runs it, in either stage of the child's local APIC. It then runs the cases of `cases::CHILD`
+in place of the root's, which check what the VMM sends its child, and powers the machine off, which ends OpenVMM.
+For each event, the payload prints `payloads: console: <command>`, with the command of OpenVMM's console that
+sends it, and waits for it. The scenario's driver types the command there.
+
+The `vmm_nmi` case takes three NMIs (`nmi`): one in a loop that makes no exit, one halted with interrupts off, and one
+halted with interrupts on, with every other source of an interrupt masked. Each must come once, and must interrupt
+the loop, or the address after the HLT.
+
 ## Command line
 
 | Word | Meaning |
@@ -104,6 +116,7 @@ log. Once withdrawn, the page takes the device's DMA again.
 | `env=native` or `env=hv` | Where the payload runs, which sets what each check expects (default `native`) |
 | `console=ttyS<n>` | The console, COM1 to COM4 as Linux numbers them, optionally followed by `,` and the UART settings (default `ttyS1`, COM2: under hv, COM1 is hv's) |
 | `chain` | Booted through PVH, boot the PVH loader's first module, the payload's own flat image, through the Linux boot protocol, as hv's root loader would, but a page below 18 MiB, off its alignment, instead of running the cases. The payload that boots moves itself up, and runs them |
+| `child` | Run a child's cases in place of the root's, and then power off ([above](#as-a-childs-kernel)) |
 | `nested` | With `env=hv`: hv runs under another hypervisor, as in QEMU, where it hides MONITOR and MWAIT from the root |
 | `partitions=<n>` | With `env=hv`: the partition cap, the root's included, that hv.toml gives hv, which hv's limits leaf reports (default 256, hv.toml's) |
 
