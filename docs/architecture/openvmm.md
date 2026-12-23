@@ -321,11 +321,11 @@ hv's APIC does less than OpenVMM's. **If a guest hangs in stage B, try stage A,*
   Linux uses that mode, or the synthetic timers where it has the HV#1 interface. Without the interface, it gives the
   mode up on some older Intel processors ([vLAPIC](vlapic.md#the-contract-with-the-vmm)). mu_msvm uses the synthetic
   timers. Which timer Windows uses isn't known ([Windows children](windows-child.md)).
-- **Accesses to the xAPIC page other than aligned 4-byte MOVs.** The backend's emulator drops them, with zeros for a
-  read, and logs a rate-limited warning ([#2883](https://github.com/nanvix/hv/issues/2883)). mu_msvm, a UEFI guest's
-  firmware, makes two such reads in each boot, `AND`s of the spurious-interrupt vector register and of LINT1's LVT
-  entry, unless its APICs start in x2APIC mode, as `hvctl`'s do. They do no harm: the bits that it keeps of the two are
-  0 after a reset.
+- **Writes to the xAPIC page other than aligned 4-byte MOVs, and reads that go past a register's 4 bytes.** The
+  backend's emulator drops them, with zeros for a read, and logs a rate-limited warning. Other reads that hv leaves to
+  the VMM get hv's values (nanvix/openvmm#208, [#2883](https://github.com/nanvix/hv/issues/2883)), such as mu_msvm's
+  two in each boot, `AND`s of the spurious-interrupt vector register and of LINT1's LVT entry, which a UEFI guest's
+  firmware makes unless its APICs start in x2APIC mode, as `hvctl`'s do.
 - **Auto-EOI for a SINT,** which the HV#1 interface tells guests not to use. The guest gets the interrupt without it,
   and OpenVMM logs a warning.
 - **MSIs that deliver an INIT, a SIPI, or an ExtINT.** hv refuses them, and OpenVMM logs a warning.
