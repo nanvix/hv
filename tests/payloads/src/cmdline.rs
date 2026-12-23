@@ -10,6 +10,8 @@
 //! - `chain`: booted through PVH, boot the PVH loader's first module, the payload's own flat
 //!   image, through the Linux boot protocol, as hv's root loader would but off the image's
 //!   alignment (`chain`), instead of running the cases. The payload that boots ignores `chain`.
+//! - `child`: the payload is the kernel of one of hv's children, under OpenVMM, so it runs a child's
+//!   cases in place of the root's, and then powers the machine off.
 //! - `nested`: with `env=hv`, hv runs under another hypervisor that forces MWAIT and MONITOR exits,
 //!   as QEMU's WHPX does, so hv hides MONITOR and MWAIT from the root. `nested=kvm` instead: hv
 //!   runs under KVM, which forces neither, so hv leaves their leaf to the root. The cpuid case
@@ -48,6 +50,8 @@ pub struct Options {
     pub console: u16,
     /// Whether to boot the PVH module through the Linux boot protocol.
     pub chain: bool,
+    /// Whether to run a child's cases, and then power the machine off.
+    pub child: bool,
 }
 
 impl Options {
@@ -56,10 +60,13 @@ impl Options {
             env: Env::Native,
             console: console::DEFAULT,
             chain: false,
+            child: false,
         };
         for word in cmdline.split(u8::is_ascii_whitespace) {
             if word == b"chain" {
                 options.chain = true;
+            } else if word == b"child" {
+                options.child = true;
             } else if let Some(env) = word.strip_prefix(b"env=") {
                 options.env = match env {
                     b"native" => Env::Native,

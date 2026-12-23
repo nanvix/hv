@@ -787,7 +787,7 @@ fn decides_the_mitigations_that_the_record_shows() {
         leaf(0x8000_0021, 0, [AMD_LFENCE_SERIALIZING, 0, 0, 0]),
     ];
     assert_eq!(found(&amd).0, Verdict::Unknown);
-    // One without IA32_SPEC_CTRL lacks IBRS only if every other CPU does.
+    // Whether one without IA32_SPEC_CTRL lacks IBRS is up to the CPUs that have it.
     amd.cpuid[5].ebx = AMD_IBPB;
     assert_eq!(found(&amd).0, Verdict::Unknown);
     // Where hv refuses however its writes end, its line may still depend on one of them: DE_CFG's,

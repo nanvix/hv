@@ -158,6 +158,7 @@ impl fmt::Display for Gaps {
                 self.rfds,
                 "a VERW that clears the register files, against RFDS, which it doesn't say spares it",
             ),
+            (self.gds, "the microcode against Gather Data Sampling (GDS_CTRL)"),
         ];
         let mut first = true;
         for (_, name) in named.iter().filter(|(gap, _)| *gap) {

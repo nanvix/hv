@@ -128,8 +128,9 @@ jobs:
         run: cargo xtask qemu vendor-refusal --accel tcg
         env:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
-      # hv on a CPU that lists none of the fixes against speculation that it needs (#2794): it refuses
-      # to start, and then, with hv.toml's unsafe_missing_microcode, starts and warns.
+      # hv on CPUs that list none of the fixes against speculation that it needs (#2794): it refuses to
+      # start, and then, with hv.toml's unsafe_missing_microcode, starts and warns. It refuses too where
+      # CPU 1 alone lacks one.
       - name: missing-microcode
         id: missing-microcode
         if: ${{ !cancelled() && steps.changes.outputs.code == 'true' }}
@@ -137,6 +138,7 @@ jobs:
         run: |
           cargo xtask qemu missing-microcode --accel tcg
           cargo xtask qemu missing-microcode-allowed --accel tcg
+          cargo xtask qemu missing-microcode-cpu1 --accel tcg
         env:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
       # The nested-SVM probe: TCG runs SVM with nested paging, which M8's SVM scenarios need here. Its
