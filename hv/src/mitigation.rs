@@ -176,12 +176,13 @@ const PUBLISHED: u8 = 1 << 7;
 static BOOT: AtomicU32 = AtomicU32::new(0);
 
 /// Records what the CPU that runs this, whose data is `cpu`, enumerates for its mitigations:
-/// CPUID's vendor and leaf 1's EAX, with the CPU's family, and ECX, which says whether the CPU runs
-/// under a hypervisor, leaf 7's EDX for subleaves 0 and 2, IA32_ARCH_CAPABILITIES where CPUID lists
-/// it, and leaves 80000008H's EBX and 80000021H's EAX and ECX, where AMD enumerates IBPB,
-/// IA32_SPEC_CTRL, Automatic IBRS, and the vulnerabilities that don't affect the CPU, each read
-/// only where the CPU has it. The CPU calls this before it comes online, and the bootstrap
-/// processor before it picks the root's backend by the vendor that this records (`backend::pick`).
+/// CPUID's vendor and leaf 1's EAX, with the CPU's family and model, and ECX, which says whether the
+/// CPU has AVX and whether it runs under a hypervisor, leaf 7's EDX for subleaves 0 and 2,
+/// IA32_ARCH_CAPABILITIES where CPUID lists it, and leaves 80000008H's EBX and 80000021H's EAX and
+/// ECX, where AMD enumerates IBPB, IA32_SPEC_CTRL, Automatic IBRS, and the vulnerabilities that
+/// don't affect the CPU, each read only where the CPU has it. The CPU calls this before it comes
+/// online, and the bootstrap processor before it picks the root's backend by the vendor that this
+/// records (`backend::pick`).
 pub fn enumerate(cpu: &PerCpu) {
     let leaf0 = cpu::cpuid(0, 0);
     let (leaf7_eax, leaf7_edx) = if leaf0.eax >= 7 {
@@ -266,20 +267,21 @@ pub fn enumerated(index: usize) -> Enumerated {
 /// runs on. The CPU records whether BpSpecReduce reads back set (`Enumerated::bp_spec_reduce_set`):
 /// where it doesn't, `choose` takes IBPB after a child's exits against SRSO instead where the CPU
 /// has IBPB, and the warning says which. It records DE_CFG's LFENCE_SERIALIZE the same way
-/// (`Enumerated::lfence_set`): where it doesn't read back set, LFENCE isn't dispatch-serializing,
-/// and `warn_gaps` names the gap (`Gaps::lfence`). Where `choose` picks Automatic IBRS, the CPU
-/// sets EFER's AIBRSE the same way, which VMRUN keeps in the host's state, and records whether it
-/// reads back set (`Enumerated::auto_ibrs_set`): where it doesn't, only IBRS in hv's IA32_SPEC_CTRL
-/// guards hv's indirect branches, and `warn_gaps` names the gap where that's missing too. Under a
-/// hypervisor, `choose` leaves some of the bits to it, as Linux does, and hv names them in a
-/// warning too: those that it picks for the same CPU without one. Where the record says to
-/// (`Enumerated::probes_sbpb`), the CPU also records whether IA32_PRED_CMD takes SBPB, as Linux
-/// probes it, for `Enumerated::gaps`. Where CPUID doesn't list IA32_SPEC_CTRL, as on some nested
-/// hosts, the CPU reads the register too, and warns if the read works: hv then leaves it alone, and
-/// keeps every guest from it, as CPUID implies. A CPU below v0's floor for AMD's CPUs, Zen 2
-/// (`Enumerated::below_floor`), warns that it runs no children. The CPU calls this after
-/// `enumerate`, before it comes online: an AP right after it, and the bootstrap processor once it
-/// has started VMX and SVM, since it enumerates earlier, for the root's backend (`backend::pick`).
+/// (`Enumerated::lfence_set`): where it doesn't read back set, LFENCE isn't dispatch-serializing, a
+/// gap (`Gaps::lfence`) for which `share` has hv refuse to start, or only warn, as for every known
+/// one. Where `choose` picks Automatic IBRS, the CPU sets EFER's AIBRSE the same way, which VMRUN
+/// keeps in the host's state, and records whether it reads back set (`Enumerated::auto_ibrs_set`):
+/// where it doesn't, only IBRS in hv's IA32_SPEC_CTRL guards hv's indirect branches, and where
+/// that's missing too, it's such a gap (`Gaps::branch_target`). Under a hypervisor, `choose` leaves
+/// some of the bits to it, as Linux does, and hv names them in a warning too: those that it picks
+/// for the same CPU without one. Where the record says to (`Enumerated::probes_sbpb`), the CPU also
+/// records whether IA32_PRED_CMD takes SBPB, as Linux probes it, for `Enumerated::gaps`. Where
+/// CPUID doesn't list IA32_SPEC_CTRL, as on some nested hosts, the CPU reads the register too, and
+/// warns if the read works: hv then leaves it alone, and keeps every guest from it, as CPUID
+/// implies. A CPU below v0's floor for AMD's CPUs, Zen 2 (`Enumerated::below_floor`), warns that it
+/// runs no children. The CPU calls this after `enumerate`, before it comes online: an AP right
+/// after it, and the bootstrap processor once it has started VMX and SVM, since it enumerates
+/// earlier, for the root's backend (`backend::pick`).
 pub fn settle(cpu: &PerCpu) {
     let index = cpu.index as usize;
     let e = enumerated(index);
@@ -492,10 +494,12 @@ fn warn_gaps(index: usize, allowed: SpecCtrl) {
 
 /// Hands the mitigations of the CPU that runs this, whose data is `cpu`, to hv-vmx's entry and
 /// exit, `vmx`, which loads hv's IA32_SPEC_CTRL, and has hv's NMI handler run with that value on
-/// the CPU (`nmi::protect_spec_ctrl`). Returns false, applying nothing, if the CPU can't run guests
-/// with hv's value (`SpecCtrl::covers`), as when it came online after the bootstrap processor
-/// shared it and lacks one of its controls, or has the MSR where hv leaves it alone: the CPU must
-/// then run no guest.
+/// the CPU (`nmi::protect_spec_ctrl`). Returns false, applying nothing, if the CPU must run no guest
+/// (`covered`). That's where it can't take the value (`SpecCtrl::covers`), since it lacks the MSR
+/// and another CPU has it; or, where it came online only after the bootstrap processor shared the
+/// value, since it lacks one of its controls, or has the MSR where hv leaves it alone. A CPU that
+/// came online that late runs none either where hv would have refused to start on it
+/// (`SpecCtrl::refusal`).
 ///
 /// # Safety
 ///
@@ -534,8 +538,7 @@ pub unsafe fn apply(cpu: &PerCpu, vmx: &mut Cpu) -> bool {
 /// entry where TSA affects the CPU, the RSB fill and IBPB after a child's exits, the latter against
 /// Branch Type Confusion or SRSO, and hv's IA32_SPEC_CTRL, which the trampoline writes after every
 /// exit of every guest. `settle` already set EFER.AIBRSE where `choose` picks Automatic IBRS.
-/// Returns false, applying nothing, where the CPU can't run guests with hv's value
-/// (`SpecCtrl::covers`).
+/// Returns false, applying nothing, where the CPU must run no guest, as `apply` does.
 ///
 /// # Safety
 ///
@@ -589,9 +592,8 @@ fn svm_of(chosen: &Chosen, spec_ctrl: Option<u64>) -> hv_svm::cpu::Mitigations {
 
 /// What the CPU that runs this, whose data is `cpu`, takes before its first guest entry: its
 /// record, its mitigations (`choose`), and hv's IA32_SPEC_CTRL, which its NMI handler then runs with
-/// (`nmi::protect_spec_ctrl`), once it has warned of its gaps (`warn_gaps`). None where the CPU
-/// can't run guests with hv's value (`SpecCtrl::covers`). Stops hv if the bootstrap processor
-/// hasn't shared the value yet.
+/// (`nmi::protect_spec_ctrl`), once it has warned of its gaps (`warn_gaps`). None where the CPU must
+/// run no guest (`covered`). Stops hv if the bootstrap processor hasn't shared the value yet.
 fn taken(cpu: &PerCpu) -> Option<(Enumerated, Chosen, Option<u64>)> {
     let index = cpu.index as usize;
     let (allowed, e) = covered(index)?;

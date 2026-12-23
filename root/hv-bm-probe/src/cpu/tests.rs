@@ -20,7 +20,7 @@ fn hybrid() -> FakeCpu {
             // The last basic leaf is 1FH, and the vendor "GenuineIntel".
             ((0x0, 0), [0x1f, 0x756e_6547, 0x6c65_746e, 0x4965_6e69]),
             // Family 6, model 9AH, stepping 3.
-            ((0x1, 0), [0x0009_06a3, 0, 0, 0]),
+            ((0x1, 0), [0x0009_06a3, 0, 1 << 28, 0]),
             // Two caches; then subleaf 2, of cache type 0, ends them.
             ((0x4, 0), [0x121, 0, 0, 0]),
             ((0x4, 1), [0x122, 0, 0, 0]),
@@ -161,8 +161,8 @@ fn records_each_cpus_identity_and_mitigation_inputs() {
     let p_core = json!({
         "cpu": 0, "vendor": "GenuineIntel", "signature": "0x906a3", "family": 6, "model": 0x9a,
         "stepping": 3, "microcode": "0x430", "x2apic_id": 0, "core_type": "0x40",
-        "leaf7_edx": "0x24008000", "leaf7_2_edx": "0x1f", "leaf8000_0008_ebx": "0x1234",
-        "leaf8000_0021_eax": "0x24", "leaf8000_0021_ecx": "0x6",
+        "leaf1_ecx": "0x10000000", "leaf7_edx": "0x24008000", "leaf7_2_edx": "0x1f",
+        "leaf8000_0008_ebx": "0x1234", "leaf8000_0021_eax": "0x24", "leaf8000_0021_ecx": "0x6",
         "arch_capabilities": "0xc0000002c6b",
     });
     assert_eq!(cpus["cpus"][0], p_core);
