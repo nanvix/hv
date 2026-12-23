@@ -13,8 +13,10 @@
 # runs until the CPU is back. No child's image runs. The driver ends the run through isa-debug-exit
 # with 0x72 ("r"), or 0x66 ("f") after a line that says what failed.
 #
-# It runs on the KVM lane's AMD jobs, and under WHPX on an AMD host: TCG has neither XSAVEC nor
-# XSAVES, without which hv runs no children.
+# It runs on the KVM lane's AMD jobs, and not under TCG, which has neither XSAVEC nor XSAVES,
+# without which hv runs no children. It's untested under WHPX on an AMD host, where the driver may
+# stop at "Linux pairs no core's threads": on AMD, Linux doesn't pair a core's threads where CPUID
+# gives each an L3 cache of its own, as a virtual CPU's may.
 timeout-secs = 600
 debug-exit = 0x72
 svm = true
