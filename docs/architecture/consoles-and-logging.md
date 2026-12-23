@@ -113,8 +113,7 @@ ring leaves hv only through `LogRead`, which goes through the verified hypercall
 ## Open points
 
 - Serial consoles on the bare-metal test machine (bare-metal bring-up). hv owns whichever COM port its console
-  uses, COM1 to COM4 (provisional, orchestrator, 2026-12-04: the owner may decide that hv refuses a console off
-  COM1 instead).
+  uses, COM1 to COM4 (confirmed by the owner, 2026-12-04).
 
 The persistent log region, the panic screen, the watchdog, and the machine-check policy are on the
 [crash diagnostics](crash-diagnostics.md) page.

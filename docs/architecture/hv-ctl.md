@@ -62,10 +62,11 @@ segment 0:
   AML. A segment of its own needs none of that, and nothing on segment 0 changes.
 
 **Its identity.** Vendor 1414h (Microsoft's) and device 6876h ("hv"), hv-abi's `hvctl::VENDOR_ID` and
-`hvctl::DEVICE_ID`. The pair is provisional until the owner allocates it, which must happen before any release.
-Revision 01h; class code 088000h (a generic system peripheral, "other"), so that no driver but `hvdrv` binds it; the
-subsystem IDs repeat the vendor and device IDs. `hvdrv` binds by class, vendor, and device, so a new pair changes one
-line on each side. hv bumps the revision when the contract changes incompatibly.
+`hvctl::DEVICE_ID`. hv-ctl keeps this pair for now, and the owner arranges an assigned device ID before the first
+release (owner, 2026-12-22; [#2097](https://github.com/nanvix/hv/issues/2097)). Revision 01h; class code 088000h (a
+generic system peripheral, "other"), so that no driver but `hvdrv` binds it; the subsystem IDs repeat the vendor and
+device IDs. `hvdrv` binds by class, vendor, and device, so a new pair changes one line on each side. hv bumps the
+revision when the contract changes incompatibly.
 
 ## Its configuration space
 
@@ -286,7 +287,7 @@ The device uses no configuration port, so it changes nothing in the root's port 
 
 ## Open points
 
-- The vendor and device IDs, provisional until the owner allocates them
+- An assigned device ID, which the owner arranges before the first release: hv-ctl keeps 1414h:6876h until then
   ([#2097](https://github.com/nanvix/hv/issues/2097)).
 - The parts still to come, once stage B's first cut is in
   ([#2050](https://github.com/nanvix/hv/issues/2050)):
