@@ -33,8 +33,9 @@ use crate::apic::history::LocalView;
 use crate::apic::plan::spec::tied_view;
 use crate::record::Record;
 use crate::root::spec::{advance, completed};
-use crate::switch::exited::{cut_held, lemma_saved_same};
+use crate::switch::exited::cut_held;
 use crate::switch::halt::{lemma_halt_b, model_halt, waiting};
+use crate::switch::handled::lemma_completed;
 use crate::vps::regs::proofs::lemma_loc;
 use crate::vps::regs::spec::{held, interrupt_bits, names, segment_bits};
 
@@ -292,16 +293,8 @@ pub proof fn lemma_hlt_saved<B: ControlBlock>(
             after.view_b(apic, pic) == Vp { regs: model::saved(Exit::Hlt, b.regs, info), ..b }
         }),
 {
-    broadcast use vstd::set_lib::range_set_properties;
-
-    let b = before.view_b(apic, pic);
-    assert(!vlapic_names().contains(reg(name::PENDING_INTERRUPTION)));
-    assert(!vlapic_names().contains(reg(name::PENDING_INTERRUPTION_ORIGIN)));
-    assert(cut_held(b.regs, info));
-    lemma_saved_same(Exit::Hlt, b.regs, info);
-    lemma_completed_held(before, after, len);
-    lemma_past_written(before.view(b.events).regs, apic, len as nat);
-    assert(after.view(b.events).regs == past_vmcall(before.view(b.events).regs, len as nat));
+    lemma_completed(before, after, len, info, apic, pic);
+    reveal(model::saved);
 }
 
 /// hv's halt decision for a stage B VP whose HLT, `len` bytes long, it completed from record
