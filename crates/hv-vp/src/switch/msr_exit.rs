@@ -10,12 +10,14 @@
 //! - `lemma_mtrr_written`: a WRMSR to an MTRR that SetVpRegisters would take
 //!   (`child::mtrr::spec::access`) sets its register and completes, as `msr_written`;
 //! - `lemma_refused`: the accesses that hv refuses with #GP(0) (`refuses`), as `msr_refused`: a
-//!   WRMSR to IA32_DEBUGCTL that `debugctl_ok` rejects, IA32_SPEC_CTRL, and the accesses to the
+//!   WRMSR to IA32_DEBUGCTL that `debugctl_ok` rejects, IA32_SPEC_CTRL, a WRMSR to IA32_XSS of a
+//!   value other than 0, which hv's glue refuses (`exits::write_xss`), and the accesses to the
 //!   MTRRs, IA32_MTRRCAP and SYSCFG that `access` refuses.
 //!
 //! Each holds under `serves`'s premises, about a child's VP whose record hv-spec's state holds.
-//! The reads, which write EDX:EAX, wait for hv-spec's `msr_read` lemmas, as do IA32_XSS and
-//! IA32_PRED_CMD, which hv's glue answers. The lemmas take the record that hv's handler leaves, and
+//! `switch::xsave_exit` proves IA32_XSS's other accesses, which hv's glue answers, on these. The
+//! reads of the MTRRs, IA32_MTRRCAP and SYSCFG, which write EDX:EAX, are still to come, as is
+//! IA32_PRED_CMD, which the glue answers. The lemmas take the record that hv's handler leaves, and
 //! `child::msr_exit`'s ensures don't state it yet.
 
 use vstd::prelude::*;
@@ -42,12 +44,12 @@ use crate::child::spec::gp;
 use crate::exits::{IA32_DEBUGCTL, debugctl_ok};
 use crate::record::Record;
 use crate::root::spec::{completed, edx_eax};
-use crate::switch::IA32_SPEC_CTRL;
 use crate::switch::exited::cut_held;
 use crate::switch::handled::{lemma_completed, lemma_cut_held_b, lemma_raised, lemma_redo};
 use crate::switch::stage_b::access::lemma_wrmsr_b;
 use crate::switch::stage_b::hlt::{lemma_completed_from, lemma_past_written};
 use crate::switch::stage_b::lemma_view_b_regs;
+use crate::switch::{IA32_SPEC_CTRL, IA32_XSS};
 use crate::vps::policy::spec::{lemma_mtrr_allowed, limits_ok};
 use crate::vps::regs::Loc;
 use crate::vps::regs::proofs::{lemma_loc, lemma_mtrr_name};
@@ -103,6 +105,8 @@ pub open spec fn refuses<B: ControlBlock>(
         !debugctl_ok(edx_eax(g))
     } else if msr == IA32_SPEC_CTRL {
         true
+    } else if msr == IA32_XSS {
+        write && edx_eax(g) != 0
     } else {
         answered(msr) && access(g, rec.mtrrs@, rec.limits, msr, write, len, syscfg).2 == gp()
     }
@@ -110,7 +114,7 @@ pub open spec fn refuses<B: ControlBlock>(
 
 /// EDX:EAX, as hv reads it from record `rec`, is hv-spec's `wrmsr_value` of the registers that the
 /// record holds, and of its stage B model with any APIC side `l` and the PIC's vector `pic`.
-proof fn lemma_value<B: ControlBlock>(rec: Record<B>, l: LocalView, pic: Option<u8>)
+pub(crate) proof fn lemma_value<B: ControlBlock>(rec: Record<B>, l: LocalView, pic: Option<u8>)
     ensures
         wrmsr_value(held(rec, rec.limits.features)) == edx_eax(rec.block.guest()) as int,
         wrmsr_value(rec.view_b(l, pic).regs) == edx_eax(rec.block.guest()) as int,
@@ -152,7 +156,7 @@ proof fn lemma_slot(msr: u32)
 
 /// Registers `regs` with register `id`, outside the vLAPIC's names, set to `x`, under APIC side
 /// `l` (`side_regs`), are `regs` under that side with `id` set to `x`.
-proof fn lemma_side_insert(regs: Regs, l: LocalView, id: RegId, x: int)
+pub(crate) proof fn lemma_side_insert(regs: Regs, l: LocalView, id: RegId, x: int)
     requires
         !vlapic_names().contains(id),
         !apic_names().contains(id),
