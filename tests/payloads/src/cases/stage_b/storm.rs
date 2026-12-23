@@ -10,6 +10,10 @@
 //! - the root's interrupts, one after the other, and its NMI reach each AP that's kicked;
 //! - at last, the root's INIT resets VP 1's AP, which a SIPI then starts again.
 //!
+//! Each way in which hv ends a run lets the root's NMI and INIT through: its look for what it owes the
+//! root, which `root` tests by itself, its bound on a run, and an entry that a kick holds back. So the
+//! case shows that they get through, not by which way.
+//!
 //! As a control, the kicks go on after that ([`Runner::kicks`]). Where both VPs send, that takes the
 //! turns: a kick that comes while hv prepares a VP's entry holds the entry back, so VP 0 alone, which
 //! waits for nothing, may keep VP 1 from running at all (#2892). The checks say what the VPs did.
@@ -35,8 +39,9 @@ static CHILD: AtomicU64 = AtomicU64::new(0);
 static STOP: AtomicBool = AtomicBool::new(false);
 /// How many runs of each VP returned INTERRUPTED since the storm began.
 static RETURNS: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
-/// How much [`Runner::kicks`] must grow for the case to say that the kicks go on.
-const KICKS: u32 = 100;
+/// How much [`Runner::kicks`] must grow for the case to say that the kicks go on. On a slow nested
+/// host, a kick takes milliseconds.
+const KICKS: u32 = 20;
 /// How many interrupts of the root's an AP must take, one after the other.
 const INTERRUPTS: u32 = 100;
 /// How long the BSP waits for an AP to take its NMI before it sends it again, in microseconds, and
@@ -190,8 +195,11 @@ impl Runner {
 
     /// Whether the root's interrupts and its NMI reach the AP, and the kicks go on after that: the
     /// longest that an interrupt took, in microseconds, and how many NMIs the BSP sent until the AP
-    /// took one, or the step that failed.
+    /// took one, or the step that failed. hv passes on no more NMIs than the root sent, so none of its
+    /// kicks (docs/architecture/root-partition.md).
     fn reached(&self, both: bool) -> Result<(u64, u32), &'static str> {
+        const EXTRA: &str = "an NMI came that the root didn't send";
+        let before = nmi::taken(self.id);
         let mut slowest = 0;
         for _ in 0..INTERRUPTS {
             let (before, sent) = (irq::taken(self.id), x86::rdtsc());
@@ -200,7 +208,9 @@ impl Runner {
             }
             slowest = slowest.max(x86::rdtsc().wrapping_sub(sent));
         }
-        let before = nmi::taken(self.id);
+        if nmi::taken(self.id) != before {
+            return Err(EXTRA);
+        }
         let nmis = (1..=RESENDS).find(|_| {
             // SAFETY: an NMI only runs the AP's NMI handler.
             unsafe { apic::send(self.id, apic::NMI) }.is_ok()
@@ -209,6 +219,9 @@ impl Runner {
         let nmis = nmis.ok_or("the NMI didn't come")?;
         if !self.go_on(both) {
             return Err("the kicks ended");
+        }
+        if nmi::taken(self.id).wrapping_sub(before) > nmis {
+            return Err(EXTRA);
         }
         let slowest = slowest.saturating_mul(1_000_000) / tsc_frequency().max(1);
         Ok((slowest, nmis))

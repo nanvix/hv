@@ -82,7 +82,8 @@ fn restart(h: &mut Harness, child: u64, index: usize, id: u32, trampoline: &Tram
         && time::wait_for(AWAY_US, || stopped(child, count))
         && trampoline.starts() == 0;
     // VP 1 was counting, so its RIP is past its entry, unless hv lost its state.
-    let kept = place(child).is_ok_and(|rip| rip > guest::spin() as u64);
+    let left = place(child);
+    let kept = left.is_ok_and(|rip| rip > guest::spin() as u64);
     h.check(
         "the root's INIT to a CPU that runs a VP stops the VP, and the CPU waits for a SIPI",
         waits,
@@ -103,7 +104,7 @@ fn restart(h: &mut Harness, child: u64, index: usize, id: u32, trampoline: &Tram
     h.check(
         format_args!(
             "the VP that the INIT stopped runs on, on the CPU that started again (the VP's: \
-             {outcome:?})"
+             {outcome:?}, its RIP after the INIT: {left:x?})"
         ),
         kept && listens && outcome == Some(Ok(DispatchOutcome::INTERRUPTED)),
     );
