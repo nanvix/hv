@@ -480,7 +480,10 @@ each names its owners here:
   can use, since hv intercepts the SVM instructions and denies the MSRs. A child's view also hides XSAVES on Zen2,
   where AMD's erratum 1386 can make it lose the XMM registers, as Linux hides it from itself and KVM from its guests:
   the table that hv's glue records at boot clears it where any CPU's model has the erratum (hv-vp's
-  `Enumerated::xsaves_broken`). It offers AMD's
+  `Enumerated::xsaves_broken`). The same table hides RDSEED on Zen 5 and on Zen 2's model 47h, as the root's view does,
+  since it may report success there for a number that isn't random (hv-vp's `Enumerated::rdseed_broken`;
+  [root partition](root-partition.md#cpuid-policy)). SVM can't intercept RDSEED, so a program that runs it without
+  asking CPUID still gets what the CPU returns. It offers AMD's
   speculation controls (8000_0008h EBX's IBPB, IBRS, STIBP, SSBD, and PSFD, with their hints) and the CPU's immunity
   facts there (SSB_NO, BTC_NO, and IBPB_RET), which a Linux child must see before it uses IA32_SPEC_CTRL and
   IA32_PRED_CMD on AMD, wherever the CPU enumerates them, as leaf 7's are offered on Intel, but not VIRT_SSBD
