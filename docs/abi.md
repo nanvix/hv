@@ -877,8 +877,8 @@ VMM opts in during setup: synthetic MSRs, or MSRs that v0 doesn't let a policy h
 
 ### The MTRRs
 
-> **Status: available: hv has fast path 5, and discovery reports it. Its bit and MSRs are approved provisionally on
-> 2026-12-17 (the orchestrator, for the owner's review). ABI: v0, additive.** hv answers
+> **Status: available: hv has fast path 5, and discovery reports it. Its bit and MSRs were ratified by the owner on
+> 2026-12-18 ([#2099](https://github.com/nanvix/hv/issues/2099)). ABI: v0, additive.** hv answers
 > these MSRs itself for a child whose MSR policy holds them ([enlightenments](architecture/enlightenments.md)), with
 > the values that OpenVMM's backend gives a child whose accesses exit to it, so a guest sees no difference.
 

@@ -76,8 +76,8 @@ hv-testvmm --bench-map 256
 Each set of results names its host, whether hv ran nested, and hv's commit. Physical validation is deferred to v2
 (owner, 2026-12-18), so every set here is nested, with hv under QEMU/WHPX or under KVM on CI's KVM lane, and the
 sets on bare metal, the benchmarks against KVM, and lazy VMCLEAR's physical timings are unmeasured until then (#2053,
-#2401, #2397). For VMCS option B, nested Intel evidence, labeled as nested, informs the owner's final land-or-close
-decision (#2084).
+#2401, #2397). VMCS option B isn't on `main`: nested, it made exits faster on some hosts and slower on others, so the
+owner deferred it to a bare-metal measurement in v2 (2026-12-21, #2084).
 
 **Nested under QEMU/WHPX (2026-12-16).** `cargo xtask qemu child-perf --release` on an Intel server-class host,
 nested under QEMU/WHPX, with hv's release build at 771377267 (main). The root's tools came from main's nightly
@@ -306,6 +306,12 @@ medians of the later passes, with the lowest and the highest:
 - **What it can't say.** What the stages cost on hardware (#2053): here, nesting makes each exit cost far more. In
   either stage, IPIs to a running CPU took 2 ms or more at times, 0.7% of them in stage A and 0.4% in stage B. They came
   in bursts that hit neighbouring children of both stages, so they're the host's noise.
+- **On the KVM lane's Xeon 6975P-C runners, a child starts much sooner in stage B.** In the nightly of 2026-12-23 (lane
+  run 51334073774), the child on two VPs without the HV#1 interface reached its init after 44, 38, and 47 s in stage B
+  (`child-linux-smp`), and after 120, 102, and 368 s in stage A (`child-linux-smp-stagea`), on the same three runners.
+  The 368 s are #2715's slowdown, which this child has shown only in stage A. In the rehearsal of the new default, lane
+  run 51261001543, it took 50 s in stage B and 70 s in stage A, on one such runner. The lane doesn't measure, so take
+  these as single runs, with hv's dev build.
 
 ## Known costs
 
@@ -392,8 +398,8 @@ T1−T0 and T2−T0, in seconds, per job, with each job's run:
 - **What an exit costs.** hv-vmx's `run` writes every VMCS field at each entry, 103 of them, or 104 where the
   processor lets guests run XSAVES (the XSS-exiting bitmap), and in the root's, one more where it allows ENCLS
   exiting (the ENCLS-exiting bitmap, #2400), and the entry trampoline writes HOST_RSP too. It
-  reads the exit's 9 fields and the whole guest state's 56 after it, until option B's skips and option A land
-  (PLAN's "VMCS writes"). So an exit that hv completes costs 169 to 171 VMCS accesses.
+  reads the exit's 9 fields and the whole guest state's 56 after it. So an exit that hv completes costs 169 to 171
+  VMCS accesses. Options A and B, which would skip some of them, aren't in v0 (PLAN's "VMCS writes").
 - **What a round trip costs.** An exit that goes to the root and back costs about 340: two such runs, 338 to 341,
   and the child's VMCLEAR as it parks, the root's VMPTRLD, and the child's VMCLEAR and VMPTRLD as it's loaded
   again. It also costs two entries and the XCR0 and MSR switches (`world::dispatch`'s `Host::enter` and `leave`),
@@ -408,7 +414,7 @@ T1−T0 and T2−T0, in seconds, per job, with each job's run:
   the minimal child was up 33 s after its start, and child-linux-smp's child 71 s after its own, on an Intel runner
   (lane trial 47647149539).
 - **What the lane is for.** It validates and doesn't measure (PLAN §7.6), and the cuts to the round trip wait for
-  the owner (PLAN's "VMCS writes").
+  v2 (PLAN's "VMCS writes").
 - **Future work, outside v0.** Where hv runs under KVM or Hyper-V, the enlightened VMCS that they offer a nested
   hypervisor would make VMREAD and VMWRITE memory accesses.
 
