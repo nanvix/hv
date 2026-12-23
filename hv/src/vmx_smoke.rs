@@ -310,9 +310,10 @@ fn spec_entry(index: u32, vmx: &Cpu, vmcs: &mut Vmcs, switch: &mut Switch) {
 /// Checks on the CPU with index `index`, `vmx`, that an entry takes every IA32_DEBUGCTL bit that
 /// the CPU took when hv tried it, and that the exit leaves the register 0 for hv (SDM Vol. 3C
 /// §30.5.1): the guest of `vmcs` runs with all of them and reads the MSR, natively, with
-/// `SPEC_CODE`'s first RDMSR. So neither hv nor a child runs with a bit that the root set. A
-/// hypervisor that runs hv may accept a bit and drop it, as KVM does with LBR and BTF, so the log
-/// says what the guest read.
+/// `SPEC_CODE`'s first RDMSR. So neither hv nor a child runs with a bit that the root set. The log
+/// says what the guest read, which may be less: a hypervisor that runs hv may accept a bit and drop
+/// it, as KVM does with LBR and BTF, and LBR always reads 0 on a processor whose LBRs are
+/// architectural (SDM Vol. 3B §21.4.2).
 fn run_debugctl(index: u32, vmx: &Cpu, vmcs: &mut Vmcs) {
     let bits = vmx.caps().vmx().debugctl_supported;
     vmcs.checked.guest.debugctl = bits;
