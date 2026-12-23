@@ -6,6 +6,7 @@ use vstd::prelude::{Ghost, Tracked};
 use vstd::rwlock::RwLock;
 
 use super::{Now, deadline, floor, rearms, reported};
+use crate::apic::access::{Access, Outcome, apply};
 use crate::apic::{Local, LocalCell, LocalPred};
 
 /// A slot's lock that holds `local`.
@@ -107,9 +108,13 @@ fn a_periodic_count_expires_at_its_end_and_then_at_the_floor_at_the_earliest() {
     assert_eq!(l.vlapic.pending(), None);
     assert!(expires(&mut l, 40));
     assert_eq!(l.vlapic.pending(), Some(0x60));
-    // The ends at 80 and 120 come before the floor, and one interrupt stands for both.
+    // The ends at 80 and 120 come before the floor, and one interrupt stands for both. The guest
+    // doesn't take the first, so the timer raises the second with vector 70H.
+    assert!(l.vlapic.wrmsr(0x832, 0x2_0070).is_some());
     assert!(!expires(&mut l, 139));
+    assert_eq!(l.vlapic.pending(), Some(0x60));
     assert!(expires(&mut l, 140));
+    assert_eq!(l.vlapic.pending(), Some(0x70));
     // It came late, but the count kept its pace: with 20 cycles to go, 5 steps are left of this
     // period, which ends at 160, before the floor at 240.
     let left = l.count.read(l.vlapic.registers(), Reg::CurrentCount, 70);
@@ -145,9 +150,23 @@ fn a_one_shot_count_expires_once() {
 fn a_masked_count_and_one_without_a_clock_never_expire() {
     let mut l = counting(0x3_0060);
     assert!(!expires(&mut l, u64::MAX));
-    let mut l = counting(0x2_0060);
-    l.rate = 0;
-    assert!(!expires(&mut l, u64::MAX));
+    // A timer without a clock ignores the write that would start its count.
+    let mut l = x2apic();
+    assert!(l.vlapic.wrmsr(0x832, 0x2_0060).is_some());
+    let lock = lock(Some(l));
+    let write = apply(
+        &lock,
+        Tracked::assume_new(),
+        Tracked::assume_new(),
+        Ghost::assume_new(),
+        Access::Write(0x838),
+        10,
+        39,
+        0,
+    );
+    assert!(matches!(write.0, Outcome::Written(_)));
+    let mut side = lock.acquire_write().0.local.unwrap();
+    assert!(!expires(&mut side, u64::MAX));
 }
 
 #[test]

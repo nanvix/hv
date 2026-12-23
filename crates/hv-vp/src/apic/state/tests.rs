@@ -103,8 +103,7 @@ fn a_state_has_the_timers_registers_as_they_read_at_its_tsc() {
     );
     assert_eq!(timer(&l, 40), [10, 0, 0]);
     // A timer without a clock reads 0 throughout.
-    l.rate = 0;
-    assert_eq!(timer(&l, 0), [0; 3]);
+    assert_eq!(timer(&Local::power_up(0), 40), [0; 3]);
     // TSC-deadline mode runs no count, and keeps the divide configuration.
     let mut l = Local::power_up(0);
     l.rate = 1 << 63;
