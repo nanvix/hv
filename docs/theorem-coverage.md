@@ -1241,10 +1241,15 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     shutdown above clears the delivery instead. `switch::msr_exit` composes them with the writes of hv's handlers
     for the RDMSRs and WRMSRs that `child::msr_exit` answers itself, against hv-spec's `msr_effect`: a WRMSR to
     IA32_DEBUGCTL that hv accepts is `msr_written` (`lemma_debugctl`), as is one to an MTRR that SetVpRegisters
-    would take, with the MTRR set (`lemma_mtrr_written`), and the accesses that hv refuses with #GP(0) are
-    `msr_refused` (`lemma_refused`), each under `serves`'s premises and given the record that the handler leaves.
-    hv's glue takes a child's IBPB where the children's CPUID announces it (`exits::ibpb_announced`, hv-spec's
-    `has_ibpb`) and the CPU that serves the exit has it. The reads, IA32_XSS and IA32_PRED_CMD, and the proofs of the
+    would take, with the MTRR set (`lemma_mtrr_written`), and the accesses that hv refuses with #GP(0), a WRMSR to
+    IA32_XSS of a value other than 0 among them, are `msr_refused` (`lemma_refused`), each under `serves`'s premises
+    and given the record that the handler leaves. `switch::xsave_exit` does the same for exits that hv's glue
+    answers: an XSETBV that hv-vp's `exits::xsetbv` takes sets XCR0 and completes, and one that it refuses raises
+    #GP(0), each as hv-spec's `xsetbv_effect` (`lemma_xsetbv`, `lemma_xsetbv_refused`), given a CPU that supports in
+    XCR0 every component that the VP's CPUID enables; an RDMSR of IA32_XSS is `msr_read` of the record's value
+    (`lemma_xss_read`), and a WRMSR of 0 sets it, as `msr_written` (`lemma_xss_written`). hv's glue takes a child's
+    IBPB where the children's CPUID announces it (`exits::ibpb_announced`, hv-spec's `has_ibpb`) and the CPU that
+    serves the exit has it. The reads of the MTRRs, IA32_MTRRCAP and SYSCFG, IA32_PRED_CMD, and the proofs of the
     other exits' handlers are still to come (#2232).
   - The exits that hv serves itself and that hv-spec gives steps of their own take those steps: CPUID
     (`exit::cpuid_return`), an access to the hypercall page's MSRs (`exit::page_access`) or to the VP index's and
@@ -1401,7 +1406,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   (#614), children kept from user waits and supervisor state (#651), CR2, DR0 to DR3, and DR6 switched between
   guests in software (#816), and `enter` finished in a helper (#1225); and the per-CPU line: hv-virt's capabilities
   shared only among the CPUs whose entry capabilities are the bootstrap processor's (`Caps::same_entry_caps`, so every
-  CPU that runs guests applies the same checks), and an entry that a machine check fails handed back (#508), with
+  CPU that runs guests applies the same checks, once each has narrowed its IA32_DEBUGCTL bits to the ones that all of
+  them take, #2927), and an entry that a machine check fails handed back (#508), with
   vmx-smoke's guest run through hv-virt on every CPU (#1244), how children's large pages are backed (#565),
   speculation mitigated across VM entries and exits (#665), with every mitigation that the CPU supports in vmx-smoke
   (#1251), vmx-enable, and the VM entry made restartable behind a per-CPU gate (#572), root-vmx. The root's VMCSs and

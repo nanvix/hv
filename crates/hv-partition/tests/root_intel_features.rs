@@ -23,6 +23,7 @@ fn policy(vendor: Vendor) -> msr::Config {
         spec_ctrl: true,
         forward_tpr: false,
         vendor,
+        debugctl: 0,
     }
 }
 

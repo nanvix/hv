@@ -39,11 +39,29 @@ use super::spec::{
 };
 use crate::block::Block;
 use crate::block::spec::{canonical_controls, canonical_guest, canonical_rights};
-use crate::caps::spec::requirements_met;
+use crate::caps::spec::{narrowed, requirements_met};
 use crate::view::spec as view;
 use crate::vmcs::spec::adopted;
 
 verus! {
+
+/// A processor stays what `cpu_ok` says once hv narrows its IA32_DEBUGCTL bits to those in
+/// `debugctl` (`Cpu::share`): neither its offer nor the checks on its host state read them.
+pub(crate) proof fn lemma_narrowed_cpu(
+    caps: VmxCaps,
+    keyid_bits: u64,
+    hypervisor: bool,
+    shared: Shared,
+    host: VmcsHost,
+    debugctl: u64,
+)
+    requires
+        cpu_ok(caps, keyid_bits, hypervisor, shared, host),
+    ensures
+        cpu_ok(narrowed(caps, debugctl), keyid_bits, hypervisor, shared, host),
+{
+    crate::caps::proofs::lemma_narrowed_bits(caps.debugctl_supported, debugctl);
+}
 
 /// The controls that `msr` forces on, plus `chosen`, which it allows to be 1, are an allowed
 /// setting, if it allows the controls that it forces on.

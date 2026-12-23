@@ -11,8 +11,9 @@
 //! builds the shared pages and runs the guest itself, on hv's page tables, before it starts the
 //! APs, which run the guest as they start, one at a time.
 //!
-//! Each CPU also checks that hv switches the soft registers between the root and a child: a
-//! child's guest gets the DR0 that hv set for it, and the root keeps its own (`run_soft`).
+//! Each CPU also checks that an exit leaves hv without the guest's IA32_DEBUGCTL (`run_debugctl`),
+//! and that hv switches the soft registers between the root and a child: a child's guest gets the
+//! DR0 that hv set for it, and the root keeps its own (`run_soft`).
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -95,8 +96,13 @@ const CODE_GPA: u64 = 0x1000;
 const EXIT_CPUID: u32 = 10;
 const EXIT_VMCALL: u32 = 18;
 
-/// IA32_SPEC_CTRL (SDM Vol. 4).
+/// IA32_SPEC_CTRL, IA32_DEBUGCTL, and IA32_PERF_CAPABILITIES (SDM Vol. 4).
 const IA32_SPEC_CTRL: u32 = 0x48;
+const IA32_DEBUGCTL: u32 = 0x1d9;
+const IA32_PERF_CAPABILITIES: u32 = 0x345;
+
+/// IA32_DEBUGCTL's LBR (bit 0).
+const DEBUGCTL_LBR: u64 = 1;
 
 /// The physical address of shared page `i`.
 fn page(i: usize) -> u64 {
@@ -305,6 +311,57 @@ fn spec_entry(index: u32, vmx: &Cpu, vmcs: &mut Vmcs, switch: &mut Switch) {
     }
 }
 
+/// Checks on the CPU with index `index`, `vmx`, that an entry takes every IA32_DEBUGCTL bit that
+/// the CPU took when hv tried it, and that the exit leaves the register 0 for hv (SDM Vol. 3C
+/// §30.5.1): the guest of `vmcs` runs with all of them and reads the MSR, natively, with
+/// `SPEC_CODE`'s first RDMSR. So neither hv nor a child runs with a bit that the root set. On bare
+/// metal, the guest must read what it entered with, but for LBR where that always reads 0
+/// (`lbr_reads_zero`). A hypervisor that runs hv may accept a bit and drop it, as KVM does with LBR
+/// and BTF, so there the log only says what the guest read.
+fn run_debugctl(index: u32, vmx: &Cpu, vmcs: &mut Vmcs) {
+    let bits = vmx.caps().vmx().debugctl_supported;
+    vmcs.checked.guest.debugctl = bits;
+    vmcs.checked.guest.rip = SPEC_RIP;
+    // RDMSR takes the MSR in ECX and returns its value in EDX:EAX.
+    vmcs.gprs[1] = u64::from(IA32_DEBUGCTL);
+    enter(index, vmx, vmcs, EXIT_VMCALL);
+    let read = vmcs.gprs[0] & 0xffff_ffff;
+    let bare_metal = cpuid(1, 0).ecx >> 31 == 0;
+    if bare_metal {
+        let expected = if lbr_reads_zero() {
+            bits & !DEBUGCTL_LBR
+        } else {
+            bits
+        };
+        if read != expected {
+            stop::fatal(|| {
+                error!(
+                    "vmx: CPU {index}: the guest enters with IA32_DEBUGCTL {bits:#x}, but reads \
+                     {read:#x}, not {expected:#x}"
+                )
+            });
+        }
+    }
+    // SAFETY: every processor with VMX has the MSR, which reads without side effects.
+    let left = unsafe { msr::read(IA32_DEBUGCTL) };
+    if left != 0 {
+        stop::fatal(|| error!("vmx: CPU {index}: the exit leaves IA32_DEBUGCTL {left:#x}, not 0"));
+    }
+    info!(
+        "vmx: CPU {index}: the guest enters with IA32_DEBUGCTL {bits:#x} and reads {read:#x}, and \
+         its exit leaves hv 0"
+    );
+}
+
+/// Whether this CPU has no model-specific LBRs, as from the 12th generation of Core processors on,
+/// so that IA32_DEBUGCTL's LBR reads 0 whatever was written: LBR_FMT, bits 5:0 of
+/// IA32_PERF_CAPABILITIES, is 3FH (SDM Vol. 3B §21.4.2, §21.4.3).
+fn lbr_reads_zero() -> bool {
+    let enumerated = cpuid(1, 0).ecx & (1 << 15) != 0;
+    // SAFETY: CPUID.01H:ECX[15] enumerates the MSR, which reads without side effects.
+    enumerated && unsafe { msr::read(IA32_PERF_CAPABILITIES) } & 0x3f == 0x3f
+}
+
 /// Runs the trivial guest from a VMCS shadow on the CPU with index `index`, `vmx`.
 fn run_vmcs(index: u32, vmx: &Cpu) {
     let caps = vmx.caps();
@@ -354,6 +411,7 @@ fn run_vmcs(index: u32, vmx: &Cpu) {
     vmcs.checked.guest.rip += u64::from(exit.instruction_length);
     enter(index, vmx, &mut vmcs, EXIT_VMCALL);
     run_spec_ctrl(index, vmx, &mut vmcs);
+    run_debugctl(index, vmx, &mut vmcs);
 }
 
 /// Enters the guest of `vmcs` on the CPU with index `index`, `vmx`, and checks that it exits for
@@ -367,10 +425,10 @@ fn enter(index: u32, vmx: &Cpu, vmcs: &mut Vmcs, reason: u32) -> Exit {
     let mut switch = vmx.switch(true, guest);
     // SAFETY: the VMCS is current, its host state is this CPU's, and its EPT maps only the
     // guest's code page. Its bitmaps intercept nothing, which is safe only because the guest's
-    // code is hv's own and runs nothing but CPUID and VMCALL. There's no gate, and the CPU
-    // supports the mitigations that `run` turned on and the guest's IA32_SPEC_CTRL. No child ran
-    // on this CPU yet, so a fresh soft-register switch describes it: its soft registers are the
-    // root's.
+    // code is hv's own and runs nothing but CPUID, VMCALL, and an RDMSR of IA32_DEBUGCTL, which
+    // reads without side effects. There's no gate, and the CPU supports the mitigations that `run`
+    // turned on and the guest's IA32_SPEC_CTRL. No child ran on this CPU yet, so a fresh
+    // soft-register switch describes it: its soft registers are the root's.
     match unsafe {
         run::run(
             vmx.caps(),
@@ -564,7 +622,7 @@ pub unsafe fn adopt(cpu: &PerCpu) {
     let Some(vmx) = (unsafe { cpu.vmx_mut() }) else {
         stop::fatal(|| error!("vmx: CPU {}: not in VMX operation", cpu.index));
     };
-    vmx.share(shared);
+    vmx.share(shared, vmx::debugctl());
     info!(
         "vmx: CPU {}: adopts the capabilities that the CPUs share",
         cpu.index

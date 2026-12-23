@@ -81,4 +81,5 @@ pub const NESTED: Raw = Raw {
     cr0_fixed1: 0xffff_ffff,
     cr4_fixed0: 0x2000,
     cr4_fixed1: 0x00b7_2fff,
+    debugctl_freezes: 0,
 };

@@ -127,7 +127,7 @@ impl Cpu {
     }
 
     /// `Processor::entry_caps`: every VMX capability, which hv requires every CPU to share with
-    /// the bootstrap processor.
+    /// the bootstrap processor, once each has narrowed its IA32_DEBUGCTL bits (`Cpu::share`).
     pub open(crate) spec fn spec_entry_caps(&self) -> VmxCaps {
         self.caps@
     }
