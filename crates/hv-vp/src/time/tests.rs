@@ -29,6 +29,66 @@ fn reference_time_counts_100_ns_units_rounded_down() {
     assert_eq!(scaled(u64::MAX, u64::MAX), u64::MAX - 1);
 }
 
+/// Checks `reached_at` against its definition, at the value that it gives and the one before.
+fn check_reached_at(time: u128, scale: u64) {
+    match reached_at(time, scale) {
+        Some(first) => {
+            assert!(
+                u128::from(scaled(first, scale)) >= time,
+                "{time} at {scale}"
+            );
+            assert!(
+                first == 0 || u128::from(scaled(first - 1, scale)) < time,
+                "{time} at {scale}"
+            );
+        }
+        None => assert!(
+            u128::from(scaled(u64::MAX, scale)) < time,
+            "{time} at {scale}"
+        ),
+    }
+}
+
+#[test]
+fn a_time_is_reached_at_the_first_tsc_that_scales_to_it() {
+    // 200 MHz at a TSC of 1 GHz: a hair under a tick each 5 cycles, since the scale rounds down.
+    let scale = u64::MAX / 5;
+    assert_eq!(reached_at(0, scale), Some(0));
+    assert_eq!(reached_at(1, scale), Some(6));
+    assert_eq!(reached_at(200_000_000, scale), Some(1_000_000_001));
+    // The last time that a clock reaches is its scale's predecessor.
+    assert_eq!(
+        reached_at(u128::from(u64::MAX) - 1, u64::MAX),
+        Some(u64::MAX)
+    );
+    assert_eq!(reached_at(u64::MAX.into(), u64::MAX), None);
+    assert_eq!(reached_at(u128::MAX, u64::MAX), None);
+    assert_eq!(reached_at(1, 1), None);
+    assert_eq!(reached_at(1, 2), Some(1 << 63));
+    // A clock that stands still is at 0 from the start, and nowhere else.
+    assert_eq!(reached_at(0, 0), Some(0));
+    assert_eq!(reached_at(1, 0), None);
+}
+
+#[test]
+fn every_time_is_reached_as_scaled_says() {
+    // A linear congruential generator's values, as scales and times of every size.
+    let mut state = 0x2803_u64;
+    let mut next = || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        state >> (state >> 58)
+    };
+    for _ in 0..100_000 {
+        let scale = next();
+        check_reached_at(next().into(), scale);
+        for near in [scale.saturating_sub(1), scale, scale.saturating_add(1)] {
+            check_reached_at(near.into(), scale);
+        }
+    }
+}
+
 #[test]
 fn the_page_sequence_skips_the_invalid_one() {
     assert_eq!(next_sequence(0), 1);
