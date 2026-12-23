@@ -54,6 +54,7 @@ use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
+pub mod refusal;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -1046,12 +1047,17 @@ impl Enumerated {
 }
 
 impl Gaps {
-    /// Whether the CPU lacks anything.
+    /// The CPU lacks something.
+    pub open spec fn spec_any(self) -> bool {
+        self.branch_target || self.ibpb || self.ibpb_brtype || self.ibpb_ret || self.tsa
+            || self.tsa_unknown || self.lfence || self.l1tf || self.mds || self.mmio || self.rfds
+    }
+
+    /// Whether the CPU lacks anything, as `spec_any` says.
+    #[verifier::when_used_as_spec(spec_any)]
     pub fn any(self) -> (r: bool)
         ensures
-            r == (self.branch_target || self.ibpb || self.ibpb_brtype || self.ibpb_ret || self.tsa
-                || self.tsa_unknown || self.lfence || self.l1tf || self.mds || self.mmio
-                || self.rfds),
+            r == self.any(),
     {
         self.branch_target || self.ibpb || self.ibpb_brtype || self.ibpb_ret || self.tsa
             || self.tsa_unknown || self.lfence || self.l1tf || self.mds || self.mmio || self.rfds

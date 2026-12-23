@@ -27,7 +27,7 @@ use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use hv_intrinsics::{cpu, msr};
 use hv_vmx::cpu::{BhbClear, Cpu, Mitigations};
 use hv_vp::mitigation::{
-    ARCH_CAPABILITIES, Enumerated, Gaps, HYPERVISOR, Mitigations as Chosen, SpecCtrl,
+    ARCH_CAPABILITIES, Enumerated, HYPERVISOR, Mitigations as Chosen, SpecCtrl,
 };
 
 use crate::log::{error, info, warning};
@@ -432,9 +432,8 @@ fn warn_gaps(index: usize, allowed: SpecCtrl) {
     let gaps = e.gaps(allowed);
     if gaps.any() {
         warning!(
-            "mitigations: CPU {index} runs children without {}; current microcode, or a newer CPU, \
-             may provide them",
-            Named(gaps)
+            "mitigations: CPU {index} runs children without {gaps}; current microcode, or a newer \
+             CPU, may provide them"
         );
     }
     if e.btc_window() {
@@ -453,65 +452,6 @@ fn warn_gaps(index: usize, allowed: SpecCtrl) {
              the fill from counting; BP_CFG's BpSpecReduce, where it reads back set, has no such \
              window"
         );
-    }
-}
-
-/// The gaps that a CPU has (`Enumerated::gaps`), each named by its vulnerability and what's
-/// missing, separated by semicolons.
-struct Named(Gaps);
-
-impl fmt::Display for Named {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let g = self.0;
-        let named = [
-            (
-                g.branch_target,
-                "IBRS or Automatic IBRS, against branch target injection",
-            ),
-            (
-                g.ibpb,
-                "IBPB, against Spectre v2 across partitions (on AMD, as leaf 80000008H enumerates \
-                 it; hv issues none without it)",
-            ),
-            (
-                g.ibpb_brtype,
-                "an IBPB that drops the predicted branch types, against SRSO",
-            ),
-            (
-                g.ibpb_ret,
-                "an IBPB that clears the return predictions (IBPB_RET), which the RSB fill doesn't \
-                 under ERAPS",
-            ),
-            (g.tsa, "a VERW that clears what TSA reads"),
-            (
-                g.tsa_unknown,
-                "knowing whether VERW clears what TSA reads (family 19h doesn't say)",
-            ),
-            (
-                g.lfence,
-                "a dispatch-serializing LFENCE, which hv's fences need (DE_CFG's LFENCE_SERIALIZE \
-                 didn't read back set)",
-            ),
-            (g.l1tf, "L1D_FLUSH, against L1TF"),
-            (g.mds, "a VERW that clears the buffers, against MDS and TAA"),
-            (
-                g.mmio,
-                "a VERW that clears the fill buffers, against MMIO stale data",
-            ),
-            (
-                g.rfds,
-                "a VERW that clears the register files, against RFDS, which it doesn't say spares it",
-            ),
-        ];
-        let mut first = true;
-        for (_, name) in named.iter().filter(|(gap, _)| *gap) {
-            if !first {
-                f.write_str("; ")?;
-            }
-            f.write_str(name)?;
-            first = false;
-        }
-        Ok(())
     }
 }
 
