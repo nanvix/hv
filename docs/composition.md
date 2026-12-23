@@ -913,8 +913,8 @@ Nothing checks:
 - the premises of the T7 refinement from the dispatch's run to hv-spec's DispatchVp step, which is on main and builds
   on #912's mapping too (#2231): the registers of the exits that hv serves itself (#2232), that what hv reads of the
   host for the exits that take steps of their own is the model's, which hv's DispatchVp glue promises (#2938), the
-  cross-CPU part of a flush wait's end and of a stage B VP's events during it (#2820), and the registers that a
-  stage B VP's vLAPIC access completes (#2784).
+  cross-CPU part of a flush wait's end and of a stage B VP's events and registers during it (#2820), and the registers
+  that a stage B VP's vLAPIC access completes (#2784).
 
 ## Hypercall entry
 

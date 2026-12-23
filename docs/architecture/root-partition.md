@@ -301,7 +301,8 @@ sequenceDiagram
   in each boot, each with a call trace: for its read of 396H as it boots, and for its first write of the counters'
   global control (E01H on the 11th generation, 2FF0H from the 12th on). Both are known and harmless: the root goes
   without those counters (#2961). Linux warns only of the first refused read and the first refused write, whatever the
-  MSR, so after these, it says nothing of another.
+  MSR, so after these, it says nothing of another. On the KVM lane's Xeon 8573C runners, the first refused read is of
+  620H, the limits of the uncore's clock, which Linux's `intel_uncore_frequency` reads.
 - On a KVM that lists fewer than three fixed counters in leaf 0AH, as on some of the KVM lane's runners, the root logs
   that warning for its write of `IA32_PERF_GLOBAL_CTRL` (38FH) as it boots, and its counters don't count. Linux
   assumes three such counters wherever it sees no hypervisor. hv lets the write through, and KVM refuses it. No
