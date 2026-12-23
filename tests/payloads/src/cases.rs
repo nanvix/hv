@@ -33,9 +33,11 @@ mod supported;
 mod translate;
 mod translate_long;
 mod tsc_offset;
+mod vmm_nmi;
 mod world;
 mod zeroing;
 
+pub use self::sleep::power_off;
 use crate::harness::Case;
 
 /// The cases that every CPU runs, in order.
@@ -80,3 +82,7 @@ pub const BSP: [&[Case]; 3] = [
         ("sleep", sleep::run),
     ],
 ];
+
+/// The cases of a child under OpenVMM, on its only VP, in place of the root's: what its VMM sends it
+/// (tests/scenarios/child-events.toml).
+pub const CHILD: &[Case] = &[("vmm_nmi", vmm_nmi::run)];

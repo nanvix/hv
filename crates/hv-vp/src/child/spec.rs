@@ -25,6 +25,7 @@ use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{CHILD_CR0, Fixed, Owned, Reg, Segment};
 use hv_vlapic::registers::Effect;
 
+use super::call::spec::{result_value, with_result};
 use super::{ApicBus, Handled};
 use crate::apic::access::spec::{page_gpa, spec_page_index};
 use crate::apic::access::{Access, Outcome};
@@ -293,6 +294,24 @@ pub open spec fn msr_answered<B: ControlBlock>(
     len: u8,
 ) -> bool {
     &&& mid.guest() == with_edx_eax(before.guest(), v)
+    &&& after.guest() == completed(mid.guest(), len)
+}
+
+/// Block `after` is `before` once hv returned from the child's call, from its VMCALL of `len`
+/// bytes, with status `st` and `reps` reps completed (`call::returned`): the result in RAX, or in
+/// EDX:EAX outside 64-bit mode (`call::spec::with_result`), which left it as `mid`, and then the
+/// VMCALL completed (`root::spec::completed`). `mid` lets the proofs over the VP's record name the
+/// record between the two steps (`switch::fast::lemma_fast_return`).
+pub open spec fn call_answered<B: ControlBlock>(
+    before: B,
+    mid: B,
+    after: B,
+    st: u16,
+    reps: u16,
+    len: u8,
+) -> bool {
+    &&& reps <= 0xfff
+    &&& mid.guest() == with_result(before.guest(), result_value(st, reps))
     &&& after.guest() == completed(mid.guest(), len)
 }
 

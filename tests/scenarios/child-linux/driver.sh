@@ -57,9 +57,11 @@ fi
 # with either, it passes only once OpenVMM says that each child runs in its stage, as its manifest
 # asks. In either stage, it fails at once if a child's AP runs before its SIPI. Children that tick on
 # their local APICs' timer also sleep `hold` seconds on it before their checks (their manifests'
-# `hv_minimal.hold`), which the root's clock must confirm.
+# `hv_minimal.hold`), which the root's clock must confirm. Children whose `tsa` the driver checks run
+# a Linux that logs its mitigation of AMD's Transient Scheduler Attacks, which must agree with the
+# root's.
 shared= fatal= at_once= cookies=
-stages=() hold=
+stages=() hold= tsa=
 case $scenario in
 child-linux)
     children=(minimal) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1 timeout=300
@@ -84,7 +86,7 @@ children-smt-on)
     ;;
 child-azurelinux)
     children=(azurelinux) up="HV_CHILD_READY: running" failed="HV_CHILD_READY: " powers_off=
-    timeout=600
+    timeout=600 tsa=1
     ;;
 child-linux-stageb)
     children=(minimal-stageb) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1
@@ -104,7 +106,7 @@ child-linux-smp-hv1-stageb)
     ;;
 child-azurelinux-stageb)
     children=(azurelinux-stageb) up="HV_CHILD_READY: running" failed="HV_CHILD_READY: " powers_off=
-    timeout=600 stages=(b)
+    timeout=600 stages=(b) tsa=1
     ;;
 child-linux-smp-stagea)
     children=(minimal-smp-stagea) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1
@@ -116,7 +118,7 @@ child-linux-hv1-stagea)
     ;;
 child-azurelinux-stagea)
     children=(azurelinux-stagea) up="HV_CHILD_READY: running" failed="HV_CHILD_READY: " powers_off=
-    timeout=600 stages=(a)
+    timeout=600 stages=(a) tsa=1
     ;;
 windows-server)
     # Windows' Emergency Management Services start SAC on the child's COM1 once its kernel is up,
@@ -471,6 +473,22 @@ for i in "${!children[@]}"; do
         ((to - from <= (hold + 5) * 1000000)) ||
             fail "$name slept $hold s in as long as $(secs $((to - from))) s of the root's time"
         say "$name slept $hold s in $(secs $((to - from))) s of the root's time"
+    fi
+    # On AMD's processors that TSA affects, the child's Linux clears what TSA reads, on its way to a
+    # program, if and only if the root's does: OpenVMM passes on what the root knows
+    # (docs/architecture/svm-backend.md, "Leaf 8000_0021h in a child"). Linux logs nothing of TSA where
+    # it isn't affected. There, a child may clear all the same: CPUID may not tell it that it needn't.
+    if [[ -n $tsa ]]; then
+        clears="Mitigation: Clear CPU buffers"
+        ours=$(cat /sys/devices/system/cpu/vulnerabilities/tsa 2>/dev/null)
+        its=$(joined "$name" | tr -d '\r' | sed -n 's/.*Transient Scheduler Attacks: //p' | head -n 1)
+        line="on TSA, the root says '$ours', and $name logs '$its'"
+        case $ours in
+        "$clears"*) [[ $its == "$clears"* ]] || fail "$line" ;;
+        "Not affected") ;;
+        *) [[ $its != "$clears"* ]] || fail "$line" ;;
+        esac
+        say "$line"
     fi
     say "$name is up${powers_off:+, and powered off}"
 done
