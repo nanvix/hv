@@ -458,8 +458,9 @@ that stays unproven; see each path's "Nothing checks".
   (`lemma_completed`), and a fault that hv raises is `raised` (`lemma_raised`). A reflected exception that shuts
   the child down clears the delivery instead. On these, `switch::synthetic` proves the handlers of the synthetic
   MSRs' registers hv-spec's `msr_read`, `msr_written` and `msr_refused` (#2774), given the value that an RDMSR reads
-  and whether the partition takes a WRMSR. The proofs of the other exits' handlers, which compose these with the
-  handler's own writes, are still to come (#2232, #2774).
+  and whether the partition takes a WRMSR, and `switch::fast` proves hv's return from a fast call hv-spec's
+  `fast_return`, given the call's status and reps. The proofs of the other exits' handlers, which compose these with
+  the handler's own writes, are still to come (#2232, #2774).
 - **Kicks** aren't transitions of their own. The mailbox requests that a kick serves, such as a shootdown's flush,
   belong to the transition of the call that posted them.
 
