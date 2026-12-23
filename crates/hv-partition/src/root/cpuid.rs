@@ -141,6 +141,9 @@ pub const SLSM: u32 = 1 << 24;
 /// CPUID.(EAX=07H,ECX=1):EDX[18]: CET's supervisor shadow stacks (CET_SSS).
 pub const CET_SSS: u32 = 1 << 18;
 
+/// CPUID.(EAX=07H,ECX=1):EDX[23]: MWAIT, even where `MONITOR` is clear.
+pub const MWAIT: u32 = 1 << 23;
+
 /// CPUID.0AH, performance monitoring: the most that the root sees, which is what its MSR policy
 /// serves. Version 5 (EAX[7:0]), since version 6 gives the counters new MSRs, from 1900H on; 8
 /// general counters (EAX[15:8]); and fixed counters 0 to 3, a bitmap in ECX and a count in EDX[4:0].
@@ -395,7 +398,12 @@ pub fn view(leaf: u32, subleaf: u32, native: Regs, cr4: u64, config: Config) -> 
         } else {
             0
         };
-        let edx = native.edx & !(LEAF7_1_EDX_HIDDEN | sss_hidden);
+        let mwait_hidden = if c.hide_monitor {
+            MWAIT
+        } else {
+            0
+        };
+        let edx = native.edx & !(LEAF7_1_EDX_HIDDEN | sss_hidden | mwait_hidden);
         let (ebx, ecx) = (native.ebx & !LEAF7_1_EBX_HIDDEN, native.ecx & !LEAF7_1_ECX_HIDDEN);
         Regs { eax, ebx, ecx, edx }
     } else if leaf == 0xa {

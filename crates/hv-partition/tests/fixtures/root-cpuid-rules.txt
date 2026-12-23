@@ -16,11 +16,13 @@ mrixw 0,0,0,0,0,0 0      0x6        0 ffffffff ffffffff ffffffff ffffffff  ff73d
 # Leaf 7: no SGX, RDT, MPX, Processor Trace, bus-lock detection, ENQCMD, SGX launch control,
 # user interrupts, TSX force-abort, PCONFIG, architectural LBRs, leaf 23H, FRED, HRESET, MSRLIST,
 # PPIN, PBNDKB, asymmetric RDT, MSR_IMM, IA32_SOC_CAPABILITIES, USER_MSR, APX, or static lockstep,
-# nor EDX[13]; IA32_ARCH_CAPABILITIES always; OSPKE from CR4.
+# nor EDX[13]; IA32_ARCH_CAPABILITIES always; OSPKE from CR4. MWAIT's own bit (07H.1:EDX[23]) goes
+# with MONITOR.
 mrixw 0,0,0,0,0,0 400000 0x7        0 ffffffff ffffffff ffffffff ffffffff  ffffffff fdff2ffb 9effffff fff3dfdf
 mrixw 0,0,0,0,0,0 0      0x7        0 ffffffff ffffffff ffffffff ffffffff  ffffffff fdff2ffb 9effffef fff3dfdf
 mrixw 0,0,0,0,0,0 400000 0x7        0 00000000 00000000 00000000 00000000  00000000 00000000 00000010 20000000
-mrixw 0,0,0,0,0,0 0      0x7        1 ffffffff ffffffff ffffffff ffffffff  f7bdfeff fffffffc fffffedc fedf5fff
+mrixw 0,0,0,0,0,0 0      0x7        1 ffffffff ffffffff ffffffff ffffffff  f7bdfeff fffffffc fffffedc fe5f5fff
+rixw  0,0,0,0,0,0 0      0x7        1 ffffffff ffffffff ffffffff ffffffff  f7bdfeff fffffffc fffffedc fedf5fff
 mrixw 0,0,0,0,0,0 0      0x7        2 ffffffff ffffffff ffffffff ffffffff  ffffffff ffffffff ffffffff ffffffff
 # Leaf 0AH: at most version 5, 8 general counters, and fixed counters 0 to 3. The CPUs: all ones;
 # version 6 with 10 general counters and 7 fixed ones; every core of a hybrid processor with version
@@ -61,7 +63,7 @@ mrixw 0,0,0,0,0,0 0      0xd     0x11 ffffffff ffffffff ffffffff ffffffff  fffff
 # CET, hidden where the backend doesn't switch its state: its 07H.0 and 07H.1 bits, its IA32_XSS
 # states, and their subleaves (CET_U's 0DH.0BH).
 mrixwc 0,0,0,0,0,0 400000 0x7       0 ffffffff ffffffff ffffffff ffffffff  ffffffff fdff2ffb 9effff7f ffe3dfdf
-mrixwc 0,0,0,0,0,0 0     0x7        1 ffffffff ffffffff ffffffff ffffffff  f7bdfeff fffffffc fffffedc fedb5fff
+mrixwc 0,0,0,0,0,0 0     0x7        1 ffffffff ffffffff ffffffff ffffffff  f7bdfeff fffffffc fffffedc fe5b5fff
 mrixwc 0,0,0,0,0,0 0     0xd        1 ffffffff ffffffff ffffffff ffffffff  ffffffff ffffffff 00010000 00000000
 mrixwc 0,0,0,0,0,0 0     0xd      0xb 00000010 00000000 00000001 00000000  00000000 00000000 00000000 00000000
 # The TSC-deadline timer (01H:ECX) and TSC_ADJUST (07H.0:EBX), hidden where the MSR table denies

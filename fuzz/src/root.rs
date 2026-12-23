@@ -8,7 +8,7 @@
 //! policy whose specification drifts from the document fails here:
 //! - CPUID: the CPU's own results, minus VMX, SMX, the hypervisor bit, and the other features that
 //!   hv hides, AMD's among them, with INVPCID, WAITPKG, RDPID, and RDTSCP unless the backend
-//!   enables them, MONITOR where its exits are forced, CET where the backend hides it, the
+//!   enables them, MONITOR and MWAIT where their exits are forced, CET where the backend hides it, the
 //!   TSC-deadline timer and TSC_ADJUST where the MSR policy denies their MSRs, and RDSEED where a
 //!   CPU's may return a number that isn't random; performance monitoring has at most the version and
 //!   the counters that the MSR policy serves; the hypervisor range, the hidden features' own
@@ -139,9 +139,10 @@ const HIDDEN_LEAVES: [u32; 18] = [
 const XCR0_STATES: u32 = mask(&[0, 1, 2, 5, 6, 7, 9, 17, 18]);
 const XSS_STATES: u32 = mask(&[11, 12, 16]);
 
-/// What the backend may enable: 01H:ECX's MONITOR, 07H.0's INVPCID (EBX), WAITPKG and RDPID
-/// (ECX), 0DH.1:EAX's XSAVES, and 80000001H:EDX's RDTSCP.
+/// What the backend may enable: 01H:ECX's MONITOR, with MWAIT's own bit in 07H.1:EDX, 07H.0's
+/// INVPCID (EBX), WAITPKG and RDPID (ECX), 0DH.1:EAX's XSAVES, and 80000001H:EDX's RDTSCP.
 const MONITOR: u32 = 1 << 3;
+const MWAIT: u32 = 1 << 23;
 const INVPCID: u32 = 1 << 10;
 const WAITPKG: u32 = 1 << 5;
 const RDPID: u32 = 1 << 22;
@@ -348,18 +349,18 @@ fn expected(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: cpuid::Config) -
     let unless = |enabled: bool, bits: u32| if enabled { 0 } else { bits };
     // `value` with `bits` set if `on`, and clear otherwise.
     let reflect = |value: u32, bits: u32, on: bool| if on { value | bits } else { value & !bits };
-    let monitor = if c.hide_monitor { MONITOR } else { 0 };
+    let monitor = |bits: u32| if c.hide_monitor { bits } else { 0 };
     let cet = |bits: u32| if c.hide_cet { bits } else { 0 };
     let tsc = |bits: u32| if c.hide_tsc_msrs { bits } else { 0 };
     let xss = XSS_STATES & !cet(XSS_CET);
     let states = XCR0_STATES | if c.xsaves { xss } else { 0 };
     match (leaf, subleaf) {
-        _ if leaf >> 28 == 4 || HIDDEN_LEAVES.contains(&leaf) || (leaf == 5 && monitor != 0) => {
+        _ if leaf >> 28 == 4 || HIDDEN_LEAVES.contains(&leaf) || (leaf == 5 && c.hide_monitor) => {
             zeros
         }
         (1, _) => Regs {
             ecx: reflect(
-                native.ecx & !(LEAF1_ECX | monitor | tsc(TSC_DEADLINE)),
+                native.ecx & !(LEAF1_ECX | monitor(MONITOR) | tsc(TSC_DEADLINE)),
                 OSXSAVE,
                 cr4 & CR4_OSXSAVE != 0,
             ),
@@ -388,7 +389,7 @@ fn expected(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: cpuid::Config) -
             eax: native.eax & !LEAF7_1.eax,
             ebx: native.ebx & !LEAF7_1.ebx,
             ecx: native.ecx & !LEAF7_1.ecx,
-            edx: native.edx & !(LEAF7_1.edx | cet(CET_SSS)),
+            edx: native.edx & !(LEAF7_1.edx | cet(CET_SSS) | monitor(MWAIT)),
         },
         // Performance monitoring: at most version 5, 8 general counters, and fixed counters 0 to 3.
         (0xa, _) => {

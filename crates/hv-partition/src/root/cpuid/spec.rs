@@ -92,6 +92,10 @@ pub open spec fn leaf7_1_edx_hidden(c: Config) -> u32 {
         CET_SSS
     } else {
         0
+    }) | (if c.hide_monitor {
+        MWAIT
+    } else {
+        0
     })
 }
 
@@ -222,10 +226,11 @@ pub open spec fn ext_topology_count(c: Config, level_type: u32) -> u16 {
 ///   buffers.
 /// - Instructions that would raise #UD in the root, because the backend doesn't enable them
 ///   (`Config`): RDTSCP and RDPID, INVPCID, XSAVES and XRSTORS, and WAITPKG. MONITOR and MWAIT,
-///   with their leaf 05H, where their exits are forced. And instructions whose MSR exits hv
-///   doesn't model: RDMSRLIST and WRMSRLIST (MSRLIST), and the immediate forms of RDMSR and
-///   WRMSRNS (MSR_IMM). On AMD, instructions that no control block of hv's lets a guest run:
-///   MONITORX and MWAITX, INVLPGB and TLBSYNC, and RDPRU.
+///   with their leaf 05H, and the bit that shows MWAIT without MONITOR (MWAIT), where their exits
+///   are forced. And instructions whose MSR exits hv doesn't model: RDMSRLIST and WRMSRLIST
+///   (MSRLIST), and the immediate forms of RDMSR and WRMSRNS (MSR_IMM). On AMD, instructions that
+///   no control block of hv's lets a guest run: MONITORX and MWAITX, INVLPGB and TLBSYNC, and
+///   RDPRU.
 /// - RDSEED, where on some CPU it may report success for a number that isn't random (`Config`).
 ///   The root's Linux knows those CPUs too, but hides RDSEED from its user space through an MSR that
 ///   the root's MSR policy denies.

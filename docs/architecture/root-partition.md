@@ -215,7 +215,8 @@ sequenceDiagram
     has no EPC), Processor Trace (its output addresses are physical, so EPT wouldn't confine them), PCONFIG, and
     FRED (hv's VMX model assumes that FRED transitions are off);
   - instructions that need a VM-execution control the backend doesn't enable, since they'd raise #UD; and, under
-    nested VMX, MONITOR and MWAIT, because HLT, MWAIT, and MONITOR exiting are forced there;
+    nested VMX, MONITOR and MWAIT, because HLT, MWAIT, and MONITOR exiting are forced there. The bit that shows MWAIT
+    even without MONITOR, CPUID.(EAX=07H,ECX=1):EDX[23], goes with them;
   - the features that work only through MSRs that the root's MSR policy denies: silicon debug, DCA, HDC, fast
     `IA32_HWP_REQUEST` access, HFI and Thread Director, RDT and asymmetric RDT, MPX, bus-lock detection, ENQCMD, user
     interrupts (and the reserved CPUID.(EAX=07H,ECX=1):EDX[13], to which the SDM's Vol. 4, Table 2-2, ties their

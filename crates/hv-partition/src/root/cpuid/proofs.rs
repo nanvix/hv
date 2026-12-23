@@ -43,6 +43,7 @@ pub proof fn lemma_hidden(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Co
                 & LEAF7_1_EBX_HIDDEN == 0 && r.ecx & LEAF7_1_ECX_HIDDEN == 0 && r.edx
                 & LEAF7_1_EDX_HIDDEN == 0
             &&& leaf == 7 && subleaf == 1 && c.hide_cet ==> r.edx & CET_SSS == 0
+            &&& leaf == 7 && subleaf == 1 && c.hide_monitor ==> r.edx & MWAIT == 0
             &&& leaf == 0xd && subleaf == 0 ==> r.eax & !XCR0_VISIBLE == 0 && r.edx == 0
             &&& leaf == 0xd && subleaf == 1 ==> r.ecx & !XSS_VISIBLE == 0 && r.edx == 0
             &&& leaf == 0xd && subleaf == 1 && !c.xsaves ==> r.eax & XSAVES == 0 && r.ecx == 0
@@ -124,9 +125,20 @@ pub proof fn lemma_hidden(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Co
     assert(LEAF7_1_ECX_HIDDEN & LEAF7_1_ECX_HIDDEN == LEAF7_1_ECX_HIDDEN) by (compute);
     assert(0u32 & LEAF7_1_EAX_HIDDEN == 0 && 0u32 & LEAF7_1_EBX_HIDDEN == 0) by (compute);
     assert(0u32 & LEAF7_1_ECX_HIDDEN == 0 && 0u32 & LEAF7_1_EDX_HIDDEN == 0) by (compute);
-    assert((LEAF7_1_EDX_HIDDEN | 0u32) & LEAF7_1_EDX_HIDDEN == LEAF7_1_EDX_HIDDEN) by (compute);
-    assert((LEAF7_1_EDX_HIDDEN | CET_SSS) & LEAF7_1_EDX_HIDDEN == LEAF7_1_EDX_HIDDEN) by (compute);
-    assert((LEAF7_1_EDX_HIDDEN | CET_SSS) & CET_SSS == CET_SSS && 0u32 & CET_SSS == 0) by (compute);
+    assert(0u32 & CET_SSS == 0 && 0u32 & MWAIT == 0) by (compute);
+    lemma_or3_covers(
+        LEAF7_1_EDX_HIDDEN,
+        if c.hide_cet {
+            CET_SSS
+        } else {
+            0
+        },
+        if c.hide_monitor {
+            MWAIT
+        } else {
+            0
+        },
+    );
     assert(0u32 & !XCR0_VISIBLE == 0 && 0u32 & !XSS_VISIBLE == 0) by (compute);
     assert(XSS_VISIBLE & !XSS_VISIBLE == 0 && (XSS_VISIBLE & !XSS_CET) & !XSS_VISIBLE == 0)
         by (compute);
@@ -172,6 +184,9 @@ pub proof fn lemma_hidden(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Co
     lemma_clear_then_set(n.edx, leaf7_1_edx_hidden(c), 0, LEAF7_1_EDX_HIDDEN);
     if c.hide_cet {
         lemma_clear_then_set(n.edx, leaf7_1_edx_hidden(c), 0, CET_SSS);
+    }
+    if c.hide_monitor {
+        lemma_clear_then_set(n.edx, leaf7_1_edx_hidden(c), 0, MWAIT);
     }
     lemma_keep(n.eax, XCR0_VISIBLE);
     lemma_keep_avoids(n.ecx, xss_visible(c), !XSS_VISIBLE);
