@@ -320,6 +320,7 @@ fn an_interrupted_delivery_comes_back_for_redelivery() {
         access,
         linear: None,
         final_translation: false,
+        reserved: false,
     };
     assert_eq!(info.exit, exit);
     let page_fault = Injection::Exception {

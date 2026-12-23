@@ -141,7 +141,7 @@ instruction:
    ([SVM backend](svm-backend.md)). It emulates only a data access whose final translation faulted: VMX's exit
    qualification and SVM's EXITINFO1 each tell that apart from a fault on a page-table walk or on an instruction
    fetch, as hv's exit decoding already does, and such a fault at these ranges stays a root failure, as at any of
-   hv's frames.
+   hv's frames. So does one that SVM reports with a reserved bit, whose address the processor refuses.
 2. hv's verified MOV decoder, which the vLAPIC's xAPIC page is to use too ([vLAPIC](vlapic.md#the-assists-in-order)),
    decodes it, from the bytes and the root's CPU mode: a load or a store of 1, 2, 4, or 8 bytes, between memory and
    a general-purpose register or an immediate, and its length. The address is the exit's, not the decoder's. The

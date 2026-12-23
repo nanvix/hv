@@ -152,6 +152,8 @@ struct Hv<'a> {
     roots: Vec<u64>,
     /// The nested tables now allow what faulted.
     widened: bool,
+    /// An entry of the nested tables sets a reserved bit.
+    malformed: bool,
     /// The VMM's inputs for the dispatch are invalid.
     bad_inputs: bool,
     /// The register-page fields that the VMM changed, by TLFS name.
@@ -470,6 +472,10 @@ impl Host<Block> for Hv<'_> {
 
     fn spurious(&mut self, _: u64, _: Rights) -> bool {
         self.widened
+    }
+
+    fn malformed(&mut self, _: u64) -> bool {
+        self.malformed
     }
 
     fn fast_call(&self, _: u16) -> bool {
@@ -1356,6 +1362,7 @@ const fn page_fault(gpa: u64, write: bool) -> Exit {
         },
         linear: None,
         final_translation: true,
+        reserved: false,
     }
 }
 
@@ -2398,16 +2405,7 @@ fn a_pending_single_step_trap_goes_before_an_asserted_interrupt() {
 
 #[test]
 fn a_spurious_nested_fault_resumes_the_child() {
-    let fault = Exit::NestedFault {
-        gpa: 0x20_0000,
-        access: Rights {
-            read: false,
-            write: true,
-            execute: false,
-        },
-        linear: None,
-        final_translation: true,
-    };
+    let fault = page_fault(0x20_0000, true);
     let (mut cpu, mut rec) = child([Run::exit(fault, 0), Run::exit(Exit::Hlt, 1)]);
     let mut hv = Hv {
         widened: true,
@@ -2419,6 +2417,42 @@ fn a_spurious_nested_fault_resumes_the_child() {
         run(&mut cpu, &mut rec, &mut Hv::default()).0,
         exit(fault, 0)
     );
+}
+
+#[test]
+fn a_fault_with_a_reserved_bit_goes_to_the_vmm_unless_hvs_tables_set_it() {
+    // Past the reach of a 4-level walk, in AMD's reserved range, and at the TPR in the xAPIC page,
+    // where the stage B VP runs MOV EBX, [FEE00080H], which its vLAPIC serves without the bit.
+    let mov = [0x8b, 0x1d, 0x80, 0x00, 0xe0, 0xfe];
+    for gpa in [1 << 48, 0xfffd_0000_0000, 0xfee0_0080] {
+        let fault = Exit::NestedFault {
+            gpa,
+            access: Rights {
+                read: true,
+                write: false,
+                execute: false,
+            },
+            linear: None,
+            final_translation: true,
+            reserved: true,
+        };
+        // Whatever the tables hold there, as the VP would only fault again.
+        for widened in [false, true] {
+            for (malformed, stop) in [(false, exit(fault, 0)), (true, Stop::Reset)] {
+                let hv = || Hv {
+                    widened,
+                    malformed,
+                    ..Hv::default()
+                };
+                let (mut cpu, mut rec) = child([Run::exit(fault, 0)]);
+                assert_eq!(run(&mut cpu, &mut rec, &mut hv()).0, stop, "{gpa:#x}");
+                let (mut cpu, mut rec, mut served) =
+                    xapic_child(&mov, [Run::exit(fault, 0)], xapic());
+                (served.widened, served.malformed) = (widened, malformed);
+                assert_eq!(run(&mut cpu, &mut rec, &mut served).0, stop, "{gpa:#x}");
+            }
+        }
+    }
 }
 
 /// Test records: a record at the start of each frame, which hv reaches at the frame's address.

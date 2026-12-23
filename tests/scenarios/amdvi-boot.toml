@@ -56,7 +56,7 @@ com1 = [
     "hv: starting the root",
     "hv: root-smoke: after the root's writes, PCI function 0x0010's command register reads 0x0007",
     "hv: error: fatal error; hv stops",
-    "hv: error: root vCPU 0: exit NestedFault { gpa: 3758161924, access: Rights { read: false, write: true, execute: false }, linear: None, final_translation: true }: resetting",
+    "hv: error: root vCPU 0: exit NestedFault { gpa: 3758161924, access: Rights { read: false, write: true, execute: false }, linear: None, final_translation: true, reserved: false }: resetting",
 ]
 com2 = [
     "root-smoke: no function on bus 0 has an IOMMU's class, through the ports or ECAM",
