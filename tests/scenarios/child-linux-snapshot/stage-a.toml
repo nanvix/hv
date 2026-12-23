@@ -14,4 +14,4 @@ mode = "direct"
 kernel = "/run/hv-esp/child/vmlinuz"
 initrd = "/run/hv-esp/child/initramfs.img"
 # As in stage-b.toml.
-cmdline = 'loglevel=6 console=ttyS0 earlycon=uart8250,io,0x3f8 panic=-1 no_timer_check tsc_early_khz=@TSC_KHZ@ tsc=reliable rdinit=/bin/busybox -- sh -c "/bin/busybox --install -s /bin; mount -t proc none /proc; while sleep 1 && cat /proc/sys/vm/stat_refresh; do i=$((i + 1)); echo hv-snapshot: beat $i; done"'
+cmdline = 'loglevel=6 console=ttyS0 earlycon=uart8250,io,0x3f8 panic=-1 no_timer_check tsc_early_khz=@TSC_KHZ@ tsc=reliable rdinit=/bin/busybox -- sh -c "/bin/busybox --install -s /bin; mount -t proc none /proc; while sleep 1 && [ $(nproc) = 1 ] && cat /proc/sys/vm/stat_refresh; do i=$((i + 1)); echo hv-snapshot: beat $i; done"'

@@ -118,7 +118,8 @@ declare -A saved
 for name in "${children[@]}"; do
     save "$name" "$dir/$name.snapshot"
     hvctl stop "$name" || fail "hvctl stop $name failed"
-    saved[$name]=$(beats "$name" | tail -n 1 | cut -d ' ' -f 2)
+    # The highest beat, not the last one: a save may cut a beat's line in two, even within its number.
+    saved[$name]=$(beats "$name" | cut -d ' ' -f 2 | sort -n | tail -n 1)
     say "$name is saved, after beat ${saved[$name]}"
 done
 for name in "${children[@]}"; do
@@ -128,7 +129,7 @@ for name in "${children[@]}"; do
     counted "$name-restored" "$after" $((restore * timeout_scale))
     mapfile -t lines < <(beats "$name-restored")
     from=${lines[0]% *} first=${lines[0]#* }
-    # A save may cut a beat's line in two, which then counts on neither side.
+    # A line that the save cut in two counts on neither side.
     ((first == saved[$name] + 1 || first == saved[$name] + 2)) ||
         fail "$name went on at beat $first, after beat ${saved[$name]}"
     for i in "${!lines[@]}"; do
