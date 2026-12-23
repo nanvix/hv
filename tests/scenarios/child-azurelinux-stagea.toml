@@ -1,0 +1,60 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# child-azurelinux in stage A, whatever OpenVMM's default is (#2052; docs/architecture/vlapic.md):
+# the Azure Linux 4 child boots through UEFI, from a disk on VMBus, to multi-user.target, as in
+# child-azurelinux, and OpenVMM keeps its local APIC (`hv:stage=a`, docs/hvctl.md). The firmware's
+# and the kernel's x2APIC accesses exit to OpenVMM as MSR accesses, and so do their EOIs, and
+# OpenVMM's APIC takes the SynIC's interrupts, VMBus's among them, which hv then injects. The
+# child's manifest (child-linux/azurelinux-stagea.toml) asks for stage A, and the driver passes only
+# once OpenVMM says that its backend keeps it, as in child-linux-smp-stagea.
+#
+# Like child-azurelinux, it runs under WHPX on an Intel host, and on the KVM lane only when a
+# dispatch names it: under the hosted runners' nesting, the firmware is too slow for its watchdog
+# (docs/ci.md).
+timeout-secs = 900
+debug-exit = 0x72
+vmx = true
+smp = 4
+memory-mib = 4096
+# A NIC, so that the root's boot doesn't wait for systemd-networkd-wait-online to time out, and
+# the child's disk. QEMU runs in target/qemu/child-azurelinux-stagea.
+qemu-args = [
+    "-netdev",
+    "user,id=net0",
+    "-device",
+    "virtio-net-pci,netdev=net0",
+    "-drive",
+    "if=none,id=child,format=raw,file=../../images/child.raw,snapshot=on",
+    "-device",
+    "nvme,serial=hvchild,drive=child",
+]
+
+[esp.files]
+'hv-test/driver.sh' = "tests/scenarios/child-linux/driver.sh"
+'hv-test/lib/hv-test.sh' = "tests/scenarios/lib/hv-test.sh"
+'hv-test/azurelinux-stagea.toml' = "tests/scenarios/child-linux/azurelinux-stagea.toml"
+
+[root]
+disk = "target/images/root.raw"
+boot = "target/images/root-boot"
+# As in child-linux.
+cmdline = "printk.devkmsg=on systemd.unit=multi-user.target systemd.wants=kernel-command-line.service systemd.run_success_action=none systemd.run=\"/usr/bin/systemd-run --no-block --unit=hv-test /usr/bin/sh -c 'mkdir -p /run/hv-esp && mount -o ro /dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_hvesp /run/hv-esp && exec bash /run/hv-esp/hv-test/driver.sh child-azurelinux-stagea'\""
+
+[serial]
+com1 = ["hv: starting the root"]
+# As in child-azurelinux, after OpenVMM's line about the partition's stage, which the relay brings.
+com2 = [
+    "hv-test: child-azurelinux-stagea: the root booted",
+    "hv-test: child-azurelinux-stagea: /dev/hv is there",
+    "hv-test: child-azurelinux-stagea: started azurelinux-stagea",
+    "the partition runs in stage A",
+    "hv_vmbus: Vmbus version:",
+    "scsi host0: storvsc_host_t",
+    "EXT4-fs (sda2): mounted filesystem",
+    "hv_vmbus: registering driver hv_netvsc",
+    "HV_CHILD_READY: running",
+    "hv-test: child-azurelinux-stagea: azurelinux-stagea runs in stage A",
+    "hv-test: child-azurelinux-stagea: stopped azurelinux-stagea",
+    "hv-test: child-azurelinux-stagea: passed",
+]

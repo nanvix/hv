@@ -6,9 +6,9 @@
 # child-linux-hv1.toml, child-linux-concurrent.toml, children-4x.toml, children-smt-on.toml,
 # child-azurelinux.toml, windows-server.toml, the stage B scenarios child-linux-stageb.toml,
 # child-linux-smp-stageb.toml, child-linux-hv1-stageb.toml, child-linux-smp-hv1-stageb.toml and
-# child-azurelinux-stageb.toml, and the stage A ones child-linux-smp-stagea.toml and
-# child-linux-hv1-stagea.toml; docs/PLAN.md section 9.4, `linux-child`, `child-tests`,
-# `perf-hardening`, `windows-child`, and `vlapic-hv`).
+# child-azurelinux-stageb.toml, and the stage A ones child-linux-smp-stagea.toml,
+# child-linux-hv1-stagea.toml and child-azurelinux-stagea.toml; docs/PLAN.md section 9.4,
+# `linux-child`, `child-tests`, `perf-hardening`, `windows-child`, and `vlapic-hv`).
 # The root's command line starts it from hv's ESP, which it mounts at /run/hv-esp, as a unit of its
 # own. Once the root has booted, the driver checks that the root has hvctl and OpenVMM and that
 # hvdrv found hv (/dev/hv), then creates and starts the scenario's children through hvctl, whose
@@ -22,7 +22,8 @@
 # Usage: driver.sh <scenario>, where <scenario> is child-linux, child-linux-smp, child-linux-hv1,
 # child-linux-concurrent, children-4x, children-smt-on, child-azurelinux, windows-server,
 # child-linux-stageb, child-linux-smp-stageb, child-linux-hv1-stageb, child-linux-smp-hv1-stageb,
-# child-azurelinux-stageb, child-linux-smp-stagea, or child-linux-hv1-stagea
+# child-azurelinux-stageb, child-linux-smp-stagea, child-linux-hv1-stagea, or
+# child-azurelinux-stagea
 set -uo pipefail
 
 scenario=${1-}
@@ -113,16 +114,20 @@ child-linux-hv1-stagea)
     children=(minimal-hv1-stagea) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1
     timeout=300 stages=(a)
     ;;
+child-azurelinux-stagea)
+    children=(azurelinux-stagea) up="HV_CHILD_READY: running" failed="HV_CHILD_READY: " powers_off=
+    timeout=600 stages=(a)
+    ;;
 windows-server)
     # Windows' Emergency Management Services start SAC on the child's COM1 once its kernel is up,
     # and write their record of a bugcheck there, <INSTANCE CLASSNAME="BLUESCREEN">, which can
     # follow SAC's banner, so it's fatal. The partition restarts on a reset (`on_reset`), as
     # Windows' reboots need, but the image boots without one: a restart fails the run.
     children=(windows) up="SAC started and initialized" failed=BLUESCREEN fatal=BLUESCREEN
-    powers_off= timeout=1800
+    powers_off= timeout=1800 stages=(a)
     ;;
 *)
-    fail "usage: driver.sh child-linux|child-linux-smp|child-linux-hv1|child-linux-concurrent|children-4x|children-smt-on|child-azurelinux|windows-server|child-linux-stageb|child-linux-smp-stageb|child-linux-hv1-stageb|child-linux-smp-hv1-stageb|child-azurelinux-stageb|child-linux-smp-stagea|child-linux-hv1-stagea"
+    fail "usage: driver.sh child-linux|child-linux-smp|child-linux-hv1|child-linux-concurrent|children-4x|children-smt-on|child-azurelinux|windows-server|child-linux-stageb|child-linux-smp-stageb|child-linux-hv1-stageb|child-linux-smp-hv1-stageb|child-azurelinux-stageb|child-linux-smp-stagea|child-linux-hv1-stagea|child-azurelinux-stagea"
     ;;
 esac
 # A run under KVM waits longer, by the factor that the ESP's hv-test/timeouts.sh sets: the scenario
