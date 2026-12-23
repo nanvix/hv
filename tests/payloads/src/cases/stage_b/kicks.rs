@@ -1,31 +1,38 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! VP 1 on another CPU, whose run hv ends so that VP 1 takes an event (docs/architecture/vlapic.md,
-//! "IPIs and kicks" and "The timer"; docs/TRUSTED.md, "hv's VP-runner notification for IPIs" and
-//! "hv's TSC-offset rearm kicks"). An AP that listens dispatches VP 1 as hvdrv's run loop does,
+//! VP 1 on another CPU, whose run hv ends so that VP 1 takes an event, or drops its translations
+//! (docs/architecture/vlapic.md, "IPIs and kicks" and "The timer"; docs/architecture/
+//! enlightenments.md, "Remote TLB flushes"; docs/TRUSTED.md, "hv's VP-runner notification for IPIs"
+//! and "hv's TSC-offset rearm kicks"). An AP that listens dispatches VP 1 as hvdrv's run loop does,
 //! while VP 1 counts with interrupts on, and the BSP then makes hv notify the AP. The case checks
 //! that:
 //! - VP 0's fixed IPI to VP 1, AssertInterrupt, and AssertVirtualInterrupt (0303h) each end VP 1's
 //!   run on the AP INTERRUPTED, the kick, and a later entry of VP 1 delivers the interrupt; 0303h's
 //!   wake set doesn't name VP 1, which ran;
 //! - a TSC offset that SetVpRegisters sets while VP 1 runs on the AP, with its timer armed, ends
-//!   that run INTERRUPTED, the rearm kick, with the run page's deadline under the new offset.
+//!   that run INTERRUPTED, the rearm kick, with the run page's deadline under the new offset;
+//! - VP 0's remote TLB flush, a call that hv serves, ends VP 1's run on the AP INTERRUPTED too, and
+//!   returns to VP 0 only once that run ended.
 //!
-//! The BSP acts only once the AP took the IPI of its call and VP 1 counts, so that nothing but hv's
-//! notification ends the run then. A run that doesn't end within [`AWAY_US`] fails the check, and
-//! the BSP then ends it with an IPI of its own. Should that fail too, VP 1 gives up counting.
+//! The BSP acts only once the AP took the IPI of its call and VP 1 counts, and only if VP 1 still
+//! counts after [`QUIET_US`], with no run of it ended. This control shows, on either vendor, that
+//! the run doesn't end by itself, before hv's notification must end it. A run that doesn't end
+//! within [`AWAY_US`] fails the check, and the BSP then ends it with an IPI of its own. Should that
+//! fail too, VP 1 gives up counting.
 
 use core::hint;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use hv_abi::hypercall::{CallCode, Control, Status};
 use hv_abi::partition::Property;
+use hv_abi::policy::{HypercallMsr, TlfsCallCode};
 use hv_abi::register::RegisterName;
+use hv_abi::tlfs::FlushFlags;
 use hv_abi::vp::{DispatchOutcome, WakeSet};
 
 use super::guest::{self, ASSERTED, KICK, PORT, VIRTUAL};
-use super::{DATA, OFFSET, RUN, SHARED, assert_interrupt, assert_virtual, resume, slot};
+use super::{CODE, DATA, OFFSET, RUN, SHARED, assert_interrupt, assert_virtual, resume, slot};
 use crate::child::{dispatch, set_vp_registers, status};
 use crate::harness::Harness;
 use crate::{apic, hypercall, irq, smp, time, x86};
@@ -33,14 +40,17 @@ use crate::{apic, hypercall, irq, smp, time, x86};
 /// What the BSP hands the AP that dispatches VP 1 (`away`): the child, then the last dispatch's
 /// status and outcome.
 static AWAY: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
-/// Has the AP stop at its next INTERRUPTED return, which the BSP's IPI brings, or, in `init`, hv's
-/// kick.
+/// Has the AP stop at its next INTERRUPTED return, which the BSP's IPI brings, or hv's kick, for
+/// the flush and in `init`.
 pub(super) static ABORT: AtomicBool = AtomicBool::new(false);
-/// Set by the BSP right before it makes hv notify the AP, once the AP took its call's IPI: the AP
-/// counts the INTERRUPTED returns that come after it in [`ENDED`], which the notification's run must
-/// be one of.
-static NOTIFIED: AtomicBool = AtomicBool::new(false);
+/// Set by the BSP once the AP took its call's IPI and VP 1 counts: from then on, the AP counts
+/// VP 1's INTERRUPTED returns in [`ENDED`]. None may come for [`QUIET_US`], the control. The BSP
+/// then makes hv notify the AP, which must bring one.
+static WATCHED: AtomicBool = AtomicBool::new(false);
 static ENDED: AtomicU64 = AtomicU64::new(0);
+/// How long, in microseconds, VP 1 must count on in one run before the BSP makes hv notify the AP:
+/// far longer than a notification takes to end the run.
+const QUIET_US: u64 = 10_000;
 /// How long, in microseconds, the AP may take to take the call and its IPI, VP 1 to count, and
 /// hv's notification to end VP 1's run: long enough for a nested host that deschedules the AP's
 /// vCPU a while, and spent only when a check fails.
@@ -85,6 +95,7 @@ pub(super) fn run(h: &mut Harness, child: u64) {
         took(virtual_) == Some(VIRTUAL) && wake == Some(WakeSet::default()),
     );
     rearm(h, child, index, id);
+    flush(h, child, index, id);
 }
 
 /// VP 1 sets its deadline far ahead, then counts on the AP, and SetVpRegisters of VP 0's TSC moves
@@ -108,10 +119,43 @@ fn rearm(h: &mut Harness, child: u64, index: usize, id: u32) {
     );
 }
 
+/// VP 0's remote TLB flush of every VP, a call that hv serves, while VP 1 counts on the AP, which
+/// stops once that run ended. The flush brings VP 1 no event, and returns only once VP 1 left the
+/// run, so VP 1's count stands still from then on. If hv doesn't kick the AP, the BSP waits in hv
+/// until VP 1 gives up, which ends VP 1's run with an exit.
+fn flush(h: &mut Harness, child: u64, index: usize, id: u32) {
+    let page = guest::HYPERCALL_PAGE << HypercallMsr::PAGE_SHIFT | HypercallMsr::ENABLE;
+    let enabled = set_vp_registers(child, 0, &[(RegisterName::HYPERCALL, page, 0)]);
+    let call = u64::from(TlfsCallCode::FLUSH_VIRTUAL_ADDRESS_SPACE.0) | Control::FAST;
+    let flags = FlushFlags::ALL_PROCESSORS | FlushFlags::ALL_VIRTUAL_ADDRESS_SPACES;
+    let mut result = None;
+    let mut stopped = 0;
+    let outcome = away(child, index, id, guest::spin(), || {
+        ABORT.store(true, Ordering::Release);
+        RUN[0].set_rip((CODE << 12 | guest::call()) as u64);
+        RUN[0].set_gp([(1, call), (2, 0), (8, flags)]);
+        let exited = dispatch(child, 0) == Ok(DispatchOutcome::EXIT);
+        stopped = count();
+        result = exited.then(|| RUN[0].complete(PORT, 2)).flatten();
+        result == Some(0)
+    });
+    h.check(
+        format_args!(
+            "a VP's remote TLB flush, which hv serves, ends the run of a VP that runs on another \
+             CPU INTERRUPTED, and returns only once that run ended (the call's result: \
+             {result:?}, the VP's: {outcome:?})"
+        ),
+        enabled == Status::SUCCESS
+            && outcome == Some(Ok(DispatchOutcome::INTERRUPTED))
+            && interrupted()
+            && count() == stopped,
+    );
+}
+
 /// Has VP 1 run from `entry`, the offset of its code in its code segment, on the AP with mailbox
-/// `index` and the x2APIC ID `id`, and once the AP took its call's IPI and VP 1 counts, runs
-/// `notify` on the BSP, which makes hv end that run. Returns the outcome of the AP's last dispatch,
-/// or nothing if a step failed or the run didn't end in time.
+/// `index` and the x2APIC ID `id`, and once the AP took its call's IPI and VP 1 counted on for
+/// [`QUIET_US`] in one run, runs `notify` on the BSP, which makes hv end that run. Returns the
+/// outcome of the AP's last dispatch, or nothing if a step failed or the run didn't end in time.
 pub(super) fn away(
     child: u64,
     index: usize,
@@ -123,10 +167,9 @@ pub(super) fn away(
         return None;
     }
     on_ap(child, index, id, || {
-        let start = count();
-        time::wait_for(AWAY_US, || count() != start) && {
-            NOTIFIED.store(true, Ordering::Release);
-            notify()
+        counts() && {
+            WATCHED.store(true, Ordering::Release);
+            time::delay(QUIET_US).is_ok() && counts() && !interrupted() && notify()
         }
     })
 }
@@ -143,7 +186,7 @@ pub(super) fn on_ap(
 ) -> Option<Result<DispatchOutcome, Status>> {
     AWAY[0].store(child, Ordering::Release);
     ABORT.store(false, Ordering::Release);
-    NOTIFIED.store(false, Ordering::Release);
+    WATCHED.store(false, Ordering::Release);
     ENDED.store(0, Ordering::Release);
     let taken = irq::taken(id);
     smp::post(index, id, run_away)?;
@@ -181,7 +224,7 @@ fn run_away() {
             break;
         }
         outcome = dispatch(child, 1);
-        if outcome == Ok(DispatchOutcome::INTERRUPTED) && NOTIFIED.load(Ordering::Acquire) {
+        if outcome == Ok(DispatchOutcome::INTERRUPTED) && WATCHED.load(Ordering::Acquire) {
             ENDED.fetch_add(1, Ordering::AcqRel);
         }
         let control = RUN[1].control();
@@ -210,16 +253,23 @@ fn run_away() {
 /// made hv notify the AP, before that exit: hv ended the run that the notification found, and
 /// delivered the interrupt at a later entry.
 fn took(outcome: Option<Result<DispatchOutcome, Status>>) -> Option<u8> {
-    let exited = outcome == Some(Ok(DispatchOutcome::EXIT)) && kicked();
+    let exited = outcome == Some(Ok(DispatchOutcome::EXIT)) && interrupted();
     exited
         .then(|| RUN[1].complete(PORT, 2))
         .flatten()
         .map(|al| al as u8)
 }
 
-/// Whether a run of VP 1 on the AP returned INTERRUPTED after the BSP made hv notify the AP.
-pub(super) fn kicked() -> bool {
+/// Whether a run of VP 1 on the AP returned INTERRUPTED since the BSP set [`WATCHED`]: by itself,
+/// before the BSP makes hv notify the AP, and through hv's kick after that.
+pub(super) fn interrupted() -> bool {
     ENDED.load(Ordering::Acquire) > 0
+}
+
+/// Whether VP 1 counts on the AP within [`AWAY_US`].
+fn counts() -> bool {
+    let start = count();
+    time::wait_for(AWAY_US, || count() != start)
 }
 
 /// VP 1's count, which VP 1 may be raising on the AP as the BSP reads it.
