@@ -646,6 +646,7 @@ impl<R, M: Records<R>> Slot<R, M> {
                     &&& c.words().value()
                     &&& m@.instance_id() == self.apic_id()
                     &&& w@.instance_id() == self.events_id()
+                    &&& w@.value().events == Set::<Event>::empty()
                 },
                 Err(back) => back == record,
             },
@@ -685,9 +686,8 @@ impl<R, M: Records<R>> Slot<R, M> {
             Ok(_) => {
                 let tracked mut words_mark = words_mark.tracked_unwrap();
                 let tracked mut words_seal = words_seal.tracked_unwrap();
-                self.events.unseal(Tracked(&mut words_seal));
-                self.events.clear(Tracked(&words_seal));
                 self.events.look(Tracked(&mut words_mark), Tracked(&mut words_seal));
+                self.events.clear(Tracked(&mut words_mark), Tracked(&words_seal));
                 self.dispatches.clear();
                 self.vmm_exits.clear();
                 self.interrupted.clear();
@@ -1083,6 +1083,28 @@ impl<R, M: Records<R>> Slot<R, M> {
         }
         self.events.unseal(Tracked(claim.words.borrow_mut()));
         Tracked(s)
+    }
+
+    /// Seals the slot's event words with the seal that `claim` carries, and marks them with the VP
+    /// port's `mark` as they are now (`EventWords::look`): the port then knows the events that they
+    /// hold, until a dispatch unseals them.
+    // Only ghost code reads `claim`, and plain builds erase ghost code.
+    #[allow(unused_variables)]
+    pub fn look(&self, claim: &mut Claim<R, M>, Tracked(mark): Tracked<&mut EventProtocol::mark>)
+        requires
+            self.owns(*old(claim)),
+            old(mark).instance_id() == self.events_id(),
+        ensures
+            self.owns(*final(claim)),
+            final(claim).frame() == old(claim).frame(),
+            final(claim).status() == old(claim).status(),
+            final(claim).record() == old(claim).record(),
+            final(claim).sealed() == old(claim).sealed(),
+            final(claim).words().value(),
+            final(mark).instance_id() == self.events_id(),
+            standing(final(mark).value()),
+    {
+        self.events.look(Tracked(mark), Tracked(claim.words.borrow_mut()));
     }
 
     /// The CPU that runs the slot's VP, if the slot's word names one when the call reads it.

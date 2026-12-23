@@ -149,7 +149,10 @@ pub const VP_FRAMES: u64 = 4;
 /// does. Each hold of the side by the port seals it, and a sealed side's history isn't dirty
 /// (`apic::history::LocalHistory::sealed_clean`), so it keeps the mark. Every VP's entry also keeps
 /// the mark of its slot's event words (`words`, `EventProtocol::mark`), which its slot gave
-/// CreateVp and gets back from DeleteVp too, and which the port's assertions take.
+/// CreateVp and gets back from DeleteVp too. A stage A VP's view takes its pending events from that
+/// mark, which follows the port's assertions. Each hold of the VP looks at the words
+/// (`Slot::look`), which seals them, so they hold the view's events while the port owns the VP's
+/// record, or the VP is parked shut with a view that isn't stale.
 struct Entry<B: 'static, M: Records<Record<B>> + 'static> {
     slot: &'static Slot<Record<B>, M>,
     frames: [u64; 4],
@@ -2157,12 +2160,13 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 cr8: mut c8,
                 mark: mark_token,
                 seal: mut seal_token,
-                words: wm,
+                words: words_token,
             } = e;
             let Tracked(opt) = tok;
             let tracked t = opt.tracked_unwrap();
             let Tracked(mut mk) = mark_token;
-            let c = s.hold_shut(Tracked(t));
+            let Tracked(mut wm) = words_token;
+            let mut c = s.hold_shut(Tracked(t));
             // No write but SetVpCpuid's, which sets the entry's limits too, changes a record's
             // limits, and none changes its stage. The parked record went through a dispatch's run,
             // and its `Host`, since the port last held it, so a mismatch is the directory's or the
@@ -2173,8 +2177,9 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             let ghost vp = before.vps_of(p as nat)[i as nat];
             let ghost mut vp2 = vp;
             // A stale view hasn't seen the run that shut the VP down: the record and the APIC
-            // side give it, and the side's hold marks the side, which the run left dirty, and
-            // leaves it not halted if the record shut down, as the run's dispatch did.
+            // side, or a stage A VP's event words, give it. The side's hold marks the side, which
+            // the run left dirty, and leaves it not halted if the record shut down, as the run's
+            // dispatch did.
             if stale_view {
                 if c.get().apic {
                     let activity = c.get().block.activity();
@@ -2194,9 +2199,13 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                         lemma_refreshed_b(vp, lim.features, c.record(), l);
                     }
                 } else {
+                    s.look(&mut c, Tracked(&mut wm));
                     proof {
-                        vp2 = refreshed(vp, lim.features, c.record());
+                        let events = wm.value().events;
+                        let fresh = refreshed(vp, lim.features, c.record());
+                        vp2 = Vp { events, ..fresh };
                         lemma_refreshed(vp, lim.features, c.record());
+                        lemma_agrees_events(fresh, events, lim.features, c.record());
                     }
                 }
             }
@@ -2217,7 +2226,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                         cr8: c8,
                         mark: Tracked(mk),
                         seal: seal_token,
-                        words: wm,
+                        words: Tracked(wm),
                     },
                 ),
             );
@@ -2262,8 +2271,13 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                         lemma_refreshed_b(vp, e.limits.features, c.record(), l);
                     }
                 } else {
+                    e.slot.look(&mut c, Tracked(e.words.borrow_mut()));
                     proof {
+                        let events = e.words@.value().events;
+                        let fresh = refreshed(vp, e.limits.features, c.record());
+                        vp2 = Vp { events, ..fresh };
                         lemma_refreshed(vp, e.limits.features, c.record());
+                        lemma_agrees_events(fresh, events, e.limits.features, c.record());
                     }
                 }
                 e.claim = Some(c);
