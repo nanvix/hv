@@ -7,7 +7,7 @@
 use vstd::prelude::*;
 
 use hv_hwspec::lapic::access::Apic;
-use hv_hwspec::lapic::timer::{count_due, count_expire_allows, due, expire_allows};
+use hv_hwspec::lapic::timer::{count_due, count_expire_allows, due, expire_allows, timer_mode};
 use hv_spec::exit::time::scaled;
 
 use super::Now;
@@ -50,7 +50,13 @@ pub open spec fn guest_tsc(tsc: u64, offset: u64) -> u64 {
 /// has passed (`LocalView::held`).
 pub open spec fn due_at(v: LocalView, now: Now) -> bool {
     ||| due(v.apic, v.deadline, now.guest())
-    ||| clock_of(v.rate, now.tsc) matches Some(t) && count_due(v.apic, v.count, t) && v.held <= t
+    ||| count_due_at(v, now.tsc)
+}
+
+/// The timer of APIC side `v` is due when the root's TSC is `tsc`, in its one-shot or periodic mode
+/// (`due_at`): the partition's TSC offset plays no part there.
+pub open spec fn count_due_at(v: LocalView, tsc: u64) -> bool {
+    clock_of(v.rate, tsc) matches Some(t) && count_due(v.apic, v.count, t) && v.held <= t
 }
 
 /// The floor between two interrupts of a periodic count (docs/architecture/vlapic.md, "The timer"),
@@ -114,6 +120,27 @@ pub open spec fn reported(armed: Option<u64>, tsc: u64, offset: u64) -> u64 {
                 (tsc + (d - guest)) as u64
             }
         },
+    }
+}
+
+/// The run page's deadline (docs/abi.md) for APIC side `v`'s timer at `now` may be `r`, when the
+/// timer is due next, in the root's TSC:
+/// - For an armed TSC deadline, it's `reported`.
+/// - For a count whose interrupt may come, it's 1 if the timer is due, and otherwise the first
+///   value of the root's TSC at which it is (`count_due_at`), or `u64::MAX` if it's at no value
+///   below that.
+/// - For any other timer, it's 0: one that's disarmed or stopped, and one whose count is masked or
+///   has no clock, so that it's never due.
+pub open spec fn reports(v: LocalView, now: Now, r: u64) -> bool {
+    if timer_mode(v.apic) == 2 && v.deadline != 0 {
+        r == reported(Some(v.deadline), now.tsc, now.offset)
+    } else if count_due_at(v, now.tsc) {
+        r == 1
+    } else if r == 0 {
+        forall|tsc: u64| !#[trigger] count_due_at(v, tsc)
+    } else {
+        &&& forall|tsc: u64| #[trigger] count_due_at(v, tsc) ==> r <= tsc
+        &&& forall|tsc: u64| r <= tsc < u64::MAX ==> #[trigger] count_due_at(v, tsc)
     }
 }
 

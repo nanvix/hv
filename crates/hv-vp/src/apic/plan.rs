@@ -40,6 +40,8 @@ pub mod spec;
 mod tests;
 
 #[cfg(verus_keep_ghost)]
+use super::timer::spec::reports;
+#[cfg(verus_keep_ghost)]
 use spec::{accepts_pic, plans, vlapic_regs_wf};
 
 verus! {
@@ -51,15 +53,15 @@ pub type Entries = (LocalHistory::history, LocalHistory::history, LocalHistory::
 
 /// What a plan's hold gives its run (`plan_take`): the plan; whether it injects the PIC's vector
 /// fresh (`pic`), which the run then takes from the run page; whether the vLAPIC accepts the
-/// PIC's interrupts (`accepts`), which the VMM's interrupt window waits for; and the vLAPIC's armed
-/// deadline as the hold leaves it (`deadline`, `Vlapic::armed_deadline`), in the guest's TSC, which
-/// the run compares with hvdrv's (`timer::rearms`).
+/// PIC's interrupts (`accepts`), which the VMM's interrupt window waits for; and the run page's
+/// deadline for the timer as the hold leaves it (`deadline`, `Local::deadline`), or 0 for a plan at
+/// no time, which the run compares with hvdrv's (`timer::rearms`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Taken {
     pub plan: Plan,
     pub pic: bool,
     pub accepts: bool,
-    pub deadline: Option<u64>,
+    pub deadline: u64,
 }
 
 /// Plans the next entry of a stage B VP, `vp`, whose APIC side and history are `lock`'s and
@@ -72,10 +74,11 @@ pub struct Taken {
 /// the interrupt that its APIC side gives (`spec::interrupt`), and the take leaves the side as
 /// `spec::taken` says. The plan's windows are `plan`'s, but the PIC's vector, injected fresh,
 /// leaves the interrupt window open for the vLAPIC's pending vector, if any. It returns the plan,
-/// with whether it injects the PIC's vector fresh, which the caller takes from the run page,
-/// whether the vLAPIC accepts the PIC's interrupts, and the timer's armed deadline as the hold
-/// leaves it (`Taken`), or `None` for a slot that holds no APIC side, one whose VP isn't active,
-/// or one with a latched INIT or SIPI, which it leaves as it is: a halted VP's plan waits for hv's
+/// with whether it injects the PIC's vector fresh, which the caller takes from
+/// the run page, whether the vLAPIC accepts the PIC's interrupts, and the run
+/// page's deadline for the timer as the hold leaves it (`Taken`), or `None`
+/// for a slot that holds no APIC side, one whose VP isn't active, or one with
+/// a latched INIT or SIPI, which it leaves as it is: a halted VP's plan waits for hv's
 /// decision that it wakes (`halt`), which makes it active, and a latched one's for its next
 /// dispatch, which applies the latches. The vLAPICs of the side that the hold found and of the one
 /// that the plan read are as hv-vlapic's always are (`spec::vlapic_regs_wf`), so that hv-spec's
@@ -129,6 +132,7 @@ pub fn plan_take(
                 t.pic,
             )
             &&& t.accepts == accepts_pic(r.1@.1.value()->Some_0)
+            &&& now matches Some(now) ==> reports(r.1@.2.value()->Some_0, now, t.deadline)
             &&& vlapic_regs_wf(r.1@.0.value()->Some_0)
             &&& vlapic_regs_wf(r.1@.1.value()->Some_0)
         },
@@ -227,11 +231,14 @@ pub fn plan_take(
         }
     }
     let ghost left = view_of(Some(l));
-    let deadline = l.vlapic.armed_deadline();
     let tracked after = instance.borrow().write(left, &mut clock, seal);
     proof {
         super::proofs::lemma_tied_kept(found, l);
     }
+    let deadline = match now {
+        Some(now) => l.deadline(now),
+        None => 0,
+    };
     handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
     (
         Some(Taken { plan: p, pic: from, accepts: accepted, deadline }),

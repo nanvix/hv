@@ -249,11 +249,11 @@ fn a_due_timer_expires_before_the_plan() {
     l.vlapic.set_tsc_deadline(1000);
     let lock = lock(Some(l));
     let t = take(&lock, None, OPEN, None, Some(999)).unwrap();
-    assert_eq!((t.plan.inject, t.deadline), (None, Some(1000)));
+    assert_eq!((t.plan.inject, t.deadline), (None, 1000));
     let t = take(&lock, None, OPEN, None, Some(1000)).unwrap();
     assert_eq!(
         (t.plan.inject, t.deadline),
-        (Some(Injection::Interrupt { vector: 0x60 }), None)
+        (Some(Injection::Interrupt { vector: 0x60 }), 0)
     );
 }
 

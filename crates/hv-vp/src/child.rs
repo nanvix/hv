@@ -79,7 +79,7 @@ use crate::apic::plan::plan_take;
 use crate::apic::plan::spec::{plans, tied_view, vlapic_regs_wf};
 #[cfg(verus_keep_ghost)]
 use crate::apic::shut::spec::unhalted;
-use crate::apic::timer::{Now, floor, rearms, reported};
+use crate::apic::timer::{Now, floor, rearms};
 #[cfg(verus_keep_ghost)]
 use crate::apic::untake::spec::{takes_back, untakes};
 use crate::apic::untake::untake;
@@ -1605,7 +1605,7 @@ pub trait Host<B: ControlBlock>: RawReader {
     /// again, or hands it back shut down. The run page's injection becomes the PIC's vector `pic`,
     /// which a stage B VP's run left there untaken, or none: the dispatch took every other event
     /// that it asked for. Its deadline becomes `deadline`: a stage B VP's timer's, in the root's
-    /// TSC (`apic::timer::reported`), and 0 for a stage A VP. Its wake set becomes `wake`: the
+    /// TSC (`apic::timer::deadline`), and 0 for a stage A VP. Its wake set becomes `wake`: the
     /// partition's VPs that the run gave an event while they were halted or waited for a SIPI,
     /// which `hvdrv` wakes on an interrupted return or a shutdown that superseded it.
     fn ended(&mut self, stop: Stop, pic: Option<u8>, deadline: u64, wake: WakeSet)
@@ -3074,7 +3074,7 @@ fn plan_b<B: ControlBlock, H: Host<B>>(
         class: 0,
         nmi: vmm.nmi,
     };
-    let late = rearms(reported(t.deadline, now.tsc, now.offset), host.armed());
+    let late = rearms(t.deadline, host.armed());
     Some((t.plan, windows, late, Ghost(planned)))
 }
 

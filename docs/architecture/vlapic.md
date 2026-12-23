@@ -477,7 +477,9 @@ decides before the switch and rewrites the register page from the VP's record.
   vector, once for all the ends since the last interrupt, and a periodic count goes on to its next end. The next
   interrupt then comes 0.2 ms later at the earliest, KVM's least period, or 5 ms where hv itself runs under another
   hypervisor. A guest starts a periodic count once, however short its period, so this floor bounds what the count costs
-  the root. A new count has none, since it costs the guest a write.
+  the root. A new count has none, since it costs the guest a write. The run page reports the end as it does a deadline:
+  the first value of the root's TSC at which the timer's clock gets there, or to the floor if that's later, and none for
+  a masked count.
 - **No timer of hv's own.** hv never touches the root's LAPIC timer, which the root's kernel keeps in whatever mode
   the processor offers. This is KVM's path where it has no preemption timer.
 - **Later, the VMX preemption timer.** Where the CPU has it, hv may arm it at the deadline to spare those returns.
@@ -768,11 +770,10 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
   ACPI view ([#2068](https://github.com/nanvix/hv/issues/2068)), and `hvdrv`'s driver
   ([#2613](https://github.com/nanvix/hv/issues/2613)), are on `main`.
 - The one-shot and periodic timer modes ([#2803](https://github.com/nanvix/hv/issues/2803)): their model is on `main`,
-  and so is a VP's count for them, which the guest's accesses and the timer's expiry reach. The run page's deadline
-  still has to report its end, and a partition needs a timer frequency, which the VMM sets before it creates the first
-  VP, for the count's clock. The owner approved the model and the ABI's text on 2026-12-23 (`vlapic-hv`). With them, the
-  VMM's answer to the APIC timer's frequency (`HV_X64_MSR_APIC_FREQUENCY`) becomes that frequency; until then the vLAPIC
-  doesn't use it.
+  and so is a VP's count for them, which the guest's accesses and the timer's expiry reach. But a partition still needs
+  a timer frequency, which the VMM sets before it creates the first VP, for the count's clock. The owner approved the
+  model and the ABI's text on 2026-12-23 (`vlapic-hv`). With them, the VMM's answer to the APIC timer's frequency
+  (`HV_X64_MSR_APIC_FREQUENCY`) becomes that frequency; until then the vLAPIC doesn't use it.
 
 Related: [exits and interrupts](exits-and-interrupts.md), [OpenVMM on hv](openvmm.md), [hv-ctl](hv-ctl.md),
 [verification](verification.md), [virtualization interface](virtualization-interface.md),

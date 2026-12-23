@@ -15,6 +15,10 @@ use hv_hwspec::lapic::access::Apic;
 #[cfg(verus_only)]
 use hv_hwspec::lapic::local::error_allows;
 #[cfg(verus_only)]
+use hv_hwspec::lapic::timer::{count_due, due};
+#[cfg(verus_only)]
+use hv_spec::exit::time::scaled as spec_scaled;
+#[cfg(verus_only)]
 use hv_spec::exit::written_events;
 use hv_spec::prim::VpRef;
 
@@ -23,7 +27,7 @@ use super::plan::spec::expires;
 use super::{Local, LocalCell, LocalPred};
 #[cfg(verus_only)]
 use super::{sourced, tied, view_of};
-use crate::time::scaled;
+use crate::time::{reached_at, scaled};
 
 #[cfg(verus_keep_ghost)]
 pub mod spec;
@@ -138,6 +142,51 @@ impl Local {
         true
     }
 
+    /// The run page's deadline for the side's timer at `now`, in the root's TSC (`spec::reports`):
+    /// what's left of an armed TSC deadline (`reported`), or the TSC value at which the timer's
+    /// clock reaches the end of its count, or the floor after its last interrupt if that's later
+    /// (`Counter::next`).
+    pub fn deadline(&self, now: Now) -> (r: u64)
+        requires
+            tied(*self),
+        ensures
+            spec::reports(view_of(Some(*self))->Some_0, now, r),
+    {
+        proof {
+            super::proofs::lemma_counted(self.count, self.vlapic@.1, self.rate);
+        }
+        let ghost v = view_of(Some(*self))->Some_0;
+        let armed = self.vlapic.armed_deadline();
+        if armed.is_some() {
+            return reported(armed, now.tsc, now.offset);
+        }
+        assert(!due(v.apic, v.deadline, u64::MAX));
+        match (self.count.next(self.vlapic.registers()), self.clock(now.tsc)) {
+            (Some(next), Some(clock)) => if next <= clock as u128 {
+                1
+            } else {
+                let first = reached_at(next, self.rate);
+                assert forall|tsc: u64| #[trigger]
+                    spec::count_due_at(v, tsc) == (next <= spec_scaled(
+                        tsc as nat,
+                        self.rate as nat,
+                    )) by {
+                    let t = spec_scaled(tsc as nat, self.rate as nat);
+                    assert(spec::clock_of(v.rate, tsc) == Some(t));
+                    assert((count_due(v.apic, v.count, t) && v.held <= t) == (next <= t));
+                }
+                match first {
+                    Some(first) => {
+                        assert(!(first <= now.tsc));
+                        first
+                    },
+                    None => u64::MAX,
+                }
+            },
+            _ => 0,
+        }
+    }
+
     /// The value of the timer's clock when the root's TSC is `tsc`, or `None` for a timer without
     /// one (`spec::clock_of`).
     pub fn clock(&self, tsc: u64) -> (now: Option<u64>)
@@ -184,13 +233,13 @@ pub fn rearms(reported: u64, armed: u64) -> (r: bool)
     reported != 0 && (armed == 0 || reported < armed)
 }
 
-/// The vLAPIC's armed deadline in the APIC side that `lock` holds (`Vlapic::armed_deadline`), in
-/// the guest's TSC, read in one hold of the lock, or `None` for a slot that holds no APIC side.
-pub fn armed_deadline(lock: &RwLock<LocalCell, LocalPred>) -> Option<u64> {
+/// The run page's deadline for the timer of the APIC side that `lock` holds at `now`
+/// (`Local::deadline`), read in one hold of the lock, or 0 for a slot that holds no APIC side.
+pub fn deadline(lock: &RwLock<LocalCell, LocalPred>, now: Now) -> u64 {
     let handle = lock.acquire_read();
     let r = match &handle.borrow().local {
-        Some(l) => l.vlapic.armed_deadline(),
-        None => None,
+        Some(l) => l.deadline(now),
+        None => 0,
     };
     handle.release_read();
     r
