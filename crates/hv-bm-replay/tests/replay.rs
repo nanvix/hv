@@ -253,7 +253,6 @@ fn rmrr(base: u64, last: u64) -> Vec<u8> {
     [&[1, 0, 24, 0, 0, 0, 0, 0][..], &fields].concat()
 }
 
-/// Replays the record that hvloader writes of `platform`.
 /// The descriptor of `pages` pages of UEFI memory type `kind` at `start`.
 fn descriptor((kind, start, pages): (u32, u64, u64)) -> Vec<u8> {
     let mut bytes = vec![0; 48];
@@ -263,6 +262,7 @@ fn descriptor((kind, start, pages): (u32, u64, u64)) -> Vec<u8> {
     bytes
 }
 
+/// Replays the record that hvloader writes of `platform`.
 fn replayed(platform: &Platform) -> Replay {
     let mut buffer = vec![0; 0x8000];
     let mut writer = Writer::new(&mut buffer).unwrap();

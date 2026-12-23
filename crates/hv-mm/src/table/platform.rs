@@ -53,6 +53,7 @@ pub fn needed(regions: &[hv_boot::regions::Region], limit: u64) -> (n: usize)
     ensures
         n <= regions@.len(),
         forall|i: int| n <= i < regions@.len() ==> spec::spare(#[trigger] regions@[i], limit),
+        n > 0 ==> !spec::spare(regions@[n - 1], limit),
 {
     let mut n = regions.len();
     while n > 0

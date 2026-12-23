@@ -3,8 +3,8 @@
 
 //! hv's frame table at boot (docs/architecture/memory.md): the memory map's regions, with hv's
 //! memory carved out of the root's RAM, the memory that devices keep using for DMA reserved, and
-//! the IOMMUs' registers made hv's. hv-mm's verified `FrameTable::from_platform` decides all of
-//! it: the glue only hands it what boot read.
+//! the IOMMUs' registers made hv's. hv-mm's verified `platform::needed` and
+//! `FrameTable::from_platform` decide all of it: the glue only hands them what boot read.
 //!
 //! Once the boot steps that read the table are done with it, it moves into run time's frames,
 //! with the pool that the root deposits frames into for hv's metadata, which the partition table
