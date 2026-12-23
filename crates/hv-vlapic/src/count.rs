@@ -147,7 +147,7 @@ impl Counter {
                 ),
             r.initial == self.initial,
             r.end is Some ==> periodic,
-            r.end matches Some(end) ==> end <= TICKS_MAX,
+            r.end matches Some(end) ==> now < end <= TICKS_MAX,
             r.hold == self.hold,
     {
         let end = match self.end {
@@ -166,7 +166,8 @@ impl Counter {
     }
 
     /// The count as an access at clock value `now` finds it (`settled`): the ends of a count whose
-    /// entry is masked have taken effect.
+    /// entry is masked have taken effect. So an end that has come by then is one whose interrupt is
+    /// due.
     fn settle(&self, entry: Entry, Ghost(a): Ghost<Apic>, now: u64) -> (r: Self)
         requires
             entry.describes(a),
@@ -174,6 +175,7 @@ impl Counter {
         ensures
             r@ == settled(a, self@, now as nat),
             r.wf(a),
+            r.end matches Some(end) && end <= now ==> !entry.masked,
             r.hold == self.hold,
     {
         match self.end {
@@ -234,6 +236,11 @@ impl Counter {
                     Some(end) if end <= now as u128 => Some(end),
                     _ => from(s.current(now), Ghost(s.initial), value, now),
                 };
+                assert(if count_due(regs@, s@, now as nat) {
+                    self@.end == s@.end
+                } else {
+                    counts_from(self@, now as nat, counts_left(s@, now as nat))
+                });
             },
         }
     }
