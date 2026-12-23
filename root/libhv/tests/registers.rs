@@ -10,10 +10,10 @@ use libhv::hv_abi::discovery::Features;
 use libhv::hv_abi::event::TranslateFlags;
 use libhv::hv_abi::hypercall::Status;
 use libhv::hv_abi::partition::{CreatePartitionInput, Property};
-use libhv::hv_abi::register::{InterruptState, PendingInterruption, RegisterName};
+use libhv::hv_abi::register::{HeldEvents, InterruptState, PendingInterruption, RegisterName};
 use libhv::hv_abi::run_page::RegisterPage;
 use libhv::hv_abi::vp::{GET_REGISTERS_MAX, SET_REGISTERS_MAX, StateType};
-use libhv::{Hv, Vp, uapi};
+use libhv::{Hv, Interrupt, Vp, uapi};
 use libhv_fake::FakeHv;
 
 #[test]
@@ -274,6 +274,48 @@ fn restores_a_stage_b_vps_pic_origin_after_its_pending_interruption() {
     let error = vp.set_registers(&names, &[pic, 0]).unwrap_err();
     assert_eq!(error.status(), Some(Status::UNKNOWN_REGISTER_NAME));
     assert_eq!(fake.register(stage_a.id().0, 0, pending.0), 0);
+}
+
+#[test]
+fn reads_and_writes_the_events_that_hv_holds_for_a_stage_a_vp() {
+    let fake = FakeHv::new();
+    let info = |features| uapi::Info {
+        features,
+        max_vps: 256,
+        ..Default::default()
+    };
+    fake.set_info(info(Features::APIC.0 | Features::HELD_EVENTS.0));
+    let hv = Hv::with_device(fake.clone());
+    let partition = hv.create_partition().unwrap();
+    let vp = partition.create_vp(0).unwrap();
+    for interrupt in [
+        Interrupt::Nmi,
+        Interrupt::Fixed(0x41),
+        Interrupt::Fixed(0x90),
+    ] {
+        partition.assert_interrupt(0, interrupt).unwrap();
+    }
+    let names = [RegisterName::HELD_EVENTS0, RegisterName::HELD_EVENTS1];
+    let events = [HeldEvents::NMI | 1 << 0x41, 1 << 0x10];
+    let mut held = [0; 2];
+    vp.get_registers(&names, &mut held).unwrap();
+    assert_eq!(held, events);
+    // A reserved bit fails the call whole, and a write replaces its own register's events alone.
+    let error = vp.set_registers(&names, &[1, 0]).unwrap_err();
+    assert_eq!(error.status(), Some(Status::INVALID_REGISTER_VALUE));
+    vp.set_registers(&names[..1], &[1 << 0x30]).unwrap();
+    vp.get_registers(&names, &mut held).unwrap();
+    assert_eq!(held, [1 << 0x30, events[1]]);
+    // Neither a stage B VP nor an hv that doesn't report the registers has them.
+    let stage_b = hv
+        .create_partition_with(CreatePartitionInput::FLAG_APIC)
+        .unwrap();
+    let other = stage_b.create_vp(0).unwrap();
+    let error = other.get_registers(&names, &mut held).unwrap_err();
+    assert_eq!(error.status(), Some(Status::UNKNOWN_REGISTER_NAME));
+    fake.set_info(info(Features::APIC.0));
+    let error = vp.set_registers(&names, &[0, 0]).unwrap_err();
+    assert_eq!(error.status(), Some(Status::UNKNOWN_REGISTER_NAME));
 }
 
 #[test]

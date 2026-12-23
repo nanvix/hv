@@ -197,9 +197,8 @@ impl RegisterName {
     /// register's vectors, and no others, so a VMM drops all of them with zeros in both registers.
     /// It doesn't change the run page's injection, which hv takes at the next dispatch. A value that
     /// sets a reserved bit fails with `INVALID_REGISTER_VALUE`. A stage B VP's register calls fail
-    /// both names with `UNKNOWN_REGISTER_NAME`, since hv's local APIC holds its interrupts.
-    ///
-    /// No call takes these two names yet (#2700): they fail with `UNKNOWN_REGISTER_NAME`.
+    /// both names with `UNKNOWN_REGISTER_NAME`, since hv's local APIC holds its interrupts. An hv has
+    /// both registers if its discovery leaf `LEAF_FEATURES` reports `Features::HELD_EVENTS`.
     pub const HELD_EVENTS0: Self = Self(0x8001_0004);
     /// The events with vectors 128 to 255 that hv holds for a stage A VP, as
     /// [`Self::HELD_EVENTS0`].

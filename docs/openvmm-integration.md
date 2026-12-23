@@ -322,9 +322,10 @@ document's `VMCALL` means either.
 - Only the conventions come from the TLFS: call codes and semantics are hv's own (§2).
 
 **Discovery** needs no call: the root reads hv's CPUID leaves `4000_0000h` to `4000_0005h`
-(`docs/abi.md`, "Discovery"). They give the ABI version, the features (stage B's APIC), the call
-classes, the most VPs a partition can have, the width of a child's guest-physical addresses, and
-the TSC frequency, which `Hypervisor::new_partition` and reference time (§9) use.
+(`docs/abi.md`, "Discovery"). They give the ABI version, the features (stage B's APIC, and the held
+events' registers), the call classes, the most VPs a partition can have, the width of a child's
+guest-physical addresses, and the TSC frequency, which `Hypervisor::new_partition` and reference
+time (§9) use.
 
 **Partitions:**
 
@@ -427,6 +428,9 @@ map, each rep's root frame) must be 2 MiB-aligned: a misaligned large page fails
 | `VirtualMsrs` | KERNEL_GS_BASE, SYSENTER_CS/ESP/EIP, STAR, LSTAR, CSTAR, SFMASK |
 | `Cet`, `CetSs` | S_CET; SSP and the interrupt SSP table address |
 | Stage B | the APIC base |
+
+In stage A, two registers of hv's own (`HELD_EVENTS0` and `HELD_EVENTS1`, feature bit 1) hold the
+events that hv keeps for the VP. `virt_hv` doesn't use them yet (#2700).
 
 hv-side VP state that has neither a register name nor a state type stays internal (VMCS-only
 fields, the run-owner state). OpenVMM doesn't use `LogRead`, `Stats`, `QueryGpaPages`, or
