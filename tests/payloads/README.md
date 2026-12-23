@@ -109,6 +109,11 @@ while VP 1 counts, another once VP 1 halted, two in a row while it counts, and o
 had it wait for a SIPI. An INIT that finds VP 1 counting must end that run, after the same control.
 Each time, VP 1's next dispatch leaves INIT's values in its registers and its `APIC` state, and
 returns HALTED, and VP 0's SIPI then starts VP 1 on the AP, at the page that it names.
+At the end, the BSP sends that AP three events of the root's own while VP 1 counts on it, which hv
+owes the AP's root vCPU: an NMI, which must end the run and which the AP takes once; a SIPI, which
+must end the run too, and which the AP ignores, since it waits for none; and an INIT, which must stop
+VP 1 and have the AP wait for a SIPI. A SIPI then starts the AP again, and VP 1 runs on there, from
+where the INIT stopped it.
 The `dma` case runs only on a machine with QEMU's `edu` device, as in `root-dma-isolation`. It copies
 a page of the root's to another by the device's DMA, then deposits the second page and aims a DMA
 read and a DMA write at it: VT-d blocks both, and the case finds hv's report of each fault in hv's
