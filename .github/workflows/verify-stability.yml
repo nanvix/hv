@@ -6,12 +6,34 @@
 # summary lists the functions whose largest query is above 70% of their crate's budget, and the run
 # fails for one above 80%. Verus options are part of cargo's fingerprints, so each run re-verifies
 # under its own options.
+#
+# On demand, a branch's proof margins (docs/ci.md, "A branch's proof margins"): the crates that it
+# affects, under up to 15 variants, and one table of them beside its base's.
 name: Verification stability
 
 on:
   schedule:
     - cron: "23 5 * * *"
   workflow_dispatch:
+    inputs:
+      crates:
+        description: >-
+          Verified crates to measure, separated by spaces (empty for those that the branch's changes
+          affect; all for every one)
+        type: string
+        default: ""
+      variants:
+        description: >-
+          The nightly run's five variants, or all 15: the default seed, seeds 1 to 13 and spinoff-all
+        type: choice
+        options: [nightly, all]
+        default: nightly
+      base:
+        description: >-
+          The branch or commit to compare with, measured where this branch left it: main, or the
+          parent of a stacked pull request
+        type: string
+        default: main
 
 permissions:
   contents: read
@@ -26,28 +48,145 @@ defaults:
 
 jobs:
   stability:
-    name: stability (${{ matrix.verus-options || 'default seed' }})
+    name: stability (${{ matrix.variants }})
     runs-on: ubuntu-26.04
-    timeout-minutes: 90
+    # Three variants of every crate, on a branch and on its base, take up to about 80 minutes.
+    timeout-minutes: 120
+    # Each of a dispatched run's five jobs waits for the same one of the runs before it, so that all
+    # of them together take at most five of the organization's 20 job slots, which CI needs too. The
+    # nightly run's don't wait.
+    concurrency:
+      group: stability-${{ github.event_name == 'schedule' && github.run_id || 'dispatched' }}-${{ strategy.job-index }}
+      cancel-in-progress: false
+      queue: max
     strategy:
       fail-fast: false
       matrix:
-        verus-options:
-          - ""
-          - --smt-option smt.random_seed=1
-          - --smt-option smt.random_seed=2
-          - --smt-option smt.random_seed=3
-          - -V spinoff-all
+        # The variants that a job takes in turn. All 15 take five jobs too, not 15: under contention,
+        # a job waits longer for a runner than a crate's variant takes.
+        variants: >-
+          ${{ fromJSON(inputs.variants == 'all' &&
+          '["default seed-4 seed-5", "seed-1 seed-6 seed-7", "seed-2 seed-8 seed-9",
+          "seed-3 seed-10 seed-11", "spinoff-all seed-12 seed-13"]' ||
+          '["default", "seed-1", "seed-2", "seed-3", "spinoff-all"]') }}
+    outputs:
+      base: ${{ steps.base.outputs.sha }}
+    steps:
+      # With the history, in which a dispatched run finds its base.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # Before the slow steps, so that a wrong name fails at once. A run on the base itself, as on
+      # main, compares with nothing.
+      - name: Find the base
+        id: base
+        if: inputs.base != ''
+        env:
+          BASE: ${{ inputs.base }}
+        run: |
+          tip=$(git rev-parse -q --verify "origin/$BASE^{commit}" ||
+            git rev-parse -q --verify "$BASE^{commit}") || {
+            echo "::error::the base isn't a branch or a commit: ${BASE@Q}"
+            exit 1
+          }
+          sha=$(git merge-base "$tip" HEAD)
+          if [[ $sha != "$GITHUB_SHA" ]]; then
+            echo "sha=$sha" >>"$GITHUB_OUTPUT"
+          fi
+      - uses: $/.github/actions/setup-rust
+      - uses: $/.github/actions/setup-verus
+        id: verus
+      # The run's commit first, which alone decides the job's result, then its base, with the same
+      # xtask. HEAD stays, so that --affected finds the same crates in the base's tree.
+      - name: Verify
+        env:
+          HV_VERUS_DIR: ${{ steps.verus.outputs.verus-dir }}
+          BASE: ${{ steps.base.outputs.sha }}
+          CRATES: ${{ inputs.crates }}
+          VARIANTS: ${{ matrix.variants }}
+        run: |
+          cargo build --package xtask
+          cp target/debug/xtask "$RUNNER_TEMP/"
+          # measure <branch or base> <the commit whose difference from the tree affects the crates>
+          measure() {
+            local crates=() options failed=0 variant
+            if [[ -z $CRATES && -n $BASE ]]; then
+              crates=(--affected "$2")
+            elif [[ $CRATES != all ]]; then
+              read -ra crates <<<"$CRATES"
+              crates=("${crates[@]/#/--crate=}")
+            fi
+            mkdir -p "$RUNNER_TEMP/margins/$1"
+            for variant in $VARIANTS; do
+              case $variant in
+                default) options=() ;;
+                seed-*) options=(--smt-option "smt.random_seed=${variant#seed-}") ;;
+                spinoff-all) options=(-V spinoff-all) ;;
+              esac
+              "$RUNNER_TEMP/xtask" verify --margins --save "$RUNNER_TEMP/margins/$1/$variant.tsv" \
+                "${crates[@]}" -- "${options[@]}" || failed=1
+            done
+            return "$failed"
+          }
+          status=0
+          measure branch "$BASE" | tee -a "$GITHUB_STEP_SUMMARY" || status=1
+          if [[ -n $BASE ]]; then
+            git restore --source "$BASE" --staged --worktree :/
+            measure base HEAD || echo "::warning::the base's verification failed: see the log"
+          fi
+          exit "$status"
+      # Every function's shares, for the table and for later. The verdict doesn't depend on them.
+      - name: Upload the shares
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: margins-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/margins
+          if-no-files-found: ignore
+          retention-days: 30
+          overwrite: true
+
+  # A dispatched run's table, in its summary and as the artifact `margins`.
+  table:
+    needs: stability
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup-rust
-      - uses: $/.github/actions/setup-verus
-        id: verus
-      - run: |
-          read -ra options <<< "$VERUS_OPTIONS"
-          cargo xtask verify --margins -- "${options[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: margins-*
+          path: ${{ runner.temp }}/margins
+          merge-multiple: true
+      - name: Make the table
         env:
-          HV_VERUS_DIR: ${{ steps.verus.outputs.verus-dir }}
-          VERUS_OPTIONS: ${{ matrix.verus-options }}
+          BASE: ${{ inputs.base }}
+          BASE_SHA: ${{ needs.stability.outputs.base }}
+          RESULT: ${{ needs.stability.result }}
+        run: |
+          {
+            echo "### Proof margins of \`$GITHUB_REF_NAME\` at \`${GITHUB_SHA:0:12}\`"
+            echo
+            if [[ -n $BASE_SHA ]]; then
+              echo "The base is \`${BASE_SHA:0:12}\`, where the branch left \`$BASE\`."
+              echo
+            fi
+            if [[ $RESULT != success ]]; then
+              echo "**The run failed:** a function is above 80%, or a job failed, as the jobs say."
+              echo
+            fi
+            cargo xtask margins "$RUNNER_TEMP/margins"
+          } >margins.md
+          cat margins.md >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: margins
+          path: margins.md
+          retention-days: 30
+          overwrite: true
