@@ -95,10 +95,11 @@ pub open spec fn page_1g(raw: Raw) -> bool {
 }
 
 /// Whether firmware turned memory encryption on, in SYSCFG: MemEncryptionModEn turns on SME
-/// (§7.10.1), and HostMultiKeyMemEncrModeEn SME-MK, with several keys (§7.10.9). Some bits of a
-/// physical address then choose how the processor encrypts the access, which hv-hwspec's model of
-/// nested paging leaves out (`svm::npt`), so hv runs on no such processor. The root can't turn it
-/// on later, since its writes of SYSCFG are dropped.
+/// (§7.10.1), without which SYSCFG doesn't take SEV-SNP's enable either (§3.2.1), and
+/// HostMultiKeyMemEncrModeEn SME-MK, with several keys (§7.10.9). Some bits of a physical address
+/// then choose how the processor encrypts the access, which hv-hwspec's model of nested paging
+/// leaves out (`svm::npt`), so hv runs on no such processor. The root can't turn it on later, since
+/// its writes of SYSCFG are dropped.
 pub open spec fn encrypts(raw: Raw) -> bool {
     bit(raw.syscfg, 23) || bit(raw.syscfg, 26)
 }
