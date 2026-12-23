@@ -96,9 +96,10 @@ const CODE_GPA: u64 = 0x1000;
 const EXIT_CPUID: u32 = 10;
 const EXIT_VMCALL: u32 = 18;
 
-/// IA32_SPEC_CTRL and IA32_DEBUGCTL (SDM Vol. 4).
+/// IA32_SPEC_CTRL, IA32_DEBUGCTL, and IA32_PERF_CAPABILITIES (SDM Vol. 4).
 const IA32_SPEC_CTRL: u32 = 0x48;
 const IA32_DEBUGCTL: u32 = 0x1d9;
+const IA32_PERF_CAPABILITIES: u32 = 0x345;
 
 /// IA32_DEBUGCTL's LBR (bit 0).
 const DEBUGCTL_LBR: u64 = 1;
@@ -314,9 +315,9 @@ fn spec_entry(index: u32, vmx: &Cpu, vmcs: &mut Vmcs, switch: &mut Switch) {
 /// the CPU took when hv tried it, and that the exit leaves the register 0 for hv (SDM Vol. 3C
 /// §30.5.1): the guest of `vmcs` runs with all of them and reads the MSR, natively, with
 /// `SPEC_CODE`'s first RDMSR. So neither hv nor a child runs with a bit that the root set. On bare
-/// metal, the guest must read what it entered with, but for LBR, which always reads 0 where the
-/// processor's LBRs are architectural (SDM Vol. 3B §21.4.2). A hypervisor that runs hv may accept a
-/// bit and drop it, as KVM does with LBR and BTF, so there the log only says what the guest read.
+/// metal, the guest must read what it entered with, but for LBR where that always reads 0
+/// (`lbr_reads_zero`). A hypervisor that runs hv may accept a bit and drop it, as KVM does with LBR
+/// and BTF, so there the log only says what the guest read.
 fn run_debugctl(index: u32, vmx: &Cpu, vmcs: &mut Vmcs) {
     let bits = vmx.caps().vmx().debugctl_supported;
     vmcs.checked.guest.debugctl = bits;
@@ -326,13 +327,20 @@ fn run_debugctl(index: u32, vmx: &Cpu, vmcs: &mut Vmcs) {
     enter(index, vmx, vmcs, EXIT_VMCALL);
     let read = vmcs.gprs[0] & 0xffff_ffff;
     let bare_metal = cpuid(1, 0).ecx >> 31 == 0;
-    if bare_metal && (read ^ bits) & !DEBUGCTL_LBR != 0 {
-        stop::fatal(|| {
-            error!(
-                "vmx: CPU {index}: the guest enters with IA32_DEBUGCTL {bits:#x}, but reads \
-                 {read:#x}"
-            )
-        });
+    if bare_metal {
+        let expected = if lbr_reads_zero() {
+            bits & !DEBUGCTL_LBR
+        } else {
+            bits
+        };
+        if read != expected {
+            stop::fatal(|| {
+                error!(
+                    "vmx: CPU {index}: the guest enters with IA32_DEBUGCTL {bits:#x}, but reads \
+                     {read:#x}, not {expected:#x}"
+                )
+            });
+        }
     }
     // SAFETY: every processor with VMX has the MSR, which reads without side effects.
     let left = unsafe { msr::read(IA32_DEBUGCTL) };
@@ -343,6 +351,15 @@ fn run_debugctl(index: u32, vmx: &Cpu, vmcs: &mut Vmcs) {
         "vmx: CPU {index}: the guest enters with IA32_DEBUGCTL {bits:#x} and reads {read:#x}, and \
          its exit leaves hv 0"
     );
+}
+
+/// Whether this CPU has no model-specific LBRs, as from the 12th generation of Core processors on,
+/// so that IA32_DEBUGCTL's LBR reads 0 whatever was written: LBR_FMT, bits 5:0 of
+/// IA32_PERF_CAPABILITIES, is 3FH (SDM Vol. 3B §21.4.2, §21.4.3).
+fn lbr_reads_zero() -> bool {
+    let enumerated = cpuid(1, 0).ecx & (1 << 15) != 0;
+    // SAFETY: CPUID.01H:ECX[15] enumerates the MSR, which reads without side effects.
+    enumerated && unsafe { msr::read(IA32_PERF_CAPABILITIES) } & 0x3f == 0x3f
 }
 
 /// Runs the trivial guest from a VMCS shadow on the CPU with index `index`, `vmx`.
