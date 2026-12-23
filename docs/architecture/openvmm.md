@@ -109,7 +109,11 @@ sequenceDiagram
   x2APIC at reset, each APIC starts in x2APIC mode. In stage B the APIC is hv's, which powers up in xAPIC mode, so
   the backend sets each VP's `ApicBase` to the topology's reset value during setup, after the VP's CPUID, which hv
   checks it against, as it would the guest's `WRMSR` (#2686). In stage A, it hides the TSC-deadline timer, which the
-  user-mode APIC lacks; in stage B, it reports it ([vLAPIC](vlapic.md#the-contract-with-the-vmm)). The leaves from
+  user-mode APIC lacks; in stage B, it reports it ([vLAPIC](vlapic.md#the-contract-with-the-vmm)). In stage A, where
+  the root's leaf 15h gives the TSC's ratio to the core crystal clock and the crystal's rate, the child's leaf 15h
+  gives the user-mode APIC's timer, 200 MHz, as the crystal, with the closest ratio to it that keeps the TSC's rate
+  that hv reports; where the root's gives the ratio alone, the child's is zeros, so that Linux measures its APIC
+  timer rather than take the root's crystal as the timer's rate (nanvix/openvmm#210, #2884). The leaves from
   `0x4000_0000` belong to the VMM, for the Hyper-V interface.
 - **Guest memory:** OpenVMM's memory manager maps child RAM through the backend. For each range of the VMM's own
   memory, `hvdrv` pins the whole range and has hv map it at its guest-physical address with the guest's rights:
@@ -274,7 +278,7 @@ does: the option keeps it, hv doesn't offer stage B, or `hvdrv` refused stage B'
   - hv1's SynIC and synthetic timers, whose interrupts go through `AssertInterrupt`. Their wakes still kick the VP's
     thread, whose sleep in `hvdrv` the signal ends, so the backend's scan runs before the next dispatch.
 - **What the fork changes** (nanvix/openvmm#175 to #177, nanvix/openvmm#198, nanvix/openvmm#199,
-  nanvix/openvmm#201, nanvix/openvmm#202, and nanvix/openvmm#203):
+  nanvix/openvmm#201, nanvix/openvmm#202, nanvix/openvmm#203, and nanvix/openvmm#208):
   - the stage B flag at partition creation;
   - the stage per VM, `--hypervisor hv:stage=a|b`, and the line that names each partition's stage;
   - each VP's `ApicBase` during setup, in x2APIC mode where the topology enables it at reset;
@@ -282,8 +286,10 @@ does: the option keeps it, hv doesn't offer stage B, or `hvdrv` refused stage B'
     creates every VP active (#2692);
   - the routes of MSIs and LINT pulses into hv;
   - EOIs from hv's `X64_APIC_EOI` messages, as the MSHV backend handles them;
-  - the xAPIC page's accesses that hv leaves to the VMM, which the instruction emulator drops, with zeros for a read
-    and a rate-limited warning, rather than send them to the idle APIC or a device;
+  - the xAPIC page's accesses that hv leaves to the VMM, rather than send them to the idle APIC or a device: a read
+    within a register's 4 bytes, such as the firmware's `AND` of the SVR, gets hv's value, which the instruction
+    emulator reads from hv's APIC state, as a save does (nanvix/openvmm#208, #2883); the emulator drops every other
+    access, a write or a read that goes past a register's 4 bytes, with zeros for a read and a rate-limited warning;
   - the APIC and activity states through hv's calls, with the MSHV backend's conversion, but for the errors that no
     ESR write has latched yet, which a restore sets to 0 rather than to the ESR;
   - CPUID with TSC-deadline mode and, on AMD's hosts, without the extended APIC space;
