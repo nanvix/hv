@@ -43,10 +43,10 @@ const CORE_CAPABILITIES: u32 = 1 << 30;
 const XSAVES: u32 = 1 << 3;
 
 /// The features that discovery's features leaf reports: the held events' registers, and stage B
-/// where the platform runs it, from the constant that hv's hypercall glue passes the partition
-/// table (`hypercall::STAGE_B`).
+/// with its latches' register where the platform runs it, from the constant that hv's hypercall
+/// glue passes the partition table (`hypercall::STAGE_B`).
 const FEATURES: Features = if STAGE_B {
-    Features(Features::HELD_EVENTS.0 | Features::APIC.0)
+    Features(Features::HELD_EVENTS.0 | Features::APIC.0 | Features::LATCHED_INIT_SIPI.0)
 } else {
     Features::HELD_EVENTS
 };

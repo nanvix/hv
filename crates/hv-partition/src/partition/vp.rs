@@ -344,15 +344,16 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// GetVpRegisters: the values of registers `names` of VP `index` of child `p`, each v0's, for a
-    /// stage B child IA32_APIC_BASE, `InitialApicId`, or the PIC origin, or, while hv keeps the
-    /// child's hypercall page, one of the page's (`spec::named`), into `values`, in order, as the
-    /// VP's register page shows them: the fields that the VMM changed there, which the call reads
-    /// from its copy of the page, `page`, replace the VP's own. A page that sets a reserved dirty
-    /// bit fails the call. A register that the VP's state doesn't hold reads as its reset value, the
-    /// TSC as the host's plus the child's TSC offset, and the hypercall page's registers as the
-    /// child's page. A stage B VP's APIC side holds IA32_APIC_BASE, `InitialApicId`,
-    /// IA32_TSC_DEADLINE, CR8, and the internal activity state, which read as hv-spec derives them
-    /// (`ports::spec::apic_read`); its PIC origin reads as its view holds it. The call holds a
+    /// stage B child IA32_APIC_BASE, `InitialApicId`, the PIC origin, or the latched INIT and SIPI,
+    /// or, while hv keeps the child's hypercall page, one of the page's (`spec::named`), into
+    /// `values`, in order, as the VP's register page shows them: the fields that the VMM changed
+    /// there, which the call reads from its copy of the page, `page`, replace the VP's own. A page
+    /// that sets a reserved dirty bit fails the call. A register that the VP's state doesn't hold
+    /// reads as its reset value, the TSC as the host's plus the child's TSC offset, and the
+    /// hypercall page's registers as the child's page. A stage B VP's APIC side holds
+    /// IA32_APIC_BASE, `InitialApicId`, IA32_TSC_DEADLINE, CR8, the latched INIT and SIPI, and the
+    /// internal activity state, which read as hv-spec derives them (`ports::spec::apic_read`); its
+    /// PIC origin reads as its view holds it. The call holds a
     /// finalized child's VP while it reads; the reads take effect where the VP is as the hold and
     /// the read of its APIC side found it, `r.2`, which is also the view after, `r.1`, with output
     /// `r.3`. If a dispatch runs the VP, on a CPU other than `me`, the caller's, the call fails in a
