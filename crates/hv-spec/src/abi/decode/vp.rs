@@ -16,6 +16,7 @@ use hv_abi_verus::vp::{GET_REGISTERS_MAX, SET_REGISTERS_MAX, VP_STATE_MAX_PAGES,
 use super::*;
 use crate::abi::apic;
 use crate::abi::held;
+use crate::abi::latched;
 use crate::abi::registers::pending_external;
 use crate::hypercall::vp::idle_child_vp;
 
@@ -108,8 +109,10 @@ pub open spec fn origin_takes(cur: Vp, value: int) -> bool {
 ///   would (`apic::base_effect`).
 /// - `InitialApicId` takes a 32-bit ID but FFFF_FFFFh, the x2APIC broadcast.
 /// - The internal activity state takes 0 (active), bit 0 (waiting for a SIPI), or bit 1
-///   (halted), which the VP's activity holds. The call keeps the write, whatever the activity was,
-///   since a write clears a latched INIT or SIPI.
+///   (halted), which the VP's activity holds. Whatever the activity was, it clears the latched INIT
+///   and SIPI (`LATCHED_INIT_SIPI`, hv's own register).
+/// - The latched INIT and SIPI take a value that `abi::latched::valid` allows, which replaces both.
+///   So a call that restores them sets the internal activity state first.
 /// - IA32_TSC_DEADLINE takes a 64-bit deadline, which arms the timer only in TSC-deadline mode,
 ///   and is ignored otherwise, as the guest's WRMSR is.
 /// - CR8 sets the TPR's class, with the sub-class clear, as MOV to CR8 does.
@@ -148,12 +151,19 @@ pub open spec fn apic_entry(cur: Vp, w: Regs, activity: Activity, id: RegId, val
             None
         }
     } else if id == reg(name::INTERNAL_ACTIVITY_STATE) {
+        let written = w.insert(id, value).insert(reg(name::LATCHED_INIT_SIPI), 0);
         if value == 0 {
-            Some((w.insert(id, value), Activity::Active))
+            Some((written, Activity::Active))
         } else if value == 1 {
-            Some((w.insert(id, value), Activity::WaitForSipi))
+            Some((written, Activity::WaitForSipi))
         } else if value == 2 {
-            Some((w.insert(id, value), Activity::Halted))
+            Some((written, Activity::Halted))
+        } else {
+            None
+        }
+    } else if id == reg(name::LATCHED_INIT_SIPI) {
+        if latched::valid(value) {
+            Some((w.insert(id, value), activity))
         } else {
             None
         }

@@ -85,9 +85,12 @@ while the VP has interrupts off stays in hv while CR8 is above its class or at i
 interrupts are on, and goes in once the VP's own MOV takes CR8 below it. The BSP then runs the
 sequence in which a VMM could take the interrupt for delivered too early: an exit with interrupts
 on and CR8 at the class, and then an `STI; HLT` with CR8 below it, after which the VP's next
-dispatch must inject it. Last, at CR8 15, an NMI, the VMM's interrupt window, and the pending
+dispatch must inject it. At CR8 15, an NMI, the VMM's interrupt window, and the pending
 interruption go ahead of the interrupt that hv holds back, and it goes in once the BSP lowers CR8
-with SetVpRegisters.
+with SetVpRegisters. Last, the BSP reads what hv holds in the two registers of docs/abi.md, "The
+held events (stage A)". With zeros written there, as a VMM's INIT does, the VP takes none of it once
+it turns interrupts on; and an NMI and two interrupts that the BSP reads, drops, and writes back all
+go in.
 The `stage_b` case runs a stage B child, whose VPs' APICs hv keeps, and skips, saying so, where
 hv's discovery leaf 4000_0002h doesn't report stage B. Its two VPs run code that the case
 assembles and copies into the child: VP 0 in 64-bit mode, and VP 1 in real mode from the SIPI

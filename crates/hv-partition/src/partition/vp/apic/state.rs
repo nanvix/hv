@@ -502,7 +502,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                                 ),
                                 activity: found.activity,
                                 events: hv_spec::abi::apic::set_irr(
-                                    hv_spec::hypercall::vp::unlatched(found.events, regs),
+                                    hv_spec::abi::latched::write(found.events, regs),
                                     regs,
                                 ),
                                 ..found

@@ -188,7 +188,7 @@ pub open spec fn state_value(s: Seq<u32>, id: RegId) -> int {
 /// The registers that `SET_VP_STATE` writes for `APIC` state `s`, which VP `vp` takes
 /// (`state_valid`), as hv-vlapic's `Vlapic::set_state` does:
 /// - always the IRR's words, which stand for the VP's events (`set_irr`), its pending NMI among
-///   them, and `APIC_BLOB`, which marks the write;
+///   them, and the latched INIT and SIPI, as 0, which clears them (`latched::write`);
 /// - with the APIC enabled, also the SVR, the ISR, the TMR, the ESR, the ICR, the LVT entries, and
 ///   the errors, and in xAPIC mode the LDR and the DFR's model field; x2APIC mode keeps them, as
 ///   it keeps the IDs and the TPR, which the state leaves out, since it's CR8;
@@ -197,17 +197,18 @@ pub open spec fn state_value(s: Seq<u32>, id: RegId) -> int {
 ///
 /// With EN clear, the VP keeps every register: the state is the one that it reports.
 pub open spec fn state_regs(vp: Vp, s: Seq<u32>) -> Regs {
-    let irr = Set::<nat>::range(APIC_IRR0, APIC_IRR0 + 8).insert(APIC_BLOB);
+    let latched = reg(name::LATCHED_INIT_SIPI);
+    let irr = Set::<nat>::range(APIC_IRR0, APIC_IRR0 + 8).insert(latched);
     let names = if !enabled(vp.regs) {
         irr
     } else if x2apic(vp.regs) {
         Set::<nat>::range(APIC_SVR, APIC_LVT_TIMER + 6).filter(
             |id: RegId| stored(id) || irr_word(id),
-        ).insert(APIC_ERRORS).insert(APIC_BLOB)
+        ).insert(APIC_ERRORS).insert(latched)
     } else {
         Set::<nat>::range(APIC_LDR, APIC_LVT_TIMER + 6).filter(
             |id: RegId| stored(id) || irr_word(id),
-        ).insert(APIC_DFR).insert(APIC_ERRORS).insert(APIC_BLOB)
+        ).insert(APIC_DFR).insert(APIC_ERRORS).insert(latched)
     };
     let regs = Map::new(names, |id: RegId| state_value(s, id));
     // The LVT timer entry's mode, bits 18:17, as hv-hwspec's `lapic::timer::timer_mode` reads it.

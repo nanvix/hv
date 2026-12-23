@@ -3,11 +3,11 @@
 
 use hv_abi_verus::register::register_name as name;
 use hv_spec::abi::apic::{apic_id, checked, derived, folded_name, ids_unique, kept, set_irr};
-use hv_spec::abi::reg;
+use hv_spec::abi::{latched, reg};
 use hv_spec::hypercall::partition::tsc_offset_property;
 use hv_spec::hypercall::vp::{
     idle_child_vp, own_regs, page_registers, page_regs_valid, set_page, set_state, tsc_register,
-    unlatched, values_valid,
+    values_valid,
 };
 use hv_spec::hypercall::{Call, Output, output, valid};
 use hv_spec::invariant::inv;
@@ -613,7 +613,7 @@ pub(super) proof fn lemma_apic_set<V: Vps>(
                     own_regs(kept(call->regs)).remove(tsc_register()),
                 ),
                 activity: call->activity,
-                events: set_irr(unlatched(s.vp(v).events, call->regs), call->regs),
+                events: set_irr(latched::write(s.vp(v).events, call->regs), call->regs),
                 ..s.vp(v)
             }
         }),
@@ -782,7 +782,7 @@ pub(super) proof fn lemma_apic_written<A: AddressSpace, S: Shootdown, E: RootEpt
             Vp {
                 regs: vp.regs.union_prefer_right(own_regs(kept(regs)).remove(tsc_register())),
                 activity,
-                events: set_irr(unlatched(vp.events, regs), regs),
+                events: set_irr(latched::write(vp.events, regs), regs),
                 ..vp
             },
         ),
