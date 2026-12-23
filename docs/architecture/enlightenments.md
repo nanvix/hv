@@ -161,9 +161,9 @@ remote flush, fast path 1, the VP index, fast path 3, reference time, fast path 
 not yet the others ([ABI](../abi.md#enlightenment-fast-paths)). OpenVMM opts an HV#1 child into each of fast paths 0,
 1, 3, and 4 that discovery reports ([OpenVMM](openvmm.md#the-hyper-v-interface)), fast path 1 only with fast path 0,
 which it needs, and every child, with the HV#1 interface or without, into fast path 5 where discovery reports it.
-Fast path 6, the APIC's synthetic MSRs and the VP assist page, is proposed, with its design questions open
-([below](#the-apics-synthetic-msrs-and-the-vp-assist-page)), and so is fast path 7, the SynIC and the synthetic
-timers ([below](#the-synic-and-the-synthetic-timers)).
+The owner decided on 2026-12-22 to build two more: fast path 6, the APIC's synthetic MSRs and the VP assist page
+([below](#the-apics-synthetic-msrs-and-the-vp-assist-page)), and fast path 7, the SynIC and the synthetic timers
+([below](#the-synic-and-the-synthetic-timers)). Both are designed, and hv has neither yet.
 
 Each fast path is opted into per partition, during setup, and everything else keeps forwarding (owner decision,
 2026-12-03). The opt-in is an addition to ABI v0 ([ABI](../abi.md#enlightenment-fast-paths)):
@@ -386,9 +386,10 @@ handler (#2108). Fast path 5 takes these MSRs into hv ([ABI](../abi.md#the-mtrrs
 
 ### The APIC's synthetic MSRs and the VP assist page
 
-This is a proposal (#2405), not yet decided: fast path 6, for a stage B partition. Its
-[design questions](#design-questions) wait for the owner, and the text below takes each one's recommendation
-only to show the design whole.
+This is fast path 6, for a stage B partition (#2405), which the owner decided on 2026-12-22 to build. Its ABI
+additions are provisional until the Linux and Azure Linux children pass with it on Intel and AMD. The text below
+takes each [design question](#design-questions)'s recommendation. So did the owner, but for question 8, where he
+took (c), which the text doesn't show yet.
 
 A guest that CPUID lets use the TLFS's APIC MSRs (leaf 4000_0003h EAX bit 4), and recommends them to (leaf
 4000_0004h EAX bit 3), reaches its APIC through synthetic MSRs, and skips most of its EOIs through the VP assist page:
@@ -571,7 +572,8 @@ A stage B guest that stays in xAPIC mode and has these MSRs needs both, and no s
 
 #### Design questions
 
-Each question lists options, with a recommendation; the owner decides.
+Each question lists options, with a recommendation. On 2026-12-22 the owner took the recommendations, but for
+question 8, where he took (c) (#2405).
 1. **xAPIC mode.** (a) Serve the MSRs in both modes from the start, through the vLAPIC's xAPIC registers
    (`xapic_read`, `xapic_write`), which need nothing from #2066. (b) Serve them in x2APIC mode only, with #GP in
    xAPIC mode, and widen after #2066. *Recommended: (a).* The TLFS and OpenVMM define the MSRs in both modes, and
@@ -630,10 +632,11 @@ Each question lists options, with a recommendation; the owner decides.
 
 ### The SynIC and the synthetic timers
 
-This is a proposal (#2406), not yet decided: fast path 7, for a stage B partition, after #2405's fast path 6 above.
-Its [design questions](#the-synics-design-questions) wait for the owner, and the text below takes each one's
-recommendation only to show the design whole. Where a question depends on one of fast path 6's, which are open
-too, it says so.
+This is fast path 7, for a stage B partition (#2406), which the owner decided on 2026-12-22 to build, before or after
+#2405's fast path 6 above. Its ABI additions are provisional, as fast path 6's are. The text below takes each
+[design question](#the-synics-design-questions)'s recommendation. So did the owner, but for questions 6 and 7, whose
+answers are given there, and which the text doesn't show yet. Where a question depends on one of fast path 6's, it
+says so.
 
 The SynIC is the TLFS's per-VP synthetic interrupt controller. It has 16 synthetic interrupt sources (SINTs), each
 with a vector, and two guest pages per VP. The message page holds one 256-byte message slot per SINT, and the event
@@ -903,7 +906,11 @@ As for fast paths 5 and 6:
 
 #### The SynIC's design questions
 
-Each question lists options, with a recommendation; the owner decides.
+Each question lists options, with a recommendation. On 2026-12-22 the owner took the recommendations, but for
+questions 6 and 7, where he took a third option (#2406). For 6, hv sets only the flag's byte, with the atomic OR that
+the event flags need anyway, and then looks at the slot again. For 7, an enable writes zeros where the child's own
+WRMSR turns the page on or moves it, and nothing where it writes the same value again, or where the VMM sets the
+register.
 1. **The bit.** (a) Whichever of #2405's and #2406's ABI PRs lands first takes bit 6, and the other bit 7, as fast
    path 6's text says. (b) Fix the order now: 6 for #2405 and 7 for this, so this ABI PR waits for #2405's.
    *Recommended: (a).* The list only grows at its end, and neither fast path needs the other. It depends on fast
@@ -1013,8 +1020,8 @@ Each question lists options, with a recommendation; the owner decides.
 
 ## Open points
 
-- Fast path 6's [design questions](#design-questions), for the owner (#2405).
-- Fast path 7's [design questions](#the-synics-design-questions), for the owner (#2406).
+- The ABI additions of fast paths 6 and 7, which are provisional until the Linux and Azure Linux children pass with
+  them on Intel and AMD (owner, 2026-12-22; #2405, #2406).
 - The stage B contract between hv and `virt_hv` ([vLAPIC](vlapic.md#open-points)), which the APIC, IPI, and SynIC
   fast paths build on (`vlapic-hv`).
 

@@ -159,13 +159,23 @@ flowchart LR
   whose MCHBAR, PCIEXBAR, and IOMMU register windows have no lock: supporting them would need a root policy over the
   host bridge's registers, which v0 doesn't have (owner decision, 2026-12-04).
 - **AMD platforms have no lock model yet,** so hv starts on them only with `unsafe_unlocked_platform`. AMD-Vi's design
-  hides the IOMMUs' PCI functions from the root and locks their capability blocks, but the host bridge's SMN index
-  and data registers and the data fabric's routing registers stay reachable by the root, which needs SMN, and they
-  could reprogram an IOMMU's internals or remap configuration and MMIO space. Until AMD's lock model covers them,
-  hiding the functions is defense in depth ([boot](architecture/boot.md#open-points)). The root also keeps the
-  chipset's A20 switch. hv keeps A20 masking off with VM_CR.DIS_A20M, but on a processor that masks and doesn't take
-  that bit, the root could reach the frames 1 MiB below its own, hv's among them
-  ([SVM backend](architecture/svm-backend.md#open-points)).
+  hides the IOMMUs' PCI functions from the root and locks their capability blocks, but the root has other ways around
+  them:
+  - The host bridge's SMN index and data registers and the data fabric's routing registers stay reachable by the
+    root, which needs SMN, and they could reprogram an IOMMU's internals or remap configuration and MMIO space.
+  - AMD's Secure Processor is a PCI device of the root's. The commands that the root sends it name memory by
+    physical address, and the IOMMU doesn't translate what it reads and writes for them, so the root could reach
+    hv's memory through it (#2867).
+  - AMD's integrated graphics has page tables of its own, which the root's driver writes. For the part of RAM that
+    firmware sets aside for it, they hold physical addresses, which the IOMMU doesn't translate. We found no
+    document that says whether the hardware keeps the graphics to that part. If it doesn't, the root could reach
+    hv's memory through it (#2867).
+  - The root keeps the chipset's A20 switch. hv keeps A20 masking off with VM_CR.DIS_A20M, but on a processor that
+    masks and doesn't take that bit, the root could reach the frames 1 MiB below its own, hv's among them
+    ([SVM backend](architecture/svm-backend.md#open-points)).
+
+  Until AMD's lock model covers them, hiding the functions is defense in depth
+  ([boot](architecture/boot.md#open-points)).
 - **No interrupt remapping yet.** A device can send arbitrary interrupt messages, including NMIs and INITs, to any
   CPU. hv treats an NMI that no mailbox explains as the root's, and it drops a native INIT, because the root's INIT
   and SIPI reach hv only through the ICR intercept. So this threatens the root's availability, not hv's memory.

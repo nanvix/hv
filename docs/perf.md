@@ -76,8 +76,8 @@ hv-testvmm --bench-map 256
 Each set of results names its host, whether hv ran nested, and hv's commit. Physical validation is deferred to v2
 (owner, 2026-12-18), so every set here is nested, with hv under QEMU/WHPX or under KVM on CI's KVM lane, and the
 sets on bare metal, the benchmarks against KVM, and lazy VMCLEAR's physical timings are unmeasured until then (#2053,
-#2401, #2397). For VMCS option B, nested Intel evidence, labeled as nested, informs the owner's final land-or-close
-decision (#2084).
+#2401, #2397). VMCS option B isn't on `main`: nested, it made exits faster on some hosts and slower on others, so the
+owner deferred it to a bare-metal measurement in v2 (2026-12-21, #2084).
 
 **Nested under QEMU/WHPX (2026-12-16).** `cargo xtask qemu child-perf --release` on an Intel server-class host,
 nested under QEMU/WHPX, with hv's release build at 771377267 (main). The root's tools came from main's nightly
@@ -392,8 +392,8 @@ T1−T0 and T2−T0, in seconds, per job, with each job's run:
 - **What an exit costs.** hv-vmx's `run` writes every VMCS field at each entry, 103 of them, or 104 where the
   processor lets guests run XSAVES (the XSS-exiting bitmap), and in the root's, one more where it allows ENCLS
   exiting (the ENCLS-exiting bitmap, #2400), and the entry trampoline writes HOST_RSP too. It
-  reads the exit's 9 fields and the whole guest state's 56 after it, until option B's skips and option A land
-  (PLAN's "VMCS writes"). So an exit that hv completes costs 169 to 171 VMCS accesses.
+  reads the exit's 9 fields and the whole guest state's 56 after it. So an exit that hv completes costs 169 to 171
+  VMCS accesses. Options A and B, which would skip some of them, aren't in v0 (PLAN's "VMCS writes").
 - **What a round trip costs.** An exit that goes to the root and back costs about 340: two such runs, 338 to 341,
   and the child's VMCLEAR as it parks, the root's VMPTRLD, and the child's VMCLEAR and VMPTRLD as it's loaded
   again. It also costs two entries and the XCR0 and MSR switches (`world::dispatch`'s `Host::enter` and `leave`),
@@ -408,7 +408,7 @@ T1−T0 and T2−T0, in seconds, per job, with each job's run:
   the minimal child was up 33 s after its start, and child-linux-smp's child 71 s after its own, on an Intel runner
   (lane trial 47647149539).
 - **What the lane is for.** It validates and doesn't measure (PLAN §7.6), and the cuts to the round trip wait for
-  the owner (PLAN's "VMCS writes").
+  v2 (PLAN's "VMCS writes").
 - **Future work, outside v0.** Where hv runs under KVM or Hyper-V, the enlightened VMCS that they offer a nested
   hypervisor would make VMREAD and VMWRITE memory accesses.
 

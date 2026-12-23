@@ -139,10 +139,11 @@ Why this order:
   one outside development.
 - Reserving RMRRs and ACPI regions first means hv never allocates a frame that devices or firmware still use.
 - Taking over firmware's VT-d configuration, instead of turning it off and on again, never opens a DMA window.
-- With ATS, PRI, and PASID off, every DMA request is translated by hv's tables: devices can't present addresses
-  they translated themselves. A device that sends a request with a PASID anyway reaches nothing: hv's root table is
-  in legacy mode, which blocks every such request, wherever it goes (VT-d Table 30's RTA.2,
-  `hv-hwspec`'s `vtd::proofs::lemma_pasid_blocked`).
+- With ATS, PRI, and PASID off, hv's tables translate every DMA request that comes over PCI Express: devices
+  can't present addresses they translated themselves. VT-d doesn't check what a device does over CXL.cache
+  (§4.2.5), but no host bridge on hv's list has CXL. A device that sends a request with a PASID anyway reaches
+  nothing: hv's root table is in legacy mode, which blocks every such request, wherever it goes (VT-d Table 30's
+  RTA.2, `hv-hwspec`'s `vtd::proofs::lemma_pasid_blocked`).
 
 Each unit goes through the same steps:
 
@@ -399,12 +400,14 @@ that the root can't reprogram an IOMMU that hv owns (virt-arch, 2026-12-05).
   read-only, with the IVHD's base and Enable clear, and its window decodes there anyway. On hardware, a window that
   doesn't decode reads all ones, whose HATS is the reserved 11b, so hv refuses the IOMMU anyway (above).
 - **What stays open:** the host bridge's SMN registers and the data fabric's routing registers still reach the
-  IOMMU's internals. They belong to AMD's lock model ([open points](#open-points)). Until it lands, hiding the
-  function is defense in depth, and hv starts on AMD platforms only with `unsafe_unlocked_platform`. hv also refuses
-  to start where firmware enabled a vIOMMU region past the frames that the frame table describes (above both 4 GiB
-  and the end of RAM), since the table can't make it hv's there, until a machine shows that the table must hold MMIO
-  there: widening the frame table is the owner's decision, since VT-d's path shares it. hv's log gives each region's
-  base, so a run on AMD hardware records where firmware puts them (#2073).
+  IOMMU's internals. AMD's Secure Processor reaches memory without it, and so does its integrated graphics, at least
+  the memory that firmware sets aside for it (#2867). All of them belong to AMD's lock model
+  ([open points](#open-points)). Until it lands, hiding the function is defense in depth, and hv starts on AMD
+  platforms only with `unsafe_unlocked_platform`. hv also refuses to start where firmware enabled a vIOMMU region
+  past the frames that the frame table describes (above both 4 GiB and the end of RAM), since the table can't make
+  it hv's there, until a machine shows that the table must hold MMIO there: widening the frame table is the owner's
+  decision, since VT-d's path shares it. hv's log gives each region's base, so a run on AMD hardware records where
+  firmware puts them (#2073).
 
 Where no IVRS lists an IOMMU, as on Intel's platforms, whose VT-d units aren't PCI functions, the configuration ports
 stay native and ECAM stays identity-mapped.
@@ -770,7 +773,14 @@ services.
     remap configuration or MMIO space. Linux needs SMN, for k10temp and amd_nb among others, so the root can't lose
     it. A policy over these registers needs AMD's per-family register references, as Intel's host-bridge table
     needed its datasheets, and until it exists, AMD platforms start only with `unsafe_unlocked_platform`. The
-    chipset's A20 switch belongs to it too, if a processor needs that ([SVM backend](svm-backend.md#open-points)).
+    chipset's A20 switch belongs to it too, if a processor needs that ([SVM backend](svm-backend.md#open-points)). So
+    do two devices that get around the IOMMU (#2867):
+    - AMD's Secure Processor. The commands in its mailbox name memory by physical address, and the IOMMU doesn't
+      translate what it reads and writes for them. Hiding its PCI function and its registers from the root, as hv does
+      with the IOMMUs', would close that, and cost the root Linux's `ccp` driver.
+    - AMD's integrated graphics. Its own page tables hold physical addresses for the part of RAM that firmware sets
+      aside for it, which the IOMMU doesn't translate. Only a test on hardware can show whether it reaches other
+      memory that way too (#2073).
   - **HTRangeIgnore.** Since the identity domain leaves FD_0000_0000h to FF_FFFF_FFFFh unmapped, an IOMMU that sets
     it is only stricter: one flag in `amdvi` would let hv accept it rather than refuse it.
 
