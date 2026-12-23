@@ -114,6 +114,9 @@ fn begin(child: u64, one: &Runner, zero: &Runner, both: bool) -> bool {
         SHARED.write(DATA, (count, 0u32.to_le_bytes()));
     }
     RUN[0].set_rip((CODE << 12 | guest::barrage()) as u64);
+    // hvdrv's timer is armed at VP 1's deadline. If it weren't, hv would end VP 1's runs before the
+    // entry, and [`Runner::ipis`] would count these returns too.
+    RUN[1].set_armed(RUN[1].control().deadline);
     // A fixed IPI to VP 1's x2APIC ID, and whether VP 0 takes turns with VP 1.
     let ipi = 0x4000 | u64::from(QUIET);
     RUN[0].set_gp([(0, ipi), (1, ICR), (2, 1), (3, u64::from(both))]);
@@ -126,7 +129,8 @@ fn begin(child: u64, one: &Runner, zero: &Runner, both: bool) -> bool {
 }
 
 /// What the VPs did since the storm began: the IPIs that VP 0 sent, VP 1's count, the IPIs that VP 1
-/// took, and the runs of VP 0 and of VP 1 that returned INTERRUPTED.
+/// took, and the runs of VP 0 and of VP 1 that returned INTERRUPTED. VP 1 can take more IPIs than
+/// VP 0 counted: one may wait from the storm before, and VP 0 counts each one after it sent it.
 fn tally() -> [u32; 5] {
     let returns = |vp: usize| RETURNS[vp].load(Ordering::Acquire);
     let [sent, counted, took] = [guest::SENT, guest::COUNT, guest::TOOK].map(live);
