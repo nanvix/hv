@@ -226,7 +226,8 @@ the VP and the vector. The VMM's IOAPIC takes it as OpenVMM's MSHV backend does.
 
   A stage A partition keeps v0's rules: the first two names are unknown there, and the last two read as zero.
 - **A name of hv's own for the latched INIT and SIPI** ([below](#init-and-sipi)), `LATCHED_INIT_SIPI`, which nothing
-  else shows. A VMM restores it last, since a write of the activity state or of the APIC state clears it.
+  else shows. A VMM restores it last, as OpenVMM's `virt_hv` does (nanvix/openvmm#214), since a write of the activity
+  state or of the APIC state clears it.
 - **The TPR's class is CR8.** A save and restore keeps the class, but not the TPR's sub-class, as with the Microsoft
   hypervisor's state. Only the class decides dispatch. The register page's CR8 (word 47) and an exit message's show
   the class too: hv reads it from the TPR whenever it rewrites the page, so a `DispatchVp` that returns, with or
