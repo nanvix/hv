@@ -53,7 +53,10 @@ pub(super) proof fn lemma_applied(vp: VpRef, vector: u8, b: LocalView, a: LocalV
         if vector != 2 && !(t is Dropped) {
             assert(step(x, vp, vector, a, t));
             assert(!apic_names().contains(reg(name::INITIAL_APIC_ID)));
-            assert(written_regs(x.regs, a.apic, a.base, a.deadline) =~= side_regs(v.regs, a));
+            assert(written_regs(x.regs, a.apic, a.base, a.deadline, a.count) =~= side_regs(
+                v.regs,
+                a,
+            ));
         }
     }
 }

@@ -8,6 +8,7 @@ use hv_abi_verus::policy::{
     REFERENCE_TIME_MSRS,
 };
 use hv_hwspec::lapic::mode::power_up;
+use hv_hwspec::lapic::timer::count_power_up;
 use hv_partition::ports::spec::{keeps_page_of, keeps_tsc_page_of};
 use hv_spec::abi::apic::{APIC_DFR, APIC_LDR, defaults, stored, x2apic};
 use hv_spec::abi::reg;
@@ -350,6 +351,7 @@ pub proof fn lemma_view_created(index: u32, l: Local)
         },
         l.vlapic@.1 == power_up(index, VERSION),
         l.vlapic@.2 == 0,
+        l.count@ == count_power_up(),
         l.activity is Active,
     ensures
         side_view(defaults(index as nat), hv_spec::state::Activity::Active, Some(l)),
@@ -397,6 +399,7 @@ pub proof fn lemma_view_disarmed(regs: Regs, activity: hv_spec::state::Activity,
         m.vlapic@.0 == l.vlapic@.0,
         m.vlapic@.1 == l.vlapic@.1,
         m.vlapic@.2 == 0,
+        m.count@ == l.count@,
         m.activity == l.activity,
     ensures
         side_view(regs.insert(reg(name::TSC_DEADLINE), 0), activity, Some(m)),

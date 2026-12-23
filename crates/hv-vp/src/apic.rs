@@ -93,6 +93,8 @@ pub mod untake;
 #[cfg(verus_only)]
 use hv_hwspec::lapic::mode::power_up;
 #[cfg(verus_only)]
+use hv_hwspec::lapic::timer::count_power_up;
+#[cfg(verus_only)]
 use hv_spec::abi::apic::{irr, nmi_pending};
 #[cfg(verus_only)]
 use hv_spec::exit::{SIPI_SIGNAL, is_init, is_sipi};
@@ -100,6 +102,7 @@ use hv_spec::prim::VpRef;
 use hv_spec::state::Event;
 #[cfg(verus_only)]
 use hv_spec::state::IrqSource;
+use hv_vlapic::count::Counter;
 #[cfg(verus_only)]
 use hv_vlapic::regs::VERSION;
 use hv_vlapic::vlapic::Vlapic;
@@ -135,6 +138,9 @@ pub open spec fn activity_view(a: Activity) -> hv_spec::state::Activity {
 /// A stage B VP's APIC side.
 pub struct Local {
     pub vlapic: Vlapic,
+    /// The count of the vLAPIC's timer in its one-shot and periodic modes. It's stopped: nothing
+    /// starts it yet (#2803).
+    pub count: Counter,
     /// Whether the VP has an NMI pending.
     pub nmi: bool,
     /// Whether an INIT is latched for the VP.
@@ -162,7 +168,8 @@ pub struct Local {
 impl Local {
     /// VP `index`'s APIC side as CreateVp makes it (docs/abi.md, "Stage B"): its vLAPIC at
     /// power-up, in xAPIC mode, with the index as its x2APIC ID and VP 0 as the bootstrap
-    /// processor; no event, NMI, INIT, or SIPI pending; and active. Its clear IRR is its events'.
+    /// processor, and the timer stopped; no event, NMI, INIT, or SIPI pending; and active. Its
+    /// clear IRR is its events'.
     pub fn power_up(index: u32) -> (r: Self)
         ensures
             r.vlapic@.0 == 0xfee0_0800 | if index == 0 {
@@ -172,6 +179,7 @@ impl Local {
             },
             r.vlapic@.1 == power_up(index, VERSION),
             r.vlapic@.2 == 0,
+            r.count@ == count_power_up(),
             !r.nmi,
             !r.init,
             r.sipi is None,
@@ -185,6 +193,7 @@ impl Local {
         }
         Local {
             vlapic: Vlapic::power_up(index, index == 0),
+            count: Counter::power_up(),
             nmi: false,
             init: false,
             sipi: None,
@@ -245,6 +254,7 @@ pub open spec fn view_of(local: Option<Local>) -> Option<LocalView> {
                 apic: l.vlapic@.1,
                 base: l.vlapic@.0,
                 deadline: l.vlapic@.2,
+                count: l.count@,
                 events: l.events@,
                 activity: activity_view(l.activity),
             },

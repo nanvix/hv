@@ -94,8 +94,13 @@ pub proof fn lemma_edx_eax_written(regs: Regs, l: LocalView, v: u64)
         ({
             let id = reg(name::INITIAL_APIC_ID);
             let x = l.apic.x2apic_id as int;
-            written_regs(edx_eax_written(regs, v), l.apic, l.base, l.deadline).insert(id, x)
-                == edx_eax_written(written_regs(regs, l.apic, l.base, l.deadline).insert(id, x), v)
+            written_regs(edx_eax_written(regs, v), l.apic, l.base, l.deadline, l.count).insert(
+                id,
+                x,
+            ) == edx_eax_written(
+                written_regs(regs, l.apic, l.base, l.deadline, l.count).insert(id, x),
+                v,
+            )
         }),
 {
     broadcast use vstd::set_lib::range_set_properties;
@@ -103,11 +108,11 @@ pub proof fn lemma_edx_eax_written(regs: Regs, l: LocalView, v: u64)
     let (rax, rdx) = (reg(name::RAX), reg(name::RDX));
     assert(!vlapic_names().contains(rax) && !apic_names().contains(rax));
     assert(!vlapic_names().contains(rdx) && !apic_names().contains(rdx));
-    assert(written_regs(edx_eax_written(regs, v), l.apic, l.base, l.deadline).insert(
+    assert(written_regs(edx_eax_written(regs, v), l.apic, l.base, l.deadline, l.count).insert(
         reg(name::INITIAL_APIC_ID),
         l.apic.x2apic_id as int,
     ) =~= edx_eax_written(
-        written_regs(regs, l.apic, l.base, l.deadline).insert(
+        written_regs(regs, l.apic, l.base, l.deadline, l.count).insert(
             reg(name::INITIAL_APIC_ID),
             l.apic.x2apic_id as int,
         ),

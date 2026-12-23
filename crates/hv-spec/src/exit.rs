@@ -37,8 +37,8 @@ use vstd::arithmetic::power2::pow2;
 
 #[cfg(verus_only)]
 use crate::abi::apic::{
-    MSR_APIC_BASE, MSR_TSC_DEADLINE, VERSION, apic_msr, apic_of, base, base_change, deadline, irr,
-    with_vlapic_regs, written_regs,
+    MSR_APIC_BASE, MSR_TSC_DEADLINE, VERSION, apic_msr, apic_of, base, base_change, count,
+    deadline, irr, with_vlapic_regs, written_regs,
 };
 #[cfg(verus_only)]
 use crate::abi::{field, long_mode, past_vmcall, reg, reg_value, segment, table};
@@ -1207,6 +1207,7 @@ pub open spec fn apic_regs(
             apic,
             base,
             deadline,
+            count(regs),
         ),
         _ => kept,
     }
@@ -1284,7 +1285,7 @@ pub open spec fn expire(pre: State, post: State, vp: VpRef, apic: Apic, after: u
 /// instruction to complete, and its events hold the IRR (`written_events`).
 pub open spec fn expired(x: Vp, vp: VpRef, apic: Apic, after: u64) -> Vp {
     Vp {
-        regs: written_regs(x.regs, apic, base(x.regs), after),
+        regs: written_regs(x.regs, apic, base(x.regs), after, count(x.regs)),
         events: written_events(x.events, apic, vp),
         ..x
     }

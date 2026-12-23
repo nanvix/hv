@@ -121,8 +121,11 @@ proof fn lemma_cpuid_view(regs: Regs, l: LocalView, r: (nat, nat, nat, nat))
         ({
             let id = reg(name::INITIAL_APIC_ID);
             let x = l.apic.x2apic_id as int;
-            written_regs(cpuid_written(regs, r), l.apic, l.base, l.deadline).insert(id, x)
-                == cpuid_written(written_regs(regs, l.apic, l.base, l.deadline).insert(id, x), r)
+            written_regs(cpuid_written(regs, r), l.apic, l.base, l.deadline, l.count).insert(id, x)
+                == cpuid_written(
+                written_regs(regs, l.apic, l.base, l.deadline, l.count).insert(id, x),
+                r,
+            )
         }),
 {
     broadcast use vstd::set_lib::range_set_properties;
@@ -132,11 +135,11 @@ proof fn lemma_cpuid_view(regs: Regs, l: LocalView, r: (nat, nat, nat, nat))
     assert(!vlapic_names().contains(rbx) && !apic_names().contains(rbx));
     assert(!vlapic_names().contains(rcx) && !apic_names().contains(rcx));
     assert(!vlapic_names().contains(rdx) && !apic_names().contains(rdx));
-    assert(written_regs(cpuid_written(regs, r), l.apic, l.base, l.deadline).insert(
+    assert(written_regs(cpuid_written(regs, r), l.apic, l.base, l.deadline, l.count).insert(
         reg(name::INITIAL_APIC_ID),
         l.apic.x2apic_id as int,
     ) =~= cpuid_written(
-        written_regs(regs, l.apic, l.base, l.deadline).insert(
+        written_regs(regs, l.apic, l.base, l.deadline, l.count).insert(
             reg(name::INITIAL_APIC_ID),
             l.apic.x2apic_id as int,
         ),

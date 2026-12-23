@@ -143,7 +143,7 @@ proof fn lemma_events_b(apic: LocalView, pic: Option<u8>, events: Set<Event>)
 proof fn lemma_ints_b(vp: Vp, regs: Regs, apic: LocalView)
     requires
         apic_wf(apic.apic),
-        vp.regs == written_regs(regs, apic.apic, apic.base, apic.deadline).insert(
+        vp.regs == written_regs(regs, apic.apic, apic.base, apic.deadline, apic.count).insert(
             reg(name::INITIAL_APIC_ID),
             apic.apic.x2apic_id as int,
         ),
@@ -173,7 +173,7 @@ proof fn lemma_ints_b(vp: Vp, regs: Regs, apic: LocalView)
 /// and LINT0 entry.
 proof fn lemma_lint0_b(vp: Vp, regs: Regs, apic: LocalView)
     requires
-        vp.regs == written_regs(regs, apic.apic, apic.base, apic.deadline).insert(
+        vp.regs == written_regs(regs, apic.apic, apic.base, apic.deadline, apic.count).insert(
             reg(name::INITIAL_APIC_ID),
             apic.apic.x2apic_id as int,
         ),

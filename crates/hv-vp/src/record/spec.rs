@@ -161,7 +161,7 @@ impl<B: ControlBlock> Record<B> {
         let vp = self.view(events);
         Vp {
             activity: apic.activity,
-            regs: written_regs(vp.regs, apic.apic, apic.base, apic.deadline).insert(
+            regs: written_regs(vp.regs, apic.apic, apic.base, apic.deadline, apic.count).insert(
                 reg(name::INITIAL_APIC_ID),
                 apic.apic.x2apic_id as int,
             ),

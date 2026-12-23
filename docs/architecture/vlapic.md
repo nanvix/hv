@@ -236,7 +236,8 @@ the VP and the vector. The VMM's IOAPIC takes it as OpenVMM's MSHV backend does.
 Each VP's vLAPIC holds the registers of a local APIC: the x2APIC and xAPIC IDs, the version, the IRR, ISR, and
 TMR, the TPR, the spurious-interrupt vector register with its software enable, the error status and the errors
 detected since its last write, the LDR, the DFR, the ICR, and the local vector table. It also holds the mode that
-IA32_APIC_BASE selects (disabled, xAPIC, or x2APIC) and the timer's TSC deadline.
+IA32_APIC_BASE selects (disabled, xAPIC, or x2APIC), the timer's TSC deadline, and the count of the timer's other two
+modes, which nothing starts yet ([open points](#open-points)).
 
 ```mermaid
 flowchart LR
@@ -610,9 +611,9 @@ under WHPX, and QEMU's TCG.
 
 ## What stage B adds to hv and to the theorems
 
-- **hv's state:** for each VP of a stage B partition, its vLAPIC (IA32_APIC_BASE, the registers, and the deadline),
-  its activity (active, halted, or waiting for a SIPI), its pending NMI, and its latched INIT and SIPI; for each
-  partition, its stage.
+- **hv's state:** for each VP of a stage B partition, its vLAPIC (IA32_APIC_BASE, the registers, the deadline, and the
+  timer's count), its activity (active, halted, or waiting for a SIPI), its pending NMI, and its latched INIT and SIPI;
+  for each partition, its stage.
 - **T5:**
   - hv-spec's IPI step pends events only at VPs of the sender's partition, and the destination-based call only at
     VPs of the calling VMM's partition. The timer's and the error's interrupts are the VP's own, the error interrupt
@@ -751,10 +752,10 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
   ACPI view ([#2068](https://github.com/nanvix/hv/issues/2068)), and `hvdrv`'s driver
   ([#2613](https://github.com/nanvix/hv/issues/2613)), are on `main`.
 - The one-shot and periodic timer modes ([#2803](https://github.com/nanvix/hv/issues/2803)): their model is on `main`,
-  and so is the vLAPIC's count for them, which nothing uses yet. A VP's registers still have to take the count in, and
-  a partition a timer frequency, which the VMM sets before it creates the first VP. The owner approved the model and
-  the ABI's text on 2026-12-23 (`vlapic-hv`). With them, the VMM's answer to the APIC timer's frequency
-  (`HV_X64_MSR_APIC_FREQUENCY`) becomes that frequency; until then the vLAPIC doesn't use it.
+  and so is a VP's count for them, which nothing starts yet. The guest's accesses and the timer's expiry still have to
+  reach it, and a partition needs a timer frequency, which the VMM sets before it creates the first VP. The owner
+  approved the model and the ABI's text on 2026-12-23 (`vlapic-hv`). With them, the VMM's answer to the APIC timer's
+  frequency (`HV_X64_MSR_APIC_FREQUENCY`) becomes that frequency; until then the vLAPIC doesn't use it.
 
 Related: [exits and interrupts](exits-and-interrupts.md), [OpenVMM on hv](openvmm.md), [hv-ctl](hv-ctl.md),
 [verification](verification.md), [virtualization interface](virtualization-interface.md),

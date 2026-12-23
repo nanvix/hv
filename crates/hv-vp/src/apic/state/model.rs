@@ -328,12 +328,14 @@ proof fn lemma_loaded_value(a: Apic, x2: bool, s: Seq<u32>, id: RegId)
 }
 
 /// Registers `regs` with APIC side `l`'s in place of the APIC's names (`spec::side_regs`) hold the
-/// names that they hold with side `m`'s, for sides with one IA32_APIC_BASE and one x2APIC ID, with
-/// the same value for each but the stored APIC registers and IA32_TSC_DEADLINE.
+/// names that they hold with side `m`'s, for sides with one IA32_APIC_BASE, one x2APIC ID and one
+/// count of the timer, with the same value for each but the stored APIC registers and
+/// IA32_TSC_DEADLINE.
 proof fn lemma_side_frame(regs: Regs, l: LocalView, m: LocalView, id: RegId)
     requires
         m.base == l.base,
         m.apic.x2apic_id == l.apic.x2apic_id,
+        m.count == l.count,
     ensures
         side_regs(regs, l).contains_key(id) == side_regs(regs, m).contains_key(id),
         side_regs(regs, l).contains_key(id) && !stored(id) && id != reg(name::TSC_DEADLINE)
@@ -359,6 +361,7 @@ proof fn lemma_enabled_at(v: Vp, regs: Regs, l: LocalView, s: Seq<u32>, m: Local
         m.apic == loaded(l.apic, x2apic(v.regs), s),
         m.base == l.base,
         m.deadline == deadline_after(l.apic, m.apic, l.deadline),
+        m.count == l.count,
     ensures
         ({
             let got = v.regs.union_prefer_right(kept(state_regs(v, s)));
@@ -388,6 +391,7 @@ proof fn lemma_enabled_regs(v: Vp, regs: Regs, l: LocalView, s: Seq<u32>, m: Loc
         m.apic == loaded(l.apic, x2apic(v.regs), s),
         m.base == l.base,
         m.deadline == deadline_after(l.apic, m.apic, l.deadline),
+        m.count == l.count,
     ensures
         v.regs.union_prefer_right(kept(state_regs(v, s))) == side_regs(regs, m),
 {
@@ -409,6 +413,7 @@ proof fn lemma_disabled_regs(v: Vp, regs: Regs, l: LocalView, s: Seq<u32>, m: Lo
         m.apic == l.apic,
         m.base == l.base,
         m.deadline == l.deadline,
+        m.count == l.count,
     ensures
         v.regs.union_prefer_right(kept(state_regs(v, s))) == side_regs(regs, m),
 {
