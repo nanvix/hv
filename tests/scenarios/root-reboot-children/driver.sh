@@ -100,7 +100,8 @@ if [[ -n $first ]]; then
     done
     say "both children run"
     for name in left right; do
-        is "$name" running || fail "$name is $(status "$name") before the reboot, not running"
+        is "$name" running ||
+            fail "$name is $(status "$name") before the reboot, not running: $(last "$name")"
     done
     [[ $(children) == 2 ]] || fail "hv holds $(children) children, not 2, before the reboot"
     say "rebooting with 2 children running"
