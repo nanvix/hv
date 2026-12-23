@@ -3,7 +3,7 @@
 
 use hv_vlapic::registers::Effect;
 use hv_vlapic::registers::state::STATE_DWORDS;
-use hv_vlapic::regs::VERSION;
+use hv_vlapic::regs::{Reg, VERSION};
 use vstd::prelude::{Ghost, Tracked};
 use vstd::rwlock::RwLock;
 
@@ -22,7 +22,7 @@ fn latched(index: u32) -> Local {
 
 #[test]
 fn a_new_vp_reports_its_power_up_state() {
-    let s = Local::power_up(3).state();
+    let s = Local::power_up(3).state(0);
     // xAPIC mode: the ID in bits 31:24, the flat model, the SVR's spurious vector 0FFh with the
     // APIC software-disabled, and every LVT entry masked.
     assert_eq!(
@@ -37,7 +37,7 @@ fn a_new_vp_reports_its_power_up_state() {
 #[test]
 fn a_state_that_the_vlapic_takes_reads_back() {
     let mut l = Local::power_up(1);
-    let mut s = l.state();
+    let mut s = l.state(0);
     // Software-enabled, with vector 41h in service, 40h requested, a one-shot timer at vector
     // 30h, an error recorded, and the flat model's logical ID 1.
     s[2] = 1 << 24;
@@ -47,14 +47,14 @@ fn a_state_that_the_vlapic_takes_reads_back() {
     s[29] = 0x40;
     s[32] = 0x30;
     assert!(l.set_state(&s));
-    assert_eq!(l.state(), s);
+    assert_eq!(l.state(0), s);
 }
 
 #[test]
 fn irr_bit_2_assigns_the_pending_nmi() {
     let mut l = Local::power_up(0);
     l.nmi = true;
-    let mut s = l.state();
+    let mut s = l.state(0);
     assert_eq!(s[21], 4);
     // A state without the NMI drops the one pending, rather than keep it.
     s[21] = 0;
@@ -68,14 +68,14 @@ fn irr_bit_2_assigns_the_pending_nmi() {
 #[test]
 fn a_state_that_the_vlapic_cant_hold_changes_nothing() {
     let mut l = latched(1);
-    let before = l.state();
+    let before = l.state(0);
     // Another version, an ISR vector below 16, and a CMCI entry, which the vLAPIC doesn't have.
     for (j, value) in [(1, VERSION + 1), (5, 1), (38, 0x1_0000)] {
         let mut s = before;
         s[j] = value;
         assert!(!l.set_state(&s));
     }
-    assert_eq!(l.state(), before);
+    assert_eq!(l.state(0), before);
     assert_eq!((l.init, l.sipi), (true, Some(0x9a)));
 }
 
@@ -83,15 +83,39 @@ fn a_state_that_the_vlapic_cant_hold_changes_nothing() {
 fn a_state_that_the_vlapic_takes_drops_the_latches() {
     // Even the state that the VP reports already.
     let mut l = latched(1);
-    let s = l.state();
+    let s = l.state(0);
     assert!(l.set_state(&s));
     assert_eq!((l.init, l.sipi), (false, None));
 }
 
 #[test]
+fn a_state_has_the_timers_registers_as_they_read_at_its_tsc() {
+    let timer = |l: &Local, tsc: u64| <[u32; 3]>::try_from(&l.state(tsc)[40..43]).unwrap();
+    // From 10, two ticks a step, on a clock that ticks once every two cycles, in one-shot mode
+    // with the entry masked: the count ends at a TSC of 40, and then stays at 0.
+    let mut l = Local::power_up(0);
+    l.start_count();
+    l.rate = 1 << 63;
+    assert_eq!(
+        [0, 3, 4, 39, 40].map(|tsc| timer(&l, tsc)[1]),
+        [10, 10, 9, 1, 0]
+    );
+    assert_eq!(timer(&l, 40), [10, 0, 0]);
+    // A timer without a clock reads 0 throughout.
+    l.rate = 0;
+    assert_eq!(timer(&l, 0), [0; 3]);
+    // TSC-deadline mode runs no count, and keeps the divide configuration.
+    let mut l = Local::power_up(0);
+    l.rate = 1 << 63;
+    assert_eq!(l.vlapic.xapic_write(0x32, 0x5_0000), Some(Effect::None));
+    l.count.write(l.vlapic.registers(), Reg::Dcr, 0b1011, 0);
+    assert_eq!(timer(&l, 0), [0, 0, 0b1011]);
+}
+
+#[test]
 fn a_state_that_the_vlapic_takes_stops_the_count() {
     let mut l = Local::power_up(0);
-    let s = l.state();
+    let s = l.state(0);
     l.start_count();
     // The state holds the counts and the divide configuration as 0, and nothing else.
     let mut refused = s;
@@ -106,7 +130,7 @@ fn a_state_that_the_vlapic_takes_stops_the_count() {
 fn a_disabled_vlapic_takes_only_the_state_that_it_reports() {
     let mut l = latched(0);
     assert!(l.vlapic.set_apic_base(0xfee0_0100, 39));
-    let reported = l.state();
+    let reported = l.state(0);
     // Any other state changes nothing, the latches included.
     let mut s = reported;
     s[4] = 0x1ff;
@@ -126,7 +150,7 @@ fn a_change_of_the_timers_mode_disarms_it() {
     assert_eq!(l.vlapic.xapic_write(0x32, 0x4_0040), Some(Effect::None));
     l.vlapic.set_tsc_deadline(1000);
     // TSC-deadline mode, with another vector, keeps the deadline; one-shot mode drops it.
-    let mut s = l.state();
+    let mut s = l.state(0);
     s[32] = 0x4_0041;
     assert!(l.set_state(&s));
     assert_eq!(l.vlapic.armed_deadline(), Some(1000));
@@ -152,7 +176,13 @@ fn read(
     lock: &RwLock<LocalCell, LocalPred>,
     instance: Tracked<&LocalHistory::Instance>,
 ) -> (Option<StateRead>, Tracked<LocalHistory::history>) {
-    super::read(lock, instance, Tracked::assume_new(), Tracked::assume_new())
+    super::read(
+        lock,
+        0,
+        instance,
+        Tracked::assume_new(),
+        Tracked::assume_new(),
+    )
 }
 
 /// The port's hold that writes the side (`super::write`), with a mark that the tests don't keep.

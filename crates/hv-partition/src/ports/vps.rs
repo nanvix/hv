@@ -921,11 +921,12 @@ pub trait Vps: Sized {
     ;
 
     /// GetVpState's `APIC` state of stage B VP `i` of child `p` (hv-spec's
-    /// `abi::apic::state::state_of`). In setup the port reads the side in the claimed record; the
-    /// view already holds its registers and pending events and stays unchanged. For a held VP the
-    /// read refreshes the view from the slot's side in one lock hold, as `get_apic` does. A
-    /// shut-down VP stays shut down and keeps every register but its vLAPIC's, and its pending
-    /// events but a latched SIPI that an INIT drops.
+    /// `abi::apic::state::state_of`), at the value of the host's TSC that the port reads for it. In
+    /// setup the port reads the side in the claimed record; the view already holds its registers
+    /// and pending events and stays unchanged. For a held VP the read refreshes the view from the
+    /// slot's side in one lock hold, as `get_apic` does. A shut-down VP stays shut down and keeps
+    /// every register but its vLAPIC's, and its pending events but a latched SIPI that an INIT
+    /// drops.
     fn get_apic_state(&mut self, p: u16, i: u32) -> (r: [u32; APIC_STATE_DWORDS])
         requires
             old(self).wf(),
@@ -969,7 +970,7 @@ pub trait Vps: Sized {
                     } else {
                         Self::reset_value(n)
                     })
-                &&& r@ == apic_state_of(vp)
+                &&& exists|tsc: u64| r@ == #[trigger] apic_state_of(vp, tsc)
             }),
             forall|q: nat| q != p ==> #[trigger] final(self).vps(q) == old(self).vps(q),
             forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),

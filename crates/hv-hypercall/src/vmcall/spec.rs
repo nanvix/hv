@@ -349,6 +349,7 @@ pub open spec fn inputs(regs: VmcallRegs, page: Seq<u8>) -> abi::decode::Inputs 
         control: Seq::empty(),
         registers: Seq::empty(),
         guest: Map::empty(),
+        tsc: 0,
     }
 }
 

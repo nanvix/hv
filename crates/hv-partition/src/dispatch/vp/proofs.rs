@@ -1148,6 +1148,7 @@ pub(super) open spec fn policy_inputs(regs: VmcallRegs, input: Seq<u8>) -> Input
         control: Seq::empty(),
         registers: Seq::empty(),
         guest: Map::empty(),
+        tsc: 0,
     }
 }
 
@@ -1305,6 +1306,7 @@ pub(super) proof fn lemma_registers_ran(
         control: Seq::empty(),
         registers: r.6@,
         guest: Map::empty(),
+        tsc: 0,
     };
     lemma_vp_ran(pre, r.4@, r.5@, cpu, w, decode_vp(r.4@, w), r.0, r.3@, output, r.1 as nat);
 }
@@ -1345,6 +1347,7 @@ pub(super) proof fn lemma_translate_ran(
         control: Seq::empty(),
         registers: r.6@,
         guest: r.7@,
+        tsc: 0,
     };
     lemma_vp_ran(pre, r.4@, r.5@, cpu, w, decode_event(r.4@, w), r.0, r.3@, output, r.1 as nat);
 }
@@ -1395,13 +1398,14 @@ pub(super) proof fn lemma_interrupt_ran(
         control: Seq::empty(),
         registers: Seq::empty(),
         guest: Map::empty(),
+        tsc: 0,
     };
     lemma_no_output(lin, w, st, out, output);
     lemma_vp_ran(pre, lin, post, cpu, w, decode_event(lin, w), st, out, output, 0);
 }
 
 /// The inputs of a state call with VMCALL registers `regs` and input page `input`, with the
-/// registers and the state copy that its run `r` read.
+/// registers, the state copy and the TSC that its run `r` read.
 spec fn state_inputs(regs: VmcallRegs, input: Seq<u8>, r: StateRan) -> Inputs {
     Inputs {
         rcx: regs.rcx as nat,
@@ -1412,6 +1416,7 @@ spec fn state_inputs(regs: VmcallRegs, input: Seq<u8>, r: StateRan) -> Inputs {
         control: Seq::empty(),
         registers: r.6@,
         guest: Map::empty(),
+        tsc: r.8@,
     }
 }
 
@@ -1532,6 +1537,7 @@ pub(super) proof fn lemma_asserted(
         control: Seq::empty(),
         registers: Seq::empty(),
         guest: Map::empty(),
+        tsc: 0,
     };
     assert(generic_failure(pre, i) is None);
     assert(s.frames == pre.frames);

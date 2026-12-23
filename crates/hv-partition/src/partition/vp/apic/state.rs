@@ -91,13 +91,14 @@ fn state_words(state: &Page) -> (r: [u32; APIC_STATE_DWORDS])
 
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
     /// GetVpState of the `APIC` state of VP `index` of stage B child `p` (hv-spec's
-    /// `abi::apic::state::state_of`) into the root's `count` pages, the first of which is root
-    /// frame `first`: what `get_vp_state` returns of the XSAVE state, with the `APIC` state's size,
-    /// 176 bytes. In setup the VP port reads the claimed record's side and the view stays `pre`.
-    /// For a finalized child the call holds the VP and refreshes the view from its APIC side:
-    /// the call takes effect where that read found the VP, `r.3`, also the view after, `r.2`, or,
-    /// if a check fails before it, where the hold found it. If a dispatch runs the VP on another
-    /// CPU, the call fails in a state `r.3` where the VP runs, and the view stays `pre`.
+    /// `abi::apic::state::state_of`, at the value of the host's TSC that the VP port reads) into
+    /// the root's `count` pages, the first of which is root frame `first`: what `get_vp_state`
+    /// returns of the XSAVE state, with the `APIC` state's size, 176 bytes. In setup the VP port
+    /// reads the claimed record's side and the view stays `pre`. For a finalized child the call
+    /// holds the VP and refreshes the view from its APIC side: the call takes effect where that
+    /// read found the VP, `r.3`, also the view after, `r.2`, or, if a check fails before it, where
+    /// the hold found it. If a dispatch runs the VP on another CPU, the call fails in a state `r.3`
+    /// where the VP runs, and the view stays `pre`.
     #[allow(clippy::too_many_arguments, reason = "the call's inputs, its CPU, and its ghost state")]
     #[verifier::spinoff_prover]
     pub fn get_vp_apic_state(
@@ -135,7 +136,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         &&& output(lin, call, Output::State { regs: r.4@ })
                         &&& r.1 as nat == apic_state_size()
                         &&& count * PAGE_SIZE >= r.1
-                        &&& r.5@ == dwords(state_of(lin.vp(v)))
+                        &&& exists|tsc: u64| r.5@ == dwords(#[trigger] state_of(lin.vp(v), tsc))
                     },
                     Err(Error::Invalid(Reason::Buffer)) => {
                         &&& lin == post
@@ -228,6 +229,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             super::super::proofs::lemma_settles(pre@, lin, v, me as nat);
             proofs::lemma_state_out(lin, v, dirty(page@));
             assert(lin.vp(v) == found);
+            let tsc = choose|tsc: u64| words@ == #[trigger] state_of(found, tsc);
+            assert(written@ == dwords(state_of(lin.vp(v), tsc)));
         }
         let ghost out = read_regs(lin, v, state_ids(), dirty(page@));
         (Ok(()), STATE_BYTES as u64, Ghost(lin), Ghost(lin), Ghost(out), written)

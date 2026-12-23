@@ -2,7 +2,8 @@
 // Licensed under the MIT License.
 
 //! A stage B VP's `APIC` state, in hv-vlapic's terms: what GetVpState reports of the APIC side
-//! (hv-vlapic's `registers::state::spec::state_allows`), and what SetVpState makes of it, as
+//! (hv-vlapic's `registers::state::spec::state_allows`, and hv-spec's
+//! `abi::apic::state::timer_words` for the timer's count), and what SetVpState makes of it, as
 //! hv-vlapic's `Vlapic::set_state` takes the state, with the events and the latches that the side
 //! keeps beside the vLAPIC.
 
@@ -12,19 +13,24 @@ use hv_hwspec::lapic::access::Apic;
 use hv_hwspec::lapic::timer::{count_power_up, deadline_after};
 use hv_hwspec::msr::apic_mode;
 use hv_spec::abi::apic::nmi_pending;
+use hv_spec::abi::apic::state::{timer_words, with_timer};
 use hv_spec::state::{Event, IrqSource};
 use hv_vlapic::registers::state::spec::{loaded, state_allows, state_valid};
 
 use crate::apic::history::LocalView;
 use crate::apic::regs::spec::unlatched;
+use crate::apic::timer::spec::clock_of;
 
 verus! {
 
-/// `s` is the `APIC` state of APIC side `l`, as GetVpState reports it: its vLAPIC's registers as
-/// its mode reads them, a globally disabled vLAPIC's as xAPIC mode does, with IRR bit 2 for its
-/// pending NMI.
-pub open spec fn reported(l: LocalView, s: Seq<u32>) -> bool {
-    state_allows(l.apic, apic_mode(l.base) is X2Apic, nmi_pending(l.events), s)
+/// `s` is the `APIC` state of APIC side `l` when the root's TSC reads `tsc`, as GetVpState reports
+/// it: its vLAPIC's registers as its mode reads them, a globally disabled vLAPIC's as xAPIC mode
+/// does, with IRR bit 2 for its pending NMI, and the timer's registers, which the vLAPIC leaves at
+/// 0, as the side's count and the timer's clock have them then.
+pub open spec fn reported(l: LocalView, s: Seq<u32>, tsc: u64) -> bool {
+    exists|w: Seq<u32>| #[trigger]
+        state_allows(l.apic, apic_mode(l.base) is X2Apic, nmi_pending(l.events), w) && s
+            == with_timer(w, timer_words(l.apic, l.count, clock_of(l.rate, tsc)))
 }
 
 /// IRR bit 2 of `APIC` state `s`, the VP's pending NMI.

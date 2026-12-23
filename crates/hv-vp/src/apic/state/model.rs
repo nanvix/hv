@@ -6,13 +6,13 @@
 //! has the side's vLAPIC as its APIC (`lemma_apic_of`, hv-spec's `abi::apic::apic_of`), so the
 //! state that the side reports (`spec::reported`) is the one that hv-spec's GetVpState writes
 //! (`lemma_state_of`, `abi::apic::state::state_of`): hv-spec's dwords (`state::words`) are a state
-//! that hv-vlapic's registers report (`lemma_words`), which report only one. SetVpState's state
-//! does to the side what hv-spec's SetVpState does to the VP (`lemma_state_set`): the side takes it
-//! exactly when hv-spec does (`state::state_valid`), and the VP that hv-spec's write of its
-//! registers leaves (`state::state_regs`, hv-partition's `apic_written`) holds the side that it
-//! leaves, with its events. In setup the VP need not store every APIC register: the same write
-//! leaves registers that read as the new side, without changing unrelated registers
-//! (`lemma_setup_state_set`).
+//! that hv-vlapic's registers report (`lemma_words`), which report only one, and both take the
+//! timer's from its count and its clock. SetVpState's state does to the side what hv-spec's
+//! SetVpState does to the VP (`lemma_state_set`): the side takes it exactly when hv-spec does
+//! (`state::state_valid`), and the VP that hv-spec's write of its registers leaves
+//! (`state::state_regs`, hv-partition's `apic_written`) holds the side that it leaves, with its
+//! events. In setup the VP need not store every APIC register: the same write leaves registers that
+//! read as the new side, without changing unrelated registers (`lemma_setup_state_set`).
 
 use vstd::prelude::*;
 
@@ -26,13 +26,13 @@ use hv_hwspec::msr::apic_mode;
 use hv_partition::ports::spec::apic_written;
 use hv_spec::abi::apic::proofs::lemma_word;
 use hv_spec::abi::apic::state::{
-    state_of, state_regs, state_valid as spec_valid, state_value, words,
+    state_of, state_regs, state_valid as spec_valid, state_value, timer_words, with_timer, words,
 };
 use hv_spec::abi::apic::{
     APIC_COUNT_END, APIC_DFR, APIC_DIVIDE, APIC_ERRORS, APIC_ESR, APIC_ICR, APIC_INIT_COUNT,
     APIC_IRR0, APIC_ISR0, APIC_LDR, APIC_LVT_TIMER, APIC_SVR, APIC_TMR0, APIC_TPR, VERSION,
     apic_names, apic_of, base, bit, count_name, enabled, flag, irr, irr_word, kept, lvt_entry,
-    nmi_pending, set_irr, stored, value_of, word, written_vector, x2apic,
+    nmi_pending, set_irr, stored, timer_clock, value_of, word, written_vector, x2apic,
 };
 use hv_spec::abi::{latched, reg};
 use hv_spec::prim::{RegId, Regs};
@@ -47,6 +47,7 @@ use crate::apic::plan::spec::tied_view;
 use crate::apic::regs::fold::lemma_side_regs;
 use crate::apic::regs::setup::{lemma_alike, lemma_alike_union};
 use crate::apic::regs::spec::{holds_side, reads_side, side_name, side_regs, unlatched};
+use crate::apic::timer::spec::clock_of;
 
 verus! {
 
@@ -186,22 +187,28 @@ pub proof fn lemma_apic_of(v: Vp, l: LocalView)
 
 /// GetVpState's `APIC` state of a stage B VP `v` whose registers hold APIC side `l` as hv-spec's
 /// model reads them (`reads_side`), and whose pending events are `l`'s, tied to its vLAPIC
-/// (`tied_view`), is the one that the side reports (`spec::reported`): hv-spec's
-/// `abi::apic::state::state_of`.
-pub proof fn lemma_state_of(v: Vp, l: LocalView, s: Seq<u32>)
+/// (`tied_view`), is the one that the side reports at the same TSC `tsc` (`spec::reported`):
+/// hv-spec's `abi::apic::state::state_of`.
+pub proof fn lemma_state_of(v: Vp, l: LocalView, s: Seq<u32>, tsc: u64)
     requires
         reads_side(v.regs, l),
         v.events == l.events,
         tied_view(l),
         vlapic_wf(l.apic),
-        reported(l, s),
+        reported(l, s, tsc),
     ensures
-        s == state_of(v),
+        s == state_of(v, tsc),
 {
     lemma_apic_of(v, l);
     let (x2, nmi) = (apic_mode(l.base) is X2Apic, nmi_pending(l.events));
     lemma_words(l.apic, x2, nmi);
-    lemma_state_unique(l.apic, x2, nmi, s, state_of(v));
+    let w = choose|w: Seq<u32>| #[trigger]
+        state_allows(l.apic, x2, nmi, w) && s == with_timer(
+            w,
+            timer_words(l.apic, l.count, clock_of(l.rate, tsc)),
+        );
+    lemma_state_unique(l.apic, x2, nmi, w, words(l.apic, x2, nmi));
+    assert(timer_clock(v.regs, tsc as nat) == clock_of(l.rate, tsc));
 }
 
 /// The flags that hv-vlapic loads from the eight words of `APIC` state `s` from `at` on

@@ -4,7 +4,8 @@
 //! The `APIC` state type of `GET_VP_STATE` and `SET_VP_STATE` in a stage B partition (docs/abi.md,
 //! "Stage B"): TLFS `HV_X64_INTERRUPT_CONTROLLER_STATE`, 44 dwords, each register as it reads in
 //! the VP's APIC mode. `words` is what `GET_VP_STATE` reports of an APIC, dword for dword as
-//! hv-vlapic's `registers::state::spec::state_allows` says. `state_valid` is what `SET_VP_STATE`
+//! hv-vlapic's `registers::state::spec::state_allows` says, and `timer_words` what it reports of
+//! the timer's count, which the APIC's registers don't hold. `state_valid` is what `SET_VP_STATE`
 //! takes, with the checks of hv-vlapic's `set_state`, and `state_regs` what it writes.
 
 use vstd::prelude::*;
@@ -13,6 +14,7 @@ use hv_hwspec::apic::logical_id;
 use hv_hwspec::bits::bits;
 use hv_hwspec::lapic::access::{Apic, LVT_MASK, read_allows};
 use hv_hwspec::lapic::regs::{Lvt, Reg, reserved_bits};
+use hv_hwspec::lapic::timer::{counts_left, settled};
 
 use super::*;
 use crate::prim::*;
@@ -33,7 +35,8 @@ pub spec const DWORDS: nat = 44;
 /// - 32 to 38: the LVT's timer, thermal, performance-counter, LINT0, LINT1, and error entries,
 ///   then 0 for the CMCI entry, which the vLAPIC doesn't have;
 /// - 39: the errors detected since the last ESR write;
-/// - 40 to 43: 0 for the timer's counts and divide configuration, and the remote-read register.
+/// - 40 to 43: 0, for the timer's counts and divide configuration, which `with_timer` puts there,
+///   and for the remote-read register.
 pub open spec fn word_of(a: Apic, x2apic: bool, nmi: bool, j: int) -> u32 {
     if j == 0 {
         if x2apic {
@@ -93,10 +96,48 @@ pub open spec fn words(a: Apic, x2apic: bool, nmi: bool) -> Seq<u32> {
     Seq::new(DWORDS, |j: int| word_of(a, x2apic, nmi, j))
 }
 
-/// VP `vp`'s `APIC` state, which `GET_VP_STATE` writes: its APIC (`apic_of`) as its mode reads
-/// it, a globally disabled APIC's as xAPIC mode does, with IRR bit 2 for its pending NMI.
-pub open spec fn state_of(vp: Vp) -> Seq<u32> {
-    words(apic_of(vp), x2apic(vp.regs), nmi_pending(vp.events))
+/// The timer's registers in an `APIC` state, its dwords 40 to 42.
+pub struct TimerWords {
+    /// The initial count.
+    pub initial: u32,
+    /// The current count.
+    pub current: u32,
+    /// The divide configuration.
+    pub divide: u32,
+}
+
+/// `APIC` state `s` with the timer's registers `t` in place of its own.
+pub open spec fn with_timer(s: Seq<u32>, t: TimerWords) -> Seq<u32> {
+    s.update(40, t.initial).update(41, t.current).update(42, t.divide)
+}
+
+/// What the timer's registers read with count `c` on APIC `a` and the timer's clock at `now`
+/// (`timer_clock`), as `exit::count_reads` has a guest's reads of them: in the one-shot and
+/// periodic modes, the initial count and what's left of the running one, and in the others, which
+/// run none, 0 for both. For a timer without a clock, all three read 0.
+pub open spec fn timer_words(a: Apic, c: Count, now: Option<nat>) -> TimerWords {
+    match now {
+        Some(now) => if timer_mode(a) < 2 {
+            TimerWords {
+                initial: c.initial,
+                current: counts_left(settled(a, c, now), now) as u32,
+                divide: c.dcr,
+            }
+        } else {
+            TimerWords { initial: 0, current: 0, divide: c.dcr }
+        },
+        None => TimerWords { initial: 0, current: 0, divide: 0 },
+    }
+}
+
+/// VP `vp`'s `APIC` state when the host's TSC reads `tsc`, which `GET_VP_STATE` writes: its APIC
+/// (`apic_of`) as its mode reads it, a globally disabled APIC's as xAPIC mode does, with IRR bit 2
+/// for its pending NMI, and the timer's registers as they read then (`timer_words`).
+pub open spec fn state_of(vp: Vp, tsc: u64) -> Seq<u32> {
+    with_timer(
+        words(apic_of(vp), x2apic(vp.regs), nmi_pending(vp.events)),
+        timer_words(apic_of(vp), count(vp.regs), timer_clock(vp.regs, tsc as nat)),
+    )
 }
 
 /// The registers that `GET_VP_STATE` reads for the `APIC` state: IA32_APIC_BASE, for the mode,

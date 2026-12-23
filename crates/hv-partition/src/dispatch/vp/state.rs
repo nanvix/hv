@@ -21,13 +21,15 @@ use hv_hypercall::call::spec::{simple_ran, simple_wrote};
 use hv_hypercall::handler::Model;
 use hv_hypercall::page::{Page, read_u32, read_u64, write_u64};
 #[cfg(verus_only)]
+use hv_spec::abi::apic::state::state_of;
+#[cfg(verus_only)]
 use hv_spec::abi::code as call_code;
 #[cfg(verus_only)]
 use hv_spec::abi::decode::vp::{apic_partition, known_register, xsave_call};
 #[cfg(verus_only)]
 use hv_spec::abi::decode::{self, Inputs, le_u32, le_u64, malformed, root_ram, value};
 #[cfg(verus_only)]
-use hv_spec::abi::encode::state_pages;
+use hv_spec::abi::encode::{dwords, state_pages};
 #[cfg(verus_only)]
 use hv_spec::abi::reset_value;
 #[cfg(verus_only)]
@@ -61,8 +63,10 @@ mod proofs;
 
 verus! {
 
-/// What a state call returns: what a register call does (`registers::Ran`), and the copy of the
-/// state that SET_VP_STATE's decoding reads, or the bytes that GET_VP_STATE writes into its pages.
+/// What a state call returns: what a register call does (`registers::Ran`), the copy of the state
+/// that SET_VP_STATE's decoding reads, or the bytes that GET_VP_STATE writes into its pages, and
+/// the host's TSC by which a VP's `APIC` state holds what's left of the timer's count, 0 for a call
+/// that read none.
 pub type StateRan = (
     Status,
     usize,
@@ -72,6 +76,7 @@ pub type StateRan = (
     Ghost<State>,
     Ghost<Seq<u8>>,
     Ghost<Seq<u8>>,
+    Ghost<u64>,
 );
 
 /// GET_VP_STATE from input page `input` ran as `r`, which `get_vp_state_call` returns, says, and
@@ -90,12 +95,14 @@ pub open spec fn got(input: Seq<u8>, output: Seq<u8>, r: StateRan) -> bool {
 /// GET_VP_STATE from input page `input`, which ran as `r` says (`got`), wrote `r.7` into the root
 /// pages that the input lists, from the start of the first: if it succeeded, hv-spec's encoding of
 /// the state that it read there (`abi::encode::state_pages`), as its decoding says, from any
-/// inputs with that page and the registers that `r` read, and nothing if it failed. It's closed,
-/// so that the encoding stays out of the queries of the modules that only pass it on.
+/// inputs with that page and the registers and the TSC that `r` read, and nothing if it failed.
+/// It's closed, so that the encoding stays out of the queries of the modules that only pass it on.
 pub closed spec fn got_pages(input: Seq<u8>, r: StateRan) -> bool {
     if r.0 == code::SUCCESS {
         forall|i: Inputs|
-            i.page == input && i.registers == r.6@ && call_code(i.rcx) == value(GET_VP_STATE) ==> {
+            i.page == input && i.registers == r.6@ && i.tsc == r.8@ && call_code(i.rcx) == value(
+                GET_VP_STATE,
+            ) ==> {
                 &&& #[trigger] decode::vp::decode(r.4@, i) is Simple
                 &&& r.7@ == state_pages(r.4@, i, decode::vp::decode(r.4@, i)->call, r.3@)
             }
@@ -241,6 +248,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     pre,
                     Ghost(page@),
                     Ghost(Seq::empty()),
+                    Ghost(0),
                 );
                 proof {
                     proofs::lemma_got_refused(pre@, input@, output@, ran);
@@ -278,6 +286,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     post,
                     Ghost(page@),
                     bytes,
+                    Ghost(0),
                 );
                 proof {
                     proofs::lemma_got_read(
@@ -305,6 +314,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     lin,
                     Ghost(page@),
                     Ghost(Seq::empty()),
+                    Ghost(0),
                 );
                 proof {
                     proofs::lemma_got_short(lin@, input@, size, before, output@, ran);
@@ -327,6 +337,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     Ghost(after),
                     Ghost(page@),
                     Ghost(Seq::empty()),
+                    Ghost(0),
                 );
                 proof {
                     proofs::lemma_got_failed(
@@ -378,7 +389,17 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let (count, first) = match self.state_pages(pre, input) {
             Ok(pages) => pages,
             Err(st) => {
-                let ran = (st, 0, pre, Ghost(Output::None), pre, pre, Ghost(page@), Ghost(state@));
+                let ran = (
+                    st,
+                    0,
+                    pre,
+                    Ghost(Output::None),
+                    pre,
+                    pre,
+                    Ghost(page@),
+                    Ghost(state@),
+                    Ghost(0),
+                );
                 proof {
                     proofs::lemma_set_refused(input@, ran);
                 }
@@ -413,6 +434,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     post,
                     Ghost(page@),
                     Ghost(state@),
+                    Ghost(0),
                 );
                 proof {
                     proofs::lemma_set_ok::<V>(input@, ran);
@@ -434,6 +456,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     Ghost(after),
                     Ghost(page@),
                     Ghost(state@),
+                    Ghost(0),
                 );
                 proof {
                     match e {
@@ -504,6 +527,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             pre,
         );
         let ghost before = output@;
+        let ghost tsc = choose|tsc: u64|
+            bytes@ == dwords(#[trigger] state_of(lin@.vp(decode::header_vp(input@)), tsc));
         proof {
             proofs::lemma_apic_decode(pre@, lin@, me as nat, input@, value(GET_VP_STATE));
         }
@@ -519,6 +544,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     post,
                     Ghost(page@),
                     bytes,
+                    Ghost(tsc),
                 );
                 proof {
                     proofs::lemma_apic_got_read(
@@ -545,6 +571,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     lin,
                     Ghost(page@),
                     Ghost(Seq::empty()),
+                    Ghost(0),
                 );
                 proof {
                     proofs::lemma_apic_got_short(lin@, input@, size, before, output@, ran);
@@ -567,6 +594,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     Ghost(after),
                     Ghost(page@),
                     Ghost(Seq::empty()),
+                    Ghost(0),
                 );
                 proof {
                     proofs::lemma_apic_got_failed(
@@ -656,6 +684,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     post,
                     Ghost(page@),
                     Ghost(state@),
+                    Ghost(0),
                 );
                 proof {
                     proofs::lemma_apic_set_ok::<V>(input@, ran);
@@ -677,6 +706,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     Ghost(after),
                     Ghost(page@),
                     Ghost(state@),
+                    Ghost(0),
                 );
                 proof {
                     match e {

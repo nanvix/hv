@@ -276,7 +276,7 @@ fn addressed_fixed_marks_a_named_drop_but_not_an_absent_side() {
     assert!(addressed(slot, 0x41, &mut mark).is_none());
     let (lock, history) = slot.local();
     let l = Local::power_up(0);
-    let before = l.state();
+    let before = l.state(0);
     store(lock, history, Some(l), Tracked::assume_new());
     slot.park(claim);
     let running = slot.run(slot.hold(0).ok().unwrap(), 1);
@@ -286,7 +286,7 @@ fn addressed_fixed_marks_a_named_drop_but_not_an_absent_side() {
     assert!(!addressed(slot, 0x41, &mut mark).unwrap().was_dirty);
     let h = lock.acquire_read();
     let l = h.borrow().local.as_ref().unwrap();
-    assert_eq!(l.state(), before);
+    assert_eq!(l.state(0), before);
     assert!(!l.dirty);
     h.release_read();
     slot.park(running);
