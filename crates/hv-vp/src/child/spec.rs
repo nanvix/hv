@@ -228,7 +228,9 @@ pub open spec fn page_op(
 /// outcome `o` (`child::vlapic_access`): a read completes with its value in EDX:EAX, or, for a MOV
 /// from CR8 or a load from the xAPIC page, in general register `gpr`; a write completes; and a
 /// fault, a slot that holds no APIC side, and an access to the xAPIC page that the vLAPIC doesn't
-/// claim, leave `g` as it was.
+/// claim, leave `g` as it was. It's opaque, so that `handle_exit`, which needs only that the VP's
+/// controls stay, doesn't unfold it.
+#[verifier::opaque]
 pub open spec fn vlapic_access(g: Guest, access: Access, o: Outcome, gpr: u8, len: u8) -> Guest {
     match o {
         Outcome::Read(value) => if access is Cr8Read || access is PageRead {

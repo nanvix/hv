@@ -7,6 +7,9 @@
 //! waits by then: in a loop, or halted, with nothing else that could wake it. The address that the
 //! NMI interrupted shows that it found the payload waiting there. An NMI that never comes leaves
 //! the payload waiting, which the driver's deadline reports.
+//!
+//! The last NMI comes while the payload is in its NMI handler, so it must wait for the handler's
+//! IRET. The handler asks for it, and returns only once OpenVMM has sent it ([`button`]).
 
 use core::arch::asm;
 use core::ops::Range;
@@ -15,7 +18,7 @@ use core::sync::atomic::AtomicU32;
 use crate::acpi::{self, Acpi};
 use crate::console::println;
 use crate::harness::Harness;
-use crate::{apic, nmi, time, x86};
+use crate::{apic, button, nmi, time, x86};
 
 /// How long a second NMI for the same command gets to come, in microseconds.
 const AGAIN_US: u64 = 100_000;
@@ -55,6 +58,16 @@ pub fn run(h: &mut Harness) {
             once && waited.contains(&nmi::interrupted(id)),
         );
     }
+    let before = nmi::taken(id);
+    nmi::ask(id);
+    println!("payloads: console: nmi");
+    spin(nmi::counter(id), before);
+    let both = time::wait_for(AGAIN_US, || nmi::taken(id) == before + 2);
+    let once = both && !time::wait_for(AGAIN_US, || nmi::taken(id) != before + 2);
+    h.check(
+        "the VMM's NMI to a VP in its NMI handler waits for the IRET, and comes once",
+        button::nmi_sent() && once && nmi::nested(id) == 0,
+    );
     println!("payloads: took {} NMIs", nmi::taken(id));
 }
 

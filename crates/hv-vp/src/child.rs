@@ -137,7 +137,7 @@ mod held;
 pub mod mtrr;
 mod page;
 #[cfg(verus_keep_ghost)]
-mod proofs;
+pub(crate) mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(verus_keep_ghost)]
@@ -2558,6 +2558,9 @@ fn complete_access<B: ControlBlock>(block: &mut B, access: Access, o: Outcome, g
         !(o is Read || o is Written) ==> *final(block) == *old(block),
         forall|caps: Caps| ready(*old(block), caps) ==> #[trigger] ready(*final(block), caps),
 {
+    proof {
+        reveal(spec::vlapic_access);
+    }
     let ghost before = *block;
     match o {
         Outcome::Read(value) => {
@@ -2633,6 +2636,7 @@ fn vlapic_access<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
         bus.of_side(final(last)@),
 {
     reveal(ApicBus::routed);
+    reveal(spec::vlapic_access);
     let operand = match access {
         Access::Cr8Write => source(&rec.block, gpr),
         Access::PageRead(_) | Access::PageWrite(_) => store,
@@ -3780,15 +3784,6 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
         serves_itself(old(rec).apic, disposition, info.exit) && answers(info.exit) ==> r is None
             && (Exited { ran: *old(rec), rec: *final(rec), info, held }).answered(served),
 {
-    // These hides stay: without them this query costs nearly the whole rlimit, and with `ready`
-    // and `settled` opaque instead it costs about what it does with them (#2314,
-    // docs/verification.md).
-    hide(ready);
-    hide(settled);
-    hide(bits);
-    hide(spec::vlapic_access);
-    // Only `halt_exit` needs the exit's report, which it takes as it came.
-    hide(reports);
     reveal(redone);
     // A stage B VP's HLT is hv's to complete and decide on.
     if let (Disposition::Handle, Exit::Hlt, true) = (disposition, info.exit, rec.apic) {

@@ -33,6 +33,7 @@ mod supported;
 mod translate;
 mod translate_long;
 mod tsc_offset;
+mod vmm_level;
 mod vmm_nmi;
 mod world;
 mod zeroing;
@@ -85,4 +86,4 @@ pub const BSP: [&[Case]; 3] = [
 
 /// The cases of a child under OpenVMM, on its only VP, in place of the root's: what its VMM sends it
 /// (tests/scenarios/child-events.toml).
-pub const CHILD: &[Case] = &[("vmm_nmi", vmm_nmi::run)];
+pub const CHILD: &[Case] = &[("vmm_nmi", vmm_nmi::run), ("vmm_level", vmm_level::run)];

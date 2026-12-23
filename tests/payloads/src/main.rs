@@ -16,6 +16,7 @@
 mod acpi;
 mod apic;
 mod boot;
+mod button;
 mod cases;
 mod catch;
 mod chain;
