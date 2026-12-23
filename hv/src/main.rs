@@ -312,7 +312,8 @@ extern "C" fn main(boot_info: u64) -> ! {
     // no CPU tries VMX, which AMD's processors don't have, so none logs it as unusable; SVM's start
     // is already quiet where CPUID doesn't enumerate SVM, as on Intel's.
     if !svm_root {
-        // SAFETY: this is the bootstrap processor's data, and it isn't online yet.
+        // SAFETY: this is the bootstrap processor's data, it isn't online yet, and it loaded hv's
+        // IDT.
         unsafe { vmx::start(cpu) };
     }
     // SVM in its place, on a processor that has it.

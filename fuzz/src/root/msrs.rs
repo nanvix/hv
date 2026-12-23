@@ -12,7 +12,8 @@
 //!   root can't use, and the former enumerates IA32_XAPIC_DISABLE_STATUS, which reports the x2APIC
 //!   as locked; writes to them raise #GP;
 //! - an IA32_APIC_BASE write that leaves x2APIC mode or moves the APIC raises #GP, and the others
-//!   change nothing; microcode loads are dropped; IA32_DEBUGCTL takes LBR and BTF only; an
+//!   change nothing; microcode loads are dropped; IA32_DEBUGCTL takes LBR, BTF, and the freezes of
+//!   the LBRs on a PMI and of the counters in SMM only, and of those only what the CPUs take; an
 //!   IA32_MISC_ENABLE write that changes a bit that hv depends on raises #GP; IA32_XSS takes only
 //!   the states that the root's CPUID reports, and none without XSAVES; x2APIC ICR writes go to
 //!   hv's INIT and SIPI emulation; every other access that exits raises #GP;
@@ -51,8 +52,9 @@ const CORE_CAPABILITIES_HIDDEN: u64 = 0b111 | (1 << 6);
 const LEGACY_XAPIC_DISABLED: u64 = 1;
 /// IA32_APIC_BASE's BSP flag, which a write may change: the processor ignores it.
 const APIC_BASE_BSP: u64 = 1 << 8;
-/// IA32_DEBUGCTL's LBR and BTF.
-const DEBUGCTL_ALLOWED: u64 = 0b11;
+/// IA32_DEBUGCTL's LBR, BTF, FREEZE_LBRS_ON_PMI, and FREEZE_WHILE_SMM, which the root may set where
+/// the CPUs take them.
+const DEBUGCTL_ALLOWED: u64 = 0b11 | (1 << 11) | (1 << 14);
 /// IA32_DEBUGCTL's BTF, the only bit that the root may set on AMD.
 const DEBUGCTL_BTF: u64 = 0b10;
 /// An AMD event select's HostOnly, as the APM numbers it (Vol. 2).
@@ -137,8 +139,8 @@ impl Msr {
 }
 
 /// The CPU's MSRs that the policy reports or checks (`msr::Env`), whether hv switches
-/// IA32_SPEC_CTRL, whether it makes the root's x2APIC TPR writes, and whether the CPU is AMD's
-/// rather than Intel's (`msr::Config`).
+/// IA32_SPEC_CTRL, whether it makes the root's x2APIC TPR writes, whether the CPU is AMD's rather
+/// than Intel's, and the IA32_DEBUGCTL bits that every CPU takes (`msr::Config`).
 #[derive(Arbitrary, Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct Env {
     pub(crate) feature_control: u64,
@@ -150,6 +152,7 @@ pub(crate) struct Env {
     pub(crate) spec_ctrl: bool,
     pub(crate) forward_tpr: bool,
     pub(crate) amd: bool,
+    pub(crate) debugctl: u64,
 }
 
 impl Env {
@@ -173,6 +176,7 @@ impl Env {
             } else {
                 msr::Vendor::Intel
             },
+            debugctl: self.debugctl,
         }
     }
 }
@@ -334,7 +338,11 @@ pub(super) fn check(msr: u32, value: Option<u64>, env: &Env, shadow: Option<&mut
         (0x1b, Some(v)) => or_gp((v ^ env.apic_base) & !APIC_BASE_BSP == 0, Outcome::Done),
         (0x79, Some(_)) if intel => Outcome::Done,
         (0x1d9, Some(v)) => {
-            let allowed = if amd { DEBUGCTL_BTF } else { DEBUGCTL_ALLOWED };
+            let allowed = if amd {
+                DEBUGCTL_BTF
+            } else {
+                DEBUGCTL_ALLOWED & env.debugctl
+            };
             or_gp(v & !allowed == 0, Outcome::DebugCtl(v))
         }
         (0x1a0, Some(v)) if intel => {

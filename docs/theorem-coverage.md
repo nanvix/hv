@@ -1402,7 +1402,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   (#614), children kept from user waits and supervisor state (#651), CR2, DR0 to DR3, and DR6 switched between
   guests in software (#816), and `enter` finished in a helper (#1225); and the per-CPU line: hv-virt's capabilities
   shared only among the CPUs whose entry capabilities are the bootstrap processor's (`Caps::same_entry_caps`, so every
-  CPU that runs guests applies the same checks), and an entry that a machine check fails handed back (#508), with
+  CPU that runs guests applies the same checks, once each has narrowed its IA32_DEBUGCTL bits to the ones that all of
+  them take, #2927), and an entry that a machine check fails handed back (#508), with
   vmx-smoke's guest run through hv-virt on every CPU (#1244), how children's large pages are backed (#565),
   speculation mitigated across VM entries and exits (#665), with every mitigation that the CPU supports in vmx-smoke
   (#1251), vmx-enable, and the VM entry made restartable behind a per-CPU gate (#572), root-vmx. The root's VMCSs and

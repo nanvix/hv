@@ -35,7 +35,7 @@ use vstd::prelude::*;
 use crate::bits::bit;
 
 #[cfg(verus_keep_ghost)]
-mod proofs;
+pub mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -83,6 +83,9 @@ pub struct Raw {
     pub cr0_fixed1: u64,
     pub cr4_fixed0: u64,
     pub cr4_fixed1: u64,
+    /// The bits of `DEBUGCTL_FREEZES` that the processor took when hv tried them (`cpu::prepare`),
+    /// or 0 where hv didn't try them.
+    pub debugctl_freezes: u64,
 }
 
 /// The capability MSRs of the pin-based, primary processor-based, VM-exit, and VM-entry controls.
@@ -161,10 +164,41 @@ pub const ENTRY_FORCEABLE: u64 = 0xd1ff;
 /// and INVVPID (32) with its single-context (41) and all-context (42) types.
 pub const EPT_VPID_USED: u64 = 0x0601_0610_4040;
 
-/// The IA32_DEBUGCTL bits that hv counts as supported: LBR (bit 0) and BTF (bit 1), which every
-/// processor with VMX supports (SDM Vol. 3B §20.4.1). The real set is model-specific and may be
-/// larger, so hv traps guest writes to IA32_DEBUGCTL and keeps them within these bits.
+/// The IA32_DEBUGCTL bits that hv counts as supported everywhere: LBR (bit 0) and BTF (bit 1),
+/// which every processor with VMX supports (SDM Vol. 3B §20.4.1). The real set is model-specific
+/// and may be larger, so hv traps guest writes to IA32_DEBUGCTL and keeps them within these bits
+/// and those of `DEBUGCTL_FREEZES` that the processors take.
 pub const DEBUGCTL_SUPPORTED: u64 = 0x3;
+
+/// The IA32_DEBUGCTL bits that hv counts as supported only where the processor took them when hv
+/// tried them (`cpu::prepare`), since a hypervisor that runs hv may refuse them although CPUID
+/// lists what they come with, as KVM does: FREEZE_LBRS_ON_PMI (bit 11), which stops the last-branch
+/// records when a performance counter overflows (SDM Vol. 3B §20.4.7), and FREEZE_WHILE_SMM (bit
+/// 14), which stops the performance counters in SMM (§20.4.1).
+pub const DEBUGCTL_FREEZES: u64 = 0x4800;
+
+/// FREEZE_LBRS_ON_PMI and FREEZE_WHILE_SMM, the two bits of `DEBUGCTL_FREEZES`.
+pub const FREEZE_LBRS_ON_PMI: u64 = 0x800;
+
+pub const FREEZE_WHILE_SMM: u64 = 0x4000;
+
+/// The bits of `DEBUGCTL_FREEZES` that a processor says it has: FREEZE_LBRS_ON_PMI from version 2
+/// of architectural performance monitoring on (bits 7:0 of `leaf_a_eax`, CPUID.0AH:EAX; SDM Vol. 3B
+/// §20.4.7), and FREEZE_WHILE_SMM with bit 12 of `perf_capabilities`, IA32_PERF_CAPABILITIES
+/// (§20.4.1).
+pub fn listed_freezes(leaf_a_eax: u32, perf_capabilities: u64) -> u64 {
+    let lbrs = if leaf_a_eax & 0xff >= 2 {
+        FREEZE_LBRS_ON_PMI
+    } else {
+        0
+    };
+    let smm = if bit(perf_capabilities, 12) {
+        FREEZE_WHILE_SMM
+    } else {
+        0
+    };
+    lbrs | smm
+}
 
 /// The CR0 bits that hv lets VMX operation fix to 1 (IA32_VMX_CR0_FIXED0, A.7): PE and PG, which
 /// unrestricted guest frees, NE, and ET, which a real-mode guest of hv's sets.
@@ -238,15 +272,18 @@ impl Caps {
         &self.vmx
     }
 
-    /// Whether `other`'s capabilities that VM-entry checks depend on are this processor's, and its
-    /// key-ID bits too (`spec::keyid_bits`). hv-virt requires every CPU that runs guests to have
-    /// the bootstrap processor's capabilities (`Processor::EntryCaps`), so that a VP that passes
-    /// the checks on one passes them on any. The root's EPT is as wide as the bootstrap processor's
+    /// Whether `other`'s capabilities that VM-entry checks depend on are this processor's, but for
+    /// the IA32_DEBUGCTL bits, and its key-ID bits too (`spec::keyid_bits`). hv-virt requires every
+    /// CPU that runs guests to have the bootstrap processor's capabilities
+    /// (`Processor::EntryCaps`), so that a VP that passes the checks on one passes them on any. The
+    /// IA32_DEBUGCTL bits may differ here, because each CPU then narrows its own to the ones that
+    /// all of them take (`narrow_debugctl`). The root's EPT is as wide as the bootstrap processor's
     /// key-ID bits leave it, so on a CPU with more of them, it would reach hv's memory at the
     /// addresses of another key.
     pub fn same_entry_caps(&self, other: &Caps) -> (r: bool)
         ensures
-            r == (self@ == other@ && self.spec_keyid_bits() == other.spec_keyid_bits()),
+            r == (spec::with_debugctl(self@, 0) == spec::with_debugctl(other@, 0)
+                && self.spec_keyid_bits() == other.spec_keyid_bits()),
     {
         let (a, b) = (&self.vmx, &other.vmx);
         a.basic == b.basic && a.pinbased == b.pinbased && a.procbased == b.procbased && a.procbased2
@@ -255,8 +292,25 @@ impl Caps {
             == b.cr4_fixed0 && a.cr4_fixed1 == b.cr4_fixed1 && a.ept_vpid_cap == b.ept_vpid_cap
             && a.maxphyaddr == b.maxphyaddr && a.tme_keyid_bits == b.tme_keyid_bits
             && a.linear_width == b.linear_width && a.nx == b.nx && a.lam == b.lam && a.sgx == b.sgx
-            && a.rtm == b.rtm && a.debugctl_supported == b.debugctl_supported && self.keyid_bits
-            == other.keyid_bits
+            && a.rtm == b.rtm && self.keyid_bits == other.keyid_bits
+    }
+
+    /// Narrows the IA32_DEBUGCTL bits that VM-entry checks take to those in `shared`, the ones that
+    /// every CPU that runs guests takes: CPUs with the same other capabilities (`same_entry_caps`)
+    /// then have the same ones there too (`proofs::lemma_narrowed`).
+    pub fn narrow_debugctl(&mut self, shared: u64)
+        ensures
+            final(self)@ == spec::narrowed(old(self)@, shared),
+            final(self).spec_keyid_bits() == old(self).spec_keyid_bits(),
+            final(self).spec_pschange_mc_no() == old(self).spec_pschange_mc_no(),
+            final(self).spec_hypervisor() == old(self).spec_hypervisor(),
+        no_unwind
+    {
+        proof {
+            use_type_invariant(&*self);
+            proofs::lemma_narrowed_bits(self.vmx.debugctl_supported, shared);
+        }
+        self.vmx.debugctl_supported &= shared;
     }
 
     /// Whether the processor enumerates PSCHANGE_MC_NO (`spec::pschange_mc_no`): a guest can't
@@ -386,7 +440,7 @@ fn vmx_caps(raw: &Raw) -> (vmx: VmxCaps)
         lam: bit(raw.cpuid_7_1_eax as u64, 26),
         sgx: bit(raw.cpuid_7_ebx as u64, 2),
         rtm: bit(raw.cpuid_7_ebx as u64, 11),
-        debugctl_supported: DEBUGCTL_SUPPORTED,
+        debugctl_supported: DEBUGCTL_SUPPORTED | (raw.debugctl_freezes & DEBUGCTL_FREEZES),
     }
 }
 
@@ -426,6 +480,9 @@ pub fn discover(raw: &Raw) -> (r: Result<Caps, Missing>)
             == spec::keyid_bits(*raw) && caps.spec_pschange_mc_no() == spec::pschange_mc_no(*raw)
             && caps.spec_hypervisor() == spec::hypervisor(*raw),
 {
+    proof {
+        proofs::lemma_debugctl(raw.debugctl_freezes);
+    }
     let vmx = vmx_caps(raw);
     let keyid_bits = keyid_bits(raw);
     if !bit(raw.cpuid_1_ecx as u64, 5) {

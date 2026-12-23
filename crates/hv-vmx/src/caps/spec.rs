@@ -108,7 +108,7 @@ pub open spec fn keyid_bits(raw: Raw) -> u64 {
 /// The `VmxCaps` that discovery fills from `raw`: the TRUE control-capability MSRs where
 /// IA32_VMX_BASIC[55] is 1, the CPUID fields that the `VmxCaps` fields name, the key-ID bits that
 /// TDX reserves (IA32_TME_ACTIVATE[39:36]) where TME is configured (bit 0), and the conservative
-/// IA32_DEBUGCTL set.
+/// IA32_DEBUGCTL set: LBR and BTF, with the freezes that the processor took when hv tried them.
 pub open spec fn vmx_caps(raw: Raw) -> VmxCaps {
     let controls = if bit(raw.basic, 55) {
         raw.true_controls
@@ -140,8 +140,18 @@ pub open spec fn vmx_caps(raw: Raw) -> VmxCaps {
         lam: bit(raw.cpuid_7_1_eax as u64, 26),
         sgx: bit(raw.cpuid_7_ebx as u64, 2),
         rtm: bit(raw.cpuid_7_ebx as u64, 11),
-        debugctl_supported: DEBUGCTL_SUPPORTED,
+        debugctl_supported: DEBUGCTL_SUPPORTED | (raw.debugctl_freezes & DEBUGCTL_FREEZES),
     }
+}
+
+/// Capabilities `c` with `bits` as the IA32_DEBUGCTL bits that VM-entry checks take.
+pub open spec fn with_debugctl(c: VmxCaps, bits: u64) -> VmxCaps {
+    VmxCaps { debugctl_supported: bits, ..c }
+}
+
+/// Capabilities `c` with only the IA32_DEBUGCTL bits in `shared` (`Caps::narrow_debugctl`).
+pub open spec fn narrowed(c: VmxCaps, shared: u64) -> VmxCaps {
+    with_debugctl(c, c.debugctl_supported & shared)
 }
 
 /// Whether control-capability MSR `msr` allows every control in `used` to be 1, and forces on
@@ -191,7 +201,7 @@ pub open spec fn requirements_met(c: VmxCaps) -> bool {
     &&& bit(c.misc, 5)
     &&& widths_ok(c)
     &&& fixed_ok(c)
-    &&& c.debugctl_supported == DEBUGCTL_SUPPORTED
+    &&& c.debugctl_supported & !(DEBUGCTL_SUPPORTED | DEBUGCTL_FREEZES) == 0
 }
 
 /// Whether hv can run on the processor that `raw` was read on: it has VMX and everything that hv
