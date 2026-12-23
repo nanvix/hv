@@ -12,6 +12,8 @@ use core::arch::global_asm;
 
 use hv_abi::hypercall::PAGE_SIZE;
 
+use super::VP0_ID;
+
 /// The port that the VPs write.
 pub const PORT: u16 = 0xe9;
 /// The guest pages of the child's code and data. The code page is also VP 1's SIPI page, which
@@ -28,6 +30,9 @@ pub const VIRTUAL: u8 = 0x33;
 pub const KICK: u8 = 0x34;
 /// The vectors that VP 1's handlers serve, in their order: each handler takes 4 bytes.
 pub const VECTORS: [u8; 5] = [TIMER, IPI, ASSERTED, VIRTUAL, KICK];
+/// The IPI that VPs send each other without end (`storm`), whose handler at VP 1 makes no exit to
+/// the VMM (`stage_b_quiet`).
+pub const QUIET: u8 = 0x35;
 /// The data page's slots, by byte offset, each a quadword: the timer's lead, which the BSP writes,
 /// the deadline that VP 1 sets, what VP 0 reads, an MSR's EDX:EAX or CR8, and VP 1's count, in its
 /// low doubleword.
@@ -40,6 +45,9 @@ pub const VERSION: usize = 0x28;
 pub const BASE: usize = 0x30;
 pub const TSC_DEADLINE: usize = 0x38;
 pub const COUNT: usize = 0x40;
+/// How many of the IPIs on [`QUIET`] VP 1 took, and how many VP 0 sent, each a doubleword.
+pub const TOOK: usize = 0x48;
+pub const SENT: usize = 0x50;
 /// How far ahead VP 1 sets its deadline before it counts (`stage_b_arm`), in its TSC's high
 /// doubleword: 2^40 cycles, minutes at any TSC's rate.
 pub const FAR: u32 = 0x100;
@@ -116,6 +124,51 @@ stage_b_spin:
     xor eax, eax
     out {port}, al
     jmp stage_b_spin
+
+    /* VP 1 on an AP, against VP 0's IPIs on QUIET: it counts as stage_b_spin does, or also sends
+       VP 0 an IPI each time (stage_b_volley). First, it ends the interrupt whose handler it may have
+       been in, before the EOI, when the BSP last stopped it. */
+    .global stage_b_target
+stage_b_target:
+    call 8f
+    jmp stage_b_spin
+    .global stage_b_volley
+stage_b_volley:
+    call 8f
+    sti
+    rdtsc
+    lea esi, [edx + {patience}]
+6:  mov ecx, 0x830                  /* the ICR, to VP 0's x2APIC ID */
+    mov edx, {vp0_id}
+    mov eax, 0x4000 | {quiet}
+    wrmsr
+    inc dword ptr [{count}]
+    rdtsc
+    cmp edx, esi
+    jb 6b
+    xor eax, eax
+    out {port}, al
+    jmp stage_b_volley
+
+8:  mov ecx, 0x80b                  /* EOI */
+    xor eax, eax
+    xor edx, edx
+    wrmsr
+    ret
+
+    /* VP 1's handler of the IPI on QUIET: it ends the interrupt, counts it, and keeps the registers
+       of the code that it interrupted, which may be about to write the ICR. */
+    .global stage_b_quiet
+stage_b_quiet:
+    push eax
+    push ecx
+    push edx
+    call 8b
+    inc dword ptr [{took}]
+    pop edx
+    pop ecx
+    pop eax
+    iret
 
     /* VP 1's handlers, in VECTORS' order: each ends the interrupt, then writes its vector, so
        that one that the BSP cuts short at its OUT leaves no vector in service. */
@@ -225,6 +278,24 @@ stage_b_send:
     wrmsr
     out {port}, al
     jmp 4b
+
+    /* VP 0 on an AP: it sends the IPI in EDX:EAX, through the ICR in ECX, over and over, and counts.
+       It gives up in the end, as VP 1 does. */
+    .global stage_b_barrage
+stage_b_barrage:
+    mov r8d, eax
+    mov r9d, edx
+    rdtsc
+    lea esi, [rdx + {patience}]
+7:  mov eax, r8d
+    mov edx, r9d
+    wrmsr
+    inc dword ptr [{sent}]
+    rdtsc
+    cmp edx, esi
+    jb 7b
+    out {port}, al
+    jmp 4b
     .global stage_b_guest_end
 stage_b_guest_end:
 "#,
@@ -236,6 +307,8 @@ stage_b_guest_end:
     asserted = const ASSERTED,
     virt = const VIRTUAL,
     kick = const KICK,
+    quiet = const QUIET,
+    vp0_id = const VP0_ID,
     far = const FAR,
     patience = const PATIENCE,
     delay = const at(DELAY),
@@ -247,6 +320,8 @@ stage_b_guest_end:
     base = const at(BASE),
     tsc_deadline = const at(TSC_DEADLINE),
     count = const at(COUNT),
+    took = const at(TOOK),
+    sent = const at(SENT),
     data_end = const at(PAGE_SIZE),
     hypercall = const HYPERCALL_PAGE << 12,
 );
@@ -256,11 +331,15 @@ unsafe extern "C" {
     static stage_b_timer: u8;
     static stage_b_arm: u8;
     static stage_b_spin: u8;
+    static stage_b_target: u8;
+    static stage_b_volley: u8;
+    static stage_b_quiet: u8;
     static stage_b_handlers: u8;
     static stage_b_vp0: u8;
     static stage_b_call: u8;
     static stage_b_send_twice: u8;
     static stage_b_send: u8;
+    static stage_b_barrage: u8;
     static stage_b_guest_end: u8;
 }
 
@@ -285,6 +364,26 @@ pub fn arm() -> usize {
 
 pub fn spin() -> usize {
     offset(&raw const stage_b_spin)
+}
+
+/// The offsets of VP 1's entries for an AP against VP 0's IPIs on [`QUIET`]: the one that only
+/// counts, and the one that sends VP 0 an IPI each time.
+pub fn target() -> usize {
+    offset(&raw const stage_b_target)
+}
+
+pub fn volley() -> usize {
+    offset(&raw const stage_b_volley)
+}
+
+/// The offset of VP 1's handler of the IPI on [`QUIET`].
+pub fn quiet() -> usize {
+    offset(&raw const stage_b_quiet)
+}
+
+/// The offset of VP 0's code that sends the IPI in its registers over and over.
+pub fn barrage() -> usize {
+    offset(&raw const stage_b_barrage)
 }
 
 /// The offset of VP 1's handlers in the code page.
