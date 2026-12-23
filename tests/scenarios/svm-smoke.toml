@@ -8,9 +8,9 @@
 # is a placeholder, which hv can't boot, so it runs no root, and exits with 0x10. The backend's later
 # stages add their lines as they land. TCG's CPU gets 52-bit physical addresses here, as AMD's EPYC
 # 9004 series has them: hv must end the frame table at the 48 bits that the root's NPT maps, or it
-# refuses to start. The other accelerators' CPUs keep the host's width, and QEMU may warn that it
-# isn't 52. svm-root-smoke has QEMU's usual 40: its guest's MTRR writes retype every page of the map,
-# which takes a debug build under TCG seconds with 48 bits.
+# refuses to start. Under KVM, QEMU keeps the host's width and warns that it isn't 52, so those runs
+# don't check the number of frames. svm-root-smoke has QEMU's usual 40: its guest's MTRR writes
+# retype every page of the map, which takes a debug build under TCG seconds with 48 bits.
 timeout-secs = 120
 svm = true
 debug-exit = 0x10
@@ -24,6 +24,7 @@ qemu-args = ["-global", "max-x86_64-cpu.phys-bits=52"]
 
 [serial]
 com1 = [
+    "hv: frame table: 0x1000000000 frames",
     "hv: root NPT: ",
     "hv: SVM: revision ",
     "hv: 4 of 4 CPUs online",
@@ -33,3 +34,4 @@ com1 = [
     "hv: NMI kick round trip on CPU 2,",
     "hv: NMI kick round trip on CPU 3,",
 ]
+kvm-skip = ["hv: frame table: 0x1000000000 frames"]

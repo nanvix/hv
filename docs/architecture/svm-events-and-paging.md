@@ -323,8 +323,8 @@ NPT is the interface's second nested-paging format, beside EPT, and reuses what 
   which four levels translate at most 48. It caps the frame table (`root::npt_width`), as EPT's does, so hv starts on
   processors with more than 48 bits, such as the EPYC 9004 and 9005 series, which have 52. The root reaches no address
   past it, and its CPUID shows it no more than 48 bits ([CPUID policy](root-partition.md#cpuid-policy)). MMIO that
-  firmware puts there is only out of its reach. But where firmware's memory map lists a range there, even a reserved
-  one, hv refuses to start, since the frame table takes no range past its end ([what hv
+  firmware puts there is only out of its reach, unless firmware's memory map lists it: hvloader takes no map with a
+  range past 128 TiB (2^47), whatever the range holds ([what hv
   refuses](../bare-metal.md#what-hv-refuses-on-bare-metal)).
 - **Memory encryption** must be off, with one key (SME) or with several (SME-MK). hv-hwspec's model of nested paging
   covers no other host (`svm::npt`), and with SME-MK, the width's top bits hold a key ID, so that each frame has an

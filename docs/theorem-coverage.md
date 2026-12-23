@@ -120,8 +120,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   proved hv's, the RMRRs reserved, and the root's frames RAM in the map (#1143), and hv's boot glue builds its frame
   table with it (#1235), frame-ownership. The root EPT's runs taken from the frame table at boot (#607), and the
   root's EPT wrapped as the partition table's `RootEpt` port (`RootSpace`), which the hookup (#749) hands to
-  `Partitions::new`, over a frame table whose physical-address limit boot caps at the root EPT's width (#680),
-  root-vmx. A QEMU scenario aims QEMU's edu device's DMA at a page that the root deposited into hv's pool, and
+  `Partitions::new`, over a frame table whose physical-address limit boot caps at the width of the root's
+  EPT (#680), or under SVM of its NPT (#2953), root-vmx.
+  A QEMU scenario aims QEMU's edu device's DMA at a page that the root deposited into hv's pool, and
   checks that VT-d blocks the read and the write, that hv logs both faults, and that the page takes DMA again once
   the root withdraws it (`root-dma-isolation`, #863), root-linux-boot. hv-iommu takes the DMAR in verified code: it
   copies the units, their registers, and the RMRRs out of the DMAR that hv-acpi's parser accepted, checks the units,
@@ -138,7 +139,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   trusted wiring: VT-d's, on main since #678 (hypercall-core), and AMD-Vi's, since A8d (#2037). The boot inputs come from trusted wiring (hv-early,
   vtd-iommu), which now only reads the raw fields: the memory map's descriptors in BootInfo, the DMAR's bytes, which
   hv-acpi parses and hv-iommu takes (#1448), the IVRS's on AMD's platforms, which hv-acpi parses and hv-iommu takes
-  too (`ivrs::take`), and CPUID 80000008H:EAX, capped at the root EPT's width by the glue (#680), plus the glue's call.
+  too (`ivrs::take`), and CPUID 80000008H:EAX, capped at the width of the root's EPT (#680) or NPT
+  (#2953) by the glue, plus the glue's call.
   hv checks the chipset's lock bits at boot, which keep the root from changing how memory decodes, and refuses a
   host bridge that its table doesn't list (T3).
 
