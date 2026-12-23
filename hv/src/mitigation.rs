@@ -494,9 +494,11 @@ fn warn_gaps(index: usize, allowed: SpecCtrl) {
 /// Hands the mitigations of the CPU that runs this, whose data is `cpu`, to hv-vmx's entry and
 /// exit, `vmx`, which loads hv's IA32_SPEC_CTRL, and has hv's NMI handler run with that value on
 /// the CPU (`nmi::protect_spec_ctrl`). Returns false, applying nothing, if the CPU must run no guest
-/// (`covered`), as it may once it comes online after the bootstrap processor shared the value: it
-/// can't take the value (`SpecCtrl::covers`), since it lacks one of its controls, or has the MSR
-/// where hv leaves it alone; or hv would have refused to start on it (`SpecCtrl::refusal`).
+/// (`covered`). That's where it can't take the value (`SpecCtrl::covers`), since it lacks the MSR
+/// and another CPU has it; or, where it came online only after the bootstrap processor shared the
+/// value, since it lacks one of its controls, or has the MSR where hv leaves it alone. A CPU that
+/// came online that late runs none either where hv would have refused to start on it
+/// (`SpecCtrl::refusal`).
 ///
 /// # Safety
 ///

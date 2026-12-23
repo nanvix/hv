@@ -26,5 +26,5 @@ qemu-args = [
 com1 = [
     "hv: 2 of 2 CPUs online",
     "hv: error: fatal error; hv stops",
-    "hv: error: hv refuses to start: CPU 1 lacks a VERW that clears what TSA reads;",
+    "hv: error: hv refuses to start: CPU 1 lacks a VERW that clears what TSA reads; hv loads no microcode",
 ]
