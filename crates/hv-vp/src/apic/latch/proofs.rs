@@ -9,12 +9,14 @@
 use vstd::prelude::*;
 
 use hv_hwspec::lapic::mode::init;
+use hv_hwspec::lapic::timer::count_power_up;
 use hv_spec::abi::apic::{irr, nmi_pending, pending, vlapic_events};
 use hv_spec::exit::{SIPI_SIGNAL, is_init, is_sipi};
 use hv_spec::hypercall::vp::sipi_vector;
 use hv_spec::state::Event;
 
 use super::spec::{init_side, started};
+use crate::apic::proofs::lemma_stopped;
 use crate::apic::{Local, latch, tied, view_of};
 
 verus! {
@@ -84,6 +86,7 @@ pub proof fn lemma_init_tied(before: Local, after: Local)
     requires
         tied(before),
         after.vlapic@.1 == init(before.vlapic@.1),
+        after.count@ == count_power_up(),
         after.events@ == before.events@.filter(|e: Event| is_sipi(e)),
         !after.nmi,
         !after.init,
@@ -92,6 +95,7 @@ pub proof fn lemma_init_tied(before: Local, after: Local)
         tied(after),
 {
     let events = after.events@;
+    lemma_stopped(after.vlapic@.1.lvt, after.rate);
     assert forall|v: int| 0 <= v < 256 implies #[trigger] irr(events)[v] == init(
         before.vlapic@.1,
     ).ints.irr[v] by {
@@ -123,6 +127,7 @@ pub proof fn lemma_sipi_tied(before: Local, after: Local)
     requires
         tied(before),
         after.vlapic@ == before.vlapic@,
+        after.count@ == before.count@ && after.rate == before.rate,
         after.events@ == before.events@.filter(|e: Event| !is_sipi(e)),
         after.nmi == before.nmi,
         after.init == before.init,

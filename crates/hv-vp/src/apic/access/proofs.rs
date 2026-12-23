@@ -58,6 +58,7 @@ pub proof fn lemma_written_mid(
         },
     ensures
         post.lvt == written.lvt,
+        e is Timer ==> post == pre,
         exists|mid: Apic| #[trigger]
             write_allows(pre, mid, x2apic_reg(VERSION, msr as nat as u32)->0, true, value, e)
                 && write_errors(pre.ints.errors, mid, e, true, post),
@@ -103,6 +104,7 @@ pub proof fn lemma_page_written(
         },
     ensures
         post.lvt == written.lvt,
+        e is Timer ==> post == pre,
         match xapic_reg(VERSION, index as nat as u64) {
             Some(reg) => exists|mid: Apic| #[trigger]
                 write_allows(pre, mid, reg, false, operand, e) && write_errors(
@@ -209,13 +211,14 @@ pub proof fn lemma_written_low(
     base: u64,
     deadline: u64,
     count: Count,
+    now: Option<nat>,
     maxphyaddr: nat,
     access: ApicAccess,
     operand: u64,
     result: ApicResult,
 )
     requires
-        apic_allows(a, base, deadline, count, maxphyaddr, access, operand, result),
+        apic_allows(a, base, deadline, count, now, maxphyaddr, access, operand, result),
         result is Written,
         a.ints.irr.len() == 256,
         forall|w: int| 0 <= w < 16 ==> !#[trigger] a.ints.irr[w],
@@ -294,13 +297,14 @@ pub proof fn lemma_eoi_irr(
     base: u64,
     deadline: u64,
     count: Count,
+    now: Option<nat>,
     maxphyaddr: nat,
     access: ApicAccess,
     operand: u64,
     result: ApicResult,
 )
     requires
-        apic_allows(a, base, deadline, count, maxphyaddr, access, operand, result),
+        apic_allows(a, base, deadline, count, now, maxphyaddr, access, operand, result),
         eoi_broadcast(result),
     ensures
         result->apic.ints.irr == a.ints.irr,
@@ -332,6 +336,7 @@ pub proof fn lemma_written_tied(
     found: LocalView,
     after: LocalView,
     vp: VpRef,
+    now: Option<nat>,
     width: nat,
     access: ApicAccess,
     operand: u64,
@@ -344,6 +349,7 @@ pub proof fn lemma_written_tied(
             found.base,
             found.deadline,
             found.count,
+            now,
             width,
             access,
             operand,
@@ -359,9 +365,9 @@ pub proof fn lemma_written_tied(
     let (a, base, d, c) = (found.apic, found.base, found.deadline, found.count);
     lemma_low_clear(found);
     if eoi_broadcast(result) {
-        lemma_eoi_irr(a, base, d, c, width, access, operand, result);
+        lemma_eoi_irr(a, base, d, c, now, width, access, operand, result);
     } else {
-        lemma_written_low(a, base, d, c, width, access, operand, result);
+        lemma_written_low(a, base, d, c, now, width, access, operand, result);
         lemma_written_irr(found.events, after.apic, vp);
         assert forall|e: Event| #[trigger] after.events.contains(e) implies !(e.source is Pic) && (
         e.vector < 256 || is_init(e) || is_sipi(e)) by {

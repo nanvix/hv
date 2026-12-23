@@ -70,7 +70,8 @@
 //! the x86 vectors (hv-spec's `exit::init_event` and `sipi_event`), which its `init` and `sipi`
 //! fields hold, so a write that changes neither keeps the events' latches as they are
 //! (`lemma_tied_kept`). Those sources are ones that hv-spec permits at a child's VP (`sourced`):
-//! the VMM, and the VPs of its partition, the VP itself among them.
+//! the VMM, and the VPs of its partition, the VP itself among them. And it ties the timer's count
+//! to the vLAPIC (`counted`), whose timer entry says whether a count may run.
 
 use vstd::prelude::*;
 use vstd::rwlock::{RwLock, RwLockPredicate};
@@ -91,9 +92,15 @@ pub mod timer;
 pub mod untake;
 
 #[cfg(verus_only)]
+use hv_hwspec::bits::bits;
+#[cfg(verus_only)]
+use hv_hwspec::lapic::access::lvt_index;
+#[cfg(verus_only)]
 use hv_hwspec::lapic::mode::power_up;
 #[cfg(verus_only)]
-use hv_hwspec::lapic::timer::count_power_up;
+use hv_hwspec::lapic::regs::Lvt;
+#[cfg(verus_only)]
+use hv_hwspec::lapic::timer::{Count, count_power_up};
 #[cfg(verus_only)]
 use hv_spec::abi::apic::{irr, nmi_pending};
 #[cfg(verus_only)]
@@ -103,6 +110,8 @@ use hv_spec::state::Event;
 #[cfg(verus_only)]
 use hv_spec::state::IrqSource;
 use hv_vlapic::count::Counter;
+#[cfg(verus_only)]
+use hv_vlapic::count::spec::TICKS_MAX;
 #[cfg(test)]
 use hv_vlapic::regs::Reg;
 #[cfg(verus_only)]
@@ -197,6 +206,7 @@ impl Local {
     {
         proof {
             proofs::lemma_power_up_tied(index, VERSION);
+            proofs::lemma_stopped(power_up(index, VERSION).lvt, 0);
         }
         Local {
             vlapic: Vlapic::power_up(index, index == 0),
@@ -235,6 +245,17 @@ pub open spec fn same_latches(before: Set<Event>, after: Set<Event>) -> bool {
         e.vector >= 256 ==> (after.contains(e) == before.contains(e))
 }
 
+/// Count `c` is as hv-vlapic's `Counter` keeps it with a vLAPIC whose LVT is `lvt` (`Counter::wf`),
+/// and without a clock (`rate`, `Local::rate`) it's stopped, both its registers 0. It's opaque, and
+/// takes no more of the side than it reads, so a hold that leaves the three keeps it as it is, and
+/// only one that may change them needs a proof (`proofs::lemma_counted`).
+#[verifier::opaque]
+pub open spec fn counted(c: Count, lvt: Seq<u32>, rate: u64) -> bool {
+    &&& c.initial != 0 ==> bits(lvt[lvt_index(Lvt::Timer)] as u64, 18, 17) < 2
+    &&& c.end matches Some(end) ==> c.initial != 0 && end <= TICKS_MAX
+    &&& rate == 0 ==> c == count_power_up()
+}
+
 /// APIC side `l`'s vLAPIC holds the IRR and the pending NMI that its pending events give, as
 /// hv-spec's stage B VP derives both from its events (`abi::apic::irr`, `nmi_pending`): the IRR
 /// holds exactly the vectors from 16 to 255 of the events, and the NMI pends exactly while an
@@ -242,7 +263,7 @@ pub open spec fn same_latches(before: Set<Event>, after: Set<Event>) -> bool {
 /// Each has an x86 vector, below 256, or is a latch that the side's fields hold (`latch`), and
 /// each latch that they hold is among them: a latched INIT if `init`, and a latched SIPI with
 /// `sipi`'s vector, whose events, all with that vector, give the SIPI that hv-spec's dispatch
-/// applies (`hypercall::vp::sipi_vector`).
+/// applies (`hypercall::vp::sipi_vector`). And its timer's count goes with its vLAPIC (`counted`).
 pub open spec fn tied(l: Local) -> bool {
     &&& irr(l.events@) == l.vlapic@.1.ints.irr
     &&& l.nmi == nmi_pending(l.events@)
@@ -251,6 +272,7 @@ pub open spec fn tied(l: Local) -> bool {
     &&& l.init ==> exists|e: Event| #[trigger] l.events@.contains(e) && is_init(e)
     &&& l.sipi matches Some(v) ==> exists|e: Event| #[trigger]
         l.events@.contains(e) && e.vector == SIPI_SIGNAL + v as nat
+    &&& counted(l.count@, l.vlapic@.1.lvt, l.rate)
 }
 
 /// What APIC side `local` is, as hv-spec's stage B VP takes it (`history::LocalView`), or `None`

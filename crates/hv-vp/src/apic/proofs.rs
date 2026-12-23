@@ -4,23 +4,26 @@
 //! Proofs about a stage B VP's APIC side: the one that CreateVp makes is tied (`super::tied`),
 //! each write keeps it tied and its events from sources that hv-spec permits at the VP
 //! (`super::sourced`), and a write that changes only the vLAPIC's vectors and the NMI's keeps the
-//! events' latched INIT and SIPI (`super::same_latches`).
+//! events' latched INIT and SIPI (`super::same_latches`). The timer's count is part of it: it goes
+//! with the vLAPIC's LVT and the timer's clock (`super::counted`).
 
 use vstd::prelude::*;
 
 use hv_hwspec::lapic::access::Apic;
 use hv_hwspec::lapic::mode::power_up;
+use hv_hwspec::lapic::timer::count_power_up;
 use hv_spec::abi::apic::{irr, nmi_pending, pending, vlapic_events};
 use hv_spec::exit::{
     ApicResult, SIPI_SIGNAL, apic_events, eoi_broadcast, is_init, is_sipi, untaken, written_events,
 };
 use hv_spec::prim::VpRef;
 use hv_spec::state::{Event, IrqSource};
+use hv_vlapic::count::Counter;
 
 use super::plan::spec::tied_view;
 use super::send::spec::arrival;
 use super::{
-    Local, from_child, latch, latched, lemma_sourced, same_latches, sourced, tied, view_of,
+    Local, counted, from_child, latch, latched, lemma_sourced, same_latches, sourced, tied, view_of,
 };
 
 verus! {
@@ -28,7 +31,8 @@ verus! {
 /// An APIC side `after`, whose events are tied to its vLAPIC as `tied_view` says, with the NMI
 /// that they give, is tied if `before` is, and `after` has `before`'s latches: the same fields,
 /// and the same events above the x86 vectors (`same_latches`), as every write keeps them but a
-/// latch's and its application's.
+/// latch's and its application's. Its count goes with its vLAPIC (`super::counted`), as `before`'s
+/// does in a write that leaves the count and the LVT.
 pub proof fn lemma_tied_kept(before: Local, after: Local)
     requires
         tied(before),
@@ -37,6 +41,7 @@ pub proof fn lemma_tied_kept(before: Local, after: Local)
         after.init == before.init,
         after.sipi == before.sipi,
         same_latches(before.events@, after.events@),
+        counted(after.count@, after.vlapic@.1.lvt, after.rate),
     ensures
         tied(after),
 {
@@ -55,6 +60,24 @@ pub proof fn lemma_tied_kept(before: Local, after: Local)
             before.events@.contains(e) && e.vector == SIPI_SIGNAL + v as nat;
         assert(after.events@.contains(e));
     }
+}
+
+/// What `super::counted` says of count `c`, a vLAPIC with registers `a`, and a clock of rate
+/// `rate`: hv-vlapic keeps the count for those registers (`Counter::wf`), and without a clock it's
+/// stopped.
+pub proof fn lemma_counted(c: Counter, a: Apic, rate: u64)
+    ensures
+        counted(c@, a.lvt, rate) == (c.wf(a) && (rate == 0 ==> c@ == count_power_up())),
+{
+    reveal(counted);
+}
+
+/// A stopped count, with both its registers 0, goes with any vLAPIC and clock (`super::counted`).
+pub proof fn lemma_stopped(lvt: Seq<u32>, rate: u64)
+    ensures
+        counted(count_power_up(), lvt, rate),
+{
+    reveal(counted);
 }
 
 /// A tied APIC side holds a latched INIT or SIPI among its events exactly when its fields say so.
