@@ -177,12 +177,13 @@ on TSA's VERW, and the DE_CFG bit that makes LFENCE dispatch-serializing.
 ## Scenarios and CI
 
 Every SVM scenario sets the scenario key `svm`, so one `cargo xtask qemu` command runs it under TCG
-(`-cpu max,+svm,+npt`) and under WHPX (`-cpu host`) on the AMD development host. hv picks SVM by the CPU's vendor,
-AMD's under both, so an SVM scenario builds hv as any other does. TCG's `max` model, which the other scenarios get
-there, is AMD's with SVM too, so they run the root's path under SVM, and the ones that boot a placeholder kernel,
-which hv doesn't boot, end with no root, as before. CI runs the ones that TCG can run, which are all but those that
-run children through DispatchVp (item 4 below). A scenario passes when its guest or hook exits through QEMU's
-debug-exit port with success and the log lines that its layer's owner names appear on COM1.
+(`-cpu max,+svm,+npt`, with the flags by which it lists the fixes against speculation:
+[scenarios](../../tests/scenarios/README.md)) and under WHPX (`-cpu host`) on the AMD development host. hv picks SVM
+by the CPU's vendor, AMD's under both, so an SVM scenario builds hv as any other does. TCG's `max` model, which the
+other scenarios get there, is AMD's with SVM too, so they run the root's path under SVM, and the ones that boot a
+placeholder kernel, which hv doesn't boot, end with no root, as before. CI runs the ones that TCG can run, which are
+all but those that run children through DispatchVp (item 4 below). A scenario passes when its guest or hook exits
+through QEMU's debug-exit port with success and the log lines that its layer's owner names appear on COM1.
 - **`svm-probe`:** the probe, as a step of CI's checks. It proves that the hosted runners' QEMU runs nested SVM, and
   can move to the nightly runs once the stages below run in CI.
 - **hv's SVM stages,** one scenario each, added as their layers land. Earlier ones keep running, so a failure names
@@ -237,8 +238,8 @@ debug-exit port with success and the log lines that its layer's owner names appe
   `svm-guest` switches IA32_SPEC_CTRL wherever the MSR takes a value. Where hv runs under Hyper-V's CPUID signature
   and CPUID doesn't list the MSR, a round of the guest's IA32_SPEC_CTRL runs that went wrong only by values that read
   0 goes again, up to 64 rounds, and the test reports the losses as WHPX's limit; any other fault fails at once, and
-  elsewhere one round decides. TCG's MSR takes no write, so CI doesn't run the check. It runs where the processor
-  lists the MSR, as a bare-metal AMD run will (#2073).
+  elsewhere one round decides. TCG's MSR takes no write, so CI doesn't run the check. It runs where the MSR takes a
+  value, as on a bare-metal AMD processor (#2073).
 - **The root's TPR writes under WHPX** (#2129): WHPX's nested SVM never completes the root's own WRMSR to its
   x2APIC's TPR (808h), which Linux makes as each CPU starts: the vCPU stays on the instruction, and no exit reaches
   hv, not even for an NMI. KVM's nested SVM completes it (lane run 48117529803, on all five of its AMD jobs, of three
@@ -435,13 +436,14 @@ each names its owners here:
   VMX, a VM exit loads DR7 with 400H, which clears GD. Intercepting debug-register accesses while the guest's GD is
   set, as KVM does, would give the guest GD's protection without that #DB. It waits for a need, such as debugging a
   guest from its VMM.
-- **CR3 outside long mode, hwspec (the owner's choice, #2563):** the model of VMRUN's checks reads the APM's "MBZ
-  bit of CR3" conservatively outside long mode, as any of bits 63:32. So the entry checks refuse the root's step out
-  of long mode that clears CR0.PG while CR3 still holds page tables at or above 4 GiB, and hv resets the platform; the
-  proof of the root's CR0 switch takes CR3 below 4 GiB as its premise there (#2389). The nested-SVM probe found that
-  Hyper-V's nested SVM refuses such a state, while QEMU's TCG and KVM's nested SVM run it
-  ([the probe's results](../nested-svm-probe.md#cr3-outside-long-mode)): the conservative reading is the one under
-  which T8 holds wherever hv runs under Hyper-V. Whether AMD's processors refuse it waits for v2's physical runs.
+- **CR3 outside long mode, hwspec (#2563):** the model of VMRUN's checks reads the APM's "MBZ bit of CR3"
+  conservatively outside long mode, as any of bits 63:32. So the entry checks refuse the root's step out of long mode
+  that clears CR0.PG while CR3 still holds page tables at or above 4 GiB, and hv resets the platform; the proof of the
+  root's CR0 switch takes CR3 below 4 GiB as its premise there (#2389), which the owner ratified on 2026-12-22
+  (#2100). The nested-SVM probe found that Hyper-V's nested SVM refuses such a state, while QEMU's TCG and KVM's
+  nested SVM run it ([the probe's results](../nested-svm-probe.md#cr3-outside-long-mode)): the conservative reading is
+  the one under which T8 holds wherever hv runs under Hyper-V. Whether AMD's processors refuse it waits for v2's
+  physical runs.
 - **The partitions' ports and T4's calls, paging-ept, with root-vmx and hypercall-dispatch:** they become generic over
   the nested format after the chain, and the root's identity NPT is built against them
   ([the partition table over the format](svm-events-and-paging.md#the-partition-table-over-the-format)). T4's cache
@@ -466,10 +468,12 @@ each names its owners here:
   follow Intel's leaves today, and the root's CPUID view passes AMD's 8000_0001h ECX and 8000_0008h EBX through. On
   AMD, the root's view and a child's also hide what v0 doesn't give guests: SVM (8000_0001h ECX bit 2, and leaf
   8000_000Ah), SKINIT (ECX bit 12, SMX's analog), MONITORX (ECX bit 29), INVLPGB and TLBSYNC (8000_0008h EBX bit
-  3), RDPRU (EBX bit 4), memory encryption (leaf 8000_001Fh), and the features that work only through MSRs that the
-  root's policy denies: instruction-based sampling and lightweight profiling (with their leaves 8000_001Bh and
-  8000_001Ch), the uncore counters, branch sampling and the LBR stack, IRPERF, PPIN, the prefetch control, and CPUID
-  faulting. Leaf 8000_0020h reads as 0 too, and CET's bits, CET_SSS among them, go with CET, which v0 hides under
+  3), RDPRU (EBX bit 4), memory encryption (leaves 8000_001Fh, 8000_0023h, and 8000_0025h), and the features that work
+  only through MSRs that the root's policy denies, or EFER bits that hv refuses: instruction-based sampling and
+  lightweight profiling (with their leaves 8000_001Bh and 8000_001Ch), the uncore counters, branch sampling and the
+  LBR stack, IRPERF, PPIN, the prefetch control, CPUID faulting, MCOMMIT, interruptible WBINVD, and Upper Address
+  Ignore, among others ([the root's policy](root-partition.md#cpuid-policy)). Leaf 8000_0020h reads as 0 too, and
+  CET's bits, CET_SSS among them, go with CET, which v0 hides under
   SVM. A child's offer is an allowlist (hv-abi's `LEAF_*_OFFERED`) that already leaves all of these out, while the
   leaves that hv-abi's `feature_bits` doesn't cover, such as 8000_000Ah and 8000_001Fh, stay the VMM's, as cache and
   topology leaves do, though they describe features: a VMM that reports SVM or SEV there gives its child nothing it
@@ -496,9 +500,10 @@ each names its owners here:
     it, as VMCALL is on VMX;
   - the AMD MSRs that the root's writes never reach (sealed): VM_CR, VM_HSAVE_PA, the SVM lock key, SMM's base,
     address, mask, and control, the memory layout (SYSCFG, the top-of-memory registers, the I/O range registers,
-    and the configuration-space base), the microcode loader, CPUID's override registers, the TSC ratio, and SEV's;
-  - the AMD MSR bits that the root never changes (pinned): HWCR's SMM lock and its MCA-status write enable, and the
-    controls that the mitigations gate sets.
+    and the configuration-space base), the microcode loader, CPUID's four override registers, the TSC ratio, and SEV's;
+  - the AMD MSR bits that the root never changes (pinned): HWCR's SMM locks, its MCA-status write enable, its #GP for
+    ports 0CF8h to 0CFFh, which hv accesses itself, and its bits that change the TSC's rate or what CPUID reports; and
+    the controls that the mitigations gate sets.
 
   hwspec checks the list against the APM, abstract-spec states it, and acpi-root-view describes the root's AMD
   policy and proves that it keeps the list, before the root runs under SVM.
@@ -515,7 +520,7 @@ each names its owners here:
     without IBPB_RET turns up (the ERAPS item below);
   - SRSO;
   - speculative store bypass: SSBD through IA32_SPEC_CTRL, switched per VP. Where the CPU virtualizes SPEC_CTRL
-    (GuestSpecCtrl, Fn8000_000A_EDX[20], Zen 3 and later), VMRUN loads a VP's value from its VMCB's SPEC_CTRL field
+    (GuestSpecCtrl, Fn8000_000A_EDX[20], Zen 2 and later), VMRUN loads a VP's value from its VMCB's SPEC_CTRL field
     (VMCB offset 6E0h, 2E0h in the state-save area) and #VMEXIT saves it there. Elsewhere the trampoline's manual
     switch moves it, and the field stays 0, since the APM leaves it undefined there. Every CPU that runs guests has
     the boot CPU's GuestSpecCtrl (hv-svm's `Caps::same`), so a VP's value has one home per boot. hv's value is in
@@ -552,8 +557,10 @@ each names its owners here:
   8000_0021h's EAX and ECX) beside Intel's, and hv's IA32_SPEC_CTRL value holds IBRS wherever every CPU can hold
   it. The SVM glue hands each CPU's mitigations, that value among them, to hv-svm's trampoline before the CPU's first
   guest entry (`mitigation::apply_svm`). The mitigations run before STGI, so no NMI can arrive first, and every path
-  out of a conditional one reaches an LFENCE before hv's first return. TCG can't test them, and WHPX's nested CPU lists
-  none of their features (#1972) and doesn't keep IA32_SPEC_CTRL's value ([scenarios and CI](#scenarios-and-ci)). So
+  out of a conditional one reaches an LFENCE before hv's first return. TCG never speculates, so its runs can't show
+  what the measures keep out. xtask has TCG's CPUID list IBRS, IBPB, and a serializing LFENCE, though, so CI's runs go
+  through the trampoline's IA32_SPEC_CTRL write and its IBPB, both of which TCG drops. WHPX's nested CPU lists none of
+  their features (#1972) and doesn't keep IA32_SPEC_CTRL's value ([scenarios and CI](#scenarios-and-ci)). So
   bare-metal runs check the measures, and WHPX's runs check only the trampoline's sequences that svm-guest turns on and
   hv's warnings for what's missing. What the measures rely on from the hardware is hwspec's
   [model 11](#hardware-models), one PR per measure: IBRS, Automatic IBRS, IBPB with the return address predictor,

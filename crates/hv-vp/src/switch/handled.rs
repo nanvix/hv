@@ -1,29 +1,50 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! hv's three ways to finish an exit that it serves itself (`child::Handled`) are hv-spec's helpers
-//! for `exit::handled_effect` (`exit::handled`), over the registers that the VP's record holds
-//! (`vps::regs::spec::held`), which are its view in stage A, and over its model in stage B
-//! (`Record::view_b`) (#2232):
-//! - hv keeps the delivery that the exit cut short, or else the one that the entry held back, as
-//!   the record's delivery to redo (`child::keep`), which the record's registers then hold
-//!   (`switch::exited::cut_held`, `lemma_held_saved`), and hv-spec's `redo` keeps such registers
-//!   (`lemma_redo`);
-//! - hv completes the instruction as it completes every instruction that it emulates
-//!   (`root::complete`), which is hv-spec's `completed` of such registers (`lemma_completed`);
-//! - hv raises a fault at the instruction: it sets RFLAGS.RF and makes the fault the record's
-//!   delivery to redo, without its error code in real mode, which is hv-spec's `raised`
-//!   (`lemma_raised`).
+//! Register results that hv's handlers for the exits that it serves itself (`child::Handled`)
+//! share, stated as hv-spec's helpers for `exit::handled_effect` (`exit::handled`), over the
+//! registers that the VP's record holds (`vps::regs::spec::held`), which are its view in stage A,
+//! and over its model in stage B (`Record::view_b`) (#2232). Each holds only under its premises,
+//! which the handlers' proofs discharge:
+//! - `lemma_redo`: hv-spec's `redo` leaves unchanged registers that already hold the delivery that
+//!   the exit cut short (`switch::exited::cut_held`). It doesn't prove that `child::keep` gives
+//!   such registers; `switch::exited::lemma_held_saved` does, for a record whose delivery to redo
+//!   is `child::spec_keep`'s and an exit that the backend reports as `m`.
+//! - `lemma_completed`: hv's completion of the instruction (`stage_b::hlt::completes`), with
+//!   IA32_DEBUGCTL at 0, from registers that satisfy `cut_held`, is hv-spec's `completed`.
+//! - `lemma_raised`: hv's raising of a fault at the instruction, which sets RFLAGS.RF and makes the
+//!   fault the record's delivery to redo, without its error code in real mode, is hv-spec's
+//!   `raised`, given that hv owns no CR0.PE.
 //!
-//! A handler's own writes, such as RDMSR's to RAX and RDX, come before these steps, and its proof
-//! against hv-spec's effect for its exit composes them.
+//! These aren't every way that hv finishes such an exit: for a reflected exception that shuts the
+//! child down, hv clears the delivery that it would redo (hv-spec's
+//! `exit::handled::reflect::proofs::lemma_shutdown`). Where a handler's own writes fall around
+//! these steps depends on the handler, and its proof against hv-spec's effect for its exit composes
+//! them in its own order: RDMSR writes RAX and RDX before it completes, but a MOV to CR0
+//! (`child::write_cr0`) completes first and then writes CR0 and IA32_EFER. `completed` reads
+//! EFER.LMA to advance RIP, so that proof applies `lemma_completed` to the record before those
+//! writes. Nor need the record satisfy `cut_held` when the handler completes: `child::handle_exit`
+//! sets the delivery to redo (`child::keep`) only after the handler returns, and
+//! `child::finish_exit` then sets its PIC mark (`redo_pic`). Completion changes only the block, and
+//! `completes` fixes every other field of the record, so the proof applies `lemma_completed` to the
+//! records on both sides of completion with the final delivery to redo and PIC mark in place,
+//! which `switch::exited::lemma_held_saved` shows satisfy `cut_held`.
+//!
+//! In stage B, the lemmas take one APIC side and one PIC vector for both records' models, but the
+//! handling can change both, through the `Untake` steps of the deliveries that it displaced, where
+//! they occur (`stage_b::untake`): an NMI or an external interrupt other than the PIC's goes back
+//! to the APIC side as its VMM's event (`child::give_back`), and the PIC's vector goes back to the
+//! run page only where the page holds no other (`child::PicBack::ok`). Displaced exceptions and
+//! software events aren't put back. So a handler's proof applies the lemmas with the side and the
+//! vector after whichever `Untake` steps occur, for both records, as
+//! `switch::served::lemma_served_b` states its premise.
 
 use vstd::arithmetic::power2::{lemma2_to64, pow2};
 use vstd::prelude::*;
 
 use hv_abi_verus::register::pending_interruption as kind;
 use hv_abi_verus::register::register_name as name;
-use hv_spec::abi::apic::{apic_names, vlapic_names, written_regs};
+use hv_spec::abi::apic::{apic_names, vlapic_names};
 use hv_spec::abi::registers::pending_external;
 use hv_spec::abi::{field, reg, reg_value};
 use hv_spec::exit::ExitInfo as Report;
@@ -37,6 +58,7 @@ use hv_virt::guest::{Owned, Reg};
 use hv_virt::reflect::RFLAGS_RF;
 
 use crate::apic::history::LocalView;
+use crate::apic::regs::spec::side_regs;
 use crate::record::Record;
 use crate::switch::exited::cut_held;
 use crate::switch::stage_b::hlt::{completes, lemma_completed_held, lemma_past_written};
@@ -218,26 +240,18 @@ proof fn lemma_exception(vector: u8, error_code: Option<u32>)
 }
 
 /// hv-spec's `raised` reads and writes none of the vLAPIC's registers, so it commutes with
-/// `Record::view_b`'s writes of APIC side `l` over registers `regs`.
+/// `Record::view_b`'s overlay of APIC side `l` over registers `regs` (`side_regs`).
 proof fn lemma_raised_written(regs: Regs, l: LocalView, vector: nat, error_code: Option<nat>)
     ensures
-        ({
-            let id = reg(name::INITIAL_APIC_ID);
-            let x = l.apic.x2apic_id as int;
-            written_regs(raised(regs, vector, error_code), l.apic, l.base, l.deadline).insert(id, x)
-                == raised(
-                written_regs(regs, l.apic, l.base, l.deadline).insert(id, x),
-                vector,
-                error_code,
-            )
-        }),
+        side_regs(raised(regs, vector, error_code), l) == raised(
+            side_regs(regs, l),
+            vector,
+            error_code,
+        ),
 {
     broadcast use vstd::set_lib::range_set_properties;
 
-    let w = written_regs(regs, l.apic, l.base, l.deadline).insert(
-        reg(name::INITIAL_APIC_ID),
-        l.apic.x2apic_id as int,
-    );
+    let w = side_regs(regs, l);
     let (rflags, cr0, pending, origin) = (
         reg(name::RFLAGS),
         reg(name::CR0),
@@ -251,10 +265,7 @@ proof fn lemma_raised_written(regs: Regs, l: LocalView, vector: nat, error_code:
     assert(reg_value(w, rflags) == reg_value(regs, rflags));
     assert(reg_value(w, cr0) == reg_value(regs, cr0));
     assert(w.contains_key(origin) == regs.contains_key(origin));
-    assert(written_regs(raised(regs, vector, error_code), l.apic, l.base, l.deadline).insert(
-        reg(name::INITIAL_APIC_ID),
-        l.apic.x2apic_id as int,
-    ) =~= raised(w, vector, error_code));
+    assert(side_regs(raised(regs, vector, error_code), l) =~= raised(w, vector, error_code));
 }
 
 /// hv's raising of fault `vector`, with error code `error_code` if it has one, from record `before`
@@ -262,7 +273,8 @@ proof fn lemma_raised_written(regs: Regs, l: LocalView, vector: nat, error_code:
 /// and the fault as the record's delivery to redo, without its error code in real mode (CR0.PE
 /// clear), with any PIC mark, where hv owns no CR0.PE, so that the child reads the bit that hv
 /// checks. It is `raised` of the registers that `before` holds, and of its stage B model with any
-/// APIC side `l` and the PIC's vector `pic`.
+/// APIC side `l` and the PIC's vector `pic`, the same for both records: the ones after whichever
+/// `Untake` steps of the deliveries that the fault displaced occur (see the module's docs).
 pub proof fn lemma_raised<B: ControlBlock>(
     before: Record<B>,
     after: Record<B>,

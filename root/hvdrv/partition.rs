@@ -12,6 +12,7 @@ use kernel::{
 };
 
 use crate::{
+    cookies::Cookie,
     deposits::Deposits,
     hv_abi::{
         hypercall::{CallCode, Status},
@@ -28,6 +29,9 @@ pub(crate) struct Partition {
     pub(crate) id: PartitionId,
     /// Stage B: hv keeps the VPs' APICs, and reports halted VPs, whose threads sleep in hvdrv.
     pub(crate) stage_b: bool,
+    /// The cookie under which the VPs run while any core has two threads online: without one, they
+    /// don't.
+    pub(crate) cookie: Option<Cookie>,
     /// The TSC's frequency, in kHz, at which hvdrv times the VPs' deadlines.
     pub(crate) tsc_khz: u64,
     /// The pages deposited for the partition's metadata, which its teardown withdraws.

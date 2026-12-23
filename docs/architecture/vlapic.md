@@ -8,8 +8,9 @@ its priorities and EOIs, its timer, and its halts. This page covers how a partit
 then sees, the vLAPIC's state and what drives it, how hv runs a stage B VP, what is proven about it, and the choices
 it makes where the SDM leaves room.
 
-**Status:** the verified core is on `main`. Stage B's integration is designed here: the orchestrator approved the
-design provisionally on 2026-12-06, for the owner's review, and `vlapic-hv` builds it.
+**Status:** the verified core is on `main`, and so is stage B's integration, designed here. The owner ratified stage
+B's ABI on 2026-12-21 and 2026-12-22 ([#2099](https://github.com/nanvix/hv/issues/2099)). The rest of the design has
+only the orchestrator's provisional approval of 2026-12-06, for the owner's review.
 
 ## Stage A and stage B
 
@@ -444,9 +445,9 @@ decides before the switch and rewrites the register page from the VP's record.
   So `hvdrv` compares it with its own TSC. A failed `DispatchVp` leaves the run page's deadline as it was.
 - **hvdrv's hrtimer.** `hvdrv` keeps an hrtimer at that deadline for the VP, pinned to the CPU that dispatches the
   VP, and moves it first when the VP's thread dispatches the VP on another CPU. The timer's interrupt ends a running
-  child's run, as any interrupt does, or wakes a halted VP. A deadline that has passed arms nothing, and `hvdrv`
-  dispatches the VP again at once: the dispatch's hold expires the timer before any entry, which a timer armed in the
-  past would only interrupt at once, at the cost of an entry and an exit.
+  child's run, as any interrupt does, or wakes a halted VP. A deadline that has passed, such as the one that woke a
+  halted VP, arms nothing, and `hvdrv` dispatches the VP again at once: the dispatch's hold expires the timer before any
+  entry, which a timer armed in the past would only interrupt at once, at the cost of an entry and an exit.
 - **An earlier deadline.** `hvdrv` tells hv, in the run page, which deadline it armed, or 0 for none. When the VP's
   deadline is earlier than that, or is set while that value is 0, hv returns to the root, **interrupted**, so that
   `hvdrv` re-arms: before it enters the VP, which catches a deadline that a VMM's call set while the VP was idle,
@@ -528,10 +529,12 @@ hv applies a child's INIT and SIPI as it applies the root's
   runs elsewhere is kicked, and its run ends **interrupted** first. So does a run that plans an entry, or halts, with
   a latch, even one that the VP sent itself. The INIT state keeps the VP's XCR0 and XSAVE area loadable, as every
   parked VP's must be, and clears the delivery to redo, its PIC origin with it.
-- **One owner of AP startup.** The VMM's register calls act on an idle VP, its activity state included. A latched
-  SIPI applies at the next dispatch only if the VP still waits for one then. A VMM's write of the VP's activity
-  state, or of its APIC state, clears a latched INIT or SIPI, since the state that it writes replaces them. So a
-  VMM that sets the VP's state itself, as a restore does, wins.
+- **One owner of AP startup.** The VMM's register calls act on an idle VP, its activity state included. Every VP
+  starts active, so a VMM sets startup suspend for each AP that must wait for its SIPI, before it dispatches any of
+  the partition's VPs: a later write would drop an INIT or SIPI that the BSP had sent. OpenVMM's `virt_hv` does so
+  during setup (#2692). A latched SIPI applies at the next dispatch only if the VP still waits for one then. A VMM's
+  write of the VP's activity state, or of its APIC state, clears a latched INIT or SIPI, since the state that it
+  writes replaces them. So a VMM that sets the VP's state itself, as a restore does, wins.
 
 ## The assists, in order
 

@@ -862,16 +862,14 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         self.windows
     }
 
+    // The dispatch writes the slot's event words with the right that its claim carries, which plain
+    // builds erase (`Slot::take_unsealed`).
     fn take(&mut self, e: Injection) {
-        self.slot.take(e);
+        self.slot.take(e, Tracked::assume_new());
     }
 
     fn assert(&mut self, e: Injection) {
-        match e {
-            Injection::Nmi => self.slot.assert_nmi(),
-            Injection::Interrupt { vector } => self.slot.assert_interrupt(vector),
-            _ => {}
-        }
+        self.slot.give(e, Tracked::assume_new());
     }
 
     fn refresh(&mut self, root: u64, _: Ghost<K::Block>) -> bool {
@@ -1084,17 +1082,6 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
             Handled::Done
         };
         match info.exit {
-            Exit::Cpuid => {
-                let r = exits::cpuid::answer::<K::Block, Frames<K>>(
-                    rec,
-                    reg(rec, 0) as u32,
-                    reg(rec, 1) as u32,
-                );
-                for (n, value) in [(0, r[0]), (3, r[1]), (1, r[2]), (2, r[3])] {
-                    rec.block.set_reg(Reg::Gpr(n), u64::from(value));
-                }
-                done(rec)
-            }
             Exit::Xsetbv => {
                 match exits::xsetbv(reg(rec, 1) as u32, pair(rec), self.enabled, self.xsave.host) {
                     Some(xcr0) => {

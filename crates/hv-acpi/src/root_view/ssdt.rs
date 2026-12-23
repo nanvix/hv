@@ -26,6 +26,10 @@
 //!                 QWordMemory (ResourceProducer, PosDecode, MinFixed, MaxFixed, NonCacheable,
 //!                     ReadWrite, 0, window, window + 0x1FFF, 0, 0x2000)
 //!             })
+//!             Method (_OSC, 4)
+//!             {
+//!                 Return (Arg3)
+//!             }
 //!         }
 //!         Device (HVCR)
 //!         {
@@ -42,7 +46,9 @@
 //!
 //! `HVCT` is the host bridge of segment S, bus 0, whose one memory window is hv-ctl's register
 //! window, and `HVCR` is the motherboard resource that reserves the segment's ECAM range. The
-//! `_UID`s are strings, which can't repeat the firmware's integer `_UID`s.
+//! `_UID`s are strings, which can't repeat the firmware's integer `_UID`s. `HVCT`'s `_OSC` returns
+//! the capabilities that the OS passes it, so it grants every PCIe feature that the OS asks to
+//! control: hv keeps none of them. Without it, Linux gives up ASPM on every device of the machine.
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -56,7 +62,7 @@ use vstd::prelude::*;
 verus! {
 
 /// The SSDT's length.
-pub const SSDT_LEN: usize = 231;
+pub const SSDT_LEN: usize = 240;
 
 /// The offset of `_SEG`'s value.
 pub const SEGMENT_AT: usize = 91;
@@ -67,20 +73,21 @@ pub const WINDOW_MIN_AT: usize = 139;
 pub const WINDOW_MAX_AT: usize = 147;
 
 /// The offset of the ECAM range's base in the motherboard resource's `_CRS`.
-pub const ECAM_AT: usize = 221;
+pub const ECAM_AT: usize = 230;
 
 /// The SSDT, with zeros in its `Length` and `Checksum` fields and in the fields that
 /// [`write_ssdt`] writes. By line: the header (revision 2, OEM ID "NANVIX", OEM table ID "HV-CTL",
 /// OEM revision 1, creator ID "NNVX", creator revision 1); `Scope (\_SB_)`; `Device (HVCT)`, its
 /// `_HID`, `_CID`, `_UID`, `_SEG`, and `_BBN`; its `_CRS` buffer of 64 bytes, with a
 /// `WordBusNumber` for bus 0 to 0, a `QWordMemory` (its granularity, minimum, maximum, translation,
-/// and length on lines of their own), and the end tag; `Device (HVCR)`, its `_HID` and `_UID`; and
-/// its `_CRS` buffer of 14 bytes, with a `Memory32Fixed` of 1 MByte and the end tag.
+/// and length on lines of their own), and the end tag; its `_OSC`, a method of 4 arguments that
+/// returns the last; `Device (HVCR)`, its `_HID` and `_UID`; and its `_CRS` buffer of 14 bytes, with
+/// a `Memory32Fixed` of 1 MByte and the end tag.
 pub const TEMPLATE: [u8; SSDT_LEN] =
     *b"\
     SSDT\x00\x00\x00\x00\x02\x00NANVIXHV-CTL\x00\x00\x01\x00\x00\x00NNVX\x01\x00\x00\x00\
-    \x10\x42\x0c\\_SB_\
-    \x5b\x82\x4f\x07HVCT\
+    \x10\x4b\x0c\\_SB_\
+    \x5b\x82\x48\x08HVCT\
     \x08_HID\x0c\x41\xd0\x0a\x08\
     \x08_CID\x0c\x41\xd0\x0a\x03\
     \x08_UID\x0dhv-ctl\x00\
@@ -95,6 +102,7 @@ pub const TEMPLATE: [u8; SSDT_LEN] =
     \x00\x00\x00\x00\x00\x00\x00\x00\
     \x00\x20\x00\x00\x00\x00\x00\x00\
     \x79\x00\
+    \x14\x08_OSC\x04\xa4\x6b\
     \x5b\x82\x38HVCR\
     \x08_HID\x0c\x41\xd0\x0c\x02\
     \x08_UID\x0dhv-ctl-ecam\x00\

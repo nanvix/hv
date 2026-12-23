@@ -8,14 +8,17 @@
 //! include those (`AmdVi::lemma_write`), and so do fills, evictions, and writes that miss the
 //! tables. Where memory holds the tables, `dma_ok` is `dma_within` over the mapped and stale frames
 //! (`AmdVi::lemma_dma_within`), which hides and reveals keep (`AmdVi::lemma_within_kept`), and
-//! which gives `dma_within` over any frames that include them (`AmdVi::lemma_within_widen`).
+//! which gives `dma_within` over any frames that include them (`AmdVi::lemma_within_widen`). DMA
+//! that an IOMMU admits there is to an allowed frame, and the drain's invalidation drains it while
+//! it's in flight (`AmdVi::lemma_admits_covered`).
 
 use vstd::prelude::*;
 
 use super::lemma_like_refl;
 use crate::amdvi::cache::cache_ok;
 use crate::amdvi::cache::proofs::{lemma_access, lemma_evict, lemma_fill, lemma_widen};
-use crate::amdvi::dte;
+use crate::amdvi::dte::proofs::lemma_entry;
+use crate::amdvi::dte::{self, DOMAIN};
 use crate::amdvi::io_table::AmdIo;
 use crate::amdvi::mmio::Bus;
 use crate::amdvi::platform::AmdVi;
@@ -23,8 +26,16 @@ use crate::amdvi::platform::spec::regs_of;
 use crate::amdvi::port::AmdViModel;
 use crate::domain::Domain;
 use hv_hwspec::addr::{PhysAddr, PhysMem, frame_number};
-use hv_hwspec::amdvi::cache::{AmdViCache, dma_may_access, may_access_frame};
-use hv_hwspec::amdvi::{AmdDmaRequest, AmdViRegs, outcome};
+use hv_hwspec::amdvi::cache::proofs::{
+    lemma_pretranslated_blocked, lemma_whole_domain, whole_domain,
+};
+use hv_hwspec::amdvi::cache::{
+    AmdPendingDma, AmdViCache, DteCached, dma_may_access, dte_may_cache, dte_may_use, inv_drains,
+    may_access_frame, may_walk,
+};
+use hv_hwspec::amdvi::{
+    AmdDmaRequest, AmdViRegs, Dte, IoWalk, dte, dte_domain, outcome, outcome_with,
+};
 use hv_hwspec::iommu::IommuModel;
 use hv_paging::mem::{FrameAlloc, TableMem};
 use hv_paging::table::proofs::lemma_agrees_submap;
@@ -236,6 +247,75 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
         let (req, domain) = choose|req: AmdDmaRequest, domain: u64|
             dma_may_access(pm, regs, cache, req, domain, pa);
         lemma_access(pm, regs, cache, allowed, req, domain, pa);
+    }
+
+    /// DMA that IOMMU `i`, with registers `regs`, admits partway through a hide or a reveal, and
+    /// that may still be in flight (`p`), is to a frame in `allowed`, and the drain's
+    /// INVALIDATE_IOMMU_PAGES of the whole of `DOMAIN` drains it: the IOMMU's caches hold only what
+    /// hv allows within those frames, and physical memory `pm` holds the tables after `j` of the
+    /// writes that took this AMD-Vi's tables to `new`'s. The device table, which those writes keep,
+    /// gives every device a valid entry with DomainID `DOMAIN` that sets neither I nor a bit outside
+    /// the model, so the request has that DomainID, and it isn't pretranslated, since the IOMMU
+    /// blocks such requests (hv-hwspec's `lemma_pretranslated_blocked`).
+    pub proof fn lemma_admits_covered(
+        &self,
+        new: &Self,
+        j: nat,
+        i: int,
+        pm: PhysMem,
+        regs: AmdViRegs,
+        cache: AmdViCache,
+        allowed: Set<nat>,
+        p: AmdPendingDma,
+    )
+        requires
+            self.wf(),
+            self.written(new),
+            j <= self.writes(new),
+            0 <= i < self.units().len(),
+            regs_of(self.units()[i], regs),
+            agrees(pm, self.memory_after(new, j)),
+            self.dma_within(pm, regs, cache, allowed),
+            AmdViModel::admits(pm, regs, cache, p),
+        ensures
+            AmdViModel::drain_covers(regs, p),
+            allowed.contains(AmdViModel::pending_frame(p)),
+    {
+        let req = p.req;
+        let pa = choose|pa: PhysAddr|
+            frame_number(pa) == p.frame && #[trigger] dma_may_access(
+                pm,
+                regs,
+                cache,
+                req,
+                p.domain,
+                pa,
+            );
+        lemma_access(pm, regs, cache, allowed, req, p.domain, pa);
+        let d = self.domain.lemma_after(&new.domain, j);
+        self.lemma_agrees_after(new, j, pm, d);
+        let at = AmdVi { domain: d, stale: Ghost(Set::empty()), ..*self };
+        at.lemma_dtes(pm, i, regs);
+        let s = self.sysmgt@[req.device_id as int] as u64;
+        let e = dte::spec::entry(d.spec_root(), s);
+        lemma_entry(d.spec_root(), s);
+        assert(dte(pm, regs, req.device_id) == Some(e));
+        let (x, w) = choose|x: Dte, w: IoWalk| #[trigger]
+            dte_may_use(pm, regs, cache, req.device_id, x) && #[trigger] may_walk(
+                pm,
+                regs,
+                cache,
+                x,
+                req.addr,
+                w,
+            ) && p.domain == dte_domain(x) && may_access_frame(outcome_with(regs, x, req, w), pa);
+        if cache.dtes.contains(DteCached { device_id: req.device_id, dte: x }) {
+            assert(dte_may_cache(pm, regs, DteCached { device_id: req.device_id, dte: x }));
+        }
+        if req.pretranslated {
+            lemma_pretranslated_blocked(pm, regs, cache, req, p.domain, pa);
+        }
+        lemma_whole_domain(DOMAIN as u64, arbitrary(), arbitrary(), p);
     }
 
     /// Where physical memory `pm` holds the tables, IOMMU `i`'s caches hold only what hv allows,
