@@ -54,11 +54,11 @@ TIME_REF_COUNT=0x40000020
 TSC_FREQUENCY=0x40000022
 SCONTROL=0x40000080
 
-# msr <cpu> <msr> [<n>]: n reads of the MSR on the CPU, one by default, in one
-# read of the CPU's msr device: each value in decimal, on a line of its own.
+# msr <cpu> <msr>: the MSR's value on the CPU, in decimal, through the CPU's msr
+# device.
 msr() {
-    dd if="/dev/cpu/$1/msr" bs=$((8 * ${3:-1})) count=1 iflag=skip_bytes skip=$(($2)) 2>/dev/null |
-        od -An -v -w8 -tu8 | tr -d ' '
+    dd if="/dev/cpu/$1/msr" bs=8 count=1 iflag=skip_bytes skip=$(($2)) 2>/dev/null |
+        od -An -tu8 | tr -d ' '
 }
 
 # hundredths: the uptime, in hundredths of a second.
@@ -119,13 +119,14 @@ stimer() {
     echo "$n"
 }
 
-# cost <msr>: what a read of the MSR on CPU 0 costs, in nanoseconds: 2000 reads
-# in a row, timed on the reference counter around them.
+# cost <msr>: what a read of the MSR on CPU 0 costs, in nanoseconds: 100 reads in
+# one read of the msr device. dd times them itself, in microseconds, so no
+# program's start counts. More reads would take minutes on the KVM lane's slowest
+# runners, where one read has taken up to 159 ms.
 cost() {
-    r0=$(msr 0 $TIME_REF_COUNT)
-    msr 0 "$1" 2000 >/dev/null
-    r1=$(msr 0 $TIME_REF_COUNT)
-    echo $(((r1 - r0) / 20))
+    us=$(dd if=/dev/cpu/0/msr of=/dev/null bs=800 count=1 iflag=skip_bytes skip=$(($1)) 2>&1 |
+        sed -n 's/^800 bytes .* copied, \([0-9]*\)\.\([0-9]*\) seconds.*/\1\2/p' | sed 's/^0*\([0-9]\)/\1/')
+    echo $((${us:-0} * 10))
 }
 
 # hotplug: takes each CPU but CPU 0 offline and online again, so that it takes an
@@ -193,14 +194,11 @@ hv1() {
     [ "$interrupts" -gt 0 ] ||
         { echo "HV_MINIMAL_FAIL: hv1: no synthetic timer interrupts during the sleeps"; return 1; }
     # The reads below are of CPU 0's MSRs, by processes that then run on CPU 0 too:
-    # with the other CPUs offline, no read waits for an IPI. The counter's reads
-    # time themselves: the first and the last of 2000.
+    # with the other CPUs offline, no read waits for an IPI.
     for online in /sys/devices/system/cpu/cpu[1-9]*/online; do
         echo 0 >"$online"
     done
-    # shellcheck disable=SC2046 # The first and the last read.
-    set -- $(msr 0 $TIME_REF_COUNT 2000 | sed -n '1p;$p')
-    echo "hv-minimal: hv1: a read, in ns: TIME_REF_COUNT $((($2 - $1) * 100 / 1999))," \
+    echo "hv-minimal: hv1: a read, in ns: TIME_REF_COUNT $(cost $TIME_REF_COUNT)," \
         "VP_INDEX $(cost $VP_INDEX), SCONTROL $(cost $SCONTROL)"
     # Never a line with a frequency, or a clocksource's cycles, which give one.
     dmesg | grep -e Hyper-V -e 'Switched to clocksource' |

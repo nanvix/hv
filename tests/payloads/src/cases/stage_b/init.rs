@@ -10,7 +10,9 @@
 //! - VP 1 halted there, so its dispatch returned HALTED. VP 0's dispatch ends INTERRUPTED, with VP 1
 //!   in its wake set, and the INIT waits likewise;
 //! - VP 1 counts there, VP 0 sends two INITs in a row, and the AP dispatches VP 1 again at once, as
-//!   hvdrv does, so the second INIT finds VP 1 as the first did, or waiting for a SIPI.
+//!   hvdrv does, so the second INIT finds VP 1 as the first did, or waiting for a SIPI;
+//! - VP 1 waits for a SIPI there, after an earlier INIT of VP 0's found it counting. VP 0's
+//!   dispatch ends INTERRUPTED, with VP 1 in its wake set, and the second INIT waits likewise.
 //!
 //! Each time, VP 1's next dispatch on the AP must then return HALTED, with INIT's values in VP 1's
 //! registers and vLAPIC, and VP 0's SIPI must start VP 1 on the AP, at the page that it names: of
@@ -25,9 +27,9 @@ use hv_abi::register::RegisterName;
 use hv_abi::vp::{DispatchOutcome, WakeSet};
 
 use super::guest::{self, ASSERTED, FAR};
-use super::kicks::{ABORT, away, kicked, on_ap};
+use super::kicks::{ABORT, away, interrupted, on_ap};
 use super::{
-    APIC_STATE, CLASS, CODE, CODE_COPY, DATA, IRR, KNOWN, MARKER, PML4, RUN, SHARED,
+    APIC_STATE, CLASS, CODE, CODE_COPY, DATA, IRR, KNOWN, MARKER, PML4, RUN, SHARED, SIGNATURE,
     WAITS_FOR_SIPI, assert_interrupt, only, read_state, started, state, woke,
 };
 use crate::child::{dispatch, set_vp_registers, vp_register};
@@ -51,11 +53,11 @@ const SET: [(RegisterName, u64, u64); 8] = [
     (RegisterName::DR0, MARKER, 0),
 ];
 /// What INIT leaves in the registers that VP 1's own code changes, as the low and high quadwords:
-/// RDX holds the signature that VP 1's CPUID table reports, 0, IA32_APIC_BASE stays, in x2APIC mode,
+/// RDX holds the signature that VP 1's CPUID table reports, IA32_APIC_BASE stays, in x2APIC mode,
 /// and VP 1's activity is that of a VP that waits for a SIPI.
 const LEFT: [(RegisterName, u64, u64); 9] = [
     (RegisterName::RCX, 0, 0),
-    (RegisterName::RDX, 0, 0),
+    (RegisterName::RDX, SIGNATURE as u64, 0),
     (RegisterName::RSP, 0, 0),
     (RegisterName::RIP, 0xfff0, 0),
     (RegisterName::RFLAGS, 2, 0),
@@ -95,6 +97,9 @@ pub(super) fn run(h: &mut Harness, child: u64) {
     let what = "two INITs in a row to a VP that runs on another CPU";
     twice(h, child, ap, what);
     restart(h, child, ap, what, CODE_COPY);
+    let what = "a second INIT to a VP that waits for a SIPI on another CPU";
+    again(h, child, ap, what);
+    restart(h, child, ap, what, CODE);
 }
 
 /// VP 0's INIT, while VP 1 counts on the AP, which stops once that run ended.
@@ -114,7 +119,7 @@ fn running(h: &mut Harness, child: u64, (index, id): Ap, what: &str) {
         ),
         ready
             && outcome == Some(Ok(DispatchOutcome::INTERRUPTED))
-            && kicked()
+            && interrupted()
             && unchanged(child),
     );
 }
@@ -152,7 +157,31 @@ fn twice(h: &mut Harness, child: u64, (index, id): Ap, what: &str) {
             "{what} end that run INTERRUPTED, and a later dispatch of the VP there returns HALTED \
              (the sender's: {sent:?}, the VP's: {outcome:?})"
         ),
-        ready && outcome == Some(Ok(DispatchOutcome::HALTED)) && kicked(),
+        ready && outcome == Some(Ok(DispatchOutcome::HALTED)) && interrupted(),
+    );
+}
+
+/// VP 0's INIT, while VP 1 counts on the AP, which dispatches it again until it takes that INIT,
+/// and then VP 0's second INIT, which so finds VP 1 waiting for a SIPI. The BSP gives VP 1 its
+/// registers again in between, for the second INIT to clear.
+fn again(h: &mut Harness, child: u64, (index, id): Ap, what: &str) {
+    let ready = prepare(child);
+    let outcome = away(child, index, id, guest::spin(), || {
+        send(INIT, false);
+        dispatch(child, 0) == Ok(DispatchOutcome::EXIT)
+    });
+    let waits = outcome == Some(Ok(DispatchOutcome::HALTED))
+        && interrupted()
+        && vp_register(child, 1, RegisterName::INTERNAL_ACTIVITY_STATE) == Ok(WAITS_FOR_SIPI);
+    let given = give(child);
+    send(INIT, false);
+    let woken = woke(child);
+    h.check(
+        format_args!(
+            "{what} ends the sender's dispatch INTERRUPTED, with the VP in its wake set, and waits \
+             for the VP's next dispatch (after the first INIT, the VP's: {outcome:?})"
+        ),
+        ready && waits && given && woken && holds(child),
     );
 }
 
@@ -200,18 +229,27 @@ fn send(ipi: u64, twice: bool) {
 /// Gives VP 1, whose own code set its vLAPIC up and its deadline far ahead, the registers in
 /// [`SET`], and an interrupt that its TPR holds back, for an INIT to clear.
 fn prepare(child: u64) -> bool {
+    give(child) && assert_interrupt(child, ASSERTED) == Status::SUCCESS
+}
+
+/// Gives VP 1 the registers in [`SET`], with their values before an INIT.
+fn give(child: u64) -> bool {
     let registers = SET.map(|(name, before, _)| (name, before, 0));
     set_vp_registers(child, 1, &registers) == Status::SUCCESS
-        && assert_interrupt(child, ASSERTED) == Status::SUCCESS
+}
+
+/// Whether VP 1 holds what `give` gave it still.
+fn holds(child: u64) -> bool {
+    SET.into_iter()
+        .all(|(name, before, _)| vp_register(child, 1, name) == Ok(before))
 }
 
 /// Whether VP 1 holds what `prepare` gave it still, and its vLAPIC what its own code did, its
 /// deadline among it.
 fn unchanged(child: u64) -> bool {
-    let mut registers = SET.into_iter();
     let read = state(child, CallCode::GET_VP_STATE).then(read_state);
     RUN[1].control().deadline > 1
-        && registers.all(|(name, before, _)| vp_register(child, 1, name) == Ok(before))
+        && holds(child)
         && read.is_some_and(|read| {
             KNOWN.into_iter().all(|(k, value)| read[k] == value)
                 && read[IRR + usize::from(ASSERTED) / 32] == 1 << (ASSERTED % 32)

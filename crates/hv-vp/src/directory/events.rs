@@ -5,11 +5,12 @@
 //! (T5).
 //!
 //! A slot keeps the events asserted for its VP in `WORDS` words: the NMI's, then the external
-//! interrupts', vector `v` as bit `v % 64` of word `1 + v / 64`. Two parties write the words
-//! (`protocol`): the VP port, whose calls come from any CPU, under the partition table's lock, and
-//! the CPU that dispatches the VP. Both set bits, the dispatch clears those of the event that it
-//! injects, and a VP's creation clears them all. A dispatch's writes, and the creation's, take a
-//! seal that goes with the ownership of the VP's record.
+//! interrupts', vector `v` as bit `v % 64` of word `1 + v / 64`. Two parties write the words, each
+//! with a token of its own (`protocol`): the VP port, whose calls come from any CPU, under the
+//! partition table's lock, and the CPU that dispatches the VP. Both set bits, the dispatch clears
+//! those of the event that it injects, and a VP's creation clears them all. While the port owns
+//! the VP's record, or the VP is parked shut, no dispatch writes, so the port knows what the words
+//! hold (`EventWords::look`).
 //!
 //! The words follow the `EventProtocol` state machine: each word's atomic holds the word's token,
 //! and the slot's ghost clock holds the number of writes so far and the words now, with how many of
@@ -45,14 +46,16 @@ mod tests;
 
 #[cfg(verus_only)]
 use proofs::{
-    lemma_after_refl, lemma_after_trans, lemma_collected, lemma_count_full, lemma_count_grown,
-    lemma_highest, lemma_none, lemma_within_order,
+    lemma_after_refl, lemma_after_trans, lemma_cleared, lemma_collected, lemma_count_full,
+    lemma_count_grown, lemma_highest, lemma_none, lemma_within_order,
 };
 use protocol::EventProtocol;
 #[cfg(verus_only)]
 use protocol::within;
 #[cfg(verus_only)]
-use spec::{ALL, after, collected, count, place, quiet, standing, vectors};
+use spec::{
+    ALL, after, collected, count, place, quiet, standing, storable, vectors, with_set, with_stored,
+};
 
 verus! {
 
@@ -166,13 +169,24 @@ impl EventWord {
     }
 
     /// Sets the bits of `bits`, the place of event `e`, which joins the words' events, as one write
-    /// of the VP port's that `clock` counts.
-    fn set(&self, bits: u64, Ghost(e): Ghost<Event>, Tracked(clock): Tracked<&ClockInvariant>)
+    /// of the VP port's that `clock` counts and `mark` follows.
+    fn set(
+        &self,
+        bits: u64,
+        Ghost(e): Ghost<Event>,
+        Tracked(clock): Tracked<&ClockInvariant>,
+        Tracked(mark): Tracked<&mut EventProtocol::mark>,
+    )
         requires
             clock.constant() == self.instance_id(),
             clock.namespace() == CLOCK,
+            e.source is Vmm,
             e.vector < 256,
             place(e.vector) == (self.index() as int, bits),
+            old(mark).instance_id() == self.instance_id(),
+        ensures
+            final(mark).instance_id() == self.instance_id(),
+            final(mark).value() == with_set(old(mark).value(), self.index() as int, bits, e),
     {
         proof {
             use_type_invariant(self);
@@ -190,6 +204,7 @@ impl EventWord {
                         g,
                         &mut time,
                         &mut now,
+                        &mut *mark,
                     );
                     g = word;
                     ticks = (time, now, latest);
@@ -210,6 +225,7 @@ impl EventWord {
         requires
             clock.constant() == self.instance_id(),
             clock.namespace() == CLOCK,
+            e.source is Vmm,
             e.vector < 256,
             place(e.vector) == (self.index() as int, bits),
             seal.instance_id() == self.instance_id(),
@@ -238,6 +254,75 @@ impl EventWord {
                 });
             }
         );
+    }
+
+    /// Makes the sealed word hold `v`, as one write of the VP port's that `clock` counts and `mark`
+    /// follows: the events with places in the word leave, and the VMM's with `v`'s places join.
+    fn store(
+        &self,
+        v: u64,
+        Tracked(clock): Tracked<&ClockInvariant>,
+        Tracked(mark): Tracked<&mut EventProtocol::mark>,
+        Tracked(seal): Tracked<&EventProtocol::sealed>,
+    )
+        requires
+            clock.constant() == self.instance_id(),
+            clock.namespace() == CLOCK,
+            storable(self.index() as int, v),
+            old(mark).instance_id() == self.instance_id(),
+            seal.instance_id() == self.instance_id(),
+            seal.value(),
+        ensures
+            final(mark).instance_id() == self.instance_id(),
+            final(mark).value() == with_stored(old(mark).value(), self.index() as int, v),
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        let tracked credit = create_open_invariant_credit();
+        atomic_with_ghost!(
+            &self.value => store(v);
+            ghost g => {
+                open_atomic_invariant_in_proof!(credit => clock => ticks => {
+                    let tracked (mut time, mut now, _) = ticks;
+                    let tracked (Tracked(word), Tracked(latest)) = self.instance.borrow().store(
+                        self.index@,
+                        v,
+                        g,
+                        &mut time,
+                        &mut now,
+                        &mut *mark,
+                        seal,
+                    );
+                    g = word;
+                    ticks = (time, now, latest);
+                });
+            }
+        );
+    }
+
+    /// The sealed word, which holds what the VP port's `mark` says.
+    fn held(
+        &self,
+        Tracked(mark): Tracked<&EventProtocol::mark>,
+        Tracked(seal): Tracked<&EventProtocol::sealed>,
+    ) -> (v: u64)
+        requires
+            mark.instance_id() == self.instance_id(),
+            seal.instance_id() == self.instance_id(),
+            seal.value(),
+        ensures
+            v == mark.value().words[self.index() as int],
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        atomic_with_ghost!(
+            &self.value => load();
+            ghost g => {
+                self.instance.borrow().marked_word(self.index@, &g, mark, seal);
+            }
+        )
     }
 
     /// Clears the bits of `bits`, as one write of a dispatch's that `clock` counts: every event
@@ -393,10 +478,11 @@ impl EventWords {
         &&& self.clock@.namespace() == CLOCK
     }
 
-    /// The words of no event, with their seal.
-    pub(crate) fn new() -> (r: (Self, Tracked<EventProtocol::sealed>))
+    /// The words of no event, with the VP port's mark of them, and their seal.
+    pub(crate) fn new() -> (r: (Self, Tracked<EventProtocol::mark>, Tracked<EventProtocol::sealed>))
         ensures
             r.1@.instance_id() == r.0.instance_id(),
+            r.2@.instance_id() == r.0.instance_id(),
     {
         let tracked (
             Tracked(instance),
@@ -404,6 +490,7 @@ impl EventWords {
             Tracked(time),
             Tracked(now),
             Tracked(history),
+            Tracked(mark),
             Tracked(seal),
         ) = EventProtocol::Instance::initialize();
         proof {
@@ -438,7 +525,7 @@ impl EventWords {
             }
         }
         let words = EventWords { words, clock: Tracked(clock), instance: Tracked(instance) };
-        (words, Tracked(seal))
+        (words, Tracked(mark), Tracked(seal))
     }
 
     /// The words' protocol instance.
@@ -446,27 +533,42 @@ impl EventWords {
         self.instance@.id()
     }
 
-    /// Sets the bits of `bits` in word `i`, the place of an event's vector, as one write of the VP
-    /// port's: the VMM's event with that vector joins the words' events, as in v0 a stage A child's
-    /// events come from its VMM alone.
-    pub fn set(&self, i: usize, bits: u64)
+    /// Sets the bits of `bits` in word `i`, the place of vector `v`, as one write of the VP port's,
+    /// which `mark` follows: the VMM's event with that vector joins the words' events, as in v0 a
+    /// stage A child's events come from its VMM alone.
+    pub fn set(
+        &self,
+        i: usize,
+        bits: u64,
+        Ghost(v): Ghost<nat>,
+        Tracked(mark): Tracked<&mut EventProtocol::mark>,
+    )
         requires
             i < WORDS,
-            exists|v: nat| v < 256 && #[trigger] place(v) == (i as int, bits),
+            v < 256,
+            place(v) == (i as int, bits),
+            old(mark).instance_id() == self.instance_id(),
+        ensures
+            final(mark).instance_id() == self.instance_id(),
+            final(mark).value() == with_set(
+                old(mark).value(),
+                i as int,
+                bits,
+                Event { source: IrqSource::Vmm, vector: v },
+            ),
     {
         proof {
             use_type_invariant(self);
         }
-        let ghost v = choose|v: nat| v < 256 && #[trigger] place(v) == (i as int, bits);
         self.words[i].set(
             bits,
             Ghost(Event { source: IrqSource::Vmm, vector: v }),
             Tracked(self.clock.borrow()),
+            Tracked(mark),
         );
     }
 
-    /// As `set`, for vector `v`, but a dispatch's write, for which the words' seal, `seal`, isn't
-    /// set.
+    /// As `set`, but a dispatch's write, for which the words' seal, `seal`, isn't set.
     pub fn give(
         &self,
         i: usize,
@@ -506,36 +608,35 @@ impl EventWords {
         self.words[i].unset(bits, Tracked(self.clock.borrow()), Tracked(seal));
     }
 
-    /// Clears every word, one write each, for which the words' seal, `seal`, isn't set.
-    pub fn clear(&self, Tracked(seal): Tracked<&EventProtocol::sealed>)
+    /// Seals the words with `seal`, and marks them with the VP port's `mark` as they are now: until
+    /// the seal's holder unseals them, only the port writes them, and the mark follows its writes.
+    /// It reads and writes no word.
+    pub fn look(
+        &self,
+        Tracked(mark): Tracked<&mut EventProtocol::mark>,
+        Tracked(seal): Tracked<&mut EventProtocol::sealed>,
+    )
         requires
-            seal.instance_id() == self.instance_id(),
-            !seal.value(),
-    {
-        let mut i: usize = 0;
-        while i < WORDS
-            invariant
-                i <= WORDS,
-                seal.instance_id() == self.instance_id(),
-                !seal.value(),
-            decreases WORDS - i,
-        {
-            self.unset(i, u64::MAX, Tracked(seal));
-            i += 1;
-        }
-    }
-
-    /// Seals the words with `seal`: no dispatch writes them until its holder unseals them.
-    pub fn seal(&self, Tracked(seal): Tracked<&mut EventProtocol::sealed>)
-        requires
+            old(mark).instance_id() == self.instance_id(),
             old(seal).instance_id() == self.instance_id(),
         ensures
+            final(mark).instance_id() == self.instance_id(),
             final(seal).instance_id() == self.instance_id(),
             final(seal).value(),
+            standing(final(mark).value()),
     {
         proof {
             use_type_invariant(self);
-            self.instance.borrow().seal(&mut *seal);
+        }
+        let tracked credit = create_open_invariant_credit();
+        proof {
+            let tracked clock = self.clock.borrow();
+            open_atomic_invariant_in_proof!(credit => clock => ticks => {
+                let tracked (time, now, latest) = ticks;
+                self.instance.borrow().look(&now, &mut *mark, &mut *seal);
+                ticks = (time, now, latest);
+            });
+            self.instance.borrow().marked_stands(&*mark, &*seal);
         }
     }
 
@@ -551,6 +652,79 @@ impl EventWords {
             use_type_invariant(self);
             self.instance.borrow().unseal(&mut *seal);
         }
+    }
+
+    /// Makes the sealed words hold no event, one write of the VP port's each, which `mark` follows.
+    pub fn clear(
+        &self,
+        Tracked(mark): Tracked<&mut EventProtocol::mark>,
+        Tracked(seal): Tracked<&EventProtocol::sealed>,
+    )
+        requires
+            old(mark).instance_id() == self.instance_id(),
+            seal.instance_id() == self.instance_id(),
+            seal.value(),
+        ensures
+            final(mark).instance_id() == self.instance_id(),
+            final(mark).value().events == Set::<Event>::empty(),
+    {
+        proof {
+            use_type_invariant(self);
+            self.instance.borrow().marked_stands(&*mark, seal);
+        }
+        let mut i: usize = 0;
+        while i < WORDS
+            invariant
+                i <= WORDS,
+                self.wf(),
+                mark.instance_id() == self.instance_id(),
+                seal.instance_id() == self.instance_id(),
+                seal.value(),
+                forall|e: Event| #[trigger]
+                    mark.value().events.contains(e) ==> i <= place(e.vector).0 < WORDS,
+            decreases WORDS - i,
+        {
+            proof {
+                assert(0u64 & 4 == 0) by (bit_vector);
+                lemma_cleared(mark.value(), i as int);
+            }
+            self.words[i].store(0, Tracked(self.clock.borrow()), Tracked(mark), Tracked(seal));
+            i += 1;
+        }
+        proof {
+            assert(mark.value().events =~= Set::<Event>::empty());
+        }
+    }
+
+    /// What the sealed words hold, which the VP port's `mark` says too: the port knows the events
+    /// that they stand for.
+    pub fn held(
+        &self,
+        Tracked(mark): Tracked<&EventProtocol::mark>,
+        Tracked(seal): Tracked<&EventProtocol::sealed>,
+    ) -> (words: [u64; WORDS])
+        requires
+            mark.instance_id() == self.instance_id(),
+            seal.instance_id() == self.instance_id(),
+            seal.value(),
+        ensures
+            words@ == mark.value().words,
+            standing(mark.value()),
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        let v0 = self.words[0].held(Tracked(mark), Tracked(seal));
+        let v1 = self.words[1].held(Tracked(mark), Tracked(seal));
+        let v2 = self.words[2].held(Tracked(mark), Tracked(seal));
+        let v3 = self.words[3].held(Tracked(mark), Tracked(seal));
+        let v4 = self.words[4].held(Tracked(mark), Tracked(seal));
+        let words = [v0, v1, v2, v3, v4];
+        proof {
+            self.instance.borrow().marked_stands(mark, seal);
+            assert(words@ =~= mark.value().words);
+        }
+        words
     }
 
     /// Reads every word once, in order, after the history's entry `prev`, if any: the values that
