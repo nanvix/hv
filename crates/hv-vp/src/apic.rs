@@ -1,17 +1,17 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! A stage B VP's APIC side (docs/architecture/vlapic.md): its vLAPIC, its pending NMI, its
-//! latched INIT and SIPI, and its activity. CreateVp puts it in the VP's record, which only the
-//! port's calls reach in setup, through the record's claim (`record::Record::side`), and
-//! FinalizePartition moves it into the VP's slot of the directory, behind the slot's lock
-//! (`directory::slot::Slot::local`), before it parks the record, so that every CPU that delivers
-//! to the VP reaches it: the VP's own dispatches, the IPIs of its partition's other VPs, and its
-//! VMM's interrupts. So a VMM's interrupt for a stage B VP belongs in the record's side before
-//! FinalizePartition, under the port's claim, and in the lock's after it (`Slot::deliver`). The lock
-//! holds none for an empty slot, a stage A VP, or a VP whose partition is in setup, and DeleteVp
-//! takes the side away, so that a sender that comes later finds no VP. The directory never frees
-//! a slot, so the lock outlives every sender that reaches it.
+//! A stage B VP's APIC side (docs/architecture/vlapic.md): its vLAPIC, its timer's count, its
+//! pending NMI, its latched INIT and SIPI, and its activity. CreateVp puts it in the VP's record,
+//! which only the port's calls reach in setup, through the record's claim (`record::Record::side`),
+//! and FinalizePartition moves it into the VP's slot of the directory, behind the slot's lock
+//! (`directory::slot::Slot::local`), before it parks the record, so that every CPU that delivers to
+//! the VP reaches it: the VP's own dispatches, the IPIs of its partition's other VPs, and its VMM's
+//! interrupts. So a VMM's interrupt for a stage B VP belongs in the record's side before
+//! FinalizePartition, under the port's claim, and in the lock's after it (`Slot::deliver`). The
+//! lock holds none for an empty slot, a stage A VP, or a VP whose partition is in setup, and
+//! DeleteVp takes the side away, so that a sender that comes later finds no VP. The directory never
+//! frees a slot, so the lock outlives every sender that reaches it.
 //!
 //! The lock's rules, which DispatchVp and the kicks rely on:
 //! - No CPU takes it in NMI context, since a kick's NMI can land on a CPU that holds it.
