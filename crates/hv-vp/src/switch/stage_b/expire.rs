@@ -49,8 +49,8 @@ proof fn lemma_written_pic(events: Set<Event>, p: Event, a: Apic, v: VpRef)
 }
 
 /// hv-spec's `exit::expired` of the model of a stage B VP with APIC side `start`, as the expiry of
-/// its timer at `now` takes the side to `after` (`expires`), is the model with `after`:
-/// the expiry writes the vLAPIC's registers and the deadline over the side's, at the side's
+/// its timer at `now` takes the side to `after` (`expires`), is the model with `after`: the expiry
+/// writes the vLAPIC's registers, the deadline and the count over the side's, at the side's
 /// IA32_APIC_BASE, and pends the IRR's new vectors from the VP itself, with the PIC's event apart.
 proof fn lemma_expired_b<B: ControlBlock>(
     x: Vp,
@@ -90,8 +90,8 @@ proof fn lemma_expired_b<B: ControlBlock>(
 }
 
 /// Where a stage B VP's hold found its APIC side `start` with the timer due at `now`, and the
-/// expiry left the side `after` (`expires`), hv-spec's `Step::Expire` of VP `v`
-/// with `after`'s vLAPIC and deadline takes any state `s` whose VP `v` the model holds with `start`
+/// expiry left the side `after` (`expires`), hv-spec's `Step::Expire` of VP `v` with `after`'s
+/// vLAPIC, deadline and count takes any state `s` whose VP `v` the model holds with `start`
 /// (`models`) to the state whose VP the model holds with `after`: hv-spec's `exit::expired` of the
 /// first.
 pub proof fn lemma_expire_b<B: ControlBlock>(

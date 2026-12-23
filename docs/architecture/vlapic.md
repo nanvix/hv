@@ -343,7 +343,8 @@ vector goes ahead of it, and the NMI window for the VP's pending NMI, and keeps 
 hv's own events in stage B. The VMM's interrupt window is for its PIC alone: hv opens it while the vLAPIC accepts the
 PIC's interrupts and no PIC vector waits in the run page, which hv's own window brings in, and its exit returns to the
 VMM even when hv waits for it too, since the PIC goes first. The VMM's NMI window works as in stage A. Before each
-entry, hv checks the timer's deadline against the guest's TSC, and expires the timer when it's due.
+entry, hv checks the timer's deadline against the guest's TSC, or the end of its count against the timer's clock, and
+expires the timer when it's due.
 
 In hv-spec's model, #2050's, a displaced redo is an `Untake` whose source is the PIC exactly when the VP's PIC
 origin is set. hv-vp proves it on the model's side (`lemma_origin_b`, #2665), and hv-spec's `exit::injected` sets
@@ -473,8 +474,8 @@ decides before the switch and rewrites the register page from the VP's record.
   clock of the timer's own, which follows the root's TSC at a fixed rate. So the end of a count is a value of that
   clock: a new TSC offset doesn't move it, and nothing drifts. No VP has the clock yet ([open points](#open-points)).
   Without it, the three registers read 0 and ignore writes.
-- **The end of a count.** The holds that expire a passed deadline expire an ended count too. The vLAPIC takes the timer's
-  vector, once for all the ends since the last interrupt, and a periodic count goes on to its next end. The next
+- **The end of a count.** The holds that expire a passed deadline expire an ended count too. The vLAPIC takes the
+  timer's vector, once for all the ends since the last interrupt, and a periodic count goes on to its next end. The next
   interrupt then comes 0.2 ms later at the earliest, KVM's least period, or 5 ms where hv itself runs under another
   hypervisor. A guest starts a periodic count once, however short its period, so this floor bounds what the count costs
   the root. A new count has none, since it costs the guest a write.
