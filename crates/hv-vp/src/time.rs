@@ -52,6 +52,7 @@ pub fn scaled(tsc: u64, scale: u64) -> (t: u64)
 
 /// The first TSC value at which the clock of scale `scale` (`scaled`) has reached `time`, or `None`
 /// if it doesn't reach it at any 64-bit value.
+#[allow(clippy::manual_div_ceil, reason = "Verus has no specification for u128::div_ceil")]
 pub fn reached_at(time: u128, scale: u64) -> (r: Option<u64>)
     ensures
         r matches Some(first) ==> forall|tsc: u64|
