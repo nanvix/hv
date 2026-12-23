@@ -10,9 +10,10 @@
 #
 # Usage: hv-test.sh azurelinux|hvctl-raise|poweroff|reboot
 #   azurelinux  boot to multi-user.target with no failed unit; all CPUs online; no DMAR and no bad
-#               ACPI checksum; hv-ctl enumerated and bound to hvdrv, with a vector for each CPU,
-#               and unbound and bound again, where the root's ACPI view presents it; the virtio and
-#               e1000e devices working; hv's memory reserved; CPU offline and online
+#               ACPI checksum; hv-ctl enumerated, with PCIe on its bridge and ASPM under Linux's
+#               control, and bound to hvdrv, with a vector for each CPU, and unbound and bound again,
+#               where the root's ACPI view presents it; the virtio and e1000e devices working; hv's
+#               memory reserved; CPU offline and online
 #   hvctl-raise boot as azurelinux does, with hv-ctl presented; then each of its entries' messages,
 #               which hv's test-hvctl build raised, reached the CPU that its vector is aimed at
 #   poweroff    boot, then power off (S5), which ends QEMU
@@ -71,7 +72,8 @@ acpi() {
 
 # Checks hv-ctl where the root's ACPI view presents it, with an SSDT whose OEM table ID is "HV-CTL":
 # Linux enumerates the device, and its configuration space reads, each read through hv's emulation;
-# hvdrv binds it, claims its BAR0, and turns on its memory decoding and bus mastering.
+# Linux controls PCIe on its bridge; hvdrv binds it, claims its BAR0, and turns on its memory decoding
+# and bus mastering.
 hvctl() {
     presented=
     for table in /sys/firmware/acpi/tables/SSDT*; do
@@ -89,6 +91,7 @@ hvctl() {
     bytes=$(dd if="$device/config" bs=256 count=1 status=none | wc -c)
     [ "$bytes" -ge 64 ] || fail "hv-ctl's configuration space reads $bytes bytes"
     pass "hv-ctl is ${device##*/}, whose configuration space reads $bytes bytes"
+    osc
     driver=$(readlink "$device/driver")
     [ "${driver##*/}" = hvdrv ] || fail "hv-ctl's driver is '${driver##*/}', not hvdrv"
     # The Command register: memory space enable (bit 1) and bus master enable (bit 2).
@@ -97,6 +100,20 @@ hvctl() {
     grep -q ' : hvdrv$' /proc/iomem || fail "/proc/iomem has no BAR0 that hvdrv claims"
     pass "hvdrv drives hv-ctl, with BAR0 claimed, memory decoding and bus mastering on"
     aimed
+}
+
+# Checks that Linux controls PCIe on the bridge of hv-ctl, $device, as the bridge's _OSC grants, and
+# ASPM: if the _OSC of any bridge fails or is missing, Linux gives up ASPM on every device, and then
+# refuses each write to its policy. Writing back the policy in force, the one in brackets, changes
+# nothing.
+osc() {
+    bridge=$(readlink -f "$device/../firmware_node")
+    bridge=${bridge##*/}
+    dmesg | grep -q "acpi $bridge: _OSC: OS now controls \[" ||
+        fail "Linux doesn't control PCIe on hv-ctl's bridge, $bridge"
+    policy=$(sed 's/.*\[\(.*\)\].*/\1/' /sys/module/pcie_aspm/parameters/policy)
+    echo "$policy" >/sys/module/pcie_aspm/parameters/policy || fail "Linux has given up ASPM"
+    pass "Linux controls PCIe on hv-ctl's bridge, $bridge, and ASPM, whose policy is $policy"
 }
 
 # Checks that hv-ctl, $device, has an MSI-X vector for each entry, with entry k aimed at CPU k.
