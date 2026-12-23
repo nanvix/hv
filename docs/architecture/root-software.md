@@ -15,7 +15,7 @@ flowchart TB
         SD["systemd: one service per partition"]
         subgraph VMMP["OpenVMM process, one per child"]
             VH["virt_hv backend"]
-            DM["Device models, firmware, x86emu, hv1, user-mode APIC"]
+            DM["Device models, firmware, x86emu, hv1,<br/>and in stage A, the user-mode APIC"]
         end
         TV["hv-testvmm"]
         LIB["libhv"]
@@ -41,7 +41,7 @@ flowchart TB
 | `hvdrv` | An out-of-tree Rust-for-Linux module, licensed Dual MIT/GPL, and the only caller of hv: a VMCALL from root user mode gets #UD. It finds hv through CPUID and exposes `/dev/hv`, which is root-only; each open file manages only the partitions it created ([below](#the-devhv-interface)). It pins child memory and batches map calls; owns the deposit allocator; runs the VP run loop, including signals and rescheduling ([world switch](partitions-and-world-switch.md#the-run-loop)), and, for a stage B partition, a halted VP's sleep until its deadline, on an hrtimer, or a wake ([vLAPIC](vlapic.md#halts-and-wakes)). It loads at boot. Its reference page covers how it's built, packaged, loaded, and how it finds hv ([hvdrv](../hvdrv.md)) |
 | `libhv` | A safe Rust API over `/dev/hv`, for `hvctl`, `hv-testvmm`, and `virt_hv`. Its errors carry `hvdrv`'s error number and, when a hypercall failed, hv's exact status. Only its `/dev/hv` backend needs `hvdrv`: behind the same seam, an in-memory fake of `hvdrv` and hv serves the tests of `libhv` and the tools, so they run without hv |
 | `hvctl` | The management CLI: list, create, start, stop, pause, resume, destroy, console, log, and stats. It keeps one manifest per partition ([hvctl](../hvctl.md)), and systemd runs each partition's VMM as a supervised service ([below](#partitions-as-services)) |
-| OpenVMM with `virt_hv` | One VMM process per child. `virt_hv` implements OpenVMM's virtualization-backend interface over `libhv`, modeled on its KVM and MSHV backends ([OpenVMM on hv](openvmm.md)). The rest of OpenVMM provides device models (including VMBus), UEFI firmware (`mu_msvm`), instruction emulation (`x86emu`), the Hyper-V emulator (`hv1`), and the user-mode APIC |
+| OpenVMM with `virt_hv` | One VMM process per child. `virt_hv` implements OpenVMM's virtualization-backend interface over `libhv`, modeled on its KVM and MSHV backends ([OpenVMM on hv](openvmm.md)). The rest of OpenVMM provides device models (including VMBus), UEFI firmware (`mu_msvm`), instruction emulation (`x86emu`), the Hyper-V emulator (`hv1`), and in stage A, the user-mode APIC |
 | `hv-testvmm` | A tiny VMM for bring-up tests: it runs a flat payload on one VP in 64-bit mode, prints what the payload writes to a debug port, and exits with the status that the payload writes to another, or, when the payload resets its machine, with the status that `hvctl` has OpenVMM exit with on a reset, so that a test payload can stand in for a guest's reboot. The `child-payload` scenario runs one through `hvctl`'s whole lifecycle. Its map stress unmaps guest pages and maps them back while the payload reads and writes them and the VP's thread moves between CPUs, and fails if an access reaches a page after its unmap returned (T4). Its GPA probes answer the payload's reads and writes of addresses above its memory, which must each exit to the VMM, whatever another child maps at those addresses; a read that reaches memory there gets no answer, which the payload reports (T1, T10) |
 
 ## Toolchains and the shared ABI

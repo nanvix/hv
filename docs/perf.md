@@ -299,10 +299,10 @@ medians of the later passes, with the lowest and the highest:
   - With the interface, an IPI takes 0.48 times as long, but a tick costs the root as many hypercalls as before. hv
     completes the EOI there too, but OpenVMM keeps the synthetic timers, and raises their interrupts with a hypercall.
   - Disk and network are as fast in both stages, within the passes' spread.
-- **What may be slower.** The tail of a sleep with the HV#1 interface. With 20 children in each stage, that can be
-  chance (p = 0.25 in a permutation test). If it isn't, the likely cause, by reading, is the synthetic timers again: a
-  halted stage B VP's thread sleeps in hvdrv, and a signal has to end that sleep before OpenVMM can raise the timer's
-  interrupt.
+- **What may be slower.** The tail of a sleep with the HV#1 interface. With 20 children in each stage, that may be
+  chance: a permutation test of the table's medians gives p = 0.04, but one of the means gives 0.21, and one of the
+  ranks 0.25. If it isn't chance, the likely cause, by reading, is the synthetic timers again: a halted stage B VP's
+  thread sleeps in hvdrv, and a signal has to end that sleep before OpenVMM can raise the timer's interrupt.
 - **What it can't say.** What the stages cost on hardware (#2053): here, nesting makes each exit cost far more. In
   either stage, IPIs to a running CPU took 2 ms or more at times, 0.7% of them in stage A and 0.4% in stage B. They came
   in bursts that hit neighbouring children of both stages, so they're the host's noise.
@@ -483,9 +483,10 @@ by the time it arms its timer, as for one that hv reports as passed (above), so 
   metal is deferred to v2 (#2053).
 
 **A child's halts (by design, unmeasured).** hv forces HLT exiting for children on every platform, so that a child's
-VP never halts in its control block. Each HLT ends the dispatch: hv completes it, and the VMM gets `X64_HALT`. The
-VMM then parks the VP until its user-mode APIC has an interrupt that the VP can take, and dispatches it again. So
-each halt of an idle child is a round trip to the VMM, and each wake-up costs the VMM's scan and kick. Under nested
-VMX, HLT exiting was forced anyway, so only bare metal changes. To measure, on an Intel host on bare metal, which is
-deferred to v2 (#2053), with an idle Linux child: the `X64_HALT` messages that its VMM gets per second, and the CPU
-time of the VMM's VP threads.
+VP never halts in its control block. In stage A, each HLT ends the dispatch: hv completes it, and the VMM gets
+`X64_HALT`. The VMM then parks the VP until its user-mode APIC has an interrupt that the VP can take, and dispatches it
+again. So each halt of an idle child is a round trip to the VMM, and each wake-up costs the VMM's scan and kick. In
+stage B, OpenVMM's default, the VMM doesn't see the halt: the VP's thread sleeps in `hvdrv`
+([vLAPIC](architecture/vlapic.md#halts-and-wakes)). Under nested VMX, HLT exiting was forced anyway, so only bare metal
+changes. To measure, on an Intel host on bare metal, which is deferred to v2 (#2053), with an idle Linux child: in stage
+A, the `X64_HALT` messages that its VMM gets per second, and in each stage, the CPU time of the VMM's VP threads.

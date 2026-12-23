@@ -13,9 +13,12 @@ The backend lands in steps, and the sections below describe the design. On the f
 - **Partitions and VPs:** OpenVMM selects the backend, which creates partitions and their VPs, with their CPUID,
   reaches VP state, maps guest memory, runs VPs with their kicks, completes plain port I/O, emulates string port I/O
   and MMIO, and answers MSR exits.
-- **OpenVMM's APIC:** the backend injects the APIC's events through the run page, halts a VP in the VMM until its
-  APIC has an event for it, starts APs with INIT and SIPI, and answers the APIC's registers through MMIO and MSRs.
-  Starting an AP relies on hv to rewrite a VP's register page whenever a call changes the VP's state, and to take
+- **hv's APICs, in stage B,** the default where hv offers it: the backend creates the partition in stage B, sends hv
+  the interrupts of the devices and of the Hyper-V interface, and has hv hold each AP until its SIPI
+  ([below](#interrupts)).
+- **OpenVMM's APIC, in stage A:** the backend injects the APIC's events through the run page, halts a VP in the VMM
+  until its APIC has an event for it, starts APs with INIT and SIPI, and answers the APIC's registers through MMIO and
+  MSRs. Starting an AP relies on hv to rewrite a VP's register page whenever a call changes the VP's state, and to take
   the VP's pending debug exceptions in its register calls, which INIT clears.
 - **The Hyper-V interface,** which OpenVMM gives a child with its `--hv` option: its CPUID leaves and synthetic
   MSRs, the SynIC, the hypercalls that VMBus uses, and the reference TSC page ([below](#the-hyper-v-interface)).
@@ -182,9 +185,10 @@ flowchart TB
     also answers the AMD MSRs that guests read there whatever CPUID offers, as OpenVMM's WHP backend does: they read
     as zero, but HWCR has TscFreqSel set, and writes to them go nowhere, since the registers are the host's, except
     that SYSCFG's and the OS-visible workarounds' raise #GP. LS_CFG isn't among them, so that Linux doesn't take it
-    for its control of speculative store bypass. The user-mode APIC answers `IA32_APIC_BASE` and the x2APIC MSRs,
-    and with `--hv`, the APIC timer's frequency, while `hv1` answers the other synthetic MSRs. Every other forwarded
-    MSR gets #GP, raised through hv's pending-event register, with RIP left on the instruction;
+    for its control of speculative store bypass. In stage A, the user-mode APIC answers `IA32_APIC_BASE` and the
+    x2APIC MSRs, which hv keeps in stage B. With `--hv`, it answers the APIC timer's frequency in either stage, while
+    `hv1` answers the other synthetic MSRs. Every other forwarded MSR gets #GP, raised through hv's pending-event
+    register, with RIP left on the instruction;
   - with `--hv`, hypercalls from the child's kernel (VMCALL, or VMMCALL on AMD's and Hygon's processors) go to
     `hv1`'s hypercall dispatcher once the guest has enabled the hypercall page. As the TLFS has it, and as hv does
     for the calls that it handles itself, one outside protected mode, from user mode, while the page is disabled, or
@@ -308,8 +312,9 @@ hv's APIC does less than OpenVMM's. **If a guest hangs in stage B, try stage A,*
 - **The APIC timer's one-shot and periodic modes.** In stage B, a guest that uses its APIC timer in either mode gets no
   timer interrupts, until hv's APIC has those modes ([#2803](https://github.com/nanvix/hv/issues/2803)): the timer's
   counts read 0 and ignore writes. The timer has only TSC-deadline mode, which CPUID reports to every stage B guest.
-  Linux uses that mode, or the synthetic timers where it has the HV#1 interface, and mu_msvm uses the synthetic timers.
-  Which timer Windows uses isn't known ([Windows children](windows-child.md)).
+  Linux uses that mode, or the synthetic timers where it has the HV#1 interface. Without the interface, it gives the
+  mode up on some older Intel processors ([vLAPIC](vlapic.md#the-contract-with-the-vmm)). mu_msvm uses the synthetic
+  timers. Which timer Windows uses isn't known ([Windows children](windows-child.md)).
 - **Accesses to the xAPIC page other than aligned 4-byte MOVs.** The backend's emulator drops them, with zeros for a
   read, and logs a rate-limited warning ([#2883](https://github.com/nanvix/hv/issues/2883)). mu_msvm, a UEFI guest's
   firmware, makes two such reads in each boot, `AND`s of the spurious-interrupt vector register and of LINT1's LVT
@@ -344,10 +349,10 @@ the fast paths that the child gets, so an hv without one of them still takes it.
 | `APIC_FREQUENCY` | — | The user-mode APIC |
 
 - **The SynIC:** its message and event flags pages, and its synthetic timers in direct mode. Their interrupts go to
-  the VP's user-mode APIC. A VP's queue holds at most 4096 messages for each SINT, so a child that never takes its
-  messages can't grow the VMM's memory without bound; a message to a full queue, to a VP that doesn't exist, or to a
-  SINT past the last is dropped, with a warning. The SynIC's state isn't saved yet, so saving a child with `--hv`
-  fails with an error.
+  the VP's APIC, the VMM's or hv's by the stage. A VP's queue holds at most 4096 messages for each SINT, so a child
+  that never takes its messages can't grow the VMM's memory without bound; a message to a full queue, to a VP that
+  doesn't exist, or to a SINT past the last is dropped, with a warning. The SynIC's state isn't saved yet, so saving a
+  child with `--hv` fails with an error.
 - **Hypercalls:** the two that VMBus uses, `HvPostMessage` and `HvSignalEvent`; others fail with
   `HV_STATUS_INVALID_HYPERCALL_CODE`. Where hv has fast path 1, with fast path 0, hv serves the remote flush's four
   hypercalls itself, and the interface recommends them (leaf 4000_0004h's EAX bits 2 and 11); elsewhere it doesn't,

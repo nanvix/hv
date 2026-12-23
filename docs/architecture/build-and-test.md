@@ -167,7 +167,8 @@ flowchart LR
   `child-linux-concurrent`, which runs three minimal children at once, need VT-x: they run under WHPX on an Intel
   development host, and all but `child-azurelinux` in the KVM lane's image list ([CI](../ci.md#the-kvm-lane)).
   So does `children-4x` (`child-tests`), whose four minimal children each power off on their own while all four run.
-  `child-linux-hv1`, the minimal child with OpenVMM's HV#1 interface (`hyperv-enlightenments`), runs as they do.
+  `child-linux-hv1`, the minimal child with OpenVMM's HV#1 interface (`hyperv-enlightenments`), runs under WHPX too,
+  and in the KVM lane when a dispatch names it.
   Its stage B scenarios (`vlapic-hv`), `child-linux-hv1-stageb` on one VP and `child-linux-smp-hv1-stageb` on two, run
   `child-linux-hv1`'s child with hv keeping its local APICs. They fail at once on an hv that doesn't report stage B,
   which hv reports since S15f (#2638). On the KVM lane's image list, the second, non-blocking, stands for

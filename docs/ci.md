@@ -520,8 +520,8 @@ nothing would test stage A end to end once children run in stage B by default. T
 scenarios new to the lane are.
 
 Since stage B is OpenVMM's default (#2052), a scenario that names no stage runs its child there, and fails if the child
-fell back to stage A. So each minimal child needs only one scenario in stage B on the Intel jobs' image list, whose time
-is short:
+fell back to stage A. So each minimal child needs only one scenario in stage B on the Intel jobs' image list, where time
+is scarce:
 - `child-linux` and `child-linux-smp` stand for `child-linux-stageb` and `child-linux-smp-stageb`;
 - `child-linux-smp-hv1-stageb` stands for `child-linux-hv1`: it checks all that `child-linux-hv1` does, and also takes
   the second CPU offline and back, and looks at both CPUs' APIC modes;
