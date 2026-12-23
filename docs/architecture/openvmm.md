@@ -240,8 +240,9 @@ IOAPIC, the PIC, the PIT, and the RTC, and hv keeps no APIC state for children.
   above its class, which the guest may have raised since the VMM posted it (#2701), so a higher interrupt can go in
   first. An exit with interrupts on, no shadow, and CR8 below the class ends the post, as the guest's EOI, an INIT, or
   a restore does, after which interrupts nest as usual. A posted interrupt keeps an `STI; HLT` from halting the VP if
-  CR8 is below its class (nanvix/openvmm#204), and a VP that holds one can't be saved. hv doesn't yet drop one at the
-  VMM's INIT or restore (#2700).
+  CR8 is below its class (nanvix/openvmm#204).
+- hv says which events it holds for a VP (#2700), and the VMM acts on them (nanvix/openvmm#213): INIT and a restore
+  drop them, a save gives them back to the VMM's APIC, as pending there, and a HLT asks whether one wakes the VP.
 - A debug exception that hv delivers at the VP's next entry, such as the single step over a `HLT`, keeps the `HLT` from
   halting the VP too (nanvix/openvmm#211).
 - A timer that comes due again during the scan, as a timer shorter than a scan does, doesn't keep the VP from

@@ -247,8 +247,13 @@ events that the VMM selects.
   a fixed interrupt back while CR8 is at or above its class, which the guest may have raised since
   the post (#2701). So the VMM forgets the post at an exit with `IF = 1`, no shadow, and CR8 below the
   class (nanvix/openvmm#204), or once the guest's EOI ends it, and at INIT or a restore. A posted
-  interrupt keeps an `STI; HLT` from halting the VP if CR8 is below its class, and a VP that holds
-  one can't be saved. An event that hv holds survives the VMM's INIT and restore (#2700).
+  interrupt keeps an `STI; HLT` from halting the VP if CR8 is below its class.
+- hv says which events it holds, in the held events' registers (§6). The VMM writes zeros to them
+  at INIT and at a restore, so that the VP takes no event from before. A save gives the events back
+  to the APIC: an interrupt is requested there again (ISR to IRR), and an NMI is pending again. The
+  PIC's interrupt has no place in the saved state, so a save fails while hv holds one. At a HLT, the
+  VMM reads the registers, if it gave hv an event since they last read as zero, and dispatches the
+  VP again if it can take one (nanvix/openvmm#213).
 - hv takes the event when the dispatch starts and zeroes the field, making the event pending as
   `AssertInterrupt` would, so the VMM can write the next one once the dispatch returns. hv
   re-checks the event against the live guest state before it injects it, because VM entry fails
@@ -280,7 +285,7 @@ events that the VMM selects.
 - hv completes HLT (it advances RIP and clears STI blocking) and exits with a halt message. The
   VMM marks the VP halted and doesn't dispatch it: `run_vp` stays pending until the APIC has work
   or a timer (APIC or synic) expires, and the wakeup from §4 makes it poll again.
-- The VMM runs the VP on instead if hv delivers an event at its next entry: a posted interrupt
+- The VMM runs the VP on instead if hv delivers an event at its next entry: one that hv holds
   (above), or a debug exception, such as the single step over the HLT (nanvix/openvmm#211).
 - `VpWaker` also signals the parked thread, so the first dispatch after a wakeup returns
   `-EINTR` once. That spurious round trip is the price of reusing `vmm_core`'s waker, as with
@@ -430,7 +435,7 @@ map, each rep's root frame) must be 2 MiB-aligned: a misaligned large page fails
 | Stage B | the APIC base |
 
 In stage A, two registers of hv's own (`HELD_EVENTS0` and `HELD_EVENTS1`, feature bit 1) hold the
-events that hv keeps for the VP. `virt_hv` doesn't use them yet (#2700).
+events that hv keeps for the VP. `virt_hv` uses them for its APIC and for a HLT (§5).
 
 hv-side VP state that has neither a register name nor a state type stays internal (VMCS-only
 fields, the run-owner state). OpenVMM doesn't use `LogRead`, `Stats`, `QueryGpaPages`, or
@@ -633,11 +638,11 @@ source unchanged while it's mapped. OpenVMM's ROMs are device memory, which `vir
 **APIC state transfer.**
 - Stage A: the VMM owns the APIC. `AccessVpState::apic` and `set_apic` save and restore the
   user-mode APIC (`virt::x86::vp::Apic`: the APIC base, the 64 registers, the auto-EOI bits),
-  and the VMM also holds NMI pending, halted, and wait-for-SIPI. hv holds no APIC state. The
-  registers include the timer's current count, from which the timer counts on after a restore
-  (nanvix/openvmm#206). Before a save, the VP takes the INIT, the SIPI, and the NMI that wait in
-  its APIC, and a restored VP 0 asks the PIC for its interrupt, which the state doesn't hold
-  (nanvix/openvmm#209).
+  and the VMM also holds NMI pending, halted, and wait-for-SIPI. hv holds no APIC state, only the
+  events that the VMM gave it, which a save gives back to the APIC (§5). The registers include the
+  timer's current count, from which the timer counts on after a restore (nanvix/openvmm#206).
+  Before a save, the VP takes the INIT, the SIPI, and the NMI that wait in its APIC, and a restored
+  VP 0 asks the PIC for its interrupt, which the state doesn't hold (nanvix/openvmm#209).
 - Stage B: hv owns the APIC. `GetVpState` and `SetVpState` with the `APIC` type (2) transfer the
   xAPIC register page format (64 registers at a 16-byte stride, `vp::ApicRegisters::as_page`),
   which is also the VMX virtual-APIC page layout, plus the NMI-pending state. The APIC base is a
