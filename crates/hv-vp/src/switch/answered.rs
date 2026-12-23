@@ -15,9 +15,10 @@
 //!
 //! These rest on narrower premises, which hv's handlers don't state of the model (`answered_as`,
 //! `child_guest`): that hv's exit is the model's, that the value an RDMSR reads and the WRMSRs that
-//! hv refuses are the model's, that the call that hv decodes is hv-spec's `child_call` of the VP's
-//! registers, that a child's IA32_DEBUGCTL is 0 and that hv owns no CR0.PE. A flush adds that the
-//! steps while hv waits for its targets keep the caller's registers and its flush's reps
+//! hv refuses are the model's, that the call that hv decodes, for an input that it returned from,
+//! is hv-spec's `child_call` of the VP's registers, that a child's IA32_DEBUGCTL is 0 and that hv
+//! owns no CR0.PE. A flush adds that the steps while hv waits for its targets keep its reps, and
+//! that the caller's registers at the wait's end are the record's as the exit left it
 //! (`lemma_flush_regs`).
 
 use vstd::prelude::*;
@@ -27,7 +28,7 @@ use hv_abi_verus::policy::{
     HYPERCALL_PAGE_MSRS, MSR_GUEST_OS_ID, MSR_HYPERCALL, MSR_REFERENCE_TSC,
 };
 use hv_spec::abi::child;
-use hv_spec::exit::flush::child_call;
+use hv_spec::exit::flush::{ChildCall, child_call};
 use hv_spec::exit::time::{time_exit, time_value, tsc_page_write_valid};
 use hv_spec::exit::wrmsr_value;
 use hv_spec::exit::{Exit, ExitInfo as Report, cpuid_result, exit, page_exit, page_write_valid};
@@ -65,20 +66,30 @@ pub open spec fn child_guest<B: ControlBlock>(rec: Record<B>) -> bool {
     &&& rec.block.guest().cr0_owned.mask & 1 == 0
 }
 
-/// The call that hv served with registers `r`, as `exited` says (`child::spec::call_returned`):
-/// the call that it decoded, the input that it read, and the block between the result's writes and
-/// the VMCALL's completion.
-pub open spec fn served_call<B: ControlBlock>(exited: Exited<B>, r: CallRegs) -> (
-    Call,
-    Option<Seq<u8>>,
-    B,
-) {
+/// The status and reps that hv-spec's call `call` returns: a flush's reps with success, or a
+/// failed call's status and reps.
+pub open spec fn call_return(call: ChildCall) -> (nat, nat) {
+    match call {
+        ChildCall::Flush { reps, .. } => (status::SUCCESS.0 as nat, reps),
+        ChildCall::Failed { status: st, reps } => (st, reps),
+    }
+}
+
+/// hv returned from the call that it served with registers `r`, as `exited` says
+/// (`child::spec::call_returned`), for an input from which it decodes hv-spec's call `call`: the
+/// input that hv read is one, though `call_returned` doesn't name it.
+pub open spec fn returned_as<B: ControlBlock>(
+    exited: Exited<B>,
+    r: CallRegs,
+    call: ChildCall,
+) -> bool {
     let (ran, rec, len) = (exited.ran.block, exited.rec.block, exited.info.insn_len);
-    choose|c: Call, input: Option<Seq<u8>>, mid: B|
+    exists|c: Call, input: Option<Seq<u8>>, mid: B|
         #![trigger models(c, child::call(model(r), input)), call_answered(ran, mid, rec, returns(c).0, returns(c).1, len)]
         {
             &&& models(c, child::call(model(r), input))
             &&& call_answered(ran, mid, rec, returns(c).0, returns(c).1, len)
+            &&& child::call(model(r), input) == call
         }
 }
 
@@ -120,10 +131,11 @@ pub open spec fn answered_as<B: ControlBlock>(
                 n != MSR_REFERENCE_TSC as nat || !tsc_page_write_valid(part, value)
             }
         },
-        (HvExit::Hypercall, Exit::FastCall { input }) => served matches Some(r) && child::call(
-            model(r),
-            served_call(exited, r).1,
-        ) == child_call(regs, input),
+        (HvExit::Hypercall, Exit::FastCall { input }) => served matches Some(r) && returned_as(
+            exited,
+            r,
+            child_call(regs, input),
+        ),
         _ => false,
     }
 }
@@ -248,12 +260,13 @@ proof fn lemma_msr_regs<B: ControlBlock>(
     }
 }
 
-/// hv's return from the call that it served with registers `r` (`served_call`), from record
+/// hv's return from the call `call` that it served with registers `r` (`returned_as`), from record
 /// `exited.at()` to `exited.rec`, is hv-spec's `fast_return` of the call's status and reps, for a
 /// report `m` of the VMCALL.
 proof fn lemma_call_regs<B: ControlBlock>(
     exited: Exited<B>,
     r: CallRegs,
+    call: ChildCall,
     m: Report,
     l: LocalView,
     pic: Option<u8>,
@@ -261,14 +274,13 @@ proof fn lemma_call_regs<B: ControlBlock>(
     requires
         exited.info.exit is Hypercall,
         exited.answered(Some(r)),
+        returned_as(exited, r, call),
         m.instruction_length == exited.info.insn_len as nat,
         child_guest(exited.ran),
     ensures
         ({
             let (at, rec) = (exited.at(), exited.rec);
-            let (st, reps) = returns(served_call(exited, r).0);
-            let (st, reps) = (st as nat, reps as nat);
-            &&& models(served_call(exited, r).0, child::call(model(r), served_call(exited, r).1))
+            let (st, reps) = call_return(call);
             &&& held(rec, rec.limits.features) == hv_spec::exit::flush::fast_return(
                 held(at, at.limits.features),
                 st,
@@ -284,10 +296,18 @@ proof fn lemma_call_regs<B: ControlBlock>(
         }),
 {
     let (at, rec, len) = (exited.at(), exited.rec, exited.info.insn_len);
+    let (ran_b, rec_b) = (exited.ran.block, rec.block);
     reveal(Exited::answered);
-    let (c, input, mid) = served_call(exited, r);
+    let (c, input, mid) = choose|c: Call, input: Option<Seq<u8>>, mid: B|
+        #![trigger models(c, child::call(model(r), input)), call_answered(ran_b, mid, rec_b, returns(c).0, returns(c).1, len)]
+        {
+            &&& models(c, child::call(model(r), input))
+            &&& call_answered(ran_b, mid, rec_b, returns(c).0, returns(c).1, len)
+            &&& child::call(model(r), input) == call
+        };
     let (st, reps) = returns(c);
     lemma_fast_return(at, Record { block: mid, ..at }, rec, st, reps, len, m, l, pic);
+    assert(call_return(call) == (st as nat, reps as nat));
 }
 
 /// A VP's run that answered exit `x` itself, as `exited` says (`child::Exited::answered`), with
@@ -423,19 +443,19 @@ proof fn lemma_own_call<B: ControlBlock>(
         }),
 {
     let r = served->Some_0;
-    lemma_call_regs(exited, r, m, l, pic);
-    reveal(child_call);
+    lemma_call_regs(exited, r, child_call(s.vp(s.running(cpu)).regs, input), m, l, pic);
 }
 
 /// A VP's run that answered a child's flush, as `exited` says (`child::Exited::answered`), with
-/// the call registers `served`, where hv-spec's flush runs from `s` to `u` (`flushed::flush_run`)
-/// from the registers that the record holds as the exit left it (`Exited::at`): the record then
-/// holds the registers that `FlushDone` gives, its view's in stage A, and its model's in stage B
-/// with any APIC side `l` and the PIC's vector `pic`, which `flushed::lemma_flushed_a` and
-/// `lemma_flushed_b` take, where the backend reports the flush's end as the call's exit (`n`).
-/// hv's call is the model's (`answered_as`), and the steps between `t` and `w`, while hv waits for
-/// the flush's targets, keep the caller's registers and its flush's reps, which `FlushDone`
-/// returns; a target that runs again meanwhile may leave the flush's targets.
+/// the call registers `served`, where hv-spec's flush runs from `s` to `u` (`flushed::flush_run`),
+/// and the VP's registers at the wait's end (`w`'s) are the ones that the record holds as the exit
+/// left it (`Exited::at`): the record then holds the registers that `FlushDone` gives, its view's
+/// in stage A, and its model's in stage B with the APIC side `l` and the PIC's vector `pic` at the
+/// wait's end, which `flushed::lemma_flushed_a` and `lemma_flushed_b` take, where the backend
+/// reports the flush's end as the call's exit (`n`). hv's call is the model's (`answered_as`), and
+/// the steps between `t` and `w`, while hv waits for the flush's targets, keep the flush's reps,
+/// which `FlushDone` returns. They may change the VP's registers, as a stage B VP's receipts do,
+/// and a target that runs again meanwhile leaves the flush's targets.
 pub proof fn lemma_flush_regs<B: ControlBlock>(
     s: State,
     t: State,
@@ -461,28 +481,25 @@ pub proof fn lemma_flush_regs<B: ControlBlock>(
         answered_as(s, s.running(cpu), Exit::FastCall { input }, exited, served),
         ({
             let v = s.running(cpu);
-            &&& w.vp(v).regs == t.vp(v).regs
-            &&& w.partitions[v.partition].flushes[v.index].reps
+            w.partitions[v.partition].flushes[v.index].reps
                 == t.partitions[v.partition].flushes[v.index].reps
         }),
     ensures
         ({
             let (v, at, rec) = (s.running(cpu), exited.at(), exited.rec);
-            &&& s.vp(v).regs == held(at, at.limits.features) ==> u.vp(v).regs == held(
+            &&& w.vp(v).regs == held(at, at.limits.features) ==> u.vp(v).regs == held(
                 rec,
                 rec.limits.features,
             )
-            &&& s.vp(v).regs == at.view_b(l, pic).regs ==> u.vp(v).regs == rec.view_b(l, pic).regs
+            &&& w.vp(v).regs == at.view_b(l, pic).regs ==> u.vp(v).regs == rec.view_b(l, pic).regs
         }),
 {
     let v = s.running(cpu);
     let r = served->Some_0;
     lemma_flush_events(s, t, steps, w, u, cpu, input, m, n);
-    lemma_call_regs(exited, r, n, l, pic);
-    let c = served_call(exited, r).0;
-    assert(c is Flush);
-    assert(t.vp(v) == s.vp(v));
-    assert(returns(c).0 == status::SUCCESS.0);
+    let call = child_call(s.vp(v).regs, input);
+    lemma_call_regs(exited, r, call, n, l, pic);
+    assert(t.partitions[v.partition].flushes[v.index].reps == call->Flush_reps);
 }
 
 } // verus!

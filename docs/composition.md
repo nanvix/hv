@@ -436,7 +436,8 @@ that stays unproven; see each path's "Nothing checks".
   #2232). For the steps of their own, `switch::answered` proves that premise from what `child::run` ensures, under
   narrower premises that it names: that hv's exit, the value that an RDMSR reads, the WRMSRs that hv refuses and the
   call that hv decodes are the model's (`answered_as`), that a child's IA32_DEBUGCTL is 0 and hv owns no CR0.PE
-  (`child_guest`), and that a flush's wait keeps the caller's registers (#2774). After a flush, it's also given that the wait ends at `flushed`, which hv states only
+  (`child_guest`), and that a flush's wait keeps its reps and ends with the caller's registers as the exit left the
+  record (#2774). After a flush, it's also given that the wait ends at `flushed`, which hv states only
   as the reads that ended it (below), and, for a stage B VP, that its APIC side and run page hold the events that the
   steps in between left it with, which the flush's own steps keep (`switch::flushed`, below; #2820).
   For a stage B VP, the `Untake` steps of the deliveries
