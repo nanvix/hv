@@ -27,6 +27,7 @@ mod uapi;
 mod cpu;
 
 mod bytes;
+mod cores;
 mod deposits;
 mod device;
 mod discovery;
@@ -39,6 +40,7 @@ mod partition;
 mod passthrough;
 mod retry;
 mod run;
+mod smt;
 mod state;
 mod vp;
 
