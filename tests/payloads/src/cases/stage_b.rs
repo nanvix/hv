@@ -28,7 +28,8 @@
 //!   AssertInterrupt's, 0303h's, and a new TSC offset's, and for another VP's remote TLB flush
 //!   (`kicks`);
 //! - a VP that runs on another CPU, or halted there, takes another VP's INIT at its next dispatch,
-//!   and the SIPI then starts it there (`init`);
+//!   and the SIPI then starts it there; and an INIT and a SIPI that wait for a VP's next dispatch
+//!   come back once a VMM saved and restored the VP (`init`);
 //! - the root's own NMI, SIPI, and INIT reach the root on a CPU that runs a VP (`root`), and so do its
 //!   interrupts, its NMI, and its INIT while another VP kicks that VP without end (`storm`).
 //!

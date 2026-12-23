@@ -12,9 +12,12 @@ pub const APIC: Features = Features(1 << 0);
 
 pub const HELD_EVENTS: Features = Features(1 << 1);
 
+pub const LATCHED_INIT_SIPI: Features = Features(1 << 3);
+
 } // verus!
 
 const _: () = {
     assert!(APIC.0 == Features::APIC.0);
     assert!(HELD_EVENTS.0 == Features::HELD_EVENTS.0);
+    assert!(LATCHED_INIT_SIPI.0 == Features::LATCHED_INIT_SIPI.0);
 };
