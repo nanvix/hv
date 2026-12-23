@@ -225,7 +225,9 @@ pub open spec fn page_op(
 /// outcome `o` (`child::vlapic_access`): a read completes with its value in EDX:EAX, or, for a MOV
 /// from CR8 or a load from the xAPIC page, in general register `gpr`; a write completes; and a
 /// fault, a slot that holds no APIC side, and an access to the xAPIC page that the vLAPIC doesn't
-/// claim, leave `g` as it was.
+/// claim, leave `g` as it was. It's opaque, so that `handle_exit`, which needs only that the VP's
+/// controls stay, doesn't unfold it.
+#[verifier::opaque]
 pub open spec fn vlapic_access(g: Guest, access: Access, o: Outcome, gpr: u8, len: u8) -> Guest {
     match o {
         Outcome::Read(value) => if access is Cr8Read || access is PageRead {
@@ -294,6 +296,21 @@ pub open spec fn msr_answered<B: ControlBlock>(
     len: u8,
 ) -> bool {
     &&& mid.guest() == with_edx_eax(before.guest(), v)
+    &&& after.guest() == completed(mid.guest(), len)
+}
+
+/// Block `after` is `before` once hv answered the CPUID, `len` bytes long, that the VP exited on
+/// with results `r` in EAX, EBX, ECX, and EDX (`with_cpuid`), which left it as `mid`, and then
+/// completed the instruction (`root::spec::completed`). `mid` lets the proofs over the VP's record
+/// name the record between the two steps (`switch::cpuid::lemma_cpuid_return`).
+pub open spec fn cpuid_answered<B: ControlBlock>(
+    before: B,
+    mid: B,
+    after: B,
+    r: (nat, nat, nat, nat),
+    len: u8,
+) -> bool {
+    &&& mid.guest() == with_cpuid(before.guest(), r)
     &&& after.guest() == completed(mid.guest(), len)
 }
 

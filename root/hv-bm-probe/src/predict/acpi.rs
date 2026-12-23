@@ -24,7 +24,7 @@ use hv_acpi::sleep::controls;
 use hv_acpi::xsdt::Xsdt;
 use hv_boot::linux::NoRoot;
 use hv_smp::topology::{MAX_CPUS, More};
-use hv_smp::tsc::{self, Uncalibrated};
+use hv_smp::tsc::{self, Reported, Uncalibrated};
 
 use super::{Cpus, Prediction, STOPPED, cpus_of};
 use crate::Ctx;
@@ -155,7 +155,8 @@ fn processors(cpus: &Cpus, roots: Option<&[u32]>) -> Prediction {
 /// `survey-tsc`: CPUID gives the TSC's frequency, or hv measures it against the PM timer or the
 /// HPET, whose registers must be where `Hpet::registers` takes them. Only hv's boot shows whether a
 /// timer counts, and only hvloader's record whether the entry identity map holds the HPET's
-/// registers, so a measurement is `unknown`.
+/// registers, so a measurement is `unknown`, unless CPUID gives a nominal frequency, which hv takes
+/// where no measurement agrees with it.
 fn calibration(ctx: &Ctx, tables: &Tables) -> Result<Prediction> {
     let leaf = |leaf: u32| {
         (ctx.cpu.cpuid(0, leaf, 0))
@@ -165,25 +166,42 @@ fn calibration(ctx: &Ctx, tables: &Tables) -> Result<Prediction> {
     let max = leaf(0)?[0];
     let up_to = |n: u32| if max >= n { leaf(n) } else { Ok([0; 4]) };
     let ([denominator, numerator, crystal_hz, _], base) = (up_to(0x15)?, up_to(0x16)?);
-    if let Some(hz) = tsc::from_cpuid(denominator, numerator, crystal_hz, base[0]) {
-        return Ok(Prediction::pass(
-            IDS[3],
-            format!("CPUID gives the TSC's frequency, {hz} Hz"),
-        ));
-    }
-    if let Some(timer) = tables.fadt.as_ref().and_then(|fadt| fadt.pm_timer()) {
+    let nominal = match tsc::from_cpuid(denominator, numerator, crystal_hz, base[0]) {
+        Reported::Exact(hz) => {
+            return Ok(Prediction::pass(
+                IDS[3],
+                format!("CPUID gives the TSC's frequency, {hz} Hz"),
+            ));
+        }
+        Reported::Nominal(hz) => Some(hz),
+        Reported::Nothing => None,
+    };
+    let pm_timer = tables.fadt.as_ref().and_then(|fadt| fadt.pm_timer());
+    let hpet = tables.hpet.as_ref().and_then(Hpet::registers);
+    let measured = if let Some(timer) = pm_timer {
         let port = timer.port;
-        let measured = format!("hv measures the TSC against the PM timer at port {port:#x}");
-        return Ok(Prediction::unknown(IDS[3], measured));
-    }
-    if let Some(registers) = tables.hpet.as_ref().and_then(Hpet::registers) {
-        let hpet = format!(
+        format!("hv measures the TSC against the PM timer at port {port:#x}")
+    } else if let Some(registers) = hpet {
+        format!(
             "hv measures the TSC against the HPET at {registers:#x}, if the entry identity map \
              holds its registers"
-        );
-        return Ok(Prediction::unknown(IDS[3], hpet));
-    }
-    Ok(Prediction::refuse(IDS[3], Uncalibrated.to_string()))
+        )
+    } else {
+        return Ok(match nominal {
+            Some(hz) => Prediction::pass(
+                IDS[3],
+                format!("hv takes CPUID's base frequency for the TSC's, {hz} Hz"),
+            ),
+            None => Prediction::refuse(IDS[3], Uncalibrated.to_string()),
+        });
+    };
+    Ok(match nominal {
+        Some(hz) => Prediction::pass(
+            IDS[3],
+            format!("{measured}, or else takes CPUID's base frequency, {hz} Hz"),
+        ),
+        None => Prediction::unknown(IDS[3], measured),
+    })
 }
 
 /// `acpi-sleep`: hv can police every sleep register that the FADT names.

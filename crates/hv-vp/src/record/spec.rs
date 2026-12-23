@@ -336,7 +336,10 @@ pub open spec fn checkable<B: ControlBlock>(rec: Record<B>, caps: Caps) -> bool 
     ready(rec.block, caps)
 }
 
-/// The control block of a checkable record: `settled`, with no injection planned.
+/// The control block of a checkable record: `settled`, with no injection planned. It's opaque, so
+/// that a child's run, which keeps a ready block ready through every exit, doesn't unfold it: the
+/// lemmas that keep it do.
+#[verifier::opaque]
 pub open spec fn ready<B: ControlBlock>(block: B, caps: Caps) -> bool {
     &&& settled(block, caps)
     &&& block.guest().injection is None

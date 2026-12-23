@@ -351,8 +351,9 @@ pub fn build(table: &FrameTable, regions: &[MapRegion], hiding: Hiding) -> Optio
             return None;
         }
     };
-    // The MTRRs' masks span MAXPHYADDR, but an EPT entry may hold only the address bits that
-    // TME-MK's key IDs leave (`phys_width`, as VMX discovery reports it): the others are reserved.
+    // The MTRRs' masks span MAXPHYADDR, but the EPT maps only addresses of the bits that TME-MK's
+    // key IDs leave (`phys_width`, as VMX discovery reports it): with one of the others set, an
+    // address names the same frame under another key, hv's frames included.
     let maxphyaddr = u64::from(raw.cpuid_80000008_eax & 0xff);
     let width = vmx.offer().phys_width;
     let caps = Caps {

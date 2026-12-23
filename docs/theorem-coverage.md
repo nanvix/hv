@@ -1272,7 +1272,12 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     mode, before it completes the VMCALL (`child::spec::call_answered`, which `child::fast::returned_from` gives) is
     `fast_return` of the call's status and reps (`lemma_fast_return`). That these are `child_call`'s of the view's
     registers and XMMs, which the call path decodes from the block and the host (`call::spec::model`), and that the
-    registers at `FlushDone` are the call's, is not yet proven, nor is CPUID's answer tied to `cpuid_return` (#2774).
+    registers at `FlushDone` are the call's, is not yet proven (#2774). `switch::cpuid` ties hv's CPUID answer to
+    `cpuid_return`: results that it writes to EAX to EDX before it completes the instruction
+    (`child::spec::cpuid_answered`, which `child::cpuid_exit` gives) are `cpuid_return` of those results
+    (`lemma_cpuid_return`), and hv's results are `cpuid_result` of a VP with the record's CPUID table and the
+    registers that `abi::cpuid::dynamic` reads (`lemma_child_cpuid`), which the delivery to redo and the vLAPIC's
+    registers leave alone (`lemma_dynamic_kept`).
   - So DispatchVp's run and its exit are the model's step (#2231), world-switch, given four premises, for every
     return of the run (`child::run`), a stage A VP's after an entry that ran nothing included (#2783), on T5's links
     in the glue. Each return states the record that it leaves, and a lemma of `switch` proves that record the VP as
