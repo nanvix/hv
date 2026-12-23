@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 use hv_partition::ports::interrupt::{Kind, Request as PortRequest};
-use hv_spec::abi::apic::{apic_of, base, deadline, vlapic_events, written_regs};
+use hv_spec::abi::apic::{apic_of, base, count, deadline, vlapic_events, written_regs};
 use hv_spec::env::received;
 use hv_spec::exit::NMI_VECTOR;
 use hv_spec::hypercall::InterruptKind;
@@ -35,6 +35,7 @@ impl Visit {
         self.entries.0.value() matches Some(b) && {
             &&& apic_of(x) == b.apic
             &&& base(x.regs) == b.base && deadline(x.regs) == b.deadline
+            &&& count(x.regs) == b.count
             &&& vlapic_events(x.events) == b.events
             &&& x.activity == b.activity || (x.activity is Shutdown && !(b.activity is Halted))
         }
@@ -87,7 +88,7 @@ impl Visit {
             &&& pic_alone(y.events, pic)
             &&& y == Vp {
                 regs: if t.1 is Fixed {
-                    written_regs(x.regs, a.apic, a.base, a.deadline)
+                    written_regs(x.regs, a.apic, a.base, a.deadline, a.count)
                 } else {
                     x.regs
                 },

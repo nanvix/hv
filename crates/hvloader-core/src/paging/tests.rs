@@ -153,6 +153,14 @@ fn keeps_the_type_that_the_mtrrs_give_a_framebuffer_past_the_memory() {
         (513 * GIB - 1, 2),
     ];
     check_pages(&tables, &cases);
+    // The map reaches a framebuffer past everything else too.
+    let framebuffer = 256 * GIB..256 * GIB + 8 * MIB;
+    let identity = Identity::new([(Kind::Ram, 0..16 * GIB)], framebuffer, true).unwrap();
+    assert_eq!(identity.end(), 256 * GIB + 8 * MIB);
+    check_pages(
+        &build(&identity, &[]),
+        &[(256 * GIB - 1, 2), (256 * GIB, 1)],
+    );
 }
 
 #[test]

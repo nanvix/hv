@@ -11,7 +11,7 @@ use hv_hwspec::lapic::access::Apic;
 use hv_hwspec::lapic::local::error_allows;
 use hv_hwspec::lapic::{receive_fixed, software_enabled};
 
-use crate::abi::apic::{apic_of, base, deadline, enabled, vlapic_names, written_regs};
+use crate::abi::apic::{apic_of, base, count, deadline, enabled, vlapic_names, written_regs};
 use crate::exit::{NMI_VECTOR, init_event, is_signal, is_sipi, sipi_event, written_events};
 use crate::invariant::{inv, inv_tlbs};
 use crate::prim::*;
@@ -178,7 +178,7 @@ pub open spec fn received(x: Vp, v: VpRef, e: Event, receipt: Receipt) -> Vp {
                 x.events
             };
             Vp {
-                regs: written_regs(x.regs, apic, base(x.regs), deadline(x.regs)),
+                regs: written_regs(x.regs, apic, base(x.regs), deadline(x.regs), count(x.regs)),
                 events: written_events(arrived, apic, v),
                 ..x
             }

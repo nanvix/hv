@@ -18,8 +18,10 @@ fn side(activity: Activity, init: bool, sipi: Option<u8>) -> Local {
 #[test]
 fn init_resets_the_vlapic_but_its_base_and_id_and_leaves_the_vp_waiting_for_a_sipi() {
     let mut l = side(Activity::Active, true, None);
+    l.start_count();
     assert_eq!(l.apply_latches(), (true, None));
     assert_eq!((l.init, l.sipi, l.nmi), (false, None, false));
+    assert_eq!(l.counts(), [0, 0], "the timer stops");
     assert_eq!(l.activity, Activity::WaitForSipi);
     assert_eq!(
         l.vlapic.apic_base(),
@@ -58,7 +60,9 @@ fn a_sipi_starts_a_vp_that_init_left_or_that_waits_and_is_lost_on_one_that_runs(
 #[test]
 fn no_latch_changes_nothing() {
     let mut l = side(Activity::Halted, false, None);
+    l.start_count();
     assert_eq!(l.apply_latches(), (false, None));
     assert_eq!((l.activity, l.nmi), (Activity::Halted, true));
+    assert_eq!(l.counts(), [10, 10]);
     assert_eq!(l.vlapic.pending(), Some(0x51));
 }

@@ -341,6 +341,24 @@ impl Vlapic {
         reserved || invalid || leaves_x2apic || skips_xapic
     }
 
+    /// Whether a WRMSR of `value` to IA32_APIC_BASE while it holds `from`, which doesn't fault,
+    /// changes the mode to or from the disabled state, and so leaves the registers that INIT leaves
+    /// (`set_apic_base`).
+    pub fn base_write_resets(from: u64, value: u64) -> (r: bool)
+        ensures
+            r == (apic_mode(from) != apic_mode(value) && !(apic_mode(from) is XApic && apic_mode(
+                value,
+            ) is X2Apic)),
+    {
+        proof {
+            lemma_apic_mode(from);
+            lemma_apic_mode(value);
+        }
+        let (from_en, from_x2) = (from & EN != 0, from & EXTD != 0);
+        let (to_en, to_x2) = (value & EN != 0, value & EXTD != 0);
+        (from_en != to_en || from_x2 != to_x2) && !(from_en && !from_x2 && to_en && to_x2)
+    }
+
     /// WRMSR of `value` to IA32_APIC_BASE, on a VP whose physical addresses have `maxphyaddr` bits:
     /// `false` if it raises #GP, and then nothing changes. The vLAPIC has an x2APIC, which isn't
     /// locked. A change of mode changes the registers as the SDM says, and the registers that it

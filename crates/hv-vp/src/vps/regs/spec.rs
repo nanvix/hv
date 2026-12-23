@@ -674,10 +674,13 @@ pub closed spec fn refreshed_b<B: ControlBlock>(
     side: LocalView,
 ) -> Vp {
     Vp {
-        regs: written_regs(held(rec, features), side.apic, side.base, side.deadline).insert(
-            reg(name::INITIAL_APIC_ID),
-            side.apic.x2apic_id as int,
-        ),
+        regs: written_regs(
+            held(rec, features),
+            side.apic,
+            side.base,
+            side.deadline,
+            side.count,
+        ).insert(reg(name::INITIAL_APIC_ID), side.apic.x2apic_id as int),
         activity: if rec.block.guest().activity@ is Shutdown {
             Activity::Shutdown
         } else {

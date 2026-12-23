@@ -7,7 +7,7 @@
 use vstd::prelude::*;
 
 use hv_hwspec::lapic::mode::init;
-use hv_hwspec::lapic::timer::deadline_after;
+use hv_hwspec::lapic::timer::{count_power_up, deadline_after};
 use hv_spec::exit::{is_init, is_sipi};
 use hv_spec::state::{Activity, Event};
 
@@ -17,13 +17,15 @@ use crate::apic::history::LocalView;
 verus! {
 
 /// APIC side `v` once its latched INIT, if any, applies: the vLAPIC's registers after INIT
-/// (hv-hwspec's `init`), with the timer's deadline that they leave (`deadline_after`); of the
-/// events, only a latched SIPI, which came after the INIT; and waiting for a SIPI.
+/// (hv-hwspec's `init`), with the timer's deadline that they leave (`deadline_after`) and its count
+/// stopped (`count_power_up`); of the events, only a latched SIPI, which came after the INIT; and
+/// waiting for a SIPI.
 pub open spec fn init_side(v: LocalView) -> LocalView {
     if exists|e: Event| #[trigger] v.events.contains(e) && is_init(e) {
         LocalView {
             apic: init(v.apic),
             deadline: deadline_after(v.apic, init(v.apic), v.deadline),
+            count: count_power_up(),
             events: v.events.filter(|e: Event| is_sipi(e)),
             activity: Activity::WaitForSipi,
             ..v
