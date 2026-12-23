@@ -15,11 +15,11 @@
 //! - VP 0's remote TLB flush, a call that hv serves, ends VP 1's run on the AP INTERRUPTED too, and
 //!   returns to VP 0 only once that run ended.
 //!
-//! The BSP acts only once the AP took the IPI of its call and VP 1 counts, and only if VP 1 still
-//! counts after [`QUIET_US`], with no run of it ended. This control shows, on either vendor, that
-//! the run doesn't end by itself, before hv's notification must end it. A run that doesn't end
-//! within [`AWAY_US`] fails the check, and the BSP then ends it with an IPI of its own. Should that
-//! fail too, VP 1 gives up counting.
+//! The BSP acts only once the AP took the IPI of its call and VP 1 counts, and only if VP 1 then
+//! counts on for [`QUIET_US`], and [`QUIET_COUNT`] times, with no run of it ended. This control
+//! shows, on either vendor, that the run doesn't end by itself, before hv's notification must end
+//! it. A run that doesn't end within [`AWAY_US`] fails the check, and the BSP then ends it with an
+//! IPI of its own. Should that fail too, VP 1 gives up counting.
 
 use core::hint;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -48,9 +48,12 @@ pub(super) static ABORT: AtomicBool = AtomicBool::new(false);
 /// then makes hv notify the AP, which must bring one.
 static WATCHED: AtomicBool = AtomicBool::new(false);
 static ENDED: AtomicU64 = AtomicU64::new(0);
-/// How long, in microseconds, VP 1 must count on in one run before the BSP makes hv notify the AP:
-/// far longer than a notification takes to end the run.
+/// How long, in microseconds, and how many times VP 1 must count on in one run before the BSP makes
+/// hv notify the AP: far longer than a notification takes to end the run. The count takes VP 1
+/// about a millisecond of its own time, so a host that deschedules the AP's vCPU meanwhile only
+/// makes the BSP wait longer.
 const QUIET_US: u64 = 10_000;
+const QUIET_COUNT: u32 = 100_000;
 /// How long, in microseconds, the AP may take to take the call and its IPI, VP 1 to count, and
 /// hv's notification to end VP 1's run: long enough for a nested host that deschedules the AP's
 /// vCPU a while, and spent only when a check fails.
@@ -167,9 +170,9 @@ pub(super) fn away(
         return None;
     }
     on_ap(child, index, id, || {
-        counts() && {
+        counts(0, 1) && {
             WATCHED.store(true, Ordering::Release);
-            time::delay(QUIET_US).is_ok() && counts() && !interrupted() && notify()
+            counts(QUIET_US, QUIET_COUNT) && !interrupted() && notify()
         }
     })
 }
@@ -266,10 +269,11 @@ pub(super) fn interrupted() -> bool {
     ENDED.load(Ordering::Acquire) > 0
 }
 
-/// Whether VP 1 counts on the AP within [`AWAY_US`].
-fn counts() -> bool {
+/// Whether VP 1 counts on the AP for `us` microseconds and `times` times, at least. The BSP waits
+/// [`AWAY_US`] longer at most for the count.
+fn counts(us: u64, times: u32) -> bool {
     let start = count();
-    time::wait_for(AWAY_US, || count() != start)
+    time::delay(us).is_ok() && time::wait_for(AWAY_US, || count().wrapping_sub(start) >= times)
 }
 
 /// VP 1's count, which VP 1 may be raising on the AP as the BSP reads it.
