@@ -10,6 +10,17 @@
 //! entry stands for its events (`spec::standing`). `history` records the words after each write,
 //! by logical time, in a persistent map whose entries readers keep. Plain builds compile this
 //! module too, with its ghost code erased, because the slot's fields name the tokens.
+//!
+//! Two parties write the words, each with a token of its own:
+//! - the VP port, under the partition table's lock, asserts events (`set`) with the `mark`, which
+//!   follows its writes;
+//! - the owner of the VP's record writes with the `sealed` flag: a dispatch while it's clear, which
+//!   takes the event that it injects (`unset`), and asserts the run page's (`give`), and the VP
+//!   port while it's set, which replaces words (`store`).
+//!
+//! As the port takes a VP's record, it looks at the words (`look`): the mark takes them, and the
+//! flag is set. From then on, until the record's owner clears it (`unseal`), only the port writes,
+//! so the mark is the words (`marked`), and the port knows what they hold.
 
 // The machine's module is named after it, and only ghost code reads the fields of its state.
 #![allow(dead_code, non_snake_case)]
@@ -23,11 +34,11 @@ use hv_spec::state::Event;
 use super::WORDS;
 #[cfg(verus_only)]
 use super::proofs::{
-    lemma_grown_set, lemma_recorded, lemma_standing_none, lemma_standing_set, lemma_standing_unset,
-    lemma_within,
+    lemma_grown_set, lemma_recorded, lemma_standing_none, lemma_standing_set, lemma_standing_store,
+    lemma_standing_unset, lemma_within,
 };
 #[cfg(verus_only)]
-use super::spec::{place, standing, with_cleared, with_set};
+use super::spec::{place, standing, storable, with_cleared, with_set, with_stored};
 
 verus! {
 
@@ -87,6 +98,17 @@ tokenized_state_machine! {
             /// The words after each write, from logical time 0 on.
             #[sharding(persistent_map)]
             pub history: Map<nat, Words>,
+
+            /// The words as the VP port last looked at them, with its own writes since. The port
+            /// keeps it for as long as the slot has a VP.
+            #[sharding(variable)]
+            pub mark: Words,
+
+            /// The words are sealed: no write but the port's comes. The owner of the VP's record
+            /// carries it, a claim or the token of a VP that's parked shut, and the slot's word
+            /// while no one owns the record.
+            #[sharding(variable)]
+            pub sealed: bool,
         }
 
         init! {
@@ -95,14 +117,31 @@ tokenized_state_machine! {
                 init time = 0;
                 init now = none();
                 init history = Map::empty().insert(0, none());
+                init mark = none();
+                init sealed = true;
             }
         }
 
-        // A write sets the bits of `bits` in word `i`, the place of event `e`, which joins the
-        // events.
+        // The VP port's write sets the bits of `bits` in word `i`, the place of event `e`, which
+        // joins the events, and the mark's.
         transition! {
             set(i: nat, bits: u64, e: Event) {
-                require e.vector < 256 && place(e.vector) == (i as int, bits);
+                require e.source is Vmm && e.vector < 256 && place(e.vector) == (i as int, bits);
+                remove word -= [i => let w];
+                add word += [i => w | bits];
+                update time = pre.time + 1;
+                update now = with_set(pre.now, i as int, bits, e);
+                update mark = with_set(pre.mark, i as int, bits, e);
+                add history (union)= [pre.time + 1 => with_set(pre.now, i as int, bits, e)];
+            }
+        }
+
+        // A dispatch's write sets the bits of `bits` in word `i`, the place of event `e`, which
+        // joins the events.
+        transition! {
+            give(i: nat, bits: u64, e: Event) {
+                require !pre.sealed;
+                require e.source is Vmm && e.vector < 256 && place(e.vector) == (i as int, bits);
                 remove word -= [i => let w];
                 add word += [i => w | bits];
                 update time = pre.time + 1;
@@ -111,15 +150,46 @@ tokenized_state_machine! {
             }
         }
 
-        // A write clears the bits of `bits` in word `i`, and every event whose place it clears
-        // leaves.
+        // A dispatch's write clears the bits of `bits` in word `i`, and every event whose place it
+        // clears leaves.
         transition! {
             unset(i: nat, bits: u64) {
+                require !pre.sealed;
                 remove word -= [i => let w];
                 add word += [i => w & !bits];
                 update time = pre.time + 1;
                 update now = with_cleared(pre.now, i as int, bits);
                 add history (union)= [pre.time + 1 => with_cleared(pre.now, i as int, bits)];
+            }
+        }
+
+        // The VP port's write makes sealed word `i` hold `v`: the events whose places the word has
+        // leave, and the VMM's with the places that `v` has join.
+        transition! {
+            store(i: nat, v: u64) {
+                require pre.sealed;
+                require storable(i as int, v);
+                remove word -= [i => let _w];
+                add word += [i => v];
+                update time = pre.time + 1;
+                update now = with_stored(pre.now, i as int, v);
+                update mark = with_stored(pre.mark, i as int, v);
+                add history (union)= [pre.time + 1 => with_stored(pre.now, i as int, v)];
+            }
+        }
+
+        // The VP port, which owns the VP's record, marks the words as they are now, and seals them.
+        transition! {
+            look() {
+                update mark = pre.now;
+                update sealed = true;
+            }
+        }
+
+        // The owner of the VP's record unseals the words, for its writes.
+        transition! {
+            unseal() {
+                update sealed = false;
             }
         }
 
@@ -138,6 +208,25 @@ tokenized_state_machine! {
                 have history >= [t => let a];
                 assert t <= pre.time && a.words.len() == WORDS && standing(a) && (t == pre.time
                     ==> a == pre.now);
+            }
+        }
+
+        // Sealed word `i` holds what the port's mark says.
+        property! {
+            marked_word(i: nat) {
+                have word >= [i => let w];
+                require pre.sealed;
+                assert i < WORDS && pre.mark.words[i as int] == w;
+            }
+        }
+
+        // While the words are sealed, the port's mark stands for its events.
+        property! {
+            marked_stands() {
+                require pre.sealed;
+                assert standing(pre.mark) by {
+                    assert(pre.history.contains_key(pre.time));
+                };
             }
         }
 
@@ -183,6 +272,12 @@ tokenized_state_machine! {
             forall|t: nat| #[trigger] self.history.contains_key(t) ==> standing(self.history[t])
         }
 
+        /// Sealed words are as the port's mark says.
+        #[invariant]
+        pub fn marked(&self) -> bool {
+            self.sealed ==> self.mark == self.now
+        }
+
         #[inductive(initialize)]
         fn initialize_inductive(post: Self) {
             broadcast use vstd::set_lib::range_set_properties;
@@ -203,11 +298,34 @@ tokenized_state_machine! {
             lemma_recorded(pre.history, post.history, pre.time);
         }
 
+        #[inductive(give)]
+        fn give_inductive(pre: Self, post: Self, i: nat, bits: u64, e: Event) {
+            assert(pre.history.contains_key(pre.time));
+            lemma_standing_set(pre.now, post.now, i as int, bits, e);
+            lemma_grown_set(pre.now.words, i as int, bits);
+            lemma_recorded(pre.history, post.history, pre.time);
+        }
+
         #[inductive(unset)]
         fn unset_inductive(pre: Self, post: Self, i: nat, bits: u64) {
             assert(pre.history.contains_key(pre.time));
             lemma_standing_unset(pre.now, post.now, i as int, bits);
             lemma_recorded(pre.history, post.history, pre.time);
+        }
+
+        #[inductive(store)]
+        fn store_inductive(pre: Self, post: Self, i: nat, v: u64) {
+            assert(pre.history.contains_key(pre.time));
+            lemma_standing_store(pre.now, post.now, i as int, v);
+            lemma_recorded(pre.history, post.history, pre.time);
+        }
+
+        #[inductive(look)]
+        fn look_inductive(pre: Self, post: Self) {
+        }
+
+        #[inductive(unseal)]
+        fn unseal_inductive(pre: Self, post: Self) {
         }
     }
 }
