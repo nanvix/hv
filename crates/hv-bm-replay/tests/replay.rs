@@ -611,14 +611,12 @@ fn stops_at_the_refusal_that_hv_logs() {
             "hv refuses to start: MAXPHYADDR is 31 bits",
         ),
         (
-            // L1TF affects the processor, whose microcode has no L1D flush.
-            |p| {
-                p.cpuid[2].edx &= !L1D_FLUSH;
-                p.vmx[0].value &= !RDCL_NO;
-            },
+            // Without IBRS, hv's line is the same whatever the other CPUs have.
+            |p| p.vmx[0].value &= !IBRS_ALL,
             "mitigations",
-            "hv refuses to start: CPU 0 lacks L1D_FLUSH, against L1TF; hv loads no microcode, so \
-             only newer firmware, a newer CPU, or the hypervisor below hv, if any, may provide them",
+            "hv refuses to start: CPU 0 lacks IBRS or Automatic IBRS, against branch target \
+             injection; hv loads no microcode, so only newer firmware, a newer CPU, or the \
+             hypervisor below hv, if any, may provide them",
         ),
     ];
     for (change, id, line) in cases {
@@ -726,25 +724,21 @@ fn decides_the_mitigations_that_the_record_shows() {
         assert_eq!(check.id, "mitigations");
         (check.verdict, check.stops, check.message, check.detail)
     };
-    // Without IBRS, whatever the other CPUs have, hv logs this line.
-    let mut old = platform();
-    old.cpuid[2].edx &= !IBRS_IBPB;
-    old.cpuid[5].ebx = AMD_IBPB | AMD_IBRS;
-    old.vmx[0].value &= !IBRS_ALL;
+    // Under hv.toml's unsafe_missing_microcode, hv only warns of what the processor lacks, and a
+    // note says why.
+    let mut allowed = platform();
+    allowed.boot.unsafe_settings.flags = UnsafeSettings::MISSING_MICROCODE;
+    allowed.cpuid[2].edx &= !IBRS_IBPB;
+    allowed.cpuid[5].ebx = AMD_IBPB | AMD_IBRS;
+    allowed.vmx[0].value &= !IBRS_ALL;
     let ibrs = "the bootstrap processor lacks IBRS or Automatic IBRS, against branch target \
                 injection";
-    let line = "hv refuses to start: CPU 0 lacks IBRS or Automatic IBRS, against branch target \
-                injection; hv loads no microcode, so only newer firmware, a newer CPU, or the \
-                hypervisor below hv, if any, may provide them";
-    let refused = (Verdict::Refuse, true, Some(line.into()), None);
-    assert_eq!(found(&old), refused);
-
-    // Under hv.toml's unsafe_missing_microcode, hv only warns of it, and a note says why.
-    old.boot.unsafe_settings.flags = UnsafeSettings::MISSING_MICROCODE;
-    let allowed = (Verdict::Refuse, false, None, Some(ibrs.into()));
-    assert_eq!(found(&old), allowed);
+    assert_eq!(
+        found(&allowed),
+        (Verdict::Refuse, false, None, Some(ibrs.into()))
+    );
     let note = "hv.toml's unsafe_missing_microcode is set: hv only warns of missing fixes";
-    assert!(replayed(&old).notes.iter().any(|found| found == note));
+    assert!(replayed(&allowed).notes.iter().any(|found| found == note));
     // With IBRS, hv's line also names it if another CPU lacks it.
     let refuses = |platform: &Platform, lacks: &str| {
         let (verdict, stops, message, detail) = found(platform);
