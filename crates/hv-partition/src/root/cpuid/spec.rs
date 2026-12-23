@@ -120,14 +120,16 @@ pub open spec fn ext1_edx_hidden(c: Config) -> u32 {
 /// XSAVE state components that it doesn't see, as the CPU reports a state that neither XCR0 nor
 /// IA32_XSS supports; and the leaves of hidden features: DCA's 09H, RDT's 0FH and 10H, SGX's 12H,
 /// Processor Trace's 14H, PCONFIG's 1BH, architectural LBRs' 1CH, HRESET's 20H, SVM's 8000000AH,
-/// IBS's 8000001BH, LWP's 8000001CH, memory encryption's 8000001FH, and QoS's 80000020H.
+/// IBS's 8000001BH, LWP's 8000001CH, memory encryption's 8000001FH, 80000023H, and 80000025H, and
+/// QoS's 80000020H.
 pub open spec fn zeroed(leaf: u32, subleaf: u32, c: Config) -> bool {
     ||| hypervisor_leaf(leaf)
     ||| leaf == 5 && c.hide_monitor
     ||| leaf == 0xd && subleaf >= 2 && (subleaf >= 32 || visible_states(c) & (1u32 << subleaf) == 0)
     ||| leaf == 9 || leaf == 0xf || leaf == 0x10 || leaf == 0x12 || leaf == 0x14 || leaf == 0x1b
     ||| leaf == 0x1c || leaf == 0x20 || leaf == 0x8000_000a || leaf == 0x8000_001b
-    ||| leaf == 0x8000_001c || leaf == 0x8000_001f || leaf == 0x8000_0020
+    ||| leaf == 0x8000_001c || leaf == 0x8000_001f || leaf == 0x8000_0020 || leaf == 0x8000_0023
+    ||| leaf == 0x8000_0025
 }
 
 /// The root's logical processors at topology level type `level_type` in this CPU's domain at
@@ -158,9 +160,10 @@ pub open spec fn ext_topology_count(c: Config, level_type: u32) -> u16 {
 ///   address that stays in effect while hv runs; SGX, since the root has no EPC; Intel
 ///   Processor Trace, whose output addresses are physical, so EPT wouldn't confine them, with its
 ///   state in IA32_XSS; PCONFIG, which reprograms memory-encryption keys; FRED, since hv's
-///   VMX model assumes FRED transitions are off; AMD's memory encryption (leaf 8000001FH), which
-///   v0 doesn't give guests; and CET where the backend doesn't switch its state (`Config`), with
-///   its bits in leaf 07H's subleaves 0 and 1 and its IA32_XSS states.
+///   VMX model assumes FRED transitions are off; AMD's memory encryption (leaves 8000001FH,
+///   80000023H, and 80000025H), which v0 doesn't give guests; and CET where the backend doesn't
+///   switch its state (`Config`), with its bits in leaf 07H's subleaves 0 and 1 and its IA32_XSS
+///   states.
 /// - Features whose MSRs the root's MSR policy denies (`msr`), or that would load such MSRs:
 ///   silicon debug; direct cache access; hardware duty cycling, fast IA32_HWP_REQUEST access, and
 ///   the hardware feedback interface with Thread Director (leaf 06H's HFI enumeration too); RDT;
@@ -169,11 +172,16 @@ pub open spec fn ext_topology_count(c: Config, level_type: u32) -> u16 {
 ///   LBRs; HRESET; PPIN; and Key Locker's IWKey backup. The TSC-deadline timer and TSC_ADJUST,
 ///   where the vendor's MSR table denies IA32_TSC_DEADLINE and IA32_TSC_ADJUST, as AMD's does
 ///   (`Config`). And AMD's: OSVW, IBS (with its leaf 8000001BH), the watchdog timer, LWP (with
-///   its leaf 8000001CH), NodeId, the data-fabric, LLC, and memory controllers' counters, the
-///   breakpoint address masks, PerfTsc, ProcFeedbackInterface and ProcPowerReporting, IRPERF,
-///   QoS's bandwidth enforcement (with QoS's leaf 80000020H), PPIN, SSBD through VIRT_SPEC_CTRL,
-///   branch sampling, the prefetch control, CPUID faulting and the FP512 downgrade (HWCR bits),
-///   workload classification, the SRSO fix (a BP_CFG bit), and the LBR stack with its freeze.
+///   its leaf 8000001CH), NodeId, the data-fabric, LLC, and memory controllers' counters (with the
+///   controllers' mask in leaf 80000022H), the breakpoint address masks, PerfTsc, hardware
+///   asserts, the MCA query MSRs, ProcFeedbackInterface and ProcPowerReporting, IRPERF, QoS's
+///   bandwidth enforcement (with QoS's leaf 80000020H), PPIN, SSBD through VIRT_SPEC_CTRL, branch
+///   sampling, the prefetch control, CPUID faulting, the FP512 downgrade, and the report of one FP
+///   width for every core (HWCR bits), workload classification, the thread's patch level, the SRSO
+///   fix (a BP_CFG bit), and the LBR stack with its freeze.
+/// - AMD's features that only IA32_EFER bits turn on, where the backend raises #GP for them
+///   (hv-svm's `caps::spec::efer_supported`): MCOMMIT, interruptible WBINVD and WBNOINVD, and
+///   Upper Address Ignore, in both its versions.
 /// - XSAVE state components outside `XCR0_VISIBLE` and `XSS_VISIBLE`, so MPX's, those whose
 ///   XRSTORS would load denied MSRs, and those whose XSETBV rules hv doesn't model, such as APX's
 ///   (with its feature bit). The IA32_XSS states go with XSAVES (`Config`). Leaf 0DH's sizes stay the
@@ -198,6 +206,10 @@ pub open spec fn ext_topology_count(c: Config, level_type: u32) -> u16 {
 /// - The `zeroed` leaves, the hypervisor range among them, are zeros.
 /// - AMD's bits and leaves are hidden whatever the vendor: Intel's processors leave those bits
 ///   clear and don't have those leaves, so the view needs no vendor.
+/// - Two of AMD's features stay though hv denies the root their controls: Core Performance Boost,
+///   whose HWCR bit only turns it off, and data-segment limits in 64-bit mode (EFER.LMSLE), since a
+///   CPU without them says so with a set bit (80000008H:EBX[20]), and the view sets no bit but
+///   IA32_ARCH_CAPABILITIES, OSXSAVE, and OSPKE.
 pub open spec fn view(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Config) -> Regs {
     if zeroed(leaf, subleaf, c) {
         Regs { eax: 0, ebx: 0, ecx: 0, edx: 0 }
@@ -249,13 +261,18 @@ pub open spec fn view(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Config
     } else if leaf == 0x8000_0001 {
         Regs { ecx: native.ecx & !EXT1_ECX_HIDDEN, edx: native.edx & !ext1_edx_hidden(c), ..native }
     } else if leaf == 0x8000_0007 {
-        Regs { edx: native.edx & !EXT7_EDX_HIDDEN, ..native }
+        Regs { ebx: native.ebx & !EXT7_EBX_HIDDEN, edx: native.edx & !EXT7_EDX_HIDDEN, ..native }
     } else if leaf == 0x8000_0008 {
         Regs { ebx: native.ebx & !EXT8_EBX_HIDDEN, ..native }
     } else if leaf == 0x8000_0021 {
-        Regs { eax: native.eax & !EXT21_EAX_HIDDEN, ..native }
+        Regs { eax: native.eax & !EXT21_EAX_HIDDEN, ecx: native.ecx & !EXT21_ECX_HIDDEN, ..native }
     } else if leaf == 0x8000_0022 {
-        Regs { eax: native.eax & !EXT22_EAX_HIDDEN, ebx: native.ebx & EXT22_EBX_VISIBLE, ..native }
+        Regs {
+            eax: native.eax & !EXT22_EAX_HIDDEN,
+            ebx: native.ebx & EXT22_EBX_VISIBLE,
+            ecx: 0,
+            ..native
+        }
     } else {
         native
     }

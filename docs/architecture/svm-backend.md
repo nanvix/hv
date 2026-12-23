@@ -468,10 +468,12 @@ each names its owners here:
   follow Intel's leaves today, and the root's CPUID view passes AMD's 8000_0001h ECX and 8000_0008h EBX through. On
   AMD, the root's view and a child's also hide what v0 doesn't give guests: SVM (8000_0001h ECX bit 2, and leaf
   8000_000Ah), SKINIT (ECX bit 12, SMX's analog), MONITORX (ECX bit 29), INVLPGB and TLBSYNC (8000_0008h EBX bit
-  3), RDPRU (EBX bit 4), memory encryption (leaf 8000_001Fh), and the features that work only through MSRs that the
-  root's policy denies: instruction-based sampling and lightweight profiling (with their leaves 8000_001Bh and
-  8000_001Ch), the uncore counters, branch sampling and the LBR stack, IRPERF, PPIN, the prefetch control, and CPUID
-  faulting. Leaf 8000_0020h reads as 0 too, and CET's bits, CET_SSS among them, go with CET, which v0 hides under
+  3), RDPRU (EBX bit 4), memory encryption (leaves 8000_001Fh, 8000_0023h, and 8000_0025h), and the features that work
+  only through MSRs that the root's policy denies, or EFER bits that hv refuses: instruction-based sampling and
+  lightweight profiling (with their leaves 8000_001Bh and 8000_001Ch), the uncore counters, branch sampling and the
+  LBR stack, IRPERF, PPIN, the prefetch control, CPUID faulting, MCOMMIT, interruptible WBINVD, and Upper Address
+  Ignore, among others ([the root's policy](root-partition.md#cpuid-policy)). Leaf 8000_0020h reads as 0 too, and
+  CET's bits, CET_SSS among them, go with CET, which v0 hides under
   SVM. A child's offer is an allowlist (hv-abi's `LEAF_*_OFFERED`) that already leaves all of these out, while the
   leaves that hv-abi's `feature_bits` doesn't cover, such as 8000_000Ah and 8000_001Fh, stay the VMM's, as cache and
   topology leaves do, though they describe features: a VMM that reports SVM or SEV there gives its child nothing it

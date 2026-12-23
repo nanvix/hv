@@ -1652,8 +1652,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     RDPRU), memory encryption, AMD's features that work only through MSRs that the root's policy denies, and CET where
     the backend doesn't switch it (#1459, root-vmx), and counts only the root's processors in AMD's topology leaf
     8000_0026H too (#1567, root-vmx); a test pins that hv owns exactly the root's CR4 enables whose features its view
-    hides (#1682, root-vmx), as a build-time check does for the children's offer (#1673, world-switch). A child's
-    offer, an allowlist, already leaves out their feature bits; the leaves
+    hides (#1682, root-vmx), as a build-time check does for the children's offer (#1673, world-switch), and others pin
+    that the view shows AMD's features exactly where the root may use their MSRs and EFER bits (#2848, svm-backend). A
+    child's offer, an allowlist, already leaves out their feature bits; the leaves
     that hv-abi's `feature_bits` doesn't cover, such as 8000_000AH and 8000_001FH, stay the VMM's, as the cache and
     topology leaves do, and a VMM that reports SVM or memory encryption there gives its child nothing that it can use,
     since hv intercepts the SVM instructions and denies their MSRs. A child's view hides XSAVES where a CPU has
