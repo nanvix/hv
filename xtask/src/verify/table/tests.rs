@@ -58,12 +58,12 @@ fn the_table_lists_functions_above_70_percent_and_those_that_moved() {
 
 #[test]
 fn a_table_without_a_base_compares_nothing() {
-    let branch = shares(&[("spinoff-all", "high 70.4"), ("seed-3", "high 70")]);
+    let branch = shares(&[("spinoff-all", "high 70.001"), ("seed-3", "high 70")]);
     let alone = table(&branch, &Variants::new());
     let expected = [
         "| Function | Crate | largest | seed-3 | spinoff-all |",
         "|---|---|---:|---:|---:|",
-        "| `high` | hv-c | **70.4** | 70.0 | **70.4** |",
+        "| `high` | hv-c | **70.0** | 70.0 | **70.0** |",
     ];
     assert_eq!(rows(&alone), expected);
     assert!(!alone.contains("base"), "{alone}");

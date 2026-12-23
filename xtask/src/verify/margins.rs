@@ -262,9 +262,9 @@ fn queries<'a>(smt: &'a str, statistics: &[u64]) -> Result<Vec<(&'a str, u64)>> 
 }
 
 /// A line for each of `shares`, for [`super::table`]: its crate, its function, and its percent,
-/// between tabs.
+/// between tabs. The percent isn't rounded, so that the table finds what's just above a line.
 pub fn lines(shares: &[Share]) -> String {
-    let line = |s: &Share| format!("{}\t{}\t{:.2}\n", s.krate, s.function, s.percent);
+    let line = |s: &Share| format!("{}\t{}\t{}\n", s.krate, s.function, s.percent);
     shares.iter().map(line).collect()
 }
 
