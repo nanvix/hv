@@ -1871,8 +1871,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   no Intel-path code uses them until the owner confirms them. The speculation controls joined them as model 11
   (#1743, #1765, design), on the same route: its eight PRs (#1749, #1773, #1779, #1792, #1795, #1799, #1800, #1801,
   #1799 being a reading) were approved provisionally on 2026-12-06. So were, later, MOV's memory forms (`insn::mov`,
-  #1931), AMD-Vi's MSI window and address translation range (#1993), its PASID-tagged requests (#2000), and its event
-  log's entries (#2330). On 2026-12-06 the orchestrator extended that route to VMX and Intel-path models, under which
+  #1931), AMD-Vi's MSI window and address translation range (#1993), its PASID-tagged requests (#2000), its event
+  log's entries (#2330), and, on 2026-12-23, what a nested walk does with a guest-physical address beyond its reach
+  (for #2901). On 2026-12-06 the orchestrator extended that route to VMX and Intel-path models, under which
   the EPT side of a guest's writes (#1472) and AMD's reserved bit 8 in the paging models that both vendors share
   (#2328) were approved provisionally too, pending the owner's review; all are on main.
 - **One-direction soundness** of the entry-check model (T8), within the conditions listed under T8.
