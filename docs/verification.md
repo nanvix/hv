@@ -286,7 +286,10 @@ selects: erased for plain builds, and through the Verus driver for verification,
   re-verifies every crate with other Z3 seeds (`--smt-option smt.random_seed=<n>` for n = 1, 2, 3) and with
   one solver instance per function (`-V spinoff-all`), through `cargo xtask verify -- <options>`, which
   passes the options after `--` on to Verus. A proof that fails any of these is fixed before more code
-  builds on it.
+  builds on it. These five can't show a proof that only another seed exhausts (#2932), so before a
+  release, after larger proof work, and with a new Verus, measure every crate under all 15 variants:
+  `gh workflow run verify-stability.yml -R nanvix/hv -f crates=all -f variants=all`, about three runner
+  hours.
 - **Margins:** a proof that passes with little budget to spare fails on the next small change or seed
   (#2347). The nightly runs also re-verify under the default seed, and all five run with `--margins`,
   which measures each function's largest query as a share of its crate's budget: Verus's transcript of
@@ -322,6 +325,16 @@ selects: erased for plain builds, and through the Verus driver for verification,
   `hide`, a step that fails can make Z3 unfold the visible definitions until the rlimit stops it, and Verus then
   reports the rlimit rather than the step: to find it, hide the definitions whose bodies the proof doesn't need,
   for that run only.
+- **A proof that only some seeds exhaust usually leaves Z3 one small fact to find,** often arithmetic.
+  That two multiples of 0x1000 are at least 0x1000 apart took hv-ept's `mtrr::run_at` to 96.9% of rlimit
+  10 under one seed, and it takes at most 2.2% with the fact in a lemma (#2932). So state the fact in a
+  lemma whose conclusion is the goal's own terms. To find the goal, replay the query from Verus's SMT log
+  under many seeds: each goal has a label, `%%location_label%%<n>`, and a label asserted false drops its
+  goal. The goal may cost the most by itself, as in `run_at`. If none costs much, leave out one at a
+  time: the goal at fault is the one without which the query is cheap under each of several bad seeds, as
+  in hv-svm's `Filter::msr_exits`. Under a single seed, leaving out any goal may help, by luck. If the
+  query is steady by itself under every seed, what runs before it in its module's prover makes it swing:
+  give it a prover of its own (`#[verifier::spinoff_prover]`), as hv-paging's `PageTable::map_table` has.
 - **A function that routes keeps its query to the routing:** each case's handling goes to a function of its own,
   whose ensures state only what the router needs, not the case's whole effect. hv-vp's `child::handle_exit` took
   72.5% of rlimit 10 while five callees' ensures restated the guest state (92% of its quantifier instances were

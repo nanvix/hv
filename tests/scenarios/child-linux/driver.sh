@@ -4,9 +4,10 @@
 
 # The child scenarios' driver (tests/scenarios/child-linux.toml, child-linux-smp.toml,
 # child-linux-hv1.toml, child-linux-concurrent.toml, children-4x.toml, children-smt-on.toml,
-# child-azurelinux.toml, windows-server.toml, and the stage A scenarios child-linux-smp-stagea.toml,
-# child-linux-hv1-stagea.toml and child-azurelinux-stagea.toml; docs/PLAN.md section 9.4,
-# `linux-child`, `child-tests`, `perf-hardening`, `windows-child`, and `vlapic-hv`).
+# child-azurelinux.toml, child-azurelinux-xapic.toml, windows-server.toml, and the stage A scenarios
+# child-linux-smp-stagea.toml, child-linux-hv1-stagea.toml and child-azurelinux-stagea.toml;
+# docs/PLAN.md section 9.4, `linux-child`, `child-tests`, `perf-hardening`, `windows-child`, and
+# `vlapic-hv`).
 # The root's command line starts it from hv's ESP, which it mounts at /run/hv-esp, as a unit of its
 # own. Once the root has booted, the driver checks that the root has hvctl and OpenVMM and that
 # hvdrv found hv (/dev/hv), then creates and starts the scenario's children through hvctl, whose
@@ -18,8 +19,8 @@
 # says what failed.
 #
 # Usage: driver.sh <scenario>, where <scenario> is child-linux, child-linux-smp, child-linux-hv1,
-# child-linux-concurrent, children-4x, children-smt-on, child-azurelinux, windows-server,
-# child-linux-smp-stagea, child-linux-hv1-stagea, or child-azurelinux-stagea
+# child-linux-concurrent, children-4x, children-smt-on, child-azurelinux, child-azurelinux-xapic,
+# windows-server, child-linux-smp-stagea, child-linux-hv1-stagea, or child-azurelinux-stagea
 set -uo pipefail
 
 scenario=${1-}
@@ -55,17 +56,24 @@ fi
 # once if a child's AP runs before its SIPI. Children that tick on their local APICs' timer also sleep
 # `hold` seconds on it before their checks (their manifests' `hv_minimal.hold`), which the root's
 # clock must confirm. Children whose `tsa` the driver checks run a Linux that logs its mitigation of
-# AMD's Transient Scheduler Attacks, which must agree with the root's.
+# AMD's Transient Scheduler Attacks, which must agree with the root's. The kernels of `xapic`
+# children must keep their APICs in xAPIC mode.
 shared= fatal= at_once= cookies=
-stages=() hold= tsa=
+stages=() hold= tsa= xapic=
+# What OpenVMM logs where it drops an access to the xAPIC page of a stage B child, which goes on with
+# a wrong value then, or without its write. hv leaves OpenVMM the accesses that aren't aligned 4-byte
+# MOVs, and OpenVMM answers a read within a register from hv's APIC (nanvix/openvmm#208). It's `fatal`
+# for `child-azurelinux-xapic`, and for `child-linux` and `child-linux-smp`, which stand for the other
+# minimal children that use the page.
+dropped="dropped an access to hv's xAPIC page"
 case $scenario in
 child-linux)
     children=(minimal) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1 timeout=300
-    hold=5
+    hold=5 fatal=$dropped
     ;;
 child-linux-smp)
     children=(minimal-smp) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1 timeout=300
-    hold=5
+    hold=5 fatal=$dropped
     ;;
 child-linux-hv1)
     children=(minimal-hv1) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1 timeout=300
@@ -85,6 +93,10 @@ children-smt-on)
 child-azurelinux)
     children=(azurelinux) up="HV_CHILD_READY: running" failed="HV_CHILD_READY: " powers_off=
     timeout=600 tsa=1
+    ;;
+child-azurelinux-xapic)
+    children=(azurelinux-xapic) up="HV_CHILD_READY: running" failed="HV_CHILD_READY: " powers_off=
+    timeout=600 tsa=1 xapic=1 fatal=$dropped
     ;;
 child-linux-smp-stagea)
     children=(minimal-smp-stagea) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1
@@ -107,7 +119,7 @@ windows-server)
     powers_off= timeout=1800 stages=(a)
     ;;
 *)
-    fail "usage: driver.sh child-linux|child-linux-smp|child-linux-hv1|child-linux-concurrent|children-4x|children-smt-on|child-azurelinux|windows-server|child-linux-smp-stagea|child-linux-hv1-stagea|child-azurelinux-stagea"
+    fail "usage: driver.sh child-linux|child-linux-smp|child-linux-hv1|child-linux-concurrent|children-4x|children-smt-on|child-azurelinux|child-azurelinux-xapic|windows-server|child-linux-smp-stagea|child-linux-hv1-stagea|child-azurelinux-stagea"
     ;;
 esac
 for i in "${!children[@]}"; do
@@ -467,6 +479,12 @@ for i in "${!children[@]}"; do
         *) [[ $its != "$clears"* ]] || fail "$line" ;;
         esac
         say "$line"
+    fi
+    # Linux names x2APIC mode where the firmware or the kernel turns it on.
+    if [[ -n $xapic ]]; then
+        line=$(joined "$name" | tr -d '\r' | grep -i x2apic | head -n 1)
+        [[ -z $line ]] || fail "$name's APICs aren't in xAPIC mode: $line"
+        say "$name kept its APICs in xAPIC mode"
     fi
     say "$name is up${powers_off:+, and powered off}"
 done

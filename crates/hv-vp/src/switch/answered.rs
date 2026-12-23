@@ -13,13 +13,14 @@
 //! - a call that fails returns at once (`fast::lemma_fast_return`), and a flush returns its reps
 //!   with success once its `FlushDone` comes (`lemma_flush_regs`).
 //!
-//! These rest on narrower premises, which hv's handlers don't state of the model (`answered_as`,
-//! `child_guest`): that hv's exit is the model's, that the value an RDMSR reads and the WRMSRs that
-//! hv refuses are the model's, that the call that hv decodes, for an input that it returned from,
-//! is hv-spec's `child_call` of the VP's registers, that a child's IA32_DEBUGCTL is 0 and that hv
-//! owns no CR0.PE. A flush adds that the steps while hv waits for its targets keep its reps, and
-//! that the caller's registers at the wait's end are the record's as the exit left it
-//! (`lemma_flush_regs`).
+//! These rest on narrower premises, which hv's handlers don't state of the model (`answered_as`):
+//! that hv's exit is the model's, that the value an RDMSR reads and the WRMSRs that hv refuses are
+//! the model's, and that the call that hv decodes, for an input that it returned from, is hv-spec's
+//! `child_call` of the VP's registers. The run states that a child's IA32_DEBUGCTL is 0 and that hv
+//! owns no CR0.PE (`record::spec::child_guest`, `child::handled_itself`). The steps while hv waits
+//! for a flush's targets keep its reps, and a stage A caller's registers
+//! (`hv_spec::system::keeps_wait`); a stage B flush adds that the caller's registers at the wait's
+//! end are the record's as the exit left it, which receipts may change (`lemma_flush_regs`).
 
 use vstd::prelude::*;
 
@@ -49,6 +50,7 @@ use crate::child::spec::{call_answered, cpuid_answered, msr_answered, synthetic_
 use crate::child::{Exited, refused};
 use crate::exits::cpuid::child_cpuid;
 use crate::record::Record;
+use crate::record::spec::child_guest;
 use crate::root::spec::{completed, edx_eax, with_edx_eax};
 use crate::switch::cpuid::{lemma_child_cpuid, lemma_cpuid_return, lemma_dynamic_kept};
 use crate::switch::exited::{lemma_held_saved, reports};
@@ -58,13 +60,6 @@ use crate::switch::synthetic::{lemma_msr_read, lemma_msr_refused, lemma_msr_writ
 use crate::vps::regs::spec::held;
 
 verus! {
-
-/// The guest of a child's record `rec`, as hv keeps it (`record::spec::determined`): its
-/// IA32_DEBUGCTL is 0, and hv owns no CR0.PE.
-pub open spec fn child_guest<B: ControlBlock>(rec: Record<B>) -> bool {
-    &&& rec.block.guest().reg(Reg::DebugCtl) == 0
-    &&& rec.block.guest().cr0_owned.mask & 1 == 0
-}
 
 /// The status and reps that hv-spec's call `call` returns: a flush's reps with success, or a
 /// failed call's status and reps.
@@ -452,10 +447,12 @@ proof fn lemma_own_call<B: ControlBlock>(
 /// left it (`Exited::at`): the record then holds the registers that `FlushDone` gives, its view's
 /// in stage A, and its model's in stage B with the APIC side `l` and the PIC's vector `pic` at the
 /// wait's end, which `flushed::lemma_flushed_a` and `lemma_flushed_b` take, where the backend
-/// reports the flush's end as the call's exit (`n`). hv's call is the model's (`answered_as`), and
-/// the steps between `t` and `w`, while hv waits for the flush's targets, keep the flush's reps,
-/// which `FlushDone` returns. They may change the VP's registers, as a stage B VP's receipts do,
-/// and a target that runs again meanwhile leaves the flush's targets.
+/// reports the flush's end as the call's exit (`n`), as the run states (`child::handled_itself`
+/// gives `reports(exited.info, exited.report())`). hv's call is the model's (`answered_as`). The
+/// steps between `t` and `w`, while hv waits for the flush's targets, keep the flush's reps,
+/// which `FlushDone` returns, and a stage A VP's registers (`system::keeps_wait`), so in stage A
+/// the registers that `s` holds as the record does at the exit do. A stage B VP's receipts may
+/// change its registers meanwhile, and a target that runs again leaves the flush's targets.
 pub proof fn lemma_flush_regs<B: ControlBlock>(
     s: State,
     t: State,
@@ -479,11 +476,6 @@ pub proof fn lemma_flush_regs<B: ControlBlock>(
         reports(exited.info, n),
         child_guest(exited.ran),
         answered_as(s, s.running(cpu), Exit::FastCall { input }, exited, served),
-        ({
-            let v = s.running(cpu);
-            w.partitions[v.partition].flushes[v.index].reps
-                == t.partitions[v.partition].flushes[v.index].reps
-        }),
     ensures
         ({
             let (v, at, rec) = (s.running(cpu), exited.at(), exited.rec);
@@ -492,11 +484,14 @@ pub proof fn lemma_flush_regs<B: ControlBlock>(
                 rec.limits.features,
             )
             &&& w.vp(v).regs == at.view_b(l, pic).regs ==> u.vp(v).regs == rec.view_b(l, pic).regs
+            &&& !s.partitions[v.partition].apic && s.vp(v).regs == held(at, at.limits.features)
+                ==> u.vp(v).regs == held(rec, rec.limits.features)
         }),
 {
     let v = s.running(cpu);
     let r = served->Some_0;
     lemma_flush_events(s, t, steps, w, u, cpu, input, m, n);
+    assert(t.vp(v).regs == s.vp(v).regs);
     let call = child_call(s.vp(v).regs, input);
     lemma_call_regs(exited, r, call, n, l, pic);
     assert(t.partitions[v.partition].flushes[v.index].reps == call->Flush_reps);
