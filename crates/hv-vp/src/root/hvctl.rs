@@ -44,14 +44,15 @@ verus! {
 
 /// Whether `exit` is an access to hv-ctl's `device`: a nested fault on a read or a write, not an
 /// instruction fetch, whose final translation faulted, at the device's ECAM range or its register
-/// window. A fault there on a walk of the root's page tables isn't one: it stays a root failure.
+/// window. A fault there on a walk of the root's page tables isn't one, nor is one with a reserved
+/// bit, whose address the processor refuses: each stays a root failure.
 pub fn claims(device: &Device, exit: &Exit) -> (r: bool)
     ensures
         r == spec::claims(device@, *exit),
 {
     match exit {
-        Exit::NestedFault { gpa, access, final_translation, .. } => *final_translation
-            && !access.execute && device.contains(*gpa),
+        Exit::NestedFault { gpa, access, final_translation, reserved, .. } => *final_translation
+            && !*reserved && !access.execute && device.contains(*gpa),
         _ => false,
     }
 }
