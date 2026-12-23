@@ -267,15 +267,13 @@ fi
 # CPU time (in clock ticks) of each thread of the children's VMMs, the VPs' among them. Each
 # interrupt that comes while a child's VP runs on that CPU is an exit: hv switches to the root and
 # back, which is slow under nested virtualization. The driver logs one before it starts the
-# children, and another if a child isn't up by the deadline, or when it fails (`fail_child`): the
-# differences cover the children's run alone. The line that says what failed comes after the
-# snapshot, so hvctl gets only 10 s to answer.
+# children and, if one isn't up in time, one at the deadline, whose differences cover the
+# children's run alone.
 snapshot() {
     local name cgroup tid stat threads
-    timeout 10 hvctl stats --exits 2>&1 | while IFS= read -r line; do
+    hvctl stats --exits 2>&1 | while IFS= read -r line; do
         say "exits $1: $line"
     done
-    ((PIPESTATUS[0] != 124)) || say "exits $1: hvctl didn't answer in 10 s"
     say "exits $1: $(grep '^processes ' /proc/stat)"
     while IFS= read -r line; do
         say "interrupts $1: $line"
@@ -297,11 +295,16 @@ snapshot() {
     done
 }
 
-# fail_child <words>: `fail`, after a snapshot, for a child that OpenVMM stopped, that ended, or that
-# says that it failed. hv keeps its counts when a partition goes, so they have the child's exits even
-# then. Its VMM's threads are gone with it.
+# fail_child <words>: `fail`, for a child that OpenVMM stopped, that ended, or that says that it
+# failed, after a line with hv's exits by reason, as in `snapshot`: hv keeps its counts when a
+# partition goes, so they have the child's even then. It's one line because a failed run prints only
+# the last 20 of the root's log, where the child's own last lines must stay. The failure's line comes
+# in any case, so hvctl gets only 10 s to answer.
 fail_child() {
-    snapshot "at the failure"
+    local exits
+    exits=$(timeout 10 hvctl stats --exits 2>&1 | tr -s ' ' | paste -s -d '|')
+    (($? != 124)) || exits="hvctl didn't answer in 10 s"
+    say "exits at the failure: $exits"
     fail "$@"
 }
 
