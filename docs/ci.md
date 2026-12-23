@@ -381,7 +381,8 @@ jobs (#2335). `exception-ud`, whose report gives the bytes at RIP, read twice, j
 non-blocking (#2570), before any lane run of it; `ci.yml` runs `exception-pf`, whose report gives them too, under TCG.
 The scenarios with `hv.toml`'s `smt` set (#2399) joined non-blocking with it: `smp-smoke-smt-on`,
 `smp-smoke-smt-no-level`, and `vmx-root-payloads-smt-on` the VMX list, `svm-root-payloads-smt-on` the SVM list,
-`children-smt-on` the image list, and `svm-children-smt-on` the AMD jobs' image list. `hvctl-raise`, whose hv raises
+`children-smt-on` the image list, and `svm-children-smt-on` the AMD jobs' image list, which `svm-smt-split` joined
+non-blocking too, with hvdrv's check that Linux pairs each core's threads (#2735). `hvctl-raise`, whose hv raises
 each of hv-ctl's MSI-X entries for `hvdrv`'s vectors to deliver (#2613), joined the image list non-blocking.
 `child-events`, whose two bare-metal children take OpenVMM's NMIs, one in each stage (#2805), joined it non-blocking
 too, and `svm-child-events`, its twin under SVM, the AMD jobs' image list.
@@ -423,7 +424,7 @@ jobs, often of two models, boots the images on both, for up to about 280 minutes
 `svm-root-azurelinux`, `svm-child-azurelinux`, `svm-child-linux-hv1-stageb`, `svm-child-azurelinux-stageb`,
 `svm-child-linux-stageb`, `svm-child-linux-smp-hv1-stageb`, `svm-child-linux-smp-stageb`,
 `svm-child-linux-smp-stagea`, `svm-child-linux-hv1-stagea`, `svm-child-azurelinux-stagea`,
-`svm-children-smt-on`, and `svm-child-events` by default);
+`svm-children-smt-on`, `svm-smt-split`, and `svm-child-events` by default);
 a name with `:release`, such as `child-azurelinux:release`, boots hv's
 release build. The lists that need no images run even when the images can't be built or downloaded; a job
 then fails, with its image-based scenarios listed as not run. Neither the images nor the

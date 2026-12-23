@@ -70,7 +70,7 @@ env:
   # The scenarios new to the lane, whose failures the summary shows without failing the job, until
   # their first clean day on main makes them count (docs/ci.md records the date). svm-child-smoke
   # stays while #2130 watches its #DB delivery loop.
-  NONBLOCKING: child-linux-smp child-linux-hv1 svm-child-smoke svm-child-azurelinux child-linux-smp-hv1-stageb svm-child-linux-hv1-stageb svm-child-azurelinux-stageb svm-child-linux-stageb svm-child-linux-smp-hv1-stageb svm-child-linux-smp-stageb svm-child-linux-smp-stagea svm-child-linux-hv1-stagea svm-child-azurelinux-stagea smp-smoke-smt-on smp-smoke-smt-no-level vmx-root-payloads-smt-on svm-root-payloads-smt-on children-smt-on svm-children-smt-on hvctl-raise child-events svm-child-events
+  NONBLOCKING: child-linux-smp child-linux-hv1 svm-child-smoke svm-child-azurelinux child-linux-smp-hv1-stageb svm-child-linux-hv1-stageb svm-child-azurelinux-stageb svm-child-linux-stageb svm-child-linux-smp-hv1-stageb svm-child-linux-smp-stageb svm-child-linux-smp-stagea svm-child-linux-hv1-stagea svm-child-azurelinux-stagea smp-smoke-smt-on smp-smoke-smt-no-level vmx-root-payloads-smt-on svm-root-payloads-smt-on children-smt-on svm-children-smt-on svm-smt-split hvctl-raise child-events svm-child-events
   # child-linux, child-linux-smp, child-linux-hv1, child-linux-concurrent, children-4x, and
   # children-smt-on boot minimal Linux children, and wait longer under KVM (kvm-timeout-secs).
   # child-linux-hv1 stays non-blocking while one runner model's slow exits keep its child from
@@ -103,14 +103,15 @@ env:
   # SVM (vlapic-hv). On the EPYC 7763, the Azure Linux children's firmware overflows its DXE stack
   # with hv's dev build, which the list runs, and passes there with its release build (docs/ci.md).
   # svm-children-smt-on, two minimal children under SVM with SMT on, joined non-blocking with the
-  # SMT opt-in (#2399).
+  # SMT opt-in (#2399), and svm-smt-split, in which hvdrv runs no partition since Linux doesn't pair
+  # a core's threads, with that check (#2735).
   # svm-child-linux-stageb runs the minimal child in stage B without the HV#1 interface, so that it
   # reaches its APIC through the xAPIC page. svm-child-linux-smp-hv1-stageb and
   # svm-child-linux-smp-stageb run both of these minimal children on two VPs. All three joined
   # non-blocking too (#2688, #2692). svm-child-linux-smp-stagea and svm-child-linux-hv1-stagea keep
   # the same two-VP children in stage A, whatever OpenVMM's default is, and
   # svm-child-azurelinux-stagea keeps the Azure Linux child there, non-blocking too (#2052).
-  SVM_IMAGES: ${{ inputs.svm-images || 'svm-root-azurelinux svm-child-azurelinux svm-child-linux-hv1-stageb svm-child-azurelinux-stageb svm-child-linux-stageb svm-child-linux-smp-hv1-stageb svm-child-linux-smp-stageb svm-child-linux-smp-stagea svm-child-linux-hv1-stagea svm-child-azurelinux-stagea svm-children-smt-on svm-child-events' }}
+  SVM_IMAGES: ${{ inputs.svm-images || 'svm-root-azurelinux svm-child-azurelinux svm-child-linux-hv1-stageb svm-child-azurelinux-stageb svm-child-linux-stageb svm-child-linux-smp-hv1-stageb svm-child-linux-smp-stageb svm-child-linux-smp-stagea svm-child-linux-hv1-stagea svm-child-azurelinux-stagea svm-children-smt-on svm-smt-split svm-child-events' }}
 
 jobs:
   # The Linux images for the jobs' image-based scenarios, built once for the run on any
