@@ -26,7 +26,7 @@ use hv_spec::prim::{CpuId, ROOT};
 use hv_spec::state::{State, Vp};
 use hv_spec::system::proofs::elsewhere::{lemma_runs_stay, lemma_stays_trans};
 use hv_spec::system::proofs::lemma_next;
-use hv_spec::system::{Step, elsewhere, runs};
+use hv_spec::system::{Step, elsewhere, keeps_wait, runs};
 use hv_virt::block::ControlBlock;
 
 use crate::apic::history::LocalView;
@@ -60,7 +60,8 @@ pub open spec fn flush_run(
 }
 
 /// The caller's own steps in a flush's run (`flush_run`) keep its pending events: `fast_call`'s,
-/// from `s` to `t`, and `FlushDone`'s, from `w` to `u`. Only the steps in between change them.
+/// from `s` to `t`, and `FlushDone`'s, from `w` to `u`. Only the steps in between change them,
+/// and those keep the caller's flush, with its reps (`system::keeps_wait`).
 pub proof fn lemma_flush_events(
     s: State,
     t: State,
@@ -77,7 +78,9 @@ pub proof fn lemma_flush_events(
     ensures
         ({
             let v = s.running(cpu);
+            &&& t.running(cpu) == v
             &&& w.running(cpu) == v
+            &&& keeps_wait(t, w, cpu)
             &&& t.vp(v).events == s.vp(v).events
             &&& u.vp(v).events == w.vp(v).events
         }),
