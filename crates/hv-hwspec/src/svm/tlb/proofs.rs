@@ -281,7 +281,8 @@ pub proof fn lemma_npt_fresh_cached_mapping(
 }
 
 /// A walk from N_CR3 writes as `svm::npt` says, whatever the processor caches: each entry that
-/// `npt_walk_writes` lets a walk of `gpa` change, `npt_walk_may_write` lets it write.
+/// `npt_walk_writes` lets a walk of `gpa` change, within the walk's reach or beyond it,
+/// `npt_walk_may_write` lets it write.
 pub proof fn lemma_walk_may_write_from_ncr3(
     before: PhysMem,
     after: PhysMem,
@@ -293,7 +294,6 @@ pub proof fn lemma_walk_may_write_from_ncr3(
 )
     requires
         ctx.asid != 0,
-        gpa >> npt_reach(caps) == 0,
         npt_walk_writes(before, after, caps, ctx.ncr3, gpa),
         after(a) != before(a),
     ensures
@@ -305,7 +305,10 @@ pub proof fn lemma_walk_may_write_from_ncr3(
             at,
             after(a),
         );
-    assert(npt_walk_may_read(before, caps, cache, ctx, gpa, a, at));
+    lemma_npt_walk_within(before, caps, ctx.ncr3, gpa);
+    let within = npt_within(caps, gpa);
+    assert(npt_walk_reads(before, caps, within, npt_levels(caps), ctx.ncr3, a, at));
+    assert(npt_walk_may_read(before, caps, cache, ctx, within, a, at));
 }
 
 /// What a guest's access reaches through the tables in memory, `svm_may_access` allows, whatever

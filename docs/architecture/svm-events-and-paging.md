@@ -325,8 +325,14 @@ NPT is the interface's second nested-paging format, beside EPT, and reuses what 
 - **Addresses past the walk's reach:** where the CPU has more than 48 physical-address bits, a guest can put addresses
   of up to 52 bits in its own tables, but the nested walk's four levels translate 48. The APM doesn't say what the CPU
   then does, so hv-hwspec's `svm::npt` allows both answers: the access faults, or goes where the address's low 48 bits
-  lead. Either way the guest reaches only what hv mapped for it. If a child's access faults there, hv finds no page
-  (`hv-ept`'s `lookup_in`) and reports an unmapped one to the VMM, as for any other address that maps nothing.
+  lead. Either way the guest reaches only what hv mapped for it. What hv makes of a fault there depends on what the
+  CPU reports:
+  - The whole address: hv finds no page there (`hv-ept`'s `lookup_in`), and reports an unmapped one to a child's VMM,
+    as for any other address that maps nothing.
+  - Only its low 48 bits: hv may find the page that they name, take the fault for a spurious one, and run the guest
+    again. That costs only the guest's own time.
+  - A reserved bit (EXITINFO1's RSV): hv takes it for a malformed table of its own, and resets the machine. hv doesn't
+    start on such a CPU yet, and has to tell this case apart before it does (#2901).
 - **Large pages:** 2 MiB always, and 1 GiB where CPUID reports it. The iTLB-multihit rule is for affected Intel
   CPUs, so NPT keeps its large leaves wherever EPT would split them.
 

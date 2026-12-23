@@ -16,9 +16,10 @@
 //! levels bits 56:0. Where the processor has more than 48 physical address bits, a guest can form
 //! addresses beyond the first's reach, and the APM doesn't say what the walk does with them. The
 //! model reads it so: the access faults with #VMEXIT(NPF), or the walk ignores the bits beyond its
-//! reach, as `npt_walk` does. Linux's KVM says the second: "hardware processes bits 51:48 only when
-//! walking the fifth level page table". Either way, such an address reaches nothing that its bits
-//! within the reach don't (`proofs::lemma_npt_walk_within`).
+//! reach, as `npt_walk` does. Linux's KVM says that "hardware processes bits 51:48 only when
+//! walking the fifth level page table", which fits both, and speaks against a walk that uses them
+//! otherwise. Either way, such an address reaches nothing that its bits within the reach don't
+//! (`proofs::lemma_npt_walk_within`).
 
 use crate::addr::*;
 use vstd::prelude::*;

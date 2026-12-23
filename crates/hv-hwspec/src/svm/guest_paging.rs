@@ -23,19 +23,26 @@
 //! (§5.6.7): with CR4.PKE, `guest_access` over-approximates what the guest reaches.
 //!
 //! *Reading:* the address bits that are reserved in a guest's entries start at the processor's
-//! PhysAddrSize (Fn8000_0008_EAX[7:0]), as in the host's (§5.4.1), so the guest's MAXPHYADDR is
-//! that size. The APM also has a "maximum guest physical address size", GuestPhysAddrSize, which
-//! "applies only to guests using nested paging" (Fn8000_0008_EAX[23:16], Vol. 3 §E.4.7), but
-//! doesn't say what it does to a guest's walk. AMD told KVM's developers that the field is for
-//! software's use, and that real hardware always returns 0 (Linux commit b628cb523c65).
+//! PhysAddrSize (Fn8000_0008_EAX[7:0]), as in the host's (§5.4.1), and memory encryption doesn't
+//! reduce that for a guest (§15.34.6), so the guest's MAXPHYADDR is that size. The APM also has a
+//! "maximum guest physical address size", GuestPhysAddrSize, which "applies only to guests using
+//! nested paging" (Fn8000_0008_EAX[23:16], Vol. 3 §E.4.7), but doesn't say what it does to a
+//! guest's walk. AMD told KVM's developers that the field is for software's use, and that real
+//! hardware always returns 0 (Linux commit b628cb523c65).
 //!
-//! So where PhysAddrSize is more than 48, a guest can form guest-physical addresses beyond the
-//! reach of a nested walk with 4 levels. By `svm::npt`'s reading, the access then faults, or goes
-//! where the address's bits within the reach lead: `guest_access` gives the second outcome, and
-//! `guest_may_access` allows both. Where `gpa_in_reach` holds, the access forms no such address,
-//! so that `guest_access` alone gives its outcome (`proofs::lemma_access_in_reach`): with paging
-//! off, for a linear address below the reach, and otherwise with a MAXPHYADDR at most the reach,
-//! and gCR3's table base below 2^MAXPHYADDR.
+//! The processor may refuse other addresses too, with a page fault in the guest that reports a
+//! reserved bit. AMD's processors do so in the top 12 GBytes of the physical address space, which
+//! HyperTransport has: the range is reserved "even for GPAs", as AMD told KVM's developers, though
+//! the APM doesn't say so. `guest_may_access` allows a fault in the guest for every access
+//! (permissive), since it reaches no memory.
+//!
+//! Where PhysAddrSize is more than 48, a guest can form guest-physical addresses beyond the reach
+//! of a nested walk with 4 levels. By `svm::npt`'s reading, the access then faults with
+//! #VMEXIT(NPF), or goes where the address's bits within the reach lead: `guest_access` gives the
+//! second outcome, and `guest_may_access` allows both. Where `gpa_in_reach` holds, the access forms
+//! no such address (`proofs::lemma_access_in_reach`): with paging off, for a linear address below
+//! the reach, and otherwise with a MAXPHYADDR at most the reach, and gCR3's table base below
+//! 2^MAXPHYADDR. So on such a processor, it holds for no guest that has paging on.
 
 use vstd::prelude::*;
 
@@ -217,9 +224,10 @@ pub open spec fn guest_access(
 }
 
 /// Whether `r` may be the outcome of access `a` to linear address `la` by a guest, for
-/// `guest_access`'s arguments (the module's reading): what `guest_access` gives, or, unless
-/// `gpa_in_reach` says that the access forms no guest-physical address beyond the nested walk's
-/// reach, a #VMEXIT(NPF), whatever it reports (permissive).
+/// `guest_access`'s arguments (the module's readings): what `guest_access` gives; a fault in the
+/// guest, as for an address that the processor refuses (permissive); or, unless `gpa_in_reach` says
+/// that the access forms no guest-physical address beyond the nested walk's reach, a #VMEXIT(NPF),
+/// whatever it reports (permissive).
 pub open spec fn guest_may_access(
     mem: PhysMem,
     ncaps: NptCaps,
@@ -231,6 +239,7 @@ pub open spec fn guest_may_access(
     r: GuestResult,
 ) -> bool {
     ||| r == guest_access(mem, ncaps, ncr3, paging, gcr3, la, a)
+    ||| r is GuestFault
     ||| r is NestedFault && !gpa_in_reach(ncaps, paging, gcr3, la)
 }
 

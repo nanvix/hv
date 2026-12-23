@@ -19,12 +19,13 @@
 //! counts as its bits within it: by `svm::npt`'s reading, the processor faults there or translates
 //! those bits, so that a guest reaches nothing more through it
 //! (`proofs::lemma_guest_access_covered`, `proofs::lemma_guest_walk_covered`), and what the
-//! processor caches for it counts as cached for those bits. The processor caches mappings with a
-//! guest's ASID only while it runs that guest: the current ASID is 0 outside a guest (§15.16.1),
-//! and #VMEXIT ends nested paging (§15.25.3). The host's own translations, with ASID 0, are left
-//! out, and so are the flushes that the model doesn't rely on, which it allows as evictions:
-//! INVLPGA's and INVLPGB's, those of a guest's own CR0, CR3, and CR4 writes and INVLPG, which act
-//! on its ASID alone, and those of SMIs, RSM, and MTRR and IORR writes.
+//! processor caches for it counts as cached for those bits, even if the processor's tag has the
+//! others too (`past_reach`). The processor caches mappings with a guest's ASID only while it runs
+//! that guest: the current ASID is 0 outside a guest (§15.16.1), and #VMEXIT ends nested paging
+//! (§15.25.3). The host's own translations, with ASID 0, are left out, and so are the flushes that
+//! the model doesn't rely on, which it allows as evictions: INVLPGA's and INVLPGB's, those of a
+//! guest's own CR0, CR3, and CR4 writes and INVLPG, which act on its ASID alone, and those of SMIs,
+//! RSM, and MTRR and IORR writes.
 
 use crate::addr::*;
 use vstd::prelude::*;
@@ -36,6 +37,8 @@ use crate::svm::npt::*;
 #[cfg(verus_only)]
 use crate::table::*;
 
+#[cfg(verus_keep_ghost)]
+pub mod past_reach;
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
 

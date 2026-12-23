@@ -288,8 +288,8 @@ pub proof fn lemma_walk_writes_permitted(
 }
 
 /// Within `gpa_in_reach`'s domain, the guest-physical address that a guest access ends with, at a
-/// nested page fault or at its final access, lies within the nested walk's reach, and
-/// `guest_access` alone gives the access's outcome.
+/// nested page fault or at its final access, lies within the nested walk's reach, and the access's
+/// outcome is `guest_access`'s, or a fault in the guest.
 pub proof fn lemma_access_in_reach(
     mem: PhysMem,
     ncaps: NptCaps,
@@ -308,15 +308,8 @@ pub proof fn lemma_access_in_reach(
             GuestResult::GuestFault => true,
         },
         forall|r: GuestResult| #[trigger]
-            guest_may_access(mem, ncaps, ncr3, paging, gcr3, la, a, r) ==> r == guest_access(
-                mem,
-                ncaps,
-                ncr3,
-                paging,
-                gcr3,
-                la,
-                a,
-            ),
+            guest_may_access(mem, ncaps, ncr3, paging, gcr3, la, a, r) ==> r is GuestFault || r
+                == guest_access(mem, ncaps, ncr3, paging, gcr3, la, a),
 {
     assert(npt_reach(ncaps) == 48 || npt_reach(ncaps) == 57);
     match paging {

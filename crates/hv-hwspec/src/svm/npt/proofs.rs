@@ -101,7 +101,7 @@ pub proof fn lemma_npt_walk_from_frame(
 
 /// At each level of a nested walk, `gpa` and its bits within the walk's reach select the same
 /// entry.
-proof fn lemma_entry_addr_within(caps: NptCaps, gpa: GuestPhysAddr, level: nat, table: PhysAddr)
+pub proof fn lemma_entry_addr_within(caps: NptCaps, gpa: GuestPhysAddr, level: nat, table: PhysAddr)
     requires
         1 <= level <= npt_levels(caps),
     ensures
@@ -120,7 +120,7 @@ proof fn lemma_entry_addr_within(caps: NptCaps, gpa: GuestPhysAddr, level: nat, 
 
 /// A nested walk from the table at `table`, at `level`, ends alike for `gpa` and for its bits
 /// within the walk's reach.
-proof fn lemma_walk_from_within(
+pub proof fn lemma_walk_from_within(
     mem: PhysMem,
     caps: NptCaps,
     gpa: GuestPhysAddr,
@@ -151,7 +151,7 @@ proof fn lemma_walk_from_within(
 
 /// A nested walk from the table at `table`, at `level`, reads the same entries for `gpa` and for
 /// its bits within the walk's reach.
-proof fn lemma_walk_reads_within(
+pub proof fn lemma_walk_reads_within(
     mem: PhysMem,
     caps: NptCaps,
     gpa: GuestPhysAddr,
@@ -181,6 +181,27 @@ proof fn lemma_walk_reads_within(
     }
 }
 
+/// A nested translation gives `gpa` and its bits within the walk's reach the same system-physical
+/// address, since no page is larger than 1 GByte.
+pub proof fn lemma_npt_phys_within(caps: NptCaps, t: NptTranslation, gpa: GuestPhysAddr)
+    ensures
+        npt_phys_addr(t, npt_within(caps, gpa)) == npt_phys_addr(t, gpa),
+{
+    let r = npt_reach(caps);
+    let s = t.size.shift();
+    let m = mask((r - 1) as u64, 0);
+    let o = mask((s - 1) as u64, 0);
+    assert(m == (u64::MAX >> ((64 - r) as u64)) & (u64::MAX << 0u64));
+    assert(o == (u64::MAX >> ((64 - s) as u64)) & (u64::MAX << 0u64));
+    assert(gpa & m & o == gpa & o) by (bit_vector)
+        requires
+            r == 48 || r == 57,
+            12 <= s && s <= 30,
+            m == (u64::MAX >> ((64 - r) as u64)) & (u64::MAX << 0u64),
+            o == (u64::MAX >> ((64 - s) as u64)) & (u64::MAX << 0u64),
+    ;
+}
+
 /// A nested walk uses only the bits of a guest-physical address within its reach: for `gpa` and for
 /// those bits alone, it reads the same entries, ends alike, and gives the same system-physical
 /// address. So whether the processor faults for an address beyond the reach or ignores its other
@@ -208,16 +229,7 @@ pub proof fn lemma_npt_walk_within(mem: PhysMem, caps: NptCaps, ncr3: u64, gpa: 
     ;
     lemma_walk_from_within(mem, caps, gpa, npt_levels(caps), ncr3, Perms::all());
     if let NptResult::Translated(t) = npt_walk(mem, caps, ncr3, gpa) {
-        let s = t.size.shift();
-        let o = mask((s - 1) as u64, 0);
-        assert(o == (u64::MAX >> ((64 - s) as u64)) & (u64::MAX << 0u64));
-        assert(gpa & m & o == gpa & o) by (bit_vector)
-            requires
-                r == 48 || r == 57,
-                12 <= s && s <= 30,
-                m == (u64::MAX >> ((64 - r) as u64)) & (u64::MAX << 0u64),
-                o == (u64::MAX >> ((64 - s) as u64)) & (u64::MAX << 0u64),
-        ;
+        lemma_npt_phys_within(caps, t, gpa);
     }
     assert forall|a: PhysAddr, at: nat| #[trigger]
         npt_walk_reads(mem, caps, npt_within(caps, gpa), npt_levels(caps), ncr3, a, at)
