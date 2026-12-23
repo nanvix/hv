@@ -551,8 +551,10 @@ under WHPX, and QEMU's TCG.
    Linux child needs no HV#1 for its APIC in stage B: `child-linux-stageb` runs one without it on one VP, and
    `child-linux-smp-stageb` on two. Each CPU ticks on its APIC's own timer, and the two-VP child's CPUs start and
    signal each other through the page's ICR. Both scenarios have SVM twins (#2688). An access to the page that
-   hv leaves to the VMM reaches no APIC: OpenVMM's instruction emulator drops it, with zeros for a read, and logs a
-   rate-limited warning of it (nanvix/openvmm#201, #2757).
+   hv leaves to the VMM reaches no APIC. A read within a register's 4 bytes, such as UEFI firmware's `AND` of the
+   SVR, gets hv's value: OpenVMM's instruction emulator reads it from hv's APIC state, as a save does
+   (nanvix/openvmm#208, #2883). The emulator drops every other access, a write or a read that goes past a
+   register's 4 bytes, with zeros for a read, and logs a rate-limited warning of it (nanvix/openvmm#201, #2757).
 2. **The xAPIC page,** through the verified MOV decoder, which is on `main`, as are the page's step in hv-spec's exit
    model, hv-vp's service of a page access from the VP's vLAPIC (`apic::access`), and its fetch of a child's
    instruction under either backend (`child::fetch`), and the run's handling of the page's exits (`child::page`,

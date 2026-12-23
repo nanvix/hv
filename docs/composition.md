@@ -460,8 +460,10 @@ that stays unproven; see each path's "Nothing checks".
   MSRs' registers hv-spec's `msr_read`, `msr_written` and `msr_refused` (#2774), given the value that an RDMSR reads
   and whether the partition takes a WRMSR, and `switch::fast` proves hv's return from a fast call hv-spec's
   `fast_return`, given the call's status and reps, and `switch::cpuid` proves hv's answer to CPUID hv-spec's
-  `cpuid_return` of `cpuid_result`, given the VP's CPUID table. The proofs of the other exits' handlers, which
-  compose these with the handler's own writes, are still to come (#2232, #2774).
+  `cpuid_return` of `cpuid_result`, given the VP's CPUID table. `switch::msr_exit` composes them with hv's handlers
+  for the WRMSRs to IA32_DEBUGCTL and the MTRRs that hv completes, which are `msr_written` (`lemma_debugctl`,
+  `lemma_mtrr_written`), and for the accesses that hv refuses with #GP(0), which are `msr_refused`
+  (`lemma_refused`). The proofs of the other exits' handlers are still to come (#2232, #2774).
 - **Kicks** aren't transitions of their own. The mailbox requests that a kick serves, such as a shootdown's flush,
   belong to the transition of the call that posted them.
 
