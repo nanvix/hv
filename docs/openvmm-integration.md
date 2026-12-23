@@ -28,10 +28,13 @@ commits", which is what a future upstreaming proposal needs.
 - hv's work happens on `hv/<topic>` branches, through pull requests against `hv/main` that the
   owner reviews and merges with merge commits. Nothing in hv's work touches `nanvix/openvmm`'s
   `main` or other branches.
-- hv's code stays in new crates (`vm/libhv` while it's a stub, then hv's `root/libhv`;
+- Where it can, hv's code goes in new crates (`vm/libhv` while it's a stub, then hv's `root/libhv`;
   `vmm_core/virt_hv`) plus small registration hunks in `openvmm/hypervisor_resources`,
-  `openvmm/openvmm_hypervisors`, `openvmm/openvmm_resources`, and `openvmm/openvmm`'s features.
-  This keeps upstream syncs free of conflicts.
+  `openvmm/openvmm_hypervisors`, `openvmm/openvmm_resources`, and `openvmm/openvmm`'s features, so
+  that upstream syncs seldom conflict. As of 2026-12-23, the fork also changes some of OpenVMM's
+  shared code, where they may: the user-mode APIC (`vmm_core/virt_support_apic`), the SynIC
+  (`vm/hv1/hv1_emulator`), and the saved state (`vmm_core/virt`), with a few lines in each of the
+  other backends. With the registration, that's about 30 files.
 - New Rust files carry the Nanvix copyright header (`Copyright(c) The Maintainers of Nanvix.` and
   `Licensed under the MIT License.`), which OpenVMM's `xtask fmt` license check leaves alone. New
   `Cargo.toml` files carry Microsoft's header, because that check requires it in every manifest
@@ -247,8 +250,14 @@ events that the VMM selects.
   a fixed interrupt back while CR8 is at or above its class, which the guest may have raised since
   the post (#2701). So the VMM forgets the post at an exit with `IF = 1`, no shadow, and CR8 below the
   class (nanvix/openvmm#204), or once the guest's EOI ends it, and at INIT or a restore. A posted
-  interrupt keeps an `STI; HLT` from halting the VP if CR8 is below its class, and a VP that holds
-  one can't be saved. An event that hv holds survives the VMM's INIT and restore (#2700).
+  interrupt keeps an `STI; HLT` from halting the VP if CR8 is below its class.
+- hv says which events it holds, in the held events' registers (§6). The VMM writes zeros to them
+  at INIT and at a restore, so that the VP takes no event from before. A save gives the events back
+  to the APIC: an interrupt is requested there again (ISR to IRR), and an NMI is pending again. The
+  PIC's interrupt has no place in the saved state, so a save fails while hv holds one. It also fails
+  while hv has an event for the VP's very next entry (the pending interruption, exception, or debug
+  exception). At a HLT, the VMM reads the registers, if it gave hv an event since they last read as
+  zero, and dispatches the VP again if it can take one (nanvix/openvmm#213).
 - hv takes the event when the dispatch starts and zeroes the field, making the event pending as
   `AssertInterrupt` would, so the VMM can write the next one once the dispatch returns. hv
   re-checks the event against the live guest state before it injects it, because VM entry fails
@@ -280,7 +289,7 @@ events that the VMM selects.
 - hv completes HLT (it advances RIP and clears STI blocking) and exits with a halt message. The
   VMM marks the VP halted and doesn't dispatch it: `run_vp` stays pending until the APIC has work
   or a timer (APIC or synic) expires, and the wakeup from §4 makes it poll again.
-- The VMM runs the VP on instead if hv delivers an event at its next entry: a posted interrupt
+- The VMM runs the VP on instead if hv delivers an event at its next entry: one that hv holds
   (above), or a debug exception, such as the single step over the HLT (nanvix/openvmm#211).
 - `VpWaker` also signals the parked thread, so the first dispatch after a wakeup returns
   `-EINTR` once. That spurious round trip is the price of reusing `vmm_core`'s waker, as with
@@ -322,10 +331,10 @@ document's `VMCALL` means either.
 - Only the conventions come from the TLFS: call codes and semantics are hv's own (§2).
 
 **Discovery** needs no call: the root reads hv's CPUID leaves `4000_0000h` to `4000_0005h`
-(`docs/abi.md`, "Discovery"). They give the ABI version, the features (stage B's APIC, and the held
-events' registers), the call classes, the most VPs a partition can have, the width of a child's
-guest-physical addresses, and the TSC frequency, which `Hypervisor::new_partition` and reference
-time (§9) use.
+(`docs/abi.md`, "Discovery"). They give the ABI version, the features (stage B's APIC, the held
+events' registers, and the latched INIT and SIPI's register), the call classes, the most VPs a
+partition can have, the width of a child's guest-physical addresses, and the TSC frequency, which
+`Hypervisor::new_partition` and reference time (§9) use.
 
 **Partitions:**
 
@@ -430,7 +439,9 @@ map, each rep's root frame) must be 2 MiB-aligned: a misaligned large page fails
 | Stage B | the APIC base |
 
 In stage A, two registers of hv's own (`HELD_EVENTS0` and `HELD_EVENTS1`, feature bit 1) hold the
-events that hv keeps for the VP. `virt_hv` doesn't use them yet (#2700).
+events that hv keeps for the VP. `virt_hv` uses them for its APIC and for a HLT (§5). In stage B,
+another one (`LATCHED_INIT_SIPI`, feature bit 3) holds the INIT and the SIPI that wait for the VP's
+next dispatch. `virt_hv` saves and restores it with `Activity` (§10).
 
 hv-side VP state that has neither a register name nor a state type stays internal (VMCS-only
 fields, the run-owner state). OpenVMM doesn't use `LogRead`, `Stats`, `QueryGpaPages`, or
@@ -633,16 +644,20 @@ source unchanged while it's mapped. OpenVMM's ROMs are device memory, which `vir
 **APIC state transfer.**
 - Stage A: the VMM owns the APIC. `AccessVpState::apic` and `set_apic` save and restore the
   user-mode APIC (`virt::x86::vp::Apic`: the APIC base, the 64 registers, the auto-EOI bits),
-  and the VMM also holds NMI pending, halted, and wait-for-SIPI. hv holds no APIC state. The
-  registers include the timer's current count, from which the timer counts on after a restore
-  (nanvix/openvmm#206). Before a save, the VP takes the INIT, the SIPI, and the NMI that wait in
-  its APIC, and a restored VP 0 asks the PIC for its interrupt, which the state doesn't hold
-  (nanvix/openvmm#209).
+  and the VMM also holds NMI pending, halted, and wait-for-SIPI. hv holds no APIC state, only the
+  events that the VMM gave it, which a save gives back to the APIC (§5). The registers include the
+  timer's current count, from which the timer counts on after a restore (nanvix/openvmm#206).
+  Before a save, the VP takes the INIT, the SIPI, and the NMI that wait in its APIC, and a restored
+  VP 0 asks the PIC for its interrupt, which the state doesn't hold (nanvix/openvmm#209).
 - Stage B: hv owns the APIC. `GetVpState` and `SetVpState` with the `APIC` type (2) transfer the
   xAPIC register page format (64 registers at a 16-byte stride, `vp::ApicRegisters::as_page`),
   which is also the VMX virtual-APIC page layout, plus the NMI-pending state. The APIC base is a
   register, and it's restored first because it selects the APIC mode, as in `virt_mshv`. The
-  timer's current count keeps changing unless partition time is frozen.
+  timer's current count keeps changing unless partition time is frozen. The INIT and the SIPI that
+  wait for the VP are in a register of their own, and go last: a write of the activity or of the
+  `APIC` state clears them, so `virt_hv` puts them back after each (nanvix/openvmm#214). `virt`'s
+  `Activity` carries them. The backends for KVM, WHP, and MSHV refuse to restore a state that has
+  either.
 
 ## 11. Summary for hv-abi-v0
 
