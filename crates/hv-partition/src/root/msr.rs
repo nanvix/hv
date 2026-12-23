@@ -384,9 +384,12 @@ pub const XAPIC_DISABLE: u64 = 1 << 21;
 /// the microcode staging MSRs), and OVERCLOCKING_STATUS (bit 23, IA32_OVERCLOCKING_STATUS).
 pub const ARCH_CAPABILITIES_HIDDEN: u64 = 0x81_0e00;
 
-/// The IA32_CORE_CAPABILITIES bit that the root doesn't see: INTEGRITY_CAPABILITIES (bit 2), which
-/// enumerates IA32_INTEGRITY_CAPABILITIES and the in-field scan MSRs.
-pub const CORE_CAPABILITIES_HIDDEN: u64 = 1 << 2;
+/// The IA32_CORE_CAPABILITIES bits that enumerate MSRs that the root can't use, so that it doesn't
+/// see them: Remote Action Requests (bit 1), and INTEGRITY_CAPABILITIES (bit 2,
+/// IA32_INTEGRITY_CAPABILITIES and the in-field scan MSRs). Intel's white paper 341431 names bit 1,
+/// which the SDM leaves reserved. Its MSRs, EDH to F0H, hold physical addresses that the processor
+/// reads and writes.
+pub const CORE_CAPABILITIES_HIDDEN: u64 = 0b110;
 
 /// The IA32_MISC_ENABLE bits that the root can't change, since hv depends on them too: ENABLE
 /// MONITOR FSM (bit 18) and Limit CPUID Maxval (bit 22), which change the CPUID results that hv

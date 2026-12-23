@@ -87,7 +87,7 @@ fn a_debug_exception_reports_the_conditions_that_dr6_already_holds() {
 #[test]
 fn a_nested_page_fault_reports_its_access() {
     let fault = |info1| decode(VMEXIT_NPF, info1, 0x12_3000, 0);
-    let access = |read, write, execute, final_translation| {
+    let exit = |read, write, execute, final_translation, reserved| {
         Decoded::Exit(Exit::NestedFault {
             gpa: 0x12_3000,
             access: Rights {
@@ -97,8 +97,10 @@ fn a_nested_page_fault_reports_its_access() {
             },
             linear: None,
             final_translation,
+            reserved,
         })
     };
+    let access = |read, write, execute, last| exit(read, write, execute, last, false);
     // A read of a page that isn't present, a write, and an instruction fetch, each of a final
     // guest-physical address (bit 32).
     assert_eq!(fault(0x1_0000_0004), access(true, false, false, true));
@@ -107,11 +109,9 @@ fn a_nested_page_fault_reports_its_access() {
     // A guest page-table entry's read and its accessed-bit write, during the guest's walk (bit 33).
     assert_eq!(fault(0x2_0000_0004), access(true, false, false, false));
     assert_eq!(fault(0x2_0000_0007), access(false, true, false, false));
-    // An entry that sets a reserved bit.
-    assert_eq!(
-        fault(0x2_0000_000d),
-        Decoded::Exit(Exit::NestedMisconfig { gpa: 0x12_3000 })
-    );
+    // With RSV, the fault keeps its access: a table or the address may set the bit.
+    assert_eq!(fault(0x2_0000_000d), exit(true, false, false, false, true));
+    assert_eq!(fault(0x1_0000_000f), exit(false, true, false, true, true));
 }
 
 #[test]

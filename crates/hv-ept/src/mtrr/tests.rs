@@ -233,6 +233,29 @@ fn a_small_range_cuts_runs_only_at_its_edges() {
     assert_eq!(boundary(&m, FIELD, 0x1_0000_0000), 0x1_0000_1000);
 }
 
+/// A root that sees 48 address bits on a processor with 52 leaves bits 51:48 of its masks clear, so
+/// its 1 MiB at 2 MiB repeats every 2^48 bytes, and cuts nothing in between.
+#[test]
+fn a_mask_short_of_maxphyaddr_cuts_runs_only_at_its_edges() {
+    let variable = [(0x20_0000 | u64::from(UC), 0xffff_fff0_0000 | V)];
+    let m = MtrrValues {
+        maxphyaddr: 52,
+        ..mtrrs(E | u64::from(WB), &variable)
+    };
+    let field = 0xf_ffff_ffff_f000;
+    assert_eq!(boundary(&m, field, 0), 0x20_0000);
+    assert_eq!(boundary(&m, field, 0x20_0000), 0x30_0000);
+    assert_eq!(boundary(&m, field, 0x30_0000), 1 << 48);
+    assert_eq!(
+        runs(&m, 0, 1 << 48, Kind::Ram),
+        [
+            (0, 0x20_0000, WB),
+            (0x20_0000, 0x30_0000, UC),
+            (0x30_0000, 1 << 48, WB)
+        ]
+    );
+}
+
 /// AMD's machine: WB below 2 GiB, a WC framebuffer at 3 GiB, and a UC hole at 6 GiB, over a UC
 /// default, with SYSCFG's write-back default up to TOP_MEM2 at 8 GiB.
 const AMD: [(u64, u64); 3] = [

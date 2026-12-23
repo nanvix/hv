@@ -197,8 +197,8 @@ flowchart TB
     `hv1`'s hypercall dispatcher once the guest has enabled the hypercall page. As the TLFS has it, and as hv does
     for the calls that it handles itself, one outside protected mode, from user mode, while the page is disabled, or
     without `--hv` gets #UD ([below](#the-hyper-v-interface));
-  - HLT parks the VP in the VMM until its APIC has work, since hv has already completed the instruction. In stage B,
-    halts stay in `hvdrv`, and no HLT reaches the VMM;
+  - HLT, which hv has already completed, parks the VP in the VMM until its APIC has work, unless hv has an event for
+    the VP's next entry ([below](#interrupts)). In stage B, halts stay in `hvdrv`, and no HLT reaches the VMM;
   - an interrupt or NMI window lets the VMM inject the event that waited for it ([below](#interrupts));
   - a triple fault halts the VP, and an invalid VP state or a message that ABI v0 doesn't define is a fatal error.
 - **Completion:** the VMM changes registers in the run page and marks them dirty. hv takes them at the next run, or
@@ -242,6 +242,8 @@ IOAPIC, the PIC, the PIT, and the RTC, and hv keeps no APIC state for children.
   a restore does, after which interrupts nest as usual. A posted interrupt keeps an `STI; HLT` from halting the VP if
   CR8 is below its class (nanvix/openvmm#204), and a VP that holds one can't be saved. hv doesn't yet drop one at the
   VMM's INIT or restore (#2700).
+- A debug exception that hv delivers at the VP's next entry, such as the single step over a `HLT`, keeps the `HLT` from
+  halting the VP too (nanvix/openvmm#211).
 - A timer that comes due again during the scan, as a timer shorter than a scan does, doesn't keep the VP from
   running: the VP runs, with a wakeup set 1 ms later that kicks it back to a scan. So the timer's work, the APIC
   timer's or a synthetic timer's, runs within about 1 ms, even for a child that runs without exits.

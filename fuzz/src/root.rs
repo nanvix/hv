@@ -10,7 +10,8 @@
 //!   hv hides, AMD's among them, with INVPCID, WAITPKG, RDPID, and RDTSCP unless the backend
 //!   enables them, MONITOR where its exits are forced, CET where the backend hides it, the
 //!   TSC-deadline timer and TSC_ADJUST where the MSR policy denies their MSRs, and RDSEED where a
-//!   CPU's may return a number that isn't random; the hypervisor range, the hidden features' own
+//!   CPU's may return a number that isn't random; performance monitoring has at most the version and
+//!   the counters that the MSR policy serves; the hypervisor range, the hidden features' own
 //!   leaves, and the hidden XSAVE states' subleaves read as zero; XCR0 and IA32_XSS offer the
 //!   allowlisted states only; IA32_ARCH_CAPABILITIES is enumerated; OSXSAVE and OSPKE follow the
 //!   root's CR4; and the topology leaves count the root's processors where a count is configured;
@@ -64,10 +65,10 @@ const LEAF6_EAX: u32 = mask(&[13, 18, 19, 23]);
 const LEAF7_EBX: u32 = mask(&[2, 12, 14, 15, 25]);
 const LEAF7_ECX: u32 = mask(&[24, 29, 30]);
 const LEAF7_EDX: u32 = mask(&[5, 13, 18, 19]);
-/// 07H.1: FRED, HRESET, and MSRLIST (EAX); PPIN (EBX); MSR_IMM, the immediate forms of RDMSR and
-/// WRMSRNS (ECX); and APX (EDX).
+/// 07H.1: leaf 23H, FRED, HRESET, and MSRLIST (EAX); PPIN (EBX); MSR_IMM, the immediate forms of
+/// RDMSR and WRMSRNS (ECX); and APX (EDX).
 const LEAF7_1: Regs = Regs {
-    eax: mask(&[17, 22, 27]),
+    eax: mask(&[8, 17, 22, 27]),
     ebx: mask(&[0]),
     ecx: mask(&[5]),
     edx: mask(&[21]),
@@ -107,9 +108,9 @@ const TSC_ADJUST: u32 = 1 << 1;
 /// RDSEED (07H.0:EBX), which the view hides where a CPU's may return a number that isn't random.
 const RDSEED: u32 = 1 << 18;
 /// The leaves of hidden features, which read as zero: DCA's, RDT's, SGX's, Processor Trace's,
-/// PCONFIG's, the architectural LBRs', HRESET's, SVM's, IBS's, LWP's, memory encryption's three,
-/// and QoS's extensions'.
-const HIDDEN_LEAVES: [u32; 15] = [
+/// PCONFIG's, the architectural LBRs', HRESET's, performance monitoring's 23H, SVM's, IBS's, LWP's,
+/// memory encryption's three, and QoS's extensions'.
+const HIDDEN_LEAVES: [u32; 16] = [
     0x9,
     0xf,
     0x10,
@@ -118,6 +119,7 @@ const HIDDEN_LEAVES: [u32; 15] = [
     0x1b,
     0x1c,
     0x20,
+    0x23,
     0x8000_000a,
     0x8000_001b,
     0x8000_001c,
@@ -217,6 +219,7 @@ pub(crate) struct Config {
     pub(crate) hide_cet: bool,
     pub(crate) hide_tsc_msrs: bool,
     pub(crate) hide_rdseed: bool,
+    pub(crate) cap_addresses: bool,
     pub(crate) topology: [u16; 6],
     pub(crate) ext_topology: [u16; 4],
 }
@@ -232,6 +235,7 @@ impl Config {
             hide_cet: self.hide_cet,
             hide_tsc_msrs: self.hide_tsc_msrs,
             hide_rdseed: self.hide_rdseed,
+            cap_addresses: self.cap_addresses,
             topology: self.topology,
             ext_topology: self.ext_topology,
         }
@@ -241,7 +245,7 @@ impl Config {
 /// A CPUID leaf.
 #[derive(Arbitrary, Debug, Clone, Copy, PartialEq)]
 enum Leaf {
-    /// One of the basic leaves, up to 20H.
+    /// One of the basic leaves, up to 23H.
     Basic(u8),
     /// One of the first leaves of the hypervisor range, at 4000_0000H.
     Hypervisor(u8),
@@ -253,7 +257,7 @@ enum Leaf {
 impl Leaf {
     fn value(self) -> u32 {
         match self {
-            Leaf::Basic(n) => u32::from(n % 0x21),
+            Leaf::Basic(n) => u32::from(n % 0x24),
             Leaf::Hypervisor(n) => 0x4000_0000 | u32::from(n),
             Leaf::Extended(n) => 0x8000_0000 | u32::from(n % 0x27),
             Leaf::Any(leaf) => leaf,
@@ -382,6 +386,17 @@ fn expected(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: cpuid::Config) -
             ecx: native.ecx & !LEAF7_1.ecx,
             edx: native.edx & !(LEAF7_1.edx | cet(CET_SSS)),
         },
+        // Performance monitoring: at most version 5, 8 general counters, and fixed counters 0 to 3.
+        (0xa, _) => {
+            let version = (native.eax & 0xff).min(5);
+            let general = ((native.eax >> 8) & 0xff).min(8);
+            Regs {
+                eax: (native.eax >> 16 << 16) | (general << 8) | version,
+                ecx: native.ecx & 0xf,
+                edx: (native.edx >> 5 << 5) | (native.edx & 0x1f).min(4),
+                ..native
+            }
+        }
         (0xd, 0) => Regs {
             eax: native.eax & XCR0_STATES,
             edx: 0,
@@ -442,10 +457,19 @@ fn expected(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: cpuid::Config) -
             edx: native.edx & !EXT7_EDX,
             ..native
         },
-        (0x8000_0008, _) => Regs {
-            ebx: native.ebx & !EXT8_EBX,
-            ..native
-        },
+        (0x8000_0008, _) => {
+            // EAX[7:0] is the physical-address width, of which the root's tables map 48 bits.
+            let beyond = if c.cap_addresses {
+                (native.eax & 0xff).saturating_sub(48)
+            } else {
+                0
+            };
+            Regs {
+                eax: native.eax - beyond,
+                ebx: native.ebx & !EXT8_EBX,
+                ..native
+            }
+        }
         (0x8000_0021, _) => Regs {
             eax: native.eax & !EXT21_EAX,
             ecx: native.ecx & !EXT21_ECX,

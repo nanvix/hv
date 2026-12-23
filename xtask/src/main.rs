@@ -46,8 +46,8 @@ enum Command {
     Lint,
     /// Verify the Verus crates with cargo verus
     Verify(verify::Args),
-    /// Print one table of a branch's proof margins, beside its base's, from the shares that
-    /// `verify --margins --save` wrote
+    /// Print one table of a branch's proof margins, beside its base's, and the proofs whose margins
+    /// swing between the variants, from the shares that `verify --margins --save` wrote
     Margins(verify::table::Args),
     /// Build a bare-metal image: `usb`, the test machine's USB image (target/images/usb.raw)
     Image(image::Args),

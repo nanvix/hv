@@ -37,6 +37,7 @@ fn shown((leaf, reg, bit): Feature) -> bool {
         hide_cet: true,
         hide_tsc_msrs: true,
         hide_rdseed: false,
+        cap_addresses: true,
         topology: [0; 6],
         ext_topology: [0; 4],
     };
@@ -148,7 +149,6 @@ fn the_view_shows_exactly_the_features_whose_efer_bits_the_root_may_set() {
         cpuid_8000000a_eax: 1,
         cpuid_8000000a_ebx: 16,
         cpuid_8000000a_edx: !0,
-        cpuid_8000001f_ebx: 0,
         cpuid_80000021_eax: !0,
         syscfg: 0,
         vm_cr: 0,
