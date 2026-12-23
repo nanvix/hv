@@ -29,7 +29,7 @@ impl Caps {
     /// What the backend offers on this CPU (`spec::offer`).
     pub fn offer(&self) -> (c: virt::Caps)
         ensures
-            c == spec::offer(self@, self.spec_hypervisor()),
+            c == spec::offer(self@, self.spec_keyid_bits(), self.spec_hypervisor()),
     {
         let v = &self.vmx;
         let forced = Intercepts {
@@ -71,7 +71,7 @@ impl Caps {
             posted_interrupts: false,
             shadowing: false,
             dirty_logging: false,
-            phys_width: v.maxphyaddr.saturating_sub(v.tme_keyid_bits),
+            phys_width: v.maxphyaddr.saturating_sub(self.keyid_bits),
             max_vp_tag: 0xffff,
         }
     }

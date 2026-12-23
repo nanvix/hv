@@ -97,6 +97,9 @@ pub const SPEC_CTRL_CONTROLS: u32 = 0x1f;
 /// so no instruction's timing depends on MXCSR's configuration.
 pub const MCDT_NO: u32 = 1 << 5;
 
+/// CPUID.1:ECX's AVX.
+pub const AVX: u32 = 1 << 28;
+
 /// CPUID.1:ECX's bit 31, which processors leave clear and hypervisors set: the CPU runs under a
 /// hypervisor.
 pub const HYPERVISOR: u32 = 1 << 31;
@@ -201,6 +204,12 @@ pub const FB_CLEAR: u64 = 1 << 17;
 /// IA32_ARCH_CAPABILITIES's BHI_NO.
 pub const BHI_NO: u64 = 1 << 20;
 
+/// IA32_ARCH_CAPABILITIES's GDS_CTRL: the microcode has the fix against Gather Data Sampling.
+pub const GDS_CTRL: u64 = 1 << 25;
+
+/// IA32_ARCH_CAPABILITIES's GDS_NO.
+pub const GDS_NO: u64 = 1 << 26;
+
 /// IA32_ARCH_CAPABILITIES's RFDS_NO.
 pub const RFDS_NO: u64 = 1 << 27;
 
@@ -245,12 +254,13 @@ pub const SPEC_CTRL_PSFD: u64 = 1 << 7;
 pub const SPEC_CTRL_DDPD_U: u64 = 1 << 8;
 
 /// What a CPU enumerates for its mitigations: CPUID.0's vendor, in EBX, EDX, and ECX;
-/// CPUID.1:EAX, whose family AMD's vulnerabilities go by, and CPUID.1:ECX, which says whether the
-/// CPU runs under a hypervisor; CPUID.(EAX=7,ECX=0):EDX, CPUID.(EAX=7,ECX=2):EDX, and
-/// IA32_ARCH_CAPABILITIES, which reads as 0 where it doesn't exist, as Intel does; and
-/// CPUID.80000008H:EBX, where AMD enumerates IBPB and IA32_SPEC_CTRL's controls instead, and
-/// CPUID.80000021H's EAX and ECX, which read as 0 where the leaves don't exist. `sbpb` is what a
-/// probe found instead: whether IA32_PRED_CMD took SBPB, where hv probes it (`probes_sbpb`).
+/// CPUID.1:EAX, whose family AMD's vulnerabilities go by, and whose model Intel's Gather Data
+/// Sampling does, and CPUID.1:ECX, which says whether the CPU has AVX, and whether it runs under a
+/// hypervisor; CPUID.(EAX=7,ECX=0):EDX, CPUID.(EAX=7,ECX=2):EDX, and IA32_ARCH_CAPABILITIES, which
+/// reads as 0 where it doesn't exist, as Intel does; and CPUID.80000008H:EBX, where AMD enumerates
+/// IBPB and IA32_SPEC_CTRL's controls instead, and CPUID.80000021H's EAX and ECX, which read as 0
+/// where the leaves don't exist. `sbpb` is what a probe found instead: whether IA32_PRED_CMD took
+/// SBPB, where hv probes it (`probes_sbpb`).
 /// `bp_spec_reduce_set` is another: whether BP_CFG's BpSpecReduce reads back set where hv set it,
 /// since an outer hypervisor may drop the write; `auto_ibrs_set` whether EFER's AIBRSE does; and
 /// `lfence_set` whether DE_CFG's LFENCE_SERIALIZE does.
@@ -320,6 +330,10 @@ pub struct Gaps {
     /// The Intel CPU doesn't say that RFDS spares it (RFDS_NO), and its VERW doesn't clear the
     /// register files (RFDS_CLEAR). RFDS affects only some Atom cores, which hv can't tell apart.
     pub rfds: bool,
+    /// Gather Data Sampling affects the Intel CPU, whose microcode doesn't have the fix (GDS_CTRL),
+    /// which is on unless software turns it off. A child may then infer what another partition left
+    /// in the core's vector registers, which no VERW clears.
+    pub gds: bool,
 }
 
 /// How hv mitigates Branch History Injection.
@@ -432,11 +446,12 @@ impl Enumerated {
         }
     }
 
-    /// The CPU's model, from CPUID.1:EAX, as AMD encodes it: the base model, with the extended
-    /// model above it where the base family is 0Fh.
+    /// The CPU's model, from CPUID.1:EAX, as its vendor encodes it: the base model, with the
+    /// extended model above it where the base family is 0Fh, and on Intel's CPUs also where it's 6.
     pub open spec fn spec_model(self) -> u32 {
         let base = (self.leaf1_eax >> 4u32) & 0xfu32;
-        if (self.leaf1_eax >> 8u32) & 0xfu32 == 0xfu32 {
+        let family = (self.leaf1_eax >> 8u32) & 0xfu32;
+        if family == 0xfu32 || family == 6u32 && !self.amd() {
             (((self.leaf1_eax >> 16u32) & 0xfu32) << 4u32) | base
         } else {
             base
@@ -451,7 +466,8 @@ impl Enumerated {
     {
         let eax = self.leaf1_eax;
         let base = (eax >> 4u32) & 0xfu32;
-        if (eax >> 8u32) & 0xfu32 == 0xfu32 {
+        let family = (eax >> 8u32) & 0xfu32;
+        if family == 0xfu32 || family == 6u32 && !self.amd() {
             (((eax >> 16u32) & 0xfu32) << 4u32) | base
         } else {
             base
@@ -696,6 +712,47 @@ impl Enumerated {
         } else {
             0
         }
+    }
+
+    /// Gather Data Sampling affects the CPU (CVE-2022-40982): a program that runs gather
+    /// instructions may infer what the core's vector registers held before. The CPU is Intel's, of
+    /// one of family 6's models that Linux lists: Skylake to Comet Lake (4EH, 55H, 5EH, 8EH, 9EH,
+    /// A5H, and A6H), Ice Lake (6AH, 6CH, and 7EH), Tiger Lake (8CH and 8DH), and Rocket Lake
+    /// (A7H). Those are Intel's own list and the older 4EH. The CPU has AVX, which gathers need, and
+    /// doesn't say that GDS spares it (GDS_NO).
+    pub open spec fn spec_gds(self) -> bool {
+        let model = self.model();
+        &&& !self.amd()
+        &&& self.family() == 6
+        &&& {
+            ||| model == 0x4e || model == 0x55 || model == 0x5e || model == 0x8e || model == 0x9e
+            ||| model == 0xa5 || model == 0xa6
+            ||| model == 0x6a || model == 0x6c || model == 0x7e
+            ||| model == 0x8c || model == 0x8d
+            ||| model == 0xa7
+        }
+        &&& self.leaf1_ecx & AVX != 0
+        &&& self.caps() & GDS_NO == 0
+    }
+
+    /// Whether Gather Data Sampling affects the CPU, as `spec_gds` says.
+    #[verifier::when_used_as_spec(spec_gds)]
+    pub fn gds(self) -> (r: bool)
+        ensures
+            r == self.gds(),
+    {
+        let model = self.model();
+        let skylake = model == 0x4e || model == 0x55 || model == 0x5e || model == 0x8e || model
+            == 0x9e || model == 0xa5 || model == 0xa6;
+        let ice_lake = model == 0x6a || model == 0x6c || model == 0x7e;
+        let later = model == 0x8c || model == 0x8d || model == 0xa7;
+        let caps = if self.leaf7_edx & ARCH_CAPABILITIES != 0 {
+            self.arch_capabilities
+        } else {
+            0
+        };
+        !self.amd() && self.family() == 6 && (skylake || ice_lake || later) && self.leaf1_ecx & AVX
+            != 0 && caps & GDS_NO == 0
     }
 
     /// The CPU's buffers or register files can leak to a guest, and VERW clears them.
@@ -1013,6 +1070,7 @@ impl Enumerated {
                 && !(self.leaf7_edx & MD_CLEAR != 0 && self.leaf7_edx & L1D_FLUSH != 0
                 && self.caps() & MDS_NO == 0),
             rfds: !self.amd() && self.caps() & RFDS_NO == 0 && self.caps() & RFDS_CLEAR == 0,
+            gds: self.gds() && self.caps() & GDS_CTRL == 0,
         }
     }
 
@@ -1027,7 +1085,8 @@ impl Enumerated {
     /// Intel's, the L1D flush where L1TF affects the CPU, and VERW that clears the buffers against
     /// MDS and TAA, the fill buffers against MMIO stale data, where MD_CLEAR with L1D_FLUSH implies
     /// it on CPUs that MDS affects, as Linux decides, and the register files against RFDS, unless
-    /// the CPU says that RFDS spares it.
+    /// the CPU says that RFDS spares it; and the microcode against Gather Data Sampling, where it
+    /// affects the CPU.
     pub fn gaps(self, value: SpecCtrl) -> (g: Gaps)
         ensures
             g == self.gaps_of(value),
@@ -1074,6 +1133,7 @@ impl Enumerated {
             mds: !amd && !md_clear && (caps & MDS_NO == 0 || caps & TAA_NO == 0),
             mmio: !amd && caps & MMIO_NO != MMIO_NO && !fb_clear,
             rfds: !amd && caps & RFDS_NO == 0 && caps & RFDS_CLEAR == 0,
+            gds: self.gds() && caps & GDS_CTRL == 0,
         }
     }
 }
@@ -1083,6 +1143,7 @@ impl Gaps {
     pub open spec fn spec_any(self) -> bool {
         self.branch_target || self.ibpb || self.ibpb_brtype || self.ibpb_ret || self.tsa
             || self.tsa_unknown || self.lfence || self.l1tf || self.mds || self.mmio || self.rfds
+            || self.gds
     }
 
     /// Whether the CPU lacks anything, as `spec_any` says.
@@ -1093,6 +1154,7 @@ impl Gaps {
     {
         self.branch_target || self.ibpb || self.ibpb_brtype || self.ibpb_ret || self.tsa
             || self.tsa_unknown || self.lfence || self.l1tf || self.mds || self.mmio || self.rfds
+            || self.gds
     }
 }
 

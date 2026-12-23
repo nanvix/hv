@@ -181,6 +181,13 @@ previous log. A probe on QEMU with OVMF, under WHPX and under TCG, kept every pa
 and hvloader didn't reuse, and with the region at 64 MiB, each boot after a fatal error logged the previous
 boot's report.
 
+Memory encryption loses it too. With Intel's TME on and not bypassed, or with AMD's TSME, the processor makes a new
+key at every boot, warm ones included (Intel's TME-MK specification, 336907 rev. 1.4, §4.1 and §4.2.1, "Create a new
+TME key (expected cold/warm boot)"; AMD's APM Vol. 2 §7.10, and for TSME its white paper "AMD Memory Encryption",
+October 2021), so the previous boot's memory reads as noise. The header then doesn't check out: hvloader finds no log
+of hv's in the region, and hv starts it over at boot 0. Only the firmware can turn the encryption off, which the
+[bare-metal guide](../bare-metal.md#firmware-settings-with-the-owners-approval) asks for.
+
 ## The panic screen
 
 hv draws its text console on the GOP framebuffer until it starts the root; then the framebuffer belongs to the

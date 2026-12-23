@@ -560,13 +560,14 @@ pub(crate) proof fn lemma_valid_splits(caps: VmxCaps, host: VmcsHost, b: Block)
 /// state passes (`cpu_ok`).
 pub(crate) proof fn lemma_controls_ok(
     caps: VmxCaps,
+    keyid_bits: u64,
     hypervisor: bool,
     shared: Shared,
     host: VmcsHost,
     b: Block,
 )
     requires
-        cpu_ok(caps, hypervisor, shared, host),
+        cpu_ok(caps, keyid_bits, hypervisor, shared, host),
         b.is_canonical(),
         controls_wf(&b, shared),
     ensures
@@ -582,7 +583,7 @@ pub(crate) proof fn lemma_controls_ok(
     let a = adopted(caps, c, root, tag, !b.child);
     let p = plain(a);
     let x = b.guest().intercepts;
-    assert(crate::offer::spec::offer(caps, hypervisor).allows(x));
+    assert(crate::offer::spec::offer(caps, keyid_bits, hypervisor).allows(x));
     let (fp, f1, f2, fx, fe) = (
         caps.pinbased,
         caps.procbased,

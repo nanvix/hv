@@ -610,6 +610,12 @@ fn survey(tables: &Tables, identity_end: u64, smt: bool) {
         tsc_hz / 1_000_000,
         tsc_hz / 1_000 % 1_000
     );
+    if let tsc::Source::BaseFrequency = source {
+        warning!(
+            "hv takes CPUID's nominal frequency for the TSC, since no timer's measurement came within \
+             1% of it: children's clocks may be minutes a day off"
+        );
+    }
 }
 
 /// Starts the APs through the trampoline, and logs which ones came online.
