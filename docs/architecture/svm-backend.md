@@ -509,17 +509,22 @@ each names its owners here:
   follow Intel's leaves today, and the root's CPUID view passes AMD's 8000_0001h ECX and 8000_0008h EBX through. On
   AMD, the root's view and a child's also hide what v0 doesn't give guests: SVM (8000_0001h ECX bit 2, and leaf
   8000_000Ah), SKINIT (ECX bit 12, SMX's analog), MONITORX (ECX bit 29), INVLPGB and TLBSYNC (8000_0008h EBX bit
-  3), RDPRU (EBX bit 4), memory encryption (leaf 8000_001Fh), and the features that work only through MSRs that the
-  root's policy denies: instruction-based sampling and lightweight profiling (with their leaves 8000_001Bh and
-  8000_001Ch), the uncore counters, branch sampling and the LBR stack, IRPERF, PPIN, the prefetch control, and CPUID
-  faulting. Leaf 8000_0020h reads as 0 too, and CET's bits, CET_SSS among them, go with CET, which v0 hides under
+  3), RDPRU (EBX bit 4), memory encryption (leaves 8000_001Fh, 8000_0023h, and 8000_0025h), and the features that work
+  only through MSRs that the root's policy denies, or EFER bits that hv refuses: instruction-based sampling and
+  lightweight profiling (with their leaves 8000_001Bh and 8000_001Ch), the uncore counters, branch sampling and the
+  LBR stack, IRPERF, PPIN, the prefetch control, CPUID faulting, MCOMMIT, interruptible WBINVD, and Upper Address
+  Ignore, among others ([the root's policy](root-partition.md#cpuid-policy)). Leaf 8000_0020h reads as 0 too, and
+  CET's bits, CET_SSS among them, go with CET, which v0 hides under
   SVM. A child's offer is an allowlist (hv-abi's `LEAF_*_OFFERED`) that already leaves all of these out, while the
   leaves that hv-abi's `feature_bits` doesn't cover, such as 8000_000Ah and 8000_001Fh, stay the VMM's, as cache and
   topology leaves do, though they describe features: a VMM that reports SVM or SEV there gives its child nothing it
   can use, since hv intercepts the SVM instructions and denies the MSRs. A child's view also hides XSAVES on Zen2,
   where AMD's erratum 1386 can make it lose the XMM registers, as Linux hides it from itself and KVM from its guests:
   the table that hv's glue records at boot clears it where any CPU's model has the erratum (hv-vp's
-  `Enumerated::xsaves_broken`). It offers AMD's
+  `Enumerated::xsaves_broken`). The same table hides RDSEED on Zen 5 and on Zen 2's model 47h, as the root's view does,
+  since it may report success there for a number that isn't random (hv-vp's `Enumerated::rdseed_broken`;
+  [root partition](root-partition.md#cpuid-policy)). SVM can't intercept RDSEED, so a program that runs it without
+  asking CPUID still gets what the CPU returns. It offers AMD's
   speculation controls (8000_0008h EBX's IBPB, IBRS, STIBP, SSBD, and PSFD, with their hints) and the CPU's immunity
   facts there (SSB_NO, BTC_NO, and IBPB_RET), which a Linux child must see before it uses IA32_SPEC_CTRL and
   IA32_PRED_CMD on AMD, wherever the CPU enumerates them, as leaf 7's are offered on Intel, but not VIRT_SSBD
@@ -571,7 +576,7 @@ each names its owners here:
     VMRUN on the CPUs that TSA affects;
   - LFENCE serialization, which every fence here relies on: DE_CFG's bit 1 makes LFENCE dispatch-serializing,
     unless the CPU says it always is; where the bit doesn't read back set, as an outer hypervisor may drop it, hv
-    names the gap and warns;
+    names the gap, and refuses to start, as where microcode is missing (below);
   - the leaks of particular families, with the measures that Linux takes: Zenbleed (Zen2, a DE_CFG bit), the stale
     quotient of a division (Zen1, a harmless division before every child's VMRUN), the spectral chicken (Zen2),
     FPDSS (Zen1), and Zen2's op-cache isolation;
@@ -584,10 +589,11 @@ each names its owners here:
   isolation, and Zen4's fix, to the outer hypervisor, and says so in its log.
 
   Some measures need microcode: IBPB itself, IBPB's dropping of the predicted branch types against SRSO, and the fix
-  that makes VERW clear what TSA reads. Where a CPU lacks one, hv still runs children there, and warns, naming the
-  CPU, the vulnerability, and what's missing; so does a CPU with neither IBRS nor Automatic IBRS (orchestrator,
-  2026-12-05, provisional). hv's isolation against side channels assumes current microcode, and a strict mode that
-  refuses such CPUs may come later as a boot setting.
+  that makes VERW clear what TSA reads. On a CPU that's known to lack one, hv refuses to start, naming the CPU, the
+  vulnerability, and what's missing, and so it does on a CPU with neither IBRS nor Automatic IBRS (owner decision,
+  2026-12-22). It warns instead where the CPU doesn't say, as for TSA on family 19h, on a CPU below the floor, and,
+  for test setups, where `hv.toml` sets `unsafe_missing_microcode`
+  ([speculation mitigations](partitions-and-world-switch.md#speculation-mitigations)).
 
   As on VMX, the parts that run at each exit protect hv from children, and indirect-branch protection and the
   IA32_SPEC_CTRL switch cover every guest, so the gate holds the root too. The world switch's page lists the
@@ -631,7 +637,10 @@ each names its owners here:
     carries those on returns and SRSO too, with the trampoline's fill, or, where the CPU has ERAPS, with IBPB_RET's
     clear and ERAPS's split of host and guest mode (`lemma_change_return`, `lemma_change_srso`). After the root's run,
     which has no fill, only IBPB_RET drops the root's pushes, since children trust the root;
-  - each claim's premise about what the CPU has holds unless hv names the gap and warns (`lemma_gaps`).
+  - each claim's premise about what the CPU has holds unless hv names the gap (`lemma_gaps`), so wherever hv starts
+    without `unsafe_missing_microcode`, all of them hold on every CPU above the floor that can take hv's
+    IA32_SPEC_CTRL, which is every one that runs guests, but for TSA's on family 19h, which never says whether it has
+    the fix (`lemma_started`).
 
   With them, the `svm-root` switch built without test-root (#2044), and since #2143 every build picks SVM on AMD's and
   Hygon's processors.
