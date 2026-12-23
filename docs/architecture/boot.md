@@ -524,8 +524,8 @@ for that first. An SMT sibling that isn't online, with SMT off, parks as it woul
 with SMT on, it runs a root vCPU, so hv refuses to start without it. So every CPU that runs a root vCPU comes online
 and enters its root vCPU's loop (`root::run`), and every other AP parks in hv, where NMI kicks reach those online.
 
-Before any guest runs, hv also refuses to start where an online CPU is known to lack a fix that hv's speculation
-mitigations need there, such as IBPB, and names what each such CPU lacks (hv-vp's verified `SpecCtrl::refusal`;
+Before any guest runs, hv also refuses to start where an online CPU is known to lack a fix against speculation
+that hv needs there, such as IBPB, and names what each such CPU lacks (hv-vp's verified `SpecCtrl::refusal`;
 [speculation mitigations](partitions-and-world-switch.md#speculation-mitigations)). hv loads no microcode, so on a real
 machine, only newer firmware brings a fix. On a test setup whose outer hypervisor hides the fixes,
 `unsafe_missing_microcode = true` in `hv.toml` lets hv start.

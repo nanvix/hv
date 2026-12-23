@@ -686,9 +686,9 @@ impl Enumerated {
     /// Gather Data Sampling affects the CPU (CVE-2022-40982): a program that runs gather
     /// instructions may infer what the core's vector registers held before. The CPU is Intel's, of
     /// one of family 6's models that Linux lists: Skylake to Comet Lake (4EH, 55H, 5EH, 8EH, 9EH,
-    /// A5H, and A6H), Ice Lake (6AH, 6CH, and 7EH), Tiger Lake (8CH and 8DH), and Rocket Lake (A7H).
-    /// Those are Intel's own list and the older 4EH. The CPU has AVX, which gathers need, and doesn't
-    /// say that GDS spares it (GDS_NO).
+    /// A5H, and A6H), Ice Lake (6AH, 6CH, and 7EH), Tiger Lake (8CH and 8DH), and Rocket Lake
+    /// (A7H). Those are Intel's own list and the older 4EH. The CPU has AVX, which gathers need, and
+    /// doesn't say that GDS spares it (GDS_NO).
     pub open spec fn spec_gds(self) -> bool {
         let model = self.model();
         &&& !self.amd()

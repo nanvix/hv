@@ -353,12 +353,13 @@ It still sets the serializing LFENCE and Zen 1's fix there, as Linux does.
 These measures need microcode: IBPB itself; on family 19h, the update that makes IBPB drop the predicted types of
 branches too (IBPB_BRTYPE), without which IBPB doesn't fully mitigate SRSO, after exits or across partitions; and AMD's
 fix for TSA, without which VERW clears nothing that TSA reads. Intel's need it too: IBPB, the L1D flush, and the VERW
-that clears the buffers. hv refuses to start on a CPU that's known to lack a fix that it needs (owner decision,
-2026-12-22). Once every CPU that runs a root vCPU is online, and before any guest runs, the bootstrap processor finds
-what each CPU lacks against the vulnerabilities that affect it (hv-vp's verified `Enumerated::gaps`). Where one is known
-to lack a fix, hv stops, with an error for each such CPU that names what it lacks (`Enumerated::missing` and
-`SpecCtrl::refusal`, verified too). hv loads no microcode, and drops the root's loads ([root
-partition](root-partition.md#intercepts)), so on a real machine, only newer firmware brings a fix. The gaps are:
+that clears the buffers; and against Gather Data Sampling, microcode is all there is. hv refuses to start on a CPU
+that's known to lack a fix that it needs (owner decision, 2026-12-22). Once every CPU that runs a root vCPU is online,
+and before any guest runs, the bootstrap processor finds what each CPU lacks against the vulnerabilities that affect it
+(hv-vp's verified `Enumerated::gaps`). Where one is known to lack a fix, hv stops, with an error for each such CPU that
+names what it lacks (`Enumerated::missing` and `SpecCtrl::refusal`, verified too). hv loads no microcode, and drops the
+root's loads ([root partition](root-partition.md#intercepts)), so on a real machine, only newer firmware brings a fix.
+The gaps are:
 - IBRS in hv's speculation controls, or Automatic IBRS. Many Zen 2 processors list neither, such as most desktop ones
   (family 17h, model 71h), so hv doesn't start on them (provisional, orchestrator, 2026-12-23), though the IBPB after a
   child's exits keeps a child's training from hv there while SMT is off;
@@ -380,7 +381,17 @@ partition](root-partition.md#intercepts)), so on a real machine, only newer firm
 - on Intel's CPUs, the L1D flush where L1TF affects the CPU; a VERW that clears the buffers where MDS or TAA does; one
   that clears the fill buffers where MMIO stale data does, which `FB_CLEAR` says, or `MD_CLEAR` with `L1D_FLUSH` on a CPU
   that MDS affects, as Linux decides; and one that clears the register files (`RFDS_CLEAR`) unless the CPU says that
-  RFDS spares it, since RFDS affects only some Atom cores, which hv can't tell apart.
+  RFDS spares it, since RFDS affects only some Atom cores, which hv can't tell apart;
+- on the Intel CPUs that Gather Data Sampling affects, the microcode against it, which `GDS_CTRL` reports. Without it, a
+  child that runs gather instructions may infer what another partition left in the core's vector registers, which no
+  VERW clears. It affects the models that Linux lists (Skylake to Comet Lake, Ice Lake, Tiger Lake, and Rocket Lake),
+  where the CPU has AVX and doesn't say that it's spared (`GDS_NO`). Of the lines that hv starts on, those are the 11th
+  generation's.
+
+The fix against Gather Data Sampling is on unless software turns it off, and the root can: its MSR policy gives it
+`IA32_MCU_OPT_CTRL`, as Intel's guidance asks for a root partition, and Linux sets `GDS_MITG_DIS` there where its
+command line has `mitigations=off` or `gather_data_sampling=off`. The children, which trust the root, then lose that
+fix too.
 
 hv starts on two kinds of CPU with a warning instead. One doesn't say whether it has the fix: against TSA on family 19h,
 and against RFDS on Intel's CPUs, where a refusal would keep hv off CPUs with current microcode too. The other is below
@@ -409,12 +420,12 @@ IBPB's own write, and model 11 credits neither that IBPB's clear of the return a
 with dropping it. Where BpSpecReduce reads back set, there's no such window.
 
 Where a CPU doesn't say, hv's isolation against these side channels assumes current microcode, as it does against those
-that hv doesn't check for, such as Gather Data Sampling ([threat model](../threat-model.md#assumptions)). Tables of the
-microcode revisions with AMD's fixes, which would tell where the microcode fixes TSA on family 19h and Zenbleed on Zen
-2, are open. TSA's VERW doesn't wait for the CPUID bit that says VERW clears what TSA reads: family 19h never sets it,
-even with the fix, and a VERW without the fix is harmless. Family 19h never sets the bit for TSA's third variant
-either, which doesn't affect it, so there the other two variants' bits decide. A family that AMD's bulletins don't list
-gets an entry when AMD says it's affected.
+that hv can't check for, such as Branch Privilege Injection ([threat model](../threat-model.md#assumptions)). Tables of
+the microcode revisions with AMD's fixes, which would tell where the microcode fixes TSA on family 19h and Zenbleed on
+Zen 2, are open (#2881). TSA's VERW doesn't wait for the CPUID bit that says VERW clears what TSA reads: family 19h
+never sets it, even with the fix, and a VERW without the fix is harmless. Family 19h never sets the bit for TSA's third
+variant either, which doesn't affect it, so there the other two variants' bits decide. A family that AMD's bulletins
+don't list gets an entry when AMD says it's affected.
 
 hv runs with one `IA32_SPEC_CTRL` value on every CPU, which its NMI handler restores wherever the NMI lands, so a
 control goes in it only where every CPU has it. hv leaves the register alone only where no CPU has it: a CPU that lacks it,
