@@ -31,10 +31,10 @@
 //! hardware always returns 0 (Linux commit b628cb523c65).
 //!
 //! The processor may refuse other addresses too, with a page fault in the guest that reports a
-//! reserved bit. AMD's processors do so in the top 12 GBytes of the physical address space, which
-//! HyperTransport has: the range is reserved "even for GPAs", as AMD told KVM's developers, though
-//! the APM doesn't say so. `guest_may_access` allows a fault in the guest for every access
-//! (permissive), since it reaches no memory.
+//! reserved bit. AMD's processors do so in the 12 GBytes that HyperTransport has, at the top of the
+//! physical address space or, before family 17h, just below 1 TByte: the range is reserved "even
+//! for GPAs", as AMD told KVM's developers, though the APM doesn't say so. `guest_may_access`
+//! allows a fault in the guest for every access (permissive), since it reaches no memory.
 //!
 //! Where PhysAddrSize is more than 48, a guest can form guest-physical addresses beyond the reach
 //! of a nested walk with 4 levels. By `svm::npt`'s reading, the access then faults with
