@@ -8,7 +8,8 @@
 //! hv plans an entry (`child::run`, `hv_virt::event::plan`) from:
 //! - the delivery to redo, which the view holds as its pending interruption;
 //! - what blocks events, which it holds as RFLAGS.IF and the interrupt state;
-//! - the task priority, which the VMM's interrupt window reads, and which it holds as CR8;
+//! - the task priority, which holds asserted interrupts back and which the VMM's interrupt window
+//!   reads, and which it holds as CR8;
 //! - whether the entry delivers a debug exception first, which it holds as the pending debug
 //!   exceptions and DR7;
 //! - the VP's asserted events, which its slot keeps and the view takes as they are.
@@ -213,9 +214,9 @@ pub proof fn lemma_blocking_held<B: ControlBlock>(rec: Record<B>, events: Set<Ev
 
 /// What hv plans a child's VP's next entry from, in its record, is in its view (T6): the
 /// delivery to redo is its pending interruption, what blocks events comes from its RFLAGS and
-/// interrupt state, its task priority, which the VMM's interrupt window reads, is its CR8, and
-/// whether the entry delivers a debug exception first comes from its pending debug exceptions and
-/// DR7 (`debug_of`).
+/// interrupt state, its task priority, which holds asserted interrupts back and which the VMM's
+/// interrupt window reads, is its CR8, and whether the entry delivers a debug exception first comes
+/// from its pending debug exceptions and DR7 (`debug_of`).
 pub proof fn lemma_plan_inputs<B: ControlBlock>(rec: Record<B>, events: Set<Event>)
     requires
         redo_wf(rec.redo),

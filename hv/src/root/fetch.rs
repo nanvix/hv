@@ -35,11 +35,13 @@
 //! match the exit, which stops the root.
 
 use core::fmt;
+#[cfg(not(feature = "test-root"))]
 use core::marker::PhantomData;
 
 use hv_abi::boot::PAGE_SIZE;
 use hv_ept::child::lookup_in;
 use hv_ept::mtrr::Kind;
+#[cfg(not(feature = "test-root"))]
 use hv_guest::memo::RawReader;
 use hv_paging::nested::{MemType, Nested};
 use hv_paging::npt::Npt;
@@ -120,14 +122,20 @@ impl RootPort {
 /// (`RawReader::stable`), and the fetch takes each word's readability and value from its one
 /// read, through hv-guest's memo. Like `read`, it must not run inside another
 /// `shootdown::withheld`.
+///
+/// Only hv-ctl's glue uses it, so a build with `test-root`, which leaves the glue out, leaves it
+/// out too.
+#[cfg(not(feature = "test-root"))]
 pub struct RootMemory<N>(PhantomData<fn() -> N>);
 
+#[cfg(not(feature = "test-root"))]
 impl<N> Default for RootMemory<N> {
     fn default() -> Self {
         Self(PhantomData)
     }
 }
 
+#[cfg(not(feature = "test-root"))]
 impl<N: Nested> RawReader for RootMemory<N> {
     fn read(&self, gpa: u64) -> Option<u64> {
         let root = tables_root()?;
