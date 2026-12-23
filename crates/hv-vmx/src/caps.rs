@@ -17,6 +17,13 @@
 //! (IA32_VMX_BASIC[55]) forces CR3-load and CR3-store exiting on, which hv doesn't handle, so hv
 //! refuses it.
 //!
+//! Where firmware turned on memory encryption with several keys (TME-MK), the top bits of a
+//! physical address choose the key, and only the bits below them address memory, so each frame has
+//! an address for every key. Discovery counts all of those bits (`spec::keyid_bits`), and hv's
+//! physical-address width leaves them out (`Caps::offer`), so that one address of each frame, with
+//! key ID 0, is all that hv maps. VM-entry checks see fewer: MAXPHYADDR shrinks by the bits that
+//! TDX reserves alone (hv-hwspec's `VmxCaps::tme_keyid_bits`).
+//!
 //! Discovery also reports whether the processor is immune to iTLB multihit (CVE-2018-12207), a
 //! machine check when a guest executes from a page whose size the paging structures change. On a
 //! processor that isn't, hv backs a child's large pages with 4 KiB EPT entries instead of 2 MiB
@@ -28,7 +35,7 @@ use vstd::prelude::*;
 use crate::bits::bit;
 
 #[cfg(verus_keep_ghost)]
-mod proofs;
+pub mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -76,6 +83,9 @@ pub struct Raw {
     pub cr0_fixed1: u64,
     pub cr4_fixed0: u64,
     pub cr4_fixed1: u64,
+    /// The bits of `DEBUGCTL_FREEZES` that the processor took when hv tried them (`cpu::prepare`),
+    /// or 0 where hv didn't try them.
+    pub debugctl_freezes: u64,
 }
 
 /// The capability MSRs of the pin-based, primary processor-based, VM-exit, and VM-entry controls.
@@ -154,10 +164,41 @@ pub const ENTRY_FORCEABLE: u64 = 0xd1ff;
 /// and INVVPID (32) with its single-context (41) and all-context (42) types.
 pub const EPT_VPID_USED: u64 = 0x0601_0610_4040;
 
-/// The IA32_DEBUGCTL bits that hv counts as supported: LBR (bit 0) and BTF (bit 1), which every
-/// processor with VMX supports (SDM Vol. 3B §20.4.1). The real set is model-specific and may be
-/// larger, so hv traps guest writes to IA32_DEBUGCTL and keeps them within these bits.
+/// The IA32_DEBUGCTL bits that hv counts as supported everywhere: LBR (bit 0) and BTF (bit 1),
+/// which every processor with VMX supports (SDM Vol. 3B §20.4.1). The real set is model-specific
+/// and may be larger, so hv traps guest writes to IA32_DEBUGCTL and keeps them within these bits
+/// and those of `DEBUGCTL_FREEZES` that the processors take.
 pub const DEBUGCTL_SUPPORTED: u64 = 0x3;
+
+/// The IA32_DEBUGCTL bits that hv counts as supported only where the processor took them when hv
+/// tried them (`cpu::prepare`), since a hypervisor that runs hv may refuse them although CPUID
+/// lists what they come with, as KVM does: FREEZE_LBRS_ON_PMI (bit 11), which stops the last-branch
+/// records when a performance counter overflows (SDM Vol. 3B §20.4.7), and FREEZE_WHILE_SMM (bit
+/// 14), which stops the performance counters in SMM (§20.4.1).
+pub const DEBUGCTL_FREEZES: u64 = 0x4800;
+
+/// FREEZE_LBRS_ON_PMI and FREEZE_WHILE_SMM, the two bits of `DEBUGCTL_FREEZES`.
+pub const FREEZE_LBRS_ON_PMI: u64 = 0x800;
+
+pub const FREEZE_WHILE_SMM: u64 = 0x4000;
+
+/// The bits of `DEBUGCTL_FREEZES` that a processor says it has: FREEZE_LBRS_ON_PMI from version 2
+/// of architectural performance monitoring on (bits 7:0 of `leaf_a_eax`, CPUID.0AH:EAX; SDM Vol. 3B
+/// §20.4.7), and FREEZE_WHILE_SMM with bit 12 of `perf_capabilities`, IA32_PERF_CAPABILITIES
+/// (§20.4.1).
+pub fn listed_freezes(leaf_a_eax: u32, perf_capabilities: u64) -> u64 {
+    let lbrs = if leaf_a_eax & 0xff >= 2 {
+        FREEZE_LBRS_ON_PMI
+    } else {
+        0
+    };
+    let smm = if bit(perf_capabilities, 12) {
+        FREEZE_WHILE_SMM
+    } else {
+        0
+    };
+    lbrs | smm
+}
 
 /// The CR0 bits that hv lets VMX operation fix to 1 (IA32_VMX_CR0_FIXED0, A.7): PE and PG, which
 /// unrestricted guest frees, NE, and ET, which a real-mode guest of hv's sets.
@@ -199,7 +240,8 @@ pub enum Missing {
     /// (IA32_VMX_MISC[5]).
     Misc,
     /// CPUID reports a linear-address width other than 48 or 57 bits, or a MAXPHYADDR above 52
-    /// bits or not above the TME key-ID bits.
+    /// bits or not above the key-ID bits that TDX reserves; or memory encryption's key IDs leave
+    /// fewer than 36 of a physical address's bits, the least that a child's EPT takes.
     AddressWidths,
     /// VMX operation fixes a CR0 or CR4 bit that a real-mode guest of hv's can't have, or that
     /// the root's mode switches may set (`spec::fixed_ok`): IA32_VMX_CR0_FIXED0 fixes to 1 a bit
@@ -213,6 +255,9 @@ pub enum Missing {
 /// `discover` makes them.
 pub struct Caps {
     pub(crate) vmx: VmxCaps,
+    /// How many of a physical address's top bits choose an encryption key, not memory
+    /// (`spec::keyid_bits`).
+    pub(crate) keyid_bits: u64,
     pub(crate) pschange_mc_no: bool,
     /// Another hypervisor runs hv, as CPUID.01H:ECX[31] reports (`spec::hypervisor`).
     pub(crate) hypervisor: bool,
@@ -227,12 +272,18 @@ impl Caps {
         &self.vmx
     }
 
-    /// Whether `other`'s capabilities that VM-entry checks depend on are this processor's. hv-virt
-    /// requires every CPU that runs guests to have the bootstrap processor's
-    /// (`Processor::EntryCaps`), so that a VP that passes the checks on one passes them on any.
+    /// Whether `other`'s capabilities that VM-entry checks depend on are this processor's, but for
+    /// the IA32_DEBUGCTL bits, and its key-ID bits too (`spec::keyid_bits`). hv-virt requires every
+    /// CPU that runs guests to have the bootstrap processor's capabilities
+    /// (`Processor::EntryCaps`), so that a VP that passes the checks on one passes them on any. The
+    /// IA32_DEBUGCTL bits may differ here, because each CPU then narrows its own to the ones that
+    /// all of them take (`narrow_debugctl`). The root's EPT is as wide as the bootstrap processor's
+    /// key-ID bits leave it, so on a CPU with more of them, it would reach hv's memory at the
+    /// addresses of another key.
     pub fn same_entry_caps(&self, other: &Caps) -> (r: bool)
         ensures
-            r == (self@ == other@),
+            r == (spec::with_debugctl(self@, 0) == spec::with_debugctl(other@, 0)
+                && self.spec_keyid_bits() == other.spec_keyid_bits()),
     {
         let (a, b) = (&self.vmx, &other.vmx);
         a.basic == b.basic && a.pinbased == b.pinbased && a.procbased == b.procbased && a.procbased2
@@ -241,7 +292,25 @@ impl Caps {
             == b.cr4_fixed0 && a.cr4_fixed1 == b.cr4_fixed1 && a.ept_vpid_cap == b.ept_vpid_cap
             && a.maxphyaddr == b.maxphyaddr && a.tme_keyid_bits == b.tme_keyid_bits
             && a.linear_width == b.linear_width && a.nx == b.nx && a.lam == b.lam && a.sgx == b.sgx
-            && a.rtm == b.rtm && a.debugctl_supported == b.debugctl_supported
+            && a.rtm == b.rtm && self.keyid_bits == other.keyid_bits
+    }
+
+    /// Narrows the IA32_DEBUGCTL bits that VM-entry checks take to those in `shared`, the ones that
+    /// every CPU that runs guests takes: CPUs with the same other capabilities (`same_entry_caps`)
+    /// then have the same ones there too (`proofs::lemma_narrowed`).
+    pub fn narrow_debugctl(&mut self, shared: u64)
+        ensures
+            final(self)@ == spec::narrowed(old(self)@, shared),
+            final(self).spec_keyid_bits() == old(self).spec_keyid_bits(),
+            final(self).spec_pschange_mc_no() == old(self).spec_pschange_mc_no(),
+            final(self).spec_hypervisor() == old(self).spec_hypervisor(),
+        no_unwind
+    {
+        proof {
+            use_type_invariant(&*self);
+            proofs::lemma_narrowed_bits(self.vmx.debugctl_supported, shared);
+        }
+        self.vmx.debugctl_supported &= shared;
     }
 
     /// Whether the processor enumerates PSCHANGE_MC_NO (`spec::pschange_mc_no`): a guest can't
@@ -371,7 +440,24 @@ fn vmx_caps(raw: &Raw) -> (vmx: VmxCaps)
         lam: bit(raw.cpuid_7_1_eax as u64, 26),
         sgx: bit(raw.cpuid_7_ebx as u64, 2),
         rtm: bit(raw.cpuid_7_ebx as u64, 11),
-        debugctl_supported: DEBUGCTL_SUPPORTED,
+        debugctl_supported: DEBUGCTL_SUPPORTED | (raw.debugctl_freezes & DEBUGCTL_FREEZES),
+    }
+}
+
+/// How many of a physical address's top bits choose an encryption key (`spec::keyid_bits`).
+fn keyid_bits(raw: &Raw) -> (r: u64)
+    ensures
+        r == spec::keyid_bits(*raw),
+{
+    if bit(raw.tme_activate, 0) {
+        let (all, tdx) = ((raw.tme_activate >> 32) & 0xf, (raw.tme_activate >> 36) & 0xf);
+        if tdx <= all {
+            all
+        } else {
+            tdx
+        }
+    } else {
+        0
     }
 }
 
@@ -390,10 +476,15 @@ fn controls_ok(msr: u64, used: u64, forceable: u64) -> (r: bool)
 pub fn discover(raw: &Raw) -> (r: Result<Caps, Missing>)
     ensures
         r is Ok <==> spec::supported(*raw),
-        r matches Ok(caps) ==> caps@ == spec::vmx_caps(*raw) && caps.spec_pschange_mc_no()
-            == spec::pschange_mc_no(*raw) && caps.spec_hypervisor() == spec::hypervisor(*raw),
+        r matches Ok(caps) ==> caps@ == spec::vmx_caps(*raw) && caps.spec_keyid_bits()
+            == spec::keyid_bits(*raw) && caps.spec_pschange_mc_no() == spec::pschange_mc_no(*raw)
+            && caps.spec_hypervisor() == spec::hypervisor(*raw),
 {
+    proof {
+        proofs::lemma_debugctl(raw.debugctl_freezes);
+    }
     let vmx = vmx_caps(raw);
+    let keyid_bits = keyid_bits(raw);
     if !bit(raw.cpuid_1_ecx as u64, 5) {
         return Err(Missing::Vmx);
     }
@@ -425,6 +516,9 @@ pub fn discover(raw: &Raw) -> (r: Result<Caps, Missing>)
         || vmx.linear_width == 57)) {
         return Err(Missing::AddressWidths);
     }
+    if keyid_bits != 0 && (vmx.maxphyaddr < 36 || keyid_bits > vmx.maxphyaddr - 36) {
+        return Err(Missing::AddressWidths);
+    }
     let cr0_settable = CR0_REAL | CR0_WRITABLE;
     if vmx.cr0_fixed0 & !CR0_FIXABLE != 0 || vmx.cr0_fixed1 & cr0_settable != cr0_settable
         || vmx.cr4_fixed0 & !CR4_FIXABLE != 0 || vmx.cr4_fixed1 & CR4_FIXABLE != CR4_FIXABLE {
@@ -433,6 +527,7 @@ pub fn discover(raw: &Raw) -> (r: Result<Caps, Missing>)
     Ok(
         Caps {
             vmx,
+            keyid_bits,
             pschange_mc_no: bit(raw.cpuid_7_edx as u64, 29) && bit(raw.arch_capabilities, 6),
             hypervisor: bit(raw.cpuid_1_ecx as u64, 31),
         },

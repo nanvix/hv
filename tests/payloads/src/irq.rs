@@ -9,8 +9,9 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::apic;
 
-/// The IPIs' vector, and the APIC's spurious one.
+/// The IPIs' vector, that of a child's level-triggered interrupt, and the APIC's spurious one.
 pub const VECTOR: u64 = 0x50;
+pub const LEVEL: u64 = 0x60;
 pub const SPURIOUS: u64 = 0xff;
 /// How many x2APIC IDs the counters cover. The ipi case skips machines with greater ones, which hv
 /// doesn't give its root: it requires root x2APIC IDs below 255.
@@ -24,6 +25,19 @@ pub fn handle() {
         taken.fetch_add(1, Ordering::SeqCst);
     }
     apic::eoi();
+}
+
+/// The interrupts on [`LEVEL`], which only a child's one VP takes.
+static LEVELS: AtomicU32 = AtomicU32::new(0);
+
+/// Called by the IDT's handler on an interrupt on [`LEVEL`]. The vmm_level case signals its EOI.
+pub fn handle_level() {
+    LEVELS.fetch_add(1, Ordering::SeqCst);
+}
+
+/// How many interrupts on [`LEVEL`] came.
+pub fn levels() -> u32 {
+    LEVELS.load(Ordering::SeqCst)
 }
 
 /// How many interrupts on [`VECTOR`] the CPU with the x2APIC ID `id` has taken, or 0 if the

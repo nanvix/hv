@@ -76,8 +76,8 @@ hv-testvmm --bench-map 256
 Each set of results names its host, whether hv ran nested, and hv's commit. Physical validation is deferred to v2
 (owner, 2026-12-18), so every set here is nested, with hv under QEMU/WHPX or under KVM on CI's KVM lane, and the
 sets on bare metal, the benchmarks against KVM, and lazy VMCLEAR's physical timings are unmeasured until then (#2053,
-#2401, #2397). For VMCS option B, nested Intel evidence, labeled as nested, informs the owner's final land-or-close
-decision (#2084).
+#2401, #2397). VMCS option B isn't on `main`: nested, it made exits faster on some hosts and slower on others, so the
+owner deferred it to a bare-metal measurement in v2 (2026-12-21, #2084).
 
 **Nested under QEMU/WHPX (2026-12-16).** `cargo xtask qemu child-perf --release` on an Intel server-class host,
 nested under QEMU/WHPX, with hv's release build at 771377267 (main). The root's tools came from main's nightly
@@ -245,6 +245,74 @@ four AMD jobs.
   metal (no stale translation is used), that a CPU keeps a VP's translations while other VPIDs run on it, and what
   skipping the INVVPIDs saves against v0's shared VPID.
 
+**Stage A and stage B, nested under QEMU/WHPX (2026-12-23).** What a child gains where hv keeps its local APICs, in
+stage B, rather than OpenVMM, in stage A, for OpenVMM's new default (#2052). The host was an Intel server-class one,
+nested under QEMU/WHPX, with hv's release build at 96d128e0b (main) and a root on four vCPUs. The root's RPMs came from
+#2857's `linux-artifacts` run 51233245919, hvdrv with its change among them, but for OpenVMM: nanvix/openvmm@7f93c86a3
+with the new default (nanvix/openvmm#207) and two local probes. Local scenarios, which aren't in the tree, started the
+children in stage A and in stage B by turns.
+
+Minimal Linux children, on two VPs. Without the HV#1 interface (`--hv`), Linux ticks on its APIC's timer and uses the
+xAPIC page; with it, Linux ticks on a synthetic timer and uses the x2APIC's MSRs. Each child timed 2,000 IPIs, 600 round
+trips, and 100 sleeps. The table gives the medians, over 20 children in each stage, of each child's median and of its
+90th percentile. The first row leaves out one stage A child, whose second CPU was busy with something else, so that most
+of its IPIs weren't needed:
+
+| Metric | HV#1 | Stage A | Stage B |
+|---|---|---|---|
+| An IPI to a CPU that runs, until it's done (`membarrier`) | No | 468 µs, 599 µs | 174 µs, 242 µs |
+| | Yes | 264 µs, 359 µs | 127 µs, 156 µs |
+| A round trip between threads on two CPUs, both asleep between the messages | No | 918 µs, 1,182 µs | 415 µs, 522 µs |
+| | Yes | 498 µs, 684 µs | 320 µs, 396 µs |
+| How late a 20 ms sleep ends | No | 785 µs, 1,057 µs | 431 µs, 539 µs |
+| | Yes | 706 µs, 893 µs | 681 µs, 1,454 µs |
+| From `hvctl start` to the child's init | No | 1.51 s | 1.24 s |
+| | Yes | 1.02 s | 1.04 s |
+
+What a tick of the child's 100 Hz clock costs, from `hvctl stats --exits` over 10 s, as the median of two children in
+each stage. The root makes a hypercall to dispatch the VP again after each exit that hv doesn't complete, and one for
+each interrupt that OpenVMM raises in stage B. The idle child has one VP and keeps its tick (`nohz=off`); its row in
+stage A is one child's:
+
+| Child | HV#1 | Child's exits, stage A | Stage B | Root's hypercalls, stage A | Stage B |
+|---|---|---|---|---|---|
+| One CPU busy, the other idle | No | 4.44 | 4.42 | 4.44 | 3.21 |
+| | Yes | 4.15 | 4.16 | 4.15 | 4.11 |
+| Idle | No | 3.15 | 3.14 | 3.15 | 2.14 |
+
+The Azure Linux child, through UEFI on two VPs, with its disk and NIC on VMBus. Two children in each stage made three
+passes. The root's caches were dropped before each child, so its first pass read the disk cold. The table gives the
+medians of the later passes, with the lowest and the highest:
+
+| Metric | Stage A | Stage B |
+|---|---|---|
+| Reading 128 MiB from the disk, 1 MiB at a time | 99 ms (97 to 383) | 82 ms (79 to 116) |
+| 1,000 reads of 4 KiB from the disk | 591 ms (384 to 642) | 446 ms (265 to 815) |
+| 32 MiB from the root | 49 ms (44 to 63) | 49 ms (47 to 54) |
+| 32 MiB to the root | 79 ms (65 to 185) | 85 ms (67 to 141) |
+| 200 round trips with the root | 203 ms (144 to 234) | 170 ms (138 to 260) |
+
+- **What it shows.** hv completes a stage B child's accesses to its APIC, all of which go to OpenVMM in stage A.
+  - Without the HV#1 interface, an IPI takes 0.37 times as long, and a tick costs the root about one hypercall less,
+    since hv completes the EOI. The write of the next deadline still returns to hvdrv, which arms a timer for it, and an
+    IPI to a CPU that runs still ends that CPU's run ([vLAPIC](architecture/vlapic.md)).
+  - With the interface, an IPI takes 0.48 times as long, but a tick costs the root as many hypercalls as before. hv
+    completes the EOI there too, but OpenVMM keeps the synthetic timers, and raises their interrupts with a hypercall.
+  - Disk and network are as fast in both stages, within the passes' spread.
+- **What may be slower.** The tail of a sleep with the HV#1 interface. With 20 children in each stage, that may be
+  chance: a permutation test of the table's medians gives p = 0.04, but one of the means gives 0.21, and one of the
+  ranks 0.25. If it isn't chance, the likely cause, by reading, is the synthetic timers again: a halted stage B VP's
+  thread sleeps in hvdrv, and a signal has to end that sleep before OpenVMM can raise the timer's interrupt.
+- **What it can't say.** What the stages cost on hardware (#2053): here, nesting makes each exit cost far more. In
+  either stage, IPIs to a running CPU took 2 ms or more at times, 0.7% of them in stage A and 0.4% in stage B. They came
+  in bursts that hit neighbouring children of both stages, so they're the host's noise.
+- **On the KVM lane's Xeon 6975P-C runners, a child starts much sooner in stage B.** In the nightly of 2026-12-23 (lane
+  run 51334073774), the child on two VPs without the HV#1 interface reached its init after 44, 38, and 47 s in stage B
+  (`child-linux-smp`), and after 120, 102, and 368 s in stage A (`child-linux-smp-stagea`), on the same three runners.
+  The 368 s are #2715's slowdown, which this child has shown only in stage A. In the rehearsal of the new default, lane
+  run 51261001543, it took 50 s in stage B and 70 s in stage A, on one such runner. The lane doesn't measure, so take
+  these as single runs, with hv's dev build.
+
 ## Known costs
 
 **A child's start under nested virtualization (suspected; fix 2 measured on the KVM lane).** Starting a Linux
@@ -330,8 +398,8 @@ T1−T0 and T2−T0, in seconds, per job, with each job's run:
 - **What an exit costs.** hv-vmx's `run` writes every VMCS field at each entry, 103 of them, or 104 where the
   processor lets guests run XSAVES (the XSS-exiting bitmap), and in the root's, one more where it allows ENCLS
   exiting (the ENCLS-exiting bitmap, #2400), and the entry trampoline writes HOST_RSP too. It
-  reads the exit's 9 fields and the whole guest state's 56 after it, until option B's skips and option A land
-  (PLAN's "VMCS writes"). So an exit that hv completes costs 169 to 171 VMCS accesses.
+  reads the exit's 9 fields and the whole guest state's 56 after it. So an exit that hv completes costs 169 to 171
+  VMCS accesses. Options A and B, which would skip some of them, aren't in v0 (PLAN's "VMCS writes").
 - **What a round trip costs.** An exit that goes to the root and back costs about 340: two such runs, 338 to 341,
   and the child's VMCLEAR as it parks, the root's VMPTRLD, and the child's VMCLEAR and VMPTRLD as it's loaded
   again. It also costs two entries and the XCR0 and MSR switches (`world::dispatch`'s `Host::enter` and `leave`),
@@ -346,7 +414,7 @@ T1−T0 and T2−T0, in seconds, per job, with each job's run:
   the minimal child was up 33 s after its start, and child-linux-smp's child 71 s after its own, on an Intel runner
   (lane trial 47647149539).
 - **What the lane is for.** It validates and doesn't measure (PLAN §7.6), and the cuts to the round trip wait for
-  the owner (PLAN's "VMCS writes").
+  v2 (PLAN's "VMCS writes").
 - **Future work, outside v0.** Where hv runs under KVM or Hyper-V, the enlightened VMCS that they offer a nested
   hypervisor would make VMREAD and VMWRITE memory accesses.
 
@@ -421,9 +489,10 @@ by the time it arms its timer, as for one that hv reports as passed (above), so 
   metal is deferred to v2 (#2053).
 
 **A child's halts (by design, unmeasured).** hv forces HLT exiting for children on every platform, so that a child's
-VP never halts in its control block. Each HLT ends the dispatch: hv completes it, and the VMM gets `X64_HALT`. The
-VMM then parks the VP until its user-mode APIC has an interrupt that the VP can take, and dispatches it again. So
-each halt of an idle child is a round trip to the VMM, and each wake-up costs the VMM's scan and kick. Under nested
-VMX, HLT exiting was forced anyway, so only bare metal changes. To measure, on an Intel host on bare metal, which is
-deferred to v2 (#2053), with an idle Linux child: the `X64_HALT` messages that its VMM gets per second, and the CPU
-time of the VMM's VP threads.
+VP never halts in its control block. In stage A, each HLT ends the dispatch: hv completes it, and the VMM gets
+`X64_HALT`. The VMM then parks the VP until its user-mode APIC has an interrupt that the VP can take, and dispatches it
+again. So each halt of an idle child is a round trip to the VMM, and each wake-up costs the VMM's scan and kick. In
+stage B, OpenVMM's default, the VMM doesn't see the halt: the VP's thread sleeps in `hvdrv`
+([vLAPIC](architecture/vlapic.md#halts-and-wakes)). Under nested VMX, HLT exiting was forced anyway, so only bare metal
+changes. To measure, on an Intel host on bare metal, which is deferred to v2 (#2053), with an idle Linux child: in stage
+A, the `X64_HALT` messages that its VMM gets per second, and in each stage, the CPU time of the VMM's VP threads.

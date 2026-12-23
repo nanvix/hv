@@ -70,7 +70,7 @@ worker then drives the traits in this order:
 | 3 | `PartitionMemoryMap::map_range` / `unmap_range` | Maps the VMM's guest-RAM mappings into the child | hvdrv pins; `MapGpaPages`, `UnmapGpaPages` |
 | 4 | `BindProcessor::bind` | Runs on the VP's own thread; installs the kick signal handler | none |
 | 5 | `Processor::run_vp` | The dispatch loop: APIC scan, event injection, dispatch, exit handling | `DispatchVp`, the run page |
-| 6 | `Partition::request_yield`, `X86Partition`, `IoApicRouting`, `request_msi` | Kicks a VP; routes interrupts into the user-mode APIC | a signal to the VP's thread |
+| 6 | `Partition::request_yield`, `X86Partition`, `IoApicRouting`, `request_msi` | Kicks a VP; routes interrupts into the user-mode APIC, or in stage B, into hv's | a signal to the VP's thread; in stage B, `AssertVirtualInterrupt` |
 | 7 | `AccessVpState`, `AccessVmState` | Save, restore, reset, INIT, the debugger | `Get/SetVpRegisters`, `Get/SetVpState` |
 | 8 | `Hv1` | Reference time and the synic, for VMBus | forwarded VMCALLs and synthetic MSRs |
 
@@ -271,11 +271,17 @@ events that the VMM selects.
   the x2APIC MSRs (`0x800`–`0x8FF`). The APIC reads and writes the TPR as CR8: from the register
   page, and through `SetVpRegisters`.
 - The user-mode APIC has no TSC-deadline mode, so `virt_hv` hides the feature in CPUID.
+- The user-mode APIC's timer counts at 200 MHz, so where the root's CPUID leaf 15h gives the core
+  crystal clock's rate, `virt_hv` gives the child a leaf 15h with a 200 MHz crystal and a ratio
+  that keeps hv's TSC rate, and zeros where the root's gives the ratio alone. Linux takes that
+  crystal as its APIC timer's rate.
 
 **HLT wakeup:**
 - hv completes HLT (it advances RIP and clears STI blocking) and exits with a halt message. The
   VMM marks the VP halted and doesn't dispatch it: `run_vp` stays pending until the APIC has work
   or a timer (APIC or synic) expires, and the wakeup from §4 makes it poll again.
+- The VMM runs the VP on instead if hv delivers an event at its next entry: a posted interrupt
+  (above), or a debug exception, such as the single step over the HLT (nanvix/openvmm#211).
 - `VpWaker` also signals the parked thread, so the first dispatch after a wakeup returns
   `-EINTR` once. That spurious round trip is the price of reusing `vmm_core`'s waker, as with
   `virt_kvm`.
@@ -623,7 +629,11 @@ source unchanged while it's mapped. OpenVMM's ROMs are device memory, which `vir
 **APIC state transfer.**
 - Stage A: the VMM owns the APIC. `AccessVpState::apic` and `set_apic` save and restore the
   user-mode APIC (`virt::x86::vp::Apic`: the APIC base, the 64 registers, the auto-EOI bits),
-  and the VMM also holds NMI pending, halted, and wait-for-SIPI. hv holds no APIC state.
+  and the VMM also holds NMI pending, halted, and wait-for-SIPI. hv holds no APIC state. The
+  registers include the timer's current count, from which the timer counts on after a restore
+  (nanvix/openvmm#206). Before a save, the VP takes the INIT, the SIPI, and the NMI that wait in
+  its APIC, and a restored VP 0 asks the PIC for its interrupt, which the state doesn't hold
+  (nanvix/openvmm#209).
 - Stage B: hv owns the APIC. `GetVpState` and `SetVpState` with the `APIC` type (2) transfer the
   xAPIC register page format (64 registers at a 16-byte stride, `vp::ApicRegisters::as_page`),
   which is also the VMX virtual-APIC page layout, plus the NMI-pending state. The APIC base is a

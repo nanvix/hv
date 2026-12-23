@@ -286,7 +286,10 @@ selects: erased for plain builds, and through the Verus driver for verification,
   re-verifies every crate with other Z3 seeds (`--smt-option smt.random_seed=<n>` for n = 1, 2, 3) and with
   one solver instance per function (`-V spinoff-all`), through `cargo xtask verify -- <options>`, which
   passes the options after `--` on to Verus. A proof that fails any of these is fixed before more code
-  builds on it.
+  builds on it. These five can't show a proof that only another seed exhausts (#2932), so before a
+  release, after larger proof work, and with a new Verus, measure every crate under all 15 variants:
+  `gh workflow run verify-stability.yml -R nanvix/hv -f crates=all -f variants=all`, about three runner
+  hours.
 - **Margins:** a proof that passes with little budget to spare fails on the next small change or seed
   (#2347). The nightly runs also re-verify under the default seed, and all five run with `--margins`,
   which measures each function's largest query as a share of its crate's budget: Verus's transcript of
@@ -302,8 +305,9 @@ selects: erased for plain builds, and through the Verus driver for verification,
 - **Comparing margins:** with `--save <file>`, `--margins` also writes every function's share. `cargo xtask
   margins <dir>` makes one table from such files, `<dir>/branch/<variant>.tsv`, beside those of another
   tree, `<dir>/base/<variant>.tsv`: the functions above 70%, and those that moved by more than 2 points.
-  On demand, the stability workflow makes it for a branch and its base
-  ([CI](ci.md#a-branchs-proof-margins)), and a pull request may take its margins from there.
+  The functions whose shares swing between the variants come below it ([CI](ci.md)). On demand, the
+  stability workflow makes it for a branch and its base ([CI](ci.md#a-branchs-proof-margins)), and a pull
+  request may take its margins from there.
 - **Hiding a definition costs a query its budget:** a function-level `hide(f)` makes Verus state the fuel of
   the function's whole query with an axiom of its own, in place of its default fact, and Z3 instantiates that
   axiom once for each spec function in the query's context, and again after each backtrack. A `reveal(f)`
@@ -314,9 +318,26 @@ selects: erased for plain builds, and through the Verus driver for verification,
   the definition, and `reveal(f)` in the proofs that use its body. A `hide` of another crate's definition
   costs the same: measure the query with and without it. A `hide` may stay where nothing cheaper replaces it,
   because the query costs more with the definition visible and, for a crate's own definition, as much with it
-  opaque, and the PR that keeps it records those measurements (#2314). Without a `hide`, a step that fails can make
-  Z3 unfold the visible definitions until the rlimit stops it, and Verus then reports the rlimit rather than the
-  step: to find it, hide the definitions whose bodies the proof doesn't need, for that run only.
+  opaque, and the PR that keeps it records those measurements (#2314). Replace all of a query's hides at once,
+  since the axiom stays while one of them does: hv-vp's `child::handle_exit` kept five, because making `ready`
+  and `settled` opaque instead gained nothing, and took from 67.3% to 72.3% under the default seed and seeds 1
+  to 13. With none left, and only `ready` and `vlapic_access` opaque, it takes at most 21.3% (#2864). Without a
+  `hide`, a step that fails can make Z3 unfold the visible definitions until the rlimit stops it, and Verus then
+  reports the rlimit rather than the step: to find it, hide the definitions whose bodies the proof doesn't need,
+  for that run only.
+- **A proof that only some seeds exhaust usually leaves Z3 one small fact to find,** often arithmetic.
+  That two multiples of 0x1000 are at least 0x1000 apart took hv-ept's `mtrr::run_at` to 96.9% of rlimit
+  10 under one seed, and it takes at most 2.2% with the fact in a lemma (#2932). So state the fact in a
+  lemma whose conclusion is the goal's own terms. To find the goal, replay the query from Verus's SMT log
+  under many seeds: each goal has a label, `%%location_label%%<n>`, and a label asserted false drops its
+  goal. The goal may cost the most by itself, as in `run_at`. If none costs much, leave out one at a
+  time: the goal at fault is the one without which the query is cheap under each of several bad seeds, as
+  in hv-svm's `Filter::msr_exits`. Under a single seed, leaving out any goal may help, by luck. If the
+  query is steady by itself under every seed, what runs before it in its module's prover makes it swing.
+  If it's also small, as hv-paging's `PageTable::map_table` is, give it a prover of its own
+  (`#[verifier::spinoff_prover]`). If it's big, that only keeps it big, so leave out one goal at a time here
+  too: hv-vp's `child::vlapic_access` took 52%, and 14% without either of two goals that made each other
+  dearer. With one of the two in a lemma, it takes 2.1% (#2945).
 - **A function that routes keeps its query to the routing:** each case's handling goes to a function of its own,
   whose ensures state only what the router needs, not the case's whole effect. hv-vp's `child::handle_exit` took
   72.5% of rlimit 10 while five callees' ensures restated the guest state (92% of its quantifier instances were

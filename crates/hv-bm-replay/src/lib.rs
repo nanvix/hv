@@ -17,7 +17,9 @@
 //!   (`vtd`);
 //! - `root-mtrrs`, `root-maxphyaddr`, and `root-ept`: hv-partition's checks of the processor's
 //!   MTRRs and MAXPHYADDR for the root, whose EPT takes its tables from the boot pool, which the
-//!   record doesn't show, so `root-ept` stays unknown.
+//!   record doesn't show, so `root-ept` stays unknown;
+//! - `mitigations`: hv-vp's check that the bootstrap processor has the fixes against speculation
+//!   that it needs. The record doesn't show the other CPUs, so the check never passes.
 //!
 //! Once hv builds its frame table, the replay gives the table's census: each owner's frames, the
 //! root's identity domain's bound, and the deposit pool's size.
@@ -45,6 +47,7 @@ use hv_mm::table::iommu::register_bytes;
 use hv_mm::table::platform;
 use hv_partition::root::mtrr::{self, Mtrrs, variable_count};
 use hv_vmx::caps::{Controls, Raw, discover};
+use hv_vp::mitigation::{Enumerated, SpecCtrl, refusal};
 
 /// The longest memory map or command line that hv reads (`validation.rs`'s `MAX_BYTES`).
 const MAX_BYTES: u64 = 1 << 32;
@@ -95,7 +98,8 @@ pub struct Check {
     pub id: &'static str,
     pub verdict: Verdict,
     /// Whether hv stops when the check refuses: all of these checks stop it, but the lock checks
-    /// under hv.toml's unsafe_unlocked_platform, where hv only warns.
+    /// under hv.toml's unsafe_unlocked_platform and the mitigations' under its
+    /// unsafe_missing_microcode, where hv only warns.
     pub stops: bool,
     /// The error line that hv logs when the check refuses, after its log's prefix: none when the
     /// check passes, when hv stops before its log starts, or when the record doesn't say which
@@ -190,6 +194,10 @@ pub fn replay(record: &Record<'_>) -> Replay {
         return replay;
     }
     replay.root(record);
+    if replay.stopped() {
+        return replay;
+    }
+    replay.mitigations(record, info.as_ref());
     replay
 }
 
@@ -294,6 +302,19 @@ impl Replay {
                    doesn't show";
         self.add::<()>(ROOT_CHECKS[2], Err(Fail::Unknown(why.into())));
     }
+
+    /// The mitigations' check, as `mitigation::share` makes it of every CPU, of the bootstrap
+    /// processor alone, which the record shows, under hv.toml's override in the record's BootInfo,
+    /// `info`, if it has one.
+    fn mitigations(&mut self, record: &Record<'_>, info: Option<&BootInfo>) {
+        let flags = info.map_or(0, |info| info.unsafe_settings.flags);
+        let allowed = flags & UnsafeSettings::MISSING_MICROCODE != 0;
+        if allowed {
+            self.note("hv.toml's unsafe_missing_microcode is set: hv only warns of missing fixes");
+        }
+        self.overridable("mitigations", fixes(record), allowed);
+    }
+
     /// The platform's lock checks, as `locks::check` makes them on the bootstrap processor, from
     /// the record's readings of the host bridge and the MSRs, under hv.toml's override in the
     /// record's BootInfo, `info`, if it has one.
@@ -315,7 +336,7 @@ impl Replay {
             }
         });
         // With an unknown host bridge, hv checks no lock, even under the override.
-        let Some((vendor, device)) = self.lock("locks-host-bridge", known, unlocked) else {
+        let Some((vendor, device)) = self.overridable("locks-host-bridge", known, unlocked) else {
             return;
         };
         let closed = lock_values(record).and_then(|values| {
@@ -324,30 +345,31 @@ impl Replay {
                 .map(|()| ((), Some(detail)))
                 .map_err(|refusal| locked(refusal, format!("platform locks: {refusal}")))
         });
-        self.lock("locks-closed", closed, unlocked);
+        self.overridable("locks-closed", closed, unlocked);
         if self.stopped() {
             return;
         }
-        self.lock("locks-smrr-tseg", smrr_tseg(record), unlocked);
+        self.overridable("locks-smrr-tseg", smrr_tseg(record), unlocked);
     }
 
-    /// Adds the lock check `id` with its `result`, whose refusal's detail says what hv does
-    /// instead under hv.toml's override, `unlocked`: it logs no error, and runs on.
-    fn lock<T>(
+    /// Adds the check `id` with its `result`, whose refusal's detail says what hv does instead
+    /// under hv.toml's override, `overridden`: it logs no error, and runs on.
+    fn overridable<T>(
         &mut self,
         id: &'static str,
         result: Result<(T, Option<String>), Fail>,
-        unlocked: bool,
+        overridden: bool,
     ) -> Option<T> {
         let value = self.add(id, result);
         let refused = (self.checks.last_mut()).filter(|check| check.verdict == Verdict::Refuse);
-        match (refused, unlocked) {
+        match (refused, overridden) {
             (Some(check), true) => {
                 check.stops = false;
                 check.message = None;
             }
-            (Some(check), false) => check.detail = None,
-            (None, _) => {}
+            // A line that the record can't give keeps what the check found.
+            (Some(check), false) if check.message.is_some() => check.detail = None,
+            _ => {}
         }
         value
     }
@@ -628,7 +650,77 @@ fn raw(record: &Record<'_>) -> Result<Raw, Fail> {
         cr0_fixed1: msr(vmx, 0x487)?,
         cr4_fixed0: msr(vmx, 0x488)?,
         cr4_fixed1: msr(vmx, 0x489)?,
+        // Only hv's own tries tell, and whether hv starts doesn't depend on it.
+        debugctl_freezes: 0,
     })
+}
+
+/// Whether the bootstrap processor has the fixes against speculation that it needs, with hv-vp's
+/// decision (`Enumerated::missing`) over what hv's `mitigation::enumerate` reads of it: hv refuses
+/// where it's known to lack one. Otherwise the replay can't tell, since the record doesn't show the
+/// other CPUs, nor, on AMD's, what hv's own writes tell it: whether IA32_PRED_CMD takes SBPB, and
+/// whether the bits that hv sets in EFER, BP_CFG, and DE_CFG read back set. Both may also change
+/// hv's line for this CPU: hv sets IBRS only if every CPU with IA32_SPEC_CTRL can hold it, and then
+/// counts it for a CPU that lacks the MSR too, which runs no guest. So the replay gives that line
+/// only where neither could.
+fn fixes(record: &Record<'_>) -> Result<((), Option<String>), Fail> {
+    let (max, max_extended) = (cpuid(record, 0, 0)?, cpuid(record, 0x8000_0000, 0)?.eax);
+    let enumerated = |leaf: u32, subleaf: u32| {
+        let last = if leaf < 0x8000_0000 {
+            max.eax
+        } else {
+            max_extended
+        };
+        if leaf <= last {
+            cpuid(record, leaf, subleaf)
+        } else {
+            Ok(Cpuid::default())
+        }
+    };
+    let (leaf1, leaf7) = (enumerated(1, 0)?, enumerated(7, 0)?);
+    let extended = enumerated(0x8000_0021, 0)?;
+    let processor = |takes: bool| -> Result<Enumerated, Fail> {
+        Ok(Enumerated {
+            vendor: [max.ebx, max.edx, max.ecx],
+            leaf1_eax: leaf1.eax,
+            leaf1_ecx: leaf1.ecx,
+            leaf7_edx: leaf7.edx,
+            leaf7_2_edx: if leaf7.eax >= 2 {
+                enumerated(7, 2)?.edx
+            } else {
+                0
+            },
+            arch_capabilities: raw(record)?.arch_capabilities,
+            leaf8000_0008_ebx: enumerated(0x8000_0008, 0)?.ebx,
+            leaf8000_0021_eax: extended.eax,
+            leaf8000_0021_ecx: extended.ecx,
+            sbpb: takes,
+            bp_spec_reduce_set: takes,
+            auto_ibrs_set: takes,
+            lfence_set: takes,
+        })
+    };
+    // What the processor lacks at least, with hv's writes and the other CPUs at their best, or else
+    // at most.
+    let missing = |best: bool| -> Result<_, Fail> {
+        let processor = processor(best)?;
+        let value = SpecCtrl::shared(&[processor]);
+        let ibrs = best && (value.ibrs || !processor.has_spec_ctrl());
+        let msr = value.msr || ibrs;
+        Ok(processor.missing(SpecCtrl { msr, ibrs, ..value }))
+    };
+    let Some(gaps) = missing(true)? else {
+        let why = "the bootstrap processor isn't known to lack a fix that it needs, but the record \
+                   shows neither the other CPUs nor, on AMD's, what hv's own writes find";
+        return Err(Fail::Unknown(why.into()));
+    };
+    let found = format!("the bootstrap processor lacks {gaps}");
+    if missing(false)? == Some(gaps) {
+        let line = refusal::Refused { cpu: 0, gaps }.to_string();
+        return Err(Fail::Refuse(Some(line), Some(found)));
+    }
+    let found = format!("{found}, and maybe more, by the other CPUs or what hv's own writes find");
+    Err(Fail::Refuse(None, Some(found)))
 }
 
 /// The record's CPUID entry for `leaf` and `subleaf`.

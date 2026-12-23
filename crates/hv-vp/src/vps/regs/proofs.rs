@@ -1015,6 +1015,7 @@ pub proof fn lemma_built_ready<B: ControlBlock>(made: B, block: B, caps: Caps)
     ensures
         ready(block, caps),
 {
+    reveal(ready);
     let (f0, f4) = (B::spec_fixed().cr0, B::spec_fixed().cr4);
     B::lemma_fixed();
     assert(OWNED_CR0 == 0xe000_0020 && OWNED_CR4 == 0x1_0388_6000) by (compute_only);

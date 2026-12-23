@@ -109,10 +109,37 @@ while VP 1 counts, another once VP 1 halted, two in a row while it counts, and o
 had it wait for a SIPI. An INIT that finds VP 1 counting must end that run, after the same control.
 Each time, VP 1's next dispatch leaves INIT's values in its registers and its `APIC` state, and
 returns HALTED, and VP 0's SIPI then starts VP 1 on the AP, at the page that it names.
+At the end, the BSP sends that AP three events of the root's own while VP 1 counts on it, which hv
+owes the AP's root vCPU: an NMI, which must end the run and which the AP takes once; a SIPI, which
+must end the run too, and which the AP ignores, since it waits for none; and an INIT, which must stop
+VP 1 and have the AP wait for a SIPI. A SIPI then starts the AP again, and VP 1 runs on there, from
+where the INIT stopped it.
+Last, VP 0 runs on a second AP and sends VP 1 IPIs without end, then the two send each other some, in
+turns. hv kicks the receiver's CPU for each, but a hundred of the root's interrupts and its NMI must
+still reach that AP, and its INIT must still reset it. As a control, the kicks go on after each AP
+took them.
 The `dma` case runs only on a machine with QEMU's `edu` device, as in `root-dma-isolation`. It copies
 a page of the root's to another by the device's DMA, then deposits the second page and aims a DMA
 read and a DMA write at it: VT-d blocks both, and the case finds hv's report of each fault in hv's
 log. Once withdrawn, the page takes the device's DMA again.
+
+## As a child's kernel
+
+With `child` on its command line, the payload is the kernel of one of hv's children under OpenVMM, as the
+`child-events` scenario runs it, in either stage of the child's local APIC. It then runs the cases of `cases::CHILD`
+in place of the root's, which check what the VMM sends its child, and powers the machine off, which ends OpenVMM.
+For each event, the payload prints `payloads: console: <command>`, with the command of OpenVMM's console that
+sends it, and waits for it. The scenario's driver types the command there.
+
+The `vmm_nmi` case takes three NMIs (`nmi`): one in a loop that makes no exit, one halted with interrupts off, and one
+halted with interrupts on, with every other source of an interrupt masked. Each must come once, and must interrupt
+the loop, or the address after the HLT. The handler of a fourth one asks for a fifth, which must wait for the
+handler's IRET.
+
+The `vmm_level` case takes the level-triggered interrupt of OpenVMM's ACPI power button (`shutdown --acpi`), with the
+APIC in x2APIC mode and then in xAPIC mode. The button holds its line high until the payload releases it, so each EOI
+that reaches OpenVMM's IOAPIC brings the next interrupt, and nothing else does. The payload takes three from one press,
+releases the button before the last EOI, after which no other one may come, and then takes one from another press.
 
 ## Command line
 
@@ -121,6 +148,7 @@ log. Once withdrawn, the page takes the device's DMA again.
 | `env=native` or `env=hv` | Where the payload runs, which sets what each check expects (default `native`) |
 | `console=ttyS<n>` | The console, COM1 to COM4 as Linux numbers them, optionally followed by `,` and the UART settings (default `ttyS1`, COM2: under hv, COM1 is hv's) |
 | `chain` | Booted through PVH, boot the PVH loader's first module, the payload's own flat image, through the Linux boot protocol, as hv's root loader would, but a page below 18 MiB, off its alignment, instead of running the cases. The payload that boots moves itself up, and runs them |
+| `child` | Run a child's cases in place of the root's, and then power off ([above](#as-a-childs-kernel)) |
 | `nested` | With `env=hv`: hv runs under another hypervisor, as in QEMU, where it hides MONITOR and MWAIT from the root |
 | `partitions=<n>` | With `env=hv`: the partition cap, the root's included, that hv.toml gives hv, which hv's limits leaf reports (default 256, hv.toml's) |
 

@@ -752,7 +752,7 @@ fn hvs_value_sets_amds_ibrs_wherever_every_cpu_has_it() {
 }
 
 #[test]
-fn the_model_reads_as_amd_encodes_it() {
+fn the_model_reads_as_the_cpus_vendor_encodes_it() {
     for (family, model) in [
         (0x17, 0x01),
         (0x17, 0x31),
@@ -766,15 +766,26 @@ fn the_model_reads_as_amd_encodes_it() {
         };
         assert_eq!(e.model(), model, "family {family:#x}");
     }
-    let six = Enumerated {
-        leaf1_eax: (1 << 16) | (6 << 8) | (0xa << 4),
-        ..INTEL
-    };
-    assert_eq!(
-        six.model(),
-        0xa,
-        "below base family 0Fh, the extended model doesn't count"
-    );
+    // Below base family 0Fh, the extended model counts only in Intel's family 6. The signatures are
+    // Tiger Lake's UP3 and UP4, H35, and H, an Alder Lake-S, and a Granite Rapids.
+    for (signature, model) in [
+        (0x0008_06c1, 0x8c),
+        (0x0008_06c2, 0x8c),
+        (0x0008_06d1, 0x8d),
+        (0x0009_0672, 0x97),
+        (0x000a_06d1, 0xad),
+    ] {
+        let intel = Enumerated {
+            leaf1_eax: signature,
+            ..INTEL
+        };
+        assert_eq!((intel.family(), intel.model()), (6, model));
+        let amd = Enumerated {
+            leaf1_eax: signature,
+            ..amd_cpu(6)
+        };
+        assert_eq!((amd.family(), amd.model()), (6, model & 0xf));
+    }
 }
 
 #[test]
@@ -1096,6 +1107,7 @@ pub(super) const NONE: Gaps = Gaps {
     mds: false,
     mmio: false,
     rfds: false,
+    gds: false,
 };
 
 #[test]
@@ -1188,6 +1200,48 @@ fn an_intel_cpu_lacks_what_its_microcode_doesnt_enumerate() {
         legacy.gaps(NO_IBRS).branch_target,
         "hv's value holds no IBRS without enhanced IBRS"
     );
+}
+
+#[test]
+fn gather_data_sampling_affects_intels_listed_models_until_the_microcode_fixes_it() {
+    let cpu = |signature: u32, caps: u64| Enumerated {
+        leaf1_eax: signature,
+        leaf1_ecx: AVX,
+        leaf7_edx: LEAF7,
+        arch_capabilities: RDCL_NO | IBRS_ALL | MDS_NO | TAA_NO | MMIO_NO | RFDS_NO | caps,
+        ..INTEL
+    };
+    let affected = Gaps { gds: true, ..NONE };
+    // Tiger Lake's signatures: UP3 and UP4, H35, and H.
+    let tiger_lake = [0x0008_06c1, 0x0008_06c2, 0x0008_06d1];
+    let models = [
+        0x4e, 0x55, 0x5e, 0x6a, 0x6c, 0x7e, 0x8c, 0x8d, 0x8e, 0x9e, 0xa5, 0xa6, 0xa7,
+    ];
+    let listed = models.map(|model| leaf1(6, model));
+    for signature in tiger_lake.into_iter().chain(listed) {
+        let without = cpu(signature, 0);
+        assert_eq!(without.gaps(WITH_IBRS), affected, "{signature:#x}");
+        assert_eq!(cpu(signature, GDS_CTRL).gaps(WITH_IBRS), NONE);
+        assert_eq!(cpu(signature, GDS_NO).gaps(WITH_IBRS), NONE);
+        let without_avx = Enumerated {
+            leaf1_ecx: !AVX & !HYPERVISOR,
+            ..without
+        };
+        assert!(!without_avx.gaps(WITH_IBRS).gds, "gathers need AVX");
+        let amd = Enumerated {
+            leaf1_ecx: AVX,
+            leaf1_eax: signature,
+            ..amd_cpu(6)
+        };
+        assert!(!amd.gds(), "AMD's family 6");
+    }
+    // The other lines that hv starts on, Alder Lake's and Raptor Lake's, and the models beside
+    // Tiger Lake's and with its low digit.
+    for model in [0x97, 0x9a, 0xb7, 0xbf, 0x8b, 0x8f, 0x0c, 0xac] {
+        assert_eq!(cpu(leaf1(6, model), 0).gaps(WITH_IBRS), NONE, "{model:#x}");
+    }
+    // Another family's model 8CH.
+    assert_eq!(cpu(leaf1(0x13, 0x8c), 0).gaps(WITH_IBRS), NONE);
 }
 
 #[test]
