@@ -149,8 +149,8 @@ pub open spec fn activity_view(a: Activity) -> hv_spec::state::Activity {
 /// A stage B VP's APIC side.
 pub struct Local {
     pub vlapic: Vlapic,
-    /// The count of the vLAPIC's timer in its one-shot and periodic modes. It's stopped: nothing
-    /// starts it yet (#2803).
+    /// The count of the vLAPIC's timer in its one-shot and periodic modes, which the guest's
+    /// accesses read and write (`access`). Without a clock (`rate`), it stays stopped.
     pub count: Counter,
     /// The rate of the clock that the count counts on: its ticks per tick of the root's TSC, as a
     /// 64.64 fixed-point number (`time::scaled`), or 0 for no clock, as every VP has so far. It

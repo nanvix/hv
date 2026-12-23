@@ -32,6 +32,7 @@ verus! {
 
 /// `Vlapic::wrmsr`, followed only for an ICR by `Vlapic::send`, refines one `Exit::Apic`.
 /// Writing the ICR itself detects no error; its send can change the IRR but not the timer mode.
+/// A timer register's write, which the timer's count takes, leaves the vLAPIC's registers.
 pub proof fn lemma_written_mid(
     pre: Apic,
     written: Apic,
@@ -58,7 +59,7 @@ pub proof fn lemma_written_mid(
         },
     ensures
         post.lvt == written.lvt,
-        e is Timer ==> post == pre,
+        e matches Effect::Timer(r, _) ==> (r is InitialCount || r is Dcr) && post == pre,
         exists|mid: Apic| #[trigger]
             write_allows(pre, mid, x2apic_reg(VERSION, msr as nat as u32)->0, true, value, e)
                 && write_errors(pre.ints.errors, mid, e, true, post),
@@ -81,7 +82,8 @@ pub proof fn lemma_written_mid(
 /// `Vlapic::xapic_write` of a store's low 32 bits, followed only for an ICR by `Vlapic::send`,
 /// refines one `Exit::Apic` of the xAPIC page with the store's operand: an xAPIC-mode write reads
 /// only its value's low 32 bits. Writing the ICR itself detects no error; its send can change the
-/// IRR but not the timer mode.
+/// IRR but not the timer mode. A timer register's write, which the timer's count takes, leaves the
+/// vLAPIC's registers.
 pub proof fn lemma_page_written(
     pre: Apic,
     written: Apic,
@@ -104,7 +106,7 @@ pub proof fn lemma_page_written(
         },
     ensures
         post.lvt == written.lvt,
-        e is Timer ==> post == pre,
+        e matches Effect::Timer(r, _) ==> (r is InitialCount || r is Dcr) && post == pre,
         match xapic_reg(VERSION, index as nat as u64) {
             Some(reg) => exists|mid: Apic| #[trigger]
                 write_allows(pre, mid, reg, false, operand, e) && write_errors(

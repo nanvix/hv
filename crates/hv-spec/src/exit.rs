@@ -23,12 +23,12 @@ use hv_hwspec::lapic::local::error_allows;
 #[cfg(verus_only)]
 use hv_hwspec::lapic::mode::{msr_interface, page_interface};
 #[cfg(verus_only)]
-use hv_hwspec::lapic::regs::{rdmsr_faults, wrmsr_faults, x2apic_reg, xapic_reg};
+use hv_hwspec::lapic::regs::{Reg, rdmsr_faults, wrmsr_faults, x2apic_reg, xapic_reg};
 use hv_hwspec::lapic::timer::Count;
 #[cfg(verus_only)]
 use hv_hwspec::lapic::timer::{
-    count_after_allows, deadline_after, deadline_read_allows, deadline_write_allows, due,
-    expire_allows,
+    count_after_allows, count_read_allows, count_write_allows, deadline_after,
+    deadline_read_allows, deadline_write_allows, due, expire_allows,
 };
 #[cfg(verus_only)]
 use hv_hwspec::lapic::{Lapic, cr8_from_tpr, tpr_from_cr8};
@@ -989,11 +989,23 @@ pub open spec fn vp_apic_allows(
     )
 }
 
+/// Whether a read of register `r` of APIC `a` may give `value` as far as the timer's count `c`
+/// goes, with the timer's clock at `now` (`abi::apic::timer_clock`): of the initial count, the
+/// current count, and the divide configuration register, what hv-hwspec's
+/// `timer::count_read_allows` says, and 0 for a timer without a clock. No other register reads the
+/// count.
+pub open spec fn count_reads(a: Apic, c: Count, now: Option<nat>, r: Reg, value: u64) -> bool {
+    r is InitialCount || r is CurrentCount || r is Dcr ==> match now {
+        Some(now) => count_read_allows(a, c, r, now, value),
+        None => value == 0,
+    }
+}
+
 /// Whether a register write with effect `e`, which takes the APIC from `a` to `b`, may take the
-/// timer's count from `c` to `after`, with the timer's clock at `now` (`abi::apic::timer_clock`), as
-/// hv-hwspec's `timer::count_after_allows` says: a write that changes the timer's mode may stop it.
-/// A timer without a clock keeps its count, whatever the write, and so does a write of the timer's
-/// own registers so far, which no count takes yet (#2803).
+/// timer's count from `c` to `after`, with the timer's clock at `now` (`abi::apic::timer_clock`): a
+/// write of the initial count or the divide configuration register, which the effect carries, as
+/// hv-hwspec's `timer::count_write_allows` says, and any other as its `timer::count_after_allows`
+/// does. A timer without a clock keeps its count, whatever the write.
 pub open spec fn count_writes(
     a: Apic,
     b: Apic,
@@ -1002,9 +1014,10 @@ pub open spec fn count_writes(
     e: Effect,
     after: Count,
 ) -> bool {
-    match now {
-        Some(now) if !(e is Timer) => count_after_allows(a, b, c, now, after),
-        _ => after == c,
+    match (now, e) {
+        (None, _) => after == c,
+        (Some(now), Effect::Timer(r, value)) => count_write_allows(a, c, r, now, value, after),
+        (Some(now), _) => count_after_allows(a, b, c, now, after),
     }
 }
 
@@ -1051,14 +1064,15 @@ pub open spec fn write_errors(
 /// - The x2APIC registers: #GP outside x2APIC mode, and where RDMSR or WRMSR faults in it
 ///   (`regs::rdmsr_faults`, `regs::wrmsr_faults`); otherwise as `access::read_allows` and
 ///   `access::write_allows` say, with send errors and the error interrupt (`write_errors`), and the
-///   timer disarmed if its mode changes, which may stop its count too (`count_writes`).
+///   timer disarmed if its mode changes. The timer's registers read and write its count
+///   (`count_reads`, `count_writes`), and a write of its LVT entry may stop it.
 /// - The xAPIC page: only in xAPIC mode (`mode::page_interface`), outside which the vLAPIC allows
 ///   no access, and never #GP. A load reads its register's 32 bits as `access::read_allows` says,
 ///   and a store writes its operand there as `access::write_allows` says in xAPIC mode, with send
-///   errors and the error interrupt, and the timer disarmed and its count stopped as in x2APIC mode.
-///   At a reserved offset, a load gives any 32 bits, 0 from hv's vLAPIC, and a store changes nothing
-///   but the illegal-register-address error that it may record (`access::reserved_access_allows`),
-///   with the error interrupt; hv's vLAPIC records none.
+///   errors and the error interrupt, the timer disarmed if its mode changes, and its count read and
+///   written as in x2APIC mode. At a reserved offset, a load gives any 32 bits, 0 from hv's vLAPIC,
+///   and a store changes nothing but the illegal-register-address error that it may record
+///   (`access::reserved_access_allows`), with the error interrupt; hv's vLAPIC records none.
 /// - CR8: a read gives the TPR's class; a write sets the TPR from it, or faults if it sets one of
 ///   bits 63:4, whatever IA32_APIC_BASE's EN flag says.
 pub open spec fn apic_allows(
@@ -1084,6 +1098,7 @@ pub open spec fn apic_allows(
             &&& result is Read
             &&& x2apic_reg(VERSION, msr as u32) is Some
             &&& read_allows(a, x2apic_reg(VERSION, msr as u32)->0, true, result->value)
+            &&& count_reads(a, count, now, x2apic_reg(VERSION, msr as u32)->0, result->value)
         },
         ApicAccess::Write { msr } => if msr == MSR_APIC_BASE {
             if apic_base_write_faults(true, false, maxphyaddr as u64, base, operand) {
@@ -1140,6 +1155,7 @@ pub open spec fn apic_allows(
                 &&& result is Read
                 &&& result->value <= 0xffff_ffff
                 &&& r matches Some(reg) ==> read_allows(a, reg, false, result->value)
+                    && count_reads(a, count, now, reg, result->value)
             } else {
                 &&& result is Written
                 &&& result->base == base
