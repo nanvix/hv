@@ -18,7 +18,8 @@
 //! `flush::fast_return` define, the record holds the VP as the step leaves it, and as the yield
 //! that may end the run then leaves it (`lemma_answered_a`, `lemma_answered_b`, which
 //! `super::served` takes for `handled`). In stage B, the record's model takes its pending events
-//! from the APIC side, which must then hold the ones that reached the VP meanwhile.
+//! from the APIC side, which must then hold the ones that reached the VP meanwhile; for a flush,
+//! `super::flushed` narrows that to the events that the steps in between leave.
 
 use vstd::prelude::*;
 
