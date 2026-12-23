@@ -75,8 +75,9 @@ development-only `unsafe_missing_microcode = true` (docs/architecture/boot.md, "
 hv.toml sets it only where the scenario takes the fixes away itself: missing-microcode-allowed's, which vendor-refusal
 shares, and vmx-root-payloads-no-spec-ctrl's. Where the host hides them, xtask sets it in each hv.toml on the ESP, and
 says so: under KVM where the host's CPUID lists no IBPB, as on most hosted runners, and under WHPX on an AMD host.
-Either way, hv warns of the setting, and of what each CPU lacks. missing-microcode leaves the setting out, on TCG's
-plain `max`, to check the refusal. xtask leaves a `[usb] ladder` stick's hv.toml as it is.
+Either way, hv warns of the setting, and of what each CPU lacks. Two scenarios leave it out to check the refusal:
+missing-microcode, on TCG's plain `max`, and missing-microcode-cpu1, whose CPU 1 alone lacks a fix. xtask leaves a
+`[usb] ladder` stick's hv.toml as it is.
 
 A failed run prints the last lines of both serial logs.
 
