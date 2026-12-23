@@ -80,6 +80,17 @@ pub proof fn lemma_origin_valid(t: Table, value: int)
     reveal(register_value_valid);
 }
 
+/// The held events' registers take the values that `held::valid` allows, whatever the VP's CPUID
+/// table.
+pub proof fn lemma_held_valid(t: Table, id: RegId, value: int)
+    requires
+        held::names().contains(id),
+    ensures
+        register_value_valid(t, id, value) == held::valid(id, value),
+{
+    reveal(register_value_valid);
+}
+
 /// A pending interruption that holds nothing is no external interrupt (`pending_external`).
 pub proof fn lemma_none_external()
     ensures

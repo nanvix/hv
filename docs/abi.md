@@ -43,7 +43,7 @@ zero.
 |---|---|
 | `4000_0000h` | EAX: the highest leaf, `4000_0005h`. EBX, ECX, EDX: the signature `"Nanvix hv"`, padded with NULs |
 | `4000_0001h` | EAX: the ABI version, 0 |
-| `4000_0002h` | EAX: features, `1h`. Bit 0: hv's own APIC for children ([stage B](#stage-b-hvs-apic-for-children)) |
+| `4000_0002h` | EAX: features, `3h`. Bit 0: hv's own APIC for children ([stage B](#stage-b-hvs-apic-for-children)). Bit 1: the registers of [the events that hv holds](#registers) for a stage A VP |
 | `4000_0003h` | EAX: the call classes this partition may use, bit `n` for class `n`: `3Fh` for the root |
 | `4000_0004h` | EAX: the most VPs a partition can have (256 in v0). EBX: the width of a child's guest-physical addresses, in bits (48 in v0). ECX: the most partitions hv hosts, the root's included (256 unless `hv.toml` sets it, or 1 where children can't run on the platform), so at most ECX − 1 children |
 | `4000_0005h` | EAX, EBX: the low and high halves of the TSC frequency, in Hz |
@@ -361,7 +361,7 @@ these names, and others fail with `UNKNOWN_REGISTER_NAME`:
 | Debug | DR0 to DR3, DR6, DR7 |
 | Segments and tables | ES, CS, SS, DS, FS, GS, LDTR, TR, IDTR, GDTR |
 | MSRs | TSC, EFER, `KERNEL_GS_BASE`, PAT, SYSENTER_CS/EIP/ESP, STAR, LSTAR, CSTAR, SFMASK, the MTRRs, `TSC_AUX`, XSS, S_CET, SSP, the interrupt SSP table address, `TSC_DEADLINE` |
-| Events | Internal activity state, pending interruption, interrupt state, pending events 0 and 1, pending debug exceptions |
+| Events | Internal activity state, pending interruption, interrupt state, pending events 0 and 1, pending debug exceptions; in a stage A partition, also the held events, `HELD_EVENTS0` (`8001_0004h`) and `HELD_EVENTS1` (`8001_0005h`), hv's own |
 
 In v0, and in a stage A partition, the VMM keeps halt and wait-for-SIPI itself, and its APIC has no TSC-deadline mode
 (CPUID hides it), so the internal activity state and `TSC_DEADLINE` read as zero and take only zero
@@ -395,6 +395,25 @@ saves and restores a VP's registers saves and restores this register too; it res
 run page's injection is separate: hv queues it as `AssertInterrupt` would. VMX's unusable segments read as not present, and a segment set with P clear becomes
 unusable, as in KVM. x87 and the other XSAVE features travel in the XSAVE state, which holds the XMM registers too,
 and the APIC registers stay the VMM's until stage B.
+
+**The held events (stage A).** hv holds each NMI and fixed interrupt that it takes for a stage A VP, with
+`AssertInterrupt` or from the run page as a dispatch starts, until it injects it. Two registers of hv's own give them
+to the VMM, where the features leaf has bit 1 set: `HELD_EVENTS0` has a bit for each vector from 0 to 127, and
+`HELD_EVENTS1` for each from 128 to 255. The NMI is vector 2. hv holds no event with vector 0, 1, or 3 to 15, so those
+bits of the first register are reserved: they read as zero, and a write that sets one fails with
+`INVALID_REGISTER_VALUE`.
+- A write replaces the events that the register has bits for, and keeps the other register's. Zeros in both drop every
+  event that hv holds for the VP. A VMM that drops one event by writing back the others can lose one that
+  `AssertInterrupt` adds between its read and its write.
+- These registers don't show what else hv may deliver to the VP: the run page's injection, which hv takes when the next
+  dispatch starts; a delivery that an exit cut short, which is the pending interruption; pending event 0; and the
+  pending debug exceptions. If an exception that hv raises or reflects goes ahead of an NMI or an external interrupt
+  in the pending interruption, even one that the VMM set, hv holds that event again, and these registers show it.
+- So a VMM that applies INIT to a VP writes zeros to both registers, the pending interruption, pending event 0, and the
+  pending debug exceptions, and clears the run page's injection. Otherwise the VP takes an event from before the INIT.
+  A VMM that saves a VP saves all of them, and one that restores it writes all of them back.
+- In a stage B partition, the VPs' vLAPICs hold their events, and a call that names one of these registers fails with
+  `UNKNOWN_REGISTER_NAME`.
 
 A new VP starts in its reset state: until the VMM sets a register or the VP runs, the register reads as its reset
 value. That state is the architectural one after power-up (Intel SDM Vol. 3A, Table 10-1), as KVM and the Microsoft
@@ -489,11 +508,11 @@ CS, RIP, and RFLAGS. hv fills the fields listed and zeroes the rest.
 | Type | Value | Exit | Payload | VMM completes |
 |---|---|---|---|---|
 | `X64_IO_PORT_INTERCEPT` | `8001_0000h` | Port I/O | Port, size, string and REP flags, RAX, DS, ES, RCX, RSI, RDI; no instruction bytes yet (the count is 0), so the VMM reads a string instruction at RIP | `IN`: RAX. `INS`: the guest memory and RDI; `OUTS`: RSI; with REP, also RCX. RIP moves past the instruction once it's complete; a REP form that stops early keeps RIP on it |
-| `UNMAPPED_GPA` | `8000_0000h` | Access to an unmapped guest page (MMIO) | Access type, GPA, GVA if valid and whether it translates to the GPA, where the GVA is never valid under SVM, whose nested page faults report none; no instruction bytes yet (the count is 0), so the VMM reads the instruction at RIP | The registers the instruction changes |
+| `UNMAPPED_GPA` | `8000_0000h` | Access to an unmapped guest page (MMIO), or under SVM to an address that the processor refuses, whatever the VMM mapped there | Access type, GPA, GVA if valid and whether it translates to the GPA, where the GVA is never valid under SVM, whose nested page faults report none; no instruction bytes yet (the count is 0), so the VMM reads the instruction at RIP | The registers the instruction changes |
 | `GPA_INTERCEPT` | `8000_0001h` | Access that the page's rights deny | As `UNMAPPED_GPA` | The same |
 | `MSR_INTERCEPT` | `8001_0001h` | `RDMSR` or `WRMSR` outside the MSR policy | MSR, RDX, RAX | RAX and RDX for `RDMSR`; RIP |
 | `HYPERCALL_INTERCEPT` | `8000_0050h` | A child's `VMCALL` | RAX, RBX, RCX, RDX, R8, RSI, RDI, XMM0 to XMM5 | The result; RIP |
-| `X64_HALT` | `8001_0007h` | `HLT`, which hv has completed (stage A; in stage B, `DispatchVp` returns `halted` instead) | Header only | Nothing. hv may still hold an event that the VP can take, as after `STI; HLT`, where the STI's shadow held it back until the `HLT`: the VMM then dispatches the VP again instead of halting it, and hv injects the event |
+| `X64_HALT` | `8001_0007h` | `HLT`, which hv has completed (stage A; in stage B, `DispatchVp` returns `halted` instead) | Header only | Nothing. hv may still have an event that the VP can take: one of [the held events](#registers), as after `STI; HLT`, where the STI's shadow held it back until the `HLT`, or a debug exception: a single step, such as the one over the `HLT`, or a breakpoint that DR7 enables, in the pending debug exceptions. The VMM then dispatches the VP again instead of halting it, and hv injects the event |
 | `X64_INTERRUPTION_DELIVERABLE` | `8001_0008h` | A requested window opened | Interrupt or NMI | Inject |
 | `X64_APIC_EOI` | `8001_0004h` | [Stage B](#stage-b-hvs-apic-for-children): the EOI of a level-triggered vector, which hv has completed | The TLFS `HV_X64_APIC_EOI_MESSAGE`: the VP index and the vector, without an intercept header | Nothing; the VMM's IOAPIC takes the EOI |
 | `UNRECOVERABLE_EXCEPTION` | `8000_0021h` | Triple fault: the VP is shut down | Header only | Reset or stop the VM |

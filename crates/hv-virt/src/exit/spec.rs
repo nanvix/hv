@@ -219,11 +219,16 @@ pub open spec fn model_exit(
                 }
             },
         ),
-        Exit::NestedFault { gpa, access, .. } => Some(
+        Exit::NestedFault { gpa, access, reserved, .. } => Some(
             if root {
                 model::Exit::RootIntercept
             } else {
-                model::Exit::Mmio { gfn: (gpa / 4096) as nat, access: perms(access), insn }
+                model::Exit::Mmio {
+                    gfn: (gpa / 4096) as nat,
+                    access: perms(access),
+                    refused: reserved,
+                    insn,
+                }
             },
         ),
         Exit::ExternalInterrupt => if root {

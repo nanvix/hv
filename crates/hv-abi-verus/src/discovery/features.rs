@@ -10,6 +10,11 @@ verus! {
 
 pub const APIC: Features = Features(1 << 0);
 
+pub const HELD_EVENTS: Features = Features(1 << 1);
+
 } // verus!
 
-const _: () = assert!(APIC.0 == Features::APIC.0);
+const _: () = {
+    assert!(APIC.0 == Features::APIC.0);
+    assert!(HELD_EVENTS.0 == Features::HELD_EVENTS.0);
+};

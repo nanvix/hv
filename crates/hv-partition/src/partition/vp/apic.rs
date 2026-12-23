@@ -25,7 +25,7 @@ use hv_spec::abi::reg;
 use hv_spec::abi::registers::pending_external;
 #[cfg(verus_only)]
 use spec::{
-    apic_checks, apic_lists, apic_registers, dirty_list, only_vps, page_taken, pages_mapped,
+    apic_checks, apic_lists, apic_registers, dirty_list, lists, only_vps, page_taken, pages_mapped,
     record_entries, record_regs_agree, records_regs, still, targets_found, targets_mapped,
     targets_rooted,
 };
@@ -804,7 +804,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     ),
                     activity,
                     events: hv_spec::abi::apic::set_irr(
-                        hv_spec::hypercall::vp::unlatched(found.events, regs),
+                        hv_spec::abi::latched::write(found.events, regs),
                         regs,
                     ),
                     ..found

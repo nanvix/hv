@@ -668,11 +668,12 @@ DeleteVp ([where the vLAPIC lives](#running-a-stage-b-vp)).
 - **Modelled:** hv-hwspec's local-APIC models, which are trusted and need the owner's approval, like every
   hardware model ([verification](verification.md#growing-the-trusted-base)). They cover fixed interrupts and the
   priorities, the register interface with what each read and write does, IPI destinations in either mode with
-  lowest-priority delivery, the registers across power-up, INIT, and mode switches, the TSC-deadline timer, and the
-  local interrupts of the LINT0 and LINT1 pins and of errors. The owner approved them on 2026-12-03 and, for the
-  local interrupts, on 2026-12-04. They describe a processor with TSC-deadline mode, as the vLAPIC is. Stage B's
-  first slice needs no other model. The xAPIC page's MOV decoder rests on an instruction-encoding model of MOV's
-  memory forms, which the orchestrator approved provisionally on 2026-12-06, pending the owner's review.
+  lowest-priority delivery, the registers across power-up, INIT, and mode switches, the timer in each of its modes, and
+  the local interrupts of the LINT0 and LINT1 pins and of errors. The owner approved them on 2026-12-03, the local
+  interrupts on 2026-12-04, and the timer's one-shot and periodic modes, which the vLAPIC doesn't have yet, on
+  2026-12-23. They describe a processor with TSC-deadline mode, as the vLAPIC is. Stage B's first slice needs no other
+  model. The xAPIC page's MOV decoder rests on an instruction-encoding model of MOV's memory forms, which the
+  orchestrator approved provisionally on 2026-12-06, pending the owner's review.
 - **Verified:** `hv-vlapic`, whose every operation is proven against those models. It adds no trusted code. Stage B
   adds, in verified code: the routing, injection planning from the vLAPIC, the resolution of IPIs and of the VMM's
   interrupts among the partition's VPs, INIT and SIPI, halts, and the MOV decoder, which is on `main`, beside the

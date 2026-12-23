@@ -57,6 +57,8 @@ com2 = [
     "PASS: world: WithdrawMemory gives the root its pages back",
     "PASS: held: hv injects the interrupt once the VP's MOV takes CR8 below its class, before the VP's next exit",
     "PASS: held: the VP's next dispatch injects the interrupt, before the instruction after the HLT",
+    "PASS: held: with zeros written to the held events' registers, as a VMM's INIT does, the VP takes neither interrupt once it turns interrupts on",
+    "PASS: held: an NMI and two interrupts that the VMM read, dropped, and wrote back all go in, the NMI first and then the highest vector",
     "PASS: held: WithdrawMemory gives back exactly the pages that the case deposited",
     "PASS: stage_b: a VP that runs on another CPU takes another VP's fixed IPI in that run",
     "PASS: stage_b: a VP that runs on another CPU takes AssertInterrupt's interrupt in that run",

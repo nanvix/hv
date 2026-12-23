@@ -102,7 +102,8 @@ pub struct Info {
     pub version: u32,
     /// hv's ABI version.
     pub abi_version: u32,
-    /// hv's features that hvdrv serves too, as hv-abi's `Features`: `APIC`, stage B, at most.
+    /// hv's features that hvdrv serves too, as hv-abi's `Features`: `APIC`, stage B, and
+    /// `HELD_EVENTS`, at most.
     pub features: u32,
     /// The most VPs that a partition can have.
     pub max_vps: u32,

@@ -13,8 +13,8 @@
 //! before it writes any, in one write hold, which writes the side's history once. A write of the
 //! internal activity state, even of the activity that the VP has, also drops the VP's latched
 //! INIT and SIPI in that write, as hv-spec's `hypercall::vp::set_state` drops them
-//! (`hypercall::vp::unlatched`): a VP that the VMM leaves waiting for a SIPI then waits for a new
-//! one. A write of none keeps them.
+//! (`abi::latched::write`): a VP that the VMM leaves waiting for a SIPI then waits for a new one. A
+//! write of none keeps them.
 
 #[cfg(verus_keep_ghost)]
 pub mod fold;

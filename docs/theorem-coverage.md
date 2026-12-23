@@ -976,7 +976,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     case checks that hv takes it, where hv runs stage B partitions.
   - In a stage B partition, the model's SetVpState drops a VP's latched INIT and SIPI when it writes the VP's internal
     activity state, even to its current activity, or its `APIC` state, and keeps them through every other write,
-    `ApicBase`'s included (`hypercall::vp::unlatched`, `lemma_set_state_latches`, #2042). hv-partition refines the
+    `ApicBase`'s included (`abi::latched::write`, `lemma_set_state_latches`, #2042). hv-partition refines the
     call in stage A, where nothing latches, and a stage B VP's SetVpRegisters, XSAVE state, and `APIC` state (#2159).
     hv's VP port drops the latches that a VP's APIC side keeps, once INIT and SIPI latch there (#2046), in those same
     writes: the internal activity state's (`Vps::set_apic`) and the `APIC` state's (`Vps::set_apic_state`).
@@ -1027,8 +1027,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     scoped T7 statement on 2026-12-22 (#2100).
   - DispatchVp's chain, world-switch: a child resumes after a spurious EPT violation (#929); under SVM, a nested fault
     with a reserved bit that no entry of the child's tables sets goes to the VMM even where the child's space allows
-    the access, since the processor refuses the address (#2925), a step that hv-spec's `Exit::Mmio`, and so
-    `lemma_route`, doesn't cover yet (#2901); a dispatch takes the
+    the access, since the processor refuses the address (#2925), as hv-spec's `Exit::Mmio` has it (`refused`, #2901);
+    a dispatch takes the
     register page's fields only for a run, and puts back what they replaced when it refuses (`inputs::take`,
     `restore`, #943); a GPA intercept is told from an unmapped GPA (#959), from one walk of the child's tables since
     #2325 (hv-ept's `child::fault_in`, whose answer the glue takes, and which Verus checks for termination alone); a VP
@@ -1912,7 +1912,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   must then see in its CPUID. On 2026-12-04 the owner approved the local APIC's local interrupts (#1156) and hv-boot's
   table of host bridges and their locks (#1264, #1265), all on main, and the model of what a VMCS holds across
   VMWRITEs and entries (#1332, part of option B, which the owner deferred to v2 on 2026-12-21, #2084, closing its PRs
-  without merging them; their branches are kept). Option A's widening of that model to VMREADs (#1393) was
+  without merging them; their branches are kept). On 2026-12-23 the owner approved the local APIC timer's one-shot and
+  periodic modes (#2803). Option A's widening of the VMCS's model to VMREADs (#1393) was
   closed on 2026-12-05, when option A failed its performance gate on the Intel host. M8's SVM and AMD-only models
   (#1330, #1338, #1342, #1351, #1359, #1361, #1363, #1376, #1385, #1388, #1389, #1406, #1431, #1441, #1449, #1454,
   #1469, #1479, #1480, #1540's `svm::mtrr`, #1552, #1592, #1596, #1637 to #1640, #1729's narrowing, #1811, #1826, and

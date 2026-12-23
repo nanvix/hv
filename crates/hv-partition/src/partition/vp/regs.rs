@@ -12,23 +12,25 @@ use vstd::prelude::*;
 use super::lookup;
 #[cfg(verus_only)]
 use super::spec::{
-    last, lists, only_vps, pairs_valid, regs_of, still, targets_mapped, targets_rooted, valid_all,
-    written,
+    last, lists, only_vps, pairs_valid, recorded, regs_of, settable, still, targets_mapped,
+    targets_rooted, valid_all, written,
 };
 use crate::ports::Vps;
 #[cfg(verus_only)]
 use crate::ports::spec::{
-    hypercall_frame, lemma_hypercall_frame, lemma_tsc_frame, origin_kept, set_regs, stage_b,
-    tsc_frame,
+    held_regs, hypercall_frame, lemma_hypercall_frame, lemma_tsc_frame, origin_kept, set_regs,
+    stage_b, tsc_frame,
 };
-use crate::ports::vps::{GUEST_OS_ID, HYPERCALL, INTERRUPT_STATE, REFERENCE_TSC, TSC};
+use crate::ports::vps::{
+    GUEST_OS_ID, HELD_EVENTS0, HELD_EVENTS1, HYPERCALL, INTERRUPT_STATE, REFERENCE_TSC, TSC,
+};
 #[cfg(verus_only)]
 use hv_abi_verus::register::register_name as name;
 use hv_mm::frames::Frames;
 #[cfg(verus_only)]
 use hv_spec::abi::decode::vp::known_register;
 #[cfg(verus_only)]
-use hv_spec::abi::reg;
+use hv_spec::abi::{held, reg};
 #[cfg(verus_only)]
 use hv_spec::hypercall::vp::{page_registers, set_page};
 #[cfg(verus_only)]
@@ -73,9 +75,7 @@ pub fn pairs_ok<V: Vps>(vps: &V, p: u16, i: u32, pairs: &[(u32, u128)]) -> (ok: 
     requires
         vps.wf(),
         vps.vps(p as nat).contains_key(i as nat),
-        forall|k: int|
-            0 <= k < pairs@.len() ==> V::known(#[trigger] pairs@[k].0 as nat)
-                || page_registers().contains(pairs@[k].0 as nat),
+        settable::<V>(pairs@, Seq::empty()),
     ensures
         ok == pairs_valid::<V>(vps.vps(p as nat)[i as nat].cpuid, pairs@),
 {
@@ -87,9 +87,7 @@ pub fn pairs_ok<V: Vps>(vps: &V, p: u16, i: u32, pairs: &[(u32, u128)]) -> (ok: 
             vps.wf(),
             vps.vps(p as nat).contains_key(i as nat),
             cpuid == vps.vps(p as nat)[i as nat].cpuid,
-            forall|j: int|
-                0 <= j < pairs@.len() ==> V::known(#[trigger] pairs@[j].0 as nat)
-                    || page_registers().contains(pairs@[j].0 as nat),
+            settable::<V>(pairs@, Seq::empty()),
             forall|m: int|
                 #![trigger pairs@[m]]
                 0 <= m < k ==> V::value_valid(cpuid, pairs@[m].0 as nat, pairs@[m].1 as int),
@@ -184,7 +182,7 @@ pub fn values_ok<V: Vps>(
     requires
         vps.wf(),
         vps.vps(p as nat).contains_key(i as nat),
-        lists::<V>(pairs@, dirty@),
+        settable::<V>(pairs@, dirty@),
     ensures
         ok == valid_all::<V>(
             vps.vps(p as nat)[i as nat].cpuid,
@@ -201,7 +199,7 @@ pub fn values_ok<V: Vps>(
             vps.wf(),
             vps.vps(p as nat).contains_key(i as nat),
             cpuid == vps.vps(p as nat)[i as nat].cpuid,
-            lists::<V>(pairs@, dirty@),
+            settable::<V>(pairs@, dirty@),
             d == regs_of(dirty@),
             pr == regs_of(pairs@),
             w == written(d, state, pr),
@@ -239,7 +237,7 @@ pub fn values_ok<V: Vps>(
             vps.wf(),
             vps.vps(p as nat).contains_key(i as nat),
             cpuid == vps.vps(p as nat)[i as nat].cpuid,
-            lists::<V>(pairs@, dirty@),
+            settable::<V>(pairs@, dirty@),
             d == regs_of(dirty@),
             pr == regs_of(pairs@),
             w == written(d, state, pr),
@@ -286,11 +284,13 @@ pub fn values_ok<V: Vps>(
     true
 }
 
-/// Writes the registers that SetVpRegisters sets, but the TSC and the hypercall page's, which the
-/// call handles, into VP `i` of child `p`, which is still, and which may hold each of them: the
-/// input's `pairs`, over the register page's dirty fields `dirty` and the interrupt state `state`
-/// that a dirty RIP takes. Only the values that stay are written. A pair that sets a stage B VP's
-/// pending interruption clears its PIC origin (`ports::spec::origin_kept`).
+/// Writes the registers that SetVpRegisters sets, but the TSC, the hypercall page's, and the held
+/// events' (`spec::recorded`), which the call handles, into VP `i` of child `p`, which is still,
+/// and which may hold each of them: the input's `pairs`, over the register page's dirty fields
+/// `dirty` and the interrupt state `state` that a dirty RIP takes. Only the values that stay are
+/// written. A pair that sets a stage B VP's pending interruption clears its PIC origin
+/// (`ports::spec::origin_kept`). A list that can't name the held events' registers (`spec::lists`)
+/// leaves none of them out.
 pub fn write<V: Vps>(
     vps: &mut V,
     p: u16,
@@ -303,7 +303,7 @@ pub fn write<V: Vps>(
         old(vps).wf(),
         old(vps).vps(p as nat).contains_key(i as nat),
         still(*old(vps), p as nat, i as nat),
-        lists::<V>(pairs@, dirty@),
+        settable::<V>(pairs@, dirty@),
         valid_all::<V>(
             old(vps).vps(p as nat)[i as nat].cpuid,
             written(regs_of(dirty@), state, regs_of(pairs@)),
@@ -320,7 +320,11 @@ pub fn write<V: Vps>(
                         vp,
                         regs_of(pairs@),
                         vp.regs.union_prefer_right(
-                            w.remove(TSC as nat).remove_keys(page_registers()),
+                            if lists::<V>(pairs@, dirty@) {
+                                w.remove(TSC as nat).remove_keys(page_registers())
+                            } else {
+                                recorded(w)
+                            },
                         ),
                     ),
                     ..vp
@@ -352,7 +356,7 @@ pub fn write<V: Vps>(
                 regs_of(dirty@.take(k as int)).remove_keys(pr.dom()),
             ),
             vp == old(vps).vps(p as nat)[i as nat],
-            lists::<V>(pairs@, dirty@),
+            settable::<V>(pairs@, dirty@),
             d == regs_of(dirty@),
             pr == regs_of(pairs@),
             w == written(d, state, pr),
@@ -404,16 +408,16 @@ pub fn write<V: Vps>(
     }
     let ghost base = regs;
     let ghost (pi, o) = (reg(name::PENDING_INTERRUPTION), reg(name::PENDING_INTERRUPTION_ORIGIN));
-    let ghost x = base.union_prefer_right(pr.remove(TSC as nat).remove_keys(page_registers()));
+    let ghost x = base.union_prefer_right(recorded(pr));
     proof {
         assert(pairs@.skip(0) =~= pairs@);
-        // The pairs name v0's registers or the hypercall page's: none marks a stage B VP, and
-        // none is the PIC origin. Nor does a dirty field mark one.
+        // The pairs name v0's registers, the hypercall page's, or the held events': none marks a
+        // stage B VP, and none is the PIC origin. Nor does a dirty field mark one.
         V::lemma_known_only();
         V::lemma_known_pages();
         assert(!known_register(reg(name::APIC_BASE)) && !known_register(reg(name::INITIAL_APIC_ID))
             && !known_register(o));
-        assert(!page_registers().contains(o));
+        assert(!page_registers().contains(o) && !held::names().contains(o));
         super::proofs::lemma_regs_of_absent(pairs@, o);
         super::proofs::lemma_regs_of_absent(dirty@, reg(name::APIC_BASE));
         super::proofs::lemma_regs_of_absent(dirty@, reg(name::INITIAL_APIC_ID));
@@ -426,23 +430,20 @@ pub fn write<V: Vps>(
             only_vps(*old(vps), *vps, p as nat),
             still(*vps, p as nat, i as nat),
             vps.vps(p as nat) == old(vps).vps(p as nat).insert(i as nat, Vp { regs, ..vp }),
-            regs.union_prefer_right(
-                regs_of(pairs@.skip(k as int)).remove(TSC as nat).remove_keys(page_registers()),
-            ) == if stage_b(vp) && pr.contains_key(pi) && !regs_of(
-                pairs@.skip(k as int),
-            ).contains_key(pi) {
+            regs.union_prefer_right(recorded(regs_of(pairs@.skip(k as int)))) == if stage_b(vp)
+                && pr.contains_key(pi) && !regs_of(pairs@.skip(k as int)).contains_key(pi) {
                 x.insert(o, 0)
             } else {
                 x
             },
             !regs_of(pairs@.skip(k as int)).contains_key(o),
             stage_b(Vp { regs, ..vp }) == stage_b(vp),
-            x == base.union_prefer_right(pr.remove(TSC as nat).remove_keys(page_registers())),
+            x == base.union_prefer_right(recorded(pr)),
             pi == reg(name::PENDING_INTERRUPTION) && o == reg(name::PENDING_INTERRUPTION_ORIGIN),
             forall|n: nat| #[trigger] V::known(n) ==> known_register(n),
             !known_register(reg(name::APIC_BASE)) && !known_register(reg(name::INITIAL_APIC_ID)),
             vp == old(vps).vps(p as nat)[i as nat],
-            lists::<V>(pairs@, dirty@),
+            settable::<V>(pairs@, dirty@),
             pr == regs_of(pairs@),
             w == written(d, state, pr),
             valid_all::<V>(vp.cpuid, w),
@@ -458,7 +459,8 @@ pub fn write<V: Vps>(
             proof {
                 super::proofs::lemma_regs_of_absent(pairs@.skip(k + 1), name as nat);
             }
-            if name != TSC && name != HYPERCALL && name != GUEST_OS_ID && name != REFERENCE_TSC {
+            if name != TSC && name != HYPERCALL && name != GUEST_OS_ID && name != REFERENCE_TSC
+                && name != HELD_EVENTS0 && name != HELD_EVENTS1 {
                 proof {
                     super::proofs::lemma_regs_of_last(pairs@, k as int, name as nat);
                     assert(w.contains_key(name as nat));
@@ -482,14 +484,14 @@ pub fn write<V: Vps>(
             }
         }
         proof {
-            let r = rest.remove(TSC as nat).remove_keys(page_registers());
+            let r = recorded(rest);
             if last(pairs@, k as int) && name != TSC && name != HYPERCALL && name != GUEST_OS_ID
                 && name != REFERENCE_TSC && name as nat == pi && stage_b(vp) {
                 // The pair sets a stage B VP's pending interruption, and so clears its PIC origin.
                 assert(regs.union_prefer_right(r) =~= x.insert(o, 0));
             } else {
                 assert(regs.union_prefer_right(r) =~= now.union_prefer_right(
-                    regs_of(pairs@.skip(k as int)).remove(TSC as nat).remove_keys(page_registers()),
+                    recorded(regs_of(pairs@.skip(k as int))),
                 ));
             }
         }
@@ -499,18 +501,55 @@ pub fn write<V: Vps>(
         let none = Seq::<(u32, u128)>::empty();
         assert(pairs@.skip(pairs@.len() as int) =~= none);
         assert(regs_of(none) == Map::<RegId, int>::empty());
-        assert(regs.union_prefer_right(
-            regs_of(none).remove(TSC as nat).remove_keys(page_registers()),
-        ) =~= regs);
+        assert(regs.union_prefer_right(recorded(regs_of(none))) =~= regs);
         super::proofs::lemma_regs_of_absent(dirty@, TSC as nat);
         super::proofs::lemma_regs_of_absent(dirty@, INTERRUPT_STATE as nat);
         V::lemma_known_pages();
         super::proofs::lemma_regs_of_absent(dirty@, HYPERCALL as nat);
         super::proofs::lemma_regs_of_absent(dirty@, GUEST_OS_ID as nat);
         super::proofs::lemma_regs_of_absent(dirty@, REFERENCE_TSC as nat);
-        let y = vp.regs.union_prefer_right(w.remove(TSC as nat).remove_keys(page_registers()));
+        super::proofs::lemma_held_written::<V>(pairs@, dirty@, state);
+        let y = vp.regs.union_prefer_right(recorded(w));
         assert(x =~= y);
         assert(regs == origin_kept(vp, pr, y));
+    }
+}
+
+/// Writes the held events' registers that SetVpRegisters' `pairs` set, if any, for stage A VP `i`
+/// of child `p`, which is still: each replaces the VP's pending events with its vectors (hv-spec's
+/// `abi::held::write`). `w` has the call's registers, with the pairs' for these two.
+// Only ghost code reads `w`, and plain builds erase ghost code.
+#[allow(unused_variables)]
+pub fn write_held<V: Vps>(vps: &mut V, p: u16, i: u32, pairs: &[(u32, u128)], w: Ghost<Regs>)
+    requires
+        old(vps).wf(),
+        old(vps).vps(p as nat).contains_key(i as nat),
+        still(*old(vps), p as nat, i as nat),
+        !stage_b(old(vps).vps(p as nat)[i as nat]),
+        forall|n: RegId| #[trigger]
+            held::names().contains(n) ==> w@.contains_key(n) == regs_of(pairs@).contains_key(n) && (
+            w@.contains_key(n) ==> w@[n] == regs_of(pairs@)[n] && held::valid(n, w@[n])),
+    ensures
+        only_vps(*old(vps), *final(vps), p as nat),
+        final(vps).vps(p as nat) == old(vps).vps(p as nat).insert(
+            i as nat,
+            Vp {
+                events: held::write(old(vps).vps(p as nat)[i as nat].events, w@),
+                ..old(vps).vps(p as nat)[i as nat]
+            },
+        ),
+{
+    let ghost vp = vps.vps(p as nat)[i as nat];
+    let (low, high) = (lookup(pairs, HELD_EVENTS0), lookup(pairs, HELD_EVENTS1));
+    proof {
+        let (a, b) = (HELD_EVENTS0 as nat, HELD_EVENTS1 as nat);
+        assert(a == reg(name::HELD_EVENTS0) && b == reg(name::HELD_EVENTS1));
+        assert(held::names().contains(a) && held::names().contains(b));
+        held::proofs::lemma_same_write(vp.events, held_regs(low, high), w@);
+        assert(vps.vps(p as nat).insert(i as nat, vp) =~= vps.vps(p as nat));
+    }
+    if low.is_some() || high.is_some() {
+        vps.set_held_events(p, i, low, high);
     }
 }
 
