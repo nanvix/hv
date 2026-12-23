@@ -437,7 +437,7 @@ that stays unproven; see each path's "Nothing checks".
   narrower premises that it names: that hv's exit, the value that an RDMSR reads, the WRMSRs that hv refuses and the
   call that hv decodes are the model's (`answered_as`), that a child's IA32_DEBUGCTL is 0 and hv owns no CR0.PE
   (`child_guest`), and that a flush's wait keeps its reps and ends with the caller's registers as the exit left the
-  record (#2774). After a flush, it's also given that the wait ends at `flushed`, which hv states only
+  record (#2938). After a flush, it's also given that the wait ends at `flushed`, which hv states only
   as the reads that ended it (below), and, for a stage B VP, that its APIC side and run page hold the events that the
   steps in between left it with, which the flush's own steps keep (`switch::flushed`, below; #2820).
   For a stage B VP, the `Untake` steps of the deliveries
@@ -895,7 +895,7 @@ Nothing checks:
   #MC to the fatal path (#1035) and the exits counted: review only;
 - the premises of the T7 refinement from the dispatch's run to hv-spec's DispatchVp step, which is on main and builds
   on #912's mapping too (#2231): the registers of the exits that hv serves itself (#2232), the narrower premises
-  under which `switch::answered` proves the registers of the exits that take steps of their own (#2774), the
+  under which `switch::answered` proves the registers of the exits that take steps of their own (#2938), the
   cross-CPU part of a flush wait's end and of a stage B VP's events during it (#2820), and the registers that a
   stage B VP's vLAPIC access completes (#2784).
 
