@@ -3583,27 +3583,21 @@ pub open spec fn cpuid_served<B: ControlBlock>(
         )
 }
 
-/// `handle_exit`'s ending of an exit that hv answers itself (`answers`), from record `mid`, which
-/// `served_exit` left of `ran` with `h` (`serves`), to `rec`: a completion takes the delivery to
+/// How `settle_exit` ends exit `info`, which hv handled itself with `h`, from record `mid` to
+/// `rec`, with `held` the delivery that the entry held back: a completion takes the delivery to
 /// redo that `keep` gives, and a fault sets RFLAGS.RF and becomes the delivery to redo, with its
-/// error code outside real mode. The run then answered the exit (`Exited::answered`).
-proof fn lemma_answer<B: ControlBlock>(
-    ran: Record<B>,
+/// error code outside real mode. Opaque, so that `handle_exit`'s query only passes it on
+/// (`lemma_answer`).
+#[verifier::opaque]
+pub open spec fn concluded<B: ControlBlock>(
     mid: Record<B>,
     rec: Record<B>,
     info: ExitInfo,
     held: Option<Injection>,
-    served: Option<CallRegs>,
     h: Handled,
-)
-    requires
-        answers(info.exit),
-        serves(ran, mid, info, served, h),
-        h is Done || h is Paging ==> rec == (Record {
-            redo: spec_keep(info.interrupted, held),
-            ..mid
-        }),
-        h matches Handled::Raise { vector, error_code } ==> {
+) -> bool {
+    match h {
+        Handled::Raise { vector, error_code } => {
             let g = mid.block.guest();
             let code = if rec.block.guest().reg(Reg::Cr0) & 1 != 0 {
                 error_code
@@ -3617,11 +3611,108 @@ proof fn lemma_answer<B: ControlBlock>(
             }
             &&& rec.block.guest() == g.with_reg(Reg::Rflags, g.reg(Reg::Rflags) | RFLAGS_RF)
         },
+        _ => rec == Record { redo: spec_keep(info.interrupted, held), ..mid },
+    }
+}
+
+/// `handle_exit`'s ending of an exit that hv answers itself (`answers`), from record `mid`, which
+/// `served_exit` left of `ran` with `h` (`serves`), to `rec`, as `settle_exit` ends it
+/// (`concluded`): the run then answered the exit (`Exited::answered`).
+proof fn lemma_answer<B: ControlBlock>(
+    ran: Record<B>,
+    mid: Record<B>,
+    rec: Record<B>,
+    info: ExitInfo,
+    held: Option<Injection>,
+    served: Option<CallRegs>,
+    h: Handled,
+)
+    requires
+        answers(info.exit),
+        serves(ran, mid, info, served, h),
+        concluded(mid, rec, info, held, h),
     ensures
         (Exited { ran, rec, info, held }).answered(served),
 {
     reveal(serves);
+    reveal(concluded);
     reveal(Exited::answered);
+}
+
+/// Ends exit `info` of the child's VP of record `rec` on `cpu`, which hv handled itself with `h`,
+/// as `concluded` says, with `held` the delivery that the entry held back, and `carried` the PIC's
+/// vector of a stage B VP's delivery, which a displaced event never goes back to (`reassert`,
+/// with `last` its side's last entry): a completion takes the delivery to redo that `keep` gives,
+/// after a flush of the VP's linear translations where it changed paging, and a fault sets
+/// RFLAGS.RF and becomes the delivery to redo. Its own function, so that `handle_exit`'s query
+/// sees only these ensures (#2774).
+#[allow(clippy::too_many_arguments, reason = "`handle_exit`'s, with the exit's handling")]
+fn settle_exit<P: Processor, H: Host<P::Block>>(
+    cpu: &mut P,
+    rec: &mut Record<P::Block>,
+    host: &mut H,
+    bus: &HeldBus<'_, '_, Record<P::Block>, H::Memory, H::Kicks>,
+    info: ExitInfo,
+    held: Option<Injection>,
+    carried: Option<u8>,
+    h: Handled,
+    last: &mut Tracked<Option<LocalHistory::history>>,
+)
+    requires
+        old(rec).wf(),
+        !(h is Vmm),
+        bus.of_side(old(last)@),
+    ensures
+        final(rec).wf(),
+        final(rec).keeps_areas(*old(rec)),
+        final(rec).block.placement() == old(rec).block.placement(),
+        final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
+        final(rec).block.guest().activity == old(rec).block.guest().activity,
+        *final(rec) == (Record { block: final(rec).block, redo: final(rec).redo, ..*old(rec) }),
+        final(cpu).cpu() == old(cpu).cpu(),
+        final(cpu).caps() == old(cpu).caps(),
+        final(cpu).current() == old(cpu).current(),
+        ready(old(rec).block, old(cpu).caps()) ==> ready(final(rec).block, old(cpu).caps()),
+        bus.of_side(final(last)@),
+        concluded(*old(rec), *final(rec), info, held, h),
+{
+    let ghost caps = cpu.caps();
+    match h {
+        Handled::Raise { vector, error_code } => {
+            // Delivering a fault pushes RFLAGS with RF set, so that the instruction's retry skips
+            // an instruction breakpoint on it, but an injection pushes RFLAGS as it is (SDM Vol.
+            // 3A §6.12.1), so hv sets RF, as `reflection` records it for the faults that hv
+            // reflects.
+            let rflags = rec.block.reg(Reg::Rflags);
+            let ghost b = rec.block;
+            rec.block.set_reg(Reg::Rflags, rflags | RFLAGS_RF);
+            proof {
+                if ready(b, caps) {
+                    proofs::lemma_set(b, rec.block, caps, Reg::Rflags, rflags | RFLAGS_RF);
+                }
+            }
+            reassert(host, bus, rec.apic, carried, info.interrupted, last);
+            reassert(host, bus, rec.apic, carried, held, last);
+            // In real mode no exception pushes an error code, and VM entry refuses to deliver one
+            // there (SDM Vol. 3C §27.2.1.3).
+            let error_code = if rec.block.reg(Reg::Cr0) & 1 != 0 {
+                error_code
+            } else {
+                None
+            };
+            rec.redo = Some(Injection::Exception { vector, error_code });
+        },
+        _ => {
+            if let Handled::Paging = h {
+                cpu.flush(Flush::Vp(rec.block.vp_tag()));
+            }
+            rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last);
+        },
+    }
+    proof {
+        reveal(concluded);
+        assert(concluded(*old(rec), *rec, info, held, h));
+    }
 }
 
 /// Handles exit `info` of the child's VP of record `rec`, which `route` sends to hv, and which is
@@ -3863,66 +3954,16 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
                 // frame of the record, so that this query only routes (#2483).
                 served_exit(rec, host, bus, info, served)
             };
+            if let Handled::Vmm = h {
+                rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last);
+                return Some((Stop::Exit(info), false));
+            }
             let ghost mid = *rec;
-            match h {
-                Handled::Done => {
-                    rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last);
-                    proof {
-                        if apic is None && answers(info.exit) {
-                            lemma_answer(*old(rec), mid, *rec, info, held, served, h);
-                        }
-                    }
-                },
-                Handled::Paging => {
-                    cpu.flush(Flush::Vp(rec.block.vp_tag()));
-                    rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last);
-                    proof {
-                        if apic is None && answers(info.exit) {
-                            lemma_answer(*old(rec), mid, *rec, info, held, served, h);
-                        }
-                    }
-                },
-                Handled::Raise { vector, error_code } => {
-                    // Delivering a fault pushes RFLAGS with RF set, so that the instruction's
-                    // retry skips an instruction breakpoint on it, but an injection pushes
-                    // RFLAGS as it is (SDM Vol. 3A §6.12.1), so hv sets RF, as `reflection`
-                    // records it for the faults that hv reflects.
-                    let rflags = rec.block.reg(Reg::Rflags);
-                    let ghost b = rec.block;
-                    rec.block.set_reg(Reg::Rflags, rflags | RFLAGS_RF);
-                    proof {
-                        if ok {
-                            assert(ready(rec.block, caps)) by {
-                                proofs::lemma_set(
-                                    b,
-                                    rec.block,
-                                    caps,
-                                    Reg::Rflags,
-                                    rflags | RFLAGS_RF,
-                                );
-                            }
-                        }
-                    }
-                    reassert(host, bus, rec.apic, carried, info.interrupted, last);
-                    reassert(host, bus, rec.apic, carried, held, last);
-                    // In real mode no exception pushes an error code, and VM entry refuses
-                    // to deliver one there (SDM Vol. 3C §27.2.1.3).
-                    let error_code = if rec.block.reg(Reg::Cr0) & 1 != 0 {
-                        error_code
-                    } else {
-                        None
-                    };
-                    rec.redo = Some(Injection::Exception { vector, error_code });
-                    proof {
-                        if apic is None && answers(info.exit) {
-                            lemma_answer(*old(rec), mid, *rec, info, held, served, h);
-                        }
-                    }
-                },
-                Handled::Vmm => {
-                    rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last);
-                    return Some((Stop::Exit(info), false));
-                },
+            settle_exit(cpu, rec, host, bus, info, held, carried, h, last);
+            proof {
+                if apic is None && answers(info.exit) {
+                    lemma_answer(*old(rec), mid, *rec, info, held, served, h);
+                }
             }
         }
         None
