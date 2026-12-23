@@ -83,8 +83,12 @@ pub open spec fn events(value: int) -> Set<Event> {
 
 /// A stage B VP's pending events `events` once a set call writes `regs`: if `regs` names the
 /// register, its value's latches (`events`) replace the VP's, and otherwise the VP keeps its own.
-/// It's opaque, as the latches' other steps are, so that a set call's effect doesn't bring its
-/// filter into every proof that unfolds the calls' effects.
+/// The decoding names it for the register's own entries, and as 0 for each write of the internal
+/// activity state, even of the activity that the VP has, or of the `APIC` state (docs/abi.md,
+/// "Stage B"): a VP that such a write leaves waiting for a SIPI waits for a new one. No other write
+/// names it, not even `ApicBase`'s, whose change of mode may reset the vLAPIC. It's opaque, as the
+/// latches' other steps are, so that SetVpState's effect doesn't bring its filter into every proof
+/// that unfolds the calls' effects.
 #[verifier::opaque]
 pub open spec fn write(events: Set<Event>, regs: Regs) -> Set<Event> {
     let latched = reg(name::LATCHED_INIT_SIPI);

@@ -14,7 +14,7 @@
 //! IRR bit 2 assigns the pending NMI, so that a state without it drops the one pending, and the
 //! IRR's vectors pend as the VMM's events, as hv-spec's `abi::apic::set_irr` takes the IRR's words.
 //! The write also drops the VP's latched INIT and SIPI, as hv-spec's `hypercall::vp::set_state`
-//! drops them for the `APIC` state (`hypercall::vp::unlatched`). SetVpState can also check a state
+//! drops them for the `APIC` state (`abi::latched::write`). SetVpState can also check a state
 //! without taking it, in the same kind of hold, so that it refuses a call whose other inputs fail
 //! before it changes anything.
 //!

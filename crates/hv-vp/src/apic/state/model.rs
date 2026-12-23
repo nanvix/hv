@@ -29,12 +29,12 @@ use hv_spec::abi::apic::state::{
     state_of, state_regs, state_valid as spec_valid, state_value, words,
 };
 use hv_spec::abi::apic::{
-    APIC_BLOB, APIC_DFR, APIC_ERRORS, APIC_ESR, APIC_ICR, APIC_IRR0, APIC_ISR0, APIC_LDR,
-    APIC_LVT_TIMER, APIC_SVR, APIC_TMR0, APIC_TPR, VERSION, apic_names, apic_of, base, bit,
-    enabled, flag, irr, irr_word, kept, lvt_entry, nmi_pending, set_irr, stored, value_of, word,
-    written_vector, x2apic,
+    APIC_DFR, APIC_ERRORS, APIC_ESR, APIC_ICR, APIC_IRR0, APIC_ISR0, APIC_LDR, APIC_LVT_TIMER,
+    APIC_SVR, APIC_TMR0, APIC_TPR, VERSION, apic_names, apic_of, base, bit, enabled, flag, irr,
+    irr_word, kept, lvt_entry, nmi_pending, set_irr, stored, value_of, word, written_vector,
+    x2apic,
 };
-use hv_spec::abi::reg;
+use hv_spec::abi::{latched, reg};
 use hv_spec::prim::{RegId, Regs};
 use hv_spec::state::{Event, IrqSource, Vp};
 use hv_vlapic::registers::proofs::{lemma_logical_id, lemma_reads};
@@ -438,7 +438,7 @@ proof fn lemma_state_regs(v: Vp, regs: Regs, l: LocalView, s: Seq<u32>)
 }
 
 /// The pending events that hv-spec's SetVpState leaves once it writes `APIC` state `s`'s registers
-/// (`abi::apic::set_irr`, after `hypercall::vp::unlatched`) are the side's once it takes `s`
+/// (`abi::apic::set_irr`, after `abi::latched::write`) are the side's once it takes `s`
 /// (`spec::state_events`), for a VP whose events are side `l`'s, tied to its vLAPIC, with no PIC's
 /// event: the state's IRR words replace the events of their vectors with the VMM's, and IRR bit 2
 /// is the pending NMI, in both.
@@ -450,17 +450,19 @@ proof fn lemma_state_irr(v: Vp, l: LocalView, s: Seq<u32>)
         tied_view(l),
         set(l, s) is Some,
     ensures
-        set_irr(hv_spec::hypercall::vp::unlatched(v.events, state_regs(v, s)), state_regs(v, s))
-            == set(l, s)->Some_0.events,
+        set_irr(latched::write(v.events, state_regs(v, s)), state_regs(v, s)) == set(
+            l,
+            s,
+        )->Some_0.events,
 {
     broadcast use vstd::set::Set::lemma_map_by_contains;
     broadcast use vstd::set_lib::range_set_properties;
 
-    reveal(hv_spec::hypercall::vp::unlatched);
+    reveal(latched::write);
     let (m, w) = (set(l, s)->Some_0, state_regs(v, s));
     lemma_valid(v, l, s);
-    assert(w.contains_key(APIC_BLOB));
-    assert(hv_spec::hypercall::vp::unlatched(v.events, w) == unlatched(l.events));
+    assert(w.contains_key(reg(name::LATCHED_INIT_SIPI)) && w[reg(name::LATCHED_INIT_SIPI)] == 0);
+    assert(latched::write(v.events, w) =~= unlatched(l.events));
     // Every IRR word is written, so the vectors that the words hold are the written ones.
     assert forall|u: nat| #[trigger] written_vector(w, u) == (u == 2 || 16 <= u < 256) by {
         if u < 256 {
@@ -508,7 +510,7 @@ proof fn lemma_state_irr(v: Vp, l: LocalView, s: Seq<u32>)
         assert(irr_word(APIC_IRR0));
         assert((x & (1u32 << 2u32) != 0) == (x & 4u32 != 0)) by (bit_vector);
     }
-    let after = set_irr(hv_spec::hypercall::vp::unlatched(v.events, w), w);
+    let after = set_irr(latched::write(v.events, w), w);
     assert forall|e: Event| #[trigger] after.contains(e) == m.events.contains(e) by {
         let u = e.vector;
         assert(written_vector(w, u) == (u == 2 || 16 <= u < 256));
