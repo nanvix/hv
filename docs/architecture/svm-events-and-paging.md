@@ -338,8 +338,9 @@ NPT is the interface's second nested-paging format, beside EPT, and reuses what 
     as for any other address that maps nothing.
   - Only its low 48 bits: hv may find the page that they name, take the fault for a spurious one, and run the guest
     again. That costs only the guest's own time.
-  - A reserved bit (EXITINFO1's RSV): hv takes it for a malformed table of its own, and resets the machine. hv doesn't
-    start on such a CPU yet, and has to tell this case apart before it does (#2901).
+  - A reserved bit (EXITINFO1's RSV): hv walks its own tables for the address, finds no entry that sets one, and
+    reports an unmapped address to a child's VMM ([exits](exits-and-interrupts.md)). hv doesn't start on such a CPU
+    yet (#2901).
 - **Large pages:** 2 MiB always, and 1 GiB where CPUID reports it. The iTLB-multihit rule is for affected Intel
   CPUs, so NPT keeps its large leaves wherever EPT would split them.
 

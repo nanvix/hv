@@ -8,7 +8,9 @@ use vstd::prelude::*;
 
 verus! {
 
-/// The sum of `s` modulo 256.
+/// The sum of `s` modulo 256. It's opaque, so that the proofs that only carry a table's checksum
+/// don't unfold it.
+#[verifier::opaque]
 pub open spec fn spec_checksum(s: Seq<u8>) -> u8
     decreases s.len(),
 {

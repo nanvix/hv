@@ -431,6 +431,7 @@ fn an_nmi_that_an_exit_cut_short_goes_again_and_then_blocks_nmis() {
             },
             linear: None,
             final_translation: true,
+            reserved: false,
         },
         0,
     );
@@ -469,6 +470,7 @@ fn an_interrupted_delivery_is_injected_again() {
             },
             linear: None,
             final_translation: true,
+            reserved: false,
         },
         0,
     );
