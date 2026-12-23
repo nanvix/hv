@@ -12,6 +12,7 @@ use hv_abi_verus::policy::{
     MSR_GUEST_OS_ID, MSR_HYPERCALL, MSR_REFERENCE_TSC, MSR_TIME_REF_COUNT, hypercall_msr,
     reference_tsc_msr,
 };
+use hv_abi_verus::register::held_events;
 use hv_abi_verus::register::register_name as name;
 #[cfg(verus_only)]
 use hv_partition::ports::spec::{keeps_page_of, keeps_tsc_page_of, msr_set};
@@ -118,8 +119,9 @@ impl Limits {
 /// Whether register `n` of a VP whose CPUID table `cpuid` sets `limits` may hold `value`: one of
 /// v0's registers, or of the partition's synthetic MSRs', which take any 64-bit value but the
 /// hypercall MSR's and the reference TSC MSR's reserved bits, or the pending interruption's PIC
-/// origin, which takes 0 or 1. STAR's bits 31:0 are reserved where `star_low_reserved` says, the
-/// rule of the CPUs that run the VPs.
+/// origin, which takes 0 or 1, or of the held events', which take any value but the reserved bits.
+/// STAR's bits 31:0 are reserved where `star_low_reserved` says, the rule of the CPUs that run the
+/// VPs.
 pub fn check(
     limits: &Limits,
     n: u32,
@@ -131,7 +133,7 @@ pub fn check(
         limits_ok(cpuid, *limits),
         star_low_reserved == abi::star_low_reserved(),
         known_register(n as nat) || page_registers().contains(n as nat) || n
-            == name::PENDING_INTERRUPTION_ORIGIN.0,
+            == name::PENDING_INTERRUPTION_ORIGIN.0 || abi::held::names().contains(n as nat),
     ensures
         ok == value_valid(cpuid, n as nat, value as int),
 {
@@ -143,6 +145,12 @@ pub fn check(
             registers::proofs::lemma_origin_valid(cpuid, value as int);
         }
         return value < 2;
+    }
+    if n == name::HELD_EVENTS0.0 || n == name::HELD_EVENTS1.0 {
+        proof {
+            registers::proofs::lemma_held_valid(cpuid, n as nat, value as int);
+        }
+        return n == name::HELD_EVENTS1.0 || value & held_events::RESERVED == 0;
     }
     if n == name::HYPERCALL.0 {
         proof {

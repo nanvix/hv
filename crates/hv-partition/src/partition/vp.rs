@@ -13,14 +13,16 @@ use crate::ports::spec::{apic_held, apic_read, stage_b};
 #[cfg(verus_only)]
 use crate::ports::vps::from_child;
 use crate::ports::vps::{
-    ApicRegs, GUEST_OS_ID, HYPERCALL, INTERNAL_ACTIVITY_STATE, INTERRUPT_STATE, MAX_VPS,
-    REFERENCE_TSC, RIP, Running, TSC,
+    ApicRegs, GUEST_OS_ID, HELD_EVENTS0, HELD_EVENTS1, HYPERCALL, INTERNAL_ACTIVITY_STATE,
+    INTERRUPT_STATE, MAX_VPS, REFERENCE_TSC, RIP, Running, TSC,
 };
 #[cfg(verus_only)]
 use hv_abi_verus::register::register_name as name;
 use hv_hypercall::page::Page;
 #[cfg(verus_only)]
 use hv_spec::abi::decode::vp::{dirty, dirty_wf};
+#[cfg(verus_only)]
+use hv_spec::abi::held;
 #[cfg(verus_only)]
 use hv_spec::env::proofs::lemma_runs_settle_refl;
 #[cfg(verus_only)]
@@ -48,9 +50,9 @@ use page::dirty_name;
 use page::{DIRTY_MAX, dirty_fields};
 #[cfg(verus_only)]
 use spec::{
-    dirty_list, hold_failed, in_use, lists, named, names_of, pairs_valid, refreshed, reg_value,
-    regs_of, set_registers, state_out, taken, targets_found, targets_mapped, targets_rooted,
-    tsc_target_of, valid_all, written,
+    dirty_list, hold_failed, in_use, named, names_of, pairs_valid, recorded, refreshed, reg_value,
+    regs_of, set_registers, settable, state_out, taken, targets_found, targets_mapped,
+    targets_rooted, tsc_target_of, valid_all, written,
 };
 
 mod apic;
@@ -509,6 +511,12 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         } else {
             None
         };
+        // A stage A VP's slot holds its pending events, which it reads as two registers.
+        let events = if self.child_at(i).apic {
+            None
+        } else {
+            Some(self.vps.held_events(slot, index))
+        };
         let ghost mid = *self;
         let ghost vp = self.vps.vps(p as nat)[index as nat];
         let ghost d = regs_of(changed@);
@@ -531,10 +539,17 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 self.vps.vps(p as nat)[index as nat] == vp,
                 self.vps.phase(p as nat) == Some(hv_spec::state::Phase::Setup) || self.vps.held()
                     == Some(v),
+                pre@.is_child(p as nat),
                 apic is Some == pre@.partitions[p as nat].apic,
                 apic is Some ==> stage_b(vp),
                 apic matches Some(a) ==> forall|m: nat| #[trigger]
                     apic_held(m) ==> a.value(m) == apic_read(vp, m),
+                apic is None ==> events is Some,
+                events matches Some(e) ==> e.0 as int == held::registers(
+                    vp.events,
+                )[HELD_EVENTS0 as nat] && e.1 as int == held::registers(
+                    vp.events,
+                )[HELD_EVENTS1 as nat],
                 forall|j: int|
                     0 <= j < names@.len() ==> named::<V>(
                         pre@,
@@ -551,6 +566,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         page.0 as int
                     } else if names@[j] == REFERENCE_TSC {
                         reference_tsc as int
+                    } else if names@[j] == HELD_EVENTS0 || names@[j] == HELD_EVENTS1 {
+                        held::registers(vp.events)[names@[j] as nat]
                     } else if apic is Some && apic_held(names@[j] as nat) {
                         apic_read(vp, names@[j] as nat)
                     } else {
@@ -567,6 +584,16 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 page.0 as u128
             } else if name == REFERENCE_TSC {
                 reference_tsc as u128
+            } else if name == HELD_EVENTS0 || name == HELD_EVENTS1 {
+                proof {
+                    proofs::lemma_held_named::<V>(pre@, p as nat, name as nat);
+                }
+                let (low, high) = events.unwrap();
+                if name == HELD_EVENTS0 {
+                    low
+                } else {
+                    high
+                }
             } else {
                 match apic {
                     Some(a) if ApicRegs::holds(name) => a.get(name) as u128,
@@ -650,7 +677,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             tsc_offset_property() == TSC_OFFSET as nat,
             forall|vp: Vp, regs: Regs| #[trigger]
                 values_valid(vp, regs) == valid_all::<V>(vp.cpuid, regs),
-            lists::<V>(pairs@, Seq::empty()),
+            settable::<V>(pairs@, Seq::empty()),
             forall|n: nat| dirty_name(n) ==> #[trigger] V::known(n),
         ensures
             final(self).refines(r.1@),
@@ -1007,7 +1034,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             tsc_offset_property() == TSC_OFFSET as nat,
             forall|vp: Vp, regs: Regs| #[trigger]
                 values_valid(vp, regs) == valid_all::<V>(vp.cpuid, regs),
-            lists::<V>(pairs@, Seq::empty()),
+            settable::<V>(pairs@, Seq::empty()),
             forall|n: nat| dirty_name(n) ==> #[trigger] V::known(n),
             ({
                 let pr = regs_of(pairs@);
@@ -1190,7 +1217,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             i == p,
             tsc_register() == TSC as nat,
             tsc_offset_property() == TSC_OFFSET as nat,
-            lists::<V>(pairs@, changed@),
+            settable::<V>(pairs@, changed@),
             ({
                 let v = VpRef { partition: p as nat, index: index as nat };
                 &&& call == set_registers::<V>(lin, v, regs_of(pairs@), regs_of(changed@))
@@ -1233,6 +1260,12 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             assert(!stage_b(before.vps.vps(p as nat)[index as nat]));
         }
         regs::write(&mut self.vps, slot, index, pairs, changed, state);
+        proof {
+            proofs::lemma_held_written::<V>(pairs@, changed@, state);
+            proofs::lemma_held_values::<V>(vp, call->regs);
+            proofs::lemma_unmarked(vp, recorded(call->regs));
+        }
+        regs::write_held(&mut self.vps, slot, index, pairs, Ghost(call->regs));
         if lookup(pairs, INTERNAL_ACTIVITY_STATE).is_some() {
             self.vps.activate(slot, index);
         }

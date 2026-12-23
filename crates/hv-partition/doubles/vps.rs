@@ -775,6 +775,7 @@ impl Vps for Directory {
                 value <= u64::MAX.into() && value & u128::from(reference_tsc_msr::RESERVED) == 0
             }
             PENDING_INTERRUPTION_ORIGIN => value < 2,
+            HELD_EVENTS0 => value & RESERVED == 0,
             _ => value != INVALID,
         }
     }

@@ -417,6 +417,42 @@ fn the_input_replaces_the_register_page_and_later_pairs_earlier_ones() {
     );
 }
 
+#[test]
+fn a_stage_a_vps_pending_events_read_and_write_as_two_registers() {
+    let mut t = vp();
+    let held = |t: &mut Table| get_vp_registers(t, 1, 0, &[HELD_EVENTS1, HELD_EVENTS0], &[]);
+    assert_eq!(held(&mut t), Ok([0, 0].to_vec()));
+    for vector in [2, 0x41, 0x42, 0x90] {
+        assert_eq!(assert_interrupt(&mut t, 1, 0, vector), Ok(()));
+    }
+    let high = 1 << (0x90 - 128);
+    let low = 1 << 2 | 1 << 0x41 | 1 << 0x42;
+    assert_eq!(held(&mut t), Ok([high, low].to_vec()));
+    // A write replaces the events of the register that it names, as its last pair has them.
+    let pairs = [(HELD_EVENTS0, low), (HELD_EVENTS0, 1 << 0x30)];
+    assert_eq!(set_vp_registers(&mut t, 1, 0, &pairs, &[]), Ok(()));
+    assert_eq!(held(&mut t), Ok([high, 1 << 0x30].to_vec()));
+    // A reserved bit fails the whole call, even in a pair that a later one replaces.
+    let reserved = [(RAX, 7), (HELD_EVENTS0, 1), (HELD_EVENTS0, 0)];
+    assert_eq!(
+        set_vp_registers(&mut t, 1, 0, &reserved, &[]),
+        Err(Error::Invalid(Reason::RegisterValue))
+    );
+    assert_eq!(held(&mut t), Ok([high, 1 << 0x30].to_vec()));
+    assert_eq!(
+        get_vp_registers(&mut t, 1, 0, &[RAX], &[]),
+        Ok([0].to_vec())
+    );
+    // The other registers go to the VP's record, with the events beside them.
+    let both = [(HELD_EVENTS1, 0), (RAX, 5)];
+    assert_eq!(set_vp_registers(&mut t, 1, 0, &both, &[]), Ok(()));
+    assert_eq!(held(&mut t), Ok([0, 1 << 0x30].to_vec()));
+    assert_eq!(
+        get_vp_registers(&mut t, 1, 0, &[RAX], &[]),
+        Ok([5].to_vec())
+    );
+}
+
 /// The hypercall MSR's value that enables the page at guest frame `gfn`.
 const fn enabled(gfn: u128) -> u128 {
     (gfn << 12) | 1
