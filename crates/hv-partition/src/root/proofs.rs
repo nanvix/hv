@@ -534,6 +534,9 @@ pub proof fn lemma_handled(msr: u32, value: Option<u64>, env: Env, config: Confi
         let m = env.misc_enable;
         assert((m ^ v) & msr::MISC_ENABLE_FIXED == 0 ==> (v ^ m) & msr::MISC_ENABLE_FIXED == 0)
             by (bit_vector);
+        let taken = config.debugctl;
+        assert(v & !(msr::DEBUGCTL_ALLOWED & taken) == 0 ==> v & !msr::DEBUGCTL_ALLOWED == 0)
+            by (bit_vector);
     }
 }
 

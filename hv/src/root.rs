@@ -226,6 +226,7 @@ pub fn share<K: RootBackend>(tables: Option<u64>, facts: Facts) {
                 spec_ctrl: mitigation::switches_spec_ctrl(),
                 forward_tpr: nested,
                 vendor: K::VENDOR,
+                debugctl: K::debugctl(),
             };
             // SAFETY: this call claimed the record, and it publishes the filter only afterwards.
             let filter = unsafe { K::root_filter(&Intercepted(facts.io, msr)) };

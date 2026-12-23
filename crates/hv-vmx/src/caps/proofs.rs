@@ -37,6 +37,51 @@ pub(crate) proof fn lemma_every_push(s: Seq<bool>, b: bool)
     }
 }
 
+/// Discovery counts no IA32_DEBUGCTL bit as supported but LBR, BTF, and the freezes, whatever hv's
+/// tries found (`discover`).
+pub(crate) proof fn lemma_debugctl(freezes: u64)
+    ensures
+        (DEBUGCTL_SUPPORTED | (freezes & DEBUGCTL_FREEZES)) & !(DEBUGCTL_SUPPORTED
+            | DEBUGCTL_FREEZES) == 0,
+{
+    assert((0x3u64 | (freezes & 0x4800u64)) & !(0x3u64 | 0x4800u64) == 0) by (bit_vector);
+}
+
+/// Narrowing a set of those bits leaves one (`Caps::narrow_debugctl`).
+pub(crate) proof fn lemma_narrowed_bits(bits: u64, shared: u64)
+    requires
+        bits & !(DEBUGCTL_SUPPORTED | DEBUGCTL_FREEZES) == 0,
+    ensures
+        bits & shared & !(DEBUGCTL_SUPPORTED | DEBUGCTL_FREEZES) == 0,
+{
+    assert(bits & shared & !(0x3u64 | 0x4800u64) == 0) by (bit_vector)
+        requires
+            bits & !(0x3u64 | 0x4800u64) == 0,
+    ;
+}
+
+/// CPUs whose capabilities are the same but for the IA32_DEBUGCTL bits (`Caps::same_entry_caps`)
+/// have the same ones once each has narrowed its own to `shared`, if both take every bit in it: the
+/// entry capabilities that hv-virt wants to be one on every CPU (`Processor::EntryCaps`).
+pub proof fn lemma_narrowed(a: VmxCaps, b: VmxCaps, shared: u64)
+    requires
+        spec::with_debugctl(a, 0) == spec::with_debugctl(b, 0),
+        shared & !a.debugctl_supported == 0,
+        shared & !b.debugctl_supported == 0,
+    ensures
+        spec::narrowed(a, shared) == spec::narrowed(b, shared),
+        spec::narrowed(a, shared).debugctl_supported == shared,
+{
+    let (x, y) = (a.debugctl_supported, b.debugctl_supported);
+    assert(x & shared == shared && y & shared == shared) by (bit_vector)
+        requires
+            shared & !x == 0,
+            shared & !y == 0,
+    ;
+    assert(spec::narrowed(a, shared) == spec::with_debugctl(spec::with_debugctl(a, 0), shared));
+    assert(spec::narrowed(b, shared) == spec::with_debugctl(spec::with_debugctl(b, 0), shared));
+}
+
 /// The revision identifier fits in 31 bits.
 pub(crate) proof fn lemma_revision(basic: u64)
     ensures

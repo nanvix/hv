@@ -105,6 +105,7 @@ fn the_view_shows_exactly_the_features_whose_msrs_the_root_may_use() {
         spec_ctrl: true,
         forward_tpr: false,
         vendor: Vendor::Amd,
+        debugctl: 0,
     };
     for (feature, msr, write) in MSR_FEATURES {
         let usable = !matches!(msr::kind(msr, write, &config), Kind::Gp | Kind::Dropped);

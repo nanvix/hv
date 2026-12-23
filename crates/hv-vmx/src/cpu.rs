@@ -15,7 +15,9 @@ use hv_intrinsics::vmx::{self, VmFail};
 use hv_virt::caps as virt;
 use vstd::prelude::*;
 
-use crate::caps::{Caps, Controls, Missing, Raw, discover};
+use crate::caps::{
+    Caps, Controls, FREEZE_LBRS_ON_PMI, FREEZE_WHILE_SMM, Missing, Raw, discover, listed_freezes,
+};
 use crate::offer;
 use crate::processor::refused::Refused;
 use crate::run::SoftSwitch;
@@ -37,7 +39,11 @@ const IA32_SYSENTER_ESP: u32 = 0x175;
 
 const IA32_SYSENTER_EIP: u32 = 0x176;
 
+const IA32_DEBUGCTL: u32 = 0x1d9;
+
 const IA32_PAT: u32 = 0x277;
+
+const IA32_PERF_CAPABILITIES: u32 = 0x345;
 
 const IA32_TME_ACTIVATE: u32 = 0x982;
 
@@ -137,7 +143,8 @@ unsafe fn read_msr_if(exists: bool, msr: u32) -> u64 {
 }
 
 /// Reads what capability discovery needs on this processor, each MSR only where CPUID or another
-/// capability MSR enumerates it.
+/// capability MSR enumerates it. It writes nothing, so it leaves out what only a try tells
+/// (`Raw::debugctl_freezes`).
 pub fn read_raw() -> Raw {
     let max_leaf = cpuid(0, 0).eax;
     let max_extended = cpuid(0x8000_0000, 0).eax;
@@ -204,15 +211,66 @@ pub fn read_raw() -> Raw {
             cr0_fixed1: read_msr_if(vmx, 0x487),
             cr4_fixed0: read_msr_if(vmx, 0x488),
             cr4_fixed1: read_msr_if(vmx, 0x489),
+            debugctl_freezes: 0,
         }
     }
 }
 
-/// Discovers this processor's VMX capabilities and readies it for VMXON (`vmxon`): locks
-/// IA32_FEATURE_CONTROL with VMX enabled outside SMX if firmware left it unlocked, and sets CR0.NE
-/// and CR4.VMXE.
-pub fn prepare() -> Result<Caps, Unusable> {
-    let caps = match discover(&read_raw()) {
+/// `bit`, one IA32_DEBUGCTL bit or none, if this processor takes a write of it alone and then reads
+/// it back, and 0 otherwise. The register holds 0 afterwards, as after every VM exit (§30.5.1).
+///
+/// # Safety
+///
+/// The processor runs on hv's IDT, whose #GP handler resumes at the fixups (`msr::try_write`), and
+/// `bit` is one of `caps::DEBUGCTL_FREEZES`, or 0.
+unsafe fn try_debugctl(bit: u64) -> u64 {
+    // SAFETY: as the caller guarantees, a #GP resumes at the fixups, and the freezes only stop
+    // branch records and performance counters, neither of which hv runs on. 0 turns off every
+    // facility that the register controls. Reading it has no side effect.
+    let (taken, held) = unsafe {
+        let taken = msr::try_write(IA32_DEBUGCTL, bit);
+        let held = msr::try_read(IA32_DEBUGCTL);
+        let _ = msr::try_write(IA32_DEBUGCTL, 0);
+        (taken, held)
+    };
+    match held {
+        Some(value) if taken && value == bit => bit,
+        _ => 0,
+    }
+}
+
+/// The freezes of IA32_DEBUGCTL that this processor takes (`caps::DEBUGCTL_FREEZES`), of those that
+/// it says it has (`caps::listed_freezes`), whose CPUID.01H:ECX is `cpuid_1_ecx`.
+///
+/// # Safety
+///
+/// The processor runs on hv's IDT, whose #GP handler resumes at the fixups (`msr::try_write`).
+unsafe fn try_freezes(cpuid_1_ecx: u32) -> u64 {
+    let leaf_a_eax = if cpuid(0, 0).eax >= 0xa {
+        cpuid(0xa, 0).eax
+    } else {
+        0
+    };
+    // SAFETY: CPUID.01H:ECX[15] enumerates IA32_PERF_CAPABILITIES, which reads without side
+    // effects.
+    let capabilities = unsafe { read_msr_if(cpuid_1_ecx & 0x8000 != 0, IA32_PERF_CAPABILITIES) };
+    let listed = listed_freezes(leaf_a_eax, capabilities);
+    // SAFETY: as the caller guarantees, and each is one of the freezes or 0.
+    unsafe { try_debugctl(listed & FREEZE_LBRS_ON_PMI) | try_debugctl(listed & FREEZE_WHILE_SMM) }
+}
+
+/// Discovers this processor's VMX capabilities, trying the freezes of IA32_DEBUGCTL that it says it
+/// has, and readies it for VMXON (`vmxon`): locks IA32_FEATURE_CONTROL with VMX enabled outside SMX
+/// if firmware left it unlocked, and sets CR0.NE and CR4.VMXE.
+///
+/// # Safety
+///
+/// The processor runs on hv's IDT, whose #GP handler resumes at the fixups (`msr::try_write`).
+pub unsafe fn prepare() -> Result<Caps, Unusable> {
+    let raw = read_raw();
+    // SAFETY: as the caller guarantees.
+    let debugctl_freezes = unsafe { try_freezes(raw.cpuid_1_ecx) };
+    let caps = match discover(&Raw { debugctl_freezes, ..raw }) {
         Ok(caps) => caps,
         Err(missing) => return Err(Unusable::Missing(missing)),
     };
@@ -360,9 +418,11 @@ impl Cpu {
     }
 
     /// Narrows the capabilities that hv-virt sees to `shared`, the ones that every CPU shares
-    /// (`offer::meet`), before any guest runs here. They meet the processor's own offer, which
-    /// leaves the ones that every CPU shares as they are.
-    pub fn share(&mut self, shared: virt::Caps) {
+    /// (`offer::meet`), and the IA32_DEBUGCTL bits that a guest may run with to those in
+    /// `debugctl`, the ones that every CPU takes (`Caps::narrow_debugctl`), before any guest runs
+    /// here. They meet the processor's own, which leaves the ones that every CPU shares as they
+    /// are.
+    pub fn share(&mut self, shared: virt::Caps, debugctl: u64) {
         proof {
             use_type_invariant(&*self);
             use_type_invariant(&self.caps);
@@ -375,6 +435,17 @@ impl Cpu {
             }
         }
         self.shared = met;
+        proof {
+            crate::processor::proofs::lemma_narrowed_cpu(
+                self.caps@,
+                self.caps.spec_keyid_bits(),
+                self.caps.spec_hypervisor(),
+                self.shared,
+                self.host,
+                debugctl,
+            );
+        }
+        self.caps.narrow_debugctl(debugctl);
     }
 
     /// Makes `gate` the processor's gate: from then on, `Processor`'s entries enter a guest only
@@ -486,8 +557,9 @@ pub fn copy_host(h: &VmcsHost) -> (r: VmcsHost)
 /// # Safety
 ///
 /// hv runs on this processor at CPL 0 in 64-bit mode, outside VMX operation, with the descriptor
-/// tables in `tables` loaded and its GS base at its per-CPU data, and `pa` is the physical address
-/// of `region`, which nothing else uses while the processor is in VMX operation.
+/// tables in `tables` loaded, an IDT whose #GP handler resumes at the fixups (`msr::try_write`)
+/// among them, and its GS base at its per-CPU data, and `pa` is the physical address of `region`,
+/// which nothing else uses while the processor is in VMX operation.
 pub unsafe fn enter(region: &mut Region, pa: u64, index: u32, tables: &HostTables) -> (r: Result<
     Cpu,
     Unusable,
@@ -496,7 +568,8 @@ pub unsafe fn enter(region: &mut Region, pa: u64, index: u32, tables: &HostTable
         r is Ok ==> r->Ok_0.spec_current() is None && r->Ok_0.spec_cached() == Set::<u64>::empty()
             && r->Ok_0.spec_linear() == Set::<u64>::empty(),
 {
-    let caps = prepare()?;
+    // SAFETY: as the caller guarantees.
+    let caps = unsafe { prepare()? };
     region.0[0] = caps.revision();
     // SAFETY: `prepare` succeeded, the region starts with the revision identifier, and the caller
     // guarantees that it's hv's.
