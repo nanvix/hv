@@ -64,6 +64,27 @@ fn a_child_with_every_exit_passes_the_checks() {
     );
 }
 
+#[test]
+fn an_entry_takes_only_the_debugctl_bits_that_the_processor_took() {
+    for (freezes, supported) in [(0, 0x3), (0x800, 0x803), (0x4000, 0x4003), (0x4800, 0x4803)] {
+        let caps = discover(&Raw {
+            debugctl_freezes: freezes,
+            ..NESTED
+        })
+        .unwrap();
+        let enters = |debugctl| {
+            let mut vmcs = real_mode(&caps, &root_choice());
+            vmcs.checked.guest.debugctl = debugctl;
+            vmcs.check(&caps)
+        };
+        assert!(enters(supported), "{supported:#x}");
+        for bit in 0..64 {
+            let taken = supported >> bit & 1 != 0;
+            assert_eq!(enters(1 << bit), taken, "{supported:#x}, bit {bit}");
+        }
+    }
+}
+
 type Change = fn(&mut Vmcs);
 
 #[test]

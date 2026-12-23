@@ -331,4 +331,84 @@ pub proof fn lemma_model(r: CallRegs)
     }
 }
 
+/// Word `k` of a call's input, with `p` from its input page, is the same from any two registers
+/// that hold what `r` passes (`agrees`), where the call is fast in 64-bit mode only for the 14
+/// words that its registers hold.
+pub proof fn lemma_word_agrees(r: CallRegs, a: Regs, b: Regs, p: Seq<u8>, k: nat)
+    requires
+        agrees(r, a),
+        agrees(r, b),
+        abi::fast(child::control(a)) && r.long_mode ==> k < 14,
+    ensures
+        child::word(a, p, k) == child::word(b, p, k),
+{
+    lemma_control(r, a);
+    lemma_control(r, b);
+    lemma_fast_word(r, a, k);
+    lemma_fast_word(r, b, k);
+}
+
+/// The VPs that a sparse VP set names, whose valid-banks mask is `banks`, are the same from any
+/// two registers that hold what `r` passes, for a flush that fits its form's words
+/// (`flush_failure`): each bank that `banks` has is below its variable header's end.
+proof fn lemma_set_agrees(r: CallRegs, a: Regs, b: Regs, p: Seq<u8>, banks: nat)
+    requires
+        agrees(r, a),
+        agrees(r, b),
+        child::rank(banks, 64) == child::variable_header(child::control(a)),
+        abi::fast(child::control(a)) && r.long_mode ==> 4 + child::variable_header(
+            child::control(a),
+        ) <= 14,
+    ensures
+        child::set_targets(a, p, banks) == child::set_targets(b, p, banks),
+{
+    assert forall|n: nat| #[trigger]
+        child::set_targets(a, p, banks).contains(n) == child::set_targets(b, p, banks).contains(
+            n,
+        ) by {
+        let k = (n / 64) as nat;
+        if n < 64 * 64 && field(banks, k, 2) == 1 {
+            assert(child::rank(banks, k + 1) == child::rank(banks, k) + 1);
+            lemma_rank(banks, k + 1, 64);
+            lemma_word_agrees(r, a, b, p, 4 + child::rank(banks, k));
+        }
+    }
+    assert(child::set_targets(a, p, banks) =~= child::set_targets(b, p, banks));
+}
+
+/// hv-spec's call from registers `a` is the one from `b`, with any input, where both hold what
+/// `r` passes (`agrees`): the call reads only those.
+pub proof fn lemma_call_agrees(r: CallRegs, a: Regs, b: Regs, input: Option<Seq<u8>>)
+    requires
+        agrees(r, a),
+        agrees(r, b),
+    ensures
+        child::call(a, input) == child::call(b, input),
+{
+    lemma_control(r, a);
+    lemma_control(r, b);
+    lemma_fast_word(r, a, 0);
+    lemma_fast_word(r, b, 0);
+    assert(child::flush_failure(a, input) == child::flush_failure(b, input));
+    if child::flush_code(child::call_code(a)) && child::flush_failure(a, input) is None {
+        let p = match input {
+            Some(p) => p,
+            None => Seq::empty(),
+        };
+        let w = child::control(a);
+        assert(tlfs::FAST_PAIRS == 7 && tlfs::FAST_PAIRS_32 == 1) by (compute_only);
+        assert(abi::fast(w) ==> child::flush_words(w) <= child::fast_words(a));
+        lemma_word_agrees(r, a, b, p, 1);
+        lemma_word_agrees(r, a, b, p, 2);
+        if child::ex_form(abi::code(w)) {
+            lemma_word_agrees(r, a, b, p, 3);
+            let banks = child::word(a, p, 3) as nat;
+            if child::rank(banks, 64) == child::variable_header(w) {
+                lemma_set_agrees(r, a, b, p, banks);
+            }
+        }
+        assert(child::flush(a, p) == child::flush(b, p));
+    }
+}
+
 } // verus!

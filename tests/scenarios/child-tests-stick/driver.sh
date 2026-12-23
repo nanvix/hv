@@ -143,7 +143,8 @@ code=$?
 [[ $(reason root-reboot-children) == "hv-test: root-reboot-children: asking the runner to run"* ]] ||
     fail "root-reboot-children's last line is '$(reason root-reboot-children)'"
 for name in left right; do
-    [[ $(status "$name") == running* ]] || fail "$name is $(status "$name") after the 75, not running"
+    [[ $(status "$name") == running* ]] ||
+        fail "$name is $(status "$name") after the 75, not running: $(last "$name")"
 done
 say "root-reboot-children asked to run again, with both children running"
 for name in left right; do

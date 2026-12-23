@@ -133,31 +133,23 @@ fn hv_refuses_a_processor_that_lacks_what_it_needs() {
         };
         assert_eq!(missing(raw), Some(Missing::AddressWidths), "{widths:#x}");
     }
+    // The narrowest and the widest that hv takes.
+    for (widths, width) in [(0x3024, 36), (0x3034, 52)] {
+        let raw = Raw {
+            cpuid_80000008_eax: widths,
+            ..NPT
+        };
+        assert_eq!(discover(&raw).unwrap().svm().phys_width, width);
+    }
 }
 
 #[test]
-fn memory_encryption_narrows_the_physical_width() {
-    // PhysAddrReduction 4, which counts only while SYSCFG's MemEncryptionModEn (bit 23) is set.
-    let sme = Raw {
-        cpuid_8000001f_ebx: 4 << 6,
-        ..NPT
-    };
-    assert_eq!(discover(&sme).unwrap().svm().phys_width, 40);
-    let on = Raw {
-        syscfg: 1 << 23,
-        ..sme
-    };
-    let caps = discover(&on).unwrap();
-    assert_eq!(
-        (caps.svm().phys_width, caps.svm().guest_phys_width),
-        (36, 40)
-    );
-    // A reduction that leaves fewer than 36 bits, and one that takes every bit.
-    for reduction in [5, 40] {
-        let narrow = Raw {
-            cpuid_8000001f_ebx: reduction << 6,
-            ..on
-        };
-        assert_eq!(discover(&narrow).err(), Some(Missing::AddressWidths));
+fn hv_needs_memory_encryption_off() {
+    let missing = |syscfg: u64| discover(&Raw { syscfg, ..NPT }).err();
+    // SYSCFG's MemEncryptionModEn (bit 23) and HostMultiKeyMemEncrModeEn (bit 26), and both.
+    for on in [1 << 23, 1 << 26, 1 << 23 | 1 << 26] {
+        assert_eq!(missing(on), Some(Missing::MemoryEncryptionOff), "{on:#x}");
     }
+    // What firmware sets there for the MTRRs alone (bits 22:18).
+    assert_eq!(missing(0x7c_0000), None);
 }

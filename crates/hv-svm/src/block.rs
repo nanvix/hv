@@ -509,13 +509,11 @@ impl Block {
         match r {
             Reg::Gpr(_) | Reg::Dr(_) | Reg::DebugCtl | Reg::PendingDebug => self.set_beside(r, v),
             Reg::SysenterCs => self.set_sysenter_cs(v),
-            Reg::SysenterEsp => self.set_sysenter_stack(false, v),
-            Reg::SysenterEip => self.set_sysenter_stack(true, v),
+            Reg::SysenterEsp | Reg::SysenterEip => self.set_sysenter_stack(r, v),
             Reg::Selector(_) | Reg::Base(_) | Reg::Limit(_) | Reg::Attributes(_) => {
                 self.set_segment(r, v)
             },
-            Reg::GdtrLimit => self.set_table_limit(false, v),
-            Reg::IdtrLimit => self.set_table_limit(true, v),
+            Reg::GdtrLimit | Reg::IdtrLimit => self.set_table_limit(r, v),
             Reg::Cr0 | Reg::Cr2 | Reg::Cr3 | Reg::Cr4 | Reg::Dr6 | Reg::Dr7 => self.set_field(r, v),
             Reg::Efer => self.set_efer(v),
             _ => self.set_state_field(r, v),
@@ -685,74 +683,62 @@ impl Block {
         }
     }
 
-    /// SYSENTER_EIP if `eip`, else SYSENTER_ESP: bits 31:0 in the VMCB, and bits 63:32 beside it.
-    fn set_sysenter_stack(&mut self, eip: bool, v: u64)
+    /// Sets register `r`, SYSENTER_ESP or SYSENTER_EIP: bits 31:0 in the VMCB, and bits 63:32 beside
+    /// it. Its proof runs in a prover of its own, as `set_field`'s does.
+    #[verifier::spinoff_prover]
+    fn set_sysenter_stack(&mut self, r: Reg, v: u64)
+        requires
+            r is SysenterEsp || r is SysenterEip,
         ensures
-            spec::assigned(
-                *old(self),
-                *final(self),
-                if eip {
-                    Reg::SysenterEip
-                } else {
-                    Reg::SysenterEsp
-                },
-                v,
-            ),
+            spec::assigned(*old(self), *final(self), r, v),
         no_unwind
     {
         proof {
             use_type_invariant(&*self);
         }
         let high = (v >> 32) as u32;
-        if eip {
-            self.sysenter_eip_high = high;
-        } else {
-            self.sysenter_esp_high = high;
+        match r {
+            Reg::SysenterEsp => self.sysenter_esp_high = high,
+            _ => self.sysenter_eip_high = high,
         }
-        let p = page_mut(self.vmcb, &mut self.perm);
-        if eip {
-            p.save.sysenter_eip = v & 0xffff_ffff;
-        } else {
-            p.save.sysenter_esp = v & 0xffff_ffff;
+        let s = &mut page_mut(self.vmcb, &mut self.perm).save;
+        match r {
+            Reg::SysenterEsp => s.sysenter_esp = v & 0xffff_ffff,
+            _ => s.sysenter_eip = v & 0xffff_ffff,
         }
         proof {
             assert(((((v >> 32) as u32) as u64) << 32) | ((v & 0xffff_ffff) & 0xffff_ffff) == v && v
                 & 0xffff_ffff <= 0xffff_ffff) by (bit_vector);
+            proofs::lemma_same_segments(old(self).page().save, self.page().save);
             reveal(spec::assigned);
         }
     }
 
-    /// IDTR's limit if `idt`, else GDTR's: bits 15:0 of the VMCB's field, whose other bits stay 0.
-    fn set_table_limit(&mut self, idt: bool, v: u64)
+    /// Sets register `r`, a descriptor table's limit: bits 15:0 of the VMCB's field, whose other bits
+    /// stay 0. Its proof runs in a prover of its own, as `set_field`'s does.
+    #[verifier::spinoff_prover]
+    fn set_table_limit(&mut self, r: Reg, v: u64)
         requires
+            r is GdtrLimit || r is IdtrLimit,
             v <= 0xffff,
         ensures
-            spec::assigned(
-                *old(self),
-                *final(self),
-                if idt {
-                    Reg::IdtrLimit
-                } else {
-                    Reg::GdtrLimit
-                },
-                v,
-            ),
+            spec::assigned(*old(self), *final(self), r, v),
         no_unwind
     {
         proof {
             use_type_invariant(&*self);
         }
-        let p = page_mut(self.vmcb, &mut self.perm);
-        if idt {
-            p.save.idtr.limit = v as u32;
-        } else {
-            p.save.gdtr.limit = v as u32;
+        let s = &mut page_mut(self.vmcb, &mut self.perm).save;
+        match r {
+            Reg::GdtrLimit => s.gdtr.limit = v as u32,
+            _ => s.idtr.limit = v as u32,
         }
         proof {
             assert(((v as u32) & 0xffff) as u64 == v && v as u32 <= 0xffff) by (bit_vector)
                 requires
                     v <= 0xffff,
             ;
+            proofs::lemma_same_segments(old(self).page().save, self.page().save);
             reveal(spec::assigned);
         }
     }

@@ -3,9 +3,12 @@
 
 # child-azurelinux under SVM (docs/architecture/svm-backend.md, "Scenarios and CI", stage 4): the
 # Azure Linux 4 child, an HV#1 child, boots through UEFI from a disk on VMBus as in
-# child-azurelinux, with the Azure Linux root under SVM in hv's default build, which picks SVM on
-# AMD's processors, as in svm-child-linux. OpenVMM's hv backend runs the child's VP through
-# DispatchVp over hv-svm, and child-azurelinux's driver, with its lines, checks each step.
+# child-azurelinux, in stage B and on two VPs too, with the Azure Linux root under SVM in hv's
+# default build, which picks SVM on AMD's processors, as in svm-child-linux. OpenVMM's hv backend
+# runs the child's VPs through DispatchVp over hv-svm, and child-azurelinux's driver case, with its
+# lines, checks each step. hv keeps the child's local APICs: the firmware's and the kernel's x2APIC
+# MSRs, which SVM's MSR permission map lets exit, stay in hv, and the SynIC's interrupts reach hv's
+# local APICs through AssertInterrupt.
 #
 # The child's lines also check the HV#1 interface where it differs under SVM:
 # - its kernel says that it flushes remote TLBs by hypercall, which OpenVMM recommends only where hv
@@ -59,13 +62,18 @@ com1 = ["hv: root kernel at ", "hv: SVM enabled on 4 of 4 CPUs", "hv: starting t
 com2 = [
     "hv-test: child-azurelinux: the root booted",
     "hv-test: child-azurelinux: /dev/hv is there",
+    "hv-test: child-azurelinux: hv reports stage B",
     "hv-test: child-azurelinux: started azurelinux",
+    "the partition runs in stage B",
     "Hyper-V: Using hypercall for remote TLB flush",
+    "TSC deadline timer available",
+    "smp: Brought up 1 node, 2 CPUs",
     "hv_vmbus: Vmbus version:",
     "scsi host0: storvsc_host_t",
     "EXT4-fs (sda2): mounted filesystem",
     "hv_vmbus: registering driver hv_netvsc",
     "HV_CHILD_READY: running",
+    "hv-test: child-azurelinux: azurelinux runs in stage B",
     "hv-test: child-azurelinux: stopped azurelinux",
     "hv-test: child-azurelinux: passed",
 ]

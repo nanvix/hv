@@ -40,8 +40,7 @@ it:
   ends it. A fatal error on another CPU while one reports stops that CPU the same way.
 - **No partition runs again.** A CPU that the kick finds in a partition takes an NMI exit, whose handling stops
   it the same way. Each run loop also checks right before every VM entry, so a CPU that checked just before the
-  report began takes the kick's NMI as soon as it enters. The root's run loop makes both checks; the children's is
-  to make them too ([open points](#open-points)).
+  report began takes the kick's NMI as soon as it enters. The root's run loop and the children's make both checks.
 - **The report needs no other CPU.** The reporting CPU takes no lock: its records bypass the log's lock, and it
   takes the log over at once from a record that a stopped CPU left unfinished, since that record never goes
   on. Writing the persistent log back and resetting the platform are its own instructions.
@@ -181,6 +180,13 @@ previous log. A probe on QEMU with OVMF, under WHPX and under TCG, kept every pa
 and hvloader didn't reuse, and with the region at 64 MiB, each boot after a fatal error logged the previous
 boot's report.
 
+Memory encryption loses it too. With Intel's TME on and not bypassed, or with AMD's TSME, the processor makes a new
+key at every boot, warm ones included (Intel's TME-MK specification, 336907 rev. 1.4, §4.1 and §4.2.1, "Create a new
+TME key (expected cold/warm boot)"; AMD's APM Vol. 2 §7.10, and for TSME its white paper "AMD Memory Encryption",
+October 2021), so the previous boot's memory reads as noise. The header then doesn't check out: hvloader finds no log
+of hv's in the region, and hv starts it over at boot 0. Only the firmware can turn the encryption off, which the
+[bare-metal guide](../bare-metal.md#firmware-settings-with-the-owners-approval) asks for.
+
 ## The panic screen
 
 hv draws its text console on the GOP framebuffer until it starts the root; then the framebuffer belongs to the
@@ -221,9 +227,8 @@ performance monitoring, and on bare metal the performance counters belong to the
 Instead, the watchdog counts on the CPUs themselves:
 
 - **In hv since.** Each CPU stamps the TSC in its per-CPU data when it enters hv to handle a partition's exit, and
-  clears the stamp right before it enters the partition again. The root's run loop does both; the children's is to
-  do them too ([open points](#open-points)). Parked CPUs, and CPUs waiting to start, such as a root vCPU waiting
-  for its SIPI, have no stamp.
+  clears the stamp right before it enters the partition again, in the root's run loop and in the children's. Parked
+  CPUs, and CPUs waiting to start, such as a root vCPU waiting for its SIPI, have no stamp.
 - **Checks.** A CPU in hv checks the others as it handles an exit, at most every 100 ms of its TSC. It times each
   CPU's stamp on its own TSC, from when its checks first saw it, since another
   CPU's TSC may be ahead or behind. If it has seen one's stamp for longer than the threshold, two seconds, it
@@ -304,18 +309,17 @@ How each case is handled:
 
 ## Counters
 
-`hvctl stats` reports hv-wide counters through the `Stats` hypercall. Its exits scope is to count the VM exits by VMX
+`hvctl stats` reports hv-wide counters through the `Stats` hypercall. Its exits scope counts the VM exits by VMX
 basic exit reason, the root's apart from the children's, and under SVM by the reason that VMX gives the same kind of
 exit, with the kinds that VMX has none for after the reasons, at index 128 ([ABI](../abi.md#calls)). `hvctl stats
---exits` prints them ([hvctl](../hvctl.md)). Its frames scope is to count the frames of hv's frame table by owner, which
+--exits` prints them ([hvctl](../hvctl.md)). Its frames scope counts the frames of hv's frame table by owner, which
 `hvctl stats --frames` prints: a frame that a deleted child left mapped would show as `shared`. hv's verified
-dispatcher serves both scopes with the counts that its glue gives it; the glue comes with the hypercall line
-([open points](#open-points)).
+dispatcher serves both scopes with the counts that its glue gives it.
 
 Each CPU counts its own exits: the root's run loop and DispatchVp's runs count each VM exit as they handle it, at the
 index that the backend gives it (`Backend::stats_reason`): VMX's basic exit reason, or under SVM the one that VMX
 gives the same kind of exit (hv-vp's `stats::svm_reason`). Only that CPU writes its counts, so counting takes no
-locked instruction. The `Stats` call is to add the CPUs' counts up without stopping them.
+locked instruction. The `Stats` call adds the CPUs' counts up without stopping them.
 
 ## Trust
 
@@ -336,10 +340,6 @@ watchdog's and the fatal path's NMIs, stopping a CPU for good, and hvloader's us
 
 ## Open points
 
-- Stamping and checking the watchdog, and counting exits, from the children's run loop (`world-switch`), and the
-  glue that gives the `Stats` call's exits and frames scopes their counts (`hypercall-core`), once those reach main.
-- Stopping for good, once hv is stopping, right before each VM entry and on each NMI exit, in the children's run
-  loop (`world-switch`).
 - Bounding the time between watchdog checks on bare metal, for example with the VMX preemption timer on the
   root's CPUs.
 - Forwarding recoverable machine checks on the bare-metal test machine.

@@ -64,6 +64,11 @@ impl DirectMem {
 }
 
 impl Load for DirectLoad {
+    /// True, and closed: `load` assumes nothing about the entry, and a proof can't use this.
+    closed spec fn gave(&self, at: u64, entry: u64) -> bool {
+        true
+    }
+
     #[verifier::external_body]
     fn load(&self, frame: u64, index: u64) -> (entry: u64) {
         let entry = frame.wrapping_add(self.offset).wrapping_add(index * 8) as *mut u64;

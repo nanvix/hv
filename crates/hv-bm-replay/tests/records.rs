@@ -50,6 +50,8 @@ fn replays_a_boot_of_hv_under_qemu() {
         ("root-mtrrs", Pass),
         ("root-maxphyaddr", Pass),
         ("root-ept", Pass),
+        // Nor the other CPUs.
+        ("mitigations", Unknown),
     ];
     assert_eq!(verdicts(&replay), checks);
     assert!(!(replay.notes.iter()).any(|note| note.contains("cut short")));
@@ -58,8 +60,8 @@ fn replays_a_boot_of_hv_under_qemu() {
     let census = Census {
         frames: 0x1000_0000,
         span: 0x10_0000,
-        hv: 0x6560,
-        root: 0x1_9464,
+        hv: 0x657b,
+        root: 0x1_9449,
         reserved: 0xffe_063c,
         bound: 0x10_0000,
         pool: PoolSize {

@@ -16,6 +16,8 @@
 //! the CPU takes it and that it keeps the same bounds; the VP's XSAVE area is one that the CPU
 //! takes, as hv-vp's dispatch keeps every parked record's (`record::Record::parkable`).
 
+#[cfg(verus_keep_ghost)]
+use vstd::arithmetic::power2::lemma2_to64;
 use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
@@ -25,9 +27,11 @@ use hv_hwspec::cr::CrState;
 use hv_hwspec::cr::{cr0_after_mov, efer_after_mov_to_cr0, mov_to_cr0_faults, xsetbv_faults};
 use hv_partition::root::cr::{CR0_NE, CR0_PG, CR4_SMXE, CR4_VMXE};
 use hv_partition::root::exits::{self, Effect};
+use hv_virt::block::ControlBlock;
 use hv_virt::guest::{CHILD_CR0, CHILD_CR4};
 
 use crate::switch::CHILD_XSTATE;
+use crate::vps::blocks::Blocks;
 
 pub mod cpuid;
 #[cfg(test)]
@@ -314,6 +318,24 @@ pub fn pred_cmd(write: bool, value: u64, has_ibpb: bool) -> (c: PredCmd)
     } else {
         PredCmd::Nothing
     }
+}
+
+/// Whether the children's CPUID announces IBPB (hv-spec's `exit::handled::msr::has_ibpb`): leaf
+/// 7's EDX[26] (IBRS_IBPB) or 8000_0008h's EBX[12], as `Blocks::cpuid` gives them, both of which
+/// hv's glue clears where a CPU lacks the IBPB that hv's mitigations take. The glue takes a child's
+/// IBPB only where this says so and the CPU that serves the exit has IBPB, as the model does.
+pub fn ibpb_announced<B: ControlBlock, M: Blocks<B>>() -> (r: bool)
+    ensures
+        r == hv_spec::exit::handled::msr::has_ibpb(),
+{
+    let edx = M::cpuid(7, 0)[3];
+    let ebx = M::cpuid(0x8000_0008, 0)[1];
+    proof {
+        lemma2_to64();
+        assert((edx & 0x400_0000 != 0) == ((edx / 0x400_0000) % 2 == 1)) by (bit_vector);
+        assert((ebx & 0x1000 != 0) == ((ebx / 0x1000) % 2 == 1)) by (bit_vector);
+    }
+    edx & 0x400_0000 != 0 || ebx & 0x1000 != 0
 }
 
 /// IA32_DEBUGCTL, whose writes a child's MSR policy may cover. A child reads it natively, and its

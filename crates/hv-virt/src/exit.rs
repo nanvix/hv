@@ -77,9 +77,17 @@ pub enum Exit {
     /// a linear address, rather than a guest paging-structure entry that translating one read, or
     /// an access without a linear address (VMX: the qualification's bits 7 and 8; SVM: EXITINFO1
     /// bit 32). Only such a fault is the guest's data access or instruction fetch at `gpa`.
-    NestedFault { gpa: u64, access: Rights, linear: Option<Linear>, final_translation: bool },
-    /// A malformed nested paging structure (VMX: EPT misconfiguration; SVM: a nested page fault
-    /// on a reserved bit).
+    /// `reserved` says that the processor reports a reserved bit (SVM: EXITINFO1 bit 3): one that
+    /// an entry of the nested tables sets, or one of an address that it refuses, which only the
+    /// tables tell (hv-paging's `npt::fault`).
+    NestedFault {
+        gpa: u64,
+        access: Rights,
+        linear: Option<Linear>,
+        final_translation: bool,
+        reserved: bool,
+    },
+    /// A malformed nested paging structure (VMX: EPT misconfiguration, which no address causes).
     NestedMisconfig { gpa: u64 },
     /// The processor's gate held the entry back (`Processor::enter`): the guest didn't run, and
     /// `ExitInfo::interrupted` holds the injection that the entry would have made. hv has work

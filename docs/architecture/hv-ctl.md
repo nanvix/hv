@@ -4,12 +4,10 @@ Plan: §4.6 ("Child interrupts, stage B") and the `vlapic-hv` entry in §9.4: "h
 virtual hv-ctl PCI device with MSI-X".
 
 **Status:** designed, and approved provisionally on 2026-12-06 (the orchestrator, for the owner's review). On `main`:
-the device's verified model, which takes the root's reads and writes, raises entries, and sends what waits once its
-gates open; the rule for what hv sends; the MOV decoder that the glue is to use; and the device's frames, which hv
-takes at boot and the root's e820 map accounts for ([below](#verified-trusted-and-t3)). hv presents no device yet:
-the root's ACPI view of it and the glue that routes the root's accesses to the model come after stage B's first cut,
-in which a halted VP wakes when the sending VP's DispatchVp returns "interrupted"; hv-ctl then spares the sender that
-return.
+hv presents the device to the root and emulates it through its verified model ([below](#verified-trusted-and-t3)), and
+`hvdrv` binds to it and aims one of its MSI-X vectors at each root CPU ([hvdrv](../hvdrv.md#hv-ctl)). hv raises no
+entry yet, but in the test build of the `hvctl-raise` scenario: a halted VP still wakes when the sending VP's
+DispatchVp returns "interrupted", and hv-ctl is to spare the sender that return.
 
 **hv-ctl** is a virtual PCI function that hv presents to the root. It has no DMA and no registers but its
 configuration space and an MSI-X table, and it exists for one purpose: so that hv can interrupt the root with
@@ -141,8 +139,8 @@ instruction:
    ([SVM backend](svm-backend.md)). It emulates only a data access whose final translation faulted: VMX's exit
    qualification and SVM's EXITINFO1 each tell that apart from a fault on a page-table walk or on an instruction
    fetch, as hv's exit decoding already does, and such a fault at these ranges stays a root failure, as at any of
-   hv's frames.
-2. hv's verified MOV decoder, which the vLAPIC's xAPIC page is to use too ([vLAPIC](vlapic.md#the-assists-in-order)),
+   hv's frames. So does one that SVM reports with a reserved bit, whose address the processor refuses.
+2. hv's verified MOV decoder, which the vLAPIC's xAPIC page uses too ([vLAPIC](vlapic.md#the-assists-in-order)),
    decodes it, from the bytes and the root's CPU mode: a load or a store of 1, 2, 4, or 8 bytes, between memory and
    a general-purpose register or an immediate, and its length. The address is the exit's, not the decoder's. The
    root's other vCPUs may change the bytes after the exit, so what hv completes is a MOV that the root could have
@@ -299,15 +297,16 @@ The device uses no configuration port, so it changes nothing in the root's port 
 
 - An assigned device ID, which the owner arranges before the first release: hv-ctl keeps 1414h:6876h until then
   ([#2097](https://github.com/nanvix/hv/issues/2097)).
-- The parts still to come, once stage B's first cut is in
-  ([#2050](https://github.com/nanvix/hv/issues/2050)):
-  - callers of `hvctl::raise`, which nothing calls until the vLAPIC's wake-ups land (`vlapic-hv`);
-  - the run page's k and `woken` flag, which the contract above names; until hv writes them, `hvdrv`'s handler for
-    entry k wakes every VP whose thread sleeps on CPU k ([hvdrv](../hvdrv.md#hv-ctl));
+- The parts still to come:
+  - the vLAPIC's wake-ups, once a measurement shows that they're worth it
+    ([#2838](https://github.com/nanvix/hv/issues/2838)): callers of `hvctl::raise`, which only a test build calls
+    today, and the run page's k and `woken` flag, which the contract above names; until hv writes them, `hvdrv`'s
+    handler for entry k wakes every VP whose thread sleeps on CPU k ([hvdrv](../hvdrv.md#hv-ctl));
   - T3's documentation (`spec-model`).
 
   The verified device model, the frames from hv's boot pool with hvloader's reserve and the step that omits the
   register window from the e820 map and its EFI mirror, the root's ACPI view's MCFG entry and SSDT
-  ([#2067](https://github.com/nanvix/hv/issues/2067)), the MOV decoder, and the glue, with the device in the root's
-  ACPI view ([#2068](https://github.com/nanvix/hv/issues/2068)), are on `main`.
+  ([#2067](https://github.com/nanvix/hv/issues/2067)), the MOV decoder, the glue, with the device in the root's
+  ACPI view ([#2068](https://github.com/nanvix/hv/issues/2068)), and `hvdrv`'s driver
+  ([#2613](https://github.com/nanvix/hv/issues/2613)), are on `main`.
 - The stage B rules for when hv raises which entry (`vlapic-hv`).

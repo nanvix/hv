@@ -5,10 +5,11 @@
 //! timer, and conversions from time to TSC ticks.
 //!
 //! CPUID leaf 0x15 gives the TSC's ratio to the core crystal clock and, on most processors, the
-//! crystal's frequency. Where it leaves the crystal's frequency out, leaf 0x16's base frequency is
-//! the TSC's, as Linux assumes. Without leaf 0x15, hv measures the TSC against the ACPI PM timer
-//! or the HPET, whose frequencies are known. The arithmetic is exact, in 128 bits where products
-//! can exceed 64, and every function is total: a frequency that can't be computed is `None`.
+//! crystal's frequency. Where it doesn't give both, hv measures the TSC against the ACPI PM timer
+//! or the HPET, whose frequencies are known. Where it leaves out only the crystal's frequency, leaf
+//! 0x16's base frequency is near the TSC's, but it's nominal, in whole MHz, and up to 0.8% off. So
+//! hv checks the measurement by it, and takes it only where no measurement passes, as Linux does.
+//! The arithmetic is exact, in 128 bits where products can exceed 64, and every function is total.
 
 use core::fmt;
 
@@ -29,34 +30,53 @@ pub const PM_TIMER_HZ: u64 = 3_579_545;
 /// The longest HPET counter period that the HPET specification allows (§2.3.4), in femtoseconds.
 pub const HPET_MAX_PERIOD_FS: u32 = 100_000_000;
 
-/// The TSC frequency in Hz that CPUID reports. `denominator`, `numerator`, and `crystal_hz` are
-/// leaf 0x15's EAX, EBX, and ECX, and `base_mhz` is leaf 0x16's EAX. Leaf 0x15 must give the
-/// ratio (EAX and EBX nonzero): leaf 0x16's base frequency counts only where leaf 0x15 leaves the
-/// crystal's frequency out. The caller passes zeros for a leaf above CPUID's maximum leaf, whose
-/// registers hold another leaf's values.
-pub fn from_cpuid(denominator: u32, numerator: u32, crystal_hz: u32, base_mhz: u32) -> (hz: Option<
-    u64,
->)
+/// What CPUID says of the TSC's frequency, in Hz.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reported {
+    /// The TSC's frequency: leaf 0x15 gives the crystal's, and the TSC's ratio to it.
+    Exact(u64),
+    /// A frequency near the TSC's, leaf 0x16's base frequency: leaf 0x15 gives only the ratio.
+    Nominal(u64),
+    /// Nothing that hv uses.
+    Nothing,
+}
+
+/// What CPUID says of the TSC's frequency. `denominator`, `numerator`, and `crystal_hz` are leaf
+/// 0x15's EAX, EBX, and ECX, and `base_mhz` is leaf 0x16's EAX. Leaf 0x15 must give the ratio (EAX
+/// and EBX nonzero): leaf 0x16's base frequency counts only where leaf 0x15 leaves the crystal's
+/// frequency out. The caller passes zeros for a leaf above CPUID's maximum leaf, whose registers
+/// hold another leaf's values.
+pub fn from_cpuid(denominator: u32, numerator: u32, crystal_hz: u32, base_mhz: u32) -> (r: Reported)
     ensures
-        hz == spec::cpuid_frequency(denominator, numerator, crystal_hz, base_mhz),
+        r == spec::reported(denominator, numerator, crystal_hz, base_mhz),
 {
     if denominator == 0 || numerator == 0 {
-        None
+        Reported::Nothing
     } else if crystal_hz != 0 {
         proof {
             proofs::lemma_product_u64(crystal_hz, numerator);
         }
         let hz = crystal_hz as u64 * numerator as u64 / denominator as u64;
         if hz != 0 {
-            Some(hz)
+            Reported::Exact(hz)
         } else {
-            None
+            Reported::Nothing
         }
     } else if base_mhz != 0 {
-        Some(base_mhz as u64 * 1_000_000)
+        Reported::Nominal(base_mhz as u64 * 1_000_000)
     } else {
-        None
+        Reported::Nothing
     }
+}
+
+/// Whether `measured` is within 1% of the nominal frequency `nominal`. Beyond that, Linux distrusts
+/// the measurement too.
+pub fn agrees(measured: u64, nominal: u64) -> (r: bool)
+    ensures
+        r == spec::agrees(measured, nominal),
+{
+    let bound = nominal / 100;
+    nominal - bound <= measured && measured - bound <= nominal
 }
 
 /// The TSC frequency in Hz, from `tsc_ticks` TSC ticks that elapsed while a reference timer of
