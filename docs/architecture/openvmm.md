@@ -57,11 +57,12 @@ flowchart LR
   move the thread to another CPU between runs. Other threads reach a VP through its APIC and a kick
   ([below](#kicks)).
 - **Where it lives:** `virt_hv` is a new crate on the public fork `nanvix/openvmm`, whose `hv/main` branch is
-  upstream OpenVMM plus hv's commits, which land there through reviewed pull requests. Besides its new crates, hv's
-  work touches only a few registration lines and one sentence of a safety contract in OpenVMM's virtualization
-  interface, so syncs with upstream, which are merges, don't conflict. hv pins the fork as a submodule. The fork
-  takes `libhv`, and its in-memory fake of `hvdrv` and hv, from hv's repository at a reviewed commit. The spike's
-  skeleton stays on the fork's `hv/virt-hv-spike` branch, as a reference.
+  upstream OpenVMM plus hv's commits, which land there through reviewed pull requests. Outside `virt_hv`, hv's work
+  registers the backend, and changes some of OpenVMM's shared code: its user-mode APIC (`virt_support_apic`), the HV#1
+  interface's SynIC (`hv1_emulator`), and the saved state (`virt`), with a few lines in the other backends. Syncs with
+  upstream are merges, and may conflict there. hv pins the fork as a submodule. The fork takes `libhv`, and its
+  in-memory fake of `hvdrv` and hv, from hv's repository at a reviewed commit. The spike's skeleton stays on the fork's
+  `hv/virt-hv-spike` branch, as a reference.
 - **Selecting it:** OpenVMM picks the backend with `--hypervisor hv`, or finds it by opening `/dev/hv`. Its probe
   comes first among Linux's, since hv's root has `/dev/hv` but neither KVM's device nor MSHV's. A build feature
   outside OpenVMM's defaults registers the backend, and the `openvmm-hv` package builds with it.
@@ -309,15 +310,16 @@ B, or `hvdrv` refused stage B's flag. For a stage B partition:
   ([ABI](../abi.md#stage-b-hvs-apic-for-children)): the origin takes 1 only over a pending external interrupt, and a
   write of the pending interruption clears it. A delivery restored without its origin is the vLAPIC's, which an exit
   that displaces it puts in the IRR. The saved activity has the INIT and the SIPI that hv holds for the VP's next
-  dispatch, from hv's own register for them, `LATCHED_INIT_SIPI` (nanvix/openvmm#214, for #2806).
+  dispatch, from hv's own register for them, `LATCHED_INIT_SIPI` (nanvix/openvmm#214, for #2806). An older hv or
+  `hvdrv` doesn't have it, so there a save still loses the two, without a warning.
 - **Restoring a VP.** A VP's state restores only in the stage that saved it (nanvix/openvmm#203, for #2804): the
   guest keeps using the APIC timer's modes that it found when it booted, TSC-deadline mode in stage B, and one-shot
   and periodic mode in stage A. A saved state has a TSC deadline only if stage B saved it, which tells the stage. In
   the other stage, the restore fails before it sets anything, and its error names the option that restores the state,
   `--hypervisor hv:stage=a` or `hv:stage=b`. The INIT and the SIPI that waited go back last: hv clears them when the
   VP's activity or its APIC state is written, so `virt_hv` writes them after the activity, and again after each write of
-  the APIC state. An hv or `hvdrv` from before that register takes a state in which neither waited. `virt_hv` refuses
-  the others there, since a CPU that the guest was just starting could be missing without them.
+  the APIC state. Without that register, a state in which neither waited still restores. `virt_hv` refuses the others
+  there, since a CPU that the guest was just starting could be missing without them.
 
 ### What stage B lacks
 
@@ -410,8 +412,8 @@ The rest of the interface's fast paths come later ([enlightenments](enlightenmen
   so the commonest exit skips the emulator.
 - **Stage A first** reuses OpenVMM's APIC, so children run early. Stage B then moves the hot paths into hv, with
   proofs.
-- **The fork as upstream plus hv's commits,** in new crates: syncs stay merges without conflicts, and the fork stays
-  a candidate for upstreaming, which will be decided later.
+- **The fork as upstream plus hv's commits,** in a new crate where they can be: syncs stay merges, with few places to
+  conflict, and the fork stays a candidate for upstreaming, which will be decided later.
 - **Debugging:** OpenVMM's debugger needs debug exits, which ABI v0 doesn't have, so `virt_hv` reports it as
   unsupported.
 

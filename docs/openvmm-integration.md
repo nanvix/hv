@@ -28,10 +28,13 @@ commits", which is what a future upstreaming proposal needs.
 - hv's work happens on `hv/<topic>` branches, through pull requests against `hv/main` that the
   owner reviews and merges with merge commits. Nothing in hv's work touches `nanvix/openvmm`'s
   `main` or other branches.
-- hv's code stays in new crates (`vm/libhv` while it's a stub, then hv's `root/libhv`;
+- Where it can, hv's code goes in new crates (`vm/libhv` while it's a stub, then hv's `root/libhv`;
   `vmm_core/virt_hv`) plus small registration hunks in `openvmm/hypervisor_resources`,
-  `openvmm/openvmm_hypervisors`, `openvmm/openvmm_resources`, and `openvmm/openvmm`'s features.
-  This keeps upstream syncs free of conflicts.
+  `openvmm/openvmm_hypervisors`, `openvmm/openvmm_resources`, and `openvmm/openvmm`'s features, so
+  that upstream syncs seldom conflict. As of 2026-12-23, the fork also changes some of OpenVMM's
+  shared code, where they may: the user-mode APIC (`vmm_core/virt_support_apic`), the SynIC
+  (`vm/hv1/hv1_emulator`), and the saved state (`vmm_core/virt`), with a few lines in each of the
+  other backends. With the registration, that's about 30 files.
 - New Rust files carry the Nanvix copyright header (`Copyright(c) The Maintainers of Nanvix.` and
   `Licensed under the MIT License.`), which OpenVMM's `xtask fmt` license check leaves alone. New
   `Cargo.toml` files carry Microsoft's header, because that check requires it in every manifest
@@ -251,9 +254,10 @@ events that the VMM selects.
 - hv says which events it holds, in the held events' registers (§6). The VMM writes zeros to them
   at INIT and at a restore, so that the VP takes no event from before. A save gives the events back
   to the APIC: an interrupt is requested there again (ISR to IRR), and an NMI is pending again. The
-  PIC's interrupt has no place in the saved state, so a save fails while hv holds one. At a HLT, the
-  VMM reads the registers, if it gave hv an event since they last read as zero, and dispatches the
-  VP again if it can take one (nanvix/openvmm#213).
+  PIC's interrupt has no place in the saved state, so a save fails while hv holds one. It also fails
+  while hv has an event for the VP's very next entry (the pending interruption, exception, or debug
+  exception). At a HLT, the VMM reads the registers, if it gave hv an event since they last read as
+  zero, and dispatches the VP again if it can take one (nanvix/openvmm#213).
 - hv takes the event when the dispatch starts and zeroes the field, making the event pending as
   `AssertInterrupt` would, so the VMM can write the next one once the dispatch returns. hv
   re-checks the event against the live guest state before it injects it, because VM entry fails
@@ -652,7 +656,8 @@ source unchanged while it's mapped. OpenVMM's ROMs are device memory, which `vir
   timer's current count keeps changing unless partition time is frozen. The INIT and the SIPI that
   wait for the VP are in a register of their own, and go last: a write of the activity or of the
   `APIC` state clears them, so `virt_hv` puts them back after each (nanvix/openvmm#214). `virt`'s
-  `Activity` carries them. OpenVMM's other backends refuse to restore a state that has either.
+  `Activity` carries them. The backends for KVM, WHP, and MSHV refuse to restore a state that has
+  either.
 
 ## 11. Summary for hv-abi-v0
 
