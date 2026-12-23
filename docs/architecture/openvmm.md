@@ -13,9 +13,12 @@ The backend lands in steps, and the sections below describe the design. On the f
 - **Partitions and VPs:** OpenVMM selects the backend, which creates partitions and their VPs, with their CPUID,
   reaches VP state, maps guest memory, runs VPs with their kicks, completes plain port I/O, emulates string port I/O
   and MMIO, and answers MSR exits.
-- **OpenVMM's APIC:** the backend injects the APIC's events through the run page, halts a VP in the VMM until its
-  APIC has an event for it, starts APs with INIT and SIPI, and answers the APIC's registers through MMIO and MSRs.
-  Starting an AP relies on hv to rewrite a VP's register page whenever a call changes the VP's state, and to take
+- **hv's APICs, in stage B,** the default where hv offers it: the backend creates the partition in stage B, sends hv
+  the interrupts of the devices and of the Hyper-V interface, and has hv hold each AP until its SIPI
+  ([below](#interrupts)).
+- **OpenVMM's APIC, in stage A:** the backend injects the APIC's events through the run page, halts a VP in the VMM
+  until its APIC has an event for it, starts APs with INIT and SIPI, and answers the APIC's registers through MMIO and
+  MSRs. Starting an AP relies on hv to rewrite a VP's register page whenever a call changes the VP's state, and to take
   the VP's pending debug exceptions in its register calls, which INIT clears.
 - **The Hyper-V interface,** which OpenVMM gives a child with its `--hv` option: its CPUID leaves and synthetic
   MSRs, the SynIC, the hypercalls that VMBus uses, and the reference TSC page ([below](#the-hyper-v-interface)).
@@ -109,7 +112,11 @@ sequenceDiagram
   x2APIC at reset, each APIC starts in x2APIC mode. In stage B the APIC is hv's, which powers up in xAPIC mode, so
   the backend sets each VP's `ApicBase` to the topology's reset value during setup, after the VP's CPUID, which hv
   checks it against, as it would the guest's `WRMSR` (#2686). In stage A, it hides the TSC-deadline timer, which the
-  user-mode APIC lacks; in stage B, it reports it ([vLAPIC](vlapic.md#the-contract-with-the-vmm)). The leaves from
+  user-mode APIC lacks; in stage B, it reports it ([vLAPIC](vlapic.md#the-contract-with-the-vmm)). In stage A, where
+  the root's leaf 15h gives the TSC's ratio to the core crystal clock and the crystal's rate, the child's leaf 15h
+  gives the user-mode APIC's timer, 200 MHz, as the crystal, with the closest ratio to it that keeps the TSC's rate
+  that hv reports; where the root's gives the ratio alone, the child's is zeros, so that Linux measures its APIC
+  timer rather than take the root's crystal as the timer's rate (nanvix/openvmm#210, #2884). The leaves from
   `0x4000_0000` belong to the VMM, for the Hyper-V interface.
 - **Guest memory:** OpenVMM's memory manager maps child RAM through the backend. For each range of the VMM's own
   memory, `hvdrv` pins the whole range and has hv map it at its guest-physical address with the guest's rights:
@@ -182,9 +189,10 @@ flowchart TB
     also answers the AMD MSRs that guests read there whatever CPUID offers, as OpenVMM's WHP backend does: they read
     as zero, but HWCR has TscFreqSel set, and writes to them go nowhere, since the registers are the host's, except
     that SYSCFG's and the OS-visible workarounds' raise #GP. LS_CFG isn't among them, so that Linux doesn't take it
-    for its control of speculative store bypass. The user-mode APIC answers `IA32_APIC_BASE` and the x2APIC MSRs,
-    and with `--hv`, the APIC timer's frequency, while `hv1` answers the other synthetic MSRs. Every other forwarded
-    MSR gets #GP, raised through hv's pending-event register, with RIP left on the instruction;
+    for its control of speculative store bypass. In stage A, the user-mode APIC answers `IA32_APIC_BASE` and the
+    x2APIC MSRs, which hv keeps in stage B. With `--hv`, it answers the APIC timer's frequency in either stage, while
+    `hv1` answers the other synthetic MSRs. Every other forwarded MSR gets #GP, raised through hv's pending-event
+    register, with RIP left on the instruction;
   - with `--hv`, hypercalls from the child's kernel (VMCALL, or VMMCALL on AMD's and Hygon's processors) go to
     `hv1`'s hypercall dispatcher once the guest has enabled the hypercall page. As the TLFS has it, and as hv does
     for the calls that it handles itself, one outside protected mode, from user mode, while the page is disabled, or
@@ -254,13 +262,12 @@ IOAPIC, the PIC, the PIT, and the RTC, and hv keeps no APIC state for children.
   PIC's interrupt has no place in that state, so a restored VP 0 asks the PIC for it, if its LINT0 takes the PIC's.
 
 **Stage B** ([stage B](exits-and-interrupts.md#child-interrupts-stage-b), [vLAPIC](vlapic.md)): the verified
-`hv-vlapic` moves the APIC into hv. `virt_hv` picks stage B for each partition that it creates, whenever hv's
-discovery leaves offer it, unless the backend's option, `Hv::set_keep_stage_a`, keeps stage A, for bring-up and for
-comparisons. Until stage B's scenarios pass, the option keeps stage A by default (2026-12-06), and a VM asks for
-stage B with `--hypervisor hv:stage=b`, which a manifest's `args` can pass ([hvctl](../hvctl.md#the-vmms-command-lines));
-`stage=a` keeps stage A, which it still does once stage B becomes the default (#2052). Once it has created a
-partition, the backend logs its stage, as "the partition runs in <stage>", with why a partition runs stage A where it
-does: the option keeps it, hv doesn't offer stage B, or `hvdrv` refused stage B's flag. For a stage B partition:
+`hv-vlapic` moves the APIC into hv. `virt_hv` picks stage B for each partition that it creates, whenever hv's discovery
+leaves offer it (#2052), unless the backend's option, `Hv::set_keep_stage_a`, keeps stage A: `--hypervisor hv:stage=a`,
+which a manifest's `args` can pass ([hvctl](../hvctl.md#the-vmms-command-lines)), for comparisons, and for guests that
+need [what stage B lacks](#what-stage-b-lacks). Once it has created a partition, the backend logs its stage, as "the
+partition runs in <stage>", with why a partition runs stage A where it does: the option keeps it, hv doesn't offer stage
+B, or `hvdrv` refused stage B's flag. For a stage B partition:
 - **What leaves the backend:**
   - the user-mode APIC and its scan;
   - the APIC's MMIO and MSR exits;
@@ -274,16 +281,18 @@ does: the option keeps it, hv doesn't offer stage B, or `hvdrv` refused stage B'
   - hv1's SynIC and synthetic timers, whose interrupts go through `AssertInterrupt`. Their wakes still kick the VP's
     thread, whose sleep in `hvdrv` the signal ends, so the backend's scan runs before the next dispatch.
 - **What the fork changes** (nanvix/openvmm#175 to #177, nanvix/openvmm#198, nanvix/openvmm#199,
-  nanvix/openvmm#201, nanvix/openvmm#202, and nanvix/openvmm#203):
+  nanvix/openvmm#201 to nanvix/openvmm#203, nanvix/openvmm#207, and nanvix/openvmm#208):
   - the stage B flag at partition creation;
-  - the stage per VM, `--hypervisor hv:stage=a|b`, and the line that names each partition's stage;
+  - stage B by default, the stage per VM, `--hypervisor hv:stage=a|b`, and the line that names each partition's stage;
   - each VP's `ApicBase` during setup, in x2APIC mode where the topology enables it at reset;
   - each AP's internal activity state during setup, startup suspend, so that hv holds the AP until its SIPI, since hv
     creates every VP active (#2692);
   - the routes of MSIs and LINT pulses into hv;
   - EOIs from hv's `X64_APIC_EOI` messages, as the MSHV backend handles them;
-  - the xAPIC page's accesses that hv leaves to the VMM, which the instruction emulator drops, with zeros for a read
-    and a rate-limited warning, rather than send them to the idle APIC or a device;
+  - the xAPIC page's accesses that hv leaves to the VMM, rather than send them to the idle APIC or a device: a read
+    within a register's 4 bytes, such as the firmware's `AND` of the SVR, gets hv's value, which the instruction
+    emulator reads from hv's APIC state, as a save does (nanvix/openvmm#208, #2883); the emulator drops every other
+    access, a write or a read that goes past a register's 4 bytes, with zeros for a read and a rate-limited warning;
   - the APIC and activity states through hv's calls, with the MSHV backend's conversion, but for the errors that no
     ESR write has latched yet, which a restore sets to 0 rather than to the ESR;
   - CPUID with TSC-deadline mode and, on AMD's hosts, without the extended APIC space;
@@ -301,6 +310,30 @@ does: the option keeps it, hv doesn't offer stage B, or `hvdrv` refused stage B'
   and periodic mode in stage A. A saved state has a TSC deadline only if stage B saved it, which tells the stage. In
   the other stage, the restore fails before it sets anything, and its error names the option that restores the state,
   `--hypervisor hv:stage=a` or `hv:stage=b`.
+
+### What stage B lacks
+
+hv's APIC does less than OpenVMM's. **If a guest hangs in stage B, try stage A,** with `--hypervisor hv:stage=a`
+([hvctl](../hvctl.md#the-vmms-command-lines)). It's for guests that need one of these:
+- **The APIC timer's one-shot and periodic modes.** In stage B, a guest that uses its APIC timer in either mode gets no
+  timer interrupts, until hv's APIC has those modes ([#2803](https://github.com/nanvix/hv/issues/2803)): the timer's
+  counts read 0 and ignore writes. The timer has only TSC-deadline mode, which CPUID reports to every stage B guest.
+  Linux uses that mode, or the synthetic timers where it has the HV#1 interface. Without the interface, it gives the
+  mode up on some older Intel processors ([vLAPIC](vlapic.md#the-contract-with-the-vmm)). mu_msvm uses the synthetic
+  timers. Which timer Windows uses isn't known ([Windows children](windows-child.md)).
+- **Writes to the xAPIC page other than aligned 4-byte MOVs, and reads that go past a register's 4 bytes.** The
+  backend's emulator drops them, with zeros for a read, and logs a rate-limited warning. Other reads that hv leaves to
+  the VMM get hv's values (nanvix/openvmm#208, [#2883](https://github.com/nanvix/hv/issues/2883)), such as mu_msvm's
+  two in each boot, `AND`s of the spurious-interrupt vector register and of LINT1's LVT entry, which a UEFI guest's
+  firmware makes unless its APICs start in x2APIC mode, as `hvctl`'s do.
+- **Auto-EOI for a SINT,** which the HV#1 interface tells guests not to use. The guest gets the interrupt without it,
+  and OpenVMM logs a warning.
+- **MSIs that deliver an INIT, a SIPI, or an ExtINT.** hv refuses them, and OpenVMM logs a warning.
+- **An INIT that restarts the BSP.** In stage A, the BSP then starts at the reset vector, as a processor's does. In stage
+  B, it waits for a SIPI ([ABI](../abi.md#stage-b-hvs-apic-for-children)), and nothing warns of it. No guest is known to
+  need it.
+
+What stage B gains is in [performance](../perf.md#results).
 
 ## The Hyper-V interface
 
@@ -322,10 +355,10 @@ the fast paths that the child gets, so an hv without one of them still takes it.
 | `APIC_FREQUENCY` | — | The user-mode APIC |
 
 - **The SynIC:** its message and event flags pages, and its synthetic timers in direct mode. Their interrupts go to
-  the VP's user-mode APIC. A VP's queue holds at most 4096 messages for each SINT, so a child that never takes its
-  messages can't grow the VMM's memory without bound; a message to a full queue, to a VP that doesn't exist, or to a
-  SINT past the last is dropped, with a warning. The SynIC's state isn't saved yet, so saving a child with `--hv`
-  fails with an error.
+  the VP's APIC, the VMM's or hv's by the stage. A VP's queue holds at most 4096 messages for each SINT, so a child
+  that never takes its messages can't grow the VMM's memory without bound; a message to a full queue, to a VP that
+  doesn't exist, or to a SINT past the last is dropped, with a warning. The SynIC's state isn't saved yet, so saving a
+  child with `--hv` fails with an error.
 - **Hypercalls:** the two that VMBus uses, `HvPostMessage` and `HvSignalEvent`; others fail with
   `HV_STATUS_INVALID_HYPERCALL_CODE`. Where hv has fast path 1, with fast path 0, hv serves the remote flush's four
   hypercalls itself, and the interface recommends them (leaf 4000_0004h's EAX bits 2 and 11); elsewhere it doesn't,

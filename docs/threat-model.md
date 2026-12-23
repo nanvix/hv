@@ -162,7 +162,10 @@ flowchart LR
   hides the IOMMUs' PCI functions from the root and locks their capability blocks, but the host bridge's SMN index
   and data registers and the data fabric's routing registers stay reachable by the root, which needs SMN, and they
   could reprogram an IOMMU's internals or remap configuration and MMIO space. Until AMD's lock model covers them,
-  hiding the functions is defense in depth ([boot](architecture/boot.md#open-points)).
+  hiding the functions is defense in depth ([boot](architecture/boot.md#open-points)). The root also keeps the
+  chipset's A20 switch. hv keeps A20 masking off with VM_CR.DIS_A20M, but on a processor that masks and doesn't take
+  that bit, the root could reach the frames 1 MiB below its own, hv's among them
+  ([SVM backend](architecture/svm-backend.md#open-points)).
 - **No interrupt remapping yet.** A device can send arbitrary interrupt messages, including NMIs and INITs, to any
   CPU. hv treats an NMI that no mailbox explains as the root's, and it drops a native INIT, because the root's INIT
   and SIPI reach hv only through the ICR intercept. So this threatens the root's availability, not hv's memory.

@@ -43,7 +43,7 @@ Terms used across the [architecture pages](README.md). Add a term here when a pa
 | Root partition | Azure Linux 4: owns all devices, runs the VMMs, and is trusted by the children |
 | Run page | A per-VP page shared by hv, `hvdrv`, and the VMM: exit messages and run controls such as `immediate_exit` |
 | Shootdown | Invalidating a partition's cached translations on the CPUs that may hold them: a new EPT generation, kicks to the CPUs that run the partition, and their acknowledgments; the others flush before they run it again |
-| Stage A, stage B | Child interrupts emulated by the VMM's user-mode APIC; later by hv's verified vLAPIC |
+| Stage A, stage B | A child's interrupts emulated by the VMM's user-mode APIC, or by hv's verified vLAPIC, OpenVMM's default where hv offers it |
 | SVM | AMD's virtualization extension (AMD-V), which hv's SVM backend drives (M8; [SVM backend](svm-backend.md)) |
 | TLFS | The Hyper-V Top-Level Functional Specification, whose calling convention, exit messages, and register names hv's ABI follows |
 | Trusted base | Code and models that verification assumes rather than proves; listed in [TRUSTED.md](../TRUSTED.md) |

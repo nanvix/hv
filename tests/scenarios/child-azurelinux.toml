@@ -12,7 +12,8 @@
 # after a line that says what failed.
 #
 # Beyond child-linux's needs, OpenVMM's hv backend must run the firmware and VMBus: the HV#1
-# interface, the synthetic interrupt controller, and the APIC (`openvmm-virt-hv`).
+# interface and the synthetic interrupt controller (`openvmm-virt-hv`), whose interrupts hv's APIC
+# takes.
 timeout-secs = 900
 debug-exit = 0x72
 vmx = true

@@ -5,10 +5,10 @@
 //! reading what capability discovery needs, and enabling SVM, with EFER.SVME and the processor's
 //! host save area, where VMRUN saves hv's state and #VMEXIT restores it from (§15.30.4), and with
 //! VM_CR.R_INIT, which turns an INIT into an exception rather than a reset (§15.30.1), and
-//! IA32_DEBUGCTL at 0. The processor also keeps the mitigations of speculative-execution attacks
-//! that hv's policy chose for it, from which it makes each run's `Switch` for the VMRUN trampoline,
-//! and its guest ASIDs (`asid`), with the cell through which hv's NMI handler asks it for a flush
-//! of every ASID.
+//! IA32_DEBUGCTL at 0; and keeping A20 masking off (`disable_a20_masking`). The processor also
+//! keeps the mitigations of speculative-execution attacks that hv's policy chose for it, from which
+//! it makes each run's `Switch` for the VMRUN trampoline, and its guest ASIDs (`asid`), with the
+//! cell through which hv's NMI handler asks it for a flush of every ASID.
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -53,6 +53,9 @@ const SVME: u64 = 0x1000;
 /// VM_CR.R_INIT (bit 1), which turns an INIT into a security exception, #SX, once GIF is set
 /// (§15.30.1, §15.21.8).
 const R_INIT: u64 = 0x2;
+
+/// VM_CR.DIS_A20M (bit 2), which disables A20 masking (§15.30.1).
+const DIS_A20M: u64 = 0x4;
 
 /// CPUID Fn0000_0001_ECX[31], which a hypervisor sets for its guests, and which hardware leaves
 /// clear.
@@ -524,6 +527,30 @@ pub fn read_raw() -> Raw {
         syscfg,
         vm_cr,
     }
+}
+
+/// Keeps A20 masking off on this processor, with VM_CR.DIS_A20M, and returns whether the bit reads
+/// back set. While the platform asserts A20M#, as port 92h may make it, a processor that masks
+/// clears bit 20 of its physical addresses, but not of guest-physical ones (§15.25.12). The root
+/// could then reach the frame 1 MiB below each frame of its own that has the bit set, whatever its
+/// nested tables map. QEMU's TCG masks so in every mode, while the APM defines masking for real
+/// mode alone (§1.2.4). VMX blocks A20M# by itself (SDM Vol. 3C §26.8); SVM leaves it to this bit
+/// (§15.30.1). AMD's references for Zen 2 and later call the bit reserved, and don't say whether
+/// those processors still mask, so one may refuse the write, or ignore it, as QEMU's TCG does.
+///
+/// # Safety
+///
+/// The processor has SVM, and it runs on hv's IDT, whose #GP handler resumes at hv-intrinsics'
+/// fixups.
+pub unsafe fn disable_a20_masking() -> bool {
+    // SAFETY: VM_CR exists where SVM does, and reads without side effects.
+    let vm_cr = unsafe { msr::read(VM_CR) };
+    // SAFETY: a processor that takes the bit uses every physical address as hv's tables hold it,
+    // which hv's running state assumes; VM_CR's other bits keep their values; and the caller
+    // guarantees that hv's #GP handler resumes after a write that the processor refuses.
+    let taken = unsafe { msr::try_write(VM_CR, vm_cr | DIS_A20M) };
+    // SAFETY: as for the first read.
+    taken && unsafe { msr::read(VM_CR) } & DIS_A20M != 0
 }
 
 /// Sets VM_CR.R_INIT, keeping VM_CR's other bits, and returns VM_CR as it reads back.

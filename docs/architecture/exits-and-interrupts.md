@@ -250,9 +250,9 @@ sequenceDiagram
 
 ## Child interrupts, stage B
 
-Stage B (`vlapic-hv`, landing in steps) puts a **verified vLAPIC inside hv** on the hot paths; `virt_hv` keeps
-stage A by default until stage B's scenarios pass ([OpenVMM on hv](openvmm.md#interrupts)). The [vLAPIC](vlapic.md)
-page covers its state, its proofs, its contract with the VMM, and how a child moves to it:
+Stage B (`vlapic-hv`, landing in steps) puts a **verified vLAPIC inside hv** on the hot paths, and `virt_hv` picks it by
+default where hv offers it ([OpenVMM on hv](openvmm.md#interrupts)). The [vLAPIC](vlapic.md) page covers its state, its
+proofs, its contract with the VMM, and how a child moves to it:
 - x2APIC mode through MSR exits first, then xAPIC mode, with a verified MOV decoder for the APIC page's accesses,
   then APICv and posted interrupts, or AVIC, where the CPU has them; neither nested VMX under WHPX nor TCG offers
   them, so the verified fallback carries stage B there;

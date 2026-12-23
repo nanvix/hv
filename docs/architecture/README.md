@@ -120,7 +120,7 @@ verified, except those marked trusted (see [verification](verification.md)).
 | Azure Linux 4 with `kernel-hv` | The root OS: drivers for all devices, scheduling; the stock kernel rebuilt with Rust enabled |
 | `hvdrv` | Kernel module: `/dev/hv`, memory pinning, deposits, the VP run loop |
 | `libhv`, `hvctl` | A safe Rust API over `/dev/hv`; the management CLI, with one supervised VMM per partition |
-| OpenVMM with `virt_hv` | One VMM process per child: device models, firmware, instruction emulation, user-mode APIC |
+| OpenVMM with `virt_hv` | One VMM process per child: device models, firmware, instruction emulation, and in stage A, the user-mode APIC |
 | `hv-testvmm` | A tiny VMM that runs flat test payloads during bring-up |
 
 **Children:** minimal direct-boot Linux kernels for fast tests; Azure Linux 4 guests booting through UEFI and
@@ -155,7 +155,7 @@ flowchart LR
 | | Boundary | Crossed by | Enforced by | Theorems |
 |---|---|---|---|---|
 | B1 | Child → hv | VM exits | VMX controls, the child's EPT, verified exit handlers, CPUID/MSR policy | T1, T2, T5, T6, T8, T9, T10 |
-| B2 | Child → its VMM | Forwarded exits: port I/O, MMIO, MSRs, Hyper-V calls, HLT | The VMM (trusted, not verified); one process per child | — |
+| B2 | Child → its VMM | Forwarded exits: port I/O, MMIO, MSRs, Hyper-V calls, and in stage A, HLT | The VMM (trusted, not verified); one process per child | — |
 | B3 | Child ↔ child | Nothing: child-to-child sharing is excluded | Separate EPTs built from the ownership table; state switched on every partition change | T1, T5, T6, T10 |
 | B4 | Root → hv | Hypercalls, intercepted instructions | Identity EPT without hv frames, the intercept policy, the verified dispatcher | T2, T3, T7, T9 |
 | B5 | Devices → memory | DMA | The VT-d root identity domain, which leaves out hv frames | T2, T3, T4 |

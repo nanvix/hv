@@ -70,7 +70,7 @@ worker then drives the traits in this order:
 | 3 | `PartitionMemoryMap::map_range` / `unmap_range` | Maps the VMM's guest-RAM mappings into the child | hvdrv pins; `MapGpaPages`, `UnmapGpaPages` |
 | 4 | `BindProcessor::bind` | Runs on the VP's own thread; installs the kick signal handler | none |
 | 5 | `Processor::run_vp` | The dispatch loop: APIC scan, event injection, dispatch, exit handling | `DispatchVp`, the run page |
-| 6 | `Partition::request_yield`, `X86Partition`, `IoApicRouting`, `request_msi` | Kicks a VP; routes interrupts into the user-mode APIC | a signal to the VP's thread |
+| 6 | `Partition::request_yield`, `X86Partition`, `IoApicRouting`, `request_msi` | Kicks a VP; routes interrupts into the user-mode APIC, or in stage B, into hv's | a signal to the VP's thread; in stage B, `AssertVirtualInterrupt` |
 | 7 | `AccessVpState`, `AccessVmState` | Save, restore, reset, INIT, the debugger | `Get/SetVpRegisters`, `Get/SetVpState` |
 | 8 | `Hv1` | Reference time and the synic, for VMBus | forwarded VMCALLs and synthetic MSRs |
 
@@ -271,6 +271,10 @@ events that the VMM selects.
   the x2APIC MSRs (`0x800`–`0x8FF`). The APIC reads and writes the TPR as CR8: from the register
   page, and through `SetVpRegisters`.
 - The user-mode APIC has no TSC-deadline mode, so `virt_hv` hides the feature in CPUID.
+- The user-mode APIC's timer counts at 200 MHz, so where the root's CPUID leaf 15h gives the core
+  crystal clock's rate, `virt_hv` gives the child a leaf 15h with a 200 MHz crystal and a ratio
+  that keeps hv's TSC rate, and zeros where the root's gives the ratio alone. Linux takes that
+  crystal as its APIC timer's rate.
 
 **HLT wakeup:**
 - hv completes HLT (it advances RIP and clears STI blocking) and exits with a halt message. The

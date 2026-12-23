@@ -24,13 +24,11 @@ only the orchestrator's provisional approval of 2026-12-06, for the owner's revi
 **A partition picks its stage when it's created.** hv announces stage B in its discovery leaves (`4000_0002h`,
 bit 0; [ABI](../abi.md)), and a VMM that wants it sets the stage B flag of `CreatePartition`. The
 partition keeps its stage for its lifetime, and one created without the flag runs stage A as before. `virt_hv`
-([OpenVMM on hv](openvmm.md)) picks stage B for each partition that it creates, whenever hv's discovery leaves offer
-it, unless the backend's option, `Hv::set_keep_stage_a`, keeps stage A. Until stage B's scenarios pass, the option
-keeps stage A by default (`DEFAULT_KEEP_STAGE_A`), and a VM asks for stage B with OpenVMM's `--hypervisor hv:stage=b`;
-stage B becomes the fork's default in S18d
-([#2052](https://github.com/nanvix/hv/issues/2052)). In stage B, hv keeps the whole APIC, as the Microsoft
-hypervisor does for OpenVMM's MSHV backend. OpenVMM's other way to share an APIC, its user-mode APIC with the
-pending and in-service vectors offloaded to the hypervisor, isn't used.
+([OpenVMM on hv](openvmm.md)) picks stage B for each partition that it creates, whenever hv's discovery leaves offer it
+([#2052](https://github.com/nanvix/hv/issues/2052)), unless the backend's option, `Hv::set_keep_stage_a`, keeps stage A,
+as OpenVMM's `--hypervisor hv:stage=a` asks. In stage B, hv keeps the whole APIC, as the Microsoft hypervisor does for
+OpenVMM's MSHV backend. OpenVMM's other way to share an APIC, its user-mode APIC with the pending and in-service vectors
+offloaded to the hypervisor, isn't used.
 
 ## The contract with the VMM
 
@@ -194,7 +192,9 @@ the VP and the vector. The VMM's IOAPIC takes it as OpenVMM's MSHV backend does.
 - **TSC-deadline mode** (CPUID.01H:ECX[24]). It's the vLAPIC's own, so it's offered on every host, AMD hosts that
   lack it natively included, but only to a stage B partition: `SetVpCpuid` refuses it in stage A. The vLAPIC has no
   one-shot or periodic timer mode yet ([open points](#open-points)). Linux uses TSC-deadline mode whenever CPUID
-  reports it. The hypervisor bit, which the VMM's table sets, spares the timer Linux's microcode check.
+  reports it, except that on some Intel processors, from Haswell to Kaby Lake, it gives the mode up if the microcode is
+  too old, and OpenVMM tells a guest revision 0. The hypervisor bit spares the timer that check, but OpenVMM sets it
+  only with `--hv` ([#2803](https://github.com/nanvix/hv/issues/2803)).
 - **x2APIC,** as in stage A, but **no extended APIC space** on AMD hosts (CPUID.8000_0001H:ECX[3] clear). The vLAPIC
   is an Intel-style local APIC on every host, as KVM's is, so AMD's extended registers (840H to 857H) raise #GP,
   like every unlisted x2APIC MSR.
@@ -551,8 +551,10 @@ under WHPX, and QEMU's TCG.
    Linux child needs no HV#1 for its APIC in stage B: `child-linux-stageb` runs one without it on one VP, and
    `child-linux-smp-stageb` on two. Each CPU ticks on its APIC's own timer, and the two-VP child's CPUs start and
    signal each other through the page's ICR. Both scenarios have SVM twins (#2688). An access to the page that
-   hv leaves to the VMM reaches no APIC: OpenVMM's instruction emulator drops it, with zeros for a read, and logs a
-   rate-limited warning of it (nanvix/openvmm#201, #2757).
+   hv leaves to the VMM reaches no APIC. A read within a register's 4 bytes, such as UEFI firmware's `AND` of the
+   SVR, gets hv's value: OpenVMM's instruction emulator reads it from hv's APIC state, as a save does
+   (nanvix/openvmm#208, #2883). The emulator drops every other access, a write or a read that goes past a
+   register's 4 bytes, with zeros for a read, and logs a rate-limited warning of it (nanvix/openvmm#201, #2757).
 2. **The xAPIC page,** through the verified MOV decoder, which is on `main`, as are the page's step in hv-spec's exit
    model, hv-vp's service of a page access from the VP's vLAPIC (`apic::access`), and its fetch of a child's
    instruction under either backend (`child::fetch`), and the run's handling of the page's exits (`child::page`,
