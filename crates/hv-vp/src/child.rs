@@ -1197,8 +1197,9 @@ impl<B: ControlBlock> Exited<B> {
     /// that the VP's table and registers give (`cpuid_served`), an access to a synthetic MSR from
     /// what hv read of the host, `read` (`synthetic_exit`): an RDMSR with `read`'s value in
     /// EDX:EAX, a WRMSR completed where the partition took its value, and refused otherwise, and a
-    /// call whose registers are `served` with the status and reps of hv-spec's `child_call` of
-    /// them (`fast::flush_call`). Opaque, as `ok` is.
+    /// call whose registers are `served`, the block's with the XMMs that the CPU holds
+    /// (`call::spec::of_guest`), with the status and reps of hv-spec's `child_call` of them and of
+    /// the input that hv read, `read`'s (`fast::flush_call`). Opaque, as `ok` is.
     #[verifier::opaque]
     pub open spec fn answered(self, served: Option<CallRegs>, read: HostRead) -> bool {
         let (ran, rec, len) = (self.ran, self.rec, self.info.insn_len);
@@ -1214,12 +1215,10 @@ impl<B: ControlBlock> Exited<B> {
             } else {
                 refused(ran, rec)
             },
-            Exit::Hypercall => served matches Some(r) ==> kept && spec::call_returned(
-                r,
-                ran.block,
-                rec.block,
-                len,
-            ),
+            Exit::Hypercall => served matches Some(r) ==> kept && r == call::spec::of_guest(
+                g,
+                r.xmm,
+            ) && spec::call_returned(r, read.input, ran.block, rec.block, len),
             _ => true,
         }
     }
@@ -2200,14 +2199,15 @@ fn page_access<B: ControlBlock, H: Host<B>>(
     let ghost before = *block;
     if write {
         let took = host.page_msr(msr, edx_eax(block));
-        *read = Ghost(HostRead { value: 0, took, vp: 0, tsc: 0, offset: 0, hz: 0 });
+        *read = Ghost(HostRead { value: 0, took, vp: 0, tsc: 0, offset: 0, hz: 0, input: None });
         if !took {
             return Handled::Raise { vector: 13, error_code: Some(0) };
         }
         complete(block, len);
     } else {
         let v = host.page_read(msr);
-        *read = Ghost(HostRead { value: v, took: false, vp: 0, tsc: 0, offset: 0, hz: 0 });
+        *read =
+        Ghost(HostRead { value: v, took: false, vp: 0, tsc: 0, offset: 0, hz: 0, input: None });
         block.set_reg(Reg::Gpr(0), v & 0xffff_ffff);
         block.set_reg(Reg::Gpr(2), v >> 32);
         let ghost mid = *block;
@@ -2249,8 +2249,10 @@ pub open spec fn read_only_value(msr: u32, vp: u8, tsc: u64, offset: u64, hz: u6
 /// (T7, #2938): for one that places a page, the value that `Host::page_read` gave, or whether the
 /// partition took a WRMSR's value (`Host::page_msr`); for one that the guest only reads, the VP's
 /// index (`HeldBus::vp`), the host's TSC (`Host::tsc`), the partition's TSC offset
-/// (`Host::tsc_offset`), and the TSC's frequency (`Host::frequency`). `switch::answered` takes
-/// them as the model's (`answered_as`), on the word of hv's DispatchVp glue (docs/TRUSTED.md).
+/// (`Host::tsc_offset`), and the TSC's frequency (`Host::frequency`); and the input of a call
+/// that hv served (`fast::flush_call`): none if it couldn't read it, and an empty one for a call
+/// that passes it in registers. `switch::answered` takes them as the model's (`answered_as`), on
+/// the word of hv's DispatchVp glue (docs/TRUSTED.md).
 pub struct HostRead {
     pub value: u64,
     pub took: bool,
@@ -2258,6 +2260,7 @@ pub struct HostRead {
     pub tsc: u64,
     pub offset: u64,
     pub hz: u64,
+    pub input: Option<Seq<u8>>,
 }
 
 impl HostRead {
@@ -2417,7 +2420,10 @@ fn synthetic_access<B: ControlBlock, H: Host<B>>(
         page_access::<B, H>(block, host, msr, write, len, read)
     } else {
         let (tsc, offset, vp) = (host.tsc(), host.tsc_offset(), bus.vp());
-        *read = Ghost(HostRead { value: 0, took: false, vp, tsc, offset, hz: host.frequency() });
+        *read =
+        Ghost(
+            HostRead { value: 0, took: false, vp, tsc, offset, hz: host.frequency(), input: None },
+        );
         let ghost (before, v) = (*block, read_only_value(msr, vp, tsc, offset, host.frequency()));
         let h = read_only_access::<B, H>(block, host, vp, tsc, offset, msr, write, len);
         proof {
@@ -3487,14 +3493,16 @@ fn cpuid_exit<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
 
 /// Handles the child's VMCALL of `len` bytes, which `route` sends to hv: a call that the
 /// partition's hypercall policy lists, whose registers are `served` (`fast::served`), which hv
-/// serves (`fast::flush_call`); otherwise only a VMCALL that the TLFS refuses reaches here
-/// (`vmcall_refused`): #UD, with RIP where it is. It keeps `handle_exit`'s frame of the record.
+/// serves (`fast::flush_call`), leaving the input that it read in `read`; otherwise only a VMCALL
+/// that the TLFS refuses reaches here (`vmcall_refused`): #UD, with RIP where it is. It keeps
+/// `handle_exit`'s frame of the record.
 fn call_exit<B: ControlBlock, H: Host<B>>(
     rec: &mut Record<B>,
     host: &mut H,
     bus: &HeldBus<'_, '_, Record<B>, H::Memory, H::Kicks>,
     served: Option<CallRegs>,
     len: u8,
+    read: &mut Ghost<HostRead>,
 ) -> (h: Handled)
     requires
         old(rec).wf(),
@@ -3515,13 +3523,22 @@ fn call_exit<B: ControlBlock, H: Host<B>>(
         served matches Some(r) ==> (h is Done || h is Paging) && *final(rec) == (Record {
             block: final(rec).block,
             ..*old(rec)
-        }) && spec::call_returned(r, old(rec).block, final(rec).block, len),
+        }) && r == call::spec::of_guest(old(rec).block.guest(), r.xmm) && spec::call_returned(
+            r,
+            final(read)@.input,
+            old(rec).block,
+            final(rec).block,
+            len,
+        ),
 {
     if let Some(r) = served {
         let ghost before = rec.block;
-        let h = fast::flush_call(&mut rec.block, host, bus, r, len);
+        let mut input = Ghost(None);
+        let h = fast::flush_call(&mut rec.block, host, bus, r, len, &mut input);
+        *read = Ghost(HostRead { input: input@, ..read@ });
         proof {
-            fast::lemma_returned_activity(r, before, rec.block, len);
+            fast::lemma_of_vmcall(r, before.guest());
+            fast::lemma_returned_activity(r, input@, before, rec.block, len);
         }
         h
     } else {
@@ -3627,8 +3644,14 @@ pub open spec fn serves<B: ControlBlock>(
             read,
             h,
         ),
-        Exit::Hypercall => served matches Some(r) ==> (h is Done || h is Paging) && kept
-            && spec::call_returned(r, before.block, after.block, len),
+        Exit::Hypercall => served matches Some(r) ==> (h is Done || h is Paging) && kept && r
+            == call::spec::of_guest(before.block.guest(), r.xmm) && spec::call_returned(
+            r,
+            read.input,
+            before.block,
+            after.block,
+            len,
+        ),
         _ => true,
     }
 }
@@ -3838,7 +3861,7 @@ fn served_exit<B: ControlBlock, H: Host<B>>(
             h
         },
         Exit::Hypercall => {
-            let h = call_exit(rec, host, bus, served, info.insn_len);
+            let h = call_exit(rec, host, bus, served, info.insn_len, read);
             proof {
                 reveal(serves);
                 assert(serves(*old(rec), *rec, info, served, read@, h));

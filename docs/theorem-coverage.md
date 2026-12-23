@@ -1294,7 +1294,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     (`child::serves`): from the record that the exit left (`Exited::at`), CPUID with the results above, an RDMSR of
     a synthetic MSR with the value that hv read of the host in EDX:EAX, a WRMSR completed where the partition took its
     value and refused with #GP(0) otherwise (`child::refused`), from what hv read (`child::HostRead`), and a
-    call with `child_call`'s status and reps of its registers (`child::spec::call_returned`). `switch::answered`
+    call from the block's registers and the XMMs that the CPU holds (`call::spec::of_guest`) with `child_call`'s
+    status and reps of them and of the input that hv read (`child::spec::call_returned`). `switch::answered`
     proves from these that the record then holds the registers that the step gives, from the ones that it held as the
     exit left it, its view's in stage A and its model's in stage B (`lemma_own_regs`), and, for a flush, the ones that
     `FlushDone` gives, which the backend reports as the call's exit (`lemma_flush_regs`): the register premise of
@@ -1303,13 +1304,15 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     with CPUID's leaf and subleaf in EAX and ECX, and that what hv read of the host to answer a synthetic MSR is the
     model's (`read_as`): the page's MSR for an RDMSR, whether the partition takes a WRMSR's value exactly where hv-spec
     does (`page_write_valid`, `time::tsc_page_write_valid`), and the VP's index, the host's TSC, the TSC offset and
-    the frequency, on the word of hv's DispatchVp glue (docs/TRUSTED.md), all in `answered_as`. From these it proves
-    that an RDMSR reads the model's value, the page's MSR or `time::time_value` (`lemma_time_value`), and that hv
-    refuses a WRMSR exactly when hv-spec does (`lemma_own_msr`); that the call that hv decodes from the block and the host
-    (`call::spec::model`), for an input that it returned from, is hv-spec's `child_call` of the VP's registers and
-    XMMs (`answered_as` too); and, for a stage B VP, that the caller's registers at a flush's wait's end are the ones
-    that the record held as the exit left it, with its APIC side as the wait leaves it, which its receipts may change
-    (#2820's receipts). hv-spec proves that the steps while hv waits keep the flush's reps, and a stage A VP's
+    the frequency, and, for a call, the input that hv read, and the XMMs that it read, which are the ones that
+    `Host::leave` saves (`saved`, `lemma_saved`), on the word of hv's DispatchVp glue (docs/TRUSTED.md), all in
+    `answered_as`. From these it proves that an RDMSR reads the model's value, the page's MSR or `time::time_value`
+    (`lemma_time_value`), that hv refuses a WRMSR exactly when hv-spec does (`lemma_own_msr`), and that the call that
+    hv decodes is hv-spec's `child_call` of the VP's registers (`lemma_decoded`, `call::proofs::lemma_call_agrees`).
+    It also takes, for a stage B VP, that the caller's registers at a flush's call and wait's end are the ones that
+    the record held as the exit left it, with its APIC side as each leaves it, which its receipts may change (#2820's
+    receipts). Only the glue's word and that stage B premise stay open of #2938's. hv-spec proves that the steps
+    while hv waits keep the flush's reps, and a stage A VP's
     registers (`system::keeps_wait`, #2938), so a stage A flush's registers need only the ones that the VP held at the
     exit, as the other own steps' do. The run states at each such exit that a child's IA32_DEBUGCTL is 0 and hv owns
     no CR0.PE (`record::spec::child_guest`, `child::handled_itself`): it runs only DispatchVp's checkable records
