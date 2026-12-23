@@ -18,9 +18,12 @@
 //!
 //! These aren't every way that hv finishes such an exit: for a reflected exception that shuts the
 //! child down, hv clears the delivery that it would redo (hv-spec's
-//! `exit::handled::reflect::proofs::lemma_shutdown`). A handler's own writes, such as RDMSR's to
-//! RAX and RDX, come before these steps, and its proof against hv-spec's effect for its exit
-//! composes them.
+//! `exit::handled::reflect::proofs::lemma_shutdown`). Where a handler's own writes fall around
+//! these steps depends on the handler, and its proof against hv-spec's effect for its exit composes
+//! them in its own order: RDMSR writes RAX and RDX before it completes, but a MOV to CR0
+//! (`child::write_cr0`) completes first and then writes CR0 and IA32_EFER. `completed` reads
+//! EFER.LMA to advance RIP, so that proof applies `lemma_completed` to the record before those
+//! writes.
 
 use vstd::arithmetic::power2::{lemma2_to64, pow2};
 use vstd::prelude::*;
