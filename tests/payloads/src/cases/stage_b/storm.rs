@@ -7,16 +7,16 @@
 //! CPU from it.
 //!
 //! VP 0 runs on an AP, and sends VP 1 an IPI over and over, while VP 1 counts on another AP. Then
-//! the two send each other IPIs, in turns, so that neither gets ahead. The case checks that,
-//! meanwhile:
+//! the two send each other IPIs, in turns: where VM exits are slow, a VP that waits for nothing can
+//! hold back most of the other's entries. The case checks that, meanwhile:
 //! - the root's interrupts, one after the other, and its NMI reach each AP that's kicked, and no
 //!   NMI that the root didn't send;
 //! - at last, the root's INIT resets VP 1's AP, which a SIPI then starts again.
 //!
 //! Whatever ends VP 1's run lets the root's NMI and INIT through: hv's look for what it owes the
 //! root, which `root` tests by itself, its bound on a run, or an entry that a kick holds back. So
-//! the case shows that they get through, not by which way. As a control, both VPs get on after
-//! that, and so do the IPIs ([`Runner::got`]). The checks say what the VPs did.
+//! the case shows that they get through, not by which way. As a control, the IPIs go on after that
+//! ([`Runner::ipis`]). The checks say what the VPs did.
 
 use core::cell::Cell;
 use core::hint;
@@ -40,7 +40,7 @@ static CHILD: AtomicU64 = AtomicU64::new(0);
 static STOP: AtomicBool = AtomicBool::new(false);
 /// How many runs of each VP returned INTERRUPTED since the storm began.
 static RETURNS: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
-/// How much [`Runner::got`] must grow for the case to say that the IPIs go on. On a slow nested
+/// How much [`Runner::ipis`] must grow for the case to say that the IPIs go on. On a slow nested
 /// host, one takes milliseconds.
 const MORE: u32 = 20;
 /// How many interrupts of the root's an AP must take, one after the other.
@@ -67,7 +67,7 @@ pub(super) fn run(h: &mut Harness, child: u64) {
         return;
     };
     CHILD.store(child, Ordering::Release);
-    let reached = begin(child, &one, &zero, false).then(|| one.reached());
+    let reached = begin(child, &one, &zero, false).then(|| one.reached(false));
     let tally = tally();
     let ended = end(&[&one, &zero]);
     h.check(
@@ -78,7 +78,7 @@ pub(super) fn run(h: &mut Harness, child: u64) {
         ),
         matches!(reached, Some(Ok(_))) && ended,
     );
-    let reached = begin(child, &one, &zero, true).then(|| [one.reached(), zero.reached()]);
+    let reached = begin(child, &one, &zero, true).then(|| [one.reached(true), zero.reached(true)]);
     let tally = self::tally();
     let ended = end(&[&one, &zero]);
     h.check(
@@ -104,7 +104,7 @@ pub(super) fn run(h: &mut Harness, child: u64) {
 }
 
 /// Has AP `one` run VP 1, and AP `zero` VP 0, which sends VP 1 IPIs, or each sends the other one, in
-/// turns, if `both`. Returns whether VP 1 takes them.
+/// turns, if `both`. Returns whether the IPIs to VP 1 go on.
 fn begin(child: u64, one: &Runner, zero: &Runner, both: bool) -> bool {
     STOP.store(false, Ordering::Release);
     for returns in &RETURNS {
@@ -122,7 +122,7 @@ fn begin(child: u64, one: &Runner, zero: &Runner, both: bool) -> bool {
     } else {
         guest::target()
     };
-    resume(child, entry) == Status::SUCCESS && one.post() && zero.post() && one.go_on()
+    resume(child, entry) == Status::SUCCESS && one.post() && zero.post() && one.go_on(both)
 }
 
 /// What the VPs did since the storm began: the IPIs that VP 0 sent, VP 1's count, the IPIs that VP 1
@@ -190,28 +190,35 @@ impl Runner {
         unsafe { apic::send(self.id, irq::VECTOR as u32) }.is_ok()
     }
 
-    /// How many IPIs the AP's VP got. hv kicks the AP for each one while the VP runs, even if its
-    /// vector already waits there. The count shows that both VPs get on, and the IPIs with them,
-    /// not that hv kicks for them, which `kicks` checks: without a kick, an IPI goes in after the
-    /// VP's next exit, such as its EOI of the one before. The count stands still once either AP no
-    /// longer runs its VP.
-    fn got(&self) -> u32 {
-        let [_, counted, took, ..] = tally();
-        // VP 0 keeps its interrupts off and takes none, so this counts what VP 1 sends it: one each
-        // time that VP 1 counts, once VP 0 has sent as many.
-        if self.vp == 0 { counted } else { took }
+    /// A count that the IPIs to the AP's VP raise, where both VPs send if `both`. hv kicks the AP for
+    /// each one while the VP runs, even if its vector already waits there. The count shows that the
+    /// IPIs go on, not that hv kicks for them, which `kicks` checks: without a kick, an IPI goes in
+    /// after the VP's next exit, such as its EOI of the one before. The count stands still once
+    /// either AP no longer runs its VP.
+    fn ipis(&self, both: bool) -> u32 {
+        let [_, counted, took, _, returns] = tally();
+        match (self.vp, both) {
+            // VP 0 keeps its interrupts off and takes none, so this counts what VP 1 sends it: one
+            // each time that VP 1 counts, once VP 0 has sent as many.
+            (0, _) => counted,
+            // VP 1's own ICR writes end its runs too, after enough of them, so the returns don't count.
+            (_, true) => took,
+            // VP 1 takes VP 0's IPI, or the kick for it holds back VP 1's entry and ends the run. On
+            // a slow nested host, it's mostly the second.
+            (_, false) => took.wrapping_add(returns),
+        }
     }
 
-    /// Whether the IPIs to the AP's VP go on: [`Self::got`] grows by [`MORE`].
-    fn go_on(&self) -> bool {
-        let before = self.got();
-        time::wait_for(AWAY_US, || self.got().wrapping_sub(before) >= MORE)
+    /// Whether the IPIs to the AP's VP go on: [`Self::ipis`] grows by [`MORE`].
+    fn go_on(&self, both: bool) -> bool {
+        let before = self.ipis(both);
+        time::wait_for(AWAY_US, || self.ipis(both).wrapping_sub(before) >= MORE)
     }
 
     /// Whether the root's interrupts and its NMI reach the AP, and the IPIs go on after that: the
     /// longest that an interrupt took, in microseconds, and how many NMIs the BSP sent until the AP
     /// took one, or the step that failed. The AP takes no NMI before the BSP sends one.
-    fn reached(&self) -> Result<(u64, u32), &'static str> {
+    fn reached(&self, both: bool) -> Result<(u64, u32), &'static str> {
         let mut slowest = 0;
         for _ in 0..INTERRUPTS {
             let (before, sent) = (irq::taken(self.id), x86::rdtsc());
@@ -232,7 +239,7 @@ impl Runner {
         if !came {
             return Err("the NMI didn't come");
         }
-        if !self.go_on() {
+        if !self.go_on(both) {
             return Err("the IPIs ended");
         }
         let slowest = slowest.saturating_mul(1_000_000) / tsc_frequency().max(1);

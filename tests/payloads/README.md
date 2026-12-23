@@ -120,7 +120,7 @@ where the INIT stopped it.
 Last, VP 0 runs on a second AP and sends VP 1 IPIs without end, then the two send each other some, in
 turns. hv kicks the receiver's CPU for each, but a hundred of the root's interrupts and its NMI must
 still reach that AP, no NMI may come that the root didn't send, and its INIT must still reset it. As
-a control, both VPs get on after each AP took them.
+a control, the IPIs go on after each AP took them.
 The `dma` case runs only on a machine with QEMU's `edu` device, as in `root-dma-isolation`. It copies
 a page of the root's to another by the device's DMA, then deposits the second page and aims a DMA
 read and a DMA write at it: VT-d blocks both, and the case finds hv's report of each fault in hv's

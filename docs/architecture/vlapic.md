@@ -508,11 +508,12 @@ receivers alone leaves the sender running.
   hv owes the root an NMI, an INIT or a SIPI on that CPU, or whether a remote TLB flush marked the VP. Either ends the
   run **interrupted**. A look that came first could miss work whose closed gate the run then opens, as hv-vp's
   `signal::window` shows. The first plan matters too: a dispatch names its CPU in the VP's slot well before it plans,
-  and a kick that comes meanwhile mustn't hold back an entry whose plan has the vector anyway. Where VM exits are slow,
-  such kicks once kept a VP from nearly all of its running (#2892). A kick between the plan and the entry closes the
-  gate again. It holds the entry back, and the run ends **interrupted**, so `hvdrv` dispatches the VP again at once. hv
-  doesn't plan again there itself, since the root's interrupts would wait meanwhile. A kick's exit is one of the 64
-  exits in a row after which hv returns to the root, so no sender can keep a CPU from it.
+  and a kick that comes meanwhile mustn't hold back an entry whose plan has the vector anyway. A kick between the plan
+  and the entry closes the gate again. It holds the entry back, and the run ends **interrupted**, so `hvdrv` dispatches
+  the VP again at once. hv doesn't plan again there itself, since the root's interrupts would wait meanwhile. So where
+  VM exits are slow, as under another hypervisor, a VP that sends IPIs without end can hold back most of the other's
+  entries (#2892). A kick's exit is one of the 64 exits in a row after which hv returns to the root, so no sender can
+  keep a CPU from it.
 - **A kick for something else does no harm.** One that finds the CPU back in the root is still hv's: its mark explains
   the NMI, which never reaches the root. One that finds the CPU running another VP only has hv plan that VP's entry
   again. NMIs don't queue past one, so a kick can absorb a root NMI that arrives with it, such as the watchdog's, as the
