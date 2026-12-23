@@ -70,7 +70,7 @@ a host bridge that hv knows, an entry of hv's lock table other than the test mac
 | Item | Value |
 |---|---|
 | CPU family; hybrid P- and E-cores? | |
-| Firmware: VT-x, VT-d, Secure Boot | |
+| Firmware: VT-x, VT-d, Secure Boot, memory encryption (TME, or AMD's SME and TSME) | |
 | TXT/SMX state; `IA32_FEATURE_CONTROL` (lock bit, VMX outside SMX) | |
 | IOMMU: DRHD units and RMRRs | |
 | Host bridge: in hv's lock table? | |
@@ -196,6 +196,18 @@ logs that the alternate GPT header isn't at the end of the disk, and firmware us
       and hv protects its memory from device DMA with them before it builds anything that it relies on.
 - [ ] On an AMD machine (#2073), SVM and the IOMMU on, in place of VT-x and VT-d. The same stick runs the root under
       SVM, which hv picks by the processor's vendor, over AMD-Vi, whose IOMMUs firmware lists in the ACPI IVRS table.
+- [ ] Memory encryption off: Intel's Total Memory Encryption (TME, or TME-MK with several keys), or on an AMD machine
+      Secure Memory Encryption (SME) and its transparent form (TSME), which are settings of their own.
+      - **With TME or TSME on,** the processor makes a new key at every boot, so after a reset, hv's persistent log
+        reads as noise ([crash diagnostics](architecture/crash-diagnostics.md#the-persistent-log-region)). The next
+        boot can't replay it, and in an unattended run, a step that expects hv to stop (`"refusal"` or
+        `"panic-then-replay"`) fails even where hv stops as it should, since the runner finds the stop only there.
+        Otherwise, hv is meant to run that way, so a later session can turn the encryption back on to test it.
+      - **TME's bypass,** where the firmware has it, keeps the log readable, so it's as good as TME off.
+      - **With SME on,** hv runs no root (#2901).
+      - **To tell which it is:** Linux logs `x86/tme: enabled by BIOS` where TME is on, even where it's bypassed, and
+        its `ccp` driver logs `psp: TSME enabled`. Bit 31 of IA32_TME_ACTIVATE says whether TME is bypassed; hvloader's
+        record of each boot has that MSR ([section 5](#bootinfobin)).
 - [ ] Secure Boot off. hvloader, hv, `kernel-hv`, and `hvdrv` are unsigned for now; signing comes with a later
       todo, before any boot with Secure Boot (PLAN.md §7.3).
 - [ ] UEFI boot from USB allowed; legacy boot (CSM) isn't needed, since the image boots only through UEFI. For one
@@ -231,7 +243,8 @@ logs that the alternate GPT header isn't at the end of the disk, and firmware us
   its own parameters after it ([boot](architecture/boot.md)).
 - **After a crash:** the next boot's hv replays the end of the previous boot's log on its consoles, and `hvctl log`
   shows it from the root. That needs the region to survive the warm reset: hvloader claims it at the same address on
-  every boot, but the firmware may still reuse its pages, so the bring-up checks it ("Crash diagnostics" below).
+  every boot, but the firmware may still reuse its pages, so the bring-up checks it ("Crash diagnostics" below), and
+  memory encryption makes it unreadable ([firmware settings](#firmware-settings-with-the-owners-approval)).
 
 hvloader rejects an `hv.toml` with an unknown key or a malformed value and says which line is wrong, so a typo
 stops the boot rather than being ignored.
@@ -301,6 +314,14 @@ The refusals that real firmware may trip:
   FFFFh, which names no I/O port, and a `PM1_CNT_LEN` below 2, and names the register in the log (owner decision,
   2026-12-03, to revisit on the test machine if it trips).
 - **No x2APIC**, and an invalid BootInfo (hvloader and hv out of step).
+- **Memory encryption that takes too many address bits.** With several keys (Intel's TME-MK), the top bits of a
+  physical address choose the key, and hv maps only the memory that the others address, at key ID 0
+  ([memory](architecture/memory.md#the-roots-ept)). hv starts with TME-MK on, but it runs no root where that leaves
+  fewer than 36 bits. The Intel lines above that have TME-MK, from the 12th generation on, aren't near that, with
+  46-bit addresses. The symptom is `root EPT: none, VMX lacks AddressWidths`, then `no root to run`. On AMD's
+  processors, hv refuses to start where memory encryption takes address bits, and where the processor has more than
+  48 of them, such as the EPYC 9004 and 9005 series, which have 52. The symptom is `hv refuses to start: the frame
+  table reaches frame …, past the root NPT's …`.
 - **The processor's virtualization.** hv picks its backend by the processor's vendor: VMX on Intel's, and SVM on
   AMD's and Hygon's. Where that backend can't run, hv runs without a root, and says why: `root EPT: none, VMX lacks
   …` or `root NPT: none, SVM lacks …`, then `no root to run`, for a processor without what the backend needs, as
@@ -323,7 +344,7 @@ A refusal is a finding: record it in the table below without the machine's IDs, 
 | `hvdrv` | The module loads, and `hvctl log` shows hv's log | |
 | A child | A Linux child runs | |
 | Shutdown paths | Reboot and poweroff work | |
-| Crash diagnostics | After an induced panic and a warm reboot, the persistent log is readable | |
+| Crash diagnostics | After an induced panic and a warm reboot, with memory encryption off, the persistent log is readable | |
 
 ## Unattended runs
 
@@ -566,8 +587,8 @@ The runner, hvloader, the probe, and the report share these formats, and this se
   durations, never absolute times.
 - Every file is written as `<name>.tmp`, flushed, and then renamed, so a reset loses at most the file being
   written. Two files grow during a boot instead, and are written in place, since a boot that hangs would otherwise
-  lose them: `hv.log` and `tests/<test>.log`. A reset can cut either one short; hv's own log survives in the next
-  boot's `prevlog.bin`.
+  lose them: `hv.log` and `tests/<test>.log`. A reset can cut either one short; with memory encryption off, hv's own
+  log survives in the next boot's `prevlog.bin`.
 
 #### The plan: `HVRESULTS\plan.toml`
 
@@ -665,8 +686,9 @@ persistent log region only once BootInfo is valid, so a boot that stopped before
 there: the region still holds the log of the boot before it, marker and all, and only the boot number in the region's
 header, unchanged since the lost boot's own copy, shows that it's stale ([`prevlog.bin`](#prevlogbin)). After a
 `fresh` start, whose header hvloader clears first, such a boot leaves no copy at all. A lost boot without a marker of
-its own stopped that early, hung, or left no log that survived, as when hv ran without the region or hvloader
-couldn't keep it in place ([persistent log region](architecture/crash-diagnostics.md#the-persistent-log-region)):
+its own stopped that early, hung, or left no log that survived, as when hv ran without the region, hvloader couldn't
+keep it in place, or the machine encrypts its memory
+([persistent log region](architecture/crash-diagnostics.md#the-persistent-log-region)):
 section 11 shows a watchdog reset, or else the driver's flags (above), and without either the runner leaves the
 cause unknown.
 

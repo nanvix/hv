@@ -73,7 +73,8 @@ pub fn table(
 ) -> FrameTable {
     // The table covers the frames below MAXPHYADDR (CPUID 80000008H:EAX[7:0]) that the root's EPT
     // can reach, and no more (`root::ept_width`): the root's identity maps cover every frame that
-    // the root may reach (`hv_partition`'s `root_identity`).
+    // the root may reach (`hv_partition`'s `root_identity`). So the table ends below the addresses
+    // that TME-MK's key IDs make, at which hv's frames would pass for MMIO.
     let cpuid = validation::address_sizes();
     let address_sizes = match root::ept_width() {
         Some(width) => (cpuid & !0xff) | (cpuid & 0xff).min(width),
