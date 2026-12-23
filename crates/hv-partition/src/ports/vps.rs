@@ -113,6 +113,13 @@ pub const REFERENCE_TSC: u32 = 0x0009_0017;
 /// `RegisterName::PENDING_INTERRUPTION_ORIGIN`), hv's own, which only a stage B VP has.
 pub const PENDING_INTERRUPTION_ORIGIN: u32 = 0x8001_0002;
 
+/// The name of the first of the two registers of the events that hv holds for a stage A VP
+/// (hv-abi's `RegisterName::HELD_EVENTS0`, hv-spec's `abi::held`): those with vectors 0 to 127.
+pub const HELD_EVENTS0: u32 = 0x8001_0004;
+
+/// The second one's (hv-abi's `RegisterName::HELD_EVENTS1`): vectors 128 to 255.
+pub const HELD_EVENTS1: u32 = 0x8001_0005;
+
 /// The dwords of a stage B VP's `APIC` state (hv-abi's `InterruptControllerState`, hv-spec's
 /// `abi::apic::state::DWORDS`), which `Vps::get_apic_state` and `Vps::set_apic_state` take.
 pub const APIC_STATE_DWORDS: usize = 44;
@@ -1315,14 +1322,14 @@ pub trait Vps: Sized {
             r == keeps_tsc_page_of(self.msrs(p as nat)),
     ;
 
-    /// Whether register `name` of VP `i` of child `p`, one of v0's, of the hypercall page's, or the
-    /// PIC origin, may hold `value`.
+    /// Whether register `name` of VP `i` of child `p`, one of v0's, of the hypercall page's, or of
+    /// the held events', or the PIC origin, may hold `value`.
     fn check(&self, p: u16, i: u32, name: u32, value: u128) -> (ok: bool)
         requires
             self.wf(),
             self.vps(p as nat).contains_key(i as nat),
             Self::known(name as nat) || page_registers().contains(name as nat) || name
-                == PENDING_INTERRUPTION_ORIGIN,
+                == PENDING_INTERRUPTION_ORIGIN || held::names().contains(name as nat),
         ensures
             ok == Self::value_valid(self.vps(p as nat)[i as nat].cpuid, name as nat, value as int),
     ;

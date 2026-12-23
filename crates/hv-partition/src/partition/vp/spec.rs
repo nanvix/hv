@@ -25,7 +25,7 @@ use crate::ports::vps::{
     REFERENCE_TSC, RIP, TSC,
 };
 use hv_spec::abi::apic::folded_name;
-use hv_spec::abi::reg;
+use hv_spec::abi::{held, reg};
 
 verus! {
 
@@ -139,11 +139,13 @@ pub open spec fn names_of(names: Seq<u32>) -> Set<RegId>
 }
 
 /// Name `n` names a register of the VPs of child `p` in `s` (hv-spec's `decode::vp::vp_register`):
-/// one of v0's; for a stage B child, one that only a stage B VP has (`ports::spec::apic_name`); or
-/// one of the child's synthetic MSRs' while hv keeps their page (hv-spec's `vp::kept_register`).
+/// one of v0's; for a stage B child, one that only a stage B VP has (`ports::spec::apic_name`), and
+/// for any other partition, one of the held events' (hv-spec's `abi::held`); or one of the child's
+/// synthetic MSRs' while hv keeps their page (hv-spec's `vp::kept_register`).
 pub open spec fn named<V: Vps>(s: State, p: nat, n: nat) -> bool {
     ||| V::known(n)
     ||| apic_name(n) && s.is_child(p) && s.partitions[p].apic
+    ||| held::names().contains(n) && !(s.is_child(p) && s.partitions[p].apic)
     ||| s.is_child(p) && kept_register(s.partitions[p], n)
 }
 
@@ -524,6 +526,32 @@ pub open spec fn lists<V: Vps>(pairs: Seq<(u32, u128)>, dirty: Seq<(u32, u128)>)
     &&& forall|j: int, k: int|
         #![trigger dirty[j], dirty[k]]
         0 <= j < k < dirty.len() ==> dirty[j].0 != dirty[k].0
+}
+
+/// What `lists` says, but the input's `pairs` may name the held events' registers too (hv-spec's
+/// `abi::held`), as SetVpRegisters of a stage A VP has them: the VP's slot keeps those events, not
+/// its record.
+pub open spec fn settable<V: Vps>(pairs: Seq<(u32, u128)>, dirty: Seq<(u32, u128)>) -> bool {
+    &&& V::known(INTERRUPT_STATE as nat)
+    &&& forall|k: int|
+        0 <= k < pairs.len() ==> V::known(#[trigger] pairs[k].0 as nat)
+            || page_registers().contains(pairs[k].0 as nat) || held::names().contains(
+            pairs[k].0 as nat,
+        )
+    &&& forall|k: int|
+        #![trigger dirty[k]]
+        0 <= k < dirty.len() ==> V::known(dirty[k].0 as nat) && dirty[k].0 != TSC && dirty[k].0
+            != INTERRUPT_STATE && dirty[k].0 != name::PENDING_INTERRUPTION.0
+    &&& forall|j: int, k: int|
+        #![trigger dirty[j], dirty[k]]
+        0 <= j < k < dirty.len() ==> dirty[j].0 != dirty[k].0
+}
+
+/// The registers of `regs` that a set call writes in a VP's record: all but the TSC, which sets the
+/// child's TSC offset, the hypercall page's, which the partition keeps, and, in stage A, the held
+/// events' (hv-spec's `abi::held`), which the VP's slot keeps.
+pub open spec fn recorded(regs: Regs) -> Regs {
+    regs.remove(TSC as nat).remove_keys(page_registers()).remove_keys(held::names())
 }
 
 /// VP `i` of child `p` is still: its child is in setup, or the lock holder holds it.
