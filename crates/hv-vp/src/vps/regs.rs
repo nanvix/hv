@@ -48,10 +48,14 @@ use super::xsave::spec::{
 };
 use super::xsave::{RESET_FEATURES, reset_area};
 use crate::apic::Local;
+#[cfg(verus_keep_ghost)]
+use crate::child::proofs::lemma_kept;
 #[cfg(verus_only)]
 use crate::directory::MAX_VPS;
 use crate::directory::Records;
 use crate::exits::{OWNED_CR0, OWNED_CR4};
+#[cfg(verus_only)]
+use crate::inputs::lemma_kept_idle;
 use crate::record::{CPUID_ENTRIES, CpuidTable, Record, XsaveArea};
 use crate::tags::child_vp_tag;
 #[cfg(verus_only)]
@@ -1068,6 +1072,7 @@ pub fn set<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     let ghost mid = *rec;
     rec.last_cpu = None;
     proof {
+        lemma_kept_idle(before, mid, M::caps());
         lemma_set(before, mid, *rec, features, vp.regs, n as nat, value as int);
         lemma_agrees(Vp { regs: set_regs(vp, n as nat, value as int), ..vp }, features, *rec);
         if table_ok(vp.cpuid, before) {
@@ -1108,6 +1113,7 @@ pub fn activate<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     rec.block.set_activity(Activity::Active);
     rec.last_cpu = None;
     proof {
+        lemma_kept(old(rec).block, rec.block, M::caps());
         lemma_agrees(Vp { activity: hv_spec::state::Activity::Active, ..vp }, features, *rec);
         lemma_activated(*old(rec), *rec, features, vp.regs);
         if table_ok(vp.cpuid, *old(rec)) {

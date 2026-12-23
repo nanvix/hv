@@ -106,6 +106,10 @@ extern "C" fn handle(frame: &mut Frame) -> u64 {
             irq::handle();
             return 0;
         }
+        irq::LEVEL => {
+            irq::handle_level();
+            return 0;
+        }
         irq::SPURIOUS => return 0,
         _ => {}
     }

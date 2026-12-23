@@ -1744,7 +1744,8 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
 - **Depends on:** `hv-early`, `acpi-parse`, `frame-ownership`
 - **Work:**
   - An x2APIC/xAPIC driver.
-  - TSC calibration from CPUID 0x15/0x16, falling back to the HPET or PM timer.
+  - TSC calibration from CPUID 0x15, else against the PM timer or the HPET, with CPUID 0x16's base frequency as the
+    last resort.
   - AP startup via INIT-SIPI-SIPI with a real-mode trampoline, and per-CPU initialization with machine checks
     enabled; SMT siblings then park in hv for good (§4.2). The SMT opt-in comes with `perf-hardening` (§4.4).
   - A verified ticket spinlock and generation-numbered per-CPU mailboxes with acks and retries (VerusSync).

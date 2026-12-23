@@ -39,7 +39,7 @@ com2 = [
     "hv-test: child-events: /dev/hv is there",
     "hv-test: child-events: started stage-a",
     "hv-test: child-events: started stage-b",
-    "hv-test: child-events: stage-a ran in stage A, and took each of its 3 NMIs once",
-    "hv-test: child-events: stage-b ran in stage B, and took each of its 3 NMIs once",
+    "hv-test: child-events: stage-a ran in stage A, took each of its 5 NMIs once, and passed its EOI checks",
+    "hv-test: child-events: stage-b ran in stage B, took each of its 5 NMIs once, and passed its EOI checks",
     "hv-test: child-events: passed",
 ]
