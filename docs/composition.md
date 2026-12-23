@@ -431,8 +431,8 @@ that stays unproven; see each path's "Nothing checks".
   (`child::Exited::served`), and the VP's slot keeps its pending events, so the record holds the VP as those steps
   leave it (`switch::served::lemma_served_a`, `lemma_served_b`, `switch::own::lemma_answered_a`, `lemma_answered_b`),
   given that its registers are the ones that the step gives, which hv-spec defines for the fast calls, CPUID, the own
-  steps' MSRs and a child's simplest exits, and leaves opaque for the rest (`exit::handled_effect`, #2232). hv-vp
-  answers CPUID in verified code (`child::cpuid_exit`), from the VP's table and registers as hv-spec's
+  steps' MSRs and a child's exits but its CR accesses, and leaves opaque for the rest (`exit::handled_effect`,
+  #2232). hv-vp answers CPUID in verified code (`child::cpuid_exit`), from the VP's table and registers as hv-spec's
   `exit::cpuid_result` gives them, but neither that answer nor the MSRs' handling is yet tied to `cpuid_return` and
   the MSRs' functions (#2774). After a flush, it's also given that the wait ends at `flushed`, which hv states only
   as the reads that ended it (below), and, for a stage B VP, that its APIC side and run page hold the events that the
