@@ -408,12 +408,13 @@ since the CPU lacks BpSpecReduce or the control didn't read back set, hv also wa
 IBPB's own write, and model 11 credits neither that IBPB's clear of the return address predictor nor the RSB fill
 with dropping it. Where BpSpecReduce reads back set, there's no such window.
 
-Where a CPU doesn't say, hv's isolation against these side channels assumes current microcode. Tables of the microcode
-revisions with AMD's fixes, which would tell where the microcode fixes TSA on family 19h and Zenbleed on Zen 2, are
-open. TSA's VERW doesn't wait for the CPUID bit that says VERW clears what TSA reads: family 19h never sets it, even
-with the fix, and a VERW without the fix is harmless. Family 19h never sets the bit for TSA's third variant either,
-which doesn't affect it, so there the other two variants' bits decide. A family that AMD's bulletins don't list gets an
-entry when AMD says it's affected.
+Where a CPU doesn't say, hv's isolation against these side channels assumes current microcode, as it does against those
+that hv doesn't check for, such as Gather Data Sampling ([threat model](../threat-model.md#assumptions)). Tables of the
+microcode revisions with AMD's fixes, which would tell where the microcode fixes TSA on family 19h and Zenbleed on Zen
+2, are open. TSA's VERW doesn't wait for the CPUID bit that says VERW clears what TSA reads: family 19h never sets it,
+even with the fix, and a VERW without the fix is harmless. Family 19h never sets the bit for TSA's third variant
+either, which doesn't affect it, so there the other two variants' bits decide. A family that AMD's bulletins don't list
+gets an entry when AMD says it's affected.
 
 hv runs with one `IA32_SPEC_CTRL` value on every CPU, which its NMI handler restores wherever the NMI lands, so a
 control goes in it only where every CPU has it. hv leaves the register alone only where no CPU has it: a CPU that lacks it,
