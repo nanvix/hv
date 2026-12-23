@@ -6,7 +6,7 @@
 
 use vstd::prelude::*;
 
-use hv_spec::state::Event;
+use hv_spec::state::{Event, IrqSource};
 use hv_virt::event::spec::{highest, stands_for};
 
 use super::protocol::{Words, grown, within};
@@ -114,12 +114,54 @@ pub open spec fn kept(events: Set<Event>, i: int, bits: u64) -> Set<Event> {
     events.filter(|f: Event| !cleared(i, bits, f.vector))
 }
 
+/// The words `w` once a write sets the bits of `bits` in word `i`, the place of event `e`, which
+/// joins the events.
+pub open spec fn with_set(w: Words, i: int, bits: u64, e: Event) -> Words {
+    Words { words: w.words.update(i, w.words[i] | bits), events: w.events.insert(e), ..w }
+}
+
+/// The words `w` once a write clears the bits of `bits` in word `i`: every event whose place it
+/// clears leaves.
+pub open spec fn with_cleared(w: Words, i: int, bits: u64) -> Words {
+    Words {
+        words: w.words.update(i, w.words[i] & !bits),
+        clears: w.clears + 1,
+        events: kept(w.events, i, bits),
+    }
+}
+
+/// Word `i` may hold `v`: the NMI's word 0 or 1, and the first of the external interrupts' nothing
+/// at vector 2, which is the NMI's.
+pub open spec fn storable(i: int, v: u64) -> bool {
+    &&& i == NMI ==> v <= 1
+    &&& i == 1 ==> v & 4 == 0
+}
+
+/// The VMM's events whose places are the bits of `v` in word `i`.
+pub open spec fn stored(i: int, v: u64) -> Set<Event> {
+    Set::<nat>::range(0, 256).filter(|n: nat| place(n).0 == i && place(n).1 & v != 0).map_by(
+        |n: nat| Event { source: IrqSource::Vmm, vector: n },
+        |e: Event| e.vector,
+    )
+}
+
+/// The words `w` once a write makes word `i` hold `v`: the events with places in the word leave,
+/// and the VMM's with the places that `v` has join (`stored`).
+pub open spec fn with_stored(w: Words, i: int, v: u64) -> Words {
+    Words {
+        words: w.words.update(i, v),
+        clears: w.clears + 1,
+        events: w.events.filter(|f: Event| place(f.vector).0 != i).union(stored(i, v)),
+    }
+}
+
 /// The words of `w` stand for its events, as hv-virt's `stands_for` says, and its NMI word is 0 or
-/// 1.
+/// 1. The events are the VMM's, as in v0 a stage A child's events come from its VMM alone.
 pub open spec fn standing(w: Words) -> bool {
     &&& w.words.len() == WORDS
     &&& w.words[NMI as int] <= 1
     &&& stands_for(w.events, w.words[NMI as int] != 0, vectors(w.words))
+    &&& forall|f: Event| #[trigger] w.events.contains(f) ==> f.source is Vmm
 }
 
 /// What hv plans an entry from, as #1078's `lemma_plan_injects_first` takes it: `nmi` and the

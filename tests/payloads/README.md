@@ -14,7 +14,9 @@ bits 31:0, which AMD's processors take, and that hv runs again, as SetVpRegister
 The payload is a static executable for `x86_64-unknown-none`, linked at a fixed virtual address in
 the top 2 GiB (`payloads.ld`), that runs from any 2 MiB-aligned physical address; `cargo xtask
 build` builds it. QEMU's `-kernel` boots it natively through its Xen PVH note, and hv's root loader
-boots its flat image, a bzImage, through the Linux boot protocol.
+boots its flat image, a bzImage, through the Linux boot protocol. A loader may put that image off
+the alignment that it asks for, as OpenVMM does, at 1 MiB: the image then moves itself up to the next
+2 MiB-aligned address.
 
 The `smp` case starts every AP that the MADT lists with INIT-SIPI-SIPI, one at a time, through a
 trampoline in the highest free page of RAM below the EBDA, and each AP runs every CPU's cases. The
@@ -77,6 +79,15 @@ The `tsc_offset` case gives a child a TSC_OFFSET far from 0 both ways modulo 2^6
 its VP's RDTSC returns the host's TSC plus that offset, modulo 2^64, between the root's reads of
 the TSC around the dispatch that ran it; a window too wide to tell the offset from 0 fails the
 check, and the case prints no counter values.
+The `held` case checks how hv treats a stage A VP's CR8 for the interrupts that it holds. The BSP
+plays the VMM, and the VP moves CR8 in 64-bit mode. An interrupt that the BSP puts in the run page
+while the VP has interrupts off stays in hv while CR8 is above its class or at it, though
+interrupts are on, and goes in once the VP's own MOV takes CR8 below it. The BSP then runs the
+sequence in which a VMM could take the interrupt for delivered too early: an exit with interrupts
+on and CR8 at the class, and then an `STI; HLT` with CR8 below it, after which the VP's next
+dispatch must inject it. Last, at CR8 15, an NMI, the VMM's interrupt window, and the pending
+interruption go ahead of the interrupt that hv holds back, and it goes in once the BSP lowers CR8
+with SetVpRegisters.
 The `stage_b` case runs a stage B child, whose VPs' APICs hv keeps, and skips, saying so, where
 hv's discovery leaf 4000_0002h doesn't report stage B. Its two VPs run code that the case
 assembles and copies into the child: VP 0 in 64-bit mode, and VP 1 in real mode from the SIPI
@@ -88,8 +99,16 @@ TSC, and that the timer's vector arrives once it passed, and not before; that Ge
 `APIC` state as VP 1 set it, and that SetVpState takes it with a vector added to the IRR, which
 VP 1 then takes; and that AssertInterrupt and AssertVirtualInterrupt reach a halted VP. Last, an
 AP that listens runs VP 1 while it counts: VP 0's fixed IPI, AssertInterrupt,
-AssertVirtualInterrupt, and a TSC offset that SetVpRegisters sets must each end that run, as hv's
-kicks do, within 10 s, which only a failed check waits out.
+AssertVirtualInterrupt, a TSC offset that SetVpRegisters sets, and VP 0's remote TLB flush, which
+hv serves, must each end that run, as hv's kicks do, within 10 s, which only a failed check waits
+out. As a control, VP 1 must first count on for 10 ms in one run, which shows that the run doesn't
+end by itself. hv returns from the flush only once the run ended, so without the kick, it waits
+until VP 1 gives up, after 2^37 TSC cycles, unless hv's watchdog stops hv first, as under VT-x on
+WHPX. Then VP 0 restarts VP 1 there, as a guest restarts a CPU that isn't parked: it sends an INIT
+while VP 1 counts, another once VP 1 halted, two in a row while it counts, and one more once an INIT
+had it wait for a SIPI. An INIT that finds VP 1 counting must end that run, after the same control.
+Each time, VP 1's next dispatch leaves INIT's values in its registers and its `APIC` state, and
+returns HALTED, and VP 0's SIPI then starts VP 1 on the AP, at the page that it names.
 The `dma` case runs only on a machine with QEMU's `edu` device, as in `root-dma-isolation`. It copies
 a page of the root's to another by the device's DMA, then deposits the second page and aims a DMA
 read and a DMA write at it: VT-d blocks both, and the case finds hv's report of each fault in hv's
@@ -101,7 +120,7 @@ log. Once withdrawn, the page takes the device's DMA again.
 |---|---|
 | `env=native` or `env=hv` | Where the payload runs, which sets what each check expects (default `native`) |
 | `console=ttyS<n>` | The console, COM1 to COM4 as Linux numbers them, optionally followed by `,` and the UART settings (default `ttyS1`, COM2: under hv, COM1 is hv's) |
-| `chain` | Booted through PVH, boot the PVH loader's first module, the payload's own flat image, through the Linux boot protocol at 16 MiB, as hv's root loader would, instead of running the cases. The payload that boots runs them |
+| `chain` | Booted through PVH, boot the PVH loader's first module, the payload's own flat image, through the Linux boot protocol, as hv's root loader would, but a page below 18 MiB, off its alignment, instead of running the cases. The payload that boots moves itself up, and runs them |
 | `nested` | With `env=hv`: hv runs under another hypervisor, as in QEMU, where it hides MONITOR and MWAIT from the root |
 | `partitions=<n>` | With `env=hv`: the partition cap, the root's included, that hv.toml gives hv, which hv's limits leaf reports (default 256, hv.toml's) |
 

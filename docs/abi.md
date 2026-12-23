@@ -252,7 +252,11 @@ memory doesn't map, or doesn't let it read, ends the walk with `GPA_UNMAPPED` or
 non-canonical address, or a page beyond 52 bits, isn't present. The walk only reads: v0 doesn't take the TLFS flag
 that sets the accessed and dirty bits, which fails with `INVALID_PARAMETER`. `AssertInterrupt` makes an NMI or a
 fixed interrupt pending for a VP in any state; pending events are a set, and hv injects one per entry, NMIs first,
-then the highest vector, once the VP can take it, opening the interrupt or NMI window when it can't yet.
+then the highest vector, once the VP can take it, opening the interrupt or NMI window when it can't yet. In a stage A
+partition, a fixed interrupt also waits while CR8 is at or above its class, its vector's high 4 bits, as at the
+processor's APIC, and hv injects it once CR8 is below its class. That goes for the run page's injection too, which
+hv takes as `AssertInterrupt` would, so a VMM may have to deliver its PIC's interrupt another way
+([the run page](#the-run-page)). CR8 holds back neither an NMI nor the pending interruption.
 
 **Policy.** CPUID is set per VP, because leaves 1, 0Bh, and 1Fh carry the VP's APIC ID. `GetSupportedCpuid`
 answers what hv can virtualize for a child: the CPU's features among those that hv offers a child, an allowlist
@@ -440,12 +444,28 @@ call that takes it starts, and checks its own copy; it writes its outputs when t
 | 264 | `immediate_exit` | VMM, at any time | hvdrv | Nonzero: hvdrv returns `-EINTR` instead of dispatching; hv never reads it |
 | 265 | Interrupt window | VMM | hv | 0 or 1. 1: exit with `X64_INTERRUPTION_DELIVERABLE` once the VP can take an external interrupt of the class at 267 |
 | 266 | NMI window | VMM | hv | The same for an NMI |
-| 267 | Interrupt priority | VMM | hv | The waiting interrupt's class, its vector's high 4 bits (TLFS `InterruptPriority`): the window opens once RFLAGS.IF is set, no shadow or pending event blocks it, and CR8 is below the class; 0 skips the CR8 check. [Stage B](#stage-b-hvs-apic-for-children) takes only 0 |
+| 267 | Interrupt priority | VMM | hv | The waiting interrupt's class, its vector's high 4 bits (TLFS `InterruptPriority`): the window opens once RFLAGS.IF is set, no shadow or pending event blocks it, and CR8 is below the class; 0 skips the CR8 check. An interrupt that hv holds back for CR8 doesn't block it. [Stage B](#stage-b-hvs-apic-for-children) takes only 0 |
 | 268 | Reserved (4 bytes) | | | Zero; hv doesn't read it |
 | 272 | Deadline (8 bytes) | hv | hvdrv | [Stage B](#stage-b-hvs-apic-for-children): the vLAPIC's armed TSC deadline, in the root's TSC, which hv doesn't offset: the root's TSC at the return plus the guest's TSC cycles left until the deadline, saturating at FFFF_FFFF_FFFF_FFFFh, or 1 for a deadline that has passed; 0 when the timer isn't armed. Written whenever a `DispatchVp` succeeds, and left as it was when one fails; zero in stage A |
-| 280 | Armed (8 bytes) | hvdrv | hv | Stage B: the root's TSC value at which `hvdrv`'s timer for the VP is armed, or 0 for none; all ones for a saturated deadline, for which `hvdrv` arms no timer: that deadline isn't below it, so the check doesn't loop; 0 for a deadline that has passed (1), for which `hvdrv` arms no timer either: hv's next `DispatchVp` expires the timer before it would enter the VP, and returns first if the guest sets a deadline again, so a timer that fired at once would only cost an entry and an exit. hv reads it once per `DispatchVp` |
+| 280 | Armed (8 bytes) | hvdrv | hv | Stage B: the root's TSC value at which `hvdrv`'s timer for the VP is armed, or 0 for none; all ones for a saturated deadline, for which `hvdrv` arms no timer: that deadline isn't below it, so the check doesn't loop; 0 for a deadline that has passed, as hv reported it (1) or since, for which `hvdrv` arms no timer either: hv's next `DispatchVp` expires the timer before it would enter the VP, and returns first if the guest sets a deadline again, so a timer that fired at once would only cost an entry and an exit. hv reads it once per `DispatchVp` |
 | 288 | Wake set (32 bytes) | hv | hvdrv | Stage B: bit i % 8 of byte i / 8 set when VP i of the partition got an event while halted or waiting for a SIPI, and clear for an index without a VP. Written whenever `DispatchVp` succeeds; zero except on `interrupted` or a superseding `UNRECOVERABLE_EXCEPTION` exit. A failed dispatch leaves it untouched and `hvdrv` ignores it |
 | 320 | Reserved | | | Zero; hv doesn't read it |
+
+**The PIC's interrupt in stage A.** The TPR doesn't hold back an interrupt from the PIC (ExtINT), but hv can't tell
+one in the injection from a fixed interrupt, and holds either back while CR8 is at or above its class. So a stage A
+VMM sets a PIC's interrupt that CR8 would hold back as the VP's pending interruption instead, with `SetVpRegisters`,
+as an external interrupt (type 0). The VP's next entry delivers it before any other event, whatever CR8 holds. If an
+exception that hv raises or reflects goes first after all, as when an exit cuts the delivery short, hv holds the
+interrupt from then on as it holds a fixed one, for CR8 too. The VMM first checks that:
+- RFLAGS.IF is set and the interrupt state has no shadow. `DispatchVp` takes the pending interruption without them,
+  but hv then holds it back until the VP can take it, and every other event behind it, NMIs included;
+- no interruption is pending, since the write replaces it;
+- pending event 0 isn't pending, since `DispatchVp` fails with `INVALID_REGISTER_VALUE` if both are;
+- the pending debug exceptions hold no single step, and no breakpoint that DR7 enables, since that entry would lose
+  them.
+
+An `X64_INTERRUPTION_DELIVERABLE` exit for the interrupt window, which the VMM asks for with priority 0 for its PIC,
+says that all of these hold, until the VMM changes the VP's state.
 
 **Page 1, registers:** the TLFS `HV_X64_REGISTER_PAGE` layout (version 1, valid from `CreateVp` on). hv rewrites it
 at every exit and whenever a call changes the VP's state. The VMM may change the general registers, RIP, RFLAGS,
@@ -473,7 +493,7 @@ CS, RIP, and RFLAGS. hv fills the fields listed and zeroes the rest.
 | `GPA_INTERCEPT` | `8000_0001h` | Access that the page's rights deny | As `UNMAPPED_GPA` | The same |
 | `MSR_INTERCEPT` | `8001_0001h` | `RDMSR` or `WRMSR` outside the MSR policy | MSR, RDX, RAX | RAX and RDX for `RDMSR`; RIP |
 | `HYPERCALL_INTERCEPT` | `8000_0050h` | A child's `VMCALL` | RAX, RBX, RCX, RDX, R8, RSI, RDI, XMM0 to XMM5 | The result; RIP |
-| `X64_HALT` | `8001_0007h` | `HLT`, which hv has completed (stage A; in stage B, `DispatchVp` returns `halted` instead) | Header only | Nothing |
+| `X64_HALT` | `8001_0007h` | `HLT`, which hv has completed (stage A; in stage B, `DispatchVp` returns `halted` instead) | Header only | Nothing. hv may still hold an event that the VP can take, as after `STI; HLT`, where the STI's shadow held it back until the `HLT`: the VMM then dispatches the VP again instead of halting it, and hv injects the event |
 | `X64_INTERRUPTION_DELIVERABLE` | `8001_0008h` | A requested window opened | Interrupt or NMI | Inject |
 | `X64_APIC_EOI` | `8001_0004h` | [Stage B](#stage-b-hvs-apic-for-children): the EOI of a level-triggered vector, which hv has completed | The TLFS `HV_X64_APIC_EOI_MESSAGE`: the VP index and the vector, without an intercept header | Nothing; the VMM's IOAPIC takes the EOI |
 | `UNRECOVERABLE_EXCEPTION` | `8000_0021h` | Triple fault: the VP is shut down | Header only | Reset or stop the VM |
@@ -526,12 +546,11 @@ no kick call.
 
 ## Stage B: hv's APIC for children
 
-> **Status: ratified by the owner on 2026-12-21, as this section states it, but for the four decisions on stage B's
-> ABI that [#2099](https://github.com/nanvix/hv/issues/2099) lists (items 1 to 4) and the xAPIC page
-> ([#2066](https://github.com/nanvix/hv/issues/2066)), which stay provisional; hv-abi defines its encodings, and hv
-> runs stage B partitions, as leaf `4000_0002h` reports. ABI: v0, additive.** In a partition that its VMM creates in
-> stage B, hv's verified vLAPIC keeps every VP's APIC ([vLAPIC](architecture/vlapic.md)). A VMM that never asks for
-> stage B sees v0 unchanged.
+> **Status: ratified by the owner on 2026-12-21 and 2026-12-22, as this section states it
+> ([#2099](https://github.com/nanvix/hv/issues/2099)); hv-abi defines its encodings, and hv runs stage B partitions,
+> as leaf `4000_0002h` reports. ABI: v0, additive.** In a partition that its VMM creates in stage B, hv's verified
+> vLAPIC keeps every VP's APIC ([vLAPIC](architecture/vlapic.md)). A VMM that never asks for stage B sees v0
+> unchanged.
 
 - **Discovery and creation.** Leaf `4000_0002h`'s EAX bit 0 is set when hv runs stage B partitions. Then
   `CreatePartition`'s flag bit 0 creates one, which stays in stage B for its lifetime. An hv without stage B fails
@@ -541,7 +560,7 @@ no kick call.
   x2APIC registers (800h to BFFh, the range that hv-hwspec's model gives them) go to the VP's vLAPIC, and never exit
   to the VMM. They aren't handleable MSRs, so no MSR policy names them. A MOV to or from CR8 sets or reads the
   vLAPIC's task-priority class.
-- **The xAPIC page** (provisional, added with [#2066](https://github.com/nanvix/hv/issues/2066)). While a VP's vLAPIC
+- **The xAPIC page** (added with [#2066](https://github.com/nanvix/hv/issues/2066)). While a VP's vLAPIC
   is in xAPIC mode, hv completes its 4-byte MOVs to and from the page that IA32_APIC_BASE gives, at offsets that are
   multiples of 16 other than 0, where the partition's mapping doesn't allow the access and hv can fetch and decode the
   MOV. They don't exit to the VMM, but for the EOI of a level-triggered vector, which hv completes and reports as
@@ -890,9 +909,9 @@ firmware's memory map at ExitBootServices; the firmware tables (ACPI, SMBIOS); t
 hvloader reserved for hv, hv's deposit-pool limit, the most partitions that hv hosts, the root's included (from 1 to
 16,384; 256 unless `hv.toml` sets it), and the persistent log region; the address space and stack at hv's entry; the
 root's payloads (kernel, initramfs, command line); development-only settings that weaken hv's protections, all
-clear by default (`unsafe_vtd_without_catch_all` and `unsafe_unlocked_platform` in `hv.toml`); and settings that choose
-how hv runs, all clear by default too: whether every hardware thread runs a root vCPU (`smt` in `hv.toml`). hv rejects
-a record whose magic or version it doesn't know.
+clear by default (`unsafe_vtd_without_catch_all`, `unsafe_unlocked_platform`, and `unsafe_missing_microcode` in
+`hv.toml`); and settings that choose how hv runs, all clear by default too: whether every hardware thread runs a root
+vCPU (`smt` in `hv.toml`). hv rejects a record whose magic or version it doesn't know.
 
 The persistent log region is 17 pages of RAM that keep hv's log across a warm reset
 ([crash diagnostics](architecture/crash-diagnostics.md)), or an empty range (size 0) when hvloader couldn't claim

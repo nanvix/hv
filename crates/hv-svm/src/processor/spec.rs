@@ -56,7 +56,8 @@ pub open spec fn same_runner<H>(r0: Runner<H>, r: Runner<H>) -> bool {
 
 /// What `Processor::enter` promises of the runner `r0` and the block `b0` that it entered, which
 /// it left as `r` and `b`, with exit `info` (`enter::Runner::run`), but the tags, which `enter`
-/// itself adds the block's nested root to.
+/// itself adds the block's nested root to. `b` keeps hv-spec's report of the exit, which an exit
+/// that the run routed takes from EXITINTINFO (`block::exit::spec::report`).
 pub open spec fn ran_on<H>(
     r0: Runner<H>,
     r: Runner<H>,
@@ -87,6 +88,7 @@ pub open spec fn ran_on<H>(
     &&& forall|c: Caps| #[trigger] b.filter_ok(c) == b0.filter_ok(c)
     &&& info.wf()
     &&& info.reportable()
+    &&& info.reports(b.exit_report())
     &&& b0.guest().allows_exit(info.exit)
     &&& b.guest().cr_exit_ok(info.exit)
 }

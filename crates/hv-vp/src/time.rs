@@ -4,8 +4,9 @@
 //! Reference time's arithmetic, for the enlightenments' fast path 4 (docs/abi.md, "Enlightenment
 //! fast paths"): the reference TSC page's scale for the TSC's frequency, and reference time at a
 //! TSC, as hv-spec's `exit::time` defines them and OpenVMM's emulator computes them, in 128 bits
-//! where a product needs them, so that the fast path and the forwarded one agree to the unit; and
-//! the page's sequence numbers.
+//! where a product needs them, so that the fast path and the forwarded one agree to the unit; the
+//! page's sequence numbers; and the way back, from a scaled clock's time to the TSC, for a timer
+//! that counts on one.
 
 use vstd::prelude::*;
 
@@ -47,6 +48,31 @@ pub fn scaled(tsc: u64, scale: u64) -> (t: u64)
         proofs::lemma_product(tsc, scale);
     }
     (tsc as u128 * scale as u128 / TWO_64) as u64
+}
+
+/// The first TSC value at which the clock of scale `scale` (`scaled`) has reached `time`, or `None`
+/// if it doesn't reach it at any 64-bit value.
+#[allow(clippy::manual_div_ceil, reason = "Verus has no specification for u128::div_ceil")]
+pub fn reached_at(time: u128, scale: u64) -> (r: Option<u64>)
+    ensures
+        r matches Some(first) ==> forall|tsc: u64|
+            first <= tsc <==> time as nat <= #[trigger] spec_scaled(tsc as nat, scale as nat),
+        r is None ==> forall|tsc: u64| #[trigger]
+            spec_scaled(tsc as nat, scale as nat) < time as nat,
+{
+    if time == 0 {
+        return Some(0);
+    }
+    if time >= scale as u128 {
+        proof {
+            proofs::lemma_never_reached(time, scale);
+        }
+        return None;
+    }
+    proof {
+        proofs::lemma_reached_at(time, scale);
+    }
+    Some(((time * TWO_64 + (scale as u128 - 1)) / scale as u128) as u64)
 }
 
 /// The reference TSC page's sequence number after `sequence`: the next one, skipping the invalid

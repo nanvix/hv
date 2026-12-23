@@ -34,6 +34,8 @@ use hv_virt::block::ControlBlock;
 #[cfg(verus_only)]
 use hv_virt::caps::Caps;
 use hv_virt::event::{Injection, cut_len};
+#[cfg(verus_only)]
+use hv_virt::exit::proofs::lemma_report;
 use hv_virt::exit::{Exit, ExitInfo};
 #[cfg(verus_only)]
 use hv_virt::guest::spec::{Guest, ran};
@@ -130,12 +132,14 @@ enum Next {
 /// What `Runner::route_exit` leaves of block `b` with route `r`, from the run's start `b0`: every
 /// route but `PutBack` leaves the view as runs from `b0` could (hv-virt's `ran`), but for the plan's
 /// next injection, and a report is of a well-formed exit that `b0` allows, which hv-spec's exit
-/// report can give (`ExitInfo::reportable`), as `exit::spec::routed` says of the exit's own view.
+/// report can give (`ExitInfo::reportable`) and `b` keeps (`ControlBlock::exit_report`), as
+/// `exit::spec::routed` says of the exit's own view.
 spec fn routed_from(b0: Block, b: Block, r: Route) -> bool {
     &&& !(r is PutBack) ==> ran(b0.guest(), Guest { injection: None, ..b.guest() })
     &&& r matches Route::Report(info) ==> {
         &&& info.wf()
         &&& info.reportable()
+        &&& info.reports(b.exit_report())
         &&& b0.guest().allows_exit(info.exit)
         &&& b.guest().cr_exit_ok(info.exit)
         &&& b.guest().injection is None
@@ -229,6 +233,11 @@ impl<H: Port + Reentry> Runner<H> {
             block.unblock_nmis();
         }
         block.set_launched();
+        let info = ExitInfo { exit, insn_len: cut_len(i), interrupted: i, reason: code as u32 };
+        proof {
+            lemma_report(info);
+        }
+        block.set_exit_report(Ghost(info.report()));
         // The block was valid, and the step and the plan change nothing that VMRUN's checks read
         // but the injection, which an EVENTINJ of 0 leaves out of them.
         if !self.passes(block) {
@@ -238,7 +247,7 @@ impl<H: Port + Reentry> Runner<H> {
             super::proofs::lemma_valid_controls(self, *block);
             super::proofs::lemma_valid_controls(&r0, b0);
         }
-        ExitInfo { exit, insn_len: cut_len(i), interrupted: i, reason: code as u32 }
+        info
     }
 
     /// Ends the run with the gate's hold before anything ran (`Exit::Gated`): puts back the block
@@ -265,6 +274,11 @@ impl<H: Port + Reentry> Runner<H> {
             crate::block::run::proofs::lemma_alike(*block, b0);
         }
         let i = block.take_injection();
+        let info = ExitInfo { exit: Exit::Gated, insn_len: cut_len(i), interrupted: i, reason: 0 };
+        proof {
+            lemma_report(info);
+        }
+        block.set_exit_report(Ghost(info.report()));
         // The block was valid, and the injection is the only change.
         if !self.passes(block) {
             stall();
@@ -275,7 +289,7 @@ impl<H: Port + Reentry> Runner<H> {
             let d = b0.guest().reg(Reg::DebugCtl);
             assert(d & !d == 0) by (bit_vector);
         }
-        ExitInfo { exit: Exit::Gated, insn_len: cut_len(i), interrupted: i, reason: 0 }
+        info
     }
 
     /// Puts back the block as snapshot `s` holds it, `taken`, from before its last VMRUN, which
@@ -578,18 +592,23 @@ impl<H: Port + Reentry> Runner<H> {
         let payload = debug_conditions(block.reg(Reg::Dr6));
         let ghost g = block.guest();
         block.set_launched();
+        let info = ExitInfo {
+            exit: Exit::Exception { vector: 1, error_code: None, payload, software: false },
+            insn_len: 0,
+            interrupted: None,
+            reason: (VMEXIT_EXCP0 + 1) as u32,
+        };
+        proof {
+            lemma_report(info);
+        }
+        block.set_exit_report(Ghost(info.report()));
         proof {
             assert(Guest { injection: None, ..g } == g);
             assert(2u32 == 1u32 << 1u8) by (bit_vector);
             super::proofs::lemma_valid_controls(self, *block);
             super::proofs::lemma_valid_controls(&r0, b0);
         }
-        ExitInfo {
-            exit: Exit::Exception { vector: 1, error_code: None, payload, software: false },
-            insn_len: 0,
-            interrupted: None,
-            reason: (VMEXIT_EXCP0 + 1) as u32,
-        }
+        info
     }
 
     /// Enters the guest once (`Runner::enter_once`), with step `armed`, and with the processor's
@@ -701,16 +720,21 @@ impl<H: Port + Reentry> Runner<H> {
                 match block.window_at_entry() {
                     Window::Open => {
                         block.set_launched();
-                        proof {
-                            super::proofs::lemma_valid_controls(self, *block);
-                            super::proofs::lemma_valid_controls(&r0, b0);
-                        }
-                        return ExitInfo {
+                        let info = ExitInfo {
                             exit: Exit::NmiWindow,
                             insn_len: 0,
                             interrupted: None,
                             reason: 0,
                         };
+                        proof {
+                            lemma_report(info);
+                        }
+                        block.set_exit_report(Ghost(info.report()));
+                        proof {
+                            super::proofs::lemma_valid_controls(self, *block);
+                            super::proofs::lemma_valid_controls(&r0, b0);
+                        }
+                        return info;
                     },
                     Window::Shadow => {
                         let ghost h = block.guest();

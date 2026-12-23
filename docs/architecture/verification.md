@@ -72,9 +72,9 @@ flowchart LR
   it, and the IOTLBs drain before the call returns. Deleting a partition drops its translations on every CPU, so a
   tag is reused only after every CPU has dropped its entries.
 - **Interrupts.** Pending events carry their source, and routes deliver a device's interrupts only to its own
-  partition's VPs. hv injects an event only once the VP can take it. An event that hv took for an entry, and that an
-  exit's handling displaces before the VP ran any of its handler, pends again at that VP, from a source that the VP
-  may have, in a step of its own before the exit's.
+  partition's VPs. hv injects an event only once the VP can take it, and a stage A child's fixed interrupt only above
+  the VP's CR8. An event that hv took for an entry, and that an exit's handling displaces before the VP ran any of its
+  handler, pends again at that VP, from a source that the VP may have, in a step of its own before the exit's.
 - **Hypercalls.** Only the root's kernel calls hv: VMCALL from the root's user mode gets #UD, and a child's VMCALL
   goes to its VMM. While hv keeps the child's hypercall page, though, hv raises #UD itself for a call that the TLFS
   refuses, and handles itself one that the child's hypercall policy names, a policy that stays empty while hv has no
@@ -127,7 +127,7 @@ its shootdown has finished. [Composition](../composition.md) says how hv's execu
 | T1 | Child memory isolation: no frame is reachable by two children. Child-to-child sharing is excluded, now and later | Frame ownership, the EPT manager, the GPA map and unmap calls |
 | T2 | hv integrity: no EPT or IOMMU mapping ever reaches an hv-owned frame | Frame ownership, the EPT manager, the VT-d driver, deposits, root construction |
 | T3 | Root confinement: the root reaches only root-owned or shared frames, permitted MMIO, and the root-accessible firmware regions (ACPI, RMRR), never `Hv` or `HvPool` frames, and its intercepts keep it from reaching past its EPT and domains through the processor and the platform | Identity EPT and VT-d domain construction, the frame table's `Reserved` frames, the intercept policy, which the model's platform requires to confine the root |
-| T4 | Unmap/TLB safety: after an unmap returns, no CPU or IOTLB can use a stale translation, and EPT and VPID tags are reused only after every CPU has invalidated them | EPT generations, the TLB shootdown protocol for unmaps and deposits (kicks only bound its waits), IOTLB invalidation, EPT and VPID tag reuse |
+| T4 | Unmap/TLB safety: after an unmap returns, no CPU or IOTLB can use a stale translation, and no CPU uses a cached translation under a reused EPT root or VPID before it has invalidated it | EPT generations, the TLB shootdown protocol for unmaps and deposits (kicks only bound its waits), IOTLB invalidation, EPT and VPID tag reuse |
 | T5 | Interrupt isolation: a VP only receives interrupts from its own partition, its VMM, or its assigned devices | Event injection, the vLAPIC, the interrupt calls |
 | T6 | CPU-state isolation: no partition observes another's register state across world switches | The abstract model's steps, the world-switch state model, the switch obligations, the CPUID/MSR policy |
 | T7 | Hypercall functional correctness against the ABI specification | The abstract model's ABI semantics, the hypercall dispatcher, and every call handler |
@@ -275,10 +275,9 @@ tables that an unmap's wait releases meanwhile don't matter to it.
 For VPIDs, each child's VP has one of its own under VMX, which no other VP of its partition has, and the EPT root
 (EPTRTA), which tags every guest-physical and combined translation, keeps partitions apart, those whose VPs share
 VPIDs included ([world switch](partitions-and-world-switch.md#vmcs-migration)). Each CPU drops a VPID's old
-translations under a nested root before another VP uses them there: a VP created again in its slot flushes its VPID
-on each CPU at its first dispatch there, and another partition's VPs use theirs only under their own EPT root, which
-hv reuses only after the retire protocol has purged it from every CPU, as for any EPT root. That's the form in which
-T4's clause, that VPID tags are reused only after every CPU has invalidated them, holds for VPIDs. hv-virt's
+translations under a nested root before another VP uses them there (T4): a VP created again in its slot flushes its
+VPID on each CPU at its first dispatch there, and another partition's VPs use theirs only under their own EPT root,
+which hv reuses only after the retire protocol has purged it from every CPU, as for any EPT root. hv-virt's
 `Processor::linear` tracks the VP tags under which each CPU may cache guest-linear translations, as `cached` tracks
 nested roots, and hv-hwspec's `vpids_within` lemmas tie it to VMX's combined mappings. hv-vp's dispatch is proven to
 enter a VP with its tag dropped from `linear` wherever the flush rule finds the VP stale, and the VP directory to

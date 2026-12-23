@@ -233,6 +233,7 @@ flowchart LR
     NIGHT --> LANE
     LA -. "RPMs and<br/>minimal child" .-> LANE
     PR -. "dispatched from<br/>its branch" .-> LANE
+    PR -. "dispatched from<br/>its branch" .-> STAB
     SC -. "results reported<br/>in the PR body" .-> PR
     LANE -. "runs cited<br/>in the PR body" .-> PR
 ```
@@ -252,7 +253,8 @@ flowchart LR
   nightly.
 - Nightly, the verification-stability workflow verifies every crate again, with other Z3 seeds and with one solver
   instance per function, so that a proof that passes by luck shows up, and fails for a query above 80% of its crate's
-  budget, so that one with little to spare does too.
+  budget, so that one with little to spare does too. Dispatched on a pull request's branch, it makes one table of the
+  proofs' margins there and at the branch's base ([CI](../ci.md#a-branchs-proof-margins)).
 - Nightly, the fuzz workflow runs the targets in `fuzz/`, 20 minutes in all, or a minute each past 20 targets
   ([fuzzing](#fuzzing)). No pull request runs them.
 - The PR workflow runs the scenarios above under TCG, which need neither VT-x nor a Linux image. Those that need VT-x
@@ -303,7 +305,11 @@ no executable form, so a target checks the outcomes that the documentation state
   The doubles fail on demand where the real ports can (a split that finds no table, a drain that times out), and
   assert the preconditions that each port's specification gives the verified code. hv-iommu's target takes the
   IVRS as hv does at boot, and checks the SysMgt that its device entries give each DeviceID, of which only the bound
-  is verified, against a model of Linux's parse ([AMD-Vi first](boot.md#amd-vi-first)).
+  is verified, against a model of Linux's parse ([AMD-Vi first](boot.md#amd-vi-first)). The MOV decoder's target
+  compares hv's decoder, which is proven to match hv-hwspec's model of MOV, with iced-x86, a disassembler that
+  shares nothing with it: hv finds the same MOV, or refuses the bytes for one of the readings in which the model is
+  stricter than a processor. Its tests compare the two after every pair of prefixes and every REX prefix, on every
+  form of the memory operand, so `cargo xtask test` does too when hv-guest or hv-hwspec changes.
 
 ## Bare-metal runs
 

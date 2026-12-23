@@ -47,13 +47,16 @@
 //! (`Enumerated::below_floor`): the root still runs there (`Enumerated::runs_children`).
 //!
 //! Some mitigations need what only the CPU's microcode gives, such as IBPB, or VERW that clears
-//! the buffers. Where a CPU lacks it, hv still runs children there, and warns of each gap that
-//! `Enumerated::gaps` finds: hv's isolation against these side channels assumes current microcode.
+//! the buffers. `Enumerated::gaps` finds what each CPU lacks. hv refuses to start where one is known
+//! to lack a fix that it needs, unless hv.toml's development-only override lets it, and warns of
+//! each other gap (`refusal`): where a CPU doesn't say whether it has the fix, hv's isolation
+//! against these side channels assumes current microcode.
 
 use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
+pub mod refusal;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -272,9 +275,8 @@ pub struct Enumerated {
 }
 
 /// What a CPU lacks against the vulnerabilities that affect it, which hv can't make up for, since
-/// the CPU, or its microcode, doesn't have what the mitigation needs. hv still runs children on
-/// such a CPU, and warns, naming each (the rule for missing microcode, which assumes current
-/// microcode).
+/// the CPU, or its microcode, doesn't have what the mitigation needs. hv refuses to start on a CPU
+/// that's known to have one of these gaps, or warns of each (`refusal`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Gaps {
     /// Nothing keeps a guest's branch training from steering hv's indirect branches: hv's
@@ -483,6 +485,19 @@ impl Enumerated {
         &&& (0x10 <= self.model() <= 0x1f || 0x60 <= self.model() <= 0xaf)
     }
 
+    /// The CPU is an AMD Zen 5: family 1Ah, models 00h to 2Fh, 40h to 4Fh, 60h to 7Fh, and D0h to
+    /// D7h, as Linux lists them.
+    pub open spec fn zen5(self) -> bool {
+        &&& self.amd()
+        &&& self.family() == 0x1a
+        &&& {
+            ||| self.model() <= 0x2f
+            ||| 0x40 <= self.model() <= 0x4f
+            ||| 0x60 <= self.model() <= 0x7f
+            ||| 0xd0 <= self.model() <= 0xd7
+        }
+    }
+
     /// The CPU is below v0's floor for AMD's CPUs, Zen 2: it's AMD's and of a family before 17h,
     /// a Zen 1, or Hygon's family 18h, which is Zen 1's design, on bare metal. Their only control
     /// of speculative store bypass is the family-specific LS_CFG's, not IA32_SPEC_CTRL's SSBD,
@@ -524,6 +539,24 @@ impl Enumerated {
         let zen2_low = (0x30..=0x4f).contains(&model) || (0x60..=0x7f).contains(&model);
         let zen2_high = (0x90..=0x91).contains(&model) || (0xa0..=0xaf).contains(&model);
         self.amd() && self.family() == 0x17 && (zen1 || zen2_low || zen2_high)
+    }
+
+    /// Whether RDSEED may report success on the CPU for a number that isn't random: on Zen 5, whose
+    /// 16-bit and 32-bit forms return 0 too often unless the microcode has AMD's fix (AMD-SB-7055),
+    /// and on Zen 2's model 47h, whose RDSEED always returns FFFF_FFFFh, by Linux's lists. Linux
+    /// hides RDSEED on Zen 5 only without the fix, and on model 47h only at stepping 0; hv has no
+    /// tables of microcode revisions or steppings, so it goes by the model alone. RDRAND works on
+    /// both, so the root's CPUID and the children's offer can hide RDSEED.
+    pub fn rdseed_broken(self) -> (r: bool)
+        ensures
+            r == (self.zen5() || self.zen2() && self.model() == 0x47),
+    {
+        let family = self.family();
+        let model = self.model();
+        let zen5_low = model <= 0x2f || (0x40..=0x4f).contains(&model);
+        let zen5_high = (0x60..=0x7f).contains(&model) || (0xd0..=0xd7).contains(&model);
+        let zen5 = family == 0x1a && (zen5_low || zen5_high);
+        self.amd() && (zen5 || family == 0x17 && model == 0x47)
     }
 
     /// The CPU runs under a hypervisor: CPUID.1:ECX's bit 31 is set.
@@ -1046,12 +1079,17 @@ impl Enumerated {
 }
 
 impl Gaps {
-    /// Whether the CPU lacks anything.
+    /// The CPU lacks something.
+    pub open spec fn spec_any(self) -> bool {
+        self.branch_target || self.ibpb || self.ibpb_brtype || self.ibpb_ret || self.tsa
+            || self.tsa_unknown || self.lfence || self.l1tf || self.mds || self.mmio || self.rfds
+    }
+
+    /// Whether the CPU lacks anything, as `spec_any` says.
+    #[verifier::when_used_as_spec(spec_any)]
     pub fn any(self) -> (r: bool)
         ensures
-            r == (self.branch_target || self.ibpb || self.ibpb_brtype || self.ibpb_ret || self.tsa
-                || self.tsa_unknown || self.lfence || self.l1tf || self.mds || self.mmio
-                || self.rfds),
+            r == self.any(),
     {
         self.branch_target || self.ibpb || self.ibpb_brtype || self.ibpb_ret || self.tsa
             || self.tsa_unknown || self.lfence || self.l1tf || self.mds || self.mmio || self.rfds

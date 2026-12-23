@@ -31,6 +31,7 @@ panic_seconds = 0
 smt = true
 unsafe_vtd_without_catch_all = true
 unsafe_unlocked_platform = true
+unsafe_missing_microcode = true
 
 [root]
 kernel = '\EFI\hv\vmlinuz'
@@ -54,6 +55,7 @@ max_boots = 48
             smt: true,
             unsafe_vtd_without_catch_all: true,
             unsafe_unlocked_platform: true,
+            unsafe_missing_microcode: true,
         },
         root: Root {
             kernel: r"\EFI\hv\vmlinuz".into(),
@@ -83,6 +85,7 @@ fn applies_defaults() {
     assert!(!config.hv.smt);
     assert!(!config.hv.unsafe_vtd_without_catch_all);
     assert!(!config.hv.unsafe_unlocked_platform);
+    assert!(!config.hv.unsafe_missing_microcode);
     assert_eq!(config.root.initrd, None);
     assert_eq!(config.root.cmdline, "");
     assert_eq!(config.ladder, None);
@@ -198,6 +201,7 @@ fn rejects_invalid_values() {
             "",
         );
         rejects(&format!("[hv]\nunsafe_unlocked_platform = {value}"), 2, "");
+        rejects(&format!("[hv]\nunsafe_missing_microcode = {value}"), 2, "");
         rejects(&format!("[hv]\nsmt = {value}"), 2, "");
     }
     rejects("[hv]\nsmt = 1", 2, "`hv.smt` must be `true` or `false`");

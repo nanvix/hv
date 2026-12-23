@@ -1,0 +1,24 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# missing-microcode's boot, with hv.toml's development-only unsafe_missing_microcode, which lets hv
+# start on a CPU that's known to lack a fix that it needs: hv warns about the setting, and about what
+# each CPU lacks, and then boots as boot-smoke does.
+timeout-secs = 120
+debug-exit = 0x10
+smp = 2
+qemu-args = ["-cpu", "max"]
+
+[esp.files]
+'EFI/hv/hv.toml' = "tests/scenarios/missing-microcode-allowed/hv.toml"
+'EFI/hv/vmlinuz' = "tests/scenarios/boot-smoke/vmlinuz.placeholder"
+'EFI/hv/initramfs.img' = "tests/scenarios/boot-smoke/initramfs.placeholder"
+
+[serial]
+com1 = [
+    "hv: 2 of 2 CPUs online",
+    "hv: warning: hv.toml's unsafe_missing_microcode is set",
+    "hv: warning: mitigations: CPU 0 runs children without IBRS or Automatic IBRS, against branch target injection; IBPB,",
+    "hv: warning: mitigations: CPU 1 runs children without IBRS or Automatic IBRS, against branch target injection; IBPB,",
+    "hv: NMI kick round trip on CPU 1,",
+]

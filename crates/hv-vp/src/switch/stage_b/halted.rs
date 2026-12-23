@@ -17,7 +17,7 @@
 use vstd::prelude::*;
 
 use hv_hwspec::lapic::mode::apic_wf;
-use hv_spec::exit::{self as model, ExitInfo as Report, Halt};
+use hv_spec::exit::{self as model, Halt};
 use hv_spec::prim::{CpuId, ROOT};
 use hv_spec::state::{Activity, RunState, State, Vp};
 use hv_virt::block::ControlBlock;
@@ -40,21 +40,20 @@ verus! {
 /// side `apic` and the PIC's vector `pic` in its run page (`side::models`), whatever its run state
 /// and window request, and with IA32_DEBUGCTL at 0, as a ready block's is
 /// (`record::spec::determined`), is hv-spec's `Exit::StageBHlt` for hv's decision `d`, where the
-/// backend reports the exit as `m`: the decision is the model's for the VP that the HLT halts
-/// (`exit::hlt_vp`), which is the completed record's model, halted, and the step leaves the VP as
-/// that model, active on its CPU if it wakes, and otherwise idle, with no window request.
+/// backend reports the exit as `halting.report()`: the decision is the model's for the VP that the
+/// HLT halts (`exit::hlt_vp`), which is the completed record's model, halted, and the step leaves
+/// the VP as that model, active on its CPU if it wakes, and otherwise idle, with no window request.
 pub proof fn lemma_halted_b<B: ControlBlock>(
     s: State,
     cpu: CpuId,
     halting: Halting<B>,
     apic: LocalView,
     pic: Option<u8>,
-    m: Report,
     d: Halt,
 )
     requires
         halting.ok(),
-        reports(halting.info, m),
+        reports(halting.info, halting.report()),
         halting.ran.block.guest().reg(Reg::DebugCtl) == 0,
         s.running(cpu).partition != ROOT,
         models(s.vp(s.running(cpu)), halting.kept(), apic, pic),
@@ -72,25 +71,25 @@ pub proof fn lemma_halted_b<B: ControlBlock>(
     ensures
         ({
             let vp = s.vp(s.running(cpu));
-            model::hlt_vp(s, cpu, m) == Vp {
+            model::hlt_vp(s, cpu, halting.report()) == Vp {
                 activity: Activity::Halted,
                 run: vp.run,
                 window: vp.window,
                 ..halting.rec.view_b(apic, pic)
             }
         }),
-        d == model::halt_decision(model::hlt_vp(s, cpu, m)),
+        d == model::halt_decision(model::hlt_vp(s, cpu, halting.report())),
         ({
             let v = s.running(cpu);
             let (vp, h) = (s.vp(v), halting.rec.view_b(apic, pic));
-            model::after_halt(s, cpu, d, m).vp(v) == if d is Wake {
+            model::after_halt(s, cpu, d, halting.report()).vp(v) == if d is Wake {
                 Vp { activity: Activity::Active, run: vp.run, window: vp.window, ..h }
             } else {
                 Vp { activity: Activity::Halted, run: RunState::Idle, window: false, ..h }
             }
         }),
 {
-    let (kept, len) = (halting.kept(), halting.info.insn_len);
+    let (kept, len, m) = (halting.kept(), halting.info.insn_len, halting.report());
     lemma_held_saved(kept, halting.info, halting.held, m);
     lemma_hlt_saved(kept, halting.rec, len, apic, pic, m);
     lemma_hlt_decision(s, cpu, kept, halting.rec, len, apic, pic, m);
