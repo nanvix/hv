@@ -42,7 +42,7 @@ pub const HYPERVISOR: u32 = 1 << 31;
 pub const DS: u32 = 1 << 21;
 
 /// CPUID.06H:EAX bits: hardware duty cycling (HDC), fast IA32_HWP_REQUEST access, the hardware
-/// feedback interface (HFI), and Intel Thread Director.
+/// feedback interface (HFI), Intel Thread Director, and HFI's initialization table.
 pub const HDC: u32 = 1 << 13;
 
 pub const FAST_HWP_REQUEST: u32 = 1 << 18;
@@ -50,6 +50,8 @@ pub const FAST_HWP_REQUEST: u32 = 1 << 18;
 pub const HFI: u32 = 1 << 19;
 
 pub const THREAD_DIRECTOR: u32 = 1 << 23;
+
+pub const HFI_INIT_TABLE: u32 = 1 << 25;
 
 /// CPUID.06H:ECX[15:8]: the number of Thread Director classes.
 pub const THREAD_DIRECTOR_CLASSES: u32 = 0xff << 8;
@@ -104,7 +106,12 @@ pub const ARCH_CAPABILITIES: u32 = 1 << 29;
 
 /// CPUID.(EAX=07H,ECX=1): EAX[8] ARCH_PERFMON_EXT, which enumerates leaf 23H, EAX[17] FRED, EAX[22]
 /// HRESET, and EAX[27] MSRLIST (RDMSRLIST and WRMSRLIST); EBX[0] the protected processor inventory
-/// number (PPIN); ECX[5] MSR_IMM, the immediate forms of RDMSR and WRMSRNS; and EDX[21] APX.
+/// number (PPIN), and EBX[1] PBNDKB, of total storage encryption; ECX[0] and ECX[1] asymmetric RDT
+/// monitoring and allocation, which enumerate leaves 27H and 28H, ECX[5] MSR_IMM, the immediate
+/// forms of RDMSR and WRMSRNS, and ECX[8] SOC_CAPABILITIES, the MSR IA32_SOC_CAPABILITIES; and
+/// EDX[13] UINTR_MSRS, reserved but in the SDM's Vol. 4, Table 2-2, which ties the user interrupts'
+/// MSRs to it, EDX[15] USER_MSR (URDMSR and UWRMSR), EDX[21] APX, and EDX[24] SLSM, static
+/// lockstep.
 pub const ARCH_PERFMON_EXT: u32 = 1 << 8;
 
 pub const FRED: u32 = 1 << 17;
@@ -115,12 +122,29 @@ pub const MSRLIST: u32 = 1 << 27;
 
 pub const PPIN: u32 = 1 << 0;
 
+pub const PBNDKB: u32 = 1 << 1;
+
+pub const RDT_M_ASYM: u32 = 1 << 0;
+
+pub const RDT_A_ASYM: u32 = 1 << 1;
+
 pub const MSR_IMM: u32 = 1 << 5;
+
+pub const SOC_CAPABILITIES: u32 = 1 << 8;
+
+pub const UINTR_MSRS: u32 = 1 << 13;
+
+pub const USER_MSR: u32 = 1 << 15;
 
 pub const APX: u32 = 1 << 21;
 
+pub const SLSM: u32 = 1 << 24;
+
 /// CPUID.(EAX=07H,ECX=1):EDX[18]: CET's supervisor shadow stacks (CET_SSS).
 pub const CET_SSS: u32 = 1 << 18;
+
+/// CPUID.(EAX=07H,ECX=1):EDX[23]: MWAIT, even where `MONITOR` is clear.
+pub const MWAIT: u32 = 1 << 23;
 
 /// CPUID.0AH, performance monitoring: the most that the root sees, which is what its MSR policy
 /// serves. Version 5 (EAX[7:0]), since version 6 gives the counters new MSRs, from 1900H on; 8
@@ -222,7 +246,7 @@ pub const CR4_PKE: u64 = 1 << 22;
 /// The bits that the root never sees, by leaf and register.
 pub const LEAF1_ECX_HIDDEN: u32 = DTES64 | DS_CPL | VMX | SMX | SDBG | DCA | HYPERVISOR;
 
-pub const LEAF6_EAX_HIDDEN: u32 = HDC | FAST_HWP_REQUEST | HFI | THREAD_DIRECTOR;
+pub const LEAF6_EAX_HIDDEN: u32 = HDC | FAST_HWP_REQUEST | HFI | THREAD_DIRECTOR | HFI_INIT_TABLE;
 
 pub const LEAF7_EBX_HIDDEN: u32 = SGX | RDT_M | MPX | RDT_A | PT;
 
@@ -231,6 +255,12 @@ pub const LEAF7_ECX_HIDDEN: u32 = BUS_LOCK_DETECT | ENQCMD | SGX_LC;
 pub const LEAF7_EDX_HIDDEN: u32 = UINTR | TSX_FORCE_ABORT | PCONFIG | ARCH_LBR;
 
 pub const LEAF7_1_EAX_HIDDEN: u32 = ARCH_PERFMON_EXT | FRED | HRESET | MSRLIST;
+
+pub const LEAF7_1_EBX_HIDDEN: u32 = PPIN | PBNDKB;
+
+pub const LEAF7_1_ECX_HIDDEN: u32 = RDT_M_ASYM | RDT_A_ASYM | MSR_IMM | SOC_CAPABILITIES;
+
+pub const LEAF7_1_EDX_HIDDEN: u32 = UINTR_MSRS | USER_MSR | APX | SLSM;
 
 pub const EXT1_ECX_HIDDEN: u32 = SVM | SKINIT | MONITORX | EXT1_ECX_MSRS;
 
@@ -370,8 +400,14 @@ pub fn view(leaf: u32, subleaf: u32, native: Regs, cr4: u64, config: Config) -> 
         } else {
             0
         };
-        let edx = native.edx & !(APX | sss_hidden);
-        Regs { eax, ebx: native.ebx & !PPIN, ecx: native.ecx & !MSR_IMM, edx }
+        let mwait_hidden = if c.hide_monitor {
+            MWAIT
+        } else {
+            0
+        };
+        let edx = native.edx & !(LEAF7_1_EDX_HIDDEN | sss_hidden | mwait_hidden);
+        let (ebx, ecx) = (native.ebx & !LEAF7_1_EBX_HIDDEN, native.ecx & !LEAF7_1_ECX_HIDDEN);
+        Regs { eax, ebx, ecx, edx }
     } else if leaf == 0xa {
         let version = at_most(native.eax & 0xff, PMU_VERSION);
         let general = at_most((native.eax >> 8) & 0xff, PMU_GENERAL);
@@ -469,9 +505,9 @@ fn zeroed(leaf: u32, subleaf: u32, c: &Config) -> (r: bool)
     };
     let state = leaf == 0xd && subleaf >= 2 && (subleaf >= 32 || visible & (1u32 << subleaf) == 0);
     let features = leaf == 9 || leaf == 0xf || leaf == 0x10 || leaf == 0x12 || leaf == 0x14 || leaf
-        == 0x1b || leaf == 0x1c || leaf == 0x20 || leaf == 0x23 || leaf == 0x8000_000a || leaf
-        == 0x8000_001b || leaf == 0x8000_001c || leaf == 0x8000_001f || leaf == 0x8000_0020 || leaf
-        == 0x8000_0023 || leaf == 0x8000_0025;
+        == 0x1b || leaf == 0x1c || leaf == 0x20 || leaf == 0x23 || leaf == 0x27 || leaf == 0x28
+        || leaf == 0x8000_000a || leaf == 0x8000_001b || leaf == 0x8000_001c || leaf == 0x8000_001f
+        || leaf == 0x8000_0020 || leaf == 0x8000_0023 || leaf == 0x8000_0025;
     hypervisor_leaf(leaf) || monitor || state || features
 }
 
