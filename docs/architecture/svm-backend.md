@@ -71,6 +71,47 @@ Two pages give the details:
   next-RIP and decode assists, events without virtual NMIs, NPT beside EPT, ASIDs instead of flushes by ASID, and
   the partition table over the nested format.
 
+## Leaf 8000_0021h in a child
+
+In CPUID leaf 8000_0021h, AMD reports which speculative attacks a processor is open to, and what its microcode does
+against them. A child's kernel chooses its own protections by it. hv leaves the leaf to the VMM: `GetSupportedCpuid`
+reports zeros there, and `SetVpCpuid` takes any value. hv's isolation of a child doesn't depend on what the child knows.
+
+OpenVMM gives a child on AMD's processors the bits that are plain facts about the processor, as the root's CPUID
+reports them (nanvix/openvmm#205):
+
+| Register | Bits | Facts |
+|---|---|---|
+| EAX | 1, 2, 6, 14 | FsGsBaseWriteNotSerializing, LFenceAlwaysSerializing, NullSelectClearsBase, and L2TlbSizeX32 |
+| EAX | 5 | VERW_CLEAR: VERW clears what TSA reads |
+| EAX | 28, 29, 30 | IBPB_BRTYPE, SRSO_NO, and SRSO_USER_KERNEL_NO |
+| ECX | 1, 2, 7 | TSA_SQ_NO, TSA_L1_NO, and TSA_FILL_NO |
+
+VERW_CLEAR also comes from the root's Linux, where `/sys/devices/system/cpu/vulnerabilities/tsa` starts with
+"Mitigation: Clear CPU buffers", since family 19h never reports the bit, even with AMD's fix. Every other bit reads as
+0. Among them are the features whose enable or command bit hv refuses to a child with #GP (both versions of Upper
+Address Ignore, Automatic IBRS, and SBPB), and ERAPS, for which hv would have to set a control in the VMCB. The leaf is
+then the child's highest extended one. Where the root has nothing to say in it, as on Zen 2, which lacks the leaf, the
+highest stays 8000_0008h.
+
+So a Linux child clears what TSA reads where its root does, and on Zen 5 and Zen 6 it takes plain returns, which SRSO
+doesn't reach there. What remains:
+- **AMD asks a hypervisor for more.** Some facts hold on processors whose CPUID doesn't report them: TSA's three bits
+  before family 19h, and IBPB_BRTYPE on Zen 1 and Zen 2, and on Zen 3 and Zen 4 with AMD's fix for SRSO. A child doesn't
+  get those (#2872). Its protections don't depend on them, but what its kernel says of itself does. On Zen 3 and Zen 4
+  with the fix, and on Zen 2 with two threads per core, `spec_rstack_overflow` says "Vulnerable: Safe RET, no
+  microcode".
+- **On Zen 6, `tsa` may say "Vulnerable: No microcode".** AMD's reference for it (58655, revision 0.47) reserves
+  TSA_FILL_NO's bit, and the child gets what the processor reports.
+- **A snapshot holds no CPUID.** A restored child gets its new root's, but its kernel keeps what it chose as it booted.
+  So one that booted on Zen 5 or later takes plain returns on Zen 4, where SRSO can steer them. Without the leaf, it
+  would take the safe returns for Zen 1 and Zen 2, which Linux doesn't use on Zen 4. On Zen 3 and Zen 2, hv refuses the
+  state of a child that uses AVX-512, as Linux does by default.
+- **CPUs may disagree.** OpenVMM reads the leaf on one CPU, and hv doesn't compare it across the CPUs that run children
+  (#2859).
+
+No nested run can show that these facts hold in a child: that waits for AMD's processors (#2073, item 16).
+
 ## hv-svm
 
 The crate mirrors `hv-vmx`, with specifications, proofs, and tests in their own files:
@@ -366,8 +407,8 @@ that waits on nothing else. Changes owe their VT-x runs, which are recorded, not
      for an AMD child, which the fork now tests (nanvix/openvmm#170); `virt_hv` handles memory intercepts without a
      guest-linear address, which SVM's nested page faults don't report (nanvix/openvmm#171); and it answers the AMD
      MSRs that guests read on AMD's processors, whose writes go nowhere but SYSCFG's and the OS-visible workarounds',
-     which raise #GP (nanvix/openvmm#172). The CPUID table that it builds for an AMD child needs no change in v0, and
-     the root image's OpenVMM has all three since #1712;
+     which raise #GP (nanvix/openvmm#172). The root image's OpenVMM has all three since #1712. The CPUID table that it
+     builds for an AMD child also has the facts of [leaf 8000_0021h](#leaf-8000_0021h-in-a-child) (#2847);
    - `hvdrv-test`'s stress run against hv, whose VPs spin under signals, migrations, timer interrupts, and CPU
      hotplug, under nested WHPX, whose interrupt and IPI timing TCG hides (hvdrv-module).
 
