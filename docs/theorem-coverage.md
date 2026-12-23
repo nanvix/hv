@@ -1273,8 +1273,12 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     `msr_read` of that value (`lemma_msr_read`), a WRMSR that it completes is `msr_written` (`lemma_msr_written`),
     and its #GP(0) is `msr_refused` (`lemma_msr_refused`), each on `switch::handled`'s lemmas. That the value is the
     model's (the page's MSR, or `time::time_value`), and that the host takes a WRMSR exactly when hv-spec does
-    (`page_write_valid`, `time::tsc_page_write_valid`), is not yet proven, nor are CPUID's answer and the call path
-    (`child::fast::returned_from`) tied to their functions of the view's registers (#2774).
+    (`page_write_valid`, `time::tsc_page_write_valid`), is not yet proven. `switch::fast` ties hv's return from a
+    call that it serves in the run to `fast_return`: a result that it writes to RAX, or to EDX:EAX outside 64-bit
+    mode, before it completes the VMCALL (`child::spec::call_answered`, which `child::fast::returned_from` gives) is
+    `fast_return` of the call's status and reps (`lemma_fast_return`). That these are `child_call`'s of the view's
+    registers and XMMs, which the call path decodes from the block and the host (`call::spec::model`), and that the
+    registers at `FlushDone` are the call's, is not yet proven, nor is CPUID's answer tied to `cpuid_return` (#2774).
   - So DispatchVp's run and its exit are the model's step (#2231), world-switch, given four premises, for every
     return of the run (`child::run`), a stage A VP's after an entry that ran nothing included (#2783), on T5's links
     in the glue. Each return states the record that it leaves, and a lemma of `switch` proves that record the VP as
