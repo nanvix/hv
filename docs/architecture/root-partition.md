@@ -289,13 +289,16 @@ sequenceDiagram
 - Two capability MSRs leave out the bits that enumerate MSRs that hv denies the root: `IA32_ARCH_CAPABILITIES` those
   of the microcode controls (9, 16, and 22), the package controls (10 and 11), the overclocking status (23), the
   prediction barrier's option (32), which Intel asks hypervisors not to show their guests, and the virtual MSRs by
-  which a hypervisor and its guest agree on mitigations (63), which only one that runs hv would set; and
+  which a hypervisor and its guest agree on mitigations (63), which only a hypervisor below hv would set; and
   `IA32_CORE_CAPABILITIES` those of QoS for the second-level TLB (0) and the snoop filter (6), of Remote Action
   Requests (1), and of the integrity capabilities, with in-field scan (2). Intel's white paper 341431 defines bit 1,
   which the SDM leaves reserved, and its MSRs hold physical addresses that the processor reads and writes.
 - `IA32_PERF_CAPABILITIES` reads as the processor has it, though hv denies two of the things that it lists. PEBS needs
   CPUID's DS flag (SDM, Vol. 3B, 20.4.9), which the view hides. The freeze of the counters in SMM (bit 12) is an
   `IA32_DEBUGCTL` bit that hv refuses (#2927): Linux tries to set it at start-up, and goes on without it.
+- `IA32_TME_CAPABILITY` (981H) reads as the processor has it too, though its bit 30 enumerates
+  `IA32_TME_CLEAR_SAVED_KEY` (9FBH), a write-only MSR of memory encryption, which hv denies as it denies every write
+  to those (see Intercepts).
 - The bits that reflect CR4 (OSXSAVE, OSPKE) follow the root's own CR4.
 - The topology leaves (0BH and 1FH, and AMD's 8000_0026H) count only the root's logical processors, so the parked
   SMT siblings don't appear, but they keep the APIC-ID layout, since physical APIC IDs are exposed as-is.
