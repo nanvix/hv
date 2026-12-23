@@ -27,6 +27,7 @@ use super::side::{lemma_apic_of_b, models};
 use crate::apic::history::LocalView;
 use crate::apic::plan::spec::{expires, tied_view};
 use crate::apic::state::model::vlapic_wf;
+use crate::apic::timer::Now;
 use crate::record::Record;
 
 verus! {
@@ -46,7 +47,7 @@ proof fn lemma_written_pic(events: Set<Event>, p: Event, a: Apic, v: VpRef)
 }
 
 /// hv-spec's `exit::expired` of the model of a stage B VP with APIC side `start`, as the expiry of
-/// its timer at TSC value `tsc` takes the side to `after` (`expires`), is the model with `after`:
+/// its timer at `now` takes the side to `after` (`expires`), is the model with `after`:
 /// the expiry writes the vLAPIC's registers and the deadline over the side's, at the side's
 /// IA32_APIC_BASE, and pends the IRR's new vectors from the VP itself, with the PIC's event apart.
 proof fn lemma_expired_b<B: ControlBlock>(
@@ -56,13 +57,13 @@ proof fn lemma_expired_b<B: ControlBlock>(
     start: LocalView,
     after: LocalView,
     pic: Option<u8>,
-    tsc: u64,
+    now: Now,
 )
     requires
         models(x, rec, start, pic),
         tied_view(start),
         vlapic_wf(start.apic),
-        expires(start, v, tsc, after),
+        expires(start, v, now, after),
     ensures
         models(expired(x, v, after.apic, after.deadline), rec, after, pic),
 {
@@ -86,8 +87,8 @@ proof fn lemma_expired_b<B: ControlBlock>(
     assert(y.events =~= m.events);
 }
 
-/// Where a stage B VP's hold found its APIC side `start` with the timer due at the VP's TSC value
-/// `tsc`, and the expiry left the side `after` (`expires`), hv-spec's `Step::Expire` of VP `v`
+/// Where a stage B VP's hold found its APIC side `start` with the timer due at `now`, and the
+/// expiry left the side `after` (`expires`), hv-spec's `Step::Expire` of VP `v`
 /// with `after`'s vLAPIC and deadline takes any state `s` whose VP `v` the model holds with `start`
 /// (`models`) to the state whose VP the model holds with `after`: hv-spec's `exit::expired` of the
 /// first.
@@ -98,7 +99,7 @@ pub proof fn lemma_expire_b<B: ControlBlock>(
     start: LocalView,
     after: LocalView,
     pic: Option<u8>,
-    tsc: u64,
+    now: Now,
 )
     requires
         s.has_vp(v),
@@ -107,7 +108,7 @@ pub proof fn lemma_expire_b<B: ControlBlock>(
         models(s.vp(v), rec, start, pic),
         tied_view(start),
         vlapic_wf(start.apic),
-        expires(start, v, tsc, after),
+        expires(start, v, now, after),
     ensures
         models(expired(s.vp(v), v, after.apic, after.deadline), rec, after, pic),
         expire(
@@ -121,8 +122,8 @@ pub proof fn lemma_expire_b<B: ControlBlock>(
     let x = s.vp(v);
     lemma_apic_of_b(rec, start, pic);
     assert(apic_of(x) == start.apic && deadline(x.regs) == start.deadline);
-    assert(due(apic_of(x), deadline(x.regs), tsc));
-    lemma_expired_b(x, v, rec, start, after, pic, tsc);
+    assert(due(apic_of(x), deadline(x.regs), now.guest()));
+    lemma_expired_b(x, v, rec, start, after, pic, now);
 }
 
 } // verus!

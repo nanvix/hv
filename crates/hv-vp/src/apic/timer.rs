@@ -10,7 +10,21 @@
 use vstd::prelude::*;
 use vstd::rwlock::RwLock;
 
+#[cfg(verus_only)]
+use hv_hwspec::lapic::access::Apic;
+#[cfg(verus_only)]
+use hv_hwspec::lapic::local::error_allows;
+#[cfg(verus_only)]
+use hv_hwspec::lapic::timer::expire_allows;
+#[cfg(verus_only)]
+use hv_spec::exit::written_events;
+use hv_spec::prim::VpRef;
+
+#[cfg(verus_keep_ghost)]
+use super::plan::spec::expires;
 use super::{Local, LocalCell, LocalPred};
+#[cfg(verus_only)]
+use super::{sourced, tied, view_of};
 use crate::time::scaled;
 
 #[cfg(verus_keep_ghost)]
@@ -20,7 +34,80 @@ mod tests;
 
 verus! {
 
+/// When a hold looks at a stage B VP's timer: the root's TSC (`tsc`), and the partition's TSC
+/// offset (`offset`), whose sum is the VP's own TSC (`Now::guest`), in which the timer's deadline
+/// is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Now {
+    pub tsc: u64,
+    pub offset: u64,
+}
+
+impl Now {
+    /// The VP's TSC (`spec::guest_tsc`).
+    pub open spec fn spec_guest(self) -> u64 {
+        spec::guest_tsc(self.tsc, self.offset)
+    }
+
+    /// The VP's TSC, the root's plus the partition's offset, wrapping.
+    #[verifier::when_used_as_spec(spec_guest)]
+    pub fn guest(self) -> (tsc: u64)
+        ensures
+            tsc == self.spec_guest(),
+    {
+        self.tsc.wrapping_add(self.offset)
+    }
+}
+
 impl Local {
+    /// Expires the timer of VP `vp`, whose APIC side this is, if it's due at `now`
+    /// (`spec::due_at`), as hv-spec's `Step::Expire` does (`plan::spec::expires`): the vLAPIC takes
+    /// the timer's vector, and what that adds to the IRR pends from the VP itself. It returns
+    /// whether the timer was due, and leaves the side as it was if it wasn't. An expiry is a write
+    /// of its own, so the caller then writes the history.
+    pub fn expire(&mut self, now: Now, Ghost(vp): Ghost<VpRef>) -> (expired: bool)
+        requires
+            tied(*old(self)),
+            sourced(old(self).events@, vp.partition),
+        ensures
+            tied(*final(self)),
+            sourced(final(self).events@, vp.partition),
+            expired == spec::due_at(view_of(Some(*old(self)))->Some_0, now),
+            !expired ==> view_of(Some(*final(self))) == view_of(Some(*old(self))),
+            expired ==> expires(
+                view_of(Some(*old(self)))->Some_0,
+                vp,
+                now,
+                view_of(Some(*final(self)))->Some_0,
+            ),
+            *final(self) == (Local {
+                vlapic: final(self).vlapic,
+                events: final(self).events,
+                ..*old(self)
+            }),
+    {
+        let ghost (first, start) = (*self, view_of(Some(*self))->Some_0);
+        if !self.vlapic.expire(now.guest()) {
+            return false;
+        }
+        self.events = Ghost(written_events(self.events@, self.vlapic@.1, vp));
+        proof {
+            let after = view_of(Some(*self))->Some_0;
+            // The vLAPIC's step at the expiry, as `Vlapic::expire` gives it.
+            let mid = choose|mid: Apic|
+                #![trigger error_allows(first.vlapic@.1.ints.errors, mid, self.vlapic@.1)]
+                expire_allows(first.vlapic@.1, first.vlapic@.2, mid, self.vlapic@.2)
+                    && error_allows(first.vlapic@.1.ints.errors, mid, self.vlapic@.1);
+            assert(expire_allows(start.apic, start.deadline, mid, after.deadline));
+            super::proofs::lemma_tied_view(first);
+            super::proofs::lemma_written_sourced(start.events, after.apic, vp);
+            super::proofs::lemma_written_latches(start.events, after.apic, vp);
+            super::plan::proofs::lemma_expiry_tied(start, vp, now, after);
+            super::proofs::lemma_tied_kept(first, *self);
+        }
+        true
+    }
+
     /// The value of the timer's clock when the root's TSC is `tsc`, or `None` for a timer without
     /// one (`spec::clock_of`).
     pub fn clock(&self, tsc: u64) -> (now: Option<u64>)

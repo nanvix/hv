@@ -6,7 +6,7 @@ use vstd::prelude::*;
 use hv_hwspec::lapic::access::{Apic, LVT_MASK};
 use hv_hwspec::lapic::local::{Pin, Signal, error_allows, lint_allows};
 use hv_hwspec::lapic::mode::apic_wf;
-use hv_hwspec::lapic::timer::{due, expire_allows};
+use hv_hwspec::lapic::timer::expire_allows;
 use hv_hwspec::lapic::{dispatch, pending};
 use hv_hwspec::msr::apic_mode;
 use hv_spec::abi::apic::{VERSION, irr, nmi_pending};
@@ -18,6 +18,8 @@ use hv_virt::event::{Injection, Interruptibility, Plan};
 
 use crate::apic::history::LocalView;
 use crate::apic::latched;
+use crate::apic::timer::Now;
+use crate::apic::timer::spec::due_at;
 
 verus! {
 
@@ -102,12 +104,12 @@ pub open spec fn taken(v: LocalView, fresh: Option<Injection>, pic: Option<u8>) 
     }
 }
 
-/// APIC side `v` of VP `vp` becomes `after` as its timer expires at the VP's TSC value `tsc`, as
+/// APIC side `v` of VP `vp` becomes `after` as its timer expires at `now`, as
 /// hv-spec's `Step::Expire` has it (`exit::expire`, `exit::expired`): the timer is due; its expiry,
 /// and the error interrupt that it may raise, leave the vLAPIC and the deadline as `after` holds
 /// them; and a vector that the IRR gains pends from the VP itself (`exit::written_events`).
-pub open spec fn expires(v: LocalView, vp: VpRef, tsc: u64, after: LocalView) -> bool {
-    &&& due(v.apic, v.deadline, tsc)
+pub open spec fn expires(v: LocalView, vp: VpRef, now: Now, after: LocalView) -> bool {
+    &&& due_at(v, now)
     &&& exists|mid: Apic| #[trigger]
         expire_allows(v.apic, v.deadline, mid, after.deadline) && error_allows(
             v.apic.ints.errors,
@@ -125,8 +127,8 @@ pub open spec fn expires(v: LocalView, vp: VpRef, tsc: u64, after: LocalView) ->
 /// A hold of stage B VP `vp`'s lock found APIC side `start`, an active VP's with no latched INIT or
 /// SIPI, planned the VP's next entry from `before`, and left `after`, with the plan `p` and whether
 /// it injects the PIC's vector fresh (`from`), for delivery to redo `redo`, blocking `state`, a
-/// debug exception first if `debug`, the PIC's vector `pic`, and the VP's TSC `tsc`, if any:
-/// `before` is `start` (`same`), unless the timer was due at `tsc` and expired; the plan's injection
+/// debug exception first if `debug`, the PIC's vector `pic`, and the time `now`, if any: `before`
+/// is `start` (`same`), unless the timer was due at `now` and expired; the plan's injection
 /// is hv-virt's choice from the delivery to redo, the NMI and the interrupt that `before` gives
 /// (`interrupt`); and `after` is `before` with what the plan injects fresh taken (`taken`). The
 /// three are tied, and `before`'s registers are well formed.
@@ -140,11 +142,11 @@ pub open spec fn plans(
     state: Interruptibility,
     debug: bool,
     pic: Option<u8>,
-    tsc: Option<u64>,
+    now: Option<Now>,
     p: Plan,
     from: bool,
 ) -> bool {
-    let due_now = (tsc matches Some(t) && due(start.apic, start.deadline, t));
+    let due_now = (now matches Some(now) && due_at(start, now));
     &&& start.activity is Active
     &&& !latched(start.events)
     &&& tied_view(start)
@@ -153,7 +155,7 @@ pub open spec fn plans(
     &&& apic_wf(before.apic)
     &&& same == !due_now
     &&& same ==> before == start
-    &&& !same ==> (tsc matches Some(t) && expires(start, vp, t, before))
+    &&& !same ==> (now matches Some(now) && expires(start, vp, now, before))
     &&& p.inject == chosen(redo, nmi_pending(before.events), interrupt(before, pic), state, debug)
     &&& p.inject matches Some(i) ==> state.can_take(i)
     &&& after == taken(before, fresh(redo, p.inject), pic)
