@@ -15,6 +15,8 @@ use crate::registers::Registers;
 use crate::regs::Reg;
 
 #[cfg(verus_only)]
+use hv_hwspec::lapic::access::lvt_index;
+#[cfg(verus_only)]
 use hv_hwspec::lapic::local::error_allows;
 #[cfg(verus_only)]
 use hv_hwspec::lapic::timer::{
@@ -31,9 +33,11 @@ pub mod spec;
 mod tests;
 
 #[cfg(verus_only)]
+use crate::registers::proofs::lemma_timer_mode;
+#[cfg(verus_only)]
 use proofs::*;
 #[cfg(verus_only)]
-use spec::TICKS_MAX;
+use spec::{TICKS_MAX, restorable, restored};
 
 verus! {
 
@@ -182,6 +186,34 @@ impl Counter {
             Some(end) if entry.masked && end <= now as u128 => self.over(entry.mode == 1, now),
             _ => *self,
         }
+    }
+
+    /// The count that `SetVpState` starts at clock value `now` for an `APIC` state in which the
+    /// timer's registers read `initial`, `current` and `dcr`, and its LVT entry `lvt` (docs/abi.md,
+    /// "Stage B"): it goes on with the `current` counts that the state's had left, the first of
+    /// them a whole step, and is stopped for none. It has no floor to wait for (`held`), since each
+    /// start costs the VMM a call. `None` if no count reads so (`restorable`).
+    pub fn restore(initial: u32, current: u32, dcr: u32, lvt: u32, now: u64) -> (r: Option<Self>)
+        ensures
+            r is Some == restorable(initial, current, dcr, lvt),
+            r matches Some(c) ==> {
+                &&& c@ == restored(initial, current, dcr, now as nat)
+                &&& c.held() == 0
+                &&& forall|a: Apic|
+                    a.lvt[lvt_index(hv_hwspec::lapic::regs::Lvt::Timer)] == lvt ==> #[trigger] c.wf(
+                        a,
+                    )
+            },
+    {
+        proof {
+            lemma_timer_mode(lvt);
+        }
+        let counts = (lvt as u64 >> 17u64) & 3 < 2;
+        if current > initial || (initial != 0 && !counts) || dcr as u64 & Reg::Dcr.reserved_bits()
+            != 0 {
+            return None;
+        }
+        Some(Counter { initial, dcr, end: from(current, Ghost(initial), dcr, now), hold: 0 })
     }
 
     /// Reads one of the timer's registers at clock value `now`. Both counts read 0 in the modes
@@ -346,7 +378,7 @@ fn from(n: u32, Ghost(initial): Ghost<u32>, dcr: u32, now: u64) -> (r: Option<u1
     ensures
         counts_from(Counter { initial, dcr, end: r, hold: 0 }@, now as nat, n as nat),
         r is Some <==> n != 0,
-        r matches Some(end) ==> end <= TICKS_MAX,
+        r matches Some(end) ==> end == now + n * divide_value(dcr) && end <= TICKS_MAX,
 {
     if n == 0 {
         return None;

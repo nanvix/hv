@@ -337,6 +337,56 @@ fn a_short_period_ticks_no_faster_than_the_floor() {
     assert!(!t.expire(u64::MAX - 1, 100) && t.expire(u64::MAX, 100));
 }
 
+/// The timer's three registers, as `count` reads them at `now` while its entry is `entry`.
+fn read(count: &Counter, entry: u64, now: u64) -> [u32; 3] {
+    let regs = registers(entry);
+    [Reg::InitialCount, Reg::CurrentCount, Reg::Dcr].map(|r| count.read(&regs, r, now))
+}
+
+#[test]
+fn a_restored_count_goes_on_with_what_it_had_left() {
+    // From 10, four ticks a step: it ends at 40, and at 13 it has 7 counts left.
+    let by_4 = 0b0001;
+    let count = Counter {
+        initial: 10,
+        dcr: by_4,
+        end: Some(40),
+        hold: 500,
+    };
+    let saved = read(&count, PERIODIC, 13);
+    assert_eq!(saved, [10, 7, by_4]);
+    // On another clock, it reads the same, ends after 7 whole steps, and waits for no floor.
+    let [initial, current, dcr] = saved;
+    let entry = PERIODIC as u32 | 0x40;
+    let mut count = Counter::restore(initial, current, dcr, entry, 1000).unwrap();
+    assert_eq!(read(&count, PERIODIC, 1000), saved);
+    let mut regs = registers(PERIODIC);
+    assert_eq!(count.next(&regs), Some(1028));
+    // From there on, each period is a whole one.
+    assert!(count.expire(&mut regs, 1028, 0));
+    assert_eq!(count.next(&regs), Some(1068));
+    // An end whose interrupt was still due reads 1, so the interrupt comes one step later.
+    assert_eq!(read(&count, PERIODIC, 1070), [10, 1, by_4]);
+    // None left is a stopped timer.
+    let stopped = Counter::restore(10, 0, by_4, entry, 1000).unwrap();
+    assert_eq!(stopped.next(&regs), None);
+    assert_eq!(read(&stopped, PERIODIC, 1000), [10, 0, by_4]);
+}
+
+#[test]
+fn a_count_is_restored_only_from_what_it_can_read() {
+    let takes = |initial, current, dcr, entry: u64| {
+        Counter::restore(initial, current, dcr, entry as u32, 0).is_some()
+    };
+    assert!(takes(10, 10, BY_1, ONE_SHOT) && takes(10, 0, BY_1, PERIODIC | MASKED));
+    // More left than it started from, or a reserved bit of the DCR.
+    assert!(!takes(10, 11, BY_1, ONE_SHOT) && !takes(10, 10, 0b0100, ONE_SHOT));
+    // The other modes run no count, and keep only the DCR.
+    for entry in [TSC_DEADLINE, RESERVED] {
+        assert!(!takes(10, 0, BY_1, entry) && takes(0, 0, BY_1, entry));
+    }
+}
+
 /// The timer as the manuals tell it: one step per `divide` ticks, and at 0 a stop, or the initial
 /// count again.
 struct Ticks {
