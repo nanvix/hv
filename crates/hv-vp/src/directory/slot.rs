@@ -55,6 +55,7 @@ use crate::tags::spec_child_vp_tag;
 use spec::{below, decode, valid};
 
 pub mod addressed;
+pub mod held;
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
 pub mod scan;
