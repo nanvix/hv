@@ -14,8 +14,9 @@
 //!   with success once its `FlushDone` comes (`lemma_flush_regs`).
 //!
 //! These rest on narrower premises, which hv's handlers don't state of the model (`answered_as`):
-//! that hv's exit is the model's, that the value an RDMSR reads and the WRMSRs that hv refuses are
-//! the model's, and that the call that hv decodes, for an input that it returned from, is hv-spec's
+//! that hv's exit is the model's, that what hv read of the host to answer a synthetic MSR is the
+//! model's (`read_as`), on the word of hv's DispatchVp glue, from which an RDMSR reads the model's
+//! value and hv refuses exactly the WRMSRs that the model refuses, and that the call that hv decodes, for an input that it returned from, is hv-spec's
 //! `child_call` of the VP's registers. The run states that a child's IA32_DEBUGCTL is 0 and that hv
 //! owns no CR0.PE (`record::spec::child_guest`, `child::handled_itself`). A flush adds that the
 //! steps while hv waits for its targets keep its reps, and that the caller's registers at the
@@ -24,37 +25,41 @@
 use vstd::prelude::*;
 
 use hv_abi_verus::hypercall::status;
+use vstd::arithmetic::div_mod::{lemma_add_mod_noop, lemma_mod_twice};
+
 use hv_abi_verus::policy::{
-    HYPERCALL_PAGE_MSRS, MSR_GUEST_OS_ID, MSR_HYPERCALL, MSR_REFERENCE_TSC,
+    HYPERCALL_PAGE_MSRS, MSR_GUEST_OS_ID, MSR_HYPERCALL, MSR_REFERENCE_TSC, MSR_TIME_REF_COUNT,
+    MSR_TSC_FREQUENCY, MSR_VP_INDEX,
 };
+use hv_spec::abi::U64_RANGE;
 use hv_spec::abi::child;
 use hv_spec::exit::flush::{ChildCall, child_call};
-use hv_spec::exit::time::{time_exit, time_value, tsc_page_write_valid};
-use hv_spec::exit::wrmsr_value;
+use hv_spec::exit::time::{guest_tsc, scale, scaled, time_exit, time_value, tsc_page_write_valid};
 use hv_spec::exit::{Exit, ExitInfo as Report, cpuid_result, exit, page_exit, page_write_valid};
 use hv_spec::hypercall::fast_path::page_msrs;
+use hv_spec::hypercall::partition::tsc_offset_property;
 use hv_spec::prim::{CpuId, ROOT, VpRef};
 use hv_spec::state::{Event, State};
 use hv_spec::system::Step;
 use hv_virt::block::ControlBlock;
 use hv_virt::exit::Exit as HvExit;
 use hv_virt::guest::Reg;
-use hv_virt::guest::spec::Guest;
 
 use crate::apic::history::LocalView;
 use crate::child::call::CallRegs;
 use crate::child::call::flush::Call;
 use crate::child::call::spec::{model, models, returns};
 use crate::child::spec::{call_answered, cpuid_answered, msr_answered, synthetic_msr};
-use crate::child::{Exited, refused};
+use crate::child::{Exited, HostRead, refused};
 use crate::exits::cpuid::child_cpuid;
 use crate::record::Record;
 use crate::record::spec::child_guest;
-use crate::root::spec::{completed, edx_eax, with_edx_eax};
+use crate::root::spec::edx_eax;
 use crate::switch::cpuid::{lemma_child_cpuid, lemma_cpuid_return, lemma_dynamic_kept};
 use crate::switch::exited::{lemma_held_saved, reports};
 use crate::switch::fast::lemma_fast_return;
 use crate::switch::flushed::{flush_run, lemma_flush_events};
+use crate::switch::msr_exit::lemma_value;
 use crate::switch::synthetic::{lemma_msr_read, lemma_msr_refused, lemma_msr_written};
 use crate::vps::regs::spec::held;
 
@@ -88,21 +93,21 @@ pub open spec fn returned_as<B: ControlBlock>(
 }
 
 /// The model's exit `x` of child VP `v` in `s` is the one that hv answered, as `exited` says, with
-/// the call registers `served`, and hv's answer is the one that the model's step takes: CPUID's
-/// leaf and subleaf are EAX and ECX; an RDMSR of a synthetic MSR reads the model's value into
-/// EDX:EAX, and hv refuses exactly the WRMSRs that the model refuses; and the call that hv decoded
-/// from the input that it read is hv-spec's `child_call` of the VP's registers and the model's
-/// input.
+/// the call registers `served` and what hv read of the host for a synthetic MSR, `read`, and hv's
+/// answer is the one that the model's step takes: CPUID's leaf and subleaf are EAX and ECX; what hv
+/// read of the host to answer a synthetic MSR is the model's (`read_as`), so an RDMSR reads the
+/// model's value, and hv refuses exactly the WRMSRs that the model refuses (`lemma_own_msr`); and
+/// the call that hv decoded from the input that it read is hv-spec's `child_call` of the VP's
+/// registers and the model's input.
 pub open spec fn answered_as<B: ControlBlock>(
     s: State,
     v: VpRef,
     x: Exit,
     exited: Exited<B>,
     served: Option<CallRegs>,
+    read: HostRead,
 ) -> bool {
     let (g, regs) = (exited.ran.block.guest(), s.vp(v).regs);
-    let part = s.partitions[v.partition];
-    let (page, value) = (part.hypercall_page, wrmsr_value(regs));
     match (exited.info.exit, x) {
         (HvExit::Cpuid, Exit::Cpuid { leaf, subleaf }) => {
             &&& leaf == (g.reg(Reg::Gpr(0)) & 0xffff_ffff) as nat
@@ -110,20 +115,7 @@ pub open spec fn answered_as<B: ControlBlock>(
         },
         (HvExit::Msr { msr, write }, Exit::Msr { msr: n, write: w, tsc }) => {
             &&& n == msr as nat && w == write && synthetic_msr(msr)
-            &&& !write ==> edx_eax(exited.rec.block.guest()) as nat == if page_exit(v, x) {
-                if n == MSR_GUEST_OS_ID as nat {
-                    page.guest_os_id
-                } else {
-                    page.msr
-                }
-            } else {
-                time_value(s, v, n, tsc)
-            }
-            &&& write ==> refused(exited.ran, exited.rec) == if page_exit(v, x) {
-                n != MSR_GUEST_OS_ID as nat && !page_write_valid(part, value)
-            } else {
-                n != MSR_REFERENCE_TSC as nat || !tsc_page_write_valid(part, value)
-            }
+            &&& read_as(s, v, msr, write, tsc, edx_eax(g), read)
         },
         (HvExit::Hypercall, Exit::FastCall { input }) => served matches Some(r) && returned_as(
             exited,
@@ -134,17 +126,74 @@ pub open spec fn answered_as<B: ControlBlock>(
     }
 }
 
-/// The value that hv's RDMSR answer `v` leaves in EDX:EAX, once it completes the instruction, is
-/// `v`.
-proof fn lemma_read_value(g: Guest, v: u64, len: u8)
+/// What hv read of the host to answer VP `v`'s RDMSR or WRMSR (`write`) of the synthetic MSR `msr`
+/// in `s`, at host TSC `tsc`, of EDX:EAX's `value`, is the model's, as hv's DispatchVp glue says of
+/// the host (docs/TRUSTED.md): for an MSR that places a page, an RDMSR reads the partition's value
+/// (`Host::page_read`), and the partition takes `value` exactly where hv-spec does
+/// (`Host::page_msr`; `page_write_valid`, `time::tsc_page_write_valid`); for one that the guest
+/// only reads, the VP's index, the host's TSC, the partition's TSC offset, modulo 2^64, and the
+/// TSC's frequency are the model's.
+pub open spec fn read_as(
+    s: State,
+    v: VpRef,
+    msr: u32,
+    write: bool,
+    tsc: nat,
+    value: u64,
+    read: HostRead,
+) -> bool {
+    let part = s.partitions[v.partition];
+    let page = part.hypercall_page;
+    if msr == MSR_GUEST_OS_ID || msr == MSR_HYPERCALL || msr == MSR_REFERENCE_TSC {
+        if !write {
+            read.value as nat == if msr == MSR_GUEST_OS_ID {
+                page.guest_os_id
+            } else if msr == MSR_HYPERCALL {
+                page.msr
+            } else {
+                page.reference_tsc
+            }
+        } else {
+            read.took == if msr == MSR_GUEST_OS_ID {
+                true
+            } else if msr == MSR_HYPERCALL {
+                page_write_valid(part, value as nat)
+            } else {
+                tsc_page_write_valid(part, value as nat)
+            }
+        }
+    } else {
+        &&& read.vp as nat == v.index
+        &&& read.tsc as nat == tsc
+        &&& read.offset as int == part.props[tsc_offset_property()] % (U64_RANGE as int)
+        &&& read.hz as nat == s.platform.tsc_frequency
+    }
+}
+
+/// hv's value for an RDMSR of `msr`, one that the guest only reads, from the VP's index, the
+/// host's TSC, the partition's TSC offset and the TSC's frequency that it read (`read_only_value`),
+/// is hv-spec's `time_value` where those are the model's (`read_as`).
+proof fn lemma_time_value(s: State, v: VpRef, msr: u32, tsc: nat, read: HostRead)
+    requires
+        msr == MSR_VP_INDEX || msr == MSR_TSC_FREQUENCY || msr == MSR_TIME_REF_COUNT,
+        read_as(s, v, msr, false, tsc, 0, read),
     ensures
-        edx_eax(completed(with_edx_eax(g, v), len)) == v,
+        read.value_of(msr) as nat == time_value(s, v, msr as nat, tsc),
 {
-    let w = completed(with_edx_eax(g, v), len);
-    assert(w.reg(Reg::Gpr(0)) == v & 0xffff_ffff);
-    assert(w.reg(Reg::Gpr(2)) == v >> 32);
-    assert((((v >> 32) & 0xffff_ffff) << 32) | ((v & 0xffff_ffff) & 0xffff_ffff) == v)
-        by (bit_vector);
+    if msr == MSR_TIME_REF_COUNT {
+        let (r, p) = (U64_RANGE as int, s.partitions[v.partition].props[tsc_offset_property()]);
+        lemma_add_mod_noop(tsc as int, p, r);
+        lemma_add_mod_noop(tsc as int, p % r, r);
+        lemma_mod_twice(p, r);
+        let t = guest_tsc(s.partitions[v.partition], tsc);
+        let k = scale(s.platform.tsc_frequency);
+        assert(t == (tsc + read.offset as nat) % U64_RANGE);
+        assert(scaled(t, k) < U64_RANGE) by (nonlinear_arith)
+            requires
+                t < U64_RANGE,
+                k < U64_RANGE,
+        ;
+    }
 }
 
 /// hv's answer to CPUID, from record `exited.at()` to `exited.rec`, is hv-spec's `cpuid_return`
@@ -157,15 +206,16 @@ proof fn lemma_cpuid_regs<B: ControlBlock>(
     m: Report,
     exited: Exited<B>,
     served: Option<CallRegs>,
+    read: HostRead,
     l: LocalView,
     pic: Option<u8>,
 )
     requires
         v.partition != ROOT,
-        exited.answered(served),
+        exited.answered(served, read),
         reports(exited.info, m),
         child_guest(exited.ran),
-        answered_as(s, v, Exit::Cpuid { leaf, subleaf }, exited, served),
+        answered_as(s, v, Exit::Cpuid { leaf, subleaf }, exited, served, read),
         s.vp(v).cpuid == exited.ran.view(Set::<Event>::empty()).cpuid,
         s.vp(v).regs == held(exited.at(), exited.at().limits.features) || s.vp(v).regs
             == exited.at().view_b(l, pic).regs,
@@ -202,12 +252,13 @@ proof fn lemma_cpuid_regs<B: ControlBlock>(
     lemma_cpuid_return(at, Record { block: mid, ..at }, rec, r, len, m, l, pic);
 }
 
-/// hv's answer to an access to a synthetic MSR, from record `exited.at()` to `exited.rec`: an
-/// RDMSR is hv-spec's `msr_read` of EDX:EAX's value, and a WRMSR is `msr_refused` where hv
-/// refused it, and `msr_written` otherwise.
+/// hv's answer to an access to a synthetic MSR, from record `exited.at()` to `exited.rec`, from
+/// what it read of the host, `read`: an RDMSR is hv-spec's `msr_read` of `read`'s value, and a
+/// WRMSR is `msr_written` where the partition took the value, and `msr_refused` otherwise.
 proof fn lemma_msr_regs<B: ControlBlock>(
     exited: Exited<B>,
     served: Option<CallRegs>,
+    read: HostRead,
     msr: u32,
     write: bool,
     m: Report,
@@ -217,7 +268,7 @@ proof fn lemma_msr_regs<B: ControlBlock>(
     requires
         exited.info.exit == (HvExit::Msr { msr, write }),
         synthetic_msr(msr),
-        exited.answered(served),
+        exited.answered(served, read),
         reports(exited.info, m),
         child_guest(exited.ran),
     ensures
@@ -225,14 +276,14 @@ proof fn lemma_msr_regs<B: ControlBlock>(
             let (at, rec) = (exited.at(), exited.rec);
             let (h, b) = (held(at, at.limits.features), at.view_b(l, pic).regs);
             let (hr, br) = (held(rec, rec.limits.features), rec.view_b(l, pic).regs);
-            let value = edx_eax(rec.block.guest()) as nat;
+            let value = read.value_of(msr) as nat;
             if !write {
                 hr == hv_spec::exit::msr_read(h, value, m) && br == hv_spec::exit::msr_read(
                     b,
                     value,
                     m,
                 )
-            } else if refused(exited.ran, rec) {
+            } else if !read.takes(msr) {
                 hr == hv_spec::exit::msr_refused(h, m) && br == hv_spec::exit::msr_refused(b, m)
             } else {
                 hr == hv_spec::exit::msr_written(h, m) && br == hv_spec::exit::msr_written(b, m)
@@ -243,11 +294,10 @@ proof fn lemma_msr_regs<B: ControlBlock>(
     reveal(Exited::answered);
     lemma_held_saved(at, exited.info, exited.held, m);
     if !write {
-        let (v, mid) = choose|v: u64, mid: B| #[trigger]
-            msr_answered(ran.block, mid, rec.block, v, len);
+        let v = read.value_of(msr);
+        let mid = choose|mid: B| #[trigger] msr_answered(ran.block, mid, rec.block, v, len);
         lemma_msr_read(at, Record { block: mid, ..at }, rec, v, len, m, l, pic);
-        lemma_read_value(ran.block.guest(), v, len);
-    } else if refused(ran, rec) {
+    } else if !read.takes(msr) {
         lemma_msr_refused(at, rec, m, l, pic);
     } else {
         lemma_msr_written(at, rec, len, m, l, pic);
@@ -260,6 +310,7 @@ proof fn lemma_msr_regs<B: ControlBlock>(
 proof fn lemma_call_regs<B: ControlBlock>(
     exited: Exited<B>,
     r: CallRegs,
+    read: HostRead,
     call: ChildCall,
     m: Report,
     l: LocalView,
@@ -267,7 +318,7 @@ proof fn lemma_call_regs<B: ControlBlock>(
 )
     requires
         exited.info.exit is Hypercall,
-        exited.answered(Some(r)),
+        exited.answered(Some(r), read),
         returned_as(exited, r, call),
         m.instruction_length == exited.info.insn_len as nat,
         child_guest(exited.ran),
@@ -319,6 +370,7 @@ pub proof fn lemma_own_regs<B: ControlBlock>(
     m: Report,
     exited: Exited<B>,
     served: Option<CallRegs>,
+    read: HostRead,
     l: LocalView,
     pic: Option<u8>,
 )
@@ -330,10 +382,10 @@ pub proof fn lemma_own_regs<B: ControlBlock>(
             s.vp(s.running(cpu)).regs,
             input,
         ) is Failed,
-        exited.answered(served),
+        exited.answered(served, read),
         reports(exited.info, m),
         child_guest(exited.ran),
-        answered_as(s, s.running(cpu), x, exited, served),
+        answered_as(s, s.running(cpu), x, exited, served, read),
         s.vp(s.running(cpu)).cpuid == exited.ran.view(Set::<Event>::empty()).cpuid,
     ensures
         ({
@@ -350,13 +402,13 @@ pub proof fn lemma_own_regs<B: ControlBlock>(
     if regs == held(at, at.limits.features) || regs == at.view_b(l, pic).regs {
         match x {
             Exit::Cpuid { leaf, subleaf } => {
-                lemma_cpuid_regs(s, v, leaf, subleaf, m, exited, served, l, pic);
+                lemma_cpuid_regs(s, v, leaf, subleaf, m, exited, served, read, l, pic);
             },
             Exit::Msr { msr, write, tsc } => {
-                lemma_own_msr(s, t, cpu, msr, write, tsc, m, exited, served, l, pic);
+                lemma_own_msr(s, t, cpu, msr, write, tsc, m, exited, served, read, l, pic);
             },
             Exit::FastCall { input } => {
-                lemma_own_call(s, t, cpu, input, m, exited, served, l, pic);
+                lemma_own_call(s, t, cpu, input, m, exited, served, read, l, pic);
             },
             _ => {},
         }
@@ -374,16 +426,17 @@ proof fn lemma_own_msr<B: ControlBlock>(
     m: Report,
     exited: Exited<B>,
     served: Option<CallRegs>,
+    read: HostRead,
     l: LocalView,
     pic: Option<u8>,
 )
     requires
         exit(s, t, cpu, Exit::Msr { msr: n, write: w, tsc }, m),
         s.running(cpu).partition != ROOT,
-        exited.answered(served),
+        exited.answered(served, read),
         reports(exited.info, m),
         child_guest(exited.ran),
-        answered_as(s, s.running(cpu), Exit::Msr { msr: n, write: w, tsc }, exited, served),
+        answered_as(s, s.running(cpu), Exit::Msr { msr: n, write: w, tsc }, exited, served, read),
     ensures
         ({
             let (v, at, rec) = (s.running(cpu), exited.at(), exited.rec);
@@ -394,10 +447,14 @@ proof fn lemma_own_msr<B: ControlBlock>(
             &&& s.vp(v).regs == at.view_b(l, pic).regs ==> t.vp(v).regs == rec.view_b(l, pic).regs
         }),
 {
-    let v = s.running(cpu);
+    let (v, at) = (s.running(cpu), exited.at());
     let x = Exit::Msr { msr: n, write: w, tsc };
     if let HvExit::Msr { msr, write } = exited.info.exit {
-        lemma_msr_regs(exited, served, msr, write, m, l, pic);
+        lemma_msr_regs(exited, served, read, msr, write, m, l, pic);
+        lemma_value(at, l, pic);
+        if !write && msr != MSR_GUEST_OS_ID && msr != MSR_HYPERCALL && msr != MSR_REFERENCE_TSC {
+            lemma_time_value(s, v, msr, tsc, read);
+        }
         let page = HYPERCALL_PAGE_MSRS@.map_values(|m: u32| m as nat);
         page.to_set_ensures();
         assert(page[0] == MSR_GUEST_OS_ID as nat && page[1] == MSR_HYPERCALL as nat);
@@ -416,16 +473,17 @@ proof fn lemma_own_call<B: ControlBlock>(
     m: Report,
     exited: Exited<B>,
     served: Option<CallRegs>,
+    read: HostRead,
     l: LocalView,
     pic: Option<u8>,
 )
     requires
         exit(s, t, cpu, Exit::FastCall { input }, m),
         child_call(s.vp(s.running(cpu)).regs, input) is Failed,
-        exited.answered(served),
+        exited.answered(served, read),
         reports(exited.info, m),
         child_guest(exited.ran),
-        answered_as(s, s.running(cpu), Exit::FastCall { input }, exited, served),
+        answered_as(s, s.running(cpu), Exit::FastCall { input }, exited, served, read),
     ensures
         ({
             let (v, at, rec) = (s.running(cpu), exited.at(), exited.rec);
@@ -437,7 +495,7 @@ proof fn lemma_own_call<B: ControlBlock>(
         }),
 {
     let r = served->Some_0;
-    lemma_call_regs(exited, r, child_call(s.vp(s.running(cpu)).regs, input), m, l, pic);
+    lemma_call_regs(exited, r, read, child_call(s.vp(s.running(cpu)).regs, input), m, l, pic);
 }
 
 /// A VP's run that answered a child's flush, as `exited` says (`child::Exited::answered`), with
@@ -462,6 +520,7 @@ pub proof fn lemma_flush_regs<B: ControlBlock>(
     n: Report,
     exited: Exited<B>,
     served: Option<CallRegs>,
+    read: HostRead,
     l: LocalView,
     pic: Option<u8>,
 )
@@ -469,10 +528,10 @@ pub proof fn lemma_flush_regs<B: ControlBlock>(
         flush_run(s, t, steps, w, u, cpu, input, m, n),
         s.running(cpu).partition != ROOT,
         child_call(s.vp(s.running(cpu)).regs, input) is Flush,
-        exited.answered(served),
+        exited.answered(served, read),
         reports(exited.info, n),
         child_guest(exited.ran),
-        answered_as(s, s.running(cpu), Exit::FastCall { input }, exited, served),
+        answered_as(s, s.running(cpu), Exit::FastCall { input }, exited, served, read),
         ({
             let v = s.running(cpu);
             w.partitions[v.partition].flushes[v.index].reps
@@ -492,7 +551,7 @@ pub proof fn lemma_flush_regs<B: ControlBlock>(
     let r = served->Some_0;
     lemma_flush_events(s, t, steps, w, u, cpu, input, m, n);
     let call = child_call(s.vp(v).regs, input);
-    lemma_call_regs(exited, r, call, n, l, pic);
+    lemma_call_regs(exited, r, read, call, n, l, pic);
     assert(t.partitions[v.partition].flushes[v.index].reps == call->Flush_reps);
 }
 

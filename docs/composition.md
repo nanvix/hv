@@ -434,9 +434,12 @@ that stays unproven; see each path's "Nothing checks".
   given that its registers are the ones that the step gives, which hv-spec defines for the fast calls, CPUID, the own
   steps' MSRs and a child's exits but its CR accesses, and leaves opaque for the rest (`exit::handled_effect`,
   #2232). For the steps of their own, `switch::answered` proves that premise from what `child::run` ensures, under
-  narrower premises that it names: that hv's exit, the value that an RDMSR reads, the WRMSRs that hv refuses and the
-  call that hv decodes are the model's (`answered_as`), and that a flush's wait keeps its reps and ends with the
-  caller's registers as the exit left the record (#2938). The run states that a child's IA32_DEBUGCTL is 0 and
+  narrower premises that it names: that hv's exit, what hv read of the host to answer a synthetic MSR
+  (`child::HostRead`) and the call that hv decodes are the model's (`answered_as`), and that a flush's wait keeps its
+  reps and ends with the caller's registers as the exit left the record (#2938). From what hv read, it proves that an
+  RDMSR reads the model's value and that hv refuses exactly the WRMSRs that the model refuses; that what hv read is
+  the model's rests on the word of hv's DispatchVp glue (docs/TRUSTED.md), whose host's page MSRs and TSC offset
+  are the partition's. The run states that a child's IA32_DEBUGCTL is 0 and
   hv owns no CR0.PE at each such exit (`record::spec::child_guest`, `child::handled_itself`), since it runs only
   DispatchVp's checkable records and keeps them so. After a flush, it's also given that the wait ends at `flushed`,
   which hv states only as the reads that ended it (below), and, for a stage B VP, that its APIC side and run page hold

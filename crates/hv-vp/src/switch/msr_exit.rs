@@ -110,7 +110,7 @@ pub open spec fn refuses<B: ControlBlock>(
 
 /// EDX:EAX, as hv reads it from record `rec`, is hv-spec's `wrmsr_value` of the registers that the
 /// record holds, and of its stage B model with any APIC side `l` and the PIC's vector `pic`.
-proof fn lemma_value<B: ControlBlock>(rec: Record<B>, l: LocalView, pic: Option<u8>)
+pub(crate) proof fn lemma_value<B: ControlBlock>(rec: Record<B>, l: LocalView, pic: Option<u8>)
     ensures
         wrmsr_value(held(rec, rec.limits.features)) == edx_eax(rec.block.guest()) as int,
         wrmsr_value(rec.view_b(l, pic).regs) == edx_eax(rec.block.guest()) as int,
