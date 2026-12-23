@@ -72,13 +72,17 @@ fn a_time_is_reached_at_the_first_tsc_that_scales_to_it() {
 
 #[test]
 fn every_time_is_reached_as_scaled_says() {
-    // A linear congruential generator's values, as scales and times of every size.
+    // A linear congruential generator's values, cut to sizes of 1 to 64 bits.
     let mut state = 0x2803_u64;
-    let mut next = || {
+    let mut step = || {
         state = state
             .wrapping_mul(6_364_136_223_846_793_005)
             .wrapping_add(1_442_695_040_888_963_407);
-        state >> (state >> 58)
+        state
+    };
+    let mut next = || {
+        let cut = step() >> 58;
+        step() >> cut
     };
     for _ in 0..100_000 {
         let scale = next();
