@@ -110,7 +110,7 @@ jobs:
           cp target/debug/xtask "$RUNNER_TEMP/"
           # measure <branch or base> <the commit whose difference from the tree affects the crates>
           measure() {
-            local crates=() options failed=0 variant
+            local crates=() options failed=0 shares variant
             if [[ -z $CRATES && -n $BASE ]]; then
               crates=(--affected "$2")
             elif [[ $CRATES != all ]]; then
@@ -119,13 +119,16 @@ jobs:
             fi
             mkdir -p "$RUNNER_TEMP/margins/$1"
             for variant in $VARIANTS; do
+              # Empty if xtask fails before it writes them, so that the table names what's missing.
+              shares=$RUNNER_TEMP/margins/$1/$variant.tsv
+              : >"$shares"
               case $variant in
                 default) options=() ;;
                 seed-*) options=(--smt-option "smt.random_seed=${variant#seed-}") ;;
                 spinoff-all) options=(-V spinoff-all) ;;
               esac
-              "$RUNNER_TEMP/xtask" verify --margins --save "$RUNNER_TEMP/margins/$1/$variant.tsv" \
-                "${crates[@]}" -- "${options[@]}" || failed=1
+              "$RUNNER_TEMP/xtask" verify --margins --save "$shares" "${crates[@]}" \
+                -- "${options[@]}" || failed=1
             done
             return "$failed"
           }
@@ -133,7 +136,8 @@ jobs:
           measure branch "$BASE" | tee -a "$GITHUB_STEP_SUMMARY" || status=1
           if [[ -n $BASE ]]; then
             git restore --source "$BASE" --staged --worktree :/
-            measure base HEAD || echo "::warning::the base's verification failed: see the log"
+            measure base HEAD ||
+              echo "::warning::a function of the base is above 80%, or its run failed: see the log"
           fi
           exit "$status"
       # Every function's shares, for the table and for later. The verdict doesn't depend on them.

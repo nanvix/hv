@@ -188,6 +188,7 @@ the branch's base ([docs/verification.md](verification.md), "Budgets and proof s
 ```
 gh workflow run verify-stability.yml -R nanvix/hv --ref <branch>
 gh workflow run verify-stability.yml -R nanvix/hv --ref <branch> -f crates='hv-spec hv-vp' -f variants=all
+gh run list -R nanvix/hv --workflow verify-stability.yml --branch <branch>
 gh run download <run> -R nanvix/hv -n margins
 ```
 
@@ -201,11 +202,12 @@ gh run download <run> -R nanvix/hv -n margins
 
 The run's summary has one table, and so has its artifact `margins`: the functions that take more than 70% under a
 variant, and those that moved by more than 2 points from the base, each with its largest query under every variant.
-The artifacts `margins-<n>` hold all functions' shares. The run fails as the nightly one does, for a function of the
-branch above 80%, or a proof that fails; the base's shares never fail it. It isn't among the pull request's checks.
+A line above it names what wasn't compared, for want of the base's shares. The artifacts `margins-<n>` hold all
+functions' shares. The run fails as the nightly one does, for a function of the branch above 80%, or a proof that
+fails; the base's shares never fail it. It isn't among the pull request's checks.
 
-A run takes five jobs whatever its variants, and each of them waits for the same job of the runs before it, so that
-dispatched runs together take at most five runners from CI.
+A run takes five jobs whatever its variants, and each of them waits for the same job of the runs before it. So
+dispatched runs together take at most five runners from CI, and one more for the minute that making a table takes.
 GitHub refuses the inputs on a branch without them: merge `main` into it first. A branch that changes the pinned
 Verus is measured without its base, whose vstd that Verus refuses.
 
