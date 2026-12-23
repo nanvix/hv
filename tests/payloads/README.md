@@ -14,7 +14,9 @@ bits 31:0, which AMD's processors take, and that hv runs again, as SetVpRegister
 The payload is a static executable for `x86_64-unknown-none`, linked at a fixed virtual address in
 the top 2 GiB (`payloads.ld`), that runs from any 2 MiB-aligned physical address; `cargo xtask
 build` builds it. QEMU's `-kernel` boots it natively through its Xen PVH note, and hv's root loader
-boots its flat image, a bzImage, through the Linux boot protocol.
+boots its flat image, a bzImage, through the Linux boot protocol. A loader may put that image off
+the alignment that it asks for, as OpenVMM does, at 1 MiB: the image then moves itself up to the next
+2 MiB-aligned address.
 
 The `smp` case starts every AP that the MADT lists with INIT-SIPI-SIPI, one at a time, through a
 trampoline in the highest free page of RAM below the EBDA, and each AP runs every CPU's cases. The
@@ -101,7 +103,7 @@ log. Once withdrawn, the page takes the device's DMA again.
 |---|---|
 | `env=native` or `env=hv` | Where the payload runs, which sets what each check expects (default `native`) |
 | `console=ttyS<n>` | The console, COM1 to COM4 as Linux numbers them, optionally followed by `,` and the UART settings (default `ttyS1`, COM2: under hv, COM1 is hv's) |
-| `chain` | Booted through PVH, boot the PVH loader's first module, the payload's own flat image, through the Linux boot protocol at 16 MiB, as hv's root loader would, instead of running the cases. The payload that boots runs them |
+| `chain` | Booted through PVH, boot the PVH loader's first module, the payload's own flat image, through the Linux boot protocol, as hv's root loader would, but at 17 MiB, off its alignment, instead of running the cases. The payload that boots moves itself up, and runs them |
 | `nested` | With `env=hv`: hv runs under another hypervisor, as in QEMU, where it hides MONITOR and MWAIT from the root |
 | `partitions=<n>` | With `env=hv`: the partition cap, the root's included, that hv.toml gives hv, which hv's limits leaf reports (default 256, hv.toml's) |
 

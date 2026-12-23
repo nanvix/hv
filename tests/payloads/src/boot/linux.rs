@@ -6,7 +6,10 @@
 //!
 //! The payload supports only the 64-bit entry, 0x200 bytes into the image, which the loader enters
 //! in long mode with RSI pointing at the zero page. The setup sector sits right below the image
-//! (`payloads.ld`), so the loadable segments, laid out by physical address, form the bzImage.
+//! (`payloads.ld`), so the loadable segments, laid out by physical address, form the bzImage. The
+//! header asks for a 2 MiB-aligned image, as the boot page tables need it. A loader may put it
+//! elsewhere, as OpenVMM does, at 1 MiB: then the entry code moves it up to the next such address,
+//! as the protocol has a relocatable kernel do.
 
 use core::arch::global_asm;
 use core::ptr;
@@ -167,8 +170,29 @@ linux_start64:
     mov word ptr [rip + linux_entry + 10], ds
     mov word ptr [rip + linux_entry + 12], es
     mov word ptr [rip + linux_entry + 14], ss
+    /* RDX: how far the image is below a 2 MiB-aligned address. */
+    lea rax, [rip + __image_start]
+    mov rdx, rax
+    neg rdx
+    and edx, 0x1fffff
+    jz 4f
+    /* Copy it there, but for its .bss, last byte first, since the two may overlap. The copy starts
+     * a page above the image's start at least, so past this code. */
+    mov rbx, rsi
+    lea rsi, [rip + __data_end]
+    mov rcx, rsi
+    sub rcx, rax
+    dec rsi
+    lea rdi, [rsi + rdx]
+    std
+    rep movsb
+    cld
+    mov rsi, rbx
+4:
+    lea rax, [rip + phys64]
+    add rax, rdx
     mov edi, {protocol}
-    jmp phys64
+    jmp rax
 
     .section .data.linux, "aw"
     .balign 8

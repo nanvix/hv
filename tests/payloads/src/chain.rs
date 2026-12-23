@@ -16,8 +16,11 @@ use crate::acpi;
 use crate::boot::{self, Info};
 use crate::console::println;
 
-/// Where the image goes: 2 MiB-aligned, as its kernel_alignment asks, and away from the payload.
-const LOAD: u64 = 0x100_0000;
+/// Where the image goes: away from the payload, and off the 2 MiB alignment that its
+/// kernel_alignment asks for, as OpenVMM puts a child's kernel at 1 MiB. So the image first moves
+/// itself up to the next such address, `START`, from which it takes its init_size.
+const LOAD: u64 = 0x110_0000;
+const START: u64 = LOAD.next_multiple_of(0x20_0000);
 /// The 64-bit entry, this far into the protected-mode part.
 const ENTRY: usize = 0x200;
 /// The boot block: the zero page, the command line, and the GDT, each in its own page.
@@ -103,8 +106,8 @@ pub fn boot(info: &Info) -> &'static str {
                 .iter()
                 .all(|&(used, size)| used + size <= base || base + len <= used)
     };
-    if !free(LOAD, init_size) || !free(BLOCK, BLOCK_SIZE) {
-        return "the image or its zero page doesn't fit at 16 MiB";
+    if !free(LOAD, START - LOAD + init_size) || !free(BLOCK, BLOCK_SIZE) {
+        return "the image or its zero page doesn't fit at 17 MiB";
     }
     // SAFETY: the block is RAM that nothing else uses, which the boot page tables identity-map.
     let block = unsafe { slice::from_raw_parts_mut(BLOCK as *mut u8, BLOCK_SIZE as usize) };
@@ -129,7 +132,8 @@ pub fn boot(info: &Info) -> &'static str {
     for (descriptor, slot) in GDT_ENTRIES.iter().zip(gdt) {
         *slot = descriptor.to_le_bytes();
     }
-    // SAFETY: [LOAD, LOAD + init_size) is RAM that nothing else uses, identity-mapped.
+    // SAFETY: [LOAD, START + init_size) is RAM that nothing else uses, identity-mapped, and `len` is
+    // at most init_size.
     let load = unsafe { slice::from_raw_parts_mut(LOAD as *mut u8, len) };
     load.copy_from_slice(&image[offset..offset + len]);
     println!("payloads: booting the module through the Linux boot protocol at {LOAD:#x}");
