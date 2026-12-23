@@ -143,6 +143,19 @@ pub open spec fn stays(s: State, t: State, cpu: CpuId) -> bool {
     &&& t.vp(v) == Vp { regs: t.vp(v).regs, events: t.vp(v).events, ..s.vp(v) }
 }
 
+/// From `s` to `t`, the remote flush that the VP on CPU `cpu` waits for in `s`, if any, stays,
+/// with its reps, the VP's partition keeps its stage, and a stage A VP keeps its registers, as the steps `elsewhere` leave the VP
+/// (`proofs::elsewhere::lemma_runs_stay`): only the VP's own `FlushDone` ends its flush, the other
+/// VPs' entries only drop its targets (`exit::flush::fresh`), and only a stage B VP's receipts and
+/// timer change its registers from elsewhere (`env::received`, `exit::expired`).
+pub open spec fn keeps_wait(s: State, t: State, cpu: CpuId) -> bool {
+    let v = s.running(cpu);
+    let (a, b) = (s.partitions[v.partition].flushes, t.partitions[v.partition].flushes);
+    &&& a.contains_key(v.index) ==> b.contains_key(v.index) && b[v.index].reps == a[v.index].reps
+    &&& t.partitions[v.partition].apic == s.partitions[v.partition].apic
+    &&& !s.partitions[v.partition].apic ==> t.vp(v).regs == s.vp(v).regs
+}
+
 /// The states hv starts the root in (§4.2), on a platform that meets the boot preconditions:
 /// closed lock bits, and SMT off unless enabled explicitly, with at most one thread per core among
 /// the CPUs that run guests. The frame table holds only hv, root,

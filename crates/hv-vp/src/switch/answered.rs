@@ -16,11 +16,13 @@
 //! These rest on narrower premises, which hv's handlers don't state of the model (`answered_as`):
 //! that hv's exit is the model's, that what hv read of the host to answer a synthetic MSR is the
 //! model's (`read_as`), on the word of hv's DispatchVp glue, from which an RDMSR reads the model's
-//! value and hv refuses exactly the WRMSRs that the model refuses, and that the call that hv decodes, for an input that it returned from, is hv-spec's
-//! `child_call` of the VP's registers. The run states that a child's IA32_DEBUGCTL is 0 and that hv
-//! owns no CR0.PE (`record::spec::child_guest`, `child::handled_itself`). A flush adds that the
-//! steps while hv waits for its targets keep its reps, and that the caller's registers at the
-//! wait's end are the record's as the exit left it (`lemma_flush_regs`).
+//! value and hv refuses exactly the WRMSRs that the model refuses, and that the call that hv
+//! decodes, for an input that it returned from, is hv-spec's `child_call` of the VP's registers.
+//! The run states that a child's IA32_DEBUGCTL is 0 and that hv owns no CR0.PE
+//! (`record::spec::child_guest`, `child::handled_itself`). The steps while hv waits for a flush's
+//! targets keep its reps, and a stage A caller's registers (`hv_spec::system::keeps_wait`); a
+//! stage B flush adds that the caller's registers at the wait's end are the record's as the exit
+//! left it, which receipts may change (`lemma_flush_regs`).
 
 use vstd::prelude::*;
 
@@ -504,10 +506,12 @@ proof fn lemma_own_call<B: ControlBlock>(
 /// left it (`Exited::at`): the record then holds the registers that `FlushDone` gives, its view's
 /// in stage A, and its model's in stage B with the APIC side `l` and the PIC's vector `pic` at the
 /// wait's end, which `flushed::lemma_flushed_a` and `lemma_flushed_b` take, where the backend
-/// reports the flush's end as the call's exit (`n`). hv's call is the model's (`answered_as`), and
-/// the steps between `t` and `w`, while hv waits for the flush's targets, keep the flush's reps,
-/// which `FlushDone` returns. They may change the VP's registers, as a stage B VP's receipts do,
-/// and a target that runs again meanwhile leaves the flush's targets.
+/// reports the flush's end as the call's exit (`n`), as the run states (`child::handled_itself`
+/// gives `reports(exited.info, exited.report())`). hv's call is the model's (`answered_as`). The
+/// steps between `t` and `w`, while hv waits for the flush's targets, keep the flush's reps,
+/// which `FlushDone` returns, and a stage A VP's registers (`system::keeps_wait`), so in stage A
+/// the registers that `s` holds as the record does at the exit do. A stage B VP's receipts may
+/// change its registers meanwhile, and a target that runs again leaves the flush's targets.
 pub proof fn lemma_flush_regs<B: ControlBlock>(
     s: State,
     t: State,
@@ -532,11 +536,6 @@ pub proof fn lemma_flush_regs<B: ControlBlock>(
         reports(exited.info, n),
         child_guest(exited.ran),
         answered_as(s, s.running(cpu), Exit::FastCall { input }, exited, served, read),
-        ({
-            let v = s.running(cpu);
-            w.partitions[v.partition].flushes[v.index].reps
-                == t.partitions[v.partition].flushes[v.index].reps
-        }),
     ensures
         ({
             let (v, at, rec) = (s.running(cpu), exited.at(), exited.rec);
@@ -545,11 +544,14 @@ pub proof fn lemma_flush_regs<B: ControlBlock>(
                 rec.limits.features,
             )
             &&& w.vp(v).regs == at.view_b(l, pic).regs ==> u.vp(v).regs == rec.view_b(l, pic).regs
+            &&& !s.partitions[v.partition].apic && s.vp(v).regs == held(at, at.limits.features)
+                ==> u.vp(v).regs == held(rec, rec.limits.features)
         }),
 {
     let v = s.running(cpu);
     let r = served->Some_0;
     lemma_flush_events(s, t, steps, w, u, cpu, input, m, n);
+    assert(t.vp(v).regs == s.vp(v).regs);
     let call = child_call(s.vp(v).regs, input);
     lemma_call_regs(exited, r, read, call, n, l, pic);
     assert(t.partitions[v.partition].flushes[v.index].reps == call->Flush_reps);
