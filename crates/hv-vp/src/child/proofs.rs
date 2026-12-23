@@ -109,11 +109,12 @@ pub proof fn lemma_planned<B: ControlBlock>(before: B, after: B, caps: Caps)
         settled(after, caps),
         after.guest().injection is None ==> ready(after, caps),
 {
+    reveal(ready);
 }
 
 /// A ready block that keeps CR0, CR4, the rest of its guest but its other registers and its
-/// interrupt shadow, and its IA32_DEBUGCTL, or turns it to 0, and its activity, or shuts down,
-/// stays ready: what exception deliveries, completed instructions, and shutdowns do.
+/// interrupt shadow, and its IA32_DEBUGCTL, or turns it to 0, and its activity, or takes one that
+/// isn't halted, stays ready: what exception deliveries, completed instructions, and shutdowns do.
 pub proof fn lemma_kept<B: ControlBlock>(before: B, after: B, caps: Caps)
     requires
         ready(before, caps),
@@ -129,12 +130,26 @@ pub proof fn lemma_kept<B: ControlBlock>(before: B, after: B, caps: Caps)
             Reg::DebugCtl,
         ) == 0,
         after.guest().activity == before.guest().activity || after.guest().activity
-            == Activity::Shutdown,
+            != Activity::Halted,
         before.canonical() ==> after.canonical(),
         after.filter_ok(caps) == before.filter_ok(caps),
     ensures
         ready(after, caps),
 {
+    reveal(ready);
+}
+
+/// A block that keeps a ready one's guest, canonical form, and filter is ready: what loading and
+/// clearing it do, and the host's switch.
+pub proof fn lemma_same_guest<B: ControlBlock>(before: B, after: B, caps: Caps)
+    requires
+        after.guest() == before.guest(),
+        before.canonical() ==> after.canonical(),
+        after.filter_ok(caps) == before.filter_ok(caps),
+    ensures
+        ready(before, caps) ==> ready(after, caps),
+{
+    reveal(ready);
 }
 
 /// A ready block that sets register `r`, other than CR0, CR4, and IA32_DEBUGCTL, stays ready.
@@ -191,6 +206,7 @@ pub proof fn lemma_ran<B: ControlBlock>(before: B, after: B, caps: Caps)
     ensures
         ready(after, caps),
 {
+    reveal(ready);
     let (g, h, f) = (before.guest(), after.guest(), B::spec_fixed());
     B::lemma_fixed();
     lemma_cr0(g.reg(Reg::Cr0), h.reg(Reg::Cr0), g.cr0_owned.shadow, f.cr0);
@@ -221,6 +237,7 @@ pub proof fn lemma_cr_access<B: ControlBlock>(
     ensures
         ready(after, caps),
 {
+    reveal(ready);
     let (g, f) = (before.guest(), B::spec_fixed());
     B::lemma_fixed();
     match op {
@@ -249,6 +266,7 @@ pub proof fn lemma_handled<B: ControlBlock>(
     ensures
         ready(after.block, caps),
 {
+    reveal(ready);
     reveal(handled);
     let g = if done {
         completed(before.block.guest(), len)

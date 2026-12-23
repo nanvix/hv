@@ -19,7 +19,7 @@ use hv_virt::processor::Processor;
 
 use super::Record;
 use super::spec::{
-    checkable, deliverable, determined, enterable, msrs_ok, reg_of, run_of, segment_value,
+    checkable, deliverable, determined, enterable, msrs_ok, ready, reg_of, run_of, segment_value,
     state_of, table_value,
 };
 use crate::child::{both_pending, spec_delivery_ok};
@@ -352,6 +352,7 @@ pub proof fn lemma_refused<P: Processor>(
             (rec.view(events).regs, rec.view(events).activity),
         ),
 {
+    reveal(ready);
     let g = rec.block.guest();
     let v = rec.view(events);
     lemma_state_of(rec, events);

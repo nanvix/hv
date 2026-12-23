@@ -19,7 +19,7 @@ use hv_virt::event::Injection;
 use crate::directory::Records;
 use crate::record::Record;
 #[cfg(verus_only)]
-use crate::record::spec::checkable;
+use crate::record::spec::{checkable, ready};
 #[cfg(verus_only)]
 use crate::vps::regs::Loc;
 #[cfg(verus_only)]
@@ -252,6 +252,7 @@ pub proof fn lemma_kept_idle<B: ControlBlock>(a: Record<B>, b: Record<B>, caps: 
         a.idle(caps) ==> b.idle(caps),
         checkable(a, caps) ==> checkable(b, caps),
 {
+    reveal(ready);
 }
 
 /// Every name's place is one where a register is (`regs::locate` says so of every `u32` name).
