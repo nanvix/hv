@@ -1261,7 +1261,17 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     MTRR's value in the record, of `MTRR_CAP`, or of 0 (`lemma_mtrr_read`), given the records that the handler
     goes through. A WRMSR of 0 or 1 to IA32_PRED_CMD that the glue takes is `msr_written` (`lemma_pred_cmd`), and
     the glue's other accesses to it are `msr_refused` (`lemma_refused`), given that the CPU that serves the exit
-    has IBPB where the children's CPUID announces it. The proofs of the other exits' handlers are still to come
+    has IBPB where the children's CPUID announces it. `switch::cr_exit` does the same for `child::cr_access`,
+    against hv-spec's `cr_effect`: a MOV from CR8 writes the record's task priority to the general register and
+    completes (`lemma_cr8_read`), a MOV to CR8 of a value below 16 sets it and completes (`lemma_cr8_written`), a
+    MOV to CR0 where the processor doesn't fault completes and then sets CR0, as the child reads it, and IA32_EFER
+    (`lemma_cr0_written`), the accesses that hv refuses with #GP(0), a MOV to CR8 of 16 or more, to CR0 where the
+    processor faults and to CR4 that sets a bit that hv owns, are `raised` (`lemma_cr_refused`), and the accesses
+    that hv leaves to the VMM are `redo` (`lemma_cr_vmm`). hv decides a MOV to CR0 from CR0 and CR4 as the child
+    runs with them, and hv-spec from them as the child reads them; under `record::spec::determined`, the bits that
+    `mov_to_cr0_faults` reads agree. The lemmas take the records that the handler goes through, which
+    `child::cr_access`'s ensures don't state yet, and a stage B VP's accesses to CR8 are its vLAPIC's, so CR8's
+    lemmas hold over the record's registers alone. The proofs of the other exits' handlers are still to come
     (#2232).
   - The exits that hv serves itself and that hv-spec gives steps of their own take those steps: CPUID
     (`exit::cpuid_return`), an access to the hypercall page's MSRs (`exit::page_access`) or to the VP index's and

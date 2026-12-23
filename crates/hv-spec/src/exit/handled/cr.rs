@@ -66,7 +66,10 @@ pub open spec fn cr_state(regs: Regs) -> CrState {
 /// faults (hv-hwspec's `cr::mov_to_cr0_faults`); else the instruction completes, and then CR0
 /// holds what the MOV writes (`cr0_after_mov`) and IA32_EFER.LMA follows the new PG
 /// (`efer_after_mov_to_cr0`). RIP advances in the mode that the VP ran the MOV in, as `completed`
-/// reads EFER.LMA before the write.
+/// reads EFER.LMA before the write. `mov_to_cr0_faults` leaves out the loads of the
+/// page-directory pointers that a MOV into 32-bit PAE paging makes: hv does what this gives, and
+/// the VMM's next run of the VP then fails with INVALID_VP_REGISTER_VALUE, as v0 doesn't run that
+/// mode (docs/abi.md, hv-vp's `dispatch::pae_paging`).
 pub open spec fn cr0_written(info: ExitInfo, regs: Regs, value: u64) -> Regs {
     let s = cr_state(regs);
     if mov_to_cr0_faults(s, value) {
