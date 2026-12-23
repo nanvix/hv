@@ -284,7 +284,7 @@ B, or `hvdrv` refused stage B's flag. For a stage B partition:
   - hv1's SynIC and synthetic timers, whose interrupts go through `AssertInterrupt`. Their wakes still kick the VP's
     thread, whose sleep in `hvdrv` the signal ends, so the backend's scan runs before the next dispatch.
 - **What the fork changes** (nanvix/openvmm#175 to #177, nanvix/openvmm#198, nanvix/openvmm#199,
-  nanvix/openvmm#201 to nanvix/openvmm#203, nanvix/openvmm#207, and nanvix/openvmm#208):
+  nanvix/openvmm#201 to nanvix/openvmm#203, nanvix/openvmm#207, nanvix/openvmm#208, and nanvix/openvmm#214):
   - the stage B flag at partition creation;
   - stage B by default, the stage per VM, `--hypervisor hv:stage=a|b`, and the line that names each partition's stage;
   - each VP's `ApicBase` during setup, in x2APIC mode where the topology enables it at reset;
@@ -298,6 +298,7 @@ B, or `hvdrv` refused stage B's flag. For a stage B partition:
     access, a write or a read that goes past a register's 4 bytes, with zeros for a read and a rate-limited warning;
   - the APIC and activity states through hv's calls, with the MSHV backend's conversion, but for the errors that no
     ESR write has latched yet, which a restore sets to 0 rather than to the ESR;
+  - in a VP's saved activity, the INIT and the SIPI that wait for it in hv (below);
   - CPUID with TSC-deadline mode and, on AMD's hosts, without the extended APIC space;
   - no synthetic APIC MSRs or lazy EOI recommended to the guest, until hv takes them;
   - a check, before a VP's state is restored, that its own stage saved it (below).
@@ -307,12 +308,16 @@ B, or `hvdrv` refused stage B's flag. For a stage B partition:
   and restore the pending interruption first, then the origin, in one `SetVpRegisters` or two
   ([ABI](../abi.md#stage-b-hvs-apic-for-children)): the origin takes 1 only over a pending external interrupt, and a
   write of the pending interruption clears it. A delivery restored without its origin is the vLAPIC's, which an exit
-  that displaces it puts in the IRR.
+  that displaces it puts in the IRR. The saved activity has the INIT and the SIPI that hv holds for the VP's next
+  dispatch, from hv's own register for them, `LATCHED_INIT_SIPI` (nanvix/openvmm#214, for #2806).
 - **Restoring a VP.** A VP's state restores only in the stage that saved it (nanvix/openvmm#203, for #2804): the
   guest keeps using the APIC timer's modes that it found when it booted, TSC-deadline mode in stage B, and one-shot
   and periodic mode in stage A. A saved state has a TSC deadline only if stage B saved it, which tells the stage. In
   the other stage, the restore fails before it sets anything, and its error names the option that restores the state,
-  `--hypervisor hv:stage=a` or `hv:stage=b`.
+  `--hypervisor hv:stage=a` or `hv:stage=b`. The INIT and the SIPI that waited go back last: hv clears them when the
+  VP's activity or its APIC state is written, so `virt_hv` writes them after the activity, and again after each write of
+  the APIC state. An hv or `hvdrv` from before that register takes a state in which neither waited. `virt_hv` refuses
+  the others there, since a CPU that the guest was just starting could be missing without them.
 
 ### What stage B lacks
 

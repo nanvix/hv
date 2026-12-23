@@ -327,10 +327,10 @@ document's `VMCALL` means either.
 - Only the conventions come from the TLFS: call codes and semantics are hv's own (§2).
 
 **Discovery** needs no call: the root reads hv's CPUID leaves `4000_0000h` to `4000_0005h`
-(`docs/abi.md`, "Discovery"). They give the ABI version, the features (stage B's APIC, and the held
-events' registers), the call classes, the most VPs a partition can have, the width of a child's
-guest-physical addresses, and the TSC frequency, which `Hypervisor::new_partition` and reference
-time (§9) use.
+(`docs/abi.md`, "Discovery"). They give the ABI version, the features (stage B's APIC, the held
+events' registers, and the latched INIT and SIPI's register), the call classes, the most VPs a
+partition can have, the width of a child's guest-physical addresses, and the TSC frequency, which
+`Hypervisor::new_partition` and reference time (§9) use.
 
 **Partitions:**
 
@@ -435,7 +435,9 @@ map, each rep's root frame) must be 2 MiB-aligned: a misaligned large page fails
 | Stage B | the APIC base |
 
 In stage A, two registers of hv's own (`HELD_EVENTS0` and `HELD_EVENTS1`, feature bit 1) hold the
-events that hv keeps for the VP. `virt_hv` uses them for its APIC and for a HLT (§5).
+events that hv keeps for the VP. `virt_hv` uses them for its APIC and for a HLT (§5). In stage B,
+another one (`LATCHED_INIT_SIPI`, feature bit 3) holds the INIT and the SIPI that wait for the VP's
+next dispatch. `virt_hv` saves and restores it with `Activity` (§10).
 
 hv-side VP state that has neither a register name nor a state type stays internal (VMCS-only
 fields, the run-owner state). OpenVMM doesn't use `LogRead`, `Stats`, `QueryGpaPages`, or
@@ -647,7 +649,10 @@ source unchanged while it's mapped. OpenVMM's ROMs are device memory, which `vir
   xAPIC register page format (64 registers at a 16-byte stride, `vp::ApicRegisters::as_page`),
   which is also the VMX virtual-APIC page layout, plus the NMI-pending state. The APIC base is a
   register, and it's restored first because it selects the APIC mode, as in `virt_mshv`. The
-  timer's current count keeps changing unless partition time is frozen.
+  timer's current count keeps changing unless partition time is frozen. The INIT and the SIPI that
+  wait for the VP are in a register of their own, and go last: a write of the activity or of the
+  `APIC` state clears them, so `virt_hv` puts them back after each (nanvix/openvmm#214). `virt`'s
+  `Activity` carries them. OpenVMM's other backends refuse to restore a state that has either.
 
 ## 11. Summary for hv-abi-v0
 
