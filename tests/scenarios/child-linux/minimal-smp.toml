@@ -1,11 +1,14 @@
 # Copyright(c) The Maintainers of Nanvix.
 # Licensed under the MIT License.
 
-# The child-linux-smp scenario's partition (tests/scenarios/child-linux-smp.toml; docs/hvctl.md):
-# the minimal child (images/minimal, docs/linux-images.md), from hv's ESP, on two VPs. It prints
-# its marker only once both of its CPUs are online, and HV_MINIMAL_FAIL otherwise, and then powers
-# off, which ends OpenVMM. A panic resets it, which ends OpenVMM too, with status 3. The driver
-# writes its copy with hv's TSC rate in kHz in place of @TSC_KHZ@.
+# The child-linux-smp and svm-child-linux-smp scenarios' partition
+# (tests/scenarios/child-linux-smp.toml; docs/hvctl.md): minimal.toml's child, in stage B too, on two
+# VPs. Linux starts its second CPU with an INIT and SIPIs through the xAPIC page's ICR, and its CPUs'
+# IPIs to each other go through it too. Its marker needs both CPUs online, before and after init took
+# the second one offline and online again (`hv_minimal.hotplug`), each with the TSC-deadline timer as
+# its clockevent device and its APIC in xAPIC mode. It prints HV_MINIMAL_FAIL otherwise, and then
+# powers off, which ends OpenVMM. A panic resets it, which ends OpenVMM too, with status 3. The
+# driver writes its copy with hv's TSC rate in kHz in place of @TSC_KHZ@.
 name = "minimal-smp"
 vmm = "openvmm"
 vcpus = 2
@@ -15,5 +18,5 @@ memory_mib = 256
 mode = "direct"
 kernel = "/run/hv-esp/child/vmlinuz"
 initrd = "/run/hv-esp/child/initramfs.img"
-# As in minimal.toml (docs/linux-images.md).
-cmdline = "loglevel=6 console=ttyS0 earlycon=uart8250,io,0x3f8 panic=-1 hv_minimal.cpus=2 hv_minimal.poweroff no_timer_check tsc_early_khz=@TSC_KHZ@ tsc=reliable"
+# As in minimal.toml, on two CPUs, with `hv_minimal.hotplug`.
+cmdline = "loglevel=6 console=ttyS0 earlycon=uart8250,io,0x3f8 panic=-1 hv_minimal.cpus=2 hv_minimal.hotplug hv_minimal.stageb hv_minimal.hold=5 hv_minimal.poweroff no_timer_check tsc_early_khz=@TSC_KHZ@ tsc=reliable"

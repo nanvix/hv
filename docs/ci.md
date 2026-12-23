@@ -370,14 +370,14 @@ boots no Linux, so it didn't wait for #2144. `svm-root-azurelinux`, the Azure Li
 jobs' image list once the root's CPUID view stopped reporting the TSC-deadline timer, whose MSR AMD's table denies
 (#2144). `child-linux-hv1`, the minimal child with OpenVMM's HV#1 interface, whose VP index and reference time hv
 answers, joined the image list on 2026-12-15, once `main`'s RPMs had OpenVMM's opt-ins for them;
-`svm-child-linux-hv1`, which #2144 no longer blocks, isn't on the lane yet. `svm-child-azurelinux`, `child-azurelinux`
+`svm-child-linux-hv1`, its twin under SVM, waited for stage B (below). `svm-child-azurelinux`, `child-azurelinux`
 under SVM, an HV#1 child booted through UEFI from a disk on VMBus, joined the AMD jobs' image list non-blocking
 (#2553) once a manual trial, lane run 50344162957 at 62bdce32f, had run it on its five AMD jobs, with each of hv's
 builds through `svm-images`. With hv's release build, it passed on all five, its firmware through DXE where
-`child-azurelinux`'s isn't on the Intel jobs (below): the firmware's ReadyToBoot came at 51 to 98 s on OpenVMM's clock,
-and the child was up 148 to 294 s after the driver started it. With hv's dev build, which the list runs, it passed on
-the three EPYC 9V74 and 9V45 runners, the child up in 179 to 205 s; on both EPYC 7763 runners, the firmware overflowed
-its DXE stack (`PAGE FAULT STACK OVERFLOW`) at 7 and 8 s on OpenVMM's clock, and the child triple-faulted, as
+`child-azurelinux`'s isn't on the Intel jobs (below): the firmware handed off to the kernel at 51 to 98 s on OpenVMM's
+clock, and the child was up 148 to 294 s after the driver started it. With hv's dev build, which the list runs, it
+passed on the three EPYC 9V74 and 9V45 runners, the child up in 179 to 205 s; on both EPYC 7763 runners, the firmware
+overflowed its DXE stack (`PAGE FAULT STACK OVERFLOW`) at 7 and 8 s on OpenVMM's clock, and the child triple-faulted, as
 `child-azurelinux`'s did on the 8573C runners with that build (below). That overflow is why it joined non-blocking;
 like the other scenarios new to the lane, it counts from its first clean day on `main`.
 `children-4x`, four minimal children
@@ -432,8 +432,7 @@ and boot them as snapshots. Every Intel job runs the whole image list, as it doe
 jobs, often of two models, boots the images on both, for up to about 270 minutes each.
 `-f images='<scenarios>'` names the Intel jobs' image-based scenarios, and `-f images=none` with
 `-f svm-images=none` builds no images, for a quick run of the other lists (the AMD jobs' list, `svm-images`, holds
-`svm-root-azurelinux`, `svm-child-azurelinux`, `svm-child-linux-hv1-stageb`, `svm-child-azurelinux-stageb`,
-`svm-child-linux-stageb`, `svm-child-linux-smp-hv1-stageb`, `svm-child-linux-smp-stageb`,
+`svm-root-azurelinux`, `svm-child-azurelinux`, `svm-child-linux`, `svm-child-linux-smp`, `svm-child-linux-hv1`,
 `svm-child-linux-smp-stagea`, `svm-child-linux-hv1-stagea`, `svm-child-azurelinux-stagea`,
 `svm-children-smt-on`, `svm-smt-split`, and `svm-child-events` by default);
 a name with `:release`, such as `child-azurelinux:release`, boots hv's
@@ -468,12 +467,16 @@ were up in 51 to 72 s on three Intel jobs of trial run 47657544003. On 17 Intel 
 2026-12-10 to 2026-12-16, `child-linux` passed in 50 to 100 s, `child-linux-smp` in 61 to 171 s, and
 `child-linux-concurrent` in 61 to 103 s. `child-linux-hv1`, whose child takes its TSC's rate from the HV#1 interface
 instead, waits 4 times as long (`timeouts-kvm.sh`) and 1500 s: on 6 of those jobs it passed in 143 to 943 s, or
-wasn't up after the driver's 1200 s. In stage A, on the 6975P-C runners, that child often isn't up in time, whether hv
-or OpenVMM's emulator answers its VP index and reference time (runs 49518040771 and 49526445484): each tick of its
-synthetic timers, which the root's OpenVMM emulates, costs it several exits to the root, which are slowest there, and
-leaves its CPUs little time for anything else. In stage B, its timers are still OpenVMM's, but it has been in time there
-in each of its four runs so far, after 83 to 329 s (runs 51248048143 and 51261001543). The list runs it in stage B, as
-`child-linux-smp-hv1-stageb` (below). `child-azurelinux` stays out
+wasn't up after the driver's 1200 s. On the 6975P-C runners, it often wasn't up in time, whether hv or OpenVMM's
+emulator answered its VP index and reference time (runs 49518040771 and 49526445484): each tick of its synthetic
+timers, which the root's OpenVMM emulates in either stage, costs it several exits to the root, which are slowest there,
+and leaves its CPUs little time for anything else. Times from before #2850 don't compare with later ones, though: the
+child's init read three MSRs 2,000 times each then, and reads them 100 times now. Those reads took 146 to 419 s of the
+338 to 562 s that its one-VP twin in stage B needed on three 6975P-C runners (lane run 50711824985). Since #2850, the
+child has been up in time there in all seven of its runs: after 83 to 329 s in stage B, in six, and after 337 s in
+stage A, in one (runs 51248048143, 51261001543, and 51304719876). It stays non-blocking while those exits are open
+(#2374).
+`child-azurelinux` stays out
 of the list, and a dispatch can still name it: its UEFI firmware is still in DXE when OpenVMM's watchdog fires, after
 121 s, with or without a 50 ms floor on its synthetic timer's tick (runs 47619492533 and 47657544003). It still fails
 with fast path 5 (#2457), where hv answers the firmware's MTRR reads, each of which still costs an exit that hv
@@ -487,72 +490,48 @@ that the 8573C runners overran ([performance](perf.md#results)). The firmware's 
 for the lane #2093's. The lane is for VT-x validation, not performance (docs/PLAN.md section 7.6): the children's own
 validation is under SVM on an AMD host, and on Intel hardware.
 
-The stage B scenarios (`vlapic-hv`) fail at once by design on an hv that doesn't report stage B, which `main`'s hv
-reports since S15f (#2638). Three of them joined the lane's lists with S20f (#2678), non-blocking, as scenarios new
-to the lane do: `child-linux-hv1-stageb` the image list, and `svm-child-linux-hv1-stageb` and
-`svm-child-azurelinux-stageb` the AMD jobs' image list. `child-azurelinux-stageb` stays out, and a dispatch can name
-it: in the Azure Linux pair's probe with stage B on and hv's release build, lane run 50718447254, nested, its
-firmware was still in DXE on two Xeon 6975P-C runners when OpenVMM's watchdog fired, at 121.6 s, as
-`child-azurelinux`'s is. Under SVM in that probe, the firmware's ReadyToBoot came at 54 to 61 s on OpenVMM's clock,
-and the child was up 154 to 184 s after the driver started it, on two EPYC 9V74 runners and a 9V45; on an EPYC 7763,
-the firmware overflowed its DXE stack at 7.6 s, with SynicTimerDxe on the stack, and the child triple-faulted. That
-hasn't recurred: two AMD-only dispatches with both Azure Linux children on hv's release build and stage B on, lane
-runs 50852309442 and 50858405240, passed `svm-child-azurelinux-stageb` and `svm-child-azurelinux` on all ten of their
-AMD jobs, three EPYC 7763 ones among them, with the firmware's ReadyToBoot at 47 to 112 s. With hv's dev build, which
-the list runs, both overflowed their firmware's DXE stack on the 7763 in S20f's dispatch, lane run 50838690633, at 9.7
-and 7.4 s. Since then, only stage A's has, on all three 7763 runners of lane runs 51062911604 and 51261001543: stage
-B's passed. `svm-child-linux-stageb`, the minimal child in stage B without the HV#1 interface, joined the AMD jobs'
-image list with S20h (#2688), non-blocking too, once lane runs 51073602863 and 51076365980 had passed it on all twelve
-of their AMD jobs. Its VT-x twin, `child-linux-stageb`, passed on all six Intel jobs of lane run 51079383846, and stays
-out, since its 25 minutes at its KVM timeout don't fit beside the list in an Intel job's time limit: a dispatch can name
-it.
+**The stage of a child.** Children run in stage B, OpenVMM's default, where hv keeps their local APICs (`vlapic-hv`),
+unless their manifests ask for stage A, where OpenVMM keeps them (#2052). A run fails if a child runs in the other
+stage. A scenario with a stage B child fails at once on an hv that doesn't report stage B, which `main`'s hv reports
+since S15f (#2638). Any run fails at once if a child's OpenVMM logs an AP's fetch from the reset vector: a child whose
+APs don't wait for their SIPIs usually comes up all the same, but it can also hang (#2692).
 
-The minimal child's stage B scenarios run on two VPs too, since OpenVMM has hv hold a child's APs until their SIPIs
-(#2692). Three of the four joined non-blocking as well, once lane run 51248048143 had passed them all on its six jobs:
-- On the Intel jobs' image list, `child-linux-smp-hv1-stageb` took the place of `child-linux-hv1-stageb`. It makes the
-  same checks, on both of its CPUs, and an Intel job's time limit has no room for both, nor for
-  `child-linux-smp-stageb`. A dispatch can name each scenario that stays out.
-- On the AMD jobs' image list, `svm-child-linux-smp-hv1-stageb` and `svm-child-linux-smp-stageb` joined their one-VP
-  twins. Their children were up after 10 to 18 s in that run.
+Before stage B was the default, the children that ran in it had scenarios of their own, named `-stageb`. The plain
+scenarios have taken over those children and their checks. What the lane showed of them:
+- **The minimal child without the HV#1 interface,** which reaches its APIC through the xAPIC page, now
+  `svm-child-linux`'s and `child-linux`'s: it passed on all twelve AMD jobs of lane runs 51073602863 and 51076365980,
+  and on all six Intel jobs of lane run 51079383846 (#2688).
+- **The minimal children on two VPs,** without the HV#1 interface and with it, now `child-linux-smp`'s,
+  `child-linux-hv1`'s, and those of their SVM twins: they passed on all six jobs of lane run 51248048143. The one with
+  the interface was up after 87 and 172 s on two Xeon 6975P-C runners. Under SVM, both were up after 10 to 18 s.
+- **The Azure Linux child under SVM,** now `svm-child-azurelinux`'s, which has a second VP since:
+  - With hv's release build, its firmware overflowed its DXE stack on an EPYC 7763 in its first run, at 7.6 s on
+    OpenVMM's clock, with SynicTimerDxe on the stack (lane run 50718447254). It hasn't since: the child passed on all
+    ten AMD jobs of lane runs 50852309442 and 50858405240, three EPYC 7763 ones among them, where the firmware handed
+    off to the kernel at 47 to 89 s.
+  - With hv's dev build, which the list runs, its firmware overflows its DXE stack on some EPYC 7763 runners. On one
+    VP, it did on the one of lane run 50838690633, and didn't on the four of 51062911604, 51253576343, and 51261001543.
+    On two VPs, it did on all three of 51304719876, at 8 to 11 s, and didn't on the one of 51261001543. The second VP
+    doesn't seem to matter, though: what separates the boots that overflow from the others, in either stage and with
+    either build, is how fast the firmware runs from its start (#2914). Stage A's overflowed on all four EPYC 7763
+    runners that it had in these runs.
+- **The Azure Linux child under VT-x,** now `child-azurelinux`'s: with hv's release build, its firmware was still in DXE
+  on two Xeon 6975P-C runners when OpenVMM's watchdog fired, at 121.6 s (lane run 50718447254), as stage A's is.
+- **The rehearsal of the new default,** lane run 51261001543: the plain children asked for stage B by name, and all of
+  them passed, on five AMD jobs and on a Xeon 6975P-C. There, `child-linux-hv1`'s child was up after 83 s with hv's dev
+  build, and after 329 s with its release build. In stage A, in the same job, it took 337 s, and logged an RCU stall
+  while it powered off.
 
-The new scenario is in time on the slow Xeon 6975P-C runners. Both Intel jobs of that run were on one, and its child was
-up after 87 and 172 s, where the driver waits 1200 s. The one-VP scenario's child took 263 and 59 s in the same jobs.
-That scenario had passed on all seven Intel jobs that ran it by 2026-12-22, after 338 to 562 s on three 6975P-C runners
-(lane run 50711824985). Its times from before #2850 don't compare with later ones, though: the child's init read three
-MSRs 2,000 times each then, which took 146 to 419 s of those three times, and reads them 100 times now.
-
-A run fails at once if a child's OpenVMM logs an AP's fetch from the reset vector, in either stage. A child whose APs
-don't wait for their SIPIs usually comes up all the same, but it can also hang.
-
-Two scenarios keep their minimal children in stage A, OpenVMM's local APICs, whatever OpenVMM's default is:
-`child-linux-smp-stagea`, and `child-linux-hv1-stagea` with the HV#1 interface, each on two VPs (#2052). Without them,
-nothing would test stage A end to end once children run in stage B by default. Their SVM twins,
-`svm-child-linux-smp-stagea` and `svm-child-linux-hv1-stagea`, are on the AMD jobs' image list, non-blocking, as
+`svm-child-linux`, `svm-child-linux-smp` and `svm-child-linux-hv1` are on the AMD jobs' image list, non-blocking, as
 scenarios new to the lane are.
 
-Since stage B is OpenVMM's default (#2052), a scenario that names no stage runs its child there, and fails if the child
-fell back to stage A. So each minimal child needs only one scenario in stage B on the Intel jobs' image list, where time
-is scarce:
-- `child-linux` and `child-linux-smp` stand for `child-linux-stageb` and `child-linux-smp-stageb`;
-- `child-linux-smp-hv1-stageb` stands for `child-linux-hv1`: it checks all that `child-linux-hv1` does, and also takes
-  the second CPU offline and back, and looks at both CPUs' APIC modes;
-- `child-linux-smp-stagea`, non-blocking, took the place of `child-linux-hv1`, which brings an Intel job's scenarios to
-  314 of 330 minutes at their timeouts. The time limit has no room for the 25 minutes of `child-linux-hv1-stagea`.
-
-A dispatch can name each scenario that stays out.
-
-Lane run 51261001543 rehearsed the new default: the plain children asked for stage B by name, and all of them passed, on
-five AMD jobs and on one Intel job, a Xeon 6975P-C.
-- On the 6975P-C, `child-linux-hv1`'s child was up after 83 s with hv's dev build, and after 329 s with its release
-  build. In stage A, in the same job, it took 337 s, and logged an RCU stall while it powered off.
-- On an EPYC 7763, the Azure Linux child came up in stage B with hv's dev build, on one VP and on two. In stage A, its
-  firmware overflowed its DXE stack there (above).
-
-`child-azurelinux-stagea` keeps the Azure Linux child in stage A, on one VP, and `svm-child-azurelinux-stagea` does so
-under SVM, on the AMD jobs' image list, non-blocking. The first stays out as `child-azurelinux` does, and a dispatch can
-name it. The stage B twins' child, `child-azurelinux-stageb`'s and `svm-child-azurelinux-stageb`'s, has two VPs: its
-firmware leaves the second one to the kernel, so that VP's APIC waits for its SIPI in x2APIC mode, in which OpenVMM
-starts it (#2052).
+**Stage A keeps scenarios of its own,** whatever OpenVMM's default is (#2052): `child-linux-smp-stagea`,
+`child-linux-hv1-stagea` with the HV#1 interface, and `child-azurelinux-stagea`, each with an SVM twin. One of
+`child-linux-concurrent`'s three children runs in stage A too.
+- The AMD jobs' image list has the three SVM twins, non-blocking.
+- The Intel jobs' image list has `child-linux-smp-stagea`, non-blocking. An Intel job's scenarios take 314 of 330
+  minutes at their timeouts, which leaves no room for the 25 minutes of `child-linux-hv1-stagea`, and
+  `child-azurelinux-stagea` stays out as `child-azurelinux` does. A dispatch can name both.
 
 #### The AMD jobs' QEMU
 

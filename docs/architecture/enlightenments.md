@@ -567,7 +567,7 @@ As for fast path 5 (#2457):
 
 The xAPIC page (#2066) is independent. hv serves the page's aligned 4-byte MOVs, and this fast path serves the MSRs.
 A stage B guest that stays in xAPIC mode and has these MSRs needs both, and no scenario runs one yet:
-`child-linux-stageb`'s child stays in xAPIC mode (#2688), but has no HV#1 interface, so it gets none of the MSRs.
+`child-linux`'s child stays in xAPIC mode (#2688), but has no HV#1 interface, so it gets none of the MSRs.
 
 #### Design questions
 
@@ -880,10 +880,10 @@ As for fast paths 5 and 6:
    VP.
 10. **The fork's opt-in.** OpenVMM's `virt_hv` opts a stage B HV#1 child into fast path 7 where discovery reports
     it. Its SynIC then posts and signals through the root calls, as `virt_mshv`'s does, and it saves and restores
-    the registers and the state type rather than `hv1`'s copy. This pins the fork in hv. `child-linux-hv1-stageb`
-    and `child-azurelinux-stageb` then check the timers and VMBus against their forwarded runs. Linux's minimal
-    init measures a forwarded MSR's cost with `SCONTROL` ([Linux images](../linux-images.md)), which hv then
-    answers, so it moves to another MSR that the VMM answers.
+    the registers and the state type rather than `hv1`'s copy. This pins the fork in hv. `child-linux-hv1` and
+    `child-azurelinux` then check the timers and VMBus against their forwarded runs. Linux's minimal init measures
+    a forwarded MSR's cost with `SCONTROL` ([Linux images](../linux-images.md)), which hv then answers, so it moves
+    to another MSR that the VMM answers.
 11. **Performance:** the firmware's timer tick, as [performance](../perf.md#results) plans with #2108.
 
 #### Interactions with fast path 6
