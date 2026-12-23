@@ -8,8 +8,9 @@
 # among them, runs the APIC's timer, and gives hv each interrupt to inject. hv injects it, or waits
 # for the window in which the VP can take it. The child sleeps 5 s on that timer, which the driver
 # times on the root's clock, and its init takes its second CPU offline and online again
-# (`hv_minimal.hotplug`, docs/linux-images.md). The driver passes only once OpenVMM says that it
-# keeps stage A because the child's manifest asks for it.
+# (`hv_minimal.hotplug`, docs/linux-images.md). The driver passes only once OpenVMM says that its
+# backend keeps stage A, and not that stage B wasn't there. Until stage B is the default, it says so
+# for a child that asks for nothing too.
 #
 # It isn't on the KVM lane's lists yet: child-linux-smp runs in stage A there too while it's the
 # default, and a dispatch can name this one. The AMD jobs run its twin, svm-child-linux-smp-stagea.
@@ -46,7 +47,7 @@ com2 = [
     "hv-test: child-linux-smp-stagea: the root booted",
     "hv-test: child-linux-smp-stagea: /dev/hv is there",
     "hv-test: child-linux-smp-stagea: started minimal-smp-stagea",
-    "the partition runs in stage A, the VMM's APICs, which the backend keeps",
+    "the partition runs in stage A",
     "minimal-smp-stagea: hv-minimal: kernel ",
     ", cpus 0-1",
     "minimal-smp-stagea: hv-minimal: hotplug: cpu1 is offline",

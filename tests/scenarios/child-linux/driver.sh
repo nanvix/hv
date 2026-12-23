@@ -352,8 +352,9 @@ while :; do
         fi
         # The child's APs wait for their SIPIs: OpenVMM holds them in stage A, and has hv hold them in
         # stage B, where hv creates every VP active (#2692). An AP that isn't held fetches from its
-        # reset vector, where a child without firmware has no memory, and OpenVMM logs the failed
-        # read. The child may hang then, but it may also come up, since its INIT resets the AP.
+        # reset vector, where the child has no memory, not even with UEFI firmware, which OpenVMM
+        # loads at 1 MiB, and OpenVMM logs the failed read. The child may hang then, but it may also
+        # come up, since its INIT resets the AP.
         if [[ $out == *"failed to access 0xfffffff0"* ]]; then
             fail "an AP of $name ran before its SIPI: OpenVMM $(grep -o -e 'failed to access 0xfffffff0.*' <<<"$out" | head -n 1)"
         fi
@@ -421,7 +422,9 @@ for i in "${!children[@]}"; do
     fi
     # OpenVMM logs the stage that it created the partition in, as virt_hv's "the partition runs in
     # <stage>", with why it's stage A where it is: a stage B child mustn't have kept stage A, and a
-    # stage A child must have it because its manifest asks for it, not since stage B wasn't there.
+    # stage A child must have it because OpenVMM's backend keeps it, not since stage B wasn't there.
+    # Once stage B is the default (#2052), the backend keeps stage A only where the manifest asks for
+    # it. Until then, a child that asks for nothing logs the same line.
     if [[ -n ${stages[i]-} ]]; then
         case ${stages[i]} in
         a) wanted="stage A, the VMM's APICs, which the backend keeps" ;;
