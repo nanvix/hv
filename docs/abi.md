@@ -454,8 +454,9 @@ call that takes it starts, and checks its own copy; it writes its outputs when t
 **The PIC's interrupt in stage A.** The TPR doesn't hold back an interrupt from the PIC (ExtINT), but hv can't tell
 one in the injection from a fixed interrupt, and holds either back while CR8 is at or above its class. So a stage A
 VMM sets a PIC's interrupt that CR8 would hold back as the VP's pending interruption instead, with `SetVpRegisters`,
-as an external interrupt (type 0). The VP's next entry delivers it before any other event, whatever CR8 holds. The
-VMM first checks that:
+as an external interrupt (type 0). The VP's next entry delivers it before any other event, whatever CR8 holds. If an
+exception that hv raises or reflects goes first after all, as when an exit cuts the delivery short, hv holds the
+interrupt from then on as it holds a fixed one, for CR8 too. The VMM first checks that:
 - RFLAGS.IF is set and the interrupt state has no shadow. `DispatchVp` takes the pending interruption without them,
   but hv then holds it back until the VP can take it, and every other event behind it, NMIs included;
 - no interruption is pending, since the write replaces it;
