@@ -12,8 +12,8 @@ use hv_bm_format::bootinfo::{self, Cpuid, Reading, Record, Tag, VtdQueue, VtdUni
 use hv_bm_replay::{Census, Replay, Verdict, replay};
 use hv_mm::frames::PoolSize;
 use hv_vp::mitigation::{
-    AMD_AUTO_IBRS, AMD_IBPB, AMD_IBRS, AMD_LFENCE_SERIALIZING, ARCH_CAPABILITIES, IBRS_ALL,
-    IBRS_IBPB, L1D_FLUSH, MD_CLEAR, MDS_NO, MMIO_NO, RDCL_NO, TAA_NO,
+    AMD_AUTO_IBRS, AMD_IBPB, AMD_IBRS, AMD_LFENCE_SERIALIZING, AMD_STIBP, ARCH_CAPABILITIES,
+    IBRS_ALL, IBRS_IBPB, L1D_FLUSH, MD_CLEAR, MDS_NO, MMIO_NO, RDCL_NO, SPEC_CTRL_MSR, TAA_NO,
 };
 
 /// Where the platform's BootInfo lies.
@@ -611,7 +611,8 @@ fn stops_at_the_refusal_that_hv_logs() {
             "hv refuses to start: MAXPHYADDR is 31 bits",
         ),
         (
-            // Without IBRS, hv's line is the same whatever the other CPUs have.
+            // With IA32_SPEC_CTRL and without IBRS, hv's line is the same whatever the other CPUs
+            // have.
             |p| p.vmx[0].value &= !IBRS_ALL,
             "mitigations",
             "hv refuses to start: CPU 0 lacks IBRS or Automatic IBRS, against branch target \
@@ -757,6 +758,11 @@ fn decides_the_mitigations_that_the_record_shows() {
         &flush,
         "the bootstrap processor lacks L1D_FLUSH, against L1TF",
     );
+    // Without IA32_SPEC_CTRL, it leaves IBRS out where another CPU has it.
+    let ibpb = "the bootstrap processor lacks IBPB, against Spectre v2 across partitions";
+    let mut old = platform();
+    old.cpuid[2].edx &= !SPEC_CTRL_MSR;
+    refuses(&old, ibpb);
     // Whether a Zen 3's IBPB drops the branch types' predictions takes hv's write of SBPB.
     let mut amd = platform();
     amd.cpuid = vec![
@@ -769,13 +775,15 @@ fn decides_the_mitigations_that_the_record_shows() {
         leaf(0x8000_0021, 0, [AMD_LFENCE_SERIALIZING, 0, 0, 0]),
     ];
     assert_eq!(found(&amd).0, Verdict::Unknown);
+    // One without IA32_SPEC_CTRL lacks IBRS only if every other CPU does.
+    amd.cpuid[5].ebx = AMD_IBPB;
+    assert_eq!(found(&amd).0, Verdict::Unknown);
     // Where hv refuses however its writes end, its line may still depend on one of them: DE_CFG's,
     // where CPUID doesn't say that LFENCE serializes; SBPB; or EFER's, for Automatic IBRS.
-    let ibpb = "the bootstrap processor lacks IBPB, against Spectre v2 across partitions";
     for (extended, features, lacks) in [
-        (0, 0, ibrs),
-        (AMD_IBPB, AMD_LFENCE_SERIALIZING, ibrs),
-        (0, AMD_LFENCE_SERIALIZING | AMD_AUTO_IBRS, ibpb),
+        (AMD_STIBP, 0, ibrs),
+        (AMD_STIBP | AMD_IBPB, AMD_LFENCE_SERIALIZING, ibrs),
+        (AMD_STIBP, AMD_LFENCE_SERIALIZING | AMD_AUTO_IBRS, ibpb),
     ] {
         (amd.cpuid[5].ebx, amd.cpuid[6].eax) = (extended, features);
         refuses(&amd, lacks);

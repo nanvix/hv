@@ -657,9 +657,10 @@ fn raw(record: &Record<'_>) -> Result<Raw, Fail> {
 /// decision (`Enumerated::missing`) over what hv's `mitigation::enumerate` reads of it: hv refuses
 /// where it's known to lack one. Otherwise the replay can't tell, since the record doesn't show the
 /// other CPUs, nor, on AMD's, what hv's own writes tell it: whether IA32_PRED_CMD takes SBPB, and
-/// whether the bits that hv sets in EFER, BP_CFG, and DE_CFG read back set. Both may add to hv's
-/// line for this CPU, since hv sets IBRS only if every CPU with IA32_SPEC_CTRL can hold it. So the
-/// replay gives that line only where neither could.
+/// whether the bits that hv sets in EFER, BP_CFG, and DE_CFG read back set. Both may also change
+/// hv's line for this CPU: hv sets IBRS only if every CPU with IA32_SPEC_CTRL can hold it, and then
+/// counts it for a CPU that lacks the MSR too, which runs no guest. So the replay gives that line
+/// only where neither could.
 fn fixes(record: &Record<'_>) -> Result<((), Option<String>), Fail> {
     let (max, max_extended) = (cpuid(record, 0, 0)?, cpuid(record, 0x8000_0000, 0)?.eax);
     let enumerated = |leaf: u32, subleaf: u32| {
@@ -702,8 +703,9 @@ fn fixes(record: &Record<'_>) -> Result<((), Option<String>), Fail> {
     let missing = |best: bool| -> Result<_, Fail> {
         let processor = processor(best)?;
         let value = SpecCtrl::shared(&[processor]);
-        let ibrs = value.ibrs && best;
-        Ok(processor.missing(SpecCtrl { ibrs, ..value }))
+        let ibrs = best && (value.ibrs || !processor.has_spec_ctrl());
+        let msr = value.msr || ibrs;
+        Ok(processor.missing(SpecCtrl { msr, ibrs, ..value }))
     };
     let Some(gaps) = missing(true)? else {
         let why = "the bootstrap processor isn't known to lack a fix that it needs, but the record \
