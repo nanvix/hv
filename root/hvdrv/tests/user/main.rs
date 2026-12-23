@@ -60,7 +60,7 @@ const NO_RESOURCES: u16 = 0x001d;
 const FAKE_INFO: uapi::Info = uapi::Info {
     version: uapi::VERSION,
     abi_version: 0,
-    features: Features::APIC.0,
+    features: Features::APIC.0 | Features::HELD_EVENTS.0,
     max_vps: 8,
     gpa_width: 40,
     max_partitions: 9,

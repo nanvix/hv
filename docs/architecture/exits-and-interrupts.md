@@ -192,6 +192,8 @@ flowchart TD
 At first, child interrupts are emulated by the VMM: OpenVMM's user-mode LAPIC, plus its IOAPIC, PIC, PIT, and RTC.
 hv injects the interrupts and NMIs that the VMM selects at dispatch time, and re-checks them at VM entry. When the VMM
 asks for an interrupt or NMI window, hv exits to it once the VP can take the event.
+- The VMM reads and writes what hv holds for a VP in two registers, with a bit per vector
+  ([ABI](../abi.md#registers)). So it can drop those events at an INIT or a restore, and save them.
 - Device threads assert interrupts into the user-mode APIC, then kick the target VP.
 - HLT exits go to the VMM, which waits on its APIC timers and events. hv forces HLT exiting for children on every
   platform, so each halt of an idle child is a round trip to the VMM, and its wake-up costs the VMM's scan and kick.

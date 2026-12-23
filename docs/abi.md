@@ -43,7 +43,7 @@ zero.
 |---|---|
 | `4000_0000h` | EAX: the highest leaf, `4000_0005h`. EBX, ECX, EDX: the signature `"Nanvix hv"`, padded with NULs |
 | `4000_0001h` | EAX: the ABI version, 0 |
-| `4000_0002h` | EAX: features, `1h`. Bit 0: hv's own APIC for children ([stage B](#stage-b-hvs-apic-for-children)) |
+| `4000_0002h` | EAX: features, `3h`. Bit 0: hv's own APIC for children ([stage B](#stage-b-hvs-apic-for-children)). Bit 1: the registers of [the events that hv holds](#registers) for a stage A VP |
 | `4000_0003h` | EAX: the call classes this partition may use, bit `n` for class `n`: `3Fh` for the root |
 | `4000_0004h` | EAX: the most VPs a partition can have (256 in v0). EBX: the width of a child's guest-physical addresses, in bits (48 in v0). ECX: the most partitions hv hosts, the root's included (256 unless `hv.toml` sets it, or 1 where children can't run on the platform), so at most ECX − 1 children |
 | `4000_0005h` | EAX, EBX: the low and high halves of the TSC frequency, in Hz |
@@ -357,7 +357,7 @@ these names, and others fail with `UNKNOWN_REGISTER_NAME`:
 | Debug | DR0 to DR3, DR6, DR7 |
 | Segments and tables | ES, CS, SS, DS, FS, GS, LDTR, TR, IDTR, GDTR |
 | MSRs | TSC, EFER, `KERNEL_GS_BASE`, PAT, SYSENTER_CS/EIP/ESP, STAR, LSTAR, CSTAR, SFMASK, the MTRRs, `TSC_AUX`, XSS, S_CET, SSP, the interrupt SSP table address, `TSC_DEADLINE` |
-| Events | Internal activity state, pending interruption, interrupt state, pending events 0 and 1, pending debug exceptions |
+| Events | Internal activity state, pending interruption, interrupt state, pending events 0 and 1, pending debug exceptions; in a stage A partition, also the held events, `HELD_EVENTS0` (`8001_0004h`) and `HELD_EVENTS1` (`8001_0005h`), hv's own |
 
 In v0, and in a stage A partition, the VMM keeps halt and wait-for-SIPI itself, and its APIC has no TSC-deadline mode
 (CPUID hides it), so the internal activity state and `TSC_DEADLINE` read as zero and take only zero
@@ -391,6 +391,25 @@ saves and restores a VP's registers saves and restores this register too; it res
 run page's injection is separate: hv queues it as `AssertInterrupt` would. VMX's unusable segments read as not present, and a segment set with P clear becomes
 unusable, as in KVM. x87 and the other XSAVE features travel in the XSAVE state, which holds the XMM registers too,
 and the APIC registers stay the VMM's until stage B.
+
+**The held events (stage A).** hv holds each NMI and fixed interrupt that it takes for a stage A VP, with
+`AssertInterrupt` or from the run page as a dispatch starts, until it injects it. Two registers of hv's own give them
+to the VMM, where the features leaf has bit 1 set: `HELD_EVENTS0` has a bit for each vector from 0 to 127, and
+`HELD_EVENTS1` for each from 128 to 255. The NMI is vector 2. hv holds no event with vector 0, 1, or 3 to 15, so those
+bits of the first register are reserved: they read as zero, and a write that sets one fails with
+`INVALID_REGISTER_VALUE`.
+- A write replaces the events that the register has bits for, and keeps the other register's. Zeros in both drop every
+  event that hv holds for the VP. A VMM that drops one event by writing back the others can lose one that
+  `AssertInterrupt` adds between its read and its write.
+- hv can owe the VP two more events, which these registers don't show: the run page's injection, which hv takes when
+  the next dispatch starts, and a delivery that an exit cut short, which is the pending interruption. If an exception
+  that hv raises or reflects goes ahead of an NMI or an external interrupt that is pending there, even one that the
+  VMM set, hv holds that event again, and the registers show it.
+- So a VMM that applies INIT to a VP writes zeros to both registers and to the pending interruption, and clears the
+  run page's injection. Otherwise the VP takes an interrupt from before the INIT once it turns interrupts on. A VMM
+  that saves a VP saves all of them, and one that restores it writes all of them back.
+- In a stage B partition, the VPs' vLAPICs hold their events, and a call that names one of these registers fails with
+  `UNKNOWN_REGISTER_NAME`.
 
 A new VP starts in its reset state: until the VMM sets a register or the VP runs, the register reads as its reset
 value. That state is the architectural one after power-up (Intel SDM Vol. 3A, Table 10-1), as KVM and the Microsoft

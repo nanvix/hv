@@ -166,10 +166,12 @@ pub fn run(h: &mut Harness) {
         h.check("hv's discovery leaves are absent", !signed);
     }
     h.check_under_hv(
-        "hv's features leaf reports stage B, its own local APICs for children, and nothing else",
+        "hv's features leaf reports stage B, its own local APICs for children, the registers of the \
+         events that it holds for a stage A VP, and nothing else",
         || {
             let features = x86::cpuid(LEAF_FEATURES, 0);
-            [features.eax, features.ebx, features.ecx, features.edx] == [Features::APIC.0, 0, 0, 0]
+            [features.eax, features.ebx, features.ecx, features.edx]
+                == [Features::APIC.0 | Features::HELD_EVENTS.0, 0, 0, 0]
         },
     );
     h.check_under_hv(

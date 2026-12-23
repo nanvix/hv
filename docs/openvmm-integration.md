@@ -414,6 +414,9 @@ map, each rep's root frame) must be 2 MiB-aligned: a misaligned large page fails
 | `Cet`, `CetSs` | S_CET; SSP and the interrupt SSP table address |
 | Stage B | the APIC base |
 
+In stage A, two registers of hv's own (`HELD_EVENTS0` and `HELD_EVENTS1`, feature bit 1) hold the
+events that hv keeps for the VP. `virt_hv` doesn't use them yet (#2700).
+
 hv-side VP state that has neither a register name nor a state type stays internal (VMCS-only
 fields, the run-owner state). OpenVMM doesn't use `LogRead`, `Stats`, `QueryGpaPages`, or
 `ProtectGpaPages`.

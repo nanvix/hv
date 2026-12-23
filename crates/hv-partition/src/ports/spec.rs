@@ -5,7 +5,7 @@ use hv_abi_verus::register::register_name as name;
 use hv_spec::abi::apic::{derived, kept, set_irr};
 use hv_spec::abi::decode::vp::{apic_entry, known_register};
 use hv_spec::abi::registers::pending_external;
-use hv_spec::abi::{reg, reg_value, value_valid};
+use hv_spec::abi::{held, reg, reg_value, value_valid};
 use hv_spec::exit::page_gfn;
 use hv_spec::exit::time::tsc_page_gfn;
 use hv_spec::hypercall::vp::{page_registers, unlatched};
@@ -335,6 +335,16 @@ pub open spec fn apic_name(n: nat) -> bool {
     ||| n == name::APIC_BASE.0
     ||| n == name::INITIAL_APIC_ID.0
     ||| n == name::PENDING_INTERRUPTION_ORIGIN.0
+}
+
+/// Name `n` is one that only the VPs of one stage have (hv-spec's `decode::vp::vp_register`): in
+/// stage B, if `apic`, `apic_name`'s, and in stage A, the held events' (hv-spec's `abi::held`).
+pub open spec fn stage_name(apic: bool, n: nat) -> bool {
+    if apic {
+        apic_name(n)
+    } else {
+        held::names().contains(n)
+    }
 }
 
 /// Name `n` is one of a stage B VP's registers (hv-spec's `decode::vp::vp_register`): one of

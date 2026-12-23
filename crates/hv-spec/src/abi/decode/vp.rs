@@ -15,6 +15,7 @@ use hv_abi_verus::vp::{GET_REGISTERS_MAX, SET_REGISTERS_MAX, VP_STATE_MAX_PAGES,
 
 use super::*;
 use crate::abi::apic;
+use crate::abi::held;
 use crate::abi::registers::pending_external;
 use crate::hypercall::vp::idle_child_vp;
 
@@ -64,13 +65,15 @@ pub open spec fn known_register(n: nat) -> bool {
 
 /// `n` names a register of VP `v` in state `s`: one of v0's (`known_register`); in a stage B
 /// partition (`apic_partition`), IA32_APIC_BASE, `InitialApicId`, or the pending interruption's
-/// PIC origin (`PENDING_INTERRUPTION_ORIGIN`, hv's own register); or, for a child, one of its
+/// PIC origin (`PENDING_INTERRUPTION_ORIGIN`, hv's own register), and in any other, one of the two
+/// of the events that hv holds for the VP (`held::names`, hv's own too); or, for a child, one of its
 /// synthetic MSRs' whose page hv keeps (`vp::kept_register`), which the partition holds for all its
 /// VPs (docs/abi.md, "The hypercall page's registers").
 pub open spec fn vp_register(s: State, v: VpRef, n: nat) -> bool {
     ||| known_register(n)
     ||| apic_partition(s, v) && (n == name::APIC_BASE.0 || n == name::INITIAL_APIC_ID.0 || n
         == name::PENDING_INTERRUPTION_ORIGIN.0)
+    ||| !apic_partition(s, v) && held::names().contains(n)
     ||| {
         &&& v.partition != crate::prim::ROOT
         &&& s.partitions.contains_key(v.partition)
