@@ -7,7 +7,8 @@
 # are. On Intel's hosts, KVM also offers AMD's controls of the MSR in leaf 8000_0008h, which hv
 # counts too. Linux writes the MSR wherever leaf 7.2's controls or enhanced IBRS show, even without
 # the MSR's own bits, so the flags hide those as well. IBPB stays, through AMD's bit, and so does
-# IA32_ARCH_CAPABILITIES, whose other bits hv reads.
+# IA32_ARCH_CAPABILITIES, whose other bits hv reads. hv refuses to start without IBRS, so hv.toml
+# sets unsafe_missing_microcode.
 #
 # This needs `root-vmx`, as vmx-root-payloads does.
 timeout-secs = 300
@@ -33,7 +34,7 @@ kvm-cpu-flags = [
 
 # Only KVM runs it, so hv.toml is KVM's.
 [esp.files]
-'EFI/hv/hv.toml' = "tests/scenarios/vmx-root-payloads/hv-kvm.toml"
+'EFI/hv/hv.toml' = "tests/scenarios/vmx-root-payloads-no-spec-ctrl/hv.toml"
 
 [esp.kernels]
 'EFI/hv/vmlinuz' = "payloads"

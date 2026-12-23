@@ -227,7 +227,6 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
         cache: VtdCache,
         allowed: Set<nat>,
         p: PendingDma,
-        pa: PhysAddr,
     )
         requires
             self.wf(),
@@ -236,19 +235,23 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             0 <= i < self.units().len(),
             agrees(pm, self.memory_after(new, j)),
             self.dma_within(pm, i, cache, allowed),
-            frame_number(pa) == p.frame,
-            dma_may_access(pm, self.unit_caps(i).0, self.unit_caps(i).1, cache, p.req, p.did, pa),
+            VtdModel::admits(pm, self.unit_caps(i), cache, p),
         ensures
-            iotlb_inv_drains(
-                self.unit_caps(i).0,
-                IotlbInvalidation::Domain { did: ROOT_DID },
-                drain_all(),
-                p,
-            ),
-            allowed.contains(p.frame as nat),
+            VtdModel::drain_covers(self.unit_caps(i), p),
+            allowed.contains(VtdModel::pending_frame(p)),
     {
         let (caps, rta) = self.unit_caps(i);
         let req = p.req;
+        let pa = choose|pa: PhysAddr|
+            frame_number(pa) == p.frame && #[trigger] dma_may_access(
+                pm,
+                caps,
+                rta,
+                cache,
+                req,
+                p.did,
+                pa,
+            );
         assert(self.units@[i].wf());
         self.units@[i].lemma_supported();
         lemma_access(pm, caps, rta, cache, allowed, req, p.did, pa);

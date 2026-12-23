@@ -91,7 +91,9 @@ pub open spec fn latch_holds(
 /// INIT, if `inits`, and then the SIPI of vector `starts`, if any, took stage B VP record `rec`
 /// to `mid` and then to `after`, as hv-spec's DispatchVp applies them to the VP's registers
 /// (`exit::child_init_state`, with the signature that the VP's CPUID table gives, and
-/// `sipi_state`), with its CPUID table and run page kept (`switch::latch::lemma_latched_ok`).
+/// `sipi_state`), with its CPUID table and run page kept (`switch::latch::lemma_latched_ok`). It's
+/// opaque, so that the hold passes it on without unfolding the VP's model.
+#[verifier::opaque]
 pub open spec fn latched_regs<B: ControlBlock>(
     rec: Record<B>,
     mid: Record<B>,

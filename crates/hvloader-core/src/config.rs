@@ -14,6 +14,7 @@
 //! smt = false                 # a root vCPU on every hardware thread: see below
 //! unsafe_vtd_without_catch_all = false  # development only, unsafe: see below
 //! unsafe_unlocked_platform = false      # development only, unsafe: see below
+//! unsafe_missing_microcode = false      # development only, unsafe: see below
 //!
 //! [root]
 //! kernel = '\EFI\hv\vmlinuz'  # required: the root partition's kernel, a bzImage
@@ -58,6 +59,14 @@
 //! runs above hv. hv also takes an AMD IOMMU whose capability block doesn't lock, as QEMU's
 //! doesn't. hv logs a warning on every boot with it, whatever `log` says. Never set it on a
 //! machine whose root isn't trusted.
+//!
+//! `unsafe_missing_microcode = true` is for test setups only, such as CI's hosted runners, whose
+//! outer hypervisor hides the CPU's fixes against speculation vulnerabilities, most of which only
+//! microcode brings. It weakens hv's protections: hv then starts even on a CPU that's known to lack
+//! a fix that it needs, so a child may read hv's memory, or another partition's, through the CPU's
+//! side channels. hv logs a warning on every boot with it, whatever `log` says, and one for each CPU
+//! that names what it lacks. On a real machine, update the firmware instead: hv loads no microcode,
+//! and drops the root's loads, so only the firmware brings a fix.
 //!
 //! `[ladder]` is for the bare-metal ladder's unattended stick (docs/bare-metal.md, "Unattended
 //! runs"), and hvloader reads it from `\EFI\hv\hv.toml` alone, whatever the one-shot chooses. With
@@ -105,6 +114,9 @@ pub struct Hv {
     /// Whether hv starts when it can't tell that firmware closed the platform's lock bits:
     /// development only, and unsafe.
     pub unsafe_unlocked_platform: bool,
+    /// Whether hv starts on a CPU that's known to lack a fix against a speculation vulnerability:
+    /// development only, and unsafe.
+    pub unsafe_missing_microcode: bool,
 }
 
 impl Hv {
@@ -214,6 +226,7 @@ struct Draft {
     smt: Option<bool>,
     unsafe_vtd_without_catch_all: Option<bool>,
     unsafe_unlocked_platform: Option<bool>,
+    unsafe_missing_microcode: Option<bool>,
     kernel: Option<String>,
     initrd: Option<String>,
     cmdline: Option<String>,
@@ -263,6 +276,11 @@ impl Draft {
                 &name,
                 boolean(value).ok_or("`true` or `false`"),
             ),
+            "hv.unsafe_missing_microcode" => put(
+                &mut self.unsafe_missing_microcode,
+                &name,
+                boolean(value).ok_or("`true` or `false`"),
+            ),
             "root.kernel" => put(&mut self.kernel, &name, path(value)),
             "root.initrd" => put(&mut self.initrd, &name, path(value)),
             "root.cmdline" => put(&mut self.cmdline, &name, string(value).ok_or("a string")),
@@ -306,6 +324,7 @@ impl Draft {
                 smt: self.smt.unwrap_or(false),
                 unsafe_vtd_without_catch_all: self.unsafe_vtd_without_catch_all.unwrap_or(false),
                 unsafe_unlocked_platform: self.unsafe_unlocked_platform.unwrap_or(false),
+                unsafe_missing_microcode: self.unsafe_missing_microcode.unwrap_or(false),
             },
             root: Root {
                 kernel: self.kernel.ok_or_else(|| missing("root.kernel"))?,
