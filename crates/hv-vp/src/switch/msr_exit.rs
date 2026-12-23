@@ -46,7 +46,7 @@ use crate::child::mtrr::{MTRR_CAP, SYSCFG};
 use crate::child::spec::{gp, msr_answered};
 use crate::exits::{IA32_DEBUGCTL, debugctl_ok};
 use crate::record::Record;
-use crate::root::spec::{completed, edx_eax};
+use crate::root::spec::{completed, edx_eax, with_edx_eax};
 use crate::switch::exited::cut_held;
 use crate::switch::handled::{lemma_completed, lemma_cut_held_b, lemma_raised, lemma_redo};
 use crate::switch::stage_b::access::lemma_wrmsr_b;
@@ -416,7 +416,9 @@ pub open spec fn mtrr_read<B: ControlBlock>(rec: Record<B>, msr: u32) -> u64 {
 /// SYSCFG if `syscfg`), from record `before` to `after`, with `mtrr_read` in EDX:EAX and the
 /// instruction completed, through record `mid` (`child::spec::msr_answered`): hv-spec's
 /// `mtrr_effect`, which reads `MTRR_CAP`, 0, or the MTRR's register, of the registers that `before`
-/// holds, and of its stage B model with any APIC side `l` and the PIC's vector `pic`.
+/// holds, and of its stage B model with any APIC side `l` and the PIC's vector `pic`. `mtrr_read`
+/// is the value that `access` answers, so the guest that `access` gives is the one that
+/// `msr_answered` ends in.
 pub proof fn lemma_mtrr_read<B: ControlBlock>(
     s: State,
     v: VpRef,
@@ -449,6 +451,8 @@ pub proof fn lemma_mtrr_read<B: ControlBlock>(
             held(before, before.limits.features),
         ),
         after.view_b(l, pic).regs == effect(s, v, msr, false, m, before.view_b(l, pic).regs),
+        access(before.block.guest(), before.mtrrs@, before.limits, msr, false, len, syscfg).0
+            == completed(with_edx_eax(before.block.guest(), mtrr_read(before, msr)), len),
 {
     reveal(answered);
     reveal(access);
