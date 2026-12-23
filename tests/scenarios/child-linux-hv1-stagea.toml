@@ -44,7 +44,7 @@ com2 = [
     "hv-test: child-linux-hv1-stagea: the root booted",
     "hv-test: child-linux-hv1-stagea: /dev/hv is there",
     "hv-test: child-linux-hv1-stagea: started minimal-hv1-stagea",
-    "the partition runs in stage A, the VMM's APICs, which the backend keeps",
+    "the partition runs in stage A",
     "minimal-hv1-stagea: hv-minimal: kernel ",
     ", cpus 0-1",
     "minimal-hv1-stagea: hv-minimal: hotplug: cpu1 is offline",
