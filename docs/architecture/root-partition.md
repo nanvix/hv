@@ -223,9 +223,7 @@ sequenceDiagram
     storage encryption's PBNDKB, static lockstep, `IA32_SOC_CAPABILITIES`, and Key Locker's IWKey backup. hv clears
     their feature bits and fields, and only their dedicated leaves read as zero (DCA's 09H, RDT's 0FH and 10H, the
     architectural LBRs' 1CH, HRESET's 20H, and asymmetric RDT's 27H and 28H, as do SGX's 12H, Processor Trace's 14H,
-    and PCONFIG's 1BH): the leaves they share with other features keep the rest of their enumeration. Memory
-    encryption (TME) stays visible, though hv denies the MSRs of its exclusion range: Linux takes the width of its
-    physical addresses from the TME MSRs that hv lets it read;
+    and PCONFIG's 1BH): the leaves they share with other features keep the rest of their enumeration;
   - performance monitoring past what the root's MSR policy serves (#2893). Leaf 0AH shows at most version 5, 8 general
     counters, and fixed counters 0 to 3, and a processor with less keeps its own. The counters that it lists keep
     working through their old MSRs on later versions too. Leaf 23H reads as zero, and CPUID.(EAX=07H,ECX=1):EAX[8],
@@ -332,6 +330,7 @@ hv-vp proves what T3 needs of the ICR's emulation: no physical INIT or SIPI, and
 |---|---|---|
 | VMX instructions | No nested virtualization in partitions | Inject #UD |
 | VMX and feature-control MSRs | VMX belongs to hv, and TXT and SGX stay off | The VMX capability MSRs get #GP. `IA32_FEATURE_CONTROL` reads as locked, without its VMX, SENTER, and SGX enables, and writes to it get #GP |
+| Memory encryption's MSRs (TME, 981H to 984H) | Firmware sets up how memory is encrypted, hv's own included, so the root mustn't change it. Linux needs `IA32_TME_ACTIVATE` (982H), whose key-ID bits narrow its physical addresses | Reads are native. They show what the processor supports, whether encryption is on and with how many key-ID bits, and the range of physical memory, if any, that firmware left unencrypted (983H and 984H, #2893). Writes get #GP |
 | Any MSR outside the root's MSR policy | Default-deny: one verified table per vendor, of about 70 ranges for Intel's processors and 50 for AMD's that hv reviewed, says for each MSR and direction whether the root accesses it natively or hv intercepts it, and how hv answers. Each vendor's table denies the other's MSRs | #GP, as if the CPU didn't implement the MSR; the root's CPUID hides the features that need one |
 | AMD's MSRs that SVM can't let run natively | SVM's MSR permissions map intercepts every access to C001_0000H to C001_1FFFH, and the SMCA banks lie outside it (orchestrator, 2026-12-05, provisional, with T3 under SVM) | hv reads and writes them for the root on the same CPU (`Forward`), and the CPU's #GP goes to the root: the SMCA banks, the event selects and counters, the P-states, CPPC, and RAPL's energy, as the root has them natively on Intel's processors. Event-select writes that set HostOnly get #GP. No write of the root's reaches an MSR that hv owns: SYSCFG's, HWCR's, NB_CFG's, and the microcode loader's are dropped, since Linux makes them without checking for #GP; TOP_MEM's, TOP_MEM2's, and the IORRs' get #GP; and SVM's, SMM's, and hv's configuration MSRs (DE_CFG, DE_CFG2, BP_CFG, FP_CFG, and LS_CFG) aren't listed. `IA32_DEBUGCTL` takes BTF only, since no control block virtualizes the LBR records |
 | `IA32_SPEC_CTRL` where hv doesn't switch it | hv switches the register at every entry and exit wherever the CPUs have it, and the root reaches it natively there. On a nested host that lets it work though CPUID doesn't list it, the root's value would otherwise stay in it for the children | #GP, as CPUID implies: the table's row for it follows the policy's `Config`, which says whether hv switches it |

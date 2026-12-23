@@ -147,6 +147,8 @@ fn virtualized_msrs_reach_their_handlers() {
         (0x2ff, Kind::Mtrr, Kind::Mtrr),
         (0x830, Kind::Native, Kind::Icr),
         (0x982, Kind::Native, Kind::Gp),
+        (0x983, Kind::Native, Kind::Gp),
+        (0x984, Kind::Native, Kind::Gp),
         (0xda0, Kind::Native, Kind::Xss),
     ];
     for (msr, read, write) in cases {
@@ -273,7 +275,7 @@ fn mtrrs_icr_and_denied_msrs() {
     assert_eq!(handle(0x2ff, None, &NESTED), Outcome::Mtrr);
     assert_eq!(handle(0x200, Some(6), &NESTED), Outcome::Mtrr);
     assert_eq!(handle(0x830, Some(0xc4500), &NESTED), Outcome::Icr);
-    for msr in [0x480, 0x570, 0x600, 0x982] {
+    for msr in [0x480, 0x570, 0x600, 0x982, 0x984] {
         assert_eq!(handle(msr, Some(0), &NESTED), Outcome::Gp, "{msr:#x}");
     }
     assert_eq!(handle(0x480, None, &NESTED), Outcome::Gp);

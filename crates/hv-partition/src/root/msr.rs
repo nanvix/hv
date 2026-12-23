@@ -190,8 +190,9 @@ pub const TABLE: [(u32, u32, Kind, Kind); 72] = [
     (0x800, 0x82f, Native, Native),
     (0x830, 0x830, Native, Icr),
     (0x831, 0x8ff, Native, Native),
-    // TME (read-only to the root), IA32_XSS, LBR records, and the microarchitectural controls.
-    (0x981, 0x982, Native, Gp),
+    // TME, with the range of memory that it leaves unencrypted (read-only to the root), IA32_XSS,
+    // LBR records, and the microarchitectural controls.
+    (0x981, 0x984, Native, Gp),
     (0xda0, 0xda0, Native, Xss),
     (0xdc0, 0xddf, Native, Native),
     (0x1b01, 0x1b01, Native, Native),

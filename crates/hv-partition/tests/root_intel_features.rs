@@ -68,7 +68,7 @@ fn shown((leaf, subleaf, reg, bit): Feature) -> bool {
 
 /// Features that work through MSRs (the SDM, Vol. 1, chapter 21, and Vol. 4, Table 2-2), each with
 /// an MSR that it needs, and whether it needs to write it.
-const MSR_FEATURES: [(Feature, u32, bool); 71] = [
+const MSR_FEATURES: [(Feature, u32, bool); 73] = [
     ((0x1, 0, 2, 2), 0x600, true),        // DTES64: DS_AREA
     ((0x1, 0, 2, 5), 0x480, false),       // VMX: VMX_BASIC
     ((0x1, 0, 2, 7), 0x199, true),        // EIST: PERF_CTL
@@ -101,6 +101,8 @@ const MSR_FEATURES: [(Feature, u32, bool); 71] = [
     ((0x7, 0, 2, 5), 0xe1, true),         // WAITPKG: UMWAIT_CONTROL
     ((0x7, 0, 2, 7), 0x6a2, true),        // CET_SS: S_CET
     ((0x7, 0, 2, 13), 0x982, false),      // TME_EN: TME_ACTIVATE, which it only reads
+    ((0x7, 0, 2, 13), 0x983, false),      // TME_EN: TME_EXCLUDE_MASK, likewise
+    ((0x7, 0, 2, 13), 0x984, false),      // TME_EN: TME_EXCLUDE_BASE, likewise
     ((0x7, 0, 2, 22), 0xc000_0103, true), // RDPID: TSC_AUX
     ((0x7, 0, 2, 29), 0xd93, true),       // ENQCMD: PASID
     ((0x7, 0, 2, 30), 0x8c, true),        // SGX_LC: SGXLEPUBKEYHASH0
