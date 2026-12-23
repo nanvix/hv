@@ -215,11 +215,12 @@ the VP and the vector. The VMM's IOAPIC takes it as OpenVMM's MSHV backend does.
     below 16 never pend.
 
   The timer's initial count, current count, and divide configuration are as a guest's reads of them would find them at
-  the call, so the current count is what a running count has left. `SetVpState` takes only 0 for them, which is what
-  they read in every VP so far, since none has the timer's clock yet ([open points](#open-points)). Before finalization,
-  `GetVpState` reads the APIC registers and the pending NMI from the claimed VP record. `SetVpState` restores that same
-  side only if both the APIC state and the register page are valid. Finalization moves the restored side to the slot;
-  subsequent reads and restores use its lock.
+  the call, so the current count is what a running count has left. `SetVpState` starts the count again with that much to
+  go, so it stands still from a save to the restore, and an interrupt that was due comes right after it. They read 0 in
+  every VP so far, and take only 0, since none has the timer's clock yet ([open points](#open-points)). Before
+  finalization, `GetVpState` reads the APIC registers and the pending NMI from the claimed VP record. `SetVpState`
+  restores that same side only if both the APIC state and the register page are valid. Finalization moves the restored
+  side to the slot; subsequent reads and restores use its lock.
 - **The TLFS register names:**
   - `ApicBase`: IA32_APIC_BASE;
   - `InitialApicId`: the VP's APIC ID, set during setup and unique within the partition; the VP index by default;
