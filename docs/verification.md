@@ -328,9 +328,13 @@ selects: erased for plain builds, and through the Verus driver for verification,
 - **A proof that only some seeds exhaust usually leaves Z3 one small fact to find,** often arithmetic.
   That two multiples of 0x1000 are at least 0x1000 apart took hv-ept's `mtrr::run_at` to 96.9% of rlimit
   10 under one seed, and it takes at most 2.2% with the fact in a lemma (#2932). So state the fact in a
-  lemma whose conclusion is the goal's own terms. To find which goal it is, take the query from Verus's
-  SMT log: each goal has a label, `%%location_label%%<n>`, and with all the other labels asserted false,
-  the query costs what that goal costs.
+  lemma whose conclusion is the goal's own terms. To find the goal, replay the query from Verus's SMT log
+  under many seeds: each goal has a label, `%%location_label%%<n>`, and a label asserted false drops its
+  goal. The goal may cost the most by itself, as in `run_at`. If none costs much, leave out one at a
+  time: the goal at fault is the one without which the query is cheap under each of several bad seeds, as
+  in hv-svm's `Filter::msr_exits`. Under a single seed, leaving out any goal may help, by luck. If the
+  query is steady by itself under every seed, what runs before it in its module's prover makes it swing:
+  give it a prover of its own (`#[verifier::spinoff_prover]`), as hv-paging's `PageTable::map_table` has.
 - **A function that routes keeps its query to the routing:** each case's handling goes to a function of its own,
   whose ensures state only what the router needs, not the case's whole effect. hv-vp's `child::handle_exit` took
   72.5% of rlimit 10 while five callees' ensures restated the guest state (92% of its quantifier instances were
