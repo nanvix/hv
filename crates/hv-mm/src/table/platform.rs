@@ -45,15 +45,20 @@ pub fn frame_limit(address_sizes: u32) -> (limit: u64)
 
 /// How many of the memory map's `regions` a table that ends at frame `limit` needs: all but the
 /// last ones that reach past its end and hold no memory ([`spec::spare`]), such as a PCI host
-/// bridge's MMIO. The table is the same without them, since it has every frame that no region
-/// covers as reserved. Memory past the end stays, and [`FrameTable::from_platform`] refuses it: RAM
-/// there would be lost to the root without a word, and the root's kernel would find memory of the
-/// other kinds in its own memory map, where it couldn't reach it.
+/// bridge's MMIO. A sorted map describes the same table without them, since the table has every
+/// frame that no region covers as reserved. Memory past the end stays, and
+/// [`FrameTable::from_platform`] refuses it: RAM there would be lost to the root without a word, and
+/// the root's kernel would find memory of the other kinds in its own memory map, where it couldn't
+/// reach it.
 pub fn needed(regions: &[hv_boot::regions::Region], limit: u64) -> (n: usize)
     ensures
         n <= regions@.len(),
         forall|i: int| n <= i < regions@.len() ==> spec::spare(#[trigger] regions@[i], limit),
         n > 0 ==> !spec::spare(regions@[n - 1], limit),
+        spec::apart(regions@) ==> build::spec::initial(
+            spec::table_regions(regions@.take(n as int)),
+            limit as nat,
+        ) == build::spec::initial(spec::table_regions(regions@), limit as nat),
 {
     let mut n = regions.len();
     while n > 0
@@ -65,9 +70,15 @@ pub fn needed(regions: &[hv_boot::regions::Region], limit: u64) -> (n: usize)
         let region = regions[n - 1];
         let past = region.start > limit || region.pages > limit - region.start;
         if !past || holds_memory(region.kind) {
+            proof {
+                proofs::lemma_needed(regions@, n as int, limit);
+            }
             return n;
         }
         n -= 1;
+    }
+    proof {
+        proofs::lemma_needed(regions@, 0, limit);
     }
     0
 }

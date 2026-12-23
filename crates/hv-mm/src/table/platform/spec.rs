@@ -37,6 +37,13 @@ pub open spec fn spare(region: hv_boot::regions::Region, limit: u64) -> bool {
     region.start + region.pages > limit && !hv_boot::map::spec::holds_memory(region.kind)
 }
 
+/// `regions` are sorted by address, and no two of them share a frame.
+pub open spec fn apart(regions: Seq<hv_boot::regions::Region>) -> bool {
+    forall|i: int, j: int|
+        #![trigger regions[i], regions[j]]
+        0 <= i < j < regions.len() ==> regions[i].start + regions[i].pages <= regions[j].start
+}
+
 /// The kind, in the table, of memory that hv-boot classifies as `kind`: RAM is the root's, hv's
 /// memory is hv's, and the memory that the firmware keeps is reserved.
 pub open spec fn region_kind(kind: Kind) -> RegionKind {
