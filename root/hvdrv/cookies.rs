@@ -77,8 +77,9 @@ impl Partition {
     /// Whether the partition's VPs may run on the calling thread: while any core has two threads
     /// online, only under the partition's cookie. The run loop asks right before each dispatch,
     /// with interrupts disabled, since another thread can change this one's cookie, and a CPU can
-    /// come online, between two of them. If either happens during a dispatch, Linux interrupts the
-    /// CPU, and so ends the dispatch, once it picks another cookie for the core.
+    /// come online, between two of them. A dispatch that an older check allowed doesn't outlast
+    /// either change: Linux interrupts the CPU whose thread's cookie changes, and `online`
+    /// (`run.rs`) every CPU, before the new one runs user tasks.
     pub(crate) fn may_run(&self) -> bool {
         let same = |cookie: &Cookie| cookie.number == thread_cookie();
         smt::allows(self.cookie.as_ref().is_some_and(same))
