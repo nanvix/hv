@@ -43,7 +43,9 @@ use vstd::raw_ptr::ptr_ref;
 use super::Block;
 use super::events::insn_matches;
 #[cfg(verus_keep_ghost)]
-use super::events::spec::rewinds;
+use super::events::proofs::lemma_exit_vectoring;
+#[cfg(verus_keep_ghost)]
+use super::events::spec::{exit_vectoring, rewinds};
 use crate::decode::decode;
 use crate::exits::decode::{Decoded, decode as decode_exit};
 use crate::exits::{Handled, insn};
@@ -136,6 +138,15 @@ impl Block {
         ensures
             spec::kept(*old(self), *final(self)),
             spec::routed(old(self).guest(), *final(self), r),
+            r matches Route::Report(info) ==> final(self).exit_report() == spec::report(
+                exit_vectoring(
+                    old(self).guest(),
+                    old(self).entry_rip(),
+                    old(self).page().save.rip,
+                    old(self).page().control.exit_int_info,
+                ),
+                info.insn_len,
+            ),
     {
         let ghost b0 = *self;
         proof {
@@ -156,6 +167,7 @@ impl Block {
             Some(i) => i,
             None => return Route::PutBack,
         };
+        let ghost v = exit_vectoring(b0.guest(), b0.entry_rip(), b0.page().save.rip, events);
         if let Some(a) = armed {
             let ghost g1 = self.guest();
             let f = step::finish(self, a, code, info1, info2);
@@ -171,16 +183,17 @@ impl Block {
                 Finished::Exit => {},
             }
         }
-        if let Some(r) = self.own(Ghost(b0), i, code, kicked, bytes) {
+        if let Some(r) = self.own(Ghost(b0), Ghost(v), i, code, kicked, bytes) {
             return r;
         }
-        self.decoded(Ghost(b0), caps, i, (code, info1, info2), bytes)
+        self.decoded(Ghost(b0), Ghost(v), caps, i, (code, info1, info2), bytes)
     }
 
     /// Takes in what the exit with code `code` and EXITINTINFO `events` left of the guest's events
     /// (`note_exit`), with the instruction at RIP where the exit interrupted the delivery of a
-    /// software event of the guest's own, and returns the event whose delivery it interrupted, or
-    /// None, changing nothing, where the bytes at RIP don't raise that event.
+    /// software event of the guest's own, and returns the event whose delivery it interrupted, which
+    /// EXITINTINFO's VMX form reports (`events::spec::exit_vectoring`), or None, changing nothing,
+    /// where the bytes at RIP don't raise that event.
     fn take_events(&mut self, code: u64, events: u64, bytes: &[u8]) -> (i: Option<
         Option<Injection>,
     >)
@@ -190,6 +203,15 @@ impl Block {
         ensures
             spec::kept(*old(self), *final(self)),
             i is Some ==> ran(old(self).guest(), final(self).guest()),
+            i matches Some(x) ==> spec::vectors(
+                exit_vectoring(
+                    old(self).guest(),
+                    old(self).entry_rip(),
+                    old(self).page().save.rip,
+                    events,
+                ),
+                x,
+            ),
             final(self).spec_kicked() == old(self).spec_kicked(),
     {
         let insn = if self.needs_insn(events) {
@@ -211,6 +233,7 @@ impl Block {
         let i = self.note_exit(events, code, insn);
         proof {
             proofs::lemma_noted(g, self.guest(), rewinds(g, entry_rip, rip, events), rewind_rip);
+            lemma_exit_vectoring(g, entry_rip, rip, events, insn);
         }
         Some(i)
     }
@@ -219,9 +242,11 @@ impl Block {
     /// `kicked`, where the exit interrupted the delivery of `i`: the kick's NMI, which reports the
     /// NMI window if it's open, and IRET's while hv tracks a blocked NMI, whose step it arms over
     /// the bytes `bytes` at RIP, after it delivers `i`. None for the others, which change nothing.
+    /// A report holds the IDT-vectoring information and error code `v`, which report `i`.
     fn own(
         &mut self,
         Ghost(b0): Ghost<Block>,
+        Ghost(v): Ghost<(u32, u32)>,
         i: Option<Injection>,
         code: u64,
         kicked: bool,
@@ -230,16 +255,21 @@ impl Block {
         requires
             ran(b0.guest(), old(self).guest()),
             bytes.len() <= 15,
+            spec::vectors(v, i),
         ensures
             spec::kept(*old(self), *final(self)),
             r matches Some(x) ==> spec::routed(b0.guest(), *final(self), x),
+            r matches Some(Route::Report(info)) ==> final(self).exit_report() == spec::report(
+                v,
+                info.insn_len,
+            ),
             r is None ==> *final(self) == *old(self),
     {
         if code == VMEXIT_NMI && kicked {
             let r = match i {
                 Some(_) => self.again(Ghost(b0), i, false),
                 None => if self.window_open() {
-                    self.report(Ghost(b0), Exit::NmiWindow, 0, None, code)
+                    self.report(Ghost(b0), Ghost(v), Exit::NmiWindow, 0, None, code)
                 } else {
                     Route::Again { kick: true }
                 },
@@ -265,10 +295,12 @@ impl Block {
 
     /// Takes the exit with code, EXITINFO1, and EXITINFO2 `exit`, which interrupted the delivery of
     /// `i`, as `exits::decode` decodes it, completing an intercepted instruction, whose bytes at RIP
-    /// are `bytes`, on a processor with capabilities `caps` (`exits::insn`).
+    /// are `bytes`, on a processor with capabilities `caps` (`exits::insn`). A report holds the
+    /// IDT-vectoring information and error code `v`, which report `i`.
     fn decoded(
         &mut self,
         Ghost(b0): Ghost<Block>,
+        Ghost(v): Ghost<(u32, u32)>,
         caps: &SvmCaps,
         i: Option<Injection>,
         exit: (u64, u64, u64),
@@ -277,14 +309,19 @@ impl Block {
         requires
             ran(b0.guest(), old(self).guest()),
             bytes.len() <= 15,
+            spec::vectors(v, i),
         ensures
             spec::kept(*old(self), *final(self)),
             spec::routed(b0.guest(), *final(self), r),
+            r matches Route::Report(info) ==> final(self).exit_report() == spec::report(
+                v,
+                info.insn_len,
+            ),
     {
         let (code, info1, info2) = exit;
         match decode_exit(code, info1, info2, self.reg(Reg::Dr6)) {
             Decoded::Again => self.again(Ghost(b0), i, true),
-            Decoded::Exit(e) => self.report(Ghost(b0), e, cut_len(i), i, code),
+            Decoded::Exit(e) => self.report(Ghost(b0), Ghost(v), e, cut_len(i), i, code),
             Decoded::Instruction => {
                 if i.is_some() {
                     return Route::PutBack;
@@ -298,7 +335,7 @@ impl Block {
                 }
                 match h {
                     Handled::Completed => Route::Again { kick: true },
-                    Handled::Exit(e) => self.report(Ghost(b0), e, len, None, code),
+                    Handled::Exit(e) => self.report(Ghost(b0), Ghost(v), e, len, None, code),
                     Handled::Raise { vector, error_code } => {
                         // EVENTINJ skips the exception intercepts (§15.20), so a fault that the
                         // block intercepts is the interface's exception exit at the instruction,
@@ -309,7 +346,14 @@ impl Block {
                                 let c = hv_virt::reflect::DEBUG_CONDITIONS;
                                 assert(0u64 & !c == 0) by (bit_vector);
                             }
-                            self.report(Ghost(b0), e, 0, None, VMEXIT_EXCP0 + vector as u64)
+                            self.report(
+                                Ghost(b0),
+                                Ghost(v),
+                                e,
+                                0,
+                                None,
+                                VMEXIT_EXCP0 + vector as u64,
+                            )
                         } else {
                             self.again(
                                 Ghost(b0),
@@ -350,10 +394,14 @@ impl Block {
     /// with exit code `code`, where the block allows it (`allows`), and asks for the state from
     /// before the entry back otherwise. Where `i` is a software event, `len` is its
     /// (`event::spec::cut_len`), as hv-spec's report of the exit gives it. Where `i` is an NMI,
-    /// NMIs are unblocked, since its handler doesn't run yet.
+    /// NMIs are unblocked, since its handler doesn't run yet. The block keeps hv-spec's report of
+    /// the exit, with the IDT-vectoring information and error code `v`, which report `i`
+    /// (`spec::vectors`).
+    #[allow(clippy::too_many_arguments, reason = "the exit, its length, its delivery, and ghosts")]
     fn report(
         &mut self,
         Ghost(b0): Ghost<Block>,
+        Ghost(v): Ghost<(u32, u32)>,
         e: Exit,
         len: u8,
         i: Option<Injection>,
@@ -365,10 +413,15 @@ impl Block {
             old(self).guest().cr_exit_ok(e),
             len <= 15,
             i matches Some(Injection::Software { .. }) ==> len == cut_len_spec(i),
+            spec::vectors(v, i),
         ensures
             r is Report || r is PutBack,
             spec::kept(*old(self), *final(self)),
             spec::routed(b0.guest(), *final(self), r),
+            r matches Route::Report(info) ==> final(self).exit_report() == spec::report(
+                v,
+                info.insn_len,
+            ),
     {
         proof {
             proofs::lemma_ran_allows(b0.guest(), self.guest());
@@ -379,6 +432,7 @@ impl Block {
         if let Some(Injection::Nmi) = i {
             self.unblock_nmis();
         }
+        self.set_exit_report(Ghost(spec::report(v, len)));
         Route::Report(ExitInfo { exit: e, insn_len: len, interrupted: i, reason: code as u32 })
     }
 

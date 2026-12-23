@@ -55,9 +55,12 @@ pub spec const CONFIG_DATA: nat = 0xcfc;
 
 /// HWCR's bits that hv relies on (AMD64 APM Vol. 2 §3.2.10, and AMD's PPRs): SmmLock (bit 0) and
 /// SmmPgCfgLock (bit 33), which lock SMM's configuration; McStatusWrEn (bit 18), which lets
-/// software write the machine-check banks' status; LockTscToCurrentP0 (bit 21), which changes the
-/// TSC's rate; and ReportSameFpWidth (bit 40), which changes what CPUID reports to hv.
-pub spec const HWCR_PINNED: u64 = 0x102_0024_0001;
+/// software write the machine-check banks' status; IoCfgGpFault (bit 20), which makes accesses to
+/// ports 0CF8H to 0CFFH raise #GP, among them hv's own to the reset register, 0CF9H, after a fatal
+/// error, and to PCI's configuration ports, for the root; LockTscToCurrentP0 (bit 21), which
+/// changes the TSC's rate; and MonMwaitDis (bit 9) and ReportSameFpWidth (bit 40), which change
+/// what CPUID reports to hv.
+pub spec const HWCR_PINNED: u64 = 0x102_0034_0201;
 
 /// The bits of MSR `msr` that the root can't change, since hv relies on them, or 0 for an MSR whose
 /// bits hv doesn't pin:
@@ -139,7 +142,7 @@ pub open spec fn msr_handling(
 ///   SMM_CTL, VM_HSAVE_PA, SVM_KEY, SMM_KEY, Local_SMI_Status, and the AVIC doorbell (C001_0114H to
 ///   C001_011BH), which belong to SVM and SMM or send an interrupt to another core; VMPAGE_FLUSH
 ///   (C001_011EH), and SEV's and SNP's (C001_0130H to C001_013AH), among them the RMP's base, end,
-///   and configuration, and SNP's wake-up ICR; and the CPUID overrides (C001_1004H and C001_1005H),
+///   and configuration, and SNP's wake-up ICR; and the CPUID overrides (C001_1002H to C001_1005H),
 ///   which change what CPUID reports to hv.
 pub open spec fn sealed(msr: nat) -> bool {
     ||| msr == 0x1b
@@ -163,7 +166,7 @@ pub open spec fn sealed(msr: nat) -> bool {
     ||| 0xc001_0111 <= msr <= 0xc001_011b
     ||| msr == 0xc001_011e
     ||| 0xc001_0130 <= msr <= 0xc001_013a
-    ||| 0xc001_1004 <= msr <= 0xc001_1005
+    ||| 0xc001_1002 <= msr <= 0xc001_1005
 }
 
 /// The MTRRs (SDM Vol. 3A §13.11): the variable ranges (200H to 21FH), the fixed ranges (250H,
@@ -317,9 +320,9 @@ pub open spec fn ipi_confined(sends: Seq<PhysicalIpi>, root: spec_fn(nat) -> boo
 /// `confines` checks only each handling's kind. What a handling means is an obligation on hv's
 /// code: hv-partition proves that the root's MSR and port policies do what their handlings say,
 /// the configuration ports' included (`config_hidden`), and hv-vp proves that the IPIs of its ICR
-/// emulation meet `ipi_confined`, which `Ipi` stands for. Until those proofs land, T3's conjuncts
-/// about them rest on them. It's opaque, so the proofs that carry the invariant don't see its
-/// quantifiers; the ones that need them reveal it.
+/// emulation meet `ipi_confined`, which `Ipi` stands for. T3's conjuncts about them rest on those
+/// proofs. It's opaque, so the proofs that carry the invariant don't see its quantifiers; the ones
+/// that need them reveal it.
 #[verifier::opaque]
 pub open spec fn confines(i: RootIntercepts, backend: Backend) -> bool {
     &&& i.msr_default is Contained

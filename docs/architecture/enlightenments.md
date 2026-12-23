@@ -266,7 +266,9 @@ sequenceDiagram
   The flush waits only until each kicked target has left the run that it was in, or a take cleared its mark: the
   target may enter again at once, since its mark makes it invalidate first. The kick is the one that the IPIs use
   ([vLAPIC](vlapic.md#ipis-and-kicks)), and the flush kicks and waits for one target at a time, as an unmap does for
-  one CPU at a time.
+  one CPU at a time. `Directory::flush` returns why each wait ended, as its last reads saw it; that each end is
+  hv-spec's `flushed` for its target is argued, not proved
+  ([composition](../composition.md#transitions-and-the-abstraction)).
 - Two VPs that flush each other both wait in hv, and neither leaves its run. So a flush sets the caller's flushing
   bit, beside the marks, before it marks, and stops waiting for a target whose bit is set, as hv-spec's `flushed`
   passes over a target whose own flush is in progress. A flush ends by clearing the caller's bit, then taking its
