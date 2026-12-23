@@ -152,12 +152,17 @@ jobs:
           retention-days: 30
           overwrite: true
 
-  # A dispatched run's table, in its summary and as the artifact `margins`.
+  # A dispatched run's table, in its summary and as the artifact `margins`. These jobs wait for each
+  # other too, so they take one runner more.
   table:
     needs: stability
     if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
+    concurrency:
+      group: stability-dispatched-table
+      cancel-in-progress: false
+      queue: max
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
