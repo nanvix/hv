@@ -39,12 +39,14 @@ OVMF too often to rely on (`docs/ci.md`). TCG also runs SVM with nested paging, 
 there's no self-hosted runner: a PR that affects one runs it there and reports the result under "How verified", or
 says that the run is still owed.
 
-**SVM on TCG.** Unlike VT-x, TCG emulates AMD's SVM with nested paging (`-cpu max,+svm,+npt`), so hosted runners run
-the SVM backend's scenarios (M8). Its probe passed on CI's QEMU ([nested-svm-probe.md](nested-svm-probe.md)). TCG
-doesn't save the next RIP and has no decode assists, flush by ASID, or vNMI; as the owner decided, the backend does
-without them everywhere, so its scenarios run there. TCG's `max` model is AMD's, with SVM and nested paging even
-without the flags, so hv, which picks its backend by the CPU's vendor, takes SVM in every TCG scenario: those with a
-placeholder kernel, such as `boot-smoke`, build the root's NPT and then run no root. TCG also flushes its TLB on
+**SVM on TCG.** Unlike VT-x, TCG emulates AMD's SVM with nested paging (`-cpu max,+svm,+npt`, beside the flags below),
+so hosted runners run the SVM backend's scenarios (M8). Its probe passed on CI's QEMU
+([nested-svm-probe.md](nested-svm-probe.md)). TCG doesn't save the next RIP and has no decode assists, flush by ASID,
+or vNMI; as the owner decided, the backend does without them everywhere, so its scenarios run there. TCG's `max` model
+is AMD's, with SVM and nested paging even without the flags, so hv, which picks its backend by the CPU's vendor, takes
+SVM in every TCG scenario: those with a placeholder kernel, such as `boot-smoke`, build the root's NPT and then run no
+root. Its CPUID lists none of the fixes against speculation that hv looks for, so xtask has it list them
+([scenarios](../tests/scenarios/README.md)): TCG never speculates, so nothing is missing. TCG also flushes its TLB on
 every VMRUN, so a missing TLB invalidation shows only on AMD hardware: a manual run on an AMD machine checks the
 backend's TLB behavior, which is deferred to v2 and unverified until then (#2073). TCG has neither XSAVEC nor
 XSAVES, without which hv runs no child through DispatchVp, so the SVM scenarios that do (`svm-root-payloads`,

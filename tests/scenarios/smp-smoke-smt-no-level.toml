@@ -6,11 +6,12 @@
 # threads share a core is unknown, to hv and to a root's kernel alike. hv.toml sets `smt`, but SMT
 # stays off, with a warning that says why: only the bootstrap processor runs a root vCPU, and hv
 # parks the other seven CPUs after starting each once, as it does without `smt`. hv kicks each CPU
-# with an NMI, as in smp-smoke, and runs no root.
+# with an NMI, as in smp-smoke, and runs no root. `-global` sets the leaf on the CPU that xtask
+# picks, under every accelerator: QEMU's `host` model takes its `max` model's properties too.
 timeout-secs = 300
 debug-exit = 0x10
 smp = 8
-qemu-args = ["-smp", "cores=4,threads=2", "-cpu", "max,level=0xa"]
+qemu-args = ["-smp", "cores=4,threads=2", "-global", "max-x86_64-cpu.level=0xa"]
 
 [esp.files]
 'EFI/hv/hv.toml' = "tests/scenarios/smp-smoke-smt-no-level/hv.toml"

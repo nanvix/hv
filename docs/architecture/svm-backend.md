@@ -177,12 +177,13 @@ on TSA's VERW, and the DE_CFG bit that makes LFENCE dispatch-serializing.
 ## Scenarios and CI
 
 Every SVM scenario sets the scenario key `svm`, so one `cargo xtask qemu` command runs it under TCG
-(`-cpu max,+svm,+npt`) and under WHPX (`-cpu host`) on the AMD development host. hv picks SVM by the CPU's vendor,
-AMD's under both, so an SVM scenario builds hv as any other does. TCG's `max` model, which the other scenarios get
-there, is AMD's with SVM too, so they run the root's path under SVM, and the ones that boot a placeholder kernel,
-which hv doesn't boot, end with no root, as before. CI runs the ones that TCG can run, which are all but those that
-run children through DispatchVp (item 4 below). A scenario passes when its guest or hook exits through QEMU's
-debug-exit port with success and the log lines that its layer's owner names appear on COM1.
+(`-cpu max,+svm,+npt`, with the flags by which it lists the fixes against speculation:
+[scenarios](../../tests/scenarios/README.md)) and under WHPX (`-cpu host`) on the AMD development host. hv picks SVM
+by the CPU's vendor, AMD's under both, so an SVM scenario builds hv as any other does. TCG's `max` model, which the
+other scenarios get there, is AMD's with SVM too, so they run the root's path under SVM, and the ones that boot a
+placeholder kernel, which hv doesn't boot, end with no root, as before. CI runs the ones that TCG can run, which are
+all but those that run children through DispatchVp (item 4 below). A scenario passes when its guest or hook exits
+through QEMU's debug-exit port with success and the log lines that its layer's owner names appear on COM1.
 - **`svm-probe`:** the probe, as a step of CI's checks. It proves that the hosted runners' QEMU runs nested SVM, and
   can move to the nightly runs once the stages below run in CI.
 - **hv's SVM stages,** one scenario each, added as their layers land. Earlier ones keep running, so a failure names
@@ -237,8 +238,8 @@ debug-exit port with success and the log lines that its layer's owner names appe
   `svm-guest` switches IA32_SPEC_CTRL wherever the MSR takes a value. Where hv runs under Hyper-V's CPUID signature
   and CPUID doesn't list the MSR, a round of the guest's IA32_SPEC_CTRL runs that went wrong only by values that read
   0 goes again, up to 64 rounds, and the test reports the losses as WHPX's limit; any other fault fails at once, and
-  elsewhere one round decides. TCG's MSR takes no write, so CI doesn't run the check. It runs where the processor
-  lists the MSR, as a bare-metal AMD run will (#2073).
+  elsewhere one round decides. TCG's MSR takes no write, so CI doesn't run the check. It runs where the MSR takes a
+  value, as on a bare-metal AMD processor (#2073).
 - **The root's TPR writes under WHPX** (#2129): WHPX's nested SVM never completes the root's own WRMSR to its
   x2APIC's TPR (808h), which Linux makes as each CPU starts: the vCPU stays on the instruction, and no exit reaches
   hv, not even for an NMI. KVM's nested SVM completes it (lane run 48117529803, on all five of its AMD jobs, of three
@@ -553,8 +554,10 @@ each names its owners here:
   8000_0021h's EAX and ECX) beside Intel's, and hv's IA32_SPEC_CTRL value holds IBRS wherever every CPU can hold
   it. The SVM glue hands each CPU's mitigations, that value among them, to hv-svm's trampoline before the CPU's first
   guest entry (`mitigation::apply_svm`). The mitigations run before STGI, so no NMI can arrive first, and every path
-  out of a conditional one reaches an LFENCE before hv's first return. TCG can't test them, and WHPX's nested CPU lists
-  none of their features (#1972) and doesn't keep IA32_SPEC_CTRL's value ([scenarios and CI](#scenarios-and-ci)). So
+  out of a conditional one reaches an LFENCE before hv's first return. TCG never speculates, so its runs can't show
+  what the measures keep out. xtask has TCG's CPUID list IBRS, IBPB, and a serializing LFENCE, though, so CI's runs go
+  through the trampoline's IA32_SPEC_CTRL write and its IBPB, both of which TCG drops. WHPX's nested CPU lists none of
+  their features (#1972) and doesn't keep IA32_SPEC_CTRL's value ([scenarios and CI](#scenarios-and-ci)). So
   bare-metal runs check the measures, and WHPX's runs check only the trampoline's sequences that svm-guest turns on and
   hv's warnings for what's missing. What the measures rely on from the hardware is hwspec's
   [model 11](#hardware-models), one PR per measure: IBRS, Automatic IBRS, IBPB with the return address predictor,
