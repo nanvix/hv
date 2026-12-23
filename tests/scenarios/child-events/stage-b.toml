@@ -1,0 +1,15 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The other of the child-events scenario's two partitions: stage-a.toml's child in stage B, where hv
+# keeps the child's local APIC.
+name = "stage-b"
+vmm = "openvmm"
+vcpus = 1
+memory_mib = 128
+args = ["--hypervisor", "hv:stage=b"]
+
+[boot]
+mode = "direct"
+kernel = "/run/hv-esp/hv-test/payloads"
+cmdline = "child console=ttyS0"
