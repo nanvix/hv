@@ -320,9 +320,10 @@ NPT is the interface's second nested-paging format, beside EPT, and reuses what 
 - **Children's memory types:** a child's leaves are write-back, and the child's PAT always combines with that type
   ([open points](svm-backend.md#open-points)).
 - **Width:** the physical-address width, which capability discovery requires to be at least 36 bits, as EPT's is, and of
-  which four levels translate at most 48, the most that the root's CPUID shows ([CPUID
-  policy](root-partition.md#cpuid-policy)). Unlike EPT's, it doesn't cap the frame table, which covers all that CPUID
-  reports: hv refuses to start where that reaches past the NPT's, so with more than 48 bits (#2901).
+  which four levels translate at most 48. It caps the frame table (`root::npt_width`), as EPT's does, so hv starts on
+  processors with more than 48 bits, such as the EPYC 9004 and 9005 series, which have 52. The root reaches no address
+  past it: what firmware puts there is out of its reach, and its CPUID shows it no more than 48 bits
+  ([CPUID policy](root-partition.md#cpuid-policy)).
 - **Memory encryption** must be off, with one key (SME) or with several (SME-MK). hv-hwspec's model of nested paging
   covers no other host (`svm::npt`), and with SME-MK, the width's top bits hold a key ID, so that each frame has an
   address for every key. So each CPU's capability discovery reads SYSCFG (bits 23 and 26), whatever CPUID says, which
@@ -339,8 +340,7 @@ NPT is the interface's second nested-paging format, beside EPT, and reuses what 
   - Only its low 48 bits: hv may find the page that they name, take the fault for a spurious one, and run the guest
     again. That costs only the guest's own time.
   - A reserved bit (EXITINFO1's RSV): hv walks its own tables for the address, finds no entry that sets one, and
-    reports an unmapped address to a child's VMM ([exits](exits-and-interrupts.md)). hv doesn't start on such a CPU
-    yet (#2901).
+    reports an unmapped address to a child's VMM ([exits](exits-and-interrupts.md)).
 - **Large pages:** 2 MiB always, and 1 GiB where CPUID reports it. The iTLB-multihit rule is for affected Intel
   CPUs, so NPT keeps its large leaves wherever EPT would split them.
 

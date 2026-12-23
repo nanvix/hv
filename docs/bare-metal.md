@@ -314,9 +314,6 @@ The refusals that real firmware may trip:
   FFFFh, which names no I/O port, and a `PM1_CNT_LEN` below 2, and names the register in the log (owner decision,
   2026-12-03, to revisit on the test machine if it trips).
 - **No x2APIC**, and an invalid BootInfo (hvloader and hv out of step).
-- **AMD's processors with more than 48 physical-address bits,** such as the EPYC 9004 and 9005 series, which have 52:
-  hv refuses to start (#2901). The symptom is `hv refuses to start: the frame table reaches frame …, past the root
-  NPT's …`.
 - **AMD's memory encryption (SME or SME-MK).** hv runs no root with it on ([nested
   paging](architecture/svm-events-and-paging.md#nested-paging)), so turn it off in the firmware. The symptom is `root
   NPT: none, SVM lacks MemoryEncryptionOff`, then `no root to run`.
