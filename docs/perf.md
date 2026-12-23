@@ -387,6 +387,39 @@ again then, without the extra round (#2104). A halted VP's thread doesn't sleep 
   interrupt load varies. These are three runs of each on one host under nesting; bare metal is deferred to v2
   (#2053).
 
+**A halted stage B VP's timer tick (fixed in hvdrv, measured 2026-12-23).** While a stage B VP is halted, its thread
+sleeps, and hvdrv's timer, armed at the VP's deadline, wakes it. hvdrv used to arm that timer again before it
+dispatched the VP, at the deadline that had just passed: the VP exited for the timer's interrupt before the guest ran an
+instruction, one dispatch, one entry and one exit more per tick. hvdrv now arms nothing for a deadline that has passed
+by the time it arms its timer, as for one that hv reports as passed (above), so that round is gone (#2832).
+
+- **What's checked.** hvdrv's test against its fake hv checks that the next dispatch finds `armed` 0 after a deadline
+  that passes while the VP's thread sleeps, and that the thread doesn't sleep for one that passes before hvdrv can arm
+  its timer.
+- **How it was measured.** On the KVM lane (run 51227456697), nested, with hv under KVM on two AMD runners and one
+  Intel runner, the root's images from main's linux-artifacts, and hvdrv built from the same tree with and without the
+  change. The child was the minimal one, with 1 VP, in stage B and without `--hv`, so that Linux ticks on hv's
+  TSC-deadline timer (`lapic-deadline`). `nohz=off` kept its tick at 100 Hz while it idled for two minutes, so its VP
+  halts between ticks. Over a 40 s window of them, `hvctl stats --exits` before and after, against the child's ticks in
+  it, from the rate of its local timer interrupts (`LOC`) over the two minutes; three runs of each hvdrv per runner,
+  taking turns. The harness isn't in the tree.
+
+| Per child tick | AMD, before | AMD, after | Intel, before | Intel, after |
+| --- | --- | --- | --- | --- |
+| Child's external-interrupt exits | 1.00 in each run | 0.00 to 0.01 | 1.19, 1.49, 1.96 | 0.32, 0.36, 0.30 |
+| Child's exits in all | 4.14 to 4.15 | 3.14 to 3.16 | 4.07, 4.47, 5.03 | 3.33, 3.38, 3.32 |
+| Root's VMCALL exits (hvdrv's dispatches among them) | 3.14 to 3.15 | 2.14 to 2.16 | 2.42, 2.91, 3.97 | 1.98, 2.12, 2.16 |
+| Child's HLT exits | 1.00 in each run | 0.99 to 1.00 | 0.16, 0.29, 0.80 | 0.57, 0.65, 0.79 |
+| Child's ticks per second | 100 in each run | 100 in each run | 83.8, 70.9, 52.1 | 98.5, 94.3, 93.2 |
+
+- **What that says.** On the AMD runners, each tick of an idle child costs one exit and one VMCALL less, just what the
+  change removes. Of the child's exits that remain, three are its halt, its next deadline, and its EOI. On the Intel
+  runner, the child fell behind its 100 Hz with the old hvdrv, and so halted less often than it ticked. It comes closer
+  now, with 0.7 to 1.7 exits fewer per tick.
+- **What it can't say.** The Intel runner's runs vary, and it's the only one of its kind here. hv's counters count exits
+  by reason, not interrupts by source, so why two of its three pairs save more than one exit per tick is open. Bare
+  metal is deferred to v2 (#2053).
+
 **A child's halts (by design, unmeasured).** hv forces HLT exiting for children on every platform, so that a child's
 VP never halts in its control block. Each HLT ends the dispatch: hv completes it, and the VMM gets `X64_HALT`. The
 VMM then parks the VP until its user-mode APIC has an interrupt that the VP can take, and dispatches it again. So

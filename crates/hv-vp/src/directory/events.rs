@@ -5,18 +5,21 @@
 //! (T5).
 //!
 //! A slot keeps the events asserted for its VP in `WORDS` words: the NMI's, then the external
-//! interrupts', vector `v` as bit `v % 64` of word `1 + v / 64`. Any CPU sets bits, the CPU that
-//! dispatches the VP clears those of the event that it injects, and a VP's creation clears them
-//! all. The words follow the `EventProtocol` state machine (`protocol`): each word's atomic holds
-//! the word's token, and the slot's ghost clock holds the number of writes so far and the words
-//! now, with how many of those writes cleared bits, and the events that the words hold. Each write
-//! records the words after it in the history, a persistent map from logical time, so a reader that
-//! keeps an entry knows the words at that time for good. While no write clears bits, bits only
-//! join the words: a reader that reads every word twice, and finds the same values, read them all
-//! as they were at one time between its two reads. A write that sets an event's bit adds the
-//! event, and one that clears bits drops every event whose bit it clears, so the words at every
-//! time stand for the events then (`spec::standing`), as hv-spec numbers them: the NMI as vector
-//! 2.
+//! interrupts', vector `v` as bit `v % 64` of word `1 + v / 64`. Two parties write the words
+//! (`protocol`): the VP port, whose calls come from any CPU, under the partition table's lock, and
+//! the CPU that dispatches the VP. Both set bits, the dispatch clears those of the event that it
+//! injects, and a VP's creation clears them all. A dispatch's writes, and the creation's, take a
+//! seal that goes with the ownership of the VP's record.
+//!
+//! The words follow the `EventProtocol` state machine: each word's atomic holds the word's token,
+//! and the slot's ghost clock holds the number of writes so far and the words now, with how many of
+//! those writes cleared bits, and the events that the words hold. Each write records the words
+//! after it in the history, a persistent map from logical time, so a reader that keeps an entry
+//! knows the words at that time for good. While no write clears bits, bits only join the words: a
+//! reader that reads every word twice, and finds the same values, read them all as they were at one
+//! time between its two reads. A write that sets an event's bit adds the event, and one that clears
+//! bits drops every event whose bit it clears, so the words at every time stand for the events then
+//! (`spec::standing`), as hv-spec numbers them: the NMI as vector 2.
 
 use vstd::atomic_ghost::AtomicU64;
 use vstd::atomic_with_ghost;
@@ -163,7 +166,7 @@ impl EventWord {
     }
 
     /// Sets the bits of `bits`, the place of event `e`, which joins the words' events, as one write
-    /// that `clock` counts.
+    /// of the VP port's that `clock` counts.
     fn set(&self, bits: u64, Ghost(e): Ghost<Event>, Tracked(clock): Tracked<&ClockInvariant>)
         requires
             clock.constant() == self.instance_id(),
@@ -195,12 +198,61 @@ impl EventWord {
         );
     }
 
-    /// Clears the bits of `bits`, as one write that `clock` counts: every event whose place they
-    /// clear leaves the words' events.
-    fn unset(&self, bits: u64, Tracked(clock): Tracked<&ClockInvariant>)
+    /// Sets the bits of `bits`, the place of event `e`, which joins the words' events, as one write
+    /// of a dispatch's that `clock` counts: the words' seal, `seal`, isn't set.
+    fn give(
+        &self,
+        bits: u64,
+        Ghost(e): Ghost<Event>,
+        Tracked(clock): Tracked<&ClockInvariant>,
+        Tracked(seal): Tracked<&EventProtocol::sealed>,
+    )
         requires
             clock.constant() == self.instance_id(),
             clock.namespace() == CLOCK,
+            e.vector < 256,
+            place(e.vector) == (self.index() as int, bits),
+            seal.instance_id() == self.instance_id(),
+            !seal.value(),
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        let tracked credit = create_open_invariant_credit();
+        atomic_with_ghost!(
+            &self.value => fetch_or(bits);
+            ghost g => {
+                open_atomic_invariant_in_proof!(credit => clock => ticks => {
+                    let tracked (mut time, mut now, _) = ticks;
+                    let tracked (Tracked(word), Tracked(latest)) = self.instance.borrow().give(
+                        self.index@,
+                        bits,
+                        e,
+                        g,
+                        &mut time,
+                        &mut now,
+                        seal,
+                    );
+                    g = word;
+                    ticks = (time, now, latest);
+                });
+            }
+        );
+    }
+
+    /// Clears the bits of `bits`, as one write of a dispatch's that `clock` counts: every event
+    /// whose place they clear leaves the words' events. The words' seal, `seal`, isn't set.
+    fn unset(
+        &self,
+        bits: u64,
+        Tracked(clock): Tracked<&ClockInvariant>,
+        Tracked(seal): Tracked<&EventProtocol::sealed>,
+    )
+        requires
+            clock.constant() == self.instance_id(),
+            clock.namespace() == CLOCK,
+            seal.instance_id() == self.instance_id(),
+            !seal.value(),
     {
         proof {
             use_type_invariant(self);
@@ -217,6 +269,7 @@ impl EventWord {
                         g,
                         &mut time,
                         &mut now,
+                        seal,
                     );
                     g = word;
                     ticks = (time, now, latest);
@@ -340,14 +393,18 @@ impl EventWords {
         &&& self.clock@.namespace() == CLOCK
     }
 
-    /// The words of no event.
-    pub(crate) fn new() -> Self {
+    /// The words of no event, with their seal.
+    pub(crate) fn new() -> (r: (Self, Tracked<EventProtocol::sealed>))
+        ensures
+            r.1@.instance_id() == r.0.instance_id(),
+    {
         let tracked (
             Tracked(instance),
             Tracked(words),
             Tracked(time),
             Tracked(now),
             Tracked(history),
+            Tracked(seal),
         ) = EventProtocol::Instance::initialize();
         proof {
             broadcast use vstd::set_lib::range_set_properties;
@@ -380,7 +437,8 @@ impl EventWords {
                 }
             }
         }
-        EventWords { words, clock: Tracked(clock), instance: Tracked(instance) }
+        let words = EventWords { words, clock: Tracked(clock), instance: Tracked(instance) };
+        (words, Tracked(seal))
     }
 
     /// The words' protocol instance.
@@ -388,9 +446,9 @@ impl EventWords {
         self.instance@.id()
     }
 
-    /// Sets the bits of `bits` in word `i`, the place of an event's vector, as one write: the VMM's
-    /// event with that vector joins the words' events, as in v0 a stage A child's events come from
-    /// its VMM alone.
+    /// Sets the bits of `bits` in word `i`, the place of an event's vector, as one write of the VP
+    /// port's: the VMM's event with that vector joins the words' events, as in v0 a stage A child's
+    /// events come from its VMM alone.
     pub fn set(&self, i: usize, bits: u64)
         requires
             i < WORDS,
@@ -407,28 +465,91 @@ impl EventWords {
         );
     }
 
-    /// Clears the bits of `bits` in word `i`, as one write: every event whose place they clear
-    /// leaves the words' events.
-    pub fn unset(&self, i: usize, bits: u64)
+    /// As `set`, for vector `v`, but a dispatch's write, for which the words' seal, `seal`, isn't
+    /// set.
+    pub fn give(
+        &self,
+        i: usize,
+        bits: u64,
+        Ghost(v): Ghost<nat>,
+        Tracked(seal): Tracked<&EventProtocol::sealed>,
+    )
         requires
             i < WORDS,
+            v < 256,
+            place(v) == (i as int, bits),
+            seal.instance_id() == self.instance_id(),
+            !seal.value(),
     {
         proof {
             use_type_invariant(self);
         }
-        self.words[i].unset(bits, Tracked(self.clock.borrow()));
+        self.words[i].give(
+            bits,
+            Ghost(Event { source: IrqSource::Vmm, vector: v }),
+            Tracked(self.clock.borrow()),
+            Tracked(seal),
+        );
     }
 
-    /// Clears every word, one write each.
-    pub fn clear(&self) {
+    /// Clears the bits of `bits` in word `i`, as one write of a dispatch's, for which the words'
+    /// seal, `seal`, isn't set: every event whose place they clear leaves the words' events.
+    pub fn unset(&self, i: usize, bits: u64, Tracked(seal): Tracked<&EventProtocol::sealed>)
+        requires
+            i < WORDS,
+            seal.instance_id() == self.instance_id(),
+            !seal.value(),
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        self.words[i].unset(bits, Tracked(self.clock.borrow()), Tracked(seal));
+    }
+
+    /// Clears every word, one write each, for which the words' seal, `seal`, isn't set.
+    pub fn clear(&self, Tracked(seal): Tracked<&EventProtocol::sealed>)
+        requires
+            seal.instance_id() == self.instance_id(),
+            !seal.value(),
+    {
         let mut i: usize = 0;
         while i < WORDS
             invariant
                 i <= WORDS,
+                seal.instance_id() == self.instance_id(),
+                !seal.value(),
             decreases WORDS - i,
         {
-            self.unset(i, u64::MAX);
+            self.unset(i, u64::MAX, Tracked(seal));
             i += 1;
+        }
+    }
+
+    /// Seals the words with `seal`: no dispatch writes them until its holder unseals them.
+    pub fn seal(&self, Tracked(seal): Tracked<&mut EventProtocol::sealed>)
+        requires
+            old(seal).instance_id() == self.instance_id(),
+        ensures
+            final(seal).instance_id() == self.instance_id(),
+            final(seal).value(),
+    {
+        proof {
+            use_type_invariant(self);
+            self.instance.borrow().seal(&mut *seal);
+        }
+    }
+
+    /// Unseals the words with `seal`, for a dispatch's writes.
+    pub fn unseal(&self, Tracked(seal): Tracked<&mut EventProtocol::sealed>)
+        requires
+            old(seal).instance_id() == self.instance_id(),
+        ensures
+            final(seal).instance_id() == self.instance_id(),
+            !final(seal).value(),
+    {
+        proof {
+            use_type_invariant(self);
+            self.instance.borrow().unseal(&mut *seal);
         }
     }
 

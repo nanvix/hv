@@ -862,16 +862,14 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         self.windows
     }
 
+    // The dispatch writes the slot's event words with the right that its claim carries, which plain
+    // builds erase (`Slot::take_unsealed`).
     fn take(&mut self, e: Injection) {
-        self.slot.take(e);
+        self.slot.take(e, Tracked::assume_new());
     }
 
     fn assert(&mut self, e: Injection) {
-        match e {
-            Injection::Nmi => self.slot.assert_nmi(),
-            Injection::Interrupt { vector } => self.slot.assert_interrupt(vector),
-            _ => {}
-        }
+        self.slot.give(e, Tracked::assume_new());
     }
 
     fn refresh(&mut self, root: u64, _: Ghost<K::Block>) -> bool {

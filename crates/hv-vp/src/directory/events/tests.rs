@@ -30,7 +30,7 @@ fn the_interrupt_is_the_highest_asserted_vector() {
 
 #[test]
 fn a_snapshot_of_still_words_is_what_was_written() {
-    let e = EventWords::new();
+    let (e, _) = EventWords::new();
     assert_eq!(e.snapshot().0, [0; WORDS], "no event at first");
     e.set(NMI, 1);
     for v in [0x20, 0xff, 0x41, 0x00] {
@@ -38,10 +38,10 @@ fn a_snapshot_of_still_words_is_what_was_written() {
         e.set(i, bits);
     }
     assert_eq!(e.snapshot().0, words(true, &[0x20, 0xff, 0x41, 0x00]));
-    e.unset(vector_word(0xff), 1 << (0xff % 64));
-    e.unset(NMI, 1);
+    e.unset(vector_word(0xff), 1 << (0xff % 64), Tracked::assume_new());
+    e.unset(NMI, 1, Tracked::assume_new());
     assert_eq!(e.snapshot().0, words(false, &[0x20, 0x41, 0x00]));
-    e.clear();
+    e.clear(Tracked::assume_new());
     assert_eq!(e.snapshot().0, [0; WORDS]);
 }
 
@@ -51,7 +51,7 @@ fn vector_2_is_kept_in_the_nmi_word() {
     assert_eq!(locate(0x00), (vector_word(0x00), 1));
     assert_eq!(locate(0x41), (vector_word(0x41), 1 << 1));
     assert_eq!(locate(0xff), (vector_word(0xff), 1 << 63));
-    let e = EventWords::new();
+    let (e, _) = EventWords::new();
     let (i, bits) = locate(2);
     e.set(i, bits);
     assert_eq!(e.snapshot().0, words(true, &[]));
@@ -72,7 +72,7 @@ fn up_to_some_vector(w: &[u64; WORDS]) -> bool {
 /// which it read before they were set. The snapshot's second read rules that out.
 #[test]
 fn a_snapshot_finds_the_words_as_they_were_at_one_time() {
-    let e = EventWords::new();
+    let (e, _) = EventWords::new();
     std::thread::scope(|scope| {
         let writer = scope.spawn(|| {
             for v in 0..=255u8 {
