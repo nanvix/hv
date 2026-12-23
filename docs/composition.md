@@ -385,11 +385,12 @@ that stays unproven; see each path's "Nothing checks".
   4. the exit that returns the CPU to the root, with the exit message.
 
   Its T7 refinement is on main (#2231): every return of the run is the model's step, a stage A VP's after an entry
-  that ran nothing included (#2783), given four premises, each with its issue under #2033, which the paragraph below
-  names where it takes them: the registers of the exits that hv serves itself (#2232), the narrower premises under
-  which `switch::answered` proves the registers of the exits that take steps of their own (#2938), the cross-CPU
-  part of a flush wait's end and of a stage B VP's events during it
-  (#2820), and the registers that a stage B VP's vLAPIC access completes (#2784). #912, on main, maps a parked VP's
+  that ran nothing included (#2783), given four premises, which the paragraph below names where it takes them. Three
+  have an issue under #2033: the registers of the exits that hv serves itself (#2232), the cross-CPU part of a flush
+  wait's end and of a stage B VP's events during it (#2820), and the registers that a stage B VP's vLAPIC access
+  completes (#2784). The fourth, under which `switch::answered` proves the registers of the exits that take steps of
+  their own, rests on the word of hv's DispatchVp glue since #2938, but for a stage B flush's part, which is #2820's.
+  #912, on main, maps a parked VP's
   record to hv-spec's model of the VP, which it needs. For a
   stage B VP, hv-vp maps each of its holds to hv-spec's steps on the VP's model
   (`Record::view_b`, `switch::stage_b`), as the steps above say, and the refinement ties those maps to the run (#2231).
@@ -910,8 +911,8 @@ Nothing checks:
   NMI handler that its `nmi` hook runs, which #774's glue makes, with the child loop's `Stop::MachineCheck` sending
   #MC to the fatal path (#1035) and the exits counted: review only;
 - the premises of the T7 refinement from the dispatch's run to hv-spec's DispatchVp step, which is on main and builds
-  on #912's mapping too (#2231): the registers of the exits that hv serves itself (#2232), the narrower premises
-  under which `switch::answered` proves the registers of the exits that take steps of their own (#2938), the
+  on #912's mapping too (#2231): the registers of the exits that hv serves itself (#2232), that what hv reads of the
+  host for the exits that take steps of their own is the model's, which hv's DispatchVp glue promises (#2938), the
   cross-CPU part of a flush wait's end and of a stage B VP's events during it (#2820), and the registers that a
   stage B VP's vLAPIC access completes (#2784).
 

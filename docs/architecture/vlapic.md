@@ -9,8 +9,9 @@ then sees, the vLAPIC's state and what drives it, how hv runs a stage B VP, what
 it makes where the SDM leaves room.
 
 **Status:** the verified core is on `main`, and so is stage B's integration, designed here. The owner ratified stage
-B's ABI on 2026-12-21 and 2026-12-22 ([#2099](https://github.com/nanvix/hv/issues/2099)). The rest of the design has
-only the orchestrator's provisional approval of 2026-12-06, for the owner's review.
+B's ABI on 2026-12-21 and 2026-12-22 ([#2099](https://github.com/nanvix/hv/issues/2099)), and on 2026-12-23 the
+register of a VP's latched INIT and SIPI and the timer's other two modes. The rest of the design has only the
+orchestrator's provisional approval of 2026-12-06, for the owner's review.
 
 ## Stage A and stage B
 

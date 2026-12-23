@@ -307,7 +307,10 @@ need no Linux image, seven of them VT-x ones, passed on the Intel runners. The r
   that need them to persist from one boot to the next (`persistent-variables`);
 - where the host's CPUID lists no IBPB, the scenario's hv.toml gets `unsafe_missing_microcode = true`, without which hv
   refuses to start there, and xtask says so (`tests/scenarios/README.md`). The hypervisor below the runner hides the
-  CPU's fixes against speculation so on every kind of runner that the lane has met but the Xeon 6975P-C;
+  CPU's fixes against speculation so on every kind of runner that the lane has met but the Xeon 6975P-C. So hv sets
+  IA32_SPEC_CTRL (401H there, IBRS and BHI_DIS_S) and uses IBPB on that model alone, and a green run that drew none
+  says nothing about the two. The rest differs too: VERW runs there and on AMD's models, but not on the 8573C and the
+  6973P-C, where hv clears the branch history with a loop instead of BHI_DIS_S;
 - a scenario's `kvm-cpu-flags` change the CPU that hv sees (`-cpu host,<flags>`), as
   `vmx-root-payloads-no-spec-ctrl`'s hide IA32_SPEC_CTRL and `svm-root-smoke-wide`'s give it 52-bit physical
   addresses, and the other accelerators refuse such a scenario;
