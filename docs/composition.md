@@ -433,8 +433,9 @@ that stays unproven; see each path's "Nothing checks".
   steps' MSRs and a child's simplest exits, and leaves opaque for the rest (`exit::handled_effect`, #2232). hv-vp
   answers CPUID in verified code (`child::cpuid_exit`), from the VP's table and registers as hv-spec's
   `exit::cpuid_result` gives them, but neither that answer nor the MSRs' handling is yet tied to `cpuid_return` and
-  the MSRs' functions (#2774). After a flush, it's also given that the wait ends at `flushed` and, for a stage B VP, that its APIC side
-  and run page hold the events that reached it meanwhile (#2789).
+  the MSRs' functions (#2774). After a flush, it's also given that the wait ends at `flushed`, which hv states only
+  as the reads that ended it (below), and, for a stage B VP, that its APIC side and run page hold the events that
+  reached it meanwhile (#2789).
   For a stage B VP, the `Untake` steps of the deliveries
   that a raised or reflected exception displaced come first, as for the forwarded exits. A reflected exception that
   shuts the VP down (`Reflection::Shutdown`) is two of the model's steps for the one exit: `handled`, and then
@@ -462,6 +463,18 @@ and doesn't prove that every interleaving reduces to them. Since the abstraction
 linearization point and the end of its shootdown, a CPU that made a single-transition hypercall reaches a
 boundary only once the call's shootdown has finished. DispatchVp's VMCALL is still in progress at the child's
 entries and at the child exits that hv handles, and those are boundaries of their own.
+
+A child's flush (hv-spec's `exit::flush`) is the one point where a run waits for other CPUs' transitions. hv-vp
+proves what `Directory::flush` returns: for each target that it kicked or found unrun, why its wait for that target
+ended, from the slot word and the bits that its last reads saw (`directory::flush::spec`, `Directory::waited`): no
+other CPU ran the target, it left the run that the flush kicked, its stale mark was clear, or its own flush was in
+progress. The flush's end premise is that each of those ends is hv-spec's `flushed` for that target. It's argued,
+not proved, and not a trusted row: no ghost state follows the stale marks and flushing bits (`directory::VpBits`),
+and hv's view of a child maps the model's `stale` and `flushes` to empty sets. The reason is the three bullets of
+`directory::flush`'s module note. Of those, the postcondition proves only the reads that end each wait, and what
+they saw: the second bullet's run that the slot word no longer shows and its clear mark, and the third's flushing
+bit. That those reads come after the caller's flushing bit and marks, and what each end means for the model, stay
+argued (#2789).
 
 ## TLB fills
 
