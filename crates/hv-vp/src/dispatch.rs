@@ -291,20 +291,98 @@ fn took_inputs<B: ControlBlock, H: Host<B>>(host: &mut H, called: &mut Ghost<boo
     *called = Ghost(true);
 }
 
+/// Shows the VMM the record `rec` of the VP that `host` holds, as its run ends. A stage B VP's CR8
+/// is the class of the TPR that its APIC side holds, which the guest's and the VMM's writes of CR8
+/// and the TPR reach rather than its record: the record takes it now, after the run (`shown_cr8`,
+/// `Host::shown`), read at or after `last`, the last entry of the side's history that the
+/// dispatch's holds of the side found or wrote before, its run's among them. The host then switches
+/// the CPU back if `switched` (`Host::leave`), or, without a switch, only shows the record
+/// (`Host::publish`).
+fn show_record<B: ControlBlock, H: Host<B>>(
+    rec: &mut Record<B>,
+    host: &mut H,
+    bus: &HeldBus<'_, '_, Record<B>, H::Memory, H::Kicks>,
+    switched: bool,
+    Tracked(last): Tracked<Option<LocalHistory::history>>,
+)
+    requires
+        old(rec).cr8 < 16,
+        bus.of_side(last),
+    ensures
+        *final(rec) == (Record {
+            cr8: final(rec).cr8,
+            msrs: final(rec).msrs,
+            xsave_perm: final(rec).xsave_perm,
+            ..*old(rec)
+        }),
+        final(rec).keeps_areas(*old(rec)),
+        final(rec).cr8 < 16,
+{
+    let (cr8, Ghost(seen)) = shown_cr8::<B, H>(bus, rec, Tracked(&last));
+    rec.cr8 = cr8;
+    proof {
+        host.shown(Shown { rec: *rec, seen: seen.0, inst: seen.1, last });
+    }
+    if switched {
+        host.leave(rec);
+    } else {
+        host.publish(rec);
+    }
+}
+
+/// Leaves the VP of record `rec` an XSAVE state that the CPUs load (T7), after a run that found the
+/// record as `pre`. The run and the host's switch kept the limits, and an XCR0 that XSETBV loads
+/// for them (`child::run`, `Host::leave`). The area that the run's XSAVEC wrote is the one that the
+/// VP's next run loads, so hv checks that XRSTORS takes its header and MXCSR for the VP's
+/// components, and returns whether it does. No processor writes one that it doesn't. If one did, hv
+/// gives the area its initial configuration but for the XMM registers, which keep the values that
+/// the host's register page published as it left, so that no parked VP holds an area that hv can't
+/// load. Its own function, since what it says of the area's bytes is dear in a query with more than
+/// that.
+fn settle_area<B: ControlBlock, M: Records<Record<B>>>(
+    rec: &mut Record<B>,
+    Ghost(pre): Ghost<Record<B>>,
+) -> (kept: bool)
+    requires
+        old(rec).areas::<M>(),
+        xstate_ok(pre),
+        old(rec).limits == pre.limits,
+        xcr0_ok(old(rec).xcr0, old(rec).limits.features),
+    ensures
+        final(rec).areas::<M>(),
+        xstate_ok(*final(rec)),
+        *final(rec) == (Record { xsave_perm: final(rec).xsave_perm, ..*old(rec) }),
+{
+    let e = rec.limits.features;
+    let area: &XsaveArea = ptr_ref(
+        M::exec_page::<XsaveArea>(rec.xsave),
+        Tracked(rec.xsave_perm.borrow()),
+    );
+    let kept = area_header_ok(area, e);
+    if !kept {
+        let bytes: &mut XsaveArea = ptr_mut_ref(
+            M::exec_page::<XsaveArea>(rec.xsave),
+            Tracked(rec.xsave_perm.borrow_mut()),
+        );
+        reset_keeping_xmms(bytes, e);
+    }
+    proof {
+        assert(area_size(e) <= area_of(pre).len());
+        assert(area_valid(e, area_of(*rec)));
+    }
+    kept
+}
+
 /// Ends the run of the VP of record `rec` once it stopped for `stop`, whether or not it entered the
 /// VP: `cpu` holds the VP's control block loaded, and if `switched`, the state that hv switches in
 /// software is still the VP's, which the host switched in from `pre` (`Host::enter`); a stage B VP
-/// that sleeps never has it switched in, and its record, `pre` but for its CR8, holds all of it. A
-/// stage B VP's record first takes the CR8 that `leave` or `publish` shows (`shown_cr8`,
-/// `Host::shown`), read at or after `last`, the last entry of the side's history that the
-/// dispatch's holds of the side found or wrote before, its run's among them. The host then
-/// switches the CPU back (`Host::leave`), or, without a switch, shows the record
-/// (`Host::publish`), hv checks the XSAVE area that the run wrote, a stage B VP that shut down has
-/// its APIC side left not halted (`apic::shut::unhalt`, `Host::unhalted`), and `cpu` clears the
-/// control block, so that the record parks again (`Record::parkable`). Returns the stop that the
-/// dispatch reports: `stop`, or a shutdown for an area that XRSTORS wouldn't take, unless `stop` is
-/// one that hv's fatal path takes. Its own function, so that `dispatch`'s proof doesn't carry these
-/// steps.
+/// that sleeps never has it switched in, and its record, `pre` but for its CR8, holds all of it.
+/// The host shows the record, and switches the CPU back (`show_record`), hv checks the XSAVE area
+/// that the run wrote (`settle_area`), a stage B VP that shut down has its APIC side left not
+/// halted (`apic::shut::unhalt`, `Host::unhalted`), and `cpu` clears the control block, so that the
+/// record parks again (`Record::parkable`). Returns the stop that the dispatch reports: `stop`, or
+/// a shutdown for an area that XRSTORS wouldn't take, unless `stop` is one that hv's fatal path
+/// takes. Its own function, so that `dispatch`'s proof doesn't carry these steps.
 #[allow(clippy::too_many_arguments, reason = "the run's stop and switch, and its ghost facts")]
 fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     cpu: &mut P,
@@ -337,38 +415,12 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         r == stop || r is Shutdown,
 {
     let ghost caps = cpu.caps();
-    // A stage B VP's CR8 is the class of the TPR that its APIC side holds, which the guest's and
-    // the VMM's writes of CR8 and the TPR reach rather than its record: the record takes it now,
-    // after the run, for `leave` or `publish` to show (`Host::shown`).
-    let (cr8, Ghost(seen)) = shown_cr8::<P::Block, H>(bus, rec, Tracked(&last));
-    rec.cr8 = cr8;
-    proof {
-        host.shown(Shown { rec: *rec, seen: seen.0, inst: seen.1, last });
-    }
-    if switched {
-        host.leave(rec);
-    } else {
-        host.publish(rec);
-    }
-    // The area that the run's XSAVEC wrote is the one that the VP's next run loads, so hv checks
-    // that XRSTORS takes its header and MXCSR for the VP's components. No processor writes one
-    // that it doesn't; if one did, the run ends as a shutdown, with the area in its initial
-    // configuration but for the XMM registers, which keep the values that the host's register
-    // page published as it left, so that no parked VP holds an area that hv can't load. A machine
-    // check or malformed nested tables still take hv's fatal path.
+    show_record::<P::Block, H>(rec, host, bus, switched, Tracked(last));
+    // A run whose area hv lost ends as a shutdown. A machine check or malformed nested tables
+    // still take hv's fatal path.
     let ghost run_left = rec.block;
-    let e = rec.limits.features;
-    let area: &XsaveArea = ptr_ref(
-        M::exec_page::<XsaveArea>(rec.xsave),
-        Tracked(rec.xsave_perm.borrow()),
-    );
-    let lost = !area_header_ok(area, e);
+    let lost = !settle_area::<P::Block, M>(rec, Ghost(pre));
     if lost {
-        let bytes: &mut XsaveArea = ptr_mut_ref(
-            M::exec_page::<XsaveArea>(rec.xsave),
-            Tracked(rec.xsave_perm.borrow_mut()),
-        );
-        reset_keeping_xmms(bytes, e);
         rec.block.set_activity(Activity::Shutdown);
     }
     let ghost mut wrote: Option<(LocalHistory::history, LocalHistory::history)> = None;
@@ -387,13 +439,6 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     }
     proof {
         host.unhalted(Unhalted { rec: *rec, wrote, inst });
-    }
-    proof {
-        // The run and the host's switch keep the limits, and an XCR0 that XSETBV loads for them
-        // (`child::run`, `Host::leave`), and the area is the one that passed the check or the
-        // reset one: the VP parks with an XSAVE state that the CPUs load (T7).
-        assert(area_size(e) <= area_of(pre).len());
-        assert(area_valid(e, area_of(*rec)));
     }
     let ghost left = rec.block;
     cpu.clear(&mut rec.block);
