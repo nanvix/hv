@@ -11,8 +11,10 @@
 # that it can't give a cookie, and that each VMM's threads share a cookie of their own: the
 # cookies' assignment, not how the siblings run, which on real siblings is a physical check (#2111).
 #
-# It runs under WHPX on an AMD host, and on the KVM lane's AMD jobs: TCG has neither XSAVEC nor
-# XSAVES, without which hv runs no children.
+# It runs on the KVM lane's AMD jobs, and not under TCG, which has neither XSAVEC nor XSAVES,
+# without which hv runs no children. It's untested under WHPX on an AMD host, where the driver may
+# stop at "the root has no SMT siblings online": on AMD, Linux doesn't pair a core's threads where
+# CPUID gives each an L3 cache of its own, as a virtual CPU's may.
 timeout-secs = 600
 # Under KVM, the driver waits twice as long for the children (child-linux/timeouts-kvm-short.sh).
 kvm-timeout-secs = 900

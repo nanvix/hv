@@ -497,9 +497,10 @@ each names its owners here:
     it, as VMCALL is on VMX;
   - the AMD MSRs that the root's writes never reach (sealed): VM_CR, VM_HSAVE_PA, the SVM lock key, SMM's base,
     address, mask, and control, the memory layout (SYSCFG, the top-of-memory registers, the I/O range registers,
-    and the configuration-space base), the microcode loader, CPUID's override registers, the TSC ratio, and SEV's;
-  - the AMD MSR bits that the root never changes (pinned): HWCR's SMM lock and its MCA-status write enable, and the
-    controls that the mitigations gate sets.
+    and the configuration-space base), the microcode loader, CPUID's four override registers, the TSC ratio, and SEV's;
+  - the AMD MSR bits that the root never changes (pinned): HWCR's SMM locks, its MCA-status write enable, its #GP for
+    ports 0CF8h to 0CFFh, which hv accesses itself, and its bits that change the TSC's rate or what CPUID reports; and
+    the controls that the mitigations gate sets.
 
   hwspec checks the list against the APM, abstract-spec states it, and acpi-root-view describes the root's AMD
   policy and proves that it keeps the list, before the root runs under SVM.

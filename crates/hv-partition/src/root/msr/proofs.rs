@@ -198,7 +198,7 @@ pub proof fn lemma_amd_hidden(msr: u32, write: bool)
         msr == 0x3a || msr == 0x79 || msr == 0x9b || msr == 0x1a0 || 0x1f2 <= msr <= 0x1f5 || 0x3f1
             <= msr <= 0x3f7 || 0x560 <= msr <= 0x58f || msr == 0x600 || 0x982 <= msr <= 0x984
             || 0x17d0 <= msr <= 0x17d2 || msr == 0xc000_0104 || 0xc001_0050 <= msr <= 0xc001_0058
-            || 0xc001_0111 <= msr <= 0xc001_013a || 0xc001_1004 <= msr <= 0xc001_1005,
+            || 0xc001_0111 <= msr <= 0xc001_013a || 0xc001_1002 <= msr <= 0xc001_1005,
     ensures
         amd_table(msr, write) == Gp,
 {

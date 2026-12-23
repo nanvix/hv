@@ -15,9 +15,9 @@
 //! In each case the delivery that the exit cut short, if any, waits first (`redo`), as it does
 //! after an exit that hv forwards (`super::saved`), and a raised exception displaces it: hv puts
 //! an NMI or an interrupt back as hv-spec's `Untake` step, outside the registers. The effects of
-//! the CR accesses, the MSRs that `handled` covers, and XSETBV are their own functions, which this
-//! file leaves opaque for now (#2232); the reflection of an exception is `reflect`'s. The root's
-//! exits all are opaque (`root_effect`, #2788).
+//! the MSRs that `handled` covers and of XSETBV are `msr`'s, and the reflection of an exception is
+//! `reflect`'s; the CR accesses' effect is its own function, which this file leaves opaque for now
+//! (#2232). The root's exits all are opaque (`root_effect`, #2788).
 
 use vstd::prelude::*;
 
@@ -33,9 +33,11 @@ use crate::abi::{field, past_vmcall, reg, reg_value};
 use crate::prim::*;
 use crate::state::*;
 
+pub mod msr;
 pub mod proofs;
 pub mod reflect;
 
+pub use msr::{msr_effect, xsetbv_effect};
 pub use reflect::reflected;
 
 verus! {
@@ -126,46 +128,6 @@ pub open spec fn cr_effect(
         regs,
         cpuid,
     )
-}
-
-/// The effect of a child's XSETBV. Opaque until #2232 defines it.
-#[verifier::opaque]
-pub open spec fn xsetbv_effect(
-    info: ExitInfo,
-    regs: Regs,
-    cpuid: spec_fn(nat, nat) -> (nat, nat, nat, nat),
-) -> Regs {
-    arbitrary::<spec_fn(nat, ExitInfo, Regs, spec_fn(nat, nat) -> (nat, nat, nat, nat)) -> Regs>()(
-        1,
-        info,
-        regs,
-        cpuid,
-    )
-}
-
-/// The effect of a child's RDMSR, or WRMSR if `write`, of `msr`, which its partition's policy
-/// covers, on a platform with `backend`. Opaque until #2232 defines it.
-#[verifier::opaque]
-pub open spec fn msr_effect(
-    msr: nat,
-    write: bool,
-    info: ExitInfo,
-    regs: Regs,
-    cpuid: spec_fn(nat, nat) -> (nat, nat, nat, nat),
-    policy: Policy,
-    backend: Backend,
-) -> Regs {
-    arbitrary::<
-        spec_fn(
-            nat,
-            bool,
-            ExitInfo,
-            Regs,
-            spec_fn(nat, nat) -> (nat, nat, nat, nat),
-            Policy,
-            Backend,
-        ) -> Regs,
-    >()(msr, write, info, regs, cpuid, policy, backend)
 }
 
 /// The effect of an exit of the root's VP that hv handles itself. Opaque: #2788 defines each case
