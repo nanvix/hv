@@ -157,10 +157,17 @@ pub trait ContiguousAlloc: FrameAlloc {
 /// Memory whose tables other processors may be changing while it reads them, without a lock: each
 /// load reads an entry whole, but says nothing about what the entry holds.
 pub trait Load {
+    /// Whether a load of the entry at address `at` gave `entry`. Only `load` shows it, so a walk
+    /// that promises it for its record can't make the record up. It says nothing about what the
+    /// memory holds.
+    spec fn gave(&self, at: u64, entry: u64) -> bool;
+
     /// Entry `index` of the table at `frame`, in one 8-byte load.
     fn load(&self, frame: u64, index: u64) -> (entry: u64)
         requires
             index < 512,
+        ensures
+            self.gave((frame + 8 * index) as u64, entry),
     ;
 }
 

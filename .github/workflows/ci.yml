@@ -156,7 +156,6 @@ jobs:
       - name: wrong-reads
         id: wrong-reads
         if: ${{ !cancelled() && steps.changes.outputs.code == 'true' }}
-        continue-on-error: true
         run: cargo xtask qemu wrong-reads --accel tcg
         env:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
@@ -240,7 +239,7 @@ jobs:
             echo "| vendor-refusal | $VENDOR_REFUSAL |"
             echo "| missing-microcode (non-blocking) | $MISSING_MICROCODE |"
             echo "| svm-probe | $SVM_PROBE |"
-            echo "| wrong-reads (non-blocking) | $WRONG_READS |"
+            echo "| wrong-reads | $WRONG_READS |"
             echo "| svm-smoke | $SVM_SMOKE |"
             echo "| svm-guest | $SVM_GUEST |"
             echo "| svm-root-smoke | $SVM_ROOT_SMOKE |"

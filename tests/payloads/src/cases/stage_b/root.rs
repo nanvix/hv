@@ -24,18 +24,19 @@ use crate::harness::Harness;
 use crate::smp::{Sequence, Trampoline};
 use crate::{apic, nmi, smp, time};
 
-pub(super) fn run(h: &mut Harness, child: u64) {
+/// Returns whether the AP listens again at the end.
+pub(super) fn run(h: &mut Harness, child: u64) -> bool {
     let what = "the root's NMI, SIPI, and INIT reach a CPU that runs a VP";
     let Some((index, id)) = smp::listener() else {
         h.skip(what, "no AP halts with interrupts on");
-        return;
+        return false;
     };
     let Some(trampoline) = Trampoline::new(h.env(), h.boot()) else {
         h.check("an AP trampoline gets a page below 1 MiB", false);
-        return;
+        return false;
     };
     take_nmi(h, child, index, id);
-    restart(h, child, index, id, &trampoline);
+    restart(h, child, index, id, &trampoline)
 }
 
 /// The BSP's NMI, while VP 1 counts on the AP, which stops once that run ended.
@@ -58,7 +59,8 @@ fn take_nmi(h: &mut Harness, child: u64, index: usize, id: u32) {
 
 /// The BSP's SIPI, then its INIT, each while VP 1 counts on the AP, then the SIPI that starts the AP
 /// again, at `trampoline`. A check that fails ends the case, since the AP may then be anywhere.
-fn restart(h: &mut Harness, child: u64, index: usize, id: u32, trampoline: &Trampoline) {
+/// Returns whether the AP listens again.
+fn restart(h: &mut Harness, child: u64, index: usize, id: u32, trampoline: &Trampoline) -> bool {
     let counts = resume(child, guest::spin()) == Status::SUCCESS
         && post(child, index, id) == Some(true)
         && steady();
@@ -74,26 +76,27 @@ fn restart(h: &mut Harness, child: u64, index: usize, id: u32, trampoline: &Tram
         ignored,
     );
     if !ignored {
-        return;
+        return false;
     }
     let waits = trampoline.signal(Sequence::Init)
-        && time::wait_for(AWAY_US, || stopped(child))
+        && time::wait_for(AWAY_US, || stopped(child, count))
         && trampoline.starts() == 0;
     // VP 1 was counting, so its RIP is past its entry, unless hv lost its state.
-    let kept = place(child).is_ok_and(|rip| rip > guest::spin() as u64);
+    let left = place(child);
+    let kept = left.is_ok_and(|rip| rip > guest::spin() as u64);
     h.check(
         "the root's INIT to a CPU that runs a VP stops the VP, and the CPU waits for a SIPI",
         waits,
     );
     if !waits {
-        return;
+        return false;
     }
     let started = trampoline.signal(Sequence::Sipi)
         && smp::reached(index, smp::ONLINE, AWAY_US)
         && trampoline.starts() == 1;
     h.check("a SIPI then starts that CPU at its page", started);
     if !started {
-        return;
+        return false;
     }
     smp::forget(index);
     let listens = smp::listen(index, id, AWAY_US);
@@ -101,19 +104,20 @@ fn restart(h: &mut Harness, child: u64, index: usize, id: u32, trampoline: &Tram
     h.check(
         format_args!(
             "the VP that the INIT stopped runs on, on the CPU that started again (the VP's: \
-             {outcome:?})"
+             {outcome:?}, its RIP after the INIT: {left:x?})"
         ),
         kept && listens && outcome == Some(Ok(DispatchOutcome::INTERRUPTED)),
     );
+    listens && outcome.is_some()
 }
 
-/// Whether VP 1 has stopped: no CPU runs it, and its count stays the same for [`QUIET_US`]. The count
-/// alone would also stand still while a nested host doesn't run the AP's vCPU.
-fn stopped(child: u64) -> bool {
-    let before = count();
+/// Whether VP 1 has stopped: no CPU runs it, and `progress`, such as its count, stays the same for
+/// [`QUIET_US`]. The count alone would also stand still while a nested host doesn't run the AP's vCPU.
+pub(super) fn stopped(child: u64, progress: impl Fn() -> u32) -> bool {
+    let before = progress();
     place(child).is_ok()
         && time::delay(QUIET_US).is_ok()
-        && count() == before
+        && progress() == before
         && place(child).is_ok()
 }
 

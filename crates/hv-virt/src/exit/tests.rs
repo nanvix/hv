@@ -26,6 +26,7 @@ const MMIO: Exit = Exit::NestedFault {
         translated: true,
     }),
     final_translation: true,
+    reserved: false,
 };
 
 fn child(exit: Exit) -> Disposition {

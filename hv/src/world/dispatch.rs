@@ -67,7 +67,7 @@ use crate::hypercall::PartitionTable;
 use crate::log::error;
 use crate::percpu::{MAX_CPUS, PerCpu};
 use crate::ports::iommu::{AmdViDomain, VendorDomain, VtdDomain};
-use crate::ports::space;
+use crate::ports::space::{self, ChildFormat};
 use crate::root::frame_kind;
 use crate::{hypercall, mce, memory, mitigation, shootdown, smp, stats, stop, tsc, watchdog};
 
@@ -983,6 +983,18 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
                 false
             }
         }
+    }
+
+    fn malformed(&mut self, gpa: u64) -> bool {
+        // The message says that nothing maps the address, which the processor refuses.
+        self.mapped = false;
+        let root = self.nested_root;
+        shootdown::withheld(|| {
+            // SAFETY: the walk reads only the child's nested tables, within `withheld`, as
+            // `spurious`' does.
+            let load = unsafe { space::direct_load() };
+            K::Nested::malformed(&load, root, gpa)
+        })
     }
 
     // The partition's hypercall policy, which SetHypercallPolicy published in the directory and

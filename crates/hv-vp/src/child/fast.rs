@@ -24,10 +24,10 @@ use super::call::proofs::lemma_model;
 #[cfg(verus_only)]
 use super::call::spec::bounded;
 #[cfg(verus_keep_ghost)]
-use super::call::spec::{model, models, of_guest, returns};
+use super::call::spec::{model, models, of_guest};
 use super::call::{CallRegs, call_code, call_regs, returned};
 #[cfg(verus_keep_ghost)]
-use super::spec::call_answered;
+use super::spec::call_returned;
 use super::{Handled, HeldBus, Host};
 use crate::directory::VP_WORDS;
 use crate::record::Record;
@@ -42,26 +42,8 @@ pub(super) closed spec fn of_vmcall(r: CallRegs, g: Guest) -> bool {
     r == of_guest(g, r.xmm)
 }
 
-/// A child's call that registers `r` pass, from a VMCALL in block `before`, returned with block
-/// `after`, its VMCALL `len` bytes: the call is hv-spec's `child_call` of the VP's registers for
-/// some input (`models`), and returns its status and reps as `fast_return` has it, past the
-/// VMCALL, through a block that holds the result (`spec::call_answered`).
-pub(super) closed spec fn returned_from<B: ControlBlock>(
-    r: CallRegs,
-    before: B,
-    after: B,
-    len: u8,
-) -> bool {
-    exists|c: Call, input: Option<Seq<u8>>, mid: B|
-        #![trigger models(c, child::call(model(r), input)), call_answered(before, mid, after, returns(c).0, returns(c).1, len)]
-        {
-            &&& models(c, child::call(model(r), input))
-            &&& call_answered(before, mid, after, returns(c).0, returns(c).1, len)
-        }
-}
-
-/// A call that returned (`returned_from`) keeps the guest's activity, hv's ownership of CR0's and
-/// CR4's bits, and its filter.
+/// A call that returned (`spec::call_returned`) keeps the guest's activity, hv's ownership of
+/// CR0's and CR4's bits, and its filter.
 pub(super) proof fn lemma_returned_activity<B: ControlBlock>(
     r: CallRegs,
     before: B,
@@ -69,7 +51,7 @@ pub(super) proof fn lemma_returned_activity<B: ControlBlock>(
     len: u8,
 )
     requires
-        returned_from(r, before, after, len),
+        call_returned(r, before, after, len),
     ensures
         after.guest().activity == before.guest().activity,
         after.guest().cr0_owned == before.guest().cr0_owned,
@@ -110,8 +92,8 @@ pub(super) fn served<B: ControlBlock, H: Host<B>>(
 /// it passes it in registers; decodes it (`call::flush::decode`); flushes its targets, every VP of
 /// the partition with `HV_FLUSH_ALL_PROCESSORS` (`HeldBus::flush`), and ends the flush
 /// (`HeldBus::finish_flush`), as hv-spec's `fast_call` and `flush_done` do; and returns from the
-/// call (`call::returned`, `returned_from`). Paging if the VP drops its translations before it
-/// resumes, its own invalidation, and Done otherwise. A ready block stays ready.
+/// call (`call::returned`, `spec::call_returned`). Paging if the VP drops its translations before
+/// it resumes, its own invalidation, and Done otherwise. A ready block stays ready.
 pub(super) fn flush_call<B: ControlBlock, H: Host<B>>(
     block: &mut B,
     host: &mut H,
@@ -127,7 +109,7 @@ pub(super) fn flush_call<B: ControlBlock, H: Host<B>>(
         final(block).guest().intercepts == old(block).guest().intercepts,
         final(block).guest().vp_tag == old(block).guest().vp_tag,
         old(block).guest().child_owned() ==> final(block).guest().child_owned(),
-        returned_from(r, *old(block), *final(block), len),
+        call_returned(r, *old(block), *final(block), len),
         forall|caps: Caps| ready(*old(block), caps) ==> #[trigger] ready(*final(block), caps),
 {
     let ghost regs = model(r);
