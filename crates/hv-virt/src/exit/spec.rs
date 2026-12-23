@@ -121,10 +121,10 @@ pub open spec fn apic_access(e: Exit) -> Option<model::ApicAccess> {
 /// instruction bytes that hv fetched for a child's nested fault or string port I/O (other
 /// port I/O carries none), `refused` whether a child's VMCALL is one that hv refuses itself
 /// (`Exit::VmcallRefused`), and `halt` what hv decided at a stage B child's HLT, and None
-/// elsewhere. For a stage B child (`vlapic`), `result` is the outcome of an access to its vLAPIC;
-/// it is unused for other exits. `tsc` is the host's TSC as hv handles an MSR access, for a read of
-/// the reference counter and the vLAPIC's timer. A child's gated entry returns the CPU to the root as
-/// hv's own
+/// elsewhere. For a stage B child (`vlapic`), `result` is the outcome of an
+/// access to its vLAPIC; it is unused for other exits. `tsc` is the host's TSC as
+/// hv handles an access to an MSR or to the vLAPIC, for the reference counter
+/// and the vLAPIC's timer. A child's gated entry returns the CPU to the root as hv's own
 /// `Exit::Yield`. The root's machine check, which hv injects as #MC, is a local step, as an
 /// exception that hv reflects is. A child's HLT is stage A's `Exit::Hlt`, which hv forwards, or,
 /// with hv's decision, stage B's `Exit::StageBHlt`, where hv keeps the child's halts. The other
