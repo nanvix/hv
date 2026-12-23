@@ -251,7 +251,12 @@ sequenceDiagram
   - the TSC-deadline timer and `IA32_TSC_ADJUST`, under SVM, whose MSR table denies `IA32_TSC_DEADLINE` and
     `IA32_TSC_ADJUST`. AMD's processors have no such timer, and have `IA32_TSC_ADJUST` only from Zen 5 on. Another
     hypervisor's virtual CPU may still report both, as KVM's does, and a root that armed a timer through the denied
-    MSR would never get its interrupt (#2144).
+    MSR would never get its interrupt (#2144);
+  - RDSEED, on AMD's Zen 5 and on Zen 2's model 47h, where it may report success for a number that isn't random (hv-vp's
+    verified `Enumerated::rdseed_broken`, #2839). On Zen 5, the 16-bit and 32-bit forms return 0 too often until the
+    microcode has AMD's fix (AMD-SB-7055, CVE-2025-62626). hv has no table of microcode revisions, so it hides RDSEED
+    there with the fix too. Linux knows both, but hides RDSEED from its user space through an MSR that the root's MSR
+    policy denies. RDRAND stays.
 - XSAVE states come from an allowlist (owner decision, 2026-12-02), because hv's model of XSETBV's checks goes only
   up to AMX. XCR0 offers x87, SSE, AVX, AVX-512, PKRU, and AMX; `IA32_XSS` offers the CET states, user and
   supervisor, where CET is visible, and HWP, and only when XSAVES is enabled. Every other state is hidden, and its

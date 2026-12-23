@@ -7,13 +7,14 @@
 # 4000_0002h). The child's manifest (child-linux/minimal-stageb.toml) asks OpenVMM for stage B
 # (`--hypervisor hv:stage=b`, docs/hvctl.md), and OpenVMM must say that the partition runs in it.
 #
-# Without HV#1 or interrupt remapping, Linux keeps its APIC in xAPIC mode, so its accesses go through
-# the APIC's page, which hv serves (#2066): the TPR, the LVT timer and each EOI among them, but no
-# IPI, which this child doesn't send. It ticks on the APIC's TSC-deadline timer, the only timer mode
-# of hv's local APICs. The child sleeps 5 s on it (`hv_minimal.hold`), which the driver times on the
-# root's clock, and its init then checks that its clockevent device is that timer, lapic-deadline
-# (`hv_minimal.stageb`, docs/linux-images.md). A child whose accesses to the page don't reach hv's
-# local APIC loses its tick once Linux moves it there, so it's never up.
+# Without HV#1 or interrupt remapping, Linux keeps its APIC in xAPIC mode, so its accesses go
+# through the APIC's page, which hv serves (#2066): the TPR, the LVT timer and each EOI among them,
+# but no IPI, which this child doesn't send. It ticks on the APIC's TSC-deadline timer, the only
+# timer mode of hv's local APICs. The child sleeps 5 s on it (`hv_minimal.hold`), which the driver
+# times on the root's clock, and its init then checks that its clockevent device is that timer,
+# lapic-deadline, and that its APIC is in xAPIC mode (`hv_minimal.stageb`, docs/linux-images.md). A
+# child whose accesses to the page don't reach hv's local APIC loses its tick once Linux moves it
+# there, so it's never up.
 #
 # Beyond child-linux's needs, this needs hv's stage B with the xAPIC page, and openvmm-hv with the
 # backend's stage key (nanvix/openvmm#198) and the minimal child with the init's check, from
@@ -57,6 +58,7 @@ com2 = [
     "minimal-stageb: hv-minimal: kernel ",
     "minimal-stageb: hv-minimal: stageb: tsc_deadline_timer on 1 of 1 CPUs, clockevents: clockevent0 lapic-deadline",
     "TSC deadline timer available",
+    "minimal-stageb: hv-minimal: stageb: APIC modes: cpu0 xAPIC",
     "minimal-stageb: HV_MINIMAL_SHELL_READY",
     "hv-test: child-linux-stageb: minimal-stageb runs in stage B",
     "hv-test: child-linux-stageb: minimal-stageb slept 5 s in ",
