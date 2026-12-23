@@ -112,10 +112,19 @@ pub open spec fn partition_explains(s: State, call: Call, code: nat) -> bool {
                 && !s.partitions[partition].props.contains_key(prop)
         },
         Call::SetProperty { partition, prop, value } => {
+            let part = s.partitions[partition];
+            let frequency = prop == property::APIC_FREQUENCY.0 as nat;
             ||| not_in_setup(s, partition, code)
             ||| is(code, status::UNKNOWN_PROPERTY) && prop != property::TSC_OFFSET.0 as nat
+                && !frequency
             ||| is(code, status::PROPERTY_VALUE_OUT_OF_RANGE) && prop
                 == property::TSC_OFFSET.0 as nat && !(0 <= value < U64_RANGE)
+            ||| is(code, status::PROPERTY_VALUE_OUT_OF_RANGE) && frequency && !(0 <= value
+                < s.platform.tsc_frequency)
+            ||| is(code, status::FEATURE_UNAVAILABLE) && frequency && s.is_child(partition)
+                && !part.apic
+            ||| is(code, status::OBJECT_IN_USE) && frequency && s.is_child(partition)
+                && !part.vps.is_empty()
         },
         Call::SetMsrPolicy { partition, msrs } => {
             ||| not_in_setup(s, partition, code)

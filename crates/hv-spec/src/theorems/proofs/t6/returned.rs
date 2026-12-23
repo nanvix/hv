@@ -8,6 +8,7 @@
 use vstd::prelude::*;
 
 use super::*;
+use crate::hypercall::partition::property_valid;
 use crate::hypercall::rep;
 
 verus! {
@@ -93,6 +94,7 @@ proof fn lemma_call_returns_alike(s1: State, s2: State, p: PartitionId, call: Ca
             assert(s1.partitions.len() == s2.partitions.len());
         },
         _ => {
+            reveal(property_valid);
             if s1.partitions.contains_key(p) {
                 lemma_agree_part(s1, s2, p, p);
             }

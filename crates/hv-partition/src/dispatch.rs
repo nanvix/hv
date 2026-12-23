@@ -51,6 +51,8 @@ fn status(e: Error) -> (st: Status)
         Error::Invalid(Reason::Partition) => code::INVALID_PARTITION_ID,
         Error::Invalid(Reason::State) => code::INVALID_PARTITION_STATE,
         Error::Invalid(Reason::Property) => code::UNKNOWN_PROPERTY,
+        Error::Invalid(Reason::Value) => code::PROPERTY_VALUE_OUT_OF_RANGE,
+        Error::Invalid(Reason::Feature) => code::FEATURE_UNAVAILABLE,
         Error::Invalid(Reason::Parameter) => code::INVALID_PARAMETER,
         Error::Invalid(Reason::InUse) => code::OBJECT_IN_USE,
         Error::Invalid(Reason::Access) => code::ACCESS_DENIED,

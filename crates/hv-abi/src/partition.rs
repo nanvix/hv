@@ -32,8 +32,9 @@ impl CallCode {
     pub const GET_PARTITION_PROPERTY: Self = Self(0x0003);
     /// Writes a property of a child in setup: [`SetPropertyInput`]. Fails with
     /// `INVALID_PARAMETER` (reserved bits), `INVALID_PARTITION_ID` (not a child),
-    /// `INVALID_PARTITION_STATE` (finalized), `UNKNOWN_PROPERTY`, or
-    /// `PROPERTY_VALUE_OUT_OF_RANGE`.
+    /// `INVALID_PARTITION_STATE` (finalized), `UNKNOWN_PROPERTY`, or `PROPERTY_VALUE_OUT_OF_RANGE`,
+    /// and for [`Property::APIC_FREQUENCY`] also with `FEATURE_UNAVAILABLE` (a stage A partition)
+    /// or `OBJECT_IN_USE` (the child has a VP).
     pub const SET_PARTITION_PROPERTY: Self = Self(0x0004);
     /// Fast: `RDX` holds a child's [`PartitionId`]. Ends the child's setup. Fails with
     /// `INVALID_PARTITION_ID` (not a child) or `INVALID_PARTITION_STATE` (already finalized). With
@@ -65,6 +66,12 @@ impl Property {
     /// `SET_PARTITION_PROPERTY` in setup, or at any time by writing any of its VPs' `TSC`
     /// register, which sets the one offset that all its VPs share, as in Hyper-V.
     pub const TSC_OFFSET: Self = Self(0x0001);
+    /// The frequency, in Hz, of the clock on which the APIC timers of a stage B child's VPs count
+    /// in their one-shot and periodic modes: the TLFS's `HvPartitionPropertyApicFrequency`. The
+    /// default is 0. Only a stage B child's can be written, with `SET_PARTITION_PROPERTY` before
+    /// the child's first `CREATE_VP`, and only below the TSC's frequency. No VP's timer uses it yet
+    /// (#2803).
+    pub const APIC_FREQUENCY: Self = Self(0x0003_0004);
 }
 
 #[repr(C)]

@@ -120,10 +120,16 @@ proof fn lemma_partition(s: State, call: Call) -> (code: nat)
         Call::SetProperty { partition, prop, value: _ } => if !in_setup(s, partition) {
             lemma_setup(s, partition);
             setup_code(s, partition)
-        } else if prop != property::TSC_OFFSET.0 as nat {
-            status::UNKNOWN_PROPERTY.0 as nat
-        } else {
+        } else if prop == property::APIC_FREQUENCY.0 as nat && !s.partitions[partition].apic {
+            status::FEATURE_UNAVAILABLE.0 as nat
+        } else if prop == property::APIC_FREQUENCY.0 as nat
+            && !s.partitions[partition].vps.is_empty() {
+            status::OBJECT_IN_USE.0 as nat
+        } else if prop == property::TSC_OFFSET.0 as nat || prop
+            == property::APIC_FREQUENCY.0 as nat {
             status::PROPERTY_VALUE_OUT_OF_RANGE.0 as nat
+        } else {
+            status::UNKNOWN_PROPERTY.0 as nat
         },
         Call::SetMsrPolicy { partition, msrs: _ }
         | Call::SetHypercallPolicy { partition, codes: _ }

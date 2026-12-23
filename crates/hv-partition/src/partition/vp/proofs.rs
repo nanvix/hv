@@ -1468,7 +1468,10 @@ pub(super) proof fn lemma_written<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
             assert(post.partitions[q].vps =~= after.vps.vps(q));
             assert(post.partitions[q].hypercall_page == after.vps.hypercall_page(q));
             if offset is Some {
-                assert(post.partitions[q].props =~= props(after.child(q).tsc_offset));
+                assert(post.partitions[q].props =~= props(
+                    after.child(q).tsc_offset,
+                    after.child(q).apic_frequency,
+                ));
             }
         } else {
             assert(after.child(q) == before.child(q));

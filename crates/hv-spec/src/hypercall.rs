@@ -361,7 +361,12 @@ pub open spec fn valid(s: State, call: Call) -> bool {
             s.partitions.contains_key(partition) && s.partitions[partition].props.contains_key(prop)
         },
         Call::SetProperty { partition, prop, value } => {
-            partition::in_setup(s, partition) && partition::property_valid(prop, value)
+            partition::in_setup(s, partition) && partition::property_valid(
+                s,
+                partition,
+                prop,
+                value,
+            )
         },
         Call::SetMsrPolicy { partition, msrs } => {
             &&& partition::in_setup(s, partition)

@@ -109,6 +109,7 @@ pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
         t.caches_safe(),
         s.platform.partition_cap == t.children@.len(),
         s.platform.fast_paths == fast_paths_at(t.tsc_hz as nat),
+        s.platform.tsc_frequency == t.tsc_hz as nat,
         s.platform.apic == t.apic,
         s.platform.enterable == t.vps.enterable(),
         t.vps.wf(),
@@ -386,6 +387,7 @@ pub(super) proof fn lemma_create<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
         after.live(id),
         after.child(id).phase == Phase::Setup,
         after.child(id).tsc_offset is None,
+        after.child(id).apic_frequency == 0,
         after.child(id).apic == apic,
         !after.child(id).flush,
         after.child(id).space.wf(),
@@ -470,6 +472,7 @@ pub(super) proof fn lemma_finalize<A: AddressSpace, S: Shootdown, E: RootEpt, I:
         after.child(p).phase == Phase::Finalized,
         after.child(p).space == before.child(p).space,
         after.child(p).tsc_offset == before.child(p).tsc_offset,
+        after.child(p).apic_frequency == before.child(p).apic_frequency,
         after.child(p).apic == before.child(p).apic,
         after.child(p).flush == before.child(p).flush,
         hv_spec::hypercall::fast_path::needs_met(pre.partitions[p]),
@@ -512,13 +515,15 @@ pub(super) proof fn lemma_finalize<A: AddressSpace, S: Shootdown, E: RootEpt, I:
     }
 }
 
-/// Setting the TSC offset of child `p`, which is in setup, makes the table refine the state after
-/// SetPartitionProperty.
+/// Setting property `prop` of child `p`, which is in setup, to `value`, makes the table refine the
+/// state after SetPartitionProperty: the TSC offset, or the frequency of the APIC timers of a stage
+/// B child without a VP.
 pub(super) proof fn lemma_set_property<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
     before: Partitions<A, S, E, I, V>,
     after: Partitions<A, S, E, I, V>,
     pre: State,
     p: PartitionId,
+    prop: u32,
     value: int,
 )
     requires
@@ -535,7 +540,6 @@ pub(super) proof fn lemma_set_property<A: AddressSpace, S: Shootdown, E: RootEpt
         after.live(p),
         after.child(p).phase == before.child(p).phase,
         after.child(p).space == before.child(p).space,
-        after.child(p).tsc_offset == Some(value as u64),
         after.child(p).apic == before.child(p).apic,
         after.child(p).flush == before.child(p).flush,
         after.vps.wf(),
@@ -547,19 +551,35 @@ pub(super) proof fn lemma_set_property<A: AddressSpace, S: Shootdown, E: RootEpt
         forall|q: nat| #[trigger] after.vps.vps(q) == before.vps.vps(q),
         forall|q: nat| #[trigger] after.vps.metadata(q) == before.vps.metadata(q),
         after.vps.held() == before.vps.held(),
-        after.vps.tsc_offset(p) == value as u64,
         forall|q: nat| q != p ==> #[trigger] after.vps.tsc_offset(q) == before.vps.tsc_offset(q),
         forall|q: nat| #[trigger] after.vps.msrs(q) == before.vps.msrs(q),
         forall|q: nat| #[trigger] after.vps.hypercall_page(q) == before.vps.hypercall_page(q),
         0 <= value < 0x1_0000_0000_0000_0000,
+        if prop == APIC_FREQUENCY {
+            &&& before.child(p).apic
+            &&& before.vps.vps(p).is_empty()
+            &&& value < before.tsc_hz
+            &&& after.child(p).apic_frequency == value
+            &&& after.child(p).tsc_offset == before.child(p).tsc_offset
+            &&& after.vps.tsc_offset(p) == before.vps.tsc_offset(p)
+        } else {
+            &&& prop == TSC_OFFSET
+            &&& after.child(p).apic_frequency == before.child(p).apic_frequency
+            &&& after.child(p).tsc_offset == Some(value as u64)
+            &&& after.vps.tsc_offset(p) == value
+        },
         after.caches_safe(),
     ensures
-        valid(pre, Call::SetProperty { partition: p, prop: TSC_OFFSET as nat, value }),
-        after.refines(set_property(pre, p, TSC_OFFSET as nat, value)),
+        valid(pre, Call::SetProperty { partition: p, prop: prop as nat, value }),
+        after.refines(set_property(pre, p, prop as nat, value)),
 {
-    let post = set_property(pre, p, TSC_OFFSET as nat, value);
-    assert(property_valid(TSC_OFFSET as nat, value));
-    assert(post.partitions[p].props =~= props(Some(value as u64)));
+    let post = set_property(pre, p, prop as nat, value);
+    assert(pre.partitions[p] == before.child_view(p));
+    assert(property_valid(pre, p, prop as nat, value));
+    assert(post.partitions[p].props =~= props(
+        after.child(p).tsc_offset,
+        after.child(p).apic_frequency,
+    ));
     assert forall|q: PartitionId| #[trigger] after.live(q) == before.live(q) by {}
     assert forall|q: PartitionId| #[trigger] after.vps.phase(q) == after.phase(q) by {
         assert(before.vps.phase(q) == before.phase(q));

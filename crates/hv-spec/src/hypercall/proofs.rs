@@ -193,13 +193,15 @@ proof fn lemma_rep_valid_moves(a: State, b: State, r: Rep)
     lemma_pool_moves_keep(a, b);
     assert(b.partitions == a.partitions);
     if let Rep::MapGpa { partition, gfn, frame, perms, large: true } = r {
-        assert(memory::map_large_valid(a, partition, gfn, frame, perms) == memory::map_large_valid(
-            b,
-            partition,
-            gfn,
-            frame,
-            perms,
-        ));
+        assert(a.aspace(partition) == b.aspace(partition));
+        assert forall|h: Frame| #[trigger]
+            b.frames.contains_key(h) == a.frames.contains_key(h) by {}
+        if memory::map_large_valid(a, partition, gfn, frame, perms) {
+            assert(memory::map_large_valid(b, partition, gfn, frame, perms));
+        }
+        if memory::map_large_valid(b, partition, gfn, frame, perms) {
+            assert(memory::map_large_valid(a, partition, gfn, frame, perms));
+        }
     }
 }
 
@@ -260,6 +262,7 @@ pub proof fn lemma_call_pool_moves(
 {
     lemma_pool_moves_keep(a, b);
     reveal(vp::init_applied);
+    reveal(partition::property_valid);
     if let Call::DispatchVp { vp, dirty, event, window, .. } = call {
         vp::proofs::lemma_latched_valid_same(a, b, vp, dirty, event, window);
     }
