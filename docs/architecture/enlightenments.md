@@ -92,13 +92,14 @@ sequenceDiagram
 These completion rules are in the [ABI](../abi.md#exit-messages). A rep call that the VMM stops early keeps RIP on
 the VMCALL, with its new start index in the control word (RCX, or EDX:EAX in the 32-bit form), as hv's own calls do.
 
-**Synthetic MSRs** take the same path, with `MSR_INTERCEPT`. `hv1` answers them, or the VMM's APIC does for the APIC
-MSRs. For an access that succeeds, the VMM returns an RDMSR's value in RAX and RDX, and moves RIP past the
-instruction. For an MSR that isn't implemented, or an access that the MSR refuses, the VMM injects #GP with
-`SetVpRegisters` (pending event 0) and leaves RIP on the instruction, as OpenVMM's hv backend already does.
+**Synthetic MSRs** take the same path, with `MSR_INTERCEPT`. `hv1` answers them, but for the APIC timer's frequency,
+which the VMM's APIC gives in either stage. For an access that succeeds, the VMM returns an RDMSR's value in RAX and
+RDX, and moves RIP past the instruction. For an MSR that isn't implemented, or an access that the MSR refuses, the VMM
+injects #GP with `SetVpRegisters` (pending event 0) and leaves RIP on the instruction, as OpenVMM's hv backend already
+does.
 
 **Interrupts** flow the other way. When a synthetic timer fires or a VMBus message arrives, `hv1` writes the message
-into the guest's message page and requests the SINT's vector from the VMM's APIC. If the VP is running, the VMM
+into the guest's message page and requests the SINT's vector from the VP's APIC. If the VP is running, the VMM
 kicks it out first (run cancellation). The vector is injected at the next dispatch. In stage A, where the VMM
 emulates the APIC, it goes through the run page's injection field. In stage B, where hv's vLAPIC takes the APIC, it
 goes through `AssertInterrupt` ([exits and interrupts](exits-and-interrupts.md)).

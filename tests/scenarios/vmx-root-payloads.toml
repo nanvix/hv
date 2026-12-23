@@ -17,8 +17,8 @@
 # the fetch does under SVM in svm-root-payloads. The held case's two injections that wait for the
 # VP's CR8 are markers as well: right after its MOV lowers CR8, and after an STI; HLT. hv runs
 # stage B, so the stage_b case's checks of hv's kicks to a VP that runs on another CPU, which
-# docs/TRUSTED.md's kick rows cite, and of INIT and SIPI to one there, are markers too: neither the
-# case nor those checks may skip.
+# docs/TRUSTED.md's kick rows cite, of INIT and SIPI to one there, and of the root's own NMI, SIPI,
+# and INIT to such a CPU, are markers too: neither the case nor those checks may skip.
 timeout-secs = 300
 debug-exit = 0x20
 vmx = true
@@ -67,6 +67,11 @@ com2 = [
     "PASS: stage_b: an INIT to a VP that halted on another CPU: the sender's SIPI starts the VP there, in real mode at the SIPI's page",
     "PASS: stage_b: two INITs in a row to a VP that runs on another CPU: the sender's SIPI starts the VP there, in real mode at the SIPI's page",
     "PASS: stage_b: a second INIT to a VP that waits for a SIPI on another CPU: the sender's SIPI starts the VP there, in real mode at the SIPI's page",
+    "PASS: stage_b: the root's NMI to a CPU that runs a VP ends that run INTERRUPTED, and the CPU takes it once",
+    "PASS: stage_b: the root's SIPI to a CPU that runs a VP ends that run INTERRUPTED, and the CPU, which waits for none, dispatches the VP again",
+    "PASS: stage_b: the root's INIT to a CPU that runs a VP stops the VP, and the CPU waits for a SIPI",
+    "PASS: stage_b: a SIPI then starts that CPU at its page",
+    "PASS: stage_b: the VP that the INIT stopped runs on, on the CPU that started again",
     "PASS: stage_b: WithdrawMemory gives back exactly the pages that the case deposited",
     "payloads: passed",
 ]

@@ -152,9 +152,9 @@ proof fn lemma_events_pic(events: Set<Event>, p: Event, result: ApicResult, v: V
 /// (`root::spec::edx_eax`), is the one that hv-spec reads from the VP's model
 /// (`exit::wrmsr_value`): the record holds RAX and RDX as the model has them, below the vLAPIC's
 /// names.
-proof fn lemma_wrmsr_b<B: ControlBlock>(rec: Record<B>, l: LocalView, pic: Option<u8>)
+pub(crate) proof fn lemma_wrmsr_b<B: ControlBlock>(rec: Record<B>, l: LocalView, pic: Option<u8>)
     ensures
-        edx_eax(rec.block.guest()) == wrmsr_value(rec.view_b(l, pic).regs) as u64,
+        edx_eax(rec.block.guest()) as int == wrmsr_value(rec.view_b(l, pic).regs),
 {
     let v = rec.view_b(l, pic);
     let (rax, rdx) = (name::RAX.0 as nat, name::RDX.0 as nat);

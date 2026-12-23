@@ -1,10 +1,11 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Lemmas about nested walks: a walk depends only on the entries that it reads, and it writes
-//! nothing to tables whose entries already set the accessed and dirty bits that it would set; the
-//! bits of EXITINFO1 that the model describes; and a nested walk is x64 paging's walk
-//! (`crate::paging`) on AMD's processors for a user access.
+//! Lemmas about nested walks: a walk depends only on the entries that it reads, and on the bits of
+//! the guest-physical address within its reach, and it writes nothing to tables whose entries
+//! already set the accessed and dirty bits that it would set; the bits of EXITINFO1 that the model
+//! describes; and a nested walk is x64 paging's walk (`crate::paging`) on AMD's processors for a
+//! user access.
 
 use vstd::prelude::*;
 
@@ -95,6 +96,145 @@ pub proof fn lemma_npt_walk_from_frame(
             assert(npt_walk_reads(m1, caps, gpa, lvl, t, addr, at));
         }
         lemma_npt_walk_from_frame(m1, m2, caps, gpa, below, next, p.and(npt_entry_perms(caps, e)));
+    }
+}
+
+/// At each level of a nested walk, `gpa` and its bits within the walk's reach select the same
+/// entry.
+pub proof fn lemma_entry_addr_within(caps: NptCaps, gpa: GuestPhysAddr, level: nat, table: PhysAddr)
+    requires
+        1 <= level <= npt_levels(caps),
+    ensures
+        entry_addr(table, npt_within(caps, gpa), level) == entry_addr(table, gpa, level),
+{
+    let r = npt_reach(caps);
+    let s = level_shift(level);
+    let m = mask((r - 1) as u64, 0);
+    assert(m == (u64::MAX >> ((64 - r) as u64)) & (u64::MAX << 0u64));
+    assert(((gpa & m) >> s) & 0x1ff == (gpa >> s) & 0x1ff) by (bit_vector)
+        requires
+            (r == 48 && s <= 39) || (r == 57 && s <= 48),
+            m == (u64::MAX >> ((64 - r) as u64)) & (u64::MAX << 0u64),
+    ;
+}
+
+/// A nested walk from the table at `table`, at `level`, ends alike for `gpa` and for its bits
+/// within the walk's reach.
+pub proof fn lemma_walk_from_within(
+    mem: PhysMem,
+    caps: NptCaps,
+    gpa: GuestPhysAddr,
+    level: nat,
+    table: PhysAddr,
+    perms: Perms,
+)
+    requires
+        level <= npt_levels(caps),
+    ensures
+        npt_walk_from(mem, caps, npt_within(caps, gpa), level, table, perms) == npt_walk_from(
+            mem,
+            caps,
+            gpa,
+            level,
+            table,
+            perms,
+        ),
+    decreases level,
+{
+    if level > 0 {
+        lemma_entry_addr_within(caps, gpa, level, table);
+        let entry = mem(entry_addr(table, gpa, level));
+        let perms = perms.and(npt_entry_perms(caps, entry));
+        lemma_walk_from_within(mem, caps, gpa, (level - 1) as nat, entry & mask(51, 12), perms);
+    }
+}
+
+/// A nested walk from the table at `table`, at `level`, reads the same entries for `gpa` and for
+/// its bits within the walk's reach.
+pub proof fn lemma_walk_reads_within(
+    mem: PhysMem,
+    caps: NptCaps,
+    gpa: GuestPhysAddr,
+    level: nat,
+    table: PhysAddr,
+    addr: PhysAddr,
+    at: nat,
+)
+    requires
+        level <= npt_levels(caps),
+    ensures
+        npt_walk_reads(mem, caps, npt_within(caps, gpa), level, table, addr, at) == npt_walk_reads(
+            mem,
+            caps,
+            gpa,
+            level,
+            table,
+            addr,
+            at,
+        ),
+    decreases level,
+{
+    if level > 0 {
+        lemma_entry_addr_within(caps, gpa, level, table);
+        let entry = mem(entry_addr(table, gpa, level));
+        lemma_walk_reads_within(mem, caps, gpa, (level - 1) as nat, entry & mask(51, 12), addr, at);
+    }
+}
+
+/// A nested translation gives `gpa` and its bits within the walk's reach the same system-physical
+/// address, since no page is larger than 1 GByte.
+pub proof fn lemma_npt_phys_within(caps: NptCaps, t: NptTranslation, gpa: GuestPhysAddr)
+    ensures
+        npt_phys_addr(t, npt_within(caps, gpa)) == npt_phys_addr(t, gpa),
+{
+    let r = npt_reach(caps);
+    let s = t.size.shift();
+    let m = mask((r - 1) as u64, 0);
+    let o = mask((s - 1) as u64, 0);
+    assert(m == (u64::MAX >> ((64 - r) as u64)) & (u64::MAX << 0u64));
+    assert(o == (u64::MAX >> ((64 - s) as u64)) & (u64::MAX << 0u64));
+    assert(gpa & m & o == gpa & o) by (bit_vector)
+        requires
+            r == 48 || r == 57,
+            12 <= s && s <= 30,
+            m == (u64::MAX >> ((64 - r) as u64)) & (u64::MAX << 0u64),
+            o == (u64::MAX >> ((64 - s) as u64)) & (u64::MAX << 0u64),
+    ;
+}
+
+/// A nested walk uses only the bits of a guest-physical address within its reach: for `gpa` and for
+/// those bits alone, it reads the same entries, ends alike, and gives the same system-physical
+/// address. So whether the processor faults for an address beyond the reach or ignores its other
+/// bits, the address reaches nothing that one within the reach doesn't.
+pub proof fn lemma_npt_walk_within(mem: PhysMem, caps: NptCaps, ncr3: u64, gpa: GuestPhysAddr)
+    ensures
+        npt_within(caps, gpa) >> npt_reach(caps) == 0,
+        gpa >> npt_reach(caps) == 0 ==> npt_within(caps, gpa) == gpa,
+        npt_walk(mem, caps, ncr3, npt_within(caps, gpa)) == npt_walk(mem, caps, ncr3, gpa),
+        npt_walk(mem, caps, ncr3, gpa) matches NptResult::Translated(t) ==> npt_phys_addr(
+            t,
+            npt_within(caps, gpa),
+        ) == npt_phys_addr(t, gpa),
+        forall|a: PhysAddr, at: nat| #[trigger]
+            npt_walk_reads(mem, caps, npt_within(caps, gpa), npt_levels(caps), ncr3, a, at)
+                == npt_walk_reads(mem, caps, gpa, npt_levels(caps), ncr3, a, at),
+{
+    let r = npt_reach(caps);
+    let m = mask((r - 1) as u64, 0);
+    assert(m == (u64::MAX >> ((64 - r) as u64)) & (u64::MAX << 0u64));
+    assert((gpa & m) >> r == 0 && (gpa >> r == 0 ==> gpa & m == gpa)) by (bit_vector)
+        requires
+            r == 48 || r == 57,
+            m == (u64::MAX >> ((64 - r) as u64)) & (u64::MAX << 0u64),
+    ;
+    lemma_walk_from_within(mem, caps, gpa, npt_levels(caps), ncr3, Perms::all());
+    if let NptResult::Translated(t) = npt_walk(mem, caps, ncr3, gpa) {
+        lemma_npt_phys_within(caps, t, gpa);
+    }
+    assert forall|a: PhysAddr, at: nat| #[trigger]
+        npt_walk_reads(mem, caps, npt_within(caps, gpa), npt_levels(caps), ncr3, a, at)
+            == npt_walk_reads(mem, caps, gpa, npt_levels(caps), ncr3, a, at) by {
+        lemma_walk_reads_within(mem, caps, gpa, npt_levels(caps), ncr3, a, at);
     }
 }
 

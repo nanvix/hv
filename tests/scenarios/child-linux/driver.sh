@@ -51,12 +51,12 @@ fi
 # `at_once` must also all have run at once, and leave hv holding as many children as before.
 # Children whose `cookies` the driver checks run on a root with SMT siblings, and their VMMs each
 # under a core-scheduling cookie of their own (docs/hvctl.md, "Core scheduling").
-# `stages` gives each child's stage, in the order of `children`, where the manifests name it
-# (docs/hvctl.md): `b` for `hv:stage=b`, where hv keeps the child's local APICs, and `a` for
-# `hv:stage=a`, where OpenVMM does. With a `b`, the run fails at once unless hv reports stage B, and
-# with either, it passes only once OpenVMM says that each child runs in its stage, as its manifest
-# asks. In either stage, it fails at once if a child's AP runs before its SIPI. Children that tick on
-# their local APICs' timer also sleep `hold` seconds on it before their checks (their manifests'
+# `stages` gives each child's stage, in the order of `children` (docs/hvctl.md): `a`, where OpenVMM
+# keeps the child's local APICs, as its manifest asks (`hv:stage=a`), or `b`, where hv does. A child
+# that `stages` leaves out runs in stage B, OpenVMM's default. With a child in stage B, the run fails
+# at once unless hv reports stage B, and any run passes only once OpenVMM says that each child runs in
+# its stage. Any run fails at once if a child's AP runs before its SIPI. Children that tick on their
+# local APICs' timer also sleep `hold` seconds on it before their checks (their manifests'
 # `hv_minimal.hold`), which the root's clock must confirm. Children whose `tsa` the driver checks run
 # a Linux that logs its mitigation of AMD's Transient Scheduler Attacks, which must agree with the
 # root's.
@@ -132,6 +132,9 @@ windows-server)
     fail "usage: driver.sh child-linux|child-linux-smp|child-linux-hv1|child-linux-concurrent|children-4x|children-smt-on|child-azurelinux|windows-server|child-linux-stageb|child-linux-smp-stageb|child-linux-hv1-stageb|child-linux-smp-hv1-stageb|child-azurelinux-stageb|child-linux-smp-stagea|child-linux-hv1-stagea|child-azurelinux-stagea"
     ;;
 esac
+for i in "${!children[@]}"; do
+    : "${stages[i]:=b}"
+done
 # A run under KVM waits longer, by the factor that the ESP's hv-test/timeouts.sh sets: the scenario
 # puts timeouts-kvm.sh there for KVM runs ([esp.kvm-files]), whose child exits cost milliseconds
 # under the KVM lane's nesting (docs/ci.md, "The KVM lane").
@@ -183,7 +186,7 @@ tsc_khz=$((${hz:-0} / 1000))
 ((tsc_khz > 0)) ||
     fail "can't find hv's TSC rate in hvdrv's log: $(dmesg | grep -F 'hvdrv: found hv' | tail -n 1)"
 
-# A stage B scenario needs hv to report stage B: bit 0 of its features leaf, 4000_0002h, which
+# A child in stage B needs hv to report stage B: bit 0 of its features leaf, 4000_0002h, which
 # hvdrv's line about hv gives ("..., features <hex>, ..."). The failure doesn't quote that line,
 # which gives hv's TSC rate.
 if [[ " ${stages[*]} " == *" b "* ]]; then
@@ -444,20 +447,16 @@ for i in "${!children[@]}"; do
     fi
     # OpenVMM logs the stage that it created the partition in, as virt_hv's "the partition runs in
     # <stage>", with why it's stage A where it is: a stage B child mustn't have kept stage A, and a
-    # stage A child must have it because OpenVMM's backend keeps it, not since stage B wasn't there.
-    # Once stage B is the default (#2052), the backend keeps stage A only where the manifest asks for
-    # it. Until then, a child that asks for nothing logs the same line.
-    if [[ -n ${stages[i]-} ]]; then
-        case ${stages[i]} in
-        a) wanted="stage A, the VMM's APICs, which the backend keeps" ;;
-        *) wanted="stage B" ;;
-        esac
-        stage=$(joined "$name" | grep -o 'the partition runs in stage .*' | head -n 1)
-        [[ -n $stage ]] || stage="OpenVMM didn't log the partition's stage"
-        [[ $stage == "the partition runs in $wanted"* ]] ||
-            fail "OpenVMM doesn't say that $name got the stage ${stages[i]^} that it asked for: $stage"
-        say "$name runs in stage ${stages[i]^}"
-    fi
+    # stage A child must have it because its manifest asks for it, not since stage B wasn't there.
+    case ${stages[i]} in
+    a) wanted="stage A, the VMM's APICs, which the backend keeps" ;;
+    *) wanted="stage B" ;;
+    esac
+    stage=$(joined "$name" | grep -o 'the partition runs in stage .*' | head -n 1)
+    [[ -n $stage ]] || stage="OpenVMM didn't log the partition's stage"
+    [[ $stage == "the partition runs in $wanted"* ]] ||
+        fail "$name doesn't run in stage ${stages[i]^} as it should: $stage"
+    say "$name runs in stage ${stages[i]^}"
     # The child sleeps between two lines that its init prints right before and right after the sleep
     # (docs/linux-images.md, `hv_minimal.hold`), and only its clockevent wakes it. The lines' times
     # are the root's, which don't depend on the child's own clock: one that runs fast shortens the
