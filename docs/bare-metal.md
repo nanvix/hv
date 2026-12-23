@@ -132,9 +132,9 @@ holds:
 | `\EFI\hv\hv.toml` | hvloader's configuration: hv's defaults, and the root's command line with `root=PARTUUID=…` |
 
 Unlike the QEMU scenarios' `hv.toml`, the image's has no development-only setting: it never sets
-`unsafe_vtd_without_catch_all` or `unsafe_unlocked_platform`, so hv refuses a DMAR without a catch-all VT-d unit,
-and it refuses a platform whose lock bits it can't check, as it must on real hardware ([what hv
-refuses](#what-hv-refuses-on-bare-metal)).
+`unsafe_vtd_without_catch_all`, `unsafe_unlocked_platform`, or `unsafe_missing_microcode`, so hv refuses a DMAR without
+a catch-all VT-d unit, a platform whose lock bits it can't check, and a CPU that's known to lack a fix against
+speculation, as it must on real hardware ([what hv refuses](#what-hv-refuses-on-bare-metal)).
 
 The root never brings an internal disk up (rule 6):
 
@@ -260,6 +260,13 @@ The refusals that real firmware may trip:
   TSEG, …`, or `hv refuses to start: CPU N's SMRR differs from the bootstrap processor's`; or `hv refuses to
   start: hv doesn't know the lock bits of host bridge VVVV:DDDD` for any other host bridge. The development-only
   `unsafe_unlocked_platform` is for QEMU, whose q35 has no such locks; never set it on a test machine.
+- **A CPU without a fix against speculation.** hv refuses to start on a CPU that's known to lack what its mitigations
+  need there ([speculation mitigations](architecture/partitions-and-world-switch.md#speculation-mitigations)), most of
+  which microcode brings. The symptom is `hv refuses to start: CPU N lacks …; hv loads no microcode, so only newer
+  firmware, a newer CPU, or the hypervisor below hv, if any, may provide them`, a line for each such CPU, which names
+  what it lacks. Update the firmware (BIOS), which loads its own microcode before hvloader starts: hv loads none, and
+  drops the root's loads, so a newer microcode package in the root changes nothing. The development-only
+  `unsafe_missing_microcode` is for test setups whose outer hypervisor hides the fixes; never set it on a test machine.
 - **Other VT-d limits:** a DMAR without units, a unit outside PCI segment 0 (v0 drives
   segment 0 alone, which rules out multi-segment servers), or register bases that are 0, not 4-KByte-aligned, or
   shared by two units; a unit that can't drain reads and writes or that needs write-buffer flushing (RWBF); a unit
@@ -797,11 +804,13 @@ The checks, in hv's order:
 | `acpi-root-view` | The root's ACPI view: every table that the XSDT and the RSDT list, and the FADT's DSDT and FACS, are valid; the view and its reserved ranges fit hv's limits; the DMAR's RMRRs are page-aligned, and the IVRS's IVMD ranges end before the address space's last page; and each root vCPU's x2APIC ID is below 255. hv logs the same line for the root kernel's own problems, which no check predicts |
 | `x2apic` | The bootstrap processor has an x2APIC |
 | `locks-smrr-cpus` | Each AP's IA32_SMRR_PHYSBASE and IA32_SMRR_PHYSMASK equal the bootstrap processor's |
+| `mitigations` | No CPU is known to lack a fix against speculation that it needs. The replay sees the bootstrap processor alone, so it never passes the check. On AMD's CPUs, what only hv's own writes find leaves it `unknown`, or a refusal without its message. The probe reads the CPUs under Linux, with the microcode that Linux loaded, if any, where hv loads none: the stick's initramfs has none for Intel's CPUs, but AMD's for AMD's, on which the probe may pass what hv refuses |
 
 The root's three checks run only when hv's VMX discovery accepts the processor: otherwise hv runs no root, and they
 pass. A test machine's hv.toml never sets the development-only overrides: with `unsafe_unlocked_platform`, hv only
-warns about the locks' checks and an AMD IOMMU's capability block that doesn't lock, and with
-`unsafe_vtd_without_catch_all`, it needs no catch-all unit. hv's other stops
+warns about the locks' checks and an AMD IOMMU's capability block that doesn't lock; with
+`unsafe_vtd_without_catch_all`, it needs no catch-all unit; and with `unsafe_missing_microcode`, it only warns of what
+the CPUs lack. hv's other stops
 depend on hv.toml and on what its boot pool has left, rather than on the machine, and have no id: the deposit pool's
 and the partition table's refusals, and the boot pool's running out for VT-d, hv's page tables, the CPUs' stacks, or
 the APs' trampoline.

@@ -44,9 +44,9 @@ const HYPERVISOR_PRESENT: u32 = 1 << 31;
 const HYBRID: u32 = 1 << 15;
 
 /// CPUID.(EAX=7,ECX=0):EDX[29]: the CPU has IA32_ARCH_CAPABILITIES.
-const ARCH_CAPABILITIES: u32 = 1 << 29;
+pub(crate) const ARCH_CAPABILITIES: u32 = 1 << 29;
 
-const IA32_ARCH_CAPABILITIES: u32 = 0x10a;
+pub(crate) const IA32_ARCH_CAPABILITIES: u32 = 0x10a;
 
 /// Which of a leaf's subleaves past 0 the probe reads. It always reads subleaf 0.
 #[derive(Clone, Copy)]

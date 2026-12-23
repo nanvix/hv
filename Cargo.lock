@@ -352,6 +352,7 @@ dependencies = [
  "hv-paging",
  "hv-partition",
  "hv-vmx",
+ "hv-vp",
 ]
 
 [[package]]

@@ -6,7 +6,10 @@ use std::path::Path;
 
 use hv_boot::locks::table::LOCKS;
 use hv_boot::locks::{self, Lock, Register};
-use hv_vp::mitigation::{IBRS_IBPB, SSBD, STIBP};
+use hv_vp::mitigation::{
+    AMD_IBPB, AMD_IBRS, AMD_LFENCE_SERIALIZING, ARCH_CAPABILITIES, IBRS_ALL, IBRS_IBPB, L1D_FLUSH,
+    MD_CLEAR, MDS_NO, MMIO_NO, RDCL_NO, SSBD, STIBP, TAA_NO,
+};
 
 use super::{checks, without_children};
 use crate::acpi::tests::{NVS_REGION, TABLES_REGION};
@@ -178,9 +181,88 @@ fn stops_before_comparing_an_smrr_that_hv_doesnt_record() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// hv refuses to start where a CPU is known to lack a fix against speculation that it needs, and
+/// logs a line for each such CPU, in its own order.
+#[test]
+fn predicts_whether_each_cpu_has_the_fixes_that_it_needs() {
+    let dir = scratch("predict-fixes");
+    // Intel CPUs with current microcode, but Linux's CPUs in `old`, which L1TF affects, and whose
+    // microcode has no L1D flush.
+    let found = |online: &str, old: &[u32]| {
+        let mut cpu = smrr_cpus();
+        for n in 0..4 {
+            let (flush, spared) = if old.contains(&n) {
+                (0, 0)
+            } else {
+                (L1D_FLUSH, RDCL_NO)
+            };
+            let fixes = MD_CLEAR | IBRS_IBPB | flush | ARCH_CAPABILITIES;
+            cpu.leaves.insert((n, 7, 0), [0, 0, 0, fixes]);
+            let unaffected = spared | IBRS_ALL | MDS_NO | TAA_NO | MMIO_NO;
+            cpu.msrs.insert((n, 0x10a), unaffected);
+        }
+        let predictions = checks(&smrr_machine(&dir, online, cpu, KNOWN));
+        predictions.unwrap().remove(2)
+    };
+    let pass = Prediction::pass("mitigations", "no CPU is known to lack a fix that it needs");
+    assert_eq!(found("0-3\n", &[]), pass);
+    // Linux's CPU 1 is hv's CPU 2.
+    let line = "hv refuses to start: CPU 2 lacks L1D_FLUSH, against L1TF; hv loads no microcode, so \
+                only newer firmware, a newer CPU, or the hypervisor below hv, if any, may provide them";
+    let refuse = Prediction::refuse("mitigations", line.to_owned());
+    assert_eq!(found("0-3\n", &[1]), refuse);
+    let both = found("0-3\n", &[1, 3]);
+    let detail = "hv logs such a line for each of 2 CPUs, this one first";
+    assert_eq!(
+        (both.message.as_deref(), both.detail.as_deref()),
+        (Some(line), Some(detail))
+    );
+    let offline = "Linux doesn't run hv's CPU 3 (x2APIC ID 3), whose CPUID the probe can't read";
+    let unknown = Prediction::unknown("mitigations", offline);
+    assert_eq!(found("0-2\n", &[1]), unknown);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// On AMD's CPUs, some fixes show only in what hv's own writes find, which the probe doesn't make:
+/// here, whether a Zen 3's IBPB drops the branch types' predictions, by whether it takes SBPB, and
+/// whether DE_CFG's LFENCE_SERIALIZE sticks on one that doesn't list a serializing LFENCE.
+#[test]
+fn leaves_to_hv_the_fixes_that_only_its_writes_find() {
+    let dir = scratch("predict-fixes-amd");
+    let found = |ebx: u32, lfence: u32| {
+        let mut cpu = smrr_cpus();
+        for n in 0..4 {
+            // "AuthenticAMD", family 19h, model 21h.
+            cpu.leaves
+                .insert((n, 0, 0), [0xb, 0x6874_7541, 0x444d_4163, 0x6974_6e65]);
+            cpu.leaves.insert((n, 1, 0), [0x00a2_0f10, 0, 1 << 21, 0]);
+            cpu.leaves
+                .insert((n, 0x8000_0000, 0), [0x8000_0021, 0, 0, 0]);
+            cpu.leaves.insert((n, 0x8000_0008, 0), [0, ebx, 0, 0]);
+            cpu.leaves.insert((n, 0x8000_0021, 0), [lfence, 0, 0, 0]);
+        }
+        let predictions = checks(&smrr_machine(&dir, "0-3\n", cpu, KNOWN));
+        predictions.unwrap().remove(2)
+    };
+    let unknown = found(AMD_IBPB | AMD_IBRS, AMD_LFENCE_SERIALIZING);
+    assert_eq!((unknown.verdict, unknown.message), (Verdict::Unknown, None));
+    let without = "only hv's own writes tell; where they don't take, hv logs: hv refuses to start: \
+                   CPU 0 lacks an IBPB that drops the predicted branch types, against SRSO;";
+    let detail = unknown.detail.unwrap();
+    assert!(detail.starts_with(without), "{detail}");
+    // Without IBPB, hv refuses whatever its writes find, but its line depends on them.
+    let refuse = found(AMD_IBRS, 0);
+    assert_eq!((refuse.verdict, refuse.message), (Verdict::Refuse, None));
+    let least =
+        "hv's own writes may tell it of more than this: hv refuses to start: CPU 0 lacks IBPB";
+    let detail = refuse.detail.unwrap();
+    assert!(detail.starts_with(least), "{detail}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
 /// On QEMU's CPUs as the probe recorded them there, with q35's tables and host bridge, the area
 /// predicts what it predicted on QEMU: hv's x2APIC check passes, every CPU runs children, and hv's
-/// lock checks stop it before it compares the CPUs' SMRR.
+/// lock checks stop it before it compares the CPUs' SMRR, or checks their mitigations.
 #[test]
 fn predicts_qemus_cpus_as_on_qemu() {
     let dir = scratch("predict-qemu");
@@ -190,8 +272,10 @@ fn predicts_qemus_cpus_as_on_qemu() {
         "the bootstrap processor's CPUID.01H:ECX[21] is set",
     );
     let unknown = "hv refuses to start: hv doesn't know the lock bits of host bridge 8086:29c0";
-    let smrr = Prediction::unknown("locks-smrr-cpus", format!("{STOPPED}: {unknown}"));
-    assert_eq!(checks(&ctx).unwrap(), [x2apic, smrr]);
+    let stopped = |id| Prediction::unknown(id, format!("{STOPPED}: {unknown}"));
+    let behind = ["locks-smrr-cpus", "mitigations"].map(stopped);
+    let predictions = checks(&ctx).unwrap();
+    assert_eq!((&predictions[0], &predictions[1..]), (&x2apic, &behind[..]));
     assert!(without_children(&ctx).unwrap().is_empty());
     fs::remove_dir_all(dir).unwrap();
 }
@@ -210,6 +294,9 @@ fn predicts_whether_the_bootstrap_processor_has_an_x2apic() {
         predictions[1],
         Prediction::unknown("locks-smrr-cpus", unread)
     );
+    // Nor firmware's tables, which list hv's CPUs.
+    let fixes = &predictions[2];
+    assert_eq!((fixes.id, fixes.verdict), ("mitigations", Verdict::Unknown));
     let predictions = checks(&machine(&dir, "0\n", cpus(false))).unwrap();
     let x2apic = &predictions[0];
     let refused = (x2apic.verdict, x2apic.message.as_deref());
@@ -217,10 +304,8 @@ fn predicts_whether_the_bootstrap_processor_has_an_x2apic() {
         refused,
         (Verdict::Refuse, Some("the processor has no x2APIC"))
     );
-    assert_eq!(
-        predictions[1],
-        Prediction::unknown("locks-smrr-cpus", STOPPED)
-    );
+    let behind = ["locks-smrr-cpus", "mitigations"].map(|id| Prediction::unknown(id, STOPPED));
+    assert_eq!(predictions[1..], behind);
     fs::remove_dir_all(dir).unwrap();
 }
 
