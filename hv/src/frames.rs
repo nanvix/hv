@@ -45,9 +45,9 @@ pub fn ones() {
     // SAFETY: the frame is hv's for good, the boot pool's last, which `virt` maps, and which
     // nothing else uses: the heap never hands it out.
     unsafe { core::ptr::write_bytes(base, 0xff, PAGE_SIZE as usize) };
-    // MFENCE: on AMD's processors, CLFLUSH can take effect while older stores still wait in the
-    // store buffer, which would cache the line again after the flush (APM Vol. 3, CLFLUSH).
-    // Not `fence(SeqCst)`: its locked instruction orders CLFLUSH there only with CLFLUSHOPT.
+    // MFENCE: on AMD's processors without CLFLUSHOPT, CLFLUSH can take effect while older stores
+    // still wait in the store buffer, which would cache the line again after the flush (APM Vol. 3,
+    // CLFLUSH). Not `fence(SeqCst)`: its locked instruction doesn't order CLFLUSH there.
     msr::fence();
     for offset in (0..PAGE_SIZE).step_by(line as usize) {
         // SAFETY: the offset lies within the frame, which `virt` maps, and CPUID reports

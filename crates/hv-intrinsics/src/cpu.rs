@@ -206,10 +206,11 @@ pub unsafe fn xrstor(area: *const u8, rfbm: u64)
 
 /// Writes the cache line that holds the linear address `address` back to memory, if it holds
 /// changes, and invalidates it in every cache of the coherence domain (SDM Vol. 2A, CLFLUSH).
-/// On Intel's processors, and on AMD's with CLFLUSHOPT, `clflush` is ordered after earlier writes
-/// to the line, so the memory gets every one of them. On AMD's without it, that takes an MFENCE
-/// first (`msr::fence`; APM Vol. 3, CLFLUSH). `clflush` isn't `nomem`, so the compiler doesn't
-/// move memory accesses across it either.
+/// Intel's processors order `clflush` with every write before and after it, so the memory gets
+/// every earlier write to the line. AMD's with CLFLUSHOPT order it only with writes to the same
+/// line, and those without it, with none. Any other order takes a fence, and only MFENCE works on
+/// all of them (`msr::fence`; APM Vol. 3, CLFLUSH). `clflush` isn't `nomem`, so the compiler
+/// doesn't move memory accesses across it either.
 ///
 /// # Safety
 ///
