@@ -1363,7 +1363,7 @@ impl<'a, R, M: Records<R>, K: Kick> ApicBus<'a, R, M, K> {
         requires
             self.wf(),
     {
-        self.directory.flush(self.partition, self.vp as u64, self.cpu, targets, self.kicks)
+        self.directory.flush(self.partition, self.vp as u64, self.cpu, targets, self.kicks);
     }
 
     /// Ends the sender's flush (`HeldBus::finish_flush`).
