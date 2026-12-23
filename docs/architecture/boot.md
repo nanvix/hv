@@ -53,7 +53,7 @@ sequenceDiagram
     Note over B: the root's backend, by the CPU's vendor (VMX on Intel's, SVM on AMD's)<br/>the root's EPT, or its NPT under SVM<br/>the root kernel's boot setup, on the entry identity map
     Note over B: own page tables<br/>x2APIC mode, VMXON or SVM
     B->>A: INIT-SIPI-SIPI through the trampoline, to every thread
-    Note over A: per-CPU setup, with machine checks enabled<br/>SMT siblings park in hv for good, unless SMT is on<br/>x2APIC mode and VMXON, or SVM, on the others
+    Note over A: per-CPU setup, with machine checks enabled<br/>x2APIC mode, VMXON or SVM<br/>SMT siblings park in hv for good, unless SMT is on
     Note over B: refuse to start if a CPU lacks a fix against speculation that hv needs<br/>finish the root partition
     B->>A: root partition ready
     Note over A: park in hv as root vCPU i, until its SIPI
@@ -663,8 +663,10 @@ A kick can land while the target is between its last look at the latch and the e
 would then run with the signal latched and nothing to make it exit, as an AP that Linux took offline, halted with
 interrupts off. So each CPU has a gate, which senders set after they latch, and hv's VM entry is restartable from
 its check of the gate: hv's NMI handler moves an NMI that lands in that window back to the check, and a closed
-gate sends the target back to its latch before it enters. A verified model of this protocol shows that a CPU never
-runs its root vCPU while it holds a signal whose kick it acknowledged.
+gate sends the target back to its latch before it enters. A child's VP enters through the same window, so the gate
+holds its entry back too, and its run ends. A verified model of this protocol shows that a CPU never runs a guest, its
+root vCPU or a child's VP, while it holds a signal for the root's vCPU whose kick it acknowledged
+(hv-vp's `signal::window`).
 
 ## The Linux boot-protocol contract
 
@@ -767,7 +769,8 @@ services.
     60h and 64h, and B8h and BCh) and the data fabric's routing registers still reach the IOMMU's internals, and could
     remap configuration or MMIO space. Linux needs SMN, for k10temp and amd_nb among others, so the root can't lose
     it. A policy over these registers needs AMD's per-family register references, as Intel's host-bridge table
-    needed its datasheets, and until it exists, AMD platforms start only with `unsafe_unlocked_platform`.
+    needed its datasheets, and until it exists, AMD platforms start only with `unsafe_unlocked_platform`. The
+    chipset's A20 switch belongs to it too, if a processor needs that ([SVM backend](svm-backend.md#open-points)).
   - **HTRangeIgnore.** Since the identity domain leaves FD_0000_0000h to FF_FFFF_FFFFh unmapped, an IOMMU that sets
     it is only stricter: one flag in `amdvi` would let hv accept it rather than refuse it.
 
