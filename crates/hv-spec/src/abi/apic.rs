@@ -459,6 +459,17 @@ pub open spec fn base_change(a: Apic, from: u64, to: u64) -> Apic {
     }
 }
 
+/// The timer's count that a WRMSR of IA32_APIC_BASE from `from` to `to`, which doesn't fault,
+/// leaves of count `c`, as `base_effect` writes it: a stopped one to or from the disabled state,
+/// and `c` otherwise (hv-hwspec's `lapic::timer::count_transition_allows`).
+pub open spec fn count_change(c: Count, from: u64, to: u64) -> Count {
+    if apic_mode(from) == apic_mode(to) || apic_mode(from) is XApic && apic_mode(to) is X2Apic {
+        c
+    } else {
+        count_power_up()
+    }
+}
+
 /// Registers `regs` once a write leaves the APIC as `a` (`regs_of`), with IA32_APIC_BASE `base`,
 /// IA32_TSC_DEADLINE `deadline`, and the timer's count `c` (`with_count`). The IRR's words stay out
 /// of them, since the VP's events hold the IRR (`irr`), as `init_regs` has it.

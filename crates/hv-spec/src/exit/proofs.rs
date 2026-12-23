@@ -10,7 +10,7 @@ use hv_hwspec::lapic::regs::{x2apic_reg, xapic_reg};
 
 use super::flush::*;
 use super::*;
-use crate::abi::apic::{VERSION, apic_of, base, deadline, irr, pending, vlapic_events};
+use crate::abi::apic::{VERSION, apic_of, base, count, deadline, irr, pending, vlapic_events};
 use crate::invariant::*;
 use crate::state::proofs::*;
 
@@ -313,6 +313,7 @@ pub proof fn lemma_eoi_events(
             apic_of(vp),
             base(vp.regs),
             deadline(vp.regs),
+            count(vp.regs),
             maxphyaddr,
             access,
             operand,
