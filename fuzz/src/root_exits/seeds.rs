@@ -45,6 +45,7 @@ fn policies() -> Policies {
             user_wait: true,
             hide_cet: false,
             hide_tsc_msrs: false,
+            hide_rdseed: false,
             topology: [0; 6],
             ext_topology: [0; 4],
         },

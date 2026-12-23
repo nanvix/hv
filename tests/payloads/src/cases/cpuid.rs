@@ -8,8 +8,9 @@
 //! APICs to, and IA32_ARCH_CAPABILITIES, which presents that x2APIC as locked.
 //! When hv runs nested under a hypervisor that forces MWAIT and MONITOR exits, as WHPX's does, it
 //! hides MONITOR and MWAIT too (`nested`); under KVM's nesting, which forces neither, it leaves
-//! their leaf to the root (`nested=kvm`). The limits leaf reports the partition cap
-//! that hv.toml sets, which the command line repeats (`partitions=`).
+//! their leaf to the root (`nested=kvm`). It hides RDSEED on the AMD models that may return a number
+//! that isn't random. The limits leaf reports the partition cap that hv.toml sets, which the command
+//! line repeats (`partitions=`).
 
 use hv_abi::boot::DEFAULT_PARTITIONS;
 use hv_abi::discovery::{Features, LEAF_FEATURES, LEAF_LIMITS};
@@ -25,6 +26,8 @@ const SHOWN: &[(u32, u32, Reg, u32, &str)] = &[
     (1, 0, Reg::Ecx, 1 << 21, "the x2APIC is shown"),
     (7, 0, Reg::Edx, 1 << 29, "IA32_ARCH_CAPABILITIES is shown"),
 ];
+/// CPUID.(EAX=7,ECX=0):EBX's RDSEED.
+const RDSEED: u32 = 1 << 18;
 /// CPUID.1:ECX's MONITOR, for MONITOR and MWAIT, and their leaf.
 const MONITOR: u32 = 1 << 3;
 const LEAF_MONITOR: u32 = 5;
@@ -125,6 +128,12 @@ pub fn run(h: &mut Harness) {
         let value = read(leaf, subleaf)[reg as usize];
         h.check_under_hv(what, || value & bits == bits);
     }
+    let rdseed = "RDSEED is hidden, since it may return a number that isn't random";
+    if rdseed_broken() {
+        h.check_under_hv(rdseed, || read(7, 0)[Reg::Ebx as usize] & RDSEED == 0);
+    } else {
+        h.skip(rdseed, "only on AMD's Zen 5 and on Zen 2's model 47h");
+    }
     let monitor = "MONITOR and MWAIT are hidden, and their leaf reads zeros";
     let hidden = read(1, 0)[Reg::Ecx as usize] & MONITOR == 0 && read(LEAF_MONITOR, 0) == [0; 4];
     let cmdline = h.boot().cmdline;
@@ -195,4 +204,14 @@ pub fn run(h: &mut Harness) {
         "hv's limits leaf reports hv.toml's partition cap, the root's included",
         || Some(x86::cpuid(LEAF_LIMITS, 0).ecx) == cap,
     );
+}
+
+/// Whether the processor is of an AMD model whose RDSEED may return a number that isn't random, by
+/// the lists of hv-vp's `Enumerated::rdseed_broken`: Zen 5, and Zen 2's model 47h.
+fn rdseed_broken() -> bool {
+    let signature = x86::cpuid(1, 0).eax;
+    let family = (signature >> 8 & 0xf) + (signature >> 20 & 0xff);
+    let model = signature >> 4 & 0xf | signature >> 12 & 0xf0;
+    let zen5 = matches!(model, 0x00..=0x2f | 0x40..=0x4f | 0x60..=0x7f | 0xd0..=0xd7);
+    x86::vmmcall() && (family == 0x1a && zen5 || family == 0x17 && model == 0x47)
 }

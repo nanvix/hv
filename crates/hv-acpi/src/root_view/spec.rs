@@ -159,7 +159,10 @@ pub open spec fn encoded(address: u64, wide: bool) -> Seq<u8> {
 
 /// The entries that the root's copy of the root table `t` has for the entries of `t` from `pos` on:
 /// none for a table that it drops, `madt` for the MADT, and the same entry for any other table;
-/// then those of the tables that the view adds for hv-ctl.
+/// then those of the tables that the view adds for hv-ctl. It's opaque, as `is_root_copy` and
+/// `lists` are, so that the code that copies a root table only carries them: the proofs that need
+/// their definitions reveal them.
+#[verifier::opaque]
 pub open spec fn kept<M: AcpiMemory>(
     mem: &M,
     madt: u64,
@@ -187,6 +190,7 @@ pub open spec fn kept<M: AcpiMemory>(
 
 /// `c` is the root's copy of the root table `t`: the header of `t`, with the copy's length and a
 /// checksum that makes it sum to zero, followed by the entries that the root's copy keeps.
+#[verifier::opaque]
 pub open spec fn is_root_copy<M: AcpiMemory>(
     mem: &M,
     madt: u64,
@@ -267,6 +271,7 @@ pub open spec fn resolves<M: AcpiMemory>(
 
 /// The root table `c` lists the root's entries for the addresses that the root table `t` lists,
 /// and each of them resolves.
+#[verifier::opaque]
 pub open spec fn lists<M: AcpiMemory>(
     mem: &M,
     madt: u64,

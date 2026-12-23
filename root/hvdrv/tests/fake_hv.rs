@@ -81,14 +81,14 @@ const WAKE: u64 = 0x454b_4157;
 /// The same wake set, but the sending VP shuts down before the dispatch returns.
 const SHUT: u64 = 0x5455_4853;
 /// The RAX with which a VP of a stage B partition sets a deadline RBX cycles of the root's TSC
-/// ahead, saturating, and halts. Once it passes, the VP's dispatch exits to the VMM with a halt,
-/// and its RAX becomes 0.
+/// ahead, saturating, and halts. The first dispatch once it has passed, which expires the timer,
+/// exits to the VMM with a halt if the run page's `armed` is 0, as hvdrv leaves it for a deadline
+/// that has passed, and with an unrecoverable exception otherwise. The VP's RAX then becomes 0.
 const TIMER: u64 = 0x524d_4954;
-/// The RAX with which a VP of a stage B partition halts with a deadline that has passed, which hv
-/// reports as 1, as it does for one that passes after its last check. The next dispatch, which
-/// expires the timer, exits to the VMM with a halt if the run page's `armed` is 0, as hvdrv leaves
-/// it for a deadline that has passed, and with an unrecoverable exception otherwise. The VP's RAX
-/// then becomes 0.
+/// The same, with a deadline that passes right after hv's last check, before hvdrv can arm its
+/// timer: hv reports it as it is.
+const PAST: u64 = 0x5453_4150;
+/// The same, with a deadline that has passed at hv's last check, which hv reports as 1.
 const LATE: u64 = 0x4554_414c;
 /// The run page's deadline for one that has passed.
 const PASSED: u64 = 1;
@@ -435,7 +435,7 @@ struct Vp {
     stats: VpStats,
     /// The first byte of the VP's XSAVE state, from which the rest follows ([`xsave`]).
     xsave: u8,
-    /// Stage B: the deadline that [`TIMER`] or [`LATE`] set, in the root's TSC, or 0.
+    /// Stage B: the deadline that [`TIMER`], [`PAST`], or [`LATE`] set, in the root's TSC, or 0.
     deadline: u64,
     /// Stage B: its last dispatch returned `HALTED`.
     halted: bool,
@@ -449,8 +449,8 @@ fn xsave(first: u8, index: usize) -> u8 {
 impl Vp {
     /// `DISPATCH_VP`: the VP exits to the VMM with a halt at every third dispatch, and the
     /// dispatches before it are interrupted. While its RAX is [`SPIN`], every dispatch is. In a
-    /// stage B partition, [`HALT`], [`WAKE`], [`SHUT`], [`TIMER`], and [`LATE`] act as described
-    /// above. Every stage B return rewrites the run page's deadline and wake set.
+    /// stage B partition, [`HALT`], [`WAKE`], [`SHUT`], [`TIMER`], [`PAST`], and [`LATE`] act as
+    /// described above. Every stage B return rewrites the run page's deadline and wake set.
     fn dispatch(&mut self, stage_b: bool) -> DispatchOutcome {
         let [control, registers] = self.run_page.map(|frame| frame << 12);
         let gp = |k: usize| registers + (offset_of!(RegisterPage, gp) + k * 8) as u64;
@@ -482,9 +482,7 @@ impl Vp {
                         (0, Some(DispatchOutcome::INTERRUPTED))
                     }
                 }
-                HALT | TIMER if expired => (0, None),
-                HALT | TIMER => (HALT, Some(DispatchOutcome::HALTED)),
-                LATE if expired => {
+                HALT | TIMER if expired => {
                     let message = control + offset_of!(ControlPage, message.header.kind) as u64;
                     // SAFETY: The control page is root RAM that the VP registered.
                     unsafe {
@@ -498,9 +496,10 @@ impl Vp {
                     self.stats.vmm_exits += 1;
                     (0, Some(DispatchOutcome::EXIT))
                 }
-                LATE => {
-                    self.deadline = PASSED;
-                    (LATE, Some(DispatchOutcome::HALTED))
+                HALT | TIMER => (HALT, Some(DispatchOutcome::HALTED)),
+                PAST | LATE => {
+                    self.deadline = if rax == LATE { PASSED } else { rdtsc() };
+                    (HALT, Some(DispatchOutcome::HALTED))
                 }
                 other => (other, None),
             };

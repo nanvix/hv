@@ -1089,14 +1089,34 @@ pub trait Iommu: Sized {
     /// How many drains have succeeded: hv-iommu's ghost count, which only `drain` changes.
     spec fn drains(&self) -> nat;
 
+    /// `new` is this domain after hides and reveals (`kept_by`), whose stores to the domain's
+    /// tables hv-iommu's ghost history accounts for one at a time (hv-iommu's `written`).
+    spec fn written(&self, new: &Self) -> bool;
+
+    /// How many entries `new`'s history adds to this domain's: hv's stores to the domain's tables,
+    /// and the frames that it takes over for them, in order.
+    spec fn writes(&self, new: &Self) -> nat;
+
+    /// What the tables that the IOMMUs walk hold, by address, after the first `j` of those
+    /// entries: the IOMMUs' own tables, VT-d's root and context tables or AMD-Vi's device table,
+    /// and the domain's tables as those entries left them.
+    spec fn memory_after(&self, new: &Self, j: nat) -> Map<u64, Seq<u64>>;
+
+    /// IOMMU `i`'s caches `cache` let DMA reach, with physical memory `pm`, only frames in
+    /// `allowed`, and the tables that `pm` holds translate only to them: hv-iommu's `cache_ok`
+    /// and `tables_ok` over `allowed`, at the IOMMU's registers. Partway through a hide or a
+    /// reveal, it stands for `dma_ok` (`lemma_dma_within`).
+    spec fn dma_within(&self, pm: PhysMem, i: nat, cache: Self::Cache, allowed: Set<Frame>) -> bool;
+
     spec fn wf(&self) -> bool;
 
-    /// A domain keeps itself (hv-iommu's `lemma_kept_by_refl`).
+    /// A domain keeps itself, and is itself after no write (hv-iommu's `lemma_kept_by_refl`).
     proof fn lemma_kept_by_refl(&self)
         requires
             self.wf(),
         ensures
             self.kept_by(self),
+            self.written(self),
     ;
 
     /// `kept_by` composes: if `mid` keeps what this domain had, and `new` keeps what `mid` had,
@@ -1269,6 +1289,184 @@ pub trait Iommu: Sized {
             new.dma_ok(pm, i, cache),
     ;
 
+    /// The memory before the first of the writes that took this domain's tables to `new`'s holds
+    /// this domain's tables, and the memory after the last holds `new`'s (hv-iommu's
+    /// `lemma_written_ends`).
+    proof fn lemma_written_ends(&self, new: &Self)
+        requires
+            self.wf(),
+            new.wf(),
+            self.written(new),
+        ensures
+            self.memory_after(new, 0) == self.memory(),
+            self.memory_after(new, self.writes(new)) == new.memory(),
+    ;
+
+    /// Where physical memory `pm` holds the tables, IOMMU `i`'s caches are within bounds
+    /// (`dma_ok`) just when they're within the frames that the domain translates or that are
+    /// stale (`dma_within`), and then within any frames that include those; and what they're
+    /// within is the same for `new`, a domain that keeps this one (hv-iommu's `lemma_dma_within`,
+    /// `lemma_within_widen`, and `lemma_within_kept`).
+    proof fn lemma_dma_within(
+        &self,
+        new: &Self,
+        pm: PhysMem,
+        i: nat,
+        cache: Self::Cache,
+        allowed: Set<Frame>,
+    )
+        requires
+            self.wf(),
+            new.wf(),
+            self.kept_by(new),
+            i < self.units(),
+        ensures
+            agrees(pm, self.memory()) ==> (self.dma_ok(pm, i, cache) <==> self.dma_within(
+                pm,
+                i,
+                cache,
+                self.view().dom() + self.stale(),
+            )),
+            agrees(pm, self.memory()) && self.dma_ok(pm, i, cache) && self.view().dom()
+                + self.stale() <= allowed ==> self.dma_within(pm, i, cache, allowed),
+            self.dma_within(pm, i, cache, allowed) == new.dma_within(pm, i, cache, allowed),
+    ;
+
+    /// Write `j` of those that took this domain's tables to `new`'s keeps IOMMU `i`'s caches
+    /// within frames `allowed`, if they include every frame that this domain or `new` translates:
+    /// physical memory goes from `pm`, which holds the tables after the first `j`, to `pn`, which
+    /// holds them after `j + 1` (hv-iommu's `Iommu::lemma_write` or `AmdVi::lemma_write`).
+    proof fn lemma_dma_write(
+        &self,
+        new: &Self,
+        j: nat,
+        i: nat,
+        pm: PhysMem,
+        pn: PhysMem,
+        cache: Self::Cache,
+        allowed: Set<Frame>,
+    )
+        requires
+            self.wf(),
+            self.written(new),
+            j < self.writes(new),
+            i < self.units(),
+            agrees(pm, self.memory_after(new, j)),
+            agrees(pn, self.memory_after(new, j + 1)),
+            self.view().dom() + new.view().dom() <= allowed,
+            self.dma_within(pm, i, cache, allowed),
+        ensures
+            self.dma_within(pn, i, cache, allowed),
+    ;
+
+    /// A fill keeps IOMMU `i`'s caches within frames `allowed` (hv-iommu's `lemma_within_fill`).
+    proof fn lemma_within_fill(
+        &self,
+        pm: PhysMem,
+        i: nat,
+        allowed: Set<Frame>,
+        pre: Self::Cache,
+        post: Self::Cache,
+    )
+        requires
+            i < self.units(),
+            self.dma_within(pm, i, pre, allowed),
+            Self::Model::fill(pm, self.unit_caps(i), pre, post),
+        ensures
+            self.dma_within(pm, i, post, allowed),
+    ;
+
+    /// Evictions keep IOMMU `i`'s caches within frames `allowed` (hv-iommu's
+    /// `lemma_within_evict`).
+    proof fn lemma_within_evict(
+        &self,
+        pm: PhysMem,
+        i: nat,
+        allowed: Set<Frame>,
+        pre: Self::Cache,
+        post: Self::Cache,
+    )
+        requires
+            i < self.units(),
+            self.dma_within(pm, i, pre, allowed),
+            Self::Model::evicts(pre, post),
+        ensures
+            self.dma_within(pm, i, post, allowed),
+    ;
+
+    /// A write that misses the tables after `j` of the writes that took this domain's tables to
+    /// `new`'s keeps IOMMU `i`'s caches within frames `allowed`, if they include every frame that
+    /// this domain or `new` translates (hv-iommu's `lemma_within_framed`).
+    proof fn lemma_within_framed(
+        &self,
+        new: &Self,
+        j: nat,
+        pm: PhysMem,
+        pn: PhysMem,
+        i: nat,
+        allowed: Set<Frame>,
+        cache: Self::Cache,
+    )
+        requires
+            self.wf(),
+            self.written(new),
+            j <= self.writes(new),
+            i < self.units(),
+            agrees(pm, self.memory_after(new, j)),
+            agrees(pn, self.memory_after(new, j)),
+            self.view().dom() + new.view().dom() <= allowed,
+            self.dma_within(pm, i, cache, allowed),
+        ensures
+            self.dma_within(pn, i, cache, allowed),
+    ;
+
+    /// DMA through IOMMU `i`, whose caches are within frames `allowed`, reaches only those frames
+    /// (hv-iommu's `lemma_within_reach`).
+    proof fn lemma_within_reach(
+        &self,
+        pm: PhysMem,
+        i: nat,
+        allowed: Set<Frame>,
+        cache: Self::Cache,
+        pa: PhysAddr,
+    )
+        requires
+            self.wf(),
+            i < self.units(),
+            self.dma_within(pm, i, cache, allowed),
+            Self::Model::dma_reaches(pm, self.unit_caps(i), cache, pa),
+        ensures
+            allowed.contains(frame_number(pa) as nat),
+    ;
+
+    /// A request that IOMMU `i` admits, from caches within frames `allowed` and tables that
+    /// physical memory `pm` holds after `j` of the writes that took this domain's tables to
+    /// `new`'s, is one that the drain's invalidation drains, and it reaches a frame in `allowed`
+    /// (hv-iommu's `lemma_admits_covered`). With `new` this domain and `j` zero, it covers the
+    /// states between calls.
+    proof fn lemma_admits_covered(
+        &self,
+        new: &Self,
+        j: nat,
+        pm: PhysMem,
+        i: nat,
+        allowed: Set<Frame>,
+        cache: Self::Cache,
+        p: <Self::Model as IommuModel>::Pending,
+    )
+        requires
+            self.wf(),
+            self.written(new),
+            j <= self.writes(new),
+            i < self.units(),
+            agrees(pm, self.memory_after(new, j)),
+            self.dma_within(pm, i, cache, allowed),
+            Self::Model::admits(pm, self.unit_caps(i), cache, p),
+        ensures
+            Self::Model::drain_covers(self.unit_caps(i), p),
+            allowed.contains(Self::Model::pending_frame(p)),
+    ;
+
     /// The frames of the reserve: `r.0` up to `r.1`.
     fn reserve_span(&self) -> (r: (u64, u64))
         requires
@@ -1286,6 +1484,7 @@ pub trait Iommu: Sized {
             final(self).reserve() == old(self).reserve(),
             final(self).wf(),
             old(self).kept_by(final(self)),
+            old(self).written(final(self)),
             final(self).drains() == old(self).drains(),
             final(self).units() == old(self).units(),
             forall|i: nat|
@@ -1316,6 +1515,7 @@ pub trait Iommu: Sized {
             final(self).reserve() == old(self).reserve(),
             final(self).wf(),
             old(self).kept_by(final(self)),
+            old(self).written(final(self)),
             final(self).drains() == old(self).drains(),
             final(self).units() == old(self).units(),
             forall|i: nat|

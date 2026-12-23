@@ -10,12 +10,10 @@
 //! with the pool that the root deposits frames into for hv's metadata, which the partition table
 //! takes over.
 
-use core::sync::atomic::{Ordering, fence};
-
 use hv_abi::boot::PAGE_SIZE;
 use hv_boot::info::Layout;
 use hv_boot::regions::Region;
-use hv_intrinsics::cpu;
+use hv_intrinsics::{cpu, msr};
 use hv_mm::frames::{self, PoolSize};
 use hv_mm::table::iommu::{Reserved, Unit};
 use hv_mm::table::{FrameTable, Owner};
@@ -47,16 +45,17 @@ pub fn ones() {
     // SAFETY: the frame is hv's for good, the boot pool's last, which `virt` maps, and which
     // nothing else uses: the heap never hands it out.
     unsafe { core::ptr::write_bytes(base, 0xff, PAGE_SIZE as usize) };
-    // MFENCE: on AMD's processors, CLFLUSH can take effect while older stores still wait in the
-    // store buffer, which would cache the line again after the flush (APM Vol. 3, CLFLUSH).
-    fence(Ordering::SeqCst);
+    // MFENCE: on AMD's processors without CLFLUSHOPT, CLFLUSH can take effect while older stores
+    // still wait in the store buffer, which would cache the line again after the flush (APM Vol. 3,
+    // CLFLUSH). Not `fence(SeqCst)`: its locked instruction doesn't order CLFLUSH there.
+    msr::fence();
     for offset in (0..PAGE_SIZE).step_by(line as usize) {
         // SAFETY: the offset lies within the frame, which `virt` maps, and CPUID reports
         // `clflush`.
         unsafe { cpu::clflush(base as u64 + offset) };
     }
     // MFENCE: the lines are in memory before anything maps the frame.
-    fence(Ordering::SeqCst);
+    msr::fence();
     info!("frame of all ones: {pa:#x}");
 }
 
