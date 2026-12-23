@@ -2421,8 +2421,10 @@ fn a_spurious_nested_fault_resumes_the_child() {
 
 #[test]
 fn a_fault_with_a_reserved_bit_goes_to_the_vmm_unless_hvs_tables_set_it() {
-    // Past the reach of a 4-level walk, in AMD's reserved range, and at a stage B VP's xAPIC page.
-    for gpa in [1 << 48, 0xfffd_0000_0000, 0xfee0_0000] {
+    // Past the reach of a 4-level walk, in AMD's reserved range, and at the TPR in the xAPIC page,
+    // where the stage B VP runs MOV EBX, [FEE00080H], which its vLAPIC serves without the bit.
+    let mov = [0x8b, 0x1d, 0x80, 0x00, 0xe0, 0xfe];
+    for gpa in [1 << 48, 0xfffd_0000_0000, 0xfee0_0080] {
         let fault = Exit::NestedFault {
             gpa,
             access: Rights {
@@ -2445,7 +2447,7 @@ fn a_fault_with_a_reserved_bit_goes_to_the_vmm_unless_hvs_tables_set_it() {
                 let (mut cpu, mut rec) = child([Run::exit(fault, 0)]);
                 assert_eq!(run(&mut cpu, &mut rec, &mut hv()).0, stop, "{gpa:#x}");
                 let (mut cpu, mut rec, mut served) =
-                    xapic_child(&[], [Run::exit(fault, 0)], xapic());
+                    xapic_child(&mov, [Run::exit(fault, 0)], xapic());
                 (served.widened, served.malformed) = (widened, malformed);
                 assert_eq!(run(&mut cpu, &mut rec, &mut served).0, stop, "{gpa:#x}");
             }
