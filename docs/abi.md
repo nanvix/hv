@@ -254,8 +254,8 @@ that sets the accessed and dirty bits, which fails with `INVALID_PARAMETER`. `As
 fixed interrupt pending for a VP in any state; pending events are a set, and hv injects one per entry, NMIs first,
 then the highest vector, once the VP can take it, opening the interrupt or NMI window when it can't yet. In a stage A
 partition, a fixed interrupt also waits while CR8 is at or above its class, its vector's high 4 bits, as at the
-processor's APIC, and hv injects it once the VP lowers CR8. That goes for the run page's injection too, which hv
-takes as `AssertInterrupt` would, so a VMM may have to deliver its PIC's interrupt another way
+processor's APIC, and hv injects it once CR8 is below its class. That goes for the run page's injection too, which
+hv takes as `AssertInterrupt` would, so a VMM may have to deliver its PIC's interrupt another way
 ([the run page](#the-run-page)). CR8 holds back neither an NMI nor the pending interruption.
 
 **Policy.** CPUID is set per VP, because leaves 1, 0Bh, and 1Fh carry the VP's APIC ID. `GetSupportedCpuid`
@@ -444,7 +444,7 @@ call that takes it starts, and checks its own copy; it writes its outputs when t
 | 264 | `immediate_exit` | VMM, at any time | hvdrv | Nonzero: hvdrv returns `-EINTR` instead of dispatching; hv never reads it |
 | 265 | Interrupt window | VMM | hv | 0 or 1. 1: exit with `X64_INTERRUPTION_DELIVERABLE` once the VP can take an external interrupt of the class at 267 |
 | 266 | NMI window | VMM | hv | The same for an NMI |
-| 267 | Interrupt priority | VMM | hv | The waiting interrupt's class, its vector's high 4 bits (TLFS `InterruptPriority`): the window opens once RFLAGS.IF is set, no shadow or pending event blocks it, and CR8 is below the class; 0 skips the CR8 check. [Stage B](#stage-b-hvs-apic-for-children) takes only 0 |
+| 267 | Interrupt priority | VMM | hv | The waiting interrupt's class, its vector's high 4 bits (TLFS `InterruptPriority`): the window opens once RFLAGS.IF is set, no shadow or pending event blocks it, and CR8 is below the class; 0 skips the CR8 check. An interrupt that hv holds back for CR8 doesn't block it. [Stage B](#stage-b-hvs-apic-for-children) takes only 0 |
 | 268 | Reserved (4 bytes) | | | Zero; hv doesn't read it |
 | 272 | Deadline (8 bytes) | hv | hvdrv | [Stage B](#stage-b-hvs-apic-for-children): the vLAPIC's armed TSC deadline, in the root's TSC, which hv doesn't offset: the root's TSC at the return plus the guest's TSC cycles left until the deadline, saturating at FFFF_FFFF_FFFF_FFFFh, or 1 for a deadline that has passed; 0 when the timer isn't armed. Written whenever a `DispatchVp` succeeds, and left as it was when one fails; zero in stage A |
 | 280 | Armed (8 bytes) | hvdrv | hv | Stage B: the root's TSC value at which `hvdrv`'s timer for the VP is armed, or 0 for none; all ones for a saturated deadline, for which `hvdrv` arms no timer: that deadline isn't below it, so the check doesn't loop; 0 for a deadline that has passed (1), for which `hvdrv` arms no timer either: hv's next `DispatchVp` expires the timer before it would enter the VP, and returns first if the guest sets a deadline again, so a timer that fired at once would only cost an entry and an exit. hv reads it once per `DispatchVp` |
@@ -492,7 +492,7 @@ CS, RIP, and RFLAGS. hv fills the fields listed and zeroes the rest.
 | `GPA_INTERCEPT` | `8000_0001h` | Access that the page's rights deny | As `UNMAPPED_GPA` | The same |
 | `MSR_INTERCEPT` | `8001_0001h` | `RDMSR` or `WRMSR` outside the MSR policy | MSR, RDX, RAX | RAX and RDX for `RDMSR`; RIP |
 | `HYPERCALL_INTERCEPT` | `8000_0050h` | A child's `VMCALL` | RAX, RBX, RCX, RDX, R8, RSI, RDI, XMM0 to XMM5 | The result; RIP |
-| `X64_HALT` | `8001_0007h` | `HLT`, which hv has completed (stage A; in stage B, `DispatchVp` returns `halted` instead) | Header only | Nothing |
+| `X64_HALT` | `8001_0007h` | `HLT`, which hv has completed (stage A; in stage B, `DispatchVp` returns `halted` instead) | Header only | Nothing. hv may still hold an event that the VP can take, as after `STI; HLT`, where the STI's shadow held it back until the `HLT`: the VMM then dispatches the VP again instead of halting it, and hv injects the event |
 | `X64_INTERRUPTION_DELIVERABLE` | `8001_0008h` | A requested window opened | Interrupt or NMI | Inject |
 | `X64_APIC_EOI` | `8001_0004h` | [Stage B](#stage-b-hvs-apic-for-children): the EOI of a level-triggered vector, which hv has completed | The TLFS `HV_X64_APIC_EOI_MESSAGE`: the VP index and the vector, without an intercept header | Nothing; the VMM's IOAPIC takes the EOI |
 | `UNRECOVERABLE_EXCEPTION` | `8000_0021h` | Triple fault: the VP is shut down | Header only | Reset or stop the VM |

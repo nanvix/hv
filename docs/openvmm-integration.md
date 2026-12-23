@@ -256,8 +256,8 @@ events that the VMM selects.
   NMI needs no STI or MOV SS blocking (a processor may require the former) and, with virtual
   NMIs, no NMI blocking (SDM 325462-092US, Vol. 3C §29.3.1.4 and §29.3.1.5). If the event isn't
   deliverable, hv keeps it pending, opens the window, and injects it when the window opens,
-  without an exit. In stage A, an interrupt also waits, without a window, until the guest lowers
-  CR8 below its class. hv also re-injects, on its own, an event whose delivery an exit interrupted
+  without an exit. In stage A, an interrupt also waits, without a window, until CR8 is below its
+  class. hv also re-injects, on its own, an event whose delivery an exit interrupted
   (IDT-vectoring information), and reports it as the register page's pending interruption.
 - The TPR doesn't mask ExtINT. The VMM asks the PIC for the vector
   (`CpuIo::acknowledge_pic_interrupt`) only when the VP can take it. In stage A, hv takes the
@@ -444,7 +444,7 @@ layouts itself, without dependencies (PLAN §4.8).
 | `immediate_exit` (1 byte) | VMM, at any time (the kick signal handler) | hvdrv | Return `-EINTR` instead of dispatching (§4) |
 | Interrupt-window request (1 byte) | VMM | hv | 0 or 1. 1: exit with an interruption-deliverable message once the VP can take an external interrupt of the class in the interrupt priority |
 | NMI-window request (1 byte) | VMM | hv | The same for NMIs |
-| Interrupt priority (1 byte) | VMM | hv | The waiting interrupt's priority class, its vector's high 4 bits, as the TLFS deliverability notification's `InterruptPriority`: the window opens once `RFLAGS.IF = 1`, with no interrupt shadow, no pending interruption or event, and CR8 below the class. Class 0 skips the CR8 check: ExtINT, which the TPR doesn't mask. hv watches CR8 writes for this |
+| Interrupt priority (1 byte) | VMM | hv | The waiting interrupt's priority class, its vector's high 4 bits, as the TLFS deliverability notification's `InterruptPriority`: the window opens once `RFLAGS.IF = 1`, with no interrupt shadow, no pending interruption or event, and CR8 below the class. An event that hv holds back for CR8 doesn't count. Class 0 skips the CR8 check: ExtINT, which the TPR doesn't mask. hv watches CR8 writes for this |
 
 The rest of the page is reserved: the VMM leaves it zero, and hv doesn't read it. A window request
 above 1, a class above 15, or a malformed injection fails `DispatchVp` with `INVALID_PARAMETER`.

@@ -717,10 +717,10 @@ pub proof fn lemma_inject(pre: State, post: State, cpu: CpuId, e: Event)
     );
 }
 
-/// In stage A, every event that outranks one above the VP's CR8 is above it too: CR8 holds fixed
-/// interrupts back by class, and a higher vector's class is no lower. So `inject`, whose `first`
-/// orders the events whatever CR8 says of them, never leaves an event above CR8 waiting for one
-/// that CR8 holds back.
+/// In stage A, every event but the PIC's that outranks one above the VP's CR8 is above it too: CR8
+/// holds fixed interrupts back by class, and a higher vector's class is no lower. So `inject`,
+/// whose `first` orders the events whatever CR8 says of them, never leaves an event above CR8
+/// waiting for one that CR8 holds back.
 pub proof fn lemma_outranks_above_cr8(regs: Regs, f: Event, e: Event)
     requires
         outranks(f, e),

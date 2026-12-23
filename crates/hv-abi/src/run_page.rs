@@ -49,9 +49,10 @@ pub struct ControlPage {
     /// The priority class of the interrupt that the VMM waits to inject: its vector's high 4 bits,
     /// as the TLFS deliverability notifications' `InterruptPriority`. The VP can take it once
     /// RFLAGS.IF is set, no interrupt shadow or pending event blocks it, and CR8 is below the
-    /// class; class 0, as for ExtINT, skips the CR8 check. Values above 15 fail `DISPATCH_VP` with
-    /// `INVALID_PARAMETER`, and so does any value but 0 in a stage B partition, whose window waits
-    /// only for the PIC's interrupt, which the TPR doesn't hold back.
+    /// class; class 0, as for ExtINT, skips the CR8 check. An interrupt that hv holds back for CR8
+    /// doesn't block it. Values above 15 fail `DISPATCH_VP` with `INVALID_PARAMETER`, and so does
+    /// any value but 0 in a stage B partition, whose window waits only for the PIC's interrupt,
+    /// which the TPR doesn't hold back.
     pub interrupt_priority: u8,
     /// Zero; hv doesn't read it.
     pub reserved0: [u8; 4],

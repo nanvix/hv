@@ -2279,25 +2279,27 @@ fn cr8_holds_an_asserted_interrupt_back_until_the_child_lowers_it() {
 
 #[test]
 fn an_interrupt_that_cr8_holds_back_keeps_nothing_else_waiting() {
-    // An NMI, an interrupt of a higher class, and a delivery that an exit cut short all go in.
-    let opened = Run::exit(Exit::InterruptWindow, 0);
-    let (mut cpu, mut rec) = child([opened, Run::exit(Exit::Hlt, 1)]);
+    let (mut cpu, mut rec) = child([]);
     rec.cr8 = 5;
     let mut hv = Hv {
-        nmi: true,
-        vectors: vec![0x41, 0x61],
+        vectors: vec![0x41],
         ..Hv::default()
     };
-    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
-    let above = Injection::Interrupt { vector: 0x61 };
-    assert_eq!(rec.block.injected, [Injection::Nmi, above]);
-    assert_eq!(hv.vectors, [0x41]);
-    rec.redo = Some(Injection::Interrupt { vector: 0x31 });
-    rec.block.injected.clear();
-    cpu.script([Run::exit(Exit::Hlt, 1)]);
-    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
-    let under_way = Injection::Interrupt { vector: 0x31 };
-    assert_eq!(rec.block.injected, [under_way], "CR8 is no matter to it");
+    // An NMI goes past it, then an interrupt of a higher class, and then a delivery that an exit cut
+    // short, whose class doesn't matter.
+    let [above, under_way] = [0x61, 0x31].map(|vector| Injection::Interrupt { vector });
+    for event in [Injection::Nmi, above, under_way] {
+        match event {
+            Injection::Nmi => hv.nmi = true,
+            Injection::Interrupt { vector: 0x61 } => hv.vectors.push(0x61),
+            _ => rec.redo = Some(event),
+        }
+        rec.block.injected.clear();
+        cpu.script([Run::exit(Exit::Hlt, 1)]);
+        assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
+        assert_eq!(rec.block.injected, [event]);
+        assert_eq!(hv.vectors, [0x41]);
+    }
     // The VMM gets its window for an interrupt of a higher class, and for its PIC's, of class 0.
     for class in [6, 0] {
         hv.windows = Some(Windows {

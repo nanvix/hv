@@ -1570,9 +1570,10 @@ pub open spec fn halted_return(root: Regs, len: nat) -> Regs {
 /// them all, and the other events stay pending (`untaken`). In stage B, the vLAPIC must let the
 /// event through (`delivers`), and the injection of its vector moves that vector into its ISR
 /// (`taken_regs`). In stage A, a child's fixed interrupt must be above the VP's CR8 (`above_cr8`).
-/// `first` doesn't ask that of the events that outrank `e`: they're above CR8 whenever `e` is
-/// (`proofs::lemma_outranks_above_cr8`), so one that CR8 holds back never holds back one that it
-/// doesn't. A halted VP wakes: it's active once it takes the event.
+/// `first` doesn't ask that of the events that outrank `e`: all but the PIC's, which hv leaves no
+/// stage A child, are above CR8 whenever `e` is (`proofs::lemma_outranks_above_cr8`), so one that
+/// CR8 holds back never holds back one that it doesn't. A halted VP wakes: it's active once it
+/// takes the event.
 pub open spec fn inject(pre: State, post: State, cpu: CpuId, e: Event) -> bool {
     let v = pre.running(cpu);
     let apic = pre.partitions[v.partition].apic;
