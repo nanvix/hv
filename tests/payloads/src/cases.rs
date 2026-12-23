@@ -14,6 +14,7 @@ mod dispatch;
 mod dma;
 mod encls;
 mod exceptions;
+mod held;
 mod hypercall_page;
 mod ipi;
 mod isolation;
@@ -76,6 +77,7 @@ pub const BSP: [&[Case]; 3] = [
         ("reference_time", reference_time::run),
         ("child_mtrr", child_mtrr::run),
         ("tsc_offset", tsc_offset::run),
+        ("held", held::run),
         ("stage_b", stage_b::run),
         ("dma", dma::run),
         ("sleep", sleep::run),

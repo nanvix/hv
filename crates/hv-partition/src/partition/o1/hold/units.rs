@@ -28,8 +28,18 @@
 //! for each IOMMU, the hold keeps them all within the bound of the domain that it leaves
 //! (`lemma_units_hold`), and so keeps `memory_ok` if physical memory holds every table at the
 //! hold's end (`Partitions::lemma_memory_hold`).
+//!
+//! A trace also lists the IOMMU's requests in flight (`pending`): DMA that it admitted from its
+//! caches and the tables at the time (`Admit`) and that hasn't yet written its frame (`Complete`),
+//! which may outlast the hide that took the frame. Each is one that the drain's invalidation
+//! drains, to a frame that DMA may reach as the domain is then, translated or stale, or to one that
+//! isn't RAM (`pending_ok`, `lemma_pending_hold`): a hide keeps the frames that it takes stale
+//! until the drain, which leaves in flight no request to RAM that it covers. So a request that
+//! completes writes only such a frame (`lemma_complete`), and none of hv's RAM between calls
+//! (`Partitions::lemma_pending_write`).
 
-use hv_hwspec::addr::PhysMem;
+use hv_hwspec::addr::{PhysAddr, PhysMem, frame_number};
+use hv_hwspec::iommu::IommuModel;
 use hv_paging::table::spec::agrees;
 use vstd::prelude::*;
 
@@ -67,7 +77,15 @@ pub enum UnitStep {
     /// domain from then on, before the drain returns. A drain keeps the domain's tables
     /// (`memory()`), so whatever the IOMMU fills between its invalidation and the drain's return
     /// reads the drained domain's tables. A drain that times out stops hv, so no trace takes one.
+    /// The invalidation leaves in flight no request to RAM that it covers (`pending_step`).
     Drain,
+    /// The IOMMU admits a request, from its caches and the tables that physical memory holds
+    /// (the model's `admits`), which stays in flight until it completes (`pending_step`).
+    Admit,
+    /// A request in flight completes: physical memory changes only within its frame, by a write
+    /// that keeps what memory holds of the domain's tables, or partway through hides or reveals,
+    /// the tables after the writes so far.
+    Complete,
 }
 
 /// Partway through hides or reveals that take domain `d` to `t`, `w` of whose writes hv has made,
@@ -174,7 +192,83 @@ pub open spec fn unit_step<I: Iommu>(
             &&& same_units(&d, &d2)
             &&& I::Model::drained(d.unit_caps(i), pre, post)
         },
+        UnitStep::Admit => d2 == d && mid2 == mid && pm2 == pm && post == pre,
+        UnitStep::Complete => {
+            &&& d2 == d
+            &&& mid2 == mid
+            &&& post == pre
+            &&& agrees(pm, tables_at(d, mid))
+            &&& agrees(pm2, tables_at(d, mid))
+        },
     }
+}
+
+/// Whether step `step` of IOMMU `i`, from domain `d`, `mid`, physical memory `pm` to `pm2`, and
+/// caches `pre`, takes the IOMMU's requests in flight from `pending` to `pending2`, the frames
+/// that are RAM being `ram`: an `Admit` adds one that the IOMMU admits, a `Complete` removes one
+/// whose write is within its frame, or keeps it while an identical request stays in flight (a
+/// request has no tag of its own, so two such share one entry), and a `Drain` leaves in flight no request to RAM that the
+/// drain's invalidation covers. Other steps keep them.
+pub open spec fn pending_step<I: Iommu>(
+    step: UnitStep,
+    i: nat,
+    d: I,
+    mid: Option<(I, nat)>,
+    pm: PhysMem,
+    pm2: PhysMem,
+    pre: I::Cache,
+    ram: Set<Frame>,
+    pending: Set<<I::Model as IommuModel>::Pending>,
+    pending2: Set<<I::Model as IommuModel>::Pending>,
+) -> bool {
+    match step {
+        UnitStep::Admit => {
+            &&& agrees(pm, tables_at(d, mid))
+            &&& exists|p: <I::Model as IommuModel>::Pending| #[trigger]
+                I::Model::admits(pm, d.unit_caps(i), pre, p) && pending2 == pending.insert(p)
+        },
+        UnitStep::Complete => exists|p: <I::Model as IommuModel>::Pending| #[trigger]
+            pending.contains(p) && pending.remove(p).subset_of(pending2) && pending2.subset_of(
+                pending,
+            ) && forall|a: PhysAddr| #[trigger]
+                pm2(a) != pm(a) ==> frame_number(a) as nat == I::Model::pending_frame(p),
+        UnitStep::Drain => {
+            &&& pending2 == pending
+            &&& forall|p: <I::Model as IommuModel>::Pending| #[trigger]
+                pending.contains(p) && I::Model::drain_covers(d.unit_caps(i), p) ==> !ram.contains(
+                    I::Model::pending_frame(p),
+                )
+        },
+        _ => pending2 == pending,
+    }
+}
+
+/// The frames that DMA may reach while the domain is `d`, how far hv is through hides or reveals
+/// being `mid`: those that `d` translates or that are stale, or partway through hides or
+/// reveals, those of the new domain.
+pub open spec fn allowed_at<I: Iommu>(d: I, mid: Option<(I, nat)>) -> Set<Frame> {
+    match mid {
+        Some((t, _)) => t.view().dom() + t.stale(),
+        None => d.view().dom() + d.stale(),
+    }
+}
+
+/// IOMMU `i`'s requests in flight, `pending`, are ones that the drain's invalidation drains, to
+/// frames that DMA may reach (`allowed_at`) or that aren't RAM, peer destinations such as other
+/// devices' registers.
+pub open spec fn pending_ok<I: Iommu>(
+    d: I,
+    mid: Option<(I, nat)>,
+    i: nat,
+    ram: Set<Frame>,
+    pending: Set<<I::Model as IommuModel>::Pending>,
+) -> bool {
+    forall|p: <I::Model as IommuModel>::Pending| #[trigger]
+        pending.contains(p) ==> {
+            let f = I::Model::pending_frame(p);
+            &&& I::Model::drain_covers(d.unit_caps(i), p)
+            &&& allowed_at(d, mid).contains(f) || !ram.contains(f)
+        }
 }
 
 /// IOMMU `i` of domain `d`, a well-formed one, caches `cache`, within the domain's bound with
@@ -209,21 +303,24 @@ pub open spec fn unit_at<I: Iommu>(
 
 /// One IOMMU through a hold of the partition table's lock: its caches `caches(0)` to
 /// `caches(len)`, the domain as it sees it, `doms(0)` to `doms(len)`, how far hv is through hides
-/// or reveals, `mid(0)` to `mid(len)`, and physical memory `pm(0)` to `pm(len)`, step `j` being
-/// `steps(j)`.
+/// or reveals, `mid(0)` to `mid(len)`, physical memory `pm(0)` to `pm(len)`, and its requests in
+/// flight, `pending(0)` to `pending(len)`, step `j` being `steps(j)`; the frames that are RAM are
+/// `ram`.
 pub struct UnitTrace<I: Iommu> {
     pub caches: spec_fn(int) -> I::Cache,
     pub doms: spec_fn(int) -> I,
     pub mid: spec_fn(int) -> Option<(I, nat)>,
     pub pm: spec_fn(int) -> PhysMem,
+    pub pending: spec_fn(int) -> Set<<I::Model as IommuModel>::Pending>,
+    pub ram: Set<Frame>,
     pub steps: spec_fn(int) -> UnitStep,
     pub len: int,
 }
 
 impl<I: Iommu> UnitTrace<I> {
-    /// Step `j` is one of IOMMU `i`'s (`unit_step`).
+    /// Step `j` is one of IOMMU `i`'s (`unit_step`, `pending_step`).
     pub open spec fn step(self, i: nat, j: int) -> bool {
-        unit_step(
+        &&& unit_step(
             (self.steps)(j),
             i,
             (self.doms)(j),
@@ -234,6 +331,18 @@ impl<I: Iommu> UnitTrace<I> {
             (self.pm)(j + 1),
             (self.caches)(j),
             (self.caches)(j + 1),
+        )
+        &&& pending_step(
+            (self.steps)(j),
+            i,
+            (self.doms)(j),
+            (self.mid)(j),
+            (self.pm)(j),
+            (self.pm)(j + 1),
+            (self.caches)(j),
+            self.ram,
+            (self.pending)(j),
+            (self.pending)(j + 1),
         )
     }
 
@@ -300,7 +409,15 @@ pub proof fn lemma_unit_step<I: Iommu>(
             match step {
                 UnitStep::Fill => d.lemma_within_fill(pm, i, allowed, pre, post),
                 UnitStep::Evict => d.lemma_within_evict(pm, i, allowed, pre, post),
-                UnitStep::Write => d.lemma_within_framed(&t, w, pm, pm2, i, allowed, pre),
+                UnitStep::Write | UnitStep::Complete => d.lemma_within_framed(
+                    &t,
+                    w,
+                    pm,
+                    pm2,
+                    i,
+                    allowed,
+                    pre,
+                ),
                 UnitStep::HvWrite => d.lemma_dma_write(&t, w, i, pm, pm2, pre, allowed),
                 UnitStep::End => {
                     d.lemma_written_ends(&t);
@@ -314,7 +431,7 @@ pub proof fn lemma_unit_step<I: Iommu>(
         None => match step {
             UnitStep::Fill => d.lemma_dma_fill(pm, i, pre, post),
             UnitStep::Evict => d.lemma_dma_evict(pm, i, pre, post),
-            UnitStep::Write => d.lemma_dma_framed(pm, pm2, i, pre),
+            UnitStep::Write | UnitStep::Complete => d.lemma_dma_framed(pm, pm2, i, pre),
             UnitStep::Begin => {
                 let t = (mid2->0).0;
                 d.lemma_dma_within(&t, pm, i, pre, t.view().dom() + t.stale());
@@ -371,6 +488,139 @@ pub proof fn lemma_unit_hold<I: Iommu>(tr: UnitTrace<I>, i: nat, j: int)
             (tr.caches)(j),
         );
     }
+}
+
+/// A step keeps IOMMU `i`'s requests in flight to frames that the drain's invalidation drains and
+/// that DMA may reach as the domain is then, or that aren't RAM (`pending_ok`), given its caches
+/// within bounds (`unit_at`), and a request that completes writes only such a frame. A request
+/// that the IOMMU admits is one (the port's `lemma_admits_covered`), and hides and reveals, and
+/// fault reads, let DMA reach every frame that it could, until a drain, which leaves in flight
+/// only requests to frames that aren't RAM.
+pub proof fn lemma_pending_step<I: Iommu>(
+    step: UnitStep,
+    i: nat,
+    d: I,
+    d2: I,
+    mid: Option<(I, nat)>,
+    mid2: Option<(I, nat)>,
+    pm: PhysMem,
+    pm2: PhysMem,
+    pre: I::Cache,
+    post: I::Cache,
+    ram: Set<Frame>,
+    pending: Set<<I::Model as IommuModel>::Pending>,
+    pending2: Set<<I::Model as IommuModel>::Pending>,
+)
+    requires
+        unit_step(step, i, d, d2, mid, mid2, pm, pm2, pre, post),
+        pending_step(step, i, d, mid, pm, pm2, pre, ram, pending, pending2),
+        unit_at(d, mid, i, pm, pre),
+        pending_ok(d, mid, i, ram, pending),
+    ensures
+        pending_ok(d2, mid2, i, ram, pending2),
+        step is Complete ==> forall|a: PhysAddr| #[trigger]
+            pm2(a) != pm(a) ==> ({
+                let f = frame_number(a) as nat;
+                allowed_at(d, mid).contains(f) || !ram.contains(f)
+            }),
+{
+    let allowed = allowed_at(d, mid);
+    match step {
+        UnitStep::Admit => {
+            let p = choose|p: <I::Model as IommuModel>::Pending| #[trigger]
+                I::Model::admits(pm, d.unit_caps(i), pre, p) && pending2 == pending.insert(p);
+            match mid {
+                Some((t, w)) => d.lemma_admits_covered(&t, w, pm, i, allowed, pre, p),
+                None => {
+                    d.lemma_kept_by_refl();
+                    d.lemma_written_ends(&d);
+                    d.lemma_dma_within(&d, pm, i, pre, allowed);
+                    d.lemma_admits_covered(&d, 0, pm, i, allowed, pre, p);
+                },
+            }
+        },
+        UnitStep::Complete => {
+            let p = choose|p: <I::Model as IommuModel>::Pending| #[trigger]
+                pending.contains(p) && pending.remove(p).subset_of(pending2) && pending2.subset_of(
+                    pending,
+                ) && forall|a: PhysAddr| #[trigger]
+                    pm2(a) != pm(a) ==> frame_number(a) as nat == I::Model::pending_frame(p);
+        },
+        _ => {},
+    }
+}
+
+/// IOMMU `i`'s requests in flight stay to frames that the drain's invalidation drains and that DMA
+/// may reach as the domain is then, or that aren't RAM (`pending_ok`), through the first `j` steps
+/// of its trace.
+pub proof fn lemma_pending_hold<I: Iommu>(tr: UnitTrace<I>, i: nat, j: int)
+    requires
+        tr.ok(i),
+        unit_ok((tr.doms)(0), i, (tr.pm)(0), (tr.caches)(0)),
+        pending_ok((tr.doms)(0), (tr.mid)(0), i, tr.ram, (tr.pending)(0)),
+        0 <= j <= tr.len,
+    ensures
+        pending_ok((tr.doms)(j), (tr.mid)(j), i, tr.ram, (tr.pending)(j)),
+    decreases j,
+{
+    if j > 0 {
+        lemma_pending_hold(tr, i, j - 1);
+        lemma_unit_hold(tr, i, j - 1);
+        assert(tr.step(i, j - 1));
+        lemma_pending_step(
+            (tr.steps)(j - 1),
+            i,
+            (tr.doms)(j - 1),
+            (tr.doms)(j),
+            (tr.mid)(j - 1),
+            (tr.mid)(j),
+            (tr.pm)(j - 1),
+            (tr.pm)(j),
+            (tr.caches)(j - 1),
+            (tr.caches)(j),
+            tr.ram,
+            (tr.pending)(j - 1),
+            (tr.pending)(j),
+        );
+    }
+}
+
+/// A request of IOMMU `i` that completes at step `j` of its trace writes only a frame that DMA may
+/// reach as the domain is then (`allowed_at`), or one that isn't RAM. A frame that a hide took
+/// from the domain stays stale until the drain, so DMA that the IOMMU admitted before the hide
+/// writes no RAM that the domain neither translates nor holds stale (#932).
+pub proof fn lemma_complete<I: Iommu>(tr: UnitTrace<I>, i: nat, j: int)
+    requires
+        tr.ok(i),
+        unit_ok((tr.doms)(0), i, (tr.pm)(0), (tr.caches)(0)),
+        pending_ok((tr.doms)(0), (tr.mid)(0), i, tr.ram, (tr.pending)(0)),
+        0 <= j < tr.len,
+        (tr.steps)(j) is Complete,
+    ensures
+        forall|a: PhysAddr| #[trigger]
+            (tr.pm)(j + 1)(a) != (tr.pm)(j)(a) ==> ({
+                let f = frame_number(a) as nat;
+                allowed_at((tr.doms)(j), (tr.mid)(j)).contains(f) || !tr.ram.contains(f)
+            }),
+{
+    lemma_pending_hold(tr, i, j);
+    lemma_unit_hold(tr, i, j);
+    assert(tr.step(i, j));
+    lemma_pending_step(
+        (tr.steps)(j),
+        i,
+        (tr.doms)(j),
+        (tr.doms)(j + 1),
+        (tr.mid)(j),
+        (tr.mid)(j + 1),
+        (tr.pm)(j),
+        (tr.pm)(j + 1),
+        (tr.caches)(j),
+        (tr.caches)(j + 1),
+        tr.ram,
+        (tr.pending)(j),
+        (tr.pending)(j + 1),
+    );
 }
 
 /// A hold that takes the root's identity domain from `old` to `new`, and physical memory from `pm`

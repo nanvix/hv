@@ -1,0 +1,29 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# hv refuses to start on a CPU that's known to lack a fix that it needs against a speculation
+# vulnerability (docs/architecture/partitions-and-world-switch.md, "Speculation mitigations"). Under
+# TCG, this scenario's `-cpu` puts QEMU's plain `max` model in place of xtask's CPU, whose CPUID
+# lists the fixes, so both CPUs lack IBRS, IBPB, and a serializing LFENCE: TCG drops hv's write of
+# DE_CFG's LFENCE_SERIALIZE, of which each CPU warns as it starts. hv.toml doesn't set
+# unsafe_missing_microcode, so once both CPUs are online, hv names what each lacks and stops, with
+# 0x11, before any guest runs. missing-microcode-allowed is the same boot with the setting.
+timeout-secs = 120
+debug-exit = 0x11
+smp = 2
+qemu-args = ["-cpu", "max"]
+
+[esp.files]
+'EFI/hv/hv.toml' = "tests/scenarios/boot-smoke/hv.toml"
+'EFI/hv/vmlinuz' = "tests/scenarios/boot-smoke/vmlinuz.placeholder"
+'EFI/hv/initramfs.img' = "tests/scenarios/boot-smoke/initramfs.placeholder"
+
+[serial]
+com1 = [
+    "hv: warning: mitigations: CPU 0 couldn't set DE_CFG's LFENCE_SERIALIZE, so its LFENCE isn't dispatch-serializing,",
+    "hv: warning: mitigations: CPU 1 couldn't set DE_CFG's LFENCE_SERIALIZE, so its LFENCE isn't dispatch-serializing,",
+    "hv: 2 of 2 CPUs online",
+    "hv: error: fatal error; hv stops",
+    "hv: error: hv refuses to start: CPU 0 lacks IBRS or Automatic IBRS, against branch target injection; IBPB,",
+    "hv: error: hv refuses to start: CPU 1 lacks IBRS or Automatic IBRS, against branch target injection; IBPB,",
+]

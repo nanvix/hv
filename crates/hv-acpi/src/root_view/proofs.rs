@@ -8,8 +8,8 @@ use crate::bytes::proofs::{lemma_u32_at, lemma_u64_at};
 use crate::bytes::spec::spec_u32;
 use crate::sdt::HEADER_LEN;
 use crate::sdt::spec::table_at;
-use crate::write::proofs::{lemma_le32, lemma_le64};
-use crate::write::spec::same_outside;
+use crate::write::proofs::{lemma_append, lemma_finished, lemma_le32, lemma_le64};
+use crate::write::spec::{finished, same_outside};
 use vstd::prelude::*;
 
 verus! {
@@ -161,9 +161,70 @@ pub(super) proof fn lemma_listed<M: AcpiMemory>(mem: &M, t: Seq<u8>, pos: int, w
     }
 }
 
+/// What `copy_root` leaves from `off` on is the root's copy of the root table `t`, it lists the
+/// root's entries for `t`, whose own entries are all valid, and nothing else of `original` changes.
+/// The copy grows in three steps: `looped` holds the header of `t` and, up to `done`, the entries
+/// kept for those of `t` before `pos`, where only a partial entry is left; `copied` adds the entries
+/// of the tables that the view adds for hv-ctl; and `sealed` sets the length and the checksum.
+pub(super) proof fn lemma_root_copied<M: AcpiMemory>(
+    mem: &M,
+    madt: u64,
+    added: Option<Added>,
+    t: Seq<u8>,
+    wide: bool,
+    pos: int,
+    off: int,
+    done: int,
+    original: Seq<u8>,
+    looped: Seq<u8>,
+    copied: Seq<u8>,
+    sealed: Seq<u8>,
+)
+    requires
+        !wide ==> madt <= u32::MAX,
+        added_fit(added, wide),
+        HEADER_LEN <= pos <= t.len() < pos + width(wide),
+        all_valid(mem, listed(t, HEADER_LEN as int, wide)) == all_valid(mem, listed(t, pos, wide)),
+        0 <= off,
+        off + HEADER_LEN <= done,
+        done + extra(added, wide) <= original.len(),
+        same_outside(original, looped, off, done),
+        looped.subrange(off, off + HEADER_LEN) == t.subrange(0, HEADER_LEN as int),
+        looped.subrange(off + HEADER_LEN, done) + kept(mem, madt, added, t, pos, wide) == kept(
+            mem,
+            madt,
+            added,
+            t,
+            HEADER_LEN as int,
+            wide,
+        ),
+        same_outside(looped, copied, done, done + extra(added, wide)),
+        copied.subrange(done, done + extra(added, wide)) == added_entries(added, wide),
+        same_outside(copied, sealed, off + 4, off + 10),
+        sealed[off + 8] == copied[off + 8],
+        finished(sealed.subrange(off, done + extra(added, wide))),
+    ensures
+        all_valid(mem, listed(t, HEADER_LEN as int, wide)),
+        is_root_copy(mem, madt, added, t, wide, sealed.subrange(off, done + extra(added, wide))),
+        lists(mem, madt, added, t, wide, sealed.subrange(off, done + extra(added, wide))),
+        same_outside(original, sealed, off, done + extra(added, wide)),
+{
+    reveal(is_root_copy);
+    reveal(kept);
+    let end = done + extra(added, wide);
+    let entries = added_entries(added, wide);
+    let total = kept(mem, madt, added, t, HEADER_LEN as int, wide);
+    assert(entries + seq![] =~= entries);
+    lemma_append(looped, copied, off, off + HEADER_LEN, done, entries, seq![], total);
+    let all = copied.subrange(off + HEADER_LEN, end);
+    assert(all + seq![] =~= all);
+    lemma_finished(copied, sealed, t, off, end, HEADER_LEN as int);
+    lemma_root_entries(mem, madt, added, t, wide, sealed.subrange(off, end));
+}
+
 /// The root's copy of a root table whose entries all hold valid tables lists exactly the root's
 /// entries for them, and each of those resolves.
-pub(super) proof fn lemma_root_entries<M: AcpiMemory>(
+proof fn lemma_root_entries<M: AcpiMemory>(
     mem: &M,
     madt: u64,
     added: Option<Added>,
@@ -180,6 +241,8 @@ pub(super) proof fn lemma_root_entries<M: AcpiMemory>(
     ensures
         lists(mem, madt, added, t, wide, c),
 {
+    reveal(is_root_copy);
+    reveal(lists);
     let header = c.subrange(0, HEADER_LEN as int);
     assert(c =~= header + kept(mem, madt, added, t, HEADER_LEN as int, wide));
     lemma_kept(mem, madt, added, t, HEADER_LEN as int, wide, header);
@@ -210,6 +273,7 @@ proof fn lemma_kept<M: AcpiMemory>(
         ),
     decreases t.len() - pos,
 {
+    reveal(kept);
     let s = p + kept(mem, madt, added, t, pos, wide);
     let w = width(wide);
     if pos + w <= t.len() {
