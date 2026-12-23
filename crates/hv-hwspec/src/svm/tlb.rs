@@ -14,9 +14,13 @@
 //! that the architecture permits, so a property proven against it holds whatever the processor
 //! caches.
 //!
-//! The model covers guests that `svm::vmrun::vmcb_modeled` allows, so TLB_CONTROL is 00h or 01h,
-//! and guest-physical addresses within the nested walk's reach. The processor caches mappings with
-//! a guest's ASID only while it runs that guest: the current ASID is 0 outside a guest (§15.16.1),
+//! The model covers guests that `svm::vmrun::vmcb_modeled` allows, so TLB_CONTROL is 00h or 01h.
+//! Its guest-physical addresses are those within the nested walk's reach. One beyond the reach
+//! counts as its bits within it: by `svm::npt`'s reading, the processor faults there or translates
+//! those bits, so that a guest reaches nothing more through it
+//! (`proofs::lemma_guest_access_covered`, `proofs::lemma_guest_walk_covered`), and what the
+//! processor caches for it counts as cached for those bits. The processor caches mappings with a
+//! guest's ASID only while it runs that guest: the current ASID is 0 outside a guest (§15.16.1),
 //! and #VMEXIT ends nested paging (§15.25.3). The host's own translations, with ASID 0, are left
 //! out, and so are the flushes that the model doesn't rely on, which it allows as evictions:
 //! INVLPGA's and INVLPGB's, those of a guest's own CR0, CR3, and CR4 writes and INVLPG, which act
@@ -83,8 +87,8 @@ pub struct SvmTlbContext {
 /// Whether a processor that runs a guest in context `ctx`, caching nested mappings `cache`, may
 /// translate `gpa`, within the walk's reach, with outcome `r`: by a nested walk from N_CR3, or from
 /// any usable nested mapping, which it may use instead of the entries in memory, whatever N_CR3 it
-/// was cached under. Guest-physical addresses beyond the walk's reach, which `npt_walk` leaves out,
-/// and whose bits above it a walk wouldn't read, are outside the model on both paths.
+/// was cached under. A guest-physical address beyond the reach counts as its bits within it, on
+/// both paths (the module's text).
 pub open spec fn npt_may_translate(
     mem: PhysMem,
     caps: NptCaps,

@@ -6,11 +6,17 @@
 //! ASID needs no flush (§15.16.1). A nested mapping that a nested walk from N_CR3 reaches in the
 //! current memory, one that isn't stale, translates each address that it covers as a walk of memory
 //! does (`lemma_npt_fresh_cached_mapping`), as `tlb::proofs` says of EPT's. A walk from N_CR3
-//! writes within what `npt_walk_may_write` allows (`lemma_walk_may_write_from_ncr3`).
+//! writes within what `npt_walk_may_write` allows (`lemma_walk_may_write_from_ncr3`). And whatever
+//! guest-physical addresses a guest forms, what its accesses reach (`lemma_guest_access_covered`)
+//! and what its own walks read and write (`lemma_guest_walk_covered`), `svm_may_access` allows.
 
 use vstd::prelude::*;
 
 use super::*;
+use crate::paging::{Access, PagingMode, levels};
+use crate::svm::guest_paging::proofs::{lemma_reached_permitted, lemma_walk_reads_permitted};
+use crate::svm::guest_paging::{GuestResult, guest_may_access, guest_walk_reads};
+use crate::svm::npt::proofs::lemma_npt_walk_within;
 use crate::tlb::proofs::lemma_prefix_above;
 
 verus! {
@@ -300,6 +306,71 @@ pub proof fn lemma_walk_may_write_from_ncr3(
             after(a),
         );
     assert(npt_walk_may_read(before, caps, cache, ctx, gpa, a, at));
+}
+
+/// What a guest's access reaches through the tables in memory, `svm_may_access` allows, whatever
+/// guest-physical address `g` it ends with: beyond the nested walk's reach too, where `g` reaches
+/// what its bits within the reach do.
+pub proof fn lemma_guest_access_covered(
+    mem: PhysMem,
+    caps: NptCaps,
+    tlb: SvmTlbState,
+    ctx: SvmTlbContext,
+    paging: Option<PagingMode>,
+    gcr3: u64,
+    la: LinearAddr,
+    a: Access,
+    g: u64,
+)
+    requires
+        ctx.asid != 0,
+        guest_may_access(mem, caps, ctx.ncr3, paging, gcr3, la, a, GuestResult::Reached(g)),
+    ensures
+        npt_walk(mem, caps, ctx.ncr3, g) matches NptResult::Translated(t) && svm_may_access(
+            mem,
+            caps,
+            tlb,
+            ctx,
+            npt_phys_addr(t, g),
+            a.kind,
+        ),
+{
+    lemma_reached_permitted(mem, caps, ctx.ncr3, paging, gcr3, la, a, g);
+    lemma_npt_walk_within(mem, caps, ctx.ncr3, g);
+    if let NptResult::Translated(t) = npt_walk(mem, caps, ctx.ncr3, g) {
+        let within = npt_within(caps, g);
+        assert(npt_may_translate(mem, caps, tlb.nested, ctx, within, NptResult::Translated(t)));
+    }
+}
+
+/// Every guest entry that a guest's walk through the tables in memory reads, and whose accessed and
+/// dirty bits it may set (`svm::guest_paging::guest_walk_writes`), lies where `svm_may_access`
+/// allows a write, whatever guest-physical addresses the walk forms.
+pub proof fn lemma_guest_walk_covered(
+    mem: PhysMem,
+    caps: NptCaps,
+    tlb: SvmTlbState,
+    ctx: SvmTlbContext,
+    mode: PagingMode,
+    gcr3: u64,
+    la: LinearAddr,
+    addr: PhysAddr,
+    at: nat,
+)
+    requires
+        ctx.asid != 0,
+        guest_walk_reads(mem, caps, ctx.ncr3, mode, la, levels(mode), gcr3, addr, at),
+    ensures
+        svm_may_access(mem, caps, tlb, ctx, addr, AccessKind::Write),
+{
+    lemma_walk_reads_permitted(mem, caps, ctx.ncr3, mode, la, levels(mode), gcr3, addr, at);
+    let (gpa, t) = choose|gpa: u64, t: NptTranslation|
+        #![trigger npt_phys_addr(t, gpa)]
+        npt_walk(mem, caps, ctx.ncr3, gpa) == NptResult::Translated(t) && t.perms.write && addr
+            == npt_phys_addr(t, gpa);
+    lemma_npt_walk_within(mem, caps, ctx.ncr3, gpa);
+    let within = npt_within(caps, gpa);
+    assert(npt_may_translate(mem, caps, tlb.nested, ctx, within, NptResult::Translated(t)));
 }
 
 } // verus!

@@ -2,10 +2,10 @@
 // Licensed under the MIT License.
 
 //! Lemmas about a guest's paging under nested paging: an access reaches memory only through a
-//! nested translation that permits it; the walk's reads and writes of guest entries lie in pages
-//! that nested translations map writable; and, under the model's reading of the guest's MAXPHYADDR,
-//! every guest-physical address that a guest's walk forms stays below the maximum guest-physical
-//! address size, so within a nested walk's reach when that size is.
+//! nested translation that permits it, beyond the nested walk's reach too; the walk's reads and
+//! writes of guest entries lie in pages that nested translations map writable; and, under the
+//! model's reading of the guest's MAXPHYADDR, every guest-physical address that a guest's walk
+//! forms stays below 2^MAXPHYADDR, so within a nested walk's reach when that is.
 
 use vstd::prelude::*;
 
@@ -14,7 +14,7 @@ use super::*;
 verus! {
 
 /// A guest access reaches memory only through a nested translation of its final guest-physical
-/// address that permits it (§15.25.8).
+/// address `g` that permits it (§15.25.8), whether or not `g` is within the nested walk's reach.
 pub proof fn lemma_reached_permitted(
     mem: PhysMem,
     ncaps: NptCaps,
@@ -23,10 +23,12 @@ pub proof fn lemma_reached_permitted(
     gcr3: u64,
     la: LinearAddr,
     a: Access,
+    g: u64,
 )
+    requires
+        guest_may_access(mem, ncaps, ncr3, paging, gcr3, la, a, GuestResult::Reached(g)),
     ensures
-        guest_access(mem, ncaps, ncr3, paging, gcr3, la, a) matches GuestResult::Reached(g) ==> (
-        npt_walk(mem, ncaps, ncr3, g) matches NptResult::Translated(n) && n.perms.allows(a.kind)),
+        npt_walk(mem, ncaps, ncr3, g) matches NptResult::Translated(n) && n.perms.allows(a.kind),
 {
 }
 
@@ -159,10 +161,10 @@ proof fn lemma_walk_below(
     }
 }
 
-/// Under the model's reading of the guest's MAXPHYADDR as the maximum guest-physical address size,
-/// a guest in long mode whose gCR3 holds an address below 2^MAXPHYADDR forms only guest-physical
-/// addresses below it, for its table entries and for its final accesses: within a nested walk's
-/// reach, when the size is.
+/// Under the model's reading of the guest's MAXPHYADDR as the processor's PhysAddrSize, a guest in
+/// long mode whose gCR3 holds an address below 2^MAXPHYADDR forms only guest-physical addresses
+/// below it, for its table entries and for its final accesses: within a nested walk's reach, when
+/// the size is.
 pub proof fn lemma_access_below(
     mem: PhysMem,
     ncaps: NptCaps,
@@ -286,8 +288,8 @@ pub proof fn lemma_walk_writes_permitted(
 }
 
 /// Within `gpa_in_reach`'s domain, the guest-physical address that a guest access ends with, at a
-/// nested page fault or at its final access, lies within the nested walk's reach, so that
-/// `svm::npt` models its nested walk.
+/// nested page fault or at its final access, lies within the nested walk's reach, and
+/// `guest_access` alone gives the access's outcome.
 pub proof fn lemma_access_in_reach(
     mem: PhysMem,
     ncaps: NptCaps,
@@ -305,6 +307,16 @@ pub proof fn lemma_access_in_reach(
             GuestResult::NestedFault(g, _) => g >> npt_reach(ncaps) == 0,
             GuestResult::GuestFault => true,
         },
+        forall|r: GuestResult| #[trigger]
+            guest_may_access(mem, ncaps, ncr3, paging, gcr3, la, a, r) ==> r == guest_access(
+                mem,
+                ncaps,
+                ncr3,
+                paging,
+                gcr3,
+                la,
+                a,
+            ),
 {
     assert(npt_reach(ncaps) == 48 || npt_reach(ncaps) == 57);
     match paging {

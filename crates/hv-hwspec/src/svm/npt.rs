@@ -10,9 +10,15 @@
 //! trap, supervisor shadow-stack checks, read-only guest page tables, paging-write, verify
 //! paging-write, and SEV are off, so that every nested access is a user access. The host runs with
 //! CR4.PKE = 0, so that bits 62:52 of an entry are available to software, and without memory
-//! encryption, so that no address bit is an encryption bit. The model covers the guest-physical
-//! addresses within the walk's reach, below 2^48 with 4 levels and below 2^57 with 5, since the
-//! APM doesn't say how the processor treats the others.
+//! encryption, so that no address bit is an encryption bit.
+//!
+//! *Reading:* a walk with 4 levels translates bits 47:0 of a guest-physical address, and one with 5
+//! levels bits 56:0. Where the processor has more than 48 physical address bits, a guest can form
+//! addresses beyond the first's reach, and the APM doesn't say what the walk does with them. The
+//! model reads it so: the access faults with #VMEXIT(NPF), or the walk ignores the bits beyond its
+//! reach, as `npt_walk` does. Linux's KVM says the second: "hardware processes bits 51:48 only when
+//! walking the fifth level page table". Either way, such an address reaches nothing that its bits
+//! within the reach don't (`proofs::lemma_npt_walk_within`).
 
 use crate::addr::*;
 use vstd::prelude::*;
@@ -55,6 +61,12 @@ pub open spec fn npt_levels(caps: NptCaps) -> nat {
 /// and below 57 with 5.
 pub open spec fn npt_reach(caps: NptCaps) -> u64 {
     (level_shift(npt_levels(caps)) + 9) as u64
+}
+
+/// The guest-physical address that a nested walk translates for `gpa`: its bits within the walk's
+/// reach.
+pub open spec fn npt_within(caps: NptCaps, gpa: GuestPhysAddr) -> GuestPhysAddr {
+    gpa & mask((npt_reach(caps) - 1) as u64, 0)
 }
 
 /// Whether an entry is present: P, bit 0, is set (§5.4.1).
@@ -157,11 +169,10 @@ pub open spec fn npt_walk_from(
 }
 
 /// The nested translation of `gpa` through the tables that N_CR3 `ncr3` locates: bits 51:12 of
-/// `ncr3` address the top table (§15.25.4).
-pub open spec fn npt_walk(mem: PhysMem, caps: NptCaps, ncr3: u64, gpa: GuestPhysAddr) -> NptResult
-    recommends
-        gpa >> npt_reach(caps) == 0,
-{
+/// `ncr3` address the top table (§15.25.4). For an address beyond the walk's reach, it's that of
+/// `npt_within`, the outcome of a processor that ignores the other bits, where another may fault
+/// (the module's reading).
+pub open spec fn npt_walk(mem: PhysMem, caps: NptCaps, ncr3: u64, gpa: GuestPhysAddr) -> NptResult {
     npt_walk_from(mem, caps, gpa, npt_levels(caps), ncr3, Perms::all())
 }
 
