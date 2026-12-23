@@ -767,7 +767,8 @@ services.
     60h and 64h, and B8h and BCh) and the data fabric's routing registers still reach the IOMMU's internals, and could
     remap configuration or MMIO space. Linux needs SMN, for k10temp and amd_nb among others, so the root can't lose
     it. A policy over these registers needs AMD's per-family register references, as Intel's host-bridge table
-    needed its datasheets, and until it exists, AMD platforms start only with `unsafe_unlocked_platform`.
+    needed its datasheets, and until it exists, AMD platforms start only with `unsafe_unlocked_platform`. The
+    chipset's A20 switch belongs to it too, if a processor needs that ([SVM backend](svm-backend.md#open-points)).
   - **HTRangeIgnore.** Since the identity domain leaves FD_0000_0000h to FF_FFFF_FFFFh unmapped, an IOMMU that sets
     it is only stricter: one flag in `amdvi` would let hv accept it rather than refuse it.
 

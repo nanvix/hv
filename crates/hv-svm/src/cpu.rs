@@ -531,12 +531,12 @@ pub fn read_raw() -> Raw {
 
 /// Keeps A20 masking off on this processor, with VM_CR.DIS_A20M, and returns whether the bit reads
 /// back set. While the platform asserts A20M#, as port 92h may make it, a processor that masks
-/// clears bit 20 of every physical address that it uses, hv's and its guests' alike, after any
-/// nested translation. The root would then reach the frame 1 MiB below each frame of its own that
-/// has the bit set, whatever its nested tables map. VMX blocks A20M# by itself (SDM Vol. 3C
-/// §26.8); SVM leaves it to this bit (§15.30.1). AMD's references for Zen 2 and later call the bit
-/// reserved, and don't say whether those processors still mask, so one may refuse the write, or
-/// ignore it, as QEMU's TCG does, although it masks.
+/// clears bit 20 of its physical addresses, but not of guest-physical ones (§15.25.12). The root
+/// could then reach the frame 1 MiB below each frame of its own that has the bit set, whatever its
+/// nested tables map. QEMU's TCG masks so in every mode, while the APM defines masking for real
+/// mode alone (§1.2.4). VMX blocks A20M# by itself (SDM Vol. 3C §26.8); SVM leaves it to this bit
+/// (§15.30.1). AMD's references for Zen 2 and later call the bit reserved, and don't say whether
+/// those processors still mask, so one may refuse the write, or ignore it, as QEMU's TCG does.
 ///
 /// # Safety
 ///

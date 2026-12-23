@@ -728,9 +728,9 @@ Within the backend:
   hv runs on still masks is open. AMD's references for Zen 2 and later call the bit reserved, though the APM has
   SKINIT set it (§15.27.6), so probably nothing is left to disable there. But the chipset part of Zen 4 and Zen 5
   still has the switch, port 92h's `a20enb`, which Zen 6's no longer has. If a processor masks and doesn't take the
-  bit, hv has to keep the root from the switch, as part of [AMD's lock model](boot.md#open-points). QEMU's TCG does
-  both, so a malicious root could reach hv's memory there. Under KVM and WHPX, QEMU's switch doesn't reach the
-  processor.
+  bit, hv has to keep the root from the switch, and from the keyboard controller's line where one drives it too, as
+  part of [AMD's lock model](boot.md#open-points). QEMU's TCG does both, so a malicious root could reach hv's memory
+  there. Under KVM and WHPX, QEMU's switch doesn't reach the processor.
 
 Related: [capabilities, control blocks, and exits](svm-control-blocks.md),
 [instruction lengths, events, and nested paging](svm-events-and-paging.md),

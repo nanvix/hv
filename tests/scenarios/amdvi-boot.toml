@@ -21,7 +21,7 @@
 # faults, a root failure. Before hv's fatal path ends the run with 0x11, hv reads the command
 # register back itself, and it must still read 0x0007: a build that forwarded the root's writes
 # would read 0x0407. A failed check ends the run with 0x21 instead. TCG ignores writes to VM_CR, so
-# hv also warns that no CPU took VM_CR.DIS_A20M, which shows that each one tried. About a minute
+# hv also warns that no CPU took VM_CR.DIS_A20M, which shows that each one checked. About a minute
 # under TCG on a desktop.
 timeout-secs = 300
 svm = true
