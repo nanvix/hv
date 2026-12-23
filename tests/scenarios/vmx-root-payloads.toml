@@ -14,9 +14,11 @@
 # case that skips, or ends early, fails the scenario. The world case's memory intercepts are
 # markers too: a VP's write to a page that it may only read, and its fetch from a page that it may
 # read and write, but not execute, each reach the VMM as a GPA_INTERCEPT of that access type, as
-# the fetch does under SVM in svm-root-payloads. hv runs stage B, so the stage_b case's checks of
-# hv's kicks to a VP that runs on another CPU, which docs/TRUSTED.md's kick rows cite, and of INIT
-# and SIPI to one there, are markers as well: neither the case nor those checks may skip.
+# the fetch does under SVM in svm-root-payloads. The held case's two injections that wait for the
+# VP's CR8 are markers as well: right after its MOV lowers CR8, and after an STI; HLT. hv runs
+# stage B, so the stage_b case's checks of hv's kicks to a VP that runs on another CPU, which
+# docs/TRUSTED.md's kick rows cite, and of INIT and SIPI to one there, are markers too: neither the
+# case nor those checks may skip.
 timeout-secs = 300
 debug-exit = 0x20
 vmx = true
@@ -52,6 +54,9 @@ com2 = [
     "PASS: translate_long: WithdrawMemory gives the root its pages back",
     "PASS: world: a VP's write to a read-only page exits to the VMM with GPA_INTERCEPT",
     "PASS: world: a VP's fetch from a page that it may read and write, but not execute, exits to the VMM with GPA_INTERCEPT",
+    "PASS: held: hv injects the interrupt once the VP's MOV takes CR8 below its class, before the VP's next exit",
+    "PASS: held: the VP's next dispatch injects the interrupt, before the instruction after the HLT",
+    "PASS: held: WithdrawMemory gives back exactly the pages that the case deposited",
     "PASS: stage_b: a VP's fixed IPI to a VP that runs on another CPU ends that run INTERRUPTED, and a later entry of the receiver delivers it",
     "PASS: stage_b: AssertInterrupt to a VP that runs on another CPU ends that run INTERRUPTED, and a later entry of the VP delivers it",
     "PASS: stage_b: AssertVirtualInterrupt (0303h) to a VP that runs on another CPU ends that run INTERRUPTED, leaves the VP out of its wake set, and a later entry of the VP delivers it",
