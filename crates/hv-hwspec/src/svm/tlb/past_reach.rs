@@ -11,8 +11,13 @@
 //! nested mapping that the processor may add (`lemma_fill_covered`), each translation that it may
 //! use (`lemma_translation_covered`), and so each guest-linear mapping and each access
 //! (`lemma_linear_covered`, `lemma_access_covered`), and each write of its nested walks
-//! (`lemma_walk_write_covered`). An eviction or a flush only takes mappings away from the
-//! processor, which keeps `stands_for`, and each mapping keeps its ASID.
+//! (`lemma_walk_write_covered`).
+//!
+//! `stands_for` also holds after the steps that remove mappings, and each mapping keeps its ASID.
+//! An eviction takes mappings from the processor alone. A flush takes them from the model's cache
+//! too (`vmrun_tlb`), and `stands_for` holds after it because TLB_CONTROL 01h, the only flush that
+//! the model counts on, empties the processor's cache whatever bits its tags have. A flush by
+//! address wouldn't do: it could drop a mapping under one tag and leave the same one under another.
 
 use vstd::prelude::*;
 
