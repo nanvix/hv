@@ -1,6 +1,7 @@
 //! `cargo xtask qemu <scenario>`: boots a scenario in QEMU and checks its outcome (docs/PLAN.md
 //! sections 7.4 and 8.2).
 
+mod fixes;
 mod ladder;
 mod scenario;
 mod screen;
@@ -940,7 +941,16 @@ fn boot_esp(
     let kvm = matches!(args.accel, Accel::Kvm);
     let files = match (scenario.usb.as_ref()).and_then(|usb| usb.ladder.as_deref()) {
         Some(plan) => ladder_files(workspace, scenario, plan, release, args.accel)?,
-        None => esp_files(workspace, scenario, release, kvm)?,
+        None => {
+            let mut files = esp_files(workspace, scenario, release, kvm)?;
+            if let Some(why) = fixes::hidden(args.accel)
+                && fixes::allow(&mut files)?
+            {
+                let name = &args.scenario;
+                println!("{name}: its hv.toml sets unsafe_missing_microcode, since {why}");
+            }
+            files
+        }
     };
     let esp = esp::build(&files)?;
     let firmware = qemu.join("share");

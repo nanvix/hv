@@ -334,6 +334,10 @@ fn boot_hv(
                 UnsafeSettings::UNLOCKED_PLATFORM
             } else {
                 0
+            } | if config.hv.unsafe_missing_microcode {
+                UnsafeSettings::MISSING_MICROCODE
+            } else {
+                0
             },
             reserved: 0,
         },
