@@ -32,7 +32,7 @@ use hv_abi::tlfs::FlushFlags;
 use hv_abi::vp::{DispatchOutcome, WakeSet};
 
 use super::guest::{self, ASSERTED, KICK, PORT, VIRTUAL};
-use super::{CODE, DATA, OFFSET, RUN, SHARED, assert_interrupt, assert_virtual, resume, slot};
+use super::{CODE, OFFSET, RUN, assert_interrupt, assert_virtual, live, resume, slot};
 use crate::child::{dispatch, set_vp_registers, status};
 use crate::console::println;
 use crate::harness::Harness;
@@ -301,16 +301,7 @@ fn counts(us: u64, times: u32) -> bool {
 
 /// VP 1's count, which VP 1 may be raising on the AP as the BSP reads it.
 pub(super) fn count() -> u32 {
-    // SAFETY: the page is the case's. VP 1 may write the count now, but the doubleword is aligned,
-    // so a volatile read gives it as it was before or after a write, and the case looks only for a
-    // change.
-    unsafe {
-        SHARED
-            .page(DATA)
-            .add(guest::COUNT)
-            .cast::<u32>()
-            .read_volatile()
-    }
+    live(guest::COUNT)
 }
 
 /// The child's TSC offset, through GetPartitionProperty.
