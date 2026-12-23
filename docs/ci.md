@@ -421,6 +421,7 @@ jobs, often of two models, boots the images on both, for up to about 280 minutes
 `-f svm-images=none` builds no images, for a quick run of the other lists (the AMD jobs' list, `svm-images`, holds
 `svm-root-azurelinux`, `svm-child-azurelinux`, `svm-child-linux-hv1-stageb`, `svm-child-azurelinux-stageb`,
 `svm-child-linux-stageb`, `svm-child-linux-smp-hv1-stageb`, `svm-child-linux-smp-stageb`,
+`svm-child-linux-smp-stagea`, `svm-child-linux-hv1-stagea`, `svm-child-azurelinux-stagea`,
 `svm-children-smt-on`, and `svm-child-events` by default);
 a name with `:release`, such as `child-azurelinux:release`, boots hv's
 release build. The lists that need no images run even when the images can't be built or downloaded; a job
@@ -505,8 +506,22 @@ That scenario had passed on all seven Intel jobs that ran it by 2026-12-22, afte
 (lane run 50711824985). Its times from before #2850 don't compare with later ones, though: the child's init read three
 MSRs 2,000 times each then, which took 146 to 419 s of those three times, and reads them 100 times now.
 
-A stage B run fails at once if its OpenVMM logs an AP's fetch from the reset vector. A child whose APs don't wait for
-their SIPIs usually comes up all the same, but it can also hang.
+A run fails at once if a child's OpenVMM logs an AP's fetch from the reset vector, in either stage. A child whose APs
+don't wait for their SIPIs usually comes up all the same, but it can also hang.
+
+Two scenarios keep their minimal children in stage A, OpenVMM's local APICs, whatever OpenVMM's default is:
+`child-linux-smp-stagea`, and `child-linux-hv1-stagea` with the HV#1 interface, each on two VPs (#2052). Without them,
+nothing would test stage A end to end once children run in stage B by default. Their SVM twins,
+`svm-child-linux-smp-stagea` and `svm-child-linux-hv1-stagea`, are on the AMD jobs' image list, non-blocking, as
+scenarios new to the lane are. The VT-x ones stay out of the Intel jobs' list for now, and a dispatch can name them:
+`child-linux-smp` and `child-linux-hv1` run in stage A there too while it's the default, and the time limit has no room
+for more.
+
+`child-azurelinux-stagea` keeps the Azure Linux child in stage A, on one VP, and `svm-child-azurelinux-stagea` does so
+under SVM, on the AMD jobs' image list, non-blocking. The first stays out as `child-azurelinux` does, and a dispatch can
+name it. The stage B twins' child, `child-azurelinux-stageb`'s and `svm-child-azurelinux-stageb`'s, has two VPs: its
+firmware leaves the second one to the kernel, so that VP's APIC waits for its SIPI in x2APIC mode, in which OpenVMM
+starts it (#2052).
 
 #### The AMD jobs' QEMU
 
