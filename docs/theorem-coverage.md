@@ -1251,7 +1251,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     IBPB where the children's CPUID announces it (`exits::ibpb_announced`, hv-spec's `has_ibpb`) and the CPU that
     serves the exit has it. An RDMSR of an MTRR, IA32_MTRRCAP or SYSCFG that hv answers is `msr_read` of the
     MTRR's value in the record, of `MTRR_CAP`, or of 0 (`lemma_mtrr_read`), given the records that the handler
-    goes through. IA32_PRED_CMD and the proofs of the other exits' handlers are still to come (#2232).
+    goes through. A WRMSR of 0 or 1 to IA32_PRED_CMD that the glue takes is `msr_written` (`lemma_pred_cmd`), and
+    the glue's other accesses to it are `msr_refused` (`lemma_refused`), given that the CPU that serves the exit
+    has IBPB where the children's CPUID announces it. The proofs of the other exits' handlers are still to come
+    (#2232).
   - The exits that hv serves itself and that hv-spec gives steps of their own take those steps: CPUID
     (`exit::cpuid_return`), an access to the hypercall page's MSRs (`exit::page_access`) or to the VP index's and
     reference time's (`exit::time::time_access`), a fast call that hv refuses (`exit::flush::fast_call`), and a
