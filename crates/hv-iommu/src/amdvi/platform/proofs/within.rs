@@ -267,7 +267,6 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
         cache: AmdViCache,
         allowed: Set<nat>,
         p: AmdPendingDma,
-        pa: PhysAddr,
     )
         requires
             self.wf(),
@@ -277,13 +276,21 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
             regs_of(self.units()[i], regs),
             agrees(pm, self.memory_after(new, j)),
             self.dma_within(pm, regs, cache, allowed),
-            frame_number(pa) == p.frame,
-            dma_may_access(pm, regs, cache, p.req, p.domain, pa),
+            AmdViModel::admits(pm, regs, cache, p),
         ensures
-            inv_drains(whole_domain(DOMAIN as u64), p),
-            allowed.contains(p.frame as nat),
+            AmdViModel::drain_covers(regs, p),
+            allowed.contains(AmdViModel::pending_frame(p)),
     {
         let req = p.req;
+        let pa = choose|pa: PhysAddr|
+            frame_number(pa) == p.frame && #[trigger] dma_may_access(
+                pm,
+                regs,
+                cache,
+                req,
+                p.domain,
+                pa,
+            );
         lemma_access(pm, regs, cache, allowed, req, p.domain, pa);
         let d = self.domain.lemma_after(&new.domain, j);
         self.lemma_agrees_after(new, j, pm, d);

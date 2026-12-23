@@ -308,7 +308,8 @@ pub open spec fn vtd_evicts(pre: VtdCache, post: VtdCache) -> bool {
 
 /// A request that the hardware allowed to access frame `frame` with the tags of domain-id `did`
 /// (see `dma_may_access`), and that hasn't reached memory yet: a non-committed request, which
-/// may still access the frame until it commits (§6.5.4).
+/// may still access the frame until it commits (§6.5.4). §6.5.4's draining covers requests to
+/// memory; one to a peer destination, such as another device's registers, may stay pending.
 pub struct PendingDma {
     pub did: u64,
     pub req: DmaRequest,
@@ -427,7 +428,8 @@ pub open spec fn ss_inv_covers(caps: VtdCaps, inv: IotlbInvalidation, c: SsCache
 /// Whether IOTLB invalidation `inv` drains pending request `p` (§6.5.4): an untranslated
 /// request with the tags of the domain-id, to an address in the range if `inv` is
 /// page-selective, of a kind that the drain hints `h` make the unit drain. Draining translated
-/// requests takes a device-TLB invalidation.
+/// requests takes a device-TLB invalidation. §6.5.4 drains only requests to memory, so this holds
+/// of a request to a peer destination too, which the hardware may leave pending.
 pub open spec fn iotlb_inv_drains(
     caps: VtdCaps,
     inv: IotlbInvalidation,

@@ -68,7 +68,7 @@ use crate::signal::child::proofs::{lemma_init_held, lemma_start_held, lemma_star
 use crate::signal::child::spec::{INITS, init_name, none_init};
 use crate::signal::child::{init, restore, save, start};
 #[cfg(verus_keep_ghost)]
-use crate::switch::halt::{lemma_halt_b, waiting};
+use crate::switch::halt::{lemma_decided, waiting};
 #[cfg(verus_keep_ghost)]
 use crate::switch::latch::lemma_latched_ok;
 #[cfg(verus_only)]
@@ -275,14 +275,7 @@ pub fn latch_hold<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>
         assert forall|e: Event| #[trigger] l.events@.contains(e) implies pended.events@.contains(e)
             || crate::apic::from_child(e, p) by {}
         lemma_sourced(pended.events@, l.events@, p);
-        lemma_latched_ok(
-            taken,
-            mid,
-            *rec,
-            pended,
-            pic,
-            hv_spec::abi::xsave::table_result(taken.view(Set::<Event>::empty()).cpuid, 1, 0).0,
-        );
+        lemma_latched_ok(taken, mid, *rec, pended, pic);
         host.latched(Latched { rec: taken, apic, pic, latched: *rec, applied: applied(apic) });
         l.vlapic.lemma_wf();
         lemma_latched(l);
@@ -325,17 +318,16 @@ pub fn latch_hold<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>
     handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
     proof {
         if let Some(decision) = d {
-            lemma_halt_b(*rec, decided, decided.activity, pic, window);
-            host.decided(
-                Decided {
-                    rec: *rec,
-                    apic: decided,
-                    activity: decided.activity,
-                    pic,
-                    window,
-                    decision,
-                },
-            );
+            let decided = Decided {
+                rec: *rec,
+                apic: decided,
+                activity: decided.activity,
+                pic,
+                window,
+                decision,
+            };
+            lemma_decided(decided);
+            host.decided(decided);
         }
     }
     // A processor's INIT flushes its TLBs: no CPU's translations are current for the VP now.
@@ -372,6 +364,9 @@ fn latch_record<P: Processor, M: Records<Record<P::Block>>>(
         },
         !r.0 ==> spec::latched_regs(*old(rec), r.1@, *final(rec), inits, starts),
 {
+    proof {
+        reveal(spec::latched_regs);
+    }
     let ghost taken = *rec;
     let ghost mut mid = *rec;
     if !inits && starts.is_none() {

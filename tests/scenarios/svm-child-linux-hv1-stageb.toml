@@ -6,10 +6,10 @@
 # with the Azure Linux root under SVM in hv's default build, which picks SVM on AMD's processors, as
 # in svm-child-linux-hv1. hv keeps the child's local APIC: its x2APIC MSRs, which SVM's MSR
 # permission map lets exit, stay in hv, and the synthetic timers' interrupts reach it through
-# AssertInterrupt. child-linux-hv1-stageb's driver case, with its lines, checks each step: the run
-# fails at once unless hv reports stage B, so this passes only on an hv that turns stage B on
-# (#2638). With HV#1, Linux ticks on the synthetic timers, so it never arms hv's TSC-deadline timer,
-# which the root payloads' `stage_b` case covers (#2636).
+# AssertInterrupt. child-linux-hv1-stageb's driver case, with its lines, checks each step, the
+# child's APIC mode among them: the run fails at once unless hv reports stage B, so this passes only
+# on an hv that turns stage B on (#2638). With HV#1, Linux ticks on the synthetic timers, so it
+# never arms hv's TSC-deadline timer, which the root payloads' `stage_b` case covers (#2636).
 #
 # It runs under WHPX on an AMD host, and in the KVM lane's AMD jobs' image list, non-blocking.
 # Beyond svm-child-linux-hv1's needs, this needs hv's stage B, and openvmm-hv with the backend's
@@ -54,6 +54,7 @@ com2 = [
     "minimal-hv1-stageb: hv-minimal: kernel ",
     "minimal-hv1-stageb: hv-minimal: stageb: tsc_deadline_timer on 1 of 1 CPUs",
     "TSC deadline timer available",
+    "minimal-hv1-stageb: hv-minimal: stageb: APIC modes: cpu0 x2APIC",
     "minimal-hv1-stageb: hv-minimal: hv1: VP index: cpu0 0",
     "minimal-hv1-stageb: hv-minimal: hv1: TSC frequency: nonzero",
     "minimal-hv1-stageb: hv-minimal: hv1: sleep 5 on hyperv_clocksource_tsc_page: ",
