@@ -43,6 +43,8 @@ use hv_guest::memo::RawReader;
 use hv_guest::regs::Features;
 use hv_hwspec::cr::CrState;
 use hv_shootdown::partition::Kick;
+#[cfg(verus_keep_ghost)]
+use hv_spec::exit::ExitInfo as Report;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps;
 #[cfg(verus_keep_ghost)]
@@ -101,6 +103,8 @@ use crate::record::spec::{checkable, ready, settled};
 use crate::root::spec::{completed, edx_eax as edx_eax_of, with_edx_eax};
 use crate::root::{complete, edx_eax};
 use crate::switch::IA32_SPEC_CTRL;
+#[cfg(verus_keep_ghost)]
+use crate::switch::exited::reports;
 #[cfg(verus_keep_ghost)]
 use crate::switch::halt::{lemma_halt_b, model_halt, waiting};
 #[cfg(verus_keep_ghost)]
@@ -959,13 +963,23 @@ impl<B> Exited<B> {
     }
 }
 
+impl<B: ControlBlock> Exited<B> {
+    /// hv-spec's report of the exit, as the backend left it in the control block that ran to the
+    /// exit (`ControlBlock::exit_report`), which `Processor::enter` says the exit's report
+    /// (`info`) reports (`switch::exited::reports`).
+    pub open spec fn report(self) -> Report {
+        self.ran.block.exit_report()
+    }
+}
+
 /// Right before a VP's run returns the CPU to the root after an exit that it forwards, for the
-/// proofs (T7): the run left the VP as `exited` says (`Exited::ok`), which is hv-spec's
-/// `exit::to_root` (`switch::exited::lemma_exited_b`). Like `untaken`, it only requires, and it
-/// does nothing.
+/// proofs (T7): the run left the VP as `exited` says (`Exited::ok`), and the backend reported the
+/// exit as hv-spec's report of it (`Exited::report`), which is hv-spec's `exit::to_root`
+/// (`switch::exited::lemma_exited_b`). Like `untaken`, it only requires, and it does nothing.
 pub proof fn exited<B: ControlBlock>(exited: Exited<B>)
     requires
         exited.ok(),
+        reports(exited.info, exited.report()),
 {
 }
 
@@ -1030,12 +1044,13 @@ impl<B: ControlBlock> Exited<B> {
 }
 
 /// Right before a VP's run returns the CPU to the root after an exit that shuts the VP down, for
-/// the proofs (T7): the run left the VP as `exited` says (`Exited::shut`), which is hv-spec's
-/// `exit::to_root` after a triple fault (`switch::shut`). Like `exited`, it only requires, and it
-/// does nothing.
+/// the proofs (T7): the run left the VP as `exited` says (`Exited::shut`), and the backend
+/// reported the exit as `Exited::report`, which is hv-spec's `exit::to_root` after a triple fault
+/// (`switch::shut`). Like `exited`, it only requires, and it does nothing.
 pub proof fn shut_down<B: ControlBlock>(exited: Exited<B>)
     requires
         exited.shut(),
+        reports(exited.info, exited.report()),
 {
 }
 
@@ -1209,15 +1224,21 @@ impl<B: ControlBlock> Halting<B> {
     pub open spec fn ok(self) -> bool {
         completes(self.kept(), self.rec, self.info.insn_len)
     }
+
+    /// hv-spec's report of the HLT's exit, as `Exited::report` is.
+    pub open spec fn report(self) -> Report {
+        self.ran.block.exit_report()
+    }
 }
 
 /// Right before hv decides a stage B VP's halt at its HLT, for the proofs (T7): the run left the VP
-/// as `halting` says (`Halting::ok`), which is hv-spec's `exit::hlt_vp`
-/// (`switch::stage_b::halted::lemma_halted_b`). Like `untaken`, it only requires, and it does
-/// nothing.
+/// as `halting` says (`Halting::ok`), and the backend reported the exit as `Halting::report`, which
+/// is hv-spec's `exit::hlt_vp` (`switch::stage_b::halted::lemma_halted_b`). Like `untaken`, it
+/// only requires, and it does nothing.
 pub proof fn halting<B: ControlBlock>(halting: Halting<B>)
     requires
         halting.ok(),
+        reports(halting.info, halting.report()),
 {
 }
 
@@ -3025,6 +3046,7 @@ fn halt_exit<B: ControlBlock, H: Host<B>>(
     requires
         old(rec).wf(),
         info.wf(),
+        reports(info, old(rec).block.exit_report()),
         left matches Some(v) ==> 16 <= v,
         pic_from(entry, *old(rec), carried, left),
         bus.of_side(old(last)@),
@@ -3420,6 +3442,7 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
         old(rec).wf(),
         old(rec).areas::<H::Memory>(),
         info.wf(),
+        reports(info, old(rec).block.exit_report()),
         left matches Some(v) ==> 16 <= v,
         pic_from(entry, *old(rec), carried, left),
         *old(wake) == None,
@@ -3461,6 +3484,8 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
     hide(settled);
     hide(bits);
     hide(spec::vlapic_access);
+    // Only `halt_exit` needs the exit's report, which it takes as it came.
+    hide(reports);
     reveal(redone);
     // A stage B VP's HLT is hv's to complete and decide on.
     if let (Disposition::Handle, Exit::Hlt, true) = (disposition, info.exit, rec.apic) {
@@ -3677,6 +3702,7 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
         old(rec).wf(),
         old(rec).areas::<H::Memory>(),
         info.wf(),
+        reports(info, old(rec).block.exit_report()),
         pic.wf(),
         pic_from(entry, *old(rec), pic.carried, pic.left),
         *old(wake) == None,
@@ -3820,6 +3846,7 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
             != Activity::WaitForSipi,
         ok ==> ready(*final(block), caps),
         r matches Some(info) ==> info.wf(),
+        r matches Some(info) ==> reports(info, final(block).exit_report()),
         r matches Some(info) ==> final(block).guest().allows_exit(info.exit),
         r matches Some(info) ==> final(block).guest().cr_exit_ok(info.exit),
         r is None || !r->Some_0.exit.entered() ==> replanned(
@@ -3942,6 +3969,7 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
         ok ==> ready(final(rec).block, caps),
         r matches Ok(info) ==> {
             &&& info.wf()
+            &&& reports(info, final(rec).block.exit_report())
             &&& final(rec).redo == old(rec).redo
             &&& final(rec).redo_pic == old(rec).redo_pic
             &&& pic_from(entry, *final(rec), carried, left)
