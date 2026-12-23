@@ -254,10 +254,10 @@ pub const SPEC_CTRL_DDPD_U: u64 = 1 << 8;
 /// `bp_spec_reduce_set` is another: whether BP_CFG's BpSpecReduce reads back set where hv set it,
 /// since an outer hypervisor may drop the write; `auto_ibrs_set` whether EFER's AIBRSE does; and
 /// `lfence_set` whether DE_CFG's LFENCE_SERIALIZE does.
-/// hv's glue sets every field from the CPU. `Default`, all zeros, is for the tools that decide only
-/// which CPUs run children (`runs_children`), such as the bare-metal probe, which set only the
-/// fields that it reads, and so don't break when a field is added.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// hv's glue sets every field from the CPU, and the tools that predict hv's decisions, such as the
+/// bare-metal probe, name every field too. There's no `Default`, so that a field added here stops
+/// their builds until they read it, where a prediction would otherwise take it for 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Enumerated {
     pub vendor: [u32; 3],
     pub leaf1_eax: u32,

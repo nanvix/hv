@@ -825,7 +825,7 @@ fn decides_with_the_replay_of_each_boots_record() {
         ),
         format!(
             "  - Against the replay of its own record:\n    - No check predicts: {bridge}\n\
-             \x20   - The replay couldn't decide: `vtd-domain-pool`\n"
+             \x20   - The replay couldn't decide: `vtd-domain-pool`, `mitigations`\n"
         ),
         // The check that the replay of boot 0's record predicts, which hv stopped on, reads the
         // host bridge's record.

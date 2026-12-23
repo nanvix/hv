@@ -20,6 +20,7 @@ hv-mm = { path = "../hv-mm" }
 hv-paging = { path = "../hv-paging" }
 hv-partition = { path = "../hv-partition" }
 hv-vmx = { path = "../hv-vmx" }
+hv-vp = { path = "../hv-vp" }
 
 [lints]
 workspace = true

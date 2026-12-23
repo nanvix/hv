@@ -9,7 +9,8 @@
 # permission map lets exit, stay in hv, and the SynIC's interrupts reach hv's local APIC through
 # AssertInterrupt. The child's kernel also says that it flushes remote TLBs by hypercall, through
 # hv's hypercall page, as in svm-child-azurelinux. The driver fails the run at once unless hv
-# reports stage B, so this passes only on an hv that turns stage B on (#2638).
+# reports stage B, so this passes only on an hv that turns stage B on (#2638). The child has two VPs,
+# as in child-azurelinux-stageb, and its kernel says that it brought both CPUs online (#2052).
 #
 # It runs under WHPX on an AMD host, and in the KVM lane's AMD jobs' image list, non-blocking.
 # Beyond svm-child-azurelinux's needs, this needs hv's stage B, and openvmm-hv with the backend's
@@ -55,6 +56,7 @@ com2 = [
     "the partition runs in stage B",
     "Hyper-V: Using hypercall for remote TLB flush",
     "TSC deadline timer available",
+    "smp: Brought up 1 node, 2 CPUs",
     "hv_vmbus: Vmbus version:",
     "scsi host0: storvsc_host_t",
     "EXT4-fs (sda2): mounted filesystem",
