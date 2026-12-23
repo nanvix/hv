@@ -315,7 +315,7 @@ gate](svm-backend.md#open-points)):
 | Mitigation | Where the CPU needs it | When |
 |---|---|---|
 | Automatic IBRS | Wherever it has it | Set in hv's `EFER` before the CPU's first guest entry, so a guest's branch training can't steer hv's indirect branches; it also clears the return predictions at every exit |
-| IBRS | Every CPU has IBRS | Set in the speculation controls that hv runs with, which hv writes after every exit of every guest, since AMD's IBRS guards only against branches from before the write. It's redundant on CPUs with Automatic IBRS, but it keeps one without it that comes online later protected too. With SMT on, it also covers a child's training on the core's other thread |
+| IBRS | Every CPU has IBRS | Set in the speculation controls that hv runs with, which hv writes after every exit of every guest, since AMD's IBRS guards only against branches from before the write. It's redundant on CPUs with Automatic IBRS, but it keeps one without it that comes online later protected too. With SMT on, it also keeps a child on the core's other thread from steering hv's indirect branches |
 | IBPB after exits | Branch Type Confusion (every family but 19h, without BTC_NO) or SRSO (every AMD or Hygon family, without SRSO_NO) affects it, and for SRSO, it can't reduce speculation instead: it lacks `BP_CFG`'s control, or the control doesn't read back set | After every exit from a child, before hv's first return, and before the RSB fill: a call that the child trained the processor to predict before the IBPB may leave an entry in the return address predictor (SRSO), which IBPB clears only where CPUID 8000_0008h's IBPB_RET says so |
 | BpSpecReduce | SRSO affects it, and it has the control in `BP_CFG` | Set in `BP_CFG` as the CPU starts, for hv's lifetime; where the bit doesn't read back set, as under a hypervisor that drops the write, IBPB after exits takes its place |
 | VERW | TSA affects it (families 19h and later, unless CPUID says otherwise) | In its memory form, as the last instruction before every entry into a child; it clears what TSA reads where the microcode has the fix |
@@ -378,9 +378,9 @@ On a CPU that Branch Type Confusion affects and that runs children, Zen 2 among 
 the gate names there (hv-vp's verified `Enumerated::btc_window`): a child's branch training may still redirect the steps
 that the trampoline runs between the child's exit and the IBPB after it, none of them a return or an indirect branch.
 AMD's paper bounds each such redirect's speculation by the early redirect, which no model states ([SVM
-backend](svm-backend.md), the gate), and which bounds less with SMT on ([threat
-model](../threat-model.md#residual-risks-and-known-limitations)). On Zen 2 on bare metal, `DE_CFG2`'s suppression of
-predictions from the middle of a basic block leaves only those steps' branches open.
+backend](svm-backend.md), the gate), and on Zen 2 on bare metal, `DE_CFG2`'s suppression of predictions from the middle
+of a basic block leaves only those steps' branches open. With SMT on, that bound is weaker, and more of hv's steps are
+open there ([threat model](../threat-model.md#residual-risks-and-known-limitations)).
 
 On a CPU with ERAPS that SRSO affects and that runs children, where hv takes IBPB after a child's exits against SRSO,
 since the CPU lacks BpSpecReduce or the control didn't read back set, hv also warns of the gate's residual for SRSO

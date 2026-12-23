@@ -189,28 +189,41 @@ flowchart LR
   set STIBP (#2724). A processor without them lacks a fix that hv needs ([speculation
   mitigations](architecture/partitions-and-world-switch.md#speculation-mitigations)). No proof covers this. It rests on
   the vendors' documents:
-  - **Intel** promises it. With IBRS set, "the predicted targets of indirect branches cannot be controlled by another
-    logical processor", near returns included (its guidance on IBRS, ID 758390), so "it is not necessary to enable STIBP
-    when IBRS is enabled" (its guidance on STIBP, ID 758387).
-  - **AMD** promises that "STIBP mode is automatically enabled when SPEC_CTRL[IBRS] is set, regardless of value of
-    SPEC_CTRL[STIBP]", and that siblings don't influence returns (APM Vol. 2 §3.2.9), but for CVE-2022-27672, in the
-    table above. STIBP, it says, prevents "indirect branch predictions of one thread from influencing the predictions of
-    any sibling threads", which doesn't say outright that the thread that sets it is the one protected. AMD's paper on
-    Branch Type Confusion implies that it is: a kernel may set STIBP on its entry and clear it on its exit, and is still
-    safe while it runs from untrusted code on the sibling (revision 3.0, §6.1, "SMT Safety"). hv reads it that way.
-    Where a processor has Automatic IBRS but lists no IBRS, hv also reads the "IBRS protection" that it gives code at
-    CPL 0 (§3.1.7) as including this.
+  - **Intel:** with IBRS set, "the predicted targets of indirect branches cannot be controlled by another logical
+    processor", near returns included (its guidance on IBRS, ID 758390), so "it is not necessary to enable STIBP when
+    IBRS is enabled" (its guidance on STIBP, ID 758387).
+  - **AMD:** "IBRS being set provides protection from being influenced by a sibling thread's indirect branch
+    predictions" (its paper "Indirect Branch Control Extension", revision 7.10.18), and "STIBP mode is automatically
+    enabled when SPEC_CTRL[IBRS] is set, regardless of value of SPEC_CTRL[STIBP]" (APM Vol. 2 §3.2.9). By both, siblings
+    don't influence returns. The exceptions are CVE-2022-27672, in the table above, and Branch Type Confusion, below.
 
+  hv reads more into AMD's documents in two places. Where a processor has Automatic IBRS but lists no IBRS, hv takes the
+  "IBRS protection" that it gives code at CPL 0 (APM §3.1.7) to include this. And on a processor that Branch Type
+  Confusion affects, AMD's paper on that asks for the STIBP bit itself beside the IBPB on entry (revision 3.0, §6.1.2),
+  since the two threads share the branch target buffer's entries while the bit is 0, and an IBPB may flush only its own
+  thread's predictions. hv leaves the bit 0 there too, and takes the STIBP mode that IBRS enables to do the same.
   Whether real siblings behave so is a physical check, deferred to v2 (#2111).
-- **SMT and Branch Type Confusion:** on an AMD processor that Branch Type Confusion affects, such as Zen 2, a child's
-  training may redirect the few steps that hv runs between the child's exit and the IBPB after it, as hv warns there
-  ([speculation mitigations](architecture/partitions-and-world-switch.md#speculation-mitigations)). The processor cuts
-  each such redirect short at decode. With SMT disabled, AMD says, two dependent loads can't execute at the wrong target
-  before that. With SMT enabled, it has seen them execute, "under a highly specific set of internal timing conditions".
-  That may leak limited information about hv's memory, such as whether a location holds one of two known values, but not
-  arbitrary memory, which takes an operation between the two loads (§3 of the same paper). On Zen 2, `LS_CFG`'s bit 34
-  would keep the two from executing (§7.4). AMD calls it defense in depth, for each environment to weigh. hv doesn't set
-  it, and the root can't.
+- **SMT and Branch Type Confusion:** on an AMD processor that Branch Type Confusion affects, such as Zen 2, branch
+  training may redirect the few steps that hv runs between a child's exit and the IBPB after it, as hv warns there
+  ([speculation mitigations](architecture/partitions-and-world-switch.md#speculation-mitigations)). None of them is a
+  return or an indirect branch, so the processor cuts each redirect short at decode. Before that, a single load may
+  execute at the wrong target, and leak what the registers hold, which right after an exit is mostly the child's own
+  (§3 of the same paper). With SMT enabled, more is open:
+  - Two dependent loads may execute there, which AMD rules out with SMT disabled: it has seen them "under a highly
+    specific set of internal timing conditions". They may leak limited information about hv's memory, such as whether a
+    location holds one of two known values, but not arbitrary memory, which takes an operation between the two loads
+    (§3). On Zen 2, `LS_CFG`'s bit 34 would keep the two from executing (§7.4). AMD calls it defense in depth, for each
+    environment to weigh. hv doesn't set it, and the root can't.
+  - A child on the core's other thread may do the training too, while the register holds a guest's `IA32_SPEC_CTRL` that
+    has neither IBRS nor STIBP: after the exit, until hv writes its own value back, and before the entry, from hv's load
+    of the guest's value to VMRUN, where up to three conditional jumps run. A processor that switches the register
+    itself (GuestSpecCtrl) has neither span.
+  - hv takes that IBPB only after a child's exits. After the root's, what a child on the other thread trained while the
+    root ran may redirect hv's returns too, whose speculation isn't cut short at decode, unless the root keeps STIBP
+    set. The root's Linux does so on these processors with SMT on, unless its command line turns that off.
+
+  AMD's papers don't say whether a sibling's training of branch types reaches hv on processors that SRSO affects and
+  Branch Type Confusion doesn't, such as Zen 3 and Zen 4.
 - **The root's performance counters and RAPL:** they keep counting while a child, or hv, runs on the root's CPU, so
   the root can observe a child's activity, and hv's. That's accepted, since the root is trusted by its children.
   Children reach neither: CPUID hides the PMU, RDPMC raises #GP, and their accesses to the PMU's and RAPL's MSRs exit to
