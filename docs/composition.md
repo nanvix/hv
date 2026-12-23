@@ -484,8 +484,9 @@ given only that the APIC side and the run page hold the events that the steps in
 (`lemma_flushed_b`; stage A needs no such premise, `lemma_flushed_a`). The caller's CPU writes no APIC side during
 the wait: `Directory::flush` marks its targets stale, kicks their CPUs and reads their slot words and bits, and
 takes no APIC side's lock. What's argued is the other CPUs' part: each delivery that one of them makes to the side
-meanwhile (`apic::send::pend`) is the receipt of an IPI or an `AssertInterrupt` among those steps, at its
-linearization point. Both remainders are #2820's.
+meanwhile (`apic::send::pend` or `pend_at`) is the receipt of the step among those that made it, at its
+linearization point: an IPI, an `AssertInterrupt`, or one visit of a finalized `AssertVirtualInterrupt`
+(`InterruptVisit`). Both remainders are #2820's.
 
 ## TLB fills
 
