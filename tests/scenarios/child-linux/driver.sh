@@ -433,7 +433,7 @@ for i in "${!children[@]}"; do
     if [[ -n ${stages[i]-} ]]; then
         case ${stages[i]} in
         a) wanted="stage A, the VMM's APICs, which the backend keeps" ;;
-        *) wanted="stage B, hv's APICs" ;;
+        *) wanted="stage B" ;;
         esac
         stage=$(joined "$name" | grep -o 'the partition runs in stage .*' | head -n 1)
         [[ -n $stage ]] || stage="OpenVMM didn't log the partition's stage"
