@@ -32,6 +32,11 @@ pub open spec fn frame_limit(address_sizes: u32) -> u64 {
     1u64 << ((address_bits(address_sizes) - 12) as u64)
 }
 
+/// `region` reaches past frame `limit`, and holds no memory.
+pub open spec fn spare(region: hv_boot::regions::Region, limit: u64) -> bool {
+    region.start + region.pages > limit && !hv_boot::map::spec::holds_memory(region.kind)
+}
+
 /// The kind, in the table, of memory that hv-boot classifies as `kind`: RAM is the root's, hv's
 /// memory is hv's, and the memory that the firmware keeps is reserved.
 pub open spec fn region_kind(kind: Kind) -> RegionKind {

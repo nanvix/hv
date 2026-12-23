@@ -8,7 +8,7 @@
 use alloc::vec::Vec;
 
 use hv_abi::boot::{PAGE_SIZE, UnsafeSettings};
-use hv_boot::map::{FirmwareKind, Kind};
+use hv_boot::map::holds_memory;
 use hv_boot::regions::Region;
 use hv_iommu::boot::{self, Resources};
 use hv_iommu::dmar;
@@ -202,17 +202,7 @@ fn plain_memory(regions: &[Region], start: u64, len: u64) -> bool {
         let end = (region.start + region.pages) * PAGE_SIZE;
         base <= start
             && start.checked_add(len).is_some_and(|last| last <= end)
-            && matches!(
-                region.kind,
-                Kind::Ram
-                    | Kind::Hv
-                    | Kind::Firmware(
-                        FirmwareKind::AcpiReclaim
-                            | FirmwareKind::AcpiNvs
-                            | FirmwareKind::Persistent
-                            | FirmwareKind::SoftReserved
-                    )
-            )
+            && holds_memory(region.kind)
     })
 }
 

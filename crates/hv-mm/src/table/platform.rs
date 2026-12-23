@@ -11,7 +11,7 @@
 use alloc::vec::Vec;
 
 use hv_boot::info::Layout;
-use hv_boot::map::Kind;
+use hv_boot::map::{Kind, holds_memory};
 
 #[cfg(verus_only)]
 use super::build::LOW_FRAMES;
@@ -41,6 +41,34 @@ pub fn frame_limit(address_sizes: u32) -> (limit: u64)
     }
     let bits = ((address_sizes & 0xff) as u64).clamp(32, 52);
     1u64 << (bits - 12)
+}
+
+/// How many of the memory map's `regions` a table that ends at frame `limit` needs: all but the
+/// last ones that reach past its end and hold no memory ([`spec::spare`]), such as a PCI host
+/// bridge's MMIO. The table is the same without them, since it has every frame that no region
+/// covers as reserved. Memory past the end stays, and [`FrameTable::from_platform`] refuses it: RAM
+/// there would be lost to the root without a word, and the root's kernel would find memory of the
+/// other kinds in its own memory map, where it couldn't reach it.
+pub fn needed(regions: &[hv_boot::regions::Region], limit: u64) -> (n: usize)
+    ensures
+        n <= regions@.len(),
+        forall|i: int| n <= i < regions@.len() ==> spec::spare(#[trigger] regions@[i], limit),
+{
+    let mut n = regions.len();
+    while n > 0
+        invariant
+            n <= regions@.len(),
+            forall|i: int| n <= i < regions@.len() ==> spec::spare(#[trigger] regions@[i], limit),
+        decreases n,
+    {
+        let region = regions[n - 1];
+        let past = region.start > limit || region.pages > limit - region.start;
+        if !past || holds_memory(region.kind) {
+            return n;
+        }
+        n -= 1;
+    }
+    0
 }
 
 impl FrameTable {

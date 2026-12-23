@@ -15,8 +15,9 @@ use hv_boot::info::Layout;
 use hv_boot::regions::Region;
 use hv_intrinsics::{cpu, msr};
 use hv_mm::frames::{self, PoolSize};
+use hv_mm::table::build::Range;
 use hv_mm::table::iommu::{Reserved, Unit};
-use hv_mm::table::{FrameTable, Owner};
+use hv_mm::table::{FrameTable, Owner, platform};
 use hv_paging::hv::DIRECT_BASE;
 use hv_paging::mem::DirectMem;
 
@@ -87,6 +88,16 @@ pub fn table(
         }
         _ => cpuid,
     };
+    let limit = platform::frame_limit(address_sizes);
+    let (regions, spare) = regions.split_at(platform::needed(regions, limit));
+    let range = |region: &Region| Range {
+        start: region.start,
+        pages: region.pages,
+    };
+    for region in spare {
+        let (range, kind) = (range(region), region.kind);
+        info!("frame table: left out {range} ({kind:?}), which reaches past its end");
+    }
     match FrameTable::from_platform(regions, layout, address_sizes, reserved, units, ones) {
         Ok(table) => {
             info!(
@@ -96,7 +107,13 @@ pub fn table(
             );
             table
         }
-        Err(refusal) => stop::fatal(|| error!("hv refuses to start: {refusal}")),
+        Err(refusal) => stop::fatal(|| {
+            if let Some(last) = regions.last().filter(|r| r.start + r.pages > limit) {
+                let (range, kind) = (range(last), last.kind);
+                error!("frame table: memory at {range} ({kind:?}) reaches past its end");
+            }
+            error!("hv refuses to start: {refusal}")
+        }),
     }
 }
 

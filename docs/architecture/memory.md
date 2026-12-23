@@ -189,9 +189,9 @@ RMRRs and ACPI ranges `Reserved`, and the MMIO it keeps `Hv`. The table takes 2 
 the first 4 GiB, or up to the end of RAM and hv's own memory if that's higher, holes included. Every frame above the
 span is `Reserved` and takes nothing, including the reserved and MMIO ranges that a memory map may list above its
 RAM, such as the HyperTransport hole that AMD platforms reserve just below 1 TiB, which would otherwise cost the
-table 512 MiB. So RAM that ends at 64 GiB takes 32 MiB, whatever the map lists above it. The map itself has a limit,
-though: hv refuses one with any range past the end of the root's EPT or NPT, at 48 address bits at most, and hvloader
-one with memory past 128 TiB ([bare metal](../bare-metal.md#what-hv-refuses-on-bare-metal)). If MMIO that hv must keep,
+table 512 MiB. So RAM that ends at 64 GiB takes 32 MiB, whatever the map lists above it. The table ends where the
+root's EPT or NPT does, at 48 address bits at most. hv leaves out what reaches past that end and holds no memory, but
+it refuses memory there ([bare metal](../bare-metal.md#what-hv-refuses-on-bare-metal)). If MMIO that hv must keep,
 such as the IOMMU's registers, lies above the span, hv refuses to start: it couldn't mark those frames `Hv`, and the
 root would reach them as `Reserved`. hv refuses to start, too, when an RMRR or ACPI range overlaps hv's own memory,
 when an RMRR shares a frame with an IOMMU's registers, which hv keeps from the devices that the RMRR serves, or when
