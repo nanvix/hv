@@ -657,10 +657,10 @@ pub fn amd() -> bool {
 }
 
 /// Whether some CPU lacks the IBPB that `choose` takes (hv-vp's verified `Mitigations::ibpb`), so
-/// that the children's CPUID hides leaf 7's IBRS_IBPB, which announces IA32_PRED_CMD, whose writes
-/// hv's MSR handling refuses there (`has_ibpb`): on AMD's CPUs, one whose leaf 80000008H doesn't
-/// enumerate IBPB, as a nested hypervisor's CPUID may not. Only the CPUs that enumerated count:
-/// every CPU enumerates before it comes online.
+/// that the children's CPUID hides leaf 7's IBRS_IBPB and 80000008H's IBPB, which announce
+/// IA32_PRED_CMD, whose writes hv's MSR handling refuses there (`has_ibpb`): on AMD's CPUs, one
+/// whose leaf 80000008H doesn't enumerate IBPB, as a nested hypervisor's CPUID may not. Only the
+/// CPUs that enumerated count: every CPU enumerates before it comes online.
 pub fn ibpb_missing() -> bool {
     (0..MAX_CPUS).any(|index| {
         ENUMERATIONS[index].known.load(Ordering::Acquire) && !enumerated(index).choose().ibpb

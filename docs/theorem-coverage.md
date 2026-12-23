@@ -1234,8 +1234,14 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     (`stage_b::hlt::completes`, with IA32_DEBUGCTL at 0) from such registers is `completed` (`lemma_completed`).
     Raising a fault, with RFLAGS.RF set and the error code dropped in real mode, is `raised` (`lemma_raised`), given
     that hv owns no CR0.PE, so that the child reads the PE that hv checks. These aren't every ending: the reflected
-    shutdown above clears the delivery instead. The proofs of each exit's handler, which compose these with the
-    handler's own writes, are still to come (#2232, #2774).
+    shutdown above clears the delivery instead. `switch::msr_exit` composes them with the writes of hv's handlers
+    for the RDMSRs and WRMSRs that `child::msr_exit` answers itself, against hv-spec's `msr_effect`: a WRMSR to
+    IA32_DEBUGCTL that hv accepts is `msr_written` (`lemma_debugctl`), as is one to an MTRR that SetVpRegisters
+    would take, with the MTRR set (`lemma_mtrr_written`), and the accesses that hv refuses with #GP(0) are
+    `msr_refused` (`lemma_refused`), each under `serves`'s premises and given the record that the handler leaves.
+    hv's glue takes a child's IBPB where the children's CPUID announces it (`exits::ibpb_announced`, hv-spec's
+    `has_ibpb`) and the CPU that serves the exit has it. The reads, IA32_XSS and IA32_PRED_CMD, and the proofs of the
+    other exits' handlers are still to come (#2232, #2774).
   - The exits that hv serves itself and that hv-spec gives steps of their own take those steps: CPUID
     (`exit::cpuid_return`), an access to the hypercall page's MSRs (`exit::page_access`) or to the VP index's and
     reference time's (`exit::time::time_access`), a fast call that hv refuses (`exit::flush::fast_call`), and a

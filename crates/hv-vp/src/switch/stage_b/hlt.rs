@@ -25,6 +25,7 @@ use hv_spec::exit::{self as model, Exit, ExitInfo};
 use hv_spec::prim::{CpuId, Regs};
 use hv_spec::state::{Activity, Event, State, Vp};
 use hv_virt::block::ControlBlock;
+use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Reg, Segment};
 use hv_virt::reflect::RFLAGS_RF;
 
@@ -172,6 +173,30 @@ pub proof fn lemma_completed_held<B: ControlBlock>(before: Record<B>, after: Rec
             len as nat,
         ),
 {
+    lemma_completed_from(before, after, before.block.guest(), len);
+}
+
+/// `lemma_completed_held`, where hv completes the instruction from guest `g0`, which reads as
+/// `before`'s guest does, register by register, and has its other state: as from `before`'s guest
+/// with IA32_DEBUGCTL set to the 0 that it holds (`child::write_debugctl`).
+pub proof fn lemma_completed_from<B: ControlBlock>(
+    before: Record<B>,
+    after: Record<B>,
+    g0: Guest,
+    len: u8,
+)
+    requires
+        after == (Record { block: after.block, ..before }),
+        after.block.guest() == completed(g0, len),
+        g0 == (Guest { regs: g0.regs, ..before.block.guest() }),
+        forall|r: Reg| #[trigger] g0.reg(r) == before.block.guest().reg(r),
+        before.block.guest().reg(Reg::DebugCtl) == 0,
+    ensures
+        held(after, after.limits.features) == past_vmcall(
+            held(before, before.limits.features),
+            len as nat,
+        ),
+{
     broadcast use vstd::set_lib::range_set_properties;
 
     let (g, f) = (before.block.guest(), before.limits.features);
@@ -202,6 +227,15 @@ pub proof fn lemma_completed_held<B: ControlBlock>(before: Record<B>, after: Rec
     assert(long_mode(regs) == crate::root::spec::long_mode(g));
     lemma_advance(g.reg(Reg::Rip), len, crate::root::spec::long_mode(g));
     lemma_unshadowed(g.shadow, g.nmi_blocked);
+    let c = completed(g, len);
+    assert(g0.reg(Reg::Rip) == g.reg(Reg::Rip) && g0.reg(Reg::Efer) == g.reg(Reg::Efer) && g0.reg(
+        Reg::Attributes(cs),
+    ) == g.reg(Reg::Attributes(cs)) && g0.reg(Reg::Rflags) == g.reg(Reg::Rflags) && g0.reg(
+        Reg::DebugCtl,
+    ) == g.reg(Reg::DebugCtl) && g0.reg(Reg::PendingDebug) == g.reg(Reg::PendingDebug));
+    assert forall|r: Reg| #[trigger] after.block.guest().reg(r) == c.reg(r) by {
+        assert(g0.reg(r) == g.reg(r));
+    }
     assert forall|n: nat|
         #![trigger names().contains(n)]
         names().contains(n) && n != rip && n != rflags && n != state && n != pending implies held(

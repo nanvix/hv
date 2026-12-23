@@ -456,8 +456,10 @@ that stays unproven; see each path's "Nothing checks".
   premises, over the record's registers and its stage B model: `redo` leaves unchanged registers that already hold
   the delivery that the exit cut short (`lemma_redo`), hv's completion of the instruction is `completed`
   (`lemma_completed`), and a fault that hv raises is `raised` (`lemma_raised`). A reflected exception that shuts
-  the child down clears the delivery instead. The proofs of each exit's handler, which compose these with the
-  handler's own writes, are still to come (#2232, #2774).
+  the child down clears the delivery instead. `switch::msr_exit` composes them with hv's handlers for the WRMSRs
+  to IA32_DEBUGCTL and the MTRRs that hv completes, which are `msr_written` (`lemma_debugctl`,
+  `lemma_mtrr_written`), and for the accesses that hv refuses with #GP(0), which are `msr_refused`
+  (`lemma_refused`). The proofs of the other exits' handlers are still to come (#2232, #2774).
 - **Kicks** aren't transitions of their own. The mailbox requests that a kick serves, such as a shootdown's flush,
   belong to the transition of the call that posted them.
 

@@ -1119,7 +1119,11 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
             Exit::Msr {
                 msr: IA32_PRED_CMD,
                 write,
-            } => match exits::pred_cmd(write, pair(rec), mitigation::has_ibpb()) {
+            } => match exits::pred_cmd(
+                write,
+                pair(rec),
+                mitigation::has_ibpb() && exits::ibpb_announced::<K::Block, Frames<K>>(),
+            ) {
                 PredCmd::Ibpb => {
                     mitigation::ibpb();
                     done(rec)
