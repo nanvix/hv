@@ -366,10 +366,10 @@ answers, joined the image list on 2026-12-15, once `main`'s RPMs had OpenVMM's o
 under SVM, an HV#1 child booted through UEFI from a disk on VMBus, joined the AMD jobs' image list non-blocking
 (#2553) once a manual trial, lane run 50344162957 at 62bdce32f, had run it on its five AMD jobs, with each of hv's
 builds through `svm-images`. With hv's release build, it passed on all five, its firmware through DXE where
-`child-azurelinux`'s isn't on the Intel jobs (below): the firmware's ReadyToBoot came at 51 to 98 s on OpenVMM's clock,
-and the child was up 148 to 294 s after the driver started it. With hv's dev build, which the list runs, it passed on
-the three EPYC 9V74 and 9V45 runners, the child up in 179 to 205 s; on both EPYC 7763 runners, the firmware overflowed
-its DXE stack (`PAGE FAULT STACK OVERFLOW`) at 7 and 8 s on OpenVMM's clock, and the child triple-faulted, as
+`child-azurelinux`'s isn't on the Intel jobs (below): the firmware handed off to the kernel at 51 to 98 s on OpenVMM's
+clock, and the child was up 148 to 294 s after the driver started it. With hv's dev build, which the list runs, it
+passed on the three EPYC 9V74 and 9V45 runners, the child up in 179 to 205 s; on both EPYC 7763 runners, the firmware
+overflowed its DXE stack (`PAGE FAULT STACK OVERFLOW`) at 7 and 8 s on OpenVMM's clock, and the child triple-faulted, as
 `child-azurelinux`'s did on the 8573C runners with that build (below). That overflow is why it joined non-blocking;
 like the other scenarios new to the lane, it counts from its first clean day on `main`.
 `children-4x`, four minimal children
@@ -456,14 +456,15 @@ were up in 51 to 72 s on three Intel jobs of trial run 47657544003. On 17 Intel 
 2026-12-10 to 2026-12-16, `child-linux` passed in 50 to 100 s, `child-linux-smp` in 61 to 171 s, and
 `child-linux-concurrent` in 61 to 103 s. `child-linux-hv1`, whose child takes its TSC's rate from the HV#1 interface
 instead, waits 4 times as long (`timeouts-kvm.sh`) and 1500 s: on 6 of those jobs it passed in 143 to 943 s, or
-wasn't up after the driver's 1200 s. On the 6975P-C runners, it wasn't up in time, whether hv or OpenVMM's emulator
-answered its VP index and reference time (runs 49518040771 and 49526445484): each tick of its synthetic timers, which
-the root's OpenVMM emulates in either stage, costs it several exits to the root, which are slowest there, and leaves
-its CPUs little time for anything else. Times from before #2850 don't compare with later ones, though: the child's init
-read three MSRs 2,000 times each then, and reads them 100 times now. Those reads took 146 to 419 s of the 338 to 562 s
-that its one-VP twin in stage B needed on three 6975P-C runners (lane run 50711824985). Since #2850, the child has been
-up in time there in all five of its runs: after 83 to 329 s in stage B, in four, and after 337 s in stage A, in one
-(runs 51248048143 and 51261001543). It stays non-blocking while those exits are open (#2374).
+wasn't up after the driver's 1200 s. On the 6975P-C runners, it often wasn't up in time, whether hv or OpenVMM's
+emulator answered its VP index and reference time (runs 49518040771 and 49526445484): each tick of its synthetic
+timers, which the root's OpenVMM emulates in either stage, costs it several exits to the root, which are slowest there,
+and leaves its CPUs little time for anything else. Times from before #2850 don't compare with later ones, though: the
+child's init read three MSRs 2,000 times each then, and reads them 100 times now. Those reads took 146 to 419 s of the
+338 to 562 s that its one-VP twin in stage B needed on three 6975P-C runners (lane run 50711824985). Since #2850, the
+child has been up in time there in all seven of its runs: after 83 to 329 s in stage B, in six, and after 337 s in
+stage A, in one (runs 51248048143, 51261001543, and 51304719876). It stays non-blocking while those exits are open
+(#2374).
 `child-azurelinux` stays out
 of the list, and a dispatch can still name it: its UEFI firmware is still in DXE when OpenVMM's watchdog fires, after
 121 s, with or without a 50 ms floor on its synthetic timer's tick (runs 47619492533 and 47657544003). It still fails
@@ -495,11 +496,14 @@ scenarios have taken over those children and their checks. What the lane showed 
 - **The Azure Linux child under SVM,** now `svm-child-azurelinux`'s, which has a second VP since:
   - With hv's release build, its firmware overflowed its DXE stack on an EPYC 7763 in its first run, at 7.6 s on
     OpenVMM's clock, with SynicTimerDxe on the stack (lane run 50718447254). It hasn't since: the child passed on all
-    ten AMD jobs of lane runs 50852309442 and 50858405240, three EPYC 7763 ones among them, with the firmware's
-    ReadyToBoot at 47 to 112 s.
-  - With hv's dev build, which the list runs, its firmware overflowed its DXE stack on an EPYC 7763 in lane run
-    50838690633, as stage A's did. Since then, only stage A's has, on all three EPYC 7763 runners of lane runs
-    51062911604 and 51261001543. Stage B's passed there.
+    ten AMD jobs of lane runs 50852309442 and 50858405240, three EPYC 7763 ones among them, where the firmware handed
+    off to the kernel at 47 to 89 s.
+  - With hv's dev build, which the list runs, its firmware overflows its DXE stack on some EPYC 7763 runners. On one
+    VP, it did on the one of lane run 50838690633, and didn't on the four of 51062911604, 51253576343, and 51261001543.
+    On two VPs, it did on all three of 51304719876, at 8 to 11 s, and didn't on the one of 51261001543. The second VP
+    doesn't seem to matter, though: what separates the boots that overflow from the others, in either stage and with
+    either build, is how fast the firmware runs from its start (#2914). Stage A's overflowed on all four EPYC 7763
+    runners that it had in these runs.
 - **The Azure Linux child under VT-x,** now `child-azurelinux`'s: with hv's release build, its firmware was still in DXE
   on two Xeon 6975P-C runners when OpenVMM's watchdog fired, at 121.6 s (lane run 50718447254), as stage A's is.
 - **The rehearsal of the new default,** lane run 51261001543: the plain children asked for stage B by name, and all of

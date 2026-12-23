@@ -94,7 +94,8 @@ env:
   # its manual trial run, on the three AMD runner models it drew: with hv's release build on all
   # three, and with its dev build, which the list runs, on two. It joined non-blocking because, on
   # the third, the EPYC 7763, its firmware's DXE stack overflowed with the dev build. That still
-  # happens in stage A, but not lately in stage B, in which its child runs now (docs/ci.md).
+  # happens there, each time in stage A, and on some runners in stage B, in which its child runs now
+  # (docs/ci.md).
   # svm-children-smt-on, two minimal children under SVM with SMT on, joined non-blocking with the
   # SMT opt-in (#2399), and svm-smt-split, in which hvdrv runs no partition since Linux doesn't pair
   # a core's threads, with that check (#2735).

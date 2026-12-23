@@ -254,9 +254,9 @@ through QEMU's debug-exit port with success and the log lines that its layer's o
      runs the child, under WHPX, under KVM on the KVM lane's AMD runners, and on hardware. The scenarios that run
      children through DispatchVp have SVM variants too, in hv's default build: `svm-root-payloads`, the root test
      payloads, whose world case runs a child's VP, with AMD's expectations where hv's AMD MSR table or SVM's exits
-     differ, `svm-child-payload`, `svm-child-linux`, `svm-child-linux-hv1`, and `svm-child-azurelinux`, an HV#1
-     child: the Azure Linux child, booted through UEFI from a disk on VMBus, whose hypercall page hv keeps, with
-     VMMCALL, and whose VMBus's hypercalls and synthetic MSRs hv forwards to the VMM. The
+     differ, `svm-child-payload`, `svm-child-linux`, `svm-child-linux-smp`, `svm-child-linux-hv1`, and
+     `svm-child-azurelinux`, an HV#1 child: the Azure Linux child, booted through UEFI from a disk on VMBus, whose
+     hypercall page hv keeps, with VMMCALL, and whose VMBus's hypercalls and synthetic MSRs hv forwards to the VMM. The
      world case also moves its VP between two CPUs, has it fetch from a page without the execute right, which reaches
      its VMM, and has it write its own SYSCALL MSRs, which read back, SFMASK and, under SVM, STAR's bits 31:0
      included. They run under WHPX on the AMD development host, with their results recorded: TCG lacks XSAVEC and
