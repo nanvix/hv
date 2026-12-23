@@ -119,7 +119,8 @@ fn tables(cpu: &PerCpu) -> HostTables {
 /// generic code sees the same capabilities on every one: each adopts them (`Cpu::share`) before it
 /// runs a guest. Those CPUs are the ones online and in VMX operation now whose capabilities that
 /// VM-entry checks depend on are the bootstrap processor's, as hv-virt requires
-/// (`Processor::EntryCaps`). Any other CPU, such as an AP that comes online only after this, runs
+/// (`Processor::EntryCaps`), and whose key-ID bits are too, which the root's EPT is built for
+/// (`Caps::same_entry_caps`). Any other CPU, such as an AP that comes online only after this, runs
 /// no guests (`shared`). It also publishes, and logs, how children's large pages are backed
 /// (`large_leaves`), as the verified `hv_vmx::caps::LargeLeaves` decides from every CPU in VMX
 /// operation. Only the first call publishes.

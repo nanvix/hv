@@ -310,6 +310,7 @@ impl Cpu {
     pub open(crate) spec fn inv(&self) -> bool {
         crate::processor::spec::cpu_ok(
             self.caps@,
+            self.caps.spec_keyid_bits(),
             self.caps.spec_hypervisor(),
             self.shared,
             self.host,
