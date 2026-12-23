@@ -386,8 +386,9 @@ that stays unproven; see each path's "Nothing checks".
 
   Its T7 refinement is on main (#2231): every return of the run is the model's step, a stage A VP's after an entry
   that ran nothing included (#2783), given four premises, each with its issue under #2033, which the paragraph below
-  names where it takes them: the registers of the exits that hv serves itself (#2232), the registers of the exits that
-  take steps of their own (#2774), the cross-CPU part of a flush wait's end and of a stage B VP's events during it
+  names where it takes them: the registers of the exits that hv serves itself (#2232), the narrower premises under
+  which `switch::answered` proves the registers of the exits that take steps of their own (#2774), the cross-CPU
+  part of a flush wait's end and of a stage B VP's events during it
   (#2820), and the registers that a stage B VP's vLAPIC access completes (#2784). #912, on main, maps a parked VP's
   record to hv-spec's model of the VP, which it needs. For a
   stage B VP, hv-vp maps each of its holds to hv-spec's steps on the VP's model
@@ -432,9 +433,10 @@ that stays unproven; see each path's "Nothing checks".
   leave it (`switch::served::lemma_served_a`, `lemma_served_b`, `switch::own::lemma_answered_a`, `lemma_answered_b`),
   given that its registers are the ones that the step gives, which hv-spec defines for the fast calls, CPUID, the own
   steps' MSRs and a child's exits but its CR accesses, and leaves opaque for the rest (`exit::handled_effect`,
-  #2232). hv-vp answers CPUID in verified code (`child::cpuid_exit`), from the VP's table and registers as hv-spec's
-  `exit::cpuid_result` gives them, but neither that answer nor the MSRs' handling is yet tied to `cpuid_return` and
-  the MSRs' functions (#2774). After a flush, it's also given that the wait ends at `flushed`, which hv states only
+  #2232). For the steps of their own, `switch::answered` proves that premise from what `child::run` ensures, under
+  narrower premises that it names: that hv's exit, the value that an RDMSR reads, the WRMSRs that hv refuses and the
+  call that hv decodes are the model's (`answered_as`), that a child's IA32_DEBUGCTL is 0 and hv owns no CR0.PE
+  (`child_guest`), and that a flush's wait keeps the caller's registers (#2774). After a flush, it's also given that the wait ends at `flushed`, which hv states only
   as the reads that ended it (below), and, for a stage B VP, that its APIC side and run page hold the events that the
   steps in between left it with, which the flush's own steps keep (`switch::flushed`, below; #2820).
   For a stage B VP, the `Untake` steps of the deliveries
@@ -463,7 +465,7 @@ that stays unproven; see each path's "Nothing checks".
   `cpuid_return` of `cpuid_result`, given the VP's CPUID table. `switch::msr_exit` composes them with hv's handlers
   for the WRMSRs to IA32_DEBUGCTL and the MTRRs that hv completes, which are `msr_written` (`lemma_debugctl`,
   `lemma_mtrr_written`), and for the accesses that hv refuses with #GP(0), which are `msr_refused`
-  (`lemma_refused`). The proofs of the other exits' handlers are still to come (#2232, #2774).
+  (`lemma_refused`). The proofs of the other exits' handlers are still to come (#2232).
 - **Kicks** aren't transitions of their own. The mailbox requests that a kick serves, such as a shootdown's flush,
   belong to the transition of the call that posted them.
 
@@ -891,9 +893,10 @@ Nothing checks:
   NMI handler that its `nmi` hook runs, which #774's glue makes, with the child loop's `Stop::MachineCheck` sending
   #MC to the fatal path (#1035) and the exits counted: review only;
 - the premises of the T7 refinement from the dispatch's run to hv-spec's DispatchVp step, which is on main and builds
-  on #912's mapping too (#2231): the registers of the exits that hv serves itself (#2232), the registers of the exits
-  that take steps of their own (#2774), the cross-CPU part of a flush wait's end and of a stage B VP's events during
-  it (#2820), and the registers that a stage B VP's vLAPIC access completes (#2784).
+  on #912's mapping too (#2231): the registers of the exits that hv serves itself (#2232), the narrower premises
+  under which `switch::answered` proves the registers of the exits that take steps of their own (#2774), the
+  cross-CPU part of a flush wait's end and of a stage B VP's events during it (#2820), and the registers that a
+  stage B VP's vLAPIC access completes (#2784).
 
 ## Hypercall entry
 
