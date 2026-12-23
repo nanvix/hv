@@ -34,7 +34,11 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use hv_abi::vp::WakeSet;
 use hv_guest::memo::RawReader;
 use hv_guest::regs::Features;
+use hv_hypercall::page::Page as HypercallPage;
 use hv_intrinsics::msr;
+use hv_paging::mem::DirectRam;
+use hv_partition::ports::Stores;
+use hv_partition::ports::vps::CpuidEntry;
 use hv_smp::x2apic::Icr;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Caps, Intercepts};
@@ -49,14 +53,16 @@ use hv_vmx::cpu::{Cpu, Region};
 use hv_vmx::filter::{Bitmaps, Filter};
 use hv_vp::child::{ApicBus, Events, Handled, Host, Stop, Windows};
 use hv_vp::directory::events::Entry;
+use hv_vp::directory::rearm::RearmCpus;
 use hv_vp::directory::{Directory, Records};
 use hv_vp::dispatch::{Binding, dispatch};
 use hv_vp::exits::{OWNED_CR0, OWNED_CR4};
 use hv_vp::inputs::{Inputs, MAX_FIELDS};
-use hv_vp::record::{Record, XsaveArea};
+use hv_vp::record::{CPUID_ENTRIES, CpuidTable, Record, XsaveArea};
 use hv_vp::root::complete;
 use hv_vp::switch::ChildFilter;
 use hv_vp::tags::child_vp_tag;
+use hv_vp::vps::Blocks;
 use hv_vp::vps::xsave::{RESET_FEATURES, reset_area};
 use vstd::prelude::{Ghost, Tracked};
 use vstd::raw_ptr::PointsTo;
@@ -126,6 +132,22 @@ static mut AREA: Area = Area([0; 4096]);
 
 static mut LOOP_AREA: Area = Area([0; 4096]);
 
+/// The frame of the VPs' CPUID table, which `park` leaves empty: the run answers the child's CPUID
+/// from it (`hv_vp::child::cpuid_exit`), with the empty table's results.
+#[repr(C, align(4096))]
+struct Table(CpuidTable);
+
+static mut TABLE: Table = Table(
+    [const {
+        CpuidEntry {
+            leaf: 0,
+            subleaf: 0,
+            significant: false,
+            result: [0; 4],
+        }
+    }; CPUID_ENTRIES],
+);
+
 static BUILT: AtomicBool = AtomicBool::new(false);
 
 /// The child's code, at the start of its page: OUT E9h, AL; HLT; then CPUID in a loop.
@@ -172,6 +194,63 @@ impl<B> Records<Record<B>> for Image {
 
     unsafe fn take<T>(_: u64) -> Tracked<PointsTo<T>> {
         Tracked::assume_new()
+    }
+}
+
+/// hv's side of the child's VPs that the smoke's runs reach: none of it but the run's CPUID
+/// answer, which asks hv's CPUs only for the XSAVE components beyond SSE that the VP enables, and
+/// the smoke's VPs keep XCR0 and IA32_XSS at reset, so every call here is a bug.
+impl<B: ControlBlock> Blocks<B> for Image {
+    unsafe fn fresh(_: u64) -> B {
+        stop::fatal(|| error!("child: the smoke builds its blocks itself"))
+    }
+
+    fn forced() -> Intercepts {
+        stop::fatal(|| error!("child: the smoke builds its blocks itself"))
+    }
+
+    fn read_root(_: u64, _: &mut HypercallPage) {
+        stop::fatal(|| error!("child: the smoke's VPs have no run page"))
+    }
+
+    unsafe fn write_root(_: u64, _: &[u8]) {
+        stop::fatal(|| error!("child: the smoke's VPs have no run page"))
+    }
+
+    unsafe fn write_root_word(_: &mut Stores, _: usize, _: u64) {
+        stop::fatal(|| error!("child: the smoke's VPs have no run page"))
+    }
+
+    fn hypercall_instruction() -> [u8; 3] {
+        stop::fatal(|| error!("child: the smoke's partition has no hypercall page"))
+    }
+
+    fn cpuid(leaf: u32, subleaf: u32) -> [u32; 4] {
+        stop::fatal(|| {
+            error!("child: the smoke's VPs ask no CPUID {leaf:#x}.{subleaf} of hv's CPUs")
+        })
+    }
+
+    fn tsc() -> u64 {
+        stop::fatal(|| error!("child: the smoke's VPs read no TSC"))
+    }
+
+    fn tsc_frequency() -> u64 {
+        stop::fatal(|| error!("child: the smoke's VPs read no TSC"))
+    }
+
+    fn kick_runner(_: usize) {
+        stop::fatal(|| error!("child: the smoke's partition has no APICs"))
+    }
+
+    fn defer_tsc_rearms(_: &[u64], _: RearmCpus) {
+        stop::fatal(|| error!("child: the smoke's partition has no APICs"))
+    }
+
+    type Ram = DirectRam;
+
+    fn ram() -> DirectRam {
+        stop::fatal(|| error!("child: the smoke translates no address"))
     }
 }
 
@@ -253,9 +332,9 @@ impl SmokeBackend for Vmx {
 
 /// hv's side of the child's runs under backend `K`: no VMM inputs, no state that hv switches in
 /// software (the child uses none of it), no events or windows, translations that never change,
-/// NMIs that go to hv's NMI handler, and CPUID, which hv answers with zeros. It counts, in a
-/// dispatch, the CPUIDs that it answered, the entries, and the exits that reached the processor,
-/// and keeps the kind of the last of those exits.
+/// NMIs that go to hv's NMI handler, and an empty CPUID table, whose results the run answers CPUID
+/// with. It counts, in a dispatch, the CPUIDs that the run answered, the entries, and the exits
+/// that reached the processor, and keeps the kind of the last of those exits.
 struct Smoke<K> {
     cpuids: u32,
     entries: u32,
@@ -359,6 +438,10 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
     fn exited(&mut self, info: &ExitInfo) {
         self.exits += 1;
         self.last = Some(info.exit);
+        // The run answers every CPUID that reaches the processor (`hv_vp::child::cpuid_exit`).
+        if info.exit == Exit::Cpuid {
+            self.cpuids += 1;
+        }
     }
 
     fn nmi(&mut self) {
@@ -410,21 +493,13 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
         }
     }
 
-    fn handle(&mut self, rec: &mut Record<K::Block>, info: ExitInfo) -> Handled {
-        // The child makes no exit that hv handles but CPUID: any other raises #UD, as hv's own
-        // handling does for the instructions that it doesn't emulate.
-        if info.exit != Exit::Cpuid {
-            return Handled::Raise {
-                vector: 6,
-                error_code: None,
-            };
+    fn handle(&mut self, _: &mut Record<K::Block>, _: ExitInfo) -> Handled {
+        // The child makes no exit that the host handles: any raises #UD, as hv's own handling does
+        // for the instructions that it doesn't emulate.
+        Handled::Raise {
+            vector: 6,
+            error_code: None,
         }
-        self.cpuids += 1;
-        for r in 0..4 {
-            rec.block.set_reg(Reg::Gpr(r), 0);
-        }
-        complete(&mut rec.block, info.insn_len);
-        Handled::Done
     }
 }
 
@@ -515,13 +590,13 @@ fn park<B: ControlBlock>(
 ) {
     // SAFETY: the frame is the VP's area, and nothing reads it yet.
     unsafe { (*area).0 = reset_area(RESET_FEATURES) };
-    // The smoke's host answers CPUID itself, so the record names no run page or CPUID table.
+    // The smoke's VPs have no run page, and share the empty CPUID table, which nothing writes.
     let record_of = Record::new(
         block,
         [0; 2],
         physical(area as u64),
         Tracked::assume_new(),
-        0,
+        physical(&raw const TABLE as u64),
         Tracked::assume_new(),
         false,
     );
@@ -529,7 +604,7 @@ fn park<B: ControlBlock>(
     unsafe { (*record).0.write(record_of) };
     let slot = directory.slot(0, i);
     // The record's frame holds the record, and the directory owns it from now on.
-    let Ok((vp, _)) = slot.create(physical(record as u64), Tracked::assume_new()) else {
+    let Ok((vp, ..)) = slot.create(physical(record as u64), Tracked::assume_new()) else {
         stop::fatal(|| error!("child: slot {i} isn't empty"));
     };
     slot.park(vp);

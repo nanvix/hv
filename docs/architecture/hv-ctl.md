@@ -27,11 +27,22 @@ segment 0:
   any that only its AML names, as a hot-added host bridge's `_SEG` and `_CBA` do, which hv can't see without
   evaluating AML: that's a known limit. The segment has no other function.
 - **Its configuration space is ECAM only.** The root's ACPI view gains an MCFG entry for segment S, bus 0 to 0, and
-  an SSDT with a host bridge for it: `PNP0A08` (with `PNP0A03` as its `_CID`), `_SEG` S, `_BBN` 0, and a `_CRS`
-  with bus 0 and one memory window, the device's register window ([below](#its-registers)). Linux scans the segment
-  through the MCFG entry, as it scans a second root complex. The SSDT's devices have string `_UID`s: Linux compares
-  `_UID`s as strings, so a non-numeric string can't repeat one of the firmware's integer `_UID`s, which hv can't
-  evaluate.
+  an SSDT with a host bridge for it: `PNP0A08` (with `PNP0A03` as its `_CID`), `_SEG` S, `_BBN` 0, a `_CRS` with bus 0
+  and one memory window, the device's register window ([below](#its-registers)), and an `_OSC`, which the next point
+  explains. Linux scans the segment through the MCFG entry, as it scans a second root complex. The SSDT's devices
+  have string `_UID`s: Linux compares `_UID`s as strings, so a non-numeric string can't repeat one of the firmware's
+  integer `_UID`s, which hv can't evaluate.
+- **Its bridge's `_OSC` grants every PCIe feature that the OS asks to control,** by returning the capabilities that the
+  OS passes it. hv keeps none of those features on this bridge, and the segment has none: its one function is a
+  conventional endpoint, and it has no port, so the grant starts no hot-plug, PME, AER, or DPC service in Linux.
+  - **Why it's there.** Without it, the root would lose more than this segment. Where the `_OSC` of any host bridge
+    fails or is missing, Linux gives up ASPM on every device of the machine: drivers can't turn it off for a device
+    that it breaks, and nobody can change its policy. That holds for a conventional bridge too, so `PNP0A03` alone
+    wouldn't do. The PCI Firmware Specification requires an `_OSC` of a bridge that originates a PCI Express
+    hierarchy, as `PNP0A08` says (r3.0, reprinted in ACPI 6.1, §6.2.11.3).
+  - **What it leaves out.** The specification asks the method to flag a UUID or a revision that it doesn't know. This
+    one doesn't, since its answer doesn't depend on them. On a `PNP0A08` bridge, Linux, FreeBSD, and OpenBSD pass
+    only the PCI host bridge's UUID, at revision 1.
 - **The addresses are hv's frames.** The segment's ECAM range, 1 MByte for bus 0 and 1-MByte-aligned, and the
   register window, 8 KBytes and 8-KByte-aligned, are frames of hv's boot pool, which are `Hv` like all of hv's
   memory. So they're absent from the root's NPT or EPT and from the identity DMA domain, as every hv frame is (T2),
@@ -62,10 +73,11 @@ segment 0:
   AML. A segment of its own needs none of that, and nothing on segment 0 changes.
 
 **Its identity.** Vendor 1414h (Microsoft's) and device 6876h ("hv"), hv-abi's `hvctl::VENDOR_ID` and
-`hvctl::DEVICE_ID`. The pair is provisional until the owner allocates it, which must happen before any release.
-Revision 01h; class code 088000h (a generic system peripheral, "other"), so that no driver but `hvdrv` binds it; the
-subsystem IDs repeat the vendor and device IDs. `hvdrv` binds by class, vendor, and device, so a new pair changes one
-line on each side. hv bumps the revision when the contract changes incompatibly.
+`hvctl::DEVICE_ID`. hv-ctl keeps this pair for now, and the owner arranges an assigned device ID before the first
+release (owner, 2026-12-22; [#2097](https://github.com/nanvix/hv/issues/2097)). Revision 01h; class code 088000h (a
+generic system peripheral, "other"), so that no driver but `hvdrv` binds it; the subsystem IDs repeat the vendor and
+device IDs. `hvdrv` binds by class, vendor, and device, so a new pair changes one line on each side. hv bumps the
+revision when the contract changes incompatibly.
 
 ## Its configuration space
 
@@ -173,9 +185,8 @@ sequenceDiagram
 
 The glue is on `main` (`hv/src/hvctl.rs`), over the decoder, the emulation step, and the device model, and the root's
 ACPI view presents the device (`hvctl::PRESENTED`, [#2068](https://github.com/nanvix/hv/issues/2068)): in a
-root-azurelinux run, Linux finds the HVCT bridge on segment 0xffff, enumerates the device, and sizes BAR0. The SSDT
-defines no `_OSC` for the bridge, so Linux's evaluation logs `AE_NOT_FOUND`, and the platform keeps the bridge's PCIe
-features, which a conventional endpoint with no hot-plug, AER or PME doesn't use. Three cases stay root failures, or #GP, by design:
+root-azurelinux run, Linux finds the HVCT bridge on segment 0xffff, takes control of its PCIe features, enumerates the
+device, and sizes BAR0. Three cases stay root failures, or #GP, by design:
 
 - **An exit that interrupted an event's delivery.** Its access is the delivery's, such as a push to a stack in the
   device's ranges, not the instruction at RIP's, so hv doesn't emulate it, and the root fails.
@@ -286,7 +297,7 @@ The device uses no configuration port, so it changes nothing in the root's port 
 
 ## Open points
 
-- The vendor and device IDs, provisional until the owner allocates them
+- An assigned device ID, which the owner arranges before the first release: hv-ctl keeps 1414h:6876h until then
   ([#2097](https://github.com/nanvix/hv/issues/2097)).
 - The parts still to come, once stage B's first cut is in
   ([#2050](https://github.com/nanvix/hv/issues/2050)):

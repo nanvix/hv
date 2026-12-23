@@ -14,7 +14,9 @@
 //! Every event that hv was about to deliver stays pending across the return: a delivery to redo in
 //! the record, or an asserted event in the host's set. The VMM gets the windows that it asked
 //! for, once hv's own events are in, and never sees a nested fault that the partition's tables no
-//! longer cause.
+//! longer cause. An asserted interrupt that the VP's CR8 holds back (`hv_virt::event::above_cr8`)
+//! doesn't keep the VMM's window from it: hv opens none for it, and plans it again once the VP has
+//! lowered CR8, whose writes all exit.
 //!
 //! A stage B VP (`Record::apic`) keeps its events in its APIC side instead, behind its slot's lock
 //! (`crate::apic`): the run plans each entry from it and from the PIC's vector in the run page,
@@ -43,11 +45,15 @@ use hv_guest::memo::RawReader;
 use hv_guest::regs::Features;
 use hv_hwspec::cr::CrState;
 use hv_shootdown::partition::Kick;
+#[cfg(verus_keep_ghost)]
+use hv_spec::exit::ExitInfo as Report;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps;
 #[cfg(verus_keep_ghost)]
-use hv_virt::event::spec::{agrees, chosen, debug_pending as debug_pending_spec};
-use hv_virt::event::{Injection, Interruptibility, Plan, debug_pending, plan};
+use hv_virt::event::spec::{
+    above_cr8 as above_cr8_spec, agrees, chosen, debug_pending as debug_pending_spec,
+};
+use hv_virt::event::{Injection, Interruptibility, Plan, above_cr8, debug_pending, plan};
 use hv_virt::exit::{CrOp, Disposition, Exit, ExitInfo, HANDLED_LIMIT, route};
 use hv_virt::flush::Flush;
 #[cfg(verus_keep_ghost)]
@@ -102,6 +108,8 @@ use crate::root::spec::{completed, edx_eax as edx_eax_of, with_edx_eax};
 use crate::root::{complete, edx_eax};
 use crate::switch::IA32_SPEC_CTRL;
 #[cfg(verus_keep_ghost)]
+use crate::switch::exited::reports;
+#[cfg(verus_keep_ghost)]
 use crate::switch::halt::{lemma_halt_b, model_halt, waiting};
 #[cfg(verus_keep_ghost)]
 use crate::switch::inject::lemma_record_agrees;
@@ -114,6 +122,7 @@ use crate::switch::stage_b::hlt::completes;
 #[cfg(verus_keep_ghost)]
 use crate::switch::stage_b::lemma_record_agrees_b;
 use crate::time;
+use crate::vps::Blocks;
 #[cfg(verus_only)]
 use crate::vps::regs::Loc;
 #[cfg(verus_only)]
@@ -214,13 +223,13 @@ impl<B: ControlBlock> Planned<B> {
     /// `plan` takes them, the NMI and the vectors standing for those events and `interrupt` the
     /// highest vector (`shows`); the blocking, the pending debug exception, and the delivery to
     /// redo are the record's, and the blocking agrees with hv-spec's of the record's view with
-    /// those events as its pending ones; and the injection is `plan`'s choice from them. With no
-    /// delivery to redo, and the glue's links (the snapshot quiet, and the slot's ghost events the
-    /// model VP's), the injection is the model's injection of the VP's first pending event that it
-    /// can take, or none while a debug exception goes first. Since `shows` fixes `nmi` and
-    /// `interrupt` from the ghost events, and the record fixes the blocking, the pending debug
-    /// exception, and the delivery to redo, the plan is a function of the record and its view,
-    /// which T6's planning argument takes (#1014).
+    /// those events as its pending ones; and the injection is `plan`'s choice from them, but for an
+    /// interrupt that the record's CR8 holds back (`above_cr8`). With no delivery to redo, and the
+    /// glue's links (the snapshot quiet, and the slot's ghost events the model VP's), the injection
+    /// is the model's injection of the VP's first pending event that it can take, or none while a
+    /// debug exception goes first. Since `shows` fixes `nmi` and `interrupt` from the ghost events,
+    /// and the record fixes the blocking, CR8, the pending debug exception, and the delivery to redo,
+    /// the plan is a function of the record and its view, which T6's planning argument takes (#1014).
     pub open spec fn ok(self) -> bool {
         let vp = self.rec.view(self.words.events);
         let g = self.rec.block.guest();
@@ -230,7 +239,13 @@ impl<B: ControlBlock> Planned<B> {
         &&& self.debug == debug_pending_spec(g.reg(Reg::PendingDebug), g.reg(Reg::Dr7))
         &&& self.redo == self.rec.redo
         &&& agrees(self.state, vp.regs, vp.activity)
-        &&& self.inject == chosen(self.redo, self.nmi, self.interrupt, self.state, self.debug)
+        &&& self.inject == chosen(
+            self.redo,
+            self.nmi,
+            above_cr8_spec(self.interrupt, self.rec.cr8),
+            self.state,
+            self.debug,
+        )
     }
 }
 
@@ -958,13 +973,23 @@ impl<B> Exited<B> {
     }
 }
 
+impl<B: ControlBlock> Exited<B> {
+    /// hv-spec's report of the exit, as the backend left it in the control block that ran to the
+    /// exit (`ControlBlock::exit_report`), which `Processor::enter` says the exit's report
+    /// (`info`) reports (`switch::exited::reports`).
+    pub open spec fn report(self) -> Report {
+        self.ran.block.exit_report()
+    }
+}
+
 /// Right before a VP's run returns the CPU to the root after an exit that it forwards, for the
-/// proofs (T7): the run left the VP as `exited` says (`Exited::ok`), which is hv-spec's
-/// `exit::to_root` (`switch::exited::lemma_exited_b`). Like `untaken`, it only requires, and it
-/// does nothing.
+/// proofs (T7): the run left the VP as `exited` says (`Exited::ok`), and the backend reported the
+/// exit as hv-spec's report of it (`Exited::report`), which is hv-spec's `exit::to_root`
+/// (`switch::exited::lemma_exited_b`). Like `untaken`, it only requires, and it does nothing.
 pub proof fn exited<B: ControlBlock>(exited: Exited<B>)
     requires
         exited.ok(),
+        reports(exited.info, exited.report()),
 {
 }
 
@@ -1029,12 +1054,13 @@ impl<B: ControlBlock> Exited<B> {
 }
 
 /// Right before a VP's run returns the CPU to the root after an exit that shuts the VP down, for
-/// the proofs (T7): the run left the VP as `exited` says (`Exited::shut`), which is hv-spec's
-/// `exit::to_root` after a triple fault (`switch::shut`). Like `exited`, it only requires, and it
-/// does nothing.
+/// the proofs (T7): the run left the VP as `exited` says (`Exited::shut`), and the backend
+/// reported the exit as `Exited::report`, which is hv-spec's `exit::to_root` after a triple fault
+/// (`switch::shut`). Like `exited`, it only requires, and it does nothing.
 pub proof fn shut_down<B: ControlBlock>(exited: Exited<B>)
     requires
         exited.shut(),
+        reports(exited.info, exited.report()),
 {
 }
 
@@ -1093,8 +1119,8 @@ pub open spec fn serves_itself(apic: bool, d: Disposition, e: Exit) -> bool {
 /// whether it's a stage B VP's (`apic`), is one that its block lets it make (hv-virt's
 /// `Guest::allows_exit`, `cr_exit_ok`), and one that `d` has hv handle only where hv handles it:
 /// an access to an MSR that the vLAPIC takes or that a policy can hold (`spec::handleable`), a
-/// stage B VP's HLT, a VMCALL, an exception, a control-register access, or an exit that the host
-/// handles itself (`spec::host_handles`). Opaque, so that `run`'s loop only passes it on
+/// stage B VP's HLT, a VMCALL, an exception, a control-register access, CPUID, or an exit that the
+/// host handles itself (`spec::host_handles`). Opaque, so that `run`'s loop only passes it on
 /// (`vmm::lemma_handles`).
 #[verifier::opaque]
 pub open spec fn handles(g: Guest, apic: bool, d: Disposition, e: Exit) -> bool {
@@ -1103,7 +1129,7 @@ pub open spec fn handles(g: Guest, apic: bool, d: Disposition, e: Exit) -> bool 
     &&& d is Handle ==> match e {
         Exit::Msr { msr, .. } => (apic && spec_apic_msr(msr)) || spec::handleable(msr),
         Exit::Hlt => apic,
-        Exit::Hypercall | Exit::Exception { .. } | Exit::CrAccess { .. } => true,
+        Exit::Hypercall | Exit::Exception { .. } | Exit::CrAccess { .. } | Exit::Cpuid => true,
         _ => spec::host_handles(e),
     }
 }
@@ -1208,15 +1234,21 @@ impl<B: ControlBlock> Halting<B> {
     pub open spec fn ok(self) -> bool {
         completes(self.kept(), self.rec, self.info.insn_len)
     }
+
+    /// hv-spec's report of the HLT's exit, as `Exited::report` is.
+    pub open spec fn report(self) -> Report {
+        self.ran.block.exit_report()
+    }
 }
 
 /// Right before hv decides a stage B VP's halt at its HLT, for the proofs (T7): the run left the VP
-/// as `halting` says (`Halting::ok`), which is hv-spec's `exit::hlt_vp`
-/// (`switch::stage_b::halted::lemma_halted_b`). Like `untaken`, it only requires, and it does
-/// nothing.
+/// as `halting` says (`Halting::ok`), and the backend reported the exit as `Halting::report`, which
+/// is hv-spec's `exit::hlt_vp` (`switch::stage_b::halted::lemma_halted_b`). Like `untaken`, it
+/// only requires, and it does nothing.
 pub proof fn halting<B: ControlBlock>(halting: Halting<B>)
     requires
         halting.ok(),
+        reports(halting.info, halting.report()),
 {
 }
 
@@ -1362,7 +1394,7 @@ impl<'a, R, M: Records<R>, K: Kick> ApicBus<'a, R, M, K> {
         requires
             self.wf(),
     {
-        self.directory.flush(self.partition, self.vp as u64, self.cpu, targets, self.kicks)
+        self.directory.flush(self.partition, self.vp as u64, self.cpu, targets, self.kicks);
     }
 
     /// Ends the sender's flush (`HeldBus::finish_flush`).
@@ -1393,8 +1425,9 @@ impl<'a, R, M: Records<R>, K: Kick> ApicBus<'a, R, M, K> {
 /// an exit that it decodes itself (`fetch::fetch`): only outside the host's own walks of the
 /// partition's tables, such as `spurious`' and `read_input`'s.
 pub trait Host<B: ControlBlock>: RawReader {
-    /// Where hv keeps the VP directory's records, which the dispatch's APIC bus names.
-    type Memory: Records<Record<B>>;
+    /// Where hv keeps the VP directory's records, which the dispatch's APIC bus names, with hv's
+    /// CPUs, whose CPUID results and XSAVE layout the run's CPUID answer reads (`cpuid_exit`).
+    type Memory: Records<Record<B>> + Blocks<B>;
 
     /// The notification of the APIC bus of the dispatch, for a receiver that runs on another CPU.
     type Kicks: Kick;
@@ -1666,7 +1699,7 @@ pub trait Host<B: ControlBlock>: RawReader {
             f.wf(),
     ;
 
-    /// Handles exit `info`, which hv handles itself, other than an exception, a write to
+    /// Handles exit `info`, which hv handles itself, other than an exception, CPUID, a write to
     /// IA32_DEBUGCTL, an access to IA32_SPEC_CTRL, and a control-register access, which the run
     /// handles. It changes only the VP's general registers, and its XCR0 and IA32_XSS in its
     /// record, XCR0 only to one that XSETBV loads for the VP's XSAVE components, and completes the
@@ -2414,6 +2447,41 @@ fn vlapic_op(exit: Exit) -> (r: Option<(Access, u8)>)
     }
 }
 
+/// Completes the stage B VP's vLAPIC access `access` of `len` bytes, of block `block`, whose outcome
+/// is `o` (`spec::vlapic_access`): a read's value goes to general register `gpr` for a MOV from CR8
+/// or a load from the xAPIC page, and to EDX:EAX otherwise, and a read or a write completes the
+/// instruction. Any other outcome leaves the block as it was. A ready block stays ready.
+fn complete_access<B: ControlBlock>(block: &mut B, access: Access, o: Outcome, gpr: u8, len: u8)
+    requires
+        gpr < 16,
+    ensures
+        final(block).guest() == spec::vlapic_access(old(block).guest(), access, o, gpr, len),
+        final(block).placement() == old(block).placement(),
+        !(o is Read || o is Written) ==> *final(block) == *old(block),
+        forall|caps: Caps| ready(*old(block), caps) ==> #[trigger] ready(*final(block), caps),
+{
+    let ghost before = *block;
+    match o {
+        Outcome::Read(value) => {
+            if let Access::Cr8Read
+            | Access::PageRead(_) = access {
+                block.set_reg(Reg::Gpr(gpr), value);
+            } else {
+                block.set_reg(Reg::Gpr(0), value & 0xffff_ffff);
+                block.set_reg(Reg::Gpr(2), value >> 32);
+            }
+            complete(block, len);
+        },
+        Outcome::Written(_) => complete(block, len),
+        _ => {},
+    }
+    proof {
+        assert forall|caps: Caps| ready(before, caps) implies #[trigger] ready(*block, caps) by {
+            proofs::lemma_kept(before, *block, caps);
+        }
+    }
+}
+
 /// Serves the stage B VP of record `rec`'s access `access` to its vLAPIC, of `len` bytes, which is
 /// hv-spec's `op`, from the APIC side that the host's lock holds (`apic::access::apply`),
 /// against the physical-address width of the VP's CPUID, capped at 63 (hv-spec's
@@ -2488,25 +2556,8 @@ fn vlapic_access<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
         width,
     );
     let ghost found = *rec;
-    let ghost before = rec.block;
-    match o {
-        Outcome::Read(value) => {
-            if let Access::Cr8Read
-            | Access::PageRead(_) = access {
-                rec.block.set_reg(Reg::Gpr(gpr), value);
-            } else {
-                rec.block.set_reg(Reg::Gpr(0), value & 0xffff_ffff);
-                rec.block.set_reg(Reg::Gpr(2), value >> 32);
-            }
-            complete(&mut rec.block, len);
-        },
-        Outcome::Written(_) => complete(&mut rec.block, len),
-        _ => {},
-    }
+    complete_access(&mut rec.block, access, o, gpr, len);
     proof {
-        assert forall|caps: Caps| ready(before, caps) implies #[trigger] ready(rec.block, caps) by {
-            proofs::lemma_kept(before, rec.block, caps);
-        }
         accessed(
             Accessed {
                 rec: found,
@@ -2683,8 +2734,9 @@ impl<B: ControlBlock> Planning<B> {
     }
 }
 
-/// Plans from a stage A VP's asserted events and takes a fresh injection. The run loop needs the
-/// witnessed plan, not the snapshot and event-history proof that establish it.
+/// Plans from a stage A VP's asserted events, but for an interrupt that the VP's CR8 holds back
+/// (`above_cr8`), and takes a fresh injection. The run loop needs the witnessed plan, not the
+/// snapshot and event-history proof that establish it.
 fn plan_a<B: ControlBlock, H: Host<B>>(
     host: &mut H,
     rec: &Record<B>,
@@ -2704,7 +2756,7 @@ fn plan_a<B: ControlBlock, H: Host<B>>(
         r.2@.inject == r.0.inject,
 {
     let (events, Tracked(seen)) = host.events();
-    let mine = plan(rec.redo, events.nmi, events.interrupt, state, debug);
+    let mine = plan(rec.redo, events.nmi, above_cr8(events.interrupt, rec.cr8), state, debug);
     let ghost planned = Planned {
         words: seen.1.value(),
         quiet: quiet(seen.0, seen.2),
@@ -3014,6 +3066,7 @@ fn halt_exit<B: ControlBlock, H: Host<B>>(
     requires
         old(rec).wf(),
         info.wf(),
+        reports(info, old(rec).block.exit_report()),
         left matches Some(v) ==> 16 <= v,
         pic_from(entry, *old(rec), carried, left),
         bus.of_side(old(last)@),
@@ -3173,6 +3226,56 @@ fn mtrr_exit<B: ControlBlock, H: Host<B>>(
     mtrr::access(rec, msr, write, len, host.syscfg())
 }
 
+/// Handles the child's CPUID of `len` bytes, of the VP of record `rec`, whose areas `M` reaches:
+/// it completes with the results that the VP's CPUID table and registers give for the leaf in EAX
+/// and the subleaf in ECX (`exits::cpuid::answer`, hv-spec's `exit::cpuid_result`) in EAX, EBX,
+/// ECX, and EDX (`spec::with_cpuid`), and the rest of the record stays as it was. It keeps
+/// `handle_exit`'s frame of the record.
+fn cpuid_exit<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
+    rec: &mut Record<B>,
+    len: u8,
+) -> (h: Handled)
+    requires
+        old(rec).wf(),
+        old(rec).areas::<M>(),
+    ensures
+        h == Handled::Done,
+        *final(rec) == (Record { block: final(rec).block, ..*old(rec) }),
+        final(rec).block.placement() == old(rec).block.placement(),
+        final(rec).block.guest() == completed(
+            spec::with_cpuid(
+                old(rec).block.guest(),
+                exits::cpuid::child_cpuid(
+                    *old(rec),
+                    old(rec).block.guest().reg(Reg::Gpr(0)) as u32 as nat,
+                    old(rec).block.guest().reg(Reg::Gpr(1)) as u32 as nat,
+                ),
+            ),
+            len,
+        ),
+        final(rec).wf(),
+        final(rec).keeps_areas(*old(rec)),
+        final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
+        forall|caps: Caps| #[trigger] ready(old(rec).block, caps) ==> ready(final(rec).block, caps),
+        steady(*old(rec), *final(rec)),
+{
+    let leaf = rec.block.reg(Reg::Gpr(0)) as u32;
+    let subleaf = rec.block.reg(Reg::Gpr(1)) as u32;
+    let r = exits::cpuid::answer::<B, M>(rec, leaf, subleaf);
+    let ghost before = rec.block;
+    rec.block.set_reg(Reg::Gpr(0), r[0] as u64);
+    rec.block.set_reg(Reg::Gpr(3), r[1] as u64);
+    rec.block.set_reg(Reg::Gpr(1), r[2] as u64);
+    rec.block.set_reg(Reg::Gpr(2), r[3] as u64);
+    complete(&mut rec.block, len);
+    proof {
+        assert forall|caps: Caps| ready(before, caps) implies #[trigger] ready(rec.block, caps) by {
+            proofs::lemma_kept(before, rec.block, caps);
+        }
+    }
+    Handled::Done
+}
+
 /// Handles the child's VMCALL of `len` bytes, which `route` sends to hv: a call that the
 /// partition's hypercall policy lists, whose registers are `served` (`fast::served`), which hv
 /// serves (`fast::flush_call`); otherwise only a VMCALL that the TLFS refuses reaches here
@@ -3287,9 +3390,10 @@ fn vmm_exit<B: ControlBlock, H: Host<B>>(rec: &mut Record<B>, host: &mut H, info
 /// Handles exit `info` of the child's VP of record `rec`, which `route` sends to hv, and which is
 /// none of an exception, a stage B VP's HLT, and a stage B VP's access to its vLAPIC: an MSR
 /// access (`msr_exit`), a VMCALL whose registers are `served` (`call_exit`), a control-register
-/// access (`cr_exit`), or an exit that the host handles itself (`vmm_exit`). None goes to the VMM,
-/// as `handles` says (`vmm::lemma_host_handles`). Its own function, so that `handle_exit`'s query
-/// sees only this function's frame of the record and its `!(h is Vmm)` (#2483).
+/// access (`cr_exit`), CPUID (`cpuid_exit`), or an exit that the host handles itself (`vmm_exit`).
+/// None goes to the VMM, as `handles` says (`vmm::lemma_host_handles`). Its own function, so that
+/// `handle_exit`'s query sees only this function's frame of the record and its `!(h is Vmm)`
+/// (#2483).
 fn served_exit<B: ControlBlock, H: Host<B>>(
     rec: &mut Record<B>,
     host: &mut H,
@@ -3299,6 +3403,7 @@ fn served_exit<B: ControlBlock, H: Host<B>>(
 ) -> (h: Handled)
     requires
         old(rec).wf(),
+        old(rec).areas::<H::Memory>(),
         info.wf(),
         served matches Some(c) ==> fast::of_vmcall(c, old(rec).block.guest()),
         handles(old(rec).block.guest(), old(rec).apic, Disposition::Handle, info.exit),
@@ -3323,6 +3428,7 @@ fn served_exit<B: ControlBlock, H: Host<B>>(
         Exit::Msr { msr, write } => msr_exit(rec, host, bus, info, msr, write),
         Exit::Hypercall => call_exit(rec, host, bus, served, info.insn_len),
         Exit::CrAccess { cr, op } => cr_exit(rec, cr, op, info.insn_len),
+        Exit::Cpuid => cpuid_exit::<B, H::Memory>(rec, info.insn_len),
         _ => {
             proof {
                 vmm::lemma_host_handles(
@@ -3366,7 +3472,9 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
 ) -> (r: Option<(Stop, bool)>)
     requires
         old(rec).wf(),
+        old(rec).areas::<H::Memory>(),
         info.wf(),
+        reports(info, old(rec).block.exit_report()),
         left matches Some(v) ==> 16 <= v,
         pic_from(entry, *old(rec), carried, left),
         *old(wake) == None,
@@ -3408,6 +3516,8 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
     hide(settled);
     hide(bits);
     hide(spec::vlapic_access);
+    // Only `halt_exit` needs the exit's report, which it takes as it came.
+    hide(reports);
     reveal(redone);
     // A stage B VP's HLT is hv's to complete and decide on.
     if let (Disposition::Handle, Exit::Hlt, true) = (disposition, info.exit, rec.apic) {
@@ -3622,7 +3732,9 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
 ) -> (r: (Option<(Stop, bool)>, Pic))
     requires
         old(rec).wf(),
+        old(rec).areas::<H::Memory>(),
         info.wf(),
+        reports(info, old(rec).block.exit_report()),
         pic.wf(),
         pic_from(entry, *old(rec), pic.carried, pic.left),
         *old(wake) == None,
@@ -3766,6 +3878,7 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
             != Activity::WaitForSipi,
         ok ==> ready(*final(block), caps),
         r matches Some(info) ==> info.wf(),
+        r matches Some(info) ==> reports(info, final(block).exit_report()),
         r matches Some(info) ==> final(block).guest().allows_exit(info.exit),
         r matches Some(info) ==> final(block).guest().cr_exit_ok(info.exit),
         r is None || !r->Some_0.exit.entered() ==> replanned(
@@ -3888,6 +4001,7 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
         ok ==> ready(final(rec).block, caps),
         r matches Ok(info) ==> {
             &&& info.wf()
+            &&& reports(info, final(rec).block.exit_report())
             &&& final(rec).redo == old(rec).redo
             &&& final(rec).redo_pic == old(rec).redo_pic
             &&& pic_from(entry, *final(rec), carried, left)
@@ -3982,6 +4096,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
 ) -> (r: (Stop, u32, bool, Option<u8>, Option<WakeSet>))
     requires
         old(rec).wf(),
+        old(rec).areas::<H::Memory>(),
         old(cpu).current() == Some(old(rec).block.placement().id),
         old(rec).block.placement().cpu == Some(old(cpu).cpu()),
         old(cpu).caps().allows(old(rec).block.guest().intercepts),
@@ -4019,6 +4134,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             handled < HANDLED_LIMIT,
             rec.wf(),
             rec.keeps_areas(*old(rec)),
+            rec.areas::<H::Memory>(),
             cpu.cpu() == old(cpu).cpu(),
             cpu.caps() == old(cpu).caps(),
             cpu.current() == old(cpu).current(),

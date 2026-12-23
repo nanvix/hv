@@ -5,7 +5,7 @@
 
 use vstd::prelude::*;
 
-use super::{Leaves, Level};
+use super::{Leaves, Level, UnknownTopology};
 
 verus! {
 
@@ -54,6 +54,23 @@ pub open spec fn thread_bits_from_cpuid(c: Leaves) -> Option<u32> {
             None
         },
         None => None,
+    }
+}
+
+/// Whether a topology leaf's first level, `l`, is the SMT level and counts at least one thread in a
+/// core, whether its shift numbers them or not.
+pub open spec fn is_smt(l: Level) -> bool {
+    (l.ecx >> 8) & 0xff == 1 && l.ebx & 0xffff != 0
+}
+
+/// Why CPUID's topology leaves give no thread bits, where they give none: no leaf that exists gives
+/// the SMT level, or one does, and CPUID contradicts itself on it.
+pub open spec fn unknown_topology(c: Leaves) -> UnknownTopology {
+    if (c.max_basic >= 0xb && is_smt(c.leaf_0b)) || (c.max_basic >= 0x1f && is_smt(c.leaf_1f)) || (
+    c.max_extended >= 0x8000_0026 && is_smt(c.leaf_8000_0026)) {
+        UnknownTopology::Contradiction
+    } else {
+        UnknownTopology::NoSmtLevel
     }
 }
 

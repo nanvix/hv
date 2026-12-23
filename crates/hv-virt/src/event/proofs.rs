@@ -9,7 +9,7 @@ use hv_spec::abi::apic::{irr, lapic_of, nmi_pending, vlapic_events};
 use hv_spec::abi::field;
 use hv_spec::exit as model;
 use hv_spec::invariant::inv;
-use hv_spec::prim::{CpuId, VpRef};
+use hv_spec::prim::{CpuId, ROOT, VpRef};
 use hv_spec::state::{Event, IrqSource, State, pic_lone, pic_one};
 
 use super::spec::*;
@@ -23,10 +23,10 @@ verus! {
 /// delivers one of them, and injecting it is hv-spec's `exit::inject` step. With `first_pending`,
 /// which relates hv's view to every event that waits, no event that the VP can take outranks the
 /// injected one in hv-abi's order (an NMI first, then the highest vector). The VP's partition is
-/// stage A's, whose VMM keeps the APIC, so hv-spec's `delivers` lets every event through. A debug
-/// exception that the entry delivers first (`debug`), the processor's trap of the VP's last
-/// instruction, goes ahead of them all: hv then injects nothing fresh, and every event stays
-/// pending.
+/// stage A's, whose VMM keeps the APIC, so hv-spec's `delivers` lets every event through, and hv
+/// plans a child's interrupt only above its CR8 (`exit::above_cr8`). A debug exception that the
+/// entry delivers first (`debug`), the processor's trap of the VP's last instruction, goes ahead of
+/// them all: hv then injects nothing fresh, and every event stays pending.
 pub proof fn lemma_plan_injects_pending(
     s: State,
     cpu: CpuId,
@@ -54,6 +54,10 @@ pub proof fn lemma_plan_injects_pending(
             s.vp(s.running(cpu)).activity,
             interrupt_event,
         )),
+        interrupt is Some && s.running(cpu).partition != ROOT ==> model::above_cr8(
+            s.vp(s.running(cpu)).regs,
+            interrupt_event,
+        ),
         first_pending(s.vp(s.running(cpu)), nmi, interrupt, state),
     ensures
         chosen(None, nmi, interrupt, state, debug) matches Some(i) ==> {
@@ -66,21 +70,25 @@ pub proof fn lemma_plan_injects_pending(
         },
         debug ==> chosen(None, nmi, interrupt, state, debug) is None,
 {
+    reveal(model::above_cr8);
 }
 
 /// The child loop's premises for `lemma_plan_injects_pending` (T5), from what it knows of the VP
 /// that `cpu` runs. `nmi` and `vectors` are a snapshot of the events asserted for it, which stands
-/// for hv-spec's pending events, none of them the VMM's PIC's (stage A, whose events are the
-/// VMM's, in a partition whose VMM keeps the APIC), and `interrupt` is the highest of `vectors`. `state` is hv's view of what the VP can
-/// take, which agrees with hv-spec's. Then what `plan` injects fresh is hv-spec's injection of a
-/// pending event `e`, which comes first in hv-abi's order, unless the entry delivers a debug
-/// exception first (`debug`), which goes ahead of every event, so that hv injects nothing fresh.
+/// for hv-spec's pending events, none of them the VMM's PIC's (stage A, whose events are the VMM's,
+/// in a partition whose VMM keeps the APIC), and `interrupt` is the highest of `vectors`. `state` is
+/// hv's view of what the VP can take, which agrees with hv-spec's, and `cr8` is the VP's CR8, which
+/// holds `interrupt` back unless its class is higher (`spec::above_cr8`). Then what `plan` injects
+/// fresh is hv-spec's injection of a pending event `e`, which comes first in hv-abi's order, unless
+/// the entry delivers a debug exception first (`debug`), which goes ahead of every event, so that hv
+/// injects nothing fresh.
 pub proof fn lemma_plan_injects_first(
     s: State,
     cpu: CpuId,
     nmi: bool,
     vectors: Set<nat>,
     interrupt: Option<u8>,
+    cr8: u8,
     state: Interruptibility,
     debug: bool,
 ) -> (e: Event)
@@ -90,16 +98,18 @@ pub proof fn lemma_plan_injects_first(
         stands_for(s.vp(s.running(cpu)).events, nmi, vectors),
         without_pic(s.vp(s.running(cpu)).events),
         highest(vectors, interrupt),
+        model::cr8(s.vp(s.running(cpu)).regs) == cr8,
         agrees(state, s.vp(s.running(cpu)).regs, s.vp(s.running(cpu)).activity),
     ensures
-        chosen(None, nmi, interrupt, state, debug) matches Some(i) ==> {
+        chosen(None, nmi, spec::above_cr8(interrupt, cr8), state, debug) matches Some(i) ==> {
             &&& s.vp(s.running(cpu)).events.contains(e)
             &&& delivers(i, e)
             &&& model::inject(s, after_inject(s, cpu, e), cpu, e)
         },
-        debug ==> chosen(None, nmi, interrupt, state, debug) is None,
+        debug ==> chosen(None, nmi, spec::above_cr8(interrupt, cr8), state, debug) is None,
 {
     let vp = s.vp(s.running(cpu));
+    let interrupt = spec::above_cr8(interrupt, cr8);
     // Without a pending NMI, an event with an NMI's vector still tells what `state` says of NMIs.
     let nmi_event = if nmi {
         choose|f: Event| #[trigger] vp.events.contains(f) && f.vector == 2
@@ -133,6 +143,9 @@ pub proof fn lemma_plan_injects_first(
     }
     if let Some(v) = interrupt {
         assert(interrupt_event.vector == v as nat && interrupt_event.vector < 256);
+        assert(model::above_cr8(vp.regs, interrupt_event)) by {
+            reveal(model::above_cr8);
+        }
     }
     lemma_plan_injects_pending(s, cpu, nmi, interrupt, state, debug, nmi_event, interrupt_event);
     match chosen(None, nmi, interrupt, state, debug) {

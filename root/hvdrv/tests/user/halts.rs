@@ -5,7 +5,8 @@
 //! sleep in hvdrv until a wake, against the fake hv's stage B VPs: one whose RAX is `HALT` halts
 //! at every dispatch, one whose RAX is `WAKE` wakes the VPs in its RBX's bits, and one whose RAX
 //! is `SHUT` reports that wake set with a shutdown exit. `TIMER` halts until a deadline RBX
-//! cycles ahead, and then exits; `LATE` halts with a deadline that has passed. The fake's
+//! cycles ahead, and then exits; `PAST` does with a deadline that passes before hvdrv can arm its
+//! timer, and `LATE` with one that has passed as hv reports it. The fake's
 //! `ASSERT_VIRTUAL_INTERRUPT` names the halted VPs among those that its destination names.
 
 use std::{
@@ -19,7 +20,7 @@ use std::{
 };
 
 use crate::{
-    EINTR, EINVAL, ENOENT, Outcome, call, fails,
+    EINTR, EINVAL, ENOENT, Outcome, call, cookies, fails,
     hv_abi::{
         event::{
             AssertInterruptInput, AssertVirtualInterruptInput, InterruptControl, InterruptType,
@@ -44,6 +45,7 @@ const HALT: u64 = 0x544c_4148;
 const WAKE: u64 = 0x454b_4157;
 const SHUT: u64 = 0x5455_4853;
 const TIMER: u64 = 0x524d_4954;
+const PAST: u64 = 0x5453_4150;
 const LATE: u64 = 0x4554_414c;
 const RBX: usize = RAX + 3 * size_of::<u64>();
 const DEADLINE: usize = offset_of!(ControlPage, deadline);
@@ -54,13 +56,14 @@ const ASLEEP: Duration = Duration::from_millis(100);
 /// fake hv writes for a failed call, nor an empty set.
 const UNTOUCHED: WakeSet = WakeSet([0x5a; 32]);
 
-/// Creates a partition with `flags`; returns the result, the partition's ID, and the status.
+/// Creates a partition with `flags`, under a new cookie of the calling thread's where it needs one;
+/// returns the result, the partition's ID, and the status.
 fn create(file: &File, flags: u64) -> (io::Result<()>, u64, u16) {
     let mut arg = uapi::CreatePartition {
         flags,
         ..Default::default()
     };
-    let result = call(file, uapi::CREATE_PARTITION, &mut arg);
+    let result = cookies::fresh().and_then(|()| call(file, uapi::CREATE_PARTITION, &mut arg));
     (result, arg.partition, arg.status)
 }
 
@@ -132,31 +135,29 @@ pub(crate) fn wakes(file: &File) -> Outcome {
 }
 
 /// A halted VP's thread wakes at the run page's deadline, at which hvdrv arms its timer, as the
-/// run page's `armed` tells hv; a deadline beyond the TSC's reach arms nothing, and one that has
-/// passed arms nothing either, tells hv 0, and doesn't put the thread to sleep. Setting a VP's TSC
-/// wakes the partition's halted VPs, since it moves their deadlines.
+/// run page's `armed` tells hv; a deadline beyond the TSC's reach arms nothing. One that has
+/// passed, whether the thread slept until then or not, arms nothing either, tells hv 0, and
+/// doesn't put the thread to sleep. Setting a VP's TSC wakes the partition's halted VPs, since it
+/// moves their deadlines.
 pub(crate) fn timer(file: &File) -> Outcome {
     let (id, pages) = stage_b(file)?;
-    // 20 ms ahead, at the fake hv's 1 GHz. The VP exits once the deadline has passed.
-    pages[0].write(RAX, TIMER);
+    // For `TIMER`: 20 ms ahead, at the fake hv's 1 GHz.
     pages[0].write(RBX, 20_000_000u64);
-    let (result, _) = running(file, id, 0, || {
-        wait("the deadline", || Ok(vp_stats(file, id, 0)?.vmm_exits == 1))
-    })?;
-    result.map_err(|e| format!("a run past its deadline: {e}"))?;
-    // The fake hv's VP exits with a halt only if hvdrv told it 0 for the deadline that has passed.
-    pages[0].write(RAX, LATE);
-    let (result, status) = running(file, id, 0, || {
-        wait("a deadline that has passed", || {
-            Ok(vp_stats(file, id, 0)?.vmm_exits == 2)
-        })
-    })?;
-    result.map_err(|e| format!("a run with a deadline that has passed: {e}"))?;
-    let kind: MessageType = pages[0].read(offset_of!(ControlPage, message.header.kind));
-    if status != 0 || kind != MessageType::X64_HALT {
-        return Err(format!(
-            "a deadline that has passed: status {status:#x}, message {kind:?}"
-        ));
+    // The VP exits once its deadline has passed, with a halt only if hvdrv then told hv 0.
+    for (exits, (command, what)) in (1..).zip([
+        (TIMER, "a deadline that passes in the thread's sleep"),
+        (PAST, "a deadline that passes before it's armed"),
+        (LATE, "a deadline that has passed"),
+    ]) {
+        pages[0].write(RAX, command);
+        let (result, status) = running(file, id, 0, || {
+            wait(what, || Ok(vp_stats(file, id, 0)?.vmm_exits == exits))
+        })?;
+        result.map_err(|e| format!("a run with {what}: {e}"))?;
+        let kind: MessageType = pages[0].read(offset_of!(ControlPage, message.header.kind));
+        if status != 0 || kind != MessageType::X64_HALT {
+            return Err(format!("{what}: status {status:#x}, message {kind:?}"));
+        }
     }
     let dispatches = || vp_stats(file, id, 1).map(|stats| stats.dispatches);
     for (ahead, what) in [
