@@ -306,6 +306,11 @@ medians of the later passes, with the lowest and the highest:
 - **What it can't say.** What the stages cost on hardware (#2053): here, nesting makes each exit cost far more. In
   either stage, IPIs to a running CPU took 2 ms or more at times, 0.7% of them in stage A and 0.4% in stage B. They came
   in bursts that hit neighbouring children of both stages, so they're the host's noise.
+- **On the KVM lane's Xeon 6975P-C runners, the gap is wider.** In the nightly of 2026-12-23 (lane run 51334073774), the
+  child on two VPs without the HV#1 interface reached its init after 44, 38, and 47 s in stage B (`child-linux-smp`),
+  and after 120, 102, and 368 s in stage A (`child-linux-smp-stagea`), on the same three runners. The 368 s are #2715's
+  slowdown, which this child has shown only in stage A. The lane doesn't measure, so take these as single runs, with
+  hv's dev build.
 
 ## Known costs
 
