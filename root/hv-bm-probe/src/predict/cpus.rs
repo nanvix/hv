@@ -215,7 +215,14 @@ fn mitigations(ctx: &Ctx) -> Result<Prediction> {
         };
         let mut record = enumerated(&leaves(ctx, n)?);
         if record.leaf7_edx & cpu::ARCH_CAPABILITIES != 0 {
-            record.arch_capabilities = rdmsr(ctx, n, cpu::IA32_ARCH_CAPABILITIES)?.unwrap_or(0);
+            let Some(value) = rdmsr(ctx, n, cpu::IA32_ARCH_CAPABILITIES)? else {
+                let faults = format!(
+                    "RDMSR faults on IA32_ARCH_CAPABILITIES, which CPUID lists, on hv's CPU {index}, \
+                     and would stop hv there"
+                );
+                return Ok(Prediction::unknown(IDS[2], faults));
+            };
+            record.arch_capabilities = value;
         }
         records.push(record);
     }

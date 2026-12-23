@@ -657,8 +657,9 @@ fn raw(record: &Record<'_>) -> Result<Raw, Fail> {
 /// decision (`Enumerated::missing`) over what hv's `mitigation::enumerate` reads of it: hv refuses
 /// where it's known to lack one. Otherwise the replay can't tell, since the record doesn't show the
 /// other CPUs, nor, on AMD's, what hv's own writes tell it: whether IA32_PRED_CMD takes SBPB, and
-/// whether the bits that hv sets in EFER, BP_CFG, and DE_CFG read back set. Where another CPU with
-/// IA32_SPEC_CTRL lacks IBRS, hv sets it on none, so hv's line for this CPU names IBRS too.
+/// whether the bits that hv sets in EFER, BP_CFG, and DE_CFG read back set. Both may add to hv's
+/// line for this CPU, since hv sets IBRS only if every CPU with IA32_SPEC_CTRL can hold it. So the
+/// replay gives that line only where neither could.
 fn fixes(record: &Record<'_>) -> Result<((), Option<String>), Fail> {
     let (max, max_extended) = (cpuid(record, 0, 0)?, cpuid(record, 0x8000_0000, 0)?.eax);
     let enumerated = |leaf: u32, subleaf: u32| {
@@ -696,9 +697,13 @@ fn fixes(record: &Record<'_>) -> Result<((), Option<String>), Fail> {
             lfence_set: takes,
         })
     };
-    let missing = |takes: bool| -> Result<_, Fail> {
-        let processor = processor(takes)?;
-        Ok(processor.missing(SpecCtrl::shared(&[processor])))
+    // What the processor lacks at least, with hv's writes and the other CPUs at their best, or else
+    // at most.
+    let missing = |best: bool| -> Result<_, Fail> {
+        let processor = processor(best)?;
+        let value = SpecCtrl::shared(&[processor]);
+        let ibrs = value.ibrs && best;
+        Ok(processor.missing(SpecCtrl { ibrs, ..value }))
     };
     let Some(gaps) = missing(true)? else {
         let why = "the bootstrap processor isn't known to lack a fix that it needs, but the record \
@@ -710,7 +715,7 @@ fn fixes(record: &Record<'_>) -> Result<((), Option<String>), Fail> {
         let line = refusal::Refused { cpu: 0, gaps }.to_string();
         return Err(Fail::Refuse(Some(line), Some(found)));
     }
-    let found = format!("{found}, and maybe more, which hv's own writes tell it");
+    let found = format!("{found}, and maybe more, by the other CPUs or what hv's own writes find");
     Err(Fail::Refuse(None, Some(found)))
 }
 

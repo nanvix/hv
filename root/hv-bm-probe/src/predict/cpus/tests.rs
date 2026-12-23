@@ -134,7 +134,11 @@ fn predicts_whether_each_cpu_has_the_bootstrap_processors_smrr() {
     // Linux doesn't run hv's CPU 3, which may differ too.
     let mut cpu = smrr_cpus();
     cpu.msrs.insert((1, 0x1f3), 0xff00_0800);
-    let unread = smrr("0-2\n", cpu).remove(1);
+    let mut predictions = smrr("0-2\n", cpu);
+    // hv stops there, before it looks for the CPUs' fixes.
+    let behind = Prediction::unknown("mitigations", STOPPED);
+    assert_eq!(predictions[2], behind);
+    let unread = predictions.remove(1);
     let detail = "the probe can't read the SMRR of the APs that Linux doesn't run, by hv's index: \
                   3; hv names the first to reach its check, CPU 2 unless an AP stalls on its way \
                   online";
@@ -188,7 +192,7 @@ fn predicts_whether_each_cpu_has_the_fixes_that_it_needs() {
     let dir = scratch("predict-fixes");
     // Intel CPUs with current microcode, but Linux's CPUs in `old`, which L1TF affects, and whose
     // microcode has no L1D flush.
-    let found = |online: &str, old: &[u32]| {
+    let intel = |old: &[u32]| {
         let mut cpu = smrr_cpus();
         for n in 0..4 {
             let (flush, spared) = if old.contains(&n) {
@@ -201,27 +205,49 @@ fn predicts_whether_each_cpu_has_the_fixes_that_it_needs() {
             let unaffected = spared | IBRS_ALL | MDS_NO | TAA_NO | MMIO_NO;
             cpu.msrs.insert((n, 0x10a), unaffected);
         }
+        cpu
+    };
+    let found = |online: &str, cpu: FakeCpu| {
         let predictions = checks(&smrr_machine(&dir, online, cpu, KNOWN));
         predictions.unwrap().remove(2)
     };
     let found_none = "no CPU is known to lack a fix that it needs, with the microcode that Linux \
                       runs on";
     let pass = Prediction::pass("mitigations", found_none);
-    assert_eq!(found("0-3\n", &[]), pass);
+    assert_eq!(found("0-3\n", intel(&[])), pass);
     // Linux's CPU 1 is hv's CPU 2.
     let line = "hv refuses to start: CPU 2 lacks L1D_FLUSH, against L1TF; hv loads no microcode, so \
                 only newer firmware, a newer CPU, or the hypervisor below hv, if any, may provide them";
     let refuse = Prediction::refuse("mitigations", line.to_owned());
-    assert_eq!(found("0-3\n", &[1]), refuse);
-    let both = found("0-3\n", &[1, 3]);
+    assert_eq!(found("0-3\n", intel(&[1])), refuse);
+    let both = found("0-3\n", intel(&[1, 3]));
     let detail = "hv logs such a line for each of 2 CPUs, this one first";
     assert_eq!(
         (both.message.as_deref(), both.detail.as_deref()),
         (Some(line), Some(detail))
     );
+    // hv sets IBRS only if every CPU can hold it, so where one can't, each of them lacks it.
+    let mut mixed = intel(&[]);
+    mixed
+        .msrs
+        .insert((1, 0x10a), RDCL_NO | MDS_NO | TAA_NO | MMIO_NO);
+    let mixed = found("0-3\n", mixed);
+    let line = "hv refuses to start: CPU 0 lacks IBRS or Automatic IBRS, against branch target \
+                injection; hv loads";
+    let detail = "hv logs such a line for each of 4 CPUs, this one first";
+    let message = mixed.message.unwrap();
+    assert!(message.starts_with(line), "{message}");
+    assert_eq!(mixed.detail.as_deref(), Some(detail));
     let offline = "Linux doesn't run hv's CPU 3 (x2APIC ID 3), whose CPUID the probe can't read";
     let unknown = Prediction::unknown("mitigations", offline);
-    assert_eq!(found("0-2\n", &[1]), unknown);
+    assert_eq!(found("0-2\n", intel(&[1])), unknown);
+    // hv reads the MSR where CPUID lists it, without a fallback.
+    let mut faulting = intel(&[]);
+    faulting.msrs.remove(&(1, 0x10a));
+    let faults = "RDMSR faults on IA32_ARCH_CAPABILITIES, which CPUID lists, on hv's CPU 2, and \
+                  would stop hv there";
+    let unknown = Prediction::unknown("mitigations", faults);
+    assert_eq!(found("0-3\n", faulting), unknown);
     fs::remove_dir_all(dir).unwrap();
 }
 

@@ -12,8 +12,8 @@ use hv_bm_format::bootinfo::{self, Cpuid, Reading, Record, Tag, VtdQueue, VtdUni
 use hv_bm_replay::{Census, Replay, Verdict, replay};
 use hv_mm::frames::PoolSize;
 use hv_vp::mitigation::{
-    AMD_IBPB, AMD_IBRS, AMD_LFENCE_SERIALIZING, ARCH_CAPABILITIES, IBRS_ALL, IBRS_IBPB, L1D_FLUSH,
-    MD_CLEAR, MDS_NO, MMIO_NO, RDCL_NO, TAA_NO,
+    AMD_AUTO_IBRS, AMD_IBPB, AMD_IBRS, AMD_LFENCE_SERIALIZING, ARCH_CAPABILITIES, IBRS_ALL,
+    IBRS_IBPB, L1D_FLUSH, MD_CLEAR, MDS_NO, MMIO_NO, RDCL_NO, TAA_NO,
 };
 
 /// Where the platform's BootInfo lies.
@@ -726,20 +726,44 @@ fn decides_the_mitigations_that_the_record_shows() {
         assert_eq!(check.id, "mitigations");
         (check.verdict, check.stops, check.message, check.detail)
     };
-    // Under hv.toml's unsafe_missing_microcode, hv only warns of what the processor lacks.
-    let mut allowed = platform();
-    allowed.boot.unsafe_settings.flags = UnsafeSettings::MISSING_MICROCODE;
-    allowed.cpuid[2].edx &= !IBRS_IBPB;
-    allowed.cpuid[5].ebx = AMD_IBPB | AMD_IBRS;
-    allowed.vmx[0].value &= !IBRS_ALL;
+    // Without IBRS, whatever the other CPUs have, hv logs this line.
+    let mut old = platform();
+    old.cpuid[2].edx &= !IBRS_IBPB;
+    old.cpuid[5].ebx = AMD_IBPB | AMD_IBRS;
+    old.vmx[0].value &= !IBRS_ALL;
     let ibrs = "the bootstrap processor lacks IBRS or Automatic IBRS, against branch target \
                 injection";
-    assert_eq!(
-        found(&allowed),
-        (Verdict::Refuse, false, None, Some(ibrs.into()))
+    let line = "hv refuses to start: CPU 0 lacks IBRS or Automatic IBRS, against branch target \
+                injection; hv loads no microcode, so only newer firmware, a newer CPU, or the \
+                hypervisor below hv, if any, may provide them";
+    let refused = (Verdict::Refuse, true, Some(line.into()), None);
+    assert_eq!(found(&old), refused);
+
+    // Under hv.toml's unsafe_missing_microcode, hv only warns of it, and a note says why.
+    old.boot.unsafe_settings.flags = UnsafeSettings::MISSING_MICROCODE;
+    let allowed = (Verdict::Refuse, false, None, Some(ibrs.into()));
+    assert_eq!(found(&old), allowed);
+    let note = "hv.toml's unsafe_missing_microcode is set: hv only warns of missing fixes";
+    assert!(replayed(&old).notes.iter().any(|found| found == note));
+    // With IBRS, hv's line also names it if another CPU lacks it.
+    let refuses = |platform: &Platform, lacks: &str| {
+        let (verdict, stops, message, detail) = found(platform);
+        assert_eq!((verdict, stops, message), (Verdict::Refuse, true, None));
+        let detail = detail.unwrap();
+        let more = ", and maybe more, by the other CPUs or what hv's own writes find";
+        assert!(
+            detail.starts_with(lacks) && detail.ends_with(more),
+            "{detail}"
+        );
+    };
+    let mut flush = platform();
+    flush.cpuid[2].edx &= !L1D_FLUSH;
+    flush.vmx[0].value &= !RDCL_NO;
+    refuses(
+        &flush,
+        "the bootstrap processor lacks L1D_FLUSH, against L1TF",
     );
-    // Whether a Zen 3's IBPB drops the branch types' predictions takes hv's write of SBPB, and
-    // whether its LFENCE serializes, hv's write of DE_CFG.
+    // Whether a Zen 3's IBPB drops the branch types' predictions takes hv's write of SBPB.
     let mut amd = platform();
     amd.cpuid = vec![
         leaf(0, 0, [0x10, 0x6874_7541, 0x444d_4163, 0x6974_6e65]),
@@ -751,17 +775,17 @@ fn decides_the_mitigations_that_the_record_shows() {
         leaf(0x8000_0021, 0, [AMD_LFENCE_SERIALIZING, 0, 0, 0]),
     ];
     assert_eq!(found(&amd).0, Verdict::Unknown);
-    // Without IBPB, hv refuses however its writes end, but where CPUID doesn't say that LFENCE
-    // serializes, its line depends on DE_CFG's.
-    amd.cpuid[5].ebx = AMD_IBRS;
-    amd.cpuid[6].eax = 0;
+    // Where hv refuses however its writes end, its line may still depend on one of them: DE_CFG's,
+    // where CPUID doesn't say that LFENCE serializes; SBPB; or EFER's, for Automatic IBRS.
     let ibpb = "the bootstrap processor lacks IBPB, against Spectre v2 across partitions";
-    let (verdict, stops, message, detail) = found(&amd);
-    assert_eq!((verdict, stops, message), (Verdict::Refuse, true, None));
-    let detail = detail.unwrap();
-    assert!(detail.starts_with(ibpb), "{detail}");
-    let more = ", and maybe more, which hv's own writes tell it";
-    assert!(detail.ends_with(more), "{detail}");
+    for (extended, features, lacks) in [
+        (0, 0, ibrs),
+        (AMD_IBPB, AMD_LFENCE_SERIALIZING, ibrs),
+        (0, AMD_LFENCE_SERIALIZING | AMD_AUTO_IBRS, ibpb),
+    ] {
+        (amd.cpuid[5].ebx, amd.cpuid[6].eax) = (extended, features);
+        refuses(&amd, lacks);
+    }
 }
 
 #[test]
