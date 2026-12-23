@@ -1225,6 +1225,17 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     the registers as `switch::served` (#2232), in the case where `handled_effect` leaves no pending interruption: for
     such an exception, hv clears the delivery that it would redo, and hv-spec's `exit::handled::reflect::reflected`
     leaves a pending interruption of 0 (`reflect::proofs::lemma_shutdown`).
+  - `switch::handled` proves three register results that hv's handlers for the exits that it serves itself
+    (`child::Handled`) share, each as one of hv-spec's helpers for `exit::handled_effect` and each under its own
+    premises, over the registers that the record holds and over its stage B model with any APIC side and PIC vector.
+    hv-spec's `redo` leaves unchanged registers that already hold the delivery that the exit cut short
+    (`switch::exited::cut_held`; `lemma_redo`, `lemma_cut_held_b`); that hv's `child::keep` gives such registers is
+    `switch::exited::lemma_held_saved`'s, given the backend's report. Completing the instruction
+    (`stage_b::hlt::completes`, with IA32_DEBUGCTL at 0) from such registers is `completed` (`lemma_completed`).
+    Raising a fault, with RFLAGS.RF set and the error code dropped in real mode, is `raised` (`lemma_raised`), given
+    that hv owns no CR0.PE, so that the child reads the PE that hv checks. These aren't every ending: the reflected
+    shutdown above clears the delivery instead. The proofs of each exit's handler, which compose these with the
+    handler's own writes, are still to come (#2232, #2774).
   - The exits that hv serves itself and that hv-spec gives steps of their own take those steps: CPUID
     (`exit::cpuid_return`), an access to the hypercall page's MSRs (`exit::page_access`) or to the VP index's and
     reference time's (`exit::time::time_access`), a fast call that hv refuses (`exit::flush::fast_call`), and a
