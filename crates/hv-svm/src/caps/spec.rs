@@ -94,10 +94,12 @@ pub open spec fn page_1g(raw: Raw) -> bool {
     bit(raw.cpuid_80000001_edx as u64, 26)
 }
 
-/// The physical-address bits that memory encryption takes: PhysAddrReduction while SYSCFG's
-/// MemEncryptionModEn turns it on, and none otherwise (§7.10.1).
+/// The physical-address bits that memory encryption takes: PhysAddrReduction while SYSCFG turns it
+/// on, and none otherwise. MemEncryptionModEn turns on SME (§7.10.1), and
+/// HostMultiKeyMemEncrModeEn SME-MK, with several keys, whose key ID those bits hold (§7.10.9), so
+/// that each frame has an address for every key.
 pub open spec fn reduction(raw: Raw) -> u64 {
-    if bit(raw.syscfg, 23) {
+    if bit(raw.syscfg, 23) || bit(raw.syscfg, 26) {
         (raw.cpuid_8000001f_ebx as u64 >> 6) & 0x3f
     } else {
         0

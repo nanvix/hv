@@ -382,6 +382,18 @@ fn caps_the_frame_table_at_the_root_epts_width() {
     assert_eq!(replay.census, census(1 << 36));
     let table = detail(&replay, "frame-table").unwrap();
     assert!(table.starts_with("root EPT: 48-bit addresses;"), "{table}");
+    // With multi-key memory encryption on (CPUID.(EAX=07H,ECX=0):ECX[13], IA32_TME_ACTIVATE), 6 of
+    // the 52 bits choose the key, so the table ends where the addresses of key ID 0 do.
+    platform.cpuid[2].ecx |= 1 << 13;
+    platform.vmx.push(Reading {
+        space: Reading::MSR,
+        index: 0x982,
+        value: 6 << 32 | 0b11,
+    });
+    let replay = replayed(&platform);
+    assert_eq!(replay.census, census(1 << 34));
+    let table = detail(&replay, "frame-table").unwrap();
+    assert!(table.starts_with("root EPT: 46-bit addresses;"), "{table}");
     // Without a reading of IA32_VMX_BASIC, which the processor enumerates, the width is unknown.
     platform.vmx.retain(|recorded| recorded.index != 0x480);
     let replay = replayed(&platform);
