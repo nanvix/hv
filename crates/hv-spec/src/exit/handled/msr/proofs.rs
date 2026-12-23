@@ -56,6 +56,23 @@ pub proof fn lemma_view_mtrr_valid(s: State, v: VpRef, id: RegId, value: int)
     assert(word(view, 0x8000_0008, 0, EAX) == word(t, 0x8000_0008, 0, EAX));
 }
 
+/// For a child's VP `v` in `s`, the table of its CPUID view (`view_table`) gives XCR0 the rule that
+/// its own table gives it (`abi::registers::xcr0_valid`): leaf 0Dh's subleaf 0 reaches the view
+/// with the EAX that the table has, the components that XCR0 may enable, since only its EBX follows
+/// the VP's registers (`exit::cpuid_dynamic`).
+pub proof fn lemma_view_xcr0_valid(s: State, v: VpRef, value: int)
+    requires
+        v.partition != ROOT,
+    ensures
+        xcr0_valid(view_table(cpuid_view(s, v)), value) == xcr0_valid(s.vp(v).cpuid, value),
+{
+    let (view, t) = (view_table(cpuid_view(s, v)), s.vp(v).cpuid);
+    lemma_view_table(cpuid_view(s, v), 0xd, 0);
+    reveal(cpuid_dynamic);
+    assert(cpuid_view(s, v)(0xd, 0) == cpuid_result(s, v, 0xd, 0));
+    assert(table_result(view, 0xd, 0).0 == table_result(t, 0xd, 0).0);
+}
+
 /// The register of an MTRR (`mtrr_reg`) is one of the MTRRs' names, which `abi::registers::valid`
 /// checks with `abi::registers::mtrr_valid`, and no two MTRRs share one.
 pub proof fn lemma_mtrr_reg(a: nat, b: nat)

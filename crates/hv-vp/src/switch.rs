@@ -66,6 +66,8 @@ mod tests;
 pub mod unplanned;
 #[cfg(verus_keep_ghost)]
 pub mod view;
+#[cfg(verus_keep_ghost)]
+pub mod xsave_exit;
 
 use vstd::prelude::*;
 
