@@ -755,11 +755,11 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
   ([#2067](https://github.com/nanvix/hv/issues/2067)), the glue that emulates it, with the device in the root's
   ACPI view ([#2068](https://github.com/nanvix/hv/issues/2068)), and `hvdrv`'s driver
   ([#2613](https://github.com/nanvix/hv/issues/2613)), are on `main`.
-- The one-shot and periodic timer modes ([#2803](https://github.com/nanvix/hv/issues/2803)): a model for the owner,
-  and a timer frequency per partition that the VMM sets when it creates the partition (the approach confirmed by the
-  owner, 2026-12-04; the model and the ABI's text wait for him, #2803; `vlapic-hv`). With them, the VMM's answer to
-  the APIC timer's frequency (`HV_X64_MSR_APIC_FREQUENCY`) becomes that frequency; until then the vLAPIC doesn't use
-  it.
+- The one-shot and periodic timer modes ([#2803](https://github.com/nanvix/hv/issues/2803)): their model is on `main`,
+  and so is the vLAPIC's count for them, which nothing uses yet. A VP's registers still have to take the count in, and
+  a partition a timer frequency, which the VMM sets before it creates the first VP. The owner approved the model and
+  the ABI's text on 2026-12-23 (`vlapic-hv`). With them, the VMM's answer to the APIC timer's frequency
+  (`HV_X64_MSR_APIC_FREQUENCY`) becomes that frequency; until then the vLAPIC doesn't use it.
 
 Related: [exits and interrupts](exits-and-interrupts.md), [OpenVMM on hv](openvmm.md), [hv-ctl](hv-ctl.md),
 [verification](verification.md), [virtualization interface](virtualization-interface.md),

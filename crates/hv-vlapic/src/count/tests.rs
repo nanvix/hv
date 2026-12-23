@@ -36,6 +36,7 @@ fn current<const N: usize>(
         initial,
         dcr,
         end: Some(end),
+        hold: 0,
     };
     let regs = registers(entry);
     assert_eq!(count.read(&regs, Reg::InitialCount, at[0]), initial);
@@ -138,6 +139,18 @@ impl Timer {
 
     fn next(&self) -> Option<u128> {
         self.count.next(&self.regs)
+    }
+
+    /// Whether the timer raises its interrupt at `now`, with a floor of `floor` ticks. The VP takes
+    /// the interrupt at once.
+    fn expire(&mut self, now: u64, floor: u64) -> bool {
+        let raised = self.count.expire(&mut self.regs, now, floor);
+        assert_eq!(self.regs.pending(), raised.then_some(0x40));
+        if raised {
+            self.regs.dispatch(0x40);
+            self.regs.write(Reg::Eoi, true, 0);
+        }
+        raised
     }
 }
 
@@ -249,8 +262,83 @@ fn a_write_may_find_that_the_clock_went_back() {
     assert_eq!(t.next(), Some(end));
 }
 
-/// The masked timer as the manuals tell it: one step per `divide` ticks, and at 0 a stop, or the
-/// initial count again.
+#[test]
+fn an_end_raises_one_interrupt() {
+    let mut t = Timer::new(ONE_SHOT);
+    t.write(Reg::InitialCount, 3, 10);
+    assert_eq!(
+        [10, 12, 13, 14].map(|now| t.expire(now, 0)),
+        [false, false, true, false]
+    );
+    assert_eq!((t.current(14), t.next()), (0, None));
+    // An expired count stays stopped when the entry turns periodic.
+    t.entry(PERIODIC, 15);
+    assert_eq!((t.expire(1000, 0), t.next()), (false, None));
+
+    // A periodic one goes on, from its end and not from when its interrupt came.
+    let mut t = Timer::new(PERIODIC);
+    t.write(Reg::InitialCount, 10, 0);
+    assert!(t.expire(12, 0));
+    assert_eq!((t.current(12), t.next()), (8, Some(20)));
+    // One interrupt stands for all the ends since the last.
+    assert!(t.expire(57, 0));
+    assert_eq!((t.expire(57, 0), t.next()), (false, Some(60)));
+    // It comes in the mode of its moment: here the count stops.
+    t.entry(ONE_SHOT, 61);
+    assert!(t.expire(61, 0));
+    assert_eq!((t.current(61), t.next()), (0, None));
+}
+
+#[test]
+fn a_masked_entry_and_the_other_modes_raise_nothing() {
+    for entry in [ONE_SHOT | MASKED, PERIODIC | MASKED, TSC_DEADLINE, RESERVED] {
+        let mut t = Timer::new(entry);
+        t.write(Reg::InitialCount, 10, 0);
+        assert!(!t.expire(10, 0) && !t.expire(1000, 0));
+    }
+}
+
+#[test]
+fn an_illegal_vector_raises_the_error_interrupt() {
+    let mut t = Timer::new(ONE_SHOT);
+    t.regs.write(Reg::Lvt(Lvt::Error), true, 0x41);
+    t.regs.write(Reg::Lvt(Lvt::Timer), true, 0xf);
+    t.write(Reg::InitialCount, 10, 0);
+    assert!(t.count.expire(&mut t.regs, 10, 0));
+    assert_eq!((t.regs.errors(), t.regs.pending()), (1 << 6, Some(0x41)));
+}
+
+#[test]
+fn a_short_period_ticks_no_faster_than_the_floor() {
+    let mut t = Timer::new(PERIODIC);
+    t.write(Reg::InitialCount, 10, 0);
+    assert!(t.expire(10, 100));
+    assert_eq!((t.next(), t.expire(109, 100)), (Some(110), false));
+    // The count reads 1 while an interrupt is due, and keeps its phase.
+    assert_eq!((t.current(19), t.current(25)), (1, 1));
+    assert!(t.expire(113, 100));
+    assert_eq!((t.current(113), t.next()), (7, Some(213)));
+    // A longer period meets no floor.
+    let mut t = Timer::new(PERIODIC);
+    t.write(Reg::InitialCount, 1000, 0);
+    assert!(t.expire(1050, 100));
+    assert_eq!(t.next(), Some(2000));
+    // Neither does a count that software starts anew, here at each tick.
+    let mut t = Timer::new(ONE_SHOT);
+    for now in [0, 10, 20] {
+        t.write(Reg::InitialCount, 10, now);
+        assert!(t.expire(now + 10, 100));
+    }
+    // The clock's last value ends the floor.
+    let mut t = Timer::new(PERIODIC);
+    t.write(Reg::InitialCount, 1, u64::MAX - 11);
+    assert!(t.expire(u64::MAX - 10, 100));
+    assert_eq!(t.next(), Some(u64::MAX.into()));
+    assert!(!t.expire(u64::MAX - 1, 100) && t.expire(u64::MAX, 100));
+}
+
+/// The timer as the manuals tell it: one step per `divide` ticks, and at 0 a stop, or the initial
+/// count again.
 struct Ticks {
     initial: u32,
     divide: u32,
@@ -261,23 +349,27 @@ struct Ticks {
 }
 
 impl Ticks {
-    fn tick(&mut self) {
+    /// One tick of the timer's clock. Whether the count reached 0.
+    fn tick(&mut self) -> bool {
         if self.current == 0 {
-            return;
+            return false;
         }
         self.wait -= 1;
-        if self.wait == 0 {
-            self.wait = self.divide;
-            self.current -= 1;
-            if self.current == 0 && self.periodic {
-                self.current = self.initial;
-            }
+        if self.wait != 0 {
+            return false;
         }
+        self.wait = self.divide;
+        self.current -= 1;
+        let ended = self.current == 0;
+        if ended && self.periodic {
+            self.current = self.initial;
+        }
+        ended
     }
 }
 
 #[test]
-fn a_masked_count_reads_as_a_counter_that_ticks() {
+fn a_count_reads_and_raises_as_a_counter_that_ticks() {
     let mut state = 0x2803_u64;
     let mut random = move |below: u64| {
         state = state
@@ -285,7 +377,8 @@ fn a_masked_count_reads_as_a_counter_that_ticks() {
             .wrapping_add(1_442_695_040_888_963_407);
         (state >> 33) % below
     };
-    let mut t = Timer::new(ONE_SHOT | MASKED);
+    let mut t = Timer::new(ONE_SHOT);
+    let mut masked = false;
     let mut ticks = Ticks {
         initial: 0,
         divide: 1,
@@ -294,7 +387,11 @@ fn a_masked_count_reads_as_a_counter_that_ticks() {
         wait: 1,
     };
     for now in 1..200_000_u64 {
-        ticks.tick();
+        let ended = ticks.tick();
+        // Nobody has to look at a masked count, however many of its ends pass.
+        if !masked {
+            assert_eq!(t.expire(now, 0), ended, "at {now}");
+        }
         match random(40) {
             0 => {
                 let value = random(12) as u32;
@@ -311,9 +408,9 @@ fn a_masked_count_reads_as_a_counter_that_ticks() {
                 (ticks.divide, ticks.wait) = (1 << power, 1 << power);
             }
             2 => {
-                ticks.periodic = random(2) == 1;
+                (ticks.periodic, masked) = (random(2) == 1, random(2) == 1);
                 let mode = if ticks.periodic { PERIODIC } else { ONE_SHOT };
-                t.entry(mode | MASKED, now);
+                t.entry(mode | if masked { MASKED } else { 0 }, now);
             }
             // The rest of the time, nobody touches the timer, and most ticks go by unread.
             3..=9 => assert_eq!(t.current(now), ticks.current, "at {now}"),
