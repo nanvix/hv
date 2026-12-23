@@ -440,9 +440,7 @@ for i in "${!children[@]}"; do
     # (docs/linux-images.md, `hv_minimal.hold`), and only its clockevent wakes it. The lines' times
     # are the root's, which don't depend on the child's own clock: one that runs fast shortens the
     # sleep, and a late timer stretches it. Each line reaches the journal after a delay of its own,
-    # though, so a sleep may look up to a second too short, and up to 5 s too long. Under KVM, that's
-    # `timeout_scale` times as much, since each line takes many slow exits: on the KVM lane, one sleep
-    # looked 3.1 s too long.
+    # though, so a sleep may look up to a second too short, and up to 5 s too long.
     if [[ -n $hold ]]; then
         from=$(seen_at "$name" "hv-minimal: hold: sleeping ") ||
             fail "can't tell when $name began to sleep: $(last "$name")"
@@ -450,7 +448,7 @@ for i in "${!children[@]}"; do
             fail "can't tell when $name woke: $(last "$name")"
         ((to - from >= (hold - 1) * 1000000)) ||
             fail "$name slept $hold s in only $(secs $((to - from))) s of the root's time"
-        ((to - from <= (hold + 5 * timeout_scale) * 1000000)) ||
+        ((to - from <= (hold + 5) * 1000000)) ||
             fail "$name slept $hold s in as long as $(secs $((to - from))) s of the root's time"
         say "$name slept $hold s in $(secs $((to - from))) s of the root's time"
     fi

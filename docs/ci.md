@@ -456,12 +456,15 @@ were up in 51 to 72 s on three Intel jobs of trial run 47657544003. On 17 Intel 
 2026-12-10 to 2026-12-16, `child-linux` passed in 50 to 100 s, `child-linux-smp` in 61 to 171 s, and
 `child-linux-concurrent` in 61 to 103 s. `child-linux-hv1`, whose child takes its TSC's rate from the HV#1 interface
 instead, waits 4 times as long (`timeouts-kvm.sh`) and 1500 s: on 6 of those jobs it passed in 143 to 943 s, or
-wasn't up after the driver's 1200 s. In stage A, on the 6975P-C runners, that child often isn't up in time, whether hv
-or OpenVMM's emulator answers its VP index and reference time (runs 49518040771 and 49526445484): each tick of its
-synthetic timers, which the root's OpenVMM emulates, costs it several exits to the root, which are slowest there, and
-leaves its CPUs little time for anything else. In stage B, its timers are still OpenVMM's, but it has been in time there
-in each of its four runs so far, after 83 to 329 s (runs 51248048143 and 51261001543). The list runs it in stage B,
-non-blocking (below). `child-azurelinux` stays out
+wasn't up after the driver's 1200 s. On the 6975P-C runners, it wasn't up in time, whether hv or OpenVMM's emulator
+answered its VP index and reference time (runs 49518040771 and 49526445484): each tick of its synthetic timers, which
+the root's OpenVMM emulates in either stage, costs it several exits to the root, which are slowest there, and leaves
+its CPUs little time for anything else. Times from before #2850 don't compare with later ones, though: the child's init
+read three MSRs 2,000 times each then, and reads them 100 times now. Those reads took 146 to 419 s of the 338 to 562 s
+that its one-VP twin in stage B needed on three 6975P-C runners (lane run 50711824985). Since #2850, the child has been
+up in time there in all five of its runs: after 83 to 329 s in stage B, in four, and after 337 s in stage A, in one
+(runs 51248048143 and 51261001543). It stays non-blocking while those exits are open (#2374).
+`child-azurelinux` stays out
 of the list, and a dispatch can still name it: its UEFI firmware is still in DXE when OpenVMM's watchdog fires, after
 121 s, with or without a 50 ms floor on its synthetic timer's tick (runs 47619492533 and 47657544003). It still fails
 with fast path 5 (#2457), where hv answers the firmware's MTRR reads, each of which still costs an exit that hv
@@ -488,11 +491,12 @@ scenarios have taken over those children and their checks. What the lane showed 
   and on all six Intel jobs of lane run 51079383846 (#2688).
 - **The minimal children on two VPs,** without the HV#1 interface and with it, now `child-linux-smp`'s,
   `child-linux-hv1`'s, and those of their SVM twins: they passed on all six jobs of lane run 51248048143. The one with
-  the interface was up after 87 and 172 s on two of the slow Xeon 6975P-C runners, where stage A's often isn't up in
-  time (above). Under SVM, both were up after 10 to 18 s.
+  the interface was up after 87 and 172 s on two Xeon 6975P-C runners. Under SVM, both were up after 10 to 18 s.
 - **The Azure Linux child under SVM,** now `svm-child-azurelinux`'s, which has a second VP since:
-  - With hv's release build, it passed on all ten AMD jobs of lane runs 50852309442 and 50858405240, three EPYC 7763
-    ones among them, with the firmware's ReadyToBoot at 47 to 112 s on OpenVMM's clock.
+  - With hv's release build, its firmware overflowed its DXE stack on an EPYC 7763 in its first run, at 7.6 s on
+    OpenVMM's clock, with SynicTimerDxe on the stack (lane run 50718447254). It hasn't since: the child passed on all
+    ten AMD jobs of lane runs 50852309442 and 50858405240, three EPYC 7763 ones among them, with the firmware's
+    ReadyToBoot at 47 to 112 s.
   - With hv's dev build, which the list runs, its firmware overflowed its DXE stack on an EPYC 7763 in lane run
     50838690633, as stage A's did. Since then, only stage A's has, on all three EPYC 7763 runners of lane runs
     51062911604 and 51261001543. Stage B's passed there.

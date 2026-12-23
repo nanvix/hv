@@ -74,8 +74,8 @@ env:
   # child-linux, child-linux-smp, child-linux-hv1, child-linux-concurrent, children-4x, and
   # children-smt-on boot minimal Linux children, and wait longer under KVM (kvm-timeout-secs).
   # child-linux-smp stays non-blocking while its child's slowdown and RCU stall on one runner model
-  # are open (#2715), and child-linux-hv1 since that model's slow exits often kept its child from
-  # coming up in stage A (docs/ci.md).
+  # are open (#2715), and child-linux-hv1 while that model's slow exits are, which used to keep its
+  # child from coming up in time (#2374; docs/ci.md).
   # The children run in stage B, OpenVMM's default, where hv keeps their local APICs (vlapic-hv), but
   # for child-linux-smp-stagea's, and one of child-linux-concurrent's, which ask for stage A,
   # OpenVMM's local APICs (#2052).
@@ -99,8 +99,8 @@ env:
   # SMT opt-in (#2399), and svm-smt-split, in which hvdrv runs no partition since Linux doesn't pair
   # a core's threads, with that check (#2735).
   # svm-child-linux, svm-child-linux-smp and svm-child-linux-hv1 run the minimal children under SVM, in
-  # stage B, as all of these do but the -stagea scenarios, whose children ask for stage A (#2052). All
-  # six are non-blocking too.
+  # stage B, as the list's other Linux children do, but for the -stagea scenarios', which ask for stage
+  # A (#2052). All six are non-blocking too.
   SVM_IMAGES: ${{ inputs.svm-images || 'svm-root-azurelinux svm-child-azurelinux svm-child-linux svm-child-linux-smp svm-child-linux-hv1 svm-child-linux-smp-stagea svm-child-linux-hv1-stagea svm-child-azurelinux-stagea svm-children-smt-on svm-smt-split svm-child-events' }}
 
 jobs:

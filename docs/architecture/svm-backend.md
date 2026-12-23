@@ -266,8 +266,9 @@ through QEMU's debug-exit port with success and the log lines that its layer's o
      since 2026-12-21 (#2706), and `svm-child-azurelinux` in their image list, non-blocking because its firmware's
      DXE stack overflowed with hv's dev build on one runner model in the manual trial run before it joined (#2553).
      Its VMX twin, `child-azurelinux`, stays off the Intel jobs' list, since its firmware fails in DXE there
-     ([CI](../ci.md#the-kvm-lane)). The others haven't run there yet, though their Linux root gets its timer there
-     since #2144.
+     ([CI](../ci.md#the-kvm-lane)). `svm-child-linux`, `svm-child-linux-smp`, and `svm-child-linux-hv1` are in the
+     AMD jobs' image list too, non-blocking as scenarios new to the lane are (#2912). `svm-child-payload` hasn't run
+     there yet, though its Linux root gets its timer there since #2144.
 - **TLB behavior:** TCG flushes its TLB at every VMRUN, so CI can't catch a missing flush: a remap's deferred flush
   shows only where translations stay cached across VMRUNs, and under TCG the NPT stage checks the mapping alone. The
   WHPX run on the AMD development host checks the flush first; a bare-metal AMD run follows
