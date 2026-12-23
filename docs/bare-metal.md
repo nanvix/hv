@@ -776,7 +776,7 @@ The checks, in hv's order:
 | `locks-closed` | Firmware closed every lock that the table lists for that host bridge, both the configuration-space bits and the MSRs, read on the bootstrap processor. An MSR whose RDMSR faults counts as open |
 | `locks-smrr-tseg` | The bootstrap processor's SMRR is valid and covers TSEG (TSEGMB up to BGSM) |
 | `acpi-tables` | hv's boot lookup: the RSDP, the root table (the XSDT, else the RSDT), and each table that it lists, up to the last of the MADT, FADT, HPET, DMAR, IVRS, and MCFG (all of them, if one is missing), lie whole in the ACPI regions and sum to zero; the firmware lists a MADT; and the MADT, FADT, and HPET parse |
-| `survey-smt` | CPUID leaf 0BH gives the SMT level, with bits enough for the threads that it counts in a core, and leaves 1FH and 80000026H give the same or are empty. Otherwise, only the bootstrap processor runs a root vCPU |
+| `survey-smt` | CPUID leaf 0BH gives the SMT level, with bits enough for the threads that it counts in a core, and leaves 1FH and 80000026H give the same or are empty. Otherwise, only the bootstrap processor runs a root vCPU, and hv's line says whether no leaf gives the level or CPUID contradicts itself on it |
 | `survey-cpus` | The MADT's enabled processors, each ID counted once, are at most as many as hv runs on. Past that, hv leaves the others out |
 | `survey-tsc` | CPUID, the FADT's PM timer, or the HPET gives the TSC's frequency |
 | `acpi-sleep` | hv can police every sleep control that the FADT names: it names no sleep control register; and, unless it sets HW_REDUCED_ACPI, its PM1 control blocks are I/O ports below 64 KiB, at bit offset 0, and at least 2 bytes long, and its SMI command port is below 64 KiB. Whether `\_S5_` is usable is no refusal, and goes in `detail` |
@@ -805,6 +805,12 @@ warns about the locks' checks and an AMD IOMMU's capability block that doesn't l
 depend on hv.toml and on what its boot pool has left, rather than on the machine, and have no id: the deposit pool's
 and the partition table's refusals, and the boot pool's running out for VT-d, hv's page tables, the CPUs' stacks, or
 the APs' trampoline.
+
+The probe predicts which CPUs run root vCPUs with SMT off, as on every stick that xtask builds: it reads no `hv.toml`,
+and none there sets `smt`. `survey-cpus`' count of root vCPUs, in its `detail`, and `acpi-root-view` go by that. An
+edit or an update can put an `hv.toml` that sets `smt` on a stick. Where CPUID gives the SMT level, hv then runs a root
+vCPU on every CPU that it lists, so the count isn't hv's, and hv may refuse the root's view over a sibling's x2APIC ID
+where the probe predicts a pass.
 
 The report compares the checks with hv's log in order, up to the first refusal that stopped hv, since hv runs no
 check after it. It compares each boot of hv with the last probe before it, and with none if that probe's

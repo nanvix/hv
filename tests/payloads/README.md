@@ -89,7 +89,11 @@ TSC, and that the timer's vector arrives once it passed, and not before; that Ge
 VP 1 then takes; and that AssertInterrupt and AssertVirtualInterrupt reach a halted VP. Last, an
 AP that listens runs VP 1 while it counts: VP 0's fixed IPI, AssertInterrupt,
 AssertVirtualInterrupt, and a TSC offset that SetVpRegisters sets must each end that run, as hv's
-kicks do, within 10 s, which only a failed check waits out.
+kicks do, within 10 s, which only a failed check waits out. Then VP 0 restarts VP 1 there, as a guest
+restarts a CPU that isn't parked: it sends an INIT while VP 1 counts, another once VP 1 halted, and
+two in a row while it counts. An INIT that finds VP 1 counting must end that run. Each time, VP 1's
+next dispatch leaves INIT's values in its registers and its `APIC` state, and returns HALTED, and
+VP 0's SIPI then starts VP 1 on the AP, at the page that it names.
 The `dma` case runs only on a machine with QEMU's `edu` device, as in `root-dma-isolation`. It copies
 a page of the root's to another by the device's DMA, then deposits the second page and aims a DMA
 read and a DMA write at it: VT-d blocks both, and the case finds hv's report of each fault in hv's

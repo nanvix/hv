@@ -700,7 +700,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// VMM set, if any. Its MSR policy is the one that the VMM set in the VP directory, or the
     /// default, and its hypercall page is the one that the VP directory keeps for it. Its hypercall
     /// policy is the remote TLB flush's calls or none (`Child::flush`), and no remote flush marks or
-    /// waits yet (#2789). Its VPs are the VP directory's, as the lock holder sees them. Its
+    /// waits yet (#2820). Its VPs are the VP directory's, as the lock holder sees them. Its
     /// stage is the one that CreatePartition gave it.
     pub open(super) spec fn child_view(&self, p: PartitionId) -> Partition {
         let c = self.child(p);

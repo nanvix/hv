@@ -25,11 +25,14 @@
 //! - AssertInterrupt's fixed interrupt reaches a halted VP, and AssertVirtualInterrupt (0303h)
 //!   names that VP in its wake set; the VP's next dispatch delivers each;
 //! - hv ends the run of a VP that runs on another CPU for its events, the fixed IPI's,
-//!   AssertInterrupt's, 0303h's, and a new TSC offset's (`kicks`).
+//!   AssertInterrupt's, 0303h's, and a new TSC offset's (`kicks`);
+//! - a VP that runs on another CPU, or halted there, takes another VP's INIT at its next dispatch,
+//!   and the SIPI then starts it there (`init`).
 //!
 //! It skips while hv's discovery leaf 4000_0002h doesn't report stage B.
 
 mod guest;
+mod init;
 mod kicks;
 
 use core::mem::offset_of;
@@ -37,7 +40,6 @@ use core::mem::offset_of;
 use hv_abi::discovery::{Features, LEAF_FEATURES, LEAF_TSC_FREQUENCY};
 use hv_abi::hypercall::{CallCode, Control, PAGE_SIZE, Status};
 use hv_abi::memory::Access;
-use hv_abi::message::IoPortIntercept;
 use hv_abi::partition::{CreatePartitionInput, Property};
 use hv_abi::policy::LEAF_1_APIC;
 use hv_abi::register::RegisterName;
@@ -56,10 +58,10 @@ use crate::{time, x86};
 /// its VPs' control blocks, XSAVE areas, CPUID tables, and vLAPICs.
 static POOL: Frames<32> = Frames::new();
 /// The root pages that the case shares with hv and the child: its low page, which holds VP 1's
-/// IVT and stack, its page tables, which map its first 2 MiB to themselves, its code page, and its
-/// data page, each at the guest page of its index, then a page for the `APIC` state, which the
-/// child doesn't map.
-static SHARED: Pages<7> = Pages::new();
+/// IVT and stack, its page tables, which map its first 2 MiB to themselves, its code page, its data
+/// page, and a second copy of its code page, for the SIPIs that start VP 1 elsewhere (`init`), each
+/// at the guest page of its index, then a page for the `APIC` state, which the child doesn't map.
+static SHARED: Pages<8> = Pages::new();
 /// The run pages of VP 0 and VP 1.
 static RUN: [RunPage; 2] = [RunPage::new(), RunPage::new()];
 
@@ -70,8 +72,9 @@ const PDPT: usize = 2;
 const PD: usize = 3;
 const CODE: usize = guest::CODE_PAGE as usize;
 const DATA: usize = guest::DATA_PAGE as usize;
-const STATE: usize = 6;
-const MAPPED: usize = 6;
+const CODE_COPY: usize = 6;
+const STATE: usize = 7;
+const MAPPED: usize = 7;
 /// The page tables' entries: present and writable, and a 2 MiB page's, with PS too.
 const TABLE: u64 = 0x3;
 const LARGE: u64 = 0x83;
@@ -144,6 +147,7 @@ pub fn run(h: &mut Harness) {
         apic_state(h, child);
         asserts(h, child);
         kicks::run(h, child);
+        init::run(h, child);
     }
     match child {
         Some(child) => teardown(h, child),
@@ -222,8 +226,8 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool) {
     (Some(child), built)
 }
 
-/// Writes the child's pages: the page tables, the code, and VP 1's IVT entries for its handlers.
-/// Returns whether the code fits its page.
+/// Writes the child's pages: the page tables, the code, twice, and VP 1's IVT entries for its
+/// handlers. Returns whether the code fits its page.
 fn write_pages() -> bool {
     SHARED.write(PML4, (0, ((PDPT as u64) << 12 | TABLE).to_le_bytes()));
     SHARED.write(PDPT, (0, ((PD as u64) << 12 | TABLE).to_le_bytes()));
@@ -234,6 +238,7 @@ fn write_pages() -> bool {
     }
     for (k, &byte) in code.iter().enumerate() {
         SHARED.write(CODE, (k, [byte]));
+        SHARED.write(CODE_COPY, (k, [byte]));
     }
     // A real-mode IVT entry: the handler's offset, then its segment, the code page's.
     let segment = (CODE << 8) as u16;
@@ -301,18 +306,9 @@ fn init_sipi(h: &mut Harness, child: u64) {
         "the sender's SIPI to it ends the sender's dispatch the same way",
         woke(child),
     );
-    let outcome = dispatch(child, 1);
-    let io = RUN[1].io();
-    let at = |io: &IoPortIntercept| {
-        let cs = io.header.cs;
-        (cs.selector, cs.base, io.header.rip, io.rax & 0xffff)
-    };
-    let code = (CODE << 8) as u64;
     h.check(
         "the SIPI starts the receiver at its next dispatch, in real mode at the SIPI's page",
-        outcome == Ok(DispatchOutcome::EXIT)
-            && io.as_ref().map(at) == Some((code as u16, code << 4, 2, code))
-            && RUN[1].complete(PORT, 2).is_some(),
+        started(dispatch(child, 1), CODE),
     );
 }
 
@@ -500,14 +496,27 @@ fn teardown(h: &mut Harness, child: u64) {
     withdraw(h, &POOL);
 }
 
-/// Has VP 1, active, run from `entry`, an offset in its code segment, the code page, at its next
-/// dispatch: SetVpRegisters' status.
+/// Has VP 1, active, run from `entry`, an offset in its code segment, a copy of its code, at its
+/// next dispatch: SetVpRegisters' status.
 fn resume(child: u64, entry: usize) -> Status {
     let registers = [
         (RegisterName::INTERNAL_ACTIVITY_STATE, 0, 0),
         (RegisterName::RIP, entry as u64, 0),
     ];
     set_vp_registers(child, 1, &registers)
+}
+
+/// Whether VP 1's dispatch, which ended with `outcome`, started it in real mode at guest page
+/// `page`, a copy of its code: its first exit, which this completes, writes the CS that it has there.
+fn started(outcome: Result<DispatchOutcome, Status>, page: usize) -> bool {
+    let segment = (page << 8) as u64;
+    let at = RUN[1].io().map(|io| {
+        let cs = io.header.cs;
+        (cs.selector, cs.base, io.header.rip, io.rax & 0xffff)
+    });
+    outcome == Ok(DispatchOutcome::EXIT)
+        && at == Some((segment as u16, segment << 4, 2, segment))
+        && RUN[1].complete(PORT, 2).is_some()
 }
 
 /// Whether VP 0's next dispatch, which sends VP 1 an IPI, ends INTERRUPTED with VP 1 alone in its

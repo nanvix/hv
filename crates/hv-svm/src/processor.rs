@@ -681,18 +681,13 @@ impl<H: Port + Reentry> Processor for Runner<H> {
 
     /// Runs the guest through as many VMRUNs as it takes (`enter::Runner::run`). The processor may
     /// cache translations under the block's nested root and VP tag from the first of them on. The
-    /// block keeps hv-spec's report of the exit in VMX's form (`ExitInfo::report`): the delivery
-    /// that the exit cut short, which EXITINTINFO gives (`block::events::interrupted`), and the
-    /// exit's instruction length.
+    /// block keeps hv-spec's report of the exit in VMX's form: for an exit that the run routed,
+    /// the IDT-vectoring information that EXITINTINFO gives (`block::events::spec::exit_vectoring`),
+    /// and the exit's instruction length, and for any other, the run's own (`ExitInfo::report`).
     fn enter(&mut self, block: &mut Block) -> (info: ExitInfo) {
         self.tags = Ghost(self.tags@.insert(block.guest().nested_root));
         self.vp_tags = Ghost(self.vp_tags@.insert(block.guest().vp_tag));
-        let info = self.run(block);
-        proof {
-            hv_virt::exit::proofs::lemma_report(info);
-        }
-        block.set_exit_report(Ghost(info.report()));
-        info
+        self.run(block)
     }
 
     fn flush(&mut self, f: Flush) {
