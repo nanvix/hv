@@ -86,12 +86,14 @@ flowchart LR
   mode, as hv runs its units, a unit blocks every request that carries a PASID TLP prefix, whatever its address
   (VT-d Table 30's RTA.2), and `hv-hwspec`'s `vtd` model says so ([boot](architecture/boot.md#vt-d-first)).
 - The microcode is current. hv loads none, and drops the root's loads, so every fix that only microcode brings has to
-  come from the firmware. hv doesn't check for all of them: not for Intel's against Gather Data Sampling
-  (CVE-2022-40982), for example. It checks for those that its own speculation mitigations need, such as IBPB and a VERW
-  that clears the CPU's buffers, and refuses to start on a CPU that's known to lack one (owner decision, 2026-12-22),
-  unless `hv.toml` sets `unsafe_missing_microcode`, which is for test setups whose outer hypervisor hides the fixes. It
-  starts, and only warns, where the CPU doesn't say, as for TSA on AMD's family 19h and for RFDS on some of Intel's
-  CPUs, and below v0's floor for AMD's CPUs, where it runs the root but no children
+  come from the firmware. hv can't check for all of them: not for Intel's against Branch Privilege Injection
+  (CVE-2024-45332), which weakens enhanced IBRS and IBPB on every Intel line that hv starts on, since Intel documents
+  no bit that reports it (#2881). It checks for those that its own speculation mitigations need, such as IBPB and a VERW
+  that clears the CPU's buffers, and for Intel's against Gather Data Sampling (CVE-2022-40982). It refuses to start on a
+  CPU that's known to lack one (owner decision, 2026-12-22), unless `hv.toml` sets `unsafe_missing_microcode`, which is
+  for test setups whose outer hypervisor hides the fixes. It starts, and only warns, where the CPU doesn't say, as for
+  TSA on AMD's family 19h and for RFDS on some of Intel's CPUs, and below v0's floor for AMD's CPUs, where it runs the
+  root but no children
   ([speculation mitigations](architecture/partitions-and-world-switch.md#speculation-mitigations)).
 - On the host bridges that hv accepts, the locks that it checks at boot cover every chipset and firmware register
   that could remap memory or move the IOMMU's registers, as the host bridge's datasheet says: its lock bits, and

@@ -111,9 +111,10 @@ struct Record {
     /// On a hybrid part, the core type, CPUID.1AH:EAX[31:24]: 0x20 for an E-core (Intel Atom),
     /// 0x40 for a P-core (Intel Core).
     core_type: Option<String>,
-    /// CPUID.(EAX=7,ECX=0):EDX, CPUID.(EAX=7,ECX=2):EDX, CPUID.80000008H:EBX, and CPUID.80000021H's
-    /// EAX and ECX, which hv's choice of mitigations reads, and its check that the CPU lacks no fix
-    /// that it needs. A leaf or subleaf that the CPU doesn't have reads as 0.
+    /// CPUID.1:ECX, CPUID.(EAX=7,ECX=0):EDX, CPUID.(EAX=7,ECX=2):EDX, CPUID.80000008H:EBX, and
+    /// CPUID.80000021H's EAX and ECX, which hv's choice of mitigations reads, and its check that the
+    /// CPU lacks no fix that it needs. A leaf or subleaf that the CPU doesn't have reads as 0.
+    leaf1_ecx: String,
     leaf7_edx: String,
     leaf7_2_edx: String,
     leaf8000_0008_ebx: String,
@@ -284,6 +285,7 @@ fn record(n: u32, leaves: &Leaves, microcode: Option<String>) -> Record {
         microcode,
         x2apic_id,
         core_type: hybrid.then(|| hex(register(leaves, 0x1a, 0, EAX) >> 24)),
+        leaf1_ecx: hex(register(leaves, 1, 0, ECX)),
         leaf7_edx: hex(register(leaves, 7, 0, EDX)),
         leaf7_2_edx: hex(register(leaves, 7, 2, EDX)),
         leaf8000_0008_ebx: hex(register(leaves, EXTENDED + 8, 0, EBX)),
