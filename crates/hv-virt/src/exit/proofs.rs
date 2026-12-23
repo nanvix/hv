@@ -19,9 +19,8 @@ verus! {
 
 /// hv's routing agrees with hv-spec's exits (`agrees`), whatever the hardware reported about the
 /// exit (`info`), given the facts that the refinement provides: the policy and the vLAPIC
-/// decide `covered` (`model::covers`); a child's nested fault is an access its space doesn't allow
-/// (hv gives the VMM a `reserved` one even where the space allows it, since the processor refuses
-/// the address, a step that hv-spec's `Exit::Mmio` doesn't have yet, #2901);
+/// decide `covered` (`model::covers`); a child's nested fault is an access its space doesn't allow,
+/// or one at an address that the processor refuses (`reserved`);
 /// hv refuses a child's VMCALL itself (`refused`) exactly when it keeps the partition's hypercall
 /// page and the TLFS refuses the call (`model::refused`); a child's VMCALL isn't in its
 /// partition's hypercall policy while hv keeps the page (one that it lists is hv's to serve,
@@ -54,10 +53,10 @@ pub proof fn lemma_route(
             s.partitions[s.running(cpu).partition],
             msr as nat,
         ),
-        e matches Exit::NestedFault { gpa, access, .. } ==> s.running(cpu).partition == ROOT || !(
-        s.aspace(s.running(cpu).partition).contains_key((gpa / 4096) as nat) && perms(
-            access,
-        ).within(s.aspace(s.running(cpu).partition)[(gpa / 4096) as nat].perms)),
+        e matches Exit::NestedFault { gpa, access, reserved, .. } ==> s.running(cpu).partition
+            == ROOT || reserved || !(s.aspace(s.running(cpu).partition).contains_key(
+            (gpa / 4096) as nat,
+        ) && perms(access).within(s.aspace(s.running(cpu).partition)[(gpa / 4096) as nat].perms)),
         e is Hypercall && s.running(cpu).partition != ROOT ==> {
             let part = s.partitions[s.running(cpu).partition];
             let regs = s.vp(s.running(cpu)).regs;

@@ -116,9 +116,12 @@ fn the_latches_read_and_write_as_their_register() {
     ] {
         let mut l = latched(1);
         assert_eq!(l.values().get(LATCHED), 0x9a03);
-        // The write replaces both, and a later one of the activity would clear them.
-        assert!(l.set_registers(&[(ACTIVITY, 2), (LATCHED, value)], 39));
+        // The write replaces both, alone or after one of the activity, and a later one of the
+        // activity clears them.
+        assert!(l.set_registers(&[(LATCHED, value)], 39));
         assert_eq!((l.init, l.sipi), (init, sipi));
+        assert_eq!(l.values().get(LATCHED), value as u64);
+        assert!(l.set_registers(&[(ACTIVITY, 2), (LATCHED, value)], 39));
         assert_eq!(l.values().get(LATCHED), value as u64);
         assert!(l.set_registers(&[(LATCHED, value), (ACTIVITY, 1)], 39));
         assert_eq!(l.values().get(LATCHED), 0);
