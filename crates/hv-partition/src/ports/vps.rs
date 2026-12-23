@@ -38,6 +38,8 @@ use hv_spec::abi::decode::vp::{known_register, xsave_regs, xsave_size};
 #[cfg(verus_only)]
 use hv_spec::abi::encode::xsave_state;
 #[cfg(verus_only)]
+use hv_spec::abi::held;
+#[cfg(verus_only)]
 use hv_spec::abi::pages;
 #[cfg(verus_only)]
 use hv_spec::exit::is_sipi;
@@ -61,7 +63,7 @@ use vstd::prelude::*;
 
 #[cfg(verus_only)]
 use super::spec::{
-    apic_fold, apic_held, apic_read, apic_written, marked, page_reads, set_regs, stage_b,
+    apic_fold, apic_held, apic_read, apic_written, held_regs, marked, page_reads, set_regs, stage_b,
 };
 #[cfg(verus_only)]
 use super::spec::{
@@ -1358,6 +1360,57 @@ pub trait Vps: Sized {
                         },
                         ..vp
                     },
+                )
+            }),
+            forall|q: nat| q != p ==> #[trigger] final(self).vps(q) == old(self).vps(q),
+            forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
+            forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
+            forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).hypercall_page(q) == old(self).hypercall_page(q),
+            forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
+            final(self).held() == old(self).held(),
+            forall|q: nat, j: nat| #[trigger]
+                final(self).parked_shut(q, j) == old(self).parked_shut(q, j),
+    ;
+
+    /// The held events' registers of stage A VP `i` of child `p`, which is still, as for `get`
+    /// (hv-spec's `abi::held`): the VP's pending events with vectors 0 to 127, and those with
+    /// vectors 128 to 255.
+    fn held_events(&self, p: u16, i: u32) -> (r: (u128, u128))
+        requires
+            self.wf(),
+            self.vps(p as nat).contains_key(i as nat),
+            self.phase(p as nat) == Some(Phase::Setup) || self.held() == Some(
+                VpRef { partition: p as nat, index: i as nat },
+            ),
+            !stage_b(self.vps(p as nat)[i as nat]),
+        ensures
+            r.0 == held::bits(self.vps(p as nat)[i as nat].events, 0, 128),
+            r.1 == held::bits(self.vps(p as nat)[i as nat].events, 128, 128),
+    ;
+
+    /// Writes the held events' registers of stage A VP `i` of child `p`, which is still: each of
+    /// `low` and `high`, if it has a value, replaces the VP's pending events with its vectors
+    /// (hv-spec's `abi::held::write`).
+    fn set_held_events(&mut self, p: u16, i: u32, low: Option<u128>, high: Option<u128>)
+        requires
+            old(self).wf(),
+            old(self).vps(p as nat).contains_key(i as nat),
+            old(self).phase(p as nat) == Some(Phase::Setup) || old(self).held() == Some(
+                VpRef { partition: p as nat, index: i as nat },
+            ),
+            !stage_b(old(self).vps(p as nat)[i as nat]),
+            forall|n: nat| #[trigger]
+                held_regs(low, high).contains_key(n) ==> held::valid(n, held_regs(low, high)[n]),
+        ensures
+            final(self).cpus() == old(self).cpus(),
+            final(self).enterable() == old(self).enterable(),
+            final(self).wf(),
+            ({
+                let vp = old(self).vps(p as nat)[i as nat];
+                final(self).vps(p as nat) == old(self).vps(p as nat).insert(
+                    i as nat,
+                    Vp { events: held::write(vp.events, held_regs(low, high)), ..vp },
                 )
             }),
             forall|q: nat| q != p ==> #[trigger] final(self).vps(q) == old(self).vps(q),

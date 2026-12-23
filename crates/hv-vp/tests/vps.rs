@@ -856,6 +856,50 @@ fn a_setup_nmi_follows_the_addressed_vps_side_through_finalize() {
     on_side(directory, 1, |l| assert!(l.nmi));
 }
 
+/// The held events' registers that stand for `vectors`.
+fn held(vectors: &[u32]) -> (u128, u128) {
+    vectors.iter().fold((0, 0), |(low, high), &v| match v {
+        0..128 => (low | 1 << v, high),
+        _ => (low, high | 1 << (v - 128)),
+    })
+}
+
+#[test]
+fn a_stage_a_vps_held_events_read_and_write_in_its_slot() {
+    let (mut port, directory, mut frames) = port(1..=8);
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, false), Ok(()));
+    let slot = directory.slot(P.into(), 0);
+    assert_eq!(port.held_events(P, 0), (0, 0));
+    // The first and last bits that each of the slot's words has for an interrupt, and the NMI's.
+    let vectors = [2, 16, 63, 64, 127, 128, 191, 192, 255];
+    for n in 0..vectors.len() {
+        port.assert(P, 0, vectors[n], ME);
+        assert_eq!(port.held_events(P, 0), held(&vectors[..=n]));
+    }
+    port.finalize(P);
+    // What a dispatch takes is gone at the port's next hold.
+    let run = slot.run(slot.hold(CPU).unwrap(), CPU);
+    slot.take(Injection::Nmi, Tracked::assume_new());
+    slot.take(Injection::Interrupt { vector: 255 }, Tracked::assume_new());
+    slot.park(run);
+    assert!(port.hold(P, 0, ME).is_ok());
+    let (low, high) = held(&vectors[1..8]);
+    assert_eq!(port.held_events(P, 0), (low, high));
+    // Each register replaces its own events alone.
+    port.set_held_events(P, 0, Some(1 << 2 | 1 << 0x41), None);
+    assert_eq!(port.held_events(P, 0), (1 << 2 | 1 << 0x41, high));
+    port.set_held_events(P, 0, None, Some(1 << 1));
+    assert_eq!(port.held_events(P, 0), (1 << 2 | 1 << 0x41, 1 << 1));
+    assert!(slot.events().nmi);
+    assert_eq!(slot.events().interrupt, Some(129));
+    port.set_held_events(P, 0, Some(1 << 0x41), Some(0));
+    assert!(!slot.events().nmi);
+    assert_eq!(slot.events().interrupt, Some(0x41));
+    port.set_held_events(P, 0, Some(0), Some(0));
+    assert_eq!(slot.events().interrupt, None);
+    port.release();
+}
+
 #[test]
 fn finalized_addressed_interrupts_use_the_side_and_kick_only_an_accepted_remote_runner() {
     let (mut port, directory, mut frames) = port(1..=4);

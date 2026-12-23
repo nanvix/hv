@@ -19,6 +19,7 @@ use hv_abi_verus::policy::{
     XSAVE_COMPONENTS, hypercall_msr, reference_tsc_msr,
 };
 use hv_abi_verus::register::RegisterName;
+use hv_abi_verus::register::held_events::RESERVED;
 use hv_abi_verus::register::register_name as name;
 use hv_abi_verus::tlfs;
 use hv_hypercall::page::Page;
@@ -799,6 +800,28 @@ impl Vps for Directory {
             regs.remove(&PENDING_INTERRUPTION_ORIGIN);
         }
         regs.insert(name, value);
+    }
+
+    fn held_events(&self, p: u16, i: u32) -> (u128, u128) {
+        assert!(self.exists(p, i) && !self.regs.get(&(p, i)).is_some_and(stage_b));
+        assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
+        let events = self.events.get(&(p, i)).into_iter().flatten();
+        events.fold((0, 0), |(low, high), &v| match v {
+            0..128 => (low | 1 << v, high),
+            _ => (low, high | 1 << (v - 128)),
+        })
+    }
+
+    fn set_held_events(&mut self, p: u16, i: u32, low: Option<u128>, high: Option<u128>) {
+        assert!(self.exists(p, i) && !self.regs.get(&(p, i)).is_some_and(stage_b));
+        assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
+        assert!(low.is_none_or(|v| v & RESERVED == 0), "a reserved bit");
+        let events = self.events.entry((p, i)).or_default();
+        for (first, value) in [(0, low), (128, high)] {
+            let Some(value) = value else { continue };
+            events.retain(|v| !(first..first + 128).contains(v));
+            events.extend((0..128).filter(|b| value >> b & 1 != 0).map(|b| first + b));
+        }
     }
 
     fn activate(&mut self, p: u16, i: u32) {
