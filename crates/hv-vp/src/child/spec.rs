@@ -17,6 +17,7 @@ use hv_hwspec::cr::{cr0_after_mov, efer_after_mov_to_cr0, mov_to_cr0_faults};
 use hv_hwspec::insn::Mode;
 use hv_hwspec::insn::mov::{Mov, encodes};
 use hv_shootdown::partition::Kick;
+use hv_spec::abi::child;
 use hv_spec::exit::{ApicAccess, mov_size};
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps;
@@ -25,7 +26,9 @@ use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{CHILD_CR0, Fixed, Owned, Reg, Segment};
 use hv_vlapic::registers::Effect;
 
-use super::call::spec::{result_value, with_result};
+use super::call::CallRegs;
+use super::call::flush::Call;
+use super::call::spec::{model, models, result_value, returns, with_result};
 use super::{ApicBus, Handled};
 use crate::apic::access::spec::{page_gpa, spec_page_index};
 use crate::apic::access::{Access, Outcome};
@@ -328,6 +331,19 @@ pub open spec fn call_answered<B: ControlBlock>(
     &&& reps <= 0xfff
     &&& mid.guest() == with_result(before.guest(), result_value(st, reps))
     &&& after.guest() == completed(mid.guest(), len)
+}
+
+/// A child's call that registers `r` pass returned from block `before` to `after`, its VMCALL `len`
+/// bytes (`fast::flush_call`): call `c`, hv-spec's `child_call` of the call's registers for some
+/// input (`call::spec::models`), returned its status and reps through block `mid`
+/// (`call_answered`).
+pub open spec fn call_returned<B: ControlBlock>(r: CallRegs, before: B, after: B, len: u8) -> bool {
+    exists|c: Call, input: Option<Seq<u8>>, mid: B|
+        #![trigger models(c, child::call(model(r), input)), call_answered(before, mid, after, returns(c).0, returns(c).1, len)]
+        {
+            &&& models(c, child::call(model(r), input))
+            &&& call_answered(before, mid, after, returns(c).0, returns(c).1, len)
+        }
 }
 
 /// MSR `msr` is a synthetic MSR that hv answers in the run (`child::synthetic`): one that places a
