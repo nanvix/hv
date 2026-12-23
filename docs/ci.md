@@ -11,7 +11,7 @@ checks run on a development machine.
 |---|---|---|
 | `ci.yml` | Every pull request, whatever its base branch, and every push to `main`; on demand | `checks` (trust-report, lint, build, test, boot-smoke, exception-pf, vendor-refusal, missing-microcode, svm-probe, wrong-reads, svm-smoke, svm-guest, svm-root-smoke, svm-child-smoke, and hvloader, as steps), `verify` |
 | `linux-artifacts.yml` | Pull requests that change `docker/`, `packaging/`, `images/`, `root/hvdrv/`, the root's tools (`root/hvctl/`, `root/hv-testvmm/`, `root/libhv/`), `crates/hv-abi/`, the `child-payload` scenario's payload and driver, `tools/versions.toml`, or the workflow, and pushes to `main` that change them; nightly at 04:37 UTC; on demand | `linux-artifacts` |
-| `verify-stability.yml` | Nightly at 05:23 UTC; on demand | `stability`, in five runs |
+| `verify-stability.yml` | Nightly at 05:23 UTC; on demand, with its crates, variants, and base | `stability`, five jobs; on demand also `table`, one table of a branch's proof margins beside its base's ([below](#a-branchs-proof-margins)) |
 | `fuzz.yml` | Nightly at 03:17 UTC; on demand | `fuzz`: every target in `fuzz/`, in turn ([testing](testing.md#fuzzing)) |
 | `virt-hv.yml` | On demand, at a `nanvix/openvmm` commit | `virt_hv` and `openvmm_windows` |
 | `kvm-lane.yml` | Nightly at 05:37 UTC; on demand, with its scenario lists | `images`, which builds the Linux images from the newest RPMs on `main`, then `lane`: six jobs, each of which runs its runner's vendor's scenarios under KVM ([below](#the-kvm-lane)) |
@@ -99,7 +99,8 @@ It gives `main` a result when GitHub drops the event of a push, as it does durin
 once with each of the Z3 seeds 1, 2, and 3 (`-- --smt-option smt.random_seed=<n>`), and once with one solver instance
 per function (`-- -V spinoff-all`). Each run's summary lists the functions whose largest query is above 70% of their
 crate's budget, and the run fails for one above 80% that no `above-margin` entry names. A failure shows up in the
-workflow's runs: the proof is fixed before more code builds on it.
+workflow's runs: the proof is fixed before more code builds on it. On demand, the workflow measures a branch
+([A branch's proof margins](#a-branchs-proof-margins)).
 
 `linux-artifacts.yml` frees disk space on the runner, builds the build image with `cargo xtask build-image`, tests
 `hv-abi` and `libhv` in it, and builds the RPMs with `cargo xtask rpms` (see [docker/README.md](../docker/README.md)). It uploads
@@ -180,6 +181,36 @@ since 2026-12-21 (#2085): it had passed at every fork commit that it checked out
 commit's build scripts and tests on `main`'s ref, in `main`'s cache scope, so neither job has a cache step, and so
 they can't write cache entries that hv's CI would restore; dispatch it only on commits that the fleet wrote and that
 you've read.
+
+## A branch's proof margins
+A dispatch of `verify-stability.yml` measures how much of its crate's budget each function of a branch takes, beside
+the branch's base ([docs/verification.md](verification.md), "Budgets and proof stability"):
+
+```
+gh workflow run verify-stability.yml -R nanvix/hv --ref <branch>
+gh workflow run verify-stability.yml -R nanvix/hv --ref <branch> -f crates='hv-spec hv-vp' -f variants=all
+gh run list -R nanvix/hv --workflow verify-stability.yml --branch <branch>
+gh run download <run> -R nanvix/hv -n margins
+```
+
+- **`crates`** names verified crates, separated by spaces. Without it, the run takes those that the branch's changes
+  affect, as `ci.yml` does on a pull request; `all` is every one.
+- **`variants`** is `nightly`, the nightly run's five, unless it's `all`: the default seed, seeds 1 to 13, and
+  `-V spinoff-all`.
+- **`base`** is the branch or commit to compare with, `main` unless it's given; a stacked pull request names its
+  parent's branch. The run measures the base too, at its merge base with the branch, so that what merged into `main`
+  since isn't in the comparison.
+
+The run's summary has one table, and so has its artifact `margins`: the functions that take more than 70% under a
+variant, and those that moved by more than 2 points from the base, each with its largest query under every variant.
+A line above it names what wasn't compared, for want of the base's shares. The artifacts `margins-<n>` hold all
+functions' shares. The run fails as the nightly one does, for a function of the branch above 80%, or a proof that
+fails; the base's shares never fail it. It isn't among the pull request's checks.
+
+A run takes five jobs whatever its variants, and each of them waits for the same job of the runs before it. So
+dispatched runs together take at most five runners from CI, and one more for the minute that making a table takes.
+GitHub refuses the inputs on a branch without them: merge `main` into it first. A branch that changes the pinned
+Verus is measured without its base, whose vstd that Verus refuses.
 
 ## Tools and caches
 - The Rust toolchain is the one `rust-toolchain.toml` pins. Verus, verusfmt, and actionlint are the Linux releases
