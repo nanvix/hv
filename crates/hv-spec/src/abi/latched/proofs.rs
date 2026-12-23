@@ -15,7 +15,7 @@ use crate::abi::apic::{apic_of, init_regs, kept, set_irr, written_vector};
 use crate::hypercall::vp::{
     apply_latches, init_applied, own_regs, set_state, sipi_applied, tsc_register,
 };
-use crate::prim::{ROOT, Regs, VpRef};
+use crate::prim::{ROOT, RegId, Regs, VpRef};
 use crate::state::{State, Vp};
 
 verus! {
@@ -127,12 +127,13 @@ proof fn lemma_same_sipi(events: Set<Event>, after: Set<Event>)
     }
 }
 
-/// A snapshot keeps the latches: VP `v` of `t` has the registers, the activity, and the other
-/// events of `v` in `s`, but no latch, as once the VMM restored them, since the writes of the
-/// internal activity state and of the `APIC` state clear the latches. Once the VMM writes to it
-/// what the register read in `s`, its next dispatch gives it the state that `v`'s gives `v` in `s`
+/// A snapshot keeps the latches. Say that VP `v` of `t` has the registers and the other events of
+/// `v` in `s`, as once the VMM restored them, but no latch, since the write of the `APIC` state
+/// cleared both. A call then writes `regs`: what the latches' register read in `s`, and, unless an
+/// earlier call did, `v`'s activity in `s`, which goes first in the call (docs/abi.md, "Stage B").
+/// The next dispatch gives `v` the state that it gives `v` in `s`
 /// (`hypercall::vp::apply_latches`).
-pub proof fn lemma_restored(s: State, t: State, v: VpRef, offset: int)
+pub proof fn lemma_restored(s: State, t: State, v: VpRef, regs: Regs, offset: int)
     requires
         v.partition != ROOT,
         s.partitions[v.partition].apic,
@@ -141,33 +142,38 @@ pub proof fn lemma_restored(s: State, t: State, v: VpRef, offset: int)
         latches_wf(s.vp(v).events),
         t.vp(v) == (Vp {
             events: s.vp(v).events.filter(|e: Event| !(is_init(e) || is_sipi(e))),
+            activity: t.vp(v).activity,
             ..s.vp(v)
         }),
+        regs.contains_key(reg(name::LATCHED_INIT_SIPI)),
+        regs[reg(name::LATCHED_INIT_SIPI)] == read(s.vp(v).events),
+        forall|id: RegId| #[trigger]
+            regs.contains_key(id) ==> id == reg(name::LATCHED_INIT_SIPI) || id == reg(
+                name::INTERNAL_ACTIVITY_STATE,
+            ),
     ensures
         ({
-            let saved = map![reg(name::LATCHED_INIT_SIPI) => read(s.vp(v).events)];
-            let restored = set_state(t, v, saved, t.vp(v).activity, offset);
+            let restored = set_state(t, v, regs, s.vp(v).activity, offset);
             apply_latches(restored, v).vp(v) == apply_latches(s, v).vp(v)
         }),
 {
     broadcast use vstd::set::Set::lemma_map_by_contains;
 
-    let saved = map![reg(name::LATCHED_INIT_SIPI) => read(s.vp(v).events)];
-    let restored = set_state(t, v, saved, t.vp(v).activity, offset);
-    let (was, events) = (s.vp(v).events, write(t.vp(v).events, saved));
-    // The call writes the latches, and nothing else.
+    let restored = set_state(t, v, regs, s.vp(v).activity, offset);
+    let (was, events) = (s.vp(v).events, write(t.vp(v).events, regs));
+    // The call writes the latches and the activity, and nothing else.
     reveal(tsc_register);
-    assert(kept(saved) =~= Map::empty());
-    assert(s.vp(v).regs.union_prefer_right(own_regs(kept(saved)).remove(tsc_register())) =~= s.vp(
+    assert(kept(regs) =~= Map::empty());
+    assert(s.vp(v).regs.union_prefer_right(own_regs(kept(regs)).remove(tsc_register())) =~= s.vp(
         v,
     ).regs);
-    assert forall|n: nat| !#[trigger] written_vector(saved, n) by {}
-    assert(set_irr(events, saved) =~= events);
+    assert forall|n: nat| !#[trigger] written_vector(regs, n) by {}
+    assert(set_irr(events, regs) =~= events);
     assert(restored.vp(v) == (Vp { events, ..s.vp(v) }));
     // They're the ones that `v` has in `s`, but for where they came from.
     lemma_read_valid(was);
     lemma_read_valid(events);
-    lemma_read_back(t.vp(v).events, saved);
+    lemma_read_back(t.vp(v).events, regs);
     reveal(write);
     assert(latches_wf(events));
     // Both VPs take the same INIT, which reads none of their events, and then the same SIPI.

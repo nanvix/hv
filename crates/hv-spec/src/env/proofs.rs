@@ -318,6 +318,12 @@ pub proof fn lemma_invalidate(pre: State, post: State, p: PartitionId)
     assert(post.frames == pre.frames && post.domains == pre.domains && post.devices == pre.devices);
     lemma_shared_kept(pre, post);
     crate::hypercall::memory::proofs::lemma_children_kept(pre, post);
+    // The policies are unchanged.
+    assert forall|q: PartitionId|
+        #![trigger post.partitions[q].policy.msrs]
+        post.is_child(q) implies handleable(post.partitions[q].policy.msrs) by {
+        assert(handleable(pre.partitions[q].policy.msrs));
+    }
     assert(inv_pic(post)) by {
         crate::invariant::pic::lemma_pic_vps(pre, post);
     }

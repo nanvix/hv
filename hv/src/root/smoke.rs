@@ -57,6 +57,7 @@ use hv_abi::discovery::SIGNATURE;
 use hv_intrinsics::{cpu, msr};
 use hv_mm::table::{FrameTable, Owner};
 use hv_partition::root::cpuid::ADDRESS_BITS;
+use hv_partition::root::msr::Vendor;
 use hv_partition::root::mtrr::{CAP_VCNT, DEF_TYPE, MAX_VARIABLE, MTRRCAP, PHYSBASE0};
 use hv_virt::block::ControlBlock;
 use hv_virt::guest::{Reg, Segment};
@@ -879,9 +880,10 @@ pub fn reserve(table: &FrameTable, hiding: Hiding) {
 
 /// The variable-range MTRR that the program sets and clears, as the MSR of its
 /// IA32_MTRR_PHYSBASEn and the values for it and for its IA32_MTRR_PHYSMASKn: UC over the first
-/// MiB of the RAM that `reserve` picked, in the last of the root's pairs that's unused. None if
+/// MiB of the RAM that `reserve` picked, in the last of the root's pairs that's unused. The mask has
+/// the address bits that the root's CPUID shows under backend `K`, as Linux's masks have. None if
 /// the processor has no MTRRs, every pair is in use, or `reserve` found no RAM.
-fn mtrr_pair() -> Option<(u32, u64, u64)> {
+fn mtrr_pair<K: RootBackend>() -> Option<(u32, u64, u64)> {
     let frame = RETYPED.load(Ordering::Relaxed);
     if frame == 0 || cpu::cpuid(1, 0).edx & CPUID_MTRR == 0 {
         return None;
@@ -895,7 +897,11 @@ fn mtrr_pair() -> Option<(u32, u64, u64)> {
         .rev()
         .find(|i| unsafe { msr::read(PHYSBASE0 + 2 * i + 1) } & MTRR_VALID == 0)?;
     let maxphyaddr = cpu::cpuid(0x8000_0008, 0).eax & 0xff;
-    let mask = ((1u64 << maxphyaddr) - 1) & !(RETYPED_SIZE - 1) | MTRR_VALID;
+    let width = match K::VENDOR {
+        Vendor::Amd => maxphyaddr.min(ADDRESS_BITS),
+        Vendor::Intel => maxphyaddr,
+    };
+    let mask = ((1u64 << width) - 1) & !(RETYPED_SIZE - 1) | MTRR_VALID;
     Some((PHYSBASE0 + 2 * pair, frame * PAGE_SIZE, mask))
 }
 
@@ -930,7 +936,7 @@ pub fn start<K: RootBackend>(block: &mut K::Block) {
     let io = super::shared::<K>().map(|record| record.facts.io);
     let pm1 = io.and_then(|io| io.pm1a).map_or(0, |pm1| pm1.port);
     let hidden = io.map_or(&[][..], |io| io.hidden);
-    let mtrr = mtrr_pair();
+    let mtrr = mtrr_pair::<K>();
     let id = cpu::cpuid(0, 0);
     let vendor = [id.ebx, id.edx, id.ecx];
     let amd = vendor == AUTHENTIC_AMD || vendor == HYGON_GENUINE;

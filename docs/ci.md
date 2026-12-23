@@ -36,7 +36,7 @@ The checks of `ci.yml`, each a step of the `checks` job but Verus, which has a j
 | `missing-microcode` | `cargo xtask qemu missing-microcode --accel tcg`, then `missing-microcode-allowed` and `missing-microcode-cpu1` | The three scenarios pass: on two CPUs that list none of the fixes against speculation that hv needs, hv refuses to start, and names what each lacks; with `hv.toml`'s development-only `unsafe_missing_microcode`, it warns instead and goes on; and it refuses too where CPU 1 alone lacks one ([testing](testing.md)). Non-blocking until its first clean day on `main` (below) |
 | `svm-probe` | `cargo xtask qemu svm-probe --accel tcg` | The `svm-probe` scenario passes: the runner's QEMU runs a guest under SVM with nested paging under TCG, which M8's SVM scenarios need ([testing](testing.md)) |
 | `wrong-reads` | `cargo xtask qemu wrong-reads --accel tcg` | The `wrong-reads` scenario passes: the probe for the wrong reads under nested WHPX (#2590) runs for 10 seconds, with an L2 under SVM with nested paging on each of four CPUs, and ends with nothing read wrong ([testing](testing.md)). Blocking since its clean days on `main` (below) |
-| `svm-smoke` | `cargo xtask qemu svm-smoke --accel tcg` | The `svm-smoke` scenario passes: hv boots on four CPUs with SVM and nested paging, and the SVM backend's stages pass as they land ([testing](testing.md)) |
+| `svm-smoke` | `cargo xtask qemu svm-smoke --accel tcg` | The `svm-smoke` scenario passes: hv boots on four CPUs with SVM and nested paging and with 52-bit physical addresses, of which it uses the 48 that the root's NPT maps, and the SVM backend's stages pass as they land ([testing](testing.md)) |
 | `svm-guest` | `cargo xtask qemu svm-guest --accel tcg` | The `svm-guest` scenario passes: every CPU runs a trivial guest through the VMRUN trampoline, the SVM backend's second stage |
 | `svm-root-smoke` | `cargo xtask qemu svm-root-smoke --accel tcg` | The `svm-root-smoke` scenario passes: hv's real-mode test guest runs as the root under SVM, with test-root, the backend's third stage, which hv picks on TCG's CPU model, AMD's. Blocking since its clean days on `main` (below) |
 | `svm-child-smoke` | `cargo xtask qemu svm-child-smoke --accel tcg` | The `svm-child-smoke` scenario passes: hv's test child runs through hv-vp's dispatch over hv-svm, and then the root as in `svm-root-smoke`, the backend's fourth stage. Under TCG, which loses the #DB deliveries that hv reflects into a data breakpoint, the child skips its #DB delivery loop, which WHPX and the KVM lane run. Blocking since its clean days on `main` (below) |
@@ -308,8 +308,9 @@ need no Linux image, seven of them VT-x ones, passed on the Intel runners. The r
 - where the host's CPUID lists no IBPB, the scenario's hv.toml gets `unsafe_missing_microcode = true`, without which hv
   refuses to start there, and xtask says so (`tests/scenarios/README.md`). The hypervisor below the runner hides the
   CPU's fixes against speculation so on every kind of runner that the lane has met but the Xeon 6975P-C;
-- a scenario's `kvm-cpu-flags` hide CPU features from hv (`-cpu host,<flags>`), as
-  `vmx-root-payloads-no-spec-ctrl`'s hide IA32_SPEC_CTRL, and the other accelerators refuse such a scenario;
+- a scenario's `kvm-cpu-flags` change the CPU that hv sees (`-cpu host,<flags>`), as
+  `vmx-root-payloads-no-spec-ctrl`'s hide IA32_SPEC_CTRL and `svm-root-smoke-wide`'s give it 52-bit physical
+  addresses, and the other accelerators refuse such a scenario;
 - a boot from the ESP whose COM1 shows nothing of hvloader's within 30 s is a firmware hang: xtask boots again, up to
   three boots in all, and says "retrying after a firmware hang (2 of 3)". The hung boot's COM1 stays as
   `hv.firmware-hang-<boot>.log`. Nothing after hvloader starts is retried.
@@ -388,6 +389,8 @@ payloads' DMA case under SVM over QEMU's AMD IOMMU, joined the SVM list once the
 ([below](#the-amd-jobs-qemu)) and lane runs 49995299371, 49997997978, and 50000442379 had passed it on all their AMD
 jobs (#2335). `exception-ud`, whose report gives the bytes at RIP, read twice, joined both the VMX and the SVM lists
 non-blocking (#2570), before any lane run of it; `ci.yml` runs `exception-pf`, whose report gives them too, under TCG.
+`svm-root-smoke-wide`, `svm-root-smoke` on a CPU with 52-bit physical addresses, joined the SVM list non-blocking
+(#2901).
 The scenarios with `hv.toml`'s `smt` set (#2399) joined non-blocking with it: `smp-smoke-smt-on`,
 `smp-smoke-smt-no-level`, and `vmx-root-payloads-smt-on` the VMX list, `svm-root-payloads-smt-on` the SVM list,
 `children-smt-on` the image list, and `svm-children-smt-on` the AMD jobs' image list, which `svm-smt-split` joined

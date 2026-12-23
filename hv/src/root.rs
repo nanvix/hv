@@ -69,6 +69,7 @@ use vstd::prelude::Ghost;
 
 pub use ept::{Hiding, RootSpace, ept_width};
 pub use ept::{frame_kind, tables_load, tables_root};
+pub use npt::npt_width;
 pub use policy::{Facts, io as io_policy};
 
 use crate::backend::{RootBackend, Vmx};

@@ -27,7 +27,7 @@
 //! EPT under VMX (`ept::RootSpace`).
 
 use hv_boot::regions::Region as MapRegion;
-use hv_ept::root::Caps;
+use hv_ept::root::{Caps, GPA_END};
 use hv_intrinsics::{cpu, msr};
 use hv_mm::table::FrameTable;
 use hv_paging::npt::Npt;
@@ -49,6 +49,18 @@ const TOP_MEM2: u32 = 0xc001_001d;
 
 /// IA32_MTRR_DEF_TYPE's E (bit 11).
 const DEF_TYPE_E: u64 = 1 << 11;
+
+/// The address width of the root's NPT, which bounds the frames that the root may reach, as the
+/// EPT's does under VMX (`ept::ept_width`): the physical-address width that SVM discovery reports
+/// (MAXPHYADDR), and at most 48 bits, which a 4-level NPT translates (`GPA_END`). `None` where the
+/// processor lacks what hv needs from SVM.
+pub fn npt_width() -> Option<u32> {
+    // SAFETY: the bootstrap processor, which builds the frame table, loaded hv's IDT before anything
+    // else.
+    let raw = unsafe { hv_svm::cpu::read_raw() };
+    let width = hv_svm::caps::discover(&raw).ok()?.svm().phys_width;
+    Some(width.min(u64::from(GPA_END.trailing_zeros())) as u32)
+}
 
 /// Builds the root's identity NPT over the frames below the frame `table`'s limit, with the
 /// memory map's `regions`, on processors with `caps`: 2 MiB pages, 1 GiB pages where CPUID
