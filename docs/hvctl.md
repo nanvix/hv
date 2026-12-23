@@ -143,8 +143,8 @@ starts, its VP threads among them: a core's threads then run one partition's VMM
 time, apart from the gaps that the [threat model](threat-model.md#residual-risks-and-known-limitations) lists, such as
 the time until the other threads take that interrupt and the root's kernel contexts. That isolation rests on the
 root's kernel, which has `CONFIG_SCHED_CORE` (kernel-hv pins it), and on [hvdrv](hvdrv.md#the-devhv-interface), which
-runs a partition's VPs only under a cookie that no other partition has. hvctl's VMMs have such a cookie, since only a
-VMM's own threads, and the processes that it starts, inherit it.
+runs a partition's VPs only under a cookie that no other partition has, and none where Linux doesn't pair a core's
+threads. hvctl's VMMs have such a cookie, since only a VMM's own threads, and the processes that it starts, inherit it.
 
 A VMM that starts any other way, such as `hv-testvmm` run by hand in [perf](perf.md)'s benchmarks, keeps its
 launcher's cookie, which is none unless the launcher took one. While any core has two threads online, hvdrv then
