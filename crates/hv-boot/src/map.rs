@@ -225,6 +225,18 @@ pub fn kind(memory_type: u32, attribute: u64) -> (k: Kind)
     }
 }
 
+/// Whether a range of `kind` holds memory, whoever keeps it. The others are MMIO, ranges that the
+/// firmware reserves, which may be a device's registers, and memory that it calls unusable.
+pub fn holds_memory(kind: Kind) -> (r: bool)
+    ensures
+        r == spec::holds_memory(kind),
+{
+    !matches!(
+        kind,
+        Kind::Firmware(FirmwareKind::Reserved | FirmwareKind::Mmio | FirmwareKind::Unusable)
+    )
+}
+
 /// Whether memory of `kind` may become the root's RAM: it's RAM, or special-purpose memory,
 /// which Linux's drivers can add to its RAM. hv keeps such memory out of its framebuffer and in
 /// its entry identity map, as it does RAM.
