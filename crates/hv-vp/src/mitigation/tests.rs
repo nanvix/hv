@@ -955,7 +955,9 @@ fn zen_5_and_zen_2s_model_47h_have_a_broken_rdseed() {
     // Zen 4 have no such erratum.
     for (family, model) in [
         (0x1a, 0x30),
+        (0x1a, 0x3f),
         (0x1a, 0x50),
+        (0x1a, 0x5f),
         (0x1a, 0x80),
         (0x1a, 0xcf),
         (0x1a, 0xd8),
