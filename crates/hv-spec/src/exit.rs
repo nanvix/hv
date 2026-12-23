@@ -1352,8 +1352,14 @@ pub open spec fn timer_expires(x: Vp, mid: Apic, after: u64, left: Count) -> boo
         &&& left == c
     }
     ||| {
-        &&& exists|tsc: nat| #[trigger]
-            timer_clock(x.regs, tsc) matches Some(now) && count_expire_allows(a, c, now, mid, left)
+        &&& exists|tsc: u64| #[trigger]
+            timer_clock(x.regs, tsc as nat) matches Some(now) && count_expire_allows(
+                a,
+                c,
+                now,
+                mid,
+                left,
+            )
         &&& after == d
     }
 }

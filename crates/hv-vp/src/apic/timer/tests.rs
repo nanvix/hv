@@ -1,6 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_vlapic::regs::Reg;
 use vstd::prelude::{Ghost, Tracked};
 use vstd::rwlock::RwLock;
 
@@ -101,7 +102,10 @@ fn a_periodic_count_expires_at_its_end_and_then_at_the_floor_at_the_earliest() {
     // The ends at 80 and 120 come before the floor, and one interrupt stands for both.
     assert!(!expires(&mut l, 139));
     assert!(expires(&mut l, 140));
-    // It came late, but the count kept its pace: this period ends at 160, and the floor at 240.
+    // It came late, but the count kept its pace: with 20 cycles to go, 5 steps are left of this
+    // period, which ends at 160, before the floor at 240.
+    let left = l.count.read(l.vlapic.registers(), Reg::CurrentCount, 70);
+    assert_eq!(left, 5);
     assert!(!expires(&mut l, 239));
     assert!(expires(&mut l, 240));
 }

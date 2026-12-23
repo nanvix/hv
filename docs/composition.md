@@ -140,14 +140,15 @@ that stays unproven; see each path's "Nothing checks".
   its next entry. While a child runs, the NMI is first the child's `Nmi` exit, which returns the CPU to the root.
 - **A stage B VP's timer expiry** is a step of its own (`Expire`), which names the VP: before an entry while the VP
   runs, at a stage B VP's dispatch right before the DispatchVp step, and at its HLT right before the HLT's step
-  (`StageBHlt`), so that a halt decision sees the timer's vector. It linearizes at hv-vlapic's `expire`, under the
-  VP's lock, as one write of the VP's APIC history (hv-vp's `apic::history`). The model has no TSC, so the step may
-  come whenever the timer is armed. hv-vp proves the write's mapping, for the plan's, the halt decision's and the
-  dispatch's latch holds alike: from a state whose VP the model holds with the APIC side that the hold found
-  (`switch::stage_b::side::models`, over the record's `view_b`), the expiry is `Expire`, and the model then holds the
-  side that the expiry wrote (`switch::stage_b::expire::lemma_expire_b`, #2647, #2654). At a dispatch, hv checks the
-  VP's state before its hold expires the timer, and hv-spec's DispatchVp checks it after the expiry, but the expiry
-  can't change the outcome: DispatchVp's checks read none of the vLAPIC's registers
+  (`StageBHlt`), so that a halt decision sees the timer's vector. It linearizes at hv-vlapic's `expire`, or for a count
+  of the one-shot and periodic modes at its `expire_count`, under the VP's lock, as one write of the VP's APIC history
+  (hv-vp's `apic::history`). The model leaves out the host's TSC, so the step may come whenever the timer is armed, or
+  whenever its count has ended by some value of that TSC. hv-vp proves the write's mapping, for the plan's, the halt
+  decision's and the dispatch's latch holds alike: from a state whose VP the model holds with the APIC side that the
+  hold found (`switch::stage_b::side::models`, over the record's `view_b`), the expiry is `Expire`, and the model then
+  holds the side that the expiry wrote (`switch::stage_b::expire::lemma_expire_b`, #2647, #2654). At a dispatch, hv
+  checks the VP's state before its hold expires the timer, and hv-spec's DispatchVp checks it after the expiry, but the
+  expiry can't change the outcome: DispatchVp's checks read none of the vLAPIC's registers
   (`switch::stage_b::valid::lemma_expire_valid`), and hv's checks of a stage B record decide the same for the VP's
   model in the same activity (`lemma_view_b_enterable`, #2672).
 - **An event that an exit's handling displaces** pends again in a step of its own (`Untake`), before the

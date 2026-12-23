@@ -23,7 +23,7 @@
 //! and takes what the entry injects in one hold (`apic::plan::plan_take`), and an event that an
 //! exit's handling displaces goes back there (`apic::untake`), but the PIC's vector, which goes
 //! back to the run page (`Pic::handled`). Its VMM's interrupt window is for its PIC alone. The
-//! hold expires the vLAPIC's timer first if it's due at the guest's TSC, and the run ends before
+//! hold expires the vLAPIC's timer first if it's due (`timer_now`), and the run ends before
 //! the entry, as hv's own return, if the timer's deadline is below the one that hvdrv armed, or
 //! hvdrv armed none (`apic::timer::rearms`), so that hvdrv re-arms it. Its accesses to its
 //! vLAPIC, the APIC's MSRs, CR8 and its xAPIC page's MOVs (`page`), are served from that side as
@@ -1652,7 +1652,8 @@ pub trait Host<B: ControlBlock>: RawReader {
     fn tsc_offset(&self) -> u64;
 
     /// The root's TSC now: a VP's TSC less its partition's offset (`tsc_offset`). A stage B VP's
-    /// timer expires at the VP's TSC, and the run page reports its deadline in the root's.
+    /// timer expires at a deadline in the VP's TSC, which the run page reports in the root's, or at
+    /// the end of a count, by a clock that follows the root's (`apic::Local::clock`).
     fn tsc(&self) -> u64;
 
     /// The TSC's frequency in Hz, which hv calibrated at boot and its discovery leaf 4000_0005h
