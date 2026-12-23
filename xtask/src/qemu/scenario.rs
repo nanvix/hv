@@ -491,6 +491,9 @@ impl Scenario {
                 usb.bus == Bus::Usb,
                 "a ladder's stick boots from USB, since its command line keeps NVMe disks down"
             );
+            // hv-bm-probe predicts the CPUs' roles with SMT off. Before a stick may take `smt`, the
+            // probe has to predict them from the stick's setting, through hv-smp's `smt_on` and
+            // `runs_root_smt`.
             ensure!(
                 (scenario.root.as_ref()).is_none_or(|root| {
                     root.cmdline.is_none() && root.partitions.is_none() && !root.smt
