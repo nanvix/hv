@@ -331,12 +331,10 @@ fn a_short_period_ticks_no_faster_than_the_floor() {
     }
     // The clock's last value ends the floor.
     let mut t = Timer::new(PERIODIC);
-    t.write(Reg::InitialCount, 1, u64::MAX - 2);
-    assert!(t.expire(u64::MAX - 1, 100));
-    assert_eq!(
-        (t.next(), t.expire(u64::MAX, 100)),
-        (Some(u64::MAX.into()), true)
-    );
+    t.write(Reg::InitialCount, 1, u64::MAX - 11);
+    assert!(t.expire(u64::MAX - 10, 100));
+    assert_eq!(t.next(), Some(u64::MAX.into()));
+    assert!(!t.expire(u64::MAX - 1, 100) && t.expire(u64::MAX, 100));
 }
 
 /// The timer as the manuals tell it: one step per `divide` ticks, and at 0 a stop, or the initial

@@ -101,6 +101,7 @@ impl Counter {
         ensures
             r@ == count_power_up(),
             forall|a: Apic| r.wf(a),
+            r.held() == 0,
     {
         Counter { initial: 0, dcr: 0, end: None, hold: 0 }
     }
@@ -147,6 +148,7 @@ impl Counter {
             r.initial == self.initial,
             r.end is Some ==> periodic,
             r.end matches Some(end) ==> end <= TICKS_MAX,
+            r.hold == self.hold,
     {
         let end = match self.end {
             Some(end) if periodic => {
@@ -172,6 +174,7 @@ impl Counter {
         ensures
             r@ == settled(a, self@, now as nat),
             r.wf(a),
+            r.hold == self.hold,
     {
         match self.end {
             Some(end) if entry.masked && end <= now as u128 => self.over(entry.mode == 1, now),
@@ -198,7 +201,8 @@ impl Counter {
 
     /// Writes `value`, without reserved bits, to the initial count or the DCR at clock value `now`
     /// (`Effect::Timer`). A count starts with a whole first step, and goes on with one after a DCR
-    /// write. The modes that don't count ignore a write to the initial count.
+    /// write. The modes that don't count ignore a write to the initial count. A count that starts
+    /// has no floor to wait for (`held`), and a DCR write leaves the floor as it is.
     pub fn write(&mut self, regs: &Registers, r: Reg, value: u32, now: u64)
         requires
             old(self).wf(regs@),
@@ -206,6 +210,11 @@ impl Counter {
         ensures
             count_write_allows(regs@, old(self)@, r@, now as nat, value, final(self)@),
             final(self).wf(regs@),
+            final(self).held() == if r is InitialCount && timer_mode(regs@) < 2 {
+                0
+            } else {
+                old(self).held()
+            },
     {
         let entry = Entry::of(regs);
         let s = self.settle(entry, Ghost(regs@), now);
@@ -231,7 +240,8 @@ impl Counter {
 
     /// Follows a write at clock value `now` to a register other than the timer's, which found the
     /// LVT timer entry as `entry` and left the registers as `regs`: a change to or from the modes
-    /// that count stops the count, and clears the initial count.
+    /// that count stops the count, and clears the initial count. Any other write leaves the floor as
+    /// it is (`held`), one that masks or unmasks the entry among them.
     pub fn follow(&mut self, entry: Entry, Ghost(pre): Ghost<Apic>, regs: &Registers, now: u64)
         requires
             entry.describes(pre),
@@ -239,6 +249,11 @@ impl Counter {
         ensures
             count_after_allows(pre, regs@, old(self)@, now as nat, final(self)@),
             final(self).wf(regs@),
+            final(self).held() == if (timer_mode(pre) < 2) == (timer_mode(regs@) < 2) {
+                old(self).held()
+            } else {
+                0
+            },
     {
         let s = self.settle(entry, Ghost(pre), now);
         if entry.counts() == Entry::of(regs).counts() {
@@ -255,7 +270,7 @@ impl Counter {
             self.wf(regs@),
         ensures
             r matches Some(next) ==> forall|now: nat|
-                next <= now ==> #[trigger] count_due(regs@, self@, now),
+                next <= now <==> #[trigger] count_due(regs@, self@, now) && self.held() <= now,
             r is None ==> forall|now: nat| !#[trigger] count_due(regs@, self@, now),
     {
         match self.end {
@@ -272,21 +287,28 @@ impl Counter {
 
     /// The timer at clock value `now`: if the value that `next` gives has come, the vLAPIC takes
     /// the LVT timer entry's vector, once for all the ends up to `now`, and the count goes on to
-    /// its next end or, in the one-shot mode, stops. The result is then `true`. An illegal vector
-    /// raises the error interrupt.
+    /// its next end or, in the one-shot mode, stops. The result is then `true`, and it is whenever
+    /// an interrupt is due and the floor has passed. An illegal vector raises the error interrupt.
     ///
-    /// A periodic count's next interrupt comes `floor` ticks after `now` at the earliest. That
-    /// bounds what a short period costs the root, since the guest starts such a count only once.
+    /// A periodic count's next interrupt comes `floor` ticks after `now` at the earliest (`held`).
+    /// That bounds what a short period costs the root, since the guest starts such a count only
+    /// once.
     pub fn expire(&mut self, regs: &mut Registers, now: u64, floor: u64) -> (r: bool)
         requires
             old(self).wf(old(regs)@),
         ensures
             final(self).wf(final(regs)@),
+            r == (count_due(old(regs)@, old(self)@, now as nat) && old(self).held() <= now),
+            r ==> final(self).held() == if now + floor <= u64::MAX {
+                now + floor
+            } else {
+                u64::MAX as int
+            },
             r ==> exists|mid: Apic|
                 #![trigger error_allows(old(regs)@.ints.errors, mid, final(regs)@)]
                 count_expire_allows(old(regs)@, old(self)@, now as nat, mid, final(self)@)
                     && error_allows(old(regs)@.ints.errors, mid, final(regs)@),
-            !r ==> final(self)@ == old(self)@ && final(regs)@ == old(regs)@,
+            !r ==> *final(self) == *old(self) && final(regs)@ == old(regs)@,
     {
         match self.next(regs) {
             Some(next) if next <= now as u128 => {
