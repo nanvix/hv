@@ -301,6 +301,14 @@ The refusals that real firmware may trip:
   FFFFh, which names no I/O port, and a `PM1_CNT_LEN` below 2, and names the register in the log (owner decision,
   2026-12-03, to revisit on the test machine if it trips).
 - **No x2APIC**, and an invalid BootInfo (hvloader and hv out of step).
+- **Memory encryption that takes too many address bits.** With several keys (Intel's TME-MK), the top bits of a
+  physical address choose the key, and hv maps only the memory that the others address, at key ID 0
+  ([memory](architecture/memory.md#the-roots-ept)). hv starts with TME-MK on, but it runs no root where that leaves
+  fewer than 36 bits. The Intel lines above that have TME-MK, from the 12th generation on, aren't near that, with
+  46-bit addresses. The symptom is `root EPT: none, VMX lacks AddressWidths`, then `no root to run`. On AMD's
+  processors, hv refuses to start where memory encryption takes address bits, and where the processor has more than
+  48 of them, such as the EPYC 9004 and 9005 series, which have 52. The symptom is `hv refuses to start: the frame
+  table reaches frame …, past the root NPT's …`.
 - **The processor's virtualization.** hv picks its backend by the processor's vendor: VMX on Intel's, and SVM on
   AMD's and Hygon's. Where that backend can't run, hv runs without a root, and says why: `root EPT: none, VMX lacks
   …` or `root NPT: none, SVM lacks …`, then `no root to run`, for a processor without what the backend needs, as

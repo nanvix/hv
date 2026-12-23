@@ -63,7 +63,8 @@ pub struct Raw {
     /// CPUID 8000_0021h EAX: Automatic IBRS (bit 8).
     pub cpuid_80000021_eax: u32,
     /// SYSCFG (C001_0010h), where CPUID 8000_001Fh EAX[0] enumerates SME: MemEncryptionModEn (bit
-    /// 23) turns memory encryption on.
+    /// 23) turns memory encryption on, and HostMultiKeyMemEncrModeEn (bit 26) turns it on with
+    /// several keys (SME-MK, which extends SME, §7.10.9).
     pub syscfg: u64,
     /// VM_CR (C001_0114h), where CPUID enumerates SVM: SVMDIS (bit 4).
     pub vm_cr: u64,
@@ -233,7 +234,7 @@ fn reduction(raw: &Raw) -> (r: u64)
     ensures
         r == spec::reduction(*raw),
 {
-    if bit(raw.syscfg, 23) {
+    if bit(raw.syscfg, 23) || bit(raw.syscfg, 26) {
         (raw.cpuid_8000001f_ebx as u64 >> 6) & 0x3f
     } else {
         0

@@ -43,6 +43,8 @@ use hv_virt::processor::Processor;
 
 use crate::apic::history::LocalHistory;
 use crate::apic::timer::{armed_deadline, reported};
+#[cfg(verus_keep_ghost)]
+use crate::child::proofs::{lemma_same_guest, lemma_shut};
 use crate::child::{ApicBus, HeldBus, Host, Stop, delivery_ok, run, stop_of, take_event};
 #[cfg(verus_keep_ghost)]
 use crate::child::{LatchRefused, Refused, Shown, Unhalted};
@@ -394,10 +396,13 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     let ghost left = rec.block;
     cpu.clear(&mut rec.block);
     proof {
-        assert(checkable(*rec, caps)) by {
-            assert(ready(run_left, caps));
-            assert(ready(left, caps));
+        // The run and the host's switch leave the block ready, and a shutdown and the clearing
+        // keep it so.
+        assert(ready(run_left, caps));
+        if lost {
+            lemma_shut(run_left, left, caps);
         }
+        lemma_same_guest(left, rec.block, caps);
     }
     match stop {
         Stop::MachineCheck | Stop::Reset => stop,
@@ -680,9 +685,10 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
         // A checkable record stays checkable through the run: loading and clearing the block keep
         // its guest state, canonical form, and filter, the host's switch keeps the block, and the
         // run keeps it checkable (`child::run`).
-        let ghost ok = checkable(*rec, caps);
+        let ghost (parked, ok) = (rec.block, checkable(*rec, caps));
         cpu.load(&mut rec.block);
         proof {
+            lemma_same_guest(parked, rec.block, caps);
             assert(ok ==> checkable(*rec, caps));
         }
         // The run is published (`Slot::run`) before the dispatch takes the VP's stale mark, so a
@@ -709,6 +715,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
             host.enter(rec);
         }
         proof {
+            lemma_same_guest(pre.block, rec.block, caps);
             assert(ok ==> checkable(*rec, caps));
             // So the VP enters with no guest-linear translation under its tag on the CPU
             // (`Processor::linear`) unless the CPU ran it last and they're still current.

@@ -24,18 +24,57 @@ fn nested_vmx_has_what_hv_needs() {
     assert_eq!(vmx.debugctl_supported, 0x3);
 }
 
+/// `NESTED` with 46-bit physical addresses, whose firmware locked IA32_TME_ACTIVATE with encryption
+/// on and `k` key-ID bits, `tdx` of them reserved for TDX.
+fn encrypted(k: u64, tdx: u64) -> Raw {
+    Raw {
+        cpuid_80000008_eax: 0x302e,
+        tme_activate: tdx << 36 | k << 32 | 0b11,
+        ..NESTED
+    }
+}
+
 #[test]
-fn tme_key_ids_narrow_the_physical_width() {
-    let configured = Raw {
-        tme_activate: 6 << 36 | 1,
-        ..NESTED
+fn key_ids_narrow_the_physical_width() {
+    let unlocked = Raw {
+        tme_activate: encrypted(4, 2).tme_activate & !1,
+        ..encrypted(4, 2)
     };
-    assert_eq!(discover(&configured).unwrap().vmx().tme_keyid_bits, 6);
-    let unconfigured = Raw {
-        tme_activate: 6 << 36,
-        ..NESTED
+    let locked_and_off = Raw {
+        tme_activate: 1,
+        ..unlocked
     };
-    assert_eq!(discover(&unconfigured).unwrap().vmx().tme_keyid_bits, 0);
+    for (raw, tdx, width) in [
+        (encrypted(4, 0), 0, 42),
+        (encrypted(6, 2), 2, 40),
+        (encrypted(6, 6), 6, 40),
+        (encrypted(9, 1), 1, 37),
+        // More for TDX than there are, which the SDM rules out.
+        (encrypted(2, 6), 6, 40),
+        // A single key, which takes no bits.
+        (encrypted(0, 0), 0, 46),
+        (locked_and_off, 0, 46),
+        (unlocked, 0, 46),
+    ] {
+        let caps = discover(&raw).unwrap();
+        let widths = (caps.vmx().tme_keyid_bits, caps.offer().phys_width);
+        assert_eq!(widths, (tdx, width), "{:#x}", raw.tme_activate);
+    }
+    // Of 40 bits, 4 for the key ID leave the 36 that a child's EPT takes.
+    let least = Raw {
+        cpuid_80000008_eax: 0x3028,
+        ..encrypted(4, 0)
+    };
+    assert_eq!(discover(&least).unwrap().offer().phys_width, 36);
+}
+
+#[test]
+fn a_cpu_with_other_key_id_bits_is_unlike_this_one() {
+    let caps = |k| discover(&encrypted(k, 0)).unwrap();
+    assert!(caps(4).same_entry_caps(&caps(4)));
+    // VM-entry checks don't tell these two apart.
+    assert_eq!(caps(4).vmx().tme_keyid_bits, caps(5).vmx().tme_keyid_bits);
+    assert!(!caps(4).same_entry_caps(&caps(5)));
 }
 
 #[test]
@@ -105,7 +144,7 @@ type Case = (fn(&mut Raw), Missing);
 
 #[test]
 fn every_requirement_is_checked() {
-    let cases: [Case; 26] = [
+    let cases: [Case; 27] = [
         (|r| r.cpuid_1_ecx &= !(1 << 5), Missing::Vmx),
         (|r| r.basic &= !(0xf << 50), Missing::Vmcs),
         (|r| r.basic |= 1 << 48, Missing::Vmcs),
@@ -147,6 +186,8 @@ fn every_requirement_is_checked() {
             },
             Missing::AddressWidths,
         ),
+        // Key IDs that leave 35 of 40 bits.
+        (|r| r.tme_activate = 5 << 32 | 0b11, Missing::AddressWidths),
         (|r| r.cpuid_80000008_eax = 0, Missing::AddressWidths),
         (|r| r.cr0_fixed0 |= 1 << 16, Missing::FixedBits),
         (|r| r.cr0_fixed1 &= !0x10, Missing::FixedBits),

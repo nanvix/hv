@@ -623,7 +623,11 @@ source unchanged while it's mapped. OpenVMM's ROMs are device memory, which `vir
 **APIC state transfer.**
 - Stage A: the VMM owns the APIC. `AccessVpState::apic` and `set_apic` save and restore the
   user-mode APIC (`virt::x86::vp::Apic`: the APIC base, the 64 registers, the auto-EOI bits),
-  and the VMM also holds NMI pending, halted, and wait-for-SIPI. hv holds no APIC state.
+  and the VMM also holds NMI pending, halted, and wait-for-SIPI. hv holds no APIC state. The
+  registers include the timer's current count, from which the timer counts on after a restore
+  (nanvix/openvmm#206). Before a save, the VP takes the INIT, the SIPI, and the NMI that wait in
+  its APIC, and a restored VP 0 asks the PIC for its interrupt, which the state doesn't hold
+  (nanvix/openvmm#209).
 - Stage B: hv owns the APIC. `GetVpState` and `SetVpState` with the `APIC` type (2) transfer the
   xAPIC register page format (64 registers at a 16-byte stride, `vp::ApicRegisters::as_page`),
   which is also the VMX virtual-APIC page layout, plus the NMI-pending state. The APIC base is a
