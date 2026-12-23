@@ -41,7 +41,7 @@ unsafe extern "C" {
 pub(crate) const SIGUSR1: c_int = 10;
 /// The fake hv's RAX for a VP that spins.
 const SPIN: u64 = 0x5350_494e;
-const IMMEDIATE_EXIT: usize = offset_of!(ControlPage, immediate_exit);
+pub(crate) const IMMEDIATE_EXIT: usize = offset_of!(ControlPage, immediate_exit);
 pub(crate) const RAX: usize = uapi::PAGE_SIZE + offset_of!(RegisterPage, gp);
 /// How long a run may take to stop.
 const DEADLINE: Duration = Duration::from_secs(10);
