@@ -1340,7 +1340,7 @@ Decided provisionally on 2026-12-06 ([Windows images](windows-images.md)):
 
 ### 9.1 Summary (update the status column as work progresses)
 
-Status as of 2026-12-23 14:20 UTC, checked against `main` at 852d39d9b, the Intel host's VT-x runs, nested under
+Status as of 2026-12-23 14:32 UTC, checked against `main` at 709e3fa29, the Intel host's VT-x runs, nested under
 WHPX (§2.2), of 2026-12-04, 2026-12-05, 2026-12-20, 2026-12-21 and 2026-12-23, an outside contributor's nested Intel
 runs since 2026-12-16, and the KVM lane's runs since 2026-12-06 (§7.6).
 The owner stopped the Intel host on 2026-12-05 at 15:40
