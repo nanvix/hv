@@ -332,11 +332,13 @@ pub open spec fn apic_written(v: Vp, w: Regs, activity: Activity) -> Vp {
 }
 
 /// Name `n` is one that only a stage B VP has (hv-spec's `decode::vp::vp_register`):
-/// IA32_APIC_BASE, `InitialApicId`, or the pending interruption's PIC origin, hv's own register.
+/// IA32_APIC_BASE, `InitialApicId`, or one of hv's own registers, the pending interruption's PIC
+/// origin and the latched INIT and SIPI.
 pub open spec fn apic_name(n: nat) -> bool {
     ||| n == name::APIC_BASE.0
     ||| n == name::INITIAL_APIC_ID.0
     ||| n == name::PENDING_INTERRUPTION_ORIGIN.0
+    ||| n == name::LATCHED_INIT_SIPI.0
 }
 
 /// Name `n` is one that only the VPs of one stage have (hv-spec's `decode::vp::vp_register`): in

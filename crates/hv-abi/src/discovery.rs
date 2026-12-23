@@ -72,6 +72,10 @@ impl Features {
     /// `RegisterName::HELD_EVENTS1` (docs/abi.md, "Registers"). An hv without them fails every
     /// register call that names one with `UNKNOWN_REGISTER_NAME`.
     pub const HELD_EVENTS: Self = Self(1 << 1);
+    /// The register of a stage B VP's latched INIT and SIPI, `RegisterName::LATCHED_INIT_SIPI`
+    /// (docs/abi.md, "Stage B"). An hv without it fails every register call that names it with
+    /// `UNKNOWN_REGISTER_NAME`.
+    pub const LATCHED_INIT_SIPI: Self = Self(1 << 3);
 }
 
 /// The Hyper-V enlightenment fast paths that hv has ([`LEAF_FAST_PATHS`]): bit `n` for fast path

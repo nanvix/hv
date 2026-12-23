@@ -211,9 +211,8 @@ impl RegisterName {
     /// `APIC` state clears both, so a VMM restores those first, then this register. A value that sets
     /// a reserved bit, or a vector without a SIPI, fails with `INVALID_REGISTER_VALUE`. Zero when the
     /// VP is created. A stage A VP's register calls fail the name with `UNKNOWN_REGISTER_NAME`, since
-    /// its VMM keeps its INITs and SIPIs.
-    ///
-    /// No call takes this name yet (#2806): it fails with `UNKNOWN_REGISTER_NAME`.
+    /// its VMM keeps its INITs and SIPIs. An hv has the register if its discovery leaf
+    /// `LEAF_FEATURES` reports `Features::LATCHED_INIT_SIPI`.
     pub const LATCHED_INIT_SIPI: Self = Self(0x8001_0006);
 }
 

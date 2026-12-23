@@ -225,6 +225,8 @@ the VP and the vector. The VMM's IOAPIC takes it as OpenVMM's MSHV backend does.
   - `InternalActivityState`: halted, or waiting for a SIPI.
 
   A stage A partition keeps v0's rules: the first two names are unknown there, and the last two read as zero.
+- **A name of hv's own for the latched INIT and SIPI** ([below](#init-and-sipi)), `LATCHED_INIT_SIPI`, which nothing
+  else shows. A VMM restores it last, since a write of the activity state or of the APIC state clears it.
 - **The TPR's class is CR8.** A save and restore keeps the class, but not the TPR's sub-class, as with the Microsoft
   hypervisor's state. Only the class decides dispatch. The register page's CR8 (word 47) and an exit message's show
   the class too: hv reads it from the TPR whenever it rewrites the page, so a `DispatchVp` that returns, with or
@@ -547,7 +549,9 @@ hv applies a child's INIT and SIPI as it applies the root's
   the partition's VPs: a later write would drop an INIT or SIPI that the BSP had sent. OpenVMM's `virt_hv` does so
   during setup (#2692). A latched SIPI applies at the next dispatch only if the VP still waits for one then. A VMM's
   write of the VP's activity state, or of its APIC state, clears a latched INIT or SIPI, since the state that it
-  writes replaces them. So a VMM that sets the VP's state itself, as a restore does, wins.
+  writes replaces them. So a VMM that sets the VP's state itself, as a restore does, wins. One that saved the VP
+  while a latch waited puts it back with the latches' own register, `LATCHED_INIT_SIPI` (hv-spec's `abi::latched`),
+  after those writes.
 
 ## The assists, in order
 

@@ -70,6 +70,7 @@ com2 = [
     "PASS: stage_b: an INIT to a VP that halted on another CPU: the sender's SIPI starts the VP there, in real mode at the SIPI's page",
     "PASS: stage_b: two INITs in a row to a VP that runs on another CPU: the sender's SIPI starts the VP there, in real mode at the SIPI's page",
     "PASS: stage_b: a second INIT to a VP that waits for a SIPI on another CPU: the sender's SIPI starts the VP there, in real mode at the SIPI's page",
+    "PASS: stage_b: the restored INIT and SIPI start the VP at its next dispatch, in real mode at the SIPI's page",
     "PASS: stage_b: the root's NMI to a CPU that runs a VP ends that run INTERRUPTED, and the CPU takes it once",
     "PASS: stage_b: the root's SIPI to a CPU that runs a VP ends that run INTERRUPTED, and the CPU, which waits for none, dispatches the VP again",
     "PASS: stage_b: the root's INIT to a CPU that runs a VP stops the VP, and the CPU waits for a SIPI",

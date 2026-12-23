@@ -213,6 +213,7 @@ impl Vp {
         let state = unsafe { slice::from_raw_parts(buffer, size) };
         if apic {
             self.apic.copy_from_slice(state);
+            self.set_register(RegisterName::LATCHED_INIT_SIPI.0, 0);
         } else {
             self.xsave.copy_from_slice(state);
         }
