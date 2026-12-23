@@ -126,8 +126,10 @@ for name in "${children[@]}"; do
     run_child "$name" "$name-restored" --restore-snapshot "$dir/$name.snapshot"
 done
 for name in "${children[@]}"; do
-    counted "$name-restored" "$after" $((restore * timeout_scale))
-    mapfile -t lines < <(beats "$name-restored")
+    # The child goes on printing, so its last line may be a piece of one: the driver waits for one line
+    # more than it checks.
+    counted "$name-restored" $((after + 1)) $((restore * timeout_scale))
+    mapfile -t -n "$after" lines < <(beats "$name-restored")
     from=${lines[0]% *} first=${lines[0]#* }
     # A line that the save cut in two counts on neither side.
     ((first == saved[$name] + 1 || first == saved[$name] + 2)) ||
