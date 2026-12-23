@@ -38,7 +38,7 @@ const COUNT_PER_RLIMIT: f64 = 3_000_000.0;
 pub const LISTED: f64 = 70.0;
 
 /// The share above which a function fails the run, unless its crate's `above-margin` names it.
-const FAILS: f64 = 80.0;
+pub const FAILS: f64 = 80.0;
 
 /// The kinds of the comments before Verus's queries in its SMT log, each `;; <kind> <function>`,
 /// a kind with `-Profile-Rerun` after it when Verus reruns the query to profile it.

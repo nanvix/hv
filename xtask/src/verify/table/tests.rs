@@ -4,17 +4,19 @@
 use super::super::margins::{Share, lines};
 use super::{Variants, parse, table, variant};
 
-/// The shares of hv-c's functions under each variant, as `--save` writes them.
-fn shares(variants: &[(&str, &[(&str, f64)])]) -> Variants {
-    let share = |&(function, percent): &(&str, f64)| Share {
+/// hv-c's shares under each variant, read back from what `--save` writes. A variant's functions
+/// come as words, each with its share after it.
+fn shares(variants: &[(&str, &str)]) -> Variants {
+    let share = |words: &[&str]| Share {
         krate: "hv-c".to_owned(),
-        function: function.to_owned(),
+        function: words[0].to_owned(),
         budget: 10,
-        percent,
+        percent: words[1].parse().unwrap(),
         issue: None,
     };
     let read = variants.iter().map(|(name, functions)| {
-        let shares: Vec<_> = functions.iter().map(share).collect();
+        let words: Vec<_> = functions.split_whitespace().collect();
+        let shares: Vec<_> = words.chunks(2).map(share).collect();
         (variant(name), parse(&lines(&shares)).unwrap())
     });
     read.collect()
@@ -27,43 +29,52 @@ fn rows(table: &str) -> Vec<&str> {
 #[test]
 fn the_table_lists_functions_above_70_percent_and_those_that_moved() {
     let branch = shares(&[
-        ("spinoff-all", &[("c::same", 40.0), ("c::moved", 10.0)]),
-        ("seed-10", &[("c::same", 40.0), ("c::moved", 10.0)]),
-        ("seed-2", &[("c::same", 42.0), ("c::moved", 12.5)]),
-        ("default", &[("c::same", 40.0), ("c::new", 2.5)]),
+        ("seed-10", "falls 10 high 84 rises 40"),
+        ("seed-2", "falls 10 high 75 rises 42.5 stays 42"),
+        ("default", "falls 10 high 84 new 2.5 rises 40"),
     ]);
     let base = shares(&[
-        ("default", &[("c::same", 40.0), ("c::moved", 10.0)]),
-        ("seed-2", &[("c::same", 40.0), ("c::moved", 10.0)]),
-        // The base's run failed.
-        ("seed-10", &[]),
+        ("seed-10", ""), // The base's run failed.
+        ("seed-2", "falls 12.5 high 75 rises 40 stays 40"),
+        ("default", "falls 10 high 84 rises 40"),
     ]);
     let compared = table(&branch, &base);
     assert_eq!(
         rows(&compared),
         [
-            "| Function | Crate | default | seed-2 | seed-10 | spinoff-all |",
+            "| Function | Crate | largest | default | seed-2 | seed-10 |",
             "|---|---|---:|---:|---:|---:|",
-            "| `c::moved` | hv-c | 10.0 → – | 10.0 → 12.5 | 10.0 | 10.0 |",
-            "| `c::new` | hv-c | – → 2.5 | – → – | – | – |",
+            "| `high` | hv-c | **84.0!** → **84.0!** | **84.0!** → **84.0!** | **75.0** → **75.0** \
+             | **84.0!** |",
+            "| `rises` | hv-c | 40.0 → 42.5 | 40.0 → 40.0 | 40.0 → 42.5 | 40.0 |",
+            "| `falls` | hv-c | 12.5 → 10.0 | 10.0 → 10.0 | 12.5 → 10.0 | 10.0 |",
+            "| `new` | hv-c | – → 2.5 | – → 2.5 | – → – | – |",
         ]
     );
-    assert!(compared.starts_with("3 functions in hv-c: 2 take more than 70%"));
-    let above = shares(&[("seed-3", &[("c::high", 70.4), ("c::low", 70.0)])]);
+    assert!(compared.starts_with("5 functions in hv-c: 4 take more than 70%"));
+    let missing = "\n**Not compared,** since the base has no shares there: hv-c (seed-10).\n";
+    assert!(compared.contains(missing), "{compared}");
+}
+
+#[test]
+fn a_table_without_a_base_compares_nothing() {
+    let branch = shares(&[("spinoff-all", "high 70.4"), ("seed-3", "high 70")]);
+    let alone = table(&branch, &Variants::new());
     let expected = [
-        "| Function | Crate | seed-3 |",
-        "|---|---|---:|",
-        "| `c::high` | hv-c | **70.4** |",
+        "| Function | Crate | largest | seed-3 | spinoff-all |",
+        "|---|---|---:|---:|---:|",
+        "| `high` | hv-c | **70.4** | 70.0 | **70.4** |",
     ];
-    assert_eq!(rows(&table(&above, &Variants::new())), expected);
+    assert_eq!(rows(&alone), expected);
+    assert!(!alone.contains("base"), "{alone}");
 }
 
 #[test]
 fn a_table_without_rows_says_what_was_measured() {
-    let same = shares(&[("default", &[("c::f", 12.0)])]);
+    let same = shares(&[("default", "f 12")]);
     let compared = table(&same, &same);
     assert!(compared.starts_with("1 functions in hv-c: 0 take more than 70%"));
-    assert!(rows(&compared).is_empty());
+    assert!(!compared.contains('|') && !compared.contains("Not compared"));
     let none = table(&Variants::new(), &same);
     assert_eq!(none, "No function was measured.\n");
 }

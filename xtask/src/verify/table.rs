@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-use super::margins::LISTED;
+use super::margins::{FAILS, LISTED};
 
 /// The change of a function's share, in points, above which the table lists the function.
 const MOVED: f64 = 2.0;
@@ -78,61 +78,101 @@ fn parse(lines: &str) -> Option<Shares> {
 
 /// The Markdown table of `branch`'s functions above 70% under a variant, and of those that moved by
 /// more than 2 points from `base`. In a crate that `base` has under the variant, a function that
-/// `base` lacks is new, and moved from 0.
+/// `base` lacks is new, and moved from 0. The crates that `base` lacks are named above the table,
+/// since they weren't compared, unless there's no `base` at all.
 fn table(branch: &Variants, base: &Variants) -> String {
     let mut functions = BTreeSet::new();
-    for (krate, shares) in branch.values().flatten() {
-        functions.extend(shares.keys().map(|function| (krate.as_str(), function)));
+    let mut missing = BTreeMap::<_, Vec<_>>::new();
+    for (variant, crates) in branch {
+        for (krate, shares) in crates {
+            functions.extend(shares.keys().map(|function| (krate.as_str(), function)));
+            if !(base.get(variant)).is_some_and(|base| base.contains_key(krate)) {
+                missing.entry(krate).or_default().push(variant.1.as_str());
+            }
+        }
     }
     if functions.is_empty() {
         return "No function was measured.\n".to_owned();
     }
     let mut rows = Vec::new();
     for &(krate, function) in &functions {
-        let (mut cells, mut most, mut moved) = (String::new(), 0.0, false);
-        for (variant, shares) in branch {
-            let share = shares.get(krate).and_then(|shares| shares.get(function));
-            if let Some(base) = base.get(variant).and_then(|shares| shares.get(krate)) {
-                let before = base.get(function);
-                cells.push_str(&format!(" {} →", cell(before)));
+        let (mut cells, mut moved) = (String::new(), false);
+        let (mut base_most, mut most) = (None, None);
+        for (variant, crates) in branch {
+            let share = crates.get(krate).and_then(|shares| shares.get(function));
+            let base = base.get(variant).and_then(|crates| crates.get(krate));
+            let before = base.map(|shares| shares.get(function));
+            if let Some(before) = before {
                 moved |= share.is_some_and(|s| (s - before.unwrap_or(&0.0)).abs() > MOVED);
+                base_most = Some(larger(base_most.flatten(), before));
             }
-            cells.push_str(&format!(" {} |", cell(share)));
-            most = f64::max(most, *share.unwrap_or(&0.0));
+            most = larger(most, share);
+            cells.push_str(&cell(before, share));
         }
+        let largest = cell(base_most, most);
+        let most = most.copied().unwrap_or_default();
         if moved || most > LISTED {
-            rows.push((most, format!("| `{function}` | {krate} |{cells}\n")));
+            rows.push((
+                most,
+                format!("| `{function}` | {krate} |{largest}{cells}\n"),
+            ));
         }
     }
     rows.sort_by(|a, b| b.0.total_cmp(&a.0));
     let crates: BTreeSet<_> = functions.iter().map(|&(krate, _)| krate).collect();
+    let (mut moved, mut sides) = (String::new(), "");
+    if !base.is_empty() {
+        moved = format!(", or moved by more than {MOVED} points from the base");
+        sides = ", the base's → the branch's";
+    }
     let mut table = format!(
-        "{} functions in {}: {} take more than {LISTED}% under a variant (bold), or moved by more \
-         than {MOVED} points from the base. A share is the function's largest query, in % of its \
-         crate's budget: the base's → the branch's, or the branch's alone.\n",
+        "{} functions in {}: {} take more than {LISTED}% under a variant (bold, with ! above \
+         {FAILS}%){moved}. A share is the function's largest query, in % of its crate's \
+         budget{sides}.\n",
         functions.len(),
         crates.into_iter().collect::<Vec<_>>().join(", "),
         rows.len()
     );
+    if !base.is_empty() && !missing.is_empty() {
+        let crates = missing.iter();
+        let crates = crates.map(|(krate, names)| format!("{krate} ({})", names.join(", ")));
+        let crates = crates.collect::<Vec<_>>().join("; ");
+        table.push_str(&format!(
+            "\n**Not compared,** since the base has no shares there: {crates}.\n"
+        ));
+    }
     if rows.is_empty() {
         return table;
     }
-    table.push_str("\n| Function | Crate |");
+    table.push_str("\n| Function | Crate | largest |");
     for (_, name) in branch.keys() {
         table.push_str(&format!(" {name} |"));
     }
-    table.push_str(&format!("\n|---|---|{}\n", "---:|".repeat(branch.len())));
+    table.push_str(&format!(
+        "\n|---|---|{}\n",
+        "---:|".repeat(branch.len() + 1)
+    ));
     table.extend(rows.into_iter().map(|(_, row)| row));
     table
 }
 
-/// A share in one of the table's cells: bold above 70%, and a dash for a function that the run
-/// didn't measure.
-fn cell(share: Option<&f64>) -> String {
-    match share {
+/// The larger of two shares, where either may be missing.
+fn larger<'a>(a: Option<&'a f64>, b: Option<&'a f64>) -> Option<&'a f64> {
+    if a > b { a } else { b }
+}
+
+/// One of the table's cells: the branch's share, after the base's if it was measured there. A
+/// share is bold above 70%, with a mark above 80%, and a dash where the function has none.
+fn cell(base: Option<Option<&f64>>, branch: Option<&f64>) -> String {
+    let share = |share: Option<&f64>| match share {
+        Some(share) if *share > FAILS => format!("**{share:.1}!**"),
         Some(share) if *share > LISTED => format!("**{share:.1}**"),
         Some(share) => format!("{share:.1}"),
         None => "–".to_owned(),
+    };
+    match base {
+        Some(base) => format!(" {} → {} |", share(base), share(branch)),
+        None => format!(" {} |", share(branch)),
     }
 }
 
