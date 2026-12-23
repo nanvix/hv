@@ -3,7 +3,7 @@
 # Columns: flags, topology, the root's CR4, leaf, subleaf, the CPU's EAX EBX ECX EDX, and the
 # root's EAX EBX ECX EDX. Flags: m hides MONITOR and MWAIT; r, i, x, and w let the root execute
 # RDTSCP, INVPCID, XSAVES, and WAITPKG; c hides CET; t hides the TSC-deadline timer and TSC_ADJUST;
-# "-" is none. Topology: the root's counts at level types 1 to 6 (0 keeps the CPU's), and after a
+# s hides RDSEED; "-" is none. Topology: the root's counts at level types 1 to 6 (0 keeps the CPU's), and after a
 # "/", at AMD's extended topology leaf's level types 1 to 4 (0 where there's no "/"). CR4 bit 18
 # is OSXSAVE, and bit 22 PKE.
 # Leaf 1: no debug store, VMX, SMX, silicon debug, DCA, or hypervisor bit; MONITOR only where
@@ -59,6 +59,8 @@ mrixwc 0,0,0,0,0,0 0     0xd      0xb 00000010 00000000 00000001 00000000  00000
 # their MSRs.
 mrixwt 0,0,0,0,0,0 0     0x1        0 ffffffff ffffffff ffffffff ffffffff  ffffffff ffffffff 76fbf783 ffdfffff
 mrixwt 0,0,0,0,0,0 400000 0x7       0 ffffffff ffffffff ffffffff ffffffff  ffffffff fdff2ff9 9effffff fff3dfdf
+# RDSEED (07H.0:EBX), hidden where a CPU may return a number that isn't random.
+mrixws 0,0,0,0,0,0 400000 0x7       0 ffffffff ffffffff ffffffff ffffffff  ffffffff fdfb2ffb 9effffff fff3dfdf
 # AMD's leaves: no SVM, OSVW, IBS, SKINIT, watchdog timer, LWP, NodeId, data-fabric or LLC counters,
 # breakpoint address masks, PerfTsc, MONITORX, or AddrMaskExt (80000001H:ECX); no
 # ProcFeedbackInterface or ProcPowerReporting (80000007H:EDX); no IRPERF, INVLPGB, RDPRU, bandwidth

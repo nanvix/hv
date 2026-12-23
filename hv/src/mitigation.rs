@@ -720,3 +720,14 @@ pub fn xsaves_broken() -> bool {
         ENUMERATIONS[index].known.load(Ordering::Acquire) && enumerated(index).xsaves_broken()
     })
 }
+
+/// Whether RDSEED may report success on some CPU for a number that isn't random, by its model
+/// (hv-vp's verified `Enumerated::rdseed_broken`), so that the root's CPUID and the children's hide
+/// RDSEED. On bare metal, Linux hides it there from its user space, through an MSR that hv gives
+/// neither the root nor a child. Only the CPUs that enumerated count: every CPU enumerates before it
+/// comes online.
+pub fn rdseed_broken() -> bool {
+    (0..MAX_CPUS).any(|index| {
+        ENUMERATIONS[index].known.load(Ordering::Acquire) && enumerated(index).rdseed_broken()
+    })
+}

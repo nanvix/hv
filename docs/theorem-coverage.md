@@ -1657,7 +1657,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     that hv-abi's `feature_bits` doesn't cover, such as 8000_000AH and 8000_001FH, stay the VMM's, as the cache and
     topology leaves do, and a VMM that reports SVM or memory encryption there gives its child nothing that it can use,
     since hv intercepts the SVM instructions and denies their MSRs. A child's view hides XSAVES where a CPU has
-    erratum 1386 (#1594, vp-regs; #1616, world-switch), and offers AMD's speculation controls and facts (8000_0008H's
+    erratum 1386 (#1594, vp-regs; #1616, world-switch), hides RDSEED, as the root's does, where a CPU's may return a
+    number that isn't random (#2839, perf-hardening), and offers AMD's speculation controls and facts (8000_0008H's
     EBX) wherever the CPU enumerates them (#1587, vp-regs), as the orchestrator decided provisionally on 2026-12-05
     (#1502, #1531, design, svm-backend). The root's MSR policy takes a table per vendor, with AMD's, which the
     orchestrator approved provisionally on 2026-12-05 (#1511, root-vmx), and hv's root dispatcher runs the reads that

@@ -485,6 +485,18 @@ impl Enumerated {
         &&& (0x10 <= self.model() <= 0x1f || 0x60 <= self.model() <= 0xaf)
     }
 
+    /// The CPU is an AMD Zen 5: family 1Ah, models 00h to 2Fh, 40h to 4Fh, and 60h to 7Fh, as Linux
+    /// lists them.
+    pub open spec fn zen5(self) -> bool {
+        &&& self.amd()
+        &&& self.family() == 0x1a
+        &&& {
+            ||| self.model() <= 0x2f
+            ||| 0x40 <= self.model() <= 0x4f
+            ||| 0x60 <= self.model() <= 0x7f
+        }
+    }
+
     /// The CPU is below v0's floor for AMD's CPUs, Zen 2: it's AMD's and of a family before 17h,
     /// a Zen 1, or Hygon's family 18h, which is Zen 1's design, on bare metal. Their only control
     /// of speculative store bypass is the family-specific LS_CFG's, not IA32_SPEC_CTRL's SSBD,
@@ -526,6 +538,23 @@ impl Enumerated {
         let zen2_low = (0x30..=0x4f).contains(&model) || (0x60..=0x7f).contains(&model);
         let zen2_high = (0x90..=0x91).contains(&model) || (0xa0..=0xaf).contains(&model);
         self.amd() && self.family() == 0x17 && (zen1 || zen2_low || zen2_high)
+    }
+
+    /// Whether RDSEED may report success on the CPU for a number that isn't random: on Zen 5, whose
+    /// 16-bit and 32-bit forms return 0 too often unless the microcode has AMD's fix (AMD-SB-7055),
+    /// and on Zen 2's model 47h, whose RDSEED always returns FFFF_FFFFh, by Linux's lists. Linux
+    /// hides RDSEED there, on Zen 5 only without the fix; hv has no tables of microcode revisions,
+    /// so it goes by the model alone. RDRAND works on both, so the root's CPUID and the children's
+    /// offer can hide RDSEED.
+    pub fn rdseed_broken(self) -> (r: bool)
+        ensures
+            r == (self.zen5() || self.zen2() && self.model() == 0x47),
+    {
+        let family = self.family();
+        let model = self.model();
+        let zen5_low = model <= 0x2f || (0x40..=0x4f).contains(&model);
+        let zen5 = zen5_low || (0x60..=0x7f).contains(&model);
+        self.amd() && (family == 0x1a && zen5 || family == 0x17 && model == 0x47)
     }
 
     /// The CPU runs under a hypervisor: CPUID.1:ECX's bit 31 is set.

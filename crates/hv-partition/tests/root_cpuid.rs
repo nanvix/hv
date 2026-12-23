@@ -33,6 +33,7 @@ fn config(flags: &str, topology: &str) -> Config {
         user_wait: flags.contains('w'),
         hide_cet: flags.contains('c'),
         hide_tsc_msrs: flags.contains('t'),
+        hide_rdseed: flags.contains('s'),
         topology: counts(topology).try_into().expect("six topology counts"),
         ext_topology: counts(ext)
             .try_into()
@@ -65,7 +66,7 @@ fn nested_probe_dump() {
 
 #[test]
 fn each_rule() {
-    assert_eq!(check(include_str!("fixtures/root-cpuid-rules.txt")), 69);
+    assert_eq!(check(include_str!("fixtures/root-cpuid-rules.txt")), 70);
 }
 
 #[test]
