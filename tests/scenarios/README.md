@@ -117,8 +117,11 @@ there. It offers:
 - for a partition: `status` and `output`, from `hvctl list` and its service's journal; for an OpenVMM partition,
   `journal`, which reads its journal's records in JSON, `joined`, its output with its child's lines whole (`rejoin`),
   and `relay`, which relays its console to the root's, a line at a time, after its name, with its child's lines whole
-  too; and `halted`, OpenVMM's lines when it stops a child;
+  too; `type_at`, which types a command at OpenVMM's console; and `halted`, OpenVMM's lines when it stops a child;
 - `oops`: the root's kernel oops, if any.
+
+`lib/snapshot.sh`, which goes beside it, is for the drivers that have OpenVMM save children and restore them:
+`run_child` runs a child whose memory is in a file, or a snapshot of one, and `save` has a child's OpenVMM save it.
 
 A child's lines reach the root's console, and so `root.log`, through `relay`, as `<name>: <line>`, where
 `[serial] com2`'s markers match them as text, within a line of the child's. OpenVMM writes the child's serial output and

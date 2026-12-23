@@ -1,0 +1,52 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# Nothing that waits for a child's CPU gets lost in a snapshot (#2980; docs/architecture/openvmm.md,
+# "Interrupts"). The Azure Linux root boots under hv, and its command line starts
+# child-snapshots/driver.sh from hv's ESP. The driver has OpenVMM save bare-metal children at random
+# moments and restore them, at least 20 in each stage. Each child, the root test payloads' image
+# with `child=rounds`, restarts its second CPU over and over, with an interrupt waiting for the first
+# one meanwhile. So at a save, hv often has something that a CPU hasn't taken yet: in stage B an INIT
+# or a SIPI (#2806), and in stage A the interrupt (#2700). The driver counts these saves by OpenVMM's
+# log. Before that, a child in each stage checks that an INIT drops what waits for a CPU
+# (`child=resets`).
+timeout-secs = 600
+# Under KVM, the driver waits twice as long (child-linux/timeouts-kvm-short.sh).
+kvm-timeout-secs = 900
+debug-exit = 0x72
+vmx = true
+smp = 4
+memory-mib = 4096
+# A NIC, so that the root's boot doesn't wait for systemd-networkd-wait-online to time out.
+qemu-args = ["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"]
+
+[esp.files]
+'hv-test/driver.sh' = "tests/scenarios/child-snapshots/driver.sh"
+'hv-test/child.toml' = "tests/scenarios/child-snapshots/child.toml"
+'hv-test/lib/hv-test.sh' = "tests/scenarios/lib/hv-test.sh"
+'hv-test/lib/snapshot.sh' = "tests/scenarios/lib/snapshot.sh"
+'hv-test/timeouts.sh' = "tests/scenarios/child-linux/timeouts.sh"
+
+[esp.kvm-files]
+'hv-test/timeouts.sh' = "tests/scenarios/child-linux/timeouts-kvm-short.sh"
+
+[esp.kernels]
+'hv-test/payloads' = "payloads"
+
+[root]
+disk = "target/images/root.raw"
+boot = "target/images/root-boot"
+# As in child-linux.
+cmdline = "printk.devkmsg=on systemd.unit=multi-user.target systemd.wants=kernel-command-line.service systemd.run_success_action=none systemd.run=\"/usr/bin/systemd-run --no-block --unit=hv-test /usr/bin/sh -c 'mkdir -p /run/hv-esp && mount -o ro /dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_hvesp /run/hv-esp && exec bash /run/hv-esp/hv-test/driver.sh child-snapshots'\""
+
+[serial]
+com1 = ["hv: starting the root"]
+com2 = [
+    "hv-test: child-snapshots: the root booted",
+    "hv-test: child-snapshots: /dev/hv is there",
+    "hv-test: child-snapshots: in stage B, an INIT drops the interrupts that wait",
+    "hv-test: child-snapshots: in stage A, an INIT drops the interrupts that wait",
+    "hv-test: child-snapshots: in stage B, all ",
+    "hv-test: child-snapshots: in stage A, all ",
+    "hv-test: child-snapshots: passed",
+]

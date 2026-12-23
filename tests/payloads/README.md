@@ -157,6 +157,15 @@ APIC in x2APIC mode and then in xAPIC mode. The button holds its line high until
 that reaches OpenVMM's IOAPIC brings the next interrupt, and nothing else does. The payload takes three from one press,
 releases the button before the last EOI, after which no other one may come, and then takes one from another press.
 
+With `child=resets` and `child=rounds`, the payload runs a case for a child on two VPs instead, for the
+`child-snapshots` scenario. In both, an event waits for a CPU that can't take it yet.
+- **`vmm_resets`:** the BSP has the AP spin with its interrupts off, sends it two interrupts, and restarts it with an
+  INIT and a SIPI in a row, 100 times. The INIT drops both: the AP must take neither once it turns its interrupts on.
+- **`vmm_rounds`:** in each round, an interrupt waits for the BSP, which has its interrupts off, while it restarts the
+  AP, which spins or halts, by turns. The AP must start once, not before its SIPI, and the BSP must take its interrupt
+  once. The rounds have no end, so that the scenario can save the child at any moment, and the payload prints the round
+  about every 100 ms. The first round that goes wrong ends the case.
+
 ## Command line
 
 | Word | Meaning |
@@ -164,7 +173,7 @@ releases the button before the last EOI, after which no other one may come, and 
 | `env=native` or `env=hv` | Where the payload runs, which sets what each check expects (default `native`) |
 | `console=ttyS<n>` | The console, COM1 to COM4 as Linux numbers them, optionally followed by `,` and the UART settings (default `ttyS1`, COM2: under hv, COM1 is hv's) |
 | `chain` | Booted through PVH, boot the PVH loader's first module, the payload's own flat image, through the Linux boot protocol, as hv's root loader would, but a page below 18 MiB, off its alignment, instead of running the cases. The payload that boots moves itself up, and runs them |
-| `child` | Run a child's cases in place of the root's, and then power off ([above](#as-a-childs-kernel)) |
+| `child` | Run a child's cases in place of the root's, and then power off ([above](#as-a-childs-kernel)). `child=resets` or `child=rounds`: run that case for a child on two VPs |
 | `nested` | With `env=hv`: hv runs under another hypervisor, as in QEMU, where it hides MONITOR and MWAIT from the root |
 | `partitions=<n>` | With `env=hv`: the partition cap, the root's included, that hv.toml gives hv, which hv's limits leaf reports (default 256, hv.toml's) |
 

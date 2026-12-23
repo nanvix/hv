@@ -1,0 +1,49 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# child-snapshots under SVM (#2980), with the Azure Linux root under SVM in hv's default build, which
+# picks SVM on AMD's processors, as in svm-child-linux.
+#
+# It runs under WHPX on an AMD host, and on the KVM lane's AMD jobs. TCG can't run it: it has neither
+# XSAVEC nor XSAVES, without which hv runs no children.
+timeout-secs = 600
+# As in child-snapshots.
+kvm-timeout-secs = 900
+debug-exit = 0x72
+svm = true
+smp = 4
+memory-mib = 4096
+# A NIC, so that the root's boot doesn't wait for systemd-networkd-wait-online to time out.
+qemu-args = ["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"]
+
+[esp.files]
+'hv-test/driver.sh' = "tests/scenarios/child-snapshots/driver.sh"
+'hv-test/child.toml' = "tests/scenarios/child-snapshots/child.toml"
+'hv-test/lib/hv-test.sh' = "tests/scenarios/lib/hv-test.sh"
+'hv-test/lib/snapshot.sh' = "tests/scenarios/lib/snapshot.sh"
+'hv-test/timeouts.sh' = "tests/scenarios/child-linux/timeouts.sh"
+
+[esp.kvm-files]
+'hv-test/timeouts.sh' = "tests/scenarios/child-linux/timeouts-kvm-short.sh"
+
+[esp.kernels]
+'hv-test/payloads' = "payloads"
+
+[root]
+disk = "target/images/root.raw"
+boot = "target/images/root-boot"
+# As in child-linux.
+cmdline = "printk.devkmsg=on systemd.unit=multi-user.target systemd.wants=kernel-command-line.service systemd.run_success_action=none systemd.run=\"/usr/bin/systemd-run --no-block --unit=hv-test /usr/bin/sh -c 'mkdir -p /run/hv-esp && mount -o ro /dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_hvesp /run/hv-esp && exec bash /run/hv-esp/hv-test/driver.sh child-snapshots'\""
+
+[serial]
+com1 = ["hv: root kernel at ", "hv: SVM enabled on 4 of 4 CPUs", "hv: starting the root"]
+# As in child-snapshots.
+com2 = [
+    "hv-test: child-snapshots: the root booted",
+    "hv-test: child-snapshots: /dev/hv is there",
+    "hv-test: child-snapshots: in stage B, an INIT drops the interrupts that wait",
+    "hv-test: child-snapshots: in stage A, an INIT drops the interrupts that wait",
+    "hv-test: child-snapshots: in stage B, all ",
+    "hv-test: child-snapshots: in stage A, all ",
+    "hv-test: child-snapshots: passed",
+]

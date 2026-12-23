@@ -402,8 +402,9 @@ non-blocking too, with hvdrv's check that Linux pairs each core's threads (#2735
 each of hv-ctl's MSI-X entries for `hvdrv`'s vectors to deliver (#2613), joined the image list non-blocking.
 `child-events`, whose two bare-metal children take OpenVMM's NMIs and level-triggered interrupts, one in each stage
 (#2805), joined it non-blocking too, and `svm-child-events`, its twin under SVM, the AMD jobs' image list.
-`child-linux-snapshot`, which saves two running Linux children, one in each stage, and restores them, joined the
-image list non-blocking, and its twin `svm-child-linux-snapshot` the AMD jobs' image list (#2980).
+`child-linux-snapshot`, which saves two running Linux children, one in each stage, and restores them, and
+`child-snapshots`, which does so to bare-metal children while something waits for their CPUs, joined the image list
+non-blocking, and their twins `svm-child-linux-snapshot` and `svm-child-snapshots` the AMD jobs' image list (#2980).
 `svm-guest`, `root-reboot-children`, `child-tests-stick`, `child-restart`, and `svm-root-smoke` have blocked since
 2026-12-21 (#2074). Their first clean days on `main` were 2026-12-06 for `svm-guest`, which that day's nightly passed
 on all six of its AMD jobs, 2026-12-07 for `child-tests-stick`, `child-restart`, and `svm-root-smoke`, and 2026-12-08
@@ -453,7 +454,8 @@ jobs, often of two models, boots the images on both, for up to about 280 minutes
 `-f svm-images=none` builds no images, for a quick run of the other lists (the AMD jobs' list, `svm-images`, holds
 `svm-root-azurelinux`, `svm-child-azurelinux`, `svm-child-azurelinux-xapic`, `svm-child-linux`, `svm-child-linux-smp`,
 `svm-child-linux-hv1`, `svm-child-linux-smp-stagea`, `svm-child-linux-hv1-stagea`, `svm-child-azurelinux-stagea`,
-`svm-children-smt-on`, `svm-smt-split`, `svm-child-events`, and `svm-child-linux-snapshot` by default);
+`svm-children-smt-on`, `svm-smt-split`, `svm-child-events`, `svm-child-linux-snapshot`, and `svm-child-snapshots` by
+default);
 a name with `:release`, such as `child-azurelinux:release`, boots hv's
 release build. The lists that need no images run even when the images can't be built or downloaded; a job
 then fails, with its image-based scenarios listed as not run. Neither the images nor the

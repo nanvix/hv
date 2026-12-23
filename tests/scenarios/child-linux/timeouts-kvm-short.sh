@@ -7,5 +7,6 @@
 # 100 Hz and are given their TSC's rate. On the KVM lane's Intel jobs, those
 # of child-linux, child-linux-smp, and child-linux-concurrent pass in 50 to 171 s (docs/ci.md, "The
 # KVM lane"). The other child scenarios keep timeouts-kvm.sh's longer wait.
+# child-snapshots and its SVM twin, whose children are bare-metal payloads, take this file too.
 # shellcheck disable=SC2034 # The driver reads it.
 timeout_scale=2

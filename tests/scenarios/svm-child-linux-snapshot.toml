@@ -20,6 +20,7 @@ qemu-args = ["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"]
 [esp.files]
 'hv-test/driver.sh' = "tests/scenarios/child-linux-snapshot/driver.sh"
 'hv-test/lib/hv-test.sh' = "tests/scenarios/lib/hv-test.sh"
+'hv-test/lib/snapshot.sh' = "tests/scenarios/lib/snapshot.sh"
 'hv-test/timeouts.sh' = "tests/scenarios/child-linux/timeouts.sh"
 'hv-test/stage-a.toml' = "tests/scenarios/child-linux-snapshot/stage-a.toml"
 'hv-test/stage-b.toml' = "tests/scenarios/child-linux-snapshot/stage-b.toml"

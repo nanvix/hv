@@ -1,0 +1,18 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The child-snapshots scenarios' partitions (tests/scenarios/child-snapshots.toml; docs/hvctl.md):
+# OpenVMM boots the root test payloads' image (tests/payloads), from hv's ESP, on two VPs, in the stage
+# that the driver puts in place of @STAGE@. @CASES@ is the word that names the payload's cases:
+# `child=resets`, or `child=rounds`, whose child is saved and restored. A child that will be saved has
+# its memory in a file, and one that's restored gets its snapshot (@OPTION@ and @PATH@).
+name = "@NAME@"
+vmm = "openvmm"
+vcpus = 2
+memory_mib = 128
+args = ["--hypervisor", "hv:stage=@STAGE@", "@OPTION@", "@PATH@"]
+
+[boot]
+mode = "direct"
+kernel = "/run/hv-esp/hv-test/payloads"
+cmdline = "@CASES@ console=ttyS0"

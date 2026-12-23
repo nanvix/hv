@@ -33,26 +33,18 @@ boot=120 stopped=5 first_beat=5 slowest=2 drift=1
 dir=/dev/shm/hv-test
 # shellcheck source=../lib/hv-test.sh
 source "$esp/lib/hv-test.sh" || exit 1
+# shellcheck source=../lib/snapshot.sh
+source "$esp/lib/snapshot.sh" || fail "hv's ESP has no hv-test/lib/snapshot.sh"
 timeout_scale=1
 # shellcheck source=../child-linux/timeouts.sh
 source "$esp/timeouts.sh" || fail "hv's ESP's hv-test/timeouts.sh doesn't run"
 
-# run_child <child> <partition> <option> <path>: creates and starts the partition from the child's
-# manifest, with OpenVMM's option and its path, and relays its console.
-run_child() {
-    local manifest=/run/hv-test/$2.toml
-    sed -e "s/@NAME@/$2/" -e "s/@OPTION@/$3/" -e "s|@PATH@|$4|" -e "s/@TSC_KHZ@/$tsc_khz/" \
-        "$esp/$1.toml" >"$manifest" || fail "can't write $manifest"
-    hvctl create "$manifest" || fail "hvctl create $2 failed"
-    hvctl start "$2" || fail "hvctl start $2 failed"
+# run <child> <partition> <option> <path>: runs the child, with hv's TSC rate in kHz in its manifest,
+# and relays its console.
+run() {
+    run_child "$@" -e "s/@TSC_KHZ@/$tsc_khz/"
     relay "$2" &
     say "started $2"
-}
-
-# type_at <partition> <command>: types the command at the console of the partition's OpenVMM, whose
-# standard input is a pipe that root can write to (docs/hvctl.md).
-type_at() {
-    printf '%s\n' "$2" >"/proc/$(systemctl show --property MainPID --value "hv-partition@$1.service")/fd/0"
 }
 
 # beats <partition>: a line for each beat that the partition's child has printed: when its line
@@ -80,27 +72,6 @@ counted() {
     done
 }
 
-# save <partition> <directory>: has the partition's OpenVMM save its child there. OpenVMM refuses
-# that while hv has an event for the child's very next entry, so the driver tries it up to 5 times.
-save() {
-    local try answers
-    for try in {1..5}; do
-        type_at "$1" "save-snapshot $2" || fail "can't type at $1's console"
-        for _ in {1..60}; do
-            # OpenVMM's answers so far, one for each try.
-            mapfile -t answers < <(output "$1" | grep -o -e 'snapshot saved' -e 'save-snapshot failed.*')
-            ((${#answers[@]} < try)) || break
-            sleep 1
-        done
-        ((${#answers[@]} >= try)) || fail "$1's OpenVMM saved nothing in 60 s: $(last "$1")"
-        [[ ${answers[-1]} != "snapshot saved" ]] || return 0
-        say "$1's OpenVMM refused try $try: ${answers[-1]}"
-        type_at "$1" resume
-        sleep 1
-    done
-    fail "$1's OpenVMM refused every try"
-}
-
 root_booted
 command -v hvctl >/dev/null || fail "no hvctl: the root image has no hv-tools"
 [[ -x /usr/bin/openvmm ]] || fail "no /usr/bin/openvmm: the root image has no openvmm-hv"
@@ -113,7 +84,7 @@ tsc_khz=$((${hz:-0} / 1000))
 
 mkdir -p /run/hv-test "$dir" || fail "can't create /run/hv-test and $dir"
 for name in "${children[@]}"; do
-    run_child "$name" "$name" --memory-backing-file "$dir/$name.mem"
+    run "$name" "$name" --memory-backing-file "$dir/$name.mem"
 done
 deadline=$((SECONDS + boot * timeout_scale))
 for name in "${children[@]}"; do
@@ -130,7 +101,7 @@ done
 sleep $((stopped * timeout_scale))
 deadline=$((SECONDS + first_beat * timeout_scale))
 for name in "${children[@]}"; do
-    run_child "$name" "$name-restored" --restore-snapshot "$dir/$name.snapshot"
+    run "$name" "$name-restored" --restore-snapshot "$dir/$name.snapshot"
 done
 for name in "${children[@]}"; do
     counted "$name-restored" 1 "$deadline"
