@@ -72,4 +72,20 @@ pub proof fn lemma_read_back(events: Set<Event>, regs: Regs)
     }
 }
 
+/// A set call's registers `a` and `b` that write the same latches, or both none, leave the same
+/// events.
+pub proof fn lemma_same_write(events: Set<Event>, a: Regs, b: Regs)
+    requires
+        a.contains_key(reg(name::LATCHED_INIT_SIPI)) == b.contains_key(
+            reg(name::LATCHED_INIT_SIPI),
+        ),
+        b.contains_key(reg(name::LATCHED_INIT_SIPI)) ==> a[reg(name::LATCHED_INIT_SIPI)] == b[reg(
+            name::LATCHED_INIT_SIPI,
+        )],
+    ensures
+        write(events, a) == write(events, b),
+{
+    reveal(write);
+}
+
 } // verus!

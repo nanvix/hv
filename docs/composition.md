@@ -199,7 +199,8 @@ that stays unproven; see each path's "Nothing checks".
   nothing. A VP that doesn't wake isn't entered: the dispatch returns the decision's window exit or `halted`
   (`halt_now`). The run page's PIC vector stays in the run page, which the model's DispatchVp makes the VP's only
   PIC event. SetVpState's write of a stage B VP's internal activity state, even to its current activity, or of its
-  `APIC` state, drops the VP's latched INIT and SIPI, and its other writes keep them, as hv-spec's `unlatched` has it
+  `APIC` state, drops the VP's latched INIT and SIPI, and its other writes keep them, as hv-spec's
+  `abi::latched::write` has it
   (#2042), which stays opaque. The VP port's writes of those (`Vps::set_apic`, `Vps::set_apic_state`) clear the side's
   latches in the same write: once the child is finalized, in one hold of the side's lock, and in setup, on the claimed
   record's side (#2046, #2049, #2159).

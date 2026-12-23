@@ -5,10 +5,10 @@ use hv_abi_verus::register::register_name as name;
 use hv_spec::abi::apic::{derived, kept, set_irr};
 use hv_spec::abi::decode::vp::{apic_entry, known_register};
 use hv_spec::abi::registers::pending_external;
-use hv_spec::abi::{held, reg, reg_value, value_valid};
+use hv_spec::abi::{held, latched, reg, reg_value, value_valid};
 use hv_spec::exit::page_gfn;
 use hv_spec::exit::time::tsc_page_gfn;
-use hv_spec::hypercall::vp::{page_registers, unlatched};
+use hv_spec::hypercall::vp::page_registers;
 use hv_spec::prim::*;
 use hv_spec::state::*;
 use vstd::prelude::*;
@@ -318,13 +318,13 @@ pub open spec fn apic_fold(v: Vp, entries: Seq<(u32, u128)>, k: nat) -> Option<(
 /// activity `activity`, takes effect (hv-spec's `hypercall::vp::set_state`): the VP stores the
 /// registers that it keeps (`abi::apic::kept`), the IRR's words that it writes replace the
 /// vLAPIC's events of their vectors (`abi::apic::set_irr`), and a write of the internal activity
-/// state drops the latched INIT and SIPI (`hypercall::vp::unlatched`). Such a `w` names neither
-/// the TSC nor the hypercall page's registers.
+/// state clears the latched INIT and SIPI (`abi::latched::write`). Such a `w` names neither the TSC
+/// nor the hypercall page's registers.
 pub open spec fn apic_written(v: Vp, w: Regs, activity: Activity) -> Vp {
     Vp {
         regs: v.regs.union_prefer_right(kept(w)),
         activity,
-        events: set_irr(unlatched(v.events, w), w),
+        events: set_irr(latched::write(v.events, w), w),
         ..v
     }
 }

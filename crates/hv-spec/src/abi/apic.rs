@@ -27,6 +27,7 @@ use hv_hwspec::lapic::mode::init;
 use hv_hwspec::lapic::timer::timer_mode;
 use hv_hwspec::msr::{ApicMode, apic_mode};
 
+use super::latched;
 use super::reg;
 use crate::prim::*;
 use crate::state::{Activity, Event, IrqSource, Partition, Vp};
@@ -399,22 +400,18 @@ pub open spec fn written_regs(regs: Regs, a: Apic, base: u64, deadline: u64) -> 
 /// (`decode::vp::folded`).
 pub spec const INVALID: RegId = 0x1_0000_0004;
 
-/// Marks a stage B `SET_VP_STATE` of the `APIC` state (model-only), which clears a latched INIT
-/// or SIPI (docs/abi.md, "Stage B"): the VP doesn't store it (`kept`).
-pub spec const APIC_BLOB: RegId = 0x1_0000_0003;
-
 /// The names whose values stage B's decoding checks itself, against the state that the call's
 /// earlier entries left, rather than one by one (`decode::vp::folded`, `state::state_valid`):
-/// IA32_APIC_BASE, `InitialApicId`, IA32_TSC_DEADLINE, the internal activity state, the APIC's
-/// stored registers, the IRR's words, and `APIC_BLOB`.
+/// IA32_APIC_BASE, `InitialApicId`, IA32_TSC_DEADLINE, the internal activity state, the latched
+/// INIT and SIPI, the APIC's stored registers, and the IRR's words.
 pub open spec fn folded_name(id: RegId) -> bool {
     ||| id == reg(name::APIC_BASE)
     ||| id == reg(name::INITIAL_APIC_ID)
     ||| id == reg(name::TSC_DEADLINE)
     ||| id == reg(name::INTERNAL_ACTIVITY_STATE)
+    ||| id == reg(name::LATCHED_INIT_SIPI)
     ||| stored(id)
     ||| irr_word(id)
-    ||| id == APIC_BLOB
 }
 
 /// The registers of a set call whose values the call's validity checks one by one: all of them
@@ -427,14 +424,14 @@ pub open spec fn checked(apic: bool, regs: Regs) -> Regs {
     }
 }
 
-/// The registers of a stage B set call that the VP stores: all but the IRR's words, which stand
-/// for its events (`set_irr`), the internal activity state, which its activity holds, and
-/// `APIC_BLOB`.
+/// The registers of a stage B set call that the VP stores: all but the IRR's words and the latched
+/// INIT and SIPI, which stand for its events (`set_irr`, `latched::write`), and the internal
+/// activity state, which its activity holds.
 pub open spec fn kept(regs: Regs) -> Regs {
     regs.remove_keys(
         Set::<nat>::range(APIC_IRR0, APIC_IRR0 + 8).insert(
             reg(name::INTERNAL_ACTIVITY_STATE),
-        ).insert(APIC_BLOB),
+        ).insert(reg(name::LATCHED_INIT_SIPI)),
     )
 }
 
@@ -457,9 +454,10 @@ pub open spec fn set_irr(events: Set<Event>, regs: Regs) -> Set<Event> {
 }
 
 /// The registers that a stage B VP's reads derive rather than store (docs/abi.md, "Stage B"): CR8,
-/// the TPR's class; IA32_TSC_DEADLINE, which reads 0 outside TSC-deadline mode; and the internal
+/// the TPR's class; IA32_TSC_DEADLINE, which reads 0 outside TSC-deadline mode; the internal
 /// activity state, from the VP's activity: bit 0 (startup suspend) while it waits for a SIPI, bit
-/// 1 (halt suspend) while it's halted, and 0 otherwise.
+/// 1 (halt suspend) while it's halted, and 0 otherwise; and the latched INIT and SIPI, from the
+/// VP's events (`latched::read`).
 pub open spec fn derived(vp: Vp) -> Regs {
     map![
         reg(name::CR8) => value_or(vp.regs, APIC_TPR, 0) / 16,
@@ -472,7 +470,8 @@ pub open spec fn derived(vp: Vp) -> Regs {
             Activity::WaitForSipi => 1,
             Activity::Halted => 2,
             _ => 0,
-        }
+        },
+        reg(name::LATCHED_INIT_SIPI) => latched::read(vp.events)
     ]
 }
 

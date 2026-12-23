@@ -103,7 +103,7 @@ pub open spec fn reset_events(events: Set<Event>) -> Set<Event> {
 
 /// Pending events `events` without the latched INIT and SIPI (hv-spec's `exit::is_init` and
 /// `exit::is_sipi`), as a write of the internal activity state leaves them (hv-spec's
-/// `hypercall::vp::unlatched`): a tied side's latches, which its `init` and `sipi` fields hold
+/// `abi::latched::write` of 0): a tied side's latches, which its `init` and `sipi` fields hold
 /// (`apic::tied`).
 pub open spec fn unlatched(events: Set<Event>) -> Set<Event> {
     events.filter(|e: Event| !(is_init(e) || is_sipi(e)))
@@ -215,7 +215,7 @@ pub open spec fn written(l: LocalView, width: u64, entries: Seq<(u32, u128)>, k:
 }
 
 /// SetVpRegisters' `entries` write the internal activity state, so they drop the VP's latched
-/// INIT and SIPI (hv-spec's `hypercall::vp::clears_latches`).
+/// INIT and SIPI (hv-spec's `decode::vp::apic_entry`).
 pub open spec fn clears(entries: Seq<(u32, u128)>) -> bool {
     exists|k: int|
         0 <= k < entries.len() && #[trigger] entries[k].0 == name::INTERNAL_ACTIVITY_STATE.0

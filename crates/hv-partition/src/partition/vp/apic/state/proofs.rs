@@ -7,9 +7,9 @@ use hv_spec::abi::apic::{checked, folded_name, kept, set_irr};
 use hv_spec::abi::decode::vp::known_register;
 use hv_spec::abi::encode::dwords;
 use hv_spec::abi::encode::proofs::lemma_le_u32_bytes;
+use hv_spec::abi::latched;
 use hv_spec::hypercall::vp::{
-    idle_child_vp, own_regs, page_registers, read_regs, set_page, tsc_register, unlatched,
-    values_valid,
+    idle_child_vp, own_regs, page_registers, read_regs, set_page, tsc_register, values_valid,
 };
 use hv_spec::hypercall::{Call, Output, output, valid};
 use hv_spec::prim::{Regs, VpRef};
@@ -141,7 +141,7 @@ pub(super) proof fn lemma_state_written(vp: Vp, s: Seq<u32>, t: Regs)
             } == Vp {
                 regs: vp.regs.union_prefer_right(own_regs(kept(regs)).remove(tsc_register())),
                 activity: vp.activity,
-                events: set_irr(unlatched(vp.events, regs), regs),
+                events: set_irr(latched::write(vp.events, regs), regs),
                 ..vp
             }
         }),
