@@ -8,8 +8,9 @@
 # on all eight, and, as in svm-root-payloads, run a child's VP through DispatchVp on two CPUs in
 # turn.
 #
-# It runs under WHPX on an AMD host, and on the KVM lane's AMD jobs: TCG has neither XSAVEC nor
-# XSAVES, without which hv runs no children.
+# It runs on the KVM lane's AMD jobs, and not under TCG, which has neither XSAVEC nor XSAVES,
+# without which hv runs no children. It's untested under WHPX on an AMD host: nobody has run it
+# there yet.
 timeout-secs = 300
 debug-exit = 0x20
 svm = true
