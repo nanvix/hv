@@ -15,6 +15,8 @@ use hv_abi_verus::vp::{GET_REGISTERS_MAX, SET_REGISTERS_MAX, VP_STATE_MAX_PAGES,
 
 use super::*;
 use crate::abi::apic;
+use crate::abi::held;
+use crate::abi::latched;
 use crate::abi::registers::pending_external;
 use crate::hypercall::vp::idle_child_vp;
 
@@ -63,14 +65,17 @@ pub open spec fn known_register(n: nat) -> bool {
 }
 
 /// `n` names a register of VP `v` in state `s`: one of v0's (`known_register`); in a stage B
-/// partition (`apic_partition`), IA32_APIC_BASE, `InitialApicId`, or the pending interruption's
-/// PIC origin (`PENDING_INTERRUPTION_ORIGIN`, hv's own register); or, for a child, one of its
-/// synthetic MSRs' whose page hv keeps (`vp::kept_register`), which the partition holds for all its
-/// VPs (docs/abi.md, "The hypercall page's registers").
+/// partition (`apic_partition`), IA32_APIC_BASE, `InitialApicId`, the pending interruption's PIC
+/// origin, or the latched INIT and SIPI (`PENDING_INTERRUPTION_ORIGIN` and `LATCHED_INIT_SIPI`,
+/// hv's own registers), and in any other, one of the two of the events that hv holds for the VP
+/// (`held::names`, hv's own too); or, for a child, one of its synthetic MSRs' whose page hv keeps
+/// (`vp::kept_register`), which the partition holds for all its VPs (docs/abi.md, "The hypercall
+/// page's registers").
 pub open spec fn vp_register(s: State, v: VpRef, n: nat) -> bool {
     ||| known_register(n)
     ||| apic_partition(s, v) && (n == name::APIC_BASE.0 || n == name::INITIAL_APIC_ID.0 || n
-        == name::PENDING_INTERRUPTION_ORIGIN.0)
+        == name::PENDING_INTERRUPTION_ORIGIN.0 || n == name::LATCHED_INIT_SIPI.0)
+    ||| !apic_partition(s, v) && held::names().contains(n)
     ||| {
         &&& v.partition != crate::prim::ROOT
         &&& s.partitions.contains_key(v.partition)
@@ -105,8 +110,10 @@ pub open spec fn origin_takes(cur: Vp, value: int) -> bool {
 ///   would (`apic::base_effect`).
 /// - `InitialApicId` takes a 32-bit ID but FFFF_FFFFh, the x2APIC broadcast.
 /// - The internal activity state takes 0 (active), bit 0 (waiting for a SIPI), or bit 1
-///   (halted), which the VP's activity holds. The call keeps the write, whatever the activity was,
-///   since a write clears a latched INIT or SIPI.
+///   (halted), which the VP's activity holds. Whatever the activity was, it clears the latched INIT
+///   and SIPI (`LATCHED_INIT_SIPI`, hv's own register).
+/// - The latched INIT and SIPI take a value that `abi::latched::valid` allows, which replaces both.
+///   So a call that restores them sets the internal activity state first.
 /// - IA32_TSC_DEADLINE takes a 64-bit deadline, which arms the timer only in TSC-deadline mode,
 ///   and is ignored otherwise, as the guest's WRMSR is.
 /// - CR8 sets the TPR's class, with the sub-class clear, as MOV to CR8 does.
@@ -145,12 +152,19 @@ pub open spec fn apic_entry(cur: Vp, w: Regs, activity: Activity, id: RegId, val
             None
         }
     } else if id == reg(name::INTERNAL_ACTIVITY_STATE) {
+        let written = w.insert(id, value).insert(reg(name::LATCHED_INIT_SIPI), 0);
         if value == 0 {
-            Some((w.insert(id, value), Activity::Active))
+            Some((written, Activity::Active))
         } else if value == 1 {
-            Some((w.insert(id, value), Activity::WaitForSipi))
+            Some((written, Activity::WaitForSipi))
         } else if value == 2 {
-            Some((w.insert(id, value), Activity::Halted))
+            Some((written, Activity::Halted))
+        } else {
+            None
+        }
+    } else if id == reg(name::LATCHED_INIT_SIPI) {
+        if latched::valid(value) {
+            Some((w.insert(id, value), activity))
         } else {
             None
         }

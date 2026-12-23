@@ -6,6 +6,7 @@ pub use hv_abi::register::*;
 
 pub mod held_events;
 pub mod interrupt_state;
+pub mod latched_init_sipi;
 pub mod pending_debug_exception;
 pub mod pending_exception;
 pub mod pending_interruption;

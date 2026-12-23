@@ -15,11 +15,19 @@ const APIC_BASE: u32 = name::APIC_BASE.0;
 const INITIAL_APIC_ID: u32 = name::INITIAL_APIC_ID.0;
 const TSC_DEADLINE: u32 = name::TSC_DEADLINE.0;
 const CR8: u32 = name::CR8.0;
+const LATCHED: u32 = name::LATCHED_INIT_SIPI.0;
 const ACTIVITY: u32 = name::INTERNAL_ACTIVITY_STATE.0;
 
 #[test]
-fn the_side_holds_five_registers() {
-    for n in [APIC_BASE, INITIAL_APIC_ID, TSC_DEADLINE, CR8, ACTIVITY] {
+fn the_side_holds_six_registers() {
+    for n in [
+        APIC_BASE,
+        INITIAL_APIC_ID,
+        TSC_DEADLINE,
+        CR8,
+        LATCHED,
+        ACTIVITY,
+    ] {
         assert!(holds(n));
     }
     // CR0, the TSC, and the pending interruption are the record's.
@@ -35,6 +43,7 @@ fn a_new_vps_side_reads_its_power_up_values() {
         initial_apic_id: 3,
         tsc_deadline: 0,
         cr8: 0,
+        latched: 0,
         activity: 0,
     };
     assert_eq!(Local::power_up(3).values(), values);
@@ -97,6 +106,35 @@ fn a_write_of_the_internal_activity_state_drops_the_latches() {
 }
 
 #[test]
+fn the_latches_read_and_write_as_their_register() {
+    for (init, sipi, value) in [
+        (false, None, 0),
+        (true, None, 1),
+        (false, Some(0), 2),
+        (false, Some(0x9a), 0x9a02),
+        (true, Some(0xff), 0xff03),
+    ] {
+        let mut l = latched(1);
+        assert_eq!(l.values().get(LATCHED), 0x9a03);
+        // The write replaces both, alone or after one of the activity, and a later one of the
+        // activity clears them.
+        assert!(l.set_registers(&[(LATCHED, value)], 39));
+        assert_eq!((l.init, l.sipi), (init, sipi));
+        assert_eq!(l.values().get(LATCHED), value as u64);
+        assert!(l.set_registers(&[(ACTIVITY, 2), (LATCHED, value)], 39));
+        assert_eq!(l.values().get(LATCHED), value as u64);
+        assert!(l.set_registers(&[(LATCHED, value), (ACTIVITY, 1)], 39));
+        assert_eq!(l.values().get(LATCHED), 0);
+    }
+    // A reserved bit, or a vector without a SIPI, refuses the write.
+    let mut l = latched(1);
+    for value in [4, 0x80, 0x100, 0xff01, 0x1_0002, 1 << 127] {
+        assert!(!l.set_registers(&[(ACTIVITY, 1), (LATCHED, value)], 39));
+    }
+    assert_eq!((l.init, l.sipi), (true, Some(0x9a)));
+}
+
+#[test]
 fn writes_of_the_other_registers_keep_the_latches() {
     let mut l = latched(1);
     let entries = [
@@ -113,6 +151,7 @@ fn writes_of_the_other_registers_keep_the_latches() {
         initial_apic_id: 7,
         tsc_deadline: 0,
         cr8: 5,
+        latched: 0x9a03,
         activity: 0,
     };
     assert_eq!(l.values(), values);
@@ -124,12 +163,12 @@ fn a_refused_entry_writes_none() {
     // CR8 takes bits 3:0 only, after entries that the side takes.
     assert!(!l.set_registers(&[(ACTIVITY, 2), (CR8, 3), (CR8, 0x10)], 39));
     assert_eq!((l.init, l.sipi), (true, Some(0x9a)));
-    assert_eq!(l.values(), Local::power_up(1).values());
+    assert_eq!(l.values(), latched(1).values());
     // The activity states are 0 to 2, and FFFF_FFFFh is the x2APIC broadcast, never an ID.
     assert!(!l.set_registers(&[(ACTIVITY, 4)], 39));
     assert!(!l.set_registers(&[(INITIAL_APIC_ID, 0xffff_ffff)], 39));
     assert!(!l.set_registers(&[(TSC_DEADLINE, 1 << 64)], 39));
-    assert_eq!(l.values(), Local::power_up(1).values());
+    assert_eq!(l.values(), latched(1).values());
 }
 
 #[test]

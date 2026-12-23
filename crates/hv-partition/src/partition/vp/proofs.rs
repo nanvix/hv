@@ -24,8 +24,8 @@ use super::super::proofs::lemma_retabled_hides;
 use super::super::spec::*;
 use super::page::dirty_name;
 use super::spec::{
-    hold_failed, last, lists, names_of, only_vps, refreshed, reg_value, regs_of, set_registers,
-    state_out, targets_mapped, written,
+    hold_failed, last, lists, names_of, only_vps, recorded, refreshed, reg_value, regs_of,
+    set_registers, settable, state_out, targets_mapped, valid_all, written,
 };
 use super::*;
 use crate::ports::spec::{apic_held, apic_name, apic_read, pool_of, retabled, stage_b};
@@ -82,12 +82,13 @@ pub(super) proof fn lemma_set_call(s: State, v: VpRef, regs: Regs, activity: Act
 }
 
 /// What GetVpState's output in `s`, `state_out(s, v, ids, dirty, tsc)`, holds for a name `n` of
-/// `ids` that's v0's, one of the synthetic MSRs', or, for a stage B VP, one that only a stage B VP
-/// has (`ports::spec::apic_name`): the TSC as `tsc`, the synthetic MSRs as the partition's, a
-/// register that a stage B VP's APIC side holds as hv-spec derives it (`ports::spec::apic_read`),
-/// and any other register, the PIC origin among them, as the VP's, with the register page's dirty
-/// fields over them. Those fields hold neither IA32_APIC_BASE nor `InitialApicId`, and a stage B
-/// VP's reads derive its others.
+/// `ids` that's v0's, one of the synthetic MSRs', for a stage B VP, one that only a stage B VP
+/// has (`ports::spec::apic_name`), or, for a stage A one, one of the held events' (hv-spec's
+/// `abi::held`): the TSC as `tsc`, the synthetic MSRs as the partition's, the held events' as the
+/// VP's pending events give them, a register that a stage B VP's APIC side holds as hv-spec derives
+/// it (`ports::spec::apic_read`), and any other register, the PIC origin among them, as the VP's,
+/// with the register page's dirty fields over them. Those fields hold neither IA32_APIC_BASE nor
+/// `InitialApicId`, and a stage B VP's reads derive its others.
 pub(super) proof fn lemma_name_read<V: Vps>(
     s: State,
     v: VpRef,
@@ -99,7 +100,8 @@ pub(super) proof fn lemma_name_read<V: Vps>(
     requires
         tsc_register() == TSC as nat,
         ids.contains(n),
-        V::known(n) || page_registers().contains(n) || apic_name(n),
+        V::known(n) || page_registers().contains(n) || apic_name(n) || (held::names().contains(n)
+            && !s.partitions[v.partition].apic),
         s.partitions[v.partition].apic ==> stage_b(s.vp(v)),
         !dirty.contains_key(reg(name::APIC_BASE)),
         !dirty.contains_key(reg(name::INITIAL_APIC_ID)),
@@ -114,6 +116,8 @@ pub(super) proof fn lemma_name_read<V: Vps>(
                 page.guest_os_id as int
             } else if n == REFERENCE_TSC as nat {
                 page.reference_tsc as int
+            } else if held::names().contains(n) {
+                held::registers(s.vp(v).events)[n]
             } else if s.partitions[v.partition].apic && apic_held(n) {
                 apic_read(s.vp(v), n)
             } else {
@@ -123,8 +127,8 @@ pub(super) proof fn lemma_name_read<V: Vps>(
 {
     V::lemma_known_pages();
     V::lemma_known_only();
-    hv_spec::abi::held::proofs::lemma_apart();
-    assert(!held::names().contains(n));
+    held::proofs::lemma_apart();
+    assert(ids.disjoint(held::names()) ==> !held::names().contains(n));
     let own = if s.partitions[v.partition].apic {
         s.vp(v).regs.union_prefer_right(dirty).union_prefer_right(derived(s.vp(v)))
     } else {
@@ -182,6 +186,74 @@ pub(super) proof fn lemma_taken_written<V: Vps>(
     assert(written(dirty, shadow, Map::empty()) =~= taken::<V>(dirty, vp));
 }
 
+/// Name `n`, one of the held events' (hv-spec's `abi::held`), names a register of child `p`'s VPs
+/// in `s` only if the child is a stage A one (`spec::named`).
+pub(super) proof fn lemma_held_named<V: Vps>(s: State, p: nat, n: nat)
+    requires
+        super::spec::named::<V>(s, p, n),
+        held::names().contains(n),
+        s.is_child(p),
+    ensures
+        !s.partitions[p].apic,
+{
+    V::lemma_known_only();
+    held::proofs::lemma_apart();
+}
+
+/// Only the input pairs, not the dirty register page or the interrupt shadow, set the held events'
+/// registers (hv-spec's `abi::held`), and a list that can't name them (`spec::lists`) writes none,
+/// so that a VP's record keeps all that such a list writes but the TSC and the hypercall page's
+/// registers (`spec::recorded`).
+pub(super) proof fn lemma_held_written<V: Vps>(
+    pairs: Seq<(u32, u128)>,
+    dirty: Seq<(u32, u128)>,
+    state: Option<u128>,
+)
+    requires
+        settable::<V>(pairs, dirty),
+    ensures
+        ({
+            let (w, pr) = (written(regs_of(dirty), state, regs_of(pairs)), regs_of(pairs));
+            &&& forall|n: RegId| #[trigger]
+                held::names().contains(n) ==> w.contains_key(n) == pr.contains_key(n) && (
+                w.contains_key(n) ==> w[n] == pr[n])
+            &&& lists::<V>(pairs, dirty) ==> recorded(w) == w.remove(TSC as nat).remove_keys(
+                page_registers(),
+            )
+        }),
+{
+    let (a, b) = (reg(name::HELD_EVENTS0), reg(name::HELD_EVENTS1));
+    let w = written(regs_of(dirty), state, regs_of(pairs));
+    V::lemma_known_only();
+    held::proofs::lemma_apart();
+    assert(held::names().contains(a) && held::names().contains(b));
+    assert(hv_spec::abi::decode::vp::known_register(INTERRUPT_STATE as nat));
+    lemma_regs_of_absent(dirty, a);
+    lemma_regs_of_absent(dirty, b);
+    if lists::<V>(pairs, dirty) {
+        lemma_regs_of_absent(pairs, a);
+        lemma_regs_of_absent(pairs, b);
+        assert(recorded(w) =~= w.remove(TSC as nat).remove_keys(page_registers()));
+    }
+}
+
+/// A VP that may hold registers `regs` may hold the held events' among them, by hv-spec's rule for
+/// their values (`abi::held::valid`).
+pub(super) proof fn lemma_held_values<V: Vps>(vp: Vp, regs: Regs)
+    requires
+        valid_all::<V>(vp.cpuid, regs),
+    ensures
+        forall|n: RegId| #[trigger]
+            held::names().contains(n) && regs.contains_key(n) ==> held::valid(n, regs[n]),
+{
+    V::lemma_abi();
+    assert forall|n: RegId| #[trigger]
+        held::names().contains(n) && regs.contains_key(n) implies held::valid(n, regs[n]) by {
+        assert(V::value_valid(vp.cpuid, n, regs[n]) == value_valid(vp, n, regs[n]));
+        hv_spec::abi::registers::proofs::lemma_held_valid(vp.cpuid, n, regs[n]);
+    }
+}
+
 /// Only the input pairs, not the dirty register page or the interrupt shadow, can change the
 /// partition's TSC offset or hypercall page registers.
 pub(super) proof fn lemma_partition_registers_written<V: Vps>(
@@ -190,7 +262,7 @@ pub(super) proof fn lemma_partition_registers_written<V: Vps>(
     state: Option<u128>,
 )
     requires
-        lists::<V>(pairs, dirty),
+        settable::<V>(pairs, dirty),
     ensures
         ({
             let (w, pr) = (written(regs_of(dirty), state, regs_of(pairs)), regs_of(pairs));
@@ -215,16 +287,16 @@ pub(super) proof fn lemma_partition_registers_written<V: Vps>(
     lemma_regs_of_absent(dirty, REFERENCE_TSC as nat);
 }
 
-/// SetVpRegisters' lists (`spec::lists`): the input's `pairs`, as the call takes them, and the
+/// SetVpRegisters' lists (`spec::settable`): the input's `pairs`, as the call takes them, and the
 /// register page's dirty fields `changed`, which name distinct registers of the page's
 /// (`spec::dirty_list`), which v0 knows.
 pub(super) proof fn lemma_dirty_lists<V: Vps>(pairs: Seq<(u32, u128)>, changed: Seq<(u32, u128)>)
     requires
-        lists::<V>(pairs, Seq::empty()),
+        settable::<V>(pairs, Seq::empty()),
         dirty_list(changed),
         forall|n: nat| dirty_name(n) ==> #[trigger] V::known(n),
     ensures
-        lists::<V>(pairs, changed),
+        settable::<V>(pairs, changed),
         lists::<V>(Seq::empty(), changed),
 {
     assert forall|k: int| #![trigger changed[k]] 0 <= k < changed.len() implies V::known(
@@ -248,7 +320,7 @@ pub(super) proof fn lemma_targets_written<V: Vps>(
     tsc_target: Result<Option<u64>, ()>,
 )
     requires
-        lists::<V>(pairs, dirty),
+        settable::<V>(pairs, dirty),
         targets_mapped(part, regs_of(pairs), target, tsc_target),
     ensures
         targets_mapped(part, written(regs_of(dirty), state, regs_of(pairs)), target, tsc_target),
@@ -851,9 +923,9 @@ pub(super) proof fn lemma_dirty_unmarked(fields: Seq<(u32, u128)>, n: int)
 }
 
 /// The registers that SetVpRegisters writes to VP `v` in `s` (`set_registers`), from the input's
-/// pairs and the register page's dirty fields that `lists` names, are v0's or the hypercall page's,
-/// so neither IA32_APIC_BASE nor `InitialApicId`, which mark a stage B VP (`ports::spec::stage_b`),
-/// nor one of the held events' (hv-spec's `abi::held`), which no call takes yet.
+/// pairs and the register page's dirty fields that `settable` names, are v0's, the hypercall
+/// page's, or the held events', so neither IA32_APIC_BASE nor `InitialApicId`, which mark a stage B
+/// VP (`ports::spec::stage_b`).
 pub(super) proof fn lemma_written_unmarked<V: Vps>(
     s: State,
     v: VpRef,
@@ -861,7 +933,7 @@ pub(super) proof fn lemma_written_unmarked<V: Vps>(
     dirty: Seq<(u32, u128)>,
 )
     requires
-        lists::<V>(pairs, dirty),
+        settable::<V>(pairs, dirty),
     ensures
         !set_registers::<V>(s, v, regs_of(pairs), regs_of(dirty))->regs.contains_key(
             reg(name::APIC_BASE),
@@ -869,12 +941,10 @@ pub(super) proof fn lemma_written_unmarked<V: Vps>(
         !set_registers::<V>(s, v, regs_of(pairs), regs_of(dirty))->regs.contains_key(
             reg(name::INITIAL_APIC_ID),
         ),
-        set_registers::<V>(s, v, regs_of(pairs), regs_of(dirty))->regs.dom().disjoint(
-            held::names(),
-        ),
 {
     V::lemma_known_only();
-    hv_spec::abi::held::proofs::lemma_apart();
+    assert(!held::names().contains(reg(name::APIC_BASE)));
+    assert(!held::names().contains(reg(name::INITIAL_APIC_ID)));
     assert(!hv_spec::abi::decode::vp::known_register(reg(name::APIC_BASE)));
     assert(!hv_spec::abi::decode::vp::known_register(reg(name::INITIAL_APIC_ID)));
     assert(!page_registers().contains(reg(name::APIC_BASE)));
@@ -883,15 +953,6 @@ pub(super) proof fn lemma_written_unmarked<V: Vps>(
     lemma_regs_of_absent(pairs, reg(name::INITIAL_APIC_ID));
     lemma_regs_of_absent(dirty, reg(name::APIC_BASE));
     lemma_regs_of_absent(dirty, reg(name::INITIAL_APIC_ID));
-    assert forall|n: RegId| held::names().contains(n) implies !#[trigger] set_registers::<V>(
-        s,
-        v,
-        regs_of(pairs),
-        regs_of(dirty),
-    )->regs.contains_key(n) by {
-        lemma_regs_of_absent(pairs, n);
-        lemma_regs_of_absent(dirty, n);
-    }
 }
 
 /// A write of registers `regs`, none of which marks a stage B VP, keeps VP `vp`'s stage
@@ -1236,10 +1297,11 @@ pub(super) proof fn lemma_held_at<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
 }
 
 /// A table whose VP directory gave VP `v` of a stage A child the registers `regs`, none of which
-/// marks a stage B VP or is one of the held events', but the TSC, over those of `vp`, where the
-/// call found it, and the activity
-/// `activity`, and whose child `v.partition` has TSC offset `offset` if it's set, refines the
-/// state after SetVpState on `pre` with the VP as found, with output offset `o`.
+/// marks a stage B VP, over those of `vp`, where the call found it, but for the TSC, the hypercall
+/// page's and the held events' (`spec::recorded`), the pending events that the last ones leave
+/// (hv-spec's `abi::held::write`), and the activity `activity`, and whose child `v.partition` has
+/// TSC offset `offset` if it's set, refines the state after SetVpState on `pre` with the VP as
+/// found, with output offset `o`.
 pub(super) proof fn lemma_written<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
     before: Partitions<A, S, E, I, V>,
     after: Partitions<A, S, E, I, V>,
@@ -1293,10 +1355,9 @@ pub(super) proof fn lemma_written<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         after.vps.vps(v.partition) == before.vps.vps(v.partition).insert(
             v.index,
             Vp {
-                regs: vp.regs.union_prefer_right(
-                    regs.remove(TSC as nat).remove_keys(page_registers()),
-                ),
+                regs: vp.regs.union_prefer_right(recorded(regs)),
                 activity,
+                events: held::write(vp.events, regs),
                 ..vp
             },
         ),
@@ -1305,7 +1366,6 @@ pub(super) proof fn lemma_written<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         stage_b(vp) == stage_b(before.vps.vps(v.partition)[v.index]),
         !regs.contains_key(reg(name::APIC_BASE)),
         !regs.contains_key(reg(name::INITIAL_APIC_ID)),
-        regs.dom().disjoint(held::names()),
         !before.child(v.partition).apic,
     ensures
         after.refines(set_state(pre.with_vp(v, vp), v, regs, activity, o)),
@@ -1320,15 +1380,15 @@ pub(super) proof fn lemma_written<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
     let p = v.partition;
     let lin = pre.with_vp(v, vp);
     let x = Vp {
-        regs: vp.regs.union_prefer_right(regs.remove(TSC as nat).remove_keys(page_registers())),
+        regs: vp.regs.union_prefer_right(recorded(regs)),
         activity,
+        events: held::write(vp.events, regs),
         ..vp
     };
     let post = set_state(lin, v, regs, activity, o);
-    // The VP keeps its own registers, and the page's go to the partition.
-    assert(own_regs(regs).remove(tsc_register()) =~= regs.remove(TSC as nat).remove_keys(
-        page_registers(),
-    ));
+    // The VP keeps its own registers, the page's go to the partition, and the held events' to the
+    // VP's events.
+    assert(own_regs(held::kept(regs)).remove(tsc_register()) =~= recorded(regs));
     let written = pre.with_vp(v, x);
     crate::partition::stats::proofs::lemma_counted_slot(before, p);
     crate::partition::stats::proofs::lemma_counted_same(before.child(p), after.child(p));

@@ -295,7 +295,8 @@ impl<F: Nested> ports::RootEpt for RootSpace<F> {
 /// physical-address width that VMX discovery reports (MAXPHYADDR less TME-MK's key-ID bits), and
 /// at most 48 bits, which a 4-level EPT translates (`GPA_END`). The frame table covers no frame
 /// beyond it (`frames::table`), so the EPT maps every frame that the table lets the root reach.
-/// `None` where the processor lacks what hv needs from VMX, which leaves hv no root to run.
+/// `None` where the processor lacks what hv needs from VMX, as AMD's do, where the root's NPT
+/// bounds the frames instead (`npt::npt_width`).
 pub fn ept_width() -> Option<u32> {
     let vmx = hv_vmx::caps::discover(&hv_vmx::cpu::read_raw()).ok()?;
     Some(
@@ -434,7 +435,7 @@ pub(super) fn identity(
     };
     let end = (1u64 << width.min(48)).min(GPA_END) / PAGE_SIZE;
     // The tables must map every frame that the frame table lets the root reach (`hv_partition`'s
-    // `root_identity`), which `frames::table` keeps below their width (`ept_width` under VMX).
+    // `root_identity`), which `frames::table` keeps below their width (`ept_width`, `npt_width`).
     if table.frames() > end {
         stop::fatal(|| {
             error!(

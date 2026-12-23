@@ -19,6 +19,7 @@ use hv_abi_verus::policy::{
     XSAVE_COMPONENTS, hypercall_msr, reference_tsc_msr,
 };
 use hv_abi_verus::register::RegisterName;
+use hv_abi_verus::register::held_events::RESERVED;
 use hv_abi_verus::register::register_name as name;
 use hv_abi_verus::tlfs;
 use hv_hypercall::page::Page;
@@ -61,6 +62,9 @@ pub struct Directory {
     /// The VPs that wait for a SIPI, as an internal activity state of 1 leaves them (`set_apic`):
     /// inactive too, and their internal activity state reads 1 (`get_apic`).
     pub sipi: BTreeSet<(u16, u32)>,
+    /// The stage B VPs' latched INIT and SIPI, as their register holds them, 0 unless set
+    /// (`get_apic`).
+    pub latches: BTreeMap<(u16, u32), u64>,
     /// The task priority that a stage B VP's APIC side holds, 0 unless set, whose class its CR8
     /// reads (`get_apic`), and its register page shows (`rewrite_page`), as hv-spec derives CR8
     /// from the TPR: a write of CR8 to the record (`set`) doesn't reach it.
@@ -325,6 +329,7 @@ impl Vps for Directory {
         self.halted.remove(&(p, i));
         self.shut.remove(&(p, i));
         self.sipi.remove(&(p, i));
+        self.latches.remove(&(p, i));
         self.tpr.remove(&(p, i));
         self.apic_states.remove(&(p, i));
         self.events.remove(&(p, i));
@@ -470,6 +475,7 @@ impl Vps for Directory {
             initial_apic_id: reg(name::INITIAL_APIC_ID),
             tsc_deadline,
             cr8: self.tpr.get(&(p, i)).copied().unwrap_or(0) >> 4,
+            latched: self.latches.get(&(p, i)).copied().unwrap_or(0),
             activity,
         }
     }
@@ -480,7 +486,9 @@ impl Vps for Directory {
     /// than 64 bits, but none of IA32_APIC_BASE's WRMSR checks, which are the side's. CR8 sets the
     /// TPR's class (`tpr`), with the sub-class clear. IA32_TSC_DEADLINE takes effect only in
     /// TSC-deadline mode (`deadline_mode`), as the guest's WRMSR does. An internal activity state
-    /// of 0 makes the VP active, 1 makes it wait for a SIPI (`sipi`), and 2 halts it.
+    /// of 0 makes the VP active, 1 makes it wait for a SIPI (`sipi`), and 2 halts it, and each
+    /// clears the latched INIT and SIPI (`latches`), which their own register replaces: it takes no
+    /// bit but 0, 1, and 15:8, and bits 15:8 only with bit 1.
     fn set_apic(&mut self, p: u16, i: u32, entries: &[(u32, u128)]) -> (bool, Ghost<Vp>) {
         assert!(self.exists(p, i));
         assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
@@ -490,6 +498,8 @@ impl Vps for Directory {
                 value <= 2
             } else if n == name::CR8.0 {
                 value < 16
+            } else if n == name::LATCHED_INIT_SIPI.0 {
+                value & !0xff03 == 0 && (value >> 8 == 0 || value & 2 != 0)
             } else if n == name::INITIAL_APIC_ID.0 {
                 value < 0xffff_ffff
             } else if n == name::TSC_DEADLINE.0 || n == name::APIC_BASE.0 {
@@ -501,6 +511,7 @@ impl Vps for Directory {
         if ok {
             for &(n, value) in entries {
                 if n == name::INTERNAL_ACTIVITY_STATE.0 {
+                    self.latches.remove(&(p, i));
                     self.shut.remove(&(p, i));
                     if value == 0 {
                         self.halted.remove(&(p, i));
@@ -512,6 +523,8 @@ impl Vps for Directory {
                     } else {
                         self.sipi.remove(&(p, i));
                     }
+                } else if n == name::LATCHED_INIT_SIPI.0 {
+                    self.latches.insert((p, i), value as u64);
                 } else if n == name::CR8.0 {
                     self.tpr.insert((p, i), (value as u64) << 4);
                 } else if n == name::TSC_DEADLINE.0 {
@@ -564,9 +577,9 @@ impl Vps for Directory {
     /// The double keeps no APIC side: it takes a state whose ID and version are the ones that the
     /// VP reports (`get_apic_state`), as the side checks first, but none of the side's other
     /// checks, and only checks it unless `take`. A state that it takes then replaces the VP's
-    /// events with its IRR vectors, IRR bit 2 for an NMI, and a state whose LVT timer entry changes
-    /// the timer's mode, bits 18:17, disarms the timer, so that IA32_TSC_DEADLINE reads 0, as the
-    /// side's does.
+    /// events with its IRR vectors, IRR bit 2 for an NMI, and clears its latches, and a state whose
+    /// LVT timer entry changes the timer's mode, bits 18:17, disarms the timer, so that
+    /// IA32_TSC_DEADLINE reads 0, as the side's does.
     fn set_apic_state(
         &mut self,
         p: u16,
@@ -593,6 +606,7 @@ impl Vps for Directory {
             .filter(|&v| s[21 + v as usize / 32] & (1 << (v % 32)) != 0)
             .collect();
         self.events.insert((p, i), events);
+        self.latches.remove(&(p, i));
         self.apic_states.insert((p, i), *s);
         (true, Ghost::assume_new())
     }
@@ -774,6 +788,7 @@ impl Vps for Directory {
                 value <= u64::MAX.into() && value & u128::from(reference_tsc_msr::RESERVED) == 0
             }
             PENDING_INTERRUPTION_ORIGIN => value < 2,
+            HELD_EVENTS0 => value & RESERVED == 0,
             _ => value != INVALID,
         }
     }
@@ -799,6 +814,28 @@ impl Vps for Directory {
             regs.remove(&PENDING_INTERRUPTION_ORIGIN);
         }
         regs.insert(name, value);
+    }
+
+    fn held_events(&self, p: u16, i: u32) -> (u128, u128) {
+        assert!(self.exists(p, i) && !self.regs.get(&(p, i)).is_some_and(stage_b));
+        assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
+        let events = self.events.get(&(p, i)).into_iter().flatten();
+        events.fold((0, 0), |(low, high), &v| match v {
+            0..128 => (low | 1 << v, high),
+            _ => (low, high | 1 << (v - 128)),
+        })
+    }
+
+    fn set_held_events(&mut self, p: u16, i: u32, low: Option<u128>, high: Option<u128>) {
+        assert!(self.exists(p, i) && !self.regs.get(&(p, i)).is_some_and(stage_b));
+        assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
+        assert!(low.is_none_or(|v| v & RESERVED == 0), "a reserved bit");
+        let events = self.events.entry((p, i)).or_default();
+        for (first, value) in [(0, low), (128, high)] {
+            let Some(value) = value else { continue };
+            events.retain(|v| !(first..first + 128).contains(v));
+            events.extend((0..128).filter(|b| value >> b & 1 != 0).map(|b| first + b));
+        }
     }
 
     fn activate(&mut self, p: u16, i: u32) {

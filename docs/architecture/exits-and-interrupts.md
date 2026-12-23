@@ -200,6 +200,8 @@ asks for an interrupt or NMI window, hv exits to it once the VP can take the eve
   for such an interrupt, since the window opens whatever CR8 is: the guest's writes of CR8 all exit to hv, which
   decides again after each. CR8 blocks by class, so whatever waits behind an interrupt that it holds back is held
   back too, and the VMM still gets the windows that it asked for.
+- The VMM reads and writes what hv holds for a VP in two registers, with a bit per vector
+  ([ABI](../abi.md#registers)). So it can drop those events at an INIT or a restore, and save them.
 - Device threads assert interrupts into the user-mode APIC, then kick the target VP.
 - HLT exits go to the VMM, which waits on its APIC timers and events. hv forces HLT exiting for children on every
   platform, so each halt of an idle child is a round trip to the VMM, and its wake-up costs the VMM's scan and kick.
