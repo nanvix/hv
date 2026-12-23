@@ -10,7 +10,7 @@ pub(crate) fn vendor(name: &[u8; 12]) -> [u32; 3] {
 }
 
 /// CPUID.1:EAX for a CPU of family `family` and model `model`, as AMD and Intel encode them.
-fn leaf1(family: u32, model: u32) -> u32 {
+pub(super) fn leaf1(family: u32, model: u32) -> u32 {
     let (base, extended) = if family >= 0xf {
         (0xf, family - 0xf)
     } else {
@@ -20,7 +20,7 @@ fn leaf1(family: u32, model: u32) -> u32 {
 }
 
 /// An Intel CPU of family 6 that enumerates no mitigation, which the tests complete.
-const INTEL: Enumerated = Enumerated {
+pub(super) const INTEL: Enumerated = Enumerated {
     vendor: [0x756e_6547, 0x4965_6e69, 0x6c65_746e],
     leaf1_eax: 0x0009_0670,
     leaf1_ecx: 0,
@@ -38,7 +38,7 @@ const INTEL: Enumerated = Enumerated {
 
 /// What every CPU here enumerates in CPUID leaf 7: MD_CLEAR, IBRS_IBPB, L1D_FLUSH, and
 /// ARCH_CAPABILITIES.
-const LEAF7: u32 = MD_CLEAR | IBRS_IBPB | L1D_FLUSH | ARCH_CAPABILITIES;
+pub(super) const LEAF7: u32 = MD_CLEAR | IBRS_IBPB | L1D_FLUSH | ARCH_CAPABILITIES;
 
 #[test]
 fn the_vendor_and_family_read_as_cpuid_encodes_them() {
@@ -434,7 +434,7 @@ fn intel_cpus_that_differ_in_what_a_childs_cpuid_offers_dont_both_run_children()
 
 /// An AMD CPU of family `family` that enumerates `AMD_EBX` in leaf 80000008H and nothing else: no
 /// Automatic IBRS, and none of the bits that tell that a vulnerability doesn't affect it.
-fn amd_cpu(family: u32) -> Enumerated {
+pub(super) fn amd_cpu(family: u32) -> Enumerated {
     Enumerated {
         vendor: vendor(b"AuthenticAMD"),
         leaf1_eax: leaf1(family, 0x21),
@@ -1032,19 +1032,19 @@ fn zen_2s_and_zen_4s_bits_are_left_to_an_outer_hypervisor() {
 }
 
 /// hv's IA32_SPEC_CTRL with IBRS, and without.
-const WITH_IBRS: SpecCtrl = SpecCtrl {
+pub(super) const WITH_IBRS: SpecCtrl = SpecCtrl {
     msr: true,
     ibrs: true,
     bhi_dis_s: false,
 };
-const NO_IBRS: SpecCtrl = SpecCtrl {
+pub(super) const NO_IBRS: SpecCtrl = SpecCtrl {
     msr: true,
     ibrs: false,
     bhi_dis_s: false,
 };
 
 /// No gap.
-const NONE: Gaps = Gaps {
+pub(super) const NONE: Gaps = Gaps {
     branch_target: false,
     ibpb: false,
     ibpb_brtype: false,

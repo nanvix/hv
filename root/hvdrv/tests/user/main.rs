@@ -7,8 +7,8 @@
 //! `EPERM`, as it must for a caller without `CAP_SYS_ADMIN`; with
 //! `stress [--fake] [--no-hotplug] [--pin] [seconds]`, it runs the run-loop stress test
 //! (`stress.rs`) against hv, or the fake hv, for 60 seconds or `seconds`, without CPU hotplug or
-//! migrations if asked; with `cookies [--fake]`, it runs the cases of the partitions'
-//! core-scheduling cookies (`cookies.rs`) instead, against hv, or the fake hv.
+//! migrations if asked; with `cookies [--fake]` or `unpaired [--fake]`, it runs the cases of the
+//! partitions' core-scheduling cookies (`cookies.rs`) instead, against hv, or the fake hv.
 
 use std::{
     env,
@@ -208,6 +208,7 @@ fn main() -> ExitCode {
     cookies::FAKE.store(fake, Ordering::Relaxed);
     let cases: &[Case] = match args.get(1).map(String::as_str) {
         Some("cookies") => &cookies::CASES,
+        Some("unpaired") => &cookies::UNPAIRED,
         _ => &CASES,
     };
     let mut failed = 0;

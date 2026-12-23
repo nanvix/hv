@@ -24,6 +24,10 @@ hv-spec = { path = "../hv-spec" }
 hv-virt = { path = "../hv-virt" }
 vstd = { workspace = true, features = ["alloc"] }
 
+[dev-dependencies]
+# The IA32_EFER bits that the root may set under SVM, which a test compares with its CPUID view.
+hv-svm = { path = "../hv-svm" }
+
 [package.metadata.verus]
 verify = true
 
