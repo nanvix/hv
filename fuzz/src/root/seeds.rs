@@ -238,12 +238,13 @@ fn msrs() -> [(&'static str, Vec<Access>); 5] {
         [0x3, 0x4, 0x40, 0x80, 0x800, 0x4000]
             .map(|bits| write(0x1d9, bits))
             .to_vec(),
-        // What Linux writes, where the CPUs take one freeze, both, and every bit.
+        // What Linux writes, the freeze of the counters on a PMI, and BTS, where the CPUs take one
+        // freeze, both, and every bit.
         [0x4003, 0x4803, !0]
             .into_iter()
             .flat_map(|debugctl| {
                 let cpu = Env { debugctl, ..NESTED };
-                let writes = [0x4000, 0x801, 0x4801, 0x1000].map(|bits| write(0x1d9, bits));
+                let writes = [0x4000, 0x801, 0x4801, 0x1000, 0x80].map(|bits| write(0x1d9, bits));
                 [vec![Access::Msrs(cpu)], writes.to_vec()].concat()
             })
             .chain([Access::Msrs(NESTED)])
