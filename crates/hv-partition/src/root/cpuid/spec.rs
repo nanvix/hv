@@ -88,7 +88,7 @@ pub open spec fn leaf7_edx_hidden(c: Config) -> u32 {
 
 /// The bits of CPUID.(EAX=07H,ECX=1):EDX that the root doesn't see.
 pub open spec fn leaf7_1_edx_hidden(c: Config) -> u32 {
-    APX | (if c.hide_cet {
+    LEAF7_1_EDX_HIDDEN | (if c.hide_cet {
         CET_SSS
     } else {
         0
@@ -139,16 +139,16 @@ pub open spec fn ext1_edx_hidden(c: Config) -> u32 {
 /// XSAVE state components that it doesn't see, as the CPU reports a state that neither XCR0 nor
 /// IA32_XSS supports; and the leaves of hidden features: DCA's 09H, RDT's 0FH and 10H, SGX's 12H,
 /// Processor Trace's 14H, PCONFIG's 1BH, architectural LBRs' 1CH, HRESET's 20H, performance
-/// monitoring's 23H, SVM's 8000000AH, IBS's 8000001BH, LWP's 8000001CH, memory encryption's
-/// 8000001FH, 80000023H, and 80000025H, and QoS's 80000020H.
+/// monitoring's 23H, asymmetric RDT's 27H and 28H, SVM's 8000000AH, IBS's 8000001BH, LWP's
+/// 8000001CH, memory encryption's 8000001FH, 80000023H, and 80000025H, and QoS's 80000020H.
 pub open spec fn zeroed(leaf: u32, subleaf: u32, c: Config) -> bool {
     ||| hypervisor_leaf(leaf)
     ||| leaf == 5 && c.hide_monitor
     ||| leaf == 0xd && subleaf >= 2 && (subleaf >= 32 || visible_states(c) & (1u32 << subleaf) == 0)
     ||| leaf == 9 || leaf == 0xf || leaf == 0x10 || leaf == 0x12 || leaf == 0x14 || leaf == 0x1b
-    ||| leaf == 0x1c || leaf == 0x20 || leaf == 0x23 || leaf == 0x8000_000a || leaf == 0x8000_001b
-    ||| leaf == 0x8000_001c || leaf == 0x8000_001f || leaf == 0x8000_0020 || leaf == 0x8000_0023
-    ||| leaf == 0x8000_0025
+    ||| leaf == 0x1c || leaf == 0x20 || leaf == 0x23 || leaf == 0x27 || leaf == 0x28
+    ||| leaf == 0x8000_000a || leaf == 0x8000_001b || leaf == 0x8000_001c || leaf == 0x8000_001f
+    ||| leaf == 0x8000_0020 || leaf == 0x8000_0023 || leaf == 0x8000_0025
 }
 
 /// The root's logical processors at topology level type `level_type` in this CPU's domain at
@@ -188,8 +188,11 @@ pub open spec fn ext_topology_count(c: Config, level_type: u32) -> u16 {
 ///   the hardware feedback interface with Thread Director (leaf 06H's HFI enumeration too); RDT;
 ///   MPX, whose IA32_BNDCFGS no VM exit switches; bus-lock detection (an IA32_DEBUGCTL bit outside
 ///   hv's mask); ENQCMD, which needs IA32_PASID; user interrupts; TSX force-abort; architectural
-///   LBRs; HRESET; PPIN; and Key Locker's IWKey backup. The TSC-deadline timer and TSC_ADJUST,
-///   where the vendor's MSR table denies IA32_TSC_DEADLINE and IA32_TSC_ADJUST, as AMD's does
+///   LBRs; HRESET; PPIN; Key Locker's IWKey backup; total storage encryption's PBNDKB;
+///   asymmetric RDT, with its leaves 27H and 28H; user-mode MSR accesses (USER_MSR); static
+///   lockstep (SLSM); IA32_SOC_CAPABILITIES; and the bit that the SDM ties the user interrupts'
+///   MSRs to (UINTR_MSRS). The TSC-deadline timer and TSC_ADJUST, where the vendor's MSR table
+///   denies IA32_TSC_DEADLINE and IA32_TSC_ADJUST, as AMD's does
 ///   (`Config`). And AMD's: OSVW, IBS (with its leaf 8000001BH), the watchdog timer, LWP (with
 ///   its leaf 8000001CH), NodeId, the data-fabric, LLC, and memory controllers' counters (with the
 ///   controllers' mask in leaf 80000022H), the breakpoint address masks, PerfTsc, hardware
@@ -236,9 +239,10 @@ pub open spec fn ext_topology_count(c: Config, level_type: u32) -> u16 {
 ///   by its own level types (`Config::ext_topology`), and keeps its other fields as well.
 /// - The `zeroed` leaves, the hypervisor range among them, are zeros.
 /// - AMD's bits and leaves are hidden whatever the vendor: Intel's processors leave those bits
-///   clear and don't have those leaves, so the view needs no vendor. Performance monitoring doesn't
-///   need one either: AMD reserves leaf 0AH and ARCH_PERFMON_EXT, and its processors have no leaf
-///   23H.
+///   clear and don't have those leaves, so the view needs no vendor. These of Intel's don't need one
+///   either: performance monitoring, PBNDKB, asymmetric RDT, SOC_CAPABILITIES, UINTR_MSRS,
+///   USER_MSR, and SLSM. AMD reserves leaf 0AH and their bits of leaf 07H's subleaf 1, and its
+///   processors have no leaf 23H, 27H, or 28H.
 /// - Two of AMD's features stay though hv denies the root their controls: Core Performance Boost,
 ///   whose HWCR bit only turns it off, and data-segment limits in 64-bit mode (EFER.LMSLE), since a
 ///   CPU without them says so with a set bit (80000008H:EBX[20]), and the view sets no feature's bit
@@ -269,8 +273,8 @@ pub open spec fn view(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Config
     } else if leaf == 7 && subleaf == 1 {
         Regs {
             eax: native.eax & !LEAF7_1_EAX_HIDDEN,
-            ebx: native.ebx & !PPIN,
-            ecx: native.ecx & !MSR_IMM,
+            ebx: native.ebx & !LEAF7_1_EBX_HIDDEN,
+            ecx: native.ecx & !LEAF7_1_ECX_HIDDEN,
             edx: native.edx & !leaf7_1_edx_hidden(c),
         }
     } else if leaf == 0xa {

@@ -65,13 +65,15 @@ const LEAF6_EAX: u32 = mask(&[13, 18, 19, 23]);
 const LEAF7_EBX: u32 = mask(&[2, 12, 14, 15, 25]);
 const LEAF7_ECX: u32 = mask(&[24, 29, 30]);
 const LEAF7_EDX: u32 = mask(&[5, 13, 18, 19]);
-/// 07H.1: leaf 23H, FRED, HRESET, and MSRLIST (EAX); PPIN (EBX); MSR_IMM, the immediate forms of
-/// RDMSR and WRMSRNS (ECX); and APX (EDX).
+/// 07H.1: leaf 23H, FRED, HRESET, and MSRLIST (EAX); PPIN and PBNDKB (EBX); asymmetric RDT
+/// monitoring and allocation, MSR_IMM, the immediate forms of RDMSR and WRMSRNS, and
+/// IA32_SOC_CAPABILITIES (ECX); and the user interrupts' MSRs, USER_MSR, APX, and static lockstep
+/// (EDX).
 const LEAF7_1: Regs = Regs {
     eax: mask(&[8, 17, 22, 27]),
-    ebx: mask(&[0]),
-    ecx: mask(&[5]),
-    edx: mask(&[21]),
+    ebx: mask(&[0, 1]),
+    ecx: mask(&[0, 1, 5, 8]),
+    edx: mask(&[13, 15, 21, 24]),
 };
 /// 19H:EBX: Key Locker's IWKey backup.
 const LEAF19_EBX: u32 = mask(&[4]);
@@ -108,9 +110,9 @@ const TSC_ADJUST: u32 = 1 << 1;
 /// RDSEED (07H.0:EBX), which the view hides where a CPU's may return a number that isn't random.
 const RDSEED: u32 = 1 << 18;
 /// The leaves of hidden features, which read as zero: DCA's, RDT's, SGX's, Processor Trace's,
-/// PCONFIG's, the architectural LBRs', HRESET's, performance monitoring's 23H, SVM's, IBS's, LWP's,
-/// memory encryption's three, and QoS's extensions'.
-const HIDDEN_LEAVES: [u32; 16] = [
+/// PCONFIG's, the architectural LBRs', HRESET's, performance monitoring's 23H, asymmetric RDT's,
+/// SVM's, IBS's, LWP's, memory encryption's three, and QoS's extensions'.
+const HIDDEN_LEAVES: [u32; 18] = [
     0x9,
     0xf,
     0x10,
@@ -120,6 +122,8 @@ const HIDDEN_LEAVES: [u32; 16] = [
     0x1c,
     0x20,
     0x23,
+    0x27,
+    0x28,
     0x8000_000a,
     0x8000_001b,
     0x8000_001c,
@@ -245,7 +249,7 @@ impl Config {
 /// A CPUID leaf.
 #[derive(Arbitrary, Debug, Clone, Copy, PartialEq)]
 enum Leaf {
-    /// One of the basic leaves, up to 23H.
+    /// One of the basic leaves, up to 28H.
     Basic(u8),
     /// One of the first leaves of the hypervisor range, at 4000_0000H.
     Hypervisor(u8),
@@ -257,7 +261,7 @@ enum Leaf {
 impl Leaf {
     fn value(self) -> u32 {
         match self {
-            Leaf::Basic(n) => u32::from(n % 0x24),
+            Leaf::Basic(n) => u32::from(n % 0x29),
             Leaf::Hypervisor(n) => 0x4000_0000 | u32::from(n),
             Leaf::Extended(n) => 0x8000_0000 | u32::from(n % 0x27),
             Leaf::Any(leaf) => leaf,

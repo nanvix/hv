@@ -67,7 +67,7 @@ fn nested_probe_dump() {
 
 #[test]
 fn each_rule() {
-    assert_eq!(check(include_str!("fixtures/root-cpuid-rules.txt")), 83);
+    assert_eq!(check(include_str!("fixtures/root-cpuid-rules.txt")), 85);
 }
 
 #[test]

@@ -381,15 +381,17 @@ pub const XAPIC_DISABLE: u64 = 1 << 21;
 /// The IA32_ARCH_CAPABILITIES bits that enumerate MSRs that the root can't use, so that it doesn't
 /// see them: MCU_CONTROL (bit 9, IA32_MCU_CONTROL), MISC_PACKAGE_CTLS and ENERGY_FILTERING_CTL
 /// (bits 10 and 11, IA32_MISC_PACKAGE_CTLS), MCU_ENUMERATION (bit 16, IA32_MCU_ENUMERATION and
-/// the microcode staging MSRs), and OVERCLOCKING_STATUS (bit 23, IA32_OVERCLOCKING_STATUS).
-pub const ARCH_CAPABILITIES_HIDDEN: u64 = 0x81_0e00;
+/// the microcode staging MSRs), MCU_EXTENDED_SERVICE (bit 22, IA32_MCU_EXT_SERVICE),
+/// OVERCLOCKING_STATUS (bit 23, IA32_OVERCLOCKING_STATUS), and PBOPT_SUPPORT (bit 32,
+/// IA32_PBOPT_CTRL).
+pub const ARCH_CAPABILITIES_HIDDEN: u64 = 0x1_00c1_0e00;
 
 /// The IA32_CORE_CAPABILITIES bits that enumerate MSRs that the root can't use, so that it doesn't
-/// see them: Remote Action Requests (bit 1), and INTEGRITY_CAPABILITIES (bit 2,
-/// IA32_INTEGRITY_CAPABILITIES and the in-field scan MSRs). Intel's white paper 341431 names bit 1,
-/// which the SDM leaves reserved. Its MSRs, EDH to F0H, hold physical addresses that the processor
-/// reads and writes.
-pub const CORE_CAPABILITIES_HIDDEN: u64 = 0b110;
+/// see them: STLB_QOS (bit 0, the MSRs from 1A8FH on), Remote Action Requests (bit 1),
+/// INTEGRITY_CAPABILITIES (bit 2, IA32_INTEGRITY_CAPABILITIES and the in-field scan MSRs), and
+/// SNOOP_FILTER_QOS (bit 6, its masks). Intel's white paper 341431 names bit 1, which the SDM leaves
+/// reserved. Its MSRs, EDH to F0H, hold physical addresses that the processor reads and writes.
+pub const CORE_CAPABILITIES_HIDDEN: u64 = 0x47;
 
 /// The IA32_MISC_ENABLE bits that the root can't change, since hv depends on them too: ENABLE
 /// MONITOR FSM (bit 18) and Limit CPUID Maxval (bit 22), which change the CPUID results that hv

@@ -149,8 +149,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   MTRR virtualization, and the exit decisions, with the verified retype that the root's MTRR writes go through
   (#558), which the run loop's MTRR arm calls for each of them, under the partition table's lock (#758, root-vmx),
   and hv-partition's decision and words when hv refuses to start over the bootstrap processor's MTRRs
-  (`mtrr::Refusal`, #1455, frame-ownership). A test pins that the CPUID view lists Intel's performance counters
-  exactly where the MSR table serves them (#2893, baremetal-laptop).
+  (`mtrr::Refusal`, #1455, frame-ownership). A test pins that the CPUID view, and the capability MSRs that hv
+  answers, show Intel's features and performance counters exactly where the MSR table serves them (#2893,
+  baremetal-laptop).
   hv-virt's controls for those policies, which a run keeps: intercept filters, CR0 and CR4 ownership, and the
   instructions that guests execute natively (#233); hv-vmx's encoding of the filters as VMX bitmaps (#342); and
   hv-vp's root exit dispatcher (#506). hv-acpi's root ACPI view, proved against its own byte-level specification,

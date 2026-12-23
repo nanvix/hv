@@ -217,11 +217,15 @@ sequenceDiagram
   - instructions that need a VM-execution control the backend doesn't enable, since they'd raise #UD; and, under
     nested VMX, MONITOR and MWAIT, because HLT, MWAIT, and MONITOR exiting are forced there;
   - the features that work only through MSRs that the root's MSR policy denies: silicon debug, DCA, HDC, fast
-    `IA32_HWP_REQUEST` access, HFI and Thread Director, RDT, MPX, bus-lock detection, ENQCMD, user interrupts, TSX
-    force-abort, architectural LBRs, HRESET, PPIN, and Key Locker's IWKey backup. hv clears their feature bits and
-    fields, and only their dedicated leaves read as zero (DCA's 09H, RDT's 0FH and 10H, the architectural LBRs' 1CH,
-    and HRESET's 20H, as do SGX's 12H, Processor Trace's 14H, and PCONFIG's 1BH): the leaves they share with other
-    features keep the rest of their enumeration;
+    `IA32_HWP_REQUEST` access, HFI and Thread Director, RDT and asymmetric RDT, MPX, bus-lock detection, ENQCMD, user
+    interrupts (and the reserved CPUID.(EAX=07H,ECX=1):EDX[13], to which the SDM's Vol. 4, Table 2-2, ties their
+    MSRs), user-mode MSR accesses (URDMSR and UWRMSR), TSX force-abort, architectural LBRs, HRESET, PPIN, total
+    storage encryption's PBNDKB, static lockstep, `IA32_SOC_CAPABILITIES`, and Key Locker's IWKey backup. hv clears
+    their feature bits and fields, and only their dedicated leaves read as zero (DCA's 09H, RDT's 0FH and 10H, the
+    architectural LBRs' 1CH, HRESET's 20H, and asymmetric RDT's 27H and 28H, as do SGX's 12H, Processor Trace's 14H,
+    and PCONFIG's 1BH): the leaves they share with other features keep the rest of their enumeration. Memory
+    encryption (TME) stays visible, though hv denies the MSRs of its exclusion range: Linux takes the width of its
+    physical addresses from the TME MSRs that hv lets it read;
   - performance monitoring past what the root's MSR policy serves (#2893). Leaf 0AH shows at most version 5, 8 general
     counters, and fixed counters 0 to 3, and a processor with less keeps its own. The counters that it lists keep
     working through their old MSRs on later versions too. Leaf 23H reads as zero, and CPUID.(EAX=07H,ECX=1):EAX[8],
@@ -249,8 +253,9 @@ sequenceDiagram
       interruptible WBINVD, and Upper Address Ignore, in both its versions.
 
     Intel's processors leave all of these bits clear, and lack these leaves, so the view hides them whatever the
-    vendor. So it is with the limits on performance monitoring: AMD's processors reserve leaf 0AH and that bit of
-    leaf 07H, and have no leaf 23H.
+    vendor. So it is with the limits on performance monitoring, and with asymmetric RDT, PBNDKB, user-mode MSR
+    accesses, static lockstep, `IA32_SOC_CAPABILITIES`, and the reserved bit above: AMD's processors reserve leaf 0AH
+    and those bits of leaf 07H, and have no leaf 23H, 27H, or 28H.
 
     Two AMD features stay visible, though hv denies the root their controls (#2848). Core Performance Boost
     is one: Linux's `amd-pstate` turns boost on and off through CPPC, which hv allows, but only where the CPU lists
@@ -282,10 +287,11 @@ sequenceDiagram
   is hidden too.
 - `IA32_ARCH_CAPABILITIES` is always enumerated, because hv emulates its reads to report the x2APIC as locked.
 - Two capability MSRs leave out the bits that enumerate MSRs that hv denies the root: `IA32_ARCH_CAPABILITIES` those
-  of the microcode controls (9 and 16), the package controls (10 and 11), and the overclocking status (23), and
-  `IA32_CORE_CAPABILITIES` those of Remote Action Requests (1) and of the integrity capabilities, with in-field scan
-  (2). Intel's white paper 341431 defines bit 1, which the SDM leaves reserved, and its MSRs hold physical addresses
-  that the processor reads and writes.
+  of the microcode controls (9, 16, and 22), the package controls (10 and 11), the overclocking status (23), and the
+  prediction barrier's option (32), and `IA32_CORE_CAPABILITIES` those of QoS for the second-level TLB (0) and the
+  snoop filter (6), of Remote Action Requests (1), and of the integrity capabilities, with in-field scan (2). Intel's
+  white paper 341431 defines bit 1, which the SDM leaves reserved, and its MSRs hold physical addresses that the
+  processor reads and writes.
 - `IA32_PERF_CAPABILITIES` reads as the processor has it, though hv denies two of the things that it lists. PEBS needs
   CPUID's DS flag (SDM, Vol. 3B, 20.4.9), which the view hides. The freeze of the counters in SMM (bit 12) is an
   `IA32_DEBUGCTL` bit that hv refuses (#2927): Linux tries to set it at start-up, and goes on without it.
