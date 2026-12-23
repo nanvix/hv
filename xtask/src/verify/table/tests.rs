@@ -72,11 +72,11 @@ fn a_table_without_a_base_compares_nothing() {
 #[test]
 fn the_list_names_functions_that_swing() {
     let nightly = shares(&[
-        ("default", "calm 40 high 8.5 just 40 least 10 low 10"),
-        ("seed-1", "calm 40 high 68.2 just 40 least 10 low 10"),
-        ("seed-2", "calm 59.9 high 11.6 just 60 least 10 low 39.9"),
-        ("seed-3", "calm 40 high 9.4 just 40 least 10 low 10"),
-        ("spinoff-all", "calm 40 high 7.7 just 40 least 40 low 10"),
+        ("default", "calm 40 just 40 least 10 low 10 wild 8.5"),
+        ("seed-1", "calm 40 just 40 least 10 low 10 wild 68.2"),
+        ("seed-2", "calm 59.9 just 60 least 10 low 39.9 wild 11.6"),
+        ("seed-3", "calm 40 just 40 least 10 low 10 wild 9.4"),
+        ("spinoff-all", "calm 40 just 40 least 40 low 10 wild 7.7"),
     ]);
     let list = swings(&nightly);
     assert_eq!(
@@ -84,7 +84,7 @@ fn the_list_names_functions_that_swing() {
         [
             "| Function | Crate | largest | under | median |",
             "|---|---|---:|---|---:|",
-            "| `high` | hv-c | 68.2 | seed-1 | 9.4 |",
+            "| `wild` | hv-c | 68.2 | seed-1 | 9.4 |",
             "| `just` | hv-c | 60.0 | seed-2 | 40.0 |",
             "| `least` | hv-c | 40.0 | spinoff-all | 10.0 |",
         ]

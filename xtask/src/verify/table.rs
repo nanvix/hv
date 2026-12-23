@@ -195,9 +195,10 @@ fn swings(branch: &Variants) -> String {
         rows.len()
     );
     if !rows.is_empty() {
-        list.push_str(
-            "\n| Function | Crate | largest | under | median |\n|---|---|---:|---|---:|\n",
-        );
+        list.push_str(&format!(
+            "Where such a proof lands is luck: a change elsewhere can take it over {FAILS}%.\n\n\
+             | Function | Crate | largest | under | median |\n|---|---|---:|---|---:|\n"
+        ));
     }
     list.extend(rows.into_iter().map(|(_, row)| row));
     list
