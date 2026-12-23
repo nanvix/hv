@@ -12,6 +12,7 @@ use hv_spec::exit::time::scaled;
 
 use super::Now;
 use crate::apic::history::LocalView;
+use crate::time::spec_scaled_up;
 
 verus! {
 
@@ -62,29 +63,46 @@ pub open spec fn count_due_at(v: LocalView, tsc: u64) -> bool {
 /// The floor between two interrupts of a periodic count (docs/architecture/vlapic.md, "The timer"),
 /// in cycles of a root's TSC of `hz` Hz: 0.2 ms, KVM's least period, or 5 ms if hv itself runs
 /// under another hypervisor (`nested`), where each interrupt costs the root many times as much.
+/// It's rounded up to a whole cycle.
 pub open spec fn floor_of(hz: u64, nested: bool) -> u64 {
-    if nested {
-        hz / 200
+    let (whole, rest) = if nested {
+        (hz / 200, hz % 200)
     } else {
-        hz / 5_000
+        (hz / 5_000, hz % 5_000)
+    };
+    if rest == 0 {
+        whole
+    } else {
+        (whole + 1) as u64
     }
 }
 
-/// The clock value before which a count raises no further interrupt after one at clock value `t`,
-/// on a clock of rate `rate` (`Local::rate`) with a floor of `floor` cycles of the root's TSC.
-pub open spec fn floor_after(t: nat, rate: u64, floor: u64) -> nat {
-    let held = t + scaled(floor as nat, rate as nat);
-    if held <= u64::MAX {
-        held
+/// Where the floor after an interrupt at `now` ends, in the root's TSC: `Now::floor` cycles later,
+/// saturating at `u64::MAX`.
+pub open spec fn floor_end(now: Now) -> u64 {
+    if now.tsc + now.floor <= u64::MAX {
+        (now.tsc + now.floor) as u64
     } else {
-        u64::MAX as nat
+        u64::MAX
     }
+}
+
+/// The expiry at `now` left APIC side `after` with exactly the floor. No interrupt of a count is
+/// due at a TSC before the floor's end (`floor_end`), and the floor holds none back once the
+/// timer's clock has ticked past that end.
+pub open spec fn floor_exact(after: LocalView, now: Now) -> bool {
+    &&& forall|tsc: u64| #[trigger] count_due_at(after, tsc) ==> floor_end(now) <= tsc
+    &&& forall|tsc: u64|
+        #![trigger clock_of(after.rate, tsc)]
+        clock_of(after.rate, tsc) matches Some(t) && clock_of(after.rate, floor_end(now))->0 < t
+            && count_due(after.apic, after.count, t) ==> count_due_at(after, tsc)
 }
 
 /// The expiry of APIC side `v`'s timer at `now` may take its vLAPIC to `mid`, before any error
 /// interrupt, and leave its deadline, its count and the count's floor as `after` holds them, in the
 /// mode in which it's due (`due_at`): as hv-hwspec's `timer::expire_allows` says of the deadline,
-/// or its `timer::count_expire_allows` of the count.
+/// or its `timer::count_expire_allows` of the count. The floor's end is rounded up to a time of the
+/// timer's clock, so that no interrupt comes before it (`floor_exact`).
 pub open spec fn ends(v: LocalView, now: Now, mid: Apic, after: LocalView) -> bool {
     ||| {
         &&& due(v.apic, v.deadline, now.guest())
@@ -96,7 +114,7 @@ pub open spec fn ends(v: LocalView, now: Now, mid: Apic, after: LocalView) -> bo
         &&& clock_of(v.rate, now.tsc) matches Some(t) && {
             &&& v.held <= t
             &&& count_expire_allows(v.apic, v.count, t, mid, after.count)
-            &&& after.held == floor_after(t, v.rate, now.floor)
+            &&& after.held == spec_scaled_up(floor_end(now) as nat, v.rate as nat)
         }
         &&& after.deadline == v.deadline
     }

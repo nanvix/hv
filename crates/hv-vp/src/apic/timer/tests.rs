@@ -1,6 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_vlapic::regs::Reg;
 use vstd::prelude::{Ghost, Tracked};
 use vstd::rwlock::RwLock;
 
@@ -109,9 +110,25 @@ fn a_periodic_count_expires_at_its_end_and_then_at_the_floor_at_the_earliest() {
     // The ends at 80 and 120 come before the floor, and one interrupt stands for both.
     assert!(!expires(&mut l, 139));
     assert!(expires(&mut l, 140));
-    // It came late, but the count kept its pace: this period ends at 160, and the floor at 240.
+    // It came late, but the count kept its pace: with 20 cycles to go, 5 steps are left of this
+    // period, which ends at 160, before the floor at 240.
+    let left = l.count.read(l.vlapic.registers(), Reg::CurrentCount, 70);
+    assert_eq!(left, 5);
     assert!(!expires(&mut l, 239));
     assert!(expires(&mut l, 240));
+}
+
+#[test]
+fn a_floor_that_ends_between_two_ticks_of_the_clock_holds_until_the_next_one() {
+    // The first interrupt comes at 41, between the ticks at 40 and 42, so the floor ends at 141.
+    let mut l = counting(0x2_0060);
+    assert!(expires(&mut l, 41));
+    assert!(!expires(&mut l, 141));
+    assert!(expires(&mut l, 142));
+    // One that would end past the TSC's 64 bits ends at its last value.
+    let mut l = counting(0x2_0060);
+    assert!(expires(&mut l, u64::MAX - 50));
+    assert!(!expires(&mut l, u64::MAX - 1));
 }
 
 #[test]
@@ -136,6 +153,7 @@ fn a_masked_count_and_one_without_a_clock_never_expire() {
 #[test]
 fn the_floor_is_a_fifth_of_a_millisecond_and_5_ms_under_another_hypervisor() {
     assert_eq!(floor(2_500_000_000, false), 500_000);
+    assert_eq!(floor(2_499_999_999, false), 500_000);
     assert_eq!(floor(2_500_000_000, true), 12_500_000);
 }
 
