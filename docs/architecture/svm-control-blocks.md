@@ -228,6 +228,12 @@ sequenceDiagram
   it can run a guest, which turns every such INIT into a security exception (#SX, vector 30, error code 1; §15.28,
   §15.30.1) when GIF is 1. hv treats #SX as fatal, as it does every exception but its recoverable #GPs, so an INIT
   at a CPU that runs hv stops hv.
+- Before it enables SVM, each CPU also sets VM_CR.DIS_A20M, which disables A20 masking (§15.30.1). With masking on,
+  a processor clears bit 20 of every physical address, after the nested walk too, so the root would reach the frame
+  1 MiB below each frame of its own that has the bit set, and hv's frames among those. VMX blocks the signal that
+  turns masking on (SDM Vol. 3C §26.8), but SVM doesn't. The write goes through `msr::try_write`, since AMD's
+  references call the bit reserved on Zen 2 and later, and the bootstrap processor warns if a CPU didn't take it
+  ([open points](svm-backend.md#open-points)).
 - A kick that lands after the gate check waits under GIF=0, then makes the guest exit with an NMI right after
   VMRUN. That's an ordinary NMI exit, which the interface already routes, and EXITINTINFO tells whether the entry's
   injection completed, as for any exit: no NMI rewind and no reflected NMI is needed.
