@@ -1027,8 +1027,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     scoped T7 statement on 2026-12-22 (#2100).
   - DispatchVp's chain, world-switch: a child resumes after a spurious EPT violation (#929); under SVM, a nested fault
     with a reserved bit that no entry of the child's tables sets goes to the VMM even where the child's space allows
-    the access, since the processor refuses the address (#2925), a step that hv-spec's `Exit::Mmio`, and so
-    `lemma_route`, doesn't cover yet (#2901); a dispatch takes the
+    the access, since the processor refuses the address (#2925), as hv-spec's `Exit::Mmio` has it (`refused`, #2901);
+    a dispatch takes the
     register page's fields only for a run, and puts back what they replaced when it refuses (`inputs::take`,
     `restore`, #943); a GPA intercept is told from an unmapped GPA (#959), from one walk of the child's tables since
     #2325 (hv-ept's `child::fault_in`, whose answer the glue takes, and which Verus checks for termination alone); a VP

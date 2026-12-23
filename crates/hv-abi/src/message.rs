@@ -46,8 +46,8 @@ pub struct MessageHeader {
 pub struct MessageType(pub u32);
 
 impl MessageType {
-    /// An access to a guest page that the child's memory doesn't map, such as MMIO:
-    /// [`MemoryIntercept`].
+    /// An access to a guest page that the child's memory doesn't map, such as MMIO, or under SVM to
+    /// an address that the processor refuses, whatever the memory maps there: [`MemoryIntercept`].
     pub const UNMAPPED_GPA: Self = Self(0x8000_0000);
     /// An access to a mapped guest page that its rights deny: [`MemoryIntercept`].
     pub const GPA_INTERCEPT: Self = Self(0x8000_0001);
