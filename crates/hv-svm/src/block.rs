@@ -999,6 +999,7 @@ impl Block {
         ensures
             final(self).placement() == (Placement { launched: true, ..old(self).placement() }),
             final(self).guest() == old(self).guest(),
+            final(self).exit_report() == old(self).exit_report(),
             final(self).canonical() == old(self).canonical(),
             forall|c: virt::Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
             forall|c: SvmCaps| #[trigger]
