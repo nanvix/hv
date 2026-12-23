@@ -7,8 +7,8 @@ use std::path::Path;
 use hv_boot::locks::table::LOCKS;
 use hv_boot::locks::{self, Lock, Register};
 use hv_vp::mitigation::{
-    AMD_IBPB, AMD_IBRS, AMD_LFENCE_SERIALIZING, ARCH_CAPABILITIES, IBRS_ALL, IBRS_IBPB, L1D_FLUSH,
-    MD_CLEAR, MDS_NO, MMIO_NO, RDCL_NO, SSBD, STIBP, TAA_NO,
+    AMD_AUTO_IBRS, AMD_IBPB, AMD_IBRS, AMD_LFENCE_SERIALIZING, ARCH_CAPABILITIES, IBRS_ALL,
+    IBRS_IBPB, L1D_FLUSH, MD_CLEAR, MDS_NO, MMIO_NO, RDCL_NO, SSBD, STIBP, TAA_NO,
 };
 
 use super::{checks, without_children};
@@ -278,13 +278,16 @@ fn leaves_to_hv_the_fixes_that_only_its_writes_find() {
                    CPU 0 lacks an IBPB that drops the predicted branch types, against SRSO;";
     let detail = unknown.detail.unwrap();
     assert!(detail.starts_with(without), "{detail}");
-    // Without IBPB, hv refuses whatever its writes find, but its line depends on them.
-    let refuse = found(AMD_IBRS, 0);
-    assert_eq!((refuse.verdict, refuse.message), (Verdict::Refuse, None));
+    // Without IBPB, hv refuses whatever its writes find, but its line depends on them: on DE_CFG's,
+    // or on EFER's, which turns automatic IBRS on.
     let least =
         "hv's own writes may tell it of more than this: hv refuses to start: CPU 0 lacks IBPB";
-    let detail = refuse.detail.unwrap();
-    assert!(detail.starts_with(least), "{detail}");
+    for (ebx, eax) in [(AMD_IBRS, 0), (0, AMD_LFENCE_SERIALIZING | AMD_AUTO_IBRS)] {
+        let refuse = found(ebx, eax);
+        assert_eq!((refuse.verdict, refuse.message), (Verdict::Refuse, None));
+        let detail = refuse.detail.unwrap();
+        assert!(detail.starts_with(least), "{detail}");
+    }
     fs::remove_dir_all(dir).unwrap();
 }
 
