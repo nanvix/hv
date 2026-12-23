@@ -10,12 +10,14 @@
 //!   [`EntryState::stack`] minus 8 and points at a zero return address, as if hv's entry point had
 //!   been called. The other general-purpose registers are undefined.
 //! - `CR3` points at the initial page tables ([`EntryState::page_tables`]), with 4-level paging:
-//!   - `[0, EntryState::identity_end)` is identity-mapped with 2 MiB pages, read-write and
-//!     executable;
+//!   - `[0, EntryState::identity_end)` is identity-mapped, read-write and executable, with 2 MiB
+//!     pages, but for the gigabytes past the first 4 that hold neither memory nor the framebuffer:
+//!     a 1 GiB page may map each of those;
 //!   - hv's image is mapped at its link addresses with 4 KiB pages, writable only where its ELF
 //!     segment is;
-//!   - every mapping is supervisor-only and uses PAT entry 0 (write-back unless the firmware
-//!     changed it), so the MTRRs decide memory types.
+//!   - every mapping is supervisor-only. The 1 GiB pages use PAT entry 3 (UC unless the firmware
+//!     changed it), whatever the MTRRs say, and all others entry 0 (write-back unless the firmware
+//!     changed it), so that the MTRRs decide their memory types.
 //! - The rest of `CR0`, `CR4`, and `EFER`, and `GDTR`, `IDTR`, and the segment registers, are as the
 //!   firmware left them. The firmware's GDT and IDT live in boot-services memory, so hv installs its
 //!   own before it reuses that memory or takes an exception.
