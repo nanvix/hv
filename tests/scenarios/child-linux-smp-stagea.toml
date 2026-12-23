@@ -1,0 +1,59 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# child-linux-smp in stage A, whatever OpenVMM's default is (#2052; docs/architecture/vlapic.md):
+# the minimal child boots under hv on two VPs, whose local APICs are OpenVMM's (`hv:stage=a`,
+# docs/hvctl.md). Stage A's paths need a child of their own once children run in stage B by default.
+# The child's accesses to the xAPIC page exit to OpenVMM, which emulates them, IPIs, INIT and SIPIs
+# among them, runs the APIC's timer, and gives hv each interrupt to inject. hv injects it, or waits
+# for the window in which the VP can take it. The child sleeps 5 s on that timer, which the driver
+# times on the root's clock, and its init takes its second CPU offline and online again
+# (`hv_minimal.hotplug`, docs/linux-images.md). The driver passes only once OpenVMM says that its
+# backend keeps stage A, and not that stage B wasn't there. Until stage B is the default, it says so
+# for a child that asks for nothing too.
+#
+# It isn't on the KVM lane's lists yet: child-linux-smp runs in stage A there too while it's the
+# default, and a dispatch can name this one. The AMD jobs run its twin, svm-child-linux-smp-stagea.
+timeout-secs = 600
+# As in child-linux.
+kvm-timeout-secs = 900
+debug-exit = 0x72
+vmx = true
+smp = 4
+memory-mib = 4096
+# A NIC, so that the root's boot doesn't wait for systemd-networkd-wait-online to time out.
+qemu-args = ["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"]
+
+[esp.files]
+'hv-test/driver.sh' = "tests/scenarios/child-linux/driver.sh"
+'hv-test/lib/hv-test.sh' = "tests/scenarios/lib/hv-test.sh"
+'hv-test/timeouts.sh' = "tests/scenarios/child-linux/timeouts.sh"
+'hv-test/minimal-smp-stagea.toml' = "tests/scenarios/child-linux/minimal-smp-stagea.toml"
+'child/vmlinuz' = "target/images/minimal/vmlinuz"
+'child/initramfs.img' = "target/images/minimal/initramfs.img"
+
+[esp.kvm-files]
+'hv-test/timeouts.sh' = "tests/scenarios/child-linux/timeouts-kvm-short.sh"
+
+[root]
+disk = "target/images/root.raw"
+boot = "target/images/root-boot"
+# As in child-linux.
+cmdline = "printk.devkmsg=on systemd.unit=multi-user.target systemd.wants=kernel-command-line.service systemd.run_success_action=none systemd.run=\"/usr/bin/systemd-run --no-block --unit=hv-test /usr/bin/sh -c 'mkdir -p /run/hv-esp && mount -o ro /dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_hvesp /run/hv-esp && exec bash /run/hv-esp/hv-test/driver.sh child-linux-smp-stagea'\""
+
+[serial]
+com1 = ["hv: starting the root"]
+com2 = [
+    "hv-test: child-linux-smp-stagea: the root booted",
+    "hv-test: child-linux-smp-stagea: /dev/hv is there",
+    "hv-test: child-linux-smp-stagea: started minimal-smp-stagea",
+    "the partition runs in stage A",
+    "minimal-smp-stagea: hv-minimal: kernel ",
+    ", cpus 0-1",
+    "minimal-smp-stagea: hv-minimal: hotplug: cpu1 is offline",
+    "minimal-smp-stagea: hv-minimal: hotplug: cpu1 is back online",
+    "minimal-smp-stagea: HV_MINIMAL_SHELL_READY",
+    "hv-test: child-linux-smp-stagea: minimal-smp-stagea runs in stage A",
+    "hv-test: child-linux-smp-stagea: minimal-smp-stagea slept 5 s in ",
+    "hv-test: child-linux-smp-stagea: passed",
+]
