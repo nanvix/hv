@@ -251,9 +251,15 @@ unsafe fn try_freezes(cpuid_1_ecx: u32) -> u64 {
     } else {
         0
     };
-    // SAFETY: CPUID.01H:ECX[15] enumerates IA32_PERF_CAPABILITIES, which reads without side
-    // effects.
-    let capabilities = unsafe { read_msr_if(cpuid_1_ecx & 0x8000 != 0, IA32_PERF_CAPABILITIES) };
+    // CPUID.01H:ECX[15] enumerates IA32_PERF_CAPABILITIES, which a hypervisor may refuse even so.
+    let capabilities = if cpuid_1_ecx & 0x8000 != 0 {
+        // SAFETY: as the caller guarantees, a #GP resumes at the fixups, and the MSR reads without
+        // side effects.
+        let read = unsafe { msr::try_read(IA32_PERF_CAPABILITIES) };
+        read.unwrap_or(0)
+    } else {
+        0
+    };
     let listed = listed_freezes(leaf_a_eax, capabilities);
     // SAFETY: as the caller guarantees, and each is one of the freezes or 0.
     unsafe { try_debugctl(listed & FREEZE_LBRS_ON_PMI) | try_debugctl(listed & FREEZE_WHILE_SMM) }
@@ -421,8 +427,15 @@ impl Cpu {
     /// (`offer::meet`), and the IA32_DEBUGCTL bits that a guest may run with to those in
     /// `debugctl`, the ones that every CPU takes (`Caps::narrow_debugctl`), before any guest runs
     /// here. They meet the processor's own, which leaves the ones that every CPU shares as they
-    /// are.
-    pub fn share(&mut self, shared: virt::Caps, debugctl: u64) {
+    /// are. With the narrowed bits, CPUs that `Caps::same_entry_caps` finds alike have the same
+    /// entry capabilities (`caps::proofs::lemma_narrowed`), as hv-virt requires of them.
+    pub fn share(&mut self, shared: virt::Caps, debugctl: u64)
+        ensures
+            final(self).spec_entry_caps() == crate::caps::spec::narrowed(
+                old(self).spec_entry_caps(),
+                debugctl,
+            ),
+    {
         proof {
             use_type_invariant(&*self);
             use_type_invariant(&self.caps);

@@ -100,6 +100,9 @@ const EXIT_VMCALL: u32 = 18;
 const IA32_SPEC_CTRL: u32 = 0x48;
 const IA32_DEBUGCTL: u32 = 0x1d9;
 
+/// IA32_DEBUGCTL's LBR (bit 0).
+const DEBUGCTL_LBR: u64 = 1;
+
 /// The physical address of shared page `i`.
 fn page(i: usize) -> u64 {
     // SAFETY: only the address is taken.
@@ -310,10 +313,10 @@ fn spec_entry(index: u32, vmx: &Cpu, vmcs: &mut Vmcs, switch: &mut Switch) {
 /// Checks on the CPU with index `index`, `vmx`, that an entry takes every IA32_DEBUGCTL bit that
 /// the CPU took when hv tried it, and that the exit leaves the register 0 for hv (SDM Vol. 3C
 /// §30.5.1): the guest of `vmcs` runs with all of them and reads the MSR, natively, with
-/// `SPEC_CODE`'s first RDMSR. So neither hv nor a child runs with a bit that the root set. The log
-/// says what the guest read, which may be less: a hypervisor that runs hv may accept a bit and drop
-/// it, as KVM does with LBR and BTF, and LBR always reads 0 on a processor whose LBRs are
-/// architectural (SDM Vol. 3B §21.4.2).
+/// `SPEC_CODE`'s first RDMSR. So neither hv nor a child runs with a bit that the root set. On bare
+/// metal, the guest must read what it entered with, but for LBR, which always reads 0 where the
+/// processor's LBRs are architectural (SDM Vol. 3B §21.4.2). A hypervisor that runs hv may accept a
+/// bit and drop it, as KVM does with LBR and BTF, so there the log only says what the guest read.
 fn run_debugctl(index: u32, vmx: &Cpu, vmcs: &mut Vmcs) {
     let bits = vmx.caps().vmx().debugctl_supported;
     vmcs.checked.guest.debugctl = bits;
@@ -322,6 +325,15 @@ fn run_debugctl(index: u32, vmx: &Cpu, vmcs: &mut Vmcs) {
     vmcs.gprs[1] = u64::from(IA32_DEBUGCTL);
     enter(index, vmx, vmcs, EXIT_VMCALL);
     let read = vmcs.gprs[0] & 0xffff_ffff;
+    let bare_metal = cpuid(1, 0).ecx >> 31 == 0;
+    if bare_metal && (read ^ bits) & !DEBUGCTL_LBR != 0 {
+        stop::fatal(|| {
+            error!(
+                "vmx: CPU {index}: the guest enters with IA32_DEBUGCTL {bits:#x}, but reads \
+                 {read:#x}"
+            )
+        });
+    }
     // SAFETY: every processor with VMX has the MSR, which reads without side effects.
     let left = unsafe { msr::read(IA32_DEBUGCTL) };
     if left != 0 {
@@ -396,10 +408,10 @@ fn enter(index: u32, vmx: &Cpu, vmcs: &mut Vmcs, reason: u32) -> Exit {
     let mut switch = vmx.switch(true, guest);
     // SAFETY: the VMCS is current, its host state is this CPU's, and its EPT maps only the
     // guest's code page. Its bitmaps intercept nothing, which is safe only because the guest's
-    // code is hv's own and runs nothing but CPUID and VMCALL. There's no gate, and the CPU
-    // supports the mitigations that `run` turned on and the guest's IA32_SPEC_CTRL. No child ran
-    // on this CPU yet, so a fresh soft-register switch describes it: its soft registers are the
-    // root's.
+    // code is hv's own and runs nothing but CPUID, VMCALL, and an RDMSR of IA32_DEBUGCTL, which
+    // reads without side effects. There's no gate, and the CPU supports the mitigations that `run`
+    // turned on and the guest's IA32_SPEC_CTRL. No child ran on this CPU yet, so a fresh
+    // soft-register switch describes it: its soft registers are the root's.
     match unsafe {
         run::run(
             vmx.caps(),
