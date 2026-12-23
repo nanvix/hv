@@ -49,8 +49,8 @@ use crate::switch::stage_b::access::lemma_wrmsr_b;
 use crate::switch::stage_b::hlt::{lemma_completed_from, lemma_past_written};
 use crate::switch::stage_b::lemma_view_b_regs;
 use crate::vps::policy::spec::{lemma_mtrr_allowed, limits_ok};
-use crate::vps::regs::proofs::{lemma_loc, lemma_mtrr_name};
 use crate::vps::regs::Loc;
+use crate::vps::regs::proofs::{lemma_loc, lemma_mtrr_name};
 use crate::vps::regs::spec::{held, loc, names};
 
 verus! {
@@ -218,10 +218,7 @@ pub proof fn lemma_debugctl<B: ControlBlock>(
         serves(s, v, before, m, len),
         debugctl_ok(edx_eax(before.block.guest())),
         after == (Record { block: after.block, ..before }),
-        after.block.guest() == completed(
-            before.block.guest().with_reg(Reg::DebugCtl, 0),
-            len,
-        ),
+        after.block.guest() == completed(before.block.guest().with_reg(Reg::DebugCtl, 0), len),
     ensures
         held(after, after.limits.features) == effect(
             s,
@@ -307,7 +304,17 @@ pub proof fn lemma_refused<B: ControlBlock>(
 {
     lemma_raised(before, after, 13, Some(0), l, pic);
     lemma_value(before, l, pic);
-    lemma_effect_refused(s, v, before, msr, write, len, syscfg, m, held(before, before.limits.features));
+    lemma_effect_refused(
+        s,
+        v,
+        before,
+        msr,
+        write,
+        len,
+        syscfg,
+        m,
+        held(before, before.limits.features),
+    );
     lemma_effect_refused(s, v, before, msr, write, len, syscfg, m, before.view_b(l, pic).regs);
     reveal(msr_refused);
 }
