@@ -10,6 +10,12 @@
 //! entry stands for its events (`spec::standing`). `history` records the words after each write,
 //! by logical time, in a persistent map whose entries readers keep. Plain builds compile this
 //! module too, with its ghost code erased, because the slot's fields name the tokens.
+//!
+//! A dispatch writes the words with the `sealed` flag, which goes with the ownership of the VP's
+//! record: it takes the event that it injects (`unset`), and asserts the run page's (`give`). The
+//! record's owner clears the flag for that (`unseal`), and sets it when it's done (`seal`), so while
+//! the flag is set, no dispatch writes them. The VP port asserts events (`set`), whoever owns the
+//! record.
 
 // The machine's module is named after it, and only ghost code reads the fields of its state.
 #![allow(dead_code, non_snake_case)]
@@ -22,9 +28,12 @@ use hv_spec::state::Event;
 #[cfg(verus_only)]
 use super::WORDS;
 #[cfg(verus_only)]
-use super::proofs::{lemma_standing_none, lemma_standing_set, lemma_standing_unset, lemma_within};
+use super::proofs::{
+    lemma_grown_set, lemma_recorded, lemma_standing_none, lemma_standing_set, lemma_standing_unset,
+    lemma_within,
+};
 #[cfg(verus_only)]
-use super::spec::{kept, place, standing};
+use super::spec::{place, standing, with_cleared, with_set};
 
 verus! {
 
@@ -53,6 +62,17 @@ pub open spec fn none() -> Words {
     Words { words: Seq::new(WORDS as nat, |i: int| 0u64), clears: 0, events: Set::empty() }
 }
 
+/// In history `h` until time `time`, clearing writes only add up, and between two times with none,
+/// bits only joined the words.
+pub open spec fn ordered(h: Map<nat, Words>, time: nat) -> bool {
+    forall|t1: nat, t2: nat|
+        #![trigger h[t1], h[t2]]
+        t1 <= t2 <= time ==> {
+            &&& h[t1].clears <= h[t2].clears
+            &&& h[t1].clears == h[t2].clears ==> grown(h[t1].words, h[t2].words)
+        }
+}
+
 } // verus!
 
 tokenized_state_machine! {
@@ -73,6 +93,12 @@ tokenized_state_machine! {
             /// The words after each write, from logical time 0 on.
             #[sharding(persistent_map)]
             pub history: Map<nat, Words>,
+
+            /// The words are sealed: no dispatch writes them. The owner of the VP's record carries
+            /// it, a claim or the token of a VP that's parked shut, and the slot's word while no
+            /// one owns the record.
+            #[sharding(variable)]
+            pub sealed: bool,
         }
 
         init! {
@@ -81,47 +107,60 @@ tokenized_state_machine! {
                 init time = 0;
                 init now = none();
                 init history = Map::empty().insert(0, none());
+                init sealed = true;
             }
         }
 
-        // A write sets the bits of `bits` in word `i`, the place of event `e`, which joins the
-        // events.
+        // The VP port's write sets the bits of `bits` in word `i`, the place of event `e`, which
+        // joins the events.
         transition! {
             set(i: nat, bits: u64, e: Event) {
                 require e.vector < 256 && place(e.vector) == (i as int, bits);
                 remove word -= [i => let w];
                 add word += [i => w | bits];
                 update time = pre.time + 1;
-                update now = Words {
-                    words: pre.now.words.update(i as int, w | bits),
-                    clears: pre.now.clears,
-                    events: pre.now.events.insert(e),
-                };
-                add history (union)= [pre.time + 1 => Words {
-                    words: pre.now.words.update(i as int, w | bits),
-                    clears: pre.now.clears,
-                    events: pre.now.events.insert(e),
-                }];
+                update now = with_set(pre.now, i as int, bits, e);
+                add history (union)= [pre.time + 1 => with_set(pre.now, i as int, bits, e)];
             }
         }
 
-        // A write clears the bits of `bits` in word `i`, and every event whose place it clears
-        // leaves.
+        // A dispatch's write sets the bits of `bits` in word `i`, the place of event `e`, which
+        // joins the events.
+        transition! {
+            give(i: nat, bits: u64, e: Event) {
+                require !pre.sealed;
+                require e.vector < 256 && place(e.vector) == (i as int, bits);
+                remove word -= [i => let w];
+                add word += [i => w | bits];
+                update time = pre.time + 1;
+                update now = with_set(pre.now, i as int, bits, e);
+                add history (union)= [pre.time + 1 => with_set(pre.now, i as int, bits, e)];
+            }
+        }
+
+        // A dispatch's write clears the bits of `bits` in word `i`, and every event whose place it
+        // clears leaves.
         transition! {
             unset(i: nat, bits: u64) {
+                require !pre.sealed;
                 remove word -= [i => let w];
                 add word += [i => w & !bits];
                 update time = pre.time + 1;
-                update now = Words {
-                    words: pre.now.words.update(i as int, w & !bits),
-                    clears: pre.now.clears + 1,
-                    events: kept(pre.now.events, i as int, bits),
-                };
-                add history (union)= [pre.time + 1 => Words {
-                    words: pre.now.words.update(i as int, w & !bits),
-                    clears: pre.now.clears + 1,
-                    events: kept(pre.now.events, i as int, bits),
-                }];
+                update now = with_cleared(pre.now, i as int, bits);
+                add history (union)= [pre.time + 1 => with_cleared(pre.now, i as int, bits)];
+            }
+        }
+
+        // The owner of the VP's record seals the words, or unseals them for its writes.
+        transition! {
+            seal() {
+                update sealed = true;
+            }
+        }
+
+        transition! {
+            unseal() {
+                update sealed = false;
             }
         }
 
@@ -176,15 +215,7 @@ tokenized_state_machine! {
         /// words.
         #[invariant]
         pub fn monotone(&self) -> bool {
-            forall|t1: nat, t2: nat|
-                #![trigger self.history[t1], self.history[t2]]
-                t1 <= t2 <= self.time ==> {
-                    &&& self.history[t1].clears <= self.history[t2].clears
-                    &&& self.history[t1].clears == self.history[t2].clears ==> grown(
-                        self.history[t1].words,
-                        self.history[t2].words,
-                    )
-                }
+            ordered(self.history, self.time)
         }
 
         /// Every entry of the history stands for its events.
@@ -209,78 +240,31 @@ tokenized_state_machine! {
         fn set_inductive(pre: Self, post: Self, i: nat, bits: u64, e: Event) {
             assert(pre.history.contains_key(pre.time));
             lemma_standing_set(pre.now, post.now, i as int, bits, e);
-            assert forall|t: nat| #[trigger] post.history.contains_key(t) implies standing(
-                post.history[t],
-            ) by {
-                if t < post.time {
-                    assert(pre.history[t] == post.history[t]);
-                }
-            }
-            assert forall|t1: nat, t2: nat| t1 <= t2 <= post.time implies {
-                &&& post.history[t1].clears <= post.history[t2].clears
-                &&& post.history[t1].clears == post.history[t2].clears ==> grown(
-                    post.history[t1].words,
-                    post.history[t2].words,
-                )
-            } by {
-                if t2 < post.time {
-                    assert(pre.history[t1] == post.history[t1]);
-                    assert(pre.history[t2] == post.history[t2]);
-                } else if t1 == t2 {
-                    assert forall|j: int| 0 <= j < WORDS implies within(
-                        #[trigger] post.now.words[j],
-                        post.now.words[j],
-                    ) by {
-                        lemma_within(post.now.words[j], 0, 0);
-                    }
-                } else {
-                    assert(pre.history[t1] == post.history[t1]);
-                    assert(pre.history[pre.time] == pre.now);
-                    if post.history[t1].clears == post.history[t2].clears {
-                        assert forall|j: int| 0 <= j < WORDS implies within(
-                            #[trigger] post.history[t1].words[j],
-                            post.now.words[j],
-                        ) by {
-                            lemma_within(pre.history[t1].words[j], pre.now.words[j], bits);
-                        }
-                    }
-                }
-            }
+            lemma_grown_set(pre.now.words, i as int, bits);
+            lemma_recorded(pre.history, post.history, pre.time);
+        }
+
+        #[inductive(give)]
+        fn give_inductive(pre: Self, post: Self, i: nat, bits: u64, e: Event) {
+            assert(pre.history.contains_key(pre.time));
+            lemma_standing_set(pre.now, post.now, i as int, bits, e);
+            lemma_grown_set(pre.now.words, i as int, bits);
+            lemma_recorded(pre.history, post.history, pre.time);
         }
 
         #[inductive(unset)]
         fn unset_inductive(pre: Self, post: Self, i: nat, bits: u64) {
             assert(pre.history.contains_key(pre.time));
             lemma_standing_unset(pre.now, post.now, i as int, bits);
-            assert forall|t: nat| #[trigger] post.history.contains_key(t) implies standing(
-                post.history[t],
-            ) by {
-                if t < post.time {
-                    assert(pre.history[t] == post.history[t]);
-                }
-            }
-            assert forall|t1: nat, t2: nat| t1 <= t2 <= post.time implies {
-                &&& post.history[t1].clears <= post.history[t2].clears
-                &&& post.history[t1].clears == post.history[t2].clears ==> grown(
-                    post.history[t1].words,
-                    post.history[t2].words,
-                )
-            } by {
-                if t2 < post.time {
-                    assert(pre.history[t1] == post.history[t1]);
-                    assert(pre.history[t2] == post.history[t2]);
-                } else if t1 == t2 {
-                    assert forall|j: int| 0 <= j < WORDS implies within(
-                        #[trigger] post.now.words[j],
-                        post.now.words[j],
-                    ) by {
-                        lemma_within(post.now.words[j], 0, 0);
-                    }
-                } else {
-                    assert(pre.history[t1] == post.history[t1]);
-                    assert(pre.history[pre.time] == pre.now);
-                }
-            }
+            lemma_recorded(pre.history, post.history, pre.time);
+        }
+
+        #[inductive(seal)]
+        fn seal_inductive(pre: Self, post: Self) {
+        }
+
+        #[inductive(unseal)]
+        fn unseal_inductive(pre: Self, post: Self) {
         }
     }
 }

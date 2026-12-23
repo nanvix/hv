@@ -291,7 +291,10 @@ wait-for-SIPI activity state for children. APs start in wait-for-SIPI.
 **Stage B** (`vlapic-hv`) moves the APIC into hv. Device threads then assert interrupts with a
 hypercall from any thread, hv delivers them (posted interrupts, or an IPI to the CPU that runs
 the VP), halted VPs wait in hvdrv instead of the VMM, the APIC exits stop, and the APIC state
-moves into `GetVpState`. `virt_hv` picks the stage with a partition creation flag.
+moves into `GetVpState`. hv applies INIT and SIPI itself, and holds a VP that waits for a SIPI. But
+it creates every VP active, so `virt_hv` puts each AP in startup suspend during setup
+(nanvix/openvmm#202): otherwise the APs would run from their reset vectors at once (#2692).
+`virt_hv` picks the stage with a partition creation flag.
 
 ## 6. Hypercalls
 

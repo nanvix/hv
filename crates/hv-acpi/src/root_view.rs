@@ -39,7 +39,7 @@ use crate::rsdp::V2_LEN;
 use crate::sdt::spec::table_at;
 use crate::sdt::{HEADER_LEN, checksum};
 #[cfg(verus_only)]
-use crate::write::proofs::{lemma_append, lemma_finished};
+use crate::write::proofs::lemma_append;
 #[cfg(verus_only)]
 use crate::write::spec::same_outside;
 use crate::write::{copy, finish, write_u32, write_u64};
@@ -267,7 +267,10 @@ pub fn copy_root<M: AcpiMemory>(
         } else {
             read_u32(t, pos) as u64
         };
-        proof { proofs::lemma_listed(mem, t@, pos as int, wide) }
+        proof {
+            reveal(spec::kept);
+            proofs::lemma_listed(mem, t@, pos as int, wide);
+        }
         let listed = checked(mem, address)?;
         let dropped = starts_with(listed, 0, &crate::dmar::SIGNATURE) || starts_with(
             listed,
@@ -300,36 +303,25 @@ pub fn copy_root<M: AcpiMemory>(
         }
         pos += width;
     }
-    let ghost before = out@;
+    let ghost (looped, done) = (out@, end as int);
     write_added(out, end, added, wide);
-    proof {
-        let entries = spec::added_entries(added, wide);
-        assert(entries + seq![] =~= entries);
-        lemma_append(
-            before,
-            out@,
-            off as int,
-            off + HEADER_LEN,
-            end as int,
-            entries,
-            seq![],
-            spec::kept(mem, madt, added, t@, HEADER_LEN as int, wide),
-        );
-    }
     end += extra;
     let ghost copied = out@;
     finish(out, off, end);
     proof {
-        let entries = copied.subrange(off + HEADER_LEN, end as int);
-        assert(entries + seq![] =~= entries);
-        lemma_finished(copied, out@, t@, off as int, end as int, HEADER_LEN as int);
-        proofs::lemma_root_entries(
+        proofs::lemma_root_copied(
             mem,
             madt,
             added,
             t@,
             wide,
-            out@.subrange(off as int, end as int),
+            pos as int,
+            off as int,
+            done,
+            old(out)@,
+            looped,
+            copied,
+            out@,
         );
     }
     Ok(end - off)
@@ -599,7 +591,10 @@ fn copy_next<M: AcpiMemory>(
     let off = next_copy(at, out.len())?;
     let len = copy_root(mem, root, wide, madt, added, out, off)?;
     let address = base + off as u64;
-    proof { proofs::lemma_placed(out@, base, address, len as int) }
+    proof {
+        reveal(spec::is_root_copy);
+        proofs::lemma_placed(out@, base, address, len as int);
+    }
     Ok((address, off + len))
 }
 
@@ -673,6 +668,7 @@ fn copy_roots<M: AcpiMemory>(
         let root = firmware.rsdt_address as u64;
         let (address, next) = copy_next(mem, root, false, madt, added, out, base, end)?;
         proof {
+            reveal(spec::is_root_copy);
             if xsdt != 0 {
                 proofs::lemma_kept_at(before, out@, end as int, next as int, base, xsdt_at);
             }
@@ -746,6 +742,7 @@ pub fn build<M: AcpiMemory>(
     let ghost before = out@;
     write_rsdp(&firmware, rsdt_at as u32, xsdt_at, out, 0);
     proof {
+        reveal(spec::is_root_copy);
         proofs::lemma_kept_at(before, out@, 0, V2_LEN as int, base, madt_at);
         if spec::xsdt_of(firmware) != 0 {
             proofs::lemma_kept_at(before, out@, 0, V2_LEN as int, base, xsdt_at);
