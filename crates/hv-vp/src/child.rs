@@ -3314,10 +3314,10 @@ fn call_exit<B: ControlBlock, H: Host<B>>(
         !(h is Vmm),
 {
     if let Some(r) = served {
-        let ghost before = rec.block.guest();
+        let ghost before = rec.block;
         let h = fast::flush_call(&mut rec.block, host, bus, r, len);
         proof {
-            fast::lemma_returned_activity(r, before, rec.block.guest(), len);
+            fast::lemma_returned_activity(r, before, rec.block, len);
         }
         h
     } else {

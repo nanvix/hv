@@ -6,9 +6,9 @@
 # child-linux-hv1.toml, child-linux-concurrent.toml, children-4x.toml, children-smt-on.toml,
 # child-azurelinux.toml, windows-server.toml, the stage B scenarios child-linux-stageb.toml,
 # child-linux-smp-stageb.toml, child-linux-hv1-stageb.toml, child-linux-smp-hv1-stageb.toml and
-# child-azurelinux-stageb.toml, and the stage A ones child-linux-smp-stagea.toml and
-# child-linux-hv1-stagea.toml; docs/PLAN.md section 9.4, `linux-child`, `child-tests`,
-# `perf-hardening`, `windows-child`, and `vlapic-hv`).
+# child-azurelinux-stageb.toml, and the stage A ones child-linux-smp-stagea.toml,
+# child-linux-hv1-stagea.toml and child-azurelinux-stagea.toml; docs/PLAN.md section 9.4,
+# `linux-child`, `child-tests`, `perf-hardening`, `windows-child`, and `vlapic-hv`).
 # The root's command line starts it from hv's ESP, which it mounts at /run/hv-esp, as a unit of its
 # own. Once the root has booted, the driver checks that the root has hvctl and OpenVMM and that
 # hvdrv found hv (/dev/hv), then creates and starts the scenario's children through hvctl, whose
@@ -22,7 +22,8 @@
 # Usage: driver.sh <scenario>, where <scenario> is child-linux, child-linux-smp, child-linux-hv1,
 # child-linux-concurrent, children-4x, children-smt-on, child-azurelinux, windows-server,
 # child-linux-stageb, child-linux-smp-stageb, child-linux-hv1-stageb, child-linux-smp-hv1-stageb,
-# child-azurelinux-stageb, child-linux-smp-stagea, or child-linux-hv1-stagea
+# child-azurelinux-stageb, child-linux-smp-stagea, child-linux-hv1-stagea, or
+# child-azurelinux-stagea
 set -uo pipefail
 
 scenario=${1-}
@@ -56,9 +57,11 @@ fi
 # with either, it passes only once OpenVMM says that each child runs in its stage, as its manifest
 # asks. In either stage, it fails at once if a child's AP runs before its SIPI. Children that tick on
 # their local APICs' timer also sleep `hold` seconds on it before their checks (their manifests'
-# `hv_minimal.hold`), which the root's clock must confirm.
+# `hv_minimal.hold`), which the root's clock must confirm. Children whose `tsa` the driver checks run
+# a Linux that logs its mitigation of AMD's Transient Scheduler Attacks, which must agree with the
+# root's.
 shared= fatal= at_once= cookies=
-stages=() hold=
+stages=() hold= tsa=
 case $scenario in
 child-linux)
     children=(minimal) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1 timeout=300
@@ -83,7 +86,7 @@ children-smt-on)
     ;;
 child-azurelinux)
     children=(azurelinux) up="HV_CHILD_READY: running" failed="HV_CHILD_READY: " powers_off=
-    timeout=600
+    timeout=600 tsa=1
     ;;
 child-linux-stageb)
     children=(minimal-stageb) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1
@@ -103,7 +106,7 @@ child-linux-smp-hv1-stageb)
     ;;
 child-azurelinux-stageb)
     children=(azurelinux-stageb) up="HV_CHILD_READY: running" failed="HV_CHILD_READY: " powers_off=
-    timeout=600 stages=(b)
+    timeout=600 stages=(b) tsa=1
     ;;
 child-linux-smp-stagea)
     children=(minimal-smp-stagea) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1
@@ -113,16 +116,20 @@ child-linux-hv1-stagea)
     children=(minimal-hv1-stagea) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1
     timeout=300 stages=(a)
     ;;
+child-azurelinux-stagea)
+    children=(azurelinux-stagea) up="HV_CHILD_READY: running" failed="HV_CHILD_READY: " powers_off=
+    timeout=600 stages=(a) tsa=1
+    ;;
 windows-server)
     # Windows' Emergency Management Services start SAC on the child's COM1 once its kernel is up,
     # and write their record of a bugcheck there, <INSTANCE CLASSNAME="BLUESCREEN">, which can
     # follow SAC's banner, so it's fatal. The partition restarts on a reset (`on_reset`), as
     # Windows' reboots need, but the image boots without one: a restart fails the run.
     children=(windows) up="SAC started and initialized" failed=BLUESCREEN fatal=BLUESCREEN
-    powers_off= timeout=1800
+    powers_off= timeout=1800 stages=(a)
     ;;
 *)
-    fail "usage: driver.sh child-linux|child-linux-smp|child-linux-hv1|child-linux-concurrent|children-4x|children-smt-on|child-azurelinux|windows-server|child-linux-stageb|child-linux-smp-stageb|child-linux-hv1-stageb|child-linux-smp-hv1-stageb|child-azurelinux-stageb|child-linux-smp-stagea|child-linux-hv1-stagea"
+    fail "usage: driver.sh child-linux|child-linux-smp|child-linux-hv1|child-linux-concurrent|children-4x|children-smt-on|child-azurelinux|windows-server|child-linux-stageb|child-linux-smp-stageb|child-linux-hv1-stageb|child-linux-smp-hv1-stageb|child-azurelinux-stageb|child-linux-smp-stagea|child-linux-hv1-stagea|child-azurelinux-stagea"
     ;;
 esac
 # A run under KVM waits longer, by the factor that the ESP's hv-test/timeouts.sh sets: the scenario
@@ -152,6 +159,21 @@ if [[ -n $cookies ]]; then
     # The driver itself has none, so that the VMMs' cookies can only be hvctl's.
     line=$(coresched get -s $$ 2>&1) || fail "coresched get -s $$ (the driver) failed: $line"
     [[ $line =~ is\ 0x0$ ]] || fail "the driver has a core-scheduling cookie: $line"
+    # So hvdrv must refuse a partition to a VMM that the driver starts by hand, before it asks hv
+    # for one (docs/hvdrv.md, "SMT siblings").
+    out=$(hv-testvmm --bench-map 2 2>&1) &&
+        fail "hv-testvmm got a partition without a cookie: $(paste -s -d '|' <<<"$out")"
+    [[ $out == *"CREATE_PARTITION failed: Operation not permitted"* ]] ||
+        fail "hv-testvmm failed otherwise than for its cookie: $(paste -s -d '|' <<<"$out")"
+    say "hvdrv creates no partition for a VMM started by hand"
+    test=/usr/libexec/hvdrv/hvdrv-test
+    [[ -x $test ]] || fail "no $test: the root image has no hvdrv-kmod-tests"
+    "$test" cookies 2>&1 | while IFS= read -r line; do
+        kmsg "$line"
+    done
+    ((PIPESTATUS[0] == 0)) ||
+        fail "hvdrv-test cookies failed: $(dmesg | grep -F 'FAIL cookies' | paste -s -d '|')"
+    say "hvdrv runs a partition's VPs only under its cookie"
 fi
 
 # hv's TSC rate, from hvdrv's line about hv ("..., TSC at <Hz> Hz"), in kHz. Linux only warns
@@ -451,6 +473,22 @@ for i in "${!children[@]}"; do
         ((to - from <= (hold + 5) * 1000000)) ||
             fail "$name slept $hold s in as long as $(secs $((to - from))) s of the root's time"
         say "$name slept $hold s in $(secs $((to - from))) s of the root's time"
+    fi
+    # On AMD's processors that TSA affects, the child's Linux clears what TSA reads, on its way to a
+    # program, if and only if the root's does: OpenVMM passes on what the root knows
+    # (docs/architecture/svm-backend.md, "Leaf 8000_0021h in a child"). Linux logs nothing of TSA where
+    # it isn't affected. There, a child may clear all the same: CPUID may not tell it that it needn't.
+    if [[ -n $tsa ]]; then
+        clears="Mitigation: Clear CPU buffers"
+        ours=$(cat /sys/devices/system/cpu/vulnerabilities/tsa 2>/dev/null)
+        its=$(joined "$name" | tr -d '\r' | sed -n 's/.*Transient Scheduler Attacks: //p' | head -n 1)
+        line="on TSA, the root says '$ours', and $name logs '$its'"
+        case $ours in
+        "$clears"*) [[ $its == "$clears"* ]] || fail "$line" ;;
+        "Not affected") ;;
+        *) [[ $its != "$clears"* ]] || fail "$line" ;;
+        esac
+        say "$line"
     fi
     say "$name is up${powers_off:+, and powered off}"
 done

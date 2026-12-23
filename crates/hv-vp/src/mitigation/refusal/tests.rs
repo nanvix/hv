@@ -80,7 +80,12 @@ fn hv_refuses_on_each_fix_that_a_cpu_is_known_to_lack() {
         lfence_set: false,
         ..zen3()
     };
-    let cases: [Case; 9] = [
+    let tiger_lake = Enumerated {
+        leaf1_eax: 0x0008_06c1,
+        leaf1_ecx: AVX,
+        ..CURRENT
+    };
+    let cases: [Case; 10] = [
         (
             CURRENT,
             NO_IBRS,
@@ -110,6 +115,12 @@ fn hv_refuses_on_each_fix_that_a_cpu_is_known_to_lack() {
             WITH_IBRS,
             |g| g.mmio = true,
             "against MMIO stale data",
+        ),
+        (
+            tiger_lake,
+            WITH_IBRS,
+            |g| g.gds = true,
+            "the microcode against Gather Data Sampling (GDS_CTRL)",
         ),
         (
             old_zen3,

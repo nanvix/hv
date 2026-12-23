@@ -11,12 +11,16 @@ use hv_abi::boot::{
 use hv_bm_format::bootinfo::{self, Cpuid, Reading, Record, Tag, VtdQueue, VtdUnit, Writer};
 use hv_bm_replay::{Census, Replay, Verdict, replay};
 use hv_mm::frames::PoolSize;
+use hv_vp::mitigation::{
+    AMD_AUTO_IBRS, AMD_IBPB, AMD_IBRS, AMD_LFENCE_SERIALIZING, AMD_STIBP, ARCH_CAPABILITIES,
+    IBRS_ALL, IBRS_IBPB, L1D_FLUSH, MD_CLEAR, MDS_NO, MMIO_NO, RDCL_NO, SPEC_CTRL_MSR, TAA_NO,
+};
 
 /// Where the platform's BootInfo lies.
 const BOOT_INFO: u64 = 0x160_0000;
 
 /// The checks, in hv's order.
-const CHECKS: [&str; 18] = [
+const CHECKS: [&str; 19] = [
     "bootinfo",
     "locks-host-bridge",
     "locks-closed",
@@ -35,6 +39,7 @@ const CHECKS: [&str; 18] = [
     "root-mtrrs",
     "root-maxphyaddr",
     "root-ept",
+    "mitigations",
 ];
 
 /// What hvloader records of a platform: a native boot records no BootInfo and no command line.
@@ -57,7 +62,7 @@ struct Platform {
 /// RAM up to 128 MiB, and an ACPI table above it. Its physical addresses are 39 bits wide, and its
 /// DMAR has a unit that catches every device, QEMU's, and an RMRR of 1 MiB in RAM at 64 MiB. Its
 /// host bridge is one whose locks hv knows, with every lock closed, and SMRR covers its TSEG, 8 MiB
-/// at 0x7b800000.
+/// at 0x7b800000. Its processor has the fixes against speculation that it needs, as far as it says.
 fn platform() -> Platform {
     let descriptor = |(kind, start, pages): (u32, u64, u64)| {
         let mut bytes = vec![0; 48];
@@ -125,12 +130,25 @@ fn platform() -> Platform {
         cpuid: vec![
             leaf(0, 0, [0x16, 0, 0, 0]),
             leaf(1, 0, [0, 0, 0, (1 << 19) | (1 << 12)]),
-            leaf(7, 0, [0; 4]),
+            leaf(
+                7,
+                0,
+                [
+                    0,
+                    0,
+                    0,
+                    MD_CLEAR | IBRS_IBPB | L1D_FLUSH | ARCH_CAPABILITIES,
+                ],
+            ),
             leaf(0x8000_0000, 0, [0x8000_0008, 0, 0, 0]),
             leaf(0x8000_0001, 0, [0; 4]),
             leaf(0x8000_0008, 0, [0x3027, 0, 0, 0]),
         ],
-        vmx: Vec::new(),
+        vmx: vec![Reading {
+            space: Reading::MSR,
+            index: 0x10a,
+            value: RDCL_NO | IBRS_ALL | MDS_NO | TAA_NO | MMIO_NO,
+        }],
         locks: locks(),
         mtrrs: vec![Reading {
             space: Reading::MSR,
@@ -331,8 +349,9 @@ fn detail<'a>(replay: &'a Replay, id: &str) -> Option<&'a str> {
 fn replays_a_platform_that_hv_boots_on_into_its_census() {
     let replay = replayed(&platform());
     let decided = CHECKS.iter().map(|&id| match id {
-        // The record doesn't show what hv's heap takes of the boot pool before VT-d.
-        "vtd-domain-pool" => (id, Verdict::Unknown),
+        // The record shows neither what hv's heap takes of the boot pool before VT-d, nor the
+        // other CPUs.
+        "vtd-domain-pool" | "mitigations" => (id, Verdict::Unknown),
         _ => (id, Verdict::Pass),
     });
     assert_eq!(verdicts(&replay), decided.collect::<Vec<_>>());
@@ -437,7 +456,7 @@ type Change = fn(&mut Platform);
 
 #[test]
 fn stops_at_the_refusal_that_hv_logs() {
-    let cases: [(Change, &str, &str); 21] = [
+    let cases: [(Change, &str, &str); 22] = [
         (
             |p| p.boot.entry.stack.base = 0x9_f000,
             "bootinfo",
@@ -591,6 +610,15 @@ fn stops_at_the_refusal_that_hv_logs() {
             "root-maxphyaddr",
             "hv refuses to start: MAXPHYADDR is 31 bits",
         ),
+        (
+            // With IA32_SPEC_CTRL and without IBRS, hv's line is the same whatever the other CPUs
+            // have.
+            |p| p.vmx[0].value &= !IBRS_ALL,
+            "mitigations",
+            "hv refuses to start: CPU 0 lacks IBRS or Automatic IBRS, against branch target \
+             injection; hv loads no microcode, so only newer firmware, a newer CPU, or the \
+             hypervisor below hv, if any, may provide them",
+        ),
     ];
     for (change, id, line) in cases {
         let mut platform = platform();
@@ -599,8 +627,10 @@ fn stops_at_the_refusal_that_hv_logs() {
         let refused = replay.checks.last().unwrap();
         let found = (refused.id, refused.verdict, refused.message.as_deref());
         assert_eq!(found, (id, Verdict::Refuse, Some(line)));
-        // hv builds its frame table before VT-d's checks and the root's.
-        let late = id.starts_with("vtd-") || id.starts_with("root-");
+        // hv builds its frame table before VT-d's checks, the root's, and the mitigations'.
+        let late = ["vtd-", "root-", "mitigations"]
+            .iter()
+            .any(|late| id.starts_with(late));
         assert_eq!(replay.census.is_some(), late);
     }
 }
@@ -636,9 +666,8 @@ fn decides_what_a_record_shows() {
     no_cmdline.cmdline = None;
     for platform in [native, no_cmdline] {
         let decided = CHECKS.iter().map(|&id| match id {
-            "bootinfo" | "frame-table" | "vtd-pool-reach" | "vtd-units" | "vtd-domain-pool" => {
-                (id, Verdict::Unknown)
-            }
+            "bootinfo" | "frame-table" | "vtd-pool-reach" | "vtd-units" | "vtd-domain-pool"
+            | "mitigations" => (id, Verdict::Unknown),
             _ => (id, Verdict::Pass),
         });
         assert_eq!(verdicts(&replayed(&platform)), decided.collect::<Vec<_>>());
@@ -686,6 +715,79 @@ fn decides_what_a_record_shows() {
     let window = (replay.checks.iter()).find(|check| check.id == "dmar-unit-window");
     let window = window.map(|check| (check.verdict, check.message.as_deref()));
     assert_eq!(window, Some((Verdict::Refuse, None)));
+}
+
+#[test]
+fn decides_the_mitigations_that_the_record_shows() {
+    let found = |platform: &Platform| {
+        let mut replay = replayed(platform);
+        let check = replay.checks.pop().unwrap();
+        assert_eq!(check.id, "mitigations");
+        (check.verdict, check.stops, check.message, check.detail)
+    };
+    // Under hv.toml's unsafe_missing_microcode, hv only warns of what the processor lacks, and a
+    // note says why.
+    let mut allowed = platform();
+    allowed.boot.unsafe_settings.flags = UnsafeSettings::MISSING_MICROCODE;
+    allowed.cpuid[2].edx &= !IBRS_IBPB;
+    allowed.cpuid[5].ebx = AMD_IBPB | AMD_IBRS;
+    allowed.vmx[0].value &= !IBRS_ALL;
+    let ibrs = "the bootstrap processor lacks IBRS or Automatic IBRS, against branch target \
+                injection";
+    assert_eq!(
+        found(&allowed),
+        (Verdict::Refuse, false, None, Some(ibrs.into()))
+    );
+    let note = "hv.toml's unsafe_missing_microcode is set: hv only warns of missing fixes";
+    assert!(replayed(&allowed).notes.iter().any(|found| found == note));
+    // With IBRS, hv's line also names it if another CPU lacks it.
+    let refuses = |platform: &Platform, lacks: &str| {
+        let (verdict, stops, message, detail) = found(platform);
+        assert_eq!((verdict, stops, message), (Verdict::Refuse, true, None));
+        let detail = detail.unwrap();
+        let more = ", and maybe more, by the other CPUs or what hv's own writes find";
+        assert!(
+            detail.starts_with(lacks) && detail.ends_with(more),
+            "{detail}"
+        );
+    };
+    let mut flush = platform();
+    flush.cpuid[2].edx &= !L1D_FLUSH;
+    flush.vmx[0].value &= !RDCL_NO;
+    refuses(
+        &flush,
+        "the bootstrap processor lacks L1D_FLUSH, against L1TF",
+    );
+    // Without IA32_SPEC_CTRL, it leaves IBRS out where another CPU has it.
+    let ibpb = "the bootstrap processor lacks IBPB, against Spectre v2 across partitions";
+    let mut old = platform();
+    old.cpuid[2].edx &= !SPEC_CTRL_MSR;
+    refuses(&old, ibpb);
+    // Whether a Zen 3's IBPB drops the branch types' predictions takes hv's write of SBPB.
+    let mut amd = platform();
+    amd.cpuid = vec![
+        leaf(0, 0, [0x10, 0x6874_7541, 0x444d_4163, 0x6974_6e65]),
+        leaf(1, 0, [0x00a2_0f10, 0, 0, (1 << 19) | (1 << 12)]),
+        leaf(7, 0, [0; 4]),
+        leaf(0x8000_0000, 0, [0x8000_0021, 0, 0, 0]),
+        leaf(0x8000_0001, 0, [0; 4]),
+        leaf(0x8000_0008, 0, [0x3027, AMD_IBPB | AMD_IBRS, 0, 0]),
+        leaf(0x8000_0021, 0, [AMD_LFENCE_SERIALIZING, 0, 0, 0]),
+    ];
+    assert_eq!(found(&amd).0, Verdict::Unknown);
+    // Whether one without IA32_SPEC_CTRL lacks IBRS is up to the CPUs that have it.
+    amd.cpuid[5].ebx = AMD_IBPB;
+    assert_eq!(found(&amd).0, Verdict::Unknown);
+    // Where hv refuses however its writes end, its line may still depend on one of them: DE_CFG's,
+    // where CPUID doesn't say that LFENCE serializes; SBPB; or EFER's, for Automatic IBRS.
+    for (extended, features, lacks) in [
+        (AMD_STIBP, 0, ibrs),
+        (AMD_STIBP | AMD_IBPB, AMD_LFENCE_SERIALIZING, ibrs),
+        (AMD_STIBP, AMD_LFENCE_SERIALIZING | AMD_AUTO_IBRS, ibpb),
+    ] {
+        (amd.cpuid[5].ebx, amd.cpuid[6].eax) = (extended, features);
+        refuses(&amd, lacks);
+    }
 }
 
 #[test]

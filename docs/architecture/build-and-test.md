@@ -186,9 +186,12 @@ flowchart LR
   stage A, with OpenVMM keeping their local APICs, whatever its default is, so that stage A keeps scenarios of its own
   (#2052). `svm-child-linux-smp-stagea` and `svm-child-linux-hv1-stagea` run them with the root under SVM. The KVM
   lane's AMD jobs run these two, non-blocking, and its Intel jobs the VT-x ones only when a dispatch names them.
-  `svm-child-linux` and `svm-child-linux-hv1` run those minimal children with the root under SVM instead, and
-  `svm-child-azurelinux` the Azure Linux child, under WHPX on an AMD host, and the last also on the KVM lane's AMD
-  jobs, non-blocking. The root's command line starts the
+  `child-azurelinux-stagea` and `svm-child-azurelinux-stagea` keep the Azure Linux child in stage A in the same way,
+  and run where `child-azurelinux` and `svm-child-azurelinux` do. The stage B child of `child-azurelinux-stageb` and
+  its SVM twin has two VPs, so that a VP waits for its SIPI in x2APIC mode too.
+  `svm-child-linux` and `svm-child-linux-hv1` run `child-linux`'s and `child-linux-hv1`'s children with the root under
+  SVM instead, and `svm-child-azurelinux` the Azure Linux child, under WHPX on an AMD host, and the last also on the KVM
+  lane's AMD jobs, non-blocking. The root's command line starts the
   scenario's script as a service, which checks for `/dev/hv` and OpenVMM, then creates and starts each child through
   `hvctl`, whose service for the partition runs OpenVMM
   ([partitions as services](root-software.md#partitions-as-services)). The script relays each child's console to the
@@ -200,6 +203,11 @@ flowchart LR
   through partitions' lifecycles without leaking a frame, refusing cross-partition probes, malformed calls, and
   invalid VP state while hv stays healthy, and restarting a partition whose guest resets, up to its manifest's limit
   (`child-restart`, [partitions as services](root-software.md#partitions-as-services)).
+- **What a VMM sends its child** (`child-tests`): `child-events` runs two children at once under OpenVMM, one in
+  each stage of the child's local APIC ([vLAPIC](vlapic.md#the-contract-with-the-vmm)), and `svm-child-events` does so
+  with the root under SVM. OpenVMM boots both from the root test payloads' image, which waits exactly as each check
+  needs, where a Linux child has work of its own. The payload asks for each event on its console, and the scenario's
+  script types the command that sends it at OpenVMM's console. Both are on the KVM lane's image lists, non-blocking.
 
 ## CI topology
 
