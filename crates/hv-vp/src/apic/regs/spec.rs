@@ -18,7 +18,7 @@ use hv_spec::abi::apic::{
     APIC_DFR, APIC_LVT_TIMER, APIC_SVR, APIC_TPR, base_change, nmi_pending, stored, value_of,
     value_or, written_regs,
 };
-use hv_spec::abi::reg;
+use hv_spec::abi::{latched, reg};
 use hv_spec::exit::{is_init, is_sipi};
 use hv_spec::prim::{RegId, Regs};
 use hv_spec::state::{Activity, Event, IrqSource};
@@ -28,13 +28,22 @@ use crate::apic::history::LocalView;
 verus! {
 
 /// Register `n` is one that a stage B VP's APIC side holds: IA32_APIC_BASE, `InitialApicId`,
-/// IA32_TSC_DEADLINE, CR8, or the internal activity state.
+/// IA32_TSC_DEADLINE, CR8, the latched INIT and SIPI, or the internal activity state.
 pub open spec fn held(n: nat) -> bool {
     ||| n == name::APIC_BASE.0
     ||| n == name::INITIAL_APIC_ID.0
     ||| n == name::TSC_DEADLINE.0
     ||| n == name::CR8.0
+    ||| n == name::LATCHED_INIT_SIPI.0
     ||| n == name::INTERNAL_ACTIVITY_STATE.0
+}
+
+/// The SIPI's vector that an APIC side's `sipi` field holds, as hv-spec's `abi::latched` numbers it.
+pub open spec fn vector_of(sipi: Option<u8>) -> Option<nat> {
+    match sipi {
+        Some(vector) => Some(vector as nat),
+        None => None,
+    }
 }
 
 /// The internal activity state of a VP whose activity is `a` (hv-spec's `abi::apic::derived`):
@@ -50,8 +59,9 @@ pub open spec fn activity_state(a: Activity) -> int {
 
 /// Register `n` of APIC side `l`, one that the side holds, as GetVpRegisters reads it:
 /// IA32_APIC_BASE; the x2APIC ID as `InitialApicId`; the deadline as IA32_TSC_DEADLINE in
-/// TSC-deadline mode, and 0 in the other modes; the TPR's class as CR8; and the internal activity
-/// state (`activity_state`).
+/// TSC-deadline mode, and 0 in the other modes; the TPR's class as CR8; the latched INIT and SIPI,
+/// from its events (hv-spec's `abi::latched::read`); and the internal activity state
+/// (`activity_state`).
 pub open spec fn read(l: LocalView, n: nat) -> int {
     if n == name::APIC_BASE.0 {
         l.base as int
@@ -65,6 +75,8 @@ pub open spec fn read(l: LocalView, n: nat) -> int {
         }
     } else if n == name::CR8.0 {
         cr8_from_tpr(l.apic.ints.tpr) as int
+    } else if n == name::LATCHED_INIT_SIPI.0 {
+        latched::read(l.events)
     } else {
         activity_state(l.activity)
     }
@@ -109,6 +121,12 @@ pub open spec fn unlatched(events: Set<Event>) -> Set<Event> {
     events.filter(|e: Event| !(is_init(e) || is_sipi(e)))
 }
 
+/// Pending events `events` with the latches of their register's value `value` (hv-spec's
+/// `abi::latched::events`) in place of theirs, as a write of `value` leaves them (`write`).
+pub open spec fn relatched(events: Set<Event>, value: int) -> Set<Event> {
+    unlatched(events).union(latched::events(value))
+}
+
 /// What SetVpRegisters' entry of `value` for register `n` does to APIC side `l`, on a VP whose
 /// physical addresses have `width` bits, as hv-spec's `decode::vp::apic_entry` says: the side
 /// after it, or `None` if the side refuses the value. An entry for a register that the side
@@ -119,6 +137,8 @@ pub open spec fn unlatched(events: Set<Event>) -> Set<Event> {
 ///   its bits 7:0 the xAPIC ID.
 /// - The internal activity state takes 0 (active), 1 (waiting for a SIPI), or 2 (halted), and
 ///   drops the latched INIT and SIPI (`unlatched`), whatever the activity was.
+/// - The latched INIT and SIPI take a value that hv-spec's `abi::latched::valid` allows, whose
+///   latches replace the side's (`relatched`).
 /// - IA32_TSC_DEADLINE takes a 64-bit deadline, which only TSC-deadline mode keeps.
 /// - CR8 sets the TPR's class, with the sub-class clear.
 pub open spec fn entry(l: LocalView, width: u64, n: nat, value: int) -> Option<LocalView> {
@@ -169,6 +189,12 @@ pub open spec fn entry(l: LocalView, width: u64, n: nat, value: int) -> Option<L
         } else {
             None
         }
+    } else if n == name::LATCHED_INIT_SIPI.0 {
+        if latched::valid(value) {
+            Some(LocalView { events: relatched(l.events, value), ..l })
+        } else {
+            None
+        }
     } else if n == name::TSC_DEADLINE.0 {
         if !(0 <= value < U64_RANGE) {
             None
@@ -214,9 +240,8 @@ pub open spec fn written(l: LocalView, width: u64, entries: Seq<(u32, u128)>, k:
     }
 }
 
-/// SetVpRegisters' `entries` write the internal activity state, so they drop the VP's latched
-/// INIT and SIPI (hv-spec's `decode::vp::apic_entry`).
-pub open spec fn clears(entries: Seq<(u32, u128)>) -> bool {
+/// SetVpRegisters' `entries` write the internal activity state.
+pub open spec fn sets_activity(entries: Seq<(u32, u128)>) -> bool {
     exists|k: int|
         0 <= k < entries.len() && #[trigger] entries[k].0 == name::INTERNAL_ACTIVITY_STATE.0
 }

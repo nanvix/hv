@@ -32,8 +32,8 @@ use hv_vlapic::registers::proofs::lemma_timer_mode;
 
 use super::proofs::lemma_reset_events;
 use super::spec::{
-    activity_state, clears, entry, held, holds_side, read, reset_events, side_regs, tpr_class,
-    unlatched, written,
+    activity_state, entry, held, holds_side, read, relatched, reset_events, sets_activity,
+    side_regs, tpr_class, unlatched, written,
 };
 use crate::apic::history::LocalView;
 
@@ -168,16 +168,21 @@ proof fn lemma_latches_twice(events: Set<Event>, w: Regs, w2: Regs)
     assert(latched::write(latched::write(events, w), w2) =~= latched::write(events, w2));
 }
 
-/// A write of the latches as 0 drops them (`spec::unlatched`).
-proof fn lemma_latches_cleared(events: Set<Event>, w: Regs)
+/// A write of the latches replaces them as the side's does (`spec::relatched`), and one of 0 drops
+/// them (`spec::unlatched`).
+proof fn lemma_latches_written(events: Set<Event>, w: Regs)
     requires
         w.contains_key(reg(name::LATCHED_INIT_SIPI)),
-        w[reg(name::LATCHED_INIT_SIPI)] == 0,
     ensures
-        latched::write(events, w) == unlatched(events),
+        latched::write(events, w) == relatched(events, w[reg(name::LATCHED_INIT_SIPI)]),
+        w[reg(name::LATCHED_INIT_SIPI)] == 0 ==> latched::write(events, w) == unlatched(events),
 {
     reveal(latched::write);
-    assert(latched::write(events, w) =~= unlatched(events));
+    let value = w[reg(name::LATCHED_INIT_SIPI)];
+    assert(latched::write(events, w) =~= relatched(events, value));
+    if value == 0 {
+        assert(relatched(events, value) =~= unlatched(events));
+    }
 }
 
 /// A reset and a write of the latches commute: they change apart events, the IRR's and the NMI's,
@@ -606,16 +611,19 @@ proof fn lemma_id(v: Vp, l: LocalView, w: Regs, act: Activity, m: LocalView, val
     lemma_keeps(v, l, w, act, m, iai, value, act, m2);
 }
 
-/// A write of `value` to the latched INIT and SIPI keeps `folds`: the side takes them at once, and
-/// the fold once it ends (hv-spec's `abi::latched::write`).
+/// A write of `value` to the latched INIT and SIPI keeps `folds`: the side takes them at once
+/// (`spec::relatched`), and the fold once it ends (hv-spec's `abi::latched::write`).
 proof fn lemma_latched(v: Vp, l: LocalView, w: Regs, act: Activity, m: LocalView, value: int)
     requires
         folds(v, l, w, act, m),
     ensures
-        ({
-            let w2 = w.insert(reg(name::LATCHED_INIT_SIPI), value);
-            folds(v, l, w2, act, LocalView { events: latched::write(m.events, w2), ..m })
-        }),
+        folds(
+            v,
+            l,
+            w.insert(reg(name::LATCHED_INIT_SIPI), value),
+            act,
+            LocalView { events: relatched(m.events, value), ..m },
+        ),
 {
     let latched = reg(name::LATCHED_INIT_SIPI);
     let w2 = w.insert(latched, value);
@@ -626,6 +634,7 @@ proof fn lemma_latched(v: Vp, l: LocalView, w: Regs, act: Activity, m: LocalView
         assert(regs.contains_key(id) && regs[id] == value_of(m.apic, false, id));
     }
     assert(holds_side(regs2, m2));
+    lemma_latches_written(m.events, w2);
     lemma_keeps(v, l, w, act, m, latched, value, act, m2);
 }
 
@@ -664,7 +673,7 @@ proof fn lemma_activity(
     assert(holds_side(regs2, m2));
     lemma_keeps(v, l, w, act, m, ias, value, activity, m2);
     lemma_latched(v, l, w2, activity, m2, 0);
-    lemma_latches_cleared(m.events, w2.insert(reg(name::LATCHED_INIT_SIPI), 0));
+    lemma_latches_written(m.events, w2.insert(reg(name::LATCHED_INIT_SIPI), 0));
 }
 
 /// An entry of `value` for IA32_TSC_DEADLINE keeps `folds`: both take it in TSC-deadline mode
@@ -797,6 +806,8 @@ pub proof fn lemma_folds(v: Vp, l: LocalView, width: u64, entries: Seq<(u32, u12
                     };
                     lemma_activity(v, l, w, act, m, value as int, activity);
                 }
+            } else if n == name::LATCHED_INIT_SIPI.0 {
+                lemma_latched(v, l, w, act, m, value as int);
             } else if n == name::TSC_DEADLINE.0 {
                 if (value as int) < U64_RANGE {
                     lemma_deadline(v, l, w, act, m, value as u64);
@@ -908,7 +919,8 @@ proof fn lemma_kept(regs: Regs, l: LocalView, w: Regs, m: LocalView)
 /// does (`ports::spec::apic_fold`), and then leaves the VP as hv-spec's SetVpState does
 /// (`ports::spec::apic_written`): `regs` with the new side's in place of the APIC's names, its
 /// events, and the activity that the fold leaves, which is the new side's if the entries write the
-/// internal activity state (`spec::clears`), and `v`'s otherwise, while the side keeps its own.
+/// internal activity state (`spec::sets_activity`), and `v`'s otherwise, while the side keeps its
+/// own.
 pub proof fn lemma_fold(v: Vp, regs: Regs, l: LocalView, width: u64, entries: Seq<(u32, u128)>)
     requires
         v.regs == side_regs(regs, l),
@@ -927,7 +939,7 @@ pub proof fn lemma_fold(v: Vp, regs: Regs, l: LocalView, width: u64, entries: Se
                     activity: act,
                     ..v
                 })
-                &&& if clears(entries) {
+                &&& if sets_activity(entries) {
                     act == m.activity
                 } else {
                     act == v.activity && m.activity == l.activity
@@ -952,6 +964,7 @@ pub proof fn lemma_fold(v: Vp, regs: Regs, l: LocalView, width: u64, entries: Se
 pub proof fn lemma_read_side(v: Vp, regs: Regs, l: LocalView, n: nat)
     requires
         v.regs == side_regs(regs, l),
+        v.events == l.events,
         held(n),
     ensures
         apic_read(v, n) == if n == name::INTERNAL_ACTIVITY_STATE.0 {
