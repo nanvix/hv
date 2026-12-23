@@ -240,7 +240,6 @@ sequenceDiagram
     - SVM and SKINIT, as VMX and SMX, with SVM's leaf 8000_000AH;
     - MONITORX, INVLPGB and TLBSYNC, and RDPRU, which no control block of hv's lets a guest run;
     - memory encryption (leaves 8000_001FH, 8000_0023H, and 8000_0025H), which v0 doesn't give guests;
-
     - the AMD features that work only through MSRs, or MSR bits, that the root's MSR policy denies: OSVW, IBS (with
       its leaf 8000_001BH), the watchdog timer, LWP (with its leaf 8000_001CH), NodeId, the data-fabric, LLC, and
       memory-controller counters (with the controllers' mask in leaf 8000_0022H), the breakpoint address masks,

@@ -12,8 +12,9 @@ use hv_abi::message::{
 #[derive(Clone, Copy, Debug)]
 pub enum Exit<'a> {
     IoPort(&'a IoPortIntercept),
-    /// An access to an unmapped guest page, such as MMIO, or one that the page's rights deny:
-    /// the message's type says which.
+    /// An access to an unmapped guest page, such as MMIO, or under SVM to an address that the
+    /// processor refuses, or one that the page's rights deny: the message's type tells the last one
+    /// from the others.
     Memory(MessageType, &'a MemoryIntercept),
     Msr(&'a MsrIntercept),
     Hypercall(&'a HypercallIntercept),

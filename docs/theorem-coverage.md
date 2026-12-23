@@ -120,8 +120,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   proved hv's, the RMRRs reserved, and the root's frames RAM in the map (#1143), and hv's boot glue builds its frame
   table with it (#1235), frame-ownership. The root EPT's runs taken from the frame table at boot (#607), and the
   root's EPT wrapped as the partition table's `RootEpt` port (`RootSpace`), which the hookup (#749) hands to
-  `Partitions::new`, over a frame table whose physical-address limit boot caps at the root EPT's width (#680),
-  root-vmx. A QEMU scenario aims QEMU's edu device's DMA at a page that the root deposited into hv's pool, and
+  `Partitions::new`, over a frame table whose physical-address limit boot caps at the width of the root's
+  EPT (#680), or under SVM of its NPT (#2953), root-vmx.
+  A QEMU scenario aims QEMU's edu device's DMA at a page that the root deposited into hv's pool, and
   checks that VT-d blocks the read and the write, that hv logs both faults, and that the page takes DMA again once
   the root withdraws it (`root-dma-isolation`, #863), root-linux-boot. hv-iommu takes the DMAR in verified code: it
   copies the units, their registers, and the RMRRs out of the DMAR that hv-acpi's parser accepted, checks the units,
@@ -138,7 +139,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   trusted wiring: VT-d's, on main since #678 (hypercall-core), and AMD-Vi's, since A8d (#2037). The boot inputs come from trusted wiring (hv-early,
   vtd-iommu), which now only reads the raw fields: the memory map's descriptors in BootInfo, the DMAR's bytes, which
   hv-acpi parses and hv-iommu takes (#1448), the IVRS's on AMD's platforms, which hv-acpi parses and hv-iommu takes
-  too (`ivrs::take`), and CPUID 80000008H:EAX, capped at the root EPT's width by the glue (#680), plus the glue's call.
+  too (`ivrs::take`), and CPUID 80000008H:EAX, capped at the width of the root's EPT (#680) or NPT
+  (#2953) by the glue, plus the glue's call.
   hv checks the chipset's lock bits at boot, which keep the root from changing how memory decodes, and refuses a
   host bridge that its table doesn't list (T3).
 
@@ -1031,8 +1033,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     scoped T7 statement on 2026-12-22 (#2100).
   - DispatchVp's chain, world-switch: a child resumes after a spurious EPT violation (#929); under SVM, a nested fault
     with a reserved bit that no entry of the child's tables sets goes to the VMM even where the child's space allows
-    the access, since the processor refuses the address (#2925), a step that hv-spec's `Exit::Mmio`, and so
-    `lemma_route`, doesn't cover yet (#2901); a dispatch takes the
+    the access, since the processor refuses the address (#2925), as hv-spec's `Exit::Mmio` has it (`refused`, #2901);
+    a dispatch takes the
     register page's fields only for a run, and puts back what they replaced when it refuses (`inputs::take`,
     `restore`, #943); a GPA intercept is told from an unmapped GPA (#959), from one walk of the child's tables since
     #2325 (hv-ept's `child::fault_in`, whose answer the glue takes, and which Verus checks for termination alone); a VP
@@ -1913,7 +1915,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   must then see in its CPUID. On 2026-12-04 the owner approved the local APIC's local interrupts (#1156) and hv-boot's
   table of host bridges and their locks (#1264, #1265), all on main, and the model of what a VMCS holds across
   VMWRITEs and entries (#1332, part of option B, which the owner deferred to v2 on 2026-12-21, #2084, closing its PRs
-  without merging them; their branches are kept). Option A's widening of that model to VMREADs (#1393) was
+  without merging them; their branches are kept). On 2026-12-23 the owner approved the local APIC timer's one-shot and
+  periodic modes (#2803). Option A's widening of the VMCS's model to VMREADs (#1393) was
   closed on 2026-12-05, when option A failed its performance gate on the Intel host. M8's SVM and AMD-only models
   (#1330, #1338, #1342, #1351, #1359, #1361, #1363, #1376, #1385, #1388, #1389, #1406, #1431, #1441, #1449, #1454,
   #1469, #1479, #1480, #1540's `svm::mtrr`, #1552, #1592, #1596, #1637 to #1640, #1729's narrowing, #1811, #1826, and
