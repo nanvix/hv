@@ -13,7 +13,7 @@
 //! - a TSC offset that SetVpRegisters sets while VP 1 runs on the AP, with its timer armed, ends
 //!   that run INTERRUPTED, the rearm kick, with the run page's deadline under the new offset;
 //! - VP 0's remote TLB flush, a call that hv serves, ends VP 1's run on the AP INTERRUPTED too, and
-//!   returns to VP 0 only once that run ended.
+//!   VP 1 counts no further once the call returned.
 //!
 //! The BSP acts only once the AP took the IPI of its call and VP 1 counts, and only if VP 1 then
 //! counts on for [`QUIET_US`], and [`QUIET_COUNT`] times, with no run of it ended. This control
@@ -34,6 +34,7 @@ use hv_abi::vp::{DispatchOutcome, WakeSet};
 use super::guest::{self, ASSERTED, KICK, PORT, VIRTUAL};
 use super::{CODE, DATA, OFFSET, RUN, SHARED, assert_interrupt, assert_virtual, resume, slot};
 use crate::child::{dispatch, set_vp_registers, status};
+use crate::console::println;
 use crate::harness::Harness;
 use crate::{apic, hypercall, irq, smp, time, x86};
 
@@ -123,9 +124,11 @@ fn rearm(h: &mut Harness, child: u64, index: usize, id: u32) {
 }
 
 /// VP 0's remote TLB flush of every VP, a call that hv serves, while VP 1 counts on the AP, which
-/// stops once that run ended. The flush brings VP 1 no event, and returns only once VP 1 left the
-/// run, so VP 1's count stands still from then on. If hv doesn't kick the AP, the BSP waits in hv
-/// until VP 1 gives up, which ends VP 1's run with an exit.
+/// stops once that run ended. The flush brings VP 1 no event, so only hv's kick ends the run. hv
+/// also returns from the call only once the run ended, but the check can't tell: VP 1 stops
+/// counting at the kick, before the BSP looks. If hv doesn't kick the AP, the BSP waits in hv until
+/// VP 1 gives up, which ends VP 1's run with an exit, unless hv's watchdog stops hv first, as under
+/// VT-x on WHPX, where the idle APs' HLTs exit to hv, which then checks it.
 fn flush(h: &mut Harness, child: u64, index: usize, id: u32) {
     let page = guest::HYPERCALL_PAGE << HypercallMsr::PAGE_SHIFT | HypercallMsr::ENABLE;
     let enabled = set_vp_registers(child, 0, &[(RegisterName::HYPERCALL, page, 0)]);
@@ -145,8 +148,8 @@ fn flush(h: &mut Harness, child: u64, index: usize, id: u32) {
     h.check(
         format_args!(
             "a VP's remote TLB flush, which hv serves, ends the run of a VP that runs on another \
-             CPU INTERRUPTED, and returns only once that run ended (the call's result: \
-             {result:?}, the VP's: {outcome:?})"
+             CPU INTERRUPTED, and that VP counts no further once the call returned (the call's \
+             result: {result:?}, the VP's: {outcome:?})"
         ),
         enabled == Status::SUCCESS
             && outcome == Some(Ok(DispatchOutcome::INTERRUPTED))
@@ -170,10 +173,15 @@ pub(super) fn away(
         return None;
     }
     on_ap(child, index, id, || {
-        counts(0, 1) && {
-            WATCHED.store(true, Ordering::Release);
-            counts(QUIET_US, QUIET_COUNT) && !interrupted() && notify()
+        if !counts(0, 1) {
+            return false;
         }
+        WATCHED.store(true, Ordering::Release);
+        let quiet = counts(QUIET_US, QUIET_COUNT) && !interrupted();
+        if !quiet {
+            println!("stage_b: control failed: VP 1 didn't count on in one run before hv's kick");
+        }
+        quiet && notify()
     })
 }
 
