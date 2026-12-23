@@ -3258,6 +3258,18 @@ fn cpuid_exit<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
             ),
             len,
         ),
+        exists|mid: B| #[trigger]
+            spec::cpuid_answered(
+                old(rec).block,
+                mid,
+                final(rec).block,
+                exits::cpuid::child_cpuid(
+                    *old(rec),
+                    old(rec).block.guest().reg(Reg::Gpr(0)) as u32 as nat,
+                    old(rec).block.guest().reg(Reg::Gpr(1)) as u32 as nat,
+                ),
+                len,
+            ),
         final(rec).wf(),
         final(rec).keeps_areas(*old(rec)),
         final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
@@ -3272,8 +3284,16 @@ fn cpuid_exit<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     rec.block.set_reg(Reg::Gpr(3), r[1] as u64);
     rec.block.set_reg(Reg::Gpr(1), r[2] as u64);
     rec.block.set_reg(Reg::Gpr(2), r[3] as u64);
+    let ghost mid = rec.block;
     complete(&mut rec.block, len);
     proof {
+        assert(spec::cpuid_answered(
+            old(rec).block,
+            mid,
+            rec.block,
+            exits::cpuid::child_cpuid(*old(rec), leaf as nat, subleaf as nat),
+            len,
+        ));
         assert forall|caps: Caps| ready(before, caps) implies #[trigger] ready(rec.block, caps) by {
             proofs::lemma_kept(before, rec.block, caps);
         }
