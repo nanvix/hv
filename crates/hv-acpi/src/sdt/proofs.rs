@@ -15,6 +15,7 @@ pub(super) proof fn lemma_checksum_step(b: Seq<u8>, i: int)
         spec_checksum(b.subrange(0, i + 1)) == ((spec_checksum(b.subrange(0, i)) + b[i])
             % 256) as u8,
 {
+    reveal(spec_checksum);
     assert(b.subrange(0, i + 1).drop_last() =~= b.subrange(0, i));
 }
 
