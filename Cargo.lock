@@ -454,6 +454,7 @@ dependencies = [
  "hv-shootdown",
  "hv-smp",
  "hv-spec",
+ "hv-svm",
  "hv-virt",
  "vstd",
 ]

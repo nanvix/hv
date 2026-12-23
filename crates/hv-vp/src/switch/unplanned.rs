@@ -152,6 +152,7 @@ pub proof fn lemma_late_a<B: ControlBlock>(s: State, cpu: CpuId, late: Late<B>, 
         a.nmi,
         vectors(a.words.words),
         a.interrupt,
+        rec.cr8,
         a.state,
         a.debug,
     );

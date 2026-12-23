@@ -46,6 +46,9 @@ enum Command {
     Lint,
     /// Verify the Verus crates with cargo verus
     Verify(verify::Args),
+    /// Print one table of a branch's proof margins, beside its base's, from the shares that
+    /// `verify --margins --save` wrote
+    Margins(verify::table::Args),
     /// Build a bare-metal image: `usb`, the test machine's USB image (target/images/usb.raw)
     Image(image::Args),
     /// Boot a QEMU scenario from tests/scenarios and check its outcome
@@ -99,6 +102,7 @@ fn run(cli: Cli) -> Result<()> {
             workspace.resolve()?;
             verify::run(&workspace, &args)
         }
+        Command::Margins(args) => verify::table::run(&args),
         Command::Image(args) => image::run(&workspace, &args),
         Command::Qemu(args) => qemu::run(&workspace, &args),
         Command::TrustReport => {

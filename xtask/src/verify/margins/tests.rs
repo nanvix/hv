@@ -38,12 +38,24 @@ const LOG: &str = "\
 (get-info :all-statistics)
 ";
 
-/// What Z3 prints for [`LOG`]: a statistics report after each `(get-info :all-statistics)`, the first
-/// without a resource count because Z3 has counted nothing yet, other answers, and an error.
-const REPLAY: &str = "\
-(:version \"4.16.0\")\n(:added-eqs 0\n :time 0.00)\n(:reason-unknown \"(canceled)\")\n(error \"line 7: unsupported (option)\")\n(:rlimit-count 300\n :time 0.01)\nunsat\n(:rlimit-count 24392820)
-(:rlimit-count 24400000)\nunsat\n(:rlimit-count 25400000)\n(:rlimit-count 25400000)\nunsat
-(:rlimit-count 25500000)\n";
+/// Z3's answers in the transcript beside [`LOG`], in order: a statistics report for each `(get-info
+/// :all-statistics)`, the first without a resource count because Z3 has counted nothing yet, other
+/// answers, and an error.
+const ANSWERS: [&str; 13] = [
+    "(:version \"4.16.0\")",
+    "(:added-eqs 0\n :time      0.00)",
+    "(:reason-unknown \"(canceled)\")",
+    "(error \"line 7: unsupported (option)\")",
+    "(:rlimit-count 300\n :time         0.01)",
+    "unsat",
+    "(:max-memory   17.14\n :rlimit-count 24392820)",
+    "(:rlimit-count 24400000)",
+    "unsat",
+    "(:rlimit-count 25400000)",
+    "(:rlimit-count 25400000)",
+    "unsat",
+    "(:rlimit-count 25500000)",
+];
 
 fn share(function: &str, percent: f64, issue: Option<u64>) -> Share {
     let (krate, function, budget) = ("hv-c".to_owned(), function.to_owned(), 10);
@@ -67,8 +79,12 @@ fn totals_come_from_each_modules_breakdown() {
 }
 
 #[test]
-fn a_replay_measures_each_query_from_the_statistics_around_its_check() {
-    let statistics = statistics(REPLAY);
+fn a_transcript_measures_each_query_from_the_statistics_around_its_check() {
+    let exchange = |answer: &&str| {
+        let query = ";;;>>> QUERY\n(assert\n true\n)\n(get-info :all-statistics)\n;;;<<<\n";
+        format!("{query};;;>>> RESPONSE\n{answer}\n;;;<<<\n")
+    };
+    let statistics = statistics(&ANSWERS.iter().map(exchange).collect::<String>());
     let measured = queries(LOG, &statistics).unwrap();
     let expected = [("c::f", 24_392_520), ("c::f", 1_000_000), ("c::g", 100_000)];
     assert_eq!(measured, expected);

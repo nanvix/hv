@@ -37,6 +37,7 @@ use crate::apic::plan::spec::tied_view;
 use crate::apic::state::model::vlapic_wf;
 use crate::apic::{Local, tied, view_of};
 use crate::child::Latched;
+use crate::dispatch::latch::spec::latched_regs;
 use crate::record::Record;
 
 verus! {
@@ -330,39 +331,21 @@ pub proof fn lemma_latched_b<B: ControlBlock>(
 
 /// What a stage B VP's dispatch applies of the latches of its tied APIC side `l`, with the PIC's
 /// vector `pic` in its run page, is hv-spec's application (T5, `child::Latched::ok`): the side
-/// takes its part (`latch::spec::applied`), and of record `rec`'s view, record `after`'s holds
-/// INIT's state for `signature`, the VP's CPUID table's (`lemma_signature`), if `l` latches an
-/// INIT, as record `mid`'s does, and then a SIPI's state for the vector that the SIPI starts the
-/// VP with, if it does (`started`).
+/// takes its part (`latch::spec::applied`), and record `rec` becomes `mid` and then `after` as
+/// `dispatch::latch::spec::latched_regs` says, with INIT's state, for the signature that the VP's
+/// CPUID table gives (`lemma_signature`), if `l` latches an INIT, and then a SIPI's state for the
+/// vector that the SIPI starts the VP with, if it does (`started`).
 pub proof fn lemma_latched_ok<B: ControlBlock>(
     rec: Record<B>,
     mid: Record<B>,
     after: Record<B>,
     l: Local,
     pic: Option<u8>,
-    signature: nat,
 )
     requires
         tied(l),
         vlapic_wf(l.vlapic@.1),
-        signature == table_result(rec.view(Set::<Event>::empty()).cpuid, 1, 0).0,
-        mid.view(Set::<Event>::empty()).regs == if l.init {
-            child_init_state(rec.view(Set::<Event>::empty()).regs, signature)
-        } else {
-            rec.view(Set::<Event>::empty()).regs
-        },
-        after.view(Set::<Event>::empty()).regs == match started(l) {
-            Some(x) => sipi_state(
-                mid.view(Set::<Event>::empty()).regs,
-                x as nat,
-                CHILD_CODE_ATTRIBUTES,
-            ),
-            None => mid.view(Set::<Event>::empty()).regs,
-        },
-        mid.view(Set::<Event>::empty()).cpuid == rec.view(Set::<Event>::empty()).cpuid,
-        after.view(Set::<Event>::empty()).cpuid == mid.view(Set::<Event>::empty()).cpuid,
-        mid.run_page == rec.run_page,
-        after.run_page == mid.run_page,
+        latched_regs(rec, mid, after, l.init, started(l)),
     ensures
         (Latched {
             rec,
@@ -372,6 +355,8 @@ pub proof fn lemma_latched_ok<B: ControlBlock>(
             applied: applied(view_of(Some(l))->Some_0),
         }).ok(),
 {
+    reveal(latched_regs);
+    reveal(Latched::ok);
     let a = view_of(Some(l))->Some_0;
     assert forall|s: State, v: VpRef|
         #![trigger init_applied(s, v)]

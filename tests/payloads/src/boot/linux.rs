@@ -6,7 +6,10 @@
 //!
 //! The payload supports only the 64-bit entry, 0x200 bytes into the image, which the loader enters
 //! in long mode with RSI pointing at the zero page. The setup sector sits right below the image
-//! (`payloads.ld`), so the loadable segments, laid out by physical address, form the bzImage.
+//! (`payloads.ld`), so the loadable segments, laid out by physical address, form the bzImage. The
+//! header asks for a 2 MiB-aligned image, as the boot page tables need it. A loader may put it at
+//! any other page, as OpenVMM does, at 1 MiB: then the entry code moves it up to the next such
+//! address, as the protocol has a relocatable kernel do.
 
 use core::arch::global_asm;
 use core::ptr;
@@ -28,7 +31,7 @@ const E820_TABLE: usize = 0x2d0;
 const E820_ENTRY_SIZE: usize = 20;
 const E820_MAX: usize = 128;
 
-/// The segment registers and RFLAGS as the loader entered the payload.
+/// RFLAGS and the segment registers as the loader entered the payload, and where it put the image.
 #[repr(C)]
 pub struct Entry {
     pub rflags: u64,
@@ -36,6 +39,8 @@ pub struct Entry {
     pub ds: u16,
     pub es: u16,
     pub ss: u16,
+    /// The image's physical address then, before the entry code moved it, if it did.
+    pub image: u64,
 }
 
 unsafe extern "C" {
@@ -130,7 +135,7 @@ global_asm!(
     .long 0x7fffffff                /* initrd_addr_max */
     .long 0x200000                  /* kernel_alignment */
     .byte 1                         /* relocatable_kernel */
-    .byte 21                        /* min_alignment: 2 MiB, for the boot page tables */
+    .byte 12                        /* min_alignment: a page, since the entry moves the image */
     .short 0x0001                   /* xloadflags: XLF_KERNEL_64 */
     .long 2047                      /* cmdline_size */
     .long 0                         /* hardware_subarch */
@@ -158,23 +163,45 @@ linux_start32:
     /* The 64-bit entry: in long mode, with RSI pointing at the zero page. */
     .global linux_start64
 linux_start64:
-    /* Record the entry state on the boot stack before anything changes it. */
-    lea rsp, [rip + boot_stack_top]
+    /* Record the entry state before anything changes it. PUSHF writes RFLAGS right into the record:
+     * the boot stack lies past the loaded file, in memory that may not be the image's yet. */
+    lea rsp, [rip + linux_entry + 8]
     pushfq
     cli                             /* no IDT yet: the record keeps the loader's IF */
-    pop qword ptr [rip + linux_entry]
     mov word ptr [rip + linux_entry + 8], cs
     mov word ptr [rip + linux_entry + 10], ds
     mov word ptr [rip + linux_entry + 12], es
     mov word ptr [rip + linux_entry + 14], ss
+    lea rax, [rip + __image_start]
+    mov [rip + linux_entry + 16], rax
+    /* RDX: how far the image is below a 2 MiB-aligned address. */
+    mov rdx, rax
+    neg rdx
+    and edx, 0x1fffff
+    jz 4f
+    /* Copy it there, but for its .bss, last byte first, since the two may overlap. The copy starts
+     * a page above the image's start at least, so past this code. */
+    mov rbx, rsi
+    lea rsi, [rip + __data_end]
+    mov rcx, rsi
+    sub rcx, rax
+    dec rsi
+    lea rdi, [rsi + rdx]
+    std
+    rep movsb
+    cld
+    mov rsi, rbx
+4:
+    lea rax, [rip + phys64]
+    add rax, rdx
     mov edi, {protocol}
-    jmp phys64
+    jmp rax
 
     .section .data.linux, "aw"
     .balign 8
     .global linux_entry
 linux_entry:
-    .fill 16, 1, 0
+    .fill 24, 1, 0
 "#,
     protocol = const PROTOCOL,
 );

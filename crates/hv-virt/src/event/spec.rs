@@ -72,6 +72,16 @@ pub open spec fn debug_pending(pending: u64, dr7: u64) -> bool {
     pending & (0x10 | enabled_breakpoints(dr7)) != 0
 }
 
+/// `interrupt` if CR8, `cr8`, is below its class, its vector's bits 7:4 (hv-spec's
+/// `exit::above_cr8`), and `None` otherwise. If CR8 holds back the pending interrupt with the
+/// highest vector, it holds back every other one too, since none has a higher class.
+pub open spec fn above_cr8(interrupt: Option<u8>, cr8: u8) -> Option<u8> {
+    match interrupt {
+        Some(vector) if cr8 < vector / 16 => interrupt,
+        _ => None,
+    }
+}
+
 /// hv's view of what waits for VP `vp` (a pending NMI `nmi`, the pending interrupt `interrupt`, and
 /// the VP's interruptibility `state`) picks the event that hv-spec's events put first: every event
 /// that waits has an x86 vector and isn't the VMM's PIC's (stage A), an NMI that hv won't inject
