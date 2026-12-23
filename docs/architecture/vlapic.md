@@ -9,8 +9,9 @@ then sees, the vLAPIC's state and what drives it, how hv runs a stage B VP, what
 it makes where the SDM leaves room.
 
 **Status:** the verified core is on `main`, and so is stage B's integration, designed here. The owner ratified stage
-B's ABI on 2026-12-21 and 2026-12-22 ([#2099](https://github.com/nanvix/hv/issues/2099)). The rest of the design has
-only the orchestrator's provisional approval of 2026-12-06, for the owner's review.
+B's ABI on 2026-12-21 and 2026-12-22 ([#2099](https://github.com/nanvix/hv/issues/2099)), and on 2026-12-23 the
+register of a VP's latched INIT and SIPI and the timer's other two modes. The rest of the design has only the
+orchestrator's provisional approval of 2026-12-06, for the owner's review.
 
 ## Stage A and stage B
 
@@ -226,7 +227,8 @@ the VP and the vector. The VMM's IOAPIC takes it as OpenVMM's MSHV backend does.
 
   A stage A partition keeps v0's rules: the first two names are unknown there, and the last two read as zero.
 - **A name of hv's own for the latched INIT and SIPI** ([below](#init-and-sipi)), `LATCHED_INIT_SIPI`, which nothing
-  else shows. A VMM restores it last, since a write of the activity state or of the APIC state clears it.
+  else shows. A VMM restores it last, as OpenVMM's `virt_hv` does (nanvix/openvmm#214), since a write of the activity
+  state or of the APIC state clears it.
 - **The TPR's class is CR8.** A save and restore keeps the class, but not the TPR's sub-class, as with the Microsoft
   hypervisor's state. Only the class decides dispatch. The register page's CR8 (word 47) and an exit message's show
   the class too: hv reads it from the TPR whenever it rewrites the page, so a `DispatchVp` that returns, with or
