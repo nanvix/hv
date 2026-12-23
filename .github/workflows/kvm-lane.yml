@@ -69,8 +69,8 @@ env:
   SVM: ${{ inputs.svm || 'svm-probe svm-smoke svm-guest svm-root-smoke svm-child-smoke svm-root-payloads svm-root-payloads-smt-on svm-root-dma-isolation exception-ud' }}
   # The scenarios new to the lane, whose failures the summary shows without failing the job, until
   # their first clean day on main makes them count (docs/ci.md records the date). svm-child-smoke
-  # stays while #2130 watches its #DB delivery loop.
-  NONBLOCKING: child-linux-smp child-linux-hv1 svm-child-smoke svm-child-azurelinux child-linux-smp-stagea svm-child-linux svm-child-linux-smp svm-child-linux-hv1 svm-child-linux-smp-stagea svm-child-linux-hv1-stagea svm-child-azurelinux-stagea smp-smoke-smt-on smp-smoke-smt-no-level vmx-root-payloads-smt-on svm-root-payloads-smt-on children-smt-on svm-children-smt-on svm-smt-split hvctl-raise child-events svm-child-events
+  # stays until a run on main passes its test child as it is since 2026-12-23 (#2734).
+  NONBLOCKING: child-linux-smp child-linux-hv1 svm-child-smoke svm-child-azurelinux child-linux-smp-stagea svm-child-linux svm-child-linux-smp svm-child-linux-hv1 svm-child-linux-smp-stagea svm-child-linux-hv1-stagea svm-child-azurelinux-stagea smp-smoke-smt-no-level vmx-root-payloads-smt-on svm-root-payloads-smt-on children-smt-on svm-children-smt-on svm-smt-split hvctl-raise child-events svm-child-events
   # child-linux, child-linux-smp, child-linux-hv1, child-linux-concurrent, children-4x, and
   # children-smt-on boot minimal Linux children, and wait longer under KVM (kvm-timeout-secs).
   # child-linux-smp stays non-blocking while its child's slowdown and RCU stall on one runner model

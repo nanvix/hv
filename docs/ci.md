@@ -35,7 +35,7 @@ The checks of `ci.yml`, each a step of the `checks` job but Verus, which has a j
 | `vendor-refusal` | `cargo xtask qemu vendor-refusal --accel tcg` | The `vendor-refusal` scenario passes: on TCG's CPU model with the vendor `CentaurHauls`, which keeps SVM and nested paging, hv names the vendor and runs no root rather than take SVM, then stops as in `boot-smoke`. Blocking since its clean days on `main` (below) |
 | `missing-microcode` | `cargo xtask qemu missing-microcode --accel tcg`, then `missing-microcode-allowed` and `missing-microcode-cpu1` | The three scenarios pass: on two CPUs that list none of the fixes against speculation that hv needs, hv refuses to start, and names what each lacks; with `hv.toml`'s development-only `unsafe_missing_microcode`, it warns instead and goes on; and it refuses too where CPU 1 alone lacks one ([testing](testing.md)). Non-blocking until its first clean day on `main` (below) |
 | `svm-probe` | `cargo xtask qemu svm-probe --accel tcg` | The `svm-probe` scenario passes: the runner's QEMU runs a guest under SVM with nested paging under TCG, which M8's SVM scenarios need ([testing](testing.md)) |
-| `wrong-reads` | `cargo xtask qemu wrong-reads --accel tcg` | The `wrong-reads` scenario passes: the probe for the wrong reads under nested WHPX (#2590) runs for 10 seconds, with an L2 under SVM with nested paging on each of four CPUs, and ends with nothing read wrong ([testing](testing.md)). Non-blocking until its first clean day on `main` (below) |
+| `wrong-reads` | `cargo xtask qemu wrong-reads --accel tcg` | The `wrong-reads` scenario passes: the probe for the wrong reads under nested WHPX (#2590) runs for 10 seconds, with an L2 under SVM with nested paging on each of four CPUs, and ends with nothing read wrong ([testing](testing.md)). Blocking since its clean days on `main` (below) |
 | `svm-smoke` | `cargo xtask qemu svm-smoke --accel tcg` | The `svm-smoke` scenario passes: hv boots on four CPUs with SVM and nested paging, and the SVM backend's stages pass as they land ([testing](testing.md)) |
 | `svm-guest` | `cargo xtask qemu svm-guest --accel tcg` | The `svm-guest` scenario passes: every CPU runs a trivial guest through the VMRUN trampoline, the SVM backend's second stage |
 | `svm-root-smoke` | `cargo xtask qemu svm-root-smoke --accel tcg` | The `svm-root-smoke` scenario passes: hv's real-mode test guest runs as the root under SVM, with test-root, the backend's third stage, which hv picks on TCG's CPU model, AMD's. Blocking since its clean days on `main` (below) |
@@ -76,7 +76,10 @@ hand are left out: neither finished `amdvi-boot`, and one passed `svm-root-smoke
 blocked since 2026-12-21 (#2706): every run on `main` that ran them to the end since they last changed, on 2026-12-19
 for `svm-child-smoke` and `exception-pf` and on 2026-12-17 for `vendor-refusal`, had passed them, with clean days
 from 2026-12-20 on. The two runs cancelled by hand fall in `exception-pf`'s and `vendor-refusal`'s windows, and one
-of them passed both first. `wrong-reads` starts so with #2652, and `missing-microcode` with #2794.
+of them passed both first. `wrong-reads` started so on 2026-12-22 (#2652), its first clean day on `main`, and has
+blocked since 2026-12-23 (#2734): every run on `main` that reached it since it last changed, on 2026-12-22, had passed
+it. Of the runs that were cancelled by hand on 2026-12-23, one had passed it first, and the others hadn't reached it.
+`missing-microcode` starts so with #2794.
 Verus, the slowest check, keeps a job of its own.
 
 A pull request that changes only documentation (`docs/`, `LICENSE`, and Markdown files outside every cargo package,
@@ -197,9 +200,10 @@ gh run download <run> -R nanvix/hv -n margins
   affect, as `ci.yml` does on a pull request; `all` is every one.
 - **`variants`** is `nightly`, the nightly run's five, unless it's `all`: the default seed, seeds 1 to 13, and
   `-V spinoff-all`.
-- **`base`** is the branch or commit to compare with, `main` unless it's given; a stacked pull request names its
-  parent's branch. The run measures the base too, at its merge base with the branch, so that what merged into `main`
-  since isn't in the comparison.
+- **`base`** is the branch or commit to compare with, `main` unless it's given. The run measures the base too, at its
+  merge base with the branch, so that what merged into `main` since isn't part of it, not even the branch itself if it
+  merges while the run waits. A stacked pull request gives the commit where it left its parent,
+  `-f base=$(git merge-base origin/<parent> HEAD)`, since the parent's branch may be gone once a waiting job starts.
 
 The run's summary has one table, and so has its artifact `margins`: the functions that take more than 70% under a
 variant, and those that moved by more than 2 points from the base, each with its largest query under every variant.
@@ -408,7 +412,10 @@ the lane's first run on `main` since, that day's nightly, passed them on every j
 the two SVM scenarios on its five AMD jobs, and the other three on its one Intel job. `child-linux-smp`, whose record
 was as clean from 2026-12-07 on, stays non-blocking: in that nightly, on a 6975P-C runner, the first there with
 OpenVMM's release 14, its child was up only after 436 s, against 77 to 136 s on that model before, and logged an RCU
-stall (#2715). The lane's `svm-child-smoke` stays non-blocking while #2130 watches its #DB delivery loop.
+stall (#2715). `smp-smoke-smt-on` has blocked since 2026-12-23 (#2734). Its first clean day on `main` was 2026-12-22,
+when that day's nightly, the lane's first run on `main` since it joined, passed it on both of its Intel jobs. The
+lane's `svm-child-smoke`, which stayed non-blocking for #2130 until that issue closed on 2026-12-22, waits for a run on
+`main` that passes its test child as it is since 2026-12-23 (#2734).
 
 
 The lane's `images` job builds the Linux images once per run, on any runner, before the other jobs start. It downloads

@@ -39,6 +39,8 @@ pub mod handled;
 pub mod inject;
 #[cfg(verus_keep_ghost)]
 pub mod latch;
+#[cfg(verus_keep_ghost)]
+pub mod msr_exit;
 pub mod msrs;
 #[cfg(verus_keep_ghost)]
 pub mod own;

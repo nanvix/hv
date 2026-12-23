@@ -40,7 +40,8 @@ pub struct SvmCaps {
     /// LA57 makes `canonical` hold under either reading.
     pub linear_width: u64,
     /// The maximum guest physical address size in bits of guests that use nested paging:
-    /// Fn8000_0008_EAX[23:16], GuestPhysAddrSize, or PhysAddrSize if that field is 0.
+    /// Fn8000_0008_EAX[23:16], GuestPhysAddrSize, or PhysAddrSize if that field is 0. No model
+    /// takes it for a limit of the processor's (`svm::guest_paging`'s reading).
     pub guest_phys_width: u64,
     /// The CR4 bits whose features the processor supports (APM Vol. 2 §3.1.3). CPUID enumerates
     /// each feature but PCE's. hv supplies them, and may supply fewer.

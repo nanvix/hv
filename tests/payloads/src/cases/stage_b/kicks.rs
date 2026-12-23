@@ -53,12 +53,12 @@ static ENDED: AtomicU64 = AtomicU64::new(0);
 /// hv notify the AP: far longer than a notification takes to end the run. The count takes VP 1
 /// about a millisecond of its own time, so a host that deschedules the AP's vCPU meanwhile only
 /// makes the BSP wait longer.
-const QUIET_US: u64 = 10_000;
+pub(super) const QUIET_US: u64 = 10_000;
 const QUIET_COUNT: u32 = 100_000;
 /// How long, in microseconds, the AP may take to take the call and its IPI, VP 1 to count, and
 /// hv's notification to end VP 1's run: long enough for a nested host that deschedules the AP's
 /// vCPU a while, and spent only when a check fails.
-const AWAY_US: u64 = 10_000_000;
+pub(super) const AWAY_US: u64 = 10_000_000;
 /// The most dispatches of a run on the AP.
 const DISPATCHES: usize = 16;
 /// How much the BSP adds to the child's TSC offset: 2^36 cycles, which moves VP 1's deadline,
@@ -172,17 +172,22 @@ pub(super) fn away(
     if resume(child, entry) != Status::SUCCESS {
         return None;
     }
-    on_ap(child, index, id, || {
-        if !counts(0, 1) {
-            return false;
-        }
-        WATCHED.store(true, Ordering::Release);
-        let quiet = counts(QUIET_US, QUIET_COUNT) && !interrupted();
-        if !quiet {
-            println!("stage_b: control failed: VP 1 didn't count on in one run before hv's kick");
-        }
-        quiet && notify()
-    })
+    on_ap(child, index, id, || steady() && notify())
+}
+
+/// Whether VP 1 counts on the AP, and then on for [`QUIET_US`] in one run, the control. From then
+/// on, `interrupted` says whether a run of VP 1 ended.
+pub(super) fn steady() -> bool {
+    if !counts(0, 1) {
+        return false;
+    }
+    ENDED.store(0, Ordering::Release);
+    WATCHED.store(true, Ordering::Release);
+    let quiet = counts(QUIET_US, QUIET_COUNT) && !interrupted();
+    if !quiet {
+        println!("stage_b: control failed: VP 1 didn't count on in one run before hv's kick");
+    }
+    quiet
 }
 
 /// Has the AP with mailbox `index` and the x2APIC ID `id` dispatch VP 1 (`run_away`), and once it
@@ -195,19 +200,9 @@ pub(super) fn on_ap(
     id: u32,
     meanwhile: impl FnOnce() -> bool,
 ) -> Option<Result<DispatchOutcome, Status>> {
-    AWAY[0].store(child, Ordering::Release);
-    ABORT.store(false, Ordering::Release);
-    WATCHED.store(false, Ordering::Release);
-    ENDED.store(0, Ordering::Release);
-    let taken = irq::taken(id);
-    smp::post(index, id, run_away)?;
-    let ended = time::wait_for(AWAY_US, || irq::taken(id) != taken)
-        && meanwhile()
-        && smp::done(index, AWAY_US);
+    let ended = post(child, index, id)? && meanwhile() && smp::done(index, AWAY_US);
     if !ended {
-        ABORT.store(true, Ordering::Release);
-        // SAFETY: the IPI only ends VP 1's run, and runs the AP's interrupt handler.
-        let _ = unsafe { apic::send(id, irq::VECTOR as u32) };
+        stop(id);
     }
     let ran = smp::join(index, run_away, AWAY_US);
     let status = Status(AWAY[1].load(Ordering::Acquire) as u16);
@@ -217,6 +212,26 @@ pub(super) fn on_ap(
     } else {
         Err(status)
     })
+}
+
+/// Has the AP with mailbox `index` and the x2APIC ID `id` dispatch VP 1 (`run_away`), and returns
+/// whether it took its call's IPI in time, or nothing if it doesn't listen.
+pub(super) fn post(child: u64, index: usize, id: u32) -> Option<bool> {
+    AWAY[0].store(child, Ordering::Release);
+    ABORT.store(false, Ordering::Release);
+    WATCHED.store(false, Ordering::Release);
+    ENDED.store(0, Ordering::Release);
+    let taken = irq::taken(id);
+    smp::post(index, id, run_away)?;
+    Some(time::wait_for(AWAY_US, || irq::taken(id) != taken))
+}
+
+/// Ends VP 1's run on the AP with the x2APIC ID `id` with an IPI of the BSP's, after which the AP
+/// stops. Returns whether the IPI went out.
+pub(super) fn stop(id: u32) -> bool {
+    ABORT.store(true, Ordering::Release);
+    // SAFETY: the IPI only ends VP 1's run, and runs the AP's interrupt handler.
+    unsafe { apic::send(id, irq::VECTOR as u32) }.is_ok()
 }
 
 /// The AP's half of `away`: VP 1's run, as hvdrv's loop makes it. After an INTERRUPTED return,
@@ -285,7 +300,7 @@ fn counts(us: u64, times: u32) -> bool {
 }
 
 /// VP 1's count, which VP 1 may be raising on the AP as the BSP reads it.
-fn count() -> u32 {
+pub(super) fn count() -> u32 {
     // SAFETY: the page is the case's. VP 1 may write the count now, but the doubleword is aligned,
     // so a volatile read gives it as it was before or after a write, and the case looks only for a
     // change.

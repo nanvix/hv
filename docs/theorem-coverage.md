@@ -1233,8 +1233,14 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     (`stage_b::hlt::completes`, with IA32_DEBUGCTL at 0) from such registers is `completed` (`lemma_completed`).
     Raising a fault, with RFLAGS.RF set and the error code dropped in real mode, is `raised` (`lemma_raised`), given
     that hv owns no CR0.PE, so that the child reads the PE that hv checks. These aren't every ending: the reflected
-    shutdown above clears the delivery instead. The proofs of each exit's handler, which compose these with the
-    handler's own writes, are still to come (#2232, #2774).
+    shutdown above clears the delivery instead. `switch::msr_exit` composes them with the writes of hv's handlers
+    for the RDMSRs and WRMSRs that `child::msr_exit` answers itself, against hv-spec's `msr_effect`: a WRMSR to
+    IA32_DEBUGCTL that hv accepts is `msr_written` (`lemma_debugctl`), as is one to an MTRR that SetVpRegisters
+    would take, with the MTRR set (`lemma_mtrr_written`), and the accesses that hv refuses with #GP(0) are
+    `msr_refused` (`lemma_refused`), each under `serves`'s premises and given the record that the handler leaves.
+    hv's glue takes a child's IBPB where the children's CPUID announces it (`exits::ibpb_announced`, hv-spec's
+    `has_ibpb`) and the CPU that serves the exit has it. The reads, IA32_XSS and IA32_PRED_CMD, and the proofs of the
+    other exits' handlers are still to come (#2232, #2774).
   - The exits that hv serves itself and that hv-spec gives steps of their own take those steps: CPUID
     (`exit::cpuid_return`), an access to the hypercall page's MSRs (`exit::page_access`) or to the VP index's and
     reference time's (`exit::time::time_access`), a fast call that hv refuses (`exit::flush::fast_call`), and a
@@ -1268,7 +1274,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     model's (the page's MSR, or `time::time_value`), and that the host takes a WRMSR exactly when hv-spec does
     (`page_write_valid`, `time::tsc_page_write_valid`), is not yet proven. `switch::fast` ties hv's return from a
     call that it serves in the run to `fast_return`: a result that it writes to RAX, or to EDX:EAX outside 64-bit
-    mode, before it completes the VMCALL (`child::spec::call_answered`, which `child::fast::returned_from` gives) is
+    mode, before it completes the VMCALL (`child::spec::call_answered`, which `child::spec::call_returned` gives) is
     `fast_return` of the call's status and reps (`lemma_fast_return`). That these are `child_call`'s of the view's
     registers and XMMs, which the call path decodes from the block and the host (`call::spec::model`), and that the
     registers at `FlushDone` are the call's, is not yet proven (#2774). `switch::cpuid` ties hv's CPUID answer to
@@ -1276,7 +1282,12 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     (`child::spec::cpuid_answered`, which `child::cpuid_exit` gives) are `cpuid_return` of those results
     (`lemma_cpuid_return`), and hv's results are `cpuid_result` of a VP with the record's CPUID table and the
     registers that `abi::cpuid::dynamic` reads (`lemma_child_cpuid`), which the delivery to redo and the vLAPIC's
-    registers leave alone (`lemma_dynamic_kept`).
+    registers leave alone (`lemma_dynamic_kept`). The run states, right after the handling, how hv answered such an
+    exit (`child::Exited::answered`, `child::handled_itself`), from `handle_exit`'s ensures and each handler's
+    (`child::serves`): from the record that the exit left (`Exited::at`), CPUID with the results above, an RDMSR of
+    a synthetic MSR with a value in EDX:EAX, a WRMSR completed or refused with #GP(0) (`child::refused`), and a
+    call with `child_call`'s status and reps of its registers (`child::spec::call_returned`). That these are the
+    steps' registers, from what `child::run` ensures, is still to come (#2774).
   - So DispatchVp's run and its exit are the model's step (#2231), world-switch, given four premises, for every
     return of the run (`child::run`), a stage A VP's after an entry that ran nothing included (#2783), on T5's links
     in the glue. Each return states the record that it leaves, and a lemma of `switch` proves that record the VP as
@@ -1871,8 +1882,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   no Intel-path code uses them until the owner confirms them. The speculation controls joined them as model 11
   (#1743, #1765, design), on the same route: its eight PRs (#1749, #1773, #1779, #1792, #1795, #1799, #1800, #1801,
   #1799 being a reading) were approved provisionally on 2026-12-06. So were, later, MOV's memory forms (`insn::mov`,
-  #1931), AMD-Vi's MSI window and address translation range (#1993), its PASID-tagged requests (#2000), and its event
-  log's entries (#2330). On 2026-12-06 the orchestrator extended that route to VMX and Intel-path models, under which
+  #1931), AMD-Vi's MSI window and address translation range (#1993), its PASID-tagged requests (#2000), its event
+  log's entries (#2330), and, on 2026-12-23, what a nested walk does with a guest-physical address beyond its reach
+  (for #2901). On 2026-12-06 the orchestrator extended that route to VMX and Intel-path models, under which
   the EPT side of a guest's writes (#1472) and AMD's reserved bit 8 in the paging models that both vendors share
   (#2328) were approved provisionally too, pending the owner's review; all are on main.
 - **One-direction soundness** of the entry-check model (T8), within the conditions listed under T8.
