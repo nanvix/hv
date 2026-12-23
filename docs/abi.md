@@ -43,7 +43,7 @@ zero.
 |---|---|
 | `4000_0000h` | EAX: the highest leaf, `4000_0005h`. EBX, ECX, EDX: the signature `"Nanvix hv"`, padded with NULs |
 | `4000_0001h` | EAX: the ABI version, 0 |
-| `4000_0002h` | EAX: features, `3h`. Bit 0: hv's own APIC for children ([stage B](#stage-b-hvs-apic-for-children)). Bit 1: the registers of [the events that hv holds](#registers) for a stage A VP |
+| `4000_0002h` | EAX: features, `0Bh`. Bit 0: hv's own APIC for children ([stage B](#stage-b-hvs-apic-for-children)). Bit 1: the registers of [the events that hv holds](#registers) for a stage A VP. Bit 3: the register of a stage B VP's latched INIT and SIPI ([stage B](#stage-b-hvs-apic-for-children)) |
 | `4000_0003h` | EAX: the call classes this partition may use, bit `n` for class `n`: `3Fh` for the root |
 | `4000_0004h` | EAX: the most VPs a partition can have (256 in v0). EBX: the width of a child's guest-physical addresses, in bits (48 in v0). ECX: the most partitions hv hosts, the root's included (256 unless `hv.toml` sets it, or 1 where children can't run on the platform), so at most ECX − 1 children |
 | `4000_0005h` | EAX, EBX: the low and high halves of the TSC frequency, in Hz |
@@ -685,18 +685,20 @@ no kick call.
 - **EOIs.** After it completes a child's EOI of a vector whose TMR bit is set, hv ends the dispatch with
   `X64_APIC_EOI` ([exit messages](#exit-messages)).
 - **Registers.** These rules hold in stage B only. A stage A partition keeps v0's, and `ApicBase`, `InitialApicId`,
-  and the PIC origin are unknown names there.
-  - **The order.** Five of these registers depend on others, which v0's rule that the set calls check each value on
+  the PIC origin, and the latched INIT and SIPI are unknown names there.
+  - **The order.** Six of these registers depend on others, which v0's rule that the set calls check each value on
     its own doesn't allow for:
     - `ApicBase`'s check depends on the current mode, through `WRMSR`'s transitions;
     - the `APIC` state depends on `ApicBase` and `InitialApicId`;
     - a `TSC_DEADLINE` write takes effect only in TSC-deadline mode, which the LVT's timer entry selects;
     - CR8 sets the TPR, which a change of `ApicBase`'s mode to or from the disabled state resets;
-    - the PIC origin marks the pending interruption, which a write of the pending interruption clears.
+    - the PIC origin marks the pending interruption, which a write of the pending interruption clears;
+    - the latched INIT and SIPI, which a write of the internal activity state or of the `APIC` state clears.
 
     So a VMM restores `InitialApicId` (in setup), then `ApicBase`, then the `APIC` state, then `TSC_DEADLINE` and
-    CR8, and the pending interruption before the PIC origin. In a stage B partition, one `SetVpRegisters` call
-    applies its pairs in their order, each against the state that the earlier ones left, and still sets all or none.
+    CR8, the pending interruption before the PIC origin, and the latched INIT and SIPI after the internal activity
+    state and the `APIC` state. In a stage B partition, one `SetVpRegisters` call applies its pairs in their order,
+    each against the state that the earlier ones left, and still sets all or none.
   - `ApicBase` (`0008_0003h`): IA32_APIC_BASE. A value that the guest's `WRMSR` would refuse fails with
     `INVALID_REGISTER_VALUE`, and a change of mode changes the vLAPIC's registers as that `WRMSR` would. A new VP's
     value is FEE0_0800h, or FEE0_0900h, with the BSP flag, for VP 0. The BSP flag is as written, by the call or by
@@ -714,11 +716,11 @@ no kick call.
     starts active, so a VMM sets startup suspend for each AP that must wait for its SIPI, before it dispatches any of
     the partition's VPs: a later write would drop an INIT or SIPI that the BSP had sent. A SIPI that a VP latched
     applies at its next dispatch only if the VP still waits for one then. Setting this register, even to the VP's
-    current activity, or setting the `APIC` state, clears a latched INIT or SIPI; no other register does, `ApicBase`
-    included. A latched one applies once the dispatch took the register page's fields and its entry checks passed, for
-    the VP's registers and for the state that the latches give, so a dispatch that fails them keeps it. A SIPI changes
-    only CS and RIP, so a VP that the VMM set waiting for one with registers that no INIT gave it can fail them: the
-    dispatch then fails with `INVALID_REGISTER_VALUE`.
+    current activity, or setting the `APIC` state, clears a latched INIT or SIPI. No other register does, `ApicBase`
+    included, but the one that holds them (below). A latched one applies once the dispatch took the register page's
+    fields and its entry checks passed, for the VP's registers and for the state that the latches give, so a dispatch
+    that fails them keeps it. A SIPI changes only CS and RIP, so a VP that the VMM set waiting for one with registers
+    that no INIT gave it can fail them: the dispatch then fails with `INVALID_REGISTER_VALUE`.
   - CR8: a write sets the vLAPIC's TPR to the value shifted left by 4, with the sub-class clear, as MOV to CR8 does;
     a read gives the TPR's bits 7:4. It does so whatever `ApicBase`'s EN flag says, since the vLAPIC keeps its TPR
     while globally disabled. The register page's CR8 and an exit message's show the same class: hv takes it from the
@@ -733,6 +735,18 @@ no kick call.
     `INVALID_REGISTER_VALUE`. Every write of the pending interruption clears the origin, since a delivery that the
     VMM sets is the vLAPIC's, so a pending interruption's pair after the origin's undoes it. A new VP's origin is 0,
     and INIT clears it with the pending interruption.
+  - The latched INIT and SIPI (`8001_0006h`, hv's own name), where leaf `4000_0002h` has bit 3 set: the INIT and the
+    SIPI that wait for the VP's next dispatch. Bit 0 is the INIT, bit 1 the SIPI, and bits 15:8 the SIPI's vector,
+    which is 0 without one. The other bits are reserved, and read as zero.
+
+    No other register or state shows them, so a VMM that saves a VP saves this register too. It restores it after the
+    internal activity state and the `APIC` state, whose writes clear it: in one `SetVpRegisters` call, after the
+    activity's pair. A write replaces both, so 0 drops them. While the partition's other VPs run, an INIT or a SIPI
+    can latch between a VMM's read and its write, which then drops it. A write that sets a reserved bit, or a vector
+    without a SIPI, fails with `INVALID_REGISTER_VALUE`. A new VP's value is 0.
+
+    The VP's next dispatch applies the ones that are set as it applies an IPI's: the INIT first, and then the SIPI,
+    which starts the VP if it waits for one, and is dropped if it doesn't.
 - **The `APIC` state type** (2): the TLFS `HV_X64_INTERRUPT_CONTROLLER_STATE`, 44 dwords (176 bytes), in this order:
   - the APIC ID, as the ID register reads in the VP's mode;
   - the version, the LDR, the DFR, and the spurious-interrupt vector register;

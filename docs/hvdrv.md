@@ -129,7 +129,7 @@ at a time.
 
 | ioctl | Argument | Effect | hv's calls |
 |---|---|---|---|
-| `GET_INFO` | `Info` | The interface's version, and what hv's discovery leaves report: its ABI version, the features that hvdrv serves too (stage B's `APIC` and `HELD_EVENTS` at most), the most VPs a partition can have, the guest-address width, the most partitions that hv holds with the root's included (`max_partitions`; 0 from an hv that doesn't report it), and the TSC's frequency | None |
+| `GET_INFO` | `Info` | The interface's version, and what hv's discovery leaves report: its ABI version, the features that hvdrv serves too (stage B's `APIC`, `HELD_EVENTS`, and `LATCHED_INIT_SIPI` at most), the most VPs a partition can have, the guest-address width, the most partitions that hv holds with the root's included (`max_partitions`; 0 from an hv that doesn't report it), and the TSC's frequency | None |
 | `GET_INFO_EX` | `InfoEx` | From version 1: what the discovery leaves report beyond `Info`: the enlightenment fast paths that hv has (`fast_paths`, hv-abi's `FastPaths`; 0 from an hv whose leaves end before theirs) | None |
 | `CREATE_PARTITION` | `CreatePartition` | Creates a child, in setup, in stage B with hv-abi's `FLAG_APIC` when `GET_INFO`'s features have `APIC`; beyond hv's partition cap, fails with `ENOSPC`, and while any core has two threads online, with `EPERM` unless the calling thread has a core-scheduling cookie that no other partition has, and Linux pairs each core's threads | `CreatePartition` |
 | `DELETE_PARTITION` | A partition ID | Tears one of the file's partitions down, as closing the file does | `UnmapGpaPages`, `DeleteVp`, `DeletePartition`, `WithdrawMemory` |

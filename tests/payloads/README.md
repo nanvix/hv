@@ -112,6 +112,9 @@ while VP 1 counts, another once VP 1 halted, two in a row while it counts, and o
 had it wait for a SIPI. An INIT that finds VP 1 counting must end that run, after the same control.
 Each time, VP 1's next dispatch leaves INIT's values in its registers and its `APIC` state, and
 returns HALTED, and VP 0's SIPI then starts VP 1 on the AP, at the page that it names.
+Then the case saves and restores an active VP 1 while an INIT and a SIPI wait for its next dispatch:
+it reads both from their register (#2806), clears them with a write of VP 1's activity, writes the
+register back, and VP 1 must start at the SIPI's page. A SIPI alone must start nothing there.
 At the end, the BSP sends that AP three events of the root's own while VP 1 counts on it, which hv
 owes the AP's root vCPU: an NMI, which must end the run and which the AP takes once; a SIPI, which
 must end the run too, and which the AP ignores, since it waits for none; and an INIT, which must stop

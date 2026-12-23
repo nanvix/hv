@@ -3,9 +3,10 @@
 
 //! The register calls as hv's dispatcher hands them over: their register names from the input
 //! page, which must be the VP's (v0's, the hypercall page's while hv keeps it, for a stage B VP,
-//! IA32_APIC_BASE, `InitialApicId`, and the PIC origin, and for a stage A one, the held events'),
-//! the copy of the VP's register page that the table makes under the VP's hold, which the decoding
-//! reads as `Inputs::registers`, and the values, 16 bytes each, in the output page.
+//! IA32_APIC_BASE, `InitialApicId`, the PIC origin, and the latched INIT and SIPI, and for a stage
+//! A one, the held events'), the copy of the VP's register page that the table makes under the VP's
+//! hold, which the decoding reads as `Inputs::registers`, and the values, 16 bytes each, in the
+//! output page.
 
 #[cfg(verus_only)]
 use hv_abi_verus::hypercall::PAGE_SIZE;
@@ -134,15 +135,15 @@ fn page_register(n: u32, kept: (bool, bool)) -> (r: bool)
 }
 
 /// `n` is a name that only the VPs of one stage have (`ports::spec::stage_name`): in stage B, if
-/// `apic`, IA32_APIC_BASE, `InitialApicId`, or the PIC origin, and in stage A, one of the held
-/// events'.
+/// `apic`, IA32_APIC_BASE, `InitialApicId`, the PIC origin, or the latched INIT and SIPI, and in
+/// stage A, one of the held events'.
 fn stage_register(n: u32, apic: bool) -> (r: bool)
     ensures
         r == stage_name(apic, n as nat),
 {
     if apic {
         n == name::APIC_BASE.0 || n == name::INITIAL_APIC_ID.0 || n
-            == name::PENDING_INTERRUPTION_ORIGIN.0
+            == name::PENDING_INTERRUPTION_ORIGIN.0 || n == name::LATCHED_INIT_SIPI.0
     } else {
         n == name::HELD_EVENTS0.0 || n == name::HELD_EVENTS1.0
     }
@@ -372,9 +373,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// GET_VP_REGISTERS from input page `input`, from CPU `me`, into `output`: the VP that the
     /// header names, and as many register names after the header as the count at 12 says, up to
     /// `GET_REGISTERS_MAX`, each v0's, for a stage B child one that only a stage B VP has
-    /// (IA32_APIC_BASE, `InitialApicId`, or the PIC origin), for a stage A one, one of the held
-    /// events', or, while hv keeps the child's hypercall page, one of the page's. The output holds
-    /// their values, 16 bytes each, in order.
+    /// (IA32_APIC_BASE, `InitialApicId`, the PIC origin, or the latched INIT and SIPI), for a stage
+    /// A one, one of the held events', or, while hv keeps the child's hypercall page, one of the
+    /// page's. The output holds their values, 16 bytes each, in order.
     /// It returns its status, the output's length, the lock holder's view after it, its output, the
     /// state that it ran in, the state after it, as DELETE_VP's, and the register page that the
     /// decoding reads: the table's copy, or a zeroed page if the call made none.
@@ -658,10 +659,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// SET_VP_REGISTERS from input page `input`, from CPU `me`: the VP that the header names, and
     /// as many `RegisterAssoc`s after the header as the count at 12 says, up to
     /// `SET_REGISTERS_MAX`, each with zero reserved fields, a name of the VP's (v0's, for a stage B
-    /// child IA32_APIC_BASE, `InitialApicId`, and the PIC origin, for a stage A one the held
-    /// events', and the hypercall page's while hv keeps it), and a value that the VP may hold,
-    /// where a later one for a name replaces an earlier one; a stage B child's go through
-    /// `set_apic_registers_call`. It returns what GET_VP_REGISTERS does, with no output.
+    /// child IA32_APIC_BASE, `InitialApicId`, the PIC origin, and the latched INIT and SIPI, for a
+    /// stage A one the held events', and the hypercall page's while hv keeps it), and a value that
+    /// the VP may hold, where a later one for a name replaces an earlier one; a stage B child's go
+    /// through `set_apic_registers_call`. It returns what GET_VP_REGISTERS does, with no output.
     #[verifier::spinoff_prover]
     pub fn set_vp_registers_call(&mut self, pre: Ghost<State>, me: u32, input: &Page) -> (r: Ran)
         requires
