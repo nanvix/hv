@@ -537,8 +537,9 @@ scenarios new to the lane are. So is `svm-child-azurelinux-xapic` (#2918), whose
 no other child's on the lane does. In its trial, lane run 51351790043, it passed with each of hv's builds on two EPYC
 9V74 runners. On an EPYC 7763, its firmware's stack overflowed with each of them, at 8 s, where
 `svm-child-azurelinux`'s didn't with the dev build. That's the overflow above: in those two boots, too, the firmware
-ran slowly from its start. It needn't be the page's doing, which didn't slow the firmware on the EPYC 9V74 runners. So
-the scenario stays non-blocking for #2108 as well. Its VT-x twin stays out as `child-azurelinux` does.
+ran slowly from its start. It needn't be the page's doing: against older boots on EPYC 9V74 runners, the page shows no
+sign of slowing the firmware. So the scenario stays non-blocking for #2108 as well. Its VT-x twin stays out as
+`child-azurelinux` does.
 
 **Stage A keeps scenarios of its own,** whatever OpenVMM's default is (#2052): `child-linux-smp-stagea`,
 `child-linux-hv1-stagea` with the HV#1 interface, and `child-azurelinux-stagea`, each with an SVM twin. One of

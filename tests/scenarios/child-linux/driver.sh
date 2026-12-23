@@ -63,7 +63,8 @@ stages=() hold= tsa= xapic=
 # What OpenVMM logs where it drops an access to the xAPIC page of a stage B child, which goes on with
 # a wrong value then, or without its write. hv leaves OpenVMM the accesses that aren't aligned 4-byte
 # MOVs, and OpenVMM answers a read within a register from hv's APIC (nanvix/openvmm#208). It's `fatal`
-# for `child-linux`, `child-linux-smp` and `child-azurelinux-xapic`, whose children use the page.
+# for `child-azurelinux-xapic`, and for `child-linux` and `child-linux-smp`, which stand for the other
+# minimal children that use the page.
 dropped="dropped an access to hv's xAPIC page"
 case $scenario in
 child-linux)
