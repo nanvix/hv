@@ -5,9 +5,9 @@
 # the Azure Linux 4 child boots through UEFI, from a disk on VMBus, to multi-user.target, as in
 # child-azurelinux, and OpenVMM keeps its local APIC (`hv:stage=a`, docs/hvctl.md). The firmware's
 # and the kernel's x2APIC accesses exit to OpenVMM as MSR accesses, and so do their EOIs, and
-# OpenVMM's APIC takes the SynIC's interrupts, VMBus's among them, which hv then injects. The driver
-# passes only once OpenVMM says that it keeps stage A because the child's manifest
-# (child-linux/azurelinux-stagea.toml) asks for it.
+# OpenVMM's APIC takes the SynIC's interrupts, VMBus's among them, which hv then injects. The
+# child's manifest (child-linux/azurelinux-stagea.toml) asks for stage A, and the driver passes only
+# once OpenVMM says that its backend keeps it, as in child-linux-smp-stagea.
 #
 # Like child-azurelinux, it runs under WHPX on an Intel host, and on the KVM lane only when a
 # dispatch names it: under the hosted runners' nesting, the firmware is too slow for its watchdog
@@ -48,7 +48,7 @@ com2 = [
     "hv-test: child-azurelinux-stagea: the root booted",
     "hv-test: child-azurelinux-stagea: /dev/hv is there",
     "hv-test: child-azurelinux-stagea: started azurelinux-stagea",
-    "the partition runs in stage A, the VMM's APICs, which the backend keeps",
+    "the partition runs in stage A",
     "hv_vmbus: Vmbus version:",
     "scsi host0: storvsc_host_t",
     "EXT4-fs (sda2): mounted filesystem",

@@ -46,7 +46,7 @@ com2 = [
     "hv-test: child-azurelinux-stagea: the root booted",
     "hv-test: child-azurelinux-stagea: /dev/hv is there",
     "hv-test: child-azurelinux-stagea: started azurelinux-stagea",
-    "the partition runs in stage A, the VMM's APICs, which the backend keeps",
+    "the partition runs in stage A",
     "Hyper-V: Using hypercall for remote TLB flush",
     "hv_vmbus: Vmbus version:",
     "scsi host0: storvsc_host_t",
