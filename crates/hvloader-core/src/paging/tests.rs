@@ -64,20 +64,25 @@ fn check(tables: &[Table], cases: &[(u64, Option<(u64, bool)>)]) {
     }
 }
 
-/// Checks that `tables` identity-map each address of `cases` with a page of its level, and as UC
-/// only if that's a 1 GiB page.
+/// Checks that `tables` identity-map each address of `cases` with a page of its level, through PAT
+/// entry 3 if that's a 1 GiB page, and else through entry 0.
 fn check_pages(tables: &[Table], cases: &[(u64, usize)]) {
     for &(address, level) in cases {
         assert_eq!(walk(tables, address), Some((address, true)));
         let (entry, found, _) = leaf(tables, address).unwrap();
-        let uncached = if level == 2 { UNCACHED } else { 0 };
-        assert_eq!((found, entry & UNCACHED), (level, uncached), "{address:#x}");
+        // PWT, PCD, and a large page's PAT bit, from the entry's lowest index bit up.
+        let pat = entry >> 3 & 3 | (entry >> 12 & 1) << 2;
+        let expected = if level == 2 { 3 } else { 0 };
+        assert_eq!((found, pat), (level, expected), "{address:#x}");
     }
 }
 
 #[test]
 fn identity_maps_with_large_pages() {
-    let end = 4 * GIB + LARGE_PAGE_SIZE;
+    // The map's end is a multiple of 2 MiB, wherever the memory ends.
+    let identity = ram(4 * GIB + PAGE_SIZE);
+    let end = 4 * GIB + 2 * MIB;
+    assert_eq!(identity.end(), end);
     let cases = [
         (0, Some((0, true))),
         (0x9_f123, Some((0x9_f123, true))),
@@ -86,7 +91,7 @@ fn identity_maps_with_large_pages() {
         (end, None),
         (IMAGE, None),
     ];
-    check(&build(&ram(end), &[]), &cases);
+    check(&build(&identity, &[]), &cases);
 }
 
 #[test]
@@ -117,6 +122,19 @@ fn maps_each_gigabyte_past_the_memory_with_one_uncached_page() {
     // A processor without 1 GiB pages takes 2 MiB pages for all of it.
     let identity = Identity::new(ranges, 0..0, false).unwrap();
     assert_eq!(table_count(&identity, 0..0), 1 + 128 + 65_521);
+}
+
+#[test]
+fn keeps_2_mib_pages_below_4_gib_wherever_the_memory_ends() {
+    let ranges = [(Kind::Ram, 0..2 * GIB), (MMIO, 5 * GIB..6 * GIB)];
+    let tables = build(&Identity::new(ranges, 0..0, true).unwrap(), &[]);
+    let cases = [
+        (2 * GIB, 1),
+        (4 * GIB - 1, 1),
+        (4 * GIB, 2),
+        (6 * GIB - 1, 2),
+    ];
+    check_pages(&tables, &cases);
 }
 
 #[test]
@@ -164,6 +182,7 @@ fn stops_at_128_tib_and_refuses_memory_past_it() {
         "the framebuffer at 0x800000000000..0x800040000000 ends above 128 TiB"
     );
 }
+
 #[test]
 fn maps_the_image_with_its_permissions() {
     let text = IMAGE..IMAGE + 0x2000;

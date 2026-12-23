@@ -15,9 +15,9 @@
 //!     a 1 GiB page may map each of those;
 //!   - hv's image is mapped at its link addresses with 4 KiB pages, writable only where its ELF
 //!     segment is;
-//!   - every mapping is supervisor-only. The 1 GiB pages use PAT entry 3 (UC unless the firmware
-//!     changed it), whatever the MTRRs say, and all others entry 0 (write-back unless the firmware
-//!     changed it), so that the MTRRs decide their memory types.
+//!   - every mapping is supervisor-only. The 1 GiB pages use PAT entry 3, and exist only where the
+//!     firmware left it UC. All others use entry 0 (write-back unless the firmware changed it), so
+//!     that the MTRRs decide their memory types.
 //! - The rest of `CR0`, `CR4`, and `EFER`, and `GDTR`, `IDTR`, and the segment registers, are as the
 //!   firmware left them. The firmware's GDT and IDT live in boot-services memory, so hv installs its
 //!   own before it reuses that memory or takes an exception.

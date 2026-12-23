@@ -5,6 +5,7 @@ use core::arch::x86_64::__cpuid;
 
 use hv_abi::boot::{FirmwareTables, Framebuffer, PAGE_SIZE, PhysRange, PixelFormat};
 use hv_boot::map::kind;
+use hv_intrinsics::msr;
 use hvloader_core::paging::Identity;
 use uefi::boot::{self, MemoryType, OpenProtocolAttributes, OpenProtocolParams};
 use uefi::mem::memory_map::MemoryMap as _;
@@ -85,7 +86,12 @@ pub fn identity(framebuffer: PhysRange) -> Result<Identity> {
     Identity::new(ranges, framebuffer, huge_pages()).map_err(Error::new)
 }
 
-/// Whether the processor has 1 GiB pages: CPUID leaf 8000_0001h's EDX bit 26.
+/// Whether the identity map may take 1 GiB pages: the processor has them (CPUID leaf 8000_0001h's
+/// EDX bit 26), and the PAT entry that they use, 3, is UC (0), as at power-up.
 fn huge_pages() -> bool {
-    __cpuid(0x8000_0000).eax > 0x8000_0000 && __cpuid(0x8000_0001).edx & 1 << 26 != 0
+    // SAFETY: every 64-bit processor has IA32_PAT, and reading it has no side effect.
+    let pat = unsafe { msr::read(0x277) };
+    let enumerated =
+        __cpuid(0x8000_0000).eax > 0x8000_0000 && __cpuid(0x8000_0001).edx & 1 << 26 != 0;
+    enumerated && pat >> 24 & 0xff == 0
 }

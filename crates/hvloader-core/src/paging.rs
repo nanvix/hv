@@ -28,7 +28,7 @@ const HUGE_PAGE_SIZE: u64 = 1 << 30;
 
 const PRESENT: u64 = 1 << 0;
 const WRITABLE: u64 = 1 << 1;
-/// PWT and PCD, which select PAT entry 3: UC, unless the firmware changed it.
+/// PWT and PCD, which select PAT entry 3.
 const UNCACHED: u64 = 1 << 3 | 1 << 4;
 const LARGE: u64 = 1 << 7;
 const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
@@ -56,8 +56,8 @@ pub struct Identity {
 
 impl Identity {
     /// The map for a machine whose memory map lists `ranges`, with the `framebuffer`, which is empty
-    /// if there's none, on a processor that has 1 GiB pages if `huge_pages`. A range without memory
-    /// past 128 TiB is left out, since hv needs nothing there.
+    /// if there's none. It may take 1 GiB pages if `huge_pages`: the processor has them, and PAT
+    /// entry 3 is UC. A range without memory past 128 TiB is left out, since hv needs nothing there.
     pub fn new(
         ranges: impl IntoIterator<Item = (Kind, Range<u64>)>,
         framebuffer: Range<u64>,
@@ -107,6 +107,7 @@ impl Identity {
         self.huge_pages && end <= self.end && self.memory_end <= start && apart
     }
 }
+
 /// What the tables would have to map past 128 TiB, where the lower half ends.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TooHigh {
@@ -134,6 +135,7 @@ pub fn table_count(identity: &Identity, image: Range<u64>) -> usize {
         + blocks(&image, pd)
         + blocks(&image, pt)
 }
+
 /// The number of `size`-aligned blocks of `size` bytes that `range` touches.
 fn blocks(range: &Range<u64>, size: u64) -> usize {
     if range.is_empty() {

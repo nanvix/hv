@@ -447,8 +447,9 @@ and leaves their memory types to the MTRRs. Firmware may list MMIO far above the
 64 TiB, which would take 256 MiB of tables, all hv's for good (#2963). So past the memory, each gigabyte takes one
 1-GByte page, where the processor has them. The MTRRs may give such a page several types, which leaves the processor's
 behavior undefined, unless the page asks for the strictest type itself (SDM Vol. 3A §14.11.9; APM Vol. 2 §7.7.4). It
-does: it's UC. hv reads only devices' registers and configuration space there: the IOMMUs' and the HPET's. The
-framebuffer keeps the smaller pages, since the MTRRs may make it write-combining.
+does: it's UC, through PAT entry 3, and hvloader takes no such pages where firmware changed that entry. hv reads only
+devices' registers and configuration space there: the IOMMUs' and the HPET's. The framebuffer keeps the smaller pages,
+since the MTRRs may make it write-combining.
 
 hv validates BootInfo in verified code before it uses it. Validation turns the record into the facts that later
 proofs start from: for example, that the memory map is consistent, and that the payloads and hv's memory lie in RAM

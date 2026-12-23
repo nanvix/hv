@@ -227,6 +227,8 @@ pub fn kind(memory_type: u32, attribute: u64) -> (k: Kind)
 
 /// Whether a range of `kind` holds memory, whoever keeps it. The others are MMIO, ranges that the
 /// firmware reserves, which may be a device's registers, and memory that it calls unusable.
+/// [`kind`] makes the memory of the firmware's runtime services reserved, and unaccepted memory
+/// too, so they count as none.
 pub fn holds_memory(kind: Kind) -> (r: bool)
     ensures
         r == spec::holds_memory(kind),

@@ -319,9 +319,9 @@ The refusals that real firmware may trip:
   range past it, a reserved one or MMIO included: `hv refuses to start: the memory map's regions are empty, unsorted,
   overlapping, or beyond the physical addresses, or those don't reach 4 GiB`, after a line such as `frame table: the
   root's page tables map 48 of the CPU's 52 address bits`. Processors with more bits leave firmware room for such a
-  range, as AMD's EPYC 9004 and 9005 series do, which have 52. hvloader refuses memory past 128 TiB (2^47) before hv
-  starts: `hvloader: memory at 0x…..0x… ends above 128 TiB`. Record the ranges and what they hold. hv will do without
-  those that hold no memory (#2963).
+  range, as AMD's EPYC 9004 and 9005 series do, which have 52. hvloader refuses memory, or a framebuffer, past 128 TiB
+  (2^47) before hv starts: `hvloader: memory at 0x…..0x… ends above 128 TiB`, for example. Record the ranges and what
+  they hold. hv will do without those that hold no memory (#2963).
 - **AMD's memory encryption (SME or SME-MK).** hv runs no root with it on ([nested
   paging](architecture/svm-events-and-paging.md#nested-paging)), so turn it off in the firmware. The symptom is `root
   NPT: none, SVM lacks MemoryEncryptionOff`, then `no root to run`.
