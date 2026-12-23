@@ -263,12 +263,12 @@ pub proof fn lemma_set_state(s: State, v: VpRef, regs: Regs, activity: Activity,
     let stored = if apic {
         crate::abi::apic::kept(regs)
     } else {
-        regs
+        crate::abi::held::kept(regs)
     };
     let events = if apic {
         crate::abi::apic::set_irr(unlatched(s.vp(v).events, regs), regs)
     } else {
-        s.vp(v).events
+        crate::abi::held::write(s.vp(v).events, regs)
     };
     let vp = Vp {
         regs: s.vp(v).regs.union_prefer_right(own_regs(stored).remove(tsc_register())),

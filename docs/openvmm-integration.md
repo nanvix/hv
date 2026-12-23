@@ -243,12 +243,12 @@ events that the VMM selects.
   shadow holds back goes in the run page too, rather than wait for the window's exit, and the APIC
   acknowledges it (nanvix/openvmm#193, with tests in nanvix/openvmm#200). hv holds it and injects it
   once the VP can take it, without an exit. The VMM posts only while nothing is in service, CR8 is
-  below the vector's class, no interrupt is posted yet, and the VP isn't halted. It forgets the post
-  at an exit with `IF = 1` and no shadow, or once the guest's EOI ends it, and at INIT or a restore.
-  A posted interrupt keeps an `STI; HLT` from halting the VP, and a VP that holds one can't be
-  saved. In stage A, hv holds a fixed interrupt back while CR8 is at or above its class, which the
-  guest may have raised since the post (#2701). An event that hv holds survives the VMM's INIT and
-  restore (#2700).
+  below the vector's class, no interrupt is posted yet, and the VP isn't halted. In stage A, hv holds
+  a fixed interrupt back while CR8 is at or above its class, which the guest may have raised since
+  the post (#2701). So the VMM forgets the post at an exit with `IF = 1`, no shadow, and CR8 below the
+  class (nanvix/openvmm#204), or once the guest's EOI ends it, and at INIT or a restore. A posted
+  interrupt keeps an `STI; HLT` from halting the VP if CR8 is below its class, and a VP that holds
+  one can't be saved. An event that hv holds survives the VMM's INIT and restore (#2700).
 - hv takes the event when the dispatch starts and zeroes the field, making the event pending as
   `AssertInterrupt` would, so the VMM can write the next one once the dispatch returns. hv
   re-checks the event against the live guest state before it injects it, because VM entry fails
@@ -261,9 +261,9 @@ events that the VMM selects.
   (IDT-vectoring information), and reports it as the register page's pending interruption.
 - The TPR doesn't mask ExtINT. The VMM asks the PIC for the vector
   (`CpuIo::acknowledge_pic_interrupt`) only when the VP can take it. In stage A, hv takes the
-  injection for a fixed interrupt, so a vector that CR8 would hold back has to go in as the pending
-  interruption instead ([the ABI](abi.md#the-run-page) lists what the VMM checks first), which
-  `virt_hv` doesn't do yet (#2701).
+  injection for a fixed interrupt, so a vector that CR8 would hold back goes in as the pending
+  interruption instead (nanvix/openvmm#204), once the VMM has checked what
+  [the ABI](abi.md#the-run-page) lists.
 - EOIs reach the user-mode APIC as xAPIC MMIO or x2APIC MSR exits, and it forwards level-triggered
   EOIs to the IOAPIC (`CpuIo::handle_eoi`). hv needs no EOI-exit bitmap in stage A.
 - The APIC page at `0xFEE00000` is unmapped in the child, so its accesses arrive as memory
@@ -291,7 +291,10 @@ wait-for-SIPI activity state for children. APs start in wait-for-SIPI.
 **Stage B** (`vlapic-hv`) moves the APIC into hv. Device threads then assert interrupts with a
 hypercall from any thread, hv delivers them (posted interrupts, or an IPI to the CPU that runs
 the VP), halted VPs wait in hvdrv instead of the VMM, the APIC exits stop, and the APIC state
-moves into `GetVpState`. `virt_hv` picks the stage with a partition creation flag.
+moves into `GetVpState`. hv applies INIT and SIPI itself, and holds a VP that waits for a SIPI. But
+it creates every VP active, so `virt_hv` puts each AP in startup suspend during setup
+(nanvix/openvmm#202): otherwise the APs would run from their reset vectors at once (#2692).
+`virt_hv` picks the stage with a partition creation flag.
 
 ## 6. Hypercalls
 

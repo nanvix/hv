@@ -447,15 +447,16 @@ call that takes it starts, and checks its own copy; it writes its outputs when t
 | 267 | Interrupt priority | VMM | hv | The waiting interrupt's class, its vector's high 4 bits (TLFS `InterruptPriority`): the window opens once RFLAGS.IF is set, no shadow or pending event blocks it, and CR8 is below the class; 0 skips the CR8 check. An interrupt that hv holds back for CR8 doesn't block it. [Stage B](#stage-b-hvs-apic-for-children) takes only 0 |
 | 268 | Reserved (4 bytes) | | | Zero; hv doesn't read it |
 | 272 | Deadline (8 bytes) | hv | hvdrv | [Stage B](#stage-b-hvs-apic-for-children): the vLAPIC's armed TSC deadline, in the root's TSC, which hv doesn't offset: the root's TSC at the return plus the guest's TSC cycles left until the deadline, saturating at FFFF_FFFF_FFFF_FFFFh, or 1 for a deadline that has passed; 0 when the timer isn't armed. Written whenever a `DispatchVp` succeeds, and left as it was when one fails; zero in stage A |
-| 280 | Armed (8 bytes) | hvdrv | hv | Stage B: the root's TSC value at which `hvdrv`'s timer for the VP is armed, or 0 for none; all ones for a saturated deadline, for which `hvdrv` arms no timer: that deadline isn't below it, so the check doesn't loop; 0 for a deadline that has passed (1), for which `hvdrv` arms no timer either: hv's next `DispatchVp` expires the timer before it would enter the VP, and returns first if the guest sets a deadline again, so a timer that fired at once would only cost an entry and an exit. hv reads it once per `DispatchVp` |
+| 280 | Armed (8 bytes) | hvdrv | hv | Stage B: the root's TSC value at which `hvdrv`'s timer for the VP is armed, or 0 for none; all ones for a saturated deadline, for which `hvdrv` arms no timer: that deadline isn't below it, so the check doesn't loop; 0 for a deadline that has passed, as hv reported it (1) or since, for which `hvdrv` arms no timer either: hv's next `DispatchVp` expires the timer before it would enter the VP, and returns first if the guest sets a deadline again, so a timer that fired at once would only cost an entry and an exit. hv reads it once per `DispatchVp` |
 | 288 | Wake set (32 bytes) | hv | hvdrv | Stage B: bit i % 8 of byte i / 8 set when VP i of the partition got an event while halted or waiting for a SIPI, and clear for an index without a VP. Written whenever `DispatchVp` succeeds; zero except on `interrupted` or a superseding `UNRECOVERABLE_EXCEPTION` exit. A failed dispatch leaves it untouched and `hvdrv` ignores it |
 | 320 | Reserved | | | Zero; hv doesn't read it |
 
 **The PIC's interrupt in stage A.** The TPR doesn't hold back an interrupt from the PIC (ExtINT), but hv can't tell
 one in the injection from a fixed interrupt, and holds either back while CR8 is at or above its class. So a stage A
 VMM sets a PIC's interrupt that CR8 would hold back as the VP's pending interruption instead, with `SetVpRegisters`,
-as an external interrupt (type 0). The VP's next entry delivers it before any other event, whatever CR8 holds. The
-VMM first checks that:
+as an external interrupt (type 0). The VP's next entry delivers it before any other event, whatever CR8 holds. If an
+exception that hv raises or reflects goes first after all, as when an exit cuts the delivery short, hv holds the
+interrupt from then on as it holds a fixed one, for CR8 too. The VMM first checks that:
 - RFLAGS.IF is set and the interrupt state has no shadow. `DispatchVp` takes the pending interruption without them,
   but hv then holds it back until the VP can take it, and every other event behind it, NMIs included;
 - no interruption is pending, since the write replaces it;
@@ -690,13 +691,15 @@ no kick call.
   - `TSC_DEADLINE` (`0008_0095h`): the vLAPIC's IA32_TSC_DEADLINE, in the guest's TSC, read and written as the
     guest's `RDMSR` and `WRMSR` would. It reads 0 once the timer fires, and outside TSC-deadline mode.
   - The internal activity state (`0000_0004h`): 0 for an active VP, bit 0 (startup suspend) for one that waits for a
-    SIPI, and bit 1 (halt suspend) for a halted one. Any other value fails with `INVALID_REGISTER_VALUE`. A SIPI that
-    a VP latched applies at its next dispatch only if the VP still waits for one then. Setting this register, even to
-    the VP's current activity, or setting the `APIC` state, clears a latched INIT or SIPI; no other register does,
-    `ApicBase` included. A latched one applies once the dispatch took the register page's fields and its entry checks
-    passed, for the VP's registers and for the state that the latches give, so a dispatch that fails them keeps it. A
-    SIPI changes only CS and RIP, so a VP that the VMM set waiting for one with registers that no INIT gave it can fail
-    them: the dispatch then fails with `INVALID_REGISTER_VALUE`.
+    SIPI, and bit 1 (halt suspend) for a halted one. Any other value fails with `INVALID_REGISTER_VALUE`. Every VP
+    starts active, so a VMM sets startup suspend for each AP that must wait for its SIPI, before it dispatches any of
+    the partition's VPs: a later write would drop an INIT or SIPI that the BSP had sent. A SIPI that a VP latched
+    applies at its next dispatch only if the VP still waits for one then. Setting this register, even to the VP's
+    current activity, or setting the `APIC` state, clears a latched INIT or SIPI; no other register does, `ApicBase`
+    included. A latched one applies once the dispatch took the register page's fields and its entry checks passed, for
+    the VP's registers and for the state that the latches give, so a dispatch that fails them keeps it. A SIPI changes
+    only CS and RIP, so a VP that the VMM set waiting for one with registers that no INIT gave it can fail them: the
+    dispatch then fails with `INVALID_REGISTER_VALUE`.
   - CR8: a write sets the vLAPIC's TPR to the value shifted left by 4, with the sub-class clear, as MOV to CR8 does;
     a read gives the TPR's bits 7:4. It does so whatever `ApicBase`'s EN flag says, since the vLAPIC keeps its TPR
     while globally disabled. The register page's CR8 and an exit message's show the same class: hv takes it from the

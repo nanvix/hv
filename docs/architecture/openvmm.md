@@ -226,11 +226,12 @@ IOAPIC, the PIC, the PIT, and the RTC, and hv keeps no APIC state for children.
   comes due in the guest's interrupt path, goes in the run page too (nanvix/openvmm#193, for #2374, with tests in
   nanvix/openvmm#200). hv holds it and injects it once the VP can take it, so the tick costs no interrupt window's
   round trip to the VMM. The VMM posts only while nothing is in service, CR8 is below the vector's class, no other
-  post is held, and the VP isn't halted, so nothing else is in service while hv holds the posted vector. An exit with
-  interrupts on and no shadow, the guest's EOI, an INIT, or a restore ends the post, after which interrupts nest as
-  usual; a posted interrupt keeps an `STI; HLT` from halting the VP, and a VP that holds one can't be saved. In
-  stage A, hv also holds a fixed interrupt back while the VP's CR8 is at or above its class, which the guest may have
-  raised since the VMM posted it (#2701), but it doesn't yet drop one at the VMM's INIT or restore (#2700).
+  post is held, and the VP isn't halted. In stage A, hv also holds a fixed interrupt back while the VP's CR8 is at or
+  above its class, which the guest may have raised since the VMM posted it (#2701), so a higher interrupt can go in
+  first. An exit with interrupts on, no shadow, and CR8 below the class ends the post, as the guest's EOI, an INIT, or
+  a restore does, after which interrupts nest as usual. A posted interrupt keeps an `STI; HLT` from halting the VP if
+  CR8 is below its class (nanvix/openvmm#204), and a VP that holds one can't be saved. hv doesn't yet drop one at the
+  VMM's INIT or restore (#2700).
 - A timer that comes due again during the scan, as a timer shorter than a scan does, doesn't keep the VP from
   running: the VP runs, with a wakeup set 1 ms later that kicks it back to a scan. So the timer's work, the APIC
   timer's or a synthetic timer's, runs within about 1 ms, even for a child that runs without exits.
@@ -263,11 +264,13 @@ does: the option keeps it, hv doesn't offer stage B, or `hvdrv` refused stage B'
   - the PIT and the RTC, and the other devices;
   - hv1's SynIC and synthetic timers, whose interrupts go through `AssertInterrupt`. Their wakes still kick the VP's
     thread, whose sleep in `hvdrv` the signal ends, so the backend's scan runs before the next dispatch.
-- **What the fork changes** (nanvix/openvmm#175 to #177, nanvix/openvmm#198, nanvix/openvmm#199, and
-  nanvix/openvmm#201):
+- **What the fork changes** (nanvix/openvmm#175 to #177, nanvix/openvmm#198, nanvix/openvmm#199,
+  nanvix/openvmm#201, nanvix/openvmm#202, and nanvix/openvmm#203):
   - the stage B flag at partition creation;
   - the stage per VM, `--hypervisor hv:stage=a|b`, and the line that names each partition's stage;
   - each VP's `ApicBase` during setup, in x2APIC mode where the topology enables it at reset;
+  - each AP's internal activity state during setup, startup suspend, so that hv holds the AP until its SIPI, since hv
+    creates every VP active (#2692);
   - the routes of MSIs and LINT pulses into hv;
   - EOIs from hv's `X64_APIC_EOI` messages, as the MSHV backend handles them;
   - the xAPIC page's accesses that hv leaves to the VMM, which the instruction emulator drops, with zeros for a read
@@ -275,7 +278,8 @@ does: the option keeps it, hv doesn't offer stage B, or `hvdrv` refused stage B'
   - the APIC and activity states through hv's calls, with the MSHV backend's conversion, but for the errors that no
     ESR write has latched yet, which a restore sets to 0 rather than to the ESR;
   - CPUID with TSC-deadline mode and, on AMD's hosts, without the extended APIC space;
-  - no synthetic APIC MSRs or lazy EOI recommended to the guest, until hv takes them.
+  - no synthetic APIC MSRs or lazy EOI recommended to the guest, until hv takes them;
+  - a check, before a VP's state is restored, that its own stage saved it (below).
 - **Saving a VP.** `virt_hv` refuses to save a VP's activity while an event is in flight, failing with
   `NotSupported`, and refuses to restore pending events, so a saved stage B VP never owes a PIC delivery yet. Once
   it saves such events, it must save hv's PIC origin (`PENDING_INTERRUPTION_ORIGIN`) beside the pending interruption,
@@ -283,6 +287,11 @@ does: the option keeps it, hv doesn't offer stage B, or `hvdrv` refused stage B'
   ([ABI](../abi.md#stage-b-hvs-apic-for-children)): the origin takes 1 only over a pending external interrupt, and a
   write of the pending interruption clears it. A delivery restored without its origin is the vLAPIC's, which an exit
   that displaces it puts in the IRR.
+- **Restoring a VP.** A VP's state restores only in the stage that saved it (nanvix/openvmm#203, for #2804): the
+  guest keeps using the APIC timer's modes that it found when it booted, TSC-deadline mode in stage B, and one-shot
+  and periodic mode in stage A. A saved state has a TSC deadline only if stage B saved it, which tells the stage. In
+  the other stage, the restore fails before it sets anything, and its error names the option that restores the state,
+  `--hypervisor hv:stage=a` or `hv:stage=b`.
 
 ## The Hyper-V interface
 
