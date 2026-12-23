@@ -19,9 +19,9 @@
 # child releases it. OpenVMM's IOAPIC then sends the next interrupt once the last one's EOI has
 # reached it, so a child that takes several from one press shows that each EOI got there: from an MSR
 # in x2APIC mode, and from the APIC's page in xAPIC mode, which hv handles apart in stage B. A Linux
-# child couldn't show it. Linux handles an ACPI event's interrupt in a thread, with the IOAPIC's entry
-# masked meanwhile, and the IOAPIC also sends the next interrupt when the entry is unmasked, so Linux
-# would take it even after an EOI that was lost.
+# child couldn't show it. Linux handles an ACPI event's interrupt in a thread, and masks the
+# IOAPIC's entry meanwhile. Any write of the entry readies the IOAPIC for the next interrupt, as the
+# EOI does, so Linux would take the next one even after an EOI that was lost.
 #
 # The driver ends the run through isa-debug-exit with 0x30, or 0x31 after a line that says what
 # failed. This needs hv's stage B, and the root image's hvctl and openvmm-hv with the backend's stage

@@ -17,8 +17,9 @@ pub const LINE: u32 = 10;
 /// The button's status register, 32 bits wide. Bit 0 reads 1 while the button holds its line, and a
 /// write of 1 releases it.
 const STATUS: *mut u32 = 0xfed8_0000 as *mut u32;
-/// How long the driver gets for a press, in microseconds.
-pub const PRESS_US: u64 = 60_000_000;
+/// How long the driver gets for a press, in microseconds: short enough that a wait in vain in each of
+/// the vmm_level case's modes ends well before the driver's own deadline.
+pub const PRESS_US: u64 = 30_000_000;
 
 /// Whether [`nmi_first`] saw its press.
 static SEEN: AtomicBool = AtomicBool::new(false);

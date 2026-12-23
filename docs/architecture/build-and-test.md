@@ -196,9 +196,10 @@ flowchart LR
   (`child-restart`, [partitions as services](root-software.md#partitions-as-services)).
 - **What a VMM sends its child,** NMIs and level-triggered interrupts (`child-tests`): `child-events` runs two children
   at once under OpenVMM, one in each stage of the child's local APIC ([vLAPIC](vlapic.md#the-contract-with-the-vmm)),
-  and `svm-child-events` does so with the root under SVM. OpenVMM boots both from the root test payloads' image, which waits exactly as each check
-  needs, where a Linux child has work of its own. The payload asks for each event on its console, and the scenario's
-  script types the command that sends it at OpenVMM's console. Both are on the KVM lane's image lists, non-blocking.
+  and `svm-child-events` does so with the root under SVM. OpenVMM boots both from the root test payloads' image, which
+  waits exactly as each check needs, where a Linux child has work of its own. The payload asks for each event on its
+  console, and the scenario's script types the command that sends it at OpenVMM's console. Both are on the KVM lane's
+  image lists, non-blocking.
 
 ## CI topology
 
