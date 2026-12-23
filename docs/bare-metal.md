@@ -314,14 +314,14 @@ The refusals that real firmware may trip:
   FFFFh, which names no I/O port, and a `PM1_CNT_LEN` below 2, and names the register in the log (owner decision,
   2026-12-03, to revisit on the test machine if it trips).
 - **No x2APIC**, and an invalid BootInfo (hvloader and hv out of step).
-- **A memory map with a range past 128 TiB (2^47),** whatever the range holds, a reserved one or MMIO included.
-  hvloader identity-maps memory up to the end of the map's highest range, which works only below 2^47: past that, it
-  doesn't start hv, and says `hvloader: physical memory ends above 128 TiB`. Processors with more address bits leave
-  firmware room for such a range, as AMD's EPYC 9004 and 9005 series do, which have 52. Where Intel's TME-MK takes
-  address bits, hv itself refuses a range past those that it leaves, with `hv refuses to start: the memory map's regions
-  are empty, unsorted, overlapping, or beyond the physical addresses, or those don't reach 4 GiB`, after a line such as
-  `frame table: the root's page tables map 46 of the CPU's 52 address bits`. Record the ranges and what they hold. hv will
-  do without those that hold no memory (#2963).
+- **A memory map that reaches past the root's tables.** The root's EPT or NPT ends at 48 address bits at most, and lower
+  where Intel's TME-MK takes some of the processor's. hv's frame table ends there too, and hv refuses a map with any
+  range past it, a reserved one or MMIO included: `hv refuses to start: the memory map's regions are empty, unsorted,
+  overlapping, or beyond the physical addresses, or those don't reach 4 GiB`, after a line such as `frame table: the
+  root's page tables map 48 of the CPU's 52 address bits`. Processors with more bits leave firmware room for such a
+  range, as AMD's EPYC 9004 and 9005 series do, which have 52. hvloader refuses memory, or a framebuffer, past 128 TiB
+  (2^47) before hv starts: `hvloader: memory at 0x…..0x… ends above 128 TiB`, for example. Record the ranges and what
+  they hold. hv will do without those that hold no memory (#2963).
 - **AMD's memory encryption (SME or SME-MK).** hv runs no root with it on ([nested
   paging](architecture/svm-events-and-paging.md#nested-paging)), so turn it off in the firmware. The symptom is `root
   NPT: none, SVM lacks MemoryEncryptionOff`, then `no root to run`.

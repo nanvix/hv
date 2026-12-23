@@ -744,9 +744,11 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     reflects, as hv-virt's `reflect::reflection` decides them: the delivery's records, a double fault, or a shutdown
     with no pending interruption (`reflect::proofs::lemma_shutdown`). `exit::handled::msr` defines XSETBV and the
     MSRs that hv serves itself (DEBUGCTL, SPEC_CTRL, XSS, PRED_CMD, MTRRCAP, SYSCFG, and the MTRRs), accepting a
-    write by SetVpRegisters' rules over the VP's CPUID view (`msr::proofs::lemma_xsetbv_valid`). The CR accesses
-    are an opaque function still (#2232). The root's exits are one opaque function (`root_effect`, #2788), and hv's
-    proof rests on the backends reporting the exit that it handles (#2787).
+    write by SetVpRegisters' rules over the VP's CPUID view (`msr::proofs::lemma_xsetbv_valid`). `exit::handled::cr`
+    defines the CR accesses that exit: CR8's for a stage A VP, MOV to CR0 by hv-hwspec's `cr` model, and MOV to CR4
+    of a bit that hv refuses, which no CPUID table allows (`cr::proofs::lemma_refused_disallowed`). The root's exits
+    are one opaque function (`root_effect`, #2788), and hv's proof rests on the backends reporting the exit that it
+    handles (#2787).
   - Resource channels: the pool, the identifier table, the frame table, and the frames of VPs' run pages carry the
     root's decisions, never register state, and lie outside T6, like timing. In the model, a call may fail with
     InsufficientMemory only if it's valid and `needs_memory` (a rep: `rep_valid` and `rep_needs_memory`), and
@@ -1213,8 +1215,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     `to_root` leaves it after the yield: its view in stage A (`lemma_served_a`), and in stage B its model with the
     APIC side and the run page's vector after the `Untake` steps of the deliveries that a raised or reflected
     exception displaced (`lemma_served_b`). It rests on a premise about the registers: the record's are the ones
-    that hv-spec's `exit::handled_effect` gives, which hv-spec defines for a child's exits but its CR accesses and
-    leaves opaque for the rest (#2232). No such exit ends the run for the VMM (`Handled::Vmm`): `handle_exit` proves
+    that hv-spec's `exit::handled_effect` gives, which hv-spec defines for a child's exits and leaves opaque for the
+    rest (#2232). No such exit ends the run for the VMM (`Handled::Vmm`): `handle_exit` proves
     that a served exit (`child::serves_itself`) returns no `Stop::Exit`, since the child's block lets it make only the
     exits that its record's invariant allows
     (`record::spec::child_exits`: hv's exact masks of CR0 and CR4, CR4's shadow 0, and the children's filter,
@@ -1257,7 +1259,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     IBPB where the children's CPUID announces it (`exits::ibpb_announced`, hv-spec's `has_ibpb`) and the CPU that
     serves the exit has it. An RDMSR of an MTRR, IA32_MTRRCAP or SYSCFG that hv answers is `msr_read` of the
     MTRR's value in the record, of `MTRR_CAP`, or of 0 (`lemma_mtrr_read`), given the records that the handler
-    goes through. IA32_PRED_CMD and the proofs of the other exits' handlers are still to come (#2232).
+    goes through. A WRMSR of 0 or 1 to IA32_PRED_CMD that the glue takes is `msr_written` (`lemma_pred_cmd`), and
+    the glue's other accesses to it are `msr_refused` (`lemma_refused`), given that the CPU that serves the exit
+    has IBPB where the children's CPUID announces it. The proofs of the other exits' handlers are still to come
+    (#2232).
   - The exits that hv serves itself and that hv-spec gives steps of their own take those steps: CPUID
     (`exit::cpuid_return`), an access to the hypercall page's MSRs (`exit::page_access`) or to the VP index's and
     reference time's (`exit::time::time_access`), a fast call that hv refuses (`exit::flush::fast_call`), and a
@@ -1338,7 +1343,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     stage B VP's record in the activity in which DispatchVp checks its model. The premises, each with its issue under
     #2033, are:
     - the registers that hv-spec's `exit::handled_effect` gives the exits that it handles, which the model defines
-      for a child's exits but its CR accesses and leaves opaque for the rest (#2232);
+      for a child's exits and leaves opaque for the rest (#2232);
     - the narrower premises under which `switch::answered` proves the registers of the exits that take steps of
       their own (above, #2938);
     - the cross-CPU part of a flush: that its wait's ends, which `Directory::flush` states, are `flushed`, and that
