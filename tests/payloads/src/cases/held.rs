@@ -15,10 +15,14 @@
 //!   priority 0, and the pending interruption, as which a VMM hands hv its PIC's interrupt, all go
 //!   ahead;
 //! - it goes in at the VP's next dispatch once the VMM lowers CR8 with SetVpRegisters, as OpenVMM
-//!   does for a TPR that the guest writes in its APIC's page.
+//!   does for a TPR that the guest writes in its APIC's page;
+//! - the VMM reads what hv holds in two registers (docs/abi.md, "Registers"; #2700). Zeros there
+//!   drop it, as a VMM's INIT needs, so that the VP takes none of it once it turns interrupts on.
+//!   What the VMM read, written back, is what the VP then takes.
 
 mod guest;
 
+use hv_abi::event::InterruptType;
 use hv_abi::hypercall::{CallCode, Control, PAGE_SIZE, Status};
 use hv_abi::memory::Access;
 use hv_abi::message::MessageType;
@@ -26,11 +30,12 @@ use hv_abi::register::{PendingInterruption, RegisterName};
 use hv_abi::vp::DispatchOutcome;
 
 use self::guest::{
-    AFTER_NMI, AFTER_PIC, DONE, HANDLER, HELD, HIGHER, LEVEL, LOWERED, NMI, OFF, ON, PIC, PORT,
-    RAISED, STILL, TOP, VECTORS, WOKEN,
+    AFTER_NMI, AFTER_PIC, BOTTOM, DROPPED, HANDLER, HELD, HIGHER, HIGHEST, HOLDING, LEVEL, LOWERED,
+    MASKED, NMI, OFF, ON, PIC, PORT, RAISED, RESTORED, SAVED, STILL, TOP, VECTORS, WOKEN,
 };
 use crate::child::{
-    Pages, RunPage, dispatch, fast, set_cpuid, set_register, set_registers, status, unmap, withdraw,
+    Pages, RunPage, dispatch, fast, set_cpuid, set_register, set_registers, status, unmap,
+    wide_register, withdraw,
 };
 use crate::harness::Harness;
 use crate::hypercall::{self, Frames};
@@ -69,7 +74,7 @@ const GDT: usize = 0;
 const CODE_SEGMENT: u64 = 0x00af_9b00_0000_ffff;
 const IDT: usize = 0x100;
 const GATE: usize = 16;
-const GATES: usize = HIGHER as usize + 1;
+const GATES: usize = HIGHEST as usize + 1;
 const STACK: usize = PAGE_SIZE;
 /// An IDT entry's type, a present interrupt gate of DPL 0, with its selector, but for its offset,
 /// which is below 64 KiB.
@@ -89,6 +94,7 @@ pub fn run(h: &mut Harness) {
         held_back(h, child);
         halt(h, child);
         passes(h, child);
+        registers(h, child);
     }
     match child {
         Some(child) => teardown(h, child),
@@ -236,8 +242,85 @@ fn passes(h: &mut Harness, child: u64) {
     let lowered = set_register(child, RegisterName::CR8, 3) == Status::SUCCESS;
     h.check(
         "the VP's next dispatch injects the interrupt once the VMM sets CR8 below its class",
-        lowered && steps(child) == [Some((HELD, 3)), Some((DONE, 0))],
+        lowered && steps(child) == [Some((HELD, 3)), Some((BOTTOM, 0))],
     );
+}
+
+/// The BSP hands hv an interrupt from the run page and another with AssertInterrupt while the VP has
+/// interrupts off, and drops both. Later it asserts three events, saves them, drops them as INIT
+/// does, and restores them.
+fn registers(h: &mut Harness, child: u64) {
+    let masked = step(child) == Some((MASKED, 0));
+    RUN.inject(interrupt(HELD));
+    let asserted = assert_interrupt(child, HIGHEST) == Status::SUCCESS;
+    // The dispatch takes the run page's interrupt, and the VP exits with interrupts still off.
+    let holding = step(child) == Some((HOLDING, 0));
+    h.check(
+        "the held events' registers read as the interrupts that hv took from the run page and \
+         AssertInterrupt",
+        masked && asserted && holding && held(child) == Some(events(&[HELD, HIGHEST])),
+    );
+    // The second register comes first, with zeros, so a call that wrote its registers until one
+    // failed would drop HIGHEST.
+    let refused = [
+        (RegisterName::HELD_EVENTS1, 0, 0),
+        (RegisterName::HELD_EVENTS0, 1, 0),
+    ];
+    h.check(
+        "a write of one of HELD_EVENTS0's reserved bits fails with INVALID_REGISTER_VALUE, and \
+         drops nothing",
+        set_registers(child, &refused) == Status::INVALID_REGISTER_VALUE
+            && held(child) == Some(events(&[HELD, HIGHEST])),
+    );
+    let dropped = set_held(child, (0, 0)) == Status::SUCCESS;
+    h.check(
+        "with zeros written to the held events' registers, as a VMM's INIT does, the VP takes \
+         neither interrupt once it turns interrupts on",
+        dropped && held(child) == Some((0, 0)) && step(child) == Some((DROPPED, 0)),
+    );
+    let asserted = step(child) == Some((SAVED, 0))
+        && assert_nmi(child) == Status::SUCCESS
+        && assert_interrupt(child, HELD) == Status::SUCCESS
+        && assert_interrupt(child, HIGHEST) == Status::SUCCESS;
+    let saved = held(child).filter(|&saved| asserted && saved == events(&[NMI, HELD, HIGHEST]));
+    let restored = saved.is_some_and(|saved| {
+        set_held(child, (0, 0)) == Status::SUCCESS
+            && held(child) == Some((0, 0))
+            && set_held(child, saved) == Status::SUCCESS
+    });
+    h.check(
+        "an NMI and two interrupts that the VMM read, dropped, and wrote back all go in, the NMI \
+         first and then the highest vector",
+        restored
+            && steps(child) == [Some((NMI, 0)), Some((HIGHEST, 0))]
+            && steps(child) == [Some((HELD, 0)), Some((RESTORED, 0))],
+    );
+}
+
+/// The held events' registers of VP 0, the first and the second.
+fn held(child: u64) -> Option<(u128, u128)> {
+    let low = wide_register(child, RegisterName::HELD_EVENTS0).ok()?;
+    let high = wide_register(child, RegisterName::HELD_EVENTS1).ok()?;
+    Some((low, high))
+}
+
+/// Sets both of VP 0's held events' registers in one SetVpRegisters.
+fn set_held(child: u64, (low, high): (u128, u128)) -> Status {
+    let halves = |name, value: u128| (name, value as u64, (value >> 64) as u64);
+    let registers = [
+        halves(RegisterName::HELD_EVENTS0, low),
+        halves(RegisterName::HELD_EVENTS1, high),
+    ];
+    set_registers(child, &registers)
+}
+
+/// The held events' registers that stand for `vectors`.
+fn events(vectors: &[u8]) -> (u128, u128) {
+    let mut held = [0; 2];
+    for &vector in vectors {
+        held[usize::from(vector) / 128] |= 1 << (vector % 128);
+    }
+    (held[0], held[1])
 }
 
 /// The external interrupt `vector`, in the pending-interruption format.
@@ -247,8 +330,18 @@ fn interrupt(vector: u8) -> PendingInterruption {
 
 /// AssertInterrupt of a fixed interrupt on `vector` to VP 0: the call's status.
 fn assert_interrupt(child: u64, vector: u8) -> Status {
-    // VP 0, with the type (fixed), and the vector.
-    let input = [child, 0, u64::from(vector)];
+    assert_event(child, InterruptType::FIXED, vector)
+}
+
+/// AssertInterrupt of an NMI to VP 0: the call's status.
+fn assert_nmi(child: u64) -> Status {
+    assert_event(child, InterruptType::NMI, 0)
+}
+
+/// AssertInterrupt of `kind` and `vector` to VP 0: the call's status.
+fn assert_event(child: u64, kind: InterruptType, vector: u8) -> Status {
+    // VP 0, with the type, and the vector.
+    let input = [child, u64::from(kind.0) << 32, u64::from(vector)];
     // SAFETY: AssertInterrupt writes none of the root's memory.
     status(unsafe { hypercall::paged(Control::simple(CallCode::ASSERT_INTERRUPT), input) })
 }
