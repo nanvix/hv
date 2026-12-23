@@ -79,7 +79,7 @@ use crate::apic::plan::plan_take;
 use crate::apic::plan::spec::{plans, tied_view, vlapic_regs_wf};
 #[cfg(verus_keep_ghost)]
 use crate::apic::shut::spec::unhalted;
-use crate::apic::timer::{Now, rearms, reported};
+use crate::apic::timer::{Now, floor, rearms, reported};
 #[cfg(verus_keep_ghost)]
 use crate::apic::untake::spec::{takes_back, untakes};
 use crate::apic::untake::untake;
@@ -1666,6 +1666,10 @@ pub trait Host<B: ControlBlock>: RawReader {
             hz == self.frequency(),
     ;
 
+    /// Whether another hypervisor runs hv, where each exit costs many times as much: hv then spaces
+    /// out a periodic timer's interrupts more (`apic::timer::floor`).
+    fn nested(&self) -> bool;
+
     /// For a stage B VP: the run page's `armed`, as `inputs` read it, once per dispatch: the root's
     /// TSC at which hvdrv's timer for the VP is armed, 0 for none, and `u64::MAX` for a deadline
     /// beyond the TSC's reach, which hvdrv takes as armed with no timer.
@@ -2962,10 +2966,14 @@ fn plan_a<B: ControlBlock, H: Host<B>>(
 }
 
 /// The time at which a hold of a stage B VP's lock looks at the VP's timer: now, by the root's TSC,
-/// with the partition's TSC offset, which a call may set while the VP runs. A periodic count has no
-/// floor yet, and no VP has the clock for one (#2803).
+/// with the partition's TSC offset, which a call may set while the VP runs, and the floor for a
+/// periodic count (`apic::timer::floor`).
 pub(crate) fn timer_now<B: ControlBlock, H: Host<B>>(host: &H) -> Now {
-    Now { tsc: host.tsc(), offset: host.tsc_offset(), floor: 0 }
+    Now {
+        tsc: host.tsc(),
+        offset: host.tsc_offset(),
+        floor: floor(host.tsc_frequency(), host.nested()),
+    }
 }
 
 /// Plans the next entry of the stage B VP of record `rec`, with blocking `state`, a debug exception

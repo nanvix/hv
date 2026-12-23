@@ -893,6 +893,11 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         tsc::hz()
     }
 
+    fn nested(&self) -> bool {
+        // CPUID.01H:ECX[31], as boot read it before the root ran.
+        hypercall::nested()
+    }
+
     fn armed(&self) -> u64 {
         self.armed
     }

@@ -60,6 +60,19 @@ impl Now {
     }
 }
 
+/// The floor between two interrupts of a periodic count (`Now::floor`) on a root's TSC of `hz` Hz:
+/// 0.2 ms, or 5 ms if `nested`, where hv itself runs under another hypervisor (`spec::floor_of`).
+pub fn floor(hz: u64, nested: bool) -> (r: u64)
+    ensures
+        r == spec::floor_of(hz, nested),
+{
+    if nested {
+        hz / 200
+    } else {
+        hz / 5_000
+    }
+}
+
 impl Local {
     /// Expires the timer of VP `vp`, whose APIC side this is, if it's due at `now`
     /// (`spec::due_at`), as hv-spec's `Step::Expire` does (`plan::spec::expires`): the vLAPIC takes

@@ -474,7 +474,10 @@ decides before the switch and rewrites the register page from the VP's record.
   clock: a new TSC offset doesn't move it, and nothing drifts. No VP has the clock yet ([open points](#open-points)).
   Without it, the three registers read 0 and ignore writes.
 - **The end of a count.** The holds that expire a passed deadline expire an ended count too. The vLAPIC takes the timer's
-  vector, once for all the ends since the last interrupt, and a periodic count goes on to its next end.
+  vector, once for all the ends since the last interrupt, and a periodic count goes on to its next end. The next
+  interrupt then comes 0.2 ms later at the earliest, KVM's least period, or 5 ms where hv itself runs under another
+  hypervisor. A guest starts a periodic count once, however short its period, so this floor bounds what the count costs
+  the root. A new count has none, since it costs the guest a write.
 - **No timer of hv's own.** hv never touches the root's LAPIC timer, which the root's kernel keeps in whatever mode
   the processor offers. This is KVM's path where it has no preemption timer.
 - **Later, the VMX preemption timer.** Where the CPU has it, hv may arm it at the deadline to spare those returns.

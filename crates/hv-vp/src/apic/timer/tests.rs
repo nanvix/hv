@@ -4,7 +4,7 @@
 use vstd::prelude::{Ghost, Tracked};
 use vstd::rwlock::RwLock;
 
-use super::{Now, armed_deadline, rearms, reported};
+use super::{Now, armed_deadline, floor, rearms, reported};
 use crate::apic::{Local, LocalCell, LocalPred};
 
 /// A slot's lock that holds `local`.
@@ -123,4 +123,10 @@ fn a_masked_count_and_one_without_a_clock_never_expire() {
     let mut l = counting(0x2_0060);
     l.rate = 0;
     assert!(!expires(&mut l, u64::MAX));
+}
+
+#[test]
+fn the_floor_is_a_fifth_of_a_millisecond_and_5_ms_under_another_hypervisor() {
+    assert_eq!(floor(2_500_000_000, false), 500_000);
+    assert_eq!(floor(2_500_000_000, true), 12_500_000);
 }

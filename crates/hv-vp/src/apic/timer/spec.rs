@@ -53,6 +53,17 @@ pub open spec fn due_at(v: LocalView, now: Now) -> bool {
     ||| clock_of(v.rate, now.tsc) matches Some(t) && count_due(v.apic, v.count, t) && v.held <= t
 }
 
+/// The floor between two interrupts of a periodic count (docs/architecture/vlapic.md, "The timer"),
+/// in cycles of a root's TSC of `hz` Hz: 0.2 ms, KVM's least period, or 5 ms if hv itself runs
+/// under another hypervisor (`nested`), where each interrupt costs the root many times as much.
+pub open spec fn floor_of(hz: u64, nested: bool) -> u64 {
+    if nested {
+        hz / 200
+    } else {
+        hz / 5_000
+    }
+}
+
 /// The clock value before which a count raises no further interrupt after one at clock value `t`,
 /// on a clock of rate `rate` (`Local::rate`) with a floor of `floor` cycles of the root's TSC.
 pub open spec fn floor_after(t: nat, rate: u64, floor: u64) -> nat {
