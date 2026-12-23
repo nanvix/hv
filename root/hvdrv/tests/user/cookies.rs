@@ -10,7 +10,7 @@ use std::{
     ffi::{c_int, c_ulong},
     fmt::Debug,
     fs::{self, File},
-    io,
+    io, process,
     sync::atomic::{AtomicBool, AtomicI32, Ordering},
     thread,
 };
@@ -256,8 +256,13 @@ impl<'a> Guest<'a> {
                 false => Ok(()),
             });
             let ended = wait("the run's end", || Ok(runner.is_finished()));
-            // A run that goes on would hang the join.
+            // A run that goes on stops for `immediate_exit`. One that doesn't even then would hang
+            // the join, and the scope's, so the test ends here instead.
             self.page.write(IMMEDIATE_EXIT, 1u8);
+            if wait("immediate_exit", || Ok(runner.is_finished())).is_err() {
+                println!("FAIL cookies: the run doesn't stop for immediate_exit");
+                process::exit(1);
+            }
             let result = runner.join().map_err(|_| "the run panicked")??;
             acted.and(ended)?;
             let errno = result.err().and_then(|error| error.raw_os_error());
