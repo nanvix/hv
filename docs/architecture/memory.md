@@ -50,7 +50,7 @@ direct map uses 1 GiB and 2 MiB pages wherever its ranges allow, with 4 KiB page
 go through IA32_PAT, which hv sets before it loads the tables. Its entries 0 to 3 hold their power-up types (WB,
 WT, UC-, and UC), and entries 4 and 5 hold WC and WP, so that NPT's leaves, which take their memory types from
 this PAT, can have every type. hv's own entries use only entry 0, WB, and entry 3, UC. The entry tables map
-everything through entry 0 too, so the MTRRs keep deciding the types of
+all memory through entry 0 too, and only MMIO past it through entry 3, so the MTRRs keep deciding the types of
 the memory that both map: no page goes from write-back, the only type that can leave dirty cache lines, to another
 type, and the switch needs no cache flush. The AP start-up pages aren't executable in hv's tables: only the APs'
 start-up tables run them.
@@ -189,12 +189,11 @@ RMRRs and ACPI ranges `Reserved`, and the MMIO it keeps `Hv`. The table takes 2 
 the first 4 GiB, or up to the end of RAM and hv's own memory if that's higher, holes included. Every frame above the
 span is `Reserved` and takes nothing, including the reserved and MMIO ranges that a memory map may list above its
 RAM, such as the HyperTransport hole that AMD platforms reserve just below 1 TiB, which would otherwise cost the
-table 512 MiB. So RAM that ends at 64 GiB takes 32 MiB, whatever the map lists above it. The map itself has a limit,
-though, for ranges of every kind: hvloader takes none past 128 TiB, and hv none past the end of the root's EPT or NPT,
-which lies lower where TME-MK takes address bits ([bare
-metal](../bare-metal.md#what-hv-refuses-on-bare-metal)). If MMIO that hv must keep, such as the IOMMU's registers, lies
-above the span, hv refuses to start: it couldn't mark those frames `Hv`, and the root would reach them as `Reserved`.
-hv refuses to start, too, when an RMRR or ACPI range overlaps hv's own memory,
+table 512 MiB. So RAM that ends at 64 GiB takes 32 MiB, whatever the map lists above it. The table ends where the
+root's EPT or NPT does, at 48 address bits at most. hv leaves out what reaches past that end and holds no memory, but
+it refuses memory there ([bare metal](../bare-metal.md#what-hv-refuses-on-bare-metal)). If MMIO that hv must keep,
+such as the IOMMU's registers, lies above the span, hv refuses to start: it couldn't mark those frames `Hv`, and the
+root would reach them as `Reserved`. hv refuses to start, too, when an RMRR or ACPI range overlaps hv's own memory,
 when an RMRR shares a frame with an IOMMU's registers, which hv keeps from the devices that the RMRR serves, or when
 MMIO that it keeps overlaps RAM: the table's boot step fails and names the range or the DMAR's record.
 

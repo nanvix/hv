@@ -15,9 +15,9 @@
 //! In each case the delivery that the exit cut short, if any, waits first (`redo`), as it does
 //! after an exit that hv forwards (`super::saved`), and a raised exception displaces it: hv puts
 //! an NMI or an interrupt back as hv-spec's `Untake` step, outside the registers. The effects of
-//! the MSRs that `handled` covers and of XSETBV are `msr`'s, and the reflection of an exception is
-//! `reflect`'s; the CR accesses' effect is its own function, which this file leaves opaque for now
-//! (#2232). The root's exits all are opaque (`root_effect`, #2788).
+//! the MSRs that `handled` covers and of XSETBV are `msr`'s, the CR accesses' are `cr`'s, and the
+//! reflection of an exception is `reflect`'s. The root's exits all are opaque (`root_effect`,
+//! #2788).
 
 use vstd::prelude::*;
 
@@ -33,10 +33,12 @@ use crate::abi::{field, past_vmcall, reg, reg_value};
 use crate::prim::*;
 use crate::state::*;
 
+pub mod cr;
 pub mod msr;
 pub mod proofs;
 pub mod reflect;
 
+pub use cr::cr_effect;
 pub use msr::{msr_effect, xsetbv_effect};
 pub use reflect::reflected;
 
@@ -114,22 +116,6 @@ pub open spec fn raised(regs: Regs, vector: nat, error_code: Option<nat>) -> Reg
     }
 }
 
-/// The effect of a child's access to control register `CrAccess`, which the exit's qualification
-/// details (hv-hwspec's `vmx::exit_info::cr_access`). Opaque until #2232 defines it.
-#[verifier::opaque]
-pub open spec fn cr_effect(
-    info: ExitInfo,
-    regs: Regs,
-    cpuid: spec_fn(nat, nat) -> (nat, nat, nat, nat),
-) -> Regs {
-    arbitrary::<spec_fn(nat, ExitInfo, Regs, spec_fn(nat, nat) -> (nat, nat, nat, nat)) -> Regs>()(
-        0,
-        info,
-        regs,
-        cpuid,
-    )
-}
-
 /// The effect of an exit of the root's VP that hv handles itself. Opaque: #2788 defines each case
 /// together with its proof against hv-vp's `root::spec::step`.
 #[verifier::opaque]
@@ -198,7 +184,7 @@ pub open spec fn child_effect(
             }
         },
         Exit::PreemptionTimer => redo(regs, info),
-        Exit::CrAccess { .. } => cr_effect(info, regs, cpuid),
+        Exit::CrAccess { .. } => cr_effect(info, regs),
         Exit::Xsetbv => xsetbv_effect(info, regs, cpuid),
         Exit::Msr { msr, write, .. } => msr_effect(msr, write, info, regs, cpuid, policy, backend),
         _ => redo(regs, info),
