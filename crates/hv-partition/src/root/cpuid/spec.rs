@@ -192,11 +192,11 @@ pub open spec fn ext_topology_count(c: Config, level_type: u32) -> u16 {
 ///   the hardware feedback interface with Thread Director (leaf 06H's HFI enumeration too); RDT;
 ///   MPX, whose IA32_BNDCFGS no VM exit switches; bus-lock detection (an IA32_DEBUGCTL bit outside
 ///   hv's mask); ENQCMD, which needs IA32_PASID; user interrupts; TSX force-abort; architectural
-///   LBRs; HRESET; PPIN; Key Locker's IWKey backup; total storage encryption's PBNDKB;
-///   asymmetric RDT, with its leaves 27H and 28H; user-mode MSR accesses (USER_MSR); static
-///   lockstep (SLSM); IA32_SOC_CAPABILITIES; and the bit that the SDM ties the user interrupts'
-///   MSRs to (UINTR_MSRS). The TSC-deadline timer and TSC_ADJUST, where the vendor's MSR table
-///   denies IA32_TSC_DEADLINE and IA32_TSC_ADJUST, as AMD's does
+///   LBRs; HRESET; PPIN; Key Locker's IWKey backup; asymmetric RDT, with its leaves 27H and
+///   28H; user-mode MSR accesses (USER_MSR); static lockstep (SLSM); IA32_SOC_CAPABILITIES; and
+///   the bit that the SDM ties the user interrupts' MSRs to (UINTR_MSRS). The TSC-deadline
+///   timer and TSC_ADJUST, where the vendor's MSR table denies IA32_TSC_DEADLINE and
+///   IA32_TSC_ADJUST, as AMD's does
 ///   (`Config`). And AMD's: OSVW, IBS (with its leaf 8000001BH), the watchdog timer, LWP (with
 ///   its leaf 8000001CH), NodeId, the data-fabric, LLC, and memory controllers' counters (with the
 ///   controllers' mask in leaf 80000022H), the breakpoint address masks, PerfTsc, hardware
@@ -225,12 +225,13 @@ pub open spec fn ext_topology_count(c: Config, level_type: u32) -> u16 {
 ///   and subleaf 0's maximum (ECX) may count hidden states' room, which only enlarges the root's
 ///   buffers.
 /// - Instructions that would raise #UD in the root, because the backend doesn't enable them
-///   (`Config`): RDTSCP and RDPID, INVPCID, XSAVES and XRSTORS, and WAITPKG. MONITOR and MWAIT,
-///   with their leaf 05H, and the bit that shows MWAIT without MONITOR (MWAIT), where their exits
-///   are forced. And instructions whose MSR exits hv doesn't model: RDMSRLIST and WRMSRLIST
-///   (MSRLIST), and the immediate forms of RDMSR and WRMSRNS (MSR_IMM). On AMD, instructions that
-///   no control block of hv's lets a guest run: MONITORX and MWAITX, INVLPGB and TLBSYNC, and
-///   RDPRU.
+///   (`Config`): RDTSCP and RDPID, INVPCID, XSAVES and XRSTORS, and WAITPKG; and total storage
+///   encryption's PBNDKB always, whose control no backend enables, and whose MSR the policy denies
+///   too. MONITOR and MWAIT, with their leaf 05H, and the bit that shows MWAIT without MONITOR
+///   (MWAIT), where their exits are forced. And instructions whose MSR exits hv doesn't model:
+///   RDMSRLIST and WRMSRLIST (MSRLIST), and the immediate forms of RDMSR and WRMSRNS (MSR_IMM). On
+///   AMD, instructions that no control block of hv's lets a guest run: MONITORX and MWAITX, INVLPGB
+///   and TLBSYNC, and RDPRU.
 /// - RDSEED, where on some CPU it may report success for a number that isn't random (`Config`).
 ///   The root's Linux knows those CPUs too, but hides RDSEED from its user space through an MSR that
 ///   the root's MSR policy denies.

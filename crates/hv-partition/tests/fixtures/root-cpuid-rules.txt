@@ -12,7 +12,7 @@ mrixw 0,0,0,0,0,0 0      0x1        0 ffffffff ffffffff ffffffff ffffffff  fffff
 rixw  0,0,0,0,0,0 40000  0x1        0 ffffffff ffffffff ffffffff ffffffff  ffffffff ffffffff 7ffbf78b ffdfffff
 mrixw 0,0,0,0,0,0 40000  0x1        0 00000000 00000000 00000000 00000000  00000000 00000000 08000000 00000000
 # Leaf 6: no HDC, fast IA32_HWP_REQUEST access, HFI, or Thread Director, nor their enumeration.
-mrixw 0,0,0,0,0,0 0      0x6        0 ffffffff ffffffff ffffffff ffffffff  ff73dfff ffffffff ffff00ff 00000000
+mrixw 0,0,0,0,0,0 0      0x6        0 ffffffff ffffffff ffffffff ffffffff  fd73dfff ffffffff ffff00ff 00000000
 # Leaf 7: no SGX, RDT, MPX, Processor Trace, bus-lock detection, ENQCMD, SGX launch control,
 # user interrupts, TSX force-abort, PCONFIG, architectural LBRs, leaf 23H, FRED, HRESET, MSRLIST,
 # PPIN, PBNDKB, asymmetric RDT, MSR_IMM, IA32_SOC_CAPABILITIES, USER_MSR, APX, or static lockstep,

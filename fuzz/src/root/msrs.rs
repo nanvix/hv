@@ -39,9 +39,10 @@ const FEATURE_CONTROL_HIDDEN: u64 = (0b11 << 1) | (0xff << 8) | (0b11 << 17);
 /// IA32_ARCH_CAPABILITIES: XAPIC_DISABLE, which enumerates IA32_XAPIC_DISABLE_STATUS; and the bits
 /// that enumerate MSRs that the root can't use: MCU_CONTROL (9), MISC_PACKAGE_CTLS (10),
 /// ENERGY_FILTERING_CTL (11), MCU_ENUMERATION (16), MCU_EXTENDED_SERVICE (22),
-/// OVERCLOCKING_STATUS (23), and PBOPT_SUPPORT (32).
+/// OVERCLOCKING_STATUS (23), PBOPT_SUPPORT (32), and a hypervisor's virtual MSRs (63).
 const XAPIC_DISABLE: u64 = 1 << 21;
-const ARCH_CAPABILITIES_HIDDEN: u64 = (0b111 << 9) | (1 << 16) | (1 << 22) | (1 << 23) | (1 << 32);
+const ARCH_CAPABILITIES_HIDDEN: u64 =
+    (0b111 << 9) | (1 << 16) | (1 << 22) | (1 << 23) | (1 << 32) | (1 << 63);
 /// IA32_CORE_CAPABILITIES' bits that enumerate MSRs that the root can't use: STLB_QOS (0), Remote
 /// Action Requests (1), INTEGRITY_CAPABILITIES (2), which enumerates the in-field scan MSRs, and
 /// SNOOP_FILTER_QOS (6).

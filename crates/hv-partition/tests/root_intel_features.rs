@@ -68,7 +68,7 @@ fn shown((leaf, subleaf, reg, bit): Feature) -> bool {
 
 /// Features that work through MSRs (the SDM, Vol. 1, chapter 21, and Vol. 4, Table 2-2), each with
 /// an MSR that it needs, and whether it needs to write it.
-const MSR_FEATURES: [(Feature, u32, bool); 73] = [
+const MSR_FEATURES: [(Feature, u32, bool); 74] = [
     ((0x1, 0, 2, 2), 0x600, true),        // DTES64: DS_AREA
     ((0x1, 0, 2, 5), 0x480, false),       // VMX: VMX_BASIC
     ((0x1, 0, 2, 7), 0x199, true),        // EIST: PERF_CTL
@@ -90,6 +90,7 @@ const MSR_FEATURES: [(Feature, u32, bool); 73] = [
     ((0x6, 0, 0, 19), 0x17d0, true),      // HFI: HW_FEEDBACK_PTR
     ((0x6, 0, 0, 22), 0x776, true),       // HWP's control: HWP_CTL
     ((0x6, 0, 0, 23), 0x17d4, true),      // Thread Director: HW_FEEDBACK_THREAD_CONFIG
+    ((0x6, 0, 0, 25), 0x17d1, true),      // HFI's initialization table: HW_FEEDBACK_CONFIG
     ((0x6, 0, 2, 0), 0xe7, false),        // Hardware feedback: MPERF
     ((0x6, 0, 2, 3), 0x1b0, true),        // The energy bias: ENERGY_PERF_BIAS
     ((0x7, 0, 1, 1), 0x3b, true),         // TSC_ADJUST
@@ -123,7 +124,7 @@ const MSR_FEATURES: [(Feature, u32, bool); 73] = [
     ((0x7, 1, 0, 22), 0x17da, true),      // HRESET: HRESET_ENABLE
     ((0x7, 1, 0, 27), 0x2f, false),       // MSRLIST: BARRIER
     ((0x7, 1, 1, 0), 0x4f, false),        // PPIN
-    ((0x7, 1, 1, 1), 0x9f1, false),       // PBNDKB: TSE_CAPABILITY
+    ((0x7, 1, 1, 1), 0x9f1, false),       // PBNDKB: TSE_CAPABILITY, and a VM-execution control
     ((0x7, 1, 2, 0), 0xc8d, true),        // RDT_M_ASYM: QM_EVTSEL
     ((0x7, 1, 2, 1), 0xc90, true),        // RDT_A_ASYM: L3_MASK_0
     ((0x7, 1, 3, 13), 0x985, true),       // Reserved, but Table 2-2 ties UINTR_RR to it
@@ -157,9 +158,10 @@ fn the_view_shows_exactly_the_features_whose_msrs_hv_serves() {
 }
 
 /// The bits of the capability MSRs that hv answers (the SDM, Vol. 4, Tables 2-2, 2-46, 2-52, and
-/// 2-56, and, for RAR, Intel's white paper 341431): the capability MSR, its bit, an MSR that the bit
-/// enumerates, and whether its feature writes that MSR.
-const CAPABILITIES: [(u32, u32, u32, bool); 20] = [
+/// 2-56, and Intel's white paper 341431 for RAR, and its guidance on branch history injection for bit
+/// 63): the capability MSR, its bit, an MSR that the bit enumerates, and whether its feature writes
+/// that MSR.
+const CAPABILITIES: [(u32, u32, u32, bool); 21] = [
     (0x10a, 7, 0x122, true),   // TSX_CTRL
     (0x10a, 9, 0x1406, true),  // MCU_CONTROL
     (0x10a, 10, 0xbc, true),   // MISC_PACKAGE_CTLS
@@ -168,7 +170,7 @@ const CAPABILITIES: [(u32, u32, u32, bool); 20] = [
     (0x10a, 16, 0x7b, false),  // MCU_ENUMERATION
     (0x10a, 18, 0x123, true),  // FB_CLEAR_CTRL: MCU_OPT_CTRL
     (0x10a, 21, 0xbd, false),  // XAPIC_DISABLE_STATUS
-    (0x10a, 22, 0x7a3, true),  // MCU_EXTENDED_SERVICE: MCU_EXT_SERVICE
+    (0x10a, 22, 0x7a3, false), // MCU_EXTENDED_SERVICE: MCU_EXT_SERVICE
     (0x10a, 23, 0x195, false), // OVERCLOCKING_STATUS
     (0x10a, 25, 0x123, true),  // GDS_CTRL: MCU_OPT_CTRL
     (0x10a, 29, 0x123, true),  // IGN_UMONITOR_SUPPORT: MCU_OPT_CTRL
@@ -180,6 +182,8 @@ const CAPABILITIES: [(u32, u32, u32, bool); 20] = [
     (0xcf, 4, 0x33, true),     // UC_LOCK_DISABLE: MEMORY_CTRL
     (0xcf, 5, 0x33, true),     // SPLIT_LOCK_DISABLE: MEMORY_CTRL
     (0xcf, 7, 0x33, true),     // UC_STORE_THROTTLING: MEMORY_CTRL
+    // The MSRs of a hypervisor below: VIRTUAL_ENUMERATION.
+    (0x10a, 63, 0x5000_0000, false),
 ];
 
 #[test]
@@ -235,7 +239,7 @@ fn counters(cpuid: impl Fn(u32, u32) -> Regs) -> [u32; 6] {
 /// The versions of performance monitoring that add MSRs besides the counters' (the SDM, Vol. 4,
 /// Table 2-2), or new ones for the counters (Vol. 3B, 22.2.6.1), with these MSRs.
 const VERSION_MSRS: [(u32, RangeInclusive<u32>); 3] =
-    [(2, 0x38d..=0x38f), (4, 0x390..=0x392), (6, 0x1900..=0x1901)];
+    [(2, 0x38d..=0x390), (4, 0x391..=0x392), (6, 0x1900..=0x1901)];
 
 #[test]
 fn the_view_lists_exactly_the_counters_that_hv_serves() {

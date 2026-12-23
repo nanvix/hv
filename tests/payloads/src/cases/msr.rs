@@ -29,9 +29,10 @@ const IA32_CORE_CAPABILITIES: u32 = 0xcf;
 const IA32_MISC_ENABLE: u32 = 0x1a0;
 const IA32_DEBUGCTL: u32 = 0x1d9;
 const IA32_XSS: u32 = 0xda0;
-/// IA32_ARCH_CAPABILITIES's bits that hv clears: 9 to 11, 16, 22, 23, and 32, for MSRs that it
+/// IA32_ARCH_CAPABILITIES's bits that hv clears: 9 to 11, 16, 22, 23, 32, and 63, for MSRs that it
 /// denies the root.
-const ARCH_HIDDEN: u64 = 1 << 9 | 1 << 10 | 1 << 11 | 1 << 16 | 1 << 22 | 1 << 23 | 1 << 32;
+const ARCH_HIDDEN: u64 =
+    1 << 9 | 1 << 10 | 1 << 11 | 1 << 16 | 1 << 22 | 1 << 23 | 1 << 32 | 1 << 63;
 /// CPUID.(EAX=7,ECX=0):EDX: IA32_CORE_CAPABILITIES exists; and its bits 0 to 2 and 6, which hv
 /// clears.
 const CORE_CAPABILITIES: u32 = 1 << 30;
@@ -140,7 +141,7 @@ pub fn run(h: &mut Harness) {
 /// controls that it keeps, and writes that it drops or refuses.
 fn view(h: &mut Harness) {
     h.check_under_hv(
-        "IA32_ARCH_CAPABILITIES has bits 9, 10, 11, 16, 22, 23, and 32 clear",
+        "IA32_ARCH_CAPABILITIES has bits 9, 10, 11, 16, 22, 23, 32, and 63 clear",
         || catch::rdmsr(IA32_ARCH_CAPABILITIES).is_ok_and(|caps| caps & ARCH_HIDDEN == 0),
     );
     h.check_under_hv(

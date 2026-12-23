@@ -42,7 +42,7 @@ pub const HYPERVISOR: u32 = 1 << 31;
 pub const DS: u32 = 1 << 21;
 
 /// CPUID.06H:EAX bits: hardware duty cycling (HDC), fast IA32_HWP_REQUEST access, the hardware
-/// feedback interface (HFI), and Intel Thread Director.
+/// feedback interface (HFI), Intel Thread Director, and HFI's initialization table.
 pub const HDC: u32 = 1 << 13;
 
 pub const FAST_HWP_REQUEST: u32 = 1 << 18;
@@ -50,6 +50,8 @@ pub const FAST_HWP_REQUEST: u32 = 1 << 18;
 pub const HFI: u32 = 1 << 19;
 
 pub const THREAD_DIRECTOR: u32 = 1 << 23;
+
+pub const HFI_INIT_TABLE: u32 = 1 << 25;
 
 /// CPUID.06H:ECX[15:8]: the number of Thread Director classes.
 pub const THREAD_DIRECTOR_CLASSES: u32 = 0xff << 8;
@@ -244,7 +246,7 @@ pub const CR4_PKE: u64 = 1 << 22;
 /// The bits that the root never sees, by leaf and register.
 pub const LEAF1_ECX_HIDDEN: u32 = DTES64 | DS_CPL | VMX | SMX | SDBG | DCA | HYPERVISOR;
 
-pub const LEAF6_EAX_HIDDEN: u32 = HDC | FAST_HWP_REQUEST | HFI | THREAD_DIRECTOR;
+pub const LEAF6_EAX_HIDDEN: u32 = HDC | FAST_HWP_REQUEST | HFI | THREAD_DIRECTOR | HFI_INIT_TABLE;
 
 pub const LEAF7_EBX_HIDDEN: u32 = SGX | RDT_M | MPX | RDT_A | PT;
 

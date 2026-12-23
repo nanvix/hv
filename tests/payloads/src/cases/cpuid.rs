@@ -46,7 +46,7 @@ const HIDDEN: &[(u32, u32, Reg, u32, &str)] = &[
     (1, 0, Reg::Ecx, 1 << 11, "SDBG is hidden"),
     (1, 0, Reg::Ecx, 1 << 18, "DCA is hidden"),
     (1, 0, Reg::Edx, 1 << 21, "DS is hidden"),
-    (6, 0, Reg::Eax, 1 << 13 | 1 << 18 | 1 << 19 | 1 << 23, "HDC, fast HWP, HFI, and ITD are hidden"),
+    (6, 0, Reg::Eax, 1 << 13 | 1 << 18 | 1 << 19 | 1 << 23 | 1 << 25, "HDC, fast HWP, HFI, and ITD are hidden"),
     (6, 0, Reg::Ecx, 0xff << 8, "leaf 6's ECX[15:8], for Thread Director, is 0"),
     (6, 0, Reg::Edx, u32::MAX, "leaf 6's EDX, for HFI and Thread Director, is 0"),
     (7, 0, Reg::Ebx, 1 << 2, "SGX is hidden"),

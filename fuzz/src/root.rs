@@ -56,9 +56,9 @@ const fn mask(bits: &[u32]) -> u32 {
 /// store.
 const LEAF1_ECX: u32 = mask(&[2, 4, 5, 6, 11, 18, 31]);
 const LEAF1_EDX: u32 = mask(&[21]);
-/// 06H:EAX: HDC, fast IA32_HWP_REQUEST access, HFI, and Thread Director, whose classes
-/// (ECX[15:8]) are hidden too, as is HFI's enumeration (EDX).
-const LEAF6_EAX: u32 = mask(&[13, 18, 19, 23]);
+/// 06H:EAX: HDC, fast IA32_HWP_REQUEST access, HFI, Thread Director, whose classes (ECX[15:8]) are
+/// hidden too, as is HFI's enumeration (EDX), and HFI's initialization table.
+const LEAF6_EAX: u32 = mask(&[13, 18, 19, 23, 25]);
 /// 07H.0:EBX: SGX, RDT monitoring, MPX, RDT allocation, and Processor Trace; ECX: bus-lock
 /// detection, ENQCMD, and SGX launch control; EDX: user interrupts, TSX force-abort, PCONFIG, and
 /// the architectural LBRs.

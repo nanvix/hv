@@ -384,8 +384,9 @@ pub const XAPIC_DISABLE: u64 = 1 << 21;
 /// (bits 10 and 11, IA32_MISC_PACKAGE_CTLS), MCU_ENUMERATION (bit 16, IA32_MCU_ENUMERATION and
 /// the microcode staging MSRs), MCU_EXTENDED_SERVICE (bit 22, IA32_MCU_EXT_SERVICE),
 /// OVERCLOCKING_STATUS (bit 23, IA32_OVERCLOCKING_STATUS), and PBOPT_SUPPORT (bit 32,
-/// IA32_PBOPT_CTRL).
-pub const ARCH_CAPABILITIES_HIDDEN: u64 = 0x1_00c1_0e00;
+/// IA32_PBOPT_CTRL). Bit 63 enumerates MSRs too, from 5000_0000H on, by which a hypervisor and its
+/// guest agree on mitigations: only one that runs hv would set it.
+pub const ARCH_CAPABILITIES_HIDDEN: u64 = 0x8000_0001_00c1_0e00;
 
 /// The IA32_CORE_CAPABILITIES bits that enumerate MSRs that the root can't use, so that it doesn't
 /// see them: STLB_QOS (bit 0, the MSRs from 1A8FH on), Remote Action Requests (bit 1),
