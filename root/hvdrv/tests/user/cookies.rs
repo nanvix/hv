@@ -23,7 +23,7 @@ use crate::{
     open,
     partitions::{delete, finalize, try_create},
     run::{IMMEDIATE_EXIT, run_vp, wait},
-    stress::guest,
+    stress::{affinity, guest},
     vps::{RunPage, create_vp, run_page},
 };
 
@@ -226,18 +226,26 @@ fn runs_while_offline(file: &File, set: impl Fn(&str) -> Outcome) -> Outcome {
     result
 }
 
-/// The first CPU that's a thread of an earlier CPU's core, but not in its sibling mask.
-fn unpaired_cpu() -> Result<u32, String> {
-    let read = |cpu: u32, file: &str| {
-        fs::read_to_string(format!("/sys/devices/system/cpu/cpu{cpu}/topology/{file}")).ok()
+/// The first online CPU that's a thread of an earlier one's core, but not in its sibling mask.
+fn unpaired_cpu() -> Result<usize, String> {
+    let read = |cpu: usize, file: &str| {
+        fs::read_to_string(format!("/sys/devices/system/cpu/cpu{cpu}/topology/{file}"))
+            .map_err(|e| format!("CPU {cpu}'s {file}: {e}"))
     };
-    let core = |cpu| Some((read(cpu, "physical_package_id")?, read(cpu, "core_id")?));
-    let siblings = |cpu| read(cpu, "thread_siblings_list");
-    let unpaired = |a, b| core(a) == core(b) && siblings(a) != siblings(b);
-    (1..)
-        .take_while(|&cpu| core(cpu).is_some())
-        .find(|&cpu| (0..cpu).any(|earlier| unpaired(earlier, cpu)))
-        .ok_or_else(|| "the kernel pairs every core's threads".into())
+    let mut earlier = Vec::new();
+    for cpu in affinity().map_err(|e| format!("sched_getaffinity: {e}"))? {
+        let core = [
+            read(cpu, "physical_package_id")?,
+            read(cpu, "die_id")?,
+            read(cpu, "core_id")?,
+        ];
+        let siblings = read(cpu, "thread_siblings_list")?;
+        if (earlier.iter()).any(|(other, list)| *other == core && *list != siblings) {
+            return Ok(cpu);
+        }
+        earlier.push((core, siblings));
+    }
+    Err("the kernel pairs every core's threads".into())
 }
 
 /// A finalized partition that the calling thread created, whose VP 0 spins.
