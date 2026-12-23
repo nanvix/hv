@@ -350,8 +350,13 @@ pub fn listen(index: usize, id: u32, us: u64) -> bool {
 
 /// The mailbox and the x2APIC ID of the first AP that halts with interrupts on, if one does.
 pub fn listener() -> Option<(usize, u32)> {
+    listeners().next()
+}
+
+/// The mailboxes and the x2APIC IDs of the APs that halt with interrupts on.
+pub fn listeners() -> impl Iterator<Item = (usize, u32)> {
     (0..APS)
-        .find(|&index| STATES[index].load(Ordering::Acquire) == LISTENING)
+        .filter(|&index| STATES[index].load(Ordering::Acquire) == LISTENING)
         .map(|index| (index, id(index)))
 }
 

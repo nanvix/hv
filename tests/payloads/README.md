@@ -114,6 +114,10 @@ owes the AP's root vCPU: an NMI, which must end the run and which the AP takes o
 must end the run too, and which the AP ignores, since it waits for none; and an INIT, which must stop
 VP 1 and have the AP wait for a SIPI. A SIPI then starts the AP again, and VP 1 runs on there, from
 where the INIT stopped it.
+Last, VP 0 runs on a second AP and sends VP 1 IPIs without end, then the two send each other some, in
+turns. hv kicks the receiver's CPU for each, but a hundred of the root's interrupts and its NMI must
+still reach that AP, and its INIT must still reset it. As a control, the kicks go on after each AP
+took them.
 The `dma` case runs only on a machine with QEMU's `edu` device, as in `root-dma-isolation`. It copies
 a page of the root's to another by the device's DMA, then deposits the second page and aims a DMA
 read and a DMA write at it: VT-d blocks both, and the case finds hv's report of each fault in hv's
