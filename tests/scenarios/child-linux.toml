@@ -21,7 +21,8 @@
 # driver times on the root's clock, and its init then checks that its clockevent device is that
 # timer, lapic-deadline, and that its APIC is in xAPIC mode (`hv_minimal.stageb`,
 # docs/linux-images.md). A child whose accesses to the page don't reach hv's local APIC loses its
-# tick once Linux moves it there, so it's never up.
+# tick once Linux moves it there, so it's never up. The driver also fails the run if OpenVMM logs
+# that it dropped one of the accesses to the page that hv leaves to it.
 #
 # This needs hv to boot the root (`root-linux-boot`), hv's hypercalls and hvdrv (`hypercall-core`,
 # `hvdrv-module`), hv's stage B with the xAPIC page (`vlapic-hv`), the root image's openvmm-hv
