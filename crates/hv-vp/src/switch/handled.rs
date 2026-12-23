@@ -44,7 +44,7 @@ use vstd::prelude::*;
 
 use hv_abi_verus::register::pending_interruption as kind;
 use hv_abi_verus::register::register_name as name;
-use hv_spec::abi::apic::{apic_names, vlapic_names, written_regs};
+use hv_spec::abi::apic::{apic_names, vlapic_names};
 use hv_spec::abi::registers::pending_external;
 use hv_spec::abi::{field, reg, reg_value};
 use hv_spec::exit::ExitInfo as Report;
@@ -58,6 +58,7 @@ use hv_virt::guest::{Owned, Reg};
 use hv_virt::reflect::RFLAGS_RF;
 
 use crate::apic::history::LocalView;
+use crate::apic::regs::spec::side_regs;
 use crate::record::Record;
 use crate::switch::exited::cut_held;
 use crate::switch::stage_b::hlt::{completes, lemma_completed_held, lemma_past_written};
@@ -239,26 +240,18 @@ proof fn lemma_exception(vector: u8, error_code: Option<u32>)
 }
 
 /// hv-spec's `raised` reads and writes none of the vLAPIC's registers, so it commutes with
-/// `Record::view_b`'s writes of APIC side `l` over registers `regs`.
+/// `Record::view_b`'s overlay of APIC side `l` over registers `regs` (`side_regs`).
 proof fn lemma_raised_written(regs: Regs, l: LocalView, vector: nat, error_code: Option<nat>)
     ensures
-        ({
-            let id = reg(name::INITIAL_APIC_ID);
-            let x = l.apic.x2apic_id as int;
-            written_regs(raised(regs, vector, error_code), l.apic, l.base, l.deadline).insert(id, x)
-                == raised(
-                written_regs(regs, l.apic, l.base, l.deadline).insert(id, x),
-                vector,
-                error_code,
-            )
-        }),
+        side_regs(raised(regs, vector, error_code), l) == raised(
+            side_regs(regs, l),
+            vector,
+            error_code,
+        ),
 {
     broadcast use vstd::set_lib::range_set_properties;
 
-    let w = written_regs(regs, l.apic, l.base, l.deadline).insert(
-        reg(name::INITIAL_APIC_ID),
-        l.apic.x2apic_id as int,
-    );
+    let w = side_regs(regs, l);
     let (rflags, cr0, pending, origin) = (
         reg(name::RFLAGS),
         reg(name::CR0),
@@ -272,10 +265,7 @@ proof fn lemma_raised_written(regs: Regs, l: LocalView, vector: nat, error_code:
     assert(reg_value(w, rflags) == reg_value(regs, rflags));
     assert(reg_value(w, cr0) == reg_value(regs, cr0));
     assert(w.contains_key(origin) == regs.contains_key(origin));
-    assert(written_regs(raised(regs, vector, error_code), l.apic, l.base, l.deadline).insert(
-        reg(name::INITIAL_APIC_ID),
-        l.apic.x2apic_id as int,
-    ) =~= raised(w, vector, error_code));
+    assert(side_regs(raised(regs, vector, error_code), l) =~= raised(w, vector, error_code));
 }
 
 /// hv's raising of fault `vector`, with error code `error_code` if it has one, from record `before`
