@@ -586,13 +586,13 @@ impl Vps for Directory {
         i: u32,
         s: &[u32; APIC_STATE_DWORDS],
         take: bool,
-    ) -> (bool, Ghost<Vp>) {
+    ) -> (bool, Ghost<Vp>, Ghost<u64>) {
         let reported = self.get_apic_state(p, i);
         if s[..2] != reported[..2] {
-            return (false, Ghost::assume_new());
+            return (false, Ghost::assume_new(), Ghost::assume_new());
         }
         if !take {
-            return (true, Ghost::assume_new());
+            return (true, Ghost::assume_new(), Ghost::assume_new());
         }
         let mode = |timer: u32| (timer >> 17) & 3;
         if mode(s[32]) != mode(reported[32]) {
@@ -608,7 +608,7 @@ impl Vps for Directory {
         self.events.insert((p, i), events);
         self.latches.remove(&(p, i));
         self.apic_states.insert((p, i), *s);
-        (true, Ghost::assume_new())
+        (true, Ghost::assume_new(), Ghost::assume_new())
     }
 
     fn state_size(&self, p: u16, i: u32) -> u64 {

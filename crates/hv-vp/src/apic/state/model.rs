@@ -250,12 +250,12 @@ proof fn lemma_icr(high: u32, low: u32)
 /// SetVpState (`abi::apic::state::state_valid`) exactly when the side does (`spec::set`): with the
 /// APIC enabled, hv-spec's checks are hv-vlapic's clause for clause, and with it disabled, both
 /// take only the state that the VP reports, with IRR bit 2 either way.
-proof fn lemma_valid(v: Vp, l: LocalView, s: Seq<u32>)
+proof fn lemma_valid(v: Vp, l: LocalView, s: Seq<u32>, tsc: u64)
     requires
         apic_of(v) == l.apic,
         base(v.regs) == l.base,
     ensures
-        (set(l, s) is Some) == spec_valid(v, s),
+        (set(l, s) is Some) == spec_valid(v, s, tsc),
 {
     if !enabled(v.regs) {
         let nmi = nmi_of(s);
@@ -282,12 +282,12 @@ spec fn unloaded(id: RegId, x2: bool) -> bool {
 /// hold each stored APIC register that the state doesn't leave (`unloaded`), as the state gives it
 /// (`abi::apic::state::state_value`), the timer's count, stopped, IA32_TSC_DEADLINE, as 0, if the
 /// state changes the LVT timer entry's mode, bits 18:17, and no other name.
-proof fn lemma_kept_at(v: Vp, s: Seq<u32>, id: RegId)
+proof fn lemma_kept_at(v: Vp, s: Seq<u32>, tsc: u64, id: RegId)
     requires
         enabled(v.regs),
     ensures
         ({
-            let w = kept(state_regs(v, s));
+            let w = kept(state_regs(v, s, tsc));
             &&& w.contains_key(id) == if stored(id) {
                 !unloaded(id, x2apic(v.regs))
             } else {
@@ -362,7 +362,15 @@ proof fn lemma_side_frame(regs: Regs, l: LocalView, m: LocalView, id: RegId)
 /// is 0 if the state changes the timer's mode, as `m`'s deadline then is, and `l`'s otherwise; the
 /// timer's count is stopped, as `m`'s is; and any other name is as `side_regs(regs, l)` holds it
 /// (`lemma_side_frame`).
-proof fn lemma_enabled_at(v: Vp, regs: Regs, l: LocalView, s: Seq<u32>, m: LocalView, id: RegId)
+proof fn lemma_enabled_at(
+    v: Vp,
+    regs: Regs,
+    l: LocalView,
+    s: Seq<u32>,
+    tsc: u64,
+    m: LocalView,
+    id: RegId,
+)
     requires
         v.regs == side_regs(regs, l),
         enabled(v.regs),
@@ -375,7 +383,7 @@ proof fn lemma_enabled_at(v: Vp, regs: Regs, l: LocalView, s: Seq<u32>, m: Local
         m.rate == l.rate,
     ensures
         ({
-            let got = v.regs.union_prefer_right(kept(state_regs(v, s)));
+            let got = v.regs.union_prefer_right(kept(state_regs(v, s, tsc)));
             let want = side_regs(regs, m);
             &&& got.contains_key(id) == want.contains_key(id)
             &&& got.contains_key(id) ==> got[id] == want[id]
@@ -383,7 +391,7 @@ proof fn lemma_enabled_at(v: Vp, regs: Regs, l: LocalView, s: Seq<u32>, m: Local
 {
     lemma_side_regs(regs, l);
     lemma_side_regs(regs, m);
-    lemma_kept_at(v, s, id);
+    lemma_kept_at(v, s, tsc, id);
     lemma_side_frame(regs, l, m, id);
     if stored(id) {
         lemma_loaded_value(l.apic, x2apic(v.regs), s, id);
@@ -393,7 +401,7 @@ proof fn lemma_enabled_at(v: Vp, regs: Regs, l: LocalView, s: Seq<u32>, m: Local
 }
 
 /// `lemma_state_regs` with the APIC enabled, name by name (`lemma_enabled_at`).
-proof fn lemma_enabled_regs(v: Vp, regs: Regs, l: LocalView, s: Seq<u32>, m: LocalView)
+proof fn lemma_enabled_regs(v: Vp, regs: Regs, l: LocalView, s: Seq<u32>, tsc: u64, m: LocalView)
     requires
         v.regs == side_regs(regs, l),
         enabled(v.regs),
@@ -405,20 +413,20 @@ proof fn lemma_enabled_regs(v: Vp, regs: Regs, l: LocalView, s: Seq<u32>, m: Loc
         m.count == count_power_up(),
         m.rate == l.rate,
     ensures
-        v.regs.union_prefer_right(kept(state_regs(v, s))) == side_regs(regs, m),
+        v.regs.union_prefer_right(kept(state_regs(v, s, tsc))) == side_regs(regs, m),
 {
-    let (got, want) = (v.regs.union_prefer_right(kept(state_regs(v, s))), side_regs(regs, m));
+    let (got, want) = (v.regs.union_prefer_right(kept(state_regs(v, s, tsc))), side_regs(regs, m));
     assert forall|id: RegId| #[trigger]
         got.contains_key(id) == want.contains_key(id) && (got.contains_key(id) ==> got[id]
             == want[id]) by {
-        lemma_enabled_at(v, regs, l, s, m, id);
+        lemma_enabled_at(v, regs, l, s, tsc, m, id);
     }
     assert(got =~= want);
 }
 
 /// `lemma_state_regs` with the APIC disabled: SetVpState writes no register that the VP stores,
 /// and the side keeps its registers and its deadline.
-proof fn lemma_disabled_regs(v: Vp, regs: Regs, l: LocalView, s: Seq<u32>, m: LocalView)
+proof fn lemma_disabled_regs(v: Vp, regs: Regs, l: LocalView, s: Seq<u32>, tsc: u64, m: LocalView)
     requires
         v.regs == side_regs(regs, l),
         !enabled(v.regs),
@@ -428,30 +436,33 @@ proof fn lemma_disabled_regs(v: Vp, regs: Regs, l: LocalView, s: Seq<u32>, m: Lo
         m.count == l.count,
         m.rate == l.rate,
     ensures
-        v.regs.union_prefer_right(kept(state_regs(v, s))) == side_regs(regs, m),
+        v.regs.union_prefer_right(kept(state_regs(v, s, tsc))) == side_regs(regs, m),
 {
-    assert(kept(state_regs(v, s)) =~= Map::empty());
-    assert(v.regs.union_prefer_right(kept(state_regs(v, s))) =~= v.regs);
+    assert(kept(state_regs(v, s, tsc)) =~= Map::empty());
+    assert(v.regs.union_prefer_right(kept(state_regs(v, s, tsc))) =~= v.regs);
 }
 
 /// The registers that hv-spec's SetVpState leaves once it writes `APIC` state `s`'s registers
 /// (`abi::apic::state::state_regs`, as `abi::apic::kept` keeps them) over a VP's `side_regs(regs,
 /// l)`, when the side takes `s`, are `side_regs` of the side that it leaves.
-proof fn lemma_state_regs(v: Vp, regs: Regs, l: LocalView, s: Seq<u32>)
+proof fn lemma_state_regs(v: Vp, regs: Regs, l: LocalView, s: Seq<u32>, tsc: u64)
     requires
         v.regs == side_regs(regs, l),
         apic_of(v) == l.apic,
         base(v.regs) == l.base,
         set(l, s) is Some,
     ensures
-        v.regs.union_prefer_right(kept(state_regs(v, s))) == side_regs(regs, set(l, s)->Some_0),
+        v.regs.union_prefer_right(kept(state_regs(v, s, tsc))) == side_regs(
+            regs,
+            set(l, s)->Some_0,
+        ),
 {
     let m = set(l, s)->Some_0;
     if enabled(v.regs) {
         assert(lvt_entry(v.regs, 1) == l.apic.lvt[1]);
-        lemma_enabled_regs(v, regs, l, s, m);
+        lemma_enabled_regs(v, regs, l, s, tsc, m);
     } else {
-        lemma_disabled_regs(v, regs, l, s, m);
+        lemma_disabled_regs(v, regs, l, s, tsc, m);
     }
 }
 
@@ -460,7 +471,7 @@ proof fn lemma_state_regs(v: Vp, regs: Regs, l: LocalView, s: Seq<u32>)
 /// (`spec::state_events`), for a VP whose events are side `l`'s, tied to its vLAPIC, with no PIC's
 /// event: the state's IRR words replace the events of their vectors with the VMM's, and IRR bit 2
 /// is the pending NMI, in both.
-proof fn lemma_state_irr(v: Vp, l: LocalView, s: Seq<u32>)
+proof fn lemma_state_irr(v: Vp, l: LocalView, s: Seq<u32>, tsc: u64)
     requires
         v.events == l.events,
         apic_of(v) == l.apic,
@@ -468,7 +479,7 @@ proof fn lemma_state_irr(v: Vp, l: LocalView, s: Seq<u32>)
         tied_view(l),
         set(l, s) is Some,
     ensures
-        set_irr(latched::write(v.events, state_regs(v, s)), state_regs(v, s)) == set(
+        set_irr(latched::write(v.events, state_regs(v, s, tsc)), state_regs(v, s, tsc)) == set(
             l,
             s,
         )->Some_0.events,
@@ -477,8 +488,8 @@ proof fn lemma_state_irr(v: Vp, l: LocalView, s: Seq<u32>)
     broadcast use vstd::set_lib::range_set_properties;
 
     reveal(latched::write);
-    let (m, w) = (set(l, s)->Some_0, state_regs(v, s));
-    lemma_valid(v, l, s);
+    let (m, w) = (set(l, s)->Some_0, state_regs(v, s, tsc));
+    lemma_valid(v, l, s, tsc);
     assert(w.contains_key(reg(name::LATCHED_INIT_SIPI)) && w[reg(name::LATCHED_INIT_SIPI)] == 0);
     assert(latched::write(v.events, w) =~= unlatched(l.events));
     // Every IRR word is written, so the vectors that the words hold are the written ones.
@@ -552,15 +563,15 @@ proof fn lemma_state_irr(v: Vp, l: LocalView, s: Seq<u32>)
 /// (`abi::apic::state::state_valid`), and then leaves the VP as hv-spec's SetVpState of the state's
 /// registers does (`abi::apic::state::state_regs`, hv-partition's `apic_written`): `regs` with the
 /// new side's in place of the APIC's names, the new side's events, and its own activity.
-pub proof fn lemma_state_set(v: Vp, regs: Regs, l: LocalView, s: Seq<u32>)
+pub proof fn lemma_state_set(v: Vp, regs: Regs, l: LocalView, s: Seq<u32>, tsc: u64)
     requires
         v.regs == side_regs(regs, l),
         v.events == l.events,
         tied_view(l),
         vlapic_wf(l.apic),
     ensures
-        (set(l, s) is Some) == spec_valid(v, s),
-        set(l, s) matches Some(m) ==> apic_written(v, state_regs(v, s), v.activity) == (Vp {
+        (set(l, s) is Some) == spec_valid(v, s, tsc),
+        set(l, s) matches Some(m) ==> apic_written(v, state_regs(v, s, tsc), v.activity) == (Vp {
             regs: side_regs(regs, m),
             events: m.events,
             ..v
@@ -570,17 +581,17 @@ pub proof fn lemma_state_set(v: Vp, regs: Regs, l: LocalView, s: Seq<u32>)
     lemma_holds_reads(v.regs, l);
     lemma_apic_of(v, l);
     assert(base(v.regs) == l.base);
-    lemma_valid(v, l, s);
+    lemma_valid(v, l, s, tsc);
     if set(l, s) is Some {
-        lemma_state_regs(v, regs, l, s);
-        lemma_state_irr(v, l, s);
+        lemma_state_regs(v, regs, l, s, tsc);
+        lemma_state_irr(v, l, s, tsc);
     }
 }
 
 /// SetVpState on a setup VP whose registers read as its APIC side, even where an absent register
 /// reads at its power-up value. With the VP's events tied to the side's, they accept the same
 /// state, and a successful write preserves that tie, the activity, and all non-APIC registers.
-pub proof fn lemma_setup_state_set(v: Vp, l: LocalView, s: Seq<u32>)
+pub proof fn lemma_setup_state_set(v: Vp, l: LocalView, s: Seq<u32>, tsc: u64)
     requires
         reads_side(v.regs, l),
         v.events == l.events,
@@ -588,9 +599,9 @@ pub proof fn lemma_setup_state_set(v: Vp, l: LocalView, s: Seq<u32>)
         tied_view(l),
         vlapic_wf(l.apic),
     ensures
-        (set(l, s) is Some) == spec_valid(v, s),
+        (set(l, s) is Some) == spec_valid(v, s, tsc),
         set(l, s) matches Some(m) ==> {
-            let after = apic_written(v, state_regs(v, s), v.activity);
+            let after = apic_written(v, state_regs(v, s, tsc), v.activity);
             &&& reads_side(after.regs, m)
             &&& after.events == m.events
             &&& after.activity == m.activity
@@ -608,9 +619,9 @@ pub proof fn lemma_setup_state_set(v: Vp, l: LocalView, s: Seq<u32>)
     lemma_apic_of(v, l);
     lemma_apic_of(full, l);
     assert(stored(APIC_LVT_TIMER));
-    let w = state_regs(v, s);
-    assert(w == state_regs(full, s));
-    lemma_state_set(full, v.regs, l, s);
+    let w = state_regs(v, s, tsc);
+    assert(w == state_regs(full, s, tsc));
+    lemma_state_set(full, v.regs, l, s, tsc);
     if let Some(m) = set(l, s) {
         let after = apic_written(v, w, v.activity);
         lemma_side_regs(v.regs, m);

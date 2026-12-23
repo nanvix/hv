@@ -112,13 +112,19 @@ pub closed spec fn got_pages(input: Seq<u8>, r: StateRan) -> bool {
 }
 
 /// SET_VP_STATE from input page `input` ran as `r`, which `set_vp_state_call` returns, says: as
-/// its decoding says, from any inputs with that page, the registers that `r` read, and the state
-/// copy that it decoded.
+/// its decoding says, from any inputs with that page, the registers and the TSC that `r` read, and
+/// the state copy that it decoded.
 pub open spec fn set_ran(input: Seq<u8>, r: StateRan) -> bool {
     forall|i: Inputs|
-        i.page == input && i.registers == r.6@ && i.state == r.7@ && call_code(i.rcx) == value(
-            SET_VP_STATE,
-        ) ==> simple_ran(r.4@, r.5@, #[trigger] decode::vp::decode(r.4@, i), r.0, r.3@)
+        i.page == input && i.registers == r.6@ && i.state == r.7@ && i.tsc == r.8@ && call_code(
+            i.rcx,
+        ) == value(SET_VP_STATE) ==> simple_ran(
+            r.4@,
+            r.5@,
+            #[trigger] decode::vp::decode(r.4@, i),
+            r.0,
+            r.3@,
+        )
 }
 
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
@@ -660,7 +666,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             reveal(tsc_offset_property);
         }
         let (p, index) = (read_u64(input, 0), read_u32(input, 8));
-        let (r, post, lin) = self.set_vp_apic_state(
+        let (r, post, lin, tsc) = self.set_vp_apic_state(
             p,
             index,
             count,
@@ -684,7 +690,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     post,
                     Ghost(page@),
                     Ghost(state@),
-                    Ghost(0),
+                    tsc,
                 );
                 proof {
                     proofs::lemma_apic_set_ok::<V>(input@, ran);
@@ -706,7 +712,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     Ghost(after),
                     Ghost(page@),
                     Ghost(state@),
-                    Ghost(0),
+                    tsc,
                 );
                 proof {
                     match e {
