@@ -583,8 +583,7 @@ fn survey(tables: &Tables, identity_end: u64, smt: bool) {
     let cpus = percpu::cpus();
     if smt && !smt_on {
         warning!(
-            "hv.toml's smt is set, but CPUID doesn't give the SMT level, without which neither hv \
-             nor the root's core scheduling tells a core's threads apart: SMT stays off"
+            "hv.toml's smt is set, but hv can't tell which threads share a core: SMT stays off"
         );
     }
     if smt_on {
@@ -645,8 +644,9 @@ fn start_aps(boot: &BootInfo) {
 
 /// Refuses to start, once the APs are started and their SMRR checked, if a CPU with the root role
 /// isn't online (hv-boot's verified `cpus::offline_root`): the root's MADT lists it, but it would
-/// never run its root vCPU (`ap::ap_main`). So every CPU with the root role runs `root::run`. An SMT
-/// sibling that isn't online parks in hv as it would online, and hv starts without it.
+/// never run its root vCPU (`ap::ap_main`). So every CPU with the root role runs `root::run`. With
+/// SMT off, an SMT sibling that isn't online parks in hv as it would online, and hv starts without
+/// it. With SMT on, the siblings have the root role too, so hv doesn't start with one offline.
 fn check_root_cpus() {
     let cpus = percpu::cpus();
     let started: Vec<Started> = cpus
