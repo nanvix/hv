@@ -78,6 +78,7 @@ use crate::hypercall::PartitionTable;
 use crate::log::{error, info};
 use crate::percpu::{MAX_CPUS, PerCpu};
 use crate::ports::iommu::{AmdViDomain, VendorDomain, VtdDomain};
+use crate::ports::space::ChildFormat;
 use crate::{apic, hypercall, mitigation, shootdown, sipi, stats, stop, vmx, watchdog};
 
 /// The root vCPUs' tag for their translations, which `Flush::Vp` names: VMX's VPID, and under SVM
@@ -181,7 +182,9 @@ pub fn build_npt(
     regions: &[MapRegion],
     hiding: Hiding,
 ) -> Option<RootSpace<Npt>> {
-    let svm = match hv_svm::caps::discover(&hv_svm::cpu::read_raw()) {
+    // SAFETY: the bootstrap processor loaded hv's IDT before anything else.
+    let raw = unsafe { hv_svm::cpu::read_raw() };
+    let svm = match hv_svm::caps::discover(&raw) {
         Ok(svm) => svm,
         Err(missing) => {
             info!("root NPT: none, SVM lacks {missing:?}");
@@ -644,6 +647,14 @@ pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Start<'_, K::Block>) {
                     smoke::observe();
                     stop::fatal(|| {
                         error!("root vCPU {index}: exit {exit:?}: resetting");
+                        if let Exit::NestedFault {
+                            gpa,
+                            reserved: true,
+                            ..
+                        } = exit
+                        {
+                            log_reserved::<K>(gpa);
+                        }
                         if matches!(exit, Exit::Unsupported { .. }) {
                             K::log_unsupported(processor, &block, index);
                         }
@@ -657,6 +668,21 @@ pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Start<'_, K::Block>) {
                 }
             }
         }
+    }
+}
+
+/// Logs whose fault the root's nested fault at `gpa` is, which the processor reported with a
+/// reserved bit: hv's own tables', or the address's, which the processor refuses.
+fn log_reserved<K: RootBackend>(gpa: u64) {
+    let Some(root) = tables_root() else {
+        return;
+    };
+    // SAFETY: the walk starts at the root table of the root's identity tables, which no CPU frees.
+    let load = unsafe { tables_load() };
+    if K::Nested::malformed(&load, root, gpa) {
+        error!("root: an entry of hv's own tables for {gpa:#x} sets a reserved bit");
+    } else {
+        error!("root: the processor refuses {gpa:#x}: hv's tables set no reserved bit for it");
     }
 }
 

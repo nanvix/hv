@@ -96,8 +96,8 @@ pub unsafe fn start(cpu: &'static PerCpu) {
     // VM_HSAVE_PA points at it.
     let area = unsafe { &mut (*areas)[cpu.index as usize] };
     let pa = vmx::physical(area as *const HostSave as u64);
-    // SAFETY: the caller guarantees the CPU's mode, and that hv's IDT, which handles #SX, is
-    // loaded, and the area is this CPU's own frame in hv's image, at `pa`. Each CPU has an index
+    // SAFETY: the caller guarantees the CPU's mode, and that hv's IDT, which handles #SX and #GP,
+    // is loaded, and the area is this CPU's own frame in hv's image, at `pa`. Each CPU has an index
     // of its own, and its own data's cell.
     match unsafe { cpu::enable(pa, cpu.index, &cpu.flush_asids) } {
         Ok(svm) => {
@@ -130,6 +130,9 @@ fn reason(unusable: Unusable) -> &'static str {
         Unusable::Missing(Missing::Disabled) => "SVM is disabled (VM_CR.SVMDIS)",
         Unusable::Missing(Missing::NestedPaging) => "the CPU has no nested paging",
         Unusable::Missing(Missing::Asids) => "the CPU has no ASID for guests",
+        Unusable::Missing(Missing::MemoryEncryptionOff) => {
+            "firmware turned memory encryption on (SYSCFG's bit 23 or 26), which hv doesn't support"
+        }
         Unusable::Missing(Missing::AddressWidths) => "the CPU's address widths",
         Unusable::HostSave => "VM_HSAVE_PA doesn't take the host save area's address",
         Unusable::RInit => "VM_CR.R_INIT doesn't read back set, so an INIT would reset the CPU",

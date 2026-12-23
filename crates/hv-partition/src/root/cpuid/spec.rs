@@ -95,6 +95,16 @@ pub open spec fn leaf7_1_edx_hidden(c: Config) -> u32 {
     })
 }
 
+/// CPUID.80000008H:EAX as the root sees it: the CPU's, but with at most `ADDRESS_BITS` physical-
+/// address bits (bits 7:0) where `c` caps them.
+pub open spec fn address_sizes(eax: u32, c: Config) -> u32 {
+    if c.cap_addresses && eax & 0xff > ADDRESS_BITS {
+        (eax & !0xff) | ADDRESS_BITS
+    } else {
+        eax
+    }
+}
+
 /// The IA32_XSS states that the root may see: all of `XSS_VISIBLE`, or those but CET's where CET
 /// is hidden.
 pub open spec fn xss_visible(c: Config) -> u32 {
@@ -216,6 +226,8 @@ pub open spec fn ext_topology_count(c: Config, level_type: u32) -> u16 {
 /// - RDSEED, where on some CPU it may report success for a number that isn't random (`Config`).
 ///   The root's Linux knows those CPUs too, but hides RDSEED from its user space through an MSR that
 ///   the root's MSR policy denies.
+/// - Physical-address bits that the root's identity tables don't map, where `Config` says so
+///   (`address_sizes`).
 /// - IA32_ARCH_CAPABILITIES is always enumerated: hv emulates its reads, to report the x2APIC as
 ///   locked.
 /// - OSXSAVE and OSPKE mirror the root's CR4, since `native` reflects hv's.
@@ -292,7 +304,7 @@ pub open spec fn view(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Config
     } else if leaf == 0x8000_0007 {
         Regs { ebx: native.ebx & !EXT7_EBX_HIDDEN, edx: native.edx & !EXT7_EDX_HIDDEN, ..native }
     } else if leaf == 0x8000_0008 {
-        Regs { ebx: native.ebx & !EXT8_EBX_HIDDEN, ..native }
+        Regs { eax: address_sizes(native.eax, c), ebx: native.ebx & !EXT8_EBX_HIDDEN, ..native }
     } else if leaf == 0x8000_0021 {
         Regs { eax: native.eax & !EXT21_EAX_HIDDEN, ecx: native.ecx & !EXT21_ECX_HIDDEN, ..native }
     } else if leaf == 0x8000_0022 {

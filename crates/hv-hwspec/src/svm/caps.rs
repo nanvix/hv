@@ -28,8 +28,8 @@ pub struct SvmCaps {
     pub features: u32,
     /// Fn8000_0001_EDX[LM] (bit 29): long mode.
     pub long_mode: bool,
-    /// The maximum supported physical address size in bits: Fn8000_0008_EAX[7:0], PhysAddrSize,
-    /// less the bits by which memory encryption features, when enabled, may reduce it
+    /// The maximum supported physical address size in bits: Fn8000_0008_EAX[7:0], PhysAddrSize, on
+    /// a processor with memory encryption off, which may take some of the bits when it's on
     /// (Fn8000_001F_EBX[11:6], PhysAddrReduction; APM Vol. 2 §7.10). hv supplies it, and may
     /// supply less.
     pub phys_width: u64,

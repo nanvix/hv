@@ -3,7 +3,7 @@
 # Columns: flags, topology, the root's CR4, leaf, subleaf, the CPU's EAX EBX ECX EDX, and the
 # root's EAX EBX ECX EDX. Flags: m hides MONITOR and MWAIT; r, i, x, and w let the root execute
 # RDTSCP, INVPCID, XSAVES, and WAITPKG; c hides CET; t hides the TSC-deadline timer and TSC_ADJUST;
-# s hides RDSEED; "-" is none. Topology: the root's counts at level types 1 to 6 (0 keeps the CPU's), and after a
+# s hides RDSEED; a caps the physical-address bits; "-" is none. Topology: the root's counts at level types 1 to 6 (0 keeps the CPU's), and after a
 # "/", at AMD's extended topology leaf's level types 1 to 4 (0 where there's no "/"). CR4 bit 18
 # is OSXSAVE, and bit 22 PKE.
 # Leaf 1: no debug store, VMX, SMX, silicon debug, DCA, or hypervisor bit; MONITOR only where
@@ -127,3 +127,10 @@ mrixw 0,0,0,0,0,0/1,8,8,16 0 0xb        0 00000001 00000002 00000100 00000010  0
 mrixw 1,16,0,0,0,0 0     0x80000026 0 00000001 00000002 00000100 00000010  00000001 00000002 00000100 00000010
 # Other leaves are the CPU's own.
 -     0,0,0,0,0,0 0      0x0        0 ffffffff ffffffff ffffffff ffffffff  ffffffff ffffffff ffffffff ffffffff
+# At most 48 physical-address bits (80000008H:EAX[7:0]) where the view caps them: 52, 49, 48, and 40 of
+# the CPU's. The linear and guest-physical widths beside them stay, and so does every width without the cap.
+a     0,0,0,0,0,0 0      0x80000008 0 00303934 00000000 00000000 00000000  00303930 00000000 00000000 00000000
+a     0,0,0,0,0,0 0      0x80000008 0 00003031 00000000 00000000 00000000  00003030 00000000 00000000 00000000
+a     0,0,0,0,0,0 0      0x80000008 0 00003030 00000000 00000000 00000000  00003030 00000000 00000000 00000000
+a     0,0,0,0,0,0 0      0x80000008 0 00003028 00000000 00000000 00000000  00003028 00000000 00000000 00000000
+-     0,0,0,0,0,0 0      0x80000008 0 00303934 00000000 00000000 00000000  00303934 00000000 00000000 00000000

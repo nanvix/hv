@@ -103,6 +103,7 @@ proof fn lemma_checksum_set(s: Seq<u8>, at: int, v: u8)
         spec_checksum(s.update(at, v)) == (spec_checksum(s) + v) % 256,
     decreases s.len(),
 {
+    reveal(spec_checksum);
     let (front, set) = (s.drop_last(), s.update(at, v));
     if at == front.len() {
         assert(set.drop_last() =~= front);

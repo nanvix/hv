@@ -489,8 +489,15 @@ pub(crate) fn stall()
 }
 
 /// Reads what capability discovery needs on this processor: each CPUID leaf only up to the
-/// processor's maximum, and each MSR only where CPUID enumerates it.
-pub fn read_raw() -> Raw {
+/// processor's maximum, VM_CR only where CPUID enumerates SVM, and SYSCFG wherever the processor
+/// has it. CPUID enumerates SME and SME-MK in different leaves (Fn8000_001F_EAX[0] and
+/// Fn8000_0023_EAX[0]), either of which a hypervisor may hide, so hv asks the register that turns
+/// them on.
+///
+/// # Safety
+///
+/// The processor runs on hv's IDT, whose #GP handler resumes at hv-intrinsics' fixups.
+pub unsafe fn read_raw() -> Raw {
     let max_leaf = cpuid(0, 0).eax;
     let max_extended = cpuid(0x8000_0000, 0).eax;
     let (_, _, cpuid_1_ecx, _) = leaf(1, 0, max_leaf);
@@ -503,12 +510,12 @@ pub fn read_raw() -> Raw {
         0,
         max_extended,
     );
-    let (sme, cpuid_8000001f_ebx, _, _) = leaf(0x8000_001f, 0, max_extended);
     let (cpuid_80000021_eax, _, _, _) = leaf(0x8000_0021, 0, max_extended);
-    // SAFETY: SYSCFG exists where CPUID enumerates SME (Fn8000_001F_EAX[0]), and VM_CR where it
-    // enumerates SVM (§15.30.1), and both read without side effects.
+    // SAFETY: VM_CR exists where CPUID enumerates SVM (§15.30.1), and both MSRs read without side
+    // effects. The caller guarantees the #GP handler that resumes after a read of SYSCFG that the
+    // processor refuses.
     let (syscfg, vm_cr) = unsafe {
-        (read_msr_if(sme & 1 != 0, SYSCFG), read_msr_if(cpuid_80000001_ecx & 4 != 0, VM_CR))
+        (msr::try_read(SYSCFG), read_msr_if(cpuid_80000001_ecx & 4 != 0, VM_CR))
     };
     Raw {
         cpuid_1_ecx,
@@ -522,9 +529,8 @@ pub fn read_raw() -> Raw {
         cpuid_8000000a_eax,
         cpuid_8000000a_ebx,
         cpuid_8000000a_edx,
-        cpuid_8000001f_ebx,
         cpuid_80000021_eax,
-        syscfg,
+        syscfg: syscfg.unwrap_or(0),
         vm_cr,
     }
 }
@@ -605,7 +611,8 @@ fn check_r_init(vm_cr: u64, cpuid_1_ecx: u32) -> (r: Result<bool, Unusable>)
 ///
 /// The processor runs at CPL 0 in 64-bit mode, and `hsave` is the physical address of a host save
 /// area that only this processor uses, from now on. No other processor's ASIDs are CPU `index`'s,
-/// and `flush_request` is this processor's own cell. The processor's IDT handles #SX.
+/// and `flush_request` is this processor's own cell. The processor runs on hv's IDT, which handles
+/// #SX, and whose #GP handler resumes at hv-intrinsics' fixups.
 pub unsafe fn enable(hsave: u64, index: u32, flush_request: &'static AtomicBool) -> (r: Result<
     Cpu,
     Unusable,
@@ -618,7 +625,8 @@ pub unsafe fn enable(hsave: u64, index: u32, flush_request: &'static AtomicBool)
             &&& cpu.spec_asids().owed()
         },
 {
-    let facts = read_raw();
+    // SAFETY: the caller guarantees that the processor runs on hv's IDT.
+    let facts = unsafe { read_raw() };
     let caps = match discover(&facts) {
         Ok(caps) => caps,
         Err(missing) => return Err(Unusable::Missing(missing)),

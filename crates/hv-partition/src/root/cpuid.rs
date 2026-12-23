@@ -246,6 +246,10 @@ pub struct Regs {
     pub edx: u32,
 }
 
+/// The physical-address bits that the root's identity tables map, with their four levels (hv-ept's
+/// `GPA_END`).
+pub const ADDRESS_BITS: u32 = 48;
+
 /// What the root's view depends on besides the CPU's own results.
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
@@ -268,6 +272,11 @@ pub struct Config {
     /// RDSEED is hidden, because on some CPU it may report success for a number that isn't random
     /// (hv-vp's `Enumerated::rdseed_broken`).
     pub hide_rdseed: bool,
+    /// The root sees at most `ADDRESS_BITS` physical-address bits: SVM's nested walk may take an
+    /// address past them for the one that its low bits name (hv-hwspec's `svm::npt`), so the root
+    /// must use none. Under VMX, such an address faults, and Linux takes TME-MK's key-ID bits off
+    /// the width that it sees, so the root sees the CPU's.
+    pub cap_addresses: bool,
     /// For each topology level type, 1 (SMT) to 6 (die group), the number of the root's logical
     /// processors in this CPU's domain at that level, or 0 to keep the CPU's own count.
     pub topology: [u16; 6],
@@ -403,7 +412,8 @@ pub fn view(leaf: u32, subleaf: u32, native: Regs, cr4: u64, config: Config) -> 
     } else if leaf == 0x8000_0007 {
         Regs { ebx: native.ebx & !EXT7_EBX_HIDDEN, edx: native.edx & !EXT7_EDX_HIDDEN, ..native }
     } else if leaf == 0x8000_0008 {
-        Regs { ebx: native.ebx & !EXT8_EBX_HIDDEN, ..native }
+        let eax = address_sizes(native.eax, &c);
+        Regs { eax, ebx: native.ebx & !EXT8_EBX_HIDDEN, ..native }
     } else if leaf == 0x8000_0021 {
         Regs { eax: native.eax & !EXT21_EAX_HIDDEN, ecx: native.ecx & !EXT21_ECX_HIDDEN, ..native }
     } else if leaf == 0x8000_0022 {
@@ -422,6 +432,17 @@ fn set_bits(value: u32, mask: u32, on: bool) -> (r: u32)
         value | mask
     } else {
         value & !mask
+    }
+}
+
+fn address_sizes(eax: u32, c: &Config) -> (r: u32)
+    ensures
+        r == spec::address_sizes(eax, *c),
+{
+    if c.cap_addresses && eax & 0xff > ADDRESS_BITS {
+        (eax & !0xff) | ADDRESS_BITS
+    } else {
+        eax
     }
 }
 

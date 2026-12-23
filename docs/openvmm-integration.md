@@ -280,6 +280,8 @@ events that the VMM selects.
 - hv completes HLT (it advances RIP and clears STI blocking) and exits with a halt message. The
   VMM marks the VP halted and doesn't dispatch it: `run_vp` stays pending until the APIC has work
   or a timer (APIC or synic) expires, and the wakeup from §4 makes it poll again.
+- The VMM runs the VP on instead if hv delivers an event at its next entry: a posted interrupt
+  (above), or a debug exception, such as the single step over the HLT (nanvix/openvmm#211).
 - `VpWaker` also signals the parked thread, so the first dispatch after a wakeup returns
   `-EINTR` once. That spurious round trip is the price of reusing `vmm_core`'s waker, as with
   `virt_kvm`.
