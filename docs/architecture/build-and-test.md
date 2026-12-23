@@ -176,7 +176,7 @@ flowchart LR
   OpenVMM keeping their local APICs, so that stage A keeps scenarios of its own (#2052). On the KVM lane's Intel jobs, a
   dispatch must name the last two, as it must `child-azurelinux`.
   All of these but `child-linux-concurrent` and `children-4x` have a twin with the root under SVM, `svm-` before the
-  name, under WHPX on an AMD host and on the KVM lane's AMD jobs, non-blocking. The root's command line starts the
+  name, under WHPX on an AMD host and on the KVM lane's AMD jobs. The root's command line starts the
   scenario's script as a service, which checks for `/dev/hv` and OpenVMM, then creates and starts each child through
   `hvctl`, whose service for the partition runs OpenVMM
   ([partitions as services](root-software.md#partitions-as-services)). The script relays each child's console to the
@@ -193,7 +193,7 @@ flowchart LR
   and `svm-child-events` does so with the root under SVM. OpenVMM boots both from the root test payloads' image, which
   waits exactly as each check needs, where a Linux child has work of its own. The payload asks for each event on its
   console, and the scenario's script types the command that sends it at OpenVMM's console. Both are on the KVM lane's
-  image lists, non-blocking.
+  image lists.
 
 ## CI topology
 
