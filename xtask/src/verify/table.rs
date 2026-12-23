@@ -2,8 +2,8 @@
 // Licensed under the MIT License.
 
 //! `cargo xtask margins`: one table of a tree's proof margins under several variants, beside another's,
-//! from the shares that `cargo xtask verify --margins --save` wrote (docs/verification.md, "Budgets
-//! and proof stability").
+//! and a list of the proofs whose margins swing between the variants, from the shares that `cargo xtask
+//! verify --margins --save` wrote (docs/verification.md, "Budgets and proof stability").
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -15,6 +15,12 @@ use super::margins::{FAILS, LISTED};
 
 /// The change of a function's share, in points, above which the table lists the function.
 const MOVED: f64 = 2.0;
+
+/// The largest share over the variants, in %, from which the list of swings names a function.
+const SWINGS: f64 = 40.0;
+
+/// How many times the function's median over the variants that share is, at least.
+const TIMES_MEDIAN: f64 = 1.5;
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -33,7 +39,7 @@ type Variants = BTreeMap<(u32, String), Shares>;
 pub fn run(args: &Args) -> Result<()> {
     let branch = read(&args.dir.join("branch"))?;
     let base = read(&args.dir.join("base"))?;
-    print!("{}", table(&branch, &base));
+    print!("{}{}", table(&branch, &base), swings(&branch));
     Ok(())
 }
 
@@ -154,6 +160,47 @@ fn table(branch: &Variants, base: &Variants) -> String {
     ));
     table.extend(rows.into_iter().map(|(_, row)| row));
     table
+}
+
+/// The Markdown list of `branch`'s functions that swing: those whose largest share over the variants
+/// is at least 40%, and at least 1.5 times their median. Where such a proof lands is luck, so a change
+/// elsewhere can take it past the 80% that fail a run.
+fn swings(branch: &Variants) -> String {
+    let mut functions = BTreeMap::<_, Vec<_>>::new();
+    for ((_, variant), crates) in branch {
+        for (krate, shares) in crates {
+            for (function, &share) in shares {
+                let shares = functions.entry((krate, function)).or_default();
+                shares.push((share, variant));
+            }
+        }
+    }
+    if functions.is_empty() {
+        return String::new();
+    }
+    let mut rows = Vec::new();
+    for ((krate, function), mut shares) in functions {
+        shares.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (most, variant) = shares[shares.len() - 1];
+        let median = (shares[(shares.len() - 1) / 2].0 + shares[shares.len() / 2].0) / 2.0;
+        if most >= SWINGS && most >= TIMES_MEDIAN * median {
+            let row = format!("| `{function}` | {krate} | {most:.1} | {variant} | {median:.1} |\n");
+            rows.push((most, row));
+        }
+    }
+    rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut list = format!(
+        "\n**Swings:** {} functions take at least {SWINGS}% under a variant, and at least \
+         {TIMES_MEDIAN} times their median over the variants.\n",
+        rows.len()
+    );
+    if !rows.is_empty() {
+        list.push_str(
+            "\n| Function | Crate | largest | under | median |\n|---|---|---:|---|---:|\n",
+        );
+    }
+    list.extend(rows.into_iter().map(|(_, row)| row));
+    list
 }
 
 /// The larger of two shares, where either may be missing.
