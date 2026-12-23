@@ -144,11 +144,11 @@ pub open spec fn reported(armed: Option<u64>, tsc: u64, offset: u64) -> u64 {
 /// The run page's deadline (docs/abi.md) for APIC side `v`'s timer at `now` may be `r`, when the
 /// timer is due next, in the root's TSC:
 /// - For an armed TSC deadline, it's `reported`.
-/// - For a count whose interrupt may come, it's 1 if the timer is due, and otherwise the first
-///   value of the root's TSC at which it is (`count_due_at`), or `u64::MAX` if it's at no value
-///   below that.
+/// - For a running count that isn't masked, and has a clock, it's 1 if the timer is due, and
+///   otherwise the first value of the root's TSC at which it is (`count_due_at`), or `u64::MAX` if
+///   it's at no value below that.
 /// - For any other timer, it's 0: one that's disarmed or stopped, and one whose count is masked or
-///   has no clock, so that it's never due.
+///   has no clock, so that it's never due, and hvdrv needs no timer for it.
 pub open spec fn reports(v: LocalView, now: Now, r: u64) -> bool {
     if timer_mode(v.apic) == 2 && v.deadline != 0 {
         r == reported(Some(v.deadline), now.tsc, now.offset)
@@ -157,6 +157,8 @@ pub open spec fn reports(v: LocalView, now: Now, r: u64) -> bool {
     } else if r == 0 {
         forall|tsc: u64| !#[trigger] count_due_at(v, tsc)
     } else {
+        &&& v.rate != 0
+        &&& exists|t: nat| #[trigger] count_due(v.apic, v.count, t)
         &&& forall|tsc: u64| #[trigger] count_due_at(v, tsc) ==> r <= tsc
         &&& forall|tsc: u64| r <= tsc < u64::MAX ==> #[trigger] count_due_at(v, tsc)
     }

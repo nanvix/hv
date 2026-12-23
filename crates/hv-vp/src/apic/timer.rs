@@ -172,6 +172,7 @@ impl Local {
             (Some(next), Some(clock)) => if next <= clock as u128 {
                 1
             } else {
+                assert(count_due(v.apic, v.count, next as nat));
                 let first = reached_at(next, self.rate);
                 assert forall|tsc: u64| #[trigger]
                     spec::count_due_at(v, tsc) == (next <= spec_scaled(
@@ -229,10 +230,10 @@ pub fn reported(armed: Option<u64>, tsc: u64, offset: u64) -> (r: u64)
 
 /// Whether a run ends before an entry, as hv's own return, so that hvdrv re-arms its timer for the
 /// VP: the deadline that the run page would report, `reported`, is set, and hvdrv's timer, armed at
-/// `armed`, isn't armed, or is armed later (`spec::rearms`). The return doesn't repeat: within the
-/// TSC's reach, the deadline reported is the guest's less the partition's offset, whatever the
-/// root's TSC, so once hvdrv arms its timer there, this no longer holds; beyond it, both are
-/// `u64::MAX`.
+/// `armed`, isn't armed, or is armed later (`spec::rearms`). The return doesn't repeat, since the
+/// deadline reported doesn't move with the root's TSC, so once hvdrv arms its timer there, this no
+/// longer holds: within the TSC's reach, it's the guest's deadline less the partition's offset, or
+/// the value at which the timer's clock gets to a count's end; beyond it, both are `u64::MAX`.
 pub fn rearms(reported: u64, armed: u64) -> (r: bool)
     ensures
         r == spec::rearms(reported, armed),

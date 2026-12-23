@@ -112,8 +112,8 @@ pub enum Outcome {
     /// effect says, `Effect::None` included: IA32_TSC_DEADLINE, the LVT timer entry, or a change of
     /// IA32_APIC_BASE's mode may arm, move, or disarm the timer, and the TPR, CR8, an EOI, or the
     /// SVR may change which pending interrupt the vLAPIC lets through. So after every write, the
-    /// caller reads the timer again (`Vlapic::armed_deadline`) and plans the next entry anew. The
-    /// timer's count has taken a timer register's write (`Effect::Timer`) already.
+    /// caller reads the timer again (`Local::deadline`) and plans the next entry anew. The timer's
+    /// count has taken a timer register's write (`Effect::Timer`) already.
     Written(Effect),
     /// The slot holds no APIC side, which a dispatch never finds (`apic`): nothing changed, and
     /// the run ends as hv's own return, with the VP as it was, to execute the access again at its
