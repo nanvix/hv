@@ -461,7 +461,7 @@ wasn't up after the driver's 1200 s. In stage A, on the 6975P-C runners, that ch
 or OpenVMM's emulator answers its VP index and reference time (runs 49518040771 and 49526445484): each tick of its
 synthetic timers, which the root's OpenVMM emulates, costs it several exits to the root, which are slowest there, and
 leaves its CPUs little time for anything else. In stage B, its timers are still OpenVMM's, but it has been in time there
-in each of its four runs so far, after 87 to 339 s (runs 51248048143 and 51261001543). The list runs it in stage B, as
+in each of its four runs so far, after 83 to 329 s (runs 51248048143 and 51261001543). The list runs it in stage B, as
 `child-linux-smp-hv1-stageb` (below). `child-azurelinux` stays out
 of the list, and a dispatch can still name it: its UEFI firmware is still in DXE when OpenVMM's watchdog fires, after
 121 s, with or without a 50 ms floor on its synthetic timer's tick (runs 47619492533 and 47657544003). It still fails
@@ -532,8 +532,8 @@ A dispatch can name each scenario that stays out.
 
 Lane run 51261001543 rehearsed the new default: the plain children asked for stage B by name, and all of them passed, on
 five AMD jobs and on one Intel job, a Xeon 6975P-C.
-- On the 6975P-C, `child-linux-hv1`'s child was up after 94 s with hv's dev build, and after 339 s with its release
-  build. In stage A, in the same job, it took 411 s, and logged an RCU stall.
+- On the 6975P-C, `child-linux-hv1`'s child was up after 83 s with hv's dev build, and after 329 s with its release
+  build. In stage A, in the same job, it took 337 s, and logged an RCU stall while it powered off.
 - On an EPYC 7763, the Azure Linux child came up in stage B with hv's dev build, on one VP and on two. In stage A, its
   firmware overflowed its DXE stack there (above).
 
