@@ -11,11 +11,15 @@
 //! by logical time, in a persistent map whose entries readers keep. Plain builds compile this
 //! module too, with its ghost code erased, because the slot's fields name the tokens.
 //!
-//! A dispatch writes the words with the `sealed` flag, which goes with the ownership of the VP's
-//! record: it takes the event that it injects (`unset`), and asserts the run page's (`give`). The
-//! record's owner clears the flag for that (`unseal`), and sets it when it's done (`seal`), so while
-//! the flag is set, no dispatch writes them. The VP port asserts events (`set`), whoever owns the
-//! record.
+//! Two parties write the words, each with a token of its own:
+//! - the VP port, under the partition table's lock, asserts events (`set`) with the `mark`, which
+//!   follows its writes;
+//! - a dispatch, which owns the VP's record, takes the event that it injects (`unset`), and asserts
+//!   the run page's (`give`), with the `sealed` flag, which goes with that ownership, clear.
+//!
+//! As the port takes a VP's record, it looks at the words (`look`): the mark takes them, and the
+//! flag is set. From then on, until the record's owner clears it (`unseal`), only the port writes,
+//! so the mark is the words (`marked`).
 
 // The machine's module is named after it, and only ghost code reads the fields of its state.
 #![allow(dead_code, non_snake_case)]
@@ -94,9 +98,14 @@ tokenized_state_machine! {
             #[sharding(persistent_map)]
             pub history: Map<nat, Words>,
 
-            /// The words are sealed: no dispatch writes them. The owner of the VP's record carries
-            /// it, a claim or the token of a VP that's parked shut, and the slot's word while no
-            /// one owns the record.
+            /// The words as the VP port last looked at them, with its own writes since. The port
+            /// keeps it for as long as the slot has a VP.
+            #[sharding(variable)]
+            pub mark: Words,
+
+            /// The words are sealed: no write but the port's comes. The owner of the VP's record
+            /// carries it, a claim or the token of a VP that's parked shut, and the slot's word
+            /// while no one owns the record.
             #[sharding(variable)]
             pub sealed: bool,
         }
@@ -107,12 +116,13 @@ tokenized_state_machine! {
                 init time = 0;
                 init now = none();
                 init history = Map::empty().insert(0, none());
+                init mark = none();
                 init sealed = true;
             }
         }
 
         // The VP port's write sets the bits of `bits` in word `i`, the place of event `e`, which
-        // joins the events.
+        // joins the events, and the mark's.
         transition! {
             set(i: nat, bits: u64, e: Event) {
                 require e.vector < 256 && place(e.vector) == (i as int, bits);
@@ -120,6 +130,7 @@ tokenized_state_machine! {
                 add word += [i => w | bits];
                 update time = pre.time + 1;
                 update now = with_set(pre.now, i as int, bits, e);
+                update mark = with_set(pre.mark, i as int, bits, e);
                 add history (union)= [pre.time + 1 => with_set(pre.now, i as int, bits, e)];
             }
         }
@@ -151,13 +162,15 @@ tokenized_state_machine! {
             }
         }
 
-        // The owner of the VP's record seals the words, or unseals them for its writes.
+        // The VP port, which owns the VP's record, marks the words as they are now, and seals them.
         transition! {
-            seal() {
+            look() {
+                update mark = pre.now;
                 update sealed = true;
             }
         }
 
+        // The owner of the VP's record unseals the words, for its writes.
         transition! {
             unseal() {
                 update sealed = false;
@@ -224,6 +237,12 @@ tokenized_state_machine! {
             forall|t: nat| #[trigger] self.history.contains_key(t) ==> standing(self.history[t])
         }
 
+        /// Sealed words are as the port's mark says.
+        #[invariant]
+        pub fn marked(&self) -> bool {
+            self.sealed ==> self.mark == self.now
+        }
+
         #[inductive(initialize)]
         fn initialize_inductive(post: Self) {
             broadcast use vstd::set_lib::range_set_properties;
@@ -259,8 +278,8 @@ tokenized_state_machine! {
             lemma_recorded(pre.history, post.history, pre.time);
         }
 
-        #[inductive(seal)]
-        fn seal_inductive(pre: Self, post: Self) {
+        #[inductive(look)]
+        fn look_inductive(pre: Self, post: Self) {
         }
 
         #[inductive(unseal)]

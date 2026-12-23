@@ -275,6 +275,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         &&& e.mark@.instance_id() == e.slot.apic_id()
         &&& e.seal@ matches Some(t) ==> t.instance_id() == e.slot.apic_id()
         &&& e.shut ==> e.seal@ is Some
+        &&& e.words@.instance_id() == e.slot.events_id()
         &&& e.apic && phase == directory::Phase::Finalized && (e.claim is Some || (e.shut
             && !e.stale)) ==> {
             &&& e.mark@.value().events == vp.events

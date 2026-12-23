@@ -76,6 +76,7 @@ use crate::apic::state::spec::{reported, set as side_set};
 #[cfg(verus_only)]
 use crate::apic::{from_child, view_of};
 use crate::directory::count::CountProtocol;
+use crate::directory::events::protocol::EventProtocol;
 #[cfg(verus_only)]
 use crate::directory::slot::MAX_CPUS;
 use crate::directory::slot::{Claim, Observed, ShutRecord, Slot};
@@ -146,7 +147,9 @@ pub const VP_FRAMES: u64 = 4;
 /// every write of the side but a delivery needs unsealed, while the lock holder holds a finalized
 /// VP, or the VP is parked shut; in setup, the claim keeps it, and while the VP is parked, its slot
 /// does. Each hold of the side by the port seals it, and a sealed side's history isn't dirty
-/// (`apic::history::LocalHistory::sealed_clean`), so it keeps the mark.
+/// (`apic::history::LocalHistory::sealed_clean`), so it keeps the mark. Every VP's entry also keeps
+/// the mark of its slot's event words (`words`, `EventProtocol::mark`), which its slot gave
+/// CreateVp and gets back from DeleteVp too, and which the port's assertions take.
 struct Entry<B: 'static, M: Records<Record<B>> + 'static> {
     slot: &'static Slot<Record<B>, M>,
     frames: [u64; 4],
@@ -161,6 +164,7 @@ struct Entry<B: 'static, M: Records<Record<B>> + 'static> {
     cr8: u64,
     mark: Tracked<LocalHistory::mark>,
     seal: Tracked<Option<LocalHistory::sealed>>,
+    words: Tracked<EventProtocol::mark>,
 }
 
 /// A partition slot's synthetic MSRs, which the directory mirrors for DispatchVp: the hypercall
@@ -1910,7 +1914,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         ptr_mut_write(M::exec_page::<Record<B>>(record_at), Tracked(&mut perm), record);
         let slot = self.directory.slot(p as u64, i as u64);
         match slot.create(record_at, Tracked(perm)) {
-            Ok((claim, mark)) => {
+            Ok((claim, mark, words)) => {
                 let k = key(p, i);
                 proof {
                     proofs::lemma_key_range(p as nat, i as nat, before.phases@.len());
@@ -1932,6 +1936,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                             cr8: 0,
                             mark,
                             seal: Tracked(None),
+                            words,
                         },
                     ),
                 );
@@ -2031,6 +2036,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             cr8: c8,
             mark: mk,
             seal: sl,
+            words: wm,
         } = e;
         let mut claim = match cl {
             Some(c) => c,
@@ -2059,6 +2065,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                                     cr8: c8,
                                     mark: mk,
                                     seal: sl,
+                                    words: wm,
                                 },
                             ),
                         );
@@ -2088,7 +2095,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             let _ = crate::apic::store(lock, history, None, Tracked(&mut seal));
             claim.put_seal(Tracked(seal));
         }
-        let _ = s.discard(claim, mk);
+        let _ = s.discard(claim, mk, wm);
         proof {
             let q = p as nat;
             assert(before.owns_frame(q, owned[0], i as nat));
@@ -2150,6 +2157,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 cr8: mut c8,
                 mark: mark_token,
                 seal: mut seal_token,
+                words: wm,
             } = e;
             let Tracked(opt) = tok;
             let tracked t = opt.tracked_unwrap();
@@ -2209,6 +2217,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                         cr8: c8,
                         mark: Tracked(mk),
                         seal: seal_token,
+                        words: wm,
                     },
                 ),
             );
@@ -3153,10 +3162,8 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 reveal(side_view);
                 reveal(side_wf);
             }
-        } else if vector == 2 {
-            e.slot.assert_nmi();
         } else {
-            e.slot.assert_interrupt(vector as u8);
+            e.slot.assert(vector as u8, Tracked(e.words.borrow_mut()));
         }
         let ghost vp2 = hv_spec::env::received(vp, target, ev, Receipt::Pend);
         self.vps = Ghost(self.vps@.insert(p as nat, self.vps_of(p as nat).insert(i as nat, vp2)));
