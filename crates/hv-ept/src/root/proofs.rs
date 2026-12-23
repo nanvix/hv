@@ -1080,6 +1080,47 @@ pub proof fn lemma_retype_page<F: Nested, M: TableMem>(
     }
 }
 
+/// The page at `gpa` that an entry at `level` maps, which starts at a multiple of its size, holds
+/// `x` exactly when it holds `x`'s frame.
+proof fn lemma_page_holds(x: u64, gpa: u64, level: nat)
+    requires
+        1 <= level <= 3,
+        x < GPA_END,
+        gpa < GPA_END,
+        gpa as nat % page_size(level) == 0,
+    ensures
+        same_page(x, gpa, level, 4) <==> gpa <= page(x) < gpa + page_size(level),
+{
+    let f = page(x);
+    lemma_page_of(x, gpa, level);
+    if level == 1 {
+        assert((x / 0x1000 == gpa / 0x1000) == (gpa <= f < gpa + 0x1000)) by (bit_vector)
+            requires
+                gpa % 0x1000 == 0,
+                f == x - x % 0x1000,
+                x < 0x1_0000_0000_0000,
+                gpa < 0x1_0000_0000_0000,
+        ;
+    } else if level == 2 {
+        assert((x / 0x20_0000 == gpa / 0x20_0000) == (gpa <= f < gpa + 0x20_0000)) by (bit_vector)
+            requires
+                gpa % 0x20_0000 == 0,
+                f == x - x % 0x1000,
+                x < 0x1_0000_0000_0000,
+                gpa < 0x1_0000_0000_0000,
+        ;
+    } else {
+        assert((x / 0x4000_0000 == gpa / 0x4000_0000) == (gpa <= f < gpa + 0x4000_0000))
+            by (bit_vector)
+            requires
+                gpa % 0x4000_0000 == 0,
+                f == x - x % 0x1000,
+                x < 0x1_0000_0000_0000,
+                gpa < 0x1_0000_0000_0000,
+        ;
+    }
+}
+
 /// `lemma_retype_page` at address `x`: its page, whether the protect changed it or not, is what
 /// the frames say after the retype.
 proof fn lemma_retype_page_at<F: Nested, M: TableMem>(
@@ -1126,15 +1167,7 @@ proof fn lemma_retype_page_at<F: Nested, M: TableMem>(
     assert(page(gpa) == gpa);
     assert(!pre.aliases().contains_key(gpa));
     assert(reaches::<F>(t@(x), pre.types(), pre.hidden(), pre.aliases(), x));
-    lemma_page_of(x, gpa, level);
-    if level == 1 {
-        assert((x as nat / 0x1000 == gpa as nat / 0x1000) == (gpa <= x < gpa + 0x1000));
-    } else if level == 2 {
-        assert((x as nat / 0x20_0000 == gpa as nat / 0x20_0000) == (gpa <= x < gpa + 0x20_0000));
-    } else {
-        assert((x as nat / 0x4000_0000 == gpa as nat / 0x4000_0000) == (gpa <= x < gpa
-            + 0x4000_0000));
-    }
+    lemma_page_holds(x, gpa, level);
     if same_page(x, gpa, level, 4) {
         t.lemma_same_leaf(gpa, x);
     }
