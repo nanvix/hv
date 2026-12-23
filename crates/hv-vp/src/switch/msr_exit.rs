@@ -12,13 +12,15 @@
 //! - `lemma_refused`: the accesses that hv refuses with #GP(0) (`refuses`), as `msr_refused`: a
 //!   WRMSR to IA32_DEBUGCTL that `debugctl_ok` rejects, IA32_SPEC_CTRL, a WRMSR to IA32_XSS of a
 //!   value other than 0, which hv's glue refuses (`exits::write_xss`), and the accesses to the
-//!   MTRRs, IA32_MTRRCAP and SYSCFG that `access` refuses.
+//!   MTRRs, IA32_MTRRCAP and SYSCFG that `access` refuses;
+//! - `lemma_mtrr_read`: an RDMSR of an MTRR, IA32_MTRRCAP or SYSCFG that `access` answers loads
+//!   EDX:EAX with the MTRR's value in the record, `MTRR_CAP` or 0 (`mtrr_read`) and completes, as
+//!   `msr_read`.
 //!
 //! Each holds under `serves`'s premises, about a child's VP whose record hv-spec's state holds.
-//! `switch::xsave_exit` proves IA32_XSS's other accesses, which hv's glue answers, on these. The
-//! reads of the MTRRs, IA32_MTRRCAP and SYSCFG, which write EDX:EAX, are still to come, as is
-//! IA32_PRED_CMD, which the glue answers. The lemmas take the record that hv's handler leaves, and
-//! `child::msr_exit`'s ensures don't state it yet.
+//! `switch::xsave_exit` proves IA32_XSS's other accesses, which hv's glue answers, on these.
+//! IA32_PRED_CMD, which the glue answers, is still to come. The lemmas take the records that hv's
+//! handler goes through, and `child::msr_exit`'s ensures don't state them yet.
 
 use vstd::prelude::*;
 
@@ -26,6 +28,7 @@ use hv_abi_verus::register::register_name as name;
 use hv_partition::root::mtrr::MTRRCAP;
 use hv_spec::abi::apic::{apic_names, vlapic_names};
 use hv_spec::abi::decode::vp::known_register;
+use hv_spec::abi::reg_value;
 use hv_spec::exit::ExitInfo as Report;
 use hv_spec::exit::handled::msr::msr_effect;
 use hv_spec::exit::handled::msr::proofs::lemma_view_mtrr_valid;
@@ -38,17 +41,19 @@ use hv_virt::guest::Reg;
 use crate::apic::history::LocalView;
 use crate::apic::regs::spec::side_regs;
 use crate::child::Handled;
-use crate::child::mtrr::SYSCFG;
 use crate::child::mtrr::spec::{access, answered, slot, tlfs_name};
-use crate::child::spec::gp;
+use crate::child::mtrr::{MTRR_CAP, SYSCFG};
+use crate::child::spec::{gp, msr_answered};
 use crate::exits::{IA32_DEBUGCTL, debugctl_ok};
 use crate::record::Record;
-use crate::root::spec::{completed, edx_eax};
+use crate::root::spec::{completed, edx_eax, with_edx_eax};
 use crate::switch::exited::cut_held;
 use crate::switch::handled::{lemma_completed, lemma_cut_held_b, lemma_raised, lemma_redo};
 use crate::switch::stage_b::access::lemma_wrmsr_b;
 use crate::switch::stage_b::hlt::{lemma_completed_from, lemma_past_written};
 use crate::switch::stage_b::lemma_view_b_regs;
+use crate::switch::synthetic::lemma_msr_read;
+use crate::switch::view::lemma_held;
 use crate::switch::{IA32_SPEC_CTRL, IA32_XSS};
 use crate::vps::policy::spec::{lemma_mtrr_allowed, limits_ok};
 use crate::vps::regs::Loc;
@@ -391,6 +396,79 @@ pub proof fn lemma_mtrr_written<B: ControlBlock>(
     lemma_view_mtrr_valid(s, v, n, value as int);
     reveal(msr_effect);
     reveal(msr_written);
+}
+
+/// What hv answers in EDX:EAX to an RDMSR of `msr`, one that it answers itself
+/// (`child::mtrr::spec::answered`), from record `rec`: `MTRR_CAP` for IA32_MTRRCAP, 0 for SYSCFG,
+/// and an MTRR's value in the record.
+pub open spec fn mtrr_read<B: ControlBlock>(rec: Record<B>, msr: u32) -> u64 {
+    if msr == MTRRCAP {
+        MTRR_CAP
+    } else if msr == SYSCFG {
+        0
+    } else {
+        rec.mtrrs@[slot(msr)->Some_0 as int]
+    }
+}
+
+/// hv's answer to an RDMSR of IA32_MTRRCAP, SYSCFG, or an MTRR that it keeps, `msr`, of `len`
+/// bytes, which it doesn't refuse (`child::mtrr::access`'s `Handled::Done`, on CPUs that have
+/// SYSCFG if `syscfg`), from record `before` to `after`, with `mtrr_read` in EDX:EAX and the
+/// instruction completed, through record `mid` (`child::spec::msr_answered`): hv-spec's
+/// `mtrr_effect`, which reads `MTRR_CAP`, 0, or the MTRR's register, of the registers that `before`
+/// holds, and of its stage B model with any APIC side `l` and the PIC's vector `pic`. `mtrr_read`
+/// is the value that `access` answers, so the guest that `access` gives is the one that
+/// `msr_answered` ends in.
+pub proof fn lemma_mtrr_read<B: ControlBlock>(
+    s: State,
+    v: VpRef,
+    before: Record<B>,
+    mid: Record<B>,
+    after: Record<B>,
+    msr: u32,
+    len: u8,
+    syscfg: bool,
+    m: Report,
+    l: LocalView,
+    pic: Option<u8>,
+)
+    requires
+        serves(s, v, before, m, len),
+        syscfg == (s.platform.backend == Backend::Svm),
+        answered(msr),
+        access(before.block.guest(), before.mtrrs@, before.limits, msr, false, len, syscfg).2
+            == Handled::Done,
+        mid == (Record { block: mid.block, ..before }),
+        after == (Record { block: after.block, ..before }),
+        msr_answered(before.block, mid.block, after.block, mtrr_read(before, msr), len),
+    ensures
+        held(after, after.limits.features) == effect(
+            s,
+            v,
+            msr,
+            false,
+            m,
+            held(before, before.limits.features),
+        ),
+        after.view_b(l, pic).regs == effect(s, v, msr, false, m, before.view_b(l, pic).regs),
+        access(before.block.guest(), before.mtrrs@, before.limits, msr, false, len, syscfg).0
+            == completed(with_edx_eax(before.block.guest(), mtrr_read(before, msr)), len),
+{
+    reveal(answered);
+    reveal(access);
+    lemma_slot(msr);
+    let regs = held(before, before.limits.features);
+    let w = before.view_b(l, pic);
+    lemma_msr_read(before, mid, after, mtrr_read(before, msr), len, m, l, pic);
+    if let Some(k) = slot(msr) {
+        let n = tlfs_name(k as int);
+        assert(0x8_000e <= n <= 0x8_007a);
+        assert(known_register(n));
+        lemma_held(before, w.events, n);
+        assert(before.view(w.events).regs == regs);
+        assert(reg_value(w.regs, n) == reg_value(regs, n));
+    }
+    reveal(msr_effect);
 }
 
 } // verus!

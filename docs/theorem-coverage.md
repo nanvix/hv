@@ -1249,8 +1249,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     XCR0 every component that the VP's CPUID enables; an RDMSR of IA32_XSS is `msr_read` of the record's value
     (`lemma_xss_read`), and a WRMSR of 0 sets it, as `msr_written` (`lemma_xss_written`). hv's glue takes a child's
     IBPB where the children's CPUID announces it (`exits::ibpb_announced`, hv-spec's `has_ibpb`) and the CPU that
-    serves the exit has it. The reads of the MTRRs, IA32_MTRRCAP and SYSCFG, IA32_PRED_CMD, and the proofs of the
-    other exits' handlers are still to come (#2232).
+    serves the exit has it. An RDMSR of an MTRR, IA32_MTRRCAP or SYSCFG that hv answers is `msr_read` of the
+    MTRR's value in the record, of `MTRR_CAP`, or of 0 (`lemma_mtrr_read`), given the records that the handler
+    goes through. IA32_PRED_CMD and the proofs of the other exits' handlers are still to come (#2232).
   - The exits that hv serves itself and that hv-spec gives steps of their own take those steps: CPUID
     (`exit::cpuid_return`), an access to the hypercall page's MSRs (`exit::page_access`) or to the VP index's and
     reference time's (`exit::time::time_access`), a fast call that hv refuses (`exit::flush::fast_call`), and a
