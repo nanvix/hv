@@ -102,7 +102,9 @@ use crate::exits::{self, Cr0Write, IA32_DEBUGCTL, OWNED_CR0, OWNED_CR4};
 use crate::inputs::Inputs;
 use crate::record::Record;
 #[cfg(verus_keep_ghost)]
-use crate::record::spec::{checkable, ready, settled};
+use crate::record::proofs::lemma_child_guest;
+#[cfg(verus_keep_ghost)]
+use crate::record::spec::{checkable, child_guest, ready, settled};
 #[cfg(verus_keep_ghost)]
 use crate::root::spec::{completed, edx_eax as edx_eax_of, with_edx_eax};
 use crate::root::{complete, edx_eax};
@@ -1244,12 +1246,15 @@ proof fn lemma_answered_pic<B: ControlBlock>(
 /// (`Exited::served`), which is hv-spec's `exit::handled` (`switch::served`), and answered an exit
 /// that hv answers as its handler does, with the call registers `served` (`Exited::answered`),
 /// which is the exit's own step (`switch::answered`), where the backend reported the exit as
-/// `Exited::report`. Like `exited`, it only requires, and it does nothing.
+/// `Exited::report`. The VP ran to the exit with the guest that hv keeps a ready block's
+/// (`record::spec::child_guest`), which `switch::answered` and `switch::msr_exit` read. Like
+/// `exited`, it only requires, and it does nothing.
 pub proof fn handled_itself<B: ControlBlock>(exited: Exited<B>, served: Option<CallRegs>)
     requires
         exited.served(),
         reports(exited.info, exited.report()),
         answers(exited.info.exit) ==> exited.answered(served),
+        child_guest(exited.ran),
 {
 }
 
@@ -4067,6 +4072,7 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
         served matches Some(c) ==> fast::of_vmcall(c, old(rec).block.guest()),
         bus.of_side(old(last)@),
         handles(old(rec).block.guest(), old(rec).apic, disposition, info.exit),
+        ready(old(rec).block, old(cpu).caps()),
     ensures
         *final(wake) != None ==> r.0 == Some((Stop::Interrupted, true)),
         *final(wake) matches Some(w) ==> bits(w).contains(true),
@@ -4090,7 +4096,7 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
             (Stop::Interrupted, true),
         ) || r.0 == Some((Stop::Shutdown, false)),
 {
-    let ghost ran = *rec;
+    let ghost (ran, caps) = (*rec, cpu.caps());
     // A stage B VP's access to its xAPIC page, which hv serves if the vLAPIC claims the page.
     let page = if let (
         Disposition::ToRoot,
@@ -4141,6 +4147,7 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
             if answers(info.exit) {
                 lemma_answered_pic(ran, handled, *rec, info, held, served);
             }
+            lemma_child_guest(ran, caps);
             handled_itself(Exited { ran, rec: *rec, info, held }, served);
         }
         if serves_itself(ran.apic, disposition, info.exit) && r == Some((Stop::Shutdown, false)) {
@@ -4405,15 +4412,16 @@ fn covers<B: ControlBlock, H: Host<B>>(host: &H, apic: bool, exit: Exit) -> (r: 
 /// starts, which the run injects once the vLAPIC accepts the PIC's interrupts and the VP can take
 /// it, and which an exit's handling that displaces it gives back. It enters the VP at most
 /// `HANDLED_LIMIT` times, each time after the block passes the entry checks (T8) and only outside
-/// 32-bit PAE paging mode, whose page-directory pointers v0 doesn't load. It keeps a checkable
-/// record checkable (T7, `record::spec::checkable`), so it plans no injection in a block that it
-/// leaves without entering it. A completed ICR that reaches a sleeping receiver ends the run
-/// interrupted, with its exact receipt bitmap; active-only delivery lets it continue. A stage B
-/// VP's APIC side, and the bus on which its ICR sends, are `bus`'s, the dispatch's, which hands
-/// the run only its held slot's side and its sends, never the `ApicBus` itself (`HeldBus`). The run
-/// leaves in `last` the last entry of the side's history that its holds of the side found or
-/// wrote, which its dispatch's read of the TPR's class then comes at or after (`Host::shown`), or
-/// `last` as it was if it holds the side in none.
+/// 32-bit PAE paging mode, whose page-directory pointers v0 doesn't load. It runs a checkable
+/// record, as DispatchVp's are, and keeps it checkable (T7, `record::spec::checkable`), so it
+/// plans no injection in a block that it leaves without entering it, and each exit's record has
+/// the guest that hv keeps a ready block's (`record::spec::child_guest`). A completed ICR that
+/// reaches a sleeping receiver ends the run interrupted, with its exact receipt bitmap;
+/// active-only delivery lets it continue. A stage B VP's APIC side, and the bus on which its ICR
+/// sends, are `bus`'s, the dispatch's, which hands the run only its held slot's side and its sends,
+/// never the `ApicBus` itself (`HeldBus`). The run leaves in `last` the last entry of the side's
+/// history that its holds of the side found or wrote, which its dispatch's read of the TPR's class
+/// then comes at or after (`Host::shown`), or `last` as it was if it holds the side in none.
 #[verifier::spinoff_prover]
 pub fn run<P: Processor, H: Host<P::Block>>(
     cpu: &mut P,
@@ -4431,6 +4439,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         old(cpu).caps().allows(old(rec).block.guest().intercepts),
         pic matches Some(v) ==> 16 <= v,
         bus.of_side(old(last)@),
+        checkable(*old(rec), old(cpu).caps()),
     ensures
         r.4 is Some ==> r.0 is Interrupted && r.1 > 0 && r.2,
         r.4 matches Some(w) ==> bits(w).contains(true),
@@ -4442,7 +4451,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         final(rec).block.placement().cpu == old(rec).block.placement().cpu,
         final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
         final(rec).keeps_areas(*old(rec)),
-        checkable(*old(rec), old(cpu).caps()) ==> checkable(*final(rec), old(cpu).caps()),
+        checkable(*final(rec), old(cpu).caps()),
         final(rec).limits == old(rec).limits,
         xcr0_ok(old(rec).xcr0, old(rec).limits.features) ==> xcr0_ok(
             final(rec).xcr0,
@@ -4478,7 +4487,8 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             intercepts == old(rec).block.guest().intercepts,
             caps == old(cpu).caps(),
             ok == ready(old(rec).block, caps),
-            ok ==> ready(rec.block, caps),
+            ok,
+            ready(rec.block, caps),
             rec.limits == old(rec).limits,
             xcr0_ok(old(rec).xcr0, old(rec).limits.features) ==> xcr0_ok(
                 rec.xcr0,

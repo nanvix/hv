@@ -14,17 +14,18 @@ use hv_spec::abi::decode::vp::known_register;
 use hv_spec::abi::reg_value;
 use hv_spec::state::Event;
 use hv_virt::block::ControlBlock;
+use hv_virt::caps::Caps;
 use hv_virt::guest::{CHILD_CR0, Reg, Segment};
 use hv_virt::processor::Processor;
 
 use super::Record;
 use super::spec::{
-    checkable, deliverable, determined, enterable, msrs_ok, ready, reg_of, run_of, segment_value,
-    state_of, table_value,
+    checkable, child_guest, deliverable, determined, enterable, msrs_ok, ready, reg_of, run_of,
+    segment_value, state_of, table_value,
 };
 use crate::child::{both_pending, spec_delivery_ok};
 use crate::dispatch::{CR0_PG, CR4_PAE, EFER_LMA, spec_pae_paging};
-use crate::exits::{MsrRules, msr_values_ok};
+use crate::exits::{MsrRules, OWNED_CR0, msr_values_ok};
 use crate::switch::alike::{lemma_plan_inputs, redo_wf};
 use crate::vps::regs::Loc;
 use crate::vps::regs::spec::{
@@ -368,6 +369,18 @@ pub proof fn lemma_refused<P: Processor>(
         cpu.entry_caps(),
         g.state(),
     ) && !g.state().pae() && deliverable(v.regs) && msrs_ok(v.regs, rules)));
+}
+
+/// A ready record keeps its guest as `child_guest` says: `determined` holds IA32_DEBUGCTL at 0 and
+/// hv's CR0 bits at `OWNED_CR0`, which leaves PE to the child.
+pub proof fn lemma_child_guest<B: ControlBlock>(rec: Record<B>, caps: Caps)
+    requires
+        ready(rec.block, caps),
+    ensures
+        child_guest(rec),
+{
+    reveal(ready);
+    assert(OWNED_CR0 & 1 == 0) by (compute_only);
 }
 
 } // verus!

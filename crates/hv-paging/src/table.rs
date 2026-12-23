@@ -1234,6 +1234,9 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
     /// until that write, every memory that it goes through translates each address as before.
     /// If a page or a table is already there, it fails with `Occupied`, and if it can't allocate
     /// the tables, with `OutOfMemory`; like `map`, it then changes nothing.
+    // Its own prover: in the module's shared one, the body check ran past the crate's rlimit under one
+    // random seed (smt.random_seed=12). By itself, it takes 17% to 27% of it, whatever the seed.
+    #[verifier::spinoff_prover]
     pub fn map_table<A: FrameAlloc>(
         &mut self,
         alloc: &mut A,
