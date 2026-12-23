@@ -120,8 +120,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   proved hv's, the RMRRs reserved, and the root's frames RAM in the map (#1143), and hv's boot glue builds its frame
   table with it (#1235), frame-ownership. The root EPT's runs taken from the frame table at boot (#607), and the
   root's EPT wrapped as the partition table's `RootEpt` port (`RootSpace`), which the hookup (#749) hands to
-  `Partitions::new`, over a frame table whose physical-address limit boot caps at the root EPT's width (#680),
-  root-vmx. A QEMU scenario aims QEMU's edu device's DMA at a page that the root deposited into hv's pool, and
+  `Partitions::new`, over a frame table whose physical-address limit boot caps at the width of the root's
+  EPT (#680), or under SVM of its NPT (#2953), root-vmx.
+  A QEMU scenario aims QEMU's edu device's DMA at a page that the root deposited into hv's pool, and
   checks that VT-d blocks the read and the write, that hv logs both faults, and that the page takes DMA again once
   the root withdraws it (`root-dma-isolation`, #863), root-linux-boot. hv-iommu takes the DMAR in verified code: it
   copies the units, their registers, and the RMRRs out of the DMAR that hv-acpi's parser accepted, checks the units,
@@ -138,7 +139,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   trusted wiring: VT-d's, on main since #678 (hypercall-core), and AMD-Vi's, since A8d (#2037). The boot inputs come from trusted wiring (hv-early,
   vtd-iommu), which now only reads the raw fields: the memory map's descriptors in BootInfo, the DMAR's bytes, which
   hv-acpi parses and hv-iommu takes (#1448), the IVRS's on AMD's platforms, which hv-acpi parses and hv-iommu takes
-  too (`ivrs::take`), and CPUID 80000008H:EAX, capped at the root EPT's width by the glue (#680), plus the glue's call.
+  too (`ivrs::take`), and CPUID 80000008H:EAX, capped at the width of the root's EPT (#680) or NPT
+  (#2953) by the glue, plus the glue's call.
   hv checks the chipset's lock bits at boot, which keep the root from changing how memory decodes, and refuses a
   host bridge that its table doesn't list (T3).
 
@@ -975,13 +977,15 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     whatever the stage, and hv-partition's SetVpCpuid refuses it in a stage A child. The root payloads' `stage_b`
     case checks that hv takes it, where hv runs stage B partitions.
   - In a stage B partition, the model's SetVpState drops a VP's latched INIT and SIPI when it writes the VP's internal
-    activity state, even to its current activity, or its `APIC` state, and keeps them through every other write,
-    `ApicBase`'s included (`abi::latched::write`, `lemma_set_state_latches`, #2042). The register calls read and write
-    them as hv-abi's `LATCHED_INIT_SIPI` (#2806): once a VMM saved it, and wrote it back after the VP's other state, the
-    VP's next dispatch starts it as before (`abi::latched::proofs::lemma_restored`). hv-partition refines the
+    activity state, even to its current activity, or its `APIC` state, replaces them when it writes their own register,
+    hv-abi's `LATCHED_INIT_SIPI` (#2806), and keeps them through every other write, `ApicBase`'s included
+    (`abi::latched::write`, `lemma_set_state_latches`, #2042). Once a VMM saved that register, and wrote it back after
+    the VP's other state, in the call that writes the activity or in a later one, the VP's next dispatch starts it as
+    before (`abi::latched::proofs::lemma_restored`). hv-partition refines the
     call in stage A, where nothing latches, and a stage B VP's SetVpRegisters, XSAVE state, and `APIC` state (#2159).
-    hv's VP port drops the latches that a VP's APIC side keeps, once INIT and SIPI latch there (#2046), in those same
-    writes: the internal activity state's (`Vps::set_apic`) and the `APIC` state's (`Vps::set_apic_state`).
+    hv's VP port changes the latches that a VP's APIC side keeps, once INIT and SIPI latch there (#2046), in those same
+    writes: the internal activity state's and their own register's (`Vps::set_apic`), and the `APIC` state's
+    (`Vps::set_apic_state`).
     They update the claimed record's side in setup (#2049) or the held VP's side under its lock (#2048, #2159).
   - hv-partition's table keeps each child's stage, which CreatePartition takes from its stage B flag where the
     platform runs stage B partitions, a setting that the table takes at boot, and refuses with INVALID_PARAMETER
@@ -1029,8 +1033,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     scoped T7 statement on 2026-12-22 (#2100).
   - DispatchVp's chain, world-switch: a child resumes after a spurious EPT violation (#929); under SVM, a nested fault
     with a reserved bit that no entry of the child's tables sets goes to the VMM even where the child's space allows
-    the access, since the processor refuses the address (#2925), a step that hv-spec's `Exit::Mmio`, and so
-    `lemma_route`, doesn't cover yet (#2901); a dispatch takes the
+    the access, since the processor refuses the address (#2925), as hv-spec's `Exit::Mmio` has it (`refused`, #2901);
+    a dispatch takes the
     register page's fields only for a run, and puts back what they replaced when it refuses (`inputs::take`,
     `restore`, #943); a GPA intercept is told from an unmapped GPA (#959), from one walk of the child's tables since
     #2325 (hv-ept's `child::fault_in`, whose answer the glue takes, and which Verus checks for termination alone); a VP

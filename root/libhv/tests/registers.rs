@@ -351,8 +351,12 @@ fn restores_a_stage_b_vps_latched_init_and_sipi_after_its_activity() {
     }
     vp.get_registers(&names, &mut values).unwrap();
     assert_eq!(values, [1, both]);
-    // The activity clears the latches, even if it's the same.
+    // The activity clears the latches, even if it's the same, and so does the APIC state.
     vp.set_registers(&[latched, activity], &[both, 1]).unwrap();
+    vp.get_registers(&names, &mut values).unwrap();
+    assert_eq!(values, [1, 0]);
+    vp.set_registers(&[latched], &[both]).unwrap();
+    vp.set_apic_state(&vp.apic_state().unwrap()).unwrap();
     vp.get_registers(&names, &mut values).unwrap();
     assert_eq!(values, [1, 0]);
     // Neither a stage A VP nor an hv that doesn't report the register has it.

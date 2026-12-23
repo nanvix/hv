@@ -199,12 +199,13 @@ impl MiscDevice for HvFile {
 
 impl HvFile {
     /// hv's features that hvdrv serves too. Stage B's timer needs the TSC's frequency, which hv's
-    /// discovery leaves report, in kHz at least.
+    /// discovery leaves report, in kHz at least, and only a stage B VP has the register of the
+    /// latched INIT and SIPI.
     fn features(&self) -> Features {
         let hv = &self.device.hv;
         let mut served = SERVED.0;
         if hv.tsc_frequency < 1000 {
-            served &= !Features::APIC.0;
+            served &= !(Features::APIC.0 | Features::LATCHED_INIT_SIPI.0);
         }
         Features(hv.features.0 & served)
     }
