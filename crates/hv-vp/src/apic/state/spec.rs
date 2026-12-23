@@ -79,6 +79,11 @@ pub open spec fn set(l: LocalView, s: Seq<u32>) -> Option<LocalView> {
                 } else {
                     l.count
                 },
+                held: if mode is XApic || mode is X2Apic {
+                    0
+                } else {
+                    l.held
+                },
                 events: state_events(l.events, apic, nmi_of(s)),
                 ..l
             },

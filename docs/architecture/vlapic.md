@@ -473,6 +473,8 @@ decides before the switch and rewrites the register page from the VP's record.
   clock of the timer's own, which follows the root's TSC at a fixed rate. So the end of a count is a value of that
   clock: a new TSC offset doesn't move it, and nothing drifts. No VP has the clock yet ([open points](#open-points)).
   Without it, the three registers read 0 and ignore writes.
+- **The end of a count.** The holds that expire a passed deadline expire an ended count too. The vLAPIC takes the timer's
+  vector, once for all the ends since the last interrupt, and a periodic count goes on to its next end.
 - **No timer of hv's own.** hv never touches the root's LAPIC timer, which the root's kernel keeps in whatever mode
   the processor offers. This is KVM's path where it has no preemption timer.
 - **Later, the VMX preemption timer.** Where the CPU has it, hv may arm it at the deadline to spare those returns.
@@ -763,10 +765,11 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
   ACPI view ([#2068](https://github.com/nanvix/hv/issues/2068)), and `hvdrv`'s driver
   ([#2613](https://github.com/nanvix/hv/issues/2613)), are on `main`.
 - The one-shot and periodic timer modes ([#2803](https://github.com/nanvix/hv/issues/2803)): their model is on `main`,
-  and so is a VP's count for them, which the guest's accesses reach. The timer's expiry still has to reach it, and a
-  partition needs a timer frequency, which the VMM sets before it creates the first VP, for the count's clock. The owner
-  approved the model and the ABI's text on 2026-12-23 (`vlapic-hv`). With them, the VMM's answer to the APIC timer's
-  frequency (`HV_X64_MSR_APIC_FREQUENCY`) becomes that frequency; until then the vLAPIC doesn't use it.
+  and so is a VP's count for them, which the guest's accesses and the timer's expiry reach. The run page's deadline
+  still has to report its end, and a partition needs a timer frequency, which the VMM sets before it creates the first
+  VP, for the count's clock. The owner approved the model and the ABI's text on 2026-12-23 (`vlapic-hv`). With them, the
+  VMM's answer to the APIC timer's frequency (`HV_X64_MSR_APIC_FREQUENCY`) becomes that frequency; until then the vLAPIC
+  doesn't use it.
 
 Related: [exits and interrupts](exits-and-interrupts.md), [OpenVMM on hv](openvmm.md), [hv-ctl](hv-ctl.md),
 [verification](verification.md), [virtualization interface](virtualization-interface.md),

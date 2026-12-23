@@ -2962,9 +2962,10 @@ fn plan_a<B: ControlBlock, H: Host<B>>(
 }
 
 /// The time at which a hold of a stage B VP's lock looks at the VP's timer: now, by the root's TSC,
-/// with the partition's TSC offset, which a call may set while the VP runs.
+/// with the partition's TSC offset, which a call may set while the VP runs. A periodic count has no
+/// floor yet, and no VP has the clock for one (#2803).
 pub(crate) fn timer_now<B: ControlBlock, H: Host<B>>(host: &H) -> Now {
-    Now { tsc: host.tsc(), offset: host.tsc_offset() }
+    Now { tsc: host.tsc(), offset: host.tsc_offset(), floor: 0 }
 }
 
 /// Plans the next entry of the stage B VP of record `rec`, with blocking `state`, a debug exception

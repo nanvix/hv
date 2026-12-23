@@ -53,7 +53,7 @@ use crate::switch::spec::apic_msr as spec_apic_msr;
 #[cfg(verus_keep_ghost)]
 use super::timer::spec::clock_view;
 #[cfg(verus_keep_ghost)]
-use spec::{access_view, applies, result_of, side_result, spec_page_index, unclaimed};
+use spec::{access_view, applies, floor_kept, result_of, side_result, spec_page_index, unclaimed};
 
 verus! {
 
@@ -173,7 +173,11 @@ fn follow(
         final(count).wf(regs@),
         now is None ==> final(count)@ == count_power_up(),
         count_writes(pre, regs@, old(count)@, clock_view(now), effect@, final(count)@),
+        floor_kept(final(count)@, effect@, old(count).held(), final(count).held()),
 {
+    proof {
+        reveal(floor_kept);
+    }
     if let Some(now) = now {
         match effect {
             Effect::Timer(r, value) => count.write(regs, r, value, now),
@@ -262,6 +266,12 @@ pub fn serve(
             && *final(count) == *old(count),
         final(count).wf(final(vlapic)@.1),
         now is None ==> final(count)@ == count_power_up(),
+        o matches Outcome::Written(e) ==> floor_kept(
+            final(count)@,
+            e@,
+            old(count).held(),
+            final(count).held(),
+        ),
         o is Unclaimed <==> unclaimed(access, old(vlapic)@.0),
         !(o is Unclaimed) ==> apic_allows(
             old(vlapic)@.1,
@@ -284,12 +294,18 @@ pub fn serve(
                 if Vlapic::base_write_resets(from, operand) {
                     *count = Counter::power_up();
                 }
+                proof {
+                    proofs::lemma_floor_kept(count@, old(count).held(), count.held());
+                }
                 Outcome::Written(Effect::None)
             } else {
                 Outcome::Fault
             }
         } else if msr == IA32_TSC_DEADLINE {
             vlapic.set_tsc_deadline(operand);
+            proof {
+                proofs::lemma_floor_kept(count@, old(count).held(), count.held());
+            }
             Outcome::Written(Effect::None)
         } else {
             match vlapic.wrmsr(msr, operand) {
@@ -308,6 +324,9 @@ pub fn serve(
             }
         },
         Access::Cr8Write => if vlapic.set_cr8(operand) {
+            proof {
+                proofs::lemma_floor_kept(count@, old(count).held(), count.held());
+            }
             Outcome::Written(Effect::None)
         } else {
             Outcome::Fault

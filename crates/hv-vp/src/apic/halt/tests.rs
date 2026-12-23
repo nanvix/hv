@@ -119,7 +119,11 @@ fn at(
         halting,
         w,
         pic,
-        Now { tsc, offset: 0 },
+        Now {
+            tsc,
+            offset: 0,
+            floor: 0,
+        },
     );
     r
 }

@@ -7,7 +7,7 @@
 use vstd::prelude::*;
 
 use hv_hwspec::insn::mov::{Gpr, Mov};
-use hv_hwspec::lapic::access::Apic;
+use hv_hwspec::lapic::access::{Apic, Effect};
 use hv_hwspec::lapic::mode::page_interface;
 use hv_hwspec::lapic::timer::Count;
 use hv_hwspec::msr::apic_mode;
@@ -107,6 +107,19 @@ pub open spec fn side_result(o: Outcome, l: LocalView) -> ApicResult {
     result_of(o, l.base, l.apic, l.deadline, l.count)
 }
 
+/// A write with effect `e`, which leaves the timer's count as `count`, leaves its floor as `after`
+/// of `held` (hv-vlapic's `Counter::held`): a count that runs on keeps the floor, and one that the
+/// write of the initial count starts has none. So a guest gets an interrupt before the floor only
+/// if it starts a new count, which costs it that write. It's opaque, since `serve` only passes it on.
+#[verifier::opaque]
+pub open spec fn floor_kept(count: Count, e: Effect, held: nat, after: nat) -> bool {
+    count.end is Some ==> after == if e matches Effect::Timer(r, _) && r is InitialCount {
+        0
+    } else {
+        held
+    }
+}
+
 /// Access `access` of stage B VP `vp`, with `operand`, on a VP whose physical-address width is
 /// `width`, when the root's TSC is `tsc`, found the VP's APIC side `found` and left it `after`,
 /// both tied, with outcome `o`, as hv-spec's `Exit::Apic` has it: the vLAPIC allows the result
@@ -151,9 +164,10 @@ pub open spec fn applies(
         base: after.base,
         deadline: after.deadline,
         count: after.count,
+        held: after.held,
         events: apic_events(found.events, result, vp),
         ..found
-    }
+    } && floor_kept(after.count, result->effect, found.held, after.held)
     &&& !(o is Written) ==> after == found
 }
 

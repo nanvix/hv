@@ -45,12 +45,15 @@ verus! {
 /// What a stage B VP's APIC side is, as hv-spec's stage B VP takes it: the vLAPIC's registers
 /// (`apic`), IA32_APIC_BASE, IA32_TSC_DEADLINE, the timer's count, and the rate of the clock that
 /// it counts on; the VP's pending events that the APIC side keeps, with their sources, the IRR's
-/// vectors and the NMI's, vector 2; and the VP's activity.
+/// vectors and the NMI's, vector 2; and the VP's activity. `held` is hv's own: the clock value
+/// before which the count raises no interrupt (hv-vlapic's `Counter::held`), of which hv-spec's VP
+/// knows nothing, since the model lets an interrupt come late.
 pub struct LocalView {
     pub apic: Apic,
     pub base: u64,
     pub deadline: u64,
     pub count: Count,
+    pub held: nat,
     pub rate: u64,
     pub events: Set<Event>,
     pub activity: Activity,

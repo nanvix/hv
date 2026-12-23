@@ -4,7 +4,7 @@
 use vstd::prelude::{Ghost, Tracked};
 use vstd::rwlock::RwLock;
 
-use super::{armed_deadline, rearms, reported};
+use super::{Now, armed_deadline, rearms, reported};
 use crate::apic::{Local, LocalCell, LocalPred};
 
 /// A slot's lock that holds `local`.
@@ -68,4 +68,59 @@ fn the_hold_reads_the_armed_deadline() {
     assert!(l.vlapic.wrmsr(0x832, 0x4_0060).is_some());
     l.vlapic.set_tsc_deadline(1000);
     assert_eq!(armed_deadline(&lock(Some(l))), Some(1000));
+}
+
+/// A VP's APIC side whose timer, with LVT entry `entry`, counts from 10, two ticks a step, on a
+/// clock that ticks once every two cycles of the root's TSC. So the count ends at a TSC of 40.
+fn counting(entry: u64) -> Local {
+    let mut l = x2apic();
+    l.rate = 1 << 63;
+    assert!(l.vlapic.wrmsr(0x832, entry).is_some());
+    l.start_count();
+    l
+}
+
+/// Whether the timer of `l` expires at root TSC `tsc`, with a floor of 100 cycles, in a partition
+/// whose TSC offset plays no part.
+fn expires(l: &mut Local, tsc: u64) -> bool {
+    let now = Now {
+        tsc,
+        offset: 1 << 40,
+        floor: 100,
+    };
+    l.expire(now, Ghost::assume_new())
+}
+
+#[test]
+fn a_periodic_count_expires_at_its_end_and_then_at_the_floor_at_the_earliest() {
+    let mut l = counting(0x2_0060);
+    assert!(!expires(&mut l, 39));
+    assert_eq!(l.vlapic.pending(), None);
+    assert!(expires(&mut l, 40));
+    assert_eq!(l.vlapic.pending(), Some(0x60));
+    // The ends at 80 and 120 come before the floor, and one interrupt stands for both.
+    assert!(!expires(&mut l, 139));
+    assert!(expires(&mut l, 140));
+    // It came late, but the count kept its pace: this period ends at 160, and the floor at 240.
+    assert!(!expires(&mut l, 239));
+    assert!(expires(&mut l, 240));
+}
+
+#[test]
+fn a_one_shot_count_expires_once() {
+    let mut l = counting(0x60);
+    assert!(!expires(&mut l, 39));
+    assert!(expires(&mut l, 1000));
+    assert_eq!(l.vlapic.pending(), Some(0x60));
+    assert_eq!(l.counts(), [10, 0]);
+    assert!(!expires(&mut l, u64::MAX));
+}
+
+#[test]
+fn a_masked_count_and_one_without_a_clock_never_expire() {
+    let mut l = counting(0x3_0060);
+    assert!(!expires(&mut l, u64::MAX));
+    let mut l = counting(0x2_0060);
+    l.rate = 0;
+    assert!(!expires(&mut l, u64::MAX));
 }

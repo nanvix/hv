@@ -12,6 +12,7 @@
 
 use vstd::prelude::*;
 
+use crate::count::Counter;
 use crate::local::{Pin, PinReceipt, Signal};
 use crate::registers::state::{STATE_DWORDS, same_state};
 use crate::registers::{Effect, Registers};
@@ -46,7 +47,8 @@ use hv_hwspec::lapic::mode::{
 use hv_hwspec::lapic::regs::{rdmsr_faults, wrmsr_faults, x2apic_reg, xapic_reg};
 #[cfg(verus_only)]
 use hv_hwspec::lapic::timer::{
-    deadline_after, deadline_read_allows, deadline_write_allows, due, expire_allows, timer_mode,
+    count_due, count_expire_allows, deadline_after, deadline_read_allows, deadline_write_allows,
+    due, expire_allows, timer_mode,
 };
 #[cfg(verus_only)]
 use hv_hwspec::lapic::{
@@ -522,6 +524,47 @@ impl Vlapic {
         } else {
             false
         }
+    }
+
+    /// The timer's count `count` at clock value `now`, in the one-shot and periodic modes: if an
+    /// interrupt of it is due and its floor has passed, the vLAPIC takes the LVT timer entry's
+    /// vector, the count goes on or stops, and the result is `true` (`Counter::expire`, with the
+    /// floor `floor`). An illegal vector raises the error interrupt.
+    pub fn expire_count(&mut self, count: &mut Counter, now: u64, floor: u64) -> (r: bool)
+        requires
+            old(count).wf(old(self)@.1),
+        ensures
+            final(count).wf(final(self)@.1),
+            final(self)@.0 == old(self)@.0,
+            final(self)@.2 == old(self)@.2,
+            r == (count_due(old(self)@.1, old(count)@, now as nat) && old(count).held() <= now),
+            r ==> final(count).held() == if now + floor <= u64::MAX {
+                now + floor
+            } else {
+                u64::MAX as int
+            },
+            r ==> exists|mid: Apic|
+                #![trigger error_allows(old(self)@.1.ints.errors, mid, final(self)@.1)]
+                count_expire_allows(old(self)@.1, old(count)@, now as nat, mid, final(count)@)
+                    && error_allows(old(self)@.1.ints.errors, mid, final(self)@.1),
+            !r ==> *final(count) == *old(count) && final(self)@ == old(self)@,
+    {
+        let ghost (a, c) = (self.regs@, count@);
+        let r = count.expire(&mut self.regs, now, floor);
+        proof {
+            if r {
+                let mid = choose|mid: Apic|
+                    #![trigger error_allows(a.ints.errors, mid, self.regs@)]
+                    count_expire_allows(a, c, now as nat, mid, count@) && error_allows(
+                        a.ints.errors,
+                        mid,
+                        self.regs@,
+                    );
+                assert(count_expire_allows(a, c, now as nat, mid, count@));
+                assert(error_allows(old(self)@.1.ints.errors, mid, self@.1));
+            }
+        }
+        r
     }
 
     /// RDMSR of `msr`, one of the APIC's MSRs (800H to BFFH): `None` if it raises #GP, as it does

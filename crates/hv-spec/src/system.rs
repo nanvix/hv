@@ -5,6 +5,7 @@
 use vstd::prelude::*;
 
 use hv_hwspec::lapic::access::Apic;
+use hv_hwspec::lapic::timer::Count;
 
 use crate::exit::{Exit, ExitInfo};
 use crate::hypercall::{Hypercall, InterruptRequest, Outcome};
@@ -50,9 +51,9 @@ pub enum Step {
     Exit { cpu: CpuId, exit: Exit, info: ExitInfo },
     /// hv injects a pending event into the VP that `cpu` runs.
     Inject { cpu: CpuId, event: Event },
-    /// hv expires the timer of stage B VP `vp`, which leaves the VP's APIC as `apic` and its
-    /// deadline as `deadline`.
-    Expire { vp: VpRef, apic: Apic, deadline: u64 },
+    /// hv expires the timer of stage B VP `vp`, which leaves the VP's APIC as `apic`, its deadline
+    /// as `deadline`, and its timer's count as `count`.
+    Expire { vp: VpRef, apic: Apic, deadline: u64, count: Count },
     /// hv puts an event that it took back among the pending events of the VP that `cpu` runs, as
     /// the handling of that VP's exit displaces it, before the exit's step. At a stage B HLT, a due
     /// timer's `Expire` comes in between (hv-vp's `halt_exit`).
@@ -91,7 +92,14 @@ pub open spec fn next(pre: State, post: State, step: Step) -> bool {
         },
         Step::Exit { cpu, exit, info } => exit::exit(pre, post, cpu, exit, info),
         Step::Inject { cpu, event } => exit::inject(pre, post, cpu, event),
-        Step::Expire { vp, apic, deadline } => exit::expire(pre, post, vp, apic, deadline),
+        Step::Expire { vp, apic, deadline, count } => exit::expire(
+            pre,
+            post,
+            vp,
+            apic,
+            deadline,
+            count,
+        ),
         Step::Untake { cpu, event } => exit::untake(pre, post, cpu, event),
         Step::Run { cpu, regs } => env::run(pre, post, cpu, regs),
         Step::TlbFill { cpu, gfn } => env::tlb_fill(pre, post, cpu, gfn),

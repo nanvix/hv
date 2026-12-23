@@ -26,6 +26,7 @@ pub open spec fn init_side(v: LocalView) -> LocalView {
             apic: init(v.apic),
             deadline: deadline_after(v.apic, init(v.apic), v.deadline),
             count: count_power_up(),
+            held: 0,
             events: v.events.filter(|e: Event| is_sipi(e)),
             activity: Activity::WaitForSipi,
             ..v

@@ -54,7 +54,11 @@ fn take(
         state,
         false,
         pic,
-        tsc.map(|tsc| Now { tsc, offset: 0 }),
+        tsc.map(|tsc| Now {
+            tsc,
+            offset: 0,
+            floor: 0,
+        }),
     )
     .0
 }

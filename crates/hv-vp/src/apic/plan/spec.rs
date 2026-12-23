@@ -6,7 +6,6 @@ use vstd::prelude::*;
 use hv_hwspec::lapic::access::{Apic, LVT_MASK};
 use hv_hwspec::lapic::local::{Pin, Signal, error_allows, lint_allows};
 use hv_hwspec::lapic::mode::apic_wf;
-use hv_hwspec::lapic::timer::expire_allows;
 use hv_hwspec::lapic::{dispatch, pending};
 use hv_hwspec::msr::apic_mode;
 use hv_spec::abi::apic::{VERSION, irr, nmi_pending};
@@ -19,7 +18,7 @@ use hv_virt::event::{Injection, Interruptibility, Plan};
 use crate::apic::history::LocalView;
 use crate::apic::latched;
 use crate::apic::timer::Now;
-use crate::apic::timer::spec::due_at;
+use crate::apic::timer::spec::{due_at, ends};
 
 verus! {
 
@@ -106,19 +105,17 @@ pub open spec fn taken(v: LocalView, fresh: Option<Injection>, pic: Option<u8>) 
 
 /// APIC side `v` of VP `vp` becomes `after` as its timer expires at `now`, as
 /// hv-spec's `Step::Expire` has it (`exit::expire`, `exit::expired`): the timer is due; its expiry,
-/// and the error interrupt that it may raise, leave the vLAPIC and the deadline as `after` holds
+/// in the mode that it's in (`timer::spec::ends`), and the error interrupt that
+/// it may raise, leave the vLAPIC, the deadline and the count as `after` holds
 /// them; and a vector that the IRR gains pends from the VP itself (`exit::written_events`).
 pub open spec fn expires(v: LocalView, vp: VpRef, now: Now, after: LocalView) -> bool {
-    &&& due_at(v, now)
     &&& exists|mid: Apic| #[trigger]
-        expire_allows(v.apic, v.deadline, mid, after.deadline) && error_allows(
-            v.apic.ints.errors,
-            mid,
-            after.apic,
-        )
+        ends(v, now, mid, after) && error_allows(v.apic.ints.errors, mid, after.apic)
     &&& after == LocalView {
         apic: after.apic,
         deadline: after.deadline,
+        count: after.count,
+        held: after.held,
         events: written_events(v.events, after.apic, vp),
         ..v
     }
