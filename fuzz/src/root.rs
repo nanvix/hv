@@ -82,8 +82,8 @@ const LEAF19_EBX: u32 = mask(&[4]);
 /// MCOMMIT, interruptible WBINVD, INVLPGB's nested pages, PPIN, SSBD through VIRT_SPEC_CTRL, and
 /// branch sampling. 80000021H: Upper Address Ignore, the prefetch control, CPUID faulting, the
 /// FP512 downgrade, workload classification, and the SRSO fix (EAX), and the report of one FP
-/// width for every core (ECX). 80000022H: the LBR stack and its freeze (EAX), and every EBX field
-/// but the number of core counters (bits 3:0).
+/// width for every core (ECX). 80000022H: the LBR stack and its freeze (EAX), every EBX field but
+/// the number of core counters (bits 3:0), and the memory controllers' mask (all of ECX).
 const EXT1_ECX: u32 = mask(&[2, 9, 10, 12, 13, 15, 19, 24, 26, 27, 28, 29, 30]);
 const EXT7_EBX: u32 = mask(&[2, 15]);
 const EXT7_EDX: u32 = mask(&[11, 12]);
@@ -447,6 +447,7 @@ fn expected(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: cpuid::Config) -
         (0x8000_0022, _) => Regs {
             eax: native.eax & !EXT22_EAX,
             ebx: native.ebx & EXT22_EBX,
+            ecx: 0,
             ..native
         },
         _ => native,

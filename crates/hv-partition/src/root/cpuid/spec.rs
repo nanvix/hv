@@ -200,8 +200,8 @@ pub open spec fn ext_topology_count(c: Config, level_type: u32) -> u16 {
 /// - AMD's bits and leaves are hidden whatever the vendor: Intel's processors leave those bits
 ///   clear and don't have those leaves, so the view needs no vendor.
 /// - Two of AMD's features stay though hv denies the root their controls: Core Performance Boost,
-///   whose HWCR bit only turns it off, and segment limits in 64-bit code (EFER.LMSLE), since a CPU
-///   without them says so with a set bit (80000008H:EBX[20]), and the view sets no bit but
+///   whose HWCR bit only turns it off, and data-segment limits in 64-bit mode (EFER.LMSLE), since a
+///   CPU without them says so with a set bit (80000008H:EBX[20]), and the view sets no bit but
 ///   IA32_ARCH_CAPABILITIES, OSXSAVE, and OSPKE.
 pub open spec fn view(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Config) -> Regs {
     if zeroed(leaf, subleaf, c) {
@@ -260,7 +260,12 @@ pub open spec fn view(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Config
     } else if leaf == 0x8000_0021 {
         Regs { eax: native.eax & !EXT21_EAX_HIDDEN, ecx: native.ecx & !EXT21_ECX_HIDDEN, ..native }
     } else if leaf == 0x8000_0022 {
-        Regs { eax: native.eax & !EXT22_EAX_HIDDEN, ebx: native.ebx & EXT22_EBX_VISIBLE, ..native }
+        Regs {
+            eax: native.eax & !EXT22_EAX_HIDDEN,
+            ebx: native.ebx & EXT22_EBX_VISIBLE,
+            ecx: 0,
+            ..native
+        }
     } else {
         native
     }

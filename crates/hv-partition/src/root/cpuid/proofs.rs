@@ -238,6 +238,7 @@ pub proof fn lemma_amd(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Confi
             &&& leaf == 0x8000_0022 ==> {
                 &&& r.eax & EXT22_EAX_HIDDEN == 0 && r.eax & !n.eax == 0
                 &&& r.ebx & !EXT22_EBX_VISIBLE == 0 && r.ebx & !n.ebx == 0
+                &&& r.ecx == 0
             }
         }),
 {

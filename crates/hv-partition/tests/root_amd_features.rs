@@ -8,8 +8,8 @@
 //!
 //! Two features are left out, since the view shows them though hv denies the root their controls
 //! (docs/architecture/root-partition.md, "CPUID policy"): Core Performance Boost, which an HWCR bit
-//! turns off, and EFER.LMSLE's segment limits, which CPUID enumerates by a bit that says that the
-//! processor lacks them.
+//! turns off, and EFER.LMSLE's data-segment limits, which CPUID enumerates by a bit that says that
+//! the processor lacks them.
 
 use hv_partition::root::cpuid::{Config, Regs, view};
 use hv_partition::root::msr::{self, Kind, Vendor};
@@ -44,7 +44,7 @@ fn shown((leaf, reg, bit): Feature) -> bool {
 
 /// Features that work through MSRs (the APM, Vol. 3, E.4, and AMD's PPRs), each with an MSR that it
 /// needs, and whether it needs to write it.
-const MSR_FEATURES: [(Feature, u32, bool); 41] = [
+const MSR_FEATURES: [(Feature, u32, bool); 42] = [
     ((0x8000_0001, 2, 2), 0xc001_0117, true), // SVM: VM_HSAVE_PA
     ((0x8000_0001, 2, 9), 0xc001_0140, false), // OSVW: OSVW_ID_Length
     ((0x8000_0001, 2, 10), 0xc001_1030, true), // IBS: IbsFetchCtl
@@ -84,6 +84,7 @@ const MSR_FEATURES: [(Feature, u32, bool); 41] = [
     ((0x8000_0021, 2, 10), 0xc001_0015, true), // SameFpWidthReporting: HWCR
     ((0x8000_0022, 0, 0), 0xc000_0301, true), // PerfMonV2: the global control
     ((0x8000_0022, 0, 1), 0xc000_010e, true), // LbrStack: LastBranchStackSelect
+    ((0x8000_0022, 2, 0), 0xc001_0800, true), // ActiveUmcMask: the first controller's event select
     ((0x8000_0023, 0, 0), 0xc001_0010, true), // MemHmk: SYSCFG
     ((0x8000_0025, 3, 0), 0xc001_0139, true), // RmpOpt: RMPOPT_BASE
 ];

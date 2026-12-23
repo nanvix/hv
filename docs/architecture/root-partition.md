@@ -229,21 +229,22 @@ sequenceDiagram
     - memory encryption (leaves 8000_001FH, 8000_0023H, and 8000_0025H), which v0 doesn't give guests;
     - the AMD features that work only through MSRs, or MSR bits, that the root's MSR policy denies: OSVW, IBS (with
       its leaf 8000_001BH), the watchdog timer, LWP (with its leaf 8000_001CH), NodeId, the data-fabric, LLC, and
-      memory-controller counters, the breakpoint address masks, PerfTsc, hardware asserts, the MCA query MSRs,
-      ProcFeedbackInterface and ProcPowerReporting, IRPERF, QoS's bandwidth enforcement (with QoS's leaf
-      8000_0020H), PPIN, SSBD through `VIRT_SPEC_CTRL`, branch sampling and the LBR stack, the prefetch control,
-      CPUID faulting, the FP512 downgrade, and the report of one FP width for every core (`HWCR` bits), workload
-      classification, and the SRSO fix (a `BP_CFG` bit);
+      memory-controller counters (with the controllers' mask in leaf 8000_0022H), the breakpoint address masks,
+      PerfTsc, hardware asserts, the MCA query MSRs, ProcFeedbackInterface and ProcPowerReporting, IRPERF, QoS's
+      bandwidth enforcement (with QoS's leaf 8000_0020H), PPIN, SSBD through `VIRT_SPEC_CTRL`, branch sampling and
+      the LBR stack, the prefetch control, CPUID faulting, the FP512 downgrade, and the report of one FP width for
+      every core (`HWCR` bits), workload classification, and the SRSO fix (a `BP_CFG` bit);
     - those that only an `IA32_EFER` bit turns on, which hv doesn't let the root set ([below](#intercepts)):
       MCOMMIT, interruptible WBINVD, and Upper Address Ignore.
 
     Intel's processors leave all of these bits clear, and lack these leaves, so the view hides them whatever the
     vendor. Two AMD features stay visible, though hv denies the root their controls (#2848). Core Performance Boost
-    is one, since Linux's `amd-pstate`, outside its active mode, holds a CPU without it to its nominal performance.
-    hv drops the `HWCR` write that turns boost off, so `acpi-cpufreq`'s `boost` file does nothing. The other is
-    segment limits in 64-bit code, which Zen 2 has: a CPU without them says so with a CPUID bit, and the view sets
-    no such bit. A root that sets EFER.LMSLE gets #GP, a v0 deviation that Linux doesn't meet, since only its KVM
-    uses the bit;
+    is one: Linux's `amd-pstate` turns boost on and off through CPPC, which hv allows, but only where the CPU lists
+    the feature. An `HWCR` bit turns it off too, but hv drops `HWCR`'s writes. So `acpi-cpufreq`, which has only
+    that bit, changes nothing: its `boost` file reads 0 after a write of 0, while the CPU still boosts. The other is
+    data-segment limits in 64-bit mode, which Zen 2 has: a CPU without them says so with a CPUID bit, and the view
+    sets no such bit. A root that sets EFER.LMSLE gets #GP, a v0 deviation that Linux doesn't meet, since only its
+    KVM uses the bit;
   - CET, its bits in leaf 07H's subleaves 0 and 1 with its `IA32_XSS` states, where the backend doesn't switch CET's
     state: under SVM in v0 (M8, 2026-12-05);
   - the TSC-deadline timer and `IA32_TSC_ADJUST`, under SVM, whose MSR table denies `IA32_TSC_DEADLINE` and

@@ -193,6 +193,7 @@ pub const EXT21_ECX_HIDDEN: u32 = 1 << 10;
 /// CPUID.80000022H: EAX's LBR stack (bit 1) and its freeze on counter overflow (2), whose MSRs the
 /// root's MSR policy denies; and EBX's fields that the root sees, the number of core counters
 /// (bits 3:0), without the LBR stack's size or the data-fabric and memory controllers' counters.
+/// ECX, the mask of the memory controllers that have counters, reads as zero with them.
 pub const EXT22_EAX_HIDDEN: u32 = 0x6;
 
 pub const EXT22_EBX_VISIBLE: u32 = 0xf;
@@ -375,7 +376,8 @@ pub fn view(leaf: u32, subleaf: u32, native: Regs, cr4: u64, config: Config) -> 
     } else if leaf == 0x8000_0021 {
         Regs { eax: native.eax & !EXT21_EAX_HIDDEN, ecx: native.ecx & !EXT21_ECX_HIDDEN, ..native }
     } else if leaf == 0x8000_0022 {
-        Regs { eax: native.eax & !EXT22_EAX_HIDDEN, ebx: native.ebx & EXT22_EBX_VISIBLE, ..native }
+        let ebx = native.ebx & EXT22_EBX_VISIBLE;
+        Regs { eax: native.eax & !EXT22_EAX_HIDDEN, ebx, ecx: 0, ..native }
     } else {
         native
     }
