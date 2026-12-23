@@ -196,7 +196,7 @@ fn capabilities_hide_denied_msrs() {
         ..NESTED
     };
     assert_eq!(handle(0x10a, None, &all), Outcome::Value(!0x81_0e00));
-    assert_eq!(handle(0xcf, None, &all), Outcome::Value(!0x4));
+    assert_eq!(handle(0xcf, None, &all), Outcome::Value(!0x6));
     assert_eq!(handle(0xcf, None, &NESTED), Outcome::Gp);
     assert_eq!(handle(0xcf, Some(0), &all), Outcome::Gp);
 }

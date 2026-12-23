@@ -102,9 +102,11 @@ pub const CET_IBT: u32 = 1 << 20;
 
 pub const ARCH_CAPABILITIES: u32 = 1 << 29;
 
-/// CPUID.(EAX=07H,ECX=1): EAX[17] FRED, EAX[22] HRESET, and EAX[27] MSRLIST (RDMSRLIST and
-/// WRMSRLIST); EBX[0] the protected processor inventory number (PPIN); ECX[5] MSR_IMM, the
-/// immediate forms of RDMSR and WRMSRNS; and EDX[21] APX.
+/// CPUID.(EAX=07H,ECX=1): EAX[8] ARCH_PERFMON_EXT, which enumerates leaf 23H, EAX[17] FRED, EAX[22]
+/// HRESET, and EAX[27] MSRLIST (RDMSRLIST and WRMSRLIST); EBX[0] the protected processor inventory
+/// number (PPIN); ECX[5] MSR_IMM, the immediate forms of RDMSR and WRMSRNS; and EDX[21] APX.
+pub const ARCH_PERFMON_EXT: u32 = 1 << 8;
+
 pub const FRED: u32 = 1 << 17;
 
 pub const HRESET: u32 = 1 << 22;
@@ -119,6 +121,17 @@ pub const APX: u32 = 1 << 21;
 
 /// CPUID.(EAX=07H,ECX=1):EDX[18]: CET's supervisor shadow stacks (CET_SSS).
 pub const CET_SSS: u32 = 1 << 18;
+
+/// CPUID.0AH, performance monitoring: the most that the root sees, which is what its MSR policy
+/// serves. Version 5 (EAX[7:0]), since version 6 gives the counters new MSRs, from 1900H on; 8
+/// general counters (EAX[15:8]); and fixed counters 0 to 3, a bitmap in ECX and a count in EDX[4:0].
+pub const PMU_VERSION: u32 = 5;
+
+pub const PMU_GENERAL: u32 = 8;
+
+pub const PMU_FIXED: u32 = 4;
+
+pub const PMU_FIXED_MASK: u32 = 0xf;
 
 /// CPUID.(EAX=0DH,ECX=1):EAX[3]: XSAVES and XRSTORS.
 pub const XSAVES: u32 = 1 << 3;
@@ -217,7 +230,7 @@ pub const LEAF7_ECX_HIDDEN: u32 = BUS_LOCK_DETECT | ENQCMD | SGX_LC;
 
 pub const LEAF7_EDX_HIDDEN: u32 = UINTR | TSX_FORCE_ABORT | PCONFIG | ARCH_LBR;
 
-pub const LEAF7_1_EAX_HIDDEN: u32 = FRED | HRESET | MSRLIST;
+pub const LEAF7_1_EAX_HIDDEN: u32 = ARCH_PERFMON_EXT | FRED | HRESET | MSRLIST;
 
 pub const EXT1_ECX_HIDDEN: u32 = SVM | SKINIT | MONITORX | EXT1_ECX_MSRS;
 
@@ -359,6 +372,12 @@ pub fn view(leaf: u32, subleaf: u32, native: Regs, cr4: u64, config: Config) -> 
         };
         let edx = native.edx & !(APX | sss_hidden);
         Regs { eax, ebx: native.ebx & !PPIN, ecx: native.ecx & !MSR_IMM, edx }
+    } else if leaf == 0xa {
+        let version = at_most(native.eax & 0xff, PMU_VERSION);
+        let general = at_most((native.eax >> 8) & 0xff, PMU_GENERAL);
+        let eax = (native.eax & 0xffff_0000) | (general << 8) | version;
+        let edx = (native.edx & !0x1f) | at_most(native.edx & 0x1f, PMU_FIXED);
+        Regs { eax, ecx: native.ecx & PMU_FIXED_MASK, edx, ..native }
     } else if leaf == 0xd && subleaf == 0 {
         Regs { eax: native.eax & XCR0_VISIBLE, edx: 0, ..native }
     } else if leaf == 0xd && subleaf == 1 {
@@ -450,9 +469,9 @@ fn zeroed(leaf: u32, subleaf: u32, c: &Config) -> (r: bool)
     };
     let state = leaf == 0xd && subleaf >= 2 && (subleaf >= 32 || visible & (1u32 << subleaf) == 0);
     let features = leaf == 9 || leaf == 0xf || leaf == 0x10 || leaf == 0x12 || leaf == 0x14 || leaf
-        == 0x1b || leaf == 0x1c || leaf == 0x20 || leaf == 0x8000_000a || leaf == 0x8000_001b
-        || leaf == 0x8000_001c || leaf == 0x8000_001f || leaf == 0x8000_0020 || leaf == 0x8000_0023
-        || leaf == 0x8000_0025;
+        == 0x1b || leaf == 0x1c || leaf == 0x20 || leaf == 0x23 || leaf == 0x8000_000a || leaf
+        == 0x8000_001b || leaf == 0x8000_001c || leaf == 0x8000_001f || leaf == 0x8000_0020 || leaf
+        == 0x8000_0023 || leaf == 0x8000_0025;
     hypervisor_leaf(leaf) || monitor || state || features
 }
 
@@ -475,6 +494,17 @@ fn ext_topology_count(c: &Config, level_type: u32) -> (n: u16)
         c.ext_topology[(level_type - 1) as usize]
     } else {
         0
+    }
+}
+
+fn at_most(n: u32, max: u32) -> (r: u32)
+    ensures
+        r == spec::at_most(n, max),
+{
+    if n <= max {
+        n
+    } else {
+        max
     }
 }
 

@@ -41,8 +41,9 @@ const FEATURE_CONTROL_HIDDEN: u64 = (0b11 << 1) | (0xff << 8) | (0b11 << 17);
 /// ENERGY_FILTERING_CTL (11), MCU_ENUMERATION (16), and OVERCLOCKING_STATUS (23).
 const XAPIC_DISABLE: u64 = 1 << 21;
 const ARCH_CAPABILITIES_HIDDEN: u64 = (0b111 << 9) | (1 << 16) | (1 << 23);
-/// IA32_CORE_CAPABILITIES' INTEGRITY_CAPABILITIES, which enumerates the in-field scan MSRs.
-const CORE_CAPABILITIES_HIDDEN: u64 = 1 << 2;
+/// IA32_CORE_CAPABILITIES' bits that enumerate MSRs that the root can't use: Remote Action Requests
+/// (1), and INTEGRITY_CAPABILITIES (2), which enumerates the in-field scan MSRs.
+const CORE_CAPABILITIES_HIDDEN: u64 = 0b110;
 /// IA32_XAPIC_DISABLE_STATUS' LEGACY_XAPIC_DISABLED: the x2APIC is locked.
 const LEGACY_XAPIC_DISABLED: u64 = 1;
 /// IA32_APIC_BASE's BSP flag, which a write may change: the processor ignores it.
