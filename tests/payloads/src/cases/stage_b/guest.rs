@@ -39,7 +39,10 @@ pub const TSC_DEADLINE: usize = 0x38;
 pub const COUNT: usize = 0x40;
 /// How far ahead VP 1 sets its deadline before it counts (`stage_b_arm`), in its TSC's high
 /// doubleword: 2^40 cycles, minutes at any TSC's rate.
-const FAR: u32 = 0x100;
+pub const FAR: u32 = 0x100;
+/// How long VP 1 counts before it gives up, in its TSC's high doubleword: 2^37 cycles, longer than
+/// the BSP waits for a run's end, and than the TSC moves with `kicks`' new offset.
+const PATIENCE: u32 = 0x20;
 /// The top of VP 1's real-mode stack, at the end of its low page, which holds its IVT.
 const STACK: u16 = 0x1000;
 
@@ -88,7 +91,8 @@ stage_b_timer:
     jmp 2b
 
     /* VP 1 on an AP: it sets its deadline far ahead first (stage_b_arm), or not (stage_b_spin),
-       then counts, with interrupts on, for good. */
+       then counts, with interrupts on and without an exit. It gives up in the end, with an exit
+       that writes 0, no handler's vector, so its run ends even if nothing else ends it. */
     .global stage_b_arm
 stage_b_arm:
     rdtsc
@@ -100,8 +104,15 @@ stage_b_arm:
     .global stage_b_spin
 stage_b_spin:
     sti
+    rdtsc
+    lea esi, [edx + {patience}]
 5:  inc dword ptr [{count}]
-    jmp 5b
+    rdtsc
+    cmp edx, esi
+    jb 5b
+    xor eax, eax
+    out {port}, al
+    jmp stage_b_spin
 
     /* VP 1's handlers, in VECTORS' order: each ends the interrupt, then writes its vector, so
        that one that the BSP cuts short at its OUT leaves no vector in service. */
@@ -130,7 +141,8 @@ stage_b_handlers:
        writes the TPR and reads CR8, writes CR8 and reads the TPR, reads the ID, the version, and
        IA32_APIC_BASE, and writes IA32_TSC_DEADLINE outside TSC-deadline mode, then reads it. Then,
        through the ICR, it sends VP 1 INIT, the SIPI to the code page, and a fixed IPI, and later
-       another one, while VP 1 runs on an AP. The blob ends in 64-bit mode, the payload's own. */
+       another one, while VP 1 runs on an AP. Last, it sends the IPIs that the BSP puts in its
+       registers (stage_b_send). The blob ends in 64-bit mode, the payload's own. */
     .code64
     .global stage_b_vp0
 stage_b_vp0:
@@ -187,6 +199,17 @@ stage_b_vp0:
     out {port}, al
 4:  hlt
     jmp 4b
+
+    /* The BSP puts the ICR in ECX and the IPI in EDX:EAX: VP 0 sends it twice in a row
+       (stage_b_send_twice), or once (stage_b_send). */
+    .global stage_b_send_twice
+stage_b_send_twice:
+    wrmsr
+    .global stage_b_send
+stage_b_send:
+    wrmsr
+    out {port}, al
+    jmp 4b
     .global stage_b_guest_end
 stage_b_guest_end:
 "#,
@@ -199,6 +222,7 @@ stage_b_guest_end:
     virt = const VIRTUAL,
     kick = const KICK,
     far = const FAR,
+    patience = const PATIENCE,
     delay = const at(DELAY),
     deadline = const at(DEADLINE),
     cr8 = const at(CR8),
@@ -217,6 +241,8 @@ unsafe extern "C" {
     static stage_b_spin: u8;
     static stage_b_handlers: u8;
     static stage_b_vp0: u8;
+    static stage_b_send_twice: u8;
+    static stage_b_send: u8;
     static stage_b_guest_end: u8;
 }
 
@@ -251,6 +277,16 @@ pub fn handlers() -> usize {
 /// The offset of VP 0's code in the code page.
 pub fn vp0() -> usize {
     offset(&raw const stage_b_vp0)
+}
+
+/// The offset of VP 0's code that sends the IPI in its registers: twice in a row if `twice`, or
+/// once.
+pub fn send(twice: bool) -> usize {
+    offset(if twice {
+        &raw const stage_b_send_twice
+    } else {
+        &raw const stage_b_send
+    })
 }
 
 /// The offset of `label` from the code's start.
