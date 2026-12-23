@@ -31,7 +31,7 @@ const E820_TABLE: usize = 0x2d0;
 const E820_ENTRY_SIZE: usize = 20;
 const E820_MAX: usize = 128;
 
-/// The segment registers and RFLAGS as the loader entered the payload.
+/// RFLAGS and the segment registers as the loader entered the payload, and where it put the image.
 #[repr(C)]
 pub struct Entry {
     pub rflags: u64,
@@ -39,6 +39,8 @@ pub struct Entry {
     pub ds: u16,
     pub es: u16,
     pub ss: u16,
+    /// The image's physical address then, before the entry code moved it, if it did.
+    pub image: u64,
 }
 
 unsafe extern "C" {
@@ -170,8 +172,9 @@ linux_start64:
     mov word ptr [rip + linux_entry + 10], ds
     mov word ptr [rip + linux_entry + 12], es
     mov word ptr [rip + linux_entry + 14], ss
-    /* RDX: how far the image is below a 2 MiB-aligned address. */
     lea rax, [rip + __image_start]
+    mov [rip + linux_entry + 16], rax
+    /* RDX: how far the image is below a 2 MiB-aligned address. */
     mov rdx, rax
     neg rdx
     and edx, 0x1fffff
@@ -198,7 +201,7 @@ linux_start64:
     .balign 8
     .global linux_entry
 linux_entry:
-    .fill 16, 1, 0
+    .fill 24, 1, 0
 "#,
     protocol = const PROTOCOL,
 );
