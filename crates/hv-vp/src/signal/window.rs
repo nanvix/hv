@@ -8,16 +8,19 @@
 //! - A sender posts its request, then sets the CPU's gate, then kicks the CPU with an NMI, which it
 //!   repeats until the CPU's mailbox acks the kick. For an NMI that no kick explains, hv is the
 //!   sender: it posts an NMI for the vCPU and sets the gate, and its own ack covers that request.
+//!   A kick can also bring the vCPU nothing, such as the one for an interrupt at a child's VP: its
+//!   sender sets the gate for a request that nobody posts.
 //! - The CPU's run loop clears the gate, then takes its requests and handles them, then enters the
 //!   vCPU through the entry window. The window starts with a check of the gate, goes back to the
-//!   run loop if the gate is set, and ends with the VM entry. Every VM exit starts the loop over,
-//!   once hv has handled it.
-//! - A child's VP runs while hv handles the vCPU's exit for DispatchVp, and enters through the same
-//!   window. Its run goes to the window from that exit, and again from each exit of the VP's that hv
-//!   handles itself (`Resume`), with the gate as it is. A kick's sender set the gate, so for the VP
-//!   to enter again after a kick, its run has to clear the gate too. It then looks for requests, and
-//!   leaves them to the run loop (`Look`): if there's one, the run ends, and the loop starts over.
-//!   hv doesn't do that yet: a kick's exit ends a child's run (#2892).
+//!   run loop if the gate is set, and ends with the VM entry. Most VM exits start the loop over.
+//! - After the others (`Resume`), the CPU goes to the window again without a turn of the loop, with
+//!   the gate as it is. A child's run does so from the vCPU's exit for DispatchVp, which starts the
+//!   run, and from each exit of its VP that hv handles itself. Under SVM, hv-svm does so for either
+//!   guest, after an exit that it handles by itself.
+//! - A kick's sender set the gate, so for a child's VP to enter again after a kick, its run has to
+//!   clear the gate too. It then looks for requests, and leaves them to the run loop (`Look`): if
+//!   there's one, the run ends, and the loop starts over. hv doesn't do that yet: a kick's exit ends
+//!   a child's run (#2892).
 //! - hv acks kicks in its NMI handler, or in the run loop after an NMI exit. When the NMI handler
 //!   interrupts the window, it returns to the window's start, so the check runs again.
 //!
@@ -42,10 +45,10 @@
 //! doesn't serialize, makes them visible before the kick (§13.12.3). The run loop takes its
 //! requests in turn (the latch, then the NMI flag), and `Take` is its first read: past the take,
 //! every request that hv holds is posted in the model too. A child's run would look at the two in
-//! turn as well, and `Look` is its first read: only the CPU's own run loop takes requests, so one
-//! that neither read finds wasn't posted at the first. hv's entry window (its assembly) and its NMI
-//! handler's rewind are trusted to take the steps `Gated`, `Check`, `Enter`, and `Ack` as
-//! `transition` states them.
+//! turn as well. `Look` is the read that finds a request, or the first one if neither does: only the
+//! CPU's own run loop takes requests, so one that neither read finds wasn't posted at the first.
+//! hv's entry window (its assembly) and its NMI handler's rewind are trusted to take the steps
+//! `Gated`, `Check`, `Enter`, and `Ack` as `transition` states them.
 
 use vstd::prelude::*;
 
@@ -63,8 +66,8 @@ pub enum Pc {
     /// in a child's run, which cleared it and must look for them first.
     Cleared,
     /// In hv's run loop, which cleared the gate and then took its requests (more than once while
-    /// the vCPU waits for a SIPI), or in a child's run, before an entry of its VP: it may check the
-    /// gate, at the window's start.
+    /// the vCPU waits for a SIPI), or before an entry without a turn of the loop (`Resume`): it may
+    /// check the gate, at the window's start.
     Ready,
     /// In the entry window, past the check, which found the gate clear: the VM entry comes next.
     Window,
@@ -116,22 +119,23 @@ pub enum Step {
     /// A VM exit, such as the NMI exit of a kick that finds the vCPU running, or a VM entry that
     /// failed: the CPU is back at the top of its run loop, as it is once a child's run ends.
     Exit,
-    /// A VM exit after which the CPU may check the gate again with no clear in between: the vCPU's
-    /// for DispatchVp, before the VP's first entry; one of a child's VP that hv handles itself, a
-    /// kick's NMI exit among them; or, under SVM, one of either guest that hv-svm handles by itself.
-    /// A child's run may also clear the gate first.
+    /// A VM exit after which the CPU goes to the window again without a turn of its run loop, with
+    /// the gate as it is: the vCPU's for the DispatchVp that starts a child's run; one of the VP's
+    /// that hv handles itself, a kick's NMI exit among them; or, under SVM, one of either guest that
+    /// hv-svm handles by itself. The CPU may check the gate, or a child's run may clear it first.
     Resume,
     /// A child's run, which cleared the gate, looks for requests, and takes none: with none, it may
     /// check the gate, and otherwise the run ends, and the CPU is back at the top of its run loop.
     Look,
 }
 
-/// Whether the CPU is in hv's run loop, outside the window.
+/// Whether the CPU is in hv, outside the window.
 pub open spec fn in_loop(pc: Pc) -> bool {
     pc is Top || pc is Cleared || pc is Ready
 }
 
-/// Whether the CPU must still clear the gate or take its requests before it can check the gate.
+/// Whether the CPU must still clear the gate, or take its requests (a child's run: look for them),
+/// before it can check the gate.
 pub open spec fn must_take(s: State) -> bool {
     s.pc is Top || s.pc is Cleared
 }
@@ -230,8 +234,9 @@ pub open spec fn next(s: State, t: State, step: Step) -> bool {
 }
 
 /// The protocol's invariant. A posted request whose sender set the gate keeps the gate set, unless
-/// the CPU must still take its requests. A posted request whose kick was acked keeps the CPU from
-/// the window: it must still take its requests, or it's at the window's start with the gate set.
+/// the CPU must still take its requests, or look for them. A posted request whose kick was acked
+/// keeps the CPU from the window: it must still take its requests or look for them, or it's at the
+/// window's start with the gate set.
 pub open spec fn inv(s: State) -> bool {
     &&& forall|x: nat| s.posted.contains(x) && s.raised.contains(x) ==> s.gate || must_take(s)
     &&& forall|x: nat|

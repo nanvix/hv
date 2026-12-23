@@ -64,8 +64,8 @@ pub proof fn lemma_running(s: State)
 }
 
 /// A request whose kick the CPU acked keeps it from the window until its run loop takes the
-/// request: the CPU must still take its requests, or it's at the window's start with the gate set,
-/// where the check sends it back.
+/// request: the CPU must still take its requests or look for them, or it's at the window's start
+/// with the gate set, where the check sends it back.
 pub proof fn lemma_acked(s: State, x: nat)
     requires
         inv(s),
