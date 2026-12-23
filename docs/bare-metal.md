@@ -322,6 +322,9 @@ The refusals that real firmware may trip:
   there, such as MMIO, which the root then can't reach, and logs it: `frame table: left out 0x…..0x… (Firmware(Mmio)),
   which reaches past its end`. Processors with more than 48 bits leave firmware room for all of these, as AMD's EPYC
   9004 and 9005 series do, which have 52.
+- **Many address bits without 1-GByte pages.** The root's EPT or NPT maps all that the frame table covers. In 2-MByte
+  pages, that takes 4 MiB of tables per TiB, or 1 GiB with 48 address bits, more than hv's boot pool has: `hv refuses to
+  start: the root's NPT: OutOfMemory`. No real processor that we know is like that, but a virtual one can be.
 - **AMD's memory encryption (SME or SME-MK).** hv runs no root with it on ([nested
   paging](architecture/svm-events-and-paging.md#nested-paging)), so turn it off in the firmware. The symptom is `root
   NPT: none, SVM lacks MemoryEncryptionOff`, then `no root to run`.
