@@ -128,7 +128,10 @@ pub open spec fn answered_as<B: ControlBlock>(
 /// `exited` with the XSAVE area of record `left` in both its records: as `Host::leave` saves the
 /// VP's, which the CPU holds while the VP runs, rather than the run's records. `answered_as` takes
 /// the XMMs that hv read for a call from it. The switched MSRs stay the run's: no call reads them,
-/// and hv answers CPUID from the record's IA32_XSS (`exits::cpuid::child_cpuid`).
+/// and hv answers CPUID from the record's IA32_XSS (`exits::cpuid::child_cpuid`), which is never
+/// old there, since a child's accesses to it exit. The others, KERNEL_GS_BASE for one, can be old
+/// in the record during a run, but no answer reads them and no premise ties them to the CPU's, so
+/// `env::run` can give them the values that `leave` saves in the VP's last stretch.
 pub open spec fn saved<B: ControlBlock>(exited: Exited<B>, left: Record<B>) -> Exited<B> {
     Exited {
         ran: Record { xsave_perm: left.xsave_perm, ..exited.ran },
