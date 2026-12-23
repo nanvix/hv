@@ -271,8 +271,8 @@ through QEMU's debug-exit port with success and the log lines that its layer's o
      XSAVES, without which hv runs no child through DispatchVp, since it switches a child's XSAVE state in the
      compacted format that the ABI's VP state uses, and switches IA32_XSS (orchestrator, 2026-12-05, provisionally).
      The KVM lane's AMD jobs run `svm-root-payloads`, which boots no Linux, in their default list (#2152), blocking
-     since 2026-12-21 (#2706), and `svm-child-azurelinux` in their image list, non-blocking because its firmware's
-     DXE stack overflowed with hv's dev build on one runner model in the manual trial run before it joined (#2553).
+     since 2026-12-21 (#2706), and `svm-child-azurelinux` in their image list, non-blocking because with hv's dev
+     build, its firmware's DXE stack overflows on some runners of one model (#2108).
      Its VMX twin, `child-azurelinux`, stays off the Intel jobs' list, since its firmware fails in DXE there
      ([CI](../ci.md#the-kvm-lane)). `svm-child-linux`, `svm-child-linux-smp`, and `svm-child-linux-hv1` are in the
      AMD jobs' image list too, non-blocking as scenarios new to the lane are (#2912). `svm-child-payload` hasn't run
