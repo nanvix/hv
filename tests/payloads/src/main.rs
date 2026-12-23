@@ -7,7 +7,8 @@
 //! The same image boots natively, through its PVH note (QEMU's `-kernel`), and as hv's root. Its
 //! command line says where it runs, which sets what each test expects, and picks the console
 //! (`cmdline`). The payload reports every check on the console, and ends the run through QEMU's
-//! isa-debug-exit device (`exit`).
+//! isa-debug-exit device (`exit`). OpenVMM boots it too, as the kernel of one of hv's children,
+//! where it runs cases of its own and ends by powering off.
 
 #![no_std]
 #![no_main]
@@ -15,6 +16,7 @@
 mod acpi;
 mod apic;
 mod boot;
+mod button;
 mod cases;
 mod catch;
 mod chain;
@@ -79,11 +81,19 @@ extern "C" fn start(protocol: u32, info: usize) -> ! {
         exit::exit(false)
     }
     let mut harness = Harness::new(options.env, boot, apic::id(), true);
-    for cases in cases::BSP {
+    let lists: &[_] = if options.child {
+        &[cases::CHILD]
+    } else {
+        &cases::BSP
+    };
+    for cases in lists {
         harness.run(cases);
     }
     let passed = harness.summary().report();
     println!("payloads: {}", if passed { "passed" } else { "failed" });
+    if options.child {
+        cases::power_off(boot);
+    }
     exit::exit(passed)
 }
 

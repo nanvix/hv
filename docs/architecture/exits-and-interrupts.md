@@ -19,7 +19,7 @@ flowchart TD
     NM --> RN["return to the root"]
     K -- "port I/O, MMIO to an unmapped GPA, an access that<br/>a page's rights deny, an MSR that neither the policy<br/>nor a stage B vLAPIC covers, any other VMCALL, HLT,<br/>a window the VMM asked for" --> FW["exit message in the run page"]
     K -- "triple fault" --> TF["reported to the VMM"]
-    K -- "EPT misconfiguration" --> RS["platform reset: hv's own tables are wrong,<br/>which the proofs rule out"]
+    K -- "EPT misconfiguration, or a nested page fault on<br/>a reserved bit that hv's own NPT sets" --> RS["platform reset: hv's own tables are wrong,<br/>which the proofs rule out"]
     H --> RES["re-enter the child, or return to the root<br/>after 64 exits in a row that hv handled"]
     UD --> RES
     RF --> IV{"Did its exit interrupt<br/>another event's delivery?"}
@@ -65,7 +65,10 @@ exits by their VMX basic exit reason ([crash diagnostics](crash-diagnostics.md#c
 - triple faults, by reporting them to the VMM. A child's triple fault stays isolated to that child;
 - RDPMC, by injecting #GP, since the PMU stays hidden from children;
 - EPT misconfigurations, by resetting the platform: one would mean that hv's own tables are wrong, which the proofs
-  rule out;
+  rule out. SVM has no exit of their own for them: a nested page fault then has RSV set, which an address that the
+  processor refuses may cause too, such as one past the nested walk's reach. So hv walks its tables for the address
+  (hv-paging's verified `npt::fault`). It resets the platform only if an entry on the walk sets a reserved bit, and
+  otherwise the VMM gets the fault, as one on an unmapped GPA: a child can't stop hv with an address;
 - machine checks: one during an entry into the root reaches the root as #MC, as on bare metal, while a child's
   machine check, or one during an entry into the child, stops hv through the fatal path
   ([crash diagnostics](crash-diagnostics.md#machine-checks)).
@@ -252,9 +255,9 @@ sequenceDiagram
 
 ## Child interrupts, stage B
 
-Stage B (`vlapic-hv`, landing in steps) puts a **verified vLAPIC inside hv** on the hot paths; `virt_hv` keeps
-stage A by default until stage B's scenarios pass ([OpenVMM on hv](openvmm.md#interrupts)). The [vLAPIC](vlapic.md)
-page covers its state, its proofs, its contract with the VMM, and how a child moves to it:
+Stage B (`vlapic-hv`, landing in steps) puts a **verified vLAPIC inside hv** on the hot paths, and `virt_hv` picks it by
+default where hv offers it ([OpenVMM on hv](openvmm.md#interrupts)). The [vLAPIC](vlapic.md) page covers its state, its
+proofs, its contract with the VMM, and how a child moves to it:
 - x2APIC mode through MSR exits first, then xAPIC mode, with a verified MOV decoder for the APIC page's accesses,
   then APICv and posted interrupts, or AVIC, where the CPU has them; neither nested VMX under WHPX nor TCG offers
   them, so the verified fallback carries stage B there;

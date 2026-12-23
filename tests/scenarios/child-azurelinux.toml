@@ -3,16 +3,29 @@
 
 # An Azure Linux 4 child boots under hv (docs/PLAN.md section 9.4, `linux-child`), through UEFI,
 # from a disk on VMBus, to multi-user.target. The root's command line starts child-linux/driver.sh
-# from hv's ESP, which creates and starts the child (child-linux/azurelinux.toml) through hvctl.
-# The partition's service runs OpenVMM with hv's backend, which boots the child through mu_msvm's
-# firmware (openvmm-hv) from the root's second NVMe disk, a copy of `cargo xtask images`'
-# child.raw whose writes QEMU discards, with storvsc, and gives it a NIC through netvsc. The driver
-# relays the child's console to the root's (COM2), waits for "HV_CHILD_READY: running", stops the
-# child with `hvctl stop`, and ends the run through isa-debug-exit with 0x72 ("r"), or 0x66 ("f")
-# after a line that says what failed.
+# from hv's ESP, which creates and starts the child (child-linux/azurelinux.toml) through hvctl. The
+# partition's service runs OpenVMM with hv's backend, which boots the child through mu_msvm's
+# firmware (openvmm-hv) from the root's second NVMe disk, a copy of `cargo xtask images`' child.raw
+# whose writes QEMU discards, with storvsc, and gives it a NIC through netvsc. The driver relays the
+# child's console to the root's (COM2), waits for "HV_CHILD_READY: running", stops the child with
+# `hvctl stop`, and ends the run through isa-debug-exit with 0x72 ("r"), or 0x66 ("f") after a line
+# that says what failed.
+#
+# The child runs in stage B, OpenVMM's default, as child-linux's does. hvctl boots it with `--x2apic
+# on`, and OpenVMM's backend starts hv's APICs in x2APIC mode from that topology
+# (nanvix/openvmm#199, #2686), so the firmware's and the kernel's APIC accesses are x2APIC MSRs,
+# which stay in hv; the SynIC's interrupts, VMBus's among them, reach hv's local APICs through
+# AssertInterrupt. The child's kernel reports the TSC-deadline timer, which OpenVMM's CPUID offers
+# only to a stage B partition.
+#
+# The child has two VPs (#2052), and its kernel says that it brought both CPUs online. The firmware
+# runs on the first VP, and the kernel starts the second one, whose APIC is in x2APIC mode from the
+# start: no other child in stage B has an AP that waits for its SIPI in that mode. The driver fails
+# the run if OpenVMM logs that the AP ran before its SIPI (#2692).
 #
 # Beyond child-linux's needs, OpenVMM's hv backend must run the firmware and VMBus: the HV#1
-# interface, the synthetic interrupt controller, and the APIC (`openvmm-virt-hv`).
+# interface and the synthetic interrupt controller (`openvmm-virt-hv`), whose interrupts hv's APIC
+# takes.
 timeout-secs = 900
 debug-exit = 0x72
 vmx = true
@@ -45,15 +58,21 @@ cmdline = "printk.devkmsg=on systemd.unit=multi-user.target systemd.wants=kernel
 [serial]
 com1 = ["hv: starting the root"]
 # The child's lines come through its kernel log, whose timestamps follow "azurelinux: ".
+# OpenVMM's line about the partition's stage comes through the relay, before the child's own.
 com2 = [
     "hv-test: child-azurelinux: the root booted",
     "hv-test: child-azurelinux: /dev/hv is there",
+    "hv-test: child-azurelinux: hv reports stage B",
     "hv-test: child-azurelinux: started azurelinux",
+    "the partition runs in stage B",
+    "TSC deadline timer available",
+    "smp: Brought up 1 node, 2 CPUs",
     "hv_vmbus: Vmbus version:",
     "scsi host0: storvsc_host_t",
     "EXT4-fs (sda2): mounted filesystem",
     "hv_vmbus: registering driver hv_netvsc",
     "HV_CHILD_READY: running",
+    "hv-test: child-azurelinux: azurelinux runs in stage B",
     "hv-test: child-azurelinux: stopped azurelinux",
     "hv-test: child-azurelinux: passed",
 ]

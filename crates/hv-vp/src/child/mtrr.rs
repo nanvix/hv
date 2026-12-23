@@ -161,6 +161,7 @@ pub fn access<B: ControlBlock>(
     proof {
         reveal(spec::access);
         reveal(spec::answered);
+        reveal(ready);
     }
     let ghost before = *rec;
     let gp = Handled::Raise { vector: 13, error_code: Some(0) };

@@ -14,6 +14,7 @@ use hv_abi::discovery::{
 use hv_acpi::fadt::Fadt;
 use hv_acpi::root_view::AcpiMemory;
 use hv_acpi::sleep::controls;
+use hv_ept::root::GPA_END;
 use hv_intrinsics::{cpu, msr};
 use hv_partition::partition::fast_paths;
 use hv_partition::root::cpuid::{self, Regs};
@@ -49,6 +50,9 @@ const FEATURES: Features = if STAGE_B {
 } else {
     Features::HELD_EVENTS
 };
+
+// Where the root's CPUID caps the physical-address width, it's what the root's identity tables map.
+const _: () = assert!(1 << cpuid::ADDRESS_BITS == GPA_END);
 
 /// Whether the root's CPUID view hides CET (`cpuid::Config::hide_cet`) under a backend whose MSRs are
 /// `vendor`'s, whose CR4 bit hv then owns (`hv_partition::root::cr::cr4_mask`): VMX's root keeps its
@@ -126,6 +130,8 @@ pub fn new<K: RootBackend>(
         // AMD's MSR table, unlike Intel's, denies IA32_TSC_DEADLINE and IA32_TSC_ADJUST.
         hide_tsc_msrs: matches!(vendor, Vendor::Amd),
         hide_rdseed: mitigation::rdseed_broken(),
+        // SVM's nested walk may ignore the bits past its reach, where VMX's faults.
+        cap_addresses: matches!(vendor, Vendor::Amd),
         topology: topology(cpu, K::runs_guests),
         ext_topology: ext_topology(cpu, K::runs_guests),
     };

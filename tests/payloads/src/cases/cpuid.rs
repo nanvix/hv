@@ -29,8 +29,10 @@ const SHOWN: &[(u32, u32, Reg, u32, &str)] = &[
 ];
 /// CPUID.(EAX=7,ECX=0):EBX's RDSEED.
 const RDSEED: u32 = 1 << 18;
-/// CPUID.1:ECX's MONITOR, for MONITOR and MWAIT, and their leaf.
+/// CPUID.1:ECX's MONITOR, for MONITOR and MWAIT, CPUID.(EAX=7,ECX=1):EDX's MWAIT, for MWAIT even
+/// without it, and their leaf.
 const MONITOR: u32 = 1 << 3;
+const MWAIT: u32 = 1 << 23;
 const LEAF_MONITOR: u32 = 5;
 
 /// The features that hv hides: their CPUID leaves and subleaves, their bits in EAX, EBX, ECX, or
@@ -45,7 +47,7 @@ const HIDDEN: &[(u32, u32, Reg, u32, &str)] = &[
     (1, 0, Reg::Ecx, 1 << 11, "SDBG is hidden"),
     (1, 0, Reg::Ecx, 1 << 18, "DCA is hidden"),
     (1, 0, Reg::Edx, 1 << 21, "DS is hidden"),
-    (6, 0, Reg::Eax, 1 << 13 | 1 << 18 | 1 << 19 | 1 << 23, "HDC, fast HWP, HFI, and ITD are hidden"),
+    (6, 0, Reg::Eax, 1 << 13 | 1 << 18 | 1 << 19 | 1 << 23 | 1 << 25, "HDC, fast HWP, HFI, and ITD are hidden"),
     (6, 0, Reg::Ecx, 0xff << 8, "leaf 6's ECX[15:8], for Thread Director, is 0"),
     (6, 0, Reg::Edx, u32::MAX, "leaf 6's EDX, for HFI and Thread Director, is 0"),
     (7, 0, Reg::Ebx, 1 << 2, "SGX is hidden"),
@@ -136,7 +138,9 @@ pub fn run(h: &mut Harness) {
         h.skip(rdseed, "only on AMD's Zen 5 and on Zen 2's model 47h");
     }
     let monitor = "MONITOR and MWAIT are hidden, and their leaf reads zeros";
-    let hidden = read(1, 0)[Reg::Ecx as usize] & MONITOR == 0 && read(LEAF_MONITOR, 0) == [0; 4];
+    let hidden = read(1, 0)[Reg::Ecx as usize] & MONITOR == 0
+        && read(7, 1)[Reg::Edx as usize] & MWAIT == 0
+        && read(LEAF_MONITOR, 0) == [0; 4];
     let cmdline = h.boot().cmdline;
     let kvm = cmdline::value(cmdline, b"nested").is_some_and(|value| value == b"kvm");
     match (h.env(), cmdline::has(cmdline, b"nested"), kvm) {

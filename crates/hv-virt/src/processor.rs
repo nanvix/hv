@@ -32,7 +32,8 @@ pub trait Processor {
 
     /// What the backend's entry checks read of the CPU's capabilities (VMX: the CR0 and CR4 fixed
     /// bits, MAXPHYADDR, the linear-address width, the activity states, and the supported
-    /// IA32_DEBUGCTL bits). hv checks at boot that every CPU's are the bootstrap processor's.
+    /// IA32_DEBUGCTL bits). hv checks at boot that every CPU's are the bootstrap processor's, once
+    /// each has narrowed its IA32_DEBUGCTL bits to the ones that all of them support.
     type EntryCaps;
 
     spec fn cpu(&self) -> CpuId;

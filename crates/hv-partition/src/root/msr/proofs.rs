@@ -13,13 +13,12 @@ verus! {
 /// The MSRs that hv hides never reach the hardware from the root, so the root can't point the
 /// hardware at memory that EPT doesn't confine or reconfigure what hv relies on: the VMX
 /// capabilities, SMM's monitor control, SGX's launch-enclave hashes, the debug store and PEBS,
-/// Processor Trace, FRED, the SMRRs and PRMRRs, hardware feedback, and TME's exclusion range raise
-/// #GP.
+/// Processor Trace, FRED, the SMRRs and PRMRRs, and hardware feedback raise #GP.
 pub proof fn lemma_hidden(msr: u32, write: bool)
     requires
         0x480 <= msr <= 0x493 || msr == 0x9b || 0x8c <= msr <= 0x8f || msr == 0x600 || 0x3f1 <= msr
             <= 0x3f7 || 0x560 <= msr <= 0x58f || 0x1cc <= msr <= 0x1d4 || 0x1f2 <= msr <= 0x1f5
-            || 0x17d0 <= msr <= 0x17d2 || 0x983 <= msr <= 0x984,
+            || 0x17d0 <= msr <= 0x17d2,
     ensures
         table(msr, write) == Gp,
 {
@@ -27,7 +26,7 @@ pub proof fn lemma_hidden(msr: u32, write: bool)
     assert(avoids(TABLE@, 0x8c, 0x8f) && avoids(TABLE@, 0x600, 0x600)) by (compute);
     assert(avoids(TABLE@, 0x3f1, 0x3f7) && avoids(TABLE@, 0x560, 0x58f)) by (compute);
     assert(avoids(TABLE@, 0x1cc, 0x1d4) && avoids(TABLE@, 0x1f2, 0x1f5)) by (compute);
-    assert(avoids(TABLE@, 0x17d0, 0x17d2) && avoids(TABLE@, 0x983, 0x984)) by (compute);
+    assert(avoids(TABLE@, 0x17d0, 0x17d2)) by (compute);
     if 0x480 <= msr <= 0x493 {
         lemma_gap(TABLE@, 0x480, 0x493, msr, write);
     } else if msr == 0x9b {
@@ -44,10 +43,8 @@ pub proof fn lemma_hidden(msr: u32, write: bool)
         lemma_gap(TABLE@, 0x1cc, 0x1d4, msr, write);
     } else if 0x1f2 <= msr <= 0x1f5 {
         lemma_gap(TABLE@, 0x1f2, 0x1f5, msr, write);
-    } else if 0x17d0 <= msr <= 0x17d2 {
-        lemma_gap(TABLE@, 0x17d0, 0x17d2, msr, write);
     } else {
-        lemma_gap(TABLE@, 0x983, 0x984, msr, write);
+        lemma_gap(TABLE@, 0x17d0, 0x17d2, msr, write);
     }
 }
 
@@ -71,7 +68,7 @@ pub proof fn lemma_amd(msr: u32, write: bool)
 }
 
 /// The MSRs that hv virtualizes reach their handlers, and writes to their read-only ones raise
-/// #GP.
+/// #GP. So do writes to TME's, which the root reads natively.
 pub proof fn lemma_virtualized(msr: u32, write: bool)
     ensures
         table(0x3a, false) == FeatureControl && table(0x3a, true) == Gp,
@@ -81,7 +78,12 @@ pub proof fn lemma_virtualized(msr: u32, write: bool)
         table(0x1b, true) == ApicBase && table(0x79, true) == MicrocodeUpdate,
         table(0x1d9, true) == DebugCtl && table(0xda0, true) == Xss && table(0x830, true) == Icr,
         table(0x1a0, true) == MiscEnable,
-        table(0x982, true) == Gp && table(0xfe, false) == Mtrr && table(0xfe, true) == Gp,
+        table(0xfe, false) == Mtrr && table(0xfe, true) == Gp,
+        0x981 <= msr <= 0x984 ==> table(msr, write) == if write {
+            Gp
+        } else {
+            Native
+        },
         0x200 <= msr <= 0x21f || msr == 0x250 || msr == 0x258 || msr == 0x259 || 0x268 <= msr
             <= 0x26f || msr == 0x2ff ==> table(msr, write) == Mtrr,
 {
@@ -92,7 +94,7 @@ pub proof fn lemma_virtualized(msr: u32, write: bool)
     assert(table(0xbd, false) == XapicDisableStatus && table(0xbd, true) == Gp) by (compute);
     assert(table(0x1b, true) == ApicBase && table(0x79, true) == MicrocodeUpdate) by (compute);
     assert(table(0x1d9, true) == DebugCtl && table(0xda0, true) == Xss) by (compute);
-    assert(table(0x830, true) == Icr && table(0x982, true) == Gp) by (compute);
+    assert(table(0x830, true) == Icr && decides(TABLE@, 0x981, 0x984, Native, Gp)) by (compute);
     assert(table(0xfe, false) == Mtrr && table(0xfe, true) == Gp) by (compute);
     assert(decides(TABLE@, 0x200, 0x21f, Mtrr, Mtrr)) by (compute);
     assert(decides(TABLE@, 0x250, 0x250, Mtrr, Mtrr)) by (compute);
@@ -109,6 +111,8 @@ pub proof fn lemma_virtualized(msr: u32, write: bool)
         lemma_decides(TABLE@, 0x268, 0x26f, Mtrr, Mtrr, msr, write);
     } else if msr == 0x2ff {
         lemma_decides(TABLE@, 0x2ff, 0x2ff, Mtrr, Mtrr, msr, write);
+    } else if 0x981 <= msr <= 0x984 {
+        lemma_decides(TABLE@, 0x981, 0x984, Native, Gp, msr, write);
     }
 }
 

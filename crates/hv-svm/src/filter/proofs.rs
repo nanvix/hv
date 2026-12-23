@@ -92,6 +92,28 @@ pub(super) proof fn lemma_msr_bit(msr: u32, write: bool)
     assert(i / 0x4000 == r && i % 0x4000 == 2 * low + w && (2 * low + w) / 2 == low);
 }
 
+/// The bit of the MSRPM that decides an access to `msr`, a write if `write`, from the range that holds
+/// the MSR, one of the two that a policy decides, and the range's first MSR.
+pub(super) proof fn lemma_msr_bit_from(msr: u32, write: bool, range: usize, base: u32)
+    requires
+        range == 0 && base == 0 || range == 1 && base == 0xc000_0000,
+        base <= msr < base + 0x2000,
+    ensures
+        msr_bit(msr, write) == 0x4000 * range + 2 * (msr - base) + if write {
+            1int
+        } else {
+            0
+        },
+        0 <= msr_bit(msr, write) < 0x8000,
+{
+    assert(msr % 0x2000 == msr - base) by (bit_vector)
+        requires
+            base == 0 || base == 0xc000_0000,
+            base <= msr,
+            msr < base + 0x2000,
+    ;
+}
+
 /// An MSRPM that decides every bit as `policy` does decides every access to a covered MSR but
 /// those that it keeps as `policy` does, and intercepts the others' and the kept ones.
 pub(super) proof fn lemma_msr_decides(msr: Seq<u64>, policy: virt::Filter)

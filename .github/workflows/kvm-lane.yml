@@ -68,40 +68,42 @@ env:
   VMX: ${{ inputs.vmx || 'boot-smoke smp-smoke smp-smoke-smt-on smp-smoke-smt-no-level vmx-smoke child-smoke root-smoke shootdown-smoke vmx-root-payloads vmx-root-payloads-smt vmx-root-payloads-smt-on root-dma-isolation exception-ud' }}
   SVM: ${{ inputs.svm || 'svm-probe svm-smoke svm-guest svm-root-smoke svm-child-smoke svm-root-payloads svm-root-payloads-smt-on svm-root-dma-isolation exception-ud' }}
   # The scenarios new to the lane, whose failures the summary shows without failing the job, until
-  # their first clean day on main makes them count (docs/ci.md records the date). svm-child-smoke
-  # stays while #2130 watches its #DB delivery loop.
-  NONBLOCKING: child-linux-smp child-linux-hv1 svm-child-smoke svm-child-azurelinux child-linux-smp-hv1-stageb svm-child-linux-hv1-stageb svm-child-azurelinux-stageb svm-child-linux-stageb svm-child-linux-smp-hv1-stageb svm-child-linux-smp-stageb smp-smoke-smt-on smp-smoke-smt-no-level vmx-root-payloads-smt-on svm-root-payloads-smt-on children-smt-on svm-children-smt-on hvctl-raise
+  # their first clean day on main makes them count (docs/ci.md records the date). svm-child-smoke and
+  # the root payloads with SMT on wait for a run on main with their guests as they are since
+  # 2026-12-23 (#2734), and svm-child-azurelinux and its -xapic and -stagea variants for #2108.
+  NONBLOCKING: child-linux-smp child-linux-hv1 svm-child-smoke svm-child-azurelinux svm-child-azurelinux-xapic child-linux-smp-stagea svm-child-linux svm-child-linux-smp svm-child-linux-hv1 svm-child-azurelinux-stagea vmx-root-payloads-smt-on svm-root-payloads-smt-on
   # child-linux, child-linux-smp, child-linux-hv1, child-linux-concurrent, children-4x, and
   # children-smt-on boot minimal Linux children, and wait longer under KVM (kvm-timeout-secs).
-  # child-linux-hv1 stays non-blocking while one runner model's slow exits keep its child from
-  # coming up, and child-linux-smp while its child's slowdown and RCU stall on that model are open
-  # (#2715; docs/ci.md).
-  # child-linux-smp-hv1-stageb runs child-linux-hv1's child in stage B, where hv keeps the local APICs
-  # of its two VPs (vlapic-hv). It took the place of its one-VP twin, child-linux-hv1-stageb, whose
-  # checks it makes on both CPUs (#2692).
+  # child-linux-smp-stagea stays non-blocking while its child's slowdown on one runner model is open,
+  # and so does child-linux-smp, which ran that child in stage A until #2907 (#2715), and
+  # child-linux-hv1 while that model's slow exits are, which used to keep its child from coming up in
+  # time (#2374; docs/ci.md).
+  # The children run in stage B, OpenVMM's default, where hv keeps their local APICs (vlapic-hv), but
+  # for child-linux-smp-stagea's, and one of child-linux-concurrent's, which ask for stage A,
+  # OpenVMM's local APICs (#2052).
   # These stay out, and a dispatch can name them:
-  # - child-azurelinux and its stage B twin, child-azurelinux-stageb, whose UEFI firmware the hosted
-  #   runners' nesting slows past its watchdog (docs/ci.md);
-  # - child-linux-hv1-stageb, child-linux-stageb and child-linux-smp-stageb: the 25 minutes that each
-  #   takes at its KVM timeout don't fit beside the list in an Intel job's time limit (below). The AMD
-  #   jobs run the SVM twins of all three (#2688).
-  IMAGES: ${{ inputs.images || 'root-azurelinux child-payload isolation-probes map-stress lifecycle-churn child-triple-fault hvdrv-stress root-reboot-children child-tests-stick child-linux child-linux-smp child-linux-hv1 child-linux-concurrent children-4x child-restart child-linux-smp-hv1-stageb children-smt-on hvctl-raise' }}
+  # - child-azurelinux, child-azurelinux-xapic, and child-azurelinux-stagea: the hosted runners'
+  #   nesting slows their UEFI firmware past its watchdog (docs/ci.md);
+  # - child-linux-hv1-stagea: an Intel job's time limit has no room for its 25 minutes (below). The
+  #   AMD jobs run its SVM twin (#2052).
+  # child-events' two bare-metal children take OpenVMM's NMIs and level-triggered interrupts, one in
+  # each stage, and so do svm-child-events' on the AMD jobs' list (#2805).
+  IMAGES: ${{ inputs.images || 'root-azurelinux child-payload isolation-probes map-stress lifecycle-churn child-triple-fault hvdrv-stress root-reboot-children child-tests-stick child-linux child-linux-smp child-linux-hv1 child-linux-concurrent children-4x child-restart child-linux-smp-stagea children-smt-on hvctl-raise child-events' }}
   # The AMD jobs' image list: the Linux root under SVM, svm-root-azurelinux, boots under KVM's
   # nesting since its CPUID view stopped reporting the TSC-deadline timer (#2144), and so does the
   # Azure Linux child under SVM, svm-child-azurelinux, whose UEFI firmware got through DXE there in
   # its manual trial run, on the three AMD runner models it drew: with hv's release build on all
-  # three, and with its dev build on two. It joined non-blocking because, on the third, its
-  # firmware's DXE stack overflowed with the dev build (docs/ci.md). Its stage B twin,
-  # svm-child-azurelinux-stageb, and svm-child-linux-hv1-stageb, whose stage A twin isn't on the
-  # lane, run their children in stage B under SVM (vlapic-hv). On the EPYC 7763, both Azure Linux
-  # children's firmware overflows its DXE stack with hv's dev build, which the list runs, and both
-  # pass there with its release build (docs/ci.md). svm-children-smt-on, two minimal children
-  # under SVM with SMT on, joined non-blocking with the SMT opt-in (#2399).
-  # svm-child-linux-stageb runs the minimal child in stage B without the HV#1 interface, so that it
-  # reaches its APIC through the xAPIC page. svm-child-linux-smp-hv1-stageb and
-  # svm-child-linux-smp-stageb run both of these minimal children on two VPs. All three joined
-  # non-blocking too (#2688, #2692).
-  SVM_IMAGES: ${{ inputs.svm-images || 'svm-root-azurelinux svm-child-azurelinux svm-child-linux-hv1-stageb svm-child-azurelinux-stageb svm-child-linux-stageb svm-child-linux-smp-hv1-stageb svm-child-linux-smp-stageb svm-children-smt-on' }}
+  # three, and with its dev build, which the list runs, on two. It joined non-blocking because, on
+  # the third, the EPYC 7763, its firmware's DXE stack overflowed with the dev build. That still
+  # happens there, each time in stage A, and on some runners in stage B, in which its child runs now
+  # (docs/ci.md). svm-child-azurelinux-xapic boots that child with its APICs in xAPIC mode, so that its
+  # firmware uses the xAPIC page (#2918).
+  # svm-children-smt-on runs two minimal children under SVM with SMT on (#2399), and in svm-smt-split,
+  # hvdrv runs no partition, since Linux doesn't pair a core's threads (#2735).
+  # svm-child-linux, svm-child-linux-smp and svm-child-linux-hv1, which joined non-blocking, run the
+  # minimal children under SVM, in stage B, as the list's other Linux children do, but for the -stagea
+  # scenarios', which ask for stage A (#2052).
+  SVM_IMAGES: ${{ inputs.svm-images || 'svm-root-azurelinux svm-child-azurelinux svm-child-azurelinux-xapic svm-child-linux svm-child-linux-smp svm-child-linux-hv1 svm-child-linux-smp-stagea svm-child-linux-hv1-stagea svm-child-azurelinux-stagea svm-children-smt-on svm-smt-split svm-child-events' }}
 
 jobs:
   # The Linux images for the jobs' image-based scenarios, built once for the run on any
@@ -275,8 +277,8 @@ jobs:
       matrix:
         job: [1, 2, 3, 4, 5, 6]
     runs-on: ubuntu-26.04
-    # An Intel job's scenarios take up to about 320 minutes at their timeouts: the VMX list about 45,
-    # then the image list 275. A job that its timeout cuts loses its summary and its artifact, so the
+    # An Intel job's scenarios take up to about 315 minutes at their timeouts: the VMX list about 45,
+    # then the image list 270. A job that its timeout cuts loses its summary and its artifact, so the
     # timeout leaves room for setup and firmware retries.
     timeout-minutes: 330
     steps:

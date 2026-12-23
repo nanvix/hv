@@ -67,7 +67,7 @@ use crate::hypercall::PartitionTable;
 use crate::log::error;
 use crate::percpu::{MAX_CPUS, PerCpu};
 use crate::ports::iommu::{AmdViDomain, VendorDomain, VtdDomain};
-use crate::ports::space;
+use crate::ports::space::{self, ChildFormat};
 use crate::root::frame_kind;
 use crate::{hypercall, mce, memory, mitigation, shootdown, smp, stats, stop, tsc, watchdog};
 
@@ -985,6 +985,18 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         }
     }
 
+    fn malformed(&mut self, gpa: u64) -> bool {
+        // The message says that nothing maps the address, which the processor refuses.
+        self.mapped = false;
+        let root = self.nested_root;
+        shootdown::withheld(|| {
+            // SAFETY: the walk reads only the child's nested tables, within `withheld`, as
+            // `spurious`' does.
+            let load = unsafe { space::direct_load() };
+            K::Nested::malformed(&load, root, gpa)
+        })
+    }
+
     // The partition's hypercall policy, which SetHypercallPolicy published in the directory and
     // finalization fixed: the calls of its fast paths, which are the remote TLB flush's (fast path
     // 1) or none.
@@ -1119,7 +1131,11 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
             Exit::Msr {
                 msr: IA32_PRED_CMD,
                 write,
-            } => match exits::pred_cmd(write, pair(rec), mitigation::has_ibpb()) {
+            } => match exits::pred_cmd(
+                write,
+                pair(rec),
+                mitigation::has_ibpb() && exits::ibpb_announced::<K::Block, Frames<K>>(),
+            ) {
                 PredCmd::Ibpb => {
                     mitigation::ibpb();
                     done(rec)

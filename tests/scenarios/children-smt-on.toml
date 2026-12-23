@@ -5,15 +5,17 @@
 # docs/hvctl.md, "Core scheduling"): hv.toml sets `smt`, so every hardware thread of QEMU's two
 # cores of two threads each runs a root vCPU, and the root brings the SMT siblings online. The
 # root's command line starts child-linux/driver.sh from hv's ESP, which checks that the root runs
-# on SMT siblings and that the driver itself has no core-scheduling cookie, then creates minimal-1
-# and minimal-2 through hvctl, checks that hvctl starts no VMM where its prctl for the cookie is
-# refused, and starts both, each in its own OpenVMM, from child-linux/concurrent.toml, as
-# child-linux-concurrent does. Once both are up, it checks with util-linux's coresched that
-# each VMM's threads, its VP threads among them, share one core-scheduling cookie, which hvctl gave
-# it, and that the two VMMs' cookies differ: the cookies' assignment, not how the siblings run,
-# which on real siblings is a physical check (#2111). Then `hvctl stop` stops each one. It ends
-# the run through isa-debug-exit with 0x72 ("r"), or 0x66 ("f") after a line that says what
-# failed.
+# on SMT siblings and that the driver itself has no core-scheduling cookie. So hvdrv must create no
+# partition for hv-testvmm, which the driver starts by hand, and `hvdrv-test cookies` checks that it
+# creates one only under a cookie of its own, and runs a partition's VPs only under that partition's
+# cookie. The driver then creates minimal-1 and minimal-2 through hvctl, checks that hvctl starts no
+# VMM where its prctl for the cookie is refused, and starts both, each in its own OpenVMM, from
+# child-linux/concurrent.toml, as child-linux-concurrent does. Once both are up, it checks with
+# util-linux's coresched that each VMM's threads, its VP threads among them, share one
+# core-scheduling cookie, which hvctl gave it, and that the two VMMs' cookies differ: the cookies'
+# assignment, not how the siblings run, which on real siblings is a physical check (#2111). Then
+# `hvctl stop` stops each one. It ends the run through isa-debug-exit with 0x72 ("r"), or 0x66 ("f")
+# after a line that says what failed.
 #
 # This needs what child-linux needs, and VT-x: it runs on the KVM lane's Intel jobs.
 timeout-secs = 600
@@ -63,10 +65,15 @@ com2 = [
     "hv-test: children-smt-on: the root booted",
     "hv-test: children-smt-on: /dev/hv is there",
     "hv-test: children-smt-on: the root runs on SMT siblings",
+    "hv-test: children-smt-on: hvdrv creates no partition for a VMM started by hand",
+    "hv-test: children-smt-on: hvdrv runs a partition's VPs only under its cookie",
+    "hv-test: children-smt-on: hv reports stage B",
     "hv-test: children-smt-on: hvctl starts no VMM that it can't give a cookie",
     "hv-test: children-smt-on: started minimal-1",
     "hv-test: children-smt-on: started minimal-2",
+    "hv-test: children-smt-on: minimal-1 runs in stage B",
     "hv-test: children-smt-on: minimal-1 is up",
+    "hv-test: children-smt-on: minimal-2 runs in stage B",
     "hv-test: children-smt-on: minimal-2 is up",
     "hv-test: children-smt-on: minimal-1's threads share a cookie of their own",
     "hv-test: children-smt-on: minimal-2's threads share a cookie of their own",

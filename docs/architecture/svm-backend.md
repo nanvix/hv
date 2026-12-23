@@ -54,9 +54,9 @@ flowchart TB
 
 | Part | SVM | Without the assists |
 |---|---|---|
-| Capabilities | CPUID 8000_0001h (SVM) and 8000_000Ah (nested paging required, the ASID count), VM_CR (SVMDIS, LOCK) | Nothing relies on next-RIP, decode assists, flush by ASID, vNMI, or VMCB clean bits; next-RIP is only written, where a CPU has it ([events](svm-events-and-paging.md#events-without-virtual-nmis)) |
+| Capabilities | CPUID 8000_0001h (SVM) and 8000_000Ah (nested paging required, the ASID count), VM_CR (SVMDIS, LOCK), SYSCFG (memory encryption must be off: [nested paging](svm-events-and-paging.md#nested-paging)) | Nothing relies on next-RIP, decode assists, flush by ASID, vNMI, or VMCB clean bits; next-RIP is only written, where a CPU has it ([events](svm-events-and-paging.md#events-without-virtual-nmis)) |
 | Control block | One VMCB per VP: its control area (intercepts, EVENTINJ, V_INTR, TSC_OFFSET, ASID, TLB_CONTROL, nested root) and save area, plus the state that VMRUN doesn't load | — |
-| Processor | Per CPU: EFER.SVME, the host save area (VM_HSAVE_PA), VM_CR.R_INIT, which makes an INIT that reaches hv a #SX ([entry and exit](svm-control-blocks.md#entry-and-exit)), IA32_DEBUGCTL at 0, and a host VMCB for the state that VMLOAD and VMSAVE move | — |
+| Processor | Per CPU: EFER.SVME, the host save area (VM_HSAVE_PA), VM_CR.R_INIT, which makes an INIT that reaches hv a #SX, and DIS_A20M, which keeps A20 masking off ([entry and exit](svm-control-blocks.md#entry-and-exit)), IA32_DEBUGCTL at 0, and a host VMCB for the state that VMLOAD and VMSAVE move | — |
 | Entry | CLGI, the gate check, VMLOAD, VMRUN, VMSAVE, STGI | — |
 | Exits | The exit code with EXITINFO1/2 and EXITINTINFO | Instruction lengths and CR operands come from decoding the guest's instruction |
 | Events | EVENTINJ; V_IRQ with the VINTR intercept for interrupt windows | NMI blocking tracked by hv, with the IRET intercept as the NMI window |
@@ -70,6 +70,64 @@ Two pages give the details:
 - [instruction lengths, events, and nested paging](svm-events-and-paging.md): the decoder that stands in for
   next-RIP and decode assists, events without virtual NMIs, NPT beside EPT, ASIDs instead of flushes by ASID, and
   the partition table over the nested format.
+
+## Leaf 8000_0021h in a child
+
+In CPUID leaf 8000_0021h, AMD reports which speculative attacks a processor is open to, and what its microcode does
+against them. A child's kernel chooses its own protections by it. hv leaves the leaf to the VMM: `GetSupportedCpuid`
+reports zeros there, and `SetVpCpuid` takes any value. hv's isolation of a child doesn't depend on what the child knows.
+
+OpenVMM gives a child on AMD's processors the bits that are plain facts about the processor (nanvix/openvmm#205 and
+nanvix/openvmm#212), as the root's CPUID reports them:
+
+| Register | Bits | Facts |
+|---|---|---|
+| EAX | 1, 2, 6, 14 | FsGsBaseWriteNotSerializing, LFenceAlwaysSerializing, NullSelectClearsBase, and L2TlbSizeX32 |
+| EAX | 5 | VERW_CLEAR: VERW clears what TSA reads |
+| EAX | 28 | IBPB_BRTYPE: IBPB drops the predicted types of branches too |
+| EAX | 29, 30 | SRSO_NO and SRSO_USER_KERNEL_NO |
+| ECX | 1, 2, 7 | TSA_SQ_NO, TSA_L1_NO, and TSA_FILL_NO |
+
+Some of these facts also hold on processors whose CPUID doesn't report them. AMD asks a hypervisor to set them for its
+guests, so OpenVMM takes them from elsewhere too:
+- **On Zen 3 and Zen 4, from the root's Linux,** which knows whether the microcode has AMD's fixes. OpenVMM takes it that
+  VERW clears where `/sys/devices/system/cpu/vulnerabilities/tsa` starts with "Mitigation: Clear CPU buffers", and that
+  IBPB drops the types of branches where `spec_rstack_overflow`, beside it, is exactly "Mitigation: Safe RET" or
+  "Mitigation: IBPB". Where the root's command line asks for another protection, or for none, a child doesn't get the
+  bit.
+- **On older processors, from AMD's lists:** TSA affects none before family 19h, and IBPB, where they have it, drops the
+  types of branches on the models of Zen 1 and Zen 2 that AMD names (family 17h, models 00h to 7Fh and A0h to AFh). Those
+  processors don't have the leaf. Where the root has it there, it's an outer hypervisor's, and a child gets the facts in
+  it, and no others.
+
+Every other bit reads as 0. Among them are the features whose enable or command bit hv refuses to a child with #GP (both
+versions of Upper Address Ignore, Automatic IBRS, and SBPB), and ERAPS, for which hv would have to set a control in the
+VMCB. The leaf is then the child's highest extended one. The highest stays 8000_0008h where the root doesn't report the
+leaf and OpenVMM finds no fact elsewhere, as under an outer hypervisor that hides the leaf on Zen 5.
+
+So a Linux child clears what TSA reads where its root does. On Zen 5 and Zen 6, it takes plain returns, which SRSO
+doesn't reach there. On Zen 3 and Zen 4 with AMD's fix, and on Zen 2 with two threads per core, it takes the safe
+returns, and `spec_rstack_overflow` says "Mitigation: Safe RET". If its command line asks for IBPB instead, it gets
+that, at the cost of an exit to hv at each entry to its kernel. What remains:
+- **On Zen 6, `tsa` may say "Vulnerable: No microcode".** AMD's reference for it (58655, revision 0.47) reserves
+  TSA_FILL_NO's bit, and the child gets what the processor reports.
+- **A snapshot holds no CPUID.** A restored child gets its new root's, but its kernel keeps what it chose as it booted.
+  So one that booted on Zen 5 or later takes plain returns on Zen 4, where SRSO can steer them. Without the leaf, it
+  would take the safe returns for Zen 1 and Zen 2, which Linux doesn't use on Zen 4. On Zen 3 and Zen 2, hv refuses the
+  state of a child that uses AVX-512, as Linux does by default.
+- **OpenVMM reads the leaf on one CPU,** though a child's VPs move between CPUs. hv compares the facts that it offers
+  itself across CPUs, but not these, since it would find next to nothing (#2859). By AMD's references, most of them are
+  the same on every processor of a model. Microcode brings only VERW_CLEAR and, on Zen 3 and Zen 4, IBPB_BRTYPE. hv
+  checks every CPU for the fixes behind both, and [refuses to
+  start](partitions-and-world-switch.md#speculation-mitigations) on one that's known to lack a fix that it needs. That
+  leaves these cases, where a child may rely on what another CPU lacks:
+  - TSA on Zen 3 and Zen 4, whose CPUID doesn't report the fix. hv only warns there, and the root's Linux goes by its
+    boot CPU. If firmware updates only some of the CPUs, a child's VERW clears nothing on the others;
+  - a machine with processors of different models or steppings;
+  - an outer hypervisor that shows its CPUs differently;
+  - `unsafe_missing_microcode`, in a test setup, with which hv starts without the fixes.
+
+No nested run can show that these facts hold in a child: that waits for AMD's processors (#2073, item 16).
 
 ## hv-svm
 
@@ -204,20 +262,22 @@ through QEMU's debug-exit port with success and the log lines that its layer's o
      runs the child, under WHPX, under KVM on the KVM lane's AMD runners, and on hardware. The scenarios that run
      children through DispatchVp have SVM variants too, in hv's default build: `svm-root-payloads`, the root test
      payloads, whose world case runs a child's VP, with AMD's expectations where hv's AMD MSR table or SVM's exits
-     differ, `svm-child-payload`, `svm-child-linux`, `svm-child-linux-hv1`, and `svm-child-azurelinux`, an HV#1
-     child: the Azure Linux child, booted through UEFI from a disk on VMBus, whose hypercall page hv keeps, with
-     VMMCALL, and whose VMBus's hypercalls and synthetic MSRs hv forwards to the VMM. The
+     differ, `svm-child-payload`, `svm-child-linux`, `svm-child-linux-smp`, `svm-child-linux-hv1`,
+     `svm-child-azurelinux`, an HV#1 child: the Azure Linux child, booted through UEFI from a disk on VMBus, whose
+     hypercall page hv keeps, with VMMCALL, and whose VMBus's hypercalls and synthetic MSRs hv forwards to the VMM; and
+     `svm-child-azurelinux-xapic`, the same child in xAPIC mode, whose accesses to the xAPIC page are nested faults. The
      world case also moves its VP between two CPUs, has it fetch from a page without the execute right, which reaches
      its VMM, and has it write its own SYSCALL MSRs, which read back, SFMASK and, under SVM, STAR's bits 31:0
      included. They run under WHPX on the AMD development host, with their results recorded: TCG lacks XSAVEC and
      XSAVES, without which hv runs no child through DispatchVp, since it switches a child's XSAVE state in the
      compacted format that the ABI's VP state uses, and switches IA32_XSS (orchestrator, 2026-12-05, provisionally).
      The KVM lane's AMD jobs run `svm-root-payloads`, which boots no Linux, in their default list (#2152), blocking
-     since 2026-12-21 (#2706), and `svm-child-azurelinux` in their image list, non-blocking because its firmware's
-     DXE stack overflowed with hv's dev build on one runner model in the manual trial run before it joined (#2553).
+     since 2026-12-21 (#2706), and `svm-child-azurelinux` in their image list, non-blocking because with hv's dev
+     build, its firmware's DXE stack overflows on some runners of one model (#2108).
      Its VMX twin, `child-azurelinux`, stays off the Intel jobs' list, since its firmware fails in DXE there
-     ([CI](../ci.md#the-kvm-lane)). The others haven't run there yet, though their Linux root gets its timer there
-     since #2144.
+     ([CI](../ci.md#the-kvm-lane)). `svm-child-linux`, `svm-child-linux-smp`, and `svm-child-linux-hv1` (#2912), and
+     `svm-child-azurelinux-xapic` (#2918) are in the AMD jobs' image list too, non-blocking as scenarios new to the
+     lane are. `svm-child-payload` hasn't run there yet, though its Linux root gets its timer there since #2144.
 - **TLB behavior:** TCG flushes its TLB at every VMRUN, so CI can't catch a missing flush: a remap's deferred flush
   shows only where translations stay cached across VMRUNs, and under TCG the NPT stage checks the mapping alone. The
   WHPX run on the AMD development host checks the flush first; a bare-metal AMD run follows
@@ -366,8 +426,8 @@ that waits on nothing else. Changes owe their VT-x runs, which are recorded, not
      for an AMD child, which the fork now tests (nanvix/openvmm#170); `virt_hv` handles memory intercepts without a
      guest-linear address, which SVM's nested page faults don't report (nanvix/openvmm#171); and it answers the AMD
      MSRs that guests read on AMD's processors, whose writes go nowhere but SYSCFG's and the OS-visible workarounds',
-     which raise #GP (nanvix/openvmm#172). The CPUID table that it builds for an AMD child needs no change in v0, and
-     the root image's OpenVMM has all three since #1712;
+     which raise #GP (nanvix/openvmm#172). The root image's OpenVMM has all three since #1712. The CPUID table that it
+     builds for an AMD child also has the facts of [leaf 8000_0021h](#leaf-8000_0021h-in-a-child) (#2847);
    - `hvdrv-test`'s stress run against hv, whose VPs spin under signals, migrations, timer interrupts, and CPU
      hotplug, under nested WHPX, whose interrupt and IPI timing TCG hides (hvdrv-module).
 
@@ -673,6 +733,15 @@ Within the backend:
   can't run guests, and under a hypervisor, which may not model it, hv warns and runs (orchestrator, 2026-12-06). TCG
   ignores writes to VM_CR, so it warns there and can't check the redirection. Under WHPX the bit reads back set, even
   with VM_CR.LOCK set, but no run sends hv an INIT there, so bare-metal runs check the redirection.
+- **A20 masking:** each CPU sets VM_CR.DIS_A20M where it takes the bit
+  ([entry and exit](svm-control-blocks.md#entry-and-exit)), and hv warns where one doesn't. Whether a processor that
+  hv runs on still masks is open. AMD's references for Zen 2 and later call the bit reserved, though the APM has
+  SKINIT set it (§15.27.6), so probably nothing is left to disable there. But the chipset parts still name sources of
+  the signal: port 92h's `a20enb` on Zen 4 and Zen 5, and `usb_a20_en`, in the power-management registers, on Zen 4
+  to Zen 6. If a processor masks and doesn't take the bit, hv has to keep the root from all of these, and from the
+  keyboard controller's line where one drives the signal too, as part of [AMD's lock model](boot.md#open-points).
+  QEMU's TCG masks and doesn't take the bit, so a malicious root could reach hv's memory there. Under KVM and WHPX,
+  QEMU's switch doesn't reach the processor.
 
 Related: [capabilities, control blocks, and exits](svm-control-blocks.md),
 [instruction lengths, events, and nested paging](svm-events-and-paging.md),

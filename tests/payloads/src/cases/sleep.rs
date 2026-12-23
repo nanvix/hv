@@ -5,9 +5,11 @@
 //! couldn't resume: hv drops a write to a PM1 control register that sets SLP_EN with a sleep type
 //! other than \_S5_'s, soft off, and lets every other access through (docs/PLAN.md section 4.3,
 //! `root-vmx`). Natively, such a request would suspend the machine, so only runs under hv make one.
-//! The case runs last: if a request suspends the machine, the run's timeout reports it.
+//! The case runs last: if a request suspends the machine, the run's timeout reports it. A child's
+//! run ends with the request for \_S5_, which its VMM takes ([`power_off`]).
 
 use crate::acpi::{self, Acpi};
+use crate::boot::Info;
 use crate::harness::Harness;
 use crate::x86;
 
@@ -107,5 +109,20 @@ impl Pm1 {
             x86::outw(self.port, before);
             after & SLP_TYP == seeded & SLP_TYP
         }
+    }
+}
+
+/// Powers the machine off, by a request for \_S5_ through PM1a control. Returns if the FADT names no
+/// such port, the DSDT no such state, or the platform doesn't take the request.
+pub fn power_off(boot: &Info) {
+    // SAFETY: the RSDP leads to tables in RAM.
+    let acpi = unsafe { Acpi::new(acpi::rsdp(boot.rsdp)) };
+    let request = acpi.ok().and_then(|acpi| {
+        let port = acpi::fixed_port(acpi.find(b"FACP")?, PM1A_CNT_BLK, X_PM1A_CNT_BLK)?;
+        Some((port, acpi::sleep_type(acpi.dsdt()?, b"_S5_")?))
+    });
+    if let Some((port, s5)) = request {
+        // SAFETY: the request ends the machine, with its memory.
+        unsafe { x86::outw(port, u16::from(s5) << SLP_TYP_SHIFT | SLP_EN) };
     }
 }

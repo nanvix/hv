@@ -471,6 +471,10 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
         false
     }
 
+    fn malformed(&mut self, _: u64) -> bool {
+        false
+    }
+
     fn fast_call(&self, _: u16) -> bool {
         false
     }

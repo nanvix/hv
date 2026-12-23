@@ -312,7 +312,8 @@ extern "C" fn main(boot_info: u64) -> ! {
     // no CPU tries VMX, which AMD's processors don't have, so none logs it as unusable; SVM's start
     // is already quiet where CPUID doesn't enumerate SVM, as on Intel's.
     if !svm_root {
-        // SAFETY: this is the bootstrap processor's data, and it isn't online yet.
+        // SAFETY: this is the bootstrap processor's data, it isn't online yet, and it loaded hv's
+        // IDT.
         unsafe { vmx::start(cpu) };
     }
     // SVM in its place, on a processor that has it.
@@ -610,6 +611,12 @@ fn survey(tables: &Tables, identity_end: u64, smt: bool) {
         tsc_hz / 1_000_000,
         tsc_hz / 1_000 % 1_000
     );
+    if let tsc::Source::BaseFrequency = source {
+        warning!(
+            "hv takes CPUID's nominal frequency for the TSC, since no timer's measurement came within \
+             1% of it: children's clocks may be minutes a day off"
+        );
+    }
 }
 
 /// Starts the APs through the trampoline, and logs which ones came online.

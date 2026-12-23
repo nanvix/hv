@@ -96,14 +96,11 @@ fn nested_fault(info1: u64, gpa: u64) -> (d: Decoded)
     ensures
         d == spec::nested_fault(info1, gpa),
 {
-    if info1 & 8 != 0 {
-        Decoded::Exit(Exit::NestedMisconfig { gpa })
-    } else {
-        let (write, execute) = (info1 & 2 != 0, info1 & 0x10 != 0);
-        let access = Rights { read: !write && !execute, write, execute };
-        let final_translation = info1 & 0x1_0000_0000 != 0;
-        Decoded::Exit(Exit::NestedFault { gpa, access, linear: None, final_translation })
-    }
+    let (write, execute) = (info1 & 2 != 0, info1 & 0x10 != 0);
+    let access = Rights { read: !write && !execute, write, execute };
+    let final_translation = info1 & 0x1_0000_0000 != 0;
+    let reserved = info1 & 8 != 0;
+    Decoded::Exit(Exit::NestedFault { gpa, access, linear: None, final_translation, reserved })
 }
 
 /// What the run path does with SVM exit `code`, with EXITINFO1 `info1` and EXITINFO2 `info2`, for

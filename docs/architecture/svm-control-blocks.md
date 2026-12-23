@@ -228,6 +228,14 @@ sequenceDiagram
   it can run a guest, which turns every such INIT into a security exception (#SX, vector 30, error code 1; §15.28,
   §15.30.1) when GIF is 1. hv treats #SX as fatal, as it does every exception but its recoverable #GPs, so an INIT
   at a CPU that runs hv stops hv.
+- Before it enables SVM, each CPU also sets VM_CR.DIS_A20M, which disables A20 masking (§15.30.1). With masking on,
+  bit 20 of a physical address is cleared, but not of a guest-physical one (§15.25.12), so the root could reach the
+  frame 1 MiB below each frame of its own that has the bit set, hv's frames among those. QEMU's TCG does so in every
+  mode. The APM defines masking for real mode alone, and warns of "address translation errors" in the others
+  (§1.2.4), but it also lists the signal among what invalidates the whole TLB (§5.5.3), which holds translations. VMX
+  blocks the signal (SDM Vol. 3C §26.8), but SVM doesn't. The write goes through `msr::try_write`, since AMD's
+  references call the bit reserved on Zen 2 and later, and the bootstrap processor warns if a CPU didn't take it
+  ([open points](svm-backend.md#open-points)).
 - A kick that lands after the gate check waits under GIF=0, then makes the guest exit with an NMI right after
   VMRUN. That's an ordinary NMI exit, which the interface already routes, and EXITINTINFO tells whether the entry's
   injection completed, as for any exit: no NMI rewind and no reflected NMI is needed.
@@ -289,7 +297,7 @@ The backend decodes every exit code into the interface's normalized exits:
 | IRET | NMI window | Only while hv tracks a blocked NMI; the window's other cases are under [events](svm-events-and-paging.md#events-without-virtual-nmis) |
 | Exceptions 0–31 | Exception; #MC is a machine check; #DF and #TS are unsupported | #PF's address in EXITINFO2, #DB's conditions from DR6. #DF's saved RIP is undefined (§15.12.9), so the backend puts back the state from before the entry ([capabilities](#capabilities)). #TS's error code is undefined (§15.12.11), and only a step intercepts it ([events](svm-events-and-paging.md#events-without-virtual-nmis)) |
 | ICEBP | Exception: INT1's #DB, as VMX reports it | Its own intercept, always, so that an interrupted vector-1 exception that isn't hv's own injection is a hardware #DB, exactly, as VMX's vectoring types tell them apart. Where the block doesn't intercept #DB, the backend completes ICEBP itself and delivers its #DB with RIP past it, as it injects ICEBP's #DB ([events](svm-events-and-paging.md#events-without-virtual-nmis)); the length from the decoder |
-| NPF | Nested fault, or malformed tables for a reserved bit | No guest-linear address: NPF doesn't report one |
+| NPF | Nested fault, with whether the processor reports a reserved bit | No guest-linear address: NPF doesn't report one. The bit may be one of hv's tables' or the address's: hv's walk of its tables tells ([exits](exits-and-interrupts.md)) |
 | VMRUN, VMLOAD, VMSAVE, CLGI, STGI, SKINIT, INVLPGA, RDPRU, and INVLPGB | Virtualization instruction | hv injects #UD; RDPRU and INVLPGB join them as instructions that hv hides |
 | INIT, SHUTDOWN | Native INIT, triple fault | A native INIT fail-stops hv through #SX, where VMX drops it (the interface's Native INIT row): the INIT exit never reaches the backend, since the INIT stays pending until the trampoline's STGI, which turns it into the #SX ([entry and exit](#entry-and-exit)). SHUTDOWN leaves the save area undefined (§15.14.3), so the backend reads nothing from it: it puts back the state from before the entry, as for a refused VMRUN, and hv marks the VP shut down, as on VMX |
 | SMI | None | The backend takes it itself: STGI lets SMM run in hv's context, and the backend enters the guest again after another gate check |

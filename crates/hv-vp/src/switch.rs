@@ -24,7 +24,13 @@
 #[cfg(verus_keep_ghost)]
 pub mod alike;
 #[cfg(verus_keep_ghost)]
+pub mod answered;
+#[cfg(verus_keep_ghost)]
+pub mod cpuid;
+#[cfg(verus_keep_ghost)]
 pub mod exited;
+#[cfg(verus_keep_ghost)]
+pub mod fast;
 #[cfg(verus_keep_ghost)]
 pub mod flushed;
 #[cfg(verus_keep_ghost)]
@@ -35,6 +41,8 @@ pub mod handled;
 pub mod inject;
 #[cfg(verus_keep_ghost)]
 pub mod latch;
+#[cfg(verus_keep_ghost)]
+pub mod msr_exit;
 pub mod msrs;
 #[cfg(verus_keep_ghost)]
 pub mod own;
@@ -50,12 +58,16 @@ pub mod shut;
 pub mod spec;
 #[cfg(verus_keep_ghost)]
 pub mod stage_b;
+#[cfg(verus_keep_ghost)]
+pub mod synthetic;
 #[cfg(test)]
 mod tests;
 #[cfg(verus_keep_ghost)]
 pub mod unplanned;
 #[cfg(verus_keep_ghost)]
 pub mod view;
+#[cfg(verus_keep_ghost)]
+pub mod xsave_exit;
 
 use vstd::prelude::*;
 

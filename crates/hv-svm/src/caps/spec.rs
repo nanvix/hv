@@ -94,14 +94,14 @@ pub open spec fn page_1g(raw: Raw) -> bool {
     bit(raw.cpuid_80000001_edx as u64, 26)
 }
 
-/// The physical-address bits that memory encryption takes: PhysAddrReduction while SYSCFG's
-/// MemEncryptionModEn turns it on, and none otherwise (§7.10.1).
-pub open spec fn reduction(raw: Raw) -> u64 {
-    if bit(raw.syscfg, 23) {
-        (raw.cpuid_8000001f_ebx as u64 >> 6) & 0x3f
-    } else {
-        0
-    }
+/// Whether firmware turned memory encryption on, in SYSCFG: MemEncryptionModEn turns on SME
+/// (§7.10.1), without which SYSCFG doesn't take SEV-SNP's enable either (§3.2.1), and
+/// HostMultiKeyMemEncrModeEn SME-MK, with several keys (§7.10.9). Some bits of a physical address
+/// then choose how the processor encrypts the access, which hv-hwspec's model of nested paging
+/// leaves out (`svm::npt`), so hv runs on no such processor. The root can't turn it on later, since
+/// its writes of SYSCFG are dropped.
+pub open spec fn encrypts(raw: Raw) -> bool {
+    bit(raw.syscfg, 23) || bit(raw.syscfg, 26)
 }
 
 /// hv-hwspec's capabilities of the processor that `raw` was read on, with the CR4 and EFER bits
@@ -115,11 +115,7 @@ pub open spec fn svm_caps(raw: Raw) -> SvmCaps {
         nasid: raw.cpuid_8000000a_ebx,
         features: raw.cpuid_8000000a_edx,
         long_mode: bit(raw.cpuid_80000001_edx as u64, 29),
-        phys_width: if reduction(raw) <= phys {
-            (phys - reduction(raw)) as u64
-        } else {
-            0
-        },
+        phys_width: phys,
         linear_width: (widths >> 8) & 0xff,
         guest_phys_width: if guest_phys == 0 {
             phys
@@ -144,16 +140,16 @@ pub open spec fn native(raw: Raw) -> Native {
 }
 
 /// hv runs on the processor that `raw` was read on: CPUID enumerates SVM and nested paging,
-/// firmware left SVM enabled (VM_CR.SVMDIS clear), guests have an ASID, and the address widths are
-/// ones that hv's paging handles.
+/// firmware left SVM enabled (VM_CR.SVMDIS clear) and memory encryption off, guests have an ASID,
+/// and the address widths are ones that hv's paging handles.
 pub open spec fn supported(raw: Raw) -> bool {
     let caps = svm_caps(raw);
-    let phys = raw.cpuid_80000008_eax as u64 & 0xff;
     &&& bit(raw.cpuid_80000001_ecx as u64, 2)
     &&& !bit(raw.vm_cr, 4)
     &&& np(caps)
     &&& caps.nasid >= 2
-    &&& reduction(raw) + 36 <= phys <= 52
+    &&& !encrypts(raw)
+    &&& 36 <= caps.phys_width <= 52
     &&& caps.linear_width == 48 || caps.linear_width == 57
 }
 

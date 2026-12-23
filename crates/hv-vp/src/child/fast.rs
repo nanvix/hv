@@ -24,15 +24,15 @@ use super::call::proofs::lemma_model;
 #[cfg(verus_only)]
 use super::call::spec::bounded;
 #[cfg(verus_keep_ghost)]
-use super::call::spec::{model, models, of_guest, result_value, returns, with_result};
+use super::call::spec::{model, models, of_guest};
 use super::call::{CallRegs, call_code, call_regs, returned};
+#[cfg(verus_keep_ghost)]
+use super::spec::call_returned;
 use super::{Handled, HeldBus, Host};
 use crate::directory::VP_WORDS;
 use crate::record::Record;
 #[cfg(verus_keep_ghost)]
 use crate::record::spec::ready;
-#[cfg(verus_keep_ghost)]
-use crate::root::spec::completed;
 
 verus! {
 
@@ -42,32 +42,31 @@ pub(super) closed spec fn of_vmcall(r: CallRegs, g: Guest) -> bool {
     r == of_guest(g, r.xmm)
 }
 
-/// A child's call that registers `r` pass, from a VMCALL whose guest state was `before`, returned
-/// with guest state `after`, its VMCALL `len` bytes: the call is hv-spec's `child_call` of the
-/// VP's registers for some input (`models`), and returns its status and reps as `fast_return` has
-/// it, past the VMCALL.
-pub(super) closed spec fn returned_from(r: CallRegs, before: Guest, after: Guest, len: u8) -> bool {
-    exists|c: Call, input: Option<Seq<u8>>|
-        #![trigger models(c, child::call(model(r), input))]
-        {
-            &&& models(c, child::call(model(r), input))
-            &&& after == completed(
-                with_result(before, result_value(returns(c).0, returns(c).1)),
-                len,
-            )
-        }
+/// `of_vmcall`'s registers are `call::spec::of_guest`'s.
+pub(super) proof fn lemma_of_vmcall(r: CallRegs, g: Guest)
+    requires
+        of_vmcall(r, g),
+    ensures
+        r == of_guest(g, r.xmm),
+{
 }
 
-/// A call that returned (`returned_from`) keeps the guest's activity, hv's ownership of CR0's and
-/// CR4's bits, and its filter.
-pub(super) proof fn lemma_returned_activity(r: CallRegs, before: Guest, after: Guest, len: u8)
+/// A call that returned (`spec::call_returned`) keeps the guest's activity, hv's ownership of
+/// CR0's and CR4's bits, and its filter.
+pub(super) proof fn lemma_returned_activity<B: ControlBlock>(
+    r: CallRegs,
+    input: Option<Seq<u8>>,
+    before: B,
+    after: B,
+    len: u8,
+)
     requires
-        returned_from(r, before, after, len),
+        call_returned(r, input, before, after, len),
     ensures
-        after.activity == before.activity,
-        after.cr0_owned == before.cr0_owned,
-        after.cr4_owned == before.cr4_owned,
-        after.filter == before.filter,
+        after.guest().activity == before.guest().activity,
+        after.guest().cr0_owned == before.guest().cr0_owned,
+        after.guest().cr4_owned == before.guest().cr4_owned,
+        after.guest().filter == before.guest().filter,
 {
 }
 
@@ -103,14 +102,16 @@ pub(super) fn served<B: ControlBlock, H: Host<B>>(
 /// it passes it in registers; decodes it (`call::flush::decode`); flushes its targets, every VP of
 /// the partition with `HV_FLUSH_ALL_PROCESSORS` (`HeldBus::flush`), and ends the flush
 /// (`HeldBus::finish_flush`), as hv-spec's `fast_call` and `flush_done` do; and returns from the
-/// call (`call::returned`, `returned_from`). Paging if the VP drops its translations before it
-/// resumes, its own invalidation, and Done otherwise. A ready block stays ready.
+/// call (`call::returned`, `spec::call_returned`), for the input that it read, which it leaves in
+/// `input`. Paging if the VP drops its translations before it resumes, its own invalidation, and
+/// Done otherwise. A ready block stays ready.
 pub(super) fn flush_call<B: ControlBlock, H: Host<B>>(
     block: &mut B,
     host: &mut H,
     bus: &HeldBus<'_, '_, Record<B>, H::Memory, H::Kicks>,
     r: CallRegs,
     len: u8,
+    input: &mut Ghost<Option<Seq<u8>>>,
 ) -> (h: Handled)
     requires
         of_vmcall(r, old(block).guest()),
@@ -120,20 +121,20 @@ pub(super) fn flush_call<B: ControlBlock, H: Host<B>>(
         final(block).guest().intercepts == old(block).guest().intercepts,
         final(block).guest().vp_tag == old(block).guest().vp_tag,
         old(block).guest().child_owned() ==> final(block).guest().child_owned(),
-        returned_from(r, old(block).guest(), final(block).guest(), len),
+        call_returned(r, final(input)@, *old(block), *final(block), len),
         forall|caps: Caps| ready(*old(block), caps) ==> #[trigger] ready(*final(block), caps),
 {
     let ghost regs = model(r);
     proof {
         lemma_model(r);
     }
-    let ghost mut input: Option<Seq<u8>> = None;
+    *input = Ghost(None);
     let c = match span(&r, Ghost(regs)) {
         Err(c) => c,
         Ok(None) => {
             let none: [u8; 0] = [];
             proof {
-                input = Some(none@);
+                input@ = Some(none@);
             }
             decode(&r, none.as_slice(), Ghost(regs))
         },
@@ -142,7 +143,7 @@ pub(super) fn flush_call<B: ControlBlock, H: Host<B>>(
             if host.read_input(gpa, n, &mut page) {
                 let read = vstd::slice::slice_subrange(page.as_slice(), 0, n as usize);
                 proof {
-                    input = Some(read@);
+                    input@ = Some(read@);
                 }
                 decode(&r, read, Ghost(regs))
             } else {
@@ -150,7 +151,7 @@ pub(super) fn flush_call<B: ControlBlock, H: Host<B>>(
             }
         },
     };
-    assert(models(c, child::call(regs, input)) && bounded(c));
+    assert(models(c, child::call(regs, input@)) && bounded(c));
     let mut paging = false;
     let (st, reps) = match c {
         Call::Flush { targets, all, reps } => {
