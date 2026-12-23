@@ -1292,16 +1292,20 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     registers leave alone (`lemma_dynamic_kept`). The run states, right after the handling, how hv answered such an
     exit (`child::Exited::answered`, `child::handled_itself`), from `handle_exit`'s ensures and each handler's
     (`child::serves`): from the record that the exit left (`Exited::at`), CPUID with the results above, an RDMSR of
-    a synthetic MSR with a value in EDX:EAX, a WRMSR completed or refused with #GP(0) (`child::refused`), and a
+    a synthetic MSR with the value that hv read of the host in EDX:EAX, a WRMSR completed where the partition took its
+    value and refused with #GP(0) otherwise (`child::refused`), from what hv read (`child::HostRead`), and a
     call with `child_call`'s status and reps of its registers (`child::spec::call_returned`). `switch::answered`
     proves from these that the record then holds the registers that the step gives, from the ones that it held as the
     exit left it, its view's in stage A and its model's in stage B (`lemma_own_regs`), and, for a flush, the ones that
     `FlushDone` gives, which the backend reports as the call's exit (`lemma_flush_regs`): the register premise of
     `lemma_answered_a`, `lemma_answered_b`, `lemma_flushed_a` and `lemma_flushed_b` (#2774). It does so under
     narrower premises that it names, which hv's handlers don't state of the model: that hv's exit is the model's,
-    with CPUID's leaf and subleaf in EAX and ECX, that an RDMSR of a synthetic MSR reads the model's value (the
-    page's MSR, or `time::time_value`), and that hv refuses a WRMSR exactly when hv-spec does (`page_write_valid`,
-    `time::tsc_page_write_valid`), all in `answered_as`; that the call that hv decodes from the block and the host
+    with CPUID's leaf and subleaf in EAX and ECX, and that what hv read of the host to answer a synthetic MSR is the
+    model's (`read_as`): the page's MSR for an RDMSR, whether the partition takes a WRMSR's value exactly where hv-spec
+    does (`page_write_valid`, `time::tsc_page_write_valid`), and the VP's index, the host's TSC, the TSC offset and
+    the frequency, on the word of hv's DispatchVp glue (docs/TRUSTED.md), all in `answered_as`. From these it proves
+    that an RDMSR reads the model's value, the page's MSR or `time::time_value` (`lemma_time_value`), and that hv
+    refuses a WRMSR exactly when hv-spec does (`lemma_own_msr`); that the call that hv decodes from the block and the host
     (`call::spec::model`), for an input that it returned from, is hv-spec's `child_call` of the VP's registers and
     XMMs (`answered_as` too); and, for a stage B VP, that the caller's registers at a flush's wait's end are the ones
     that the record held as the exit left it, with its APIC side as the wait leaves it, which its receipts may change
@@ -1402,7 +1406,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   (#614), children kept from user waits and supervisor state (#651), CR2, DR0 to DR3, and DR6 switched between
   guests in software (#816), and `enter` finished in a helper (#1225); and the per-CPU line: hv-virt's capabilities
   shared only among the CPUs whose entry capabilities are the bootstrap processor's (`Caps::same_entry_caps`, so every
-  CPU that runs guests applies the same checks), and an entry that a machine check fails handed back (#508), with
+  CPU that runs guests applies the same checks, once each has narrowed its IA32_DEBUGCTL bits to the ones that all of
+  them take, #2927), and an entry that a machine check fails handed back (#508), with
   vmx-smoke's guest run through hv-virt on every CPU (#1244), how children's large pages are backed (#565),
   speculation mitigated across VM entries and exits (#665), with every mitigation that the CPU supports in vmx-smoke
   (#1251), vmx-enable, and the VM entry made restartable behind a per-CPU gate (#572), root-vmx. The root's VMCSs and

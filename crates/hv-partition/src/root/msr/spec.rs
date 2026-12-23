@@ -96,7 +96,9 @@ pub open spec fn exits(msr: u32, write: bool, config: Config) -> bool {
 /// - an IA32_APIC_BASE write is accepted, and changes nothing, only if it keeps everything but the
 ///   BSP flag: leaving x2APIC mode raises #GP, as on a locked x2APIC, and so does moving the APIC;
 /// - microcode loads are dropped;
-/// - IA32_DEBUGCTL takes LBR and BTF only, in the guest's IA32_DEBUGCTL; on AMD, BTF only;
+/// - IA32_DEBUGCTL takes LBR, BTF, and the freezes of the branch records on a counter's overflow
+///   and of the counters in SMM only, and of those only what every CPU takes (`Config::debugctl`),
+///   in the guest's IA32_DEBUGCTL; on AMD, BTF only;
 /// - IA32_MISC_ENABLE takes writes that keep its bits that hv depends on, and hv writes it;
 /// - IA32_XSS takes the states that the root's CPUID reports only, and hv writes it; if the view
 ///   reports no XSAVES, the root has no IA32_XSS, and writes raise #GP;
@@ -121,7 +123,8 @@ pub open spec fn handle(msr: u32, value: Option<u64>, env: Env, config: Config) 
         (Kind::XapicDisableStatus, _) => Outcome::Value(LEGACY_XAPIC_DISABLED),
         (Kind::ApicBase, Some(v)) if (env.apic_base ^ v) & !APIC_BASE_BSP == 0 => Outcome::Done,
         (Kind::MicrocodeUpdate, _) => Outcome::Done,
-        (Kind::DebugCtl, Some(v)) if v & !DEBUGCTL_ALLOWED == 0 => Outcome::DebugCtl(v),
+        (Kind::DebugCtl, Some(v)) if v & !(DEBUGCTL_ALLOWED & config.debugctl)
+            == 0 => Outcome::DebugCtl(v),
         (Kind::DebugCtlBtf, Some(v)) if v & !DEBUGCTL_BTF == 0 => Outcome::DebugCtl(v),
         (Kind::MiscEnable, Some(v)) if ((env.misc_enable ^ v) & MISC_ENABLE_FIXED)
             == 0 => Outcome::WriteMsr(v),
