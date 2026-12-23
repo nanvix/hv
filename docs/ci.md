@@ -78,7 +78,8 @@ for `svm-child-smoke` and `exception-pf` and on 2026-12-17 for `vendor-refusal`,
 from 2026-12-20 on. The two runs cancelled by hand fall in `exception-pf`'s and `vendor-refusal`'s windows, and one
 of them passed both first. `wrong-reads` started so on 2026-12-22 (#2652), its first clean day on `main`, and has
 blocked since 2026-12-23 (#2734): every run on `main` that reached it since it last changed, on 2026-12-22, had passed
-it. The runs of 2026-12-23 that were cancelled by hand hadn't reached it. `missing-microcode` starts so with #2794.
+it. Of the runs that were cancelled by hand on 2026-12-23, one had passed it first, and the others hadn't reached it.
+`missing-microcode` starts so with #2794.
 Verus, the slowest check, keeps a job of its own.
 
 A pull request that changes only documentation (`docs/`, `LICENSE`, and Markdown files outside every cargo package,
