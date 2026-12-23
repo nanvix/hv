@@ -998,6 +998,36 @@ fn set_vp_registers_takes_a_stage_b_vps_pic_origin_after_its_pending_interruptio
     }
 }
 
+#[test]
+fn the_register_calls_take_the_held_events_of_a_stage_a_childs_vp_only() {
+    let (low, high) = (register_name::HELD_EVENTS0.0, register_name::HELD_EVENTS1.0);
+    let mut out = [0xff; PAGE_SIZE];
+    let mut t = child_with_vp(false);
+    for event in [
+        interrupt(1, 0, NMI.0, 0, 0),
+        interrupt(1, 0, FIXED.0, 0x90, 0),
+    ] {
+        assert_eq!(t.assert_interrupt_call(pre(), ME, &event).0, code::SUCCESS);
+    }
+    let get = get_registers(1, 0, 2, &[low, high]);
+    let set = set_registers(1, 0, 2, &[(high, 0, 0), (low, 1 << 0x41, 0)]);
+    for events in [[1u128 << 2, 1 << 0x10], [1 << 0x41, 0]] {
+        let (st, length, ..) = t.get_vp_registers_call(pre(), ME, &get, &mut out);
+        assert_eq!((st, length), (code::SUCCESS, 32));
+        assert_eq!(out[..16], events[0].to_le_bytes());
+        assert_eq!(out[16..32], events[1].to_le_bytes());
+        assert_eq!(t.set_vp_registers_call(pre(), ME, &set).0, code::SUCCESS);
+    }
+    let mut t = table_with(2, true);
+    assert_eq!(create(&mut t, true), Ok(1));
+    let vp = create_vp(1, 0, 0, [0x30, 0x31]);
+    assert_eq!(t.create_vp_call(pre(), &vp).0, code::SUCCESS);
+    let (st, length, ..) = t.get_vp_registers_call(pre(), ME, &get, &mut out);
+    assert_eq!((st, length), (code::UNKNOWN_REGISTER_NAME, 0));
+    let st = t.set_vp_registers_call(pre(), ME, &set).0;
+    assert_eq!(st, code::UNKNOWN_REGISTER_NAME);
+}
+
 /// The VMCALL registers of a call with code `code`, fast if `fast`, and RDX and R8 `rdx` and `r8`.
 fn vmcall(code: u16, fast: bool, rdx: u64, r8: u64) -> VmcallRegs {
     let fast = if fast { 1 << 16 } else { 0 };

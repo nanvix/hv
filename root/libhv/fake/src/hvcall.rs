@@ -10,7 +10,7 @@ use std::ptr;
 use std::slice;
 
 use libhv::hv_abi::diag::{LOG_READ_MAX, LogReadHeader, StatsScope};
-use libhv::hv_abi::discovery::FastPaths;
+use libhv::hv_abi::discovery::{FastPaths, Features};
 use libhv::hv_abi::event::{InterruptControl, InterruptType, TranslateFlags};
 use libhv::hv_abi::hypercall::{CallCode, PAGE_SIZE, Status};
 use libhv::hv_abi::partition::Property;
@@ -18,7 +18,7 @@ use libhv::hv_abi::policy::{
     CpuidEntry, FAST_PATHS, FastPath, HANDLEABLE_MSRS, HYPERCALL_POLICY_MAX, MsrRange,
     TlfsCallCode, XSAVE_COMPONENTS, child_features, feature_bits,
 };
-use libhv::hv_abi::register::{PendingInterruption, RegisterName};
+use libhv::hv_abi::register::{HeldEvents, PendingInterruption, RegisterName};
 use libhv::uapi;
 
 use crate::partition::{Partition, VirtualInterruptCall, fast_path_msr};
@@ -32,6 +32,10 @@ struct Input<'a>(&'a [u8]);
 /// (docs/abi.md, "Stage B").
 const PENDING: RegisterName = RegisterName::PENDING_INTERRUPTION;
 const ORIGIN: RegisterName = RegisterName::PENDING_INTERRUPTION_ORIGIN;
+
+/// hv's own registers of the events that it holds for a stage A VP (docs/abi.md, "Registers"):
+/// vectors 0 to 127, and 128 to 255.
+const HELD: [RegisterName; 2] = [RegisterName::HELD_EVENTS0, RegisterName::HELD_EVENTS1];
 
 /// CPUID.01H:ECX's TSC-deadline mode, which hv never offers through `GET_SUPPORTED_CPUID`, but
 /// which a stage B partition's VPs may report, since the timer is hv's vLAPIC's (docs/abi.md,
@@ -169,17 +173,33 @@ fn fast_paths(paths: FastPaths) -> impl Iterator<Item = &'static FastPath> + Clo
     all.iter().filter(move |path| paths.0 & path.bit.0 != 0)
 }
 
-/// Fails a register call on a VP of a stage A partition (`!apic`) that names the PIC origin, which
-/// only a stage B VP has, with `UNKNOWN_REGISTER_NAME`, before it reads or writes anything. The
-/// fake checks no other name.
-fn origin_known(
+/// Fails a register call that names one of hv's own registers that the VP doesn't have, with
+/// `UNKNOWN_REGISTER_NAME`, before it reads or writes anything: the PIC origin, which only a stage
+/// B VP has (`apic`), or a held events' register, which only a stage A VP has, and only on an hv
+/// that reports them (`held`). The fake checks no other name.
+fn own_known(
     status: &mut u16,
-    apic: bool,
+    (apic, held): (bool, bool),
     mut names: impl Iterator<Item = u32>,
 ) -> io::Result<()> {
-    if !apic && names.any(|name| name == ORIGIN.0) {
+    let missing = |name| {
+        let events = HELD.iter().any(|event| event.0 == name);
+        events && (apic || !held) || name == ORIGIN.0 && !apic
+    };
+    if names.any(missing) {
         let invalid = io::ErrorKind::InvalidInput;
         return fail(status, invalid, Status::UNKNOWN_REGISTER_NAME);
+    }
+    Ok(())
+}
+
+/// Fails a `SET_VP_REGISTERS` with `INVALID_REGISTER_VALUE`, before it writes anything, if one of
+/// its `registers` sets a reserved bit of the first held events' register.
+fn held_valid(status: &mut u16, registers: &[(u32, u128)]) -> io::Result<()> {
+    let reserved = |&(name, value)| name == HELD[0].0 && value & HeldEvents::RESERVED != 0;
+    if registers.iter().any(reserved) {
+        let invalid = io::ErrorKind::InvalidInput;
+        return fail(status, invalid, Status::INVALID_REGISTER_VALUE);
     }
     Ok(())
 }
@@ -262,6 +282,7 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
             partition.tsc_offset = value;
         }
         CallCode::GET_VP_REGISTERS => {
+            let held = state.info.features & Features::HELD_EVENTS.0 != 0;
             let (partition, vp) = input.target(state)?;
             let count = input.u32()?;
             let tsc = HOST_TSC.wrapping_add(partition.tsc_offset);
@@ -270,7 +291,7 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
             let values = output.as_chunks_mut::<16>().0;
             let names = values.iter().take(count as usize).map(|_| input.u32());
             let names = names.collect::<io::Result<Vec<_>>>()?;
-            origin_known(status, apic, names.iter().copied())?;
+            own_known(status, (apic, held), names.iter().copied())?;
             // SAFETY: The request is on the VP, which is idle.
             unsafe { vp.check_dirty(status) }?;
             for (value, name) in values.iter_mut().zip(names) {
@@ -283,6 +304,7 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
             }
         }
         CallCode::SET_VP_REGISTERS => {
+            let held = state.info.features & Features::HELD_EVENTS.0 != 0;
             let (partition, vp) = input.target(state)?;
             let mut registers = Vec::new();
             for _ in 0..input.u32()? {
@@ -292,10 +314,15 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
             let missing = io::ErrorKind::NotFound;
             let apic = partition.apic;
             let vp = partition.vps.get_mut(&vp).ok_or(missing)?.idle()?;
-            origin_known(status, apic, registers.iter().map(|&(name, _)| name))?;
+            own_known(
+                status,
+                (apic, held),
+                registers.iter().map(|&(name, _)| name),
+            )?;
             // SAFETY: The request is on the VP, which is idle.
             unsafe { vp.check_dirty(status) }?;
             origins_valid(status, vp.register(PENDING.0), &registers)?;
+            held_valid(status, &registers)?;
             // The call's values go over the dirty fields that it takes.
             // SAFETY: As above.
             unsafe { vp.take_dirty() };
@@ -507,6 +534,7 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
         CallCode::ASSERT_INTERRUPT => {
             // hvdrv doesn't claim the VP: an interrupt may be asserted while it runs.
             let (partition, vp) = input.target(state)?;
+            let apic = partition.apic;
             let vp = partition.vp(vp)?;
             let (kind, vector) = (InterruptType(input.u32()?), input.u32()?);
             let valid = match kind {
@@ -522,6 +550,17 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
                 );
             }
             vp.interrupts.push((kind, vector));
+            if !apic {
+                // hv holds the event for a stage A VP. The fake's runs inject none, so it stays
+                // held until the VMM drops it.
+                let held = if kind == InterruptType::NMI {
+                    2
+                } else {
+                    vector
+                };
+                let name = HELD[held as usize / 128].0;
+                vp.set_register(name, vp.register(name) | 1 << (held % 128));
+            }
         }
         CallCode::ASSERT_VIRTUAL_INTERRUPT => {
             let partition = state.partition(input.u64()?)?;
