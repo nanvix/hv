@@ -9,6 +9,7 @@
 #include <linux/irqflags.h>
 #include <linux/mm.h>
 #include <linux/preempt.h>
+#include <linux/sched.h>
 #include <linux/sched/signal.h>
 #include <linux/shmem_fs.h>
 #include <linux/topology.h>
@@ -32,6 +33,7 @@ void hvdrv_init_waitqueue_head(struct wait_queue_head *wq_head);
 void hvdrv_init_sleepers(struct wait_queue_head *wq_head);
 bool hvdrv_cpu_online(unsigned int cpu);
 unsigned int hvdrv_core(unsigned int cpu);
+unsigned long hvdrv_core_cookie(void);
 
 unsigned long hvdrv_page_to_pfn(struct page *page)
 {
@@ -121,4 +123,15 @@ bool hvdrv_cpu_online(unsigned int cpu)
 unsigned int hvdrv_core(unsigned int cpu)
 {
 	return cpu_data(cpu).topo.apicid >> topology_get_domain_shift(TOPO_CORE_DOMAIN);
+}
+
+// The calling thread's core-scheduling cookie: 0 if it has none, and always in a kernel without core
+// scheduling.
+unsigned long hvdrv_core_cookie(void)
+{
+#ifdef CONFIG_SCHED_CORE
+	return READ_ONCE(current->core_cookie);
+#else
+	return 0;
+#endif
 }

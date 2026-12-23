@@ -41,6 +41,8 @@ unsafe extern "C" {
     pub(crate) fn hvdrv_cpu_online(cpu: c_uint) -> bool;
     /// The CPU's core: its x2APIC ID above the bits that number a core's threads.
     pub(crate) fn hvdrv_core(cpu: c_uint) -> c_uint;
+    /// The calling thread's core-scheduling cookie, or 0 if it has none.
+    pub(crate) fn hvdrv_core_cookie() -> c_ulong;
     /// The kernel's: runs the work that's pending before a move to guest mode, with interrupts
     /// enabled, and returns `-EINTR` if a signal is pending.
     pub(crate) fn xfer_to_guest_mode_handle_work() -> c_int;

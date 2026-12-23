@@ -7,7 +7,8 @@
 //! `EPERM`, as it must for a caller without `CAP_SYS_ADMIN`; with
 //! `stress [--fake] [--no-hotplug] [--pin] [seconds]`, it runs the run-loop stress test
 //! (`stress.rs`) against hv, or the fake hv, for 60 seconds or `seconds`, without CPU hotplug or
-//! migrations if asked.
+//! migrations if asked; with `cookies [--fake]`, it runs the cases of the partitions'
+//! core-scheduling cookies (`cookies.rs`) instead, against hv, or the fake hv.
 
 use std::{
     env,
@@ -16,6 +17,7 @@ use std::{
     io,
     os::fd::AsRawFd,
     process::ExitCode,
+    sync::atomic::Ordering,
 };
 
 use hv_abi::discovery::{FastPaths, Features};
@@ -27,6 +29,7 @@ mod hv_abi;
 #[path = "../../uapi/src/lib.rs"]
 mod uapi;
 
+mod cookies;
 mod halts;
 mod hvcall;
 mod memory;
@@ -201,8 +204,14 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let fake = args.iter().any(|arg| arg == "--fake");
+    cookies::FAKE.store(fake, Ordering::Relaxed);
+    let cases: &[Case] = match args.get(1).map(String::as_str) {
+        Some("cookies") => &cookies::CASES,
+        _ => &CASES,
+    };
     let mut failed = 0;
-    for (name, case) in CASES {
+    for (name, case) in cases {
         match case(&file) {
             Ok(()) => println!("PASS {name}"),
             Err(error) => {
@@ -211,7 +220,7 @@ fn main() -> ExitCode {
             }
         }
     }
-    println!("{} of {} cases passed", CASES.len() - failed, CASES.len());
+    println!("{} of {} cases passed", cases.len() - failed, cases.len());
     if failed > 0 {
         return ExitCode::FAILURE;
     }

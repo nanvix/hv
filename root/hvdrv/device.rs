@@ -26,6 +26,7 @@ use kernel::{
 };
 
 use crate::{
+    cookies::Cookies,
     deposits::Deposits,
     discovery::Hv,
     halt::{self, Wake},
@@ -41,6 +42,7 @@ use crate::{
     partition::Partition,
     passthrough::{self, Names},
     run::Marks,
+    smt,
     state::STATE_MAX,
     uapi,
     vp::Vp,
@@ -55,6 +57,7 @@ const SERVED: Features = Features::APIC;
 pub(crate) struct Device {
     hv: Hv,
     deposits: Arc<Deposits>,
+    cookies: Arc<Cookies>,
     marks: Marks,
     /// The kernel crate's file operations for [`HvFile`], with this module as their owner, so that
     /// each open file holds a reference to the module. The kernel crate's own registration leaves
@@ -67,7 +70,7 @@ pub(crate) struct Device {
 }
 
 // SAFETY: After registration, only the kernel's misc core, which serializes its accesses, uses the
-// misc device and its file operations; files only read `hv`, and `deposits` is thread-safe.
+// misc device and its file operations; files only read `hv`, and the rest is thread-safe.
 unsafe impl Send for Device {}
 // SAFETY: As for `Send`.
 unsafe impl Sync for Device {}
@@ -84,6 +87,7 @@ impl Device {
         try_pin_init!(&this in Self {
             hv,
             deposits: Deposits::new()?,
+            cookies: Cookies::new()?,
             marks: Marks::new()?,
             fops: Opaque::new(fops),
             misc <- Opaque::try_ffi_init(move |misc: *mut bindings::miscdevice| {
@@ -232,6 +236,11 @@ impl HvFile {
         if (arg.flags != 0 && !stage_b) || arg.reserved != [0; 3] {
             return Err(EINVAL);
         }
+        // A partition whose VPs mustn't run isn't created: hv doesn't hear of it.
+        let cookie = Cookies::take(&self.device.cookies)?;
+        if !smt::allows_now(cookie.is_some()) {
+            return Err(EPERM);
+        }
         let pages = Pages::new()?;
         pages.write(0, &CreatePartitionInput { flags: arg.flags })?;
         // The partition's own allocations come first, so that once hv creates it, hvdrv tracks it.
@@ -252,6 +261,7 @@ impl HvFile {
             Partition {
                 id: output.partition,
                 stage_b,
+                cookie,
                 tsc_khz: self.device.hv.tsc_frequency / 1000,
                 deposited,
                 deposits: deposits.clone(),

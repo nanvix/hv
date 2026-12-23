@@ -20,7 +20,7 @@ use std::{
 };
 
 use crate::{
-    EINTR, EINVAL, ENOENT, Outcome, call, fails,
+    EINTR, EINVAL, ENOENT, Outcome, call, cookies, fails,
     hv_abi::{
         event::{
             AssertInterruptInput, AssertVirtualInterruptInput, InterruptControl, InterruptType,
@@ -56,13 +56,14 @@ const ASLEEP: Duration = Duration::from_millis(100);
 /// fake hv writes for a failed call, nor an empty set.
 const UNTOUCHED: WakeSet = WakeSet([0x5a; 32]);
 
-/// Creates a partition with `flags`; returns the result, the partition's ID, and the status.
+/// Creates a partition with `flags`, under a new cookie of the calling thread's where it needs one;
+/// returns the result, the partition's ID, and the status.
 fn create(file: &File, flags: u64) -> (io::Result<()>, u64, u16) {
     let mut arg = uapi::CreatePartition {
         flags,
         ..Default::default()
     };
-    let result = call(file, uapi::CREATE_PARTITION, &mut arg);
+    let result = cookies::fresh().and_then(|()| call(file, uapi::CREATE_PARTITION, &mut arg));
     (result, arg.partition, arg.status)
 }
 

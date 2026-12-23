@@ -115,9 +115,13 @@ impl Drop for Marks {
 }
 
 /// The CPU hotplug startup callback, which a CPU runs as it comes online, before it runs user
-/// tasks.
+/// tasks. The dispatches that are under way passed their check (`Partition::may_run`) without this
+/// CPU, so the callback also interrupts every other CPU, and waits until each has taken the
+/// interrupt: that ends them, and each VP's next check counts this CPU.
 unsafe extern "C" fn online(_cpu: c_uint) -> c_int {
     smt::refresh();
+    // SAFETY: The callback runs in the CPU's hotplug thread, with interrupts enabled.
+    unsafe { bindings::kick_all_cpus_sync() };
     0
 }
 
@@ -157,7 +161,8 @@ pub(crate) fn wake_sleepers(cpu: u32) {
 impl Partition {
     /// `RUN_VP`: runs VP `index` on the calling thread, with PLAN §4.4's protocol, until an exit
     /// needs the VMM (its message is in the run page), or `immediate_exit` or a signal stops it
-    /// (`EINTR`). Returns the status of `DispatchVp`.
+    /// (`EINTR`), or the thread mustn't run it (`EPERM`, [`Self::may_run`]). Returns the status of
+    /// `DispatchVp`.
     pub(crate) fn run_vp(&self, index: VpIndex, marks: &Marks) -> Result<Status> {
         let vp = self.vp(index).ok_or(ENOENT)?;
         let _claim = vp.claim()?;
@@ -183,7 +188,8 @@ impl Partition {
                 helpers::hvdrv_xfer_to_guest_mode_prepare();
                 helpers::hvdrv_xfer_to_guest_mode_work_pending()
             };
-            let outcome = (!pending && !vp.immediate_exit()).then(|| {
+            let may_run = self.may_run();
+            let outcome = (may_run && !pending && !vp.immediate_exit()).then(|| {
                 let mark = marks.current();
                 mark.running.store(true, Ordering::Relaxed);
                 vp.halt.clear();
@@ -207,6 +213,9 @@ impl Partition {
             unsafe {
                 helpers::hvdrv_local_irq_enable();
                 helpers::hvdrv_preempt_enable();
+            }
+            if !may_run {
+                return Err(EPERM);
             }
             match outcome {
                 Some((Status::SUCCESS, rdx)) => match DispatchOutcome(rdx) {
