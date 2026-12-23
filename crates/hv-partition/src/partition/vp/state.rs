@@ -26,7 +26,7 @@ use hv_spec::abi::decode::{le_u64, le_u128};
 #[cfg(verus_only)]
 use hv_spec::abi::encode::xsave_state;
 #[cfg(verus_only)]
-use hv_spec::abi::{reg, xsave};
+use hv_spec::abi::{held, reg, xsave};
 #[cfg(verus_only)]
 use hv_spec::hypercall::vp::{idle_child_vp, page_registers};
 
@@ -594,7 +594,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         &&& regs.dom().disjoint(page_registers())
                         &&& !regs.contains_key(reg(name::APIC_BASE))
                         &&& !regs.contains_key(reg(name::INITIAL_APIC_ID))
-                        &&& forall|n: RegId| #[trigger] regs.contains_key(n) ==> !folded_name(n)
+                        &&& forall|n: RegId| #[trigger]
+                            regs.contains_key(n) ==> !folded_name(n) && !held::names().contains(n)
                         &&& only_vps(old(self).vps, final(self).vps, slot as nat)
                         &&& final(self).vps.vps(slot as nat) == old(self).vps.vps(
                             slot as nat,
