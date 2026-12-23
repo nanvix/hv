@@ -6,7 +6,6 @@ use vstd::prelude::{Ghost, Tracked};
 use vstd::rwlock::RwLock;
 
 use super::{Now, deadline, floor, rearms, reported};
-use crate::apic::access::{Access, Outcome, apply};
 use crate::apic::{Local, LocalCell, LocalPred};
 
 /// A slot's lock that holds `local`.
@@ -147,26 +146,12 @@ fn a_one_shot_count_expires_once() {
 }
 
 #[test]
-fn a_masked_count_and_one_without_a_clock_never_expire() {
+fn a_masked_count_and_one_on_a_clock_that_stands_still_never_expire() {
     let mut l = counting(0x3_0060);
     assert!(!expires(&mut l, u64::MAX));
-    // A timer without a clock ignores the write that would start its count.
-    let mut l = x2apic();
-    assert!(l.vlapic.wrmsr(0x832, 0x2_0060).is_some());
-    let lock = lock(Some(l));
-    let write = apply(
-        &lock,
-        Tracked::assume_new(),
-        Tracked::assume_new(),
-        Ghost::assume_new(),
-        Access::Write(0x838),
-        10,
-        39,
-        0,
-    );
-    assert!(matches!(write.0, Outcome::Written(_)));
-    let mut side = lock.acquire_write().0.local.unwrap();
-    assert!(!expires(&mut side, u64::MAX));
+    let mut l = counting(0x2_0060);
+    l.rate = 0;
+    assert!(!expires(&mut l, u64::MAX));
 }
 
 #[test]
@@ -187,12 +172,12 @@ fn the_run_page_reports_a_counts_end_as_the_first_tsc_at_which_it_expires() {
     let mut l = counting(0x60);
     assert!(expires(&mut l, 40));
     assert_eq!(l.deadline(at(40)), 0);
-    // Nor has a masked count, or one without a clock. A clock too slow to reach the end within the
-    // TSC's 64 bits never comes due.
+    // Nor has a masked count, or one on a clock that stands still. One on a clock that's too slow
+    // doesn't end within the TSC's 64 bits.
     assert_eq!(counting(0x3_0060).deadline(at(0)), 0);
-    for (rate, deadline) in [(0, 0), (1, u64::MAX)] {
+    for (rate, end) in [(0, 0), (1, u64::MAX)] {
         let mut l = counting(0x2_0060);
         l.rate = rate;
-        assert_eq!(l.deadline(at(0)), deadline);
+        assert_eq!(l.deadline(at(0)), end);
     }
 }

@@ -79,7 +79,7 @@ pub open spec fn set(l: LocalView, s: Seq<u32>, tsc: u64) -> Option<LocalView> {
     let now = clock_of(l.rate, tsc);
     let taken = if on {
         &&& state_valid(l.apic, mode is X2Apic, untimed(s))
-        &&& timer_valid(timer_of(s), s[32], now is Some)
+        &&& timer_valid(timer_of(s), s[32])
     } else {
         &&& state_allows(l.apic, false, nmi_of(s), untimed(s))
         &&& timer_of(s) == timer_words(l.apic, l.count, now)

@@ -62,7 +62,7 @@ use super::regs::Cached;
 use super::regs::spec::cached;
 use super::send::Entries;
 #[cfg(verus_only)]
-use super::timer::spec::{clock_of, clock_view};
+use super::timer::spec::clock_of;
 use super::{Local, LocalCell, LocalPred};
 #[cfg(verus_only)]
 use super::{sourced, tied, view_of};
@@ -89,14 +89,14 @@ fn untimed(s: &[u32; STATE_DWORDS]) -> (r: [u32; STATE_DWORDS])
 impl Local {
     /// What the timer's registers read with the timer's clock at `now` (`Local::clock`): the
     /// initial count, the current count, and the divide configuration (hv-spec's
-    /// `abi::apic::state::timer_words`), all 0 without a clock.
-    fn timer(&self, now: Option<u64>) -> (t: (u32, u32, u32))
+    /// `abi::apic::state::timer_words`).
+    fn timer(&self, now: u64) -> (t: (u32, u32, u32))
         requires
             tied(*self),
         ensures
             ({
                 let v = view_of(Some(*self))->Some_0;
-                timer_words(v.apic, v.count, clock_view(now)) == (TimerWords {
+                timer_words(v.apic, v.count, now as nat) == (TimerWords {
                     initial: t.0,
                     current: t.1,
                     divide: t.2,
@@ -104,17 +104,14 @@ impl Local {
             }),
     {
         proof {
-            super::proofs::lemma_counted(self.count, self.vlapic@.1, self.rate);
+            super::proofs::lemma_counted(self.count, self.vlapic@.1);
         }
         let regs = self.vlapic.registers();
-        match now {
-            Some(now) => (
-                self.count.read(regs, Reg::InitialCount, now),
-                self.count.read(regs, Reg::CurrentCount, now),
-                self.count.read(regs, Reg::Dcr, now),
-            ),
-            None => (0, 0, 0),
-        }
+        (
+            self.count.read(regs, Reg::InitialCount, now),
+            self.count.read(regs, Reg::CurrentCount, now),
+            self.count.read(regs, Reg::Dcr, now),
+        )
     }
 
     /// The side's `APIC` state when the root's TSC reads `tsc`, as GetVpState reads it
@@ -144,23 +141,23 @@ impl Local {
     /// `now` (`Local::clock`), as `spec::set` says: it goes on with what the state's had left, and
     /// a globally disabled vLAPIC, which takes only what its timer reads, keeps its own. `None` if
     /// the side doesn't take the state's timer registers.
-    fn next_count(&self, s: &[u32; STATE_DWORDS], now: Option<u64>) -> (r: Option<Counter>)
+    fn next_count(&self, s: &[u32; STATE_DWORDS], now: u64) -> (r: Option<Counter>)
         requires
             tied(*self),
         ensures
             ({
                 let v = view_of(Some(*self))->Some_0;
-                let (mode, t, clock) = (apic_mode(v.base), timer_of(s@), clock_view(now));
+                let (mode, t) = (apic_mode(v.base), timer_of(s@));
                 if mode is XApic || mode is X2Apic {
-                    &&& r is Some == timer_valid(t, s@[32], clock is Some)
+                    &&& r is Some == timer_valid(t, s@[32])
                     &&& r matches Some(c) ==> {
-                        &&& c@ == restored(t, clock)
+                        &&& c@ == restored(t, now as nat)
                         &&& c.held() == 0
                         &&& forall|a: Apic|
                             a.lvt[lvt_index(Lvt::Timer)] == s@[32] ==> #[trigger] c.wf(a)
                     }
                 } else {
-                    &&& r is Some == (t == timer_words(v.apic, v.count, clock))
+                    &&& r is Some == (t == timer_words(v.apic, v.count, now as nat))
                     &&& r matches Some(c) ==> c == self.count
                 }
             }),
@@ -173,14 +170,7 @@ impl Local {
                 None
             };
         }
-        match now {
-            Some(now) => Counter::restore(s[40], s[41], s[42], s[32], now),
-            None => if s[40] == 0 && s[41] == 0 && s[42] == 0 {
-                Some(Counter::power_up())
-            } else {
-                None
-            },
-        }
+        Counter::restore(s[40], s[41], s[42], s[32], now)
     }
 
     /// Takes `APIC` state `s` when the root's TSC reads `tsc`, as SetVpState sets it (`spec::set`):
@@ -211,14 +201,14 @@ impl Local {
             return false;
         }
         proof {
-            super::proofs::lemma_counted(self.count, from.1, self.rate);
+            super::proofs::lemma_counted(self.count, from.1);
         }
         self.count = count;
         let nmi = s[21] & 4 != 0;
         proof {
             let x2apic = apic_mode(from.0) is X2Apic;
             proofs::lemma_loaded_untimed(from.1, x2apic, s@);
-            super::proofs::lemma_counted(self.count, self.vlapic@.1, self.rate);
+            super::proofs::lemma_counted(self.count, self.vlapic@.1);
             if apic_mode(from.0) is XApic || x2apic {
                 proofs::lemma_loaded_irr(from.1, x2apic, plain@);
             }

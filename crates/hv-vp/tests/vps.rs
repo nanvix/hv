@@ -61,7 +61,7 @@ const CPU: u64 = 2;
 /// The child's EPT root and the VP's run page, which the port only records.
 const EPT: u64 = 0x10_0000;
 const RUN_PAGE: [u64; 2] = [0x80, 0x81];
-/// The APIC of a stage B VP whose timer has no clock, for `create`.
+/// The APIC of a stage B VP whose timer's clock stands still, for `create`.
 const APIC: Option<u64> = Some(0);
 /// The RAM frames of the tests' physical memory, from frame 0.
 const FRAMES: u64 = 0x20;
@@ -2018,9 +2018,9 @@ fn a_held_stage_b_vp_reads_and_writes_its_apic_state() {
 }
 
 #[test]
-fn a_stage_b_vp_counts_only_with_the_clock_that_its_creation_gives() {
+fn a_stage_b_vps_timer_has_the_clock_that_its_creation_gives() {
     let (mut port, _, mut frames) = port(1..=8);
-    // VP 1's timer counts once every two cycles of the TSC, and VP 2's has no clock.
+    // VP 1's timer counts once every two cycles of the TSC, and VP 2's clock stands still.
     let clock = Some(1 << 63);
     assert_eq!(port.create(&mut frames, P, 1, EPT, RUN_PAGE, clock), Ok(()));
     let page = [0x82, 0x83];
@@ -2029,7 +2029,7 @@ fn a_stage_b_vp_counts_only_with_the_clock_that_its_creation_gives() {
         if finalized {
             port.finalize(P);
         }
-        for (i, takes) in [(1, true), (2, false)] {
+        for (i, left) in [(1, 2), (2, 4)] {
             if finalized {
                 assert_eq!(port.hold(P, i, ME), Ok(()));
             }
@@ -2037,12 +2037,12 @@ fn a_stage_b_vp_counts_only_with_the_clock_that_its_creation_gives() {
             TSC.set(1000);
             let mut s = port.get_apic_state(P, i);
             (s[4], s[32], s[40], s[41]) = (0x1ff, 0x2_0060, 10, 4);
-            assert_eq!(port.set_apic_state(P, i, &s, true).0, takes);
-            assert_eq!(port.get_apic_state(P, i) == s, takes);
-            // Eight cycles are four ticks of the clock, and two counts.
+            assert!(port.set_apic_state(P, i, &s, true).0);
+            assert_eq!(port.get_apic_state(P, i), s);
+            // Eight cycles are four ticks of VP 1's clock, and two counts.
             TSC.set(1008);
-            s[41] = 2;
-            assert_eq!(port.get_apic_state(P, i) == s, takes);
+            s[41] = left;
+            assert_eq!(port.get_apic_state(P, i), s);
             if finalized {
                 port.release();
             }

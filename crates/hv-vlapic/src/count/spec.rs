@@ -36,11 +36,12 @@ impl View for Counter {
 
 impl Counter {
     /// What the count keeps, for the registers `a` that it goes with: it runs from an initial count
-    /// above 0, which it has only in the modes that count. Of `a`, only the timer's mode matters, so
-    /// it holds for any registers with the same one.
+    /// above 0, which it has only in the modes that count, and ends after the clock's value 0,
+    /// where a clock that stands still never gets. Of `a`, only the timer's mode matters, so it
+    /// holds for any registers with the same one.
     pub open spec fn wf(&self, a: Apic) -> bool {
         &&& self@.initial != 0 ==> timer_mode(a) < 2
-        &&& self@.end matches Some(end) ==> self@.initial != 0 && end <= TICKS_MAX
+        &&& self@.end matches Some(end) ==> self@.initial != 0 && 0 < end <= TICKS_MAX
     }
 
     /// The clock value before which the count raises no interrupt, also where one is due: the floor

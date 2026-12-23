@@ -82,6 +82,24 @@ pub fn floor(hz: u64, nested: bool) -> (r: u64)
     }
 }
 
+/// On a clock that stands still, of rate 0, the timer of side `l` is never due in its one-shot and
+/// periodic modes, so it raises no interrupt there (docs/abi.md): every count ends above 0
+/// (hv-vlapic's `Counter::wf`), where the clock stays.
+pub proof fn lemma_still(l: Local, tsc: u64)
+    requires
+        tied(l),
+        l.rate == 0,
+    ensures
+        spec::clock_of(l.rate, tsc) == 0,
+        !spec::count_due_at(view_of(Some(l))->Some_0, tsc),
+{
+    super::proofs::lemma_counted(l.count, l.vlapic@.1);
+    assert(tsc as nat * l.rate as nat == 0) by (nonlinear_arith)
+        requires
+            l.rate == 0,
+    ;
+}
+
 impl Local {
     /// Expires the timer of VP `vp`, whose APIC side this is, if it's due at `now`
     /// (`spec::due_at`), as hv-spec's `Step::Expire` does (`plan::spec::expires`): the vLAPIC takes
@@ -114,15 +132,12 @@ impl Local {
     {
         let ghost (first, start) = (*self, view_of(Some(*self))->Some_0);
         proof {
-            super::proofs::lemma_counted(self.count, self.vlapic@.1, self.rate);
+            super::proofs::lemma_counted(self.count, self.vlapic@.1);
         }
         let clock = self.clock(now.tsc);
-        let expired = self.vlapic.expire(now.guest()) || match clock {
-            Some(clock) => {
-                let held = scaled_up(now.tsc.saturating_add(now.floor), self.rate);
-                self.vlapic.expire_count(&mut self.count, clock, held - clock)
-            },
-            None => false,
+        let expired = self.vlapic.expire(now.guest()) || {
+            let held = scaled_up(now.tsc.saturating_add(now.floor), self.rate);
+            self.vlapic.expire_count(&mut self.count, clock, held - clock)
         };
         if !expired {
             return false;
@@ -139,12 +154,18 @@ impl Local {
                     self.vlapic@.1,
                 );
             assert(spec::ends(start, now, mid, after));
-            super::proofs::lemma_counted(self.count, self.vlapic@.1, self.rate);
+            super::proofs::lemma_counted(self.count, self.vlapic@.1);
             super::proofs::lemma_tied_view(first);
             super::proofs::lemma_written_sourced(start.events, after.apic, vp);
             super::proofs::lemma_written_latches(start.events, after.apic, vp);
             super::plan::proofs::lemma_expiry_tied(start, vp, now, after);
             super::proofs::lemma_tied_kept(first, *self);
+            if self.rate == 0 {
+                assert forall|tsc: u64| #[trigger]
+                    spec::clock_of(after.rate, tsc) == 0 && !spec::count_due_at(after, tsc) by {
+                    lemma_still(*self, tsc);
+                }
+            }
         }
         true
     }
@@ -152,7 +173,8 @@ impl Local {
     /// The run page's deadline for the side's timer at `now`, in the root's TSC (`spec::reports`):
     /// what's left of an armed TSC deadline (`reported`), or the TSC value at which the timer's
     /// clock reaches the end of its count, or the floor after its last interrupt if that's later
-    /// (`Counter::next`).
+    /// (`Counter::next`). A clock that stands still never gets there (`lemma_still`), so hvdrv needs
+    /// no timer for it.
     pub fn deadline(&self, now: Now) -> (r: u64)
         requires
             tied(*self),
@@ -160,7 +182,7 @@ impl Local {
             spec::reports(view_of(Some(*self))->Some_0, now, r),
     {
         proof {
-            super::proofs::lemma_counted(self.count, self.vlapic@.1, self.rate);
+            super::proofs::lemma_counted(self.count, self.vlapic@.1);
         }
         let ghost v = view_of(Some(*self))->Some_0;
         let armed = self.vlapic.armed_deadline();
@@ -168,8 +190,14 @@ impl Local {
             return reported(armed, now.tsc, now.offset);
         }
         assert(!due(v.apic, v.deadline, u64::MAX));
-        match (self.count.next(self.vlapic.registers()), self.clock(now.tsc)) {
-            (Some(next), Some(clock)) => if next <= clock as u128 {
+        match self.count.next(self.vlapic.registers()) {
+            Some(_) if self.rate == 0 => {
+                assert forall|tsc: u64| !#[trigger] spec::count_due_at(v, tsc) by {
+                    lemma_still(*self, tsc);
+                }
+                0
+            },
+            Some(next) => if next <= self.clock(now.tsc) as u128 {
                 1
             } else {
                 assert(count_due(v.apic, v.count, next as nat));
@@ -180,7 +208,7 @@ impl Local {
                         self.rate as nat,
                     )) by {
                     let t = spec_scaled(tsc as nat, self.rate as nat);
-                    assert(spec::clock_of(v.rate, tsc) == Some(t));
+                    assert(spec::clock_of(v.rate, tsc) == t);
                     assert((count_due(v.apic, v.count, t) && v.held <= t) == (next <= t));
                 }
                 match first {
@@ -191,21 +219,16 @@ impl Local {
                     None => u64::MAX,
                 }
             },
-            _ => 0,
+            None => 0,
         }
     }
 
-    /// The value of the timer's clock when the root's TSC is `tsc`, or `None` for a timer without
-    /// one (`spec::clock_of`).
-    pub fn clock(&self, tsc: u64) -> (now: Option<u64>)
+    /// The value of the timer's clock when the root's TSC is `tsc` (`spec::clock_of`).
+    pub fn clock(&self, tsc: u64) -> (now: u64)
         ensures
-            spec::clock_view(now) == spec::clock_of(self.rate, tsc),
+            now as nat == spec::clock_of(self.rate, tsc),
     {
-        if self.rate == 0 {
-            None
-        } else {
-            Some(scaled(tsc, self.rate))
-        }
+        scaled(tsc, self.rate)
     }
 }
 

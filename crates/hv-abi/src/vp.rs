@@ -213,11 +213,12 @@ pub struct InterruptControllerState {
     pub apic_lvt_cmci: u32,
     /// The errors that the APIC detected since the last ESR write, which the next one latches.
     pub apic_error_status: u32,
-    /// Zero while hv's APIC has only the TSC-deadline timer mode.
+    /// The initial count of the timer's one-shot and periodic modes, and zero in the others.
     pub apic_initial_count: u32,
-    /// Zero while hv's APIC has only the TSC-deadline timer mode.
+    /// What's left of the timer's count: zero for a stopped one. `SET_VP_STATE` starts the count
+    /// again with that much to go.
     pub apic_counter_value: u32,
-    /// Zero while hv's APIC has only the TSC-deadline timer mode.
+    /// The timer's divide configuration.
     pub apic_divide_configuration: u32,
     /// Zero.
     pub apic_remote_read: u32,

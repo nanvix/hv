@@ -10,9 +10,9 @@ use vstd::rwlock::RwLock;
 use super::{Access, IA32_APIC_BASE, IA32_TSC_DEADLINE, Outcome, apply, page_index};
 use crate::apic::{Local, LocalCell, LocalPred};
 
-/// Serves `access` from `v`, with a timer that has no clock for its count.
+/// Serves `access` from `v`, with a stopped timer whose clock is at 0.
 fn serve(v: &mut Vlapic, access: Access, operand: u64, width: u64) -> Outcome {
-    super::serve(v, &mut Counter::power_up(), access, operand, width, None)
+    super::serve(v, &mut Counter::power_up(), access, operand, width, 0)
 }
 
 /// The guest-physical address of register `index` of the xAPIC page at power-up.
@@ -472,17 +472,22 @@ fn a_periodic_count_runs_on_the_timers_clock_through_either_interface() {
 }
 
 #[test]
-fn a_timer_without_a_clock_ignores_its_counts_writes_and_reads_0() {
+fn a_clock_that_stands_still_keeps_what_the_guest_wrote() {
+    let [entry, initial, current, divide] = TIMER;
     for (base, reg) in INTERFACES {
         let lock = timer(base, 0);
-        for i in TIMER {
+        for (i, value) in [(entry, 0x2_0030), (divide, 0xb), (initial, 10)] {
             assert!(matches!(
-                apply_to(&lock, reg(i).1, 0xb),
-                Outcome::Written(_) | Outcome::Fault
+                apply_at(&lock, reg(i).1, value, 1000),
+                Outcome::Written(_)
             ));
         }
-        for i in &TIMER[1..] {
-            assert_eq!(apply_to(&lock, reg(*i).0, 0), Outcome::Read(0));
+        for tsc in [1000, u64::MAX] {
+            let read = |i| apply_at(&lock, reg(i).0, 0, tsc);
+            assert_eq!(
+                [initial, current, divide].map(read),
+                [10, 10, 0xb].map(Outcome::Read)
+            );
         }
     }
 }

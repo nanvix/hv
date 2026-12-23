@@ -303,7 +303,7 @@ pub proof fn lemma_written_irr(events: Set<Event>, a: Apic, v: VpRef)
 pub proof fn lemma_eoi_events(
     vp: Vp,
     v: VpRef,
-    now: Option<nat>,
+    now: nat,
     maxphyaddr: nat,
     access: ApicAccess,
     operand: u64,

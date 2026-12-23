@@ -102,8 +102,10 @@ fn a_state_has_the_timers_registers_as_they_read_at_its_tsc() {
         [10, 10, 9, 1, 0]
     );
     assert_eq!(timer(&l, 40), [10, 0, 0]);
-    // A timer without a clock reads 0 throughout.
-    assert_eq!(timer(&Local::power_up(0), 40), [0; 3]);
+    // On a clock that stands still, the count stays where it started.
+    let mut still = Local::power_up(0);
+    still.start_count();
+    assert_eq!(timer(&still, u64::MAX), [10, 10, 0]);
     // TSC-deadline mode runs no count, and keeps the divide configuration.
     let mut l = Local::power_up(0);
     l.rate = 1 << 63;
@@ -152,18 +154,15 @@ fn a_count_goes_on_from_the_state_with_what_it_had_left() {
 }
 
 #[test]
-fn a_timer_without_a_clock_takes_only_0_and_stops() {
+fn on_a_clock_that_stands_still_a_count_stays_where_a_state_put_it() {
     let mut l = Local::power_up(0);
-    let s = l.state(0);
-    l.start_count();
-    for j in 40..43 {
-        let mut refused = s;
-        refused[j] = 1;
-        assert!(!l.set_state(&refused, 0));
-    }
-    assert_eq!(l.counts(), [10, 10]);
+    let stopped = l.state(0);
+    let mut s = stopped;
+    (s[40], s[41], s[42]) = (10, 4, 0xb);
     assert!(l.set_state(&s, 0));
-    assert_eq!(l.counts(), [0, 0]);
+    assert_eq!(l.state(u64::MAX), s);
+    assert!(l.set_state(&stopped, 0));
+    assert_eq!(l.state(u64::MAX), stopped);
 }
 
 #[test]

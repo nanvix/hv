@@ -993,32 +993,27 @@ pub open spec fn vp_apic_allows(
 /// Whether a read of register `r` of APIC `a` may give `value` as far as the timer's count `c`
 /// goes, with the timer's clock at `now` (`abi::apic::timer_clock`): of the initial count, the
 /// current count, and the divide configuration register, what hv-hwspec's
-/// `timer::count_read_allows` says, and 0 for a timer without a clock. No other register reads the
-/// count.
-pub open spec fn count_reads(a: Apic, c: Count, now: Option<nat>, r: Reg, value: u64) -> bool {
-    r is InitialCount || r is CurrentCount || r is Dcr ==> match now {
-        Some(now) => count_read_allows(a, c, r, now, value),
-        None => value == 0,
-    }
+/// `timer::count_read_allows` says. No other register reads the count.
+pub open spec fn count_reads(a: Apic, c: Count, now: nat, r: Reg, value: u64) -> bool {
+    r is InitialCount || r is CurrentCount || r is Dcr ==> count_read_allows(a, c, r, now, value)
 }
 
 /// Whether a register write with effect `e`, which takes the APIC from `a` to `b`, may take the
 /// timer's count from `c` to `after`, with the timer's clock at `now` (`abi::apic::timer_clock`): a
 /// write of the initial count or the divide configuration register, which the effect carries, as
 /// hv-hwspec's `timer::count_write_allows` says, and any other as its `timer::count_after_allows`
-/// does. A timer without a clock keeps its count, whatever the write.
+/// does.
 pub open spec fn count_writes(
     a: Apic,
     b: Apic,
     c: Count,
-    now: Option<nat>,
+    now: nat,
     e: Effect,
     after: Count,
 ) -> bool {
-    match (now, e) {
-        (None, _) => after == c,
-        (Some(now), Effect::Timer(r, value)) => count_write_allows(a, c, r, now, value, after),
-        (Some(now), _) => count_after_allows(a, b, c, now, after),
+    match e {
+        Effect::Timer(r, value) => count_write_allows(a, c, r, now, value, after),
+        _ => count_after_allows(a, b, c, now, after),
     }
 }
 
@@ -1082,7 +1077,7 @@ pub open spec fn apic_allows(
     base: u64,
     deadline: u64,
     count: Count,
-    now: Option<nat>,
+    now: nat,
     maxphyaddr: nat,
     access: ApicAccess,
     operand: u64,
@@ -1352,14 +1347,8 @@ pub open spec fn timer_expires(x: Vp, mid: Apic, after: u64, left: Count) -> boo
         &&& left == c
     }
     ||| {
-        &&& exists|tsc: u64| #[trigger]
-            timer_clock(x.regs, tsc as nat) matches Some(now) && count_expire_allows(
-                a,
-                c,
-                now,
-                mid,
-                left,
-            )
+        &&& exists|tsc: u64|
+            count_expire_allows(a, c, #[trigger] timer_clock(x.regs, tsc as nat), mid, left)
         &&& after == d
     }
 }

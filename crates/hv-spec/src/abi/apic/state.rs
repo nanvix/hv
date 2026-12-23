@@ -116,19 +116,16 @@ pub open spec fn with_timer(s: Seq<u32>, t: TimerWords) -> Seq<u32> {
 /// What the timer's registers read with count `c` on APIC `a` and the timer's clock at `now`
 /// (`timer_clock`), as `exit::count_reads` has a guest's reads of them: in the one-shot and
 /// periodic modes, the initial count and what's left of the running one, and in the others, which
-/// run none, 0 for both. For a timer without a clock, all three read 0.
-pub open spec fn timer_words(a: Apic, c: Count, now: Option<nat>) -> TimerWords {
-    match now {
-        Some(now) => if timer_mode(a) < 2 {
-            TimerWords {
-                initial: c.initial,
-                current: counts_left(settled(a, c, now), now) as u32,
-                divide: c.dcr,
-            }
-        } else {
-            TimerWords { initial: 0, current: 0, divide: c.dcr }
-        },
-        None => TimerWords { initial: 0, current: 0, divide: 0 },
+/// run none, 0 for both.
+pub open spec fn timer_words(a: Apic, c: Count, now: nat) -> TimerWords {
+    if timer_mode(a) < 2 {
+        TimerWords {
+            initial: c.initial,
+            current: counts_left(settled(a, c, now), now) as u32,
+            divide: c.dcr,
+        }
+    } else {
+        TimerWords { initial: 0, current: 0, divide: c.dcr }
     }
 }
 
@@ -137,28 +134,23 @@ pub open spec fn timer_of(s: Seq<u32>) -> TimerWords {
     TimerWords { initial: s[40], current: s[41], divide: s[42] }
 }
 
-/// `SET_VP_STATE` takes the timer's registers `t` beside LVT timer entry `lvt`, for a timer with a
-/// clock if `clock`: a current count of at most the initial count, both 0 unless the entry selects
-/// the one-shot or the periodic mode, and no reserved bit in the divide configuration. A timer
-/// without a clock takes only what its registers read, 0 for all three.
-pub open spec fn timer_valid(t: TimerWords, lvt: u32, clock: bool) -> bool {
-    if clock {
-        &&& t.current <= t.initial
-        &&& t.initial == 0 || bits(lvt as u64, 18, 17) < 2
-        &&& t.divide as u64 & reserved_bits(Reg::Dcr, VERSION) == 0
-    } else {
-        t == TimerWords { initial: 0, current: 0, divide: 0 }
-    }
+/// `SET_VP_STATE` takes the timer's registers `t` beside LVT timer entry `lvt`: a current count of
+/// at most the initial count, both 0 unless the entry selects the one-shot or the periodic mode,
+/// and no reserved bit in the divide configuration.
+pub open spec fn timer_valid(t: TimerWords, lvt: u32) -> bool {
+    &&& t.current <= t.initial
+    &&& t.initial == 0 || bits(lvt as u64, 18, 17) < 2
+    &&& t.divide as u64 & reserved_bits(Reg::Dcr, VERSION) == 0
 }
 
 /// The count that the timer's registers `t` give, with the timer's clock at `now`: it goes on with
 /// the current count that they hold, from a whole step on, and is stopped for a current count of 0.
-pub open spec fn restored(t: TimerWords, now: Option<nat>) -> Count {
+pub open spec fn restored(t: TimerWords, now: nat) -> Count {
     Count {
         initial: t.initial,
         dcr: t.divide,
-        end: if now is Some && t.current != 0 {
-            Some((now->0 + t.current * divide_value(t.divide)) as nat)
+        end: if t.current != 0 {
+            Some((now + t.current * divide_value(t.divide)) as nat)
         } else {
             None
         },
@@ -230,7 +222,7 @@ pub open spec fn holds(a: Apic, x2apic: bool, s: Seq<u32>) -> bool {
 pub open spec fn state_valid(vp: Vp, s: Seq<u32>, tsc: u64) -> bool {
     let now = timer_clock(vp.regs, tsc as nat);
     if enabled(vp.regs) {
-        holds(apic_of(vp), x2apic(vp.regs), s) && timer_valid(timer_of(s), s[32], now is Some)
+        holds(apic_of(vp), x2apic(vp.regs), s) && timer_valid(timer_of(s), s[32])
     } else {
         s == with_timer(
             words(apic_of(vp), false, bit(s[21], 2)),

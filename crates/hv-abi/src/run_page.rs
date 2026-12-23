@@ -56,10 +56,11 @@ pub struct ControlPage {
     pub interrupt_priority: u8,
     /// Zero; hv doesn't read it.
     pub reserved0: [u8; 4],
-    /// Stage B: the VP's armed TSC deadline, in the root's TSC: the root's TSC at the return plus
-    /// the guest's TSC cycles left until the deadline, saturating at `u64::MAX`, or 1 for a
-    /// deadline that has passed; 0 when its APIC's timer isn't armed. hv writes it whenever a
-    /// `DISPATCH_VP` succeeds, and a failed one leaves it as it was. Zero in stage A.
+    /// Stage B: when the VP's APIC timer is due next, in the root's TSC, at its armed TSC deadline
+    /// or at the end of its count: the root's TSC at the return plus the cycles left until then,
+    /// saturating at `u64::MAX`, or 1 if that has passed; 0 when the timer isn't armed, and for a
+    /// count whose LVT entry is masked. hv writes it whenever a `DISPATCH_VP` succeeds, and a
+    /// failed one leaves it as it was. Zero in stage A.
     pub deadline: u64,
     /// Stage B: the root's TSC value at which hvdrv's timer for the VP is armed, or 0 for none;
     /// `u64::MAX` for a saturated deadline, for which hvdrv arms no timer: that deadline isn't

@@ -189,12 +189,12 @@ the VP and the vector. The VMM's IOAPIC takes it as OpenVMM's MSHV backend does.
 `child-events` tests this under OpenVMM, with EOIs through the MSR and through the xAPIC page (#2805).
 
 **CPUID.** A stage B VP's table reports:
-- **TSC-deadline mode** (CPUID.01H:ECX[24]). It's the vLAPIC's own, so it's offered on every host, AMD hosts that
-  lack it natively included, but only to a stage B partition: `SetVpCpuid` refuses it in stage A. The vLAPIC has no
-  one-shot or periodic timer mode yet ([open points](#open-points)). Linux uses TSC-deadline mode whenever CPUID
-  reports it, except that on some Intel processors, from Haswell to Kaby Lake, it gives the mode up if the microcode is
-  too old, and OpenVMM tells a guest revision 0. The hypervisor bit spares the timer that check, but OpenVMM sets it
-  only with `--hv` ([#2803](https://github.com/nanvix/hv/issues/2803)).
+- **TSC-deadline mode** (CPUID.01H:ECX[24]). It's the vLAPIC's own, so it's offered on every host, AMD hosts that lack
+  it natively included, but only to a stage B partition: `SetVpCpuid` refuses it in stage A. The vLAPIC's one-shot and
+  periodic modes need no bit of CPUID ([the timer](#the-timer)). Linux uses TSC-deadline mode whenever CPUID reports it,
+  except that on some Intel processors, from Haswell to Kaby Lake, it gives the mode up if the microcode is too old, and
+  OpenVMM tells a guest revision 0. The hypervisor bit spares the timer that check, but OpenVMM sets it only with `--hv`
+  ([#2803](https://github.com/nanvix/hv/issues/2803)).
 - **x2APIC,** as in stage A, but **no extended APIC space** on AMD hosts (CPUID.8000_0001H:ECX[3] clear). The vLAPIC
   is an Intel-style local APIC on every host, as KVM's is, so AMD's extended registers (840H to 857H) raise #GP,
   like every unlisted x2APIC MSR.
@@ -216,11 +216,10 @@ the VP and the vector. The VMM's IOAPIC takes it as OpenVMM's MSHV backend does.
 
   The timer's initial count, current count, and divide configuration are as a guest's reads of them would find them at
   the call, so the current count is what a running count has left. `SetVpState` starts the count again with that much to
-  go, so it stands still from a save to the restore, and an interrupt that was due comes one count after it. For a timer
-  without a clock ([the timer](#the-timer)), they read 0 and take only 0. Before finalization, `GetVpState` reads the
-  APIC registers and the pending NMI from the claimed VP record. `SetVpState` restores that same side only if both the
-  APIC state and the register page are valid. Finalization moves the restored side to the slot; subsequent reads and
-  restores use its lock.
+  go, so it stands still from a save to the restore, and an interrupt that was due comes one count after it. Before
+  finalization, `GetVpState` reads the APIC registers and the pending NMI from the claimed VP record. `SetVpState`
+  restores that same side only if both the APIC state and the register page are valid. Finalization moves the restored
+  side to the slot; subsequent reads and restores use its lock.
 - **The TLFS register names:**
   - `ApicBase`: IA32_APIC_BASE;
   - `InitialApicId`: the VP's APIC ID, set during setup and unique within the partition; the VP index by default;
@@ -476,15 +475,16 @@ decides before the switch and rewrites the register page from the VP's record.
   to or from TSC-deadline mode stops the count there, while one between the two modes keeps it. The count runs on a
   clock of the timer's own, which follows the root's TSC at a fixed rate. So the end of a count is a value of that
   clock: a new TSC offset doesn't move it, and nothing drifts. `CreateVp` makes the rate of the partition's frequency
-  for its timers (`APIC_FREQUENCY`) and the TSC's. In a partition without one, the timer has no clock, and the three
-  registers read 0 and ignore writes.
-- **The end of a count.** The holds that expire a passed deadline expire an ended count too. The vLAPIC takes the
-  timer's vector, once for all the ends since the last interrupt, and a periodic count goes on to its next end. The next
-  interrupt then comes 0.2 ms later at the earliest, KVM's least period, or 5 ms where hv itself runs under another
-  hypervisor. A guest starts a periodic count once, however short its period, so this floor bounds what the count costs
-  the root. A new count has none, since it costs the guest a write. The run page reports the end as it does a deadline:
-  the first value of the root's TSC at which the timer's clock gets there, or to the floor if that's later, and none for
-  a masked count.
+  for its timers (`APIC_FREQUENCY`) and the TSC's. In a partition without one, the clock stands still: the registers
+  keep what the guest wrote, the current count stays at the initial one, and the timer raises no interrupt.
+- **The end of a count.** The holds that expire a passed deadline expire an ended count too, unless the timer's LVT
+  entry is masked: such an end raises nothing, and an unmask doesn't bring it back, while a periodic count keeps its
+  pace. The vLAPIC takes the timer's vector, once for all the ends since the last interrupt, and a periodic count goes
+  on to its next end. The next interrupt then comes 0.2 ms later at the earliest, KVM's least period, or 5 ms where hv
+  itself runs under another hypervisor. A guest starts a periodic count once, however short its period, so this floor
+  bounds what the count costs the root. A new count has none, since it costs the guest a write. The run page reports the
+  end as it does a deadline: the first value of the root's TSC at which the timer's clock gets there, or to the floor if
+  that's later. It reports none for a masked count, or on a clock that stands still.
 - **No timer of hv's own.** hv never touches the root's LAPIC timer, which the root's kernel keeps in whatever mode
   the processor offers. This is KVM's path where it has no preemption timer.
 - **Later, the VMX preemption timer.** Where the CPU has it, hv may arm it at the deadline to spare those returns.
@@ -685,10 +685,10 @@ DeleteVp ([where the vLAPIC lives](#running-a-stage-b-vp)).
   priorities, the register interface with what each read and write does, IPI destinations in either mode with
   lowest-priority delivery, the registers across power-up, INIT, and mode switches, the timer in each of its modes, and
   the local interrupts of the LINT0 and LINT1 pins and of errors. The owner approved them on 2026-12-03, the local
-  interrupts on 2026-12-04, and the timer's one-shot and periodic modes, which the vLAPIC doesn't have yet, on
-  2026-12-23. They describe a processor with TSC-deadline mode, as the vLAPIC is. Stage B's first slice needs no other
-  model. The xAPIC page's MOV decoder rests on an instruction-encoding model of MOV's memory forms, which the
-  orchestrator approved provisionally on 2026-12-06, pending the owner's review.
+  interrupts on 2026-12-04, and the timer's one-shot and periodic modes on 2026-12-23. They describe a processor with
+  TSC-deadline mode, as the vLAPIC is. Stage B's first slice needs no other model. The xAPIC page's MOV decoder rests on
+  an instruction-encoding model of MOV's memory forms, which the orchestrator approved provisionally on 2026-12-06,
+  pending the owner's review.
 - **Verified:** `hv-vlapic`, whose every operation is proven against those models. It adds no trusted code. Stage B
   adds, in verified code: the routing, injection planning from the vLAPIC, the resolution of IPIs and of the VMM's
   interrupts among the partition's VPs, INIT and SIPI, halts, and the MOV decoder, which is on `main`, beside the
@@ -719,7 +719,10 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
 | Reserved delivery modes, of IPIs and of LVT entries | Dropped | The SDM doesn't say what they do |
 | A LINT entry in SMI mode, when the VMM pulses the pin | Dropped | Children have no SMM |
 | Registers left undefined across mode switches | Their power-up values | Predictable for the child |
-| A timer expiry through a masked LVT entry | Disarms the timer | The SDM doesn't say; KVM disarms too |
+| A TSC deadline that passes while the timer's LVT entry is masked | Disarms the timer | The SDM doesn't say; KVM disarms too |
+| A write of the divide configuration while a count runs | The count goes on from where it stands, at the new rate | Neither manual says; KVM does so |
+| The current count from a count's end until its interrupt comes | Reads 1 | A running count never reads 0, which stands for a stopped timer |
+| The timer's initial count after a change to or from TSC-deadline mode | 0, and no count runs | The SDM says only that the mode ignores writes to it; one fixed answer |
 | The reserved timer mode | IA32_TSC_DEADLINE reads 0 and ignores writes | As in the one-shot and periodic modes |
 | IA32_TSC_DEADLINE and the LVT timer's mode field, when the VP's CPUID.01H:ECX[24] is clear | As if it were set: no #GP, and TSC-deadline mode can be selected (hv-vp's `apic::access`, hv-vlapic's `Vlapic`) | The vLAPIC doesn't read the VP's CPUID table. KVM doesn't raise #GP either, but masks the mode field's bit 18, so its IA32_TSC_DEADLINE then reads 0 and ignores writes |
 | The local interrupt pins of a globally disabled APIC | LINT0 is the VP's INTR input, and LINT1 its NMI input | The processor then works as one without an APIC |
@@ -755,10 +758,10 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
   keeps its timing, and hv holds no PIC state.
 - **INIT and SIPI in hv,** with the root's machinery. The vLAPIC already resolves them, and a VP that waits for its
   SIPI needs no state that a backend lacks.
-- **The TSC-deadline timer comes first**, since Linux prefers it. The one-shot and periodic modes wait until a child
-  needs them: Linux uses TSC-deadline mode, and the UEFI firmware, mu_msvm, ticks on the SynIC's synthetic timers,
-  which stay in the VMM and whose interrupts reach the vLAPIC as fixed interrupts that the VMM asserts, until
-  their fast path ([enlightenments](enlightenments.md#the-synic-and-the-synthetic-timers)).
+- **The TSC-deadline timer came first**, since Linux prefers it. The one-shot and periodic modes followed, for guests
+  that use the APIC timer without it. The UEFI firmware, mu_msvm, ticks on the SynIC's synthetic timers, which stay in
+  the VMM and whose interrupts reach the vLAPIC as fixed interrupts that the VMM asserts, until their fast path
+  ([enlightenments](enlightenments.md#the-synic-and-the-synthetic-timers)).
 - **Stage A came first** to run children early on OpenVMM's APIC. Stage B then moves the hot paths into hv for
   latency, with proofs.
 
@@ -774,12 +777,10 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
   ([#2067](https://github.com/nanvix/hv/issues/2067)), the glue that emulates it, with the device in the root's
   ACPI view ([#2068](https://github.com/nanvix/hv/issues/2068)), and `hvdrv`'s driver
   ([#2613](https://github.com/nanvix/hv/issues/2613)), are on `main`.
-- The one-shot and periodic timer modes ([#2803](https://github.com/nanvix/hv/issues/2803)): their model is on `main`,
-  and so is a VP's count for them, at the partition's frequency (`APIC_FREQUENCY`), which the VMM sets before it creates
-  the first VP. But hv doesn't announce that property yet, no VMM sets it, and [abi.md](../abi.md) doesn't have it. The
-  owner approved the model and the ABI's text on 2026-12-23 (`vlapic-hv`). With them, a partition without a frequency
-  gets a clock that stands still, and the VMM's answer to the APIC timer's frequency (`HV_X64_MSR_APIC_FREQUENCY`)
-  becomes the property's.
+- The one-shot and periodic timer modes ([#2803](https://github.com/nanvix/hv/issues/2803)): hv has them, at the
+  partition's frequency (`APIC_FREQUENCY`, [abi.md](../abi.md)). But hv doesn't announce that property yet, and
+  OpenVMM's backend doesn't set it. Once it does, its answer to the APIC timer's frequency (`HV_X64_MSR_APIC_FREQUENCY`)
+  has to be the property's (`vlapic-hv`).
 
 Related: [exits and interrupts](exits-and-interrupts.md), [OpenVMM on hv](openvmm.md), [hv-ctl](hv-ctl.md),
 [verification](verification.md), [virtualization interface](virtualization-interface.md),
