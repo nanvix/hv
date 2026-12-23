@@ -2648,7 +2648,6 @@ fn vlapic_access<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
         bus.of_side(final(last)@),
 {
     reveal(ApicBus::routed);
-    reveal(spec::vlapic_access);
     let operand = match access {
         Access::Cr8Write => source(&rec.block, gpr),
         Access::PageRead(_) | Access::PageWrite(_) => store,
@@ -2672,6 +2671,7 @@ fn vlapic_access<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
     let ghost found = *rec;
     complete_access(&mut rec.block, access, o, gpr, len);
     proof {
+        proofs::lemma_vlapic_access(found, *rec, access, o, gpr, len);
         accessed(
             Accessed {
                 rec: found,
