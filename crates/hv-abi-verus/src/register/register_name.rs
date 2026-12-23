@@ -156,6 +156,10 @@ pub const REFERENCE_TSC: RegisterName = RegisterName(0x0009_0017);
 
 pub const PENDING_INTERRUPTION_ORIGIN: RegisterName = RegisterName(0x8001_0002);
 
+pub const HELD_EVENTS0: RegisterName = RegisterName(0x8001_0004);
+
+pub const HELD_EVENTS1: RegisterName = RegisterName(0x8001_0005);
+
 } // verus!
 
 const _: () = {
@@ -233,4 +237,6 @@ const _: () = {
     assert!(GUEST_OS_ID.0 == RegisterName::GUEST_OS_ID.0);
     assert!(REFERENCE_TSC.0 == RegisterName::REFERENCE_TSC.0);
     assert!(PENDING_INTERRUPTION_ORIGIN.0 == RegisterName::PENDING_INTERRUPTION_ORIGIN.0);
+    assert!(HELD_EVENTS0.0 == RegisterName::HELD_EVENTS0.0);
+    assert!(HELD_EVENTS1.0 == RegisterName::HELD_EVENTS1.0);
 };
