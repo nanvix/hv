@@ -295,6 +295,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
         proof {
             proofs::lemma_max_vps();
+            super::proofs::lemma_abi_properties();
         }
         let (r, post) = self.create_vp(p, index, run_page, pre);
         proof {

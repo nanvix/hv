@@ -1856,6 +1856,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         false
     }
 
+    #[allow(clippy::manual_map, reason = "Verus doesn't prove what Option::map returns here")]
     fn create(
         &mut self,
         frames: &mut Frames,
@@ -1863,7 +1864,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         i: u32,
         nested_root: u64,
         run_page: [u64; 2],
-        apic: bool,
+        apic: Option<u64>,
     ) -> (r: Result<(), NoMemory>) {
         let ghost before = *self;
         let ghost fbefore = frames@;
@@ -1894,10 +1895,9 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         let xsave_perm = unsafe { M::take::<XsaveArea>(xsave_at) };
         // SAFETY: as above.
         let cpuid_perm = unsafe { M::take::<CpuidTable>(cpuid_at) };
-        let side = if apic {
-            Some(Local::power_up(i))
-        } else {
-            None
+        let side = match apic {
+            Some(rate) => Some(Local::power_up(i).with_clock(rate)),
+            None => None,
         };
         // SAFETY: as above, for the control block's region.
         let record = unsafe {
@@ -1936,7 +1936,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                             frames: t,
                             run_page,
                             limits: policy::RESET_LIMITS,
-                            apic,
+                            apic: apic.is_some(),
                             claim: Some(claim),
                             shut: false,
                             stale: false,
@@ -1983,7 +1983,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                             reveal(side_view);
                         }
                     }
-                    assert(stage_b(vp) == apic);
+                    assert(stage_b(vp) == apic is Some);
                     assert forall|m: int| 0 <= m < 4 implies !before.owners_of(q).contains_key(
                         #[trigger] t[m] as nat,
                     ) by {

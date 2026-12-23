@@ -153,8 +153,8 @@ pub struct Local {
     /// accesses read and write (`access`). Without a clock (`rate`), it stays stopped.
     pub count: Counter,
     /// The rate of the clock that the count counts on: its ticks per tick of the root's TSC, as a
-    /// 64.64 fixed-point number (`time::scaled`), or 0 for no clock, as every VP has so far. It
-    /// never changes.
+    /// 64.64 fixed-point number (`time::scaled`), or 0 for no clock. CreateVp gives it
+    /// (`with_clock`), and it never changes.
     pub rate: u64,
     /// Whether the VP has an NMI pending.
     pub nmi: bool,
@@ -219,6 +219,21 @@ impl Local {
             events: Ghost(Set::empty()),
             dirty: true,
         }
+    }
+
+    /// A new side with the clock of rate `rate` for its timer's count, or none if it's 0.
+    pub fn with_clock(self, rate: u64) -> (r: Self)
+        requires
+            self.count@ == count_power_up(),
+            tied(self),
+        ensures
+            tied(r),
+            r == (Local { rate, ..self }),
+    {
+        proof {
+            reveal(counted);
+        }
+        Local { rate, ..self }
     }
 }
 
