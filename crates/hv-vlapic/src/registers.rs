@@ -194,6 +194,14 @@ impl Registers {
         (self.lvt[0] as u64 >> 17u64) & 3
     }
 
+    /// Whether the LVT timer entry is masked.
+    pub fn timer_masked(&self) -> (r: bool)
+        ensures
+            r == (self@.lvt[lvt_index(hv_hwspec::lapic::regs::Lvt::Timer)] & LVT_MASK != 0),
+    {
+        self.lvt[0] & 0x1_0000 != 0
+    }
+
     /// LINT0's LVT entry.
     pub fn lint0(&self) -> (r: u32)
         ensures

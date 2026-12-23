@@ -108,7 +108,7 @@ pub(crate) fn cpuid(leaf: u32) -> CpuidResult {
     let [ebx, ecx, edx] = SIGNATURE;
     let (eax, ebx, ecx, edx) = match leaf {
         LEAF_VENDOR => (LEAF_FAST_PATHS, ebx, ecx, edx),
-        LEAF_FEATURES => (Features::APIC.0, 0, 0, 0),
+        LEAF_FEATURES => (Features::APIC.0 | Features::HELD_EVENTS.0, 0, 0, 0),
         LEAF_PRIVILEGES => (Privileges::ROOT.0, 0, 0, 0),
         LEAF_LIMITS => (MAX_VPS, GPA_WIDTH, MAX_PARTITIONS, 0),
         LEAF_TSC_FREQUENCY => (TSC_FREQUENCY, 0, 0, 0),

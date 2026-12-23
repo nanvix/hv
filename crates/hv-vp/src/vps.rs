@@ -32,8 +32,8 @@ use hv_mm::table::PARTITIONS;
 use hv_partition::guest::SpaceMemory;
 #[cfg(verus_only)]
 use hv_partition::ports::spec::{
-    apic_fold, apic_held, apic_read, apic_written, cpuid_of, keeps_page_of, keeps_tsc_page_of,
-    marked, msr_set, pool_of, retabled, set_regs, stage_b,
+    apic_fold, apic_held, apic_read, apic_written, cpuid_of, held_regs, keeps_page_of,
+    keeps_tsc_page_of, marked, msr_set, pool_of, retabled, set_regs, stage_b,
 };
 use hv_partition::ports::vps::{APIC_STATE_DWORDS, ApicRegs, CpuidEntry, Running, Vps};
 use hv_partition::ports::{AddressSpace, NoMemory, Stores};
@@ -45,6 +45,8 @@ use hv_spec::abi::apic::state::{
 };
 #[cfg(verus_only)]
 use hv_spec::abi::decode::vp::{known_register, xsave_regs};
+#[cfg(verus_only)]
+use hv_spec::abi::held;
 #[cfg(verus_only)]
 use hv_spec::hypercall::partition::handleable_msrs;
 #[cfg(verus_only)]
@@ -3098,6 +3100,57 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             if n != name::TSC_DEADLINE.0 && before.phases@[p as int] == directory::Phase::Setup {
                 let c = before.entry(p as nat, i as nat).claim->Some_0;
                 proofs::lemma_view_kept(vp.regs, vp2.regs, vp.activity, c.record().side);
+            }
+            assert(self.entry_wf(p as nat, i as nat));
+            Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
+            Self::lemma_keeps_writers_kept(before, *self);
+        }
+    }
+
+    // Only ghost code reads an entry's mark, `words`, and plain builds erase ghost code.
+    #[allow(unused_variables)]
+    fn held_events(&self, p: u16, i: u32) -> (r: (u128, u128)) {
+        proof {
+            assert(self.part_wf(p as nat));
+            assert(self.present(p as nat, i as nat));
+            assert(self.entry_wf(p as nat, i as nat));
+            proofs::lemma_key_range(p as nat, i as nat, self.phases@.len());
+        }
+        match &self.entries[key(p, i)] {
+            Some(Entry { slot, claim: Some(c), words, .. }) => slot.held_events(
+                c,
+                Tracked(words.borrow()),
+            ),
+            _ => unreached(),
+        }
+    }
+
+    // As above.
+    #[allow(unused_variables)]
+    fn set_held_events(&mut self, p: u16, i: u32, low: Option<u128>, high: Option<u128>) {
+        let ghost before = *self;
+        let ghost vp = before.vps_of(p as nat)[i as nat];
+        proof {
+            assert(before.part_wf(p as nat));
+            assert(before.present(p as nat, i as nat));
+            assert(before.entry_wf(p as nat, i as nat));
+            proofs::lemma_key_range(p as nat, i as nat, before.phases@.len());
+        }
+        let k = key(p, i);
+        if let Some(Entry { slot, claim: Some(c), words, .. }) = &mut self.entries[k] {
+            slot.set_held_events(low, high, c, Tracked(words.borrow_mut()));
+        }
+        let ghost events = held::write(vp.events, held_regs(low, high));
+        let ghost vp2 = Vp { events, ..vp };
+        self.vps = Ghost(self.vps@.insert(p as nat, self.vps_of(p as nat).insert(i as nat, vp2)));
+        proof {
+            let e = self.entry(p as nat, i as nat);
+            lemma_agrees_events(vp, events, e.limits.features, e.claim->Some_0.record());
+            Self::lemma_held_frame(before, *self);
+            // During setup, a stage A VP's record has no APIC side whose events the view must have.
+            assert(before.phases@[p as int] == directory::Phase::Setup
+                ==> e.claim->Some_0.record().side is None) by {
+                reveal(side_wf);
             }
             assert(self.entry_wf(p as nat, i as nat));
             Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);

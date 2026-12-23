@@ -197,6 +197,30 @@ pub proof fn lemma_write(events: Set<Event>, regs: Regs, v: nat)
     }
 }
 
+/// A set call's registers `a` and `b` that agree on the two registers leave the same events.
+pub proof fn lemma_same_write(events: Set<Event>, a: Regs, b: Regs)
+    requires
+        forall|n: RegId| #[trigger]
+            names().contains(n) ==> a.contains_key(n) == b.contains_key(n) && (a.contains_key(n)
+                ==> a[n] == b[n]),
+    ensures
+        write(events, a) == write(events, b),
+{
+    broadcast use vstd::set::Set::lemma_map_by_contains;
+
+    let (n0, n1) = (reg(name::HELD_EVENTS0), reg(name::HELD_EVENTS1));
+    assert(names().contains(n0) && names().contains(n1));
+    assert(a.dom().disjoint(names()) == !(a.contains_key(n0) || a.contains_key(n1)));
+    assert(b.dom().disjoint(names()) == !(b.contains_key(n0) || b.contains_key(n1)));
+    if !a.dom().disjoint(names()) {
+        assert forall|v: nat| #[trigger]
+            writes(a, v) == writes(b, v) && (writes(a, v) ==> a[name_of(v)] == b[name_of(v)]) by {
+            assert(names().contains(name_of(v)));
+        }
+        assert(write(events, a) =~= write(events, b));
+    }
+}
+
 /// The two registers read as a stage A set call of `regs` wrote them, if it wrote valid values
 /// (`valid`), and one that the call doesn't write reads as before.
 pub proof fn lemma_read_back(events: Set<Event>, regs: Regs, id: RegId)
