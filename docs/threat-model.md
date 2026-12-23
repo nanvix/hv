@@ -199,9 +199,9 @@ flowchart LR
 
   hv reads more into AMD's documents in two places. Where a processor has Automatic IBRS but lists no IBRS, hv takes the
   "IBRS protection" that it gives code at CPL 0 (APM §3.1.7) to include this. And on a processor that Branch Type
-  Confusion affects, AMD's paper on that asks for the STIBP bit itself beside the IBPB on entry (revision 3.0, §6.1.2),
-  since the two threads share the branch target buffer's entries while the bit is 0, and an IBPB may flush only its own
-  thread's predictions. hv leaves the bit 0 there too, and takes the STIBP mode that IBRS enables to do the same.
+  Confusion affects, AMD's paper on that asks for the STIBP bit itself beside the IBPB on entry (revision 3.0, §6.1.2):
+  while the bit is 0, the two threads share the branch target buffer's entries (§6.1.1), so the sibling may train them
+  again after the IBPB. hv leaves the bit 0 there too, and takes the STIBP mode that IBRS enables to do the same.
   Whether real siblings behave so is a physical check, deferred to v2 (#2111).
 - **SMT and Branch Type Confusion:** on an AMD processor that Branch Type Confusion affects, such as Zen 2, branch
   training may redirect the few steps that hv runs between a child's exit and the IBPB after it, as hv warns there
@@ -214,13 +214,12 @@ flowchart LR
     location holds one of two known values, but not arbitrary memory, which takes an operation between the two loads
     (§3). On Zen 2, `LS_CFG`'s bit 34 would keep the two from executing (§7.4). AMD calls it defense in depth, for each
     environment to weigh. hv doesn't set it, and the root can't.
-  - A child on the core's other thread may do the training too, while the register holds a guest's `IA32_SPEC_CTRL` that
-    has neither IBRS nor STIBP: after the exit, until hv writes its own value back, and before the entry, from hv's load
-    of the guest's value to VMRUN, where up to three conditional jumps run. A processor that switches the register
-    itself (GuestSpecCtrl) has neither span.
-  - hv takes that IBPB only after a child's exits. After the root's, what a child on the other thread trained while the
-    root ran may redirect hv's returns too, whose speculation isn't cut short at decode, unless the root keeps STIBP
-    set. The root's Linux does so on these processors with SMT on, unless its command line turns that off.
+  - A child on the core's other thread may do the training too, where the two threads share their predictions. hv's IBRS
+    rules that out at all times, since every Zen 2 runs a guest with the OR of hv's `IA32_SPEC_CTRL` and its own
+    (GuestSpecCtrl, APM Vol. 2 §15.37.1). But many Zen 2 processors list no IBRS, such as most desktop ones (family 17h,
+    model 71h), and hv doesn't set STIBP there either. That child's training may then redirect any of hv's branches,
+    returns and indirect branches included, whose speculation isn't cut short at decode. hv names the missing IBRS as
+    it starts.
 
   AMD's papers don't say whether a sibling's training of branch types reaches hv on processors that SRSO affects and
   Branch Type Confusion doesn't, such as Zen 3 and Zen 4.

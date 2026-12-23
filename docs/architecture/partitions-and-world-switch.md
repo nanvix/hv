@@ -379,8 +379,8 @@ the gate names there (hv-vp's verified `Enumerated::btc_window`): a child's bran
 that the trampoline runs between the child's exit and the IBPB after it, none of them a return or an indirect branch.
 AMD's paper bounds each such redirect's speculation by the early redirect, which no model states ([SVM
 backend](svm-backend.md), the gate), and on Zen 2 on bare metal, `DE_CFG2`'s suppression of predictions from the middle
-of a basic block leaves only those steps' branches open. With SMT on, that bound is weaker, and more of hv's steps are
-open there ([threat model](../threat-model.md#residual-risks-and-known-limitations)).
+of a basic block leaves only those steps' branches open. With SMT on, that bound is weaker ([threat
+model](../threat-model.md#residual-risks-and-known-limitations)).
 
 On a CPU with ERAPS that SRSO affects and that runs children, where hv takes IBPB after a child's exits against SRSO,
 since the CPU lacks BpSpecReduce or the control didn't read back set, hv also warns of the gate's residual for SRSO
