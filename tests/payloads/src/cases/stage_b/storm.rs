@@ -16,8 +16,8 @@
 //! through, not by which way.
 //!
 //! As a control, the kicks go on after that ([`Runner::kicks`]). Where both VPs send, that takes the
-//! turns: a kick that comes while hv prepares a VP's entry holds the entry back, so VP 0 alone, which
-//! waits for nothing, may keep VP 1 from running at all (#2892). The checks say what the VPs did.
+//! turns: a kick that comes while hv prepares a VP's entry holds the entry back, so if VP 0 waited for
+//! nothing, it could hold back most of VP 1's entries (#2892). The checks say what the VPs did.
 
 use core::hint;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -172,9 +172,11 @@ impl Runner {
         unsafe { apic::send(self.id, irq::VECTOR as u32) }.is_ok()
     }
 
-    /// A count that only the kicks that come to the AP raise, where both VPs send if `both`. hv kicks
-    /// for each IPI to a VP that runs, even for a vector that already waits there. The count stands
-    /// still too if either AP no longer runs its VP.
+    /// A count that the IPIs to the AP's VP raise, where both VPs send if `both`. hv kicks the AP for
+    /// each one while the VP runs, even if its vector already waits there. Where VP 0 alone sends, the
+    /// count would stand still without the kicks. Where both do, it wouldn't, since each VP's own ICR
+    /// writes are exits too, and hv injects an IPI that waits at the entry after one. The count stands
+    /// still once either AP no longer runs its VP.
     fn kicks(&self, both: bool) -> u32 {
         let [_, counted, took, _, returns] = tally();
         match (self.vp, both) {
