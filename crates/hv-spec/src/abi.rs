@@ -36,6 +36,7 @@ pub mod cpuid;
 pub mod decode;
 pub mod encode;
 pub mod explain;
+pub mod held;
 pub mod pages;
 pub mod registers;
 pub mod xsave;

@@ -3,7 +3,7 @@
 
 use hv_abi_verus::register::register_name as name;
 use hv_spec::abi::apic::{derived, vlapic_names};
-use hv_spec::abi::{reg, register_value_valid, value_valid};
+use hv_spec::abi::{held, reg, register_value_valid, value_valid};
 use hv_spec::env::{runs_lag, runs_settle, shut_run, vps_run};
 use hv_spec::exit::time::tsc_page_mapped;
 use hv_spec::exit::{is_sipi, page_mapped};
@@ -122,10 +122,13 @@ pub(super) proof fn lemma_name_read<V: Vps>(
         }),
 {
     V::lemma_known_pages();
+    V::lemma_known_only();
+    hv_spec::abi::held::proofs::lemma_apart();
+    assert(!held::names().contains(n));
     let own = if s.partitions[v.partition].apic {
         s.vp(v).regs.union_prefer_right(dirty).union_prefer_right(derived(s.vp(v)))
     } else {
-        s.vp(v).regs.union_prefer_right(dirty)
+        held::read(s.vp(v).regs.union_prefer_right(dirty), s.vp(v).events, ids)
     };
     let page = page_regs(s.partitions[v.partition]);
     if !ids.disjoint(page_registers()) {
@@ -849,7 +852,8 @@ pub(super) proof fn lemma_dirty_unmarked(fields: Seq<(u32, u128)>, n: int)
 
 /// The registers that SetVpRegisters writes to VP `v` in `s` (`set_registers`), from the input's
 /// pairs and the register page's dirty fields that `lists` names, are v0's or the hypercall page's,
-/// so neither IA32_APIC_BASE nor `InitialApicId`, which mark a stage B VP (`ports::spec::stage_b`).
+/// so neither IA32_APIC_BASE nor `InitialApicId`, which mark a stage B VP (`ports::spec::stage_b`),
+/// nor one of the held events' (hv-spec's `abi::held`), which no call takes yet.
 pub(super) proof fn lemma_written_unmarked<V: Vps>(
     s: State,
     v: VpRef,
@@ -865,8 +869,12 @@ pub(super) proof fn lemma_written_unmarked<V: Vps>(
         !set_registers::<V>(s, v, regs_of(pairs), regs_of(dirty))->regs.contains_key(
             reg(name::INITIAL_APIC_ID),
         ),
+        set_registers::<V>(s, v, regs_of(pairs), regs_of(dirty))->regs.dom().disjoint(
+            held::names(),
+        ),
 {
     V::lemma_known_only();
+    hv_spec::abi::held::proofs::lemma_apart();
     assert(!hv_spec::abi::decode::vp::known_register(reg(name::APIC_BASE)));
     assert(!hv_spec::abi::decode::vp::known_register(reg(name::INITIAL_APIC_ID)));
     assert(!page_registers().contains(reg(name::APIC_BASE)));
@@ -875,6 +883,15 @@ pub(super) proof fn lemma_written_unmarked<V: Vps>(
     lemma_regs_of_absent(pairs, reg(name::INITIAL_APIC_ID));
     lemma_regs_of_absent(dirty, reg(name::APIC_BASE));
     lemma_regs_of_absent(dirty, reg(name::INITIAL_APIC_ID));
+    assert forall|n: RegId| held::names().contains(n) implies !#[trigger] set_registers::<V>(
+        s,
+        v,
+        regs_of(pairs),
+        regs_of(dirty),
+    )->regs.contains_key(n) by {
+        lemma_regs_of_absent(pairs, n);
+        lemma_regs_of_absent(dirty, n);
+    }
 }
 
 /// A write of registers `regs`, none of which marks a stage B VP, keeps VP `vp`'s stage
@@ -1219,7 +1236,8 @@ pub(super) proof fn lemma_held_at<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
 }
 
 /// A table whose VP directory gave VP `v` of a stage A child the registers `regs`, none of which
-/// marks a stage B VP, but the TSC, over those of `vp`, where the call found it, and the activity
+/// marks a stage B VP or is one of the held events', but the TSC, over those of `vp`, where the
+/// call found it, and the activity
 /// `activity`, and whose child `v.partition` has TSC offset `offset` if it's set, refines the
 /// state after SetVpState on `pre` with the VP as found, with output offset `o`.
 pub(super) proof fn lemma_written<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
@@ -1287,6 +1305,7 @@ pub(super) proof fn lemma_written<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         stage_b(vp) == stage_b(before.vps.vps(v.partition)[v.index]),
         !regs.contains_key(reg(name::APIC_BASE)),
         !regs.contains_key(reg(name::INITIAL_APIC_ID)),
+        regs.dom().disjoint(held::names()),
         !before.child(v.partition).apic,
     ensures
         after.refines(set_state(pre.with_vp(v, vp), v, regs, activity, o)),

@@ -59,10 +59,12 @@ com2 = [
     "PASS: stage_b: AssertInterrupt to a VP that runs on another CPU ends that run INTERRUPTED, and a later entry of the VP delivers it",
     "PASS: stage_b: AssertVirtualInterrupt (0303h) to a VP that runs on another CPU ends that run INTERRUPTED, leaves the VP out of its wake set, and a later entry of the VP delivers it",
     "PASS: stage_b: a TSC offset set while a VP runs on another CPU, with its timer armed, ends that run INTERRUPTED, and the run page's deadline is then the guest's less the new offset",
+    "PASS: stage_b: a VP's remote TLB flush, which hv serves, ends the run of a VP that runs on another CPU INTERRUPTED",
     "PASS: stage_b: an INIT to a VP that runs on another CPU ends that run INTERRUPTED, leaves the VP out of the sender's wake set, and waits for the VP's next dispatch",
     "PASS: stage_b: an INIT to a VP that runs on another CPU: the sender's SIPI starts the VP there, in real mode at the SIPI's page",
     "PASS: stage_b: an INIT to a VP that halted on another CPU: the sender's SIPI starts the VP there, in real mode at the SIPI's page",
     "PASS: stage_b: two INITs in a row to a VP that runs on another CPU: the sender's SIPI starts the VP there, in real mode at the SIPI's page",
+    "PASS: stage_b: a second INIT to a VP that waits for a SIPI on another CPU: the sender's SIPI starts the VP there, in real mode at the SIPI's page",
     "PASS: stage_b: WithdrawMemory gives back exactly the pages that the case deposited",
     "payloads: passed",
 ]

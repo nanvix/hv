@@ -25,7 +25,8 @@
 //! - AssertInterrupt's fixed interrupt reaches a halted VP, and AssertVirtualInterrupt (0303h)
 //!   names that VP in its wake set; the VP's next dispatch delivers each;
 //! - hv ends the run of a VP that runs on another CPU for its events, the fixed IPI's,
-//!   AssertInterrupt's, 0303h's, and a new TSC offset's (`kicks`);
+//!   AssertInterrupt's, 0303h's, and a new TSC offset's, and for another VP's remote TLB flush
+//!   (`kicks`);
 //! - a VP that runs on another CPU, or halted there, takes another VP's INIT at its next dispatch,
 //!   and the SIPI then starts it there (`init`).
 //!
@@ -41,7 +42,7 @@ use hv_abi::discovery::{Features, LEAF_FEATURES, LEAF_TSC_FREQUENCY};
 use hv_abi::hypercall::{CallCode, Control, PAGE_SIZE, Status};
 use hv_abi::memory::Access;
 use hv_abi::partition::{CreatePartitionInput, Property};
-use hv_abi::policy::LEAF_1_APIC;
+use hv_abi::policy::{FAST_PATHS, LEAF_1_APIC, MSR_GUEST_OS_ID, MSR_HYPERCALL};
 use hv_abi::register::RegisterName;
 use hv_abi::vp::{DispatchOutcome, InterruptControllerState, StateType, WakeSet};
 
@@ -59,9 +60,10 @@ use crate::{time, x86};
 static POOL: Frames<32> = Frames::new();
 /// The root pages that the case shares with hv and the child: its low page, which holds VP 1's
 /// IVT and stack, its page tables, which map its first 2 MiB to themselves, its code page, its data
-/// page, and a second copy of its code page, for the SIPIs that start VP 1 elsewhere (`init`), each
-/// at the guest page of its index, then a page for the `APIC` state, which the child doesn't map.
-static SHARED: Pages<8> = Pages::new();
+/// page, a second copy of its code page, for the SIPIs that start VP 1 elsewhere (`init`), and the
+/// page that hv makes its hypercall page (`kicks`), each at the guest page of its index, then a
+/// page for the `APIC` state, which the child doesn't map.
+static SHARED: Pages<9> = Pages::new();
 /// The run pages of VP 0 and VP 1.
 static RUN: [RunPage; 2] = [RunPage::new(), RunPage::new()];
 
@@ -73,8 +75,8 @@ const PD: usize = 3;
 const CODE: usize = guest::CODE_PAGE as usize;
 const DATA: usize = guest::DATA_PAGE as usize;
 const CODE_COPY: usize = 6;
-const STATE: usize = 7;
-const MAPPED: usize = 7;
+const STATE: usize = 8;
+const MAPPED: usize = 8;
 /// The page tables' entries: present and writable, and a 2 MiB page's, with PS too.
 const TABLE: u64 = 0x3;
 const LARGE: u64 = 0x83;
@@ -95,6 +97,9 @@ const VP0_ID: u64 = 0x2a5;
 /// power-up value.
 const MARKER: u64 = 0x5a5a_5a5a;
 const CLASS: u64 = 7;
+/// The processor's signature, CPUID.01H:EAX, that VP 1's CPUID table reports. INIT leaves it in
+/// RDX, where it can't pass for a register that INIT cleared.
+const SIGNATURE: u32 = 0x1_2345;
 /// The child's TSC offset, which moves the run page's deadline, in the root's TSC, away from the
 /// guest's, and leaves the guest's TSC far from wrapping.
 const OFFSET: u64 = 1 << 40;
@@ -157,9 +162,10 @@ pub fn run(h: &mut Harness) {
 }
 
 /// Builds the child: deposits [`POOL`], creates a stage B child with the TSC offset [`OFFSET`],
-/// creates VP 0 in 64-bit mode at its code, and VP 1 waiting for a SIPI, with a CPUID table that
-/// reports TSC-deadline mode, writes and maps the child's pages, and finalizes it. Returns the
-/// child, if it exists, and whether every step but VP 1's CPUID succeeded.
+/// has hv serve its remote TLB flushes, creates VP 0 in 64-bit mode at its code, and VP 1 waiting
+/// for a SIPI, with a CPUID table that reports TSC-deadline mode and [`SIGNATURE`], writes and maps
+/// the child's pages, and finalizes it. Returns the child, if it exists, and whether every step but
+/// VP 1's CPUID succeeded.
 fn setup(h: &mut Harness) -> (Option<u64>, bool) {
     let frames: [u64; 32] = core::array::from_fn(|i| POOL.frame(i));
     // SAFETY: the payload never touches POOL's pages.
@@ -177,6 +183,12 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool) {
     let offset = status(unsafe {
         hypercall::paged(Control::simple(CallCode::SET_PARTITION_PROPERTY), input)
     });
+    let flushes = serve_flushes(child);
+    h.check(
+        "SetMsrPolicy and SetHypercallPolicy have hv keep a stage B child's hypercall page and \
+         serve its remote TLB flushes",
+        flushes,
+    );
     let created = RUN[0].create_vp(child, 0) == Status::SUCCESS
         && RUN[1].create_vp(child, 1) == Status::SUCCESS;
     let long = [
@@ -190,7 +202,7 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool) {
     ];
     let vp0 = set_cpuid(child, 0, &[[0x8000_0001, 0, 0, 0, 0, LONG_MODE]]) == Status::SUCCESS
         && set_vp_registers(child, 0, &long) == Status::SUCCESS;
-    let deadline = set_cpuid(child, 1, &[[1, 0, 0, 0, LEAF_1_APIC[2], 0]]);
+    let deadline = set_cpuid(child, 1, &[[1, 0, SIGNATURE, 0, LEAF_1_APIC[2], 0]]);
     h.check(
         "SetVpCpuid takes CPUID.01H:ECX's TSC-deadline mode for a stage B VP, which hv's own local \
          APIC has on every host",
@@ -217,6 +229,7 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool) {
     );
     let built = deposited == Status::SUCCESS
         && offset == Status::SUCCESS
+        && flushes
         && created
         && vp0
         && vp1
@@ -224,6 +237,28 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool) {
         && mapped
         && finalized == Status::SUCCESS;
     (Some(child), built)
+}
+
+/// Gives the child an MSR policy of the hypercall page's two MSRs, fast path 0's, and a hypercall
+/// policy of the flush's four codes, fast path 1's. Returns whether hv took both.
+fn serve_flushes(child: u64) -> bool {
+    let msrs = u64::from(MSR_GUEST_OS_ID) | u64::from(MSR_HYPERCALL) << 32;
+    let codes = FAST_PATHS[1].hypercalls;
+    let words = codes.iter().enumerate();
+    let words = words.fold(0, |word, (k, code)| word | u64::from(code.0) << (16 * k));
+    [
+        (CallCode::SET_MSR_POLICY, [child, 1, msrs]),
+        (
+            CallCode::SET_HYPERCALL_POLICY,
+            [child, codes.len() as u64, words],
+        ),
+    ]
+    .into_iter()
+    .all(|(code, input)| {
+        // SAFETY: neither call writes any of the root's memory.
+        let set = unsafe { hypercall::paged(Control::simple(code), input) };
+        status(set) == Status::SUCCESS
+    })
 }
 
 /// Writes the child's pages: the page tables, the code, twice, and VP 1's IVT entries for its
