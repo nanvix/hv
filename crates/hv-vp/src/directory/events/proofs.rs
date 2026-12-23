@@ -8,13 +8,13 @@ use vstd::prelude::*;
 
 use vstd::std_specs::bits::{axiom_u64_leading_zeros, u64_leading_zeros};
 
-use hv_spec::state::Event;
+use hv_spec::state::{Event, IrqSource};
 use hv_virt::event::spec::highest;
 
 use super::protocol::{Words, grown, none, ordered, within};
 use super::spec::{
     ALL, after, asserted, cleared, collected, count, kept, low, ones, place, quiet, standing,
-    vectors,
+    storable, stored, vectors, with_stored,
 };
 use super::{Entry, NMI, WORDS};
 
@@ -404,6 +404,7 @@ pub proof fn lemma_standing_none()
 pub proof fn lemma_standing_set(a: Words, b: Words, i: int, bits: u64, e: Event)
     requires
         standing(a),
+        e.source is Vmm,
         e.vector < 256,
         place(e.vector) == (i, bits),
         b.words == a.words.update(i, a.words[i] | bits),
@@ -465,6 +466,87 @@ pub proof fn lemma_standing_unset(a: Words, b: Words, i: int, bits: u64)
             }
             assert(vectors(a.words).contains(v) == asserted(a.words, v));
             assert(vectors(b.words).contains(v) == asserted(b.words, v));
+        }
+    }
+}
+
+/// With word `i` made to hold `v`, an event with vector `n` is among the words' events exactly if
+/// `v` has its place there, or its place is in another word and one was before.
+proof fn lemma_has_stored(a: Words, i: int, v: u64, n: nat)
+    ensures
+        (exists|f: Event| #[trigger] with_stored(a, i, v).events.contains(f) && f.vector == n) == (
+        if place(n).0 == i {
+            n < 256 && place(n).1 & v != 0
+        } else {
+            exists|f: Event| #[trigger] a.events.contains(f) && f.vector == n
+        }),
+{
+    broadcast use {vstd::set::Set::lemma_map_by_contains, vstd::set_lib::range_set_properties};
+
+    let after = with_stored(a, i, v).events;
+    if exists|f: Event| #[trigger] after.contains(f) && f.vector == n {
+        let f = choose|f: Event| #[trigger] after.contains(f) && f.vector == n;
+        if !stored(i, v).contains(f) {
+            assert(a.events.contains(f));
+        }
+    }
+    if place(n).0 == i {
+        if n < 256 && place(n).1 & v != 0 {
+            assert(stored(i, v).contains(Event { source: IrqSource::Vmm, vector: n }));
+            assert(after.contains(Event { source: IrqSource::Vmm, vector: n }));
+        }
+    } else if exists|f: Event| #[trigger] a.events.contains(f) && f.vector == n {
+        let f = choose|f: Event| #[trigger] a.events.contains(f) && f.vector == n;
+        assert(after.contains(f));
+    }
+}
+
+/// Making word `i` hold no bit leaves the events with places in the other words, and no others.
+pub proof fn lemma_cleared(w: Words, i: int)
+    ensures
+        forall|f: Event| #[trigger]
+            with_stored(w, i, 0).events.contains(f) <==> w.events.contains(f) && place(f.vector).0
+                != i,
+{
+    broadcast use {vstd::set::Set::lemma_map_by_contains, vstd::set_lib::range_set_properties};
+
+    assert forall|n: nat| #[trigger] place(n).1 & 0 == 0 by {
+        let bits = place(n).1;
+        assert(bits & 0 == 0) by (bit_vector);
+    }
+    assert(stored(i, 0) =~= Set::<Event>::empty());
+}
+
+/// Making word `i` hold `v`, whose places' events replace the word's, keeps the words standing for
+/// the events.
+pub proof fn lemma_standing_store(a: Words, b: Words, i: int, v: u64)
+    requires
+        standing(a),
+        0 <= i < WORDS,
+        storable(i, v),
+        b == with_stored(a, i, v),
+    ensures
+        standing(b),
+{
+    broadcast use {vstd::set::Set::lemma_map_by_contains, vstd::set_lib::range_set_properties};
+
+    lemma_has_stored(a, i, v, 2);
+    assert(v <= 1 ==> (1u64 & v != 0 <==> v != 0)) by (bit_vector);
+    assert forall|n: nat| #[trigger]
+        vectors(b.words).contains(n) == (n != 2 && exists|f: Event| #[trigger]
+            b.events.contains(f) && f.vector == n) by {
+        lemma_has_stored(a, i, v, n);
+        // `a`'s words stand for its events at `n`.
+        assert(vectors(a.words).contains(n) == (n != 2 && exists|f: Event| #[trigger]
+            a.events.contains(f) && f.vector == n));
+        if n < 256 {
+            let s = (n % 64) as u64;
+            if (1 + n / 64) as int == i {
+                lemma_bit_unset(v, v, s);
+                assert(v & 4 == 0 ==> (v >> 2) & 1 != 1) by (bit_vector);
+            }
+            assert(vectors(a.words).contains(n) == asserted(a.words, n));
+            assert(vectors(b.words).contains(n) == asserted(b.words, n));
         }
     }
 }
