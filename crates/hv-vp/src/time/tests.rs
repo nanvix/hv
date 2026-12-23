@@ -62,6 +62,7 @@ fn a_time_is_reached_at_the_first_tsc_that_scales_to_it() {
         Some(u64::MAX)
     );
     assert_eq!(reached_at(u64::MAX.into(), u64::MAX), None);
+    assert_eq!(reached_at(1 << 64, u64::MAX), None);
     assert_eq!(reached_at(u128::MAX, u64::MAX), None);
     assert_eq!(reached_at(1, 1), None);
     assert_eq!(reached_at(1, 2), Some(1 << 63));
