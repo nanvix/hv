@@ -469,7 +469,9 @@ that stays unproven; see each path's "Nothing checks".
   `cpuid_return` of `cpuid_result`, given the VP's CPUID table. `switch::msr_exit` composes them with hv's handlers
   for the WRMSRs to IA32_DEBUGCTL and the MTRRs that hv completes, which are `msr_written` (`lemma_debugctl`,
   `lemma_mtrr_written`), and for the accesses that hv refuses with #GP(0), which are `msr_refused`
-  (`lemma_refused`). The proofs of the other exits' handlers are still to come (#2232).
+  (`lemma_refused`), and `switch::xsave_exit` with the glue's answers to XSETBV, which are `xsetbv_effect`
+  (`lemma_xsetbv`, `lemma_xsetbv_refused`), and to an RDMSR of IA32_XSS and a WRMSR of 0 to it (`lemma_xss_read`,
+  `lemma_xss_written`). The proofs of the other exits' handlers are still to come (#2232).
 - **Kicks** aren't transitions of their own. The mailbox requests that a kick serves, such as a shootdown's flush,
   belong to the transition of the call that posted them.
 
