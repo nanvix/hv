@@ -88,6 +88,16 @@ frame maps at its own guest-physical address, readable, writable, and executable
 root's PAT combines with the EPT memory type as it would with MTRRs. The tables are 4-level, below 256 TiB, and
 use 1 GiB and 2 MiB pages wherever the processor and the runs allow.
 
+The map reaches each frame at one address, even where memory encryption gives it several. Where firmware turned on
+Intel's multi-key memory encryption (TME-MK), the top bits of a physical address choose the key, and only the bits
+below them choose the memory (SDM Vol. 3C §35.2), so every frame answers at an address for each key, programmed or
+not. hv leaves all of those bits out of its physical-address width, as VMX discovery counts them in
+`IA32_TME_ACTIVATE` (hv-vmx's `caps::spec::keyid_bits`). So the frame table ends below them, and the EPT maps no
+address with one of them set, at which hv's own frames would pass for MMIO. The root can't change the count, since
+its writes of that MSR raise #GP, and a CPU with another count than the bootstrap processor's runs no guests. Where
+the key IDs leave fewer than 36 bits, the least that a child's EPT takes, hv runs no root. Under SVM, it runs none
+with memory encryption on ([nested paging](svm-events-and-paging.md#nested-paging)).
+
 What's verified: the builder's check accepts exactly the runs that it can map (aligned, sorted, disjoint, below
 MAXPHYADDR and 256 TiB, with a memory type that EPT defines), and the builder returns tables whose view maps
 exactly the runs' frames onto themselves. Through hv-hwspec's EPT walk, hardware translates as the view says.

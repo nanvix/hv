@@ -2,14 +2,27 @@
 # Licensed under the MIT License.
 
 # An SMP minimal Linux child boots under hv (docs/PLAN.md section 9.4, `linux-child`), as in
-# child-linux, on two VPs: the child prints its shell marker only once both of its CPUs are online,
-# and then powers off. The root's command line starts child-linux/driver.sh from hv's ESP, which
-# creates and starts the child (child-linux/minimal-smp.toml) through hvctl, relays its console to
-# the root's (COM2), and ends the run through isa-debug-exit with 0x72 ("r"), or 0x66 ("f") after a
-# line that says what failed.
+# child-linux, in stage B too, on two VPs: the child prints its shell marker only once both of its
+# CPUs are online, and then powers off. The root's command line starts child-linux/driver.sh from
+# hv's ESP, which creates and starts the child (child-linux/minimal-smp.toml) through hvctl, relays
+# its console to the root's (COM2), and ends the run through isa-debug-exit with 0x72 ("r"), or 0x66
+# ("f") after a line that says what failed.
 #
-# Beyond child-linux's needs, OpenVMM's hv backend must start the child's second VP, through its
-# user-mode APIC's INIT and SIPI (`openvmm-virt-hv`).
+# Its APICs are in xAPIC mode, so the INIT and the SIPIs that start its second CPU, and its CPUs'
+# IPIs to each other, go through the ICR of the APIC's page, which hv serves (#2066). Each CPU ticks
+# on its own APIC's TSC-deadline timer: the child sleeps 5 s on it, which the driver times on the
+# root's clock. Its init then takes its second CPU offline and online again (`hv_minimal.hotplug`,
+# docs/linux-images.md), so that it takes an INIT and SIPIs after it ran too, and checks that the
+# timer is each CPU's clockevent device, and that each APIC is in xAPIC mode (`hv_minimal.stageb`).
+#
+# hv creates every VP active, so OpenVMM's hv backend must have it hold the second VP until its SIPI
+# (#2692). The driver fails a run whose OpenVMM logs that VP's fetch from its reset vector, since
+# the child usually comes up all the same.
+#
+# On some Intel processors, the child's kernel logs an "unchecked MSR access error" with a call
+# trace as it boots, and another as its second CPU goes offline: its driver for the processor's
+# uncore counters uses MSRs that the child doesn't have. Both are harmless. With the HV#1 interface,
+# Linux doesn't load that driver.
 timeout-secs = 600
 # As in child-linux.
 kvm-timeout-secs = 900
@@ -39,12 +52,22 @@ cmdline = "printk.devkmsg=on systemd.unit=multi-user.target systemd.wants=kernel
 
 [serial]
 com1 = ["hv: starting the root"]
+# As in child-linux.
 com2 = [
     "hv-test: child-linux-smp: the root booted",
     "hv-test: child-linux-smp: /dev/hv is there",
+    "hv-test: child-linux-smp: hv reports stage B",
     "hv-test: child-linux-smp: started minimal-smp",
+    "the partition runs in stage B",
     "minimal-smp: hv-minimal: kernel ",
     ", cpus 0-1",
+    "minimal-smp: hv-minimal: hotplug: cpu1 is offline",
+    "minimal-smp: hv-minimal: hotplug: cpu1 is back online",
+    "minimal-smp: hv-minimal: stageb: tsc_deadline_timer on 2 of 2 CPUs, clockevents: clockevent0 lapic-deadline clockevent1 lapic-deadline",
+    "TSC deadline timer available",
+    "minimal-smp: hv-minimal: stageb: APIC modes: cpu0 xAPIC cpu1 xAPIC",
     "minimal-smp: HV_MINIMAL_SHELL_READY",
+    "hv-test: child-linux-smp: minimal-smp runs in stage B",
+    "hv-test: child-linux-smp: minimal-smp slept 5 s in ",
     "hv-test: child-linux-smp: passed",
 ]

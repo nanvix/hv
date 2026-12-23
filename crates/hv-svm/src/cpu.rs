@@ -5,10 +5,10 @@
 //! reading what capability discovery needs, and enabling SVM, with EFER.SVME and the processor's
 //! host save area, where VMRUN saves hv's state and #VMEXIT restores it from (§15.30.4), and with
 //! VM_CR.R_INIT, which turns an INIT into an exception rather than a reset (§15.30.1), and
-//! IA32_DEBUGCTL at 0. The processor also keeps the mitigations of speculative-execution attacks
-//! that hv's policy chose for it, from which it makes each run's `Switch` for the VMRUN trampoline,
-//! and its guest ASIDs (`asid`), with the cell through which hv's NMI handler asks it for a flush
-//! of every ASID.
+//! IA32_DEBUGCTL at 0; and keeping A20 masking off (`disable_a20_masking`). The processor also
+//! keeps the mitigations of speculative-execution attacks that hv's policy chose for it, from which
+//! it makes each run's `Switch` for the VMRUN trampoline, and its guest ASIDs (`asid`), with the
+//! cell through which hv's NMI handler asks it for a flush of every ASID.
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -53,6 +53,9 @@ const SVME: u64 = 0x1000;
 /// VM_CR.R_INIT (bit 1), which turns an INIT into a security exception, #SX, once GIF is set
 /// (§15.30.1, §15.21.8).
 const R_INIT: u64 = 0x2;
+
+/// VM_CR.DIS_A20M (bit 2), which disables A20 masking (§15.30.1).
+const DIS_A20M: u64 = 0x4;
 
 /// CPUID Fn0000_0001_ECX[31], which a hypervisor sets for its guests, and which hardware leaves
 /// clear.
@@ -486,8 +489,15 @@ pub(crate) fn stall()
 }
 
 /// Reads what capability discovery needs on this processor: each CPUID leaf only up to the
-/// processor's maximum, and each MSR only where CPUID enumerates it.
-pub fn read_raw() -> Raw {
+/// processor's maximum, VM_CR only where CPUID enumerates SVM, and SYSCFG wherever the processor
+/// has it. CPUID enumerates SME and SME-MK in different leaves (Fn8000_001F_EAX[0] and
+/// Fn8000_0023_EAX[0]), either of which a hypervisor may hide, so hv asks the register that turns
+/// them on.
+///
+/// # Safety
+///
+/// The processor runs on hv's IDT, whose #GP handler resumes at hv-intrinsics' fixups.
+pub unsafe fn read_raw() -> Raw {
     let max_leaf = cpuid(0, 0).eax;
     let max_extended = cpuid(0x8000_0000, 0).eax;
     let (_, _, cpuid_1_ecx, _) = leaf(1, 0, max_leaf);
@@ -500,12 +510,12 @@ pub fn read_raw() -> Raw {
         0,
         max_extended,
     );
-    let (sme, cpuid_8000001f_ebx, _, _) = leaf(0x8000_001f, 0, max_extended);
     let (cpuid_80000021_eax, _, _, _) = leaf(0x8000_0021, 0, max_extended);
-    // SAFETY: SYSCFG exists where CPUID enumerates SME (Fn8000_001F_EAX[0]), and VM_CR where it
-    // enumerates SVM (§15.30.1), and both read without side effects.
+    // SAFETY: VM_CR exists where CPUID enumerates SVM (§15.30.1), and both MSRs read without side
+    // effects. The caller guarantees the #GP handler that resumes after a read of SYSCFG that the
+    // processor refuses.
     let (syscfg, vm_cr) = unsafe {
-        (read_msr_if(sme & 1 != 0, SYSCFG), read_msr_if(cpuid_80000001_ecx & 4 != 0, VM_CR))
+        (msr::try_read(SYSCFG), read_msr_if(cpuid_80000001_ecx & 4 != 0, VM_CR))
     };
     Raw {
         cpuid_1_ecx,
@@ -519,11 +529,34 @@ pub fn read_raw() -> Raw {
         cpuid_8000000a_eax,
         cpuid_8000000a_ebx,
         cpuid_8000000a_edx,
-        cpuid_8000001f_ebx,
         cpuid_80000021_eax,
-        syscfg,
+        syscfg: syscfg.unwrap_or(0),
         vm_cr,
     }
+}
+
+/// Keeps A20 masking off on this processor, with VM_CR.DIS_A20M, and returns whether the bit reads
+/// back set. While the platform asserts A20M#, as port 92h may make it, a processor that masks
+/// clears bit 20 of its physical addresses, but not of guest-physical ones (§15.25.12). The root
+/// could then reach the frame 1 MiB below each frame of its own that has the bit set, whatever its
+/// nested tables map. QEMU's TCG masks so in every mode, while the APM defines masking for real
+/// mode alone (§1.2.4). VMX blocks A20M# by itself (SDM Vol. 3C §26.8); SVM leaves it to this bit
+/// (§15.30.1). AMD's references for Zen 2 and later call the bit reserved, and don't say whether
+/// those processors still mask, so one may refuse the write, or ignore it, as QEMU's TCG does.
+///
+/// # Safety
+///
+/// The processor has SVM, and it runs on hv's IDT, whose #GP handler resumes at hv-intrinsics'
+/// fixups.
+pub unsafe fn disable_a20_masking() -> bool {
+    // SAFETY: VM_CR exists where SVM does, and reads without side effects.
+    let vm_cr = unsafe { msr::read(VM_CR) };
+    // SAFETY: a processor that takes the bit uses every physical address as hv's tables hold it,
+    // which hv's running state assumes; VM_CR's other bits keep their values; and the caller
+    // guarantees that hv's #GP handler resumes after a write that the processor refuses.
+    let taken = unsafe { msr::try_write(VM_CR, vm_cr | DIS_A20M) };
+    // SAFETY: as for the first read.
+    taken && unsafe { msr::read(VM_CR) } & DIS_A20M != 0
 }
 
 /// Sets VM_CR.R_INIT, keeping VM_CR's other bits, and returns VM_CR as it reads back.
@@ -578,7 +611,8 @@ fn check_r_init(vm_cr: u64, cpuid_1_ecx: u32) -> (r: Result<bool, Unusable>)
 ///
 /// The processor runs at CPL 0 in 64-bit mode, and `hsave` is the physical address of a host save
 /// area that only this processor uses, from now on. No other processor's ASIDs are CPU `index`'s,
-/// and `flush_request` is this processor's own cell. The processor's IDT handles #SX.
+/// and `flush_request` is this processor's own cell. The processor runs on hv's IDT, which handles
+/// #SX, and whose #GP handler resumes at hv-intrinsics' fixups.
 pub unsafe fn enable(hsave: u64, index: u32, flush_request: &'static AtomicBool) -> (r: Result<
     Cpu,
     Unusable,
@@ -591,7 +625,8 @@ pub unsafe fn enable(hsave: u64, index: u32, flush_request: &'static AtomicBool)
             &&& cpu.spec_asids().owed()
         },
 {
-    let facts = read_raw();
+    // SAFETY: the caller guarantees that the processor runs on hv's IDT.
+    let facts = unsafe { read_raw() };
     let caps = match discover(&facts) {
         Ok(caps) => caps,
         Err(missing) => return Err(Unusable::Missing(missing)),

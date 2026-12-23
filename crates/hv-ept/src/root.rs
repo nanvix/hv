@@ -1047,6 +1047,7 @@ impl<F: Nested, M: TableMem> Root<F, M> {
                 None => {
                     self.types = Ghost(spec::retyped(types, run, (gpa + 0x1000) as u64));
                     proof {
+                        proofs::lemma_frames_between(gpa, end);
                         proofs::lemma_retype_hidden(pre, *self, gpa, run, types);
                         proofs::lemma_retype_kept_hidden(*old(self), pre, *self);
                         proofs::lemma_hidden_end(pre, gpa);

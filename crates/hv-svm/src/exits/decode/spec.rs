@@ -64,24 +64,22 @@ pub open spec fn exception(vector: u64, info1: u64, info2: u64, dr6: u64) -> Dec
 }
 
 /// The exit of a nested page fault with EXITINFO1 `info1` at guest-physical address `gpa`
-/// (§15.25.7, hv-hwspec's `npt::npf_exit_info1`): a malformed table where an entry sets a reserved
-/// bit (RSV), and otherwise a fault of a write (RW), an instruction fetch (ID), or a read. NPF
-/// reports no guest-linear address. Bit 32 says that the fault hit the access's final
-/// guest-physical address, and bit 33 that it hit a guest page table's, during the guest's walk.
+/// (§15.25.7, hv-hwspec's `npt::npf_exit_info1`): a fault of a write (RW), an instruction fetch
+/// (ID), or a read. NPF reports no guest-linear address. Bit 32 says that the fault hit the
+/// access's final guest-physical address, and bit 33 that it hit a guest page table's, during the
+/// guest's walk. RSV says that a reserved bit is set: in an entry of the nested tables, or in the
+/// address itself, as AMD's processors report one that they refuse in a guest's page fault.
 pub open spec fn nested_fault(info1: u64, gpa: u64) -> Decoded {
-    if info1 & 8 != 0 {
-        Decoded::Exit(Exit::NestedMisconfig { gpa })
-    } else {
-        let (write, execute) = (info1 & 2 != 0, info1 & 0x10 != 0);
-        Decoded::Exit(
-            Exit::NestedFault {
-                gpa,
-                access: Rights { read: !write && !execute, write, execute },
-                linear: None,
-                final_translation: info1 & 0x1_0000_0000 != 0,
-            },
-        )
-    }
+    let (write, execute) = (info1 & 2 != 0, info1 & 0x10 != 0);
+    Decoded::Exit(
+        Exit::NestedFault {
+            gpa,
+            access: Rights { read: !write && !execute, write, execute },
+            linear: None,
+            final_translation: info1 & 0x1_0000_0000 != 0,
+            reserved: info1 & 8 != 0,
+        },
+    )
 }
 
 /// The SVM instructions, and RDPRU and INVLPGB, which hv hides from every guest: their intercepts

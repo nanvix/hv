@@ -33,7 +33,7 @@ pub const STOPPED: &str = "hv stops before this check";
 
 /// hv's refusal checks, in the order that hv runs them (docs/bare-metal.md, "Check ids"), each
 /// with whether its refusal stops hv, and why it's `unknown` if no area predicts it.
-const CHECKS: [(&str, bool, &str); 26] = [
+const CHECKS: [(&str, bool, &str); 27] = [
     ("bootinfo", true, REPLAY),
     ("locks-host-bridge", true, REPLAY),
     ("locks-closed", true, REPLAY),
@@ -60,6 +60,7 @@ const CHECKS: [(&str, bool, &str); 26] = [
     ("acpi-root-view", false, LATER),
     ("x2apic", true, LATER),
     ("locks-smrr-cpus", true, LATER),
+    ("mitigations", true, LATER),
 ];
 
 /// An area of checks: its predictions, and the ids that it predicts, which are `unknown` if it

@@ -49,7 +49,8 @@ pub enum Kind {
     ApicBase,
     /// IA32_BIOS_UPDT_TRIG writes: dropped, so that microcode loads fail.
     MicrocodeUpdate,
-    /// IA32_DEBUGCTL writes: LBR and BTF only, into the guest's IA32_DEBUGCTL.
+    /// IA32_DEBUGCTL writes: only the bits of `DEBUGCTL_ALLOWED` that every CPU takes, into the
+    /// guest's IA32_DEBUGCTL.
     DebugCtl,
     /// IA32_MISC_ENABLE writes: written by hv, if they keep the bits that hv depends on. Reads stay
     /// native.
@@ -92,16 +93,19 @@ pub enum Vendor {
     Amd,
 }
 
-/// What the root's MSR filter depends on, besides the MSR: the vendor; whether hv switches
+/// What the root's MSR policy depends on, besides the MSR: the vendor; whether hv switches
 /// IA32_SPEC_CTRL at every entry and exit (`spec_ctrl`), which it does wherever the CPUs have the
-/// register; and whether hv makes the root's x2APIC TPR writes where the vendor's table lets it, on
-/// AMD's processors (`forward_tpr`), which it does under another hypervisor but KVM. They stay the
-/// same for hv's lifetime, so hv builds the filter from them once.
+/// register; whether hv makes the root's x2APIC TPR writes where the vendor's table lets it, on
+/// AMD's processors (`forward_tpr`), which it does under another hypervisor but KVM; and the
+/// IA32_DEBUGCTL bits that every CPU that runs guests takes (`debugctl`), which bound the ones that
+/// the root may set on Intel's processors (`DEBUGCTL_ALLOWED`). They stay the same for hv's
+/// lifetime, so hv builds the root's MSR filter from them once.
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
     pub spec_ctrl: bool,
     pub forward_tpr: bool,
     pub vendor: Vendor,
+    pub debugctl: u64,
 }
 
 /// Intel's processors' MSRs that the table lists, as ranges `first..=last` in increasing order,
@@ -190,8 +194,9 @@ pub const TABLE: [(u32, u32, Kind, Kind); 72] = [
     (0x800, 0x82f, Native, Native),
     (0x830, 0x830, Native, Icr),
     (0x831, 0x8ff, Native, Native),
-    // TME (read-only to the root), IA32_XSS, LBR records, and the microarchitectural controls.
-    (0x981, 0x982, Native, Gp),
+    // TME, with the range of memory that it leaves unencrypted (read-only to the root), IA32_XSS,
+    // LBR records, and the microarchitectural controls.
+    (0x981, 0x984, Native, Gp),
     (0xda0, 0xda0, Native, Xss),
     (0xdc0, 0xddf, Native, Native),
     (0x1b01, 0x1b01, Native, Native),
@@ -381,12 +386,18 @@ pub const XAPIC_DISABLE: u64 = 1 << 21;
 /// The IA32_ARCH_CAPABILITIES bits that enumerate MSRs that the root can't use, so that it doesn't
 /// see them: MCU_CONTROL (bit 9, IA32_MCU_CONTROL), MISC_PACKAGE_CTLS and ENERGY_FILTERING_CTL
 /// (bits 10 and 11, IA32_MISC_PACKAGE_CTLS), MCU_ENUMERATION (bit 16, IA32_MCU_ENUMERATION and
-/// the microcode staging MSRs), and OVERCLOCKING_STATUS (bit 23, IA32_OVERCLOCKING_STATUS).
-pub const ARCH_CAPABILITIES_HIDDEN: u64 = 0x81_0e00;
+/// the microcode staging MSRs), MCU_EXTENDED_SERVICE (bit 22, IA32_MCU_EXT_SERVICE),
+/// OVERCLOCKING_STATUS (bit 23, IA32_OVERCLOCKING_STATUS), and PBOPT_SUPPORT (bit 32,
+/// IA32_PBOPT_CTRL). Bit 63 enumerates MSRs too, from 5000_0000H on, by which a hypervisor and its
+/// guest agree on mitigations: only a hypervisor below hv would set it.
+pub const ARCH_CAPABILITIES_HIDDEN: u64 = 0x8000_0001_00c1_0e00;
 
-/// The IA32_CORE_CAPABILITIES bit that the root doesn't see: INTEGRITY_CAPABILITIES (bit 2), which
-/// enumerates IA32_INTEGRITY_CAPABILITIES and the in-field scan MSRs.
-pub const CORE_CAPABILITIES_HIDDEN: u64 = 1 << 2;
+/// The IA32_CORE_CAPABILITIES bits that enumerate MSRs that the root can't use, so that it doesn't
+/// see them: STLB_QOS (bit 0, the MSRs from 1A8FH on), Remote Action Requests (bit 1),
+/// INTEGRITY_CAPABILITIES (bit 2, IA32_INTEGRITY_CAPABILITIES and the in-field scan MSRs), and
+/// SNOOP_FILTER_QOS (bit 6, its masks). Intel's white paper 341431 names bit 1, which the SDM leaves
+/// reserved. Its MSRs, EDH to F0H, hold physical addresses that the processor reads and writes.
+pub const CORE_CAPABILITIES_HIDDEN: u64 = 0x47;
 
 /// The IA32_MISC_ENABLE bits that the root can't change, since hv depends on them too: ENABLE
 /// MONITOR FSM (bit 18) and Limit CPUID Maxval (bit 22), which change the CPUID results that hv
@@ -400,8 +411,11 @@ pub const LEGACY_XAPIC_DISABLED: u64 = 1;
 /// IA32_APIC_BASE[8]: the processor is the BSP.
 pub const APIC_BASE_BSP: u64 = 1 << 8;
 
-/// IA32_DEBUGCTL's LBR (bit 0) and BTF (bit 1): the bits the root may set.
-pub const DEBUGCTL_ALLOWED: u64 = 0x3;
+/// The IA32_DEBUGCTL bits that the root may set, where every CPU that runs guests takes them
+/// (`Config::debugctl`): LBR (bit 0), BTF (bit 1), FREEZE_LBRS_ON_PMI (bit 11), which stops the
+/// last-branch records when a performance counter overflows, and FREEZE_WHILE_SMM (bit 14), which
+/// stops the performance counters in SMM.
+pub const DEBUGCTL_ALLOWED: u64 = 0x4803;
 
 /// IA32_DEBUGCTL's BTF (bit 1): the only bit that the root may set on AMD.
 pub const DEBUGCTL_BTF: u64 = 0x2;
@@ -474,7 +488,9 @@ pub fn handle(msr: u32, value: Option<u64>, env: &Env, config: &Config) -> (o: O
         (XapicDisableStatus, _) => Outcome::Value(LEGACY_XAPIC_DISABLED),
         (ApicBase, Some(v)) if (env.apic_base ^ v) & !APIC_BASE_BSP == 0 => Outcome::Done,
         (MicrocodeUpdate, _) => Outcome::Done,
-        (DebugCtl, Some(v)) if v & !DEBUGCTL_ALLOWED == 0 => Outcome::DebugCtl(v),
+        (DebugCtl, Some(v)) if v & !(DEBUGCTL_ALLOWED & config.debugctl) == 0 => Outcome::DebugCtl(
+            v,
+        ),
         (DebugCtlBtf, Some(v)) if v & !DEBUGCTL_BTF == 0 => Outcome::DebugCtl(v),
         (MiscEnable, Some(v)) if ((env.misc_enable ^ v) & MISC_ENABLE_FIXED)
             == 0 => Outcome::WriteMsr(v),

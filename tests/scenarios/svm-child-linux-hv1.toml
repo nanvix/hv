@@ -1,13 +1,16 @@
 # Copyright(c) The Maintainers of Nanvix.
 # Licensed under the MIT License.
 
-# child-linux-hv1 under SVM: a minimal Linux child with OpenVMM's HV#1 interface boots under hv on two
-# VPs, as in child-linux-hv1, with the Azure Linux root under SVM in hv's default build, which picks
-# SVM on AMD's processors, as in svm-child-linux. OpenVMM's hv backend runs the child's VPs
-# through DispatchVp over hv-svm, and child-linux-hv1's driver, with its lines, checks each step.
+# child-linux-hv1 under SVM: a minimal Linux child with OpenVMM's HV#1 interface boots under hv on
+# two VPs, as in child-linux-hv1, in stage B too, with the Azure Linux root under SVM in hv's
+# default build, which picks SVM on AMD's processors, as in svm-child-linux. OpenVMM's hv backend
+# runs the child's VPs through DispatchVp over hv-svm, and child-linux-hv1's driver case, with its
+# lines, checks each step. The INIT and the SIPIs that start the child's second CPU, and its CPUs'
+# IPIs to each other, are writes of the x2APIC's ICR, which SVM's MSR permission map lets exit, and
+# they stay in hv.
 #
-# It runs under WHPX on an AMD host: TCG has neither XSAVEC nor XSAVES, without which hv runs no
-# children.
+# It runs under WHPX on an AMD host, and in the KVM lane's AMD jobs' image list, non-blocking: TCG
+# has neither XSAVEC nor XSAVES, without which hv runs no children.
 timeout-secs = 600
 # Under KVM, the driver waits 4 times as long for the child (child-linux/timeouts-kvm.sh).
 kvm-timeout-secs = 1500
@@ -37,17 +40,26 @@ cmdline = "printk.devkmsg=on systemd.unit=multi-user.target systemd.wants=kernel
 
 [serial]
 com1 = ["hv: root kernel at ", "hv: SVM enabled on 4 of 4 CPUs", "hv: starting the root"]
+# As in child-linux-hv1.
 com2 = [
     "hv-test: child-linux-hv1: the root booted",
     "hv-test: child-linux-hv1: /dev/hv is there",
+    "hv-test: child-linux-hv1: hv reports stage B",
     "hv-test: child-linux-hv1: started minimal-hv1",
+    "the partition runs in stage B",
     "minimal-hv1: hv-minimal: kernel ",
     ", cpus 0-1",
+    "minimal-hv1: hv-minimal: hotplug: cpu1 is offline",
+    "minimal-hv1: hv-minimal: hotplug: cpu1 is back online",
+    "minimal-hv1: hv-minimal: stageb: tsc_deadline_timer on 2 of 2 CPUs",
+    "TSC deadline timer available",
+    "minimal-hv1: hv-minimal: stageb: APIC modes: cpu0 x2APIC cpu1 x2APIC",
     "minimal-hv1: hv-minimal: hv1: VP index: cpu0 0 cpu1 1",
     "minimal-hv1: hv-minimal: hv1: TSC frequency: nonzero",
     "minimal-hv1: hv-minimal: hv1: sleep 5 on hyperv_clocksource_tsc_page: ",
     "Hyper-V: Using hypercall for remote TLB flush",
     "minimal-hv1: hv-minimal: hv1: no unstable or skewed clock",
     "minimal-hv1: HV_MINIMAL_SHELL_READY",
+    "hv-test: child-linux-hv1: minimal-hv1 runs in stage B",
     "hv-test: child-linux-hv1: passed",
 ]

@@ -4,8 +4,9 @@
 # Proof stability, nightly (docs/verification.md, "Budgets and proof stability"): every verified crate
 # again, under the default seed, other Z3 seeds and one solver instance per function. Each run's
 # summary lists the functions whose largest query is above 70% of their crate's budget, and the run
-# fails for one above 80%. Verus options are part of cargo's fingerprints, so each run re-verifies
-# under its own options.
+# fails for one above 80%. One more table has all the variants, with the functions whose shares swing
+# between them. Verus options are part of cargo's fingerprints, so each run re-verifies under its own
+# options.
 #
 # On demand, a branch's proof margins (docs/ci.md, "A branch's proof margins"): the crates that it
 # affects, under up to 15 variants, and one table of them beside its base's.
@@ -77,23 +78,26 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      # Before the slow steps, so that a wrong name fails at once. A run on the base itself, as on
-      # main, compares with nothing.
+      # Before the slow steps, so that a wrong name fails at once. A run on one of the base's own
+      # commits, as on main, compares with nothing.
       - name: Find the base
         id: base
         if: inputs.base != ''
         env:
           BASE: ${{ inputs.base }}
         run: |
-          tip=$(git rev-parse -q --verify "origin/$BASE^{commit}" ||
-            git rev-parse -q --verify "$BASE^{commit}") || {
+          if tip=$(git rev-parse -q --verify "origin/$BASE^{commit}"); then
+            # If the branch merged while this job waited, go back to the base from before that.
+            while git merge-base --is-ancestor HEAD "$tip"; do
+              if [[ $tip == "$GITHUB_SHA" ]]; then exit 0; fi
+              tip=$(git rev-parse "$tip^1")
+            done
+          elif ! tip=$(git rev-parse -q --verify "$BASE^{commit}"); then
             echo "::error::the base isn't a branch or a commit: ${BASE@Q}"
             exit 1
-          }
-          sha=$(git merge-base "$tip" HEAD)
-          if [[ $sha != "$GITHUB_SHA" ]]; then
-            echo "sha=$sha" >>"$GITHUB_OUTPUT"
           fi
+          sha=$(git merge-base "$tip" HEAD)
+          echo "sha=$sha" >>"$GITHUB_OUTPUT"
       - uses: $/.github/actions/setup-rust
       - uses: $/.github/actions/setup-verus
         id: verus
@@ -152,15 +156,17 @@ jobs:
           retention-days: 30
           overwrite: true
 
-  # A dispatched run's table, in its summary and as the artifact `margins`. These jobs wait for each
-  # other too, so they take one runner more.
+  # One table of all the variants, with the functions whose shares swing between them, in the job's
+  # summary and as the artifact `margins`. The nightly run's never fails the run: its jobs above alone
+  # do. Dispatched runs' jobs wait for each other here too, so they take one runner more.
   table:
     needs: stability
-    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
+    continue-on-error: ${{ github.event_name == 'schedule' }}
     concurrency:
-      group: stability-dispatched-table
+      group: stability-${{ github.event_name == 'schedule' && github.run_id || 'dispatched' }}-table
       cancel-in-progress: false
       queue: max
     steps:

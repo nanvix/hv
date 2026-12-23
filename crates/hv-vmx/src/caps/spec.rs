@@ -20,10 +20,16 @@ impl View for Caps {
 }
 
 impl Caps {
-    /// Every `Caps` meets hv's requirements.
+    /// Every `Caps` meets hv's requirements, and counts at least the key-ID bits that VM-entry
+    /// checks do.
     #[verifier::type_invariant]
     pub open(crate) spec fn inv(&self) -> bool {
-        requirements_met(self.vmx)
+        requirements_met(self.vmx) && self.vmx.tme_keyid_bits <= self.keyid_bits
+    }
+
+    /// How many of a physical address's top bits choose an encryption key (`keyid_bits`).
+    pub open(crate) spec fn spec_keyid_bits(&self) -> u64 {
+        self.keyid_bits
     }
 
     /// Whether the processor enumerates PSCHANGE_MC_NO (`pschange_mc_no`).
@@ -76,10 +82,33 @@ pub open spec fn hypervisor(raw: Raw) -> bool {
     bit(raw.cpuid_1_ecx as u64, 31)
 }
 
+/// How many of a physical address's top bits choose an encryption key on the processor that `raw`
+/// was read on, where firmware turned on multi-key total memory encryption (TME-MK). Where CPUID
+/// gives physical addresses m bits, bits m-1:m-k are the key ID, and only the bits below them
+/// address memory (SDM Vol. 3C §35.2), so every frame has 2^k addresses. Nobody has to program a
+/// key for that: until then, each key ID encrypts as key ID 0 does (SDM Vol. 2B, PCONFIG). k is
+/// IA32_TME_ACTIVATE[35:32] where TME is configured (bit 0), which also locks the MSR until a
+/// reset; where it isn't, there's no key ID, and the root can't turn one on, since its writes of the
+/// MSR raise #GP. Bits 39:36 are how many of the k TDX reserves, which the SDM says are never more.
+/// The larger of the two counts here, so that it's never less than `VmxCaps::tme_keyid_bits`,
+/// whatever the MSR reads.
+pub open spec fn keyid_bits(raw: Raw) -> u64 {
+    if bit(raw.tme_activate, 0) {
+        let (all, tdx) = ((raw.tme_activate >> 32) & 0xf, (raw.tme_activate >> 36) & 0xf);
+        if tdx <= all {
+            all
+        } else {
+            tdx
+        }
+    } else {
+        0
+    }
+}
+
 /// The `VmxCaps` that discovery fills from `raw`: the TRUE control-capability MSRs where
-/// IA32_VMX_BASIC[55] is 1, the CPUID fields that the `VmxCaps` fields name, the TME key-ID bits
-/// (IA32_TME_ACTIVATE[39:36]) where TME is configured (bit 0), and the conservative IA32_DEBUGCTL
-/// set.
+/// IA32_VMX_BASIC[55] is 1, the CPUID fields that the `VmxCaps` fields name, the key-ID bits that
+/// TDX reserves (IA32_TME_ACTIVATE[39:36]) where TME is configured (bit 0), and the conservative
+/// IA32_DEBUGCTL set: LBR and BTF, with the freezes that the processor took when hv tried them.
 pub open spec fn vmx_caps(raw: Raw) -> VmxCaps {
     let controls = if bit(raw.basic, 55) {
         raw.true_controls
@@ -111,8 +140,18 @@ pub open spec fn vmx_caps(raw: Raw) -> VmxCaps {
         lam: bit(raw.cpuid_7_1_eax as u64, 26),
         sgx: bit(raw.cpuid_7_ebx as u64, 2),
         rtm: bit(raw.cpuid_7_ebx as u64, 11),
-        debugctl_supported: DEBUGCTL_SUPPORTED,
+        debugctl_supported: DEBUGCTL_SUPPORTED | (raw.debugctl_freezes & DEBUGCTL_FREEZES),
     }
+}
+
+/// Capabilities `c` with `bits` as the IA32_DEBUGCTL bits that VM-entry checks take.
+pub open spec fn with_debugctl(c: VmxCaps, bits: u64) -> VmxCaps {
+    VmxCaps { debugctl_supported: bits, ..c }
+}
+
+/// Capabilities `c` with only the IA32_DEBUGCTL bits in `shared` (`Caps::narrow_debugctl`).
+pub open spec fn narrowed(c: VmxCaps, shared: u64) -> VmxCaps {
+    with_debugctl(c, c.debugctl_supported & shared)
 }
 
 /// Whether control-capability MSR `msr` allows every control in `used` to be 1, and forces on
@@ -133,7 +172,7 @@ pub open spec fn vmcs_ok(basic: u64) -> bool {
 }
 
 /// Whether the address widths are ones that hv supports: a linear-address width of 48 or 57
-/// bits, and a MAXPHYADDR of at most 52 bits that the TME key-ID bits leave nonzero.
+/// bits, and a MAXPHYADDR of at most 52 bits that the key-ID bits that TDX reserves leave nonzero.
 pub open spec fn widths_ok(c: VmxCaps) -> bool {
     &&& c.tme_keyid_bits < c.maxphyaddr <= 52
     &&& c.linear_width == 48 || c.linear_width == 57
@@ -162,12 +201,16 @@ pub open spec fn requirements_met(c: VmxCaps) -> bool {
     &&& bit(c.misc, 5)
     &&& widths_ok(c)
     &&& fixed_ok(c)
-    &&& c.debugctl_supported == DEBUGCTL_SUPPORTED
+    &&& c.debugctl_supported & !(DEBUGCTL_SUPPORTED | DEBUGCTL_FREEZES) == 0
 }
 
-/// Whether hv can run on the processor that `raw` was read on.
+/// Whether hv can run on the processor that `raw` was read on: it has VMX and everything that hv
+/// needs from it, and its key IDs, if it has any, leave at least 36 of a physical address's bits,
+/// the least that a child's EPT takes (hv-ept's `Child::new`).
 pub open spec fn supported(raw: Raw) -> bool {
-    bit(raw.cpuid_1_ecx as u64, 5) && requirements_met(vmx_caps(raw))
+    &&& bit(raw.cpuid_1_ecx as u64, 5)
+    &&& requirements_met(vmx_caps(raw))
+    &&& keyid_bits(raw) == 0 || keyid_bits(raw) + 36 <= vmx_caps(raw).maxphyaddr
 }
 
 } // verus!

@@ -336,7 +336,10 @@ pub open spec fn checkable<B: ControlBlock>(rec: Record<B>, caps: Caps) -> bool 
     ready(rec.block, caps)
 }
 
-/// The control block of a checkable record: `settled`, with no injection planned.
+/// The control block of a checkable record: `settled`, with no injection planned. It's opaque, so
+/// that a child's run, which keeps a ready block ready through every exit, doesn't unfold it: the
+/// lemmas that keep it do.
+#[verifier::opaque]
 pub open spec fn ready<B: ControlBlock>(block: B, caps: Caps) -> bool {
     &&& settled(block, caps)
     &&& block.guest().injection is None
@@ -363,6 +366,13 @@ pub open spec fn determined(g: Guest, fixed: Fixed) -> bool {
     &&& g.reg(Reg::Cr4) == (g.cr4_owned.visible(g.reg(Reg::Cr4)) & !OWNED_CR4) | fixed.cr4
     &&& g.reg(Reg::DebugCtl) == 0
     &&& g.activity != Run::Halted
+}
+
+/// The guest of a child's record `rec`, as hv keeps a ready block's (`determined`): its
+/// IA32_DEBUGCTL is 0, and hv owns no CR0.PE (`proofs::lemma_child_guest`).
+pub open spec fn child_guest<B: ControlBlock>(rec: Record<B>) -> bool {
+    &&& rec.block.guest().reg(Reg::DebugCtl) == 0
+    &&& rec.block.guest().cr0_owned.mask & 1 == 0
 }
 
 } // verus!

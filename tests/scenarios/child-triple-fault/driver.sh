@@ -85,14 +85,15 @@ retry "the faulty child's end" ended faulty
 # come first: the journal may take in the children's last lines after systemd sees the faulty
 # child's VMM end.
 is steady running ||
-    fail "the steady child is $(status steady) after the fault, not running: start the fault sooner"
-is faulty failed || fail "the faulty child's VMM ended $(status faulty), not failed"
+    fail "the steady child is $(status steady) after the fault, not running" \
+        "(if it's done, start the fault sooner): $(last steady)"
+is faulty failed || fail "the faulty child's VMM ended $(status faulty), not failed: $(last faulty)"
 retry "the faulty child's greeting" printed faulty "fault-payload: triple-faulting on purpose"
 retry "its VMM's report of the triple fault" printed faulty "the payload's VP triple-faulted"
 say "the faulty child triple-faulted, and its VMM ended: $(last faulty)"
 
 retry "the steady child's exit" ended steady
-is steady stopped || fail "the steady child's VMM ended $(status steady), not stopped"
+is steady stopped || fail "the steady child's VMM ended $(status steady), not stopped: $(last steady)"
 # The journal may take in the VMM's last line after the unit has stopped.
 retry "the steady child's last line" printed steady "child-payload: done"
 say "the steady child ran on to its exit"

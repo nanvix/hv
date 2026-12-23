@@ -17,6 +17,7 @@ use hv_hwspec::cr::{cr0_after_mov, efer_after_mov_to_cr0, mov_to_cr0_faults};
 use hv_hwspec::insn::Mode;
 use hv_hwspec::insn::mov::{Mov, encodes};
 use hv_shootdown::partition::Kick;
+use hv_spec::abi::child;
 use hv_spec::exit::{ApicAccess, mov_size};
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps;
@@ -25,6 +26,9 @@ use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{CHILD_CR0, Fixed, Owned, Reg, Segment};
 use hv_vlapic::registers::Effect;
 
+use super::call::CallRegs;
+use super::call::flush::Call;
+use super::call::spec::{model, models, result_value, returns, with_result};
 use super::{ApicBus, Handled};
 use crate::apic::access::spec::{page_gpa, spec_page_index};
 use crate::apic::access::{Access, Outcome};
@@ -224,7 +228,9 @@ pub open spec fn page_op(
 /// outcome `o` (`child::vlapic_access`): a read completes with its value in EDX:EAX, or, for a MOV
 /// from CR8 or a load from the xAPIC page, in general register `gpr`; a write completes; and a
 /// fault, a slot that holds no APIC side, and an access to the xAPIC page that the vLAPIC doesn't
-/// claim, leave `g` as it was.
+/// claim, leave `g` as it was. It's opaque, so that `handle_exit`, which needs only that the VP's
+/// controls stay, doesn't unfold it.
+#[verifier::opaque]
 pub open spec fn vlapic_access(g: Guest, access: Access, o: Outcome, gpr: u8, len: u8) -> Guest {
     match o {
         Outcome::Read(value) => if access is Cr8Read || access is PageRead {
@@ -279,6 +285,73 @@ pub open spec fn handled<B: ControlBlock>(
 /// `Host::covered` asks the policy of.
 pub open spec fn handleable(msr: u32) -> bool {
     exists|i: int| 0 <= i < HANDLEABLE_MSRS@.len() && HANDLEABLE_MSRS@[i] == msr
+}
+
+/// Block `after` is `before` once hv answered the RDMSR, `len` bytes long, that the VP exited on
+/// with `v` in EDX:EAX, which left it as `mid` (`root::spec::with_edx_eax`), and then completed the
+/// instruction (`root::spec::completed`). `mid` lets the proofs over the VP's record name the
+/// record between the two steps (`switch::synthetic::lemma_msr_read`).
+pub open spec fn msr_answered<B: ControlBlock>(
+    before: B,
+    mid: B,
+    after: B,
+    v: u64,
+    len: u8,
+) -> bool {
+    &&& mid.guest() == with_edx_eax(before.guest(), v)
+    &&& after.guest() == completed(mid.guest(), len)
+}
+
+/// Block `after` is `before` once hv answered the CPUID, `len` bytes long, that the VP exited on
+/// with results `r` in EAX, EBX, ECX, and EDX (`with_cpuid`), which left it as `mid`, and then
+/// completed the instruction (`root::spec::completed`). `mid` lets the proofs over the VP's record
+/// name the record between the two steps (`switch::cpuid::lemma_cpuid_return`).
+pub open spec fn cpuid_answered<B: ControlBlock>(
+    before: B,
+    mid: B,
+    after: B,
+    r: (nat, nat, nat, nat),
+    len: u8,
+) -> bool {
+    &&& mid.guest() == with_cpuid(before.guest(), r)
+    &&& after.guest() == completed(mid.guest(), len)
+}
+
+/// Block `after` is `before` once hv returned from the child's call, from its VMCALL of `len`
+/// bytes, with status `st` and `reps` reps completed (`call::returned`): the result in RAX, or in
+/// EDX:EAX outside 64-bit mode (`call::spec::with_result`), which left it as `mid`, and then the
+/// VMCALL completed (`root::spec::completed`). `mid` lets the proofs over the VP's record name the
+/// record between the two steps (`switch::fast::lemma_fast_return`).
+pub open spec fn call_answered<B: ControlBlock>(
+    before: B,
+    mid: B,
+    after: B,
+    st: u16,
+    reps: u16,
+    len: u8,
+) -> bool {
+    &&& reps <= 0xfff
+    &&& mid.guest() == with_result(before.guest(), result_value(st, reps))
+    &&& after.guest() == completed(mid.guest(), len)
+}
+
+/// A child's call that registers `r` pass returned from block `before` to `after`, its VMCALL `len`
+/// bytes, for the input that hv read, `input` (`fast::flush_call`): call `c`, hv-spec's
+/// `child_call` of the call's registers and that input (`call::spec::models`), returned its status
+/// and reps through block `mid` (`call_answered`).
+pub open spec fn call_returned<B: ControlBlock>(
+    r: CallRegs,
+    input: Option<Seq<u8>>,
+    before: B,
+    after: B,
+    len: u8,
+) -> bool {
+    exists|c: Call, mid: B|
+        #![trigger models(c, child::call(model(r), input)), call_answered(before, mid, after, returns(c).0, returns(c).1, len)]
+        {
+            &&& models(c, child::call(model(r), input))
+            &&& call_answered(before, mid, after, returns(c).0, returns(c).1, len)
+        }
 }
 
 /// MSR `msr` is a synthetic MSR that hv answers in the run (`child::synthetic`): one that places a
