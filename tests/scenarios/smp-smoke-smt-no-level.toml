@@ -20,7 +20,7 @@ qemu-args = ["-smp", "cores=4,threads=2", "-cpu", "max,level=0xa"]
 [serial]
 com1 = [
     "hv: error: CPUID doesn't give the SMT level: only the bootstrap processor runs a root vCPU",
-    "hv: warning: hv.toml's smt is set, but CPUID doesn't give the SMT level",
+    "hv: warning: hv.toml's smt is set, but hv can't tell which threads share a core: SMT stays off",
     "hv: 8 CPUs, 7 of them SMT siblings",
     "hv: 8 of 8 CPUs online",
     "hv: NMI kick round trip on CPU 0,",
