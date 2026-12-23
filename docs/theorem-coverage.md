@@ -1277,7 +1277,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     model's (the page's MSR, or `time::time_value`), and that the host takes a WRMSR exactly when hv-spec does
     (`page_write_valid`, `time::tsc_page_write_valid`), is not yet proven. `switch::fast` ties hv's return from a
     call that it serves in the run to `fast_return`: a result that it writes to RAX, or to EDX:EAX outside 64-bit
-    mode, before it completes the VMCALL (`child::spec::call_answered`, which `child::fast::returned_from` gives) is
+    mode, before it completes the VMCALL (`child::spec::call_answered`, which `child::spec::call_returned` gives) is
     `fast_return` of the call's status and reps (`lemma_fast_return`). That these are `child_call`'s of the view's
     registers and XMMs, which the call path decodes from the block and the host (`call::spec::model`), and that the
     registers at `FlushDone` are the call's, is not yet proven (#2774). `switch::cpuid` ties hv's CPUID answer to
@@ -1285,7 +1285,12 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     (`child::spec::cpuid_answered`, which `child::cpuid_exit` gives) are `cpuid_return` of those results
     (`lemma_cpuid_return`), and hv's results are `cpuid_result` of a VP with the record's CPUID table and the
     registers that `abi::cpuid::dynamic` reads (`lemma_child_cpuid`), which the delivery to redo and the vLAPIC's
-    registers leave alone (`lemma_dynamic_kept`).
+    registers leave alone (`lemma_dynamic_kept`). The run states, right after the handling, how hv answered such an
+    exit (`child::Exited::answered`, `child::handled_itself`), from `handle_exit`'s ensures and each handler's
+    (`child::serves`): from the record that the exit left (`Exited::at`), CPUID with the results above, an RDMSR of
+    a synthetic MSR with a value in EDX:EAX, a WRMSR completed or refused with #GP(0) (`child::refused`), and a
+    call with `child_call`'s status and reps of its registers (`child::spec::call_returned`). That these are the
+    steps' registers, from what `child::run` ensures, is still to come (#2774).
   - So DispatchVp's run and its exit are the model's step (#2231), world-switch, given four premises, for every
     return of the run (`child::run`), a stage A VP's after an entry that ran nothing included (#2783), on T5's links
     in the glue. Each return states the record that it leaves, and a lemma of `switch` proves that record the VP as
