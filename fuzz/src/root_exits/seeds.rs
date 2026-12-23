@@ -46,6 +46,7 @@ fn policies() -> Policies {
             hide_cet: false,
             hide_tsc_msrs: false,
             hide_rdseed: false,
+            cap_addresses: false,
             topology: [0; 6],
             ext_topology: [0; 4],
         },

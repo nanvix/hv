@@ -95,9 +95,8 @@ not. hv leaves all of those bits out of its physical-address width, as VMX disco
 `IA32_TME_ACTIVATE` (hv-vmx's `caps::spec::keyid_bits`). So the frame table ends below them, and the EPT maps no
 address with one of them set, at which hv's own frames would pass for MMIO. The root can't change the count, since
 its writes of that MSR raise #GP, and a CPU with another count than the bootstrap processor's runs no guests. Where
-the key IDs leave fewer than 36 bits, the least that a child's EPT takes, hv runs no root. On AMD's processors, hv
-refuses to start where memory encryption takes address bits ([nested
-paging](svm-events-and-paging.md#nested-paging)).
+the key IDs leave fewer than 36 bits, the least that a child's EPT takes, hv runs no root. Under SVM, it runs none
+with memory encryption on ([nested paging](svm-events-and-paging.md#nested-paging)).
 
 What's verified: the builder's check accepts exactly the runs that it can map (aligned, sorted, disjoint, below
 MAXPHYADDR and 256 TiB, with a memory type that EPT defines), and the builder returns tables whose view maps

@@ -4,8 +4,9 @@
 # Proof stability, nightly (docs/verification.md, "Budgets and proof stability"): every verified crate
 # again, under the default seed, other Z3 seeds and one solver instance per function. Each run's
 # summary lists the functions whose largest query is above 70% of their crate's budget, and the run
-# fails for one above 80%. Verus options are part of cargo's fingerprints, so each run re-verifies
-# under its own options.
+# fails for one above 80%. One more table has all the variants, with the functions whose shares swing
+# between them. Verus options are part of cargo's fingerprints, so each run re-verifies under its own
+# options.
 #
 # On demand, a branch's proof margins (docs/ci.md, "A branch's proof margins"): the crates that it
 # affects, under up to 15 variants, and one table of them beside its base's.
@@ -155,15 +156,17 @@ jobs:
           retention-days: 30
           overwrite: true
 
-  # A dispatched run's table, in its summary and as the artifact `margins`. These jobs wait for each
-  # other too, so they take one runner more.
+  # One table of all the variants, with the functions whose shares swing between them, in the job's
+  # summary and as the artifact `margins`. The nightly run's never fails the run: its jobs above alone
+  # do. Dispatched runs' jobs wait for each other here too, so they take one runner more.
   table:
     needs: stability
-    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
+    continue-on-error: ${{ github.event_name == 'schedule' }}
     concurrency:
-      group: stability-dispatched-table
+      group: stability-${{ github.event_name == 'schedule' && github.run_id || 'dispatched' }}-table
       cancel-in-progress: false
       queue: max
     steps:

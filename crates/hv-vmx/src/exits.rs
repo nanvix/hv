@@ -261,7 +261,13 @@ fn exit(raw: &run::Exit, block: &Block) -> (e: Exit)
                 None
             };
             let final_translation = q & 0x180 == 0x180;
-            Exit::NestedFault { gpa: raw.guest_physical, access, linear, final_translation }
+            Exit::NestedFault {
+                gpa: raw.guest_physical,
+                access,
+                linear,
+                final_translation,
+                reserved: false,
+            }
         },
         49 => Exit::NestedMisconfig { gpa: raw.guest_physical },
         54 => when(c.proc2 & 0x40 != 0, Exit::Wbinvd, unsupported),

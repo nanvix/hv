@@ -5,8 +5,9 @@
 //! `svm::caps::SvmCaps` states it (CPUID Fn8000_000A and the CPUID facts that VMRUN's checks
 //! depend on), and whether hv can run on it.
 //!
-//! hv requires SVM that firmware left enabled (VM_CR.SVMDIS clear, §15.30.1), nested paging, and
-//! an ASID for guests, and treats every other SVM feature as optional: the backend uses none of
+//! hv requires SVM that firmware left enabled (VM_CR.SVMDIS clear, §15.30.1), nested paging, an
+//! ASID for guests, and memory encryption off, since hv-hwspec's model of nested paging covers no
+//! other host (`svm::npt`). It treats every other SVM feature as optional: the backend uses none of
 //! them (docs/architecture/svm-control-blocks.md, "Capabilities"). QEMU's TCG emulates such a
 //! processor, with 16 ASIDs (docs/nested-svm-probe.md).
 //!
@@ -57,14 +58,11 @@ pub struct Raw {
     pub cpuid_8000000a_eax: u32,
     pub cpuid_8000000a_ebx: u32,
     pub cpuid_8000000a_edx: u32,
-    /// CPUID 8000_001Fh EBX: PhysAddrReduction (bits 11:6), the physical-address bits that memory
-    /// encryption takes while it's on.
-    pub cpuid_8000001f_ebx: u32,
     /// CPUID 8000_0021h EAX: Automatic IBRS (bit 8).
     pub cpuid_80000021_eax: u32,
-    /// SYSCFG (C001_0010h), where CPUID 8000_001Fh EAX[0] enumerates SME: MemEncryptionModEn (bit
-    /// 23) turns memory encryption on, and HostMultiKeyMemEncrModeEn (bit 26) turns it on with
-    /// several keys (SME-MK, which extends SME, §7.10.9).
+    /// SYSCFG (C001_0010h), or 0 where the processor doesn't have it: MemEncryptionModEn (bit 23)
+    /// turns memory encryption on, and HostMultiKeyMemEncrModeEn (bit 26) turns it on with several
+    /// keys (SME-MK, which extends SME, §7.10.9).
     pub syscfg: u64,
     /// VM_CR (C001_0114h), where CPUID enumerates SVM: SVMDIS (bit 4).
     pub vm_cr: u64,
@@ -81,9 +79,11 @@ pub enum Missing {
     NestedPaging,
     /// The processor has no ASID for guests, since ASID 0 is the host's (Fn8000_000A_EBX < 2).
     Asids,
+    /// Memory encryption is on, with one key (SME) or several (SME-MK): SYSCFG has
+    /// MemEncryptionModEn or HostMultiKeyMemEncrModeEn set (`spec::encrypts`).
+    MemoryEncryptionOff,
     /// CPUID reports a linear-address width other than 48 or 57 bits, or a physical-address width
-    /// above 52 bits or, after what memory encryption takes, below 36, the least that nested paging
-    /// takes, as EPT does.
+    /// above 52 bits or below 36, the least that nested paging takes, as EPT does.
     AddressWidths,
 }
 
@@ -98,8 +98,8 @@ pub struct Caps {
 
 impl Caps {
     /// What discovery checked: nested paging, an ASID for guests, a physical-address width of 36 to
-    /// 52 bits, after what memory encryption takes, and a linear one of 48 or 57, and CR4 and EFER
-    /// bits that the architecture defines, EFER.LMA (bit 10) among the supported ones.
+    /// 52 bits and a linear one of 48 or 57, and CR4 and EFER bits that the architecture defines,
+    /// EFER.LMA (bit 10) among the supported ones.
     #[verifier::type_invariant]
     pub closed spec fn inv(&self) -> bool {
         &&& hv_hwspec::svm::caps::np(self.svm)
@@ -217,7 +217,7 @@ fn svm_caps(raw: &Raw) -> (svm: SvmCaps)
         nasid: raw.cpuid_8000000a_ebx,
         features: raw.cpuid_8000000a_edx,
         long_mode: bit(raw.cpuid_80000001_edx as u64, 29),
-        phys_width: phys.saturating_sub(reduction(raw)),
+        phys_width: phys,
         linear_width: (widths >> 8) & 0xff,
         guest_phys_width: if guest_phys == 0 {
             phys
@@ -226,18 +226,6 @@ fn svm_caps(raw: &Raw) -> (svm: SvmCaps)
         },
         cr4_supported: cr4_supported(raw),
         efer_supported: efer_supported(raw),
-    }
-}
-
-/// The physical-address bits that memory encryption takes (`spec::reduction`).
-fn reduction(raw: &Raw) -> (r: u64)
-    ensures
-        r == spec::reduction(*raw),
-{
-    if bit(raw.syscfg, 23) || bit(raw.syscfg, 26) {
-        (raw.cpuid_8000001f_ebx as u64 >> 6) & 0x3f
-    } else {
-        0
     }
 }
 
@@ -272,9 +260,11 @@ pub fn discover(raw: &Raw) -> (r: Result<Caps, Missing>)
     if svm.nasid < 2 {
         return Err(Missing::Asids);
     }
-    let phys = raw.cpuid_80000008_eax as u64 & 0xff;
-    if !(36 <= phys && reduction(raw) <= phys - 36 && phys <= 52 && (svm.linear_width == 48
-        || svm.linear_width == 57)) {
+    if bit(raw.syscfg, 23) || bit(raw.syscfg, 26) {
+        return Err(Missing::MemoryEncryptionOff);
+    }
+    if !(36 <= svm.phys_width && svm.phys_width <= 52 && (svm.linear_width == 48 || svm.linear_width
+        == 57)) {
         return Err(Missing::AddressWidths);
     }
     let edx = raw.cpuid_80000001_edx as u64;

@@ -23,11 +23,11 @@ use crate::root::spec::{completed, long_mode, real_mode};
 verus! {
 
 /// Whether `exit` is an access to the device `d`: a nested fault on a read or a write whose final
-/// translation faulted, at the device's ECAM range or its register window.
+/// translation faulted, without a reserved bit, at the device's ECAM range or its register window.
 pub open spec fn claims(d: DeviceView, exit: Exit) -> bool {
     match exit {
-        Exit::NestedFault { gpa, access, final_translation, .. } => final_translation
-            && !access.execute && (in_ecam(d, gpa) || in_window(d, gpa)),
+        Exit::NestedFault { gpa, access, final_translation, reserved, .. } => final_translation
+            && !reserved && !access.execute && (in_ecam(d, gpa) || in_window(d, gpa)),
         _ => false,
     }
 }

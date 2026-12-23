@@ -206,6 +206,7 @@ On the KVM lane's Xeon Platinum 8573C runners, check 0x33 has failed from below 
 | 0x24 | IA32_MTRR_DEF_TYPE, read while the MTRRs are off, reads back other than as written |
 | 0x25 | CR0, after the LMSW that sets PE, isn't PE, MP, and TS |
 | 0x26 | A second LMSW cleared PE |
+| 0x27 | CPUID leaf 8000_0008h shows more than 48 physical-address bits, on AMD's and Hygon's processors |
 | 0x30 | An AP's EBX isn't 0 after INIT |
 | 0x31 | An AP's EDX after INIT isn't CPUID leaf 1's EAX |
 | 0x32 | An AP's CR2 isn't 0 after INIT |

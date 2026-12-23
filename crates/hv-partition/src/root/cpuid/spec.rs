@@ -13,6 +13,15 @@ pub open spec fn hypervisor_leaf(leaf: u32) -> bool {
     0x4000_0000 <= leaf < 0x5000_0000
 }
 
+/// `n`, but at most `max`.
+pub open spec fn at_most(n: u32, max: u32) -> u32 {
+    if n <= max {
+        n
+    } else {
+        max
+    }
+}
+
 /// `value` with the bits of `mask` set if `on`, and clear otherwise.
 pub open spec fn set_bits(value: u32, mask: u32, on: bool) -> u32 {
     if on {
@@ -86,6 +95,16 @@ pub open spec fn leaf7_1_edx_hidden(c: Config) -> u32 {
     })
 }
 
+/// CPUID.80000008H:EAX as the root sees it: the CPU's, but with at most `ADDRESS_BITS` physical-
+/// address bits (bits 7:0) where `c` caps them.
+pub open spec fn address_sizes(eax: u32, c: Config) -> u32 {
+    if c.cap_addresses && eax & 0xff > ADDRESS_BITS {
+        (eax & !0xff) | ADDRESS_BITS
+    } else {
+        eax
+    }
+}
+
 /// The IA32_XSS states that the root may see: all of `XSS_VISIBLE`, or those but CET's where CET
 /// is hidden.
 pub open spec fn xss_visible(c: Config) -> u32 {
@@ -119,15 +138,15 @@ pub open spec fn ext1_edx_hidden(c: Config) -> u32 {
 /// answer instead; MONITOR and MWAIT's leaf 05H where they're hidden; leaf 0DH's subleaves for the
 /// XSAVE state components that it doesn't see, as the CPU reports a state that neither XCR0 nor
 /// IA32_XSS supports; and the leaves of hidden features: DCA's 09H, RDT's 0FH and 10H, SGX's 12H,
-/// Processor Trace's 14H, PCONFIG's 1BH, architectural LBRs' 1CH, HRESET's 20H, SVM's 8000000AH,
-/// IBS's 8000001BH, LWP's 8000001CH, memory encryption's 8000001FH, 80000023H, and 80000025H, and
-/// QoS's 80000020H.
+/// Processor Trace's 14H, PCONFIG's 1BH, architectural LBRs' 1CH, HRESET's 20H, performance
+/// monitoring's 23H, SVM's 8000000AH, IBS's 8000001BH, LWP's 8000001CH, memory encryption's
+/// 8000001FH, 80000023H, and 80000025H, and QoS's 80000020H.
 pub open spec fn zeroed(leaf: u32, subleaf: u32, c: Config) -> bool {
     ||| hypervisor_leaf(leaf)
     ||| leaf == 5 && c.hide_monitor
     ||| leaf == 0xd && subleaf >= 2 && (subleaf >= 32 || visible_states(c) & (1u32 << subleaf) == 0)
     ||| leaf == 9 || leaf == 0xf || leaf == 0x10 || leaf == 0x12 || leaf == 0x14 || leaf == 0x1b
-    ||| leaf == 0x1c || leaf == 0x20 || leaf == 0x8000_000a || leaf == 0x8000_001b
+    ||| leaf == 0x1c || leaf == 0x20 || leaf == 0x23 || leaf == 0x8000_000a || leaf == 0x8000_001b
     ||| leaf == 0x8000_001c || leaf == 0x8000_001f || leaf == 0x8000_0020 || leaf == 0x8000_0023
     ||| leaf == 0x8000_0025
 }
@@ -182,6 +201,16 @@ pub open spec fn ext_topology_count(c: Config, level_type: u32) -> u16 {
 /// - AMD's features that only IA32_EFER bits turn on, where the backend raises #GP for them
 ///   (hv-svm's `caps::spec::efer_supported`): MCOMMIT, interruptible WBINVD and WBNOINVD, and
 ///   Upper Address Ignore, in both its versions.
+/// - Performance monitoring past what the root's MSR policy serves. Leaf 0AH shows at most version
+///   5, 8 general counters, and fixed counters 0 to 3, and a CPU with less keeps its own. The
+///   counters that it lists keep their old MSRs on later versions too (SDM, Vol. 3B, 22.2.6.1).
+///   Leaf 23H is hidden, with the bit that enumerates it (ARCH_PERFMON_EXT): it lists the counters
+///   past those, and tells software that counters also have MSRs from 1900H on, which the policy
+///   denies. Some of these turn on architectural PEBS, whose records go to a physical address. On a
+///   hybrid processor, leaf 0AH lists only what all the cores have (22.2.9.2), so leaf 23H alone may
+///   list a performance core's fourth fixed counter. The policy serves that counter's old MSR, 30CH,
+///   so for the root to see it, hv has to filter leaf 23H instead of hiding it. On version 6, the
+///   SDM contradicts itself on whether 30CH is there for it (22.2.6.1, and Vol. 4, Table 2-2).
 /// - XSAVE state components outside `XCR0_VISIBLE` and `XSS_VISIBLE`, so MPX's, those whose
 ///   XRSTORS would load denied MSRs, and those whose XSETBV rules hv doesn't model, such as APX's
 ///   (with its feature bit). The IA32_XSS states go with XSAVES (`Config`). Leaf 0DH's sizes stay the
@@ -197,6 +226,8 @@ pub open spec fn ext_topology_count(c: Config, level_type: u32) -> u16 {
 /// - RDSEED, where on some CPU it may report success for a number that isn't random (`Config`).
 ///   The root's Linux knows those CPUs too, but hides RDSEED from its user space through an MSR that
 ///   the root's MSR policy denies.
+/// - Physical-address bits that the root's identity tables don't map, where `Config` says so
+///   (`address_sizes`).
 /// - IA32_ARCH_CAPABILITIES is always enumerated: hv emulates its reads, to report the x2APIC as
 ///   locked.
 /// - OSXSAVE and OSPKE mirror the root's CR4, since `native` reflects hv's.
@@ -205,11 +236,13 @@ pub open spec fn ext_topology_count(c: Config, level_type: u32) -> u16 {
 ///   by its own level types (`Config::ext_topology`), and keeps its other fields as well.
 /// - The `zeroed` leaves, the hypervisor range among them, are zeros.
 /// - AMD's bits and leaves are hidden whatever the vendor: Intel's processors leave those bits
-///   clear and don't have those leaves, so the view needs no vendor.
+///   clear and don't have those leaves, so the view needs no vendor. Performance monitoring doesn't
+///   need one either: AMD reserves leaf 0AH and ARCH_PERFMON_EXT, and its processors have no leaf
+///   23H.
 /// - Two of AMD's features stay though hv denies the root their controls: Core Performance Boost,
 ///   whose HWCR bit only turns it off, and data-segment limits in 64-bit mode (EFER.LMSLE), since a
-///   CPU without them says so with a set bit (80000008H:EBX[20]), and the view sets no bit but
-///   IA32_ARCH_CAPABILITIES, OSXSAVE, and OSPKE.
+///   CPU without them says so with a set bit (80000008H:EBX[20]), and the view sets no feature's bit
+///   but IA32_ARCH_CAPABILITIES, OSXSAVE, and OSPKE.
 pub open spec fn view(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Config) -> Regs {
     if zeroed(leaf, subleaf, c) {
         Regs { eax: 0, ebx: 0, ecx: 0, edx: 0 }
@@ -240,6 +273,14 @@ pub open spec fn view(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Config
             ecx: native.ecx & !MSR_IMM,
             edx: native.edx & !leaf7_1_edx_hidden(c),
         }
+    } else if leaf == 0xa {
+        Regs {
+            eax: (native.eax & 0xffff_0000) | (at_most((native.eax >> 8) & 0xff, PMU_GENERAL) << 8)
+                | at_most(native.eax & 0xff, PMU_VERSION),
+            ecx: native.ecx & PMU_FIXED_MASK,
+            edx: (native.edx & !0x1f) | at_most(native.edx & 0x1f, PMU_FIXED),
+            ..native
+        }
     } else if leaf == 0xd && subleaf == 0 {
         Regs { eax: native.eax & XCR0_VISIBLE, edx: 0, ..native }
     } else if leaf == 0xd && subleaf == 1 {
@@ -263,7 +304,7 @@ pub open spec fn view(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Config
     } else if leaf == 0x8000_0007 {
         Regs { ebx: native.ebx & !EXT7_EBX_HIDDEN, edx: native.edx & !EXT7_EDX_HIDDEN, ..native }
     } else if leaf == 0x8000_0008 {
-        Regs { ebx: native.ebx & !EXT8_EBX_HIDDEN, ..native }
+        Regs { eax: address_sizes(native.eax, c), ebx: native.ebx & !EXT8_EBX_HIDDEN, ..native }
     } else if leaf == 0x8000_0021 {
         Regs { eax: native.eax & !EXT21_EAX_HIDDEN, ecx: native.ecx & !EXT21_ECX_HIDDEN, ..native }
     } else if leaf == 0x8000_0022 {

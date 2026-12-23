@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 use super::super::margins::{Share, lines};
-use super::{Variants, parse, table, variant};
+use super::{Variants, parse, swings, table, variant};
 
 /// hv-c's shares under each variant, read back from what `--save` writes. A variant's functions
 /// come as words, each with its share after it.
@@ -67,6 +67,42 @@ fn a_table_without_a_base_compares_nothing() {
     ];
     assert_eq!(rows(&alone), expected);
     assert!(!alone.contains("base"), "{alone}");
+}
+
+#[test]
+fn the_list_names_functions_that_swing() {
+    let nightly = shares(&[
+        ("default", "calm 40 just 40 least 10 low 10 wild 8.5"),
+        ("seed-1", "calm 40 just 40 least 10 low 10 wild 68.2"),
+        ("seed-2", "calm 59.9 just 60 least 10 low 39.9 wild 11.6"),
+        ("seed-3", "calm 40 just 40 least 10 low 10 wild 9.4"),
+        ("spinoff-all", "calm 40 just 40 least 40 low 10 wild 7.7"),
+    ]);
+    let list = swings(&nightly);
+    assert_eq!(
+        rows(&list),
+        [
+            "| Function | Crate | largest | under | median |",
+            "|---|---|---:|---|---:|",
+            "| `wild` | hv-c | 68.2 | seed-1 | 9.4 |",
+            "| `just` | hv-c | 60.0 | seed-2 | 40.0 |",
+            "| `least` | hv-c | 40.0 | spinoff-all | 10.0 |",
+        ]
+    );
+    let heading =
+        "\n**Swings:** 3 functions take at least 40% under a variant, and at least 1.5 times";
+    assert!(list.starts_with(heading), "{list}");
+}
+
+#[test]
+fn the_list_takes_only_the_variants_that_were_measured() {
+    let failed = shares(&[("default", "f 20"), ("seed-1", "f 60"), ("seed-2", "")]);
+    let row = "| `f` | hv-c | 60.0 | seed-1 | 40.0 |";
+    assert_eq!(rows(&swings(&failed))[2..], [row]);
+    let steady = swings(&shares(&[("default", "f 75"), ("seed-1", "f 84")]));
+    assert!(steady.starts_with("\n**Swings:** 0 functions"));
+    assert!(!steady.contains('|'), "{steady}");
+    assert_eq!(swings(&Variants::new()), "");
 }
 
 #[test]

@@ -31,9 +31,9 @@ const IA32_DEBUGCTL: u32 = 0x1d9;
 const IA32_XSS: u32 = 0xda0;
 /// IA32_ARCH_CAPABILITIES's bits that hv clears: 9 to 11, 16, and 23, for controls that it keeps.
 const ARCH_HIDDEN: u64 = 1 << 9 | 1 << 10 | 1 << 11 | 1 << 16 | 1 << 23;
-/// CPUID.(EAX=7,ECX=0):EDX: IA32_CORE_CAPABILITIES exists; and its bit 2, which hv clears.
+/// CPUID.(EAX=7,ECX=0):EDX: IA32_CORE_CAPABILITIES exists; and its bits 1 and 2, which hv clears.
 const CORE_CAPABILITIES: u32 = 1 << 30;
-const CORE_HIDDEN: u64 = 1 << 2;
+const CORE_HIDDEN: u64 = 1 << 1 | 1 << 2;
 /// The IA32_MISC_ENABLE bits that the root can't flip under hv.
 const MISC_LOCKED: [(u64, &str); 3] = [
     (
@@ -142,7 +142,7 @@ fn view(h: &mut Harness) {
         || catch::rdmsr(IA32_ARCH_CAPABILITIES).is_ok_and(|caps| caps & ARCH_HIDDEN == 0),
     );
     h.check_under_hv(
-        "IA32_CORE_CAPABILITIES has bit 2 clear, or raises #GP without its CPUID bit",
+        "IA32_CORE_CAPABILITIES has bits 1 and 2 clear, or raises #GP without its CPUID bit",
         || {
             let core = x86::cpuid(7, 0).edx & CORE_CAPABILITIES != 0;
             match catch::rdmsr(IA32_CORE_CAPABILITIES) {

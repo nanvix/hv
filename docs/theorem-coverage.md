@@ -149,7 +149,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   MTRR virtualization, and the exit decisions, with the verified retype that the root's MTRR writes go through
   (#558), which the run loop's MTRR arm calls for each of them, under the partition table's lock (#758, root-vmx),
   and hv-partition's decision and words when hv refuses to start over the bootstrap processor's MTRRs
-  (`mtrr::Refusal`, #1455, frame-ownership).
+  (`mtrr::Refusal`, #1455, frame-ownership). A test pins that the CPUID view lists Intel's performance counters
+  exactly where the MSR table serves them (#2893, baremetal-laptop).
   hv-virt's controls for those policies, which a run keeps: intercept filters, CR0 and CR4 ownership, and the
   instructions that guests execute natively (#233); hv-vmx's encoding of the filters as VMX bitmaps (#342); and
   hv-vp's root exit dispatcher (#506). hv-acpi's root ACPI view, proved against its own byte-level specification,
@@ -1024,7 +1025,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     Stats block's count of the call's empty destinations is on main (#2252): the call's deliveries add to it, in setup
     and after finalization, which calls reach since S15f turned stage B on (#2638). The owner ratified the
     scoped T7 statement on 2026-12-22 (#2100).
-  - DispatchVp's chain, world-switch: a child resumes after a spurious EPT violation (#929); a dispatch takes the
+  - DispatchVp's chain, world-switch: a child resumes after a spurious EPT violation (#929); under SVM, a nested fault
+    with a reserved bit that no entry of the child's tables sets goes to the VMM even where the child's space allows
+    the access, since the processor refuses the address (#2925), a step that hv-spec's `Exit::Mmio`, and so
+    `lemma_route`, doesn't cover yet (#2901); a dispatch takes the
     register page's fields only for a run, and puts back what they replaced when it refuses (`inputs::take`,
     `restore`, #943); a GPA intercept is told from an unmapped GPA (#959), from one walk of the child's tables since
     #2325 (hv-ept's `child::fault_in`, whose answer the glue takes, and which Verus checks for termination alone); a VP
