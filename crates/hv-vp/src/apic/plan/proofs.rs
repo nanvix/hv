@@ -20,6 +20,7 @@ use hv_spec::state::{Event, IrqSource};
 
 use super::spec::*;
 use crate::apic::history::LocalView;
+use crate::apic::timer::Now;
 
 verus! {
 
@@ -56,10 +57,10 @@ pub proof fn lemma_receive_low(pre: Lapic, post: Lapic, vector: u8, level: bool)
 /// The timer's expiry keeps an APIC side tied, and its NMI: the vectors that the expiry and its
 /// error interrupt pend are 16 or above, so the events, which take the IRR's new vectors from the
 /// VP itself (`written_events`), give the IRR, and keep the NMI's and lack the PIC's.
-pub proof fn lemma_expiry_tied(v: LocalView, vp: VpRef, tsc: u64, after: LocalView)
+pub proof fn lemma_expiry_tied(v: LocalView, vp: VpRef, now: Now, after: LocalView)
     requires
         tied_view(v),
-        expires(v, vp, tsc, after),
+        expires(v, vp, now, after),
     ensures
         tied_view(after),
         nmi_pending(after.events) == nmi_pending(v.events),

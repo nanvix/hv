@@ -7,6 +7,7 @@ use vstd::rwlock::RwLock;
 use hv_virt::event::{Injection, Interruptibility, Plan};
 
 use super::{Taken, plan_take};
+use crate::apic::timer::Now;
 use crate::apic::{Activity, Local, LocalCell, LocalPred};
 
 /// What blocks nothing: RFLAGS.IF set, no interrupt shadow, and NMIs unblocked.
@@ -36,7 +37,7 @@ fn x2apic() -> Local {
 }
 
 /// Plans and takes for the APIC side in `lock`, with delivery to redo `redo`, blocking `state`,
-/// no debug exception, the PIC's vector `pic`, and the VP's TSC `tsc`.
+/// no debug exception, the PIC's vector `pic`, and the VP's TSC `tsc`, which is the root's.
 fn take(
     lock: &RwLock<LocalCell, LocalPred>,
     redo: Option<Injection>,
@@ -53,7 +54,7 @@ fn take(
         state,
         false,
         pic,
-        tsc,
+        tsc.map(|tsc| Now { tsc, offset: 0 }),
     )
     .0
 }

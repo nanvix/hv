@@ -6,7 +6,11 @@
 
 use vstd::prelude::*;
 
+use hv_hwspec::lapic::timer::due;
 use hv_spec::exit::time::scaled;
+
+use super::Now;
+use crate::apic::history::LocalView;
 
 verus! {
 
@@ -37,6 +41,12 @@ pub open spec fn guest_tsc(tsc: u64, offset: u64) -> u64 {
     } else {
         (tsc + offset) as u64
     }
+}
+
+/// The timer of APIC side `v` is due at `now`: its deadline has passed in the VP's TSC (hv-hwspec's
+/// `timer::due`).
+pub open spec fn due_at(v: LocalView, now: Now) -> bool {
+    due(v.apic, v.deadline, now.guest())
 }
 
 /// The run page's deadline (docs/abi.md) for the vLAPIC's armed deadline `armed`, in the guest's

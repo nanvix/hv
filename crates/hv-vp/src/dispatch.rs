@@ -45,7 +45,9 @@ use crate::apic::history::LocalHistory;
 use crate::apic::timer::{armed_deadline, reported};
 #[cfg(verus_keep_ghost)]
 use crate::child::proofs::{lemma_same_guest, lemma_shut};
-use crate::child::{ApicBus, HeldBus, Host, Stop, delivery_ok, run, stop_of, take_event};
+use crate::child::{
+    ApicBus, HeldBus, Host, Stop, delivery_ok, run, stop_of, take_event, timer_now,
+};
 #[cfg(verus_keep_ghost)]
 use crate::child::{LatchRefused, Refused, Shown, Unhalted};
 use crate::directory::Records;
@@ -587,7 +589,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
                                 pic = take_injection::<P::Block, H>(host, true, inputs.event);
                                 let nmi = matches!(inputs.event, Some(Injection::Nmi));
                                 let window = host.windows().interrupt;
-                                let tsc = host.tsc().wrapping_add(host.tsc_offset());
+                                let now = timer_now(host);
                                 let (lock, instance) = bus.local();
                                 let hold = latch::latch_hold::<P, H, M>(
                                     cpu,
@@ -599,7 +601,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
                                     nmi,
                                     pic,
                                     window,
-                                    tsc,
+                                    now,
                                     rules,
                                 );
                                 let ghost kept_rec = Record { last_cpu: taken.last_cpu, ..*rec };
@@ -632,7 +634,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
                                                     last: hold.2@.2,
                                                     inst: instance@.id(),
                                                     vp: lock.pred().vp,
-                                                    tsc,
+                                                    now,
                                                 },
                                             );
                                         }
