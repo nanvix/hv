@@ -35,7 +35,7 @@
 //! drains, to a frame that DMA may reach as the domain is then, translated or stale, or to one that
 //! isn't RAM (`pending_ok`, `lemma_pending_hold`): a hide keeps the frames that it takes stale
 //! until the drain, which leaves in flight no request to RAM that it covers. So a request that
-//! completes writes only such a frame (`lemma_complete`), and none of hv's between calls
+//! completes writes only such a frame (`lemma_complete`), and none of hv's RAM between calls
 //! (`Partitions::lemma_pending_write`).
 
 use hv_hwspec::addr::{PhysAddr, PhysMem, frame_number};
@@ -206,7 +206,8 @@ pub open spec fn unit_step<I: Iommu>(
 /// Whether step `step` of IOMMU `i`, from domain `d`, `mid`, physical memory `pm` to `pm2`, and
 /// caches `pre`, takes the IOMMU's requests in flight from `pending` to `pending2`, the frames
 /// that are RAM being `ram`: an `Admit` adds one that the IOMMU admits, a `Complete` removes one
-/// whose write is within its frame, and a `Drain` leaves in flight no request to RAM that the
+/// whose write is within its frame, or keeps it while an identical request stays in flight (a
+/// request has no tag of its own, so two such share one entry), and a `Drain` leaves in flight no request to RAM that the
 /// drain's invalidation covers. Other steps keep them.
 pub open spec fn pending_step<I: Iommu>(
     step: UnitStep,
@@ -227,7 +228,9 @@ pub open spec fn pending_step<I: Iommu>(
                 I::Model::admits(pm, d.unit_caps(i), pre, p) && pending2 == pending.insert(p)
         },
         UnitStep::Complete => exists|p: <I::Model as IommuModel>::Pending| #[trigger]
-            pending.contains(p) && pending2 == pending.remove(p) && forall|a: PhysAddr| #[trigger]
+            pending.contains(p) && pending.remove(p).subset_of(pending2) && pending2.subset_of(
+                pending,
+            ) && forall|a: PhysAddr| #[trigger]
                 pm2(a) != pm(a) ==> frame_number(a) as nat == I::Model::pending_frame(p),
         UnitStep::Drain => {
             &&& pending2 == pending
@@ -538,8 +541,9 @@ pub proof fn lemma_pending_step<I: Iommu>(
         },
         UnitStep::Complete => {
             let p = choose|p: <I::Model as IommuModel>::Pending| #[trigger]
-                pending.contains(p) && pending2 == pending.remove(p) && forall|a: PhysAddr|
-                 #[trigger]
+                pending.contains(p) && pending.remove(p).subset_of(pending2) && pending2.subset_of(
+                    pending,
+                ) && forall|a: PhysAddr| #[trigger]
                     pm2(a) != pm(a) ==> frame_number(a) as nat == I::Model::pending_frame(p);
         },
         _ => {},

@@ -399,7 +399,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     and `lemma_write`, #2387), vtd-iommu. The traces list each IOMMU's DMA in flight too: a request that it admits
     is to a frame that DMA may reach, and the drain's invalidation drains it (the port's `lemma_admits_covered`), so
     one that completes writes such a frame, translated or stale, or one that isn't RAM (`lemma_pending_hold`,
-    `lemma_complete`), and none of hv's between calls, so the pool takes a hidden frame only after the drain
+    `lemma_complete`), and none of hv's RAM between calls, so the pool takes a hidden frame only after the drain
     (`Partitions::lemma_pending_write`, #932, #2387), vtd-iommu. `system_ok` at a hold's end, from each EPT's
     `settled`, every CPU's `cpus_ok` (#1303), #1305's `memory_ok`, and the running clause as a premise
     (`lemma_system_hold`, #1315), and the induction's base: `system_ok` at the run loop's start, where no CPU caches
@@ -463,9 +463,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     guests' writes and their walks', hv-partition derives it from the hardware models: over a trace of the CPUs' write
     steps, each one CPU's write as its model relates it, which may change several words, from its first memory to its
     last (`lemma_cpus_wrote`), and over a trace that includes devices' writes, step by step (`lemma_system_writes`),
-    which the run loop doesn't supply yet. The IOMMUs' caches and DMA in flight at takeover rest on boot's
-    traces, the units' in-order completion of the queue's descriptors, `Regs::new`'s handover assumption, and the threat
-    model's boot-time DMA assumption until every unit translates with hv's tables
+    which the run loop doesn't supply yet. The IOMMUs' caches and DMA in flight at takeover, which each unit's
+    trace through a hold takes at its start (`unit_ok` and `pending_ok`, premises of `lemma_pending_hold` and
+    `lemma_complete`), rest on boot's traces, the units' in-order completion of the queue's descriptors, `Regs::new`'s
+    handover assumption, and the threat model's boot-time DMA assumption until every unit translates with hv's tables
     ([composition](composition.md#tlb-fills)).
   - VPIDs: hv-spec has no guest-linear translations, so the rule for flushing a VP's VPID is checked against the
     interface's model only. hv-virt's `Processor::linear` tracks, exactly as `cached` does for nested roots, the VP

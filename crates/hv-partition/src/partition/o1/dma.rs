@@ -11,7 +11,7 @@
 //! (T2). So a device's write reaches no frame of hv's (`lemma_device_write`). Every table, each
 //! EPT's and the IOMMUs', is in one of hv's frames (`lemma_tables_hv`, `lemma_iommu_tables_hv`), so
 //! devices' writes keep what physical memory holds of every table (`lemma_devices_writes`). DMA
-//! that an IOMMU admitted and that is still in flight writes no frame of hv's either
+//! that an IOMMU admitted and that is still in flight writes none of hv's RAM either
 //! (`lemma_pending_write`), so the pool takes no frame that such DMA may still write (#932).
 
 use hv_hwspec::addr::{PhysAddr, PhysMem, frame_number};
@@ -134,7 +134,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// Between calls, a request that IOMMU `i` admitted and that is still in flight (`p`, one of
-    /// `pending`, which `pending_ok` bounds) writes no frame of hv's, which are all RAM (`ram`). No
+    /// `pending`, which `pending_ok` bounds) writes no frame of hv's that is RAM (`ram`), such as the
+    /// pool's: one that isn't RAM, such as an IOMMU's registers, the drain needn't cover. No
     /// drain is pending, so no frame is stale, and the root's identity domain translates no
     /// frame to one of hv's (T2): so the pool takes a frame that a hide took from the domain only
     /// once the drain's invalidation has drained the DMA that the IOMMUs admitted to it (#932).
@@ -151,13 +152,12 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             inv(st),
             pending_ok(self.domain(), None, i, ram, pending),
             pending.contains(p),
-            forall|f: Frame| st.hv_owned(f) ==> #[trigger] ram.contains(f),
         ensures
-            !st.hv_owned(I::Model::pending_frame(p)),
+            ram.contains(I::Model::pending_frame(p)) ==> !st.hv_owned(I::Model::pending_frame(p)),
     {
         let f = I::Model::pending_frame(p);
         assert(self.domain().stale().is_empty());
-        if st.hv_owned(f) {
+        if ram.contains(f) && st.hv_owned(f) {
             assert(self.domain().view().contains_key(f));
             assert(st.domains.contains_key(ROOT_DOMAIN));
             assert(st.domains[ROOT_DOMAIN].map == self.domain().view());
