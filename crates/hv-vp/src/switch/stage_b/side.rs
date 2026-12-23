@@ -3,14 +3,15 @@
 
 //! A stage B VP's model (`Record::view_b`) holds the VP's APIC side as hv-spec reads it: its APIC
 //! is the side's vLAPIC (`abi::apic::apic_of`), and its IA32_APIC_BASE, its IA32_TSC_DEADLINE, and
-//! its timer's count are the side's (`lemma_apic_of_b`), for a side whose vLAPIC is well formed, as
-//! the plan's contract states it (`lemma_vlapic_regs_wf`). The steps of a stage B VP's holds start
-//! from a VP that the model holds, whatever its run state and window request (`models`), and a step
-//! that writes the side leaves one that the model holds as far as the vLAPIC goes (`models_apic`).
+//! its timer's count and clock are the side's (`lemma_apic_of_b`), for a side whose vLAPIC is well
+//! formed, as the plan's contract states it (`lemma_vlapic_regs_wf`). The steps of a stage B VP's
+//! holds start from a VP that the model holds, whatever its run state and window request
+//! (`models`), and a step that writes the side leaves one that the model holds as far as the vLAPIC
+//! goes (`models_apic`).
 
 use vstd::prelude::*;
 
-use hv_spec::abi::apic::{apic_of, base, count, deadline, vlapic_events, vlapic_names};
+use hv_spec::abi::apic::{apic_of, base, clock_rate, count, deadline, vlapic_events, vlapic_names};
 use hv_spec::state::Vp;
 use hv_virt::block::ControlBlock;
 
@@ -69,8 +70,8 @@ pub proof fn lemma_vlapic_regs_wf(l: LocalView)
 /// The model of a stage B VP whose APIC side `l` is tied, with a vLAPIC as hv-vlapic's always is
 /// (`vlapic_wf`), has `l`'s vLAPIC as its APIC, whatever the PIC's vector `pic`: hv-spec reads it
 /// from the side's registers and from its events, which give the IRR (`lemma_apic_of`). Its
-/// IA32_APIC_BASE, IA32_TSC_DEADLINE and timer's count are `l`'s too (`abi::apic::base`,
-/// `deadline`, `count`).
+/// IA32_APIC_BASE, IA32_TSC_DEADLINE, timer's count and its clock's rate are `l`'s too
+/// (`abi::apic::base`, `deadline`, `count`, `clock_rate`).
 pub proof fn lemma_apic_of_b<B: ControlBlock>(rec: Record<B>, l: LocalView, pic: Option<u8>)
     requires
         tied_view(l),
@@ -80,6 +81,7 @@ pub proof fn lemma_apic_of_b<B: ControlBlock>(rec: Record<B>, l: LocalView, pic:
         base(rec.view_b(l, pic).regs) == l.base,
         deadline(rec.view_b(l, pic).regs) == l.deadline,
         count(rec.view_b(l, pic).regs) == l.count,
+        clock_rate(rec.view_b(l, pic).regs) == l.rate as nat,
 {
     let v = rec.view_b(l, pic);
     lemma_side_regs(rec.view(v.events).regs, l);

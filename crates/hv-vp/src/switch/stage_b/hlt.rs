@@ -18,7 +18,7 @@ use vstd::prelude::*;
 use hv_abi_verus::register::interrupt_state;
 use hv_abi_verus::register::register_name as name;
 use hv_hwspec::lapic::mode::apic_wf;
-use hv_spec::abi::apic::{apic_names, apic_of, lapic_of, vlapic_names, written_regs};
+use hv_spec::abi::apic::{apic_names, apic_of, lapic_of, vlapic_names};
 use hv_spec::abi::xsave::XSAVE_REST;
 use hv_spec::abi::{DEBUGCTL, U64_RANGE, field, long_mode, past_vmcall, reg, reg_value};
 use hv_spec::exit::{self as model, Exit, ExitInfo};
@@ -32,6 +32,7 @@ use hv_virt::reflect::RFLAGS_RF;
 use crate::apic::halt::spec::decision;
 use crate::apic::history::LocalView;
 use crate::apic::plan::spec::tied_view;
+use crate::apic::regs::spec::side_regs;
 use crate::record::Record;
 use crate::root::spec::{advance, completed};
 use crate::switch::exited::cut_held;
@@ -276,25 +277,9 @@ pub proof fn lemma_completed_from<B: ControlBlock>(
 /// `Record::view_b`'s writes of APIC side `apic` over registers `regs`.
 pub proof fn lemma_past_written(regs: Regs, apic: LocalView, len: nat)
     ensures
-        ({
-            let id = reg(name::INITIAL_APIC_ID);
-            let x = apic.apic.x2apic_id as int;
-            written_regs(
-                past_vmcall(regs, len),
-                apic.apic,
-                apic.base,
-                apic.deadline,
-                apic.count,
-            ).insert(id, x) == past_vmcall(
-                written_regs(regs, apic.apic, apic.base, apic.deadline, apic.count).insert(id, x),
-                len,
-            )
-        }),
+        side_regs(past_vmcall(regs, len), apic) == past_vmcall(side_regs(regs, apic), len),
 {
-    let w = written_regs(regs, apic.apic, apic.base, apic.deadline, apic.count).insert(
-        reg(name::INITIAL_APIC_ID),
-        apic.apic.x2apic_id as int,
-    );
+    let w = side_regs(regs, apic);
     lemma_outside(name::RIP.0 as nat);
     lemma_outside(name::RFLAGS.0 as nat);
     lemma_outside(name::INTERRUPT_STATE.0 as nat);
@@ -316,13 +301,7 @@ pub proof fn lemma_past_written(regs: Regs, apic: LocalView, len: nat)
     assert(reg_value(w, name::EFER.0 as nat) == reg_value(regs, name::EFER.0 as nat));
     assert(reg_value(w, DEBUGCTL) == reg_value(regs, DEBUGCTL));
     assert(long_mode(w) == long_mode(regs));
-    assert(written_regs(
-        past_vmcall(regs, len),
-        apic.apic,
-        apic.base,
-        apic.deadline,
-        apic.count,
-    ).insert(reg(name::INITIAL_APIC_ID), apic.apic.x2apic_id as int) =~= past_vmcall(w, len));
+    assert(side_regs(past_vmcall(regs, len), apic) =~= past_vmcall(w, len));
 }
 
 /// A stage B VP's HLT, `len` bytes long, which hv completes from record `before` to `after`

@@ -14,7 +14,7 @@ use vstd::arithmetic::power2::lemma2_to64;
 use vstd::prelude::*;
 
 use hv_abi_verus::register::register_name as name;
-use hv_spec::abi::apic::{apic_names, vlapic_names, written_regs};
+use hv_spec::abi::apic::{apic_names, vlapic_names};
 use hv_spec::abi::{reg, reg_value};
 use hv_spec::exit::ExitInfo as Report;
 use hv_spec::exit::{cpuid_dynamic, cpuid_result, cpuid_return, dword};
@@ -24,6 +24,7 @@ use hv_virt::block::ControlBlock;
 use hv_virt::guest::Reg;
 
 use crate::apic::history::LocalView;
+use crate::apic::regs::spec::side_regs;
 use crate::child::spec::{cpuid_answered, with_cpuid};
 use crate::exits::cpuid::{child_cpuid, regs32};
 use crate::record::Record;
@@ -118,15 +119,7 @@ proof fn lemma_cpuid_held<B: ControlBlock>(
 /// with `Record::view_b`'s writes of APIC side `l` over registers `regs`.
 proof fn lemma_cpuid_view(regs: Regs, l: LocalView, r: (nat, nat, nat, nat))
     ensures
-        ({
-            let id = reg(name::INITIAL_APIC_ID);
-            let x = l.apic.x2apic_id as int;
-            written_regs(cpuid_written(regs, r), l.apic, l.base, l.deadline, l.count).insert(id, x)
-                == cpuid_written(
-                written_regs(regs, l.apic, l.base, l.deadline, l.count).insert(id, x),
-                r,
-            )
-        }),
+        side_regs(cpuid_written(regs, r), l) == cpuid_written(side_regs(regs, l), r),
 {
     broadcast use vstd::set_lib::range_set_properties;
 
@@ -135,16 +128,7 @@ proof fn lemma_cpuid_view(regs: Regs, l: LocalView, r: (nat, nat, nat, nat))
     assert(!vlapic_names().contains(rbx) && !apic_names().contains(rbx));
     assert(!vlapic_names().contains(rcx) && !apic_names().contains(rcx));
     assert(!vlapic_names().contains(rdx) && !apic_names().contains(rdx));
-    assert(written_regs(cpuid_written(regs, r), l.apic, l.base, l.deadline, l.count).insert(
-        reg(name::INITIAL_APIC_ID),
-        l.apic.x2apic_id as int,
-    ) =~= cpuid_written(
-        written_regs(regs, l.apic, l.base, l.deadline, l.count).insert(
-            reg(name::INITIAL_APIC_ID),
-            l.apic.x2apic_id as int,
-        ),
-        r,
-    ));
+    assert(side_regs(cpuid_written(regs, r), l) =~= cpuid_written(side_regs(regs, l), r));
 }
 
 /// hv's answer to a CPUID, `len` bytes long, from record `before` to `after`, with results `r` in

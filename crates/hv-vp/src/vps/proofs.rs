@@ -352,6 +352,7 @@ pub proof fn lemma_view_created(index: u32, l: Local)
         l.vlapic@.1 == power_up(index, VERSION),
         l.vlapic@.2 == 0,
         l.count@ == count_power_up(),
+        l.rate == 0,
         l.activity is Active,
     ensures
         side_view(defaults(index as nat), hv_spec::state::Activity::Active, Some(l)),
@@ -400,6 +401,7 @@ pub proof fn lemma_view_disarmed(regs: Regs, activity: hv_spec::state::Activity,
         m.vlapic@.1 == l.vlapic@.1,
         m.vlapic@.2 == 0,
         m.count@ == l.count@,
+        m.rate == l.rate,
         m.activity == l.activity,
     ensures
         side_view(regs.insert(reg(name::TSC_DEADLINE), 0), activity, Some(m)),

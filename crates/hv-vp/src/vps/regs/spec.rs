@@ -8,7 +8,7 @@ use hv_abi_verus::register::register_name as name;
 use hv_hwspec::lapic::cr8_from_tpr;
 use hv_partition::ports::spec::stage_b;
 use hv_partition::ports::vps::TSC;
-use hv_spec::abi::apic::{apic_names, vlapic_names, written_regs};
+use hv_spec::abi::apic::{apic_names, vlapic_names};
 use hv_spec::abi::decode::vp::known_register;
 use hv_spec::abi::decode::{le_u64, le_u128};
 use hv_spec::abi::registers::pending_external;
@@ -664,9 +664,8 @@ pub closed spec fn refreshed<B: ControlBlock>(vp: Vp, features: u64, rec: Record
 /// View `vp` of a stage B VP whose record is `rec` and whose APIC side is `side`, refreshed from
 /// both, as hv-vp's model of the VP has them (`Record::view_b`), but for the PIC's event, which the
 /// VP's run page holds, and a shutdown, which only the record holds: the record's registers, with
-/// the vLAPIC's in place of the APIC's names and its x2APIC ID as `InitialApicId`
-/// (`abi::apic::written_regs`); the side's activity, or Shutdown if the record's is; and the
-/// side's pending events.
+/// the side's in place of the APIC's names (`side_regs`); the side's activity, or Shutdown if the
+/// record's is; and the side's pending events.
 pub closed spec fn refreshed_b<B: ControlBlock>(
     vp: Vp,
     features: u64,
@@ -674,13 +673,7 @@ pub closed spec fn refreshed_b<B: ControlBlock>(
     side: LocalView,
 ) -> Vp {
     Vp {
-        regs: written_regs(
-            held(rec, features),
-            side.apic,
-            side.base,
-            side.deadline,
-            side.count,
-        ).insert(reg(name::INITIAL_APIC_ID), side.apic.x2apic_id as int),
+        regs: side_regs(held(rec, features), side),
         activity: if rec.block.guest().activity@ is Shutdown {
             Activity::Shutdown
         } else {
