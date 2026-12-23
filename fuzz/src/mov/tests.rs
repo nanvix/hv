@@ -63,9 +63,10 @@ impl Noise {
     }
 }
 
-/// The decoders agree on the opcodes of the model's MOVs after every run of up to two prefixes and
-/// every REX prefix: on every ModRM byte after at most one prefix, and on every mod and r/m, with
-/// one reg field for each, after two.
+/// The decoders agree on the opcodes of the model's MOVs after every run of up to two prefixes, and
+/// of three that a MOV takes, with every REX prefix: on every ModRM byte after at most one prefix,
+/// and on every mod and r/m, with one reg field for each, after more. The longest MOV, of 15 bytes,
+/// is among them.
 #[test]
 fn hv_and_iced_agree_on_movs_prefixes_and_operands() {
     let mut noise = Noise(0x2824);
@@ -74,7 +75,18 @@ fn hv_and_iced_agree_on_movs_prefixes_and_operands() {
     let two = PREFIXES
         .iter()
         .flat_map(|&p| PREFIXES.iter().map(move |&q| vec![p, q]));
-    for prefixes in iter::once(vec![]).chain(one).chain(two) {
+    // One prefix from each group that a MOV takes, in every order.
+    let orders = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    let three = (PREFIXES[2..8].iter())
+        .flat_map(|&seg| orders.map(|o| o.map(|i| [0x66, 0x67, seg][i]).to_vec()));
+    for prefixes in iter::once(vec![]).chain(one).chain(two).chain(three) {
         for bits in BITS {
             // In 32-bit and 16-bit code, a REX prefix's byte is an opcode, which the next test has.
             let last = if bits == 64 { 0x4f } else { 0x3f };
@@ -85,7 +97,7 @@ fn hv_and_iced_agree_on_movs_prefixes_and_operands() {
                         let (md, reg, rm) = (modrm >> 6, (modrm >> 3) & 7, modrm & 7);
                         // C6h and C7h take only reg 0.
                         let one = if op < 0xc6 { md ^ rm } else { 0 };
-                        if prefixes.len() == 2 && reg != one {
+                        if prefixes.len() >= 2 && reg != one {
                             continue;
                         }
                         let head: Vec<_> = (prefixes.iter().copied())
@@ -98,7 +110,7 @@ fn hv_and_iced_agree_on_movs_prefixes_and_operands() {
             }
         }
     }
-    assert!(taken > 400_000, "hv took only {taken} MOVs");
+    assert!(taken > 600_000, "hv took only {taken} MOVs");
 }
 
 /// They agree on every SIB byte, on every other opcode of the one-byte and 0Fh maps, on runs of
