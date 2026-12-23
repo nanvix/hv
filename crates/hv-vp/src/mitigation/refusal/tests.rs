@@ -49,6 +49,7 @@ fn hv_starts_where_a_cpu_doesnt_say_whether_it_has_a_fix() {
     };
     assert_eq!(zen3().gaps(WITH_IBRS), tsa_unknown);
     assert!(tsa_unknown.to_string().contains("family 19h doesn't say"));
+    assert!(rfds.any() && tsa_unknown.any(), "hv warns of each");
     assert_eq!(zen5().gaps(WITH_IBRS), NONE);
     for e in [CURRENT, zen3(), zen5()] {
         assert_eq!(WITH_IBRS.refusal(&[e, e], false), None);
