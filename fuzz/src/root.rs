@@ -77,15 +77,19 @@ const LEAF19_EBX: u32 = mask(&[4]);
 /// AMD's, which root-partition.md lists under "AMD's (M8)", with the APM's bit positions (Vol. 3,
 /// E.4). 80000001H:ECX: SVM, OSVW, IBS, SKINIT, the watchdog timer, LWP, NodeId, the data-fabric
 /// counters, the breakpoint address masks, PerfTsc, the LLC counters, MONITORX, and AddrMaskExt.
-/// 80000007H:EDX: ProcFeedbackInterface and ProcPowerReporting. 80000008H:EBX: IRPERF, INVLPGB,
-/// RDPRU, QoS's bandwidth enforcement, INVLPGB's nested pages, PPIN, SSBD through
-/// VIRT_SPEC_CTRL, and branch sampling. 80000021H:EAX: the prefetch control, CPUID faulting, the
-/// FP512 downgrade, workload classification, and the SRSO fix. 80000022H: the LBR stack and its
-/// freeze (EAX), and every EBX field but the number of core counters (bits 3:0).
+/// 80000007H: hardware asserts and the MCA query MSRs (EBX), and ProcFeedbackInterface and
+/// ProcPowerReporting (EDX). 80000008H:EBX: IRPERF, INVLPGB, RDPRU, QoS's bandwidth enforcement,
+/// MCOMMIT, interruptible WBINVD, INVLPGB's nested pages, PPIN, SSBD through VIRT_SPEC_CTRL, and
+/// branch sampling. 80000021H: Upper Address Ignore, the prefetch control, CPUID faulting, the
+/// FP512 downgrade, workload classification, and the SRSO fix (EAX), and the report of one FP
+/// width for every core (ECX). 80000022H: the LBR stack and its freeze (EAX), and every EBX field
+/// but the number of core counters (bits 3:0).
 const EXT1_ECX: u32 = mask(&[2, 9, 10, 12, 13, 15, 19, 24, 26, 27, 28, 29, 30]);
+const EXT7_EBX: u32 = mask(&[2, 15]);
 const EXT7_EDX: u32 = mask(&[11, 12]);
-const EXT8_EBX: u32 = mask(&[1, 3, 4, 6, 21, 23, 25, 31]);
-const EXT21_EAX: u32 = mask(&[13, 17, 21, 22, 31]);
+const EXT8_EBX: u32 = mask(&[1, 3, 4, 6, 8, 13, 21, 23, 25, 31]);
+const EXT21_EAX: u32 = mask(&[7, 13, 17, 21, 22, 31]);
+const EXT21_ECX: u32 = mask(&[10]);
 const EXT22_EAX: u32 = mask(&[1, 2]);
 const EXT22_EBX: u32 = mask(&[0, 1, 2, 3]);
 /// CET's, which the view hides where the backend doesn't switch CET's state: 07H.0's shadow
@@ -100,9 +104,9 @@ const XSS_CET: u32 = mask(&[11, 12]);
 const TSC_DEADLINE: u32 = 1 << 24;
 const TSC_ADJUST: u32 = 1 << 1;
 /// The leaves of hidden features, which read as zero: DCA's, RDT's, SGX's, Processor Trace's,
-/// PCONFIG's, the architectural LBRs', HRESET's, SVM's, IBS's, LWP's, memory encryption's, and
-/// QoS's extensions'.
-const HIDDEN_LEAVES: [u32; 13] = [
+/// PCONFIG's, the architectural LBRs', HRESET's, SVM's, IBS's, LWP's, memory encryption's three,
+/// and QoS's extensions'.
+const HIDDEN_LEAVES: [u32; 15] = [
     0x9,
     0xf,
     0x10,
@@ -116,6 +120,8 @@ const HIDDEN_LEAVES: [u32; 13] = [
     0x8000_001c,
     0x8000_001f,
     0x8000_0020,
+    0x8000_0023,
+    0x8000_0025,
 ];
 
 /// The XSAVE states that XCR0 offers: x87, SSE, AVX, AVX-512's opmask, ZMM_Hi256, and Hi16_ZMM,
@@ -425,6 +431,7 @@ fn expected(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: cpuid::Config) -
             ..native
         },
         (0x8000_0007, _) => Regs {
+            ebx: native.ebx & !EXT7_EBX,
             edx: native.edx & !EXT7_EDX,
             ..native
         },
@@ -434,6 +441,7 @@ fn expected(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: cpuid::Config) -
         },
         (0x8000_0021, _) => Regs {
             eax: native.eax & !EXT21_EAX,
+            ecx: native.ecx & !EXT21_ECX,
             ..native
         },
         (0x8000_0022, _) => Regs {

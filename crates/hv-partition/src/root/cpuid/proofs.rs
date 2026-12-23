@@ -226,9 +226,15 @@ pub proof fn lemma_amd(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Confi
             let r = view(leaf, subleaf, native, cr4, c);
             let n = native;
             &&& leaf == 0x8000_0001 ==> r.ecx & EXT1_ECX_HIDDEN == 0
-            &&& leaf == 0x8000_0007 ==> r.edx & EXT7_EDX_HIDDEN == 0 && r.edx & !n.edx == 0
+            &&& leaf == 0x8000_0007 ==> {
+                &&& r.ebx & EXT7_EBX_HIDDEN == 0 && r.ebx & !n.ebx == 0
+                &&& r.edx & EXT7_EDX_HIDDEN == 0 && r.edx & !n.edx == 0
+            }
             &&& leaf == 0x8000_0008 ==> r.ebx & EXT8_EBX_HIDDEN == 0 && r.ebx & !n.ebx == 0
-            &&& leaf == 0x8000_0021 ==> r.eax & EXT21_EAX_HIDDEN == 0 && r.eax & !n.eax == 0
+            &&& leaf == 0x8000_0021 ==> {
+                &&& r.eax & EXT21_EAX_HIDDEN == 0 && r.eax & !n.eax == 0
+                &&& r.ecx & EXT21_ECX_HIDDEN == 0 && r.ecx & !n.ecx == 0
+            }
             &&& leaf == 0x8000_0022 ==> {
                 &&& r.eax & EXT22_EAX_HIDDEN == 0 && r.eax & !n.eax == 0
                 &&& r.ebx & !EXT22_EBX_VISIBLE == 0 && r.ebx & !n.ebx == 0
@@ -238,21 +244,29 @@ pub proof fn lemma_amd(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Confi
     let n = native;
     assert(EXT1_ECX_HIDDEN & EXT1_ECX_HIDDEN == EXT1_ECX_HIDDEN && 0u32 & EXT1_ECX_HIDDEN == 0)
         by (compute);
+    assert(EXT7_EBX_HIDDEN & EXT7_EBX_HIDDEN == EXT7_EBX_HIDDEN && 0u32 & EXT7_EBX_HIDDEN == 0)
+        by (compute);
     assert(EXT7_EDX_HIDDEN & EXT7_EDX_HIDDEN == EXT7_EDX_HIDDEN && 0u32 & EXT7_EDX_HIDDEN == 0)
         by (compute);
     assert(EXT8_EBX_HIDDEN & EXT8_EBX_HIDDEN == EXT8_EBX_HIDDEN && 0u32 & EXT8_EBX_HIDDEN == 0)
         by (compute);
     assert(EXT21_EAX_HIDDEN & EXT21_EAX_HIDDEN == EXT21_EAX_HIDDEN && 0u32 & EXT21_EAX_HIDDEN == 0)
         by (compute);
+    assert(EXT21_ECX_HIDDEN & EXT21_ECX_HIDDEN == EXT21_ECX_HIDDEN && 0u32 & EXT21_ECX_HIDDEN == 0)
+        by (compute);
     assert(EXT22_EAX_HIDDEN & EXT22_EAX_HIDDEN == EXT22_EAX_HIDDEN && 0u32 & EXT22_EAX_HIDDEN == 0)
         by (compute);
     lemma_clear_then_set(n.ecx, EXT1_ECX_HIDDEN, 0, EXT1_ECX_HIDDEN);
+    lemma_clear_then_set(n.ebx, EXT7_EBX_HIDDEN, 0, EXT7_EBX_HIDDEN);
+    lemma_within(n.ebx, EXT7_EBX_HIDDEN, 0);
     lemma_clear_then_set(n.edx, EXT7_EDX_HIDDEN, 0, EXT7_EDX_HIDDEN);
     lemma_within(n.edx, EXT7_EDX_HIDDEN, 0);
     lemma_clear_then_set(n.ebx, EXT8_EBX_HIDDEN, 0, EXT8_EBX_HIDDEN);
     lemma_within(n.ebx, EXT8_EBX_HIDDEN, 0);
     lemma_clear_then_set(n.eax, EXT21_EAX_HIDDEN, 0, EXT21_EAX_HIDDEN);
     lemma_within(n.eax, EXT21_EAX_HIDDEN, 0);
+    lemma_clear_then_set(n.ecx, EXT21_ECX_HIDDEN, 0, EXT21_ECX_HIDDEN);
+    lemma_within(n.ecx, EXT21_ECX_HIDDEN, 0);
     lemma_clear_then_set(n.eax, EXT22_EAX_HIDDEN, 0, EXT22_EAX_HIDDEN);
     lemma_within(n.eax, EXT22_EAX_HIDDEN, 0);
     lemma_keep(n.ebx, EXT22_EBX_VISIBLE);

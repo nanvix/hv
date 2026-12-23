@@ -3,7 +3,7 @@
 
 //! The root's CPUID view (docs/architecture/root-partition.md): the CPU's own results, minus VMX
 //! and SVM, SMX and SKINIT, the hypervisor bit, the features that hv can't support for the root,
-//! and those whose MSRs the root's MSR policy denies. In the hypervisor range, hv's discovery
+//! and those whose MSRs, or MSR bits, hv denies the root. In the hypervisor range, hv's discovery
 //! leaves (hv-abi) answer instead. `spec::view` gives the reasons; bit names follow the SDM, Vol.
 //! 2A, CPUID, and AMD's own bits the APM.
 
@@ -155,8 +155,11 @@ pub const MONITORX: u32 = 1 << 29;
 /// PerfTsc (27).
 pub const EXT1_ECX_MSRS: u32 = 0x5d08_a600;
 
-/// CPUID.80000007H:EDX bits of AMD's whose MSRs the root's MSR policy denies:
-/// ProcFeedbackInterface (bit 11) and ProcPowerReporting (12).
+/// CPUID.80000007H bits of AMD's whose MSRs the root's MSR policy denies: in EBX, hardware asserts
+/// (HWA, bit 2) and the MCA query MSRs (15), and in EDX, ProcFeedbackInterface (11) and
+/// ProcPowerReporting (12).
+pub const EXT7_EBX_HIDDEN: u32 = 0x8004;
+
 pub const EXT7_EDX_HIDDEN: u32 = 0x1800;
 
 /// CPUID.80000008H:EBX bits of AMD's, which Intel's processors leave clear: INVLPGB and TLBSYNC,
@@ -167,15 +170,25 @@ pub const INVLPGB_NESTED: u32 = 1 << 21;
 
 pub const RDPRU: u32 = 1 << 4;
 
+/// The CPUID.80000008H:EBX bits of AMD's features that only an IA32_EFER bit turns on, which hv
+/// doesn't let the root set: MCOMMIT (EFER bit 17), and interruptible WBINVD and WBNOINVD (18).
+pub const MCOMMIT: u32 = 1 << 8;
+
+pub const INT_WBINVD: u32 = 1 << 13;
+
 /// The CPUID.80000008H:EBX bits of AMD's features whose MSRs the root's MSR policy denies, or
 /// whose MSR bits it doesn't let the root change: IRPERF (InstRetCntMsr, bit 1), QoS's bandwidth
 /// enforcement (6), PPIN (23), SSBD through VIRT_SPEC_CTRL (25), and branch sampling (31).
 pub const EXT8_EBX_MSRS: u32 = 0x8280_0042;
 
-/// CPUID.80000021H:EAX bits of AMD's features whose MSRs, or MSR bits, the root's MSR policy
-/// denies: the prefetch control (bit 13), CPUID faulting (CpuidUserDis, 17), the FP512 downgrade
-/// (21), workload classification (22), and the SRSO fix in BP_CFG (31).
-pub const EXT21_EAX_HIDDEN: u32 = 0x8062_2000;
+/// CPUID.80000021H:EAX bits of AMD's features whose MSRs, or MSR bits, hv denies the root: Upper
+/// Address Ignore (bit 7, IA32_EFER.UAIE), the prefetch control (13), CPUID faulting
+/// (CpuidUserDis, 17), the FP512 downgrade (21), workload classification (22), and the SRSO fix in
+/// BP_CFG (31). And ECX's report of one FP width for every core (SameFpWidthReporting, 10), an
+/// HWCR bit.
+pub const EXT21_EAX_HIDDEN: u32 = 0x8062_2080;
+
+pub const EXT21_ECX_HIDDEN: u32 = 1 << 10;
 
 /// CPUID.80000022H: EAX's LBR stack (bit 1) and its freeze on counter overflow (2), whose MSRs the
 /// root's MSR policy denies; and EBX's fields that the root sees, the number of core counters
@@ -204,7 +217,8 @@ pub const LEAF7_1_EAX_HIDDEN: u32 = FRED | HRESET | MSRLIST;
 
 pub const EXT1_ECX_HIDDEN: u32 = SVM | SKINIT | MONITORX | EXT1_ECX_MSRS;
 
-pub const EXT8_EBX_HIDDEN: u32 = INVLPGB | INVLPGB_NESTED | RDPRU | EXT8_EBX_MSRS;
+pub const EXT8_EBX_HIDDEN: u32 = INVLPGB | INVLPGB_NESTED | RDPRU | MCOMMIT | INT_WBINVD
+    | EXT8_EBX_MSRS;
 
 /// CPUID's results.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -355,11 +369,11 @@ pub fn view(leaf: u32, subleaf: u32, native: Regs, cr4: u64, config: Config) -> 
         };
         Regs { ecx: native.ecx & !EXT1_ECX_HIDDEN, edx: native.edx & !edx_hidden, ..native }
     } else if leaf == 0x8000_0007 {
-        Regs { edx: native.edx & !EXT7_EDX_HIDDEN, ..native }
+        Regs { ebx: native.ebx & !EXT7_EBX_HIDDEN, edx: native.edx & !EXT7_EDX_HIDDEN, ..native }
     } else if leaf == 0x8000_0008 {
         Regs { ebx: native.ebx & !EXT8_EBX_HIDDEN, ..native }
     } else if leaf == 0x8000_0021 {
-        Regs { eax: native.eax & !EXT21_EAX_HIDDEN, ..native }
+        Regs { eax: native.eax & !EXT21_EAX_HIDDEN, ecx: native.ecx & !EXT21_ECX_HIDDEN, ..native }
     } else if leaf == 0x8000_0022 {
         Regs { eax: native.eax & !EXT22_EAX_HIDDEN, ebx: native.ebx & EXT22_EBX_VISIBLE, ..native }
     } else {
@@ -402,7 +416,8 @@ fn zeroed(leaf: u32, subleaf: u32, c: &Config) -> (r: bool)
     let state = leaf == 0xd && subleaf >= 2 && (subleaf >= 32 || visible & (1u32 << subleaf) == 0);
     let features = leaf == 9 || leaf == 0xf || leaf == 0x10 || leaf == 0x12 || leaf == 0x14 || leaf
         == 0x1b || leaf == 0x1c || leaf == 0x20 || leaf == 0x8000_000a || leaf == 0x8000_001b
-        || leaf == 0x8000_001c || leaf == 0x8000_001f || leaf == 0x8000_0020;
+        || leaf == 0x8000_001c || leaf == 0x8000_001f || leaf == 0x8000_0020 || leaf == 0x8000_0023
+        || leaf == 0x8000_0025;
     hypervisor_leaf(leaf) || monitor || state || features
 }
 
