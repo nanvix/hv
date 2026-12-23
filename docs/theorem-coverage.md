@@ -1298,12 +1298,14 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     page's MSR, or `time::time_value`), and that hv refuses a WRMSR exactly when hv-spec does (`page_write_valid`,
     `time::tsc_page_write_valid`), all in `answered_as`; that the call that hv decodes from the block and the host
     (`call::spec::model`), for an input that it returned from, is hv-spec's `child_call` of the VP's registers and
-    XMMs (`answered_as` too); that a child's IA32_DEBUGCTL is 0 and hv owns no CR0.PE (`child_guest`), which
-    `record::spec::determined` holds but `child::Exited` doesn't carry; and, for a stage B VP, that the caller's
-    registers at a flush's wait's end are the ones that the record held as the exit left it, with its APIC side as
-    the wait leaves it, which its receipts may change (#2820's receipts). hv-spec proves that the steps while hv
-    waits keep the flush's reps, and a stage A VP's registers (`system::keeps_wait`, #2938), so a stage A flush's
-    registers need only the ones that the VP held at the exit, as the other own steps' do.
+    XMMs (`answered_as` too); and, for a stage B VP, that the caller's registers at a flush's wait's end are the ones
+    that the record held as the exit left it, with its APIC side as the wait leaves it, which its receipts may change
+    (#2820's receipts). hv-spec proves that the steps while hv waits keep the flush's reps, and a stage A VP's
+    registers (`system::keeps_wait`, #2938), so a stage A flush's registers need only the ones that the VP held at the
+    exit, as the other own steps' do. The run states at each such exit that a child's IA32_DEBUGCTL is 0 and hv owns
+    no CR0.PE (`record::spec::child_guest`, `child::handled_itself`): it runs only DispatchVp's checkable records
+    (`record::spec::checkable`), whose control block `determined` holds both (`record::proofs::lemma_child_guest`),
+    and keeps them so. `switch::msr_exit`'s `serves` takes the same.
   - So DispatchVp's run and its exit are the model's step (#2231), world-switch, given four premises, for every
     return of the run (`child::run`), a stage A VP's after an entry that ran nothing included (#2783), on T5's links
     in the glue. Each return states the record that it leaves, and a lemma of `switch` proves that record the VP as

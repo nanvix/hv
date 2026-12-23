@@ -60,14 +60,20 @@ fi
 # children must keep their APICs in xAPIC mode.
 shared= fatal= at_once= cookies=
 stages=() hold= tsa= xapic=
+# What OpenVMM logs where it drops an access to the xAPIC page of a stage B child, which goes on with
+# a wrong value then, or without its write. hv leaves OpenVMM the accesses that aren't aligned 4-byte
+# MOVs, and OpenVMM answers a read within a register from hv's APIC (nanvix/openvmm#208). It's `fatal`
+# for `child-azurelinux-xapic`, and for `child-linux` and `child-linux-smp`, which stand for the other
+# minimal children that use the page.
+dropped="dropped an access to hv's xAPIC page"
 case $scenario in
 child-linux)
     children=(minimal) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1 timeout=300
-    hold=5
+    hold=5 fatal=$dropped
     ;;
 child-linux-smp)
     children=(minimal-smp) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1 timeout=300
-    hold=5
+    hold=5 fatal=$dropped
     ;;
 child-linux-hv1)
     children=(minimal-hv1) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1 timeout=300
@@ -89,11 +95,8 @@ child-azurelinux)
     timeout=600 tsa=1
     ;;
 child-azurelinux-xapic)
-    # hv leaves the accesses to the xAPIC page that aren't aligned 4-byte MOVs to OpenVMM, which
-    # answers a read within a register from hv's APIC (nanvix/openvmm#208), and logs that it dropped
-    # any other access.
     children=(azurelinux-xapic) up="HV_CHILD_READY: running" failed="HV_CHILD_READY: " powers_off=
-    timeout=600 tsa=1 xapic=1 fatal="dropped an access to hv's xAPIC page"
+    timeout=600 tsa=1 xapic=1 fatal=$dropped
     ;;
 child-linux-smp-stagea)
     children=(minimal-smp-stagea) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1
