@@ -263,11 +263,13 @@ does: the option keeps it, hv doesn't offer stage B, or `hvdrv` refused stage B'
   - the PIT and the RTC, and the other devices;
   - hv1's SynIC and synthetic timers, whose interrupts go through `AssertInterrupt`. Their wakes still kick the VP's
     thread, whose sleep in `hvdrv` the signal ends, so the backend's scan runs before the next dispatch.
-- **What the fork changes** (nanvix/openvmm#175 to #177, nanvix/openvmm#198, nanvix/openvmm#199, and
-  nanvix/openvmm#201):
+- **What the fork changes** (nanvix/openvmm#175 to #177, nanvix/openvmm#198, nanvix/openvmm#199,
+  nanvix/openvmm#201, and nanvix/openvmm#202):
   - the stage B flag at partition creation;
   - the stage per VM, `--hypervisor hv:stage=a|b`, and the line that names each partition's stage;
   - each VP's `ApicBase` during setup, in x2APIC mode where the topology enables it at reset;
+  - each AP's internal activity state during setup, startup suspend, so that hv holds the AP until its SIPI, since hv
+    creates every VP active (#2692);
   - the routes of MSIs and LINT pulses into hv;
   - EOIs from hv's `X64_APIC_EOI` messages, as the MSHV backend handles them;
   - the xAPIC page's accesses that hv leaves to the VMM, which the instruction emulator drops, with zeros for a read
