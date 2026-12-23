@@ -1,9 +1,11 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! TSC calibration (docs/PLAN.md §9.4): CPUID leaves 0x15 and 0x16 where they give the TSC's
-//! frequency, else a measurement against the ACPI PM timer, else against the HPET. The arithmetic
-//! is `hv_smp::tsc`'s; this module reads the counters, and times waits with the frequency.
+//! TSC calibration (docs/PLAN.md §9.4): CPUID leaf 0x15 where it gives the TSC's frequency, else a
+//! measurement against the ACPI PM timer, else against the HPET. Where CPUID gives a nominal
+//! frequency, leaf 0x16's, a measurement has to agree with it, and hv takes it if none does. The
+//! arithmetic is `hv_smp::tsc`'s; this module reads the counters, and times waits with the
+//! frequency.
 
 use core::ptr;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -11,7 +13,9 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use hv_acpi::fadt::{Fadt, PmTimer};
 use hv_acpi::hpet::Hpet;
 use hv_intrinsics::{cpu, port};
-use hv_smp::tsc::{PM_TIMER_HZ, from_cpuid, from_reference, hpet_hz, pm_timer_elapsed, ticks};
+use hv_smp::tsc::{
+    PM_TIMER_HZ, Reported, agrees, from_cpuid, from_reference, hpet_hz, pm_timer_elapsed, ticks,
+};
 
 /// How long a measurement lasts, in microseconds.
 const MEASUREMENT_US: u64 = 10_000;
@@ -50,6 +54,8 @@ pub enum Source {
     Cpuid,
     PmTimer,
     Hpet,
+    /// CPUID leaf 0x16, whose base frequency is only near the TSC's.
+    BaseFrequency,
 }
 
 /// The TSC's frequency in Hz, once calibrated.
@@ -57,20 +63,31 @@ static HZ: AtomicU64 = AtomicU64::new(0);
 
 /// The TSC's frequency in Hz, from CPUID or measured against the PM timer that `fadt` describes
 /// (`Fadt::pm_timer`) or the HPET that `hpet` describes, and where it came from. The HPET's
-/// registers must lie on the entry identity map, which ends at `identity_end`. [`wait`] and
-/// [`delay`] use the frequency from then on.
+/// registers must lie on the entry identity map, which ends at `identity_end`. A measurement that
+/// doesn't agree with CPUID's nominal frequency, if it gives one, doesn't count, and that frequency
+/// is the last resort. [`wait`] and [`delay`] use the frequency from then on.
 pub fn calibrate(
     fadt: Option<&Fadt>,
     hpet: Option<&Hpet>,
     identity_end: u64,
 ) -> Option<(u64, Source)> {
-    let (hz, source) = cpuid()
+    let (exact, nominal) = match cpuid() {
+        Reported::Exact(hz) => (Some(hz), None),
+        Reported::Nominal(hz) => (None, Some(hz)),
+        Reported::Nothing => (None, None),
+    };
+    let counts = |hz: &u64| nominal.is_none_or(|nominal| agrees(*hz, nominal));
+    let (hz, source) = exact
         .map(|hz| (hz, Source::Cpuid))
-        .or_else(|| Some((measure_pm_timer(fadt?.pm_timer()?)?, Source::PmTimer)))
         .or_else(|| {
-            let registers = hpet_registers(hpet?, identity_end)?;
-            Some((measure_hpet(registers)?, Source::Hpet))
-        })?;
+            let hz = measure_pm_timer(fadt?.pm_timer()?).filter(counts)?;
+            Some((hz, Source::PmTimer))
+        })
+        .or_else(|| {
+            let hz = measure_hpet(hpet_registers(hpet?, identity_end)?).filter(counts)?;
+            Some((hz, Source::Hpet))
+        })
+        .or_else(|| Some((nominal?, Source::BaseFrequency)))?;
     HZ.store(hz, Ordering::Relaxed);
     Some((hz, source))
 }
@@ -114,11 +131,11 @@ pub fn delay_seconds(seconds: u64) {
     }
 }
 
-/// The frequency that CPUID leaves 0x15 and 0x16 give, if they exist and give one.
-fn cpuid() -> Option<u64> {
+/// What CPUID leaves 0x15 and 0x16 say of the TSC's frequency, if they exist.
+fn cpuid() -> Reported {
     let max = cpu::cpuid(0, 0).eax;
     if max < 0x15 {
-        return None;
+        return Reported::Nothing;
     }
     let ratio = cpu::cpuid(0x15, 0);
     let base_mhz = if max >= 0x16 {
