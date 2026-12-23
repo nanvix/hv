@@ -432,7 +432,7 @@ that stays unproven; see each path's "Nothing checks".
   (`child::Exited::served`), and the VP's slot keeps its pending events, so the record holds the VP as those steps
   leave it (`switch::served::lemma_served_a`, `lemma_served_b`, `switch::own::lemma_answered_a`, `lemma_answered_b`),
   given that its registers are the ones that the step gives, which hv-spec defines for the fast calls, CPUID, the own
-  steps' MSRs and a child's exits but its CR accesses, and leaves opaque for the rest (`exit::handled_effect`,
+  steps' MSRs and a child's exits, and leaves opaque for the rest (`exit::handled_effect`,
   #2232). For the steps of their own, `switch::answered` proves that premise from what `child::run` ensures, under
   narrower premises that it names: that hv's exit and what hv read of the host are the model's (`answered_as`): to
   answer a synthetic MSR, and a call's input and XMMs, which are the ones that `Host::leave` saves
@@ -474,7 +474,8 @@ that stays unproven; see each path's "Nothing checks".
   `fast_return`, given the call's status and reps, and `switch::cpuid` proves hv's answer to CPUID hv-spec's
   `cpuid_return` of `cpuid_result`, given the VP's CPUID table. `switch::msr_exit` composes them with hv's handlers
   for the WRMSRs to IA32_DEBUGCTL and the MTRRs that hv completes, which are `msr_written` (`lemma_debugctl`,
-  `lemma_mtrr_written`), for the RDMSRs of the MTRRs, IA32_MTRRCAP and SYSCFG that hv answers, which are
+  `lemma_mtrr_written`), as is the glue's answer to a WRMSR of 0 or 1 to IA32_PRED_CMD where the children's
+  CPUID announces IBPB (`lemma_pred_cmd`), for the RDMSRs of the MTRRs, IA32_MTRRCAP and SYSCFG that hv answers, which are
   `msr_read` (`lemma_mtrr_read`, given the record with EDX:EAX loaded that `msr_answered` goes through, which
   `child::mtrr::read`'s ensures don't state yet), and for the accesses that hv refuses with #GP(0), which are `msr_refused`
   (`lemma_refused`), and `switch::xsave_exit` with the glue's answers to XSETBV, which are `xsetbv_effect`
