@@ -20,8 +20,8 @@ use hv_abi::vp::DispatchOutcome;
 
 use super::guest::{self, QUIET};
 use super::init::ICR;
-use super::kicks::AWAY_US;
-use super::root::still;
+use super::kicks::{AWAY_US, count};
+use super::root::stopped;
 use super::{CODE, RUN, live, resume, tsc_frequency};
 use crate::child::dispatch;
 use crate::harness::Harness;
@@ -180,7 +180,7 @@ impl Runner {
     fn restarts(&self, trampoline: &Trampoline) -> bool {
         trampoline.prepare(self.index, self.id);
         trampoline.signal(Sequence::Init)
-            && time::wait_for(AWAY_US, still)
+            && time::wait_for(AWAY_US, || stopped(CHILD.load(Ordering::Acquire), count))
             && trampoline.starts() == 0
             && trampoline.signal(Sequence::Sipi)
             && smp::reached(self.index, smp::ONLINE, AWAY_US)

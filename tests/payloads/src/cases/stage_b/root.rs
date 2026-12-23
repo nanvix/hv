@@ -14,10 +14,12 @@
 use core::sync::atomic::Ordering;
 
 use hv_abi::hypercall::Status;
+use hv_abi::register::RegisterName;
 use hv_abi::vp::DispatchOutcome;
 
 use super::kicks::{ABORT, AWAY_US, QUIET_US, away, count, interrupted, on_ap, post, steady, stop};
 use super::{guest, resume};
+use crate::child::vp_register;
 use crate::harness::Harness;
 use crate::smp::{Sequence, Trampoline};
 use crate::{apic, nmi, smp, time};
@@ -77,8 +79,10 @@ fn restart(h: &mut Harness, child: u64, index: usize, id: u32, trampoline: &Tram
         return false;
     }
     let waits = trampoline.signal(Sequence::Init)
-        && time::wait_for(AWAY_US, still)
+        && time::wait_for(AWAY_US, || stopped(child, count))
         && trampoline.starts() == 0;
+    // VP 1 was counting, so its RIP is past its entry, unless hv lost its state.
+    let kept = place(child).is_ok_and(|rip| rip > guest::spin() as u64);
     h.check(
         "the root's INIT to a CPU that runs a VP stops the VP, and the CPU waits for a SIPI",
         waits,
@@ -101,13 +105,22 @@ fn restart(h: &mut Harness, child: u64, index: usize, id: u32, trampoline: &Tram
             "the VP that the INIT stopped runs on, on the CPU that started again (the VP's: \
              {outcome:?})"
         ),
-        listens && outcome == Some(Ok(DispatchOutcome::INTERRUPTED)),
+        kept && listens && outcome == Some(Ok(DispatchOutcome::INTERRUPTED)),
     );
     listens && outcome.is_some()
 }
 
-/// Whether VP 1's count stays the same for [`QUIET_US`].
-pub(super) fn still() -> bool {
-    let before = count();
-    time::delay(QUIET_US).is_ok() && count() == before
+/// Whether VP 1 has stopped: no CPU runs it, and `progress`, such as its count, stays the same for
+/// [`QUIET_US`]. The count alone would also stand still while a nested host doesn't run the AP's vCPU.
+pub(super) fn stopped(child: u64, progress: impl Fn() -> u32) -> bool {
+    let before = progress();
+    place(child).is_ok()
+        && time::delay(QUIET_US).is_ok()
+        && progress() == before
+        && place(child).is_ok()
+}
+
+/// VP 1's RIP, which hv gives only while no CPU runs VP 1.
+fn place(child: u64) -> Result<u64, Status> {
+    vp_register(child, 1, RegisterName::RIP)
 }
