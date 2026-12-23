@@ -203,6 +203,18 @@ impl RegisterName {
     /// The events with vectors 128 to 255 that hv holds for a stage A VP, as
     /// [`Self::HELD_EVENTS0`].
     pub const HELD_EVENTS1: Self = Self(0x8001_0005);
+    /// hv's own register, as [`Self::PENDING_INTERRUPTION_ORIGIN`] is: the INIT and the SIPI that
+    /// wait for a stage B VP's next dispatch, as [`LatchedInitSipi`]. hv latches each when an IPI
+    /// sends it. The dispatch applies the INIT first, and then the SIPI, if the VP waits for one. No
+    /// other register or state shows them, so a VMM that saves a VP saves this register too. A write
+    /// replaces both, so zero drops them. A write of [`Self::INTERNAL_ACTIVITY_STATE`] or of the
+    /// `APIC` state clears both, so a VMM restores those first, then this register. A value that sets
+    /// a reserved bit, or a vector without a SIPI, fails with `INVALID_REGISTER_VALUE`. Zero when the
+    /// VP is created. A stage A VP's register calls fail the name with `UNKNOWN_REGISTER_NAME`, since
+    /// its VMM keeps its INITs and SIPIs.
+    ///
+    /// No call takes this name yet (#2806): it fails with `UNKNOWN_REGISTER_NAME`.
+    pub const LATCHED_INIT_SIPI: Self = Self(0x8001_0006);
 }
 
 /// An entry of `SET_VP_REGISTERS`: TLFS `HV_REGISTER_ASSOC`.
@@ -333,6 +345,19 @@ impl HeldEvents {
     pub const RESERVED: u128 = 0xfffb;
 }
 
+/// The INIT and the SIPI that wait for a stage B VP's next dispatch
+/// ([`RegisterName::LATCHED_INIT_SIPI`]). Bit 0: the INIT; bit 1: the SIPI; bits 15:8: the SIPI's
+/// vector, zero without a SIPI. The other bits are zero.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LatchedInitSipi(pub u128);
+
+impl LatchedInitSipi {
+    pub const INIT: u128 = 1 << 0;
+    pub const SIPI: u128 = 1 << 1;
+    pub const VECTOR_SHIFT: u32 = 8;
+}
+
 const _: () = {
     assert!(size_of::<RegisterName>() == 4);
     assert!(size_of::<RegisterAssoc>() == 32 && align_of::<RegisterAssoc>() == 16);
@@ -343,6 +368,7 @@ const _: () = {
     assert!(size_of::<PendingException>() == 16);
     assert!(size_of::<PendingDebugException>() == 8);
     assert!(size_of::<HeldEvents>() == 16);
+    assert!(size_of::<LatchedInitSipi>() == 16);
 };
 
 #[cfg(test)]
