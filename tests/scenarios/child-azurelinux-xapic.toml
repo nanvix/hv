@@ -1,0 +1,68 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# child-azurelinux with its child's APICs in xAPIC mode (#2918; docs/architecture/vlapic.md): the
+# Azure Linux 4 child boots through UEFI, from a disk on VMBus, on two VPs and in stage B, as in
+# child-azurelinux, but with `--x2apic off` (child-linux/azurelinux-xapic.toml), where hvctl gives
+# every other UEFI child `--x2apic on`. OpenVMM hides x2APIC from the child, and hv's APICs start in
+# xAPIC mode. So the firmware and the kernel reach them through the xAPIC page, and the kernel starts
+# the second VP through the page's ICR.
+#
+# hv serves the page's aligned 4-byte MOVs itself, and leaves every other access to OpenVMM. mu_msvm
+# reads two of the page's registers with an `AND`, which OpenVMM answers from hv's APIC
+# (nanvix/openvmm#208, #2883): the driver fails the run if OpenVMM logs that it dropped an access to
+# the page. It also fails if the child's kernel speaks of x2APIC mode, since the page isn't used then.
+#
+# Like child-azurelinux, it runs under WHPX on an Intel host, and on the KVM lane only when a dispatch
+# names it: under the hosted runners' nesting, the firmware is too slow for its watchdog (docs/ci.md).
+timeout-secs = 900
+debug-exit = 0x72
+vmx = true
+smp = 4
+memory-mib = 4096
+# A NIC, so that the root's boot doesn't wait for systemd-networkd-wait-online to time out, and
+# the child's disk. QEMU runs in target/qemu/child-azurelinux-xapic.
+qemu-args = [
+    "-netdev",
+    "user,id=net0",
+    "-device",
+    "virtio-net-pci,netdev=net0",
+    "-drive",
+    "if=none,id=child,format=raw,file=../../images/child.raw,snapshot=on",
+    "-device",
+    "nvme,serial=hvchild,drive=child",
+]
+
+[esp.files]
+'hv-test/driver.sh' = "tests/scenarios/child-linux/driver.sh"
+'hv-test/lib/hv-test.sh' = "tests/scenarios/lib/hv-test.sh"
+'hv-test/azurelinux-xapic.toml' = "tests/scenarios/child-linux/azurelinux-xapic.toml"
+
+[root]
+disk = "target/images/root.raw"
+boot = "target/images/root-boot"
+# As in child-linux.
+cmdline = "printk.devkmsg=on systemd.unit=multi-user.target systemd.wants=kernel-command-line.service systemd.run_success_action=none systemd.run=\"/usr/bin/systemd-run --no-block --unit=hv-test /usr/bin/sh -c 'mkdir -p /run/hv-esp && mount -o ro /dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_hvesp /run/hv-esp && exec bash /run/hv-esp/hv-test/driver.sh child-azurelinux-xapic'\""
+
+[serial]
+com1 = ["hv: starting the root"]
+# The child's lines come through its kernel log, whose timestamps follow "azurelinux-xapic: ".
+# OpenVMM's line about the partition's stage comes through the relay, before the child's own.
+com2 = [
+    "hv-test: child-azurelinux-xapic: the root booted",
+    "hv-test: child-azurelinux-xapic: /dev/hv is there",
+    "hv-test: child-azurelinux-xapic: hv reports stage B",
+    "hv-test: child-azurelinux-xapic: started azurelinux-xapic",
+    "the partition runs in stage B",
+    "TSC deadline timer available",
+    "smp: Brought up 1 node, 2 CPUs",
+    "hv_vmbus: Vmbus version:",
+    "scsi host0: storvsc_host_t",
+    "EXT4-fs (sda2): mounted filesystem",
+    "hv_vmbus: registering driver hv_netvsc",
+    "HV_CHILD_READY: running",
+    "hv-test: child-azurelinux-xapic: azurelinux-xapic runs in stage B",
+    "hv-test: child-azurelinux-xapic: azurelinux-xapic kept its APICs in xAPIC mode",
+    "hv-test: child-azurelinux-xapic: stopped azurelinux-xapic",
+    "hv-test: child-azurelinux-xapic: passed",
+]

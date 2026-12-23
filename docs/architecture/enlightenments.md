@@ -566,8 +566,9 @@ As for fast path 5 (#2457):
 10. **Performance,** recorded as [performance](../perf.md#results) records fast path 5's.
 
 The xAPIC page (#2066) is independent. hv serves the page's aligned 4-byte MOVs, and this fast path serves the MSRs.
-A stage B guest that stays in xAPIC mode and has these MSRs needs both, and no scenario runs one yet:
-`child-linux`'s child stays in xAPIC mode (#2688), but has no HV#1 interface, so it gets none of the MSRs.
+A stage B guest that stays in xAPIC mode and has these MSRs needs both. `child-azurelinux-xapic`'s child will be one
+once OpenVMM opts it in: it stays in xAPIC mode, and has the HV#1 interface (#2918). `child-linux`'s child stays in
+xAPIC mode too (#2688), but has no HV#1 interface, so it gets none of the MSRs.
 
 #### Design questions
 

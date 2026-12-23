@@ -442,8 +442,8 @@ and boot them as snapshots. Every Intel job runs the whole image list, as it doe
 jobs, often of two models, boots the images on both, for up to about 270 minutes each.
 `-f images='<scenarios>'` names the Intel jobs' image-based scenarios, and `-f images=none` with
 `-f svm-images=none` builds no images, for a quick run of the other lists (the AMD jobs' list, `svm-images`, holds
-`svm-root-azurelinux`, `svm-child-azurelinux`, `svm-child-linux`, `svm-child-linux-smp`, `svm-child-linux-hv1`,
-`svm-child-linux-smp-stagea`, `svm-child-linux-hv1-stagea`, `svm-child-azurelinux-stagea`,
+`svm-root-azurelinux`, `svm-child-azurelinux`, `svm-child-azurelinux-xapic`, `svm-child-linux`, `svm-child-linux-smp`,
+`svm-child-linux-hv1`, `svm-child-linux-smp-stagea`, `svm-child-linux-hv1-stagea`, `svm-child-azurelinux-stagea`,
 `svm-children-smt-on`, `svm-smt-split`, and `svm-child-events` by default);
 a name with `:release`, such as `child-azurelinux:release`, boots hv's
 release build. The lists that need no images run even when the images can't be built or downloaded; a job
@@ -483,9 +483,9 @@ timers, which the root's OpenVMM emulates in either stage, costs it several exit
 and leaves its CPUs little time for anything else. Times from before #2850 don't compare with later ones, though: the
 child's init read three MSRs 2,000 times each then, and reads them 100 times now. Those reads took 146 to 419 s of the
 338 to 562 s that its one-VP twin in stage B needed on three 6975P-C runners (lane run 50711824985). Since #2850, the
-child has been up in time there in all seven of its runs: after 83 to 329 s in stage B, in six, and after 337 s in
-stage A, in one (runs 51248048143, 51261001543, and 51304719876). It stays non-blocking while those exits are open
-(#2374).
+child has been up in time there in all ten of its runs: after 83 to 637 s in stage B, in nine, and after 337 s in stage
+A, in one (runs 51248048143, 51261001543, 51304719876, and 51334073774). The runs of 337 and 637 s also had an RCU
+stall. It stays non-blocking while those exits are open (#2374).
 `child-azurelinux` stays out
 of the list, and a dispatch can still name it: its UEFI firmware is still in DXE when OpenVMM's watchdog fires, after
 121 s, with or without a 50 ms floor on its synthetic timer's tick (runs 47619492533 and 47657544003). It still fails
@@ -533,7 +533,12 @@ scenarios have taken over those children and their checks. What the lane showed 
   while it powered off.
 
 `svm-child-linux`, `svm-child-linux-smp` and `svm-child-linux-hv1` are on the AMD jobs' image list, non-blocking, as
-scenarios new to the lane are.
+scenarios new to the lane are. So is `svm-child-azurelinux-xapic` (#2918), whose UEFI firmware uses the xAPIC page, as
+no other child's on the lane does. In its trial, lane run 51351790043, it passed with each of hv's builds on two EPYC
+9V74 runners. On an EPYC 7763, its firmware's stack overflowed with each of them, at 8 s, where
+`svm-child-azurelinux`'s didn't with the dev build. That's the overflow above, and it needn't be the page's doing: in
+those two boots, too, the firmware ran slowly from its start. So the scenario stays non-blocking for #2108 as well. Its
+VT-x twin stays out as `child-azurelinux` does.
 
 **Stage A keeps scenarios of its own,** whatever OpenVMM's default is (#2052): `child-linux-smp-stagea`,
 `child-linux-hv1-stagea` with the HV#1 interface, and `child-azurelinux-stagea`, each with an SVM twin. One of
