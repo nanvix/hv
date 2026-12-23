@@ -320,7 +320,8 @@ NPT is the interface's second nested-paging format, beside EPT, and reuses what 
 - **Children's memory types:** a child's leaves are write-back, and the child's PAT always combines with that type
   ([open points](svm-backend.md#open-points)).
 - **Width:** the physical-address width, which capability discovery requires to be at least 36 bits, as EPT's is, and of
-  which four levels translate at most 48. Unlike EPT's, it doesn't cap the frame table, which covers all that CPUID
+  which four levels translate at most 48, the most that the root's CPUID shows ([CPUID
+  policy](root-partition.md#cpuid-policy)). Unlike EPT's, it doesn't cap the frame table, which covers all that CPUID
   reports: hv refuses to start where that reaches past the NPT's, so with more than 48 bits (#2901).
 - **Memory encryption** must be off, with one key (SME) or with several (SME-MK). hv-hwspec's model of nested paging
   covers no other host (`svm::npt`), and with SME-MK, the width's top bits hold a key ID, so that each frame has an

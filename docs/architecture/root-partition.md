@@ -227,6 +227,9 @@ sequenceDiagram
     - SVM and SKINIT, as VMX and SMX, with SVM's leaf 8000_000AH;
     - MONITORX, INVLPGB and TLBSYNC, and RDPRU, which no control block of hv's lets a guest run;
     - memory encryption (leaves 8000_001FH, 8000_0023H, and 8000_0025H), which v0 doesn't give guests;
+    - physical-address bits past the 48 that the root's NPT maps (leaf 8000_0008H, EAX[7:0]), so that Linux puts
+      nothing there: SVM's nested walk may take such an address for the one that its low 48 bits name
+      ([nested paging](svm-events-and-paging.md#nested-paging));
     - the AMD features that work only through MSRs, or MSR bits, that the root's MSR policy denies: OSVW, IBS (with
       its leaf 8000_001BH), the watchdog timer, LWP (with its leaf 8000_001CH), NodeId, the data-fabric, LLC, and
       memory-controller counters (with the controllers' mask in leaf 8000_0022H), the breakpoint address masks,

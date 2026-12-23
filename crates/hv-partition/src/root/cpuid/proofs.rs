@@ -283,6 +283,22 @@ pub proof fn lemma_amd(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Confi
     lemma_keep(n.ebx, EXT22_EBX_VISIBLE);
 }
 
+/// The root sees no more physical-address bits than its identity tables map, where `c` caps them,
+/// and never more than the CPU has. The linear and the guest-physical widths beside them stay.
+pub proof fn lemma_address_sizes(subleaf: u32, native: Regs, cr4: u64, c: Config)
+    ensures
+        ({
+            let r = view(0x8000_0008, subleaf, native, cr4, c);
+            &&& c.cap_addresses ==> r.eax & 0xff <= ADDRESS_BITS
+            &&& r.eax & 0xff <= native.eax & 0xff
+            &&& r.eax >> 8 == native.eax >> 8
+        }),
+{
+    let eax = native.eax;
+    assert((eax & !0xffu32 | 48) & 0xff == 48 && (eax & !0xffu32 | 48) >> 8 == eax >> 8)
+        by (bit_vector);
+}
+
 /// The topology leaves keep the CPU's x2APIC ID, level, and APIC-ID shift, so the root decodes
 /// its physical APIC IDs as on bare metal: only the count of logical processors may change. AMD's
 /// extended topology leaf 8000_0026H also keeps the rest of its EBX, its core's type and power

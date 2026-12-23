@@ -37,6 +37,7 @@ fn shown((leaf, reg, bit): Feature) -> bool {
         hide_cet: true,
         hide_tsc_msrs: true,
         hide_rdseed: false,
+        cap_addresses: true,
         topology: [0; 6],
         ext_topology: [0; 4],
     };
