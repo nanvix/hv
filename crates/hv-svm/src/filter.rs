@@ -455,6 +455,9 @@ impl Filter {
         } else {
             0
         };
+        proof {
+            proofs::lemma_msr_bit_from(msr, write, range, base);
+        }
         assert(i == spec::msr_bit(msr, write));
         bit(self.msr[i / 64], (i % 64) as u64)
     }
