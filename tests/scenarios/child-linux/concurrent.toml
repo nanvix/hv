@@ -5,13 +5,14 @@
 # docs/hvctl.md), as children-smt-on's do: the minimal child (images/minimal, docs/linux-images.md),
 # from hv's ESP, on one VP. It checks that its CPU is online and prints its marker, and then runs a
 # shell on its console until `hvctl stop`. The driver writes each child's copy with the child's name
-# in place of @NAME@, which names the partition and goes on the child's command line, and with hv's
-# TSC rate in kHz in place of @TSC_KHZ@: the child's kernel prints its command line on its console,
-# which tells each child's console from the others'.
+# in place of @NAME@, which names the partition and goes on the child's command line, with its stage
+# in place of @STAGE@, `a` or `b`, and with hv's TSC rate in kHz in place of @TSC_KHZ@: the child's
+# kernel prints its command line on its console, which tells each child's console from the others'.
 name = "@NAME@"
 vmm = "openvmm"
 vcpus = 1
 memory_mib = 256
+args = ["--hypervisor", "hv:stage=@STAGE@"]
 
 [boot]
 mode = "direct"

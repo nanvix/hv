@@ -167,33 +167,16 @@ flowchart LR
   `child-linux-concurrent`, which runs three minimal children at once, need VT-x: they run under WHPX on an Intel
   development host, and all but `child-azurelinux` in the KVM lane's image list ([CI](../ci.md#the-kvm-lane)).
   So does `children-4x` (`child-tests`), whose four minimal children each power off on their own while all four run.
-  `child-linux-hv1`, the minimal child with OpenVMM's HV#1 interface (`hyperv-enlightenments`), runs under WHPX too,
-  and in the KVM lane when a dispatch names it.
-  Its stage B scenarios (`vlapic-hv`), `child-linux-hv1-stageb` on one VP and `child-linux-smp-hv1-stageb` on two, run
-  `child-linux-hv1`'s child with hv keeping its local APICs. They fail at once on an hv that doesn't report stage B,
-  which hv reports since S15f (#2638). On the KVM lane's image list, the second, non-blocking, stands for
-  `child-linux-hv1` too, whose child runs in stage B as well, OpenVMM's default (#2052). `svm-child-linux-hv1-stageb`
-  and `svm-child-linux-smp-hv1-stageb` run the two children with the root under SVM.
-  `child-azurelinux-stageb` runs the Azure Linux child in stage B, and `svm-child-azurelinux-stageb` runs it
-  with the root under SVM. The three under SVM run on the KVM lane's AMD jobs too, non-blocking, and
-  `child-azurelinux-stageb`, like `child-azurelinux`, only when a dispatch names it.
-  `child-linux-stageb` runs `child-linux`'s child in stage B without the HV#1 interface, so that Linux reaches its
-  APIC through the xAPIC page, which hv serves, and ticks on the APIC's own timer. `child-linux-smp-stageb` does the
-  same with `child-linux-smp`'s child, whose two CPUs also start and signal each other through the page.
-  `svm-child-linux-stageb` and `svm-child-linux-smp-stageb` run these two children with the root under SVM. The KVM
-  lane's AMD jobs run the SVM scenarios, non-blocking, and its Intel jobs the VT-x ones only when a dispatch names them
-  (S20h, #2688).
-  `child-linux-smp-stagea` and `child-linux-hv1-stagea` run `child-linux-smp`'s and `child-linux-hv1`'s children in
-  stage A, with OpenVMM keeping their local APICs, whatever its default is, so that stage A keeps scenarios of its own
-  (#2052). `svm-child-linux-smp-stagea` and `svm-child-linux-hv1-stagea` run them with the root under SVM. The KVM
-  lane's AMD jobs run these two, non-blocking. Its Intel jobs run `child-linux-smp-stagea`, non-blocking too, and
-  `child-linux-hv1-stagea` only when a dispatch names it.
-  `child-azurelinux-stagea` and `svm-child-azurelinux-stagea` keep the Azure Linux child in stage A in the same way,
-  and run where `child-azurelinux` and `svm-child-azurelinux` do. The stage B child of `child-azurelinux-stageb` and
-  its SVM twin has two VPs, so that a VP waits for its SIPI in x2APIC mode too.
-  `svm-child-linux` and `svm-child-linux-hv1` run `child-linux`'s and `child-linux-hv1`'s children with the root under
-  SVM instead, and `svm-child-azurelinux` the Azure Linux child, under WHPX on an AMD host, and the last also on the KVM
-  lane's AMD jobs, non-blocking. The root's command line starts the
+  `child-linux-hv1`, the minimal child with OpenVMM's HV#1 interface (`hyperv-enlightenments`), runs as they do.
+  Their children run in stage B (`vlapic-hv`), OpenVMM's default, where hv keeps their local APICs, and each run fails
+  at once on an hv that doesn't report stage B. Without the HV#1 interface, Linux reaches its APICs through the xAPIC
+  page, which hv serves, and ticks on their own timers. With it, as in `child-linux-hv1` and `child-azurelinux`, Linux
+  uses the x2APIC MSRs and the synthetic timers. Of `child-linux-concurrent`'s three children, one runs in stage A.
+  `child-linux-smp-stagea`, `child-linux-hv1-stagea` and `child-azurelinux-stagea` run those children in stage A, with
+  OpenVMM keeping their local APICs, so that stage A keeps scenarios of its own (#2052). On the KVM lane's Intel jobs, a
+  dispatch must name the last two, as it must `child-azurelinux`.
+  All of these but `child-linux-concurrent` and `children-4x` have a twin with the root under SVM, `svm-` before the
+  name, under WHPX on an AMD host and on the KVM lane's AMD jobs, non-blocking. The root's command line starts the
   scenario's script as a service, which checks for `/dev/hv` and OpenVMM, then creates and starts each child through
   `hvctl`, whose service for the partition runs OpenVMM
   ([partitions as services](root-software.md#partitions-as-services)). The script relays each child's console to the

@@ -4,9 +4,7 @@
 
 # The child scenarios' driver (tests/scenarios/child-linux.toml, child-linux-smp.toml,
 # child-linux-hv1.toml, child-linux-concurrent.toml, children-4x.toml, children-smt-on.toml,
-# child-azurelinux.toml, windows-server.toml, the stage B scenarios child-linux-stageb.toml,
-# child-linux-smp-stageb.toml, child-linux-hv1-stageb.toml, child-linux-smp-hv1-stageb.toml and
-# child-azurelinux-stageb.toml, and the stage A ones child-linux-smp-stagea.toml,
+# child-azurelinux.toml, windows-server.toml, and the stage A scenarios child-linux-smp-stagea.toml,
 # child-linux-hv1-stagea.toml and child-azurelinux-stagea.toml; docs/PLAN.md section 9.4,
 # `linux-child`, `child-tests`, `perf-hardening`, `windows-child`, and `vlapic-hv`).
 # The root's command line starts it from hv's ESP, which it mounts at /run/hv-esp, as a unit of its
@@ -21,9 +19,7 @@
 #
 # Usage: driver.sh <scenario>, where <scenario> is child-linux, child-linux-smp, child-linux-hv1,
 # child-linux-concurrent, children-4x, children-smt-on, child-azurelinux, windows-server,
-# child-linux-stageb, child-linux-smp-stageb, child-linux-hv1-stageb, child-linux-smp-hv1-stageb,
-# child-azurelinux-stageb, child-linux-smp-stagea, child-linux-hv1-stagea, or
-# child-azurelinux-stagea
+# child-linux-smp-stagea, child-linux-hv1-stagea, or child-azurelinux-stagea
 set -uo pipefail
 
 scenario=${1-}
@@ -53,27 +49,29 @@ fi
 # under a core-scheduling cookie of their own (docs/hvctl.md, "Core scheduling").
 # `stages` gives each child's stage, in the order of `children` (docs/hvctl.md): `a`, where OpenVMM
 # keeps the child's local APICs, as its manifest asks (`hv:stage=a`), or `b`, where hv does. A child
-# that `stages` leaves out runs in stage B, OpenVMM's default. With a child in stage B, the run fails
-# at once unless hv reports stage B, and any run passes only once OpenVMM says that each child runs in
-# its stage. Any run fails at once if a child's AP runs before its SIPI. Children that tick on their
-# local APICs' timer also sleep `hold` seconds on it before their checks (their manifests'
-# `hv_minimal.hold`), which the root's clock must confirm. Children whose `tsa` the driver checks run
-# a Linux that logs its mitigation of AMD's Transient Scheduler Attacks, which must agree with the
-# root's.
+# that `stages` leaves out runs in stage B, OpenVMM's default. A shared manifest gets each child's
+# stage in place of @STAGE@. With a child in stage B, the run fails at once unless hv reports stage
+# B, and any run passes only once OpenVMM says that each child runs in its stage. Any run fails at
+# once if a child's AP runs before its SIPI. Children that tick on their local APICs' timer also sleep
+# `hold` seconds on it before their checks (their manifests' `hv_minimal.hold`), which the root's
+# clock must confirm. Children whose `tsa` the driver checks run a Linux that logs its mitigation of
+# AMD's Transient Scheduler Attacks, which must agree with the root's.
 shared= fatal= at_once= cookies=
 stages=() hold= tsa=
 case $scenario in
 child-linux)
     children=(minimal) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1 timeout=300
+    hold=5
     ;;
 child-linux-smp)
     children=(minimal-smp) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1 timeout=300
+    hold=5
     ;;
 child-linux-hv1)
     children=(minimal-hv1) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1 timeout=300
     ;;
 child-linux-concurrent)
-    children=(minimal-1 minimal-2 minimal-3) shared=concurrent
+    children=(minimal-1 minimal-2 minimal-3) shared=concurrent stages=(a b b)
     up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off= timeout=300
     ;;
 children-4x)
@@ -87,26 +85,6 @@ children-smt-on)
 child-azurelinux)
     children=(azurelinux) up="HV_CHILD_READY: running" failed="HV_CHILD_READY: " powers_off=
     timeout=600 tsa=1
-    ;;
-child-linux-stageb)
-    children=(minimal-stageb) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1
-    timeout=300 stages=(b) hold=5
-    ;;
-child-linux-smp-stageb)
-    children=(minimal-smp-stageb) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1
-    timeout=300 stages=(b) hold=5
-    ;;
-child-linux-hv1-stageb)
-    children=(minimal-hv1-stageb) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1
-    timeout=300 stages=(b)
-    ;;
-child-linux-smp-hv1-stageb)
-    children=(minimal-smp-hv1-stageb) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1
-    timeout=300 stages=(b)
-    ;;
-child-azurelinux-stageb)
-    children=(azurelinux-stageb) up="HV_CHILD_READY: running" failed="HV_CHILD_READY: " powers_off=
-    timeout=600 stages=(b) tsa=1
     ;;
 child-linux-smp-stagea)
     children=(minimal-smp-stagea) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1
@@ -129,7 +107,7 @@ windows-server)
     powers_off= timeout=1800 stages=(a)
     ;;
 *)
-    fail "usage: driver.sh child-linux|child-linux-smp|child-linux-hv1|child-linux-concurrent|children-4x|children-smt-on|child-azurelinux|windows-server|child-linux-stageb|child-linux-smp-stageb|child-linux-hv1-stageb|child-linux-smp-hv1-stageb|child-azurelinux-stageb|child-linux-smp-stagea|child-linux-hv1-stagea|child-azurelinux-stagea"
+    fail "usage: driver.sh child-linux|child-linux-smp|child-linux-hv1|child-linux-concurrent|children-4x|children-smt-on|child-azurelinux|windows-server|child-linux-smp-stagea|child-linux-hv1-stagea|child-azurelinux-stagea"
     ;;
 esac
 for i in "${!children[@]}"; do
@@ -239,10 +217,11 @@ if [[ -n $at_once ]]; then
 fi
 
 mkdir -p /run/hv-test || fail "can't create /run/hv-test"
-for name in "${children[@]}"; do
+for i in "${!children[@]}"; do
+    name=${children[i]}
     manifest=/run/hv-test/$name.toml
-    sed -e "s/@NAME@/$name/g" -e "s/@TSC_KHZ@/$tsc_khz/g" "$esp/${shared:-$name}.toml" \
-        >"$manifest" || fail "can't write $manifest"
+    sed -e "s/@NAME@/$name/g" -e "s/@STAGE@/${stages[i]}/g" -e "s/@TSC_KHZ@/$tsc_khz/g" \
+        "$esp/${shared:-$name}.toml" >"$manifest" || fail "can't write $manifest"
     hvctl create "$manifest" || fail "hvctl create $name failed"
 done
 
@@ -461,7 +440,9 @@ for i in "${!children[@]}"; do
     # (docs/linux-images.md, `hv_minimal.hold`), and only its clockevent wakes it. The lines' times
     # are the root's, which don't depend on the child's own clock: one that runs fast shortens the
     # sleep, and a late timer stretches it. Each line reaches the journal after a delay of its own,
-    # though, so a sleep may look up to a second too short, and up to 5 s too long.
+    # though, so a sleep may look up to a second too short, and up to 5 s too long. Under KVM, that's
+    # `timeout_scale` times as much, since each line takes many slow exits: on the KVM lane, one sleep
+    # looked 3.1 s too long.
     if [[ -n $hold ]]; then
         from=$(seen_at "$name" "hv-minimal: hold: sleeping ") ||
             fail "can't tell when $name began to sleep: $(last "$name")"
@@ -469,7 +450,7 @@ for i in "${!children[@]}"; do
             fail "can't tell when $name woke: $(last "$name")"
         ((to - from >= (hold - 1) * 1000000)) ||
             fail "$name slept $hold s in only $(secs $((to - from))) s of the root's time"
-        ((to - from <= (hold + 5) * 1000000)) ||
+        ((to - from <= (hold + 5 * timeout_scale) * 1000000)) ||
             fail "$name slept $hold s in as long as $(secs $((to - from))) s of the root's time"
         say "$name slept $hold s in $(secs $((to - from))) s of the root's time"
     fi
