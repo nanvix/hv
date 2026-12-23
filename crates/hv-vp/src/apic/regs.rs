@@ -36,6 +36,7 @@ use vstd::rwlock::RwLock;
 use hv_abi_verus::register::register_name as name;
 #[cfg(verus_keep_ghost)]
 use hv_hwspec::lapic::cr8_from_tpr;
+use hv_vlapic::count::Counter;
 use hv_vlapic::vlapic::Vlapic;
 
 use super::history::LocalHistory;
@@ -258,8 +259,12 @@ impl Local {
             let (n, value) = entries[k];
             let ghost prior = *self;
             if n == name::APIC_BASE.0 {
-                let ghost (events, from) = (self.events@, self.vlapic@.0);
+                let ghost events = self.events@;
+                let from = self.vlapic.apic_base();
                 let _taken = self.vlapic.set_apic_base(value as u64, width);
+                if Vlapic::base_write_resets(from, value as u64) {
+                    self.count = Counter::power_up();
+                }
                 self.events = Ghost(
                     if resets(from, value as u64) {
                         reset_events(events)

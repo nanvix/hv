@@ -314,14 +314,17 @@ The refusals that real firmware may trip:
   FFFFh, which names no I/O port, and a `PM1_CNT_LEN` below 2, and names the register in the log (owner decision,
   2026-12-03, to revisit on the test machine if it trips).
 - **No x2APIC**, and an invalid BootInfo (hvloader and hv out of step).
-- **A memory map that reaches past the root's tables.** The root's EPT or NPT ends at 48 address bits at most, and lower
-  where Intel's TME-MK takes some of the processor's. hv's frame table ends there too, and hv refuses a map with any
-  range past it, a reserved one or MMIO included: `hv refuses to start: the memory map's regions are empty, unsorted,
-  overlapping, or beyond the physical addresses, or those don't reach 4 GiB`, after a line such as `frame table: the
-  root's page tables map 48 of the CPU's 52 address bits`. Processors with more bits leave firmware room for such a
-  range, as AMD's EPYC 9004 and 9005 series do, which have 52. hvloader refuses memory, or a framebuffer, past 128 TiB
-  (2^47) before hv starts: `hvloader: memory at 0x…..0x… ends above 128 TiB`, for example. Record the ranges and what
-  they hold. hv will do without those that hold no memory (#2963).
+- **Memory past the root's tables.** The root's EPT or NPT ends at 48 address bits at most, and lower where Intel's
+  TME-MK takes some of the processor's. hv's frame table ends there too. If the memory map lists memory past that end,
+  hv refuses to start: `frame table: memory at 0x…..0x… (Firmware(Persistent)) reaches past its end`, for example, then
+  `hv refuses to start: the memory map's regions are empty, …`. hvloader refuses memory, or a framebuffer, past 128 TiB
+  (2^47) before that: `hvloader: memory at 0x…..0x… ends above 128 TiB`, for example. hv leaves out what holds no memory
+  there, such as MMIO, which the root then can't reach, and logs it: `frame table: left out 0x…..0x… (Firmware(Mmio)),
+  which reaches past its end`. Processors with more than 48 bits leave firmware room for all of these, as AMD's EPYC
+  9004 and 9005 series do, which have 52.
+- **Many address bits without 1-GByte pages.** The root's EPT or NPT maps all that the frame table covers. In 2-MByte
+  pages, that takes 4 MiB of tables per TiB, or 1 GiB with 48 address bits, more than hv's boot pool has: `hv refuses to
+  start: the root's NPT: OutOfMemory`. No real processor that we know is like that, but a virtual one can be.
 - **AMD's memory encryption (SME or SME-MK).** hv runs no root with it on ([nested
   paging](architecture/svm-events-and-paging.md#nested-paging)), so turn it off in the firmware. The symptom is `root
   NPT: none, SVM lacks MemoryEncryptionOff`, then `no root to run`.
@@ -347,7 +350,7 @@ A refusal is a finding: record it in the table below without the machine's IDs, 
 | hv starts | hv's banner and the BootInfo summary on the GOP console | |
 | VT-d | DMAR parsed, RMRRs reserved, every unit meeting hv's [VT-d requirements](architecture/boot.md#vt-d-first) (hv refuses to start otherwise), VT-d on every DRHD, or firmware's VT-d taken over (if hv refuses because firmware's invalidation queue stays on, see [what hv refuses](#what-hv-refuses-on-bare-metal): revisit option (b) with the owner) | |
 | SMP and VMX | One hardware thread per core online in hv, and every sibling started once, then parked; VMX on each online thread; the `IA32_FEATURE_CONTROL` and TXT checks pass | |
-| `vmx-smoke`'s guests | hv's `test-vmx` variant, booted before any other: on every CPU, hv logs that the guest enters with IA32_DEBUGCTL `0x4803`, bits 11 and 14 among them, and that its exit leaves hv 0. The guest reads `0x4803` back on an 11th-generation Core, and `0x4802` from the 12th on, where the LBRs are architectural, so bit 0 always reads 0 (SDM, Vol. 3B, 21.4.2), and hv stops if it reads anything else. No nested run has set bits 11 and 14, and the root's Linux sets bit 14 on each CPU as it starts, so hv would stop there if a VM entry refused it (#2927) | |
+| `vmx-smoke`'s guests | hv's `test-vmx` variant, booted before any other: on every CPU, hv logs that the guest enters with IA32_DEBUGCTL `0x4803`, bits 11 and 14 among them, and that its exit leaves hv 0. The guest reads `0x4803` back on an 11th-generation Core, and `0x4802` from the 12th on, where the LBRs are architectural, so bit 0 always reads 0 (SDM, Vol. 3B, 21.4.2), and hv stops if it reads anything else. No nested run has set bits 11 and 14, and the root's Linux sets bit 14 on each CPU as it starts, so hv would stop there if a VM entry refused it (#2927). If a healthy machine stops with "reads 0x4802, not 0x4803", look at LBR_FMT first, bits 5:0 of `IA32_PERF_CAPABILITIES`, before suspecting the VM entry: hv expects 0x4802 where it's 3FH, and that it is from the 12th generation on rests on the SDM alone (Vol. 3B, 21.4.3) | |
 | The root boots | Azure Linux reaches `multi-user.target` with every root vCPU online | |
 | The root's freeze of its counters in SMM | In the root, after `modprobe msr`, MSR 1D9H reads 4000H on every CPU *N*: `dd if=/dev/cpu/N/msr bs=8 count=1 iflag=skip_bytes skip=$((0x1d9)) \| od -An -tx8`, or `rdmsr -a 0x1d9` with msr-tools, which the root image doesn't have. That shows that Linux's bit holds, not that the counters stop (#2927) | |
 | Root devices | Display (or the efifb/simpledrm fallback), USB, and network (or USB Ethernet) | |

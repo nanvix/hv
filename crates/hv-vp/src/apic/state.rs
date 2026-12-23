@@ -35,6 +35,7 @@ use vstd::rwlock::RwLock;
 
 #[cfg(verus_only)]
 use hv_hwspec::msr::apic_mode;
+use hv_vlapic::count::Counter;
 use hv_vlapic::registers::state::STATE_DWORDS;
 
 use super::history::LocalHistory;
@@ -86,6 +87,9 @@ impl Local {
         let ghost from = self.vlapic@;
         if self.vlapic.set_state(s).is_none() {
             return false;
+        }
+        if self.vlapic.on_bus() {
+            self.count = Counter::power_up();
         }
         let nmi = s[21] & 4 != 0;
         proof {

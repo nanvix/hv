@@ -27,8 +27,11 @@ use vstd::prelude::*;
 use vstd::rwlock::RwLock;
 
 #[cfg(verus_only)]
+use hv_hwspec::lapic::timer::Count;
+#[cfg(verus_only)]
 use hv_spec::exit::{apic_allows, apic_events};
 use hv_spec::prim::VpRef;
+use hv_vlapic::count::Counter;
 use hv_vlapic::registers::Effect;
 use hv_vlapic::vlapic::Vlapic;
 
@@ -41,7 +44,7 @@ use super::{LocalCell, LocalPred};
 use crate::switch::spec::apic_msr as spec_apic_msr;
 
 #[cfg(verus_keep_ghost)]
-use spec::{access_view, applies, result_of, spec_page_index, unclaimed};
+use spec::{access_view, applies, result_of, side_result, spec_page_index, unclaimed};
 
 verus! {
 
@@ -113,9 +116,9 @@ pub enum Outcome {
 }
 
 /// Serves read `access`, a RDMSR, a MOV from CR8 or a load from the xAPIC page, from `vlapic`,
-/// which a read leaves as it is, whatever the VP's physical-address width and whatever a write's
-/// value would be. A load outside xAPIC mode, or off the page that IA32_APIC_BASE gives, is
-/// `Outcome::Unclaimed` (`spec::unclaimed`).
+/// which a read leaves as it is, whatever the timer's count, the VP's physical-address width, and
+/// a write's value would be. A load outside xAPIC mode, or off the page that IA32_APIC_BASE gives,
+/// is `Outcome::Unclaimed` (`spec::unclaimed`).
 pub fn read(vlapic: &Vlapic, access: Access) -> (o: Outcome)
     requires
         access is Read || access is Cr8Read || access is PageRead,
@@ -123,15 +126,16 @@ pub fn read(vlapic: &Vlapic, access: Access) -> (o: Outcome)
     ensures
         o is Read || o is Fault || o is Unclaimed,
         o is Unclaimed <==> unclaimed(access, vlapic@.0),
-        !(o is Unclaimed) ==> forall|width: nat, operand: u64| #[trigger]
+        !(o is Unclaimed) ==> forall|count: Count, width: nat, operand: u64| #[trigger]
             apic_allows(
                 vlapic@.1,
                 vlapic@.0,
                 vlapic@.2,
+                count,
                 width,
                 access_view(access),
                 operand,
-                result_of(o, vlapic@.0, vlapic@.1, vlapic@.2),
+                result_of(o, vlapic@.0, vlapic@.1, vlapic@.2, count),
             ),
 {
     if let Access::PageRead(gpa) = access {
@@ -158,33 +162,46 @@ pub fn read(vlapic: &Vlapic, access: Access) -> (o: Outcome)
     }
 }
 
-/// Serves `access` from `vlapic`, where `operand` is a write's value (EDX:EAX, the register of a
-/// MOV to CR8, or a store's register or immediate) and `maxphyaddr` the VP's physical-address
-/// width, as hv-spec's `exit::apic_allows` allows it. A read, a fault and an access to the xAPIC
-/// page that the vLAPIC doesn't claim (`Outcome::Unclaimed`, `spec::unclaimed`) leave the
-/// vLAPIC as it was.
-pub fn serve(vlapic: &mut Vlapic, access: Access, operand: u64, maxphyaddr: u64) -> (o: Outcome)
+/// Serves `access` from `vlapic` and the timer's count `count`, where `operand` is a write's value
+/// (EDX:EAX, the register of a MOV to CR8, or a store's register or immediate) and `maxphyaddr` the
+/// VP's physical-address width, as hv-spec's `exit::apic_allows` allows it. A read, a fault and an
+/// access to the xAPIC page that the vLAPIC doesn't claim (`Outcome::Unclaimed`, `spec::unclaimed`)
+/// leave both as they were. Only a write of IA32_APIC_BASE reaches the count, which it stops where
+/// it takes the APIC to or from the disabled state.
+pub fn serve(
+    vlapic: &mut Vlapic,
+    count: &mut Counter,
+    access: Access,
+    operand: u64,
+    maxphyaddr: u64,
+) -> (o: Outcome)
     requires
         maxphyaddr < 64,
         access matches Access::Read(msr) ==> spec_apic_msr(msr),
         access matches Access::Write(msr) ==> spec_apic_msr(msr),
     ensures
         !(o is Gone),
-        o is Fault || o is Read || o is Unclaimed ==> final(vlapic)@ == old(vlapic)@,
+        o is Fault || o is Read || o is Unclaimed ==> final(vlapic)@ == old(vlapic)@
+            && *final(count) == *old(count),
         o is Unclaimed <==> unclaimed(access, old(vlapic)@.0),
         !(o is Unclaimed) ==> apic_allows(
             old(vlapic)@.1,
             old(vlapic)@.0,
             old(vlapic)@.2,
+            old(count)@,
             maxphyaddr as nat,
             access_view(access),
             operand,
-            result_of(o, final(vlapic)@.0, final(vlapic)@.1, final(vlapic)@.2),
+            result_of(o, final(vlapic)@.0, final(vlapic)@.1, final(vlapic)@.2, final(count)@),
         ),
 {
     match access {
         Access::Write(msr) => if msr == IA32_APIC_BASE {
+            let from = vlapic.apic_base();
             if vlapic.set_apic_base(operand, maxphyaddr) {
+                if Vlapic::base_write_resets(from, operand) {
+                    *count = Counter::power_up();
+                }
                 Outcome::Written(Effect::None)
             } else {
                 Outcome::Fault
@@ -324,9 +341,9 @@ pub fn apply(
         l.vlapic.lemma_wf();
         l.vlapic.lemma_ids();
     }
-    let o = serve(&mut l.vlapic, access, operand, width);
+    let o = serve(&mut l.vlapic, &mut l.count, access, operand, width);
     if let Outcome::Written(_) = o {
-        let ghost result = result_of(o, l.vlapic@.0, l.vlapic@.1, l.vlapic@.2);
+        let ghost result = side_result(o, view_of(Some(l))->Some_0);
         l.events = Ghost(apic_events(l.events@, result, vp));
         proof {
             super::proofs::lemma_apic_events_sourced(before.events, result, vp);

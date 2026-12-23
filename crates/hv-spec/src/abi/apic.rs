@@ -11,7 +11,8 @@
 //! - the ID is `InitialApicId`, whose low byte is the xAPIC ID, since the vLAPIC ignores writes
 //!   to the xAPIC ID;
 //! - the IRR, which is the VP's pending events of vectors 16 to 255 (`irr`);
-//! - the PPR, which the TPR and the ISR give.
+//! - the PPR, which the TPR and the ISR give;
+//! - the timer's current count, which the end of its count and the timer's clock give (`count`).
 //!
 //! The registers are hv-vlapic's (`Registers`' view): the stored LDR is 0 in x2APIC mode, whose
 //! reads derive the LDR from the ID, and the CMCI entry, which the vLAPIC doesn't have, is masked.
@@ -24,11 +25,12 @@ use hv_abi_verus::register::register_name as name;
 use hv_hwspec::lapic::Lapic;
 use hv_hwspec::lapic::access::{Apic, LVT_MASK};
 use hv_hwspec::lapic::mode::init;
-use hv_hwspec::lapic::timer::timer_mode;
+use hv_hwspec::lapic::timer::{Count, count_power_up, timer_mode};
 use hv_hwspec::msr::{ApicMode, apic_mode};
 
 use super::latched;
 use super::reg;
+use crate::exit::time::scaled;
 use crate::prim::*;
 use crate::state::{Activity, Event, IrqSource, Partition, Vp};
 
@@ -68,6 +70,21 @@ pub spec const APIC_ICR: RegId = 0x0008_4830;
 /// LINT0, LINT1, and error entries follow, in that order.
 pub spec const APIC_LVT_TIMER: RegId = 0x0008_4832;
 
+/// The timer's initial count (HvX64RegisterApicInitCount).
+pub spec const APIC_INIT_COUNT: RegId = 0x0008_4838;
+
+/// The timer's divide configuration register (HvX64RegisterApicDivide).
+pub spec const APIC_DIVIDE: RegId = 0x0008_483e;
+
+/// The value of the timer's clock at which the timer's running count ends, plus 1, or 0 while it's
+/// stopped (model-only): the current count, which the TLFS names, follows from it.
+pub spec const APIC_COUNT_END: RegId = 0x1_0000_0006;
+
+/// The rate of the clock that the timer counts on in its one-shot and periodic modes (model-only):
+/// its ticks per tick of the host's TSC, as a 64.64 fixed-point number (`exit::time::scaled`). It's
+/// 0 for a timer without that clock, as every VP's is so far (#2803).
+pub spec const APIC_CLOCK_RATE: RegId = 0x1_0000_0007;
+
 /// The DFR's model field, bits 31:28, in xAPIC mode, which the TLFS names no register for
 /// (model-only).
 pub spec const APIC_DFR: RegId = 0x1_0000_0001;
@@ -92,6 +109,53 @@ pub open spec fn value_or(regs: Regs, id: RegId, default: int) -> int {
 /// IA32_APIC_BASE.
 pub open spec fn base(regs: Regs) -> u64 {
     value_or(regs, reg(name::APIC_BASE), 0) as u64
+}
+
+/// The count of the timer's one-shot and periodic modes. One whose names `regs` doesn't hold is
+/// stopped, as after power-up (hv-hwspec's `lapic::timer::count_power_up`).
+pub open spec fn count(regs: Regs) -> Count {
+    let end = value_or(regs, APIC_COUNT_END, 0);
+    Count {
+        initial: value_or(regs, APIC_INIT_COUNT, 0) as u32,
+        dcr: value_or(regs, APIC_DIVIDE, 0) as u32,
+        end: if end == 0 {
+            None
+        } else {
+            Some((end - 1) as nat)
+        },
+    }
+}
+
+/// Registers `regs` with the timer's count `c` (`count`).
+pub open spec fn with_count(regs: Regs, c: Count) -> Regs {
+    regs.insert(APIC_INIT_COUNT, c.initial as int).insert(APIC_DIVIDE, c.dcr as int).insert(
+        APIC_COUNT_END,
+        match c.end {
+            None => 0,
+            Some(end) => end as int + 1,
+        },
+    )
+}
+
+/// The rate of the timer's clock (`APIC_CLOCK_RATE`).
+pub open spec fn clock_rate(regs: Regs) -> nat {
+    value_or(regs, APIC_CLOCK_RATE, 0) as nat
+}
+
+/// The value of the timer's clock when the host's TSC reads `tsc`, or `None` for a timer without
+/// that clock (`clock_rate`). It follows the host's TSC, not the guest's, so a new TSC offset
+/// doesn't move the end of a count.
+pub open spec fn timer_clock(regs: Regs, tsc: nat) -> Option<nat> {
+    if clock_rate(regs) == 0 {
+        None
+    } else {
+        Some(scaled(tsc, clock_rate(regs)))
+    }
+}
+
+/// The name `id` is one of those that hold the timer's count (`with_count`).
+pub open spec fn count_name(id: RegId) -> bool {
+    id == APIC_INIT_COUNT || id == APIC_DIVIDE || id == APIC_COUNT_END
 }
 
 /// The mode that IA32_APIC_BASE selects.
@@ -157,11 +221,12 @@ pub open spec fn vlapic_events(events: Set<Event>) -> Set<Event> {
 }
 
 /// The names that a stage B VP's vLAPIC owns in its registers: the APIC's (`apic_names`),
-/// IA32_APIC_BASE, the initial APIC ID, and IA32_TSC_DEADLINE.
+/// IA32_APIC_BASE, the initial APIC ID, IA32_TSC_DEADLINE, and the timer's count (`with_count`)
+/// and clock (`APIC_CLOCK_RATE`).
 pub open spec fn vlapic_names() -> Set<RegId> {
     apic_names().insert(reg(name::APIC_BASE)).insert(reg(name::INITIAL_APIC_ID)).insert(
         reg(name::TSC_DEADLINE),
-    )
+    ).insert(APIC_INIT_COUNT).insert(APIC_DIVIDE).insert(APIC_COUNT_END).insert(APIC_CLOCK_RATE)
 }
 
 /// Registers `regs` with the vLAPIC's names as `before` holds them, present or absent: what a
@@ -172,11 +237,15 @@ pub open spec fn with_vlapic_regs(regs: Regs, before: Regs) -> Regs {
 
 /// The vLAPIC registers that INIT gives VP `vp`: every register at its power-up value but the
 /// IDs (hv-hwspec's `lapic::mode::init`), without the pending NMI or the IRR's words, which the
-/// VP's events hold, and IA32_TSC_DEADLINE 0 if INIT changes the timer's mode, which disarms the
-/// timer, as `base_effect` has it. IA32_APIC_BASE, and so the mode, stays.
+/// VP's events hold, the timer's count stopped (hv-hwspec's `lapic::timer::count_power_up`), and
+/// IA32_TSC_DEADLINE 0 if INIT changes the timer's mode, which disarms the timer, as `base_effect`
+/// has it. IA32_APIC_BASE, and so the mode, stays.
 pub open spec fn init_regs(vp: Vp) -> Regs {
     let a = apic_of(vp);
-    let regs = regs_of(init(a), false).remove_keys(Set::<nat>::range(APIC_IRR0, APIC_IRR0 + 8));
+    let regs = with_count(
+        regs_of(init(a), false).remove_keys(Set::<nat>::range(APIC_IRR0, APIC_IRR0 + 8)),
+        count_power_up(),
+    );
     if timer_mode(a) != timer_mode(init(a)) {
         regs.insert(reg(name::TSC_DEADLINE), 0)
     } else {
@@ -329,9 +398,10 @@ pub open spec fn to_x2apic(a: Apic) -> Apic {
 /// `vp`'s APIC, as the registers that it writes (docs/abi.md, "Stage B"): nothing within a mode;
 /// from xAPIC to x2APIC mode, `to_x2apic`, which changes the LDR and the ICR; and to or from the
 /// disabled state, INIT's registers (hv-hwspec's `lapic::mode::init`, which keeps both IDs), with
-/// the IRR's events dropped but the pending NMI, which the processor keeps. INIT's LVT timer entry
-/// may change the timer's mode, which disarms the timer: IA32_TSC_DEADLINE becomes 0, as
-/// hv-hwspec's `lapic::timer::deadline_after` says.
+/// the IRR's events dropped but the pending NMI, which the processor keeps, and the timer's count
+/// stopped (`lapic::timer::count_power_up`). INIT's LVT timer entry may change the timer's mode,
+/// which disarms the timer: IA32_TSC_DEADLINE becomes 0, as hv-hwspec's
+/// `lapic::timer::deadline_after` says.
 pub open spec fn base_effect(vp: Vp, value: u64) -> Regs {
     let (from, to) = (mode(vp.regs), apic_mode(value));
     let a = apic_of(vp);
@@ -340,10 +410,13 @@ pub open spec fn base_effect(vp: Vp, value: u64) -> Regs {
     } else if from is XApic && to is X2Apic {
         let b = to_x2apic(a);
         map![APIC_LDR => b.ldr as int, APIC_ICR => b.icr as int]
-    } else if timer_mode(a) != timer_mode(init(a)) {
-        regs_of(init(a), nmi_pending(vp.events)).insert(reg(name::TSC_DEADLINE), 0)
     } else {
-        regs_of(init(a), nmi_pending(vp.events))
+        let regs = with_count(regs_of(init(a), nmi_pending(vp.events)), count_power_up());
+        if timer_mode(a) != timer_mode(init(a)) {
+            regs.insert(reg(name::TSC_DEADLINE), 0)
+        } else {
+            regs
+        }
     }
 }
 
@@ -386,13 +459,30 @@ pub open spec fn base_change(a: Apic, from: u64, to: u64) -> Apic {
     }
 }
 
-/// Registers `regs` once a write leaves the APIC as `a` (`regs_of`), with IA32_APIC_BASE `base` and
-/// IA32_TSC_DEADLINE `deadline`. The IRR's words stay out of them, since the VP's events hold the
-/// IRR (`irr`), as `init_regs` has it.
-pub open spec fn written_regs(regs: Regs, a: Apic, base: u64, deadline: u64) -> Regs {
-    regs.union_prefer_right(
-        regs_of(a, false).remove_keys(Set::<nat>::range(APIC_IRR0, APIC_IRR0 + 8)),
-    ).insert(reg(name::APIC_BASE), base as int).insert(reg(name::TSC_DEADLINE), deadline as int)
+/// The timer's count that a WRMSR of IA32_APIC_BASE from `from` to `to`, which doesn't fault,
+/// leaves of count `c`, as `base_effect` writes it: a stopped one to or from the disabled state,
+/// and `c` otherwise (hv-hwspec's `lapic::timer::count_transition_allows`).
+pub open spec fn count_change(c: Count, from: u64, to: u64) -> Count {
+    if apic_mode(from) == apic_mode(to) || apic_mode(from) is XApic && apic_mode(to) is X2Apic {
+        c
+    } else {
+        count_power_up()
+    }
+}
+
+/// Registers `regs` once a write leaves the APIC as `a` (`regs_of`), with IA32_APIC_BASE `base`,
+/// IA32_TSC_DEADLINE `deadline`, and the timer's count `c` (`with_count`). The IRR's words stay out
+/// of them, since the VP's events hold the IRR (`irr`), as `init_regs` has it.
+pub open spec fn written_regs(regs: Regs, a: Apic, base: u64, deadline: u64, c: Count) -> Regs {
+    with_count(
+        regs.union_prefer_right(
+            regs_of(a, false).remove_keys(Set::<nat>::range(APIC_IRR0, APIC_IRR0 + 8)),
+        ).insert(reg(name::APIC_BASE), base as int).insert(
+            reg(name::TSC_DEADLINE),
+            deadline as int,
+        ),
+        c,
+    )
 }
 
 /// Marks a stage B set call whose checks failed (model-only): the call's validity rejects every
@@ -403,7 +493,7 @@ pub spec const INVALID: RegId = 0x1_0000_0004;
 /// The names whose values stage B's decoding checks itself, against the state that the call's
 /// earlier entries left, rather than one by one (`decode::vp::folded`, `state::state_valid`):
 /// IA32_APIC_BASE, `InitialApicId`, IA32_TSC_DEADLINE, the internal activity state, the latched
-/// INIT and SIPI, the APIC's stored registers, and the IRR's words.
+/// INIT and SIPI, the APIC's stored registers, the timer's count, and the IRR's words.
 pub open spec fn folded_name(id: RegId) -> bool {
     ||| id == reg(name::APIC_BASE)
     ||| id == reg(name::INITIAL_APIC_ID)
@@ -411,6 +501,7 @@ pub open spec fn folded_name(id: RegId) -> bool {
     ||| id == reg(name::INTERNAL_ACTIVITY_STATE)
     ||| id == reg(name::LATCHED_INIT_SIPI)
     ||| stored(id)
+    ||| count_name(id)
     ||| irr_word(id)
 }
 
@@ -476,8 +567,9 @@ pub open spec fn derived(vp: Vp) -> Regs {
 }
 
 /// A new stage B VP's registers, VP `index`'s: IA32_APIC_BASE at FEE0_0000h, in xAPIC mode, with
-/// the BSP flag for VP 0, and `InitialApicId` the index (docs/abi.md, "Stage B"). Every other
-/// APIC register has its power-up value (`proofs::lemma_power_up`).
+/// the BSP flag for VP 0, `InitialApicId` the index (docs/abi.md, "Stage B"), and a timer without a
+/// clock (`APIC_CLOCK_RATE`). Every other APIC register has its power-up value
+/// (`proofs::lemma_power_up`).
 pub open spec fn defaults(index: nat) -> Regs {
     map![
         reg(name::APIC_BASE) => if index == 0 {
@@ -485,7 +577,8 @@ pub open spec fn defaults(index: nat) -> Regs {
         } else {
             0xfee0_0800
         },
-        reg(name::INITIAL_APIC_ID) => index as int
+        reg(name::INITIAL_APIC_ID) => index as int,
+        APIC_CLOCK_RATE => 0
     ]
 }
 

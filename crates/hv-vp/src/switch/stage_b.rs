@@ -32,7 +32,7 @@ use hv_hwspec::lapic::mode::apic_wf;
 use hv_spec::abi::apic::proofs::lemma_word;
 use hv_spec::abi::apic::{
     APIC_ISR0, APIC_LVT_TIMER, APIC_TMR0, apic_names, apic_of, irr, lapic_of, nmi_pending,
-    vlapic_events, vlapic_names, written_regs,
+    vlapic_events, vlapic_names,
 };
 use hv_spec::abi::{reg, reg_value};
 use hv_spec::exit as model;
@@ -46,6 +46,7 @@ use super::inject::lemma_blocking_agrees;
 use super::view::lemma_held;
 use crate::apic::history::LocalView;
 use crate::apic::plan::spec::{accepts_pic, interrupt, tied_view};
+use crate::apic::regs::spec::side_regs;
 use crate::record::Record;
 
 verus! {
@@ -143,10 +144,7 @@ proof fn lemma_events_b(apic: LocalView, pic: Option<u8>, events: Set<Event>)
 proof fn lemma_ints_b(vp: Vp, regs: Regs, apic: LocalView)
     requires
         apic_wf(apic.apic),
-        vp.regs == written_regs(regs, apic.apic, apic.base, apic.deadline).insert(
-            reg(name::INITIAL_APIC_ID),
-            apic.apic.x2apic_id as int,
-        ),
+        vp.regs == side_regs(regs, apic),
     ensures
         lapic_of(vp) == (Lapic { irr: irr(vp.events), ..apic.apic.ints }),
 {
@@ -173,10 +171,7 @@ proof fn lemma_ints_b(vp: Vp, regs: Regs, apic: LocalView)
 /// and LINT0 entry.
 proof fn lemma_lint0_b(vp: Vp, regs: Regs, apic: LocalView)
     requires
-        vp.regs == written_regs(regs, apic.apic, apic.base, apic.deadline).insert(
-            reg(name::INITIAL_APIC_ID),
-            apic.apic.x2apic_id as int,
-        ),
+        vp.regs == side_regs(regs, apic),
     ensures
         model::accepts_pic(vp) == accepts_pic(apic),
 {

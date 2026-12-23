@@ -22,7 +22,7 @@ use vstd::arithmetic::power2::{lemma2_to64, pow2};
 use vstd::prelude::*;
 
 use hv_abi_verus::register::register_name as name;
-use hv_spec::abi::apic::{apic_names, vlapic_names, written_regs};
+use hv_spec::abi::apic::{apic_names, vlapic_names};
 use hv_spec::abi::reg;
 use hv_spec::exit::ExitInfo as Report;
 use hv_spec::exit::{dword, msr_read, msr_refused, msr_written};
@@ -33,6 +33,7 @@ use hv_virt::guest::Reg;
 use hv_virt::reflect::RFLAGS_RF;
 
 use crate::apic::history::LocalView;
+use crate::apic::regs::spec::side_regs;
 use crate::child::spec::msr_answered;
 use crate::record::Record;
 use crate::switch::exited::cut_held;
@@ -91,28 +92,14 @@ pub proof fn lemma_edx_eax_held<B: ControlBlock>(before: Record<B>, mid: Record<
 /// `Record::view_b`'s writes of APIC side `l` over registers `regs`.
 pub proof fn lemma_edx_eax_written(regs: Regs, l: LocalView, v: u64)
     ensures
-        ({
-            let id = reg(name::INITIAL_APIC_ID);
-            let x = l.apic.x2apic_id as int;
-            written_regs(edx_eax_written(regs, v), l.apic, l.base, l.deadline).insert(id, x)
-                == edx_eax_written(written_regs(regs, l.apic, l.base, l.deadline).insert(id, x), v)
-        }),
+        side_regs(edx_eax_written(regs, v), l) == edx_eax_written(side_regs(regs, l), v),
 {
     broadcast use vstd::set_lib::range_set_properties;
 
     let (rax, rdx) = (reg(name::RAX), reg(name::RDX));
     assert(!vlapic_names().contains(rax) && !apic_names().contains(rax));
     assert(!vlapic_names().contains(rdx) && !apic_names().contains(rdx));
-    assert(written_regs(edx_eax_written(regs, v), l.apic, l.base, l.deadline).insert(
-        reg(name::INITIAL_APIC_ID),
-        l.apic.x2apic_id as int,
-    ) =~= edx_eax_written(
-        written_regs(regs, l.apic, l.base, l.deadline).insert(
-            reg(name::INITIAL_APIC_ID),
-            l.apic.x2apic_id as int,
-        ),
-        v,
-    ));
+    assert(side_regs(edx_eax_written(regs, v), l) =~= edx_eax_written(side_regs(regs, l), v));
 }
 
 /// hv's answer to an RDMSR, `len` bytes long, from record `before` to `after`, with `v` in EDX:EAX

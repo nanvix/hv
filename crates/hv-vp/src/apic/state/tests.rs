@@ -89,6 +89,20 @@ fn a_state_that_the_vlapic_takes_drops_the_latches() {
 }
 
 #[test]
+fn a_state_that_the_vlapic_takes_stops_the_count() {
+    let mut l = Local::power_up(0);
+    let s = l.state();
+    l.start_count();
+    // The state holds the counts and the divide configuration as 0, and nothing else.
+    let mut refused = s;
+    refused[40] = 10;
+    assert!(!l.set_state(&refused));
+    assert_eq!(l.counts(), [10, 10]);
+    assert!(l.set_state(&s));
+    assert_eq!(l.counts(), [0, 0]);
+}
+
+#[test]
 fn a_disabled_vlapic_takes_only_the_state_that_it_reports() {
     let mut l = latched(0);
     assert!(l.vlapic.set_apic_base(0xfee0_0100, 39));

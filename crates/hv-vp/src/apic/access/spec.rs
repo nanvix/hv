@@ -9,6 +9,7 @@ use vstd::prelude::*;
 use hv_hwspec::insn::mov::{Gpr, Mov};
 use hv_hwspec::lapic::access::Apic;
 use hv_hwspec::lapic::mode::page_interface;
+use hv_hwspec::lapic::timer::Count;
 use hv_hwspec::msr::apic_mode;
 use hv_spec::exit::{ApicAccess, ApicResult, apic_allows, apic_events};
 use hv_spec::prim::VpRef;
@@ -78,14 +79,31 @@ pub open spec fn access_view(access: Access) -> ApicAccess {
 }
 
 /// hv-spec's result for outcome `o`, where the vLAPIC is left with IA32_APIC_BASE `base`, the
-/// registers `apic`, and IA32_TSC_DEADLINE `deadline`: a write's result is the vLAPIC that it
-/// leaves.
-pub open spec fn result_of(o: Outcome, base: u64, apic: Apic, deadline: u64) -> ApicResult {
+/// registers `apic`, IA32_TSC_DEADLINE `deadline`, and the timer's count `count`: a write's result
+/// is the vLAPIC that it leaves.
+pub open spec fn result_of(
+    o: Outcome,
+    base: u64,
+    apic: Apic,
+    deadline: u64,
+    count: Count,
+) -> ApicResult {
     match o {
         Outcome::Read(value) => ApicResult::Read { value },
-        Outcome::Written(effect) => ApicResult::Written { apic, base, deadline, effect: effect@ },
+        Outcome::Written(effect) => ApicResult::Written {
+            apic,
+            base,
+            deadline,
+            count,
+            effect: effect@,
+        },
         _ => ApicResult::Fault,
     }
+}
+
+/// hv-spec's result for outcome `o` of an access that left APIC side `l` (`result_of`).
+pub open spec fn side_result(o: Outcome, l: LocalView) -> ApicResult {
+    result_of(o, l.base, l.apic, l.deadline, l.count)
 }
 
 /// Access `access` of stage B VP `vp`, with `operand`, on a VP whose physical-address width is
@@ -109,7 +127,7 @@ pub open spec fn applies(
     width: u64,
     o: Outcome,
 ) -> bool {
-    let result = result_of(o, after.base, after.apic, after.deadline);
+    let result = side_result(o, after);
     &&& tied_view(found)
     &&& vlapic_regs_wf(found)
     &&& tied_view(after)
@@ -119,6 +137,7 @@ pub open spec fn applies(
         found.apic,
         found.base,
         found.deadline,
+        found.count,
         width as nat,
         access_view(access),
         operand,
@@ -128,6 +147,7 @@ pub open spec fn applies(
         apic: after.apic,
         base: after.base,
         deadline: after.deadline,
+        count: after.count,
         events: apic_events(found.events, result, vp),
         ..found
     }
