@@ -334,6 +334,21 @@ pub fn serve(
                         );
                     }
                     follow(count, entry, Ghost(pre), vlapic.registers(), effect, now);
+                    proof {
+                        proofs::lemma_page_served(
+                            pre,
+                            vlapic@.1,
+                            old(vlapic)@.0,
+                            old(vlapic)@.2,
+                            old(count)@,
+                            count@,
+                            clock_view(now),
+                            maxphyaddr as nat,
+                            gpa,
+                            operand,
+                            effect@,
+                        );
+                    }
                     Outcome::Written(effect)
                 },
                 None => Outcome::Unclaimed,
