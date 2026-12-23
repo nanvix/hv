@@ -368,4 +368,11 @@ pub open spec fn determined(g: Guest, fixed: Fixed) -> bool {
     &&& g.activity != Run::Halted
 }
 
+/// The guest of a child's record `rec`, as hv keeps a ready block's (`determined`): its
+/// IA32_DEBUGCTL is 0, and hv owns no CR0.PE (`proofs::lemma_child_guest`).
+pub open spec fn child_guest<B: ControlBlock>(rec: Record<B>) -> bool {
+    &&& rec.block.guest().reg(Reg::DebugCtl) == 0
+    &&& rec.block.guest().cr0_owned.mask & 1 == 0
+}
+
 } // verus!
