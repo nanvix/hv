@@ -113,7 +113,8 @@ impl Vp {
     /// VP that hv reports halted doesn't end the run either: hvdrv sleeps until a wake, such as an
     /// interrupt for the VP, and dispatches it again, so only an exit, `immediate_exit`, or a
     /// signal returns. Meanwhile the calls that need the VP idle, its registers and state among
-    /// them, fail with `EBUSY`.
+    /// them, fail with `EBUSY`. While any of the root's cores has two threads online, a thread
+    /// without the partition's core-scheduling cookie gets `EPERM` (`Hv::create_partition`).
     pub fn dispatch(&self) -> Result<DispatchOutcome> {
         let mut arg = self.arg();
         // SAFETY: Only `immediate_exit`'s atomic references the run page while the VP is shared.

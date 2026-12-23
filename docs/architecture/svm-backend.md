@@ -517,7 +517,7 @@ each names its owners here:
     without IBPB_RET turns up (the ERAPS item below);
   - SRSO;
   - speculative store bypass: SSBD through IA32_SPEC_CTRL, switched per VP. Where the CPU virtualizes SPEC_CTRL
-    (GuestSpecCtrl, Fn8000_000A_EDX[20], Zen 3 and later), VMRUN loads a VP's value from its VMCB's SPEC_CTRL field
+    (GuestSpecCtrl, Fn8000_000A_EDX[20], Zen 2 and later), VMRUN loads a VP's value from its VMCB's SPEC_CTRL field
     (VMCB offset 6E0h, 2E0h in the state-save area) and #VMEXIT saves it there. Elsewhere the trampoline's manual
     switch moves it, and the field stays 0, since the APM leaves it undefined there. Every CPU that runs guests has
     the boot CPU's GuestSpecCtrl (hv-svm's `Caps::same`), so a VP's value has one home per boot. hv's value is in

@@ -5,16 +5,17 @@
 //! (`child::forwarded`) is hv-spec's `exit::to_root` (T7). hv-spec saves the delivery that the
 //! exit cut short as the VP's pending interruption (`exit::saved`), and hv's record holds it as its
 //! delivery to redo (`child::keep`), where the backend reports the exit as hv-spec's report of it
-//! (`reports`). The run changes no other register (`child::Exited`), and hv-spec lets a running
-//! VP's registers be any (`env::run`), so the VP may run to the exit with the record's registers,
-//! which `exit::saved` then keeps (`lemma_held_saved`). So the record holds the VP as the model's
-//! `to_root` leaves it: its view in stage A (`lemma_exited_a`), and in stage B its model with the
-//! APIC side and the run page's PIC vector that the run leaves (`lemma_exited_b`), after the
-//! `Untake` steps of the deliveries that the exit's handling displaced (`stage_b::untake`), which
-//! write the vLAPIC's ISR and the VP's events, and no other register. The one exception is a
-//! stage B VP's access to its xAPIC page that hv takes back (`child::page`): hv completes the MOV,
-//! or has the VP make it again. If the run then returns, for a receiver that the access woke, an
-//! EOI that the vLAPIC broadcast, or the limit of handled exits, it states no `Exited`.
+//! (`reports`, which `Processor::enter` ensures). The run changes no other register
+//! (`child::Exited`), and hv-spec lets a running VP's registers be any (`env::run`), so the VP may
+//! run to the exit with the record's registers, which `exit::saved` then keeps
+//! (`lemma_held_saved`). So the record holds the VP as the model's `to_root` leaves it: its view in
+//! stage A (`lemma_exited_a`), and in stage B its model with the APIC side and the run page's PIC
+//! vector that the run leaves (`lemma_exited_b`), after the `Untake` steps of the deliveries that
+//! the exit's handling displaced (`stage_b::untake`), which write the vLAPIC's ISR and the VP's
+//! events, and no other register. The one exception is a stage B VP's access to its xAPIC page that
+//! hv takes back (`child::page`): hv completes the MOV, or has the VP make it again. If the run then
+//! returns, for a receiver that the access woke, an EOI that the vLAPIC broadcast, or the limit of
+//! handled exits, it states no `Exited`.
 
 use vstd::prelude::*;
 
@@ -41,8 +42,9 @@ verus! {
 /// The backend reports exit `info` of a child's VP as hv-spec's report `m` of it: the delivery
 /// that the exit cut short, as hv-spec decodes it from the IDT-vectoring information
 /// (`exit::cut_short`), is the one that hv delivers again (`vps::regs::spec::interruption`), and
-/// the instruction's length is the one that hv completes. hv-vmx's `exits::event` decodes the
-/// information so; this is the run's premise about it.
+/// the instruction's length is the one that hv completes. It's hv-virt's `ExitInfo::reports`,
+/// which `Processor::enter` ensures of the report that the backend leaves in the control block
+/// (`ControlBlock::exit_report`), and the run states it of that report (`child::Exited::report`).
 pub open spec fn reports(info: ExitInfo, m: Report) -> bool {
     &&& cut_short(m) == interruption(info.interrupted) as int
     &&& m.instruction_length == info.insn_len as nat
@@ -107,18 +109,12 @@ pub proof fn lemma_held_saved<B: ControlBlock>(
 /// A stage A VP's run that returns the CPU to the root after an exit that hv forwards, as `exited`
 /// says (`child::Exited::ok`), from a state `s` whose VP on CPU `cpu` the model holds as the
 /// record's view, whatever its run state and window request, is hv-spec's `exit::to_root` for any
-/// exit `x` but a HLT, a yield and a triple fault, which the backend reports as `m`: it leaves the
-/// VP as the record's view.
-pub proof fn lemma_exited_a<B: ControlBlock>(
-    s: State,
-    cpu: CpuId,
-    exited: Exited<B>,
-    x: Exit,
-    m: Report,
-)
+/// exit `x` but a HLT, a yield and a triple fault, which the backend reports as `exited.report()`:
+/// it leaves the VP as the record's view.
+pub proof fn lemma_exited_a<B: ControlBlock>(s: State, cpu: CpuId, exited: Exited<B>, x: Exit)
     requires
         exited.ok(),
-        reports(exited.info, m),
+        reports(exited.info, exited.report()),
         s.cpus.contains_key(cpu),
         s.running(cpu).partition != ROOT,
         ({
@@ -129,10 +125,10 @@ pub proof fn lemma_exited_a<B: ControlBlock>(
     ensures
         ({
             let v = s.running(cpu);
-            to_root(s, cpu, x, m).vp(v) == exited.rec.view(s.vp(v).events)
+            to_root(s, cpu, x, exited.report()).vp(v) == exited.rec.view(s.vp(v).events)
         }),
 {
-    let v = s.running(cpu);
+    let (v, m) = (s.running(cpu), exited.report());
     reveal(Exited::ok);
     lemma_held_saved(exited.rec, exited.info, exited.held, m);
     lemma_saved_same(x, s.vp(v).regs, m);
@@ -144,7 +140,7 @@ pub proof fn lemma_exited_a<B: ControlBlock>(
 /// says (`child::Exited::ok`), from a state `s` whose VP on CPU `cpu` the model holds with APIC
 /// side `l` and the PIC's vector `pic` in its run page (`stage_b::side::models`), is hv-spec's
 /// `exit::to_root` for any exit `x` but a HLT, a yield and a triple fault, which the backend
-/// reports as `m`: it leaves the VP as the record's model with that side and vector
+/// reports as `exited.report()`: it leaves the VP as the record's model with that side and vector
 /// (`Record::view_b`). The pending interruption and its PIC origin, which `exit::saved` writes,
 /// are none of the vLAPIC's names, so they're the record's.
 pub proof fn lemma_exited_b<B: ControlBlock>(
@@ -154,21 +150,20 @@ pub proof fn lemma_exited_b<B: ControlBlock>(
     l: LocalView,
     pic: Option<u8>,
     x: Exit,
-    m: Report,
 )
     requires
         exited.ok(),
-        reports(exited.info, m),
+        reports(exited.info, exited.report()),
         s.cpus.contains_key(cpu),
         s.running(cpu).partition != ROOT,
         models(s.vp(s.running(cpu)), exited.rec, l, pic),
         !(x is Hlt || x is Yield || x is TripleFault),
     ensures
-        to_root(s, cpu, x, m).vp(s.running(cpu)) == exited.rec.view_b(l, pic),
+        to_root(s, cpu, x, exited.report()).vp(s.running(cpu)) == exited.rec.view_b(l, pic),
 {
     broadcast use vstd::set_lib::range_set_properties;
 
-    let v = s.running(cpu);
+    let (v, m) = (s.running(cpu), exited.report());
     let (pending, origin) = (
         reg(name::PENDING_INTERRUPTION),
         reg(name::PENDING_INTERRUPTION_ORIGIN),

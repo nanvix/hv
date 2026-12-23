@@ -26,6 +26,7 @@ use crate::{
     },
     hypercall,
     partition::Partition,
+    smt,
 };
 
 /// Each CPU's mark, which a CPU holds while a VP runs on it, and its sleepers.
@@ -48,7 +49,8 @@ unsafe impl Sync for Mark {}
 /// The marks of `cpu::nr_cpu_ids()` CPUs, for the CPU hotplug callback and hv-ctl's handlers.
 static MARKS: AtomicPtr<Mark> = AtomicPtr::new(ptr::null_mut());
 
-/// The CPUs' marks, and the CPU hotplug state that refuses to take a marked CPU offline.
+/// The CPUs' marks, and the CPU hotplug state that refuses to take a marked CPU offline, and finds
+/// out whether a core has two threads online.
 pub(crate) struct Marks {
     marks: KVec<Mark>,
     state: c_int,
@@ -72,14 +74,15 @@ impl Marks {
             unsafe { helpers::hvdrv_init_sleepers(mark.sleepers.get()) };
         }
         MARKS.store(marks.as_mut_ptr(), Ordering::Release);
+        // `online` runs on each CPU that's online already, too.
         // SAFETY: The name is static, and `offline` runs only while the state is set up, during
         // which `MARKS` points at the marks.
         let state = unsafe {
             bindings::__cpuhp_setup_state(
                 bindings::cpuhp_state_CPUHP_AP_ONLINE_DYN,
                 c_str!("hvdrv:online").as_char_ptr(),
-                false,
-                None,
+                true,
+                Some(online),
                 Some(offline),
                 false,
             )
@@ -109,6 +112,17 @@ impl Drop for Marks {
         unsafe { bindings::__cpuhp_remove_state(self.state as bindings::cpuhp_state, false) };
         MARKS.store(ptr::null_mut(), Ordering::Release);
     }
+}
+
+/// The CPU hotplug startup callback, which a CPU runs as it comes online, before it runs user
+/// tasks. The dispatches that are under way passed their check (`Partition::may_run`) without this
+/// CPU, so the callback also interrupts every other CPU, and waits until each has taken the
+/// interrupt: that ends them, and each VP's next check counts this CPU.
+unsafe extern "C" fn online(_cpu: c_uint) -> c_int {
+    smt::refresh();
+    // SAFETY: The callback runs in the CPU's hotplug thread, with interrupts enabled.
+    unsafe { bindings::kick_all_cpus_sync() };
+    0
 }
 
 /// The CPU hotplug teardown callback, which `cpu` runs before it goes offline: a VP can't run on
@@ -147,7 +161,8 @@ pub(crate) fn wake_sleepers(cpu: u32) {
 impl Partition {
     /// `RUN_VP`: runs VP `index` on the calling thread, with PLAN §4.4's protocol, until an exit
     /// needs the VMM (its message is in the run page), or `immediate_exit` or a signal stops it
-    /// (`EINTR`). Returns the status of `DispatchVp`.
+    /// (`EINTR`), or the thread mustn't run it (`EPERM`, [`Self::may_run`]). Returns the status of
+    /// `DispatchVp`.
     pub(crate) fn run_vp(&self, index: VpIndex, marks: &Marks) -> Result<Status> {
         let vp = self.vp(index).ok_or(ENOENT)?;
         let _claim = vp.claim()?;
@@ -173,7 +188,8 @@ impl Partition {
                 helpers::hvdrv_xfer_to_guest_mode_prepare();
                 helpers::hvdrv_xfer_to_guest_mode_work_pending()
             };
-            let outcome = (!pending && !vp.immediate_exit()).then(|| {
+            let may_run = self.may_run();
+            let outcome = (may_run && !pending && !vp.immediate_exit()).then(|| {
                 let mark = marks.current();
                 mark.running.store(true, Ordering::Relaxed);
                 vp.halt.clear();
@@ -197,6 +213,9 @@ impl Partition {
             unsafe {
                 helpers::hvdrv_local_irq_enable();
                 helpers::hvdrv_preempt_enable();
+            }
+            if !may_run {
+                return Err(EPERM);
             }
             match outcome {
                 Some((Status::SUCCESS, rdx)) => match DispatchOutcome(rdx) {
