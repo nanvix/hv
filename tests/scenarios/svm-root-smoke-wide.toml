@@ -27,6 +27,7 @@ com1 = [
     "hv: root NPT: ",
     "hv: 4 of 4 CPUs online",
     "hv: SVM enabled on 4 of 4 CPUs",
+    "hv: root-smoke: MTRR ",
     "hv: starting the root",
     "hv: root vCPU 1: SIPI to ",
     "hv: root vCPU 1: INIT",

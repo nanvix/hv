@@ -322,8 +322,10 @@ NPT is the interface's second nested-paging format, beside EPT, and reuses what 
 - **Width:** the physical-address width, which capability discovery requires to be at least 36 bits, as EPT's is, and of
   which four levels translate at most 48. It caps the frame table (`root::npt_width`), as EPT's does, so hv starts on
   processors with more than 48 bits, such as the EPYC 9004 and 9005 series, which have 52. The root reaches no address
-  past it: what firmware puts there is out of its reach, and its CPUID shows it no more than 48 bits
-  ([CPUID policy](root-partition.md#cpuid-policy)).
+  past it, and its CPUID shows it no more than 48 bits ([CPUID policy](root-partition.md#cpuid-policy)). MMIO that
+  firmware puts there is only out of its reach. But where firmware's memory map lists a range there, even a reserved
+  one, hv refuses to start, since the frame table takes no range past its end ([what hv
+  refuses](../bare-metal.md#what-hv-refuses-on-bare-metal)).
 - **Memory encryption** must be off, with one key (SME) or with several (SME-MK). hv-hwspec's model of nested paging
   covers no other host (`svm::npt`), and with SME-MK, the width's top bits hold a key ID, so that each frame has an
   address for every key. So each CPU's capability discovery reads SYSCFG (bits 23 and 26), whatever CPUID says, which

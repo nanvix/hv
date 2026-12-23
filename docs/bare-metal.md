@@ -314,6 +314,12 @@ The refusals that real firmware may trip:
   FFFFh, which names no I/O port, and a `PM1_CNT_LEN` below 2, and names the register in the log (owner decision,
   2026-12-03, to revisit on the test machine if it trips).
 - **No x2APIC**, and an invalid BootInfo (hvloader and hv out of step).
+- **A memory map with a range past 48 address bits.** The root's tables reach no further, nor does the frame table, and
+  hv refuses any map with a range past the table's end, even a reserved one. Only processors with more bits can have
+  one, such as AMD's EPYC 9004 and 9005 series, which have 52. Where Intel's TME-MK takes address bits, the table ends
+  lower. The symptom is `hv refuses to start: the memory map's regions are empty, unsorted, overlapping, or beyond the
+  physical addresses, or those don't reach 4 GiB`, after `frame table: the root's page tables map 48 of the CPU's 52
+  address bits`. Record the ranges and their types, since hv could leave out those that aren't RAM.
 - **AMD's memory encryption (SME or SME-MK).** hv runs no root with it on ([nested
   paging](architecture/svm-events-and-paging.md#nested-paging)), so turn it off in the firmware. The symptom is `root
   NPT: none, SVM lacks MemoryEncryptionOff`, then `no root to run`.
