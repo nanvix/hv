@@ -197,9 +197,10 @@ gh run download <run> -R nanvix/hv -n margins
   affect, as `ci.yml` does on a pull request; `all` is every one.
 - **`variants`** is `nightly`, the nightly run's five, unless it's `all`: the default seed, seeds 1 to 13, and
   `-V spinoff-all`.
-- **`base`** is the branch or commit to compare with, `main` unless it's given; a stacked pull request names its
-  parent's branch. The run measures the base too, at its merge base with the branch, so that what merged into `main`
-  since isn't in the comparison.
+- **`base`** is the branch or commit to compare with, `main` unless it's given. The run measures the base too, at its
+  merge base with the branch, so that what merged into `main` since isn't part of it, not even the branch itself if it
+  merges while the run waits. A stacked pull request gives the commit where it left its parent,
+  `-f base=$(git merge-base origin/<parent> HEAD)`, since the parent's branch may be gone once a waiting job starts.
 
 The run's summary has one table, and so has its artifact `margins`: the functions that take more than 70% under a
 variant, and those that moved by more than 2 points from the base, each with its largest query under every variant.
