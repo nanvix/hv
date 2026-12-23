@@ -153,19 +153,20 @@ fn asserted_events_wait_whatever_the_vp_does_until_a_dispatch_takes_them() {
         interrupt: Some(0xff),
     };
     assert_eq!(s[0].events(), all, "the highest vector first");
-    s[0].take(Injection::Nmi);
-    s[0].take(Injection::Interrupt { vector: 0xff });
-    s[0].take(Injection::Exception {
+    s[0].take(Injection::Nmi, Tracked::assume_new());
+    s[0].take(Injection::Interrupt { vector: 0xff }, Tracked::assume_new());
+    let exception = Injection::Exception {
         vector: 0x41,
         error_code: None,
-    });
+    };
+    s[0].take(exception, Tracked::assume_new());
     let left = Events {
         nmi: false,
         interrupt: Some(0x41),
     };
     assert_eq!(s[0].events(), left, "an exception was never asserted");
-    s[0].take(Injection::Interrupt { vector: 0x41 });
-    s[0].take(Injection::Interrupt { vector: 0x20 });
+    s[0].take(Injection::Interrupt { vector: 0x41 }, Tracked::assume_new());
+    s[0].take(Injection::Interrupt { vector: 0x20 }, Tracked::assume_new());
     assert_eq!(s[0].events().interrupt, Some(0x00));
     s[0].park(running);
     s[0].discard(s[0].hold(0).ok().unwrap(), Tracked::assume_new());
@@ -187,10 +188,11 @@ fn vector_2_asserts_and_takes_the_nmi() {
     s[0].park(create(&s[0], frame()));
     s[0].assert_interrupt(2);
     assert_eq!(s[0].events(), nmi, "hv-spec numbers the NMI as vector 2");
-    s[0].take(Injection::Interrupt { vector: 2 });
+    s[0].take(Injection::Interrupt { vector: 2 }, Tracked::assume_new());
     assert_eq!(s[0].events(), none);
-    s[0].assert_nmi();
-    s[0].take(Injection::Interrupt { vector: 2 });
+    s[0].give(Injection::Nmi, Tracked::assume_new());
+    assert_eq!(s[0].events(), nmi, "as a dispatch gives it");
+    s[0].take(Injection::Interrupt { vector: 2 }, Tracked::assume_new());
     assert_eq!(s[0].events(), none, "taking vector 2 takes the NMI");
 }
 
