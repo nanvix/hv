@@ -10,23 +10,28 @@
 //!   sender: it posts an NMI for the vCPU and sets the gate, and its own ack covers that request.
 //! - The CPU's run loop clears the gate, then takes its requests and handles them, then enters the
 //!   vCPU through the entry window. The window starts with a check of the gate, goes back to the
-//!   run loop if the gate is set, and ends with the VM entry. Every VM exit starts the loop over.
-//! - A child's VP runs in the root's DispatchVp, within one round of that loop, and enters through
-//!   the same window. After an exit that hv handles itself, its run goes back to the window
-//!   (`Resume`), with the gate as it is. A kick's sender set the gate, so for the VP to enter again
-//!   after a kick, its run has to clear the gate too. It then looks for requests, and leaves them to
-//!   the run loop (`Look`): if there's one, the run ends, and the loop starts over. hv doesn't do
-//!   that yet: a kick's exit ends a child's run (#2892).
+//!   run loop if the gate is set, and ends with the VM entry. Every VM exit starts the loop over,
+//!   once hv has handled it.
+//! - A child's VP runs while hv handles the vCPU's exit for DispatchVp, and enters through the same
+//!   window. Its run goes to the window from that exit, and again from each exit of the VP's that hv
+//!   handles itself (`Resume`), with the gate as it is. A kick's sender set the gate, so for the VP
+//!   to enter again after a kick, its run has to clear the gate too. It then looks for requests, and
+//!   leaves them to the run loop (`Look`): if there's one, the run ends, and the loop starts over.
+//!   hv doesn't do that yet: a kick's exit ends a child's run (#2892).
 //! - hv acks kicks in its NMI handler, or in the run loop after an NMI exit. When the NMI handler
 //!   interrupts the window, it returns to the window's start, so the check runs again.
 //!
 //! `proofs` shows that a CPU never runs a guest while it holds a request whose kick it acked: such
 //! a request keeps the CPU from the window until the run loop takes it. The sender of any other
 //! request that the CPU holds kicks it again, and a kick that finds a guest running causes an NMI
-//! exit: root vCPUs and children run with NMI exiting and virtual NMIs, so NMIs aren't blocked in
-//! them (SDM Vol. 3C §29.7.1). hv keeps two rules for that (`Rules`), and without either, the CPU
-//! could enter a guest with an acked request untaken, and no kick would follow to bring it back:
-//! - without the rewind, after an ack inside the window;
+//! exit, since NMIs are never blocked in hv's guests. Under VMX, they run with NMI exiting and
+//! virtual NMIs (SDM Vol. 3C §29.7.1). Under SVM, their blocks intercept NMIs, and an NMI that hv
+//! injects doesn't block the next ones (APM Vol. 2 §15.20).
+//!
+//! hv keeps two rules for that (`Rules`), and without either, the CPU could enter a guest with an
+//! acked request untaken, and no kick would follow to bring it back:
+//! - without the rewind, after an ack inside the window. Only VMX needs it: under SVM, GIF is clear
+//!   from the gate's check until VMRUN, so NMIs, and hv's acks with them, wait until the guest runs;
 //! - with a child's run that looks before it clears the gate, after a request whose kick is acked
 //!   in between: the clear then opens the gate that the request's sender had set.
 //!
@@ -58,12 +63,12 @@ pub enum Pc {
     /// in a child's run, which cleared it and must look for them first.
     Cleared,
     /// In hv's run loop, which cleared the gate and then took its requests (more than once while
-    /// the vCPU waits for a SIPI), or in a child's run, between two entries of its VP: it may check
-    /// the gate, at the window's start.
+    /// the vCPU waits for a SIPI), or in a child's run, before an entry of its VP: it may check the
+    /// gate, at the window's start.
     Ready,
     /// In the entry window, past the check, which found the gate clear: the VM entry comes next.
     Window,
-    /// Running a guest, in VMX non-root operation: the vCPU, or a child's VP in its dispatch.
+    /// Running a guest: the vCPU, or a child's VP in its dispatch.
     Guest,
 }
 
@@ -111,8 +116,10 @@ pub enum Step {
     /// A VM exit, such as the NMI exit of a kick that finds the vCPU running, or a VM entry that
     /// failed: the CPU is back at the top of its run loop, as it is once a child's run ends.
     Exit,
-    /// A VM exit of a child's VP that hv handles itself, a kick's NMI exit among them: its run may
-    /// check the gate for the VP's next entry, or clear it first.
+    /// A VM exit after which the CPU may check the gate again with no clear in between: the vCPU's
+    /// for DispatchVp, before the VP's first entry; one of a child's VP that hv handles itself, a
+    /// kick's NMI exit among them; or, under SVM, one of either guest that hv-svm handles by itself.
+    /// A child's run may also clear the gate first.
     Resume,
     /// A child's run, which cleared the gate, looks for requests, and takes none: with none, it may
     /// check the gate, and otherwise the run ends, and the CPU is back at the top of its run loop.

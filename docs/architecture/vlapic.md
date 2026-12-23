@@ -739,8 +739,8 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
 - The MOV decoder's encoding model is pending the owner's review (`vlapic-hv`).
 - APICv and posted interrupts, AVIC, and the VMX preemption timer, with their models (`vlapic-hv`).
 - A run that goes on after a kick, without the return to the root
-  ([#2892](https://github.com/nanvix/hv/issues/2892)): its cost is measured, and the gate's model has it, but not yet
-  the run loop (`vlapic-hv`).
+  ([#2892](https://github.com/nanvix/hv/issues/2892)): that return's cost is measured, and the gate's model has the
+  new run, but the run loop doesn't yet (`vlapic-hv`).
 - The wake-ups that raise the [hv-ctl device](hv-ctl.md)'s entries; its verified model, its ACPI view
   ([#2067](https://github.com/nanvix/hv/issues/2067)), and the glue that emulates it, with the device in the root's
   ACPI view ([#2068](https://github.com/nanvix/hv/issues/2068)), are on `main`.
