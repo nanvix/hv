@@ -125,7 +125,7 @@ What the requirements mean here:
 | Code layout | Verus specs and proofs live in separate files from executable code, per module: `foo.rs` (code + the contracts Verus needs inline), `foo/spec.rs`, `foo/proofs.rs`. Unit tests in `foo/tests.rs`, integration tests in `<crate>/tests/` |
 | Architecture docs | `docs/architecture/`: a directory of pages with Mermaid diagrams, kept architectural and updated by the PRs that change the architecture |
 | OpenVMM fork | The existing public fork `nanvix/openvmm`, with hv's work on `hv/...` branches; it's the `third_party/openvmm` submodule. `virt_hv`'s PRs go to the long-lived `hv/main`, from upstream OpenVMM 0f1f0f08, under the `hv-main` ruleset (a PR, resolved threads, merge commits only, Copilot review on push, no deletion or force push), and the orchestrator merges them. GitHub keeps the fork's Actions disabled, so `virt_hv`'s CI runs from nanvix/hv (`virt-hv.yml`, 2026-12-03). The spike's `virt_hv` skeleton stays on `hv/virt-hv-spike` as a reference, and `openvmm-virt-hv` (M5) lands it through reviewed PRs. Upstreaming `virt_hv` and proposing `CONFIG_RUST=y` to Azure Linux are decided later |
-| Isolation theorems | **T1:** no frame is reachable by two children; child-to-child sharing is excluded, with no future support planned. **T10 (new):** a child reaches only frames it owns or `Shared(Root, itself)`. **T3** also allows the root-accessible firmware regions (ACPI tables, RMRRs), never `Hv` or `HvPool` frames. **T4:** after an unmap returns, no CPU or IOTLB can *use* a stale translation, and EPT and VPID tags are reused only after every CPU has invalidated them (§6.2) |
+| Isolation theorems | **T1:** no frame is reachable by two children; child-to-child sharing is excluded, with no future support planned. **T10 (new):** a child reaches only frames it owns or `Shared(Root, itself)`. **T3** also allows the root-accessible firmware regions (ACPI tables, RMRRs), never `Hv` or `HvPool` frames. **T4:** after an unmap returns, no CPU or IOTLB can *use* a stale translation, and no CPU uses a cached translation under a reused EPT root or VPID before it has invalidated it (§6.2) |
 | Device DMA (v0) | Child RAM stays in the root's VT-d identity domain, so root devices may DMA into child memory: children trust the root, and OpenVMM's backends can do zero-copy I/O. No device ever reaches `Hv` or `HvPool` frames |
 | Platform lock bits | hv refuses to start while a chipset or firmware lock bit is open (a boot precondition of the global invariant). Under QEMU, if q35 leaves them open, hv needs an explicit, documented dev-only override |
 | SMT | **Off by default:** only one hardware thread per core runs the root and children. hv starts each sibling once, to enable machine checks on it, then parks it in hv for good, as Linux does with `nosmt`. Enabling SMT is an explicit opt-in (`[hv] smt` in `hv.toml`, from `perf-hardening`): every thread then runs a root vCPU, and the root's Linux core scheduling isolates siblings, with a cookie of its own for each partition's VMM from `hvctl` (2026-12-02) |
@@ -967,7 +967,7 @@ docs/                              # PLAN (this file), architecture/ (pages), th
 | T1 | Child memory isolation: no frame is reachable by two children. Child-to-child sharing is excluded, with no future support planned |
 | T2 | hv integrity: no EPT or IOMMU mapping ever reaches an hv-owned frame |
 | T3 | Root confinement: the root reaches only root-owned or shared frames, permitted MMIO, and the root-accessible firmware regions (ACPI tables, RMRRs); never `Hv` or `HvPool` frames |
-| T4 | Unmap/TLB safety: after an unmap returns, no CPU or IOTLB can *use* a stale translation (lazy flushing through the per-CPU generation check is allowed), and EPT and VPID tags are reused only after every CPU has invalidated its cached entries for them |
+| T4 | Unmap/TLB safety: after an unmap returns, no CPU or IOTLB can *use* a stale translation (lazy flushing through the per-CPU generation check is allowed), and no CPU uses a cached translation under a reused EPT root or VPID before it has invalidated it |
 | T5 | Interrupt isolation: a VP only receives interrupts from its own partition, its VMM, or its assigned devices |
 | T6 | CPU-state isolation: a partition can't observe another partition's register state across world switches |
 | T7 | Hypercall functional correctness against the ABI spec |
@@ -986,7 +986,9 @@ to its VPs, the same step leads to states with the same view; every step that th
 keeps its view; and what hv returns to the child's VMM doesn't depend on other partitions' registers. The earlier
 form, equality except for other partitions' registers, can't be met: whether hv injects into another partition's
 VP depends on that VP's registers, so two such runs differ in that partition's pending events, although the child
-sees none of it (#994; owner, 2026-12-03).
+sees none of it (#994; owner, 2026-12-03). The owner reworded T4's clause on reused tags on 2026-12-22 (#2100): since
+each child's VP has a VPID of its own under VMX (#2398), a VP that is created again reuses its VPID at once, and each
+CPU invalidates it before that VP first runs there (§4.4).
 
 ### 6.3 Verified vs. trusted
 
