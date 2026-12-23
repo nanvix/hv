@@ -1299,10 +1299,12 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     page's MSR, or `time::time_value`), and that hv refuses a WRMSR exactly when hv-spec does (`page_write_valid`,
     `time::tsc_page_write_valid`), all in `answered_as`; that the call that hv decodes from the block and the host
     (`call::spec::model`), for an input that it returned from, is hv-spec's `child_call` of the VP's registers and
-    XMMs (`answered_as` too); that a child's IA32_DEBUGCTL is 0 and hv owns no CR0.PE (`child_guest`), which
-    `record::spec::determined` holds but `child::Exited` doesn't carry; and that the steps while hv waits for a
-    flush's targets keep its reps, and that the caller's registers at the wait's end are the ones that the record
-    held as the exit left it, a stage B VP's with its APIC side as the wait leaves it, which its receipts may change.
+    XMMs (`answered_as` too); and that the steps while hv waits for a flush's targets keep its reps, and that the
+    caller's registers at the wait's end are the ones that the record held as the exit left it, a stage B VP's with
+    its APIC side as the wait leaves it, which its receipts may change (#2938). The run states at each such exit
+    that a child's IA32_DEBUGCTL is 0 and hv owns no CR0.PE (`record::spec::child_guest`, `child::handled_itself`):
+    it runs only DispatchVp's checkable records (`record::spec::checkable`), whose control block `determined` holds
+    both (`record::proofs::lemma_child_guest`), and keeps them so. `switch::msr_exit`'s `serves` takes the same.
   - So DispatchVp's run and its exit are the model's step (#2231), world-switch, given four premises, for every
     return of the run (`child::run`), a stage A VP's after an entry that ran nothing included (#2783), on T5's links
     in the glue. Each return states the record that it leaves, and a lemma of `switch` proves that record the VP as
@@ -1318,7 +1320,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     - the registers that hv-spec's `exit::handled_effect` gives the exits that it handles, which the model defines
       for a child's exits but its CR accesses and leaves opaque for the rest (#2232);
     - the narrower premises under which `switch::answered` proves the registers of the exits that take steps of
-      their own (above, #2774);
+      their own (above, #2938);
     - the cross-CPU part of a flush: that its wait's ends, which `Directory::flush` states, are `flushed`, and that
       the deliveries that reach a stage B VP's APIC side during the wait are the model's receipts, so that the side
       holds the events that the steps in between leave (the events premise of `switch::flushed::lemma_flushed_b`),
@@ -1340,7 +1342,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 - **Open.**
   - The premises of DispatchVp's run as the model's step (above), each under #2033: the registers that
     `exit::handled_effect` gives (#2232); the narrower premises of the registers of the exits that take steps of
-    their own, which `switch::answered` names (#2774); the
+    their own, which `switch::answered` names (#2938); the
     cross-CPU part of a flush wait's end and of a stage B VP's events during it (#2820); and the registers that a
     stage B VP's vLAPIC access completes, with a MOV to CR8's operand (#2784).
   - The boundary: the calling CPU is a model CPU in root mode at CPL 0. CPL is proved; the rest comes from the

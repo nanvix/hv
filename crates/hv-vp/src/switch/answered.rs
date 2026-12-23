@@ -13,13 +13,13 @@
 //! - a call that fails returns at once (`fast::lemma_fast_return`), and a flush returns its reps
 //!   with success once its `FlushDone` comes (`lemma_flush_regs`).
 //!
-//! These rest on narrower premises, which hv's handlers don't state of the model (`answered_as`,
-//! `child_guest`): that hv's exit is the model's, that the value an RDMSR reads and the WRMSRs that
-//! hv refuses are the model's, that the call that hv decodes, for an input that it returned from,
-//! is hv-spec's `child_call` of the VP's registers, that a child's IA32_DEBUGCTL is 0 and that hv
-//! owns no CR0.PE. A flush adds that the steps while hv waits for its targets keep its reps, and
-//! that the caller's registers at the wait's end are the record's as the exit left it
-//! (`lemma_flush_regs`).
+//! These rest on narrower premises, which hv's handlers don't state of the model (`answered_as`):
+//! that hv's exit is the model's, that the value an RDMSR reads and the WRMSRs that hv refuses are
+//! the model's, and that the call that hv decodes, for an input that it returned from, is hv-spec's
+//! `child_call` of the VP's registers. The run states that a child's IA32_DEBUGCTL is 0 and that hv
+//! owns no CR0.PE (`record::spec::child_guest`, `child::handled_itself`). A flush adds that the
+//! steps while hv waits for its targets keep its reps, and that the caller's registers at the
+//! wait's end are the record's as the exit left it (`lemma_flush_regs`).
 
 use vstd::prelude::*;
 
@@ -49,6 +49,7 @@ use crate::child::spec::{call_answered, cpuid_answered, msr_answered, synthetic_
 use crate::child::{Exited, refused};
 use crate::exits::cpuid::child_cpuid;
 use crate::record::Record;
+use crate::record::spec::child_guest;
 use crate::root::spec::{completed, edx_eax, with_edx_eax};
 use crate::switch::cpuid::{lemma_child_cpuid, lemma_cpuid_return, lemma_dynamic_kept};
 use crate::switch::exited::{lemma_held_saved, reports};
@@ -58,13 +59,6 @@ use crate::switch::synthetic::{lemma_msr_read, lemma_msr_refused, lemma_msr_writ
 use crate::vps::regs::spec::held;
 
 verus! {
-
-/// The guest of a child's record `rec`, as hv keeps it (`record::spec::determined`): its
-/// IA32_DEBUGCTL is 0, and hv owns no CR0.PE.
-pub open spec fn child_guest<B: ControlBlock>(rec: Record<B>) -> bool {
-    &&& rec.block.guest().reg(Reg::DebugCtl) == 0
-    &&& rec.block.guest().cr0_owned.mask & 1 == 0
-}
 
 /// The status and reps that hv-spec's call `call` returns: a flush's reps with success, or a
 /// failed call's status and reps.
