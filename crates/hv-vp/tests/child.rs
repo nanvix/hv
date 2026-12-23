@@ -13,7 +13,9 @@ use std::cell::{Cell, OnceCell};
 use hv_abi_verus::vp::WakeSet;
 use hv_guest::memo::RawReader;
 use hv_guest::regs::Features;
+use hv_hypercall::page::Page;
 use hv_partition::ports::vps::CpuidEntry;
+use hv_partition::ports::{HostRam, Stores};
 use hv_shootdown::partition::Kick;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Caps, Intercepts, Native, TimeBound};
@@ -30,6 +32,7 @@ use hv_vp::child::{
 };
 use hv_vp::directory::events::Entry;
 use hv_vp::directory::interrupt::Fixed;
+use hv_vp::directory::rearm::RearmCpus;
 use hv_vp::directory::slot::{Observed, Slot, Stats};
 use hv_vp::directory::{Directory, Records};
 use hv_vp::dispatch::{Binding, CHILD_VP_TAG, Dispatched, Refusal, dispatch};
@@ -38,6 +41,7 @@ use hv_vp::inputs::{Inputs, MAX_FIELDS};
 use hv_vp::record::{CPUID_ENTRIES, CpuidTable, Record, XsaveArea};
 use hv_vp::root::complete;
 use hv_vp::tags::child_vp_tag;
+use hv_vp::vps::blocks::Blocks;
 use hv_vp::vps::policy::{Limits, RESET_LIMITS};
 use hv_vp::vps::xsave::{RESET_FEATURES, reset_area};
 use vstd::prelude::{Ghost, Tracked};
@@ -93,15 +97,22 @@ fn child(script: impl IntoIterator<Item = Run>) -> (Cpu, Record<Block>) {
 }
 
 /// A new child's VP's record, with an XSAVE area in its initial configuration, which a dispatch
-/// checks after each run, and a run page and CPUID table that no test reaches.
+/// checks after each run, an empty CPUID table, and a run page that no test reaches.
 fn record() -> Record<Block> {
     let area: &'static mut XsaveArea = Box::leak(Box::new(reset_area(RESET_FEATURES)));
+    let empty = CpuidEntry {
+        leaf: 0,
+        subleaf: 0,
+        significant: false,
+        result: [0; 4],
+    };
+    let table: &'static mut CpuidTable = Box::leak(Box::new([empty; CPUID_ENTRIES]));
     Record::new(
         block(),
         [0; 2],
         area as *mut XsaveArea as u64,
         Tracked::assume_new(),
-        0,
+        table as *mut CpuidTable as u64,
         Tracked::assume_new(),
         false,
     )
@@ -127,8 +138,8 @@ fn own_tag(i: u64) -> u64 {
     CHILD_VP_TAG + 1 + i
 }
 
-/// hv's side of a run: the VP's asserted events and its VMM's windows, and handlers that answer
-/// CPUID and raise #GP for RDPMC.
+/// hv's side of a run: the VP's asserted events and its VMM's windows, and handlers that complete
+/// XSETBV and raise #GP for RDPMC.
 #[derive(Default)]
 struct Hv<'a> {
     nmi: bool,
@@ -163,7 +174,7 @@ struct Hv<'a> {
     reasons: Vec<u32>,
     /// The partition's TSC offset.
     offset: u64,
-    /// A TSC offset that a call on another CPU sets while hv handles the next CPUID.
+    /// A TSC offset that a call on another CPU sets while hv handles the next XSETBV.
     retsc: Option<u64>,
     /// VP 0's slot, which CPU 7 looks at as each run ends.
     slot: Option<&'a Slot<Record<Block>, Heap>>,
@@ -492,11 +503,10 @@ impl Host<Block> for Hv<'_> {
 
     fn handle(&mut self, rec: &mut Record<Block>, info: ExitInfo) -> Handled {
         match info.exit {
-            Exit::Cpuid => {
+            Exit::Xsetbv => {
                 if let Some(offset) = self.retsc.take() {
                     self.offset = offset;
                 }
-                rec.block.set_reg(Reg::Gpr(0), 0x1f);
                 complete(&mut rec.block, info.insn_len);
                 Handled::Done
             }
@@ -552,14 +562,22 @@ fn a_child_runs_until_an_exit_needs_the_vmm() {
         rep: false,
     };
     let (mut cpu, mut rec) = child([Run::exit(Exit::Cpuid, 2), Run::exit(io, 1)]);
+    signature(&mut rec, 0x1f);
+    rec.block.set_reg(Reg::Gpr(0), 0xdead_0000_0000_0001);
+    rec.block.set_reg(Reg::Gpr(3), u64::MAX);
     assert_eq!(
         run(&mut cpu, &mut rec, &mut Hv::default()),
         (exit(io, 1), 1, true),
         "hv handled the CPUID itself"
     );
     assert_eq!(
-        (rec.block.reg(Reg::Gpr(0)), rec.block.reg(Reg::Rip)),
-        (0x1f, 2)
+        (
+            rec.block.reg(Reg::Gpr(0)),
+            rec.block.reg(Reg::Gpr(3)),
+            rec.block.reg(Reg::Rip)
+        ),
+        (0x1f, 0, 2),
+        "from the VP's table, with the high halves clear"
     );
 }
 
@@ -574,7 +592,7 @@ const IO: Exit = Exit::PortIo {
 
 #[test]
 fn a_tsc_write_on_another_cpu_reaches_the_running_vp_at_its_next_entry() {
-    let (mut cpu, mut rec) = child([Run::exit(Exit::Cpuid, 2), Run::exit(IO, 1)]);
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Xsetbv, 3), Run::exit(IO, 1)]);
     let mut hv = Hv {
         offset: 0x1000,
         retsc: Some(0x2000),
@@ -2347,6 +2365,72 @@ impl Records<Record<Block>> for Heap {
 
     unsafe fn take<T>(_: u64) -> Tracked<PointsTo<T>> {
         Tracked::assume_new()
+    }
+}
+
+/// Test CPUs, of which a run asks only CPUID, for XSAVE components that no test's VP enables.
+impl Blocks<Block> for Heap {
+    unsafe fn fresh(_: u64) -> Block {
+        unreachable!()
+    }
+
+    fn forced() -> Intercepts {
+        unreachable!()
+    }
+
+    fn read_root(_: u64, _: &mut Page) {
+        unreachable!()
+    }
+
+    unsafe fn write_root(_: u64, _: &[u8]) {
+        unreachable!()
+    }
+
+    unsafe fn write_root_word(_: &mut Stores, _: usize, _: u64) {
+        unreachable!()
+    }
+
+    fn hypercall_instruction() -> [u8; 3] {
+        unreachable!()
+    }
+
+    fn cpuid(_: u32, _: u32) -> [u32; 4] {
+        [0; 4]
+    }
+
+    fn tsc() -> u64 {
+        unreachable!()
+    }
+
+    fn tsc_frequency() -> u64 {
+        unreachable!()
+    }
+
+    fn kick_runner(_: usize) {
+        unreachable!()
+    }
+
+    fn defer_tsc_rearms(_: &[u64], _: RearmCpus) {
+        unreachable!()
+    }
+
+    type Ram = NoRam;
+
+    fn ram() -> NoRam {
+        unreachable!()
+    }
+
+    fn stop() {
+        panic!("hv stops");
+    }
+}
+
+/// Host RAM, which a run never reads.
+struct NoRam;
+
+impl HostRam for NoRam {
+    fn load(&self, _: u64) -> u64 {
+        unreachable!()
     }
 }
 

@@ -268,7 +268,7 @@ pub proof fn lemma_widen(
 
 /// A context entry that the unit may use for requests from `s` is the one in memory, which has
 /// the root's domain-id.
-proof fn lemma_in_memory(
+pub(crate) proof fn lemma_in_memory(
     pm: PhysMem,
     caps: VtdCaps,
     rta: PhysAddr,

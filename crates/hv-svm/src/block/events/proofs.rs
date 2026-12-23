@@ -6,11 +6,17 @@
 
 use hv_hwspec::svm::delivery::interrupt_shadow;
 use hv_hwspec::svm::event::{event_error_code, event_ev, event_type, event_valid, event_vector};
-use hv_virt::event::spec::vectored;
+use hv_spec::exit as model;
+use hv_virt::event::Injection;
+use hv_virt::event::proofs::{lemma_encoded, lemma_vectored};
+use hv_virt::event::spec::{cut_len, interruption, vectored};
 use hv_virt::guest::spec::Guest;
 use vstd::prelude::*;
 
-use super::spec::{exit_interrupted, idt_vectoring, interrupted, soft, soft_len};
+use super::spec::{
+    exit_interrupted, exit_vectoring, idt_vectoring, interrupted, soft, soft_len, untaken,
+};
+use crate::block::exit::spec::{report, vectors};
 use crate::decode::Decoded;
 
 verus! {
@@ -112,6 +118,48 @@ pub proof fn lemma_interrupted_vectored(info: u64, insn: Option<Decoded>)
         ;
     } else {
         assert(0u32 & 0x8000_0000 == 0) by (bit_vector);
+    }
+}
+
+/// The IDT-vectoring information and error code of an exit's delivery cut short
+/// (`spec::exit_vectoring`) report the event that the exit interrupted (`spec::exit_interrupted`;
+/// `exit::spec::vectors`): the planned injection's own encoding gives it back if `untaken`
+/// (hv-virt's `event::proofs::lemma_encoded`), and EXITINTINFO's VMX form does otherwise
+/// (`lemma_interrupted_vectored`), with a software event's length as far as its pending
+/// interruption holds it.
+pub proof fn lemma_exit_vectoring(
+    g: Guest,
+    entry_rip: u64,
+    rip: u64,
+    info: u64,
+    insn: Option<Decoded>,
+)
+    ensures
+        vectors(
+            exit_vectoring(g, entry_rip, rip, info),
+            exit_interrupted(g, entry_rip, rip, info, insn),
+        ),
+{
+    let (v, i) = (
+        exit_vectoring(g, entry_rip, rip, info),
+        exit_interrupted(g, entry_rip, rip, info, insn),
+    );
+    assert forall|len: u8|
+        len <= 15 && (i matches Some(Injection::Software { .. }) ==> len == cut_len(
+            i,
+        )) implies model::cut_short(#[trigger] report(v, len)) == interruption(i) as int by {
+        lemma_vectored(report(v, len), v.0, v.1, len);
+        if untaken(g, entry_rip, rip, info) {
+            lemma_encoded(i, len);
+        } else {
+            lemma_interrupted_vectored(info, insn);
+        }
+        if let Some(Injection::Software { insn_len, .. }) = i {
+            assert(len & 0xf == insn_len & 0xf) by (bit_vector)
+                requires
+                    len == insn_len & 0xf,
+            ;
+        }
     }
 }
 

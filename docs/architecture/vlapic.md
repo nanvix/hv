@@ -8,8 +8,9 @@ its priorities and EOIs, its timer, and its halts. This page covers how a partit
 then sees, the vLAPIC's state and what drives it, how hv runs a stage B VP, what is proven about it, and the choices
 it makes where the SDM leaves room.
 
-**Status:** the verified core is on `main`. Stage B's integration is designed here: the orchestrator approved the
-design provisionally on 2026-12-06, for the owner's review, and `vlapic-hv` builds it.
+**Status:** the verified core is on `main`, and so is stage B's integration, designed here. The owner ratified stage
+B's ABI on 2026-12-21 and 2026-12-22 ([#2099](https://github.com/nanvix/hv/issues/2099)). The rest of the design has
+only the orchestrator's provisional approval of 2026-12-06, for the owner's review.
 
 ## Stage A and stage B
 
