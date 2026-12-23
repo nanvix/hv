@@ -188,7 +188,7 @@ fn run_once(workspace: &Workspace, args: &Args, scenario: &Scenario) -> Result<(
     );
     ensure!(
         kvm || scenario.kvm_cpu_flags.is_empty(),
-        "{name} hides CPU features from hv with kvm-cpu-flags, which only --accel kvm runs take"
+        "{name} changes the CPU that hv sees with kvm-cpu-flags, which only --accel kvm runs take"
     );
     let qemu = tools::dir(workspace, "qemu", None)?;
     let program = qemu.join(format!("qemu-system-x86_64{EXE_SUFFIX}"));

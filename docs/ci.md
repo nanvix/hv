@@ -308,8 +308,9 @@ need no Linux image, seven of them VT-x ones, passed on the Intel runners. The r
 - where the host's CPUID lists no IBPB, the scenario's hv.toml gets `unsafe_missing_microcode = true`, without which hv
   refuses to start there, and xtask says so (`tests/scenarios/README.md`). The hypervisor below the runner hides the
   CPU's fixes against speculation so on every kind of runner that the lane has met but the Xeon 6975P-C;
-- a scenario's `kvm-cpu-flags` hide CPU features from hv (`-cpu host,<flags>`), as
-  `vmx-root-payloads-no-spec-ctrl`'s hide IA32_SPEC_CTRL, and the other accelerators refuse such a scenario;
+- a scenario's `kvm-cpu-flags` change the CPU that hv sees (`-cpu host,<flags>`), as
+  `vmx-root-payloads-no-spec-ctrl`'s hide IA32_SPEC_CTRL and `svm-root-smoke-wide`'s give it 52-bit physical
+  addresses, and the other accelerators refuse such a scenario;
 - a boot from the ESP whose COM1 shows nothing of hvloader's within 30 s is a firmware hang: xtask boots again, up to
   three boots in all, and says "retrying after a firmware hang (2 of 3)". The hung boot's COM1 stays as
   `hv.firmware-hang-<boot>.log`. Nothing after hvloader starts is retried.
@@ -388,6 +389,8 @@ payloads' DMA case under SVM over QEMU's AMD IOMMU, joined the SVM list once the
 ([below](#the-amd-jobs-qemu)) and lane runs 49995299371, 49997997978, and 50000442379 had passed it on all their AMD
 jobs (#2335). `exception-ud`, whose report gives the bytes at RIP, read twice, joined both the VMX and the SVM lists
 non-blocking (#2570), before any lane run of it; `ci.yml` runs `exception-pf`, whose report gives them too, under TCG.
+`svm-root-smoke-wide`, `svm-root-smoke` on a CPU with 52-bit physical addresses, joined the SVM list non-blocking
+(#2901).
 The scenarios with `hv.toml`'s `smt` set (#2399) joined non-blocking with it: `smp-smoke-smt-on`,
 `smp-smoke-smt-no-level`, and `vmx-root-payloads-smt-on` the VMX list, `svm-root-payloads-smt-on` the SVM list,
 `children-smt-on` the image list, and `svm-children-smt-on` the AMD jobs' image list, which `svm-smt-split` joined
