@@ -75,6 +75,8 @@ const REST: u64 = 3 << 9;
 thread_local! {
     /// Where this thread's test keeps its physical memory: physical address `a` is at this plus `a`.
     static RAM: Cell<u64> = const { Cell::new(0) };
+    /// The host's TSC.
+    static TSC: Cell<u64> = const { Cell::new(0) };
     /// The bytes that this thread allocated, which hv's heap, which never frees, would hand out.
     static ALLOCATED: Cell<usize> = const { Cell::new(0) };
     /// The CPUs for which the port requested a timer rearm during this call.
@@ -194,7 +196,7 @@ impl Blocks<Block> for Host {
     }
 
     fn tsc() -> u64 {
-        0
+        TSC.get()
     }
 
     fn tsc_frequency() -> u64 {
@@ -2023,12 +2025,28 @@ fn a_stage_b_vp_counts_only_with_the_clock_that_its_creation_gives() {
     assert_eq!(port.create(&mut frames, P, 1, EPT, RUN_PAGE, clock), Ok(()));
     let page = [0x82, 0x83];
     assert_eq!(port.create(&mut frames, P, 2, EPT, page, APIC), Ok(()));
-    for (i, takes) in [(1, true), (2, false)] {
-        // In periodic mode, from 10, with 4 left.
-        let mut s = port.get_apic_state(P, i);
-        (s[4], s[32], s[40], s[41]) = (0x1ff, 0x2_0060, 10, 4);
-        assert_eq!(port.set_apic_state(P, i, &s, true).0, takes);
-        assert_eq!(port.get_apic_state(P, i) == s, takes);
+    for finalized in [false, true] {
+        if finalized {
+            port.finalize(P);
+        }
+        for (i, takes) in [(1, true), (2, false)] {
+            if finalized {
+                assert_eq!(port.hold(P, i, ME), Ok(()));
+            }
+            // In periodic mode, from 10, with 4 left.
+            TSC.set(1000);
+            let mut s = port.get_apic_state(P, i);
+            (s[4], s[32], s[40], s[41]) = (0x1ff, 0x2_0060, 10, 4);
+            assert_eq!(port.set_apic_state(P, i, &s, true).0, takes);
+            assert_eq!(port.get_apic_state(P, i) == s, takes);
+            // Eight cycles are four ticks of the clock, and two counts.
+            TSC.set(1008);
+            s[41] = 2;
+            assert_eq!(port.get_apic_state(P, i) == s, takes);
+            if finalized {
+                port.release();
+            }
+        }
     }
 }
 

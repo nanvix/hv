@@ -242,7 +242,7 @@ Each VP's vLAPIC holds the registers of a local APIC: the x2APIC and xAPIC IDs, 
 TMR, the TPR, the spurious-interrupt vector register with its software enable, the error status and the errors
 detected since its last write, the LDR, the DFR, the ICR, and the local vector table. It also holds the mode that
 IA32_APIC_BASE selects (disabled, xAPIC, or x2APIC), the timer's TSC deadline, and the count of the timer's other two
-modes, whose clock no VP has yet ([the timer](#the-timer)).
+modes, with the rate of its clock ([the timer](#the-timer)).
 
 ```mermaid
 flowchart LR
