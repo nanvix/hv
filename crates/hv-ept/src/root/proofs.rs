@@ -4,6 +4,7 @@
 //! Lemmas about the root's identity tables: how mapping its runs one after the other comes to
 //! `identity`, and its aliases after them to `aliased`.
 
+use vstd::arithmetic::div_mod::{lemma_fundamental_div_mod, lemma_sub_mod_noop};
 use vstd::prelude::*;
 
 use hv_hwspec::table::table_index;
@@ -481,6 +482,22 @@ proof fn lemma_one_run(runs: Seq<Run>, max: u64, f: u64, c: int, k: int)
     }
 }
 
+/// From the start of a frame, `a`, to the start of a later one, `b`, there's a whole number of frames,
+/// and at least one.
+pub proof fn lemma_frames_between(a: u64, b: u64)
+    requires
+        a < b,
+        a % 0x1000 == 0,
+        b % 0x1000 == 0,
+    ensures
+        a + 0x1000 <= b,
+        (b - a) / 0x1000 > 0,
+        (b - a) / 0x1000 * 0x1000 == b - a,
+{
+    lemma_sub_mod_noop(b as int, a as int, 0x1000);
+    lemma_fundamental_div_mod(b - a, 0x1000);
+}
+
 /// An address lies in a run exactly when its frame does, and the frame of an address in a run
 /// ends by the run's end.
 proof fn lemma_page_in_run(r: Run, max: u64, gpa: u64)
@@ -888,6 +905,7 @@ pub proof fn lemma_page_end<F: Nested, M: TableMem>(ept: Root<F, M>, gpa: u64)
         ept.table()@(gpa) matches Some(leaf) && leaf.addr == gpa,
     ensures
         clean(ept.table()@, (gpa + page_size(ept.table()@(gpa)->0.level as nat)) as u64),
+        (gpa + page_size(ept.table()@(gpa)->0.level as nat)) % 0x1000 == 0,
 {
     let t = ept.table();
     let s = page_size(t@(gpa)->0.level as nat);
@@ -942,6 +960,7 @@ pub proof fn lemma_hidden_end<F: Nested, M: TableMem>(ept: Root<F, M>, gpa: u64)
         ept.table()@(gpa) is None,
     ensures
         clean(ept.table()@, (gpa + 0x1000) as u64),
+        (gpa + 0x1000) % 0x1000 == 0,
 {
     let t = ept.table();
     let e = (gpa + 0x1000) as u64;
@@ -1184,6 +1203,9 @@ pub proof fn lemma_retype_hidden<F: Nested, M: TableMem>(
         x,
     ) by {
         assert(reaches::<F>(t@(x), pre.types(), pre.hidden(), pre.aliases(), x));
+        if pre.types().contains_key(page(x)) && gpa < page(x) {
+            lemma_frames_between(gpa, page(x));
+        }
     }
     assert forall|f: u64| #[trigger] post.types().contains_key(f) implies memtype_ok(
         post.types()[f],
