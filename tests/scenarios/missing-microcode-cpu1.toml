@@ -1,0 +1,30 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# missing-microcode with a fix missing on CPU 1 alone, so that hv has to look at every CPU, not only
+# at the bootstrap processor. Under TCG, CPU 0 is xtask's, whose CPUID lists the fixes. CPU 1 lists
+# them too, but has Zen 5's family and model, which TSA affects, and doesn't say that its VERW clears
+# what TSA reads. Once both are online, hv names what CPU 1 lacks and stops, with 0x11, before any
+# guest runs.
+timeout-secs = 120
+debug-exit = 0x11
+# With `smp`, both CPUs would be alike, so CPU 1 is a device, in the second of two sockets. It takes
+# the flags of xtask's `-cpu` too, which QEMU sets for the whole model.
+qemu-args = [
+    "-smp",
+    "maxcpus=2,sockets=2,cores=1,threads=1",
+    "-device",
+    "max-x86_64-cpu,family=26,model=2,stepping=1,socket-id=1,core-id=0,thread-id=0",
+]
+
+[esp.files]
+'EFI/hv/hv.toml' = "tests/scenarios/boot-smoke/hv.toml"
+'EFI/hv/vmlinuz' = "tests/scenarios/boot-smoke/vmlinuz.placeholder"
+'EFI/hv/initramfs.img' = "tests/scenarios/boot-smoke/initramfs.placeholder"
+
+[serial]
+com1 = [
+    "hv: 2 of 2 CPUs online",
+    "hv: error: fatal error; hv stops",
+    "hv: error: hv refuses to start: CPU 1 lacks a VERW that clears what TSA reads; hv loads no microcode",
+]
