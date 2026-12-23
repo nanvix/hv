@@ -475,7 +475,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     last run on the CPU, its registers were set, or a remote TLB flush marked it stale, and under the shared tag
     also where another VP ran on the CPU last (`Binding::stale`, with the mark that the dispatch takes from the VP
     directory, `Directory::take_stale`, as hv-spec's `fresh` drops the VP from `stale`; the flush that marks it,
-    kicks its CPU and waits, `Directory::flush`, is tested, not proven, against hv-spec's `flushed`, #2789),
+    kicks its CPU and waits, `Directory::flush`, states why its wait for each target ended, and that those ends are
+    hv-spec's `flushed` is argued, not proven, #2789),
     and also where a stage B VP's latched INIT applied, even on the same CPU, since INIT leaves the VP's record with
     no CPU whose translations are current (`latch::latch_hold`, #2229).
     `dispatch` proves that the VP enters with its tag dropped from `linear` wherever `Binding::stale` holds
@@ -1227,8 +1228,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     for those (`lemma_flush_steps`), and the record then holds the VP as the steps leave it, and as `to_root` leaves
     it after the yield (`lemma_answered_a`, `lemma_answered_b`, which `switch::served` takes for `handled`): in stage
     A with the events that the VP's slot keeps, and in stage B given that the APIC side and the run page's vector
-    hold the VP's events as the steps leave them (#2789). That `FlushDone`'s `flushed` holds when hv's wait ends is
-    tested, not proven (#2789). It rests on the same kind of premise about the registers: the record's are the ones
+    hold the VP's events as the steps leave them (#2789). `Directory::flush` states why its wait for each target
+    ended, from the reads that ended it (`directory::flush::spec`); that those ends are `FlushDone`'s `flushed` is
+    an argued premise ([composition](composition.md#transitions-and-the-abstraction), #2789). These steps also rest
+    on the same kind of premise about the registers: the record's are the ones
     that the step gives, which hv-spec defines on `exit::handled`'s helpers: `cpuid_return` and `msr_read` write the
     result to EAX to EDX or to EDX:EAX and complete the instruction (`handled::completed`), `msr_written` completes
     it, and `msr_refused` raises #GP(0) (`handled::raised`); and `exit::flush::fast_return` defines them for the fast
