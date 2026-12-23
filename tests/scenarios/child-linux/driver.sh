@@ -51,9 +51,9 @@ fi
 # under a core-scheduling cookie of their own (docs/hvctl.md, "Core scheduling").
 # Children that `stage_b` names ask OpenVMM for stage B, where hv keeps their local APICs
 # (`hv:stage=b` in their manifests, docs/hvctl.md): the run fails at once unless hv reports stage B,
-# and passes only once OpenVMM says that each runs in it. Those that tick on hv's local APIC also
-# sleep `hold` seconds on its timer before their checks (their manifests' `hv_minimal.hold`), which
-# the root's clock must confirm.
+# or if one's AP runs before its SIPI, and passes only once OpenVMM says that each runs in it. Those
+# that tick on hv's local APIC also sleep `hold` seconds on its timer before their checks (their
+# manifests' `hv_minimal.hold`), which the root's clock must confirm.
 shared= fatal= at_once= cookies=
 stage_b= hold=
 case $scenario in
@@ -339,6 +339,13 @@ while :; do
         if [[ -n $fatal && $out == *"$fatal"* ]]; then
             fail "$name failed: $(grep -o -e "$fatal.*" <<<"$out" | head -n 1)"
         fi
+        # hv creates every VP active, so OpenVMM must have it hold a stage B child's APs until their
+        # SIPIs (#2692). An AP that isn't held fetches from its reset vector, where a child without
+        # firmware has no memory, and OpenVMM logs the failed read. The child may hang then, but it
+        # may also come up, since its INIT resets the AP.
+        if [[ -n $stage_b && $out == *"failed to access 0xfffffff0"* ]]; then
+            fail "an AP of $name ran before its SIPI: OpenVMM $(grep -o -e 'failed to access 0xfffffff0.*' <<<"$out" | head -n 1)"
+        fi
         if [[ $out == *"$up"* ]]; then
             if [[ -n $powers_off ]]; then
                 [[ $now == stopped ]] && continue
@@ -407,12 +414,6 @@ for name in "${children[@]}"; do
         [[ -n $stage ]] || stage="OpenVMM didn't log the partition's stage"
         [[ $stage == "the partition runs in stage B"* ]] || fail "$name doesn't run in stage B: $stage"
         say "$name runs in stage B"
-        # hv creates every VP active, so OpenVMM must have it hold the child's APs until their SIPIs
-        # (#2692). An AP that isn't held fetches from its reset vector, where the child has no
-        # memory, and OpenVMM logs the failed read. The child may come up all the same, since its
-        # INIT resets the AP.
-        early=$(joined "$name" | grep -o 'failed to access 0xfffffff0.*' | head -n 1)
-        [[ -z $early ]] || fail "an AP of $name ran before its SIPI: OpenVMM $early"
     fi
     # The child sleeps between two lines that its init prints right before and right after the sleep
     # (docs/linux-images.md, `hv_minimal.hold`), and only its clockevent wakes it. The lines' times

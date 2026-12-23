@@ -460,8 +460,8 @@ The minimal child's stage B scenarios run on two VPs too, since OpenVMM has hv h
 - On the AMD jobs' image list, `svm-child-linux-smp-hv1-stageb` and `svm-child-linux-smp-stageb` joined their one-VP
   twins.
 
-A two-VP run fails if its OpenVMM logs an AP's fetch from the reset vector: a child whose APs don't wait for their SIPIs
-usually comes up all the same.
+A stage B run fails at once if its OpenVMM logs an AP's fetch from the reset vector. A child whose APs don't wait for
+their SIPIs usually comes up all the same, but it can also hang.
 
 #### The AMD jobs' QEMU
 
