@@ -18,7 +18,7 @@ use crate::state::proofs::lemma_running;
 use crate::state::*;
 use crate::system::*;
 
-use super::lemma_stays_trans;
+use super::{lemma_keeps_trans, lemma_stays_trans};
 
 verus! {
 
@@ -28,6 +28,7 @@ proof fn lemma_rep_stays(s: State, r: Rep, out: Output, cpu: CpuId)
         s.cpus.contains_key(cpu),
     ensures
         stays(s, rep_effect(s, r, out), cpu),
+        keeps_wait(s, rep_effect(s, r, out), cpu),
 {
     let t = rep_effect(s, r, out);
     match r {
@@ -53,6 +54,7 @@ proof fn lemma_reps_stay(
         s.cpus.contains_key(cpu),
     ensures
         stays(s, after_reps(s, reps, outs, from, to), cpu),
+        keeps_wait(s, after_reps(s, reps, outs, from, to), cpu),
     decreases to - from,
 {
     if from < to {
@@ -60,6 +62,7 @@ proof fn lemma_reps_stay(
         lemma_rep_stays(s, reps[from as int], outs[0], cpu);
         lemma_reps_stay(next, reps, outs.drop_first(), from + 1, to, cpu);
         lemma_stays_trans(s, next, after_reps(s, reps, outs, from, to), cpu);
+        lemma_keeps_trans(s, next, after_reps(s, reps, outs, from, to), cpu);
     }
 }
 
@@ -76,6 +79,7 @@ proof fn lemma_dispatch_stays(s: State, c: CpuId, call: Call, out: Output, len: 
         call is DispatchVp,
     ensures
         stays(s, effect(s, c, call, out, len), cpu),
+        keeps_wait(s, effect(s, c, call, out, len), cpu),
 {
     lemma_running(s, cpu);
     let t = effect(s, c, call, out, len);
@@ -126,6 +130,7 @@ proof fn lemma_partition_call_stays(
             || call is SetMsrPolicy || call is SetHypercallPolicy || call is FinalizePartition,
     ensures
         stays(s, effect(s, c, call, out, len), cpu),
+        keeps_wait(s, effect(s, c, call, out, len), cpu),
 {
     lemma_running(s, cpu);
 }
@@ -146,6 +151,7 @@ proof fn lemma_vp_call_stays(s: State, c: CpuId, call: Call, out: Output, len: n
             || call is AssertInterrupt || call is AssertVirtualInterrupt,
     ensures
         stays(s, effect(s, c, call, out, len), cpu),
+        keeps_wait(s, effect(s, c, call, out, len), cpu),
 {
     lemma_running(s, cpu);
 }
@@ -162,6 +168,7 @@ proof fn lemma_effect_stays(s: State, c: CpuId, call: Call, out: Output, len: na
         output(s, call, out),
     ensures
         stays(s, effect(s, c, call, out, len), cpu),
+        keeps_wait(s, effect(s, c, call, out, len), cpu),
 {
     match call {
         Call::DispatchVp { .. } => lemma_dispatch_stays(s, c, call, out, len, cpu),
@@ -198,6 +205,7 @@ pub proof fn lemma_call_stays(
         s.cpus[cpu].mode is Child,
     ensures
         stays(s, t, cpu),
+        keeps_wait(s, t, cpu),
 {
     lemma_running(s, cpu);
     match call {
@@ -208,6 +216,7 @@ pub proof fn lemma_call_stays(
                 lemma_effect_stays(s, c, call, out, len, cpu);
                 if !(call is DispatchVp) {
                     lemma_stays_trans(s, e, t, cpu);
+                    lemma_keeps_trans(s, e, t, cpu);
                 }
             }
         },
@@ -215,6 +224,7 @@ pub proof fn lemma_call_stays(
             let mid = after_reps(s, reps, outcome.out, start, outcome.reps);
             lemma_reps_stay(s, reps, outcome.out, start, outcome.reps, cpu);
             lemma_stays_trans(s, mid, t, cpu);
+            lemma_keeps_trans(s, mid, t, cpu);
         },
         Hypercall::Malformed { .. } => {},
     }
