@@ -1,9 +1,9 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! A child's XSETBV, and its RDMSR and WRMSR of IA32_XSS, which hv's glue answers
-//! (`Host::handle`), give the registers that hv-spec's `exit::handled::msr` gives them (#2232):
-//! `xsetbv_effect`, and `msr_effect` for IA32_XSS. Each holds over the registers that the VP's
+//! A child's XSETBV, and its RDMSR and WRMSR of IA32_XSS, which hv answers (`child::own::handle`),
+//! give the registers that hv-spec's `exit::handled::msr` gives them (#2232): `xsetbv_effect`, and
+//! `msr_effect` for IA32_XSS. Each holds over the registers that the VP's
 //! record holds (`vps::regs::spec::held`), and over its stage B model (`Record::view_b`), under
 //! `switch::msr_exit::serves`'s premises, as `msr_exit`'s lemmas state them:
 //! - `lemma_xsetbv`: an XSETBV that hv-vp's `exits::xsetbv` takes sets XCR0 and completes, as
@@ -16,10 +16,11 @@
 //!
 //! hv refuses a WRMSR of another value to IA32_XSS with #GP(0), which is `msr_exit::lemma_refused`'s
 //! (`msr_exit::refuses`). hv-vp's `exits::xsetbv` checks the value against the components that the
-//! VP's CPUID enables and that the CPU supports (`host`, CPUID.(EAX=0DH,ECX=0):EDX:EAX), and
-//! hv-spec against the VP's alone, so XSETBV's lemmas take a `host` that supports every component
-//! that the VP's CPUID enables. The lemmas take the record that hv's glue leaves; that the glue
-//! leaves it, with such a `host`, waits for #2232's move of these exits into hv-vp.
+//! VP's CPUID enables and that the CPU supports (`host`, `child::own::spec::hosted`), and hv-spec
+//! against the VP's alone, so XSETBV's lemmas take a `host` that supports every component that the
+//! VP's CPUID enables. The lemmas take the record that `child::own::handle` leaves
+//! (`child::own::spec::effect`); that it leaves it under these premises waits for #2232's
+//! composition.
 
 use vstd::arithmetic::power2::lemma2_to64;
 use vstd::prelude::*;

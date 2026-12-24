@@ -10,8 +10,8 @@
 //! XSAVE components that its area holds (`switch::CHILD_XSTATE`), the CR0 that it runs with never
 //! sets CD or NW, which could leave the caches incoherent for the CPU's next partition, and its
 //! IA32_DEBUGCTL stays 0, so it never turns on the LBR stack, which hv doesn't switch. The run
-//! applies the results for the control registers and IA32_DEBUGCTL itself (`child::run`), and hv's
-//! glue XSETBV's, each completing the instruction or raising #GP. Before a dispatch loads a VP's
+//! applies the results for the control registers, IA32_DEBUGCTL, and XSETBV itself (`child::run`,
+//! `child::own`), each completing the instruction or raising #GP. Before a dispatch loads a VP's
 //! software-switched state, which the VMM may have set, `msrs_loadable` and `loadable` check that
 //! the CPU takes it and that it keeps the same bounds; the VP's XSAVE area is one that the CPU
 //! takes, as hv-vp's dispatch keeps every parked record's (`record::Record::parkable`).
@@ -322,7 +322,7 @@ pub fn pred_cmd(write: bool, value: u64, has_ibpb: bool) -> (c: PredCmd)
 
 /// Whether the children's CPUID announces IBPB (hv-spec's `exit::handled::msr::has_ibpb`): leaf
 /// 7's EDX[26] (IBRS_IBPB) or 8000_0008h's EBX[12], as `Blocks::cpuid` gives them, both of which
-/// hv's glue clears where a CPU lacks the IBPB that hv's mitigations take. The glue takes a child's
+/// hv's glue clears where a CPU lacks the IBPB that hv's mitigations take. hv takes a child's
 /// IBPB only where this says so and the CPU that serves the exit has IBPB, as the model does.
 pub fn ibpb_announced<B: ControlBlock, M: Blocks<B>>() -> (r: bool)
     ensures

@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 //! What a child's run does with the control-register accesses that it handles itself, and what
-//! the host's handlers may do to the VP (`Host::handle`).
+//! hv's own handlers of its other exits may do to the VP (`own::handle`).
 
 use vstd::prelude::*;
 
@@ -252,7 +252,7 @@ pub open spec fn with_cpuid(g: Guest, r: (nat, nat, nat, nat)) -> Guest {
     ).with_reg(Reg::Gpr(2), r.3 as u64)
 }
 
-/// What `Host::handle` may do to the child's VP of record `before`, which it leaves as `after`:
+/// What `own::handle` may do to the child's VP of record `before`, which it leaves as `after`:
 /// set general registers, and the VP's XCR0, only to one that XSETBV loads for its XSAVE
 /// components (`vps::xsave::spec::xcr0_ok`, as `exits::xsetbv` returns it), and IA32_XSS (the last
 /// of `switch::SWITCHED_MSRS`) in its record, then, if it completed the instruction of `len` bytes
@@ -361,7 +361,7 @@ pub open spec fn synthetic_msr(msr: u32) -> bool {
     ||| msr == MSR_VP_INDEX || msr == MSR_TSC_FREQUENCY || msr == MSR_TIME_REF_COUNT
 }
 
-/// The exits that the host handles itself, never leaving them to the VMM (`Host::handle`): XSETBV,
+/// The exits that hv handles itself, never leaving them to the VMM (`own::handle`): XSETBV,
 /// RDPMC, MWAIT, MONITOR, GETSEC, the virtualization instructions, INVD, WBINVD, PAUSE, and the
 /// accesses to IA32_XSS and IA32_PRED_CMD. They are every exit that hv handles but the ones that
 /// the run handles itself (`child::handle_exit`), CPUID among them (`child::cpuid_exit`).

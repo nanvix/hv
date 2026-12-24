@@ -110,6 +110,8 @@ use crate::record::spec::{checkable, child_guest, ready, settled};
 #[cfg(verus_keep_ghost)]
 use crate::root::spec::{completed, edx_eax as edx_eax_of, with_edx_eax};
 use crate::root::{complete, edx_eax};
+#[cfg(verus_keep_ghost)]
+use crate::switch::CHILD_XSTATE;
 use crate::switch::IA32_SPEC_CTRL;
 #[cfg(verus_keep_ghost)]
 use crate::switch::exited::reports;
@@ -139,6 +141,7 @@ mod fast;
 pub mod fetch;
 mod held;
 pub mod mtrr;
+pub mod own;
 mod page;
 #[cfg(verus_keep_ghost)]
 pub(crate) mod proofs;
@@ -1129,8 +1132,8 @@ pub open spec fn serves_itself(apic: bool, d: Disposition, e: Exit) -> bool {
 /// whether it's a stage B VP's (`apic`), is one that its block lets it make (hv-virt's
 /// `Guest::allows_exit`, `cr_exit_ok`), and one that `d` has hv handle only where hv handles it:
 /// an access to an MSR that the vLAPIC takes or that a policy can hold (`spec::handleable`), a
-/// stage B VP's HLT, a VMCALL, an exception, a control-register access, CPUID, or an exit that the
-/// host handles itself (`spec::host_handles`). Opaque, so that `run`'s loop only passes it on
+/// stage B VP's HLT, a VMCALL, an exception, a control-register access, CPUID, or an exit that
+/// `own::handle` handles (`spec::host_handles`). Opaque, so that `run`'s loop only passes it on
 /// (`vmm::lemma_handles`).
 #[verifier::opaque]
 pub open spec fn handles(g: Guest, apic: bool, d: Disposition, e: Exit) -> bool {
@@ -1606,9 +1609,9 @@ impl<'a, R, M: Records<R>, K: Kick> ApicBus<'a, R, M, K> {
 
 /// What a child's run needs from hv besides the processor: the VMM's inputs for the dispatch, the
 /// state that hv switches in software, the VP's asserted events and the windows that its VMM
-/// asked for, the CPU's translations of its partition, hv's cross-CPU requests, the handlers of
-/// the exits that hv handles itself, which follow the partition's and the VP's policies, and where
-/// hv's exit statistics and watchdog learn of each entry and exit.
+/// asked for, the CPU's translations of its partition, hv's cross-CPU requests, the CPU state that
+/// the exits that hv handles itself load (`own::handle`): XCR0, IA32_XSS, and IBPB, and where hv's
+/// exit statistics and watchdog learn of each entry and exit.
 ///
 /// As a `RawReader`, it's the guest-physical memory of the dispatch's partition, as hv reads it at
 /// the nested root that the VP's control block holds, from which the run fetches the instruction of
@@ -1901,23 +1904,30 @@ pub trait Host<B: ControlBlock>: RawReader {
             f.wf(),
     ;
 
-    /// Handles exit `info`, which hv handles itself, other than an exception, CPUID, a write to
-    /// IA32_DEBUGCTL, an access to IA32_SPEC_CTRL, and a control-register access, which the run
-    /// handles. It changes only the VP's general registers, and its XCR0 and IA32_XSS in its
-    /// record, XCR0 only to one that XSETBV loads for the VP's XSAVE components, and completes the
-    /// instruction where it returns `Handled::Done` (`spec::handled`). It leaves none of the exits
-    /// that it handles itself to the VMM (`spec::host_handles`).
-    fn handle(&mut self, rec: &mut Record<B>, info: ExitInfo) -> (h: Handled)
+    /// Loads XCR0 `xcr0` into the CPU, which holds the VP's XCR0 while the run handles its exits:
+    /// the value that the VP's XSETBV set (`own::handle`), which XSETBV takes for components that
+    /// hv's CPUs support (`own::spec::hosted`).
+    fn xsetbv(&mut self, xcr0: u64)
         requires
-            old(rec).wf(),
-        ensures
-            final(rec).wf(),
-            final(rec).block.placement() == old(rec).block.placement(),
-            final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
-            final(rec).keeps_areas(*old(rec)),
-            spec::handled(*old(rec), *final(rec), h is Done, info.insn_len),
-            spec::host_handles(info.exit) ==> !(h is Vmm),
+            xcr0_ok(xcr0, own::spec::hosted() & CHILD_XSTATE),
     ;
+
+    /// Writes 0 to the CPU's IA32_XSS, which holds the VP's while the run handles its exits: the
+    /// value that the VP's WRMSR set (`own::handle`).
+    fn clear_xss(&mut self);
+
+    /// The CPU that serves the exit has IBPB.
+    spec fn cpu_ibpb(&self) -> bool;
+
+    /// Whether the CPU that serves the exit has IBPB, `cpu_ibpb`.
+    fn has_ibpb(&self) -> (r: bool)
+        ensures
+            r == self.cpu_ibpb(),
+    ;
+
+    /// Has the CPU drop the branch predictions trained so far (IBPB), for the VP's WRMSR of 1 to
+    /// IA32_PRED_CMD (`own::handle`).
+    fn ibpb(&mut self);
 }
 
 /// The VMM's interrupt window is open to the VP with task priority `cr8`.
@@ -3381,10 +3391,10 @@ fn halt_exit<B: ControlBlock, H: Host<B>>(
 /// covered access to IA32_SPEC_CTRL, which exits only where hv doesn't switch it
 /// (`switch::ChildFilter::spec_ctrl`), whose CPUs don't list it, so it raises #GP, as on a CPU
 /// without it; it answers the synthetic MSRs of the enlightenments' fast paths 0, 3, and 4
-/// (`synthetic_exit`), and fast path 5's MTRRs, IA32_MTRRCAP, and SYSCFG (`mtrr_exit`); and the
-/// host handles the others (`vmm_exit`). It keeps `handle_exit`'s frame of the record, as each exit
-/// kind's handling does, and answers a synthetic MSR as `synthetic_exit` does (`synthetic_served`),
-/// with what it read of the host in `read`.
+/// (`synthetic_exit`), and fast path 5's MTRRs, IA32_MTRRCAP, and SYSCFG (`mtrr_exit`); and
+/// `own::handle` handles the others (`vmm_exit`). It keeps `handle_exit`'s frame of the record, as
+/// each exit kind's handling does, and answers a synthetic MSR as `synthetic_exit` does
+/// (`synthetic_served`), with what it read of the host in `read`.
 fn msr_exit<B: ControlBlock, H: Host<B>>(
     rec: &mut Record<B>,
     host: &mut H,
@@ -3683,9 +3693,9 @@ fn cr_exit<B: ControlBlock>(rec: &mut Record<B>, cr: u8, op: CrOp, len: u8) -> (
     cr_access(rec, cr, op, len)
 }
 
-/// Hands exit `info` of the child's VP of record `rec` to the host, which handles it or leaves it
-/// to the VMM (`Host::handle`), but for the exits that it handles itself (`spec::host_handles`).
-/// It keeps `handle_exit`'s frame of the record.
+/// Handles exit `info` of the child's VP of record `rec` as hv does itself (`own::handle`), or
+/// leaves it to the VMM, but for the exits that hv handles itself (`spec::host_handles`). It keeps
+/// `handle_exit`'s frame of the record.
 fn vmm_exit<B: ControlBlock, H: Host<B>>(rec: &mut Record<B>, host: &mut H, info: ExitInfo) -> (h:
     Handled)
     requires
@@ -3703,9 +3713,10 @@ fn vmm_exit<B: ControlBlock, H: Host<B>>(rec: &mut Record<B>, host: &mut H, info
         ),
         steady(*old(rec), *final(rec)),
         spec::host_handles(info.exit) ==> !(h is Vmm),
+        own::spec::effect(*old(rec), *final(rec), info, old(host).cpu_ibpb(), h),
 {
     let ghost before = *rec;
-    let h = host.handle(rec, info);
+    let h = own::handle(rec, host, info);
     proof {
         proofs::lemma_handled_xcr0(before, *rec, h is Done, info.insn_len);
         proofs::lemma_handled_steady(before, *rec, h is Done, info.insn_len);
@@ -3917,7 +3928,7 @@ fn settle_exit<P: Processor, H: Host<P::Block>>(
 /// Handles exit `info` of the child's VP of record `rec`, which `route` sends to hv, and which is
 /// none of an exception, a stage B VP's HLT, and a stage B VP's access to its vLAPIC: an MSR
 /// access (`msr_exit`), a VMCALL whose registers are `served` (`call_exit`), a control-register
-/// access (`cr_exit`), CPUID (`cpuid_exit`), or an exit that the host handles itself (`vmm_exit`).
+/// access (`cr_exit`), CPUID (`cpuid_exit`), or an exit that `own::handle` handles (`vmm_exit`).
 /// None goes to the VMM, as `handles` says (`vmm::lemma_host_handles`). Its own function, so that
 /// `handle_exit`'s query sees only this function's frame of the record and its `!(h is Vmm)`
 /// (#2483).
