@@ -30,6 +30,8 @@ pub mod cpuid;
 #[cfg(verus_keep_ghost)]
 pub mod cr_exit;
 #[cfg(verus_keep_ghost)]
+pub mod effected;
+#[cfg(verus_keep_ghost)]
 pub mod exited;
 #[cfg(verus_keep_ghost)]
 pub mod fast;
