@@ -757,7 +757,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
     }
 
     /// The port keeps the right to write each partition slot's words when it keeps the rights, its
-    /// slots, and the directory.
+    /// slots, and the directory, and its words are the directory's while it keeps them, too.
     pub(super) proof fn lemma_writers_kept(before: Self, after: Self)
         requires
             before.writers_wf(),
@@ -765,8 +765,34 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             after.phases@.len() == before.phases@.len(),
             after.directory == before.directory,
         ensures
+            after.writers_held(),
+            after.offsets@ == before.offsets@ && after.pages@ == before.pages@
+                ==> after.writers_wf(),
+    {
+    }
+
+    /// The port's words are the directory's again after a write of partition slot `p`'s words
+    /// that leaves the port's own (`Directory::set_words`), when the port keeps the rest.
+    pub(super) proof fn lemma_words_written(before: Self, after: Self, p: nat)
+        requires
+            before.writers_wf(),
+            after.writers_held(),
+            after.phases@.len() == before.phases@.len(),
+            after.writers@[p].value() == after.words(p),
+            forall|q: nat|
+                q != p && q < after.phases@.len() ==> #[trigger] after.writers@[q]
+                    == before.writers@[q] && after.words(q) == before.words(q),
+        ensures
             after.writers_wf(),
     {
+        assert forall|q: nat| q < after.phases@.len() implies #[trigger] after.writers@[q].value()
+            == after.words(q) by {
+            if q != p {
+                assert(after.writers@[q] == before.writers@[q] && after.words(q) == before.words(
+                    q,
+                ));
+            }
+        }
     }
 
     /// The port's flags of the pages that hv keeps and its rights to write the partition slots stay
@@ -781,6 +807,8 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             after.msrs@ == before.msrs@,
             after.writers == before.writers,
             after.phases@.len() == before.phases@.len(),
+            after.offsets@ == before.offsets@,
+            after.pages@ == before.pages@,
             after.directory == before.directory,
         ensures
             after.keeps_wf(),

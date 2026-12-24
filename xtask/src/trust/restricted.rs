@@ -18,14 +18,42 @@ use super::outside::{ITEMS, cfg_test, end, is_punct, unraw};
 /// path reaches VMWRITE through hv-vmx's `write_fields`, and the latter two through its functions
 /// named `enter_checked`. A function in a listed file that executes or calls one of these, directly
 /// or not, is restricted too, and belongs here, unless it's private to the file and runs only on the
-/// listed paths, or it's the checked path's entry (docs/TRUSTED.md, "Policy").
-const RESTRICTED: [(&str, &str); 6] = [
+/// listed paths, or it's one of the exceptions that docs/TRUSTED.md's "Policy" names, such as the
+/// checked path's entry. T6's is that while hv runs guests, only the switch between them writes a
+/// register that hv must switch in software: hv-intrinsics' wrappers `write_cr2`, `write_dr`, and
+/// `write_dr6` write those.
+const RESTRICTED: [(&str, &str); 9] = [
     ("enter_checked", "T8"),
     ("vm_enter", "T8"),
     ("vmlaunch", "T8"),
     ("vmresume", "T8"),
     ("vmwrite", "T8"),
     ("write_fields", "T8"),
+    ("write_cr2", "T6"),
+    ("write_dr", "T6"),
+    ("write_dr6", "T6"),
+];
+
+/// The names that are restricted in assembly alone, since Rust code may give them to its own values:
+/// the registers that T6's wrappers write, the debug ones under both names that the assembler takes.
+/// While CR4.DE is clear, DR4 and DR5 are other names of DR6 and DR7 (SDM Vol. 3B §20.2.2): hv needs
+/// neither.
+const REGISTERS: [(&str, &str); 15] = [
+    ("cr2", "T6"),
+    ("db0", "T6"),
+    ("db1", "T6"),
+    ("db2", "T6"),
+    ("db3", "T6"),
+    ("db4", "T6"),
+    ("db5", "T6"),
+    ("db6", "T6"),
+    ("dr0", "T6"),
+    ("dr1", "T6"),
+    ("dr2", "T6"),
+    ("dr3", "T6"),
+    ("dr4", "T6"),
+    ("dr5", "T6"),
+    ("dr6", "T6"),
 ];
 
 /// The macros whose string literals are assembly.
@@ -122,22 +150,24 @@ pub struct Found {
 
 /// The theorem whose review fact confines `name`, a restricted name.
 pub fn theorem(name: &str) -> &'static str {
-    (RESTRICTED.iter())
+    (RESTRICTED.iter().chain(&REGISTERS))
         .find(|(restricted, _)| *restricted == name)
         .map_or("", |(_, theorem)| theorem)
 }
 
 /// What `source`, a Rust file, holds outside tests:
 /// - the uses of restricted names: each identifier that is one, raw or not, and each word of the
-///   string literals that `asm!`, `global_asm!`, and `naked_asm!` are given that is one, in any
-///   case ([`words`]). Comments, doc comments among them, and other literals hold none;
+///   string literals that `asm!`, `global_asm!`, and `naked_asm!` are given that is one, or one of
+///   [`REGISTERS`], in any case ([`words`]). Comments, doc comments among them, and other literals
+///   hold none;
 /// - where it brings in code that the scan doesn't read: the identifier `include`, raw or not,
 ///   through which `include!` reads a file; the keyword `mod` anywhere but among a module's items,
 ///   such as in a function or a macro, where the trust report's walk doesn't follow a declaration
 ///   to its file; an assembly macro renamed with `as`; and in an assembly macro's arguments, a
-///   template that isn't a string literal ([`templates`]), and a directive that includes a file
-///   ([`INCLUDES`]). A module's items are a file's, an inline module's among them, and an
-///   outermost Verus `verus!`'s among them, as in `blind_spots`.
+///   template that isn't a string literal ([`templates`]), a control or debug register whose number
+///   the template is given ([`numbered`]), and a directive that includes a file ([`INCLUDES`]). A
+///   module's items are a file's, an inline module's among them, and an outermost Verus `verus!`'s
+///   among them, as in `blind_spots`.
 ///
 /// Tests are the modules and blocks whose inner attributes hold `#![cfg(test)]`, and the items
 /// under `#[cfg(test)]` ([`marked_item`]), outside another macro's input ([`Place::opaque`]).
@@ -174,9 +204,11 @@ pub fn assembly(source: &str) -> Found {
             name,
             assembly: true,
         }));
-        found
-            .unread
-            .extend(includes(line).map(|directive| (index + 1, directive)));
+        found.unread.extend(
+            includes(line)
+                .chain(numbered(line))
+                .map(|what| (index + 1, what)),
+        );
     }
     found
 }
@@ -295,7 +327,7 @@ fn walk(tokens: TokenStream, place: Place, found: &mut Found) {
                     found
                         .unread
                         .push((line, format!("{} as {}", text(i - 1), text(i + 1))));
-                } else if let Some(name) = restricted(&name) {
+                } else if let Some(name) = named(&name, &RESTRICTED) {
                     found.uses.push(Reference {
                         line,
                         name,
@@ -310,9 +342,11 @@ fn walk(tokens: TokenStream, place: Place, found: &mut Found) {
                     name,
                     assembly: true,
                 }));
-                found
-                    .unread
-                    .extend(includes(&text).map(|directive| (line, directive)));
+                found.unread.extend(
+                    includes(&text)
+                        .chain(numbered(&text))
+                        .map(|what| (line, what)),
+                );
             }
             _ => {}
         }
@@ -492,17 +526,20 @@ fn is_group(tokens: &[TokenTree], j: usize, delimiter: Delimiter) -> bool {
 }
 
 /// The restricted names among the words of `text`, its runs of letters, digits, and underscores,
-/// in any case, and with or without an AT&T size suffix, `l` or `q`, as in `vmwriteq`.
+/// in any case, and with or without an AT&T size suffix, `l` or `q`, as in `vmwriteq`, and the
+/// registers among them ([`REGISTERS`]).
 fn words(text: &str) -> impl Iterator<Item = &'static str> + '_ {
     (text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))).filter_map(|word| {
         let word = word.to_ascii_lowercase();
-        restricted(&word).or_else(|| restricted(word.strip_suffix(['l', 'q'])?))
+        named(&word, &RESTRICTED)
+            .or_else(|| named(word.strip_suffix(['l', 'q'])?, &RESTRICTED))
+            .or_else(|| named(&word, &REGISTERS))
     })
 }
 
-/// The restricted name that `name` is, if any.
-fn restricted(name: &str) -> Option<&'static str> {
-    (RESTRICTED.iter())
+/// The name in `names` that `name` is, if any.
+fn named(name: &str, names: &[(&'static str, &str)]) -> Option<&'static str> {
+    (names.iter())
         .map(|&(restricted, _)| restricted)
         .find(|&restricted| restricted == name)
 }
@@ -513,6 +550,18 @@ fn includes(text: &str) -> impl Iterator<Item = String> + '_ {
     (INCLUDES.into_iter())
         .filter(move |directive| text.contains(directive))
         .map(str::to_owned)
+}
+
+/// The control and debug registers in `text`, assembly, whose number comes from elsewhere, so that
+/// [`words`] can't tell which they are: `cr`, `dr`, or `db`, in any case, right before a placeholder,
+/// as in `dr{n}`, or before an assembler macro's argument, as in `dr\n`.
+fn numbered(text: &str) -> impl Iterator<Item = String> + '_ {
+    (text.match_indices(['{', '\\'])).filter_map(|(at, mark)| {
+        let word =
+            (text[..at].rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))).next()?;
+        let register = ["cr", "db", "dr"].contains(&word.to_ascii_lowercase().as_str());
+        register.then(|| format!("{word}{mark}"))
+    })
 }
 
 /// The text of `literal`, a literal as written, if it's a string: plain, raw, byte, or C, with its

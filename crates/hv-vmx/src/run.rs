@@ -429,6 +429,9 @@ pub unsafe fn run(
             ==> final(vmcs).checked.guest.interruptibility & 8 == 0,
         // The exit and the guest state are what VMREAD gave, each from its own field.
         r matches Ok(exit) ==> spec::read(exit) && spec::read_back(*final(vmcs)),
+        // VMLAUNCH makes the VMCS launched, unless the entry fails (§29.8).
+        r matches Ok(exit) ==> final(vmcs).launched == (old(vmcs).launched || exit.reason
+            & 0x8000_0000 == 0),
 {
     proof {
         reveal(soft_spec::switched);
