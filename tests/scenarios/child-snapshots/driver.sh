@@ -24,9 +24,9 @@ scenario=child-snapshots
 esp=/run/hv-esp/hv-test
 stages=(b a)
 # How many children the driver saves in each stage. If nothing waited for a CPU in any of the saves,
-# which can be chance on a slow host, it goes on until something does, up to four times as many. And
-# how many of its rounds a child prints before its save, and after its restore, at most one in about
-# 100 ms.
+# it goes on until something does, up to six times as many: on the KVM lane's Intel jobs, something
+# waits in only about one save of six in stage B. And how many of its rounds a child prints before its
+# save, and after its restore, at most one in about 100 ms.
 saves=10 before=1 after=2
 # How long a child may take for its lines, or to power off, in seconds. A run under KVM multiplies it
 # by `timeout_scale` (child-linux/timeouts-kvm-short.sh).
@@ -121,7 +121,7 @@ done
 
 for stage in "${stages[@]}"; do
     count=0
-    for ((n = 1; n <= saves || count == 0 && n <= 4 * saves; n++)); do
+    for ((n = 1; n <= saves || count == 0 && n <= 6 * saves; n++)); do
         name=$stage-$n
         run rounds "$stage" "$name" --memory-backing-file "$dir/$name.mem"
         printed "$name" "$before"
