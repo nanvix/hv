@@ -510,14 +510,14 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// ECAM frame for segment 0 is `ecam`, and whose root's port policy hides the PCI functions
     /// `hidden` (`boot_platform`), which hid the pool's frames, with no IOTLB caching a hidden
     /// frame; the generations, where only the root has one; and the VP directory, with no child.
-    /// It refines every initial state of hv-spec with hv's frames, that cap, those generations,
-    /// and that frame of all ones, ECAM frame and hidden functions, on a platform with the
-    /// enlightenments' fast paths that hv has for a TSC of `tsc_hz` Hz (`fast_paths`), which its
-    /// discovery leaf reports, and that runs stage B partitions if `apic`. It refuses what
-    /// hv-spec's initial states can't have (`ones_ok`): a frame of all ones that isn't reserved,
-    /// hidden functions without an ECAM frame or a frame of all ones, or an ECAM page of theirs
-    /// that isn't hv's. The root's generation begins at
-    /// its EPT's last memory, so its EPT is `settled`, and it has no child and nothing
+    /// It refines every initial state of hv-spec with hv's frames, that cap, those generations, and
+    /// that frame of all ones, ECAM frame and hidden functions, on a platform whose TSC runs at
+    /// `tsc_hz` Hz, which bounds a partition's `APIC_FREQUENCY`, with the enlightenments' fast
+    /// paths that hv has at that frequency (`fast_paths`), which its discovery leaf reports, and
+    /// that runs stage B partitions if `apic`. It refuses what hv-spec's initial states can't have
+    /// (`ones_ok`): a frame of all ones that isn't reserved, hidden functions without an ECAM frame
+    /// or a frame of all ones, or an ECAM page of theirs that isn't hv's. The root's generation
+    /// begins at its EPT's last memory, so its EPT is `settled`, and it has no child and nothing
     /// quarantined, so physical memory holds every table once it holds the root's current EPT
     /// memory (`lemma_system_base`). The table keeps the shootdown port that it's given, so
     /// a state of hv-shootdown's protocol agrees with it once it agrees with the port's view

@@ -589,9 +589,10 @@ pub open spec fn register_value_valid(
 /// EAX, EBX, ECX, and EDX of hv's discovery leaf `leaf` (`exit::discovery`), whatever the subleaf,
 /// on `platform`: the limits leaf reports the partition cap that hv set at boot, the root's
 /// included, and the TSC frequency leaf the frequency that hv calibrated then. The features leaf
-/// reports the held events' registers (`held`), and stage B with its latches' register (`latched`)
-/// where hv runs it, and the root may make every call. The fast-path leaf reports the
-/// enlightenments' fast paths that hv has, and an hv that has any reports it as its highest leaf.
+/// reports the held events' registers (`held`), and stage B with its timers' frequency and its
+/// latches' register (`latched`) where hv runs it, and the root may make every call. The fast-path
+/// leaf reports the enlightenments' fast paths that hv has, and an hv that has any reports it as
+/// its highest leaf.
 pub open spec fn discovery(platform: Platform, leaf: nat) -> (nat, nat, nat, nat) {
     if leaf == discovery::LEAF_VENDOR as nat {
         (
