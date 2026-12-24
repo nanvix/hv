@@ -1135,6 +1135,102 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         }
         (took, Ghost(receipt))
     }
+
+    /// `Vps::set_apic_state` for a stage B VP in setup, whose APIC side its claimed record holds, at
+    /// the value `tsc` of the host's TSC. It returns whether the VP takes the state.
+    fn set_setup_state(
+        &mut self,
+        p: u16,
+        i: u32,
+        s: &[u32; APIC_STATE_DWORDS],
+        take: bool,
+        tsc: u64,
+    ) -> (ok: bool)
+        requires
+            old(self).wf(),
+            old(self).phase(p as nat) == Some(hv_spec::state::Phase::Setup),
+            old(self).vps(p as nat).contains_key(i as nat),
+            stage_b(old(self).vps(p as nat)[i as nat]),
+        ensures
+            final(self).wf(),
+            final(self).cpus() == old(self).cpus(),
+            final(self).enterable() == old(self).enterable(),
+            final(self).held() == old(self).held(),
+            forall|q: nat| q != p ==> #[trigger] final(self).vps(q) == old(self).vps(q),
+            forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
+            forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
+            forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).hypercall_page(q) == old(self).hypercall_page(q),
+            forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
+            forall|q: nat, j: nat| #[trigger]
+                final(self).parked_shut(q, j) == old(self).parked_shut(q, j),
+            ({
+                let vp = old(self).vps(p as nat)[i as nat];
+                &&& ok == apic_state_valid(vp, s@, tsc)
+                &&& final(self).vps(p as nat) == old(self).vps(p as nat).insert(
+                    i as nat,
+                    if ok && take {
+                        apic_written(vp, apic_state_regs(vp, s@, tsc), vp.activity)
+                    } else {
+                        vp
+                    },
+                )
+            }),
+    {
+        let ghost before = *self;
+        let ghost vp = before.vps_of(p as nat)[i as nat];
+        proof {
+            assert(before.part_wf(p as nat));
+            assert(before.present(p as nat, i as nat));
+            assert(before.entry_wf(p as nat, i as nat));
+            proofs::lemma_key_range(p as nat, i as nat, before.phases@.len());
+            reveal(side_wf);
+            reveal(side_view);
+        }
+        let ghost features = self.entry(p as nat, i as nat).limits.features;
+        let ghost rec = self.entry(p as nat, i as nat).claim->Some_0.record();
+        let (ok, Ghost(end)) = match &mut self.entries[key(p, i)] {
+            Some(Entry { claim: Some(c), deadline, cr8, .. }) => {
+                let l = c.get_mut().side.as_mut().unwrap();
+                let ok = l.restore_state(s, take, tsc, Ghost(p as nat));
+                let (d, class) = l.cached();
+                *deadline = d;
+                *cr8 = class;
+                proof {
+                    proofs::lemma_side_moved::<B, M>(rec, Some(*l));
+                    proofs::lemma_side_agrees(rec, Some(*l));
+                }
+                (ok, Ghost(view_of(Some(*l))->Some_0))
+            },
+            _ => unreached(),
+        };
+        let ghost vp2 = if ok && take {
+            apic_written(vp, apic_state_regs(vp, s@, tsc), vp.activity)
+        } else {
+            vp
+        };
+        self.vps = Ghost(
+            before.vps@.insert(p as nat, before.vps_of(p as nat).insert(i as nat, vp2)),
+        );
+        proof {
+            crate::apic::state::model::lemma_setup_state_set(
+                vp,
+                view_of(rec.side)->Some_0,
+                s@,
+                tsc,
+            );
+            if ok && take {
+                crate::apic::lemma_sourced_events(end.events, p as nat);
+                regs::spec::lemma_agrees_names(vp, vp2, features, rec);
+            }
+            crate::apic::regs::setup::lemma_reads_class(vp2.regs, end);
+            Self::lemma_held_frame(before, *self);
+            assert(self.entry_wf(p as nat, i as nat));
+            Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
+            Self::lemma_keeps_writers_kept(before, *self);
+        }
+        ok
+    }
 }
 
 impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps for Children<
@@ -2814,58 +2910,17 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             assert(before.held_wf());
             proofs::lemma_key_range(p as nat, i as nat, before.phases@.len());
         }
-        let ghost features = self.entry(p as nat, i as nat).limits.features;
-        let ghost rec = self.entry(p as nat, i as nat).claim->Some_0.record();
-        let k = key(p, i);
         let tsc = M::tsc();
         if matches!(self.phases[p as usize], directory::Phase::Setup) {
+            let ok = self.set_setup_state(p, i, s, take, tsc);
             proof {
-                reveal(side_wf);
-                reveal(side_view);
-            }
-            let (ok, Ghost(end)) = match &mut self.entries[k] {
-                Some(Entry { claim: Some(c), deadline, cr8, .. }) => {
-                    let l = c.get_mut().side.as_mut().unwrap();
-                    let ok = l.restore_state(s, take, tsc, Ghost(p as nat));
-                    let (d, class) = l.cached();
-                    *deadline = d;
-                    *cr8 = class;
-                    proof {
-                        proofs::lemma_side_moved::<B, M>(rec, Some(*l));
-                        proofs::lemma_side_agrees(rec, Some(*l));
-                    }
-                    (ok, Ghost(view_of(Some(*l))->Some_0))
-                },
-                _ => unreached(),
-            };
-            let ghost vp2 = if ok && take {
-                apic_written(vp, apic_state_regs(vp, s@, tsc), vp.activity)
-            } else {
-                vp
-            };
-            self.vps = Ghost(
-                self.vps@.insert(p as nat, self.vps_of(p as nat).insert(i as nat, vp2)),
-            );
-            proof {
-                crate::apic::state::model::lemma_setup_state_set(
-                    vp,
-                    view_of(rec.side)->Some_0,
-                    s@,
-                    tsc,
-                );
-                if ok && take {
-                    crate::apic::lemma_sourced_events(end.events, p as nat);
-                    regs::spec::lemma_agrees_names(vp, vp2, features, rec);
-                }
-                crate::apic::regs::setup::lemma_reads_class(vp2.regs, end);
-                Self::lemma_held_frame(before, *self);
-                assert(self.entry_wf(p as nat, i as nat));
-                Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
                 proofs::lemma_from_child(vp.events, p as nat);
-                Self::lemma_keeps_writers_kept(before, *self);
             }
             return (ok, Ghost(vp), Ghost(tsc));
         }
+        let ghost features = self.entry(p as nat, i as nat).limits.features;
+        let ghost rec = self.entry(p as nat, i as nat).claim->Some_0.record();
+        let k = key(p, i);
         // The write, or the check alone, takes effect in one write hold of the side's lock, on the
         // view refreshed from the side as the hold found it, as `set_apic`'s. The side drops its
         // latched INIT and SIPI if it takes the state, and the record, which holds only whether the
