@@ -327,13 +327,15 @@ impl<B: Bus> Regs<B> {
     }
 
     /// Masks the unit's fault events (FECTL_REG.IM), which firmware may have pointed anywhere:
-    /// hv polls the fault-recording registers instead.
+    /// hv polls the fault-recording registers instead. The write keeps the reserved bits as they
+    /// read (§11.2).
     #[verifier::external_body]
     pub fn mask_fault_events(&mut self)
         ensures
             final(self).hw() == old(self).hw(),
     {
-        self.bus.write32(FECTL, IM)
+        let fectl = self.bus.read32(FECTL);
+        self.bus.write32(FECTL, fectl | IM)
     }
 
     /// Turns off the protected memory regions that firmware may have enabled (PMEN_REG.EPM):

@@ -147,6 +147,7 @@ impl Bus for &Sim {
             VER => QEMU_VER,
             GSTS => self.gsts.get(),
             FSTS => self.fsts.get(),
+            FECTL => self.fectl.get(),
             PMEN => {
                 let value = self.pmen.get();
                 // PRS hasn't followed EPM yet: this read counts towards `prs_reads`.
@@ -189,7 +190,13 @@ impl Bus for &Sim {
                 self.command(value)
             }
             FSTS => self.fsts.set(self.fsts.get() & !(value & PFO)),
-            FECTL => self.fectl.set(value & IM | self.fectl.get() & IP),
+            FECTL => {
+                // Software writes the reserved bits 29:0 back as it reads them (§11.2).
+                let held = self.fectl.get();
+                let reserved = !(IM | IP);
+                assert_eq!(value & reserved, held & reserved, "FECTL {value:#x}");
+                self.fectl.set(value & !IP | held & IP);
+            }
             PMEN => {
                 // Software writes the reserved bits 30:1 back as it reads them (§11.2), and can't
                 // write PRS. It writes EPM again only once PRS has followed it.

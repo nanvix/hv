@@ -36,23 +36,24 @@ fn starts_a_unit_that_firmware_left_off() {
 
 #[test]
 fn takes_over_a_unit_that_firmware_left_on() {
-    // Firmware's last request ended with a wait, which the unit fetched, and a fault event is
-    // pending.
+    // Firmware's last request ended with a wait, which the unit fetched, a fault event is pending,
+    // and a reserved bit of FECTL_REG reads as 1.
     let sim = Sim {
         gsts: Cell::new(TE | SRTP | QIE | IRE),
         rta: Cell::new(0x5000),
         head: Cell::new(9),
         tail: Cell::new(9),
         last_wait: Cell::new(true),
-        fectl: Cell::new(IP),
+        fectl: Cell::new(IP | 1 << 3),
         ..Sim::default()
     };
     let word = Word::alloc();
     start(&sim, &word).unwrap();
     assert_eq!(sim.rta.get(), 0x7000);
     assert_eq!(sim.gsts.get(), TE | SRTP | QIE);
-    // Masking fault events leaves the pending one as it is: software can't clear IP.
-    assert_eq!(sim.fectl.get(), IM | IP);
+    // Masking fault events leaves the pending one as it is, since software can't clear IP, and the
+    // reserved bit.
+    assert_eq!(sim.fectl.get(), IM | IP | 1 << 3);
     // Interrupt remapping and firmware's queue go off, and translation stays on throughout.
     assert_eq!(
         *sim.commands.borrow(),
