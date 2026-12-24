@@ -119,12 +119,12 @@ fn check(h: &mut Harness, child: u64, &(what, bytes, reason, out, exits): &Own, 
         .map(|(after, before)| after.wrapping_sub(before));
     let answered = ready && wrote == Some(out);
     let idle = [MONITOR, MWAIT].contains(&reason);
+    // `nested` names a hypervisor below hv whose nested VMX forces both exits. SVM forces neither.
+    let forced = idle && !x86::vmmcall() && cmdline::has(h.boot().cmdline, b"nested");
     let note = match (exits, exited) {
         (None, Some(0)) => ", without an exit to hv",
         (None, Some(1)) => ", with an exit to hv",
-        (Some(1), Some(1)) if idle && cmdline::has(h.boot().cmdline, b"nested") => {
-            ", whether or not hv asks for the exit"
-        }
+        (Some(1), Some(1)) if forced => ", whether or not hv asks for the exit",
         _ => "",
     };
     match (exits, exited) {
@@ -143,9 +143,9 @@ fn check(h: &mut Harness, child: u64, &(what, bytes, reason, out, exits): &Own, 
     }
 }
 
-/// Puts the VP in protected mode with its own GDT and IDT if `protected`, and otherwise in real mode
-/// with the reset state's tables. CS and DS have base 0 either way: `read_only` left DS at its page.
-/// Returns whether hv took the state.
+/// Puts the VP in protected mode with its own GDT and IDT if `protected`, and otherwise in real
+/// mode with the reset state's tables. CS and DS have base 0 either way: `read_only` left DS at its
+/// page. Returns whether hv took the state.
 fn enter(child: u64, protected: bool) -> bool {
     let (cr0, selector, gdt, idt) = if protected {
         let (gdt, idt) = (GDT_CODE.0 as u64 - 8, IDT_UD.0 as u64 - 6 * 8);
