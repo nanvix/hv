@@ -1268,27 +1268,33 @@ pub proof fn handled_itself<B: ControlBlock>(
 {
 }
 
-/// `handle_exit` shut the VP down, from record `ran` to `rec`, where an exception that it reflects
-/// shuts the VP down (`Reflection::Shutdown`): it cleared the record's delivery to redo, set the
-/// guest's activity to a shutdown, and kept what the record's view holds besides the VP's
-/// registers and activity. Opaque, as `redone` is.
+/// `handle_exit` shut the VP down, from record `ran` to `rec`, where the exception of exit `info`,
+/// which it reflects, and the delivery that the exit cut short shut the VP down together
+/// (`Reflection::Shutdown`, from hv-virt's `reflect::combine`). hv cleared the record's delivery
+/// to redo and set the guest's activity to a shutdown, and changed nothing else but the delivery's
+/// PIC mark, which the run sets afterwards (`finish_exit`). Opaque, as `redone` is.
 #[verifier::opaque]
-pub open spec fn reflected_off<B: ControlBlock>(ran: Record<B>, rec: Record<B>) -> bool {
-    &&& rec.redo is None
-    &&& rec.block.guest().activity == Activity::Shutdown
-    &&& rec.cpuid_len == ran.cpuid_len
-    &&& rec.cpuid_perm@.value() == ran.cpuid_perm@.value()
-    &&& rec.run_page == ran.run_page
+pub open spec fn reflected_off<B: ControlBlock>(
+    ran: Record<B>,
+    rec: Record<B>,
+    info: ExitInfo,
+) -> bool {
+    &&& info.exit matches Exit::Exception { vector, .. } && hv_virt::reflect::combine(
+        info.interrupted,
+        vector,
+    ) is Shutdown
+    &&& rec == Record { block: rec.block, redo: None, redo_pic: rec.redo_pic, ..ran }
+    &&& rec.block.guest() == Guest { activity: Activity::Shutdown, ..ran.block.guest() }
 }
 
 impl<B: ControlBlock> Exited<B> {
     /// The run shut the VP down where an exception that it reflects shuts the VP down, as
-    /// `reflected_off` says. So, given the registers that hv-spec's `exit::handled` leaves, the
-    /// record holds the VP as that step leaves it and then as `exit::to_root` leaves it after a
-    /// triple fault that cuts nothing short (`switch::reflected`). Opaque, as `ok` is.
+    /// `reflected_off` says. So the record holds the VP as hv-spec's `exit::handled` leaves it,
+    /// which `switch::reflect_exit` proves of its registers, and then as `exit::to_root` leaves it
+    /// after a triple fault that cuts nothing short (`switch::reflected`). Opaque, as `ok` is.
     #[verifier::opaque]
     pub open spec fn reflected(self) -> bool {
-        reflected_off(self.ran, self.rec)
+        reflected_off(self.ran, self.rec, self.info)
     }
 }
 
@@ -1303,7 +1309,7 @@ proof fn lemma_reflected_off<B: ControlBlock>(
     held: Option<Injection>,
 )
     requires
-        reflected_off(ran, handled_rec),
+        reflected_off(ran, handled_rec, info),
         rec == (Record { redo_pic: rec.redo_pic, ..handled_rec }),
     ensures
         (Exited { ran, rec, info, held }).reflected(),
@@ -3914,6 +3920,43 @@ fn served_exit<B: ControlBlock, H: Host<B>>(
     }
 }
 
+/// Shuts the VP of record `rec` down where the reflection of exception exit `info`, from the
+/// state `before` that the guest's deliveries record, shuts it down (`Reflection::Shutdown`): the
+/// exception failed no VM entry, so it and the delivery that the exit cut short combine to a
+/// shutdown. It clears the record's delivery to redo and sets the guest's activity to a shutdown,
+/// as `reflected_off` says, and keeps a ready block ready. Apart from `handle_exit`, so that its
+/// proof sees only these ensures.
+fn reflect_off<B: ControlBlock>(
+    rec: &mut Record<B>,
+    Ghost(info): Ghost<ExitInfo>,
+    Ghost(before): Ghost<Recorded>,
+    Ghost(caps): Ghost<Caps>,
+)
+    requires
+        old(rec).wf(),
+        info.exit is Exception,
+        reflection(info, before, false) is Shutdown,
+    ensures
+        final(rec).wf(),
+        final(rec).keeps_areas(*old(rec)),
+        final(rec).block.placement() == old(rec).block.placement(),
+        final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
+        final(rec).limits == old(rec).limits,
+        final(rec).xcr0 == old(rec).xcr0,
+        ready(old(rec).block, caps) ==> ready(final(rec).block, caps),
+        reflected_off(*old(rec), *final(rec), info),
+{
+    rec.redo = None;
+    let ghost b = rec.block;
+    rec.block.set_activity(Activity::Shutdown);
+    proof {
+        if ready(b, caps) {
+            proofs::lemma_shut(b, rec.block, caps);
+        }
+        reveal(reflected_off);
+    }
+}
+
 /// Handles exit `info` of an entry that ran the child's VP of record `rec` on `cpu`, which `route`
 /// sends to `disposition`, with `held` the delivery that the entry held back, `carried` the PIC's
 /// vector of a stage B VP's delivery (`Pic::carried`), which the handling never gives to the
@@ -3977,7 +4020,7 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
             (Stop::Interrupted, true),
         )) ==> steady(*old(rec), *final(rec)),
         serves_itself(old(rec).apic, disposition, info.exit) && r == Some((Stop::Shutdown, false))
-            ==> reflected_off(*old(rec), *final(rec)),
+            ==> reflected_off(*old(rec), *final(rec), info),
         serves_itself(old(rec).apic, disposition, info.exit) ==> r is None || r == Some(
             (Stop::Interrupted, true),
         ) || r == Some((Stop::Shutdown, false)),
@@ -3996,7 +4039,8 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
     let ghost ok = ready(rec.block, caps);
     if let Disposition::Handle = disposition {
         if let Exit::Exception { .. } = info.exit {
-            match reflection(info, recorded_by(&rec.block), false) {
+            let before = recorded_by(&rec.block);
+            match reflection(info, before, false) {
                 Reflection::Inject { now, after, recorded, to_root } => {
                     record(&mut rec.block, recorded);
                     rec.redo = Some(now);
@@ -4009,17 +4053,7 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
                 },
                 Reflection::Shutdown => {
                     reassert(host, bus, rec.apic, carried, held, last);
-                    rec.redo = None;
-                    let ghost b = rec.block;
-                    rec.block.set_activity(Activity::Shutdown);
-                    proof {
-                        if ok {
-                            assert(ready(rec.block, caps)) by {
-                                proofs::lemma_shut(b, rec.block, caps);
-                            }
-                        }
-                        reveal(reflected_off);
-                    }
+                    reflect_off(rec, Ghost(info), Ghost(before), Ghost(caps));
                     return Some((Stop::Shutdown, false));
                 },
             }

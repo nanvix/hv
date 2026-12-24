@@ -1234,10 +1234,15 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     of the record's view but the registers (`child::Exited::reflected`, from `handle_exit`'s ensures).
     `switch::reflected` proves that the record then holds the VP as the two steps leave it, shut down: its view in
     stage A (`lemma_reflected_a`), and in stage B its model with the APIC side and the run page's vector after the
-    `Untake` step of the delivery that the entry held back (`lemma_reflected_b`). It rests on the same premise about
-    the registers as `switch::served` (#2232), in the case where `handled_effect` leaves no pending interruption: for
-    such an exception, hv clears the delivery that it would redo, and hv-spec's `exit::handled::reflect::reflected`
-    leaves a pending interruption of 0 (`reflect::proofs::lemma_shutdown`).
+    `Untake` step of the delivery that the entry held back (`lemma_reflected_b`). For a child's exception exit,
+    `handled_effect` is hv-spec's `exit::handled::reflect::reflected`, which `switch::reflect_exit` proves of the
+    record (#2232): a cut-short exception that the backend reports (`ExitInfo::reports`) is the one that
+    `reflect::first` decodes (`lemma_first`), so hv-spec's reflection shuts the VP down too, and leaves the record's
+    registers, with no pending interruption and no PIC origin (`lemma_shutdown_regs`, from
+    `reflect::proofs::lemma_shutdown`). It rests on a premise about the backend's report, that it decodes as the
+    exception that hv reflects (`reflect_exit::reported`: the basic reason, the vector, its kind, its error code, and
+    a hardware #DB's or #PF's qualification), which hv-virt's `ExitInfo::reports` doesn't state yet. The exceptions
+    that hv injects (`Reflection::Inject`) aren't proved against `reflected` yet.
   - `switch::handled` proves three register results that hv's handlers for the exits that it serves itself
     (`child::Handled`) share, each as one of hv-spec's helpers for `exit::handled_effect` and each under its own
     premises, over the registers that the record holds and over its stage B model with any APIC side and PIC vector.

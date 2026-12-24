@@ -456,9 +456,10 @@ that stays unproven; see each path's "Nothing checks".
   `to_root` for `Exit::TripleFault` with a report that cuts nothing short, so the triple fault keeps the registers
   that `handled` left. The run clears the record's delivery to redo and sets the guest's activity to a shutdown
   (`child::Exited::reflected`), so the record holds the VP shut down, as those steps leave it
-  (`switch::reflected::lemma_reflected_a`, `lemma_reflected_b`), given the same premise about its registers, here with
-  no pending interruption, which hv-spec's reflection gives such an exception (`exit::handled::reflect::reflected`,
-  `reflect::proofs::lemma_shutdown`; #2232). No such exit, one that `route` has hv serve itself
+  (`switch::reflected::lemma_reflected_a`, `lemma_reflected_b`): hv-spec's reflection gives such an exception the
+  record's registers, with no pending interruption (`exit::handled::reflect::reflected`,
+  `switch::reflect_exit::lemma_shutdown_regs`), given that the backend's report decodes as the exception
+  (`reflect_exit::reported`; #2232). No such exit, one that `route` has hv serve itself
   (`child::serves_itself`), ends the run for the VMM (`Handled::Vmm`): the record's invariant keeps the exits that
   `route` has hv handle to those that hv handles (`record::spec::child_exits`), so `handle_exit` returns no
   `Stop::Exit` for them (`child::handles`, `child::vmm`), given the glue's `Host::covered` and `Host::handle`, whose
