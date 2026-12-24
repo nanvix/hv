@@ -557,7 +557,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 | Every hold of a stage B VP's APIC side leaves its vLAPIC tied to its pending events, which come only from its VMM or its partition's VPs | hv-vp `apic::LocalPred` (`inv`) |
 | A plan, a delivery, a take-back, an access, a halt, and a latched INIT or SIPI change that side as their specifications say | hv-vp `apic::plan::plan_take`, `apic::send::pend`, `apic::untake`, `apic::access::apply`, `apic::halt::hold`; `dispatch::latch::latch_hold` |
 | An IPI goes only to VPs of the sender's partition that it addresses, and for the lowest priority to one of them | hv-vp `Directory::send_ipi`, whose `sent` names the receivers |
-| A stage B VP's entries are planned from its APIC side, and its holds are the model's steps on the VP, given the operand of a MOV to CR8 (#2784) and the limits of the VP's CPUID table (`limits_ok`, #3036) | hv-vp `PlannedB::ok`, which `Host::planned_b` requires; `switch::stage_b`: `lemma_expire_b`, `lemma_inject_b`, `lemma_early_b`, `lemma_late_b`, `lemma_access_b`, `lemma_untake_b`, `lemma_pic_back_b`, `lemma_pic_b`, `lemma_halted_b`; `switch::latch::lemma_latched_ok` |
+| A stage B VP's entries are planned from its APIC side, and its holds are the model's steps on the VP, those that serve an access to its vLAPIC as far as that side goes (#2784), given the operand of a MOV to CR8 (#2784) and the limits of the VP's CPUID table (`limits_ok`, #3036) | hv-vp `PlannedB::ok`, which `Host::planned_b` requires; `switch::stage_b`: `lemma_expire_b`, `lemma_inject_b`, `lemma_early_b`, `lemma_late_b`, `lemma_access_b`, `lemma_untake_b`, `lemma_pic_back_b`, `lemma_pic_b`, `lemma_halted_b`; `switch::latch::lemma_latched_ok` |
 | A dispatch's holds of its VP's own side are of its own slot's side | hv-vp `child::HeldBus`; `Slot::park`, which requires the side's seal back |
 | In the model, the VMM's interrupt pends only at VPs that it names, and a VP has at most one PIC event | hv-spec `hypercall::interrupt::proofs`: `lemma_receivers_named`, `lemma_delivered`; `invariant::inv_pic` |
 
@@ -683,8 +683,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     of scope.
 - **Trusted.** hv-hwspec's models of the local APIC, against which the vLAPIC is proved, and two facts from the
   DispatchVp glue's row: no write clears a slot's event words while the dispatching CPU reads them (`quiet`), and the
-  slot's events are the model VP's.
-- **Open.** T7's premises, on which stage B's steps rest (#2784, #2820).
+  slot's events are the model VP's, all of them its VMM's (`without_pic`).
+- **Open.** T7's premises, on which stage B's steps rest (#2784, #2820, #3036).
 
 ## T6: CPU-state isolation
 
@@ -692,11 +692,11 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 |---|---|
 | In the model, T6 holds of every step, over a child's view | hv-spec `theorems::proofs::t6`: `lemma_t6`, `lemma_t6_unobserved`, `lemma_t6_returned`, `lemma_t6_scan_returned` |
 | A new partition's identifier, a refused call's reason, where a rep call stops, and a child's mapped pages and pool frames in Stats follow from the child's view, the step's inputs, and the resource channels | the contracts of hv-partition's `create_partition` (`lowest_unused`), `map_gpa` and `map_large_rep` (`map_reason`), `create_vp` (`create_vp_reason`), `set_vp_cpuid` (`cpuid_reason`) and `partition_counts`, and of hv-hypercall's `rep::run` (`clocked`) |
-| A child runs only with a control block that gives hv the exits and the bits of CR0 and CR4 that it needs, and that says which of those bits hv owns | hv-virt `Guest::child_owned` and `Intercepts::child_safe`, which `Processor::enter` requires and hv-vp's `Record::wf` keeps; `ControlBlock::cr_ownership`, `nested_root` |
+| hv enters a child only with a control block that gives hv the exits and the bits of CR0 and CR4 that it needs, and that says which of those bits hv owns | hv-virt `Guest::child_owned` and `Intercepts::child_safe`, which `Processor::enter` requires and hv-vp's `Record::wf` keeps; `ControlBlock::cr_ownership`, `nested_root` |
 | Under VMX, each register that a child reaches without an exit is on the list of who switches it, given the controls in `child_controls` (below) | hv-vp `switch::proofs::lemma_switched`; for the MSRs, `lemma_filter_switched` |
 | Every child's control block has the children's filter | hv-vp `record::spec::child_exits`, in `Record::wf`; hv-vmx `Bitmaps::fill`, `Block::new`; hv-svm `Maps::fill` |
 | At an exit that reaches past a child's registers, hv takes only a value that the VP's CPUID and the CPU allow | hv-vp `child::own::handle` (`own::spec::effect`); `exits::xsetbv`, `mov_to_cr0`, `pred_cmd`, `loadable`, `msrs_loadable` |
-| Each CPU's mitigations are the ones that its enumeration calls for, and the CPUs that hv's checks let run children are the model's | hv-vp `mitigation`: `Enumerated::choose`, `SpecCtrl::shared`, `fits`, `covers`, `Enumerated::runs_children`; `dispatch::cpus::proofs::lemma_child_cpus`, `lemma_unavailable` |
+| hv chooses the mitigations that each CPU's enumeration calls for, and the CPUs that its checks let run children are the model's, given that boot's record takes them from the same enumerations (`Enumerations::of`) | hv-vp `mitigation`: `Enumerated::choose`, `SpecCtrl::shared`, `fits`, `covers`, `Enumerated::runs_children`; `dispatch::cpus::proofs::lemma_child_cpus`, `lemma_unavailable` |
 | A child's record holds its VP's registers in the model, given hv's ownership of its bits of CR0 and CR4 (`hv_owned`, #3026), and records with the same view plan the same, given that an event to redo is well formed (`redo_wf`, #3036) | hv-vp `switch::view::lemma_loaded`; `switch::alike::lemma_same_view`, `lemma_same_plan`; stage B: `switch::stage_b::lemma_same_plan_b` |
 | hv owns a child's CR0.PG, and a MOV to CR0 that switches paging leaves the registers that hv-hwspec's model gives | hv-vp `child_exits`, `exits::mov_to_cr0`, `switch::cr_exit::lemma_cr0_written` |
 | A child's IA32_DEBUGCTL stays 0 | hv-vp `record::spec::determined`, which the run's loop keeps; `exits::write_debugctl`, `switch::msr_exit::lemma_debugctl`; hv-virt `Processor::enter` |
@@ -897,8 +897,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
         fail with Access otherwise (`frame >= table.frames()`, and `limit - frame < LARGE_PAGE` for a large page).
         But its `AddressSpace` port doesn't relate the tables' bound to that limit, so no proof excludes the case.
         hv's glue does: boot stops if the frame table reaches past the root's tables' width (`root::ept::identity`),
-        and a child's tables take the width that the CPUs share (`ChildFormat::params`). Under the assumption below
-        that all CPUs share their CPUID features, that is the boot CPU's width.
+        and a child's tables take the width that the CPUs share (`ChildFormat::params`). Under the assumption above that
+        all CPUs share their CPUID features, that is the boot CPU's width.
     - DepositMemory's reps (`deposit_memory`): the tables that hiding the frame needs in the root's EPT (hv-ept's
       `Root::hide`) and in the identity domains (hv-iommu's `Iommu::hide`). These come from what's left of hv's boot
       pool, which hands each frame out once (`vtd::PoolFrames`). The pool's capacity matters too (`Frames::deposit`).
