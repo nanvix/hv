@@ -7,7 +7,7 @@
 //! The writer, which holds the partition table's lock, holds its token (`writing`); the entry's
 //! atomics hold the rest. A write opens with the count odd, stores the words, and closes with the
 //! count even again: only an open write stores a word, so while the count is even, the words are as
-//! the last complete write left them.
+//! the last complete write left them. The writer's token says which values they are (`Writer`).
 //!
 //! Plain builds compile this module too, with its ghost code erased, because the entry's fields
 //! name the tokens.
@@ -16,8 +16,26 @@
 #![allow(dead_code, non_snake_case)]
 
 use verus_state_machines_macros::tokenized_state_machine;
-#[cfg(verus_only)]
 use vstd::prelude::*;
+
+verus! {
+
+/// The writer's view of a partition's words: whether its write is open, and the value that each
+/// word holds.
+pub struct Writer {
+    pub open: bool,
+    pub tsc_offset: u64,
+    pub guest_os_id: u64,
+    pub hypercall_msr: u64,
+    pub reference_tsc: u64,
+}
+
+/// A new entry's writer: no write open, and every word 0.
+pub open spec fn unwritten() -> Writer {
+    Writer { open: false, tsc_offset: 0, guest_os_id: 0, hypercall_msr: 0, reference_tsc: 0 }
+}
+
+} // verus!
 
 tokenized_state_machine! {
     CountProtocol {
@@ -26,9 +44,9 @@ tokenized_state_machine! {
             #[sharding(variable)]
             pub count: u64,
 
-            /// Whether a write is open. The writer holds it.
+            /// Whether a write is open, and the words' values. The writer holds it.
             #[sharding(variable)]
-            pub writing: bool,
+            pub writing: Writer,
 
             #[sharding(variable)]
             pub tsc_offset: u64,
@@ -46,7 +64,7 @@ tokenized_state_machine! {
         init! {
             initialize() {
                 init count = 0;
-                init writing = false;
+                init writing = unwritten();
                 init tsc_offset = 0;
                 init guest_os_id = 0;
                 init hypercall_msr = 0;
@@ -57,55 +75,68 @@ tokenized_state_machine! {
         /// The writer's store of the odd count `odd`, before its words.
         transition! {
             open(odd: u64) {
-                require !pre.writing;
+                require !pre.writing.open;
                 require odd % 2 == 1;
                 update count = odd;
-                update writing = true;
+                update writing = Writer { open: true, ..pre.writing };
             }
         }
 
         /// The writer's store of the even count `even`, after its words.
         transition! {
             close(even: u64) {
-                require pre.writing;
+                require pre.writing.open;
                 require even % 2 == 0;
                 update count = even;
-                update writing = false;
+                update writing = Writer { open: false, ..pre.writing };
             }
         }
 
         transition! {
             store_tsc_offset(v: u64) {
-                require pre.writing;
+                require pre.writing.open;
                 update tsc_offset = v;
+                update writing = Writer { tsc_offset: v, ..pre.writing };
             }
         }
 
         transition! {
             store_guest_os_id(v: u64) {
-                require pre.writing;
+                require pre.writing.open;
                 update guest_os_id = v;
+                update writing = Writer { guest_os_id: v, ..pre.writing };
             }
         }
 
         transition! {
             store_hypercall_msr(v: u64) {
-                require pre.writing;
+                require pre.writing.open;
                 update hypercall_msr = v;
+                update writing = Writer { hypercall_msr: v, ..pre.writing };
             }
         }
 
         transition! {
             store_reference_tsc(v: u64) {
-                require pre.writing;
+                require pre.writing.open;
                 update reference_tsc = v;
+                update writing = Writer { reference_tsc: v, ..pre.writing };
             }
         }
 
         /// The count is odd exactly while a write is open.
         #[invariant]
         pub fn parity(&self) -> bool {
-            self.writing == (self.count % 2 == 1)
+            self.writing.open == (self.count % 2 == 1)
+        }
+
+        /// The writer's token holds the words' values.
+        #[invariant]
+        pub fn words(&self) -> bool {
+            &&& self.writing.tsc_offset == self.tsc_offset
+            &&& self.writing.guest_os_id == self.guest_os_id
+            &&& self.writing.hypercall_msr == self.hypercall_msr
+            &&& self.writing.reference_tsc == self.reference_tsc
         }
 
         #[inductive(initialize)]
