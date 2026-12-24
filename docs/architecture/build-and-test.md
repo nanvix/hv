@@ -170,10 +170,11 @@ flowchart LR
   `child-linux-hv1`, the minimal child with OpenVMM's HV#1 interface (`hyperv-enlightenments`), runs as they do.
   Their children run in stage B (`vlapic-hv`), OpenVMM's default, where hv keeps their local APICs, and each run fails
   at once on an hv that doesn't report stage B. Without the HV#1 interface, Linux reaches its APICs through the xAPIC
-  page, which hv serves, and ticks on their own timers. With it, as in `child-linux-hv1` and `child-azurelinux`, Linux
-  uses the x2APIC MSRs and the synthetic timers. `child-azurelinux-xapic` boots `child-azurelinux`'s child without
-  x2APIC mode, so that its firmware and its kernel use the page (#2918). Of `child-linux-concurrent`'s three children,
-  one runs in stage A.
+  page, which hv serves, and ticks on their own timers, in TSC-deadline mode. The two children of
+  `child-linux-apic-timer`, which runs as they do, tick in the timers' one-shot and periodic modes (#2803). With the
+  interface, as in `child-linux-hv1` and `child-azurelinux`, Linux uses the x2APIC MSRs and the synthetic timers.
+  `child-azurelinux-xapic` boots `child-azurelinux`'s child without x2APIC mode, so that its firmware and its kernel use
+  the page (#2918). Of `child-linux-concurrent`'s three children, one runs in stage A.
   `child-linux-smp-stagea`, `child-linux-hv1-stagea` and `child-azurelinux-stagea` run those children in stage A, with
   OpenVMM keeping their local APICs, so that stage A keeps scenarios of its own (#2052). On the KVM lane's Intel jobs, a
   dispatch must name the last two, as it must `child-azurelinux` and `child-azurelinux-xapic`.

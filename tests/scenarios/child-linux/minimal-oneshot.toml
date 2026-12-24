@@ -1,0 +1,22 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# One of the child-linux-apic-timer scenarios' two partitions (tests/scenarios/
+# child-linux-apic-timer.toml; docs/hvctl.md): minimal-smp.toml's child, on two VPs in stage B, whose
+# kernel leaves the APIC timer's TSC-deadline mode alone (`lapic=notscdeadline`). So each CPU ticks
+# on its APIC's timer in one-shot mode, for which hv counts at the frequency that OpenVMM gives the
+# partition (#2803). Its init takes the second CPU offline and online again, and then checks that
+# (`hv_minimal.timer=oneshot`). The driver writes its copy with hv's TSC rate in kHz in place of
+# @TSC_KHZ@.
+name = "minimal-oneshot"
+vmm = "openvmm"
+vcpus = 2
+memory_mib = 256
+
+[boot]
+mode = "direct"
+kernel = "/run/hv-esp/child/vmlinuz"
+initrd = "/run/hv-esp/child/initramfs.img"
+# As in minimal-smp.toml, with the two words above. Linux measures the APIC's timer against the TSC,
+# whose rate it's given. It logs what it measured (`apic=verbose`), which init checks.
+cmdline = "loglevel=6 console=ttyS0 earlycon=uart8250,io,0x3f8 panic=-1 lapic=notscdeadline apic=verbose hv_minimal.timer=oneshot hv_minimal.cpus=2 hv_minimal.hotplug hv_minimal.stageb hv_minimal.hold=5 hv_minimal.poweroff no_timer_check tsc_early_khz=@TSC_KHZ@ tsc=reliable"

@@ -71,9 +71,10 @@ env:
   # their first clean day on main makes them count (docs/ci.md records the date). svm-child-smoke and
   # the root payloads with SMT on wait for a run on main with their guests as they are since
   # 2026-12-23 (#2734), and svm-child-azurelinux and its -xapic and -stagea variants for #2108.
-  NONBLOCKING: child-linux-smp child-linux-hv1 svm-child-smoke svm-root-smoke-wide svm-child-azurelinux svm-child-azurelinux-xapic child-linux-smp-stagea svm-child-linux svm-child-linux-smp svm-child-linux-hv1 svm-child-azurelinux-stagea vmx-root-payloads-smt-on svm-root-payloads-smt-on child-linux-snapshot svm-child-linux-snapshot child-snapshots svm-child-snapshots
+  NONBLOCKING: child-linux-smp child-linux-hv1 svm-child-smoke svm-root-smoke-wide svm-child-azurelinux svm-child-azurelinux-xapic child-linux-smp-stagea svm-child-linux svm-child-linux-smp svm-child-linux-hv1 svm-child-azurelinux-stagea vmx-root-payloads-smt-on svm-root-payloads-smt-on child-linux-snapshot svm-child-linux-snapshot child-linux-apic-timer svm-child-linux-apic-timer child-snapshots svm-child-snapshots
   # child-linux, child-linux-smp, child-linux-hv1, child-linux-concurrent, children-4x, and
-  # children-smt-on boot minimal Linux children, and wait longer under KVM (kvm-timeout-secs).
+  # children-smt-on boot minimal Linux children, whose driver waits longer under KVM
+  # (child-linux/timeouts-kvm*.sh).
   # child-linux-smp-stagea stays non-blocking while its child's slowdown on one runner model is open,
   # and so does child-linux-smp, which ran that child in stage A until #2907 (#2715), and
   # child-linux-hv1 while that model's slow exits are, which used to keep its child from coming up in
@@ -91,7 +92,9 @@ env:
   # child-linux-snapshot saves two running Linux children, one in each stage, and restores them, and
   # svm-child-linux-snapshot does so on the AMD jobs' list. child-snapshots and svm-child-snapshots do
   # it to bare-metal children, many times, while something waits for their CPUs (#2980).
-  IMAGES: ${{ inputs.images || 'root-azurelinux child-payload isolation-probes map-stress lifecycle-churn child-triple-fault hvdrv-stress root-reboot-children child-tests-stick child-linux child-linux-smp child-linux-hv1 child-linux-concurrent children-4x child-restart child-linux-smp-stagea children-smt-on hvctl-raise child-events child-linux-snapshot child-snapshots' }}
+  # child-linux-apic-timer's two minimal children tick in their APIC timers' one-shot and periodic
+  # modes, and so do svm-child-linux-apic-timer's on the AMD jobs' list (#2803).
+  IMAGES: ${{ inputs.images || 'root-azurelinux child-payload isolation-probes map-stress lifecycle-churn child-triple-fault hvdrv-stress root-reboot-children child-tests-stick child-linux child-linux-smp child-linux-hv1 child-linux-concurrent children-4x child-restart child-linux-smp-stagea children-smt-on hvctl-raise child-events child-linux-snapshot child-linux-apic-timer child-snapshots' }}
   # The AMD jobs' image list: the Linux root under SVM, svm-root-azurelinux, boots under KVM's
   # nesting since its CPUID view stopped reporting the TSC-deadline timer (#2144), and so does the
   # Azure Linux child under SVM, svm-child-azurelinux, whose UEFI firmware got through DXE there in
@@ -106,7 +109,7 @@ env:
   # svm-child-linux, svm-child-linux-smp and svm-child-linux-hv1, which joined non-blocking, run the
   # minimal children under SVM, in stage B, as the list's other Linux children do, but for the -stagea
   # scenarios', which ask for stage A (#2052).
-  SVM_IMAGES: ${{ inputs.svm-images || 'svm-root-azurelinux svm-child-azurelinux svm-child-azurelinux-xapic svm-child-linux svm-child-linux-smp svm-child-linux-hv1 svm-child-linux-smp-stagea svm-child-linux-hv1-stagea svm-child-azurelinux-stagea svm-children-smt-on svm-smt-split svm-child-events svm-child-linux-snapshot svm-child-snapshots' }}
+  SVM_IMAGES: ${{ inputs.svm-images || 'svm-root-azurelinux svm-child-azurelinux svm-child-azurelinux-xapic svm-child-linux svm-child-linux-smp svm-child-linux-hv1 svm-child-linux-smp-stagea svm-child-linux-hv1-stagea svm-child-azurelinux-stagea svm-children-smt-on svm-smt-split svm-child-events svm-child-linux-snapshot svm-child-linux-apic-timer svm-child-snapshots' }}
 
 jobs:
   # The Linux images for the jobs' image-based scenarios, built once for the run on any
