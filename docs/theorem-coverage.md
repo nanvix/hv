@@ -377,8 +377,9 @@ Some premises of these rows have nothing yet that discharges them. The rows on w
 CPU to be inside the partition that it runs (#3021). The rows on O1, on a hold, and on `system_ok` take a fill to read
 hv's tables as hv wrote them (H1), and so for the IOMMUs. The rows on a hold take its two timeline premises, and the
 traces that trusted rows vouch for (below). And the row on `system_ok` takes two of its own: that no CPU caches anything
-at the start (#3021, below), and at a hold's end, that hv-spec's state has each CPU in the partition that the protocol
-has it in, which is the open rest of the run loop's induction (#3054, below).
+at the start, which under VMX the INVEPT right after VMXON makes so (the last row), and at a hold's end, that hv-spec's
+state has each CPU in the partition that the protocol has it in, which is the open rest of the run loop's induction
+(#3054, below).
 
 | What's proved | The statement |
 |---|---|
@@ -398,6 +399,7 @@ has it in, which is the open rest of the run loop's induction (#3054, below).
 | SVM's ASID pool gives a VMRUN an ASID and a flush under which no stale translation is used | hv-svm `asid::Pool`, `asid::proofs` |
 | In hv's record of the tags, `flush_stale` drops a VP's tag wherever the flush rule finds the VP stale, and a VP with a stale mark or a latched INIT enters with its tag dropped | hv-vp `dispatch::flush_stale`, `Binding::stale`, and the assertions of `dispatch::dispatch`; the setters `vps::regs::set`, `activate`, `vps::xsave::set_state` |
 | Each VP keeps its own VPID for its life, and no two VP indices of a partition share one, under VMX | hv-vp `vps::regs::build`, `tags::proofs::lemma_own_apart`, `lemma_child_apart`, `Record::parked_under` |
+| Under VMX, hv's record of the EPT roots and VPIDs under which a processor may cache translations starts empty only with an INVEPT of all contexts, right after VMXON, and drops a tag only with an INVEPT or INVVPID that covers it. What the instructions drop is the processor's | hv-vmx `cpu::cached`: `drop_all`, `flush`, `executed`; `cpu::enter`, `Processor::flush` |
 
 - **On main.** hv-shootdown's protocol (generations, lazy flushes, acknowledged NMI kicks, and retirement before an
   identifier's reuse) refines the model's CPU caches. A CPU's generation covers what it may read from an EPT's
@@ -573,11 +575,9 @@ has it in, which is the open rest of the run loop's induction (#3054, below).
     a hold, hv's root partition, and hv's DispatchVp glue. Host tests watch a child's checks and the root that
     `create_vp` hands over. The rest, `vps::regs::build` and both backends' entries included, has only review and the
     scenarios.
-  - **That a flush in hv's record of the CPUs' tags is one that the processor made (#3035).** `Processor::cached` and
-    `linear` are hv's own ghost record. That hv-vmx executes the INVEPT or INVVPID for which the record drops a tag, and
-    that hv-svm's `Runner::retire` has the ASID pool drop one, is code and review. So is the INVEPT right after VMXON
-    (#3021), on which the start of `system_ok` rests: `cpu::enter`'s contract gives an empty record with or without it.
-    A translation that a CPU kept from an earlier use of VMX could reach any memory.
+  - **That a flush in hv's record of the CPUs' tags is one that the processor made, under SVM (#3035).**
+    `Processor::cached` and `linear` are hv's own ghost record. That hv-svm's `Runner::retire` has the ASID pool drop
+    the tag that the record drops is code and review.
   - That a dispatch calls `flush_stale` for a VP that ran on another CPU since, or that shares its tag, which is code
     that two host tests watch (#3035). At worst, a VP would use its own partition's old translations.
   - That a stale mark is the one that the target's next dispatch takes: `Directory::mark_stale` and `take_stale` have no
