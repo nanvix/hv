@@ -32,6 +32,8 @@ use hv_hwspec::svm::exit::{rip_defined, save_defined};
 use hv_virt::block::ControlBlock;
 #[cfg(verus_keep_ghost)]
 use hv_virt::event::spec::cut_len as cut_len_spec;
+#[cfg(verus_keep_ghost)]
+use hv_virt::event::spec::len_fits;
 use hv_virt::event::{Injection, cut_len};
 use hv_virt::exit::{Exit, ExitInfo};
 #[cfg(verus_keep_ghost)]
@@ -214,6 +216,7 @@ impl Block {
                 ),
                 x,
             ),
+            i matches Some(x) ==> (len_fits(old(self).guest().injection) ==> len_fits(x)),
             final(self).spec_kicked() == old(self).spec_kicked(),
     {
         let insn = if self.needs_insn(events) {
@@ -258,6 +261,7 @@ impl Block {
             ran(b0.guest(), old(self).guest()),
             bytes.len() <= 15,
             spec::vectors(v, i),
+            len_fits(b0.guest().injection) ==> len_fits(i),
         ensures
             spec::kept(*old(self), *final(self)),
             r matches Some(x) ==> spec::routed(b0.guest(), *final(self), x),
@@ -311,6 +315,7 @@ impl Block {
             ran(b0.guest(), old(self).guest()),
             bytes.len() <= 15,
             spec::vectors(v, i),
+            len_fits(b0.guest().injection) ==> len_fits(i),
         ensures
             spec::kept(*old(self), *final(self)),
             spec::routed(b0.guest(), *final(self), r),
@@ -374,6 +379,7 @@ impl Block {
     fn again(&mut self, Ghost(b0): Ghost<Block>, i: Option<Injection>, kick: bool) -> (r: Route)
         requires
             ran(b0.guest(), old(self).guest()),
+            len_fits(b0.guest().injection) ==> len_fits(i),
         ensures
             r == (Route::Again { kick }),
             spec::kept(*old(self), *final(self)),
@@ -415,6 +421,7 @@ impl Block {
             len <= 15,
             i matches Some(Injection::Software { .. }) ==> len == cut_len_spec(i),
             spec::vectors(v, i),
+            len_fits(b0.guest().injection) ==> len_fits(i),
         ensures
             r is Report || r is PutBack,
             spec::kept(*old(self), *final(self)),

@@ -9,6 +9,7 @@ use hv_virt::block::ControlBlock;
 use hv_virt::block::spec::Placement;
 use hv_virt::caps::Caps;
 use hv_virt::event::Injection;
+use hv_virt::event::spec::len_fits;
 use hv_virt::exit::ExitInfo;
 use hv_virt::guest::spec::{Guest, ran};
 use hv_virt::guest::{Activity, Reg};
@@ -76,6 +77,7 @@ pub open spec fn ran_on<H>(
         &&& b.guest() == (Guest { injection: None, ..b0.guest() })
         &&& info.interrupted == b0.guest().injection
     }
+    &&& len_fits(b0.guest().injection) ==> len_fits(info.interrupted)
     &&& info.exit.entered() && info.interrupted == Some(Injection::Nmi) ==> !b.guest().nmi_blocked
     &&& child_kept(
         b0.placement().child,
@@ -98,7 +100,8 @@ pub open spec fn ran_on<H>(
 /// What the run keeps at each of its entries of block `b`, from the start of `enter` with runner
 /// `r0` and block `b0` (`enter::Runner::run`): the runner, the placement, a valid block that runs
 /// of the guest could have left, but for the plan's next injection, none planned under a step
-/// (`armed`), and the canonical form and the filter.
+/// (`armed`), and one whose length fits where `b0`'s did (hv-virt's `len_fits`), and the
+/// canonical form and the filter.
 pub open spec fn looping<H>(
     r0: Runner<H>,
     r: Runner<H>,
@@ -111,6 +114,7 @@ pub open spec fn looping<H>(
     &&& r.spec_valid(&b)
     &&& ran(b0.guest(), Guest { injection: None, ..b.guest() })
     &&& armed is Some ==> b.guest().injection is None
+    &&& len_fits(b0.guest().injection) ==> len_fits(b.guest().injection)
     &&& b0.canonical() ==> b.canonical()
     &&& forall|c: Caps| #[trigger] b.filter_ok(c) == b0.filter_ok(c)
     &&& b0.guest().intercepts.nmi

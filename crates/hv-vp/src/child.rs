@@ -53,7 +53,7 @@ use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps;
 #[cfg(verus_keep_ghost)]
 use hv_virt::event::spec::{
-    above_cr8 as above_cr8_spec, agrees, chosen, debug_pending as debug_pending_spec,
+    above_cr8 as above_cr8_spec, agrees, chosen, debug_pending as debug_pending_spec, len_fits,
 };
 use hv_virt::event::{Injection, Interruptibility, Plan, above_cr8, debug_pending, plan};
 use hv_virt::exit::{CrOp, Disposition, Exit, ExitInfo, HANDLED_LIMIT, route};
@@ -3403,6 +3403,8 @@ fn halt_exit<B: ControlBlock, H: Host<B>>(
     requires
         old(rec).wf(),
         info.wf(),
+        len_fits(info.interrupted),
+        len_fits(held),
         reports(info, old(rec).block.exit_report()),
         left matches Some(v) ==> 16 <= v,
         pic_from(entry, *old(rec), carried, left),
@@ -4112,6 +4114,8 @@ fn settle_exit<P: Processor, H: Host<P::Block>>(
 )
     requires
         old(rec).wf(),
+        len_fits(info.interrupted),
+        len_fits(held),
         !(h is Vmm),
         bus.of_side(old(last)@),
     ensures
@@ -4320,6 +4324,7 @@ fn reflect_on<B: ControlBlock>(
 )
     requires
         old(rec).wf(),
+        info.wf(),
         info.exit is Exception,
         reflection(info, recorded_of(old(rec).block.guest()), false) matches Reflection::Inject {
             now: n,
@@ -4377,6 +4382,8 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
         old(rec).wf(),
         old(rec).areas::<H::Memory>(),
         info.wf(),
+        len_fits(info.interrupted),
+        len_fits(held),
         reports(info, old(rec).block.exit_report()),
         left matches Some(v) ==> 16 <= v,
         pic_from(entry, *old(rec), carried, left),
@@ -4598,6 +4605,8 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
         old(rec).wf(),
         old(rec).areas::<H::Memory>(),
         info.wf(),
+        len_fits(info.interrupted),
+        len_fits(held),
         reports(info, old(rec).block.exit_report()),
         info.exit.described(old(rec).block.exit_report()),
         pic.wf(),
@@ -4765,6 +4774,7 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
             final(block).guest(),
         ),
         r is Some && !r->Some_0.exit.entered() ==> r->Some_0.interrupted == p.inject,
+        r is Some && len_fits(p.inject) ==> len_fits(r->Some_0.interrupted),
 {
     reveal(replanned);
     let ghost top = *block;
@@ -4859,6 +4869,7 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
         } else {
             None
         }),
+        len_fits(plan.inject),
         entry.of(*old(rec), plan.inject, carried is Some),
         pic_from(entry, *old(rec), carried, left),
         bus.of_side(old(last)@),
@@ -4880,6 +4891,7 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
         ok ==> ready(final(rec).block, caps),
         r matches Ok(info) ==> {
             &&& info.wf()
+            &&& len_fits(info.interrupted)
             &&& reports(info, final(rec).block.exit_report())
             &&& info.exit.described(final(rec).block.exit_report())
             &&& final(rec).redo == old(rec).redo

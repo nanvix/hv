@@ -28,7 +28,7 @@ use hv_spec::abi::reg_value;
 use hv_spec::prim::Regs;
 use hv_spec::state::Event;
 use hv_virt::block::ControlBlock;
-use hv_virt::event::spec::debug_pending;
+use hv_virt::event::spec::{debug_pending, len_fits};
 use hv_virt::event::{Injection, Interruptibility};
 use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Fixed, Reg};
@@ -72,12 +72,10 @@ pub proof fn lemma_same_view<B: ControlBlock>(
 }
 
 /// Delivery `redo` reads back from its TLFS pending interruption: a software event's instruction
-/// length fits the interruption's 4 bits, as an instruction's length does.
+/// length fits the interruption's 4 bits, as an instruction's length does (hv-virt's
+/// `len_fits`). Every record's does (`Record::wf`).
 pub open spec fn redo_wf(redo: Option<Injection>) -> bool {
-    match redo {
-        Some(Injection::Software { insn_len, .. }) => insn_len < 16,
-        _ => true,
-    }
+    len_fits(redo)
 }
 
 /// What blocks events for a VP whose registers are `regs`: RFLAGS.IF, and its interrupt state's
@@ -219,7 +217,7 @@ pub proof fn lemma_blocking_held<B: ControlBlock>(rec: Record<B>, events: Set<Ev
 /// from its pending debug exceptions and DR7 (`debug_of`).
 pub proof fn lemma_plan_inputs<B: ControlBlock>(rec: Record<B>, events: Set<Event>)
     requires
-        redo_wf(rec.redo),
+        rec.wf(),
     ensures
         rec.redo == delivery(
             reg_value(rec.view(events).regs, name::PENDING_INTERRUPTION.0 as nat) as u64,
@@ -247,8 +245,8 @@ pub proof fn lemma_same_plan<B: ControlBlock>(
     events2: Set<Event>,
 )
     requires
-        redo_wf(rec1.redo),
-        redo_wf(rec2.redo),
+        rec1.wf(),
+        rec2.wf(),
         rec1.view(events1).regs == rec2.view(events2).regs,
     ensures
         rec1.redo == rec2.redo,

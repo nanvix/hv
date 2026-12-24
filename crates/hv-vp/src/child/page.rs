@@ -17,6 +17,8 @@ use hv_hwspec::insn::Mode;
 use hv_hwspec::insn::mov::Mov;
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
+#[cfg(verus_keep_ghost)]
+use hv_virt::event::spec::len_fits;
 use hv_virt::exit::ExitInfo;
 use hv_virt::guest::{Reg, Segment};
 use hv_virt::nested::Rights;
@@ -93,6 +95,8 @@ pub(super) fn page_exit<B: ControlBlock, H: Host<B>>(
     requires
         old(rec).wf(),
         info.wf(),
+        len_fits(info.interrupted),
+        len_fits(held),
         *old(wake) == None,
         bus.of_side(old(last)@),
     ensures

@@ -33,6 +33,8 @@ use hv_hwspec::svm::exit::{VMEXIT_EXCP0, VMEXIT_SHUTDOWN};
 use hv_virt::block::ControlBlock;
 #[cfg(verus_only)]
 use hv_virt::caps::Caps;
+#[cfg(verus_only)]
+use hv_virt::event::spec::len_fits;
 use hv_virt::event::{Injection, cut_len};
 #[cfg(verus_only)]
 use hv_virt::exit::proofs::lemma_report;
@@ -216,6 +218,7 @@ impl<H: Port + Reentry> Runner<H> {
                 b0.guest().activity,
                 old(block).guest(),
             ),
+            len_fits(b0.guest().injection) ==> len_fits(old(block).guest().injection),
             exit is Nmi || exit is TripleFault || exit is Unsupported,
         ensures
             ran_on(r0, *self, b0, *final(block), info),
@@ -323,6 +326,7 @@ impl<H: Port + Reentry> Runner<H> {
                 b0.guest().activity,
                 taken.guest(),
             ),
+            len_fits(b0.guest().injection) ==> len_fits(taken.guest().injection),
         ensures
             ran_on(r0, *self, b0, *final(block), info),
     {
@@ -362,6 +366,10 @@ impl<H: Port + Reentry> Runner<H> {
             owned_kept(old(block).guest(), taken.guest()),
         ensures
             routed_from(b0, *final(block), rc.0),
+            len_fits(taken.guest().injection) ==> {
+                &&& rc.0 matches Route::Report(info) ==> len_fits(info.interrupted)
+                &&& rc.0 is Again ==> len_fits(final(block).guest().injection)
+            },
             final(block).placement() == old(block).placement(),
             old(block).canonical() ==> final(block).canonical(),
             forall|c: Caps| #[trigger] final(block).filter_ok(c) == old(block).filter_ok(c),

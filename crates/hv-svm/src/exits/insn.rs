@@ -34,6 +34,8 @@ use hv_hwspec::svm::exit::{
 };
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
+#[cfg(verus_keep_ghost)]
+use hv_virt::event::spec::len_fits;
 use hv_virt::exit::Exit;
 use hv_virt::guest::{Reg, Segment};
 use vstd::prelude::*;
@@ -75,6 +77,7 @@ pub fn complete(
     ensures
         handled(*old(block), *final(block), r.0),
         r.0 matches Handled::Exit(e) ==> e.wf(),
+        r.0 matches Handled::Deliver(e) ==> len_fits(Some(e)),
         r.1 <= 15,
         match spec::step(old(block).guest(), code, info1, info2, bytes@) {
             spec::Step::Done(h, len) => r == (h, len),
