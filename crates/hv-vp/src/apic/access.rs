@@ -14,7 +14,7 @@
 //! The timer's initial count, current count, and divide configuration register belong to its count
 //! (`Local::count`), not to the vLAPIC's registers: a hold reads and writes the two together
 //! (`timer_read`, `follow`). The count goes by the timer's clock, which follows the root's TSC
-//! (`Local::clock`). Without that clock, the three registers read 0 and ignore writes.
+//! (`Local::clock`), and stands still in a partition whose VMM set no frequency for it.
 //!
 //! An access makes one write of the VP's APIC history if the vLAPIC takes it as a write, where
 //! the model's `Exit::Apic` step linearizes, and none otherwise: a read's hold only reads, a fault
@@ -33,7 +33,6 @@ use vstd::rwlock::RwLock;
 
 use hv_hwspec::lapic::access::Apic;
 #[cfg(verus_only)]
-#[cfg(verus_only)]
 use hv_spec::exit::{apic_allows, apic_events, count_reads, count_writes};
 use hv_spec::prim::VpRef;
 use hv_vlapic::count::{Counter, Entry};
@@ -49,7 +48,6 @@ use super::{LocalCell, LocalPred};
 #[cfg(verus_only)]
 use crate::switch::spec::apic_msr as spec_apic_msr;
 
-#[cfg(verus_keep_ghost)]
 #[cfg(verus_keep_ghost)]
 use spec::{access_view, applies, floor_kept, result_of, side_result, spec_page_index, unclaimed};
 
