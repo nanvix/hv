@@ -421,6 +421,12 @@ pub unsafe fn run(
             old(vmcs).launched,
             old(vmcs).launched,
         ),
+        r matches Err(NotRun::Invalid) ==> !(hv_hwspec::vmx::entry::vm_entry_checks_pass(
+            caps@,
+            old(vmcs).checked,
+            old(vmcs).launched,
+            old(vmcs).launched,
+        ) && spec::fields_written(old(vmcs).checked.controls)),
         r matches Err(NotRun::Gated) ==> *final(vmcs) == (Vmcs { soft_set: 0, ..*old(vmcs) }),
         // T6 for the soft registers: a guest that ran found its own, and what it left is due to it
         // next (`soft_spec::due`), and to one that didn't run, the same is still due.
