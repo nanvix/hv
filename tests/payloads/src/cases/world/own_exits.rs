@@ -1,0 +1,177 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The instructions that hv answers itself in a child (hv-vp's `child::own::handle`). hv's answers
+//! are proven there; that each instruction exits to hv is a premise of the hardware models, which
+//! this checks on a real VP. For each one, the VP writes a word to memory, runs the instruction,
+//! and writes the word that it reads back to port E9h, or, if the instruction faults, the handler
+//! writes the fault's vector there. hv counts the children's exits by instruction (Stats' exits
+//! scope), so each check knows who answered:
+//! - **hv, on every platform:** RDPMC, MONITOR, MWAIT, and INVD, and VMXON on Intel's processors
+//!   or VMRUN on AMD's, must exit once. The fault alone wouldn't show it: without the exit, KVM
+//!   raises the same #GP for RDPMC where the CPU has no performance counter. VMXON and VMRUN run in
+//!   protected mode, since outside it the processor raises #UD itself, before any exit. It does so
+//!   for MONITOR and MWAIT too where its firmware turned them off, and their checks then skip.
+//! - **hv or the CPU, as the platform below hv decides:** WBINVD and PAUSE exit only where it
+//!   forces them to. They must complete either way, and the check says which it was.
+//! - **the processor, on every platform:** GETSEC raises #UD before any exit while CR4.SMXE is
+//!   clear, as hv keeps it for a child, so it must not exit.
+//!
+//! The word shows that the VP lost no write to INVD. hv completes INVD without running it, and KVM
+//! would too, so only an INVD that ran on hardware could lose one.
+
+use hv_abi::diag::{EXIT_OTHER, StatsScope};
+use hv_abi::hypercall::{CallCode, Control, Status};
+use hv_abi::register::RegisterName;
+
+use super::{GP_BYTE, LOW, PORT, RESET_CR0, RUN, SHARED, STACK, UNPAGED_CR0};
+use crate::child::{dispatch, set_registers};
+use crate::harness::Harness;
+use crate::{hypercall, x86};
+
+/// The #UD handler at 0000:0760, `mov al, 06h; out E9h, al; jmp $`, what it writes, and the IVT's
+/// #UD entry at linear address 18h, which points to it.
+const UD_HANDLER: (usize, [u8; 6]) = (0x760, [0xb0, 0x06, 0xe6, 0xe9, 0xeb, 0xfe]);
+const UD_BYTE: u64 = 0x06;
+const UD_ENTRY: (usize, [u8; 4]) = (0x18, [0x60, 0x07, 0x00, 0x00]);
+/// Protected mode's tables: a GDT's second entry, a 16-bit code segment of base 0 and limit FFFFh,
+/// and an IDT's entry 6, a 16-bit interrupt gate to the #UD handler in that segment.
+const GDT_CODE: (usize, [u8; 8]) = (0x7a8, 0x0000_9b00_0000_ffff_u64.to_le_bytes());
+const IDT_UD: (usize, [u8; 8]) = (0x7e0, 0x0000_8600_0008_0760_u64.to_le_bytes());
+/// The code that runs an instruction ([`code`]), the word that it writes, and the word's address.
+const CODE: usize = 0x780;
+const WORD: u64 = 0x5aa5;
+const WORD_AT: usize = 0x900;
+
+/// An instruction, as what its check says of it, its bytes, the index of its exits in Stats' exits
+/// scope (VMX's basic exit reason, Intel SDM Vol. 3D, Appendix C, or [`EXIT_OTHER`]), what the VP
+/// writes to port E9h, and how often it exits to hv, or `None` if the platform below hv decides.
+type Own = (&'static str, &'static [u8], usize, u64, Option<u64>);
+
+/// The indexes of MONITOR's and MWAIT's exits.
+const MONITOR: usize = 39;
+const MWAIT: usize = 36;
+
+/// The instructions that the VP runs in real mode, on both vendors' processors.
+#[rustfmt::skip]
+const REAL: [Own; 6] = [
+    ("RDPMC exits to hv, which raises #GP", &[0x0f, 0x33], 15, GP_BYTE, Some(1)),
+    ("MONITOR exits to hv, which raises #UD", &[0x0f, 0x01, 0xc8], MONITOR, UD_BYTE, Some(1)),
+    ("MWAIT exits to hv, which raises #UD", &[0x0f, 0x01, 0xc9], MWAIT, UD_BYTE, Some(1)),
+    ("INVD exits to hv, which completes it, and loses no write", &[0x0f, 0x08], 13, WORD, Some(1)),
+    ("WBINVD completes", &[0x0f, 0x09], 54, WORD, None),
+    ("PAUSE completes", &[0xf3, 0x90], 40, WORD, None),
+];
+/// The ones that it runs in protected mode, on Intel's processors and on AMD's. VMXON's operand is
+/// at 900h.
+#[rustfmt::skip]
+const INTEL: [Own; 2] = [
+    ("VMXON exits to hv, which raises #UD", &[0xf3, 0x0f, 0xc7, 0x36, 0x00, 0x09], 27, UD_BYTE, Some(1)),
+    ("GETSEC raises #UD in the processor, without an exit to hv", &[0x0f, 0x37], 11, UD_BYTE, Some(0)),
+];
+#[rustfmt::skip]
+const AMD: [Own; 1] = [
+    ("VMRUN exits to hv, which raises #UD", &[0x0f, 0x01, 0xd8], EXIT_OTHER, UD_BYTE, Some(1)),
+];
+
+/// Has VP 0 of `child` run each instruction, in the low page, and checks what came of it. The VP
+/// ends in real mode, with the reset state's CR0, DS, and tables.
+pub(super) fn run(h: &mut Harness, child: u64) {
+    SHARED.write(LOW, UD_HANDLER);
+    SHARED.write(LOW, UD_ENTRY);
+    SHARED.write(LOW, GDT_CODE);
+    SHARED.write(LOW, IDT_UD);
+    let (own, others, why) = if x86::vmmcall() {
+        (&AMD[..], &INTEL[..], "Intel's processors alone have it")
+    } else {
+        (&INTEL[..], &AMD[..], "AMD's processors alone have it")
+    };
+    for (protected, instructions) in [(false, &REAL[..]), (true, own)] {
+        let ready = enter(child, protected);
+        for instruction in instructions {
+            check(h, child, instruction, ready);
+        }
+    }
+    for (what, ..) in others {
+        h.skip(format_args!("a VP's {what}"), why);
+    }
+    enter(child, false);
+}
+
+/// Has the VP run an instruction, and checks what it wrote to port E9h and how often it exited to
+/// hv, if the VP is `ready`, in the mode that the instruction needs.
+fn check(h: &mut Harness, child: u64, &(what, bytes, reason, out, exits): &Own, ready: bool) {
+    SHARED.write(LOW, (CODE, code(bytes)));
+    SHARED.write(LOW, (WORD_AT, [0; 2]));
+    RUN.set_gp([(0, 0), (1, 0), (2, 0), (3, 0), (4, STACK)]);
+    RUN.set_rip(CODE as u64);
+    let before = exits_of_children(reason);
+    let wrote = RUN.written(PORT, dispatch(child, 0));
+    let exited = exits_of_children(reason)
+        .zip(before)
+        .map(|(after, before)| after.wrapping_sub(before));
+    let answered = ready && wrote == Some(out);
+    match (exited, exits) {
+        (Some(n), Some(expected)) if answered && n == expected => {
+            h.check(format_args!("a VP's {what}"), true);
+        }
+        (Some(0), None) if answered => {
+            h.check(format_args!("a VP's {what}, without an exit to hv"), true);
+        }
+        (Some(1), None) if answered => {
+            h.check(format_args!("a VP's {what}, with an exit to hv"), true);
+        }
+        (Some(0), Some(1)) if answered && [MONITOR, MWAIT].contains(&reason) => h.skip(
+            format_args!("a VP's {what}"),
+            "no exit, and #UD, as from a processor whose firmware turned MONITOR and MWAIT off",
+        ),
+        _ => {
+            let kind = RUN.control().message.header.kind.0;
+            let got = format_args!("wrote {wrote:x?}, exits {exited:?}, last message {kind:#x}");
+            h.check(format_args!("a VP's {what} (ready {ready}, {got})"), false);
+        }
+    }
+}
+
+/// Puts the VP in protected mode with its own GDT and IDT if `protected`, and otherwise in real mode
+/// with the reset state's tables. CS and DS have base 0 either way: `read_only` left DS at its page.
+/// Returns whether hv took the state.
+fn enter(child: u64, protected: bool) -> bool {
+    let (cr0, selector, gdt, idt) = if protected {
+        let (gdt, idt) = (GDT_CODE.0 as u64 - 8, IDT_UD.0 as u64 - 6 * 8);
+        (UNPAGED_CR0, 8, (gdt, 0xf), (idt, 0x37))
+    } else {
+        (RESET_CR0, 0, (0, 0xffff), (0, 0xffff))
+    };
+    let state = [
+        (RegisterName::CR0, cr0, 0),
+        (RegisterName::CS, 0, 0xffff | selector << 32 | 0x9b << 48),
+        (RegisterName::DS, 0, 0xffff | 0x93 << 48),
+        (RegisterName::GDTR, gdt.1 << 48, gdt.0),
+        (RegisterName::IDTR, idt.1 << 48, idt.0),
+    ];
+    set_registers(child, &state) == Status::SUCCESS
+}
+
+/// The VP's code at [`CODE`] for the instruction `bytes`, which NOPs follow up to 6 bytes.
+fn code(bytes: &[u8]) -> [u8; 19] {
+    let mut code = [
+        0xc7, 0x06, 0x00, 0x09, 0xa5, 0x5a, // mov word ptr [900h], 5aa5h
+        0x90, 0x90, 0x90, 0x90, 0x90, 0x90, // the instruction
+        0xa1, 0x00, 0x09, // mov ax, [900h]
+        0xe7, 0xe9, // out e9h, ax
+        0xeb, 0xfe, // jmp $
+    ];
+    code[6..][..bytes.len()].copy_from_slice(bytes);
+    code
+}
+
+/// hv's count of the children's exits at index `reason` of Stats' exits scope, the second of its
+/// two words, or `None` if the call fails.
+fn exits_of_children(reason: usize) -> Option<u64> {
+    let input = [0, u64::from(StatsScope::EXITS.0) << 32];
+    // SAFETY: Stats writes only the output page.
+    let regs = unsafe { hypercall::paged(Control::simple(CallCode::STATS), input) };
+    let read = hypercall::outcome(regs) == (Status::SUCCESS, 0);
+    read.then(|| hypercall::output(2 * reason + 1))
+}

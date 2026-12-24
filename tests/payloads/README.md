@@ -56,6 +56,14 @@ as a processor without SGX1 does, or ran past its #UD checks without an exit. hv
 with SGX1, the case must pass, and a skip there is a regression. A processor that offers the
 control without SGX1 raises #UD before the exit, and the case skips with the first reason: hv hides
 SGX from the root's CPUID, so the case can't check SGX1 itself.
+The `world` case runs a child's VP through DispatchVp. Part of it, `world/own_exits.rs`, has the VP
+run the instructions that hv answers itself, and reads from Stats' exits scope whether each one
+exited to hv, so that a check of hv can be told from a check of the processor. Of hv, on every
+platform: RDPMC, MONITOR, MWAIT, INVD, and VMXON on Intel's processors or VMRUN on AMD's each exit
+once, and the VP gets hv's answer, #GP for RDPMC, #UD for the others, and nothing for INVD, which
+completes. Of the processor: GETSEC raises #UD without an exit. Of either, as the platform below hv
+decides, and the check's line says which it was: WBINVD and PAUSE complete. MONITOR's and MWAIT's
+checks skip if the two raise #UD without an exit, as on a processor whose firmware turned them off.
 The `zeroing` case fills pages with a pattern, deposits them into an empty pool, has a child take
 some of them for its tables and give them back, and checks that every page it withdraws reads
 back as zeros, whether it held a table or hv never used it.
