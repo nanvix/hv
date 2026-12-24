@@ -247,8 +247,9 @@ sequenceDiagram
   hv-svm's proof fails where one of these steps is missing, comes out of order, or serves two VMRUNs (T3, T4, #3021):
   the check that what the CPU caches of the partition is current; CLGI (`Cpu::hold_events`); the take of the CPU's
   flush request; the pool's ASID and TLB_CONTROL for the block's nested root (`Cpu::assign`); and the VMCB, composed
-  from a block that passes the entry checks. The check before the first VMRUN of an `enter` is the caller's. Before
-  each later one, the re-entry hook (below) makes it, and returns its token (hv-virt's `Refreshed`).
+  from a block that passes the entry checks. The check gives a token (hv-virt's
+  `Refreshed`): `enter`'s caller hands one for the first VMRUN, and before each later one, the re-entry hook
+  (below) makes the check and returns its token.
 - An entry that the run path makes again within one `enter`, after an exit that the interface doesn't see (an SMI, a
   step, or an instruction that the backend completes), first calls hv's re-entry hook (`Reentry::reenter`), which
   does the work that `enter`'s caller does before the first entry, and passes the gate check again. If either holds

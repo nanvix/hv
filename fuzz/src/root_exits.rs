@@ -340,11 +340,29 @@ enum Call {
 }
 
 /// The CPU under the root VP: it answers as the step says, records what hv asks of it, and asserts
-/// `Platform`'s preconditions.
+/// `Platform`'s preconditions, for the root's `policy`.
 struct Cpu<'a> {
     step: &'a Step,
+    policy: &'a Policy,
     supported: u64,
     calls: Vec<Call>,
+}
+
+impl Cpu<'_> {
+    /// Asserts that the root's MSR policy answers its RDMSR (`value` is `None`) or WRMSR of `value`
+    /// with `outcome`.
+    fn msr_passes(&self, msr: u32, value: Option<u64>, outcome: msr::Outcome) {
+        let answer = msr::handle(msr, value, &self.policy.msr, &self.policy.msr_config);
+        assert_eq!(answer, outcome, "MSR {msr:#x}, {value:#x?}");
+    }
+
+    /// Asserts that the root's port policy answers its access of `size` bytes, which an instruction
+    /// has, with `outcome`: an IN if `write` is `None`, and an OUT of `write` otherwise.
+    fn port_passes(&self, port: u16, size: u32, write: Option<u32>, outcome: io::Outcome) {
+        assert!(matches!(size, 1 | 2 | 4), "{size} bytes at {port:#x}");
+        let answer = io::handle(port, size, write, false, &self.policy.io);
+        assert_eq!(answer, outcome, "{size} bytes at {port:#x}, {write:#x?}");
+    }
 }
 
 impl Platform for Cpu<'_> {
@@ -355,11 +373,13 @@ impl Platform for Cpu<'_> {
     }
 
     fn write_msr(&mut self, msr: u32, value: u64) -> bool {
+        self.msr_passes(msr, Some(value), msr::Outcome::WriteMsr(value));
         self.calls.push(Call::WriteMsr(msr, value));
         self.step.taken
     }
 
     fn read_msr(&mut self, msr: u32) -> Option<u64> {
+        self.msr_passes(msr, None, msr::Outcome::ReadMsr);
         self.calls.push(Call::ReadMsr(msr));
         self.step.taken.then(|| self.step.read())
     }
@@ -381,21 +401,18 @@ impl Platform for Cpu<'_> {
     }
 
     fn port_in(&mut self, port: u16, size: u32) -> u32 {
-        assert!(matches!(size, 1 | 2 | 4), "IN of {size} bytes");
+        self.port_passes(port, size, None, io::Outcome::Forward);
         self.calls.push(Call::In(port, size));
         self.step.input
     }
 
     fn port_out(&mut self, port: u16, size: u32, value: u32) {
-        assert!(matches!(size, 1 | 2 | 4), "OUT of {size} bytes");
+        self.port_passes(port, size, Some(value), io::Outcome::Forward);
         self.calls.push(Call::Out(port, size, value));
     }
 
     fn config_port(&mut self, port: u16, size: u32, write: Option<u32>) -> u32 {
-        assert!(
-            matches!(size, 1 | 2 | 4),
-            "configuration access of {size} bytes"
-        );
+        self.port_passes(port, size, write, io::Outcome::Config);
         self.calls.push(Call::Config(port, size, write));
         self.step.input
     }
@@ -788,6 +805,7 @@ pub fn run(input: Input) {
         let (next, calls) = model(&mut vp, info, &policy, step);
         let mut cpu = Cpu {
             step,
+            policy: &policy,
             supported: input.policies.supported,
             calls: Vec::new(),
         };
