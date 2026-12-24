@@ -780,9 +780,9 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
   ACPI view ([#2068](https://github.com/nanvix/hv/issues/2068)), and `hvdrv`'s driver
   ([#2613](https://github.com/nanvix/hv/issues/2613)), are on `main`.
 - The one-shot and periodic timer modes ([#2803](https://github.com/nanvix/hv/issues/2803)): hv has them, at the
-  partition's frequency (`APIC_FREQUENCY`, [abi.md](../abi.md)). But hv doesn't announce that property yet, and
-  OpenVMM's backend doesn't set it. Once it does, its answer to the APIC timer's frequency (`HV_X64_MSR_APIC_FREQUENCY`)
-  has to be the property's (`vlapic-hv`).
+  partition's frequency (`APIC_FREQUENCY`, [abi.md](../abi.md)). But OpenVMM's backend doesn't set that property yet.
+  Once it does, its answer to the APIC timer's frequency (`HV_X64_MSR_APIC_FREQUENCY`) has to be the property's
+  (`vlapic-hv`).
 
 Related: [exits and interrupts](exits-and-interrupts.md), [OpenVMM on hv](openvmm.md), [hv-ctl](hv-ctl.md),
 [verification](verification.md), [virtualization interface](virtualization-interface.md),

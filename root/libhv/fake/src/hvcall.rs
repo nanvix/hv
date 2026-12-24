@@ -242,6 +242,30 @@ fn origins_valid(status: &mut u16, mut pending: u128, registers: &[(u32, u128)])
     Ok(())
 }
 
+/// Sets the frequency of the APIC timers of `partition`'s VPs, a stage B child without VPs, below
+/// the TSC's (docs/abi.md, "Stage B").
+fn set_apic_frequency(
+    status: &mut u16,
+    partition: &mut Partition,
+    value: u64,
+    tsc_frequency: u64,
+) -> io::Result<()> {
+    if !partition.apic {
+        let unsupported = io::ErrorKind::Unsupported;
+        return fail(status, unsupported, Status::FEATURE_UNAVAILABLE);
+    }
+    if !partition.vps.is_empty() {
+        let exists = io::ErrorKind::AlreadyExists;
+        return fail(status, exists, Status::OBJECT_IN_USE);
+    }
+    if value >= tsc_frequency {
+        let invalid = io::ErrorKind::InvalidInput;
+        return fail(status, invalid, Status::PROPERTY_VALUE_OUT_OF_RANGE);
+    }
+    partition.apic_frequency = value;
+    Ok(())
+}
+
 /// Whether a policy, which holds the `items` of fast path `path` that `held` says, takes the fast
 /// path whole or not at all, and not at all if it needs hv's own local APICs, which no child of the
 /// fake has (docs/abi.md, "Enlightenment fast paths").
@@ -268,35 +292,43 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
     let (mut input, status) = (Input(&page), &mut arg.status);
     match CallCode(arg.code) {
         CallCode::GET_PARTITION_PROPERTY => {
+            let timed = state.info.features & Features::APIC_FREQUENCY.0 != 0;
             let (partition, property) = (input.u64()?, Property(input.u32()?));
-            let value = match partition {
-                0 => 0,
-                _ => state.partition(partition)?.tsc_offset,
+            let (offset, frequency) = match partition {
+                0 => (0, 0),
+                _ => {
+                    let child = state.partition(partition)?;
+                    (child.tsc_offset, child.apic_frequency)
+                }
             };
-            if property != Property::TSC_OFFSET {
-                return fail(
-                    status,
-                    io::ErrorKind::InvalidInput,
-                    Status::UNKNOWN_PROPERTY,
-                );
-            }
+            let value = match property {
+                Property::TSC_OFFSET => offset,
+                Property::APIC_FREQUENCY if timed => frequency,
+                _ => {
+                    let invalid = io::ErrorKind::InvalidInput;
+                    return fail(status, invalid, Status::UNKNOWN_PROPERTY);
+                }
+            };
             output.copy_from_slice(&value.to_le_bytes());
         }
         CallCode::SET_PARTITION_PROPERTY => {
+            let (features, tsc_frequency) = (state.info.features, state.info.tsc_frequency);
             let partition = state.partition(input.u64()?)?;
             let (property, _, value) = (Property(input.u32()?), input.u32()?, input.u64()?);
             if partition.finalized {
                 let busy = io::ErrorKind::ResourceBusy;
                 return fail(status, busy, Status::INVALID_PARTITION_STATE);
             }
-            if property != Property::TSC_OFFSET {
-                return fail(
-                    status,
-                    io::ErrorKind::InvalidInput,
-                    Status::UNKNOWN_PROPERTY,
-                );
+            match property {
+                Property::TSC_OFFSET => partition.tsc_offset = value,
+                Property::APIC_FREQUENCY if features & Features::APIC_FREQUENCY.0 != 0 => {
+                    set_apic_frequency(status, partition, value, tsc_frequency)?;
+                }
+                _ => {
+                    let invalid = io::ErrorKind::InvalidInput;
+                    return fail(status, invalid, Status::UNKNOWN_PROPERTY);
+                }
             }
-            partition.tsc_offset = value;
         }
         CallCode::GET_VP_REGISTERS => {
             let features = state.info.features;

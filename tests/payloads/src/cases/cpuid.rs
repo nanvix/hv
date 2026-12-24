@@ -4,14 +4,14 @@
 //! CPUID. Under hv, the root sees the processor's CPUID minus the features that hv keeps for itself
 //! or doesn't virtualize, VMX and the hypervisor bit among them, plus hv's discovery leaves
 //! (docs/PLAN.md sections 4.3 and 4.8, and `root-vmx`'s CPUID view), whose features leaf reports
-//! stage B, hv's own local APICs for children, and the registers of the events that hv holds for a
-//! stage A VP and of a stage B VP's latched INIT and SIPI. hv shows the x2APIC, which it switches
-//! the root's APICs to, and IA32_ARCH_CAPABILITIES, which presents that x2APIC as locked.
-//! When hv runs nested under a hypervisor that forces MWAIT and MONITOR exits, as WHPX's does, it
-//! hides MONITOR and MWAIT too (`nested`); under KVM's nesting, which forces neither, it leaves
-//! their leaf to the root (`nested=kvm`). It hides RDSEED on the AMD models that may return a number
-//! that isn't random. The limits leaf reports the partition cap that hv.toml sets, which the command
-//! line repeats (`partitions=`).
+//! stage B, hv's own local APICs for children, their timers' frequency, and the registers of the
+//! events that hv holds for a stage A VP and of a stage B VP's latched INIT and SIPI. hv shows the
+//! x2APIC, which it switches the root's APICs to, and IA32_ARCH_CAPABILITIES, which presents that
+//! x2APIC as locked. When hv runs nested under a hypervisor that forces MWAIT and MONITOR exits, as
+//! WHPX's does, it hides MONITOR and MWAIT too (`nested`); under KVM's nesting, which forces
+//! neither, it leaves their leaf to the root (`nested=kvm`). It hides RDSEED on the AMD models that
+//! may return a number that isn't random. The limits leaf reports the partition cap that hv.toml
+//! sets, which the command line repeats (`partitions=`).
 
 use hv_abi::boot::DEFAULT_PARTITIONS;
 use hv_abi::discovery::{Features, LEAF_FEATURES, LEAF_LIMITS};
@@ -180,14 +180,14 @@ pub fn run(h: &mut Harness) {
         h.check("hv's discovery leaves are absent", !signed);
     }
     h.check_under_hv(
-        "hv's features leaf reports stage B, its own local APICs for children, the registers of the \
-         events that it holds for a stage A VP and of a stage B VP's latched INIT and SIPI, and \
-         nothing else",
+        "hv's features leaf reports stage B, its own local APICs for children, their timers' \
+         frequency, the registers of the events that it holds for a stage A VP and of a stage B \
+         VP's latched INIT and SIPI, and nothing else",
         || {
+            let stage_b = Features::APIC.0 | Features::APIC_FREQUENCY.0;
             let own = Features::HELD_EVENTS.0 | Features::LATCHED_INIT_SIPI.0;
             let features = x86::cpuid(LEAF_FEATURES, 0);
-            [features.eax, features.ebx, features.ecx, features.edx]
-                == [Features::APIC.0 | own, 0, 0, 0]
+            [features.eax, features.ebx, features.ecx, features.edx] == [stage_b | own, 0, 0, 0]
         },
     );
     h.check_under_hv(

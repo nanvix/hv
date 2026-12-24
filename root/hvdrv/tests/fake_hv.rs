@@ -103,8 +103,12 @@ const LOG: &[u8] = b"fake hv\n";
 const FAST_PATHS: FastPaths = FastPaths(FastPaths::HYPERCALL_PAGE.0 | FastPaths::IPI.0);
 
 /// The features that the fake hv offers: all of hv-abi's.
-const FEATURES: Features =
-    Features(Features::APIC.0 | Features::HELD_EVENTS.0 | Features::LATCHED_INIT_SIPI.0);
+const FEATURES: Features = Features(
+    Features::APIC.0
+        | Features::HELD_EVENTS.0
+        | Features::APIC_FREQUENCY.0
+        | Features::LATCHED_INIT_SIPI.0,
+);
 
 /// The fake hv's answer to CPUID for `leaf`: its discovery leaves, up to the fast paths' leaf, and
 /// zeros elsewhere. It offers stage B.

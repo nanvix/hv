@@ -23,6 +23,9 @@ pub(crate) struct Partition {
     /// Stage B: hv keeps the VPs' APICs (`CreatePartitionInput::FLAG_APIC`).
     pub(crate) apic: bool,
     pub(crate) tsc_offset: u64,
+    /// Stage B: the frequency at which the VPs' APIC timers count in their one-shot and periodic
+    /// modes.
+    pub(crate) apic_frequency: u64,
     pub(crate) msr_policy: Vec<MsrRange>,
     /// The TLFS hypercalls that hv handles for the child: none when it's created.
     pub(crate) hypercall_policy: Vec<TlfsCallCode>,
@@ -61,6 +64,7 @@ impl Default for Partition {
             finalized: false,
             apic: false,
             tsc_offset: 0,
+            apic_frequency: 0,
             msr_policy: plain.map(msr).collect(),
             hypercall_policy: Vec::new(),
             mappings: Vec::new(),
