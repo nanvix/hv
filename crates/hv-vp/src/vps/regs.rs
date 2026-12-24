@@ -57,6 +57,8 @@ use crate::exits::{OWNED_CR0, OWNED_CR4};
 #[cfg(verus_only)]
 use crate::inputs::lemma_kept_idle;
 use crate::record::{CPUID_ENTRIES, CpuidTable, Record, XsaveArea};
+#[cfg(verus_only)]
+use crate::switch::alike::redo_wf;
 use crate::tags::child_vp_tag;
 #[cfg(verus_only)]
 use crate::tags::proofs::lemma_child_apart;
@@ -264,11 +266,16 @@ fn pending_value(redo: Option<Injection>) -> (v: u64)
     }
 }
 
-/// The delivery that TLFS pending-interruption value `v` asks for (`spec::delivery`).
+/// The delivery that TLFS pending-interruption value `v` asks for (`spec::delivery`), which reads
+/// back from it (`switch::alike::redo_wf`): its 4 bits hold a software event's length.
 fn pending_of(v: u64) -> (r: Option<Injection>)
     ensures
         r == delivery(v),
+        redo_wf(r),
 {
+    proof {
+        assert(((v >> 5u64) & 0xf) < 16) by (bit_vector);
+    }
     let kind = (v >> 1u64) & 7;
     let vector = (v >> 16u64) as u8;
     if v & 1 == 0 {
@@ -1034,6 +1041,7 @@ pub fn set<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
             *final(rec),
         ),
         table_ok(vp.cpuid, *old(rec)) ==> table_ok(vp.cpuid, *final(rec)),
+        final(rec).table() == old(rec).table(),
         xstate_ok(*old(rec)) && old(rec).limits.features == features ==> xstate_ok(*final(rec)),
 {
     let _ = features;
@@ -1104,6 +1112,7 @@ pub fn activate<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         final(rec).last_cpu is None,
         agrees(Vp { activity: hv_spec::state::Activity::Active, ..vp }, features, *final(rec)),
         table_ok(vp.cpuid, *old(rec)) ==> table_ok(vp.cpuid, *final(rec)),
+        final(rec).table() == old(rec).table(),
         xstate_ok(*old(rec)) ==> xstate_ok(*final(rec)),
 {
     let _ = features;

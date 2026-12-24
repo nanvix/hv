@@ -66,8 +66,7 @@ pub struct Boot {
     /// The root's port policy, as `root::io_policy` built it from the FADT.
     pub io: io::Config,
     /// The PM1 control registers that hv-acpi's `sleep::controls::find` takes from the FADT, each
-    /// with the sleep type that the DSDT gives S5 there: all that the FADT names, but for those that
-    /// ACPI has OSPM ignore (#3046).
+    /// with the sleep type that the DSDT gives S5 there: all that the FADT names.
     pub pm1s: Seq<Pm1>,
     /// The FADT's SMI command port and S4BIOS request.
     pub smi_cmd: nat,

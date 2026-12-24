@@ -195,7 +195,7 @@ fn pick(mask: u8, bit: u8, keep: u64, from: u64) -> (v: u64)
 }
 
 /// `s` with the soft registers in `mask` (`vmcs::SOFT_*` bits) taken from `from`.
-pub(super) fn merge(s: Soft, from: &Soft, mask: u8) -> (m: Soft)
+fn merge(s: Soft, from: &Soft, mask: u8) -> (m: Soft)
     ensures
         forall|r: Reg|
             spec::soft(r) ==> #[trigger] spec::at(m, r) == if mask & spec::bit(r) != 0 {
@@ -218,7 +218,7 @@ pub(super) fn merge(s: Soft, from: &Soft, mask: u8) -> (m: Soft)
 
 /// Whether to write a soft register whose bit is `bit` to `want`: `mask` has the bit, and the
 /// processor holds something else (`now`), or hv doesn't know what it holds (`!known`).
-pub(super) fn stale(mask: u8, bit: u8, known: bool, now: u64, want: u64) -> (w: bool)
+fn stale(mask: u8, bit: u8, known: bool, now: u64, want: u64) -> (w: bool)
     ensures
         w == (mask & bit != 0 && (!known || now != want)),
     no_unwind

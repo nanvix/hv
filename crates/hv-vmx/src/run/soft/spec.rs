@@ -2,8 +2,9 @@
 // Licensed under the MIT License.
 
 //! What a guest must find in the soft registers at each of its entries (T6, `due`), and what one
-//! entry did with them: the guest ran, found that, and is due next what it left (`ran`); or it
-//! didn't run, and the same is still due to it (`waits`).
+//! entry did with them: the guest ran, found that, and is due next what it left (`ran`); or hv put
+//! its block back, so that the same is due to it again (`put_back`); or it didn't run, and the same
+//! still is (`waits`).
 
 use hv_hwspec::regs::{Reg, entry_loads, exit_overwrites};
 use hv_hwspec::vmx::controls::VmcsControls;
@@ -125,6 +126,17 @@ pub open spec fn ran<R: RegFile>(s: SoftSwitch<R>, g: Own, t: SoftSwitch<R>, h: 
     &&& others_keep(s, g, t)
 }
 
+/// As `ran`, but hv put back what the child's shadow held before the run, so that is due to the
+/// child again. The root's stay in the processor as it left them, so no run of the root ends so.
+#[verifier::opaque]
+pub open spec fn put_back<R: RegFile>(s: SoftSwitch<R>, g: Own, t: SoftSwitch<R>, h: Own) -> bool {
+    let run = t.runs().last();
+    &&& t.runs() == s.runs().push(run)
+    &&& g.child && h.child && h.soft == g.soft
+    &&& forall|r: Reg| soft(r) ==> #[trigger] (run.found)(r) == due(s, g, r)
+    &&& others_keep(s, g, t)
+}
+
 /// From switch `s` and guest `g` to switch `t` and guest `h`, the guest didn't run: what was due to
 /// it still is, and every other guest keeps its own.
 #[verifier::opaque]
@@ -133,6 +145,12 @@ pub open spec fn waits<R: RegFile>(s: SoftSwitch<R>, g: Own, t: SoftSwitch<R>, h
     &&& h.child == g.child && h.soft == g.soft
     &&& forall|r: Reg| soft(r) ==> #[trigger] due(t, h, r) == due(s, g, r)
     &&& others_keep(s, g, t)
+}
+
+/// From switch `s` and guest `g` to switch `t` and guest `h`, the guest had one entry, however it
+/// ended.
+pub open spec fn one_entry<R: RegFile>(s: SoftSwitch<R>, g: Own, t: SoftSwitch<R>, h: Own) -> bool {
+    waits(s, g, t, h) || ran(s, g, t, h) || put_back(s, g, t, h)
 }
 
 /// What `run` does with the soft registers when it returns `r`, from switch `s` and guest `g` to

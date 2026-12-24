@@ -12,6 +12,8 @@
 //! Each of hv-virt's setters encodes its change in the shadow (`view`) likewise. An activity that
 //! hv never enters, such as wait-for-SIPI, changes only the shadow, never a VMCS.
 
+#[cfg(verus_only)]
+use hv_hwspec::regs::Reg as HwReg;
 use hv_hwspec::vmx::guest::{Segment as Descriptor, VmcsGuest};
 use hv_hwspec::vmx::host::VmcsHost;
 use hv_virt::block::ControlBlock;
@@ -787,6 +789,23 @@ impl ControlBlock for Block {
         Fixed { cr0: 0x20, cr4: 0x2000, efer: 0 }
     }
 
+    /// VMX's transitions do, with any controls that hv enters with, or hv-vmx's own code.
+    open spec fn switches(r: HwReg, spec_ctrl: bool) -> bool {
+        vmcs::spec::transitions_switch(r) || vmcs::spec::code_switches(r, spec_ctrl)
+    }
+
+    open spec fn untouched(r: HwReg) -> bool {
+        vmcs::spec::transitions_spare(r) && !vmcs::spec::code_switches(r, true)
+    }
+
+    open spec fn switches_syscall() -> bool {
+        false
+    }
+
+    proof fn lemma_switches(r: HwReg, spec_ctrl: bool) {
+        vmcs::proofs::lemma_switches(r, spec_ctrl);
+    }
+
     /// The bitmaps' three frames, the I/O bitmaps' two from `Filter::io_pa` and the MSR bitmap's at
     /// `Filter::msr_pa`, are 4-KByte aligned and lie below 2^`caps.phys_width`.
     open spec fn filter_wf(filter: &Filter, caps: virt::Caps) -> bool {
@@ -828,9 +847,13 @@ impl ControlBlock for Block {
         self.read(r)
     }
 
-    fn set_reg(&mut self, r: Reg, v: u64) {
+    fn set_reg(&mut self, r: Reg, v: u64)
+        ensures
+            spec::soft_assigned(*old(self), *final(self), r, v),
+    {
         self.write(r, v);
         proof {
+            proofs::lemma_soft_assigned(*old(self), *self, r, v);
             reveal(spec::canonical_guest);
             reveal(spec::assigned);
             lemma_regs(r);
@@ -845,7 +868,10 @@ impl ControlBlock for Block {
     /// Wait-for-SIPI also clears what INIT discards beyond the view: blocking by SMI and by enclave
     /// interruption, and the pending debug exceptions that `PendingDebug` doesn't hold. hv clears
     /// that register itself, with INIT's other registers.
-    fn set_activity(&mut self, a: Activity) {
+    fn set_activity(&mut self, a: Activity)
+        ensures
+            spec::soft_same(*old(self), *final(self)),
+    {
         self.vmcs.checked.guest.activity = view::activity_state(a);
         if let Activity::WaitForSipi = a {
             // Only INIT leads to wait-for-SIPI. INIT acts outside SMM and enclave mode, so it
@@ -883,7 +909,10 @@ impl ControlBlock for Block {
         }
     }
 
-    fn set_blocking(&mut self, shadow: bool, nmi_blocked: bool) {
+    fn set_blocking(&mut self, shadow: bool, nmi_blocked: bool)
+        ensures
+            spec::soft_same(*old(self), *final(self)),
+    {
         let g = &self.vmcs.checked.guest;
         let intr = view::blocking(g.interruptibility, g.rflags & 0x200 != 0, shadow, nmi_blocked);
         self.vmcs.checked.guest.interruptibility = intr;
@@ -893,7 +922,10 @@ impl ControlBlock for Block {
         }
     }
 
-    fn set_plan(&mut self, p: Plan) {
+    fn set_plan(&mut self, p: Plan)
+        ensures
+            spec::soft_same(*old(self), *final(self)),
+    {
         let (event, error_code, length) = view::injection_fields(p.inject);
         let proc1 = view::window_controls(
             self.vmcs.checked.controls.proc1,
@@ -909,7 +941,10 @@ impl ControlBlock for Block {
         }
     }
 
-    fn set_intercepts(&mut self, x: Intercepts) {
+    fn set_intercepts(&mut self, x: Intercepts)
+        ensures
+            spec::soft_same(*old(self), *final(self)),
+    {
         let c = &self.vmcs.checked.controls;
         let (pin, proc1, proc2) = view::intercept_controls(c.pin, c.proc1, c.proc2, x);
         self.vmcs.checked.controls.pin = pin;
@@ -921,7 +956,10 @@ impl ControlBlock for Block {
         }
     }
 
-    fn set_filter(&mut self, filter: &Filter) {
+    fn set_filter(&mut self, filter: &Filter)
+        ensures
+            spec::soft_same(*old(self), *final(self)),
+    {
         let (io, msr) = (filter.io_pa(), filter.msr_pa());
         self.filter = *filter;
         self.vmcs.checked.controls.io_bitmap_a = io;
@@ -940,7 +978,10 @@ impl ControlBlock for Block {
         )
     }
 
-    fn set_cr_ownership(&mut self, cr0: Owned, cr4: Owned) {
+    fn set_cr_ownership(&mut self, cr0: Owned, cr4: Owned)
+        ensures
+            spec::soft_same(*old(self), *final(self)),
+    {
         self.vmcs.unchecked.cr0_mask = cr0.mask;
         self.vmcs.unchecked.cr0_read_shadow = cr0.shadow;
         self.vmcs.unchecked.cr4_mask = cr4.mask;
@@ -952,7 +993,10 @@ impl ControlBlock for Block {
 
     /// The deadline stays in the view only: the backend offers no guest timer, so no entry arms
     /// one.
-    fn set_timer(&mut self, deadline: Option<u64>) {
+    fn set_timer(&mut self, deadline: Option<u64>)
+        ensures
+            spec::soft_same(*old(self), *final(self)),
+    {
         self.timer = deadline;
         proof {
             assert(self.guest().regs =~= old(self).guest().regs);
@@ -961,7 +1005,10 @@ impl ControlBlock for Block {
 
     /// The TSC-offset field (`Unchecked::tsc_offset`), which every entry writes: "use TSC
     /// offsetting" is always on.
-    fn set_tsc_offset(&mut self, offset: u64) {
+    fn set_tsc_offset(&mut self, offset: u64)
+        ensures
+            spec::soft_same(*old(self), *final(self)),
+    {
         self.vmcs.unchecked.tsc_offset = offset;
         proof {
             assert(self.guest().regs =~= old(self).guest().regs);
@@ -979,7 +1026,10 @@ impl ControlBlock for Block {
     /// The EPT pointer is a write-back 4-level walk from `nested_root`, and the VPID is `vp_tag`.
     /// A root that isn't page-aligned, or a tag beyond 16 bits, gives 0 instead, which fails the
     /// entry checks rather than tagging the VP's translations as another's.
-    fn set_translation(&mut self, nested_root: u64, vp_tag: u64) {
+    fn set_translation(&mut self, nested_root: u64, vp_tag: u64)
+        ensures
+            spec::soft_same(*old(self), *final(self)),
+    {
         self.nested_root = nested_root;
         self.vp_tag = vp_tag;
         self.vmcs.checked.controls.eptp = if nested_root & 0xfff == 0 {

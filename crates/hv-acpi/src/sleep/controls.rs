@@ -7,8 +7,9 @@
 //! root may enter no sleep state but S5, since the platform would resume without hv. So `find`
 //! refuses a FADT that names a sleep register that the policy can't police: a sleep control
 //! register (hardware-reduced ACPI), whose layout it doesn't know; a PM1 control register outside
-//! I/O space, past its first port's bit 0, or shorter than ACPI allows; or a PM1 control register
-//! or SMI command port past port FFFFh, which names no I/O port.
+//! I/O space, past its first port's bit 0, or shorter than ACPI allows; a PM1 control register or
+//! SMI command port past port FFFFh, which names no I/O port; or two registers for one PM1 control
+//! block.
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -62,7 +63,7 @@ pub enum Block {
 }
 
 /// Why hv refuses to start: the FADT names a sleep register that the root's port policy can't
-/// police.
+/// police, or two for one PM1 control block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     /// SLEEP_CONTROL_REG names a register, at `address` in address space `space`.
@@ -72,6 +73,9 @@ pub enum Refusal {
     /// The block's X_PM1x_CNT_BLK names a register that starts at bit `bit` of port `port`, whose
     /// byte that holds SLP_EN the policy couldn't tell.
     Offset { block: Block, port: u64, bit: u8 },
+    /// The block's two fields name different registers: PM1x_CNT_BLK gives port `legacy`, and
+    /// X_PM1x_CNT_BLK port `port`.
+    Differ { block: Block, legacy: u32, port: u64 },
     /// The block's port, from X_PM1x_CNT_BLK if `extended` and from PM1x_CNT_BLK otherwise, is
     /// past FFFFh.
     Port { block: Block, extended: bool, port: u64 },
@@ -97,36 +101,33 @@ const ABSENT: GenericAddress = GenericAddress {
 /// holds SLP_EN, and SMI_CMD. What it accepts is what hv-partition's proof that the root's
 /// intercepts confine it (T3) takes of the platform.
 ///
-/// It leaves out only what ACPI has OSPM ignore (ACPI 6.5 §5.2.9), which a root needn't (#3046): a
-/// PM1 control block's legacy field where the extended one names a register, and, on a
-/// hardware-reduced platform, every PM1 control block and SMI_CMD, which such a platform isn't
-/// supposed to have (§4.1).
+/// It takes every register that the FADT names, since a root can write to each. ACPI has OSPM
+/// ignore some of the fields (ACPI 6.5 §5.2.9): a PM1 control block's legacy one where the extended
+/// one names a register, and, on a hardware-reduced platform, those of every PM1 control block and
+/// SMI_CMD, which such a platform isn't supposed to have (§4.1), but which real ones' FADTs name.
+/// The policy lets no sleep request through PM1 there, since \_S5_ has no sleep type for it
+/// (`soft_off`).
+/// Where a block's two fields name different registers, `find` refuses, since hv can't tell which
+/// one is right.
 pub fn find<M: AcpiMemory>(mem: &M, fadt: &Fadt) -> (r: Result<Controls, Refusal>)
     ensures
         r matches Ok(c) ==> {
             &&& fadt.sleep_control_reg matches Some(g) ==> g.address == 0
-            &&& if fadt.flags & HW_REDUCED_ACPI != 0 {
-                c == (Controls { pm1a: None, pm1b: None, smi: None, s5: None })
+            &&& spec::names(fadt.pm1a_cnt_blk, fadt.x_pm1a_cnt_blk, fadt.pm1_cnt_len, c.pm1a)
+            &&& spec::names(fadt.pm1b_cnt_blk, fadt.x_pm1b_cnt_blk, fadt.pm1_cnt_len, c.pm1b)
+            &&& c.pm1a is Some || c.pm1b is Some ==> fadt.pm1_cnt_len >= 2
+            &&& fadt.smi_cmd <= 0xffff
+            &&& c.smi == if fadt.smi_cmd != 0 {
+                Some(Smi { port: fadt.smi_cmd as u16, s4bios: fadt.s4bios_req })
             } else {
-                &&& spec::names(fadt.pm1a_cnt_blk, fadt.x_pm1a_cnt_blk, fadt.pm1_cnt_len, c.pm1a)
-                &&& spec::names(fadt.pm1b_cnt_blk, fadt.x_pm1b_cnt_blk, fadt.pm1_cnt_len, c.pm1b)
-                &&& c.pm1a is Some || c.pm1b is Some ==> fadt.pm1_cnt_len >= 2
-                &&& fadt.smi_cmd <= 0xffff
-                &&& c.smi == if fadt.smi_cmd != 0 {
-                    Some(Smi { port: fadt.smi_cmd as u16, s4bios: fadt.s4bios_req })
-                } else {
-                    None
-                }
-                &&& c.s5 == spec::soft_off(mem, *fadt)
+                None
             }
+            &&& c.s5 == spec::soft_off(mem, *fadt)
         },
 {
     let control = fadt.sleep_control_reg.unwrap_or(ABSENT);
     if control.address != 0 {
         return Err(Refusal::SleepControl { address: control.address, space: control.space_id });
-    }
-    if fadt.flags & HW_REDUCED_ACPI != 0 {
-        return Ok(Controls { pm1a: None, pm1b: None, smi: None, s5: None });
     }
     let pm1a = pm1(Block::Pm1a, fadt.pm1a_cnt_blk, fadt.x_pm1a_cnt_blk, fadt.pm1_cnt_len)?;
     let pm1b = pm1(Block::Pm1b, fadt.pm1b_cnt_blk, fadt.x_pm1b_cnt_blk, fadt.pm1_cnt_len)?;
@@ -144,9 +145,9 @@ pub fn find<M: AcpiMemory>(mem: &M, fadt: &Fadt) -> (r: Result<Controls, Refusal
     Ok(Controls { pm1a, pm1b, smi, s5: soft_off(mem, fadt) })
 }
 
-/// The block's PM1 control register of `len` bytes, at the I/O port that the extended field
-/// `extended` gives if it names one, and otherwise the legacy field `legacy`: none if neither
-/// does.
+/// The block's PM1 control register of `len` bytes, at the I/O port that its legacy field,
+/// `legacy`, and its extended one, `extended`, give: none if neither names one. Refuses two that
+/// differ.
 fn pm1(block: Block, legacy: u32, extended: Option<GenericAddress>, len: u8) -> (r: Result<
     Option<Pm1>,
     Refusal,
@@ -161,6 +162,9 @@ fn pm1(block: Block, legacy: u32, extended: Option<GenericAddress>, len: u8) -> 
         }
         if reg.bit_offset != 0 {
             return Err(Refusal::Offset { block, port: reg.address, bit: reg.bit_offset });
+        }
+        if legacy != 0 && legacy as u64 != reg.address {
+            return Err(Refusal::Differ { block, legacy, port: reg.address });
         }
         (reg.address, true)
     } else {
@@ -177,12 +181,16 @@ fn pm1(block: Block, legacy: u32, extended: Option<GenericAddress>, len: u8) -> 
 
 /// \_S5_'s sleep types for PM1a and PM1b, from the DSDT that `fadt` points at in `mem`: at
 /// X_DSDT if it's nonzero, as OSPM prefers it, and at DSDT otherwise. `None` if no valid DSDT lies
-/// there, or its \_S5_ isn't one that `s5` decodes: then the root's port policy drops every sleep
-/// request.
+/// there, if its \_S5_ isn't one that `s5` decodes, or on a hardware-reduced platform, whose \_S5_
+/// has the sleep control register's type instead (ACPI 6.5 §7.4.2, Table 7.11): then the root's port
+/// policy drops every sleep request.
 pub fn soft_off<M: AcpiMemory>(mem: &M, fadt: &Fadt) -> (r: Option<(u8, u8)>)
     ensures
         r == spec::soft_off(mem, *fadt),
 {
+    if fadt.flags & HW_REDUCED_ACPI != 0 {
+        return None;
+    }
     let x_dsdt = fadt.x_dsdt.unwrap_or(0);
     let address = if x_dsdt != 0 {
         x_dsdt
@@ -242,6 +250,15 @@ impl fmt::Display for Refusal {
                 f,
                 "the FADT's X_{}, at port {port:#x}, starts at bit {bit}, a sleep register that hv \
                  doesn't police",
+                name(block)
+            ),
+            Refusal::Differ {
+                block,
+                legacy,
+                port,
+            } => write!(
+                f,
+                "the FADT's {0}, {legacy:#x}, and X_{0}, {port:#x}, name different registers",
                 name(block)
             ),
             Refusal::Port {

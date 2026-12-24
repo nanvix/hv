@@ -70,6 +70,7 @@ impl Block {
     /// changes.
     pub fn adopt_spec_ctrl(&mut self, virtualized: bool)
         ensures
+            final(self).spec_routed() == old(self).spec_routed(),
             final(self).virtualizes_spec_ctrl() == virtualized,
             final(self).spec_ctrl_view() == old(self).spec_ctrl_view(),
             final(self).spec_ctrl_bits() == old(self).spec_ctrl_bits(),

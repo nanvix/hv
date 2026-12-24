@@ -1089,6 +1089,10 @@ pub trait Iommu: Sized {
     /// How many drains have succeeded: hv-iommu's ghost count, which only `drain` changes.
     spec fn drains(&self) -> nat;
 
+    /// `new` is this domain after `next_fault` returned `fault` (hv-iommu's `took`): a fault that
+    /// an IOMMU recorded, whose record it cleared, and no other, or none, with no record cleared.
+    spec fn took(&self, new: &Self, fault: Option<Self::Fault>) -> bool;
+
     /// `new` is this domain after hides and reveals (`kept_by`), whose stores to the domain's
     /// tables hv-iommu's ghost history accounts for one at a time (hv-iommu's `written`).
     spec fn written(&self, new: &Self) -> bool;
@@ -1559,12 +1563,13 @@ pub trait Iommu: Sized {
             r is Err ==> final(self).stale() == old(self).stale(),
     ;
 
-    /// Takes one fault that an IOMMU recorded, if any, and clears its record. The domain doesn't
-    /// change.
+    /// Takes one fault that an IOMMU recorded, if any, and clears its record (`took`). The domain
+    /// doesn't change.
     fn next_fault(&mut self) -> (fault: Option<Self::Fault>)
         requires
             old(self).wf(),
         ensures
+            old(self).took(final(self), fault),
             final(self).reserve() == old(self).reserve(),
             final(self).wf(),
             final(self).view() == old(self).view(),

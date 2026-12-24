@@ -17,7 +17,7 @@ use hv_spec::exit as model;
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
 #[cfg(verus_only)]
-use hv_virt::event::spec::{interruption, vectored};
+use hv_virt::event::spec::{interruption, len_fits, vectored};
 use hv_virt::exit::{CrOp, Exit, ExitInfo, Linear};
 use hv_virt::guest::{Reg, Segment};
 use hv_virt::nested::Rights;
@@ -54,6 +54,7 @@ pub fn decode(raw: &run::Exit, block: &Block) -> (info: ExitInfo)
         raw.idt_vectoring_info & 0x8000_0000 != 0 ==> info.interrupted is Some
             || info.exit is Unsupported,
         info.interrupted == Some(Injection::Nmi) ==> run::nmi_cut_short(raw.idt_vectoring_info),
+        len_fits(info.interrupted),
         forall|m: model::ExitInfo| #[trigger] run::spec::reported(*raw, m) ==> info.reports(m),
         forall|m: model::ExitInfo| #[trigger]
             run::spec::reported(*raw, m) ==> info.exit.described(m),
