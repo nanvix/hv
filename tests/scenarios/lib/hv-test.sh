@@ -215,6 +215,14 @@ relayed() {
     dmesg | grep -F "] $1: "
 }
 
+# type_at <name> <command>: types the command at the console of the partition's OpenVMM, which reads
+# its commands from its standard input, a pipe from hvctl that root can write to (docs/hvctl.md).
+type_at() {
+    local pid
+    pid=$(systemctl show --property MainPID --value "hv-partition@$1.service")
+    printf '%s\n' "$2" >"/proc/$pid/fd/0"
+}
+
 # oops: the root's first kernel oops, if any, and where it happened, on one line. A child's oops
 # doesn't count: the relay writes the child's lines after the partition's name.
 oops() {

@@ -81,17 +81,14 @@ extern "C" fn start(protocol: u32, info: usize) -> ! {
         exit::exit(false)
     }
     let mut harness = Harness::new(options.env, boot, apic::id(), true);
-    let lists: &[_] = if options.child {
-        &[cases::CHILD]
-    } else {
-        &cases::BSP
-    };
+    let child = options.child.map(|cases| [cases]);
+    let lists: &[_] = child.as_ref().map_or(&cases::BSP, |cases| cases);
     for cases in lists {
         harness.run(cases);
     }
     let passed = harness.summary().report();
     println!("payloads: {}", if passed { "passed" } else { "failed" });
-    if options.child {
+    if options.child.is_some() {
         cases::power_off(boot);
     }
     exit::exit(passed)

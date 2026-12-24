@@ -25,7 +25,7 @@ fail_code=1
 esp=/run/hv-esp/hv-test
 # How long the stress may take, in seconds: each of its 256 rounds maps a page back, which takes up
 # to about 0.1 s under nested virtualization.
-budget=600
+budget=300
 # shellcheck source=../lib/hv-test.sh
 source "$esp/lib/hv-test.sh" || exit 1
 

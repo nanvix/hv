@@ -67,6 +67,8 @@ pub enum Sequence {
     Linux,
     /// INIT, then 10 ms.
     Init,
+    /// INIT.
+    Reset,
     /// A SIPI.
     Sipi,
 }
@@ -260,13 +262,32 @@ impl Trampoline {
     /// Sends `sequence` to the AP that the trampoline is prepared for. Returns whether the APIC
     /// took the IPIs, and the PM timer timed the waits: a failure stops the sequence.
     pub fn signal(&self, sequence: Sequence) -> bool {
-        let Some((_, id)) = self.ap.get() else {
-            return false;
-        };
+        // SAFETY: a SIPI starts the AP in the trampoline, which leads it to its own stack: no other
+        // AP gets its mailbox.
+        let send = |(_, id)| unsafe { self.send(sequence, id, 0) };
+        self.ap.get().is_some_and(send)
+    }
+
+    /// As [`signal`](Self::signal), but to every CPU but this one, at once.
+    ///
+    /// # Safety
+    ///
+    /// Each SIPI in `sequence` starts all of them in the trampoline's page, which must have code that
+    /// they can run at once.
+    pub unsafe fn signal_others(&self, sequence: Sequence) -> bool {
+        // SAFETY: the caller's contract.
+        unsafe { self.send(sequence, 0, apic::OTHERS) }
+    }
+
+    /// Sends `sequence` to the CPU with the x2APIC ID `id`, or to those that `shorthand` names.
+    ///
+    /// # Safety
+    ///
+    /// Each SIPI in `sequence` starts them in the trampoline's page, which must have code for them.
+    unsafe fn send(&self, sequence: Sequence, id: u32, shorthand: u32) -> bool {
         let sipi = SIPI | self.vector();
-        // SAFETY: INIT stops the AP, and a SIPI starts it in the trampoline, which leads it to its
-        // own stack: no other AP gets its mailbox.
-        let send = |command| unsafe { apic::send(id, command) }.is_ok();
+        // SAFETY: INIT stops a CPU, and the caller has code for a SIPI to start it in.
+        let send = |command| unsafe { apic::send(id, command | shorthand) }.is_ok();
         let wait = |us| time::delay(us).is_ok();
         match sequence {
             Sequence::Sdm => {
@@ -281,6 +302,7 @@ impl Trampoline {
                     && send(sipi)
             }
             Sequence::Init => send(INIT) && wait(INIT_US),
+            Sequence::Reset => send(INIT),
             Sequence::Sipi => send(sipi),
         }
     }
