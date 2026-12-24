@@ -74,6 +74,8 @@ use crate::block::run::proofs::{lemma_prepared, lemma_same_of, lemma_switched};
 use crate::block::run::spec::{holds, owned_kept, same, switched};
 use crate::block::run::{Prepared, Snapshot};
 use crate::caps::Caps;
+#[cfg(verus_only)]
+use crate::cpu::Setting;
 use crate::cpu::{Cpu, Mitigations, Paging};
 use crate::fetch::Port;
 use crate::step::{self, Armed};
@@ -207,8 +209,9 @@ impl<H> Runner<H> {
         self.cpu.spec_hsave()
     }
 
-    /// The mitigations around the processor's guest runs (`Cpu::spec_mitigations`).
-    pub open(crate) spec fn spec_mitigations(&self) -> Mitigations {
+    /// The mitigations around the processor's guest runs, and how often hv has set them
+    /// (`Cpu::spec_mitigations`).
+    pub open(crate) spec fn spec_mitigations(&self) -> Setting {
         self.cpu.spec_mitigations()
     }
 
@@ -340,7 +343,10 @@ impl<H> Runner<H> {
             final(self).spec_linear() == old(self).spec_linear(),
             final(self).spec_caps() == old(self).spec_caps(),
             final(self).spec_hsave() == old(self).spec_hsave(),
-            final(self).spec_mitigations() == m,
+            final(self).spec_mitigations() == (Setting {
+                mitigations: m,
+                times: old(self).spec_mitigations().times + 1,
+            }),
             forall|b: Block| #[trigger] final(self).spec_valid(&b) == old(self).spec_valid(&b),
             forall|b: Block| #[trigger]
                 final(self).spec_controls_ok(&b) == old(self).spec_controls_ok(&b),

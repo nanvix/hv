@@ -101,6 +101,14 @@ pub struct Mitigations {
     pub verw_selector: u16,
 }
 
+/// The mitigations that hv set for a processor (`Cpu::set_mitigations`), and how often it has set
+/// them. So code that promises to keep this doesn't change the mitigations for a while either, such
+/// as for the time of a run, and then put them back (T6).
+pub ghost struct Setting {
+    pub mitigations: Mitigations,
+    pub times: nat,
+}
+
 /// A processor with SVM enabled: its capabilities, the physical address of its host save area,
 /// the mitigations around its guest runs, none until hv's policy chooses them, its guest ASIDs,
 /// the cell in which hv's NMI handler asks it for a flush of every ASID (`take_flush_request`),
@@ -109,6 +117,8 @@ pub struct Cpu {
     pub(crate) caps: Caps,
     pub(crate) hsave: u64,
     pub(crate) mitigations: Mitigations,
+    /// How often hv has set `mitigations` (`Setting::times`).
+    pub(crate) times_set: Ghost<nat>,
     pub(crate) asids: Pool,
     pub(crate) flush_request: &'static AtomicBool,
     pub(crate) r_init: bool,
@@ -168,9 +178,10 @@ impl Cpu {
         self.hsave
     }
 
-    /// The mitigations around the processor's guest runs, in specifications.
-    pub closed spec fn spec_mitigations(&self) -> Mitigations {
-        self.mitigations
+    /// The mitigations around the processor's guest runs, and how often hv has set them, in
+    /// specifications.
+    pub closed spec fn spec_mitigations(&self) -> Setting {
+        Setting { mitigations: self.mitigations, times: self.times_set@ }
     }
 
     /// The processor's guest ASIDs, in specifications.
@@ -205,7 +216,7 @@ impl Cpu {
     /// The mitigations around the processor's guest runs.
     pub fn mitigations(&self) -> (m: Mitigations)
         ensures
-            m == self.spec_mitigations(),
+            m == self.spec_mitigations().mitigations,
     {
         self.mitigations
     }
@@ -229,7 +240,10 @@ impl Cpu {
     /// back, so hv's NMI handler finds hv's.
     pub unsafe fn set_mitigations(&mut self, m: Mitigations)
         ensures
-            final(self).spec_mitigations() == m,
+            final(self).spec_mitigations() == (Setting {
+                mitigations: m,
+                times: old(self).spec_mitigations().times + 1,
+            }),
             final(self).spec_caps() == old(self).spec_caps(),
             final(self).spec_hsave() == old(self).spec_hsave(),
             final(self).spec_asids() == old(self).spec_asids(),
@@ -243,6 +257,7 @@ impl Cpu {
             unsafe { msr::write(IA32_SPEC_CTRL, value) };
         }
         self.mitigations = m;
+        self.times_set = Ghost(self.times_set@ + 1);
     }
 
     /// Holds NMIs, interrupts, INIT, and SMIs back until the VMRUN (CLGI), once its check has come,
@@ -433,7 +448,7 @@ impl Cpu {
     pub fn switch(&self, child: bool, spec_ctrl: u64) -> (s: Switch)
         ensures
             s == spec::switch(
-                self.spec_mitigations(),
+                self.spec_mitigations().mitigations,
                 spec::moves_spec_ctrl(self.spec_caps()@),
                 child,
                 spec_ctrl,
@@ -727,7 +742,7 @@ pub unsafe fn enable(hsave: u64, index: u32, flush_request: &'static AtomicBool)
             verw_selector: 0,
         };
         let asids = Pool::new(index, caps.svm().nasid - 1);
-        Ok(Cpu { caps, hsave, mitigations, asids, flush_request, r_init })
+        Ok(Cpu { caps, hsave, mitigations, times_set: Ghost(0), asids, flush_request, r_init })
     }
 }
 

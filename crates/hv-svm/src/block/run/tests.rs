@@ -192,6 +192,7 @@ fn cpu() -> Cpu {
         caps,
         hsave: 0x1000,
         mitigations,
+        times_set: Ghost::assume_new(),
         asids,
         flush_request: &NONE,
         r_init: true,

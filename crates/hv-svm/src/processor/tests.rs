@@ -8,7 +8,7 @@ use std::boxed::Box;
 use core::sync::atomic::AtomicBool;
 use hv_hwspec::svm::exit::VMEXIT_HLT;
 use hv_virt::flush::Flush;
-use vstd::prelude::Tracked;
+use vstd::prelude::{Ghost, Tracked};
 
 use super::Runner;
 use crate::asid::{Pool, Tag};
@@ -41,6 +41,7 @@ fn cpu() -> Cpu {
         caps,
         hsave: 0x1000,
         mitigations,
+        times_set: Ghost::assume_new(),
         asids,
         flush_request: &NONE,
         r_init: true,

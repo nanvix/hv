@@ -32,6 +32,7 @@ fn with_request(m: Mitigations, request: &'static AtomicBool) -> Cpu {
         caps,
         hsave: 0x1000,
         mitigations: m,
+        times_set: Ghost::assume_new(),
         asids,
         flush_request: request,
         r_init: true,

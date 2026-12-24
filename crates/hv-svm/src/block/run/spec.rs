@@ -85,12 +85,13 @@ impl Prepared<'_> {
 /// What the trampoline does around a run of block `b`'s guest on processor `cpu`, with a step over
 /// its next instruction if `armed` (T6): what the processor's mitigations ask, for a child's guest if
 /// the block is a child's (`cpu::spec::switch`), with the VP's IA32_SPEC_CTRL and IA32_DEBUGCTL,
-/// which the block gives (`Block::prepare_switch`). It's opaque, since the run path only hands it on
-/// (`Runner::switch_for`, `proofs::lemma_switched`).
+/// which the block gives (`Block::prepare_switch`). `Processor::enter` keeps the processor's
+/// `cpu::Setting`, so these are the mitigations that it had when hv called `enter`. It's opaque,
+/// since the run path only hands it on (`Runner::switch_for`, `proofs::lemma_switched`).
 #[verifier::opaque]
 pub open(crate) spec fn switched(cpu: Cpu, b: Block, armed: bool) -> Switch {
     let s = switch(
-        cpu.spec_mitigations(),
+        cpu.spec_mitigations().mitigations,
         moves_spec_ctrl(cpu.spec_caps()@),
         b.placement().child,
         b.spec_ctrl_view(),
