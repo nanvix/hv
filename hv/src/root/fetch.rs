@@ -161,7 +161,9 @@ fn read_in<N: Nested>(
         // SAFETY: the walk starts at the root table that `tables_root` gives, and the frame
         // that it finds is read in the same `withheld` (`tables_load`'s contract).
         let loads = unsafe { tables_load() };
-        let (pa, attrs) = lookup_in::<N, _>(&loads, root, gpa).ok_or(Unread::Unmapped)?;
+        let (pa, attrs) = lookup_in::<N, _>(&loads, root, gpa)
+            .0
+            .ok_or(Unread::Unmapped)?;
         let memtype = N::memtype_of(attrs);
         if !readable(memtype) {
             return Err(Unread::Type(memtype));

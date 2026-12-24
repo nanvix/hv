@@ -270,6 +270,70 @@ proof fn lemma_frame_in_page(addr: u64, level: u64, gpa: u64)
     }
 }
 
+/// A walk of `gpa` that loads its next level's entry, `entry` of the table at `table`, still has
+/// its record ([`given`]). Tables that hold it hold what the walk loaded before, and that entry.
+pub(super) proof fn lemma_given_push<L: Load>(
+    mem: &L,
+    gpa: u64,
+    loads: Seq<(u64, u64)>,
+    table: u64,
+    entry: u64,
+)
+    requires
+        given(mem, gpa, loads),
+        loads.len() < 4,
+        mem.gave((table + 8 * table_index(gpa, (4 - loads.len()) as nat)) as u64, entry),
+    ensures
+        given(mem, gpa, loads.push((table, entry))),
+        forall|m: Map<u64, Seq<u64>>| #[trigger]
+            holds(m, gpa, loads.push((table, entry))) ==> holds(m, gpa, loads)
+                && m[table][table_index(gpa, (4 - loads.len()) as nat) as int] == entry,
+{
+    let all = loads.push((table, entry));
+    assert forall|k: int| 0 <= k < all.len() implies mem.gave(
+        (all[k].0 + 8 * table_index(gpa, (4 - k) as nat)) as u64,
+        #[trigger] all[k].1,
+    ) by {
+        if k < loads.len() {
+            assert(all[k] == loads[k]);
+        }
+    }
+    assert forall|m: Map<u64, Seq<u64>>| #[trigger] holds(m, gpa, all) implies holds(m, gpa, loads)
+        && m[table][table_index(gpa, (4 - loads.len()) as nat) as int] == entry by {
+        assert(all[loads.len() as int].1 == entry);
+        assert forall|k: int| 0 <= k < loads.len() implies m[loads[k].0][table_index(
+            gpa,
+            (4 - k) as nat,
+        ) as int] == #[trigger] loads[k].1 by {
+            assert(all[k] == loads[k]);
+        }
+    }
+}
+
+/// In a page at `addr`, aligned to its size, the bits of `gpa` within the page, set in the page's
+/// address, add `gpa`'s offset in the page to it.
+pub(super) proof fn lemma_in_page(addr: u64, gpa: u64)
+    ensures
+        addr as nat % page_size(1) == 0 ==> addr | (gpa & 0xfff) == addr + gpa as nat % page_size(
+            1,
+        ),
+        addr as nat % page_size(2) == 0 ==> addr | (gpa & 0x1f_ffff) == addr + gpa as nat
+            % page_size(2),
+        addr as nat % page_size(3) == 0 ==> addr | (gpa & 0x3fff_ffff) == addr + gpa as nat
+            % page_size(3),
+{
+    assert(addr % 0x1000 == 0 ==> addr <= addr | (gpa & 0xfff) && sub(addr | (gpa & 0xfff), addr)
+        == gpa % 0x1000) by (bit_vector);
+    assert(addr % 0x20_0000 == 0 ==> addr <= addr | (gpa & 0x1f_ffff) && sub(
+        addr | (gpa & 0x1f_ffff),
+        addr,
+    ) == gpa % 0x20_0000) by (bit_vector);
+    assert(addr % 0x4000_0000 == 0 ==> addr <= addr | (gpa & 0x3fff_ffff) && sub(
+        addr | (gpa & 0x3fff_ffff),
+        addr,
+    ) == gpa % 0x4000_0000) by (bit_vector);
+}
+
 /// What a processor caches of a memory of the EPT is what `translations` says that the memory
 /// translates. If a walk of memory `m` from the root that `eptp` locates translates `gpa` to `t`,
 /// reading only well-formed entries, then `m` translates `gpa`'s guest frame to
@@ -544,6 +608,51 @@ impl<F: Nested, M: TableMem> Child<F, M> {
         }
         assert(m =~= self.view());
         assert(self.memories().last() == translations::<F>(self.history().last(), root));
+    }
+
+    /// Where the child's current tables hold what [`lookup_in`] loaded for `gpa` from their root,
+    /// its answer `r` is what the address space translates `gpa` to: the address at `gpa`'s offset
+    /// in the host frame of `gpa`'s guest frame, with that page's rights, or none if it translates
+    /// that guest frame to nothing.
+    pub proof fn lemma_lookup_in(&self, gpa: u64, r: Option<(u64, F::Attrs)>)
+        requires
+            self.wf(),
+            gpa < GPA_END,
+            found(page_at::<F>(self.history().last(), self.spec_root(), gpa), gpa, r),
+        ensures
+            match r {
+                Some((pa, a)) => {
+                    &&& self.view().contains_key(spec::gfn(gpa))
+                    &&& self.view()[spec::gfn(gpa)] == (Page {
+                        frame: (pa / 0x1000) as nat,
+                        rights: F::rights(a),
+                    })
+                    &&& pa % 0x1000 == gpa % 0x1000
+                },
+                None => !self.view().contains_key(spec::gfn(gpa)),
+            },
+    {
+        broadcast use vstd::set_lib::range_set_properties;
+
+        let (m, root) = (self.table.contents(), self.spec_root());
+        self.table.lemma_walk_wf(gpa);
+        lemma_walk_leaf::<F>(m, root, 4, gpa, 2, self.spec_max_phys());
+        self.lemma_memories_current();
+        assert(self.view() == translations::<F>(m, root));
+        match r {
+            Some((pa, _)) => {
+                lemma_walked::<F>(m, root, gpa, pa as int, 2, self.spec_max_phys());
+                let leaf = walk::<F>(m, root, 4, gpa)->0;
+                assert(leaf.level == 1 || leaf.level == 2);
+                assert(leaf.addr % 0x20_0000 == 0 ==> (leaf.addr + gpa % 0x20_0000) % 0x1000 == gpa
+                    % 0x1000);
+            },
+            None => {
+                let g = spec::gfn(gpa);
+                lemma_same_gfn(gpa, g as u64);
+                lemma_walk_same::<F>(m, root, 4, gpa, (g * 0x1000) as u64);
+            },
+        }
     }
 
     /// Each memory of the history has its translations in `memories()`, and the walks of the
