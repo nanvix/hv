@@ -25,8 +25,9 @@ thread per core. Each partition's slot costs boot-time memory and shootdown stat
 of being ignored. Three more settings are for development platforms only and weaken hv's protections:
 `unsafe_vtd_without_catch_all = true` lets hv start when no VT-d unit is the catch-all ([VT-d first](#vt-d-first)),
 as on QEMU; `unsafe_unlocked_platform = true` lets it start when it can't tell that firmware closed the
-platform's lock bits, as on QEMU's q35, which has none, or when an AMD IOMMU's capability block doesn't lock, as
-QEMU's doesn't ([AMD-Vi first](#amd-vi-first)); and `unsafe_missing_microcode = true` lets it start on a CPU that's
+platform's lock bits, as on QEMU's q35, which has none, when it can't keep the root from moving the PM1 ports, as on
+q35, whose chipset it doesn't know ([below](#the-pm1-ports-base)), or when an AMD IOMMU's capability block doesn't lock,
+as QEMU's doesn't ([AMD-Vi first](#amd-vi-first)); and `unsafe_missing_microcode = true` lets it start on a CPU that's
 known to lack a fix against a speculation vulnerability, as where an outer hypervisor hides the CPU's fixes
 ([below](#starting-hvs-cpus)). They're off by default, and hv logs a warning on every boot with each, whatever the log
 level.
@@ -423,8 +424,48 @@ that the root can't reprogram an IOMMU that hv owns (virt-arch, 2026-12-05).
   decision, since VT-d's path shares it. hv's log gives each region's base, so a run on AMD hardware records where
   firmware puts them (#2073).
 
-Where no IVRS lists an IOMMU, as on Intel's platforms, whose VT-d units aren't PCI functions, the configuration ports
-stay native and ECAM stays identity-mapped.
+VT-d's units aren't PCI functions, so on Intel's platforms hv hides none for them. It hides two of the chipset's there
+([below](#the-pm1-ports-base)). Where it hides none, the configuration ports stay native and ECAM stays
+identity-mapped.
+
+## The PM1 ports' base
+
+hv polices the root's sleep requests at the ports of the PM1 control registers that the FADT names
+([root partition](root-partition.md#intercepts)). But the chipset decides where those ports are. A root that moved them
+could ask for S3 at the new ones, which hv doesn't police, and the platform would resume without hv. So on Intel's
+platforms, hv keeps the root from each way to move them (#3085). It knows the chipsets that come with the host bridges
+of its lock check, of Intel's 500, 600, and 700 series, by their bridge at 00:1f.0. hv-boot's `locks::chipset` is its
+hardware model of them, and gives the sources.
+
+- **The power-management controller (PMC), 00:1f.2,** has the ports' base in its configuration space, at 20h. hv hides
+  the function from the root as it hides an AMD IOMMU's ([above](#amd-vi-first)): through the configuration ports and
+  ECAM alike, reads return all ones, and no write reaches it.
+- **P2SB, 00:1f.1,** is the bridge to the registers of the chipset's fabric (PSF1 to PSF4). The fabric keeps a copy of
+  the PMC's base, by which it sends the PMC the accesses to the ports. Some of P2SB's own configuration registers, D0h to
+  DFh, send a message to any port of the fabric's sideband, so hv hides P2SB, too.
+- **P2SB's memory range,** of 16 MiB, has 64 KiB for each port of the sideband. hv keeps the fabric's four ports from
+  the root, and the two that broadcast. The desktop chipsets' range may have 256 MiB, and no source says what lies past
+  the first 16, so hv keeps all of that. The frame table makes these windows hv's, like the IOMMUs' registers: neither
+  the root's EPT nor the identity domain maps them. The rest of the range stays the root's, whose drivers use some of
+  it, such as the GPIO controllers' registers.
+- **ACPIBA,** in DMI's registers, is another range for the same ports, which firmware leaves off on these chipsets. hv
+  leaves DMI's registers to the root, since a machine's AML may read them, as it does on some older ones. So it requires
+  DMIC.SRL, which makes ACPIBA read-only until reset.
+
+hv finds all of this once, right after it has taken the DMAR's units. Where firmware hid P2SB, hv takes it out of hiding
+to read its base register, and hides it again. It writes a single byte for that, since the same doubleword has two locks
+that software can write only once. P2SB's IDs must read the same through the configuration ports and at
+the ECAM page that the firmware's MCFG gives it, as an AMD IOMMU's must. hv refuses to start where it doesn't know the
+chipset, where it can't read P2SB, where P2SB's base register gives no range, and where SRL is clear, unless
+`unsafe_unlocked_platform` lets it. Then it keeps nothing of the chipset, and warns that the root can move the ports.
+
+**What firmware did about these ways doesn't matter, then.** As a rule, it hides both functions, and Intel's reference
+code has P2SB mask the fabric's ports, too. But that a function reads as all ones doesn't show that writes don't reach
+it: P2SB's own hiding lets them through. hv only logs what it found. On these chipsets, no driver of Linux 6.18 uses what
+hv keeps. As it boots, Linux takes a hidden P2SB out of hiding to note its range for the drivers of other chipsets, and
+finds none under hv.
+
+AMD's chipsets place the PM1 ports by a register of theirs, too. Whether anything locks it is open (#2867).
 
 ## The BootInfo hand-off
 

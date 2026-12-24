@@ -177,7 +177,7 @@ The table covers all RAM, and every frame is in exactly one state. It's the core
 
 | State | Meaning | Reachable by |
 |---|---|---|
-| `Hv` | hv's image, the memory reserved for it at boot, and the MMIO it keeps from the root (the IOMMU registers) | hv only |
+| `Hv` | hv's image, the memory reserved for it at boot, and the MMIO it keeps from the root, such as the IOMMU registers | hv only |
 | `HvPool` | Pages the root deposited, free or holding metadata of one partition | hv only |
 | `Root` | The root's RAM | The root (identity EPT) and its devices (VT-d) |
 | `Shared(Root, P)` | Root RAM mapped into child P | The root, its devices, and child P |

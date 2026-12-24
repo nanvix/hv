@@ -99,7 +99,13 @@ flowchart LR
   that could remap memory or move the IOMMU's registers, as the host bridge's datasheet says: its lock bits, and
   MSR_BIOS_DONE's IA_UNTRUSTED, which keeps every host-bridge register read-only outside SMM. The datasheets' "OS"
   access column is read as all software outside SMM once IA_UNTRUSTED is set (owner decision, 2026-12-04). hv
-  doesn't police the root's PCI configuration accesses beyond that.
+  doesn't police the root's PCI configuration accesses beyond that, but for the functions that it hides: AMD's IOMMUs,
+  and the two functions of Intel's chipsets in the next point.
+- On the chipsets that hv accepts, the root could move the ports of the PM1 control registers, which hv polices, only
+  through what hv keeps from it: the configuration spaces of the power-management controller and of P2SB, and the parts
+  of P2SB's memory range that belong to the chipset's fabric. Firmware must have locked the range that DMI has for these
+  ports. This follows Intel's datasheets, which name no other way. But the fabric's place in P2SB's range comes from
+  coreboot's code, since the datasheets don't give it ([boot](architecture/boot.md#the-pm1-ports-base), #3085).
 - The MADT that hv reads, the first where the firmware lists two, marks every processor that the firmware leaves able
   to run code as Enabled, and every one that the platform can turn on later as Online Capable. hv refuses to start
   unless each Enabled one runs hv, and where any is Online Capable alone
@@ -157,7 +163,7 @@ flowchart LR
 | A child locks up a CPU with a machine check, by changing a code page's size so that an instruction fetch hits two instruction-TLB entries (iTLB multihit, CVE-2018-12207) | On CPUs that don't enumerate PSCHANGE_MC_NO (`IA32_ARCH_CAPABILITIES` bit 6, or no such MSR), hv backs each large mapping of a child with 512 4 KiB EPT entries, each with the mapping's rights, so no child translation is larger than 4 KiB | Not proven: the models don't cover the erratum |
 | SMT siblings | SMT off by default: partitions run on one hardware thread per core, and hv parks each sibling after starting it once, for machine checks. With the explicit opt-in (`smt` in `hv.toml`), every thread runs a root vCPU, and Linux's core scheduling in the root separates the partitions: `hvctl` starts each VMM under a core-scheduling cookie of its own, which its VP threads inherit; `hvdrv` runs a partition's VPs only under a cookie that no other partition has; and Linux picks a core's tasks together, giving its other threads only tasks with the same cookie, or idle, apart from the gaps under [residual risks](#residual-risks-and-known-limitations) | hv's default. With SMT on, the root's core scheduling (TRUSTED: `hvctl`, `hvdrv`); `children-smt-on` and `svm-children-smt-on` check each VMM's cookie and its inheritance, and that hvdrv runs no VP without one, on QEMU's sibling threads under nesting, not how the siblings run; on real siblings, a physical check deferred to v2 (#2111) |
 | A root process calls hv directly | VMCALL from root user mode gets #UD; `/dev/hv` is root-only, and each open file manages only its own partitions. No root frame comes from user space: `hvdrv` names them, from memory that it pinned for the caller or from its own deposit allocator. `hvdrv` pins a range for a child only if the caller could make it writable itself, a range that the child may only read included, so a child never reaches memory that its VMM couldn't write (owner decision, 2026-12-03) | Verified exit handler; `hvdrv` |
-| The root misuses MTRRs, microcode, sleep states, cache control, the APIC base, or `IA32_MISC_ENABLE` | Virtualized MTRRs; blocked microcode loads; every sleep request but S5 (soft-off) dropped, firmware's S4BIOS request at the SMI command port included, and no start where a sleep register isn't an I/O port that hv polices, or where the firmware lists no FADT, which names these registers, or two ([root partition](architecture/root-partition.md#intercepts)); INVD, which would discard hv's dirty cache lines too, executed as WBINVD, and CR0.NW kept off the CPU, since with CD it would stop the caches' coherency, on which hv relies; refused APIC relocation; an x2APIC presented as locked, so the root can't leave x2APIC mode to bypass the ICR intercept; the `IA32_MISC_ENABLE` bits that hv depends on pinned, such as the one that would turn off execute-disable for hv too | Verified exit handlers |
+| The root misuses MTRRs, microcode, sleep states, cache control, the APIC base, or `IA32_MISC_ENABLE` | Virtualized MTRRs; blocked microcode loads; every sleep request but S5 (soft-off) dropped, firmware's S4BIOS request at the SMI command port included, and no start where a sleep register isn't an I/O port that hv polices, or where the firmware lists no FADT, which names these registers, or two ([root partition](architecture/root-partition.md#intercepts)); on Intel's chipsets, what could move these ports kept from the root, and no start on a chipset that hv doesn't know ([boot](architecture/boot.md#the-pm1-ports-base)); INVD, which would discard hv's dirty cache lines too, executed as WBINVD, and CR0.NW kept off the CPU, since with CD it would stop the caches' coherency, on which hv relies; refused APIC relocation; an x2APIC presented as locked, so the root can't leave x2APIC mode to bypass the ICR intercept; the `IA32_MISC_ENABLE` bits that hv depends on pinned, such as the one that would turn off execute-disable for hv too | Verified exit handlers |
 
 ## Residual risks and known limitations
 
@@ -183,7 +189,8 @@ flowchart LR
     ([SVM backend](architecture/svm-backend.md#open-points)).
 
   Until AMD's lock model covers them, hiding the functions is defense in depth
-  ([boot](architecture/boot.md#open-points)).
+  ([boot](architecture/boot.md#open-points)). The root may also be able to move the ports of the PM1 control registers,
+  which hv polices, since AMD's chipsets place them by a register of theirs. Whether anything locks it is open (#2867).
 - **No interrupt remapping yet.** A device can send arbitrary interrupt messages, including NMIs and INITs, to any
   CPU. hv treats an NMI that no mailbox explains as the root's, and it drops a native INIT, because the root's INIT
   and SIPI reach hv only through the ICR intercept. So this threatens the root's availability, not hv's memory, as

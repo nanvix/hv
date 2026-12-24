@@ -78,7 +78,11 @@ that stays unproven; see each path's "Nothing checks".
     copy its CR0 through the trampoline, and boot-smoke checks that both read clear (#1289). Where the IVRS lists
     IOMMUs, which are PCI functions, `confines` also needs each of them among the functions that hv hides, whose
     configuration accesses the port policy answers (#1740). Boot's wiring fills both lists from the IVRS (A8d): the port
-    policy's hidden functions and the platform's `root_intercepts` are the IOMMUs' DeviceIDs (`amdvi::Iommus::hiding`);
+    policy's hidden functions and the platform's `root_intercepts` are the IOMMUs' DeviceIDs (`amdvi::Iommus::hiding`).
+    `confines` takes the PM1 ports to stay where the FADT has them. On Intel's chipsets, they do by hv-boot's hardware
+    model (`locks::chipset`, #3085), given that hv keeps from the root what the model names: P2SB and the PMC, which are
+    then the port policy's hidden functions (`chipset::Kept::hiding`), and windows of P2SB's memory range, which the
+    frame table makes hv's;
   - the backend (`backend`) is the one that hv's boot enters on every CPU that runs guests: VMX, on Intel's
     processors, where `confines` takes VMX's conjuncts, or SVM, on AMD's and Hygon's, which hv picks by the
     bootstrap processor's vendor (`backend::pick`, M8, #2143), where it takes AMD's instead: EFER.SVME stays hv's,
