@@ -233,8 +233,8 @@ addresses, and the others only where the CPU doesn't already hold their value, t
 root's after it; `leave` takes the VP's `IA32_XSS` from its record, since a child's accesses to it exit. XSETBV runs
 only where XCR0 holds another value.
 Everything else that a child could reach exits or stays hidden: CR8, the MSRs that hv handles, and the features
-below. The proof checks the split against the hardware model of VM transitions (T6). It also checks that each
-register that a child reaches, while the child runs, holds its VP's value in hv-spec's model, read from the VP's
+below. The proof checks the split against the hardware model of VM transitions (T6). It also checks that what the
+switch must load into each register that a child reaches is its VP's value in hv-spec's model, read from the VP's
 record as GetVpRegisters reads it. The model leaves out `SPEC_CTRL` and `DEBUGCTL`, which the ABI doesn't name, so
 those two hold the VP's own values: `DEBUGCTL` from its control block, and `SPEC_CTRL` from the backend, which keeps
 it beside the block.

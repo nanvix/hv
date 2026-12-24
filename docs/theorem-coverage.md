@@ -698,9 +698,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   IA32_SPEC_CTRL value sets IBRS wherever every CPU can hold it (#1391), vp-regs; the SVM glue that loads it, and
   AMD's other mitigations, are M8's ([across the theorems](#across-the-theorems)). The map from a parked VP's record
   to hv-spec's model of the VP (`Record::view`, #912), world-switch. The refinement from hv-vp's register split to
-  the model's T6, spec-model: while a child's VP runs, every register that it reaches holds the VP's value in the
-  model, but IA32_SPEC_CTRL and IA32_DEBUGCTL, which the ABI doesn't name and which hold the VP's own values, given
-  hv's ownership of CR0's and CR4's bits (#1013). So two such records with the same view load the same values into
+  the model's T6, spec-model: what the world switch must load into every register that a child's VP reaches is the
+  VP's value in the model, but for IA32_SPEC_CTRL and IA32_DEBUGCTL, which the ABI doesn't name and which take the
+  VP's own values, given hv's ownership of CR0's and CR4's bits (#1013; that the switch loads it isn't proven there).
+  So two such records with the same view load the same values into
   those registers, and hv plans their next entries from the same delivery to redo, blocking, and task priority,
   so the event that hv injects follows from injection planning's guarantees (#222) from inputs that are the child's
   view (#1014). A child's IA32_SPEC_CTRL value never reaches a CPU that lacks one of its bits: DispatchVp runs
@@ -1473,7 +1474,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   payloads that reflecting an exception needs (#514), and children's CR8 and RDPMC exits and TSC offsetting (#585);
   a filter's I/O and MSR bitmaps apart (#601), the HLT activity state offered only without a hypervisor below
   (#614), children kept from user waits and supervisor state (#651), CR2, DR0 to DR3, and DR6 switched between
-  guests in software (#816), and `enter` finished in a helper (#1225); and the per-CPU line: hv-virt's capabilities
+  guests in software (#816; not proven, #3017), and `enter` finished in a helper (#1225); and the per-CPU line:
+  hv-virt's capabilities
   shared only among the CPUs whose entry capabilities are the bootstrap processor's (`Caps::same_entry_caps`, so every
   CPU that runs guests applies the same checks, once each has narrowed its IA32_DEBUGCTL bits to the ones that all of
   them take, #2927), and an entry that a machine check fails handed back (#508), with
