@@ -14,7 +14,7 @@ use super::{Step, next};
 use crate::exit::Exit;
 use crate::hypercall::fast_path::page_msrs;
 use crate::hypercall::partition::in_setup;
-use crate::hypercall::{Hypercall, Status};
+use crate::hypercall::{Call, Hypercall, Status};
 use crate::prim::*;
 use crate::state::*;
 
@@ -22,22 +22,41 @@ pub mod proofs;
 
 verus! {
 
+/// Call `call`, if it succeeds in `s`, can change what the lock guards. The calls that only read
+/// don't, nor does DispatchVp. An interrupt that the VMM asserts changes only a VP's registers and
+/// pending events, which the lock guards only while the VP's partition is in setup.
+pub open spec fn call_needs_lock(s: State, call: Call) -> bool {
+    match call {
+        Call::GetProperty { .. }
+        | Call::GetVpState { .. }
+        | Call::GetSupportedCpuid { .. }
+        | Call::TranslateGva { .. }
+        | Call::LogRead { .. }
+        | Call::Stats { .. }
+        | Call::DispatchVp { .. } => false,
+        Call::AssertInterrupt { vp, .. } => in_setup(s, vp.partition),
+        Call::AssertVirtualInterrupt { partition, .. } => in_setup(s, partition),
+        _ => true,
+    }
+}
+
 /// Step `step` from `s` can change what the lock guards (`guarded_alike`), so hv takes it only
 /// while it holds the lock:
-/// - a call of the root's that succeeds, or a rep call that completes a rep, other than DispatchVp,
-///   which hv runs without the lock;
+/// - a call of the root's that succeeds, if it can (`call_needs_lock`), and a rep call that
+///   completes a rep other than a query;
 /// - a child's write of its hypercall page's or its reference TSC page's MSRs, where hv handles it;
 /// - an event for a VP of a child in setup, which no dispatch runs;
 /// - a move of a pool frame, and an invalidation, which the calls and the root's MTRR writes make.
 ///
-/// The visits of a finalized AssertVirtualInterrupt aren't among them. hv takes those under the
-/// lock too, but they change only what it doesn't guard.
+/// hv takes other steps under the lock as well, such as the calls that only read, and the visits of
+/// a finalized AssertVirtualInterrupt. They don't need it.
 pub open spec fn needs_lock(s: State, step: Step) -> bool {
     match step {
         Step::Hypercall { call, outcome, .. } => match call {
-            Hypercall::Simple { call } => outcome.status == Some(Status::Success) && !(
-            call is DispatchVp),
-            Hypercall::Rep { start, .. } => outcome.reps != start,
+            Hypercall::Simple { call } => outcome.status == Some(Status::Success)
+                && call_needs_lock(s, call),
+            Hypercall::Rep { reps, start } => exists|i: int|
+                start <= i < outcome.reps && !(#[trigger] reps[i] is QueryGpa),
             Hypercall::Malformed { .. } => false,
         },
         Step::Exit { cpu, exit, .. } => match exit {
