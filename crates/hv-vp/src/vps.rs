@@ -21,7 +21,7 @@
 use alloc::vec::Vec;
 use vstd::pervasive::unreached;
 use vstd::prelude::*;
-use vstd::raw_ptr::{PointsTo, ptr_mut_write};
+use vstd::raw_ptr::{PointsTo, ptr_mut_ref, ptr_mut_write};
 
 use hv_abi_verus::diag::VpStats;
 use hv_abi_verus::register::register_name as name;
@@ -38,7 +38,7 @@ use hv_partition::ports::spec::{
     keeps_tsc_page_of, marked, msr_set, pool_of, retabled, set_regs, stage_b, tsc_stored,
 };
 use hv_partition::ports::vps::{APIC_STATE_DWORDS, ApicRegs, CpuidEntry, Running, Vps};
-use hv_partition::ports::{AddressSpace, CurrentRoot, NoMemory, Stores};
+use hv_partition::ports::{AddressSpace, CurrentRoot, NestedRoot, NoMemory, Stores};
 #[cfg(verus_only)]
 use hv_spec::abi;
 #[cfg(verus_only)]
@@ -2012,16 +2012,17 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         nested_root: (u64, Tracked<CurrentRoot<'_>>),
         run_page: [u64; 2],
         apic: Option<u64>,
-    ) -> (r: Result<(), NoMemory>) {
+    ) -> (r: Result<(), (NoMemory, Tracked<NestedRoot>)>) {
         let ghost before = *self;
         let ghost fbefore = frames@;
         proof {
             assert(before.part_wf(p as nat));
             assert(!before.present(p as nat, i as nat));
         }
+        let (root, Tracked(token)) = nested_root;
         let t = match take_frames(frames, p) {
             Some(t) => t,
-            None => return Err(NoMemory),
+            None => return Err((NoMemory, Tracked(token.keep()))),
         };
         let (record_at, block_at, xsave_at, cpuid_at) = (
             t[0] << 12,
@@ -2032,7 +2033,6 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         proof {
             proofs::lemma_address(t[0]);
             let w = M::caps().phys_width;
-            let root = nested_root.0;
             assert(root >> w == 0) by (bit_vector)
                 requires
                     root < 1u64 << w,
@@ -2047,7 +2047,6 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             Some(rate) => Some(Local::power_up(i).with_clock(rate)),
             None => None,
         };
-        let (root, Tracked(token)) = nested_root;
         // SAFETY: as above, for the control block's region.
         let record = unsafe {
             regs::build::<B, M>(
@@ -2142,7 +2141,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                         }
                     }
                     proofs::lemma_parked::<B, M>(rec);
-                    directory::proofs::lemma_partition_of(q, j);
+                    directory::proofs::lemma_vp_of(q, j);
                     assert(self.entry_wf(q, j));
                     Self::lemma_bounds_grown(before, *self, q, j);
                     Self::lemma_created(before, *self, q, j, vp);
@@ -2158,17 +2157,24 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 }
                 Ok(())
             },
-            Err(_) => {
+            Err(back) => {
+                // The slot gives the record back, which holds the VP's token.
+                let Tracked(mut perm) = back;
+                let page = M::exec_page::<Record<B>>(record_at);
+                let root = ptr_mut_ref(page, Tracked(&mut perm)).take_root();
                 release_frames(frames, p, t);
                 proof {
                     assert(frames@ =~= fbefore);
                 }
-                Err(NoMemory)
+                Err((NoMemory, root))
             },
         }
     }
 
-    fn delete(&mut self, frames: &mut Frames, p: u16, i: u32, me: u32) -> (r: Result<(), Running>) {
+    fn delete(&mut self, frames: &mut Frames, p: u16, i: u32, me: u32) -> (r: Result<
+        Tracked<NestedRoot>,
+        Running,
+    >) {
         let ghost before = *self;
         let ghost fbefore = frames@;
         proof {
@@ -2243,6 +2249,12 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 }
             },
         };
+        // The VP's token goes back to the caller, so its record can't be parked or entered again.
+        proof {
+            proofs::lemma_parked::<B, M>(claim.record());
+            directory::proofs::lemma_vp_of(p as nat, i as nat);
+        }
+        let root = claim.get_mut().take_root();
         // The claim takes the seal of the VP's APIC side from the entry, unless it has it, as in
         // setup. The side's write of none comes before the slot's discard, which gives the slot
         // back the seal: the port holds the slot until then, so no dispatch runs the VP, and
@@ -2282,7 +2294,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             assert(retabled(fbefore, frames@, q, from, to));
             assert(self.vps(q).is_empty() ==> self.metadata(q).is_empty());
         }
-        Ok(())
+        Ok(root)
     }
 
     fn hold(&mut self, p: u16, i: u32, me: u32) -> (r: Result<(), Running>) {
