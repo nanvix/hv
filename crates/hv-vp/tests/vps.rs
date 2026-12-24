@@ -12,6 +12,7 @@ mod mock;
 
 use std::alloc::{GlobalAlloc, Layout, System, alloc_zeroed};
 use std::cell::{Cell, RefCell};
+use std::ops::{Deref, DerefMut};
 
 use hv_abi_verus::boot::PARTITION_BYTES;
 use hv_abi_verus::register::register_name as name;
@@ -241,7 +242,42 @@ impl HostRam for NoRam {
     }
 }
 
-type Port = Children<Block, Host>;
+/// The port, whose calls leave out the VPs' tokens that they give back.
+struct Port(Children<Block, Host>);
+
+impl Deref for Port {
+    type Target = Children<Block, Host>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl DerefMut for Port {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl Port {
+    fn create(
+        &mut self,
+        frames: &mut Frames,
+        p: u16,
+        i: u32,
+        nested_root: (u64, Tracked<CurrentRoot<'_>>),
+        run_page: [u64; 2],
+        apic: Option<u64>,
+    ) -> Result<(), NoMemory> {
+        let made = self.0.create(frames, p, i, nested_root, run_page, apic);
+        made.map_err(|(e, _)| e)
+    }
+
+    fn delete(&mut self, frames: &mut Frames, p: u16, i: u32, me: u32) -> Result<(), Running> {
+        self.0.delete(frames, p, i, me).map(|_| ())
+    }
+}
+
 type VpDirectory = Directory<Record<Block>, Host>;
 
 /// The port, with child `P` in setup, over a directory, and hv-mm's pool over this thread's
@@ -274,7 +310,11 @@ fn port_on(
     let directory: &'static VpDirectory =
         Box::leak(Box::new(Directory::new(IDS.into(), cpus, RULES, true)));
     DIRECTORY.set(Some(directory));
-    let mut port = Children::new::<mock::Cpu>(directory, IDS, Ghost::assume_new());
+    let mut port = Port(Children::new::<mock::Cpu>(
+        directory,
+        IDS,
+        Ghost::assume_new(),
+    ));
     port.open(P);
     (port, directory, frames)
 }
@@ -284,11 +324,6 @@ fn pool_of(frames: &Frames, p: u16) -> Vec<u64> {
     (0..FRAMES)
         .filter(|&f| frames.table().owner(f) == Owner::Pool { user: Some(p) })
         .collect()
-}
-
-/// DeleteVp of VP `i` of `P`, by the caller's CPU, without the token that it gives back.
-fn delete(port: &mut Port, frames: &mut Frames, i: u32) -> Result<(), Running> {
-    port.delete(frames, P, i, ME).map(|_| ())
 }
 
 /// Whether frame `f` of the physical memory holds only zeros. Every byte of it must be initialized,
@@ -331,7 +366,7 @@ fn create_takes_a_vps_frames_and_delete_gives_them_back_zeroed() {
     assert_eq!(port.get(P, 0, name::RIP.0), 0xfff0);
     port.set(P, 0, name::RAX.0, 0x1234);
     assert_eq!(port.get(P, 0, name::RAX.0), 0x1234);
-    assert_eq!(delete(&mut port, &mut frames, 0), Ok(()));
+    assert_eq!(port.delete(&mut frames, P, 0, ME), Ok(()));
     assert!(pool_of(&frames, P).is_empty());
     // The pool zeroed every byte of them.
     assert!(own.iter().all(|&f| zeroed(f)));
@@ -421,17 +456,8 @@ fn each_reference_tsc_page_takes_the_partitions_next_sequence() {
     // A write of the hypercall page's MSRs passes the reference TSC MSR that the port holds and no
     // page, as the partition table's callers do: the MSR and its mirror stay, no page is written,
     // and the next page takes the next sequence number.
-    let page = (0x8100_0000_0000_0000, 0x1001);
-    port.set_page_msrs(
-        &frames,
-        P,
-        page,
-        port.tsc_page_msr(P),
-        None,
-        None,
-        GHZ,
-        Ghost::assume_new(),
-    );
+    let (page, tsc) = ((0x8100_0000_0000_0000, 0x1001), port.tsc_page_msr(P));
+    port.set_page_msrs(&frames, P, page, tsc, None, None, GHZ, Ghost::assume_new());
     assert!(TSC_PAGES.take().is_empty());
     assert_eq!(
         (
@@ -499,7 +525,7 @@ fn a_stage_b_vps_slot_holds_its_apic_side_from_finalize_to_delete() {
     // goes with it.
     assert_eq!(apic_base(directory, 0), None);
     assert_eq!(apic_base(directory, 1), None);
-    assert_eq!(delete(&mut port, &mut frames, 3), Ok(()));
+    assert_eq!(port.delete(&mut frames, P, 3, ME), Ok(()));
     port.finalize(P);
     // At power-up, in xAPIC mode, with VP 0 the bootstrap processor.
     assert_eq!(apic_base(directory, 0), Some(0xfee0_0900));
@@ -507,7 +533,7 @@ fn a_stage_b_vps_slot_holds_its_apic_side_from_finalize_to_delete() {
     // A stage A VP's slot holds none, nor does an empty one.
     assert_eq!(apic_base(directory, 2), None);
     assert_eq!(apic_base(directory, 3), None);
-    assert_eq!(delete(&mut port, &mut frames, 1), Ok(()));
+    assert_eq!(port.delete(&mut frames, P, 1, ME), Ok(()));
     assert_eq!(apic_base(directory, 1), None);
     assert_eq!(apic_base(directory, 0), Some(0xfee0_0900));
 }
@@ -613,7 +639,7 @@ fn a_dispatch_runs_the_record_that_finalize_parks() {
     // While it runs, the calls that need the VP idle change nothing.
     let running = Err(Running { cpu: CPU as u32 });
     assert_eq!(port.hold(P, 0, ME), running);
-    assert_eq!(delete(&mut port, &mut frames, 0), running);
+    assert_eq!(port.delete(&mut frames, P, 0, ME), running);
     assert!(port.exists(P, 0));
     assert_eq!(pool_of(&frames, P), [1, 2, 3, 4]);
     // A hold sees what the run left, once the dispatch parks the record.
@@ -622,7 +648,7 @@ fn a_dispatch_runs_the_record_that_finalize_parks() {
     assert_eq!(port.hold(P, 0, ME), Ok(()));
     assert_eq!(port.get(P, 0, name::RAX.0), 0x5678);
     port.release();
-    assert_eq!(delete(&mut port, &mut frames, 0), Ok(()));
+    assert_eq!(port.delete(&mut frames, P, 0, ME), Ok(()));
     assert!(pool_of(&frames, P).is_empty());
 }
 
@@ -636,7 +662,7 @@ fn a_shut_down_vp_stays_parked_shut_through_holds_until_it_goes() {
     port.release();
     assert_eq!(slot.hold(CPU).err(), Some(Observed::Shutdown));
     // DeleteVp takes the parked record, and gives its frames back.
-    assert_eq!(delete(&mut port, &mut frames, 0), Ok(()));
+    assert_eq!(port.delete(&mut frames, P, 0, ME), Ok(()));
     assert!(pool_of(&frames, P).is_empty() && !port.exists(P, 0));
     assert_eq!(slot.hold(CPU).err(), Some(Observed::Empty));
 }
@@ -748,7 +774,11 @@ fn boot_bytes(ids: u16) -> u64 {
     let before = ALLOCATED.with(Cell::get);
     let directory: &'static VpDirectory =
         Box::leak(Box::new(Directory::new(ids.into(), CPUS, RULES, true)));
-    drop(Port::new::<mock::Cpu>(directory, ids, Ghost::assume_new()));
+    drop(Children::<Block, Host>::new::<mock::Cpu>(
+        directory,
+        ids,
+        Ghost::assume_new(),
+    ));
     (ALLOCATED.with(Cell::get) - before) as u64
 }
 
@@ -980,7 +1010,7 @@ fn finalized_addressed_interrupts_use_the_side_and_kick_only_an_accepted_remote_
     assert!(!words.nmi && words.interrupt.is_none());
 }
 
-fn setup_interrupt(port: &mut impl SetupInterrupts, q: Request) -> Option<Outcome> {
+fn setup_interrupt(port: &mut Children<Block, Host>, q: Request) -> Option<Outcome> {
     port.deliver_setup_interrupt(P, q, Ghost::assume_new())
         .map(|(out, _)| out)
 }
@@ -1582,7 +1612,7 @@ fn a_stage_b_vp_that_its_run_shut_down_refreshes_and_keeps_its_events() {
     // DeleteVp's write of no side, then FinalizePartition's of the next VP's side in the slot, mark
     // it dirty too. A run that only shuts that VP down leaves it so, and again the first hold marks
     // the side before the calls that check it.
-    assert_eq!(delete(&mut port, &mut frames, 0), Ok(()));
+    assert_eq!(port.delete(&mut frames, P, 0, ME), Ok(()));
     port.close(P);
     port.open(P);
     assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, APIC), Ok(()));

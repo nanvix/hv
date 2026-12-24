@@ -21,9 +21,10 @@ verus! {
 /// VP `vp` runs on its child's nested tables (VMX: its EPT; SVM: its NPT), whose root is at physical
 /// address `root`. Only `CurrentRoot::keep` makes one, for the VP that CreateVp makes, since the
 /// fields are private. The VP's record keeps it, and each entry of the VP shows it (hv-vp's
-/// `child::Host::refresh`), until DeleteVp gives it back (`Vps::delete`). So no entry of the VP comes
-/// after that. It stays true all that time: an address space keeps its root table, and a child that
-/// has VPs isn't deleted (`Vps::close`).
+/// `child::Host::refresh`), until DeleteVp gives it back (`Vps::delete`), as a CreateVp that fails
+/// does at once (`Vps::create`). So only a VP that the child has can enter. It stays true all that
+/// time: an address space keeps its root table, and a child that has VPs isn't deleted
+/// (`Vps::close`).
 pub tracked struct NestedRoot {
     // Only ghost code reads them, and plain builds erase ghost code.
     #[allow(dead_code)]

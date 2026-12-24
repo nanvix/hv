@@ -21,7 +21,7 @@
 use alloc::vec::Vec;
 use vstd::pervasive::unreached;
 use vstd::prelude::*;
-use vstd::raw_ptr::{PointsTo, ptr_mut_write};
+use vstd::raw_ptr::{PointsTo, ptr_mut_ref, ptr_mut_write};
 
 use hv_abi_verus::diag::VpStats;
 use hv_abi_verus::register::register_name as name;
@@ -2012,16 +2012,17 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         nested_root: (u64, Tracked<CurrentRoot<'_>>),
         run_page: [u64; 2],
         apic: Option<u64>,
-    ) -> (r: Result<(), NoMemory>) {
+    ) -> (r: Result<(), (NoMemory, Tracked<NestedRoot>)>) {
         let ghost before = *self;
         let ghost fbefore = frames@;
         proof {
             assert(before.part_wf(p as nat));
             assert(!before.present(p as nat, i as nat));
         }
+        let (root, Tracked(token)) = nested_root;
         let t = match take_frames(frames, p) {
             Some(t) => t,
-            None => return Err(NoMemory),
+            None => return Err((NoMemory, Tracked(token.keep()))),
         };
         let (record_at, block_at, xsave_at, cpuid_at) = (
             t[0] << 12,
@@ -2032,7 +2033,6 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         proof {
             proofs::lemma_address(t[0]);
             let w = M::caps().phys_width;
-            let root = nested_root.0;
             assert(root >> w == 0) by (bit_vector)
                 requires
                     root < 1u64 << w,
@@ -2047,7 +2047,6 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             Some(rate) => Some(Local::power_up(i).with_clock(rate)),
             None => None,
         };
-        let (root, Tracked(token)) = nested_root;
         // SAFETY: as above, for the control block's region.
         let record = unsafe {
             regs::build::<B, M>(
@@ -2158,12 +2157,16 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 }
                 Ok(())
             },
-            Err(_) => {
+            Err(back) => {
+                // The slot gives the record back, which holds the VP's token.
+                let Tracked(mut perm) = back;
+                let page = M::exec_page::<Record<B>>(record_at);
+                let root = ptr_mut_ref(page, Tracked(&mut perm)).take_root();
                 release_frames(frames, p, t);
                 proof {
                     assert(frames@ =~= fbefore);
                 }
-                Err(NoMemory)
+                Err((NoMemory, root))
             },
         }
     }

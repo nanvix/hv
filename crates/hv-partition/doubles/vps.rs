@@ -286,7 +286,7 @@ impl Vps for Directory {
         nested_root: (u64, Tracked<CurrentRoot<'_>>),
         run_page: [u64; 2],
         apic: Option<u64>,
-    ) -> Result<(), NoMemory> {
+    ) -> Result<(), (NoMemory, Tracked<NestedRoot>)> {
         assert_eq!(self.phases.get(&p), Some(&Phase::Setup));
         assert!(i < MAX_VPS && !self.exists(p, i) && run_page[0] != run_page[1]);
         let mut taken = Vec::new();
@@ -297,7 +297,7 @@ impl Vps for Directory {
                     for frame in taken {
                         frames.release(frame, p).unwrap();
                     }
-                    return Err(NoMemory);
+                    return Err((NoMemory, Tracked::assume_new()));
                 }
             }
         }

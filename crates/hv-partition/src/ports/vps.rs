@@ -488,8 +488,8 @@ pub trait Vps: Sized {
     /// keeps for its entries. In a stage B child (`apic`), its APIC holds its power-up
     /// state too, with the base, the ID, and the timer's clock that hv-spec's CreateVp gives it
     /// (`abi::apic::defaults`), whose rate is `apic`'s. Its records come from the pool: its control
-    /// block, its registers, and its XSAVE area. When it fails, nothing changes, and the frames are
-    /// as they were.
+    /// block, its registers, and its XSAVE area. When it fails, nothing changes, the frames are as
+    /// they were, and the token comes back, so that no dispatch can enter a VP `i` of `p`.
     fn create(
         &mut self,
         frames: &mut Frames,
@@ -498,7 +498,7 @@ pub trait Vps: Sized {
         nested_root: (u64, Tracked<CurrentRoot<'_>>),
         run_page: [u64; 2],
         apic: Option<u64>,
-    ) -> (r: Result<(), NoMemory>)
+    ) -> (r: Result<(), (NoMemory, Tracked<NestedRoot>)>)
         requires
             old(self).wf(),
             old(frames).wf(),
@@ -553,7 +553,8 @@ pub trait Vps: Sized {
                         final(self).metadata(p as nat),
                     )
                 },
-                Err(_) => {
+                Err((_, root)) => {
+                    &&& root@.vp() == (VpRef { partition: p as nat, index: i as nat })
                     &&& final(self).vps(p as nat) == old(self).vps(p as nat)
                     &&& final(self).metadata(p as nat) == old(self).metadata(p as nat)
                     &&& final(frames)@ == old(frames)@
