@@ -50,7 +50,7 @@ pub open spec fn apart(r1: Regs, r2: Regs) -> bool {
 /// Register `n` reads alike in two register maps that differ only in the vLAPIC's names, if it's
 /// below the TPR's name and none of the three names below it that the vLAPIC owns: IA32_APIC_BASE,
 /// `InitialApicId` and IA32_TSC_DEADLINE. Every register that DispatchVp's checks read is.
-proof fn lemma_same(r1: Regs, r2: Regs, n: nat)
+pub(crate) proof fn lemma_same(r1: Regs, r2: Regs, n: nat)
     requires
         apart(r1, r2),
         n < APIC_TPR,
@@ -142,7 +142,7 @@ pub proof fn lemma_enterable_apart<P: Processor>(
 
 /// The VMM's register-page fields `dirty` over two register maps that differ only in the vLAPIC's
 /// names leave maps that differ only there.
-proof fn lemma_dirty_apart(r1: Regs, r2: Regs, dirty: Regs)
+pub(crate) proof fn lemma_dirty_apart(r1: Regs, r2: Regs, dirty: Regs)
     requires
         apart(r1, r2),
     ensures

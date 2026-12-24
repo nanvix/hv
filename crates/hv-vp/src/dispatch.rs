@@ -41,7 +41,7 @@ use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Activity, Reg};
 use hv_virt::processor::Processor;
 
-use crate::apic::history::LocalHistory;
+use crate::apic::history::{LocalHistory, LocalView};
 use crate::apic::timer::deadline;
 #[cfg(verus_keep_ghost)]
 use crate::child::proofs::{lemma_same_guest, lemma_shut};
@@ -208,8 +208,9 @@ pub type Dispatched<B, M> = (
 /// What a dispatch that held the VP saw of it, for the proofs: the VP's record as the dispatch
 /// found it (`found`), the VMM's inputs if it read them (`inputs`, `Host::inputs`), the record
 /// with them taken (`taken`, `inputs::take`), a stage B VP's record with its latches applied
-/// (`latched`, `latch::latch_hold`), whether hv then decided that the VP sleeps (`sleeps`), and
-/// the record that the run starts from (`start`). `spec::refusal` says why the dispatch refuses
+/// (`latched`, `latch::latch_hold`), the view of its APIC side that the latches applied to, if
+/// they did (`side`), whether hv then decided that the VP sleeps (`sleeps`), and the record that
+/// the run starts from (`start`). `spec::refusal` says why the dispatch refuses
 /// the VP, and `spec::made` what it made of the record. That these are the VP's own records, and
 /// the host's answer, rests on the code that threads them, as `dispatch`'s ghost code takes them:
 /// `found` right after `Slot::hold`, `inputs` from `Host::inputs`' answer, and `start` right
@@ -220,6 +221,7 @@ pub struct Seen<B> {
     pub inputs: Option<Inputs>,
     pub taken: Record<B>,
     pub latched: Record<B>,
+    pub side: Option<LocalView>,
     pub sleeps: bool,
     pub start: Record<B>,
 }
@@ -242,6 +244,7 @@ fn take_injection<B: ControlBlock, H: Host<B>>(
     ensures
         pic matches Some(v) ==> 16 <= v,
         !apic ==> pic is None,
+        apic ==> pic == spec::pic_of(event),
 {
     match event {
         Some(e) if !apic => {
@@ -650,6 +653,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
     let ghost mut seen_inputs: Option<Inputs> = None;
     let ghost mut taken_seen = found;
     let ghost mut latched_seen = found;
+    let ghost mut side_seen: Option<LocalView> = None;
     // The last entry of the VP's APIC history that the dispatch's holds of the side found or wrote,
     // which the run's holds then replace, and which the dispatch's read of the TPR's class comes at
     // or after (`Host::shown`).
@@ -718,6 +722,14 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
                                 proof {
                                     inited = hold.1;
                                     latched_seen = hold.3@;
+                                    side_seen = hold.2@.1.value();
+                                    assert(side_seen matches Some(l) ==> latch::spec::latched_as(
+                                        taken,
+                                        l,
+                                        spec::nmi_of(inputs.event),
+                                        spec::pic_of(inputs.event),
+                                        latched_seen,
+                                    ));
                                 }
                                 match hold.0 {
                                     Some(d) => {
@@ -780,6 +792,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
             inputs: seen_inputs,
             taken: taken_seen,
             latched: latched_seen,
+            side: side_seen,
             sleeps: asleep.is_some(),
             start: claim.record(),
         },
