@@ -1758,9 +1758,9 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
     starts once it takes the pending event, has the model of the VP that hv-spec's DispatchVp enters (`take_inputs`,
     `apply_latches`), given that the glue read the run page as hv-spec's decode does where the dispatch reads it
     (`dispatch::spec::reads`, `read_as`), that the call's registers hold none that the check of the deliveries reads,
-    as hv-spec's decode's never do (`spares_deliveries`, `lemma_page_spares`), and that the record's delivery to redo
-    is well formed (`redo_wf`, #3036). No statement says it yet for a stage B VP, whose latches the dispatch applies
-    in its hold.
+    as hv-spec's decode's never do (`spares_deliveries`, `lemma_page_spares`), and that the record that it found keeps
+    its invariant (`Record::wf`), as every record does. No statement says it yet for a stage B VP, whose latches the
+    dispatch applies in its hold.
   - **What hv reads and writes of the root's and the children's pages (#3033).** A call's step is proved for hv's copies
     of the root's pages, and so is that the dispatcher copies them in and out (`RootPages::copy_in`, `copy_out`), on the
     hypercall glue's word that its copies read and reach those frames, that turning a fast path's page on writes it,
