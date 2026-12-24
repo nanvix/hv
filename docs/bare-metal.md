@@ -309,9 +309,10 @@ The refusals that real firmware may trip:
   lists no MADT or no FADT (`NoMadt` and `NoFadt`, as ERROR above), and firmware that lists a second FADT, DMAR, or
   IVRS, whose registers or IOMMUs it would leave out (`SecondFadt`, `SecondDmar`, and `SecondIvrs`). On AMD's
   platforms, it also refuses a second MCFG (`SecondMcfg`): the IOMMUs are PCI functions there, and hv hides them from
-  the root in the ECAM ranges of the first one alone. None of the 662 machines in
-  [linuxhw/ACPI](https://github.com/linuxhw/ACPI), a public collection, has any of these (#3046). A few list two MADTs
-  or two HPETs, or on Intel two MCFGs, and hv takes the first one, as Linux does.
+  the root in the ECAM ranges of the first one alone. The same table listed twice counts as two. None of the 662
+  machines in [linuxhw/ACPI](https://github.com/linuxhw/ACPI), a public collection, has any of these (#3046). A few
+  list two MADTs, which give the same processors, or two HPETs, or on Intel two MCFGs, and hv takes the first one, as
+  Linux does.
 - **A sleep register that hv can't police.** The root may enter no sleep state but S5, since the platform would
   resume without hv, so hv polices every register that requests one ([root
   partition](architecture/root-partition.md#intercepts)). It refuses a FADT with a sleep control register
