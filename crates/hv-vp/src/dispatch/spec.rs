@@ -5,6 +5,7 @@
 
 use vstd::prelude::*;
 
+use hv_abi_verus::register::register_name as name;
 use hv_spec::hypercall::vp::values_valid;
 use hv_spec::prim::Regs;
 use hv_spec::state::Vp;
@@ -87,11 +88,19 @@ pub open spec fn refusal<P: Processor>(cpu: &P, s: Seen<P::Block>, rules: MsrRul
     }
 }
 
-/// What a dispatch made of the record of the VP that it saw as `s`: the record with the VMM's
-/// inputs taken is the one that it found with their fields taken (`inputs::took`), and only them,
-/// with its mark of the PIC's delivery, if they're valid, and otherwise the one that it found; and
-/// a stage A VP has no latches.
+/// A dispatch that saw its VP as `s` reads the VMM's inputs (`child::Host::inputs`): past its
+/// checks of the record that it found, for a VP that shut down and for both a delivery to redo and
+/// a pending exception event (`refusal`).
+pub open spec fn reads<B: ControlBlock>(s: Seen<B>) -> bool {
+    !(s.found.block.guest().activity is Shutdown) && !both_pending(s.found)
+}
+
+/// What a dispatch made of the record of the VP that it saw as `s`: it has inputs only if it read
+/// them (`reads`); the record with the VMM's inputs taken is the one that it found with their
+/// fields taken (`inputs::took`), and only them, with its mark of the PIC's delivery, if they're
+/// valid, and otherwise the one that it found; and a stage A VP has no latches.
 pub open spec fn made<B: ControlBlock>(s: Seen<B>) -> bool {
+    &&& s.inputs is Some ==> reads(s)
     &&& if inputs_ok(s.inputs) {
         &&& took(s.found, s.taken, s.inputs->Some_0)
         &&& kept(s.found, s.taken)
@@ -138,13 +147,23 @@ pub open spec fn event_of(e: Option<Injection>) -> Option<nat> {
     }
 }
 
+/// Registers `dirty` hold none of those that DispatchVp's check of a VP's deliveries reads
+/// (`record::spec::deliverable`): the pending interruption, pending event 0, and CR0. hv-spec's
+/// decode of a run page's dirty fields holds none (`model::lemma_page_spares`).
+pub open spec fn spares_deliveries(dirty: Regs) -> bool {
+    &&& !dirty.contains_key(name::PENDING_INTERRUPTION.0 as nat)
+    &&& !dirty.contains_key(name::PENDING_EVENT0.0 as nat)
+    &&& !dirty.contains_key(name::CR0.0 as nat)
+}
+
 /// The host read the VMM's inputs `inputs` for a dispatch of a VP that hv-spec's model has as `vp`
 /// from its run page, as hv-spec's decode of DispatchVp reads the registers `dirty`, the event
 /// `event`, and whether they're well formed, `inputs_wf` (`abi::decode::vp::dispatch`): the inputs
 /// are valid (`inputs_ok`) exactly where they're well formed, their values are ones that the VP can
 /// hold, and their event is one that DispatchVp takes, as the host's checks of the run page and
 /// `policy::check` decide (`child::Host::inputs`); and valid inputs are `dirty` and `event`
-/// (`inputs::dirty_of`, `event_of`). The glue vouches for it.
+/// (`inputs::dirty_of`, `event_of`). The glue vouches for it where the dispatch reads the inputs
+/// (`reads`).
 pub open spec fn read_as(
     inputs: Option<Inputs>,
     vp: Vp,

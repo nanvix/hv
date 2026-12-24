@@ -1072,7 +1072,7 @@ has it in, which is the open rest of the run loop's induction (#3054, below).
 | The bytes that hv makes of a VP's registers for its register page show them in that page's layout, which hv-partition defines after docs/abi.md, and those of its state for GetVpState are the model's encoding | hv-vp `vps::page::encode`, by hv-partition's `partition::vp::page::shows`; hv-vp `vps::xsave::write`; hv-partition `got_pages` |
 | Every parked VP's record is one that hv can check and the CPUs can load, and a dispatch leaves it so | hv-vp `Record::parkable`, which `Slot::park` requires; `child::run` keeps it checkable, and `dispatch::finish_run` makes it parkable again |
 | DispatchVp's checks of a VP's registers fail exactly where the model's `state_valid` does, given that an event to redo is well formed (`redo_wf`, #3036) | hv-vp `lemma_refused`; stage B: `switch::stage_b::valid::lemma_refused_b`, `lemma_expire_valid`; hv-partition `spec::represents` |
-| A dispatch of a stage A VP refuses it exactly where hv-spec's `valid` refuses DispatchVp, and the record with the latches applied, from which a VP that it runs starts once it takes its pending event, has the VP that hv-spec's DispatchVp enters, given the glue's reading of the run page (`dispatch::spec::read_as`) | hv-vp `dispatch::model::lemma_dispatch_a`, from `dispatch::spec::refusal` and `made`, `inputs::lemma_taken_regs` |
+| A dispatch of a stage A VP refuses it exactly where hv-spec's `valid` refuses DispatchVp, and the record with the latches applied, from which a VP that it runs starts once it takes its pending event, has the VP that hv-spec's DispatchVp enters, given the glue's reading of the run page where the dispatch reads it (`dispatch::spec::reads`, `read_as`) and that the call's registers spare the VP's deliveries, as hv-spec's decode's do (`spares_deliveries`) | hv-vp `dispatch::model::lemma_dispatch_a` and `lemma_page_spares`, from `dispatch::spec::refusal` and `made`, `inputs::lemma_taken_regs` |
 | A refused dispatch leaves the VP's view as it was, and the VMM's inputs make of a VP that runs what hv-spec's `take_inputs` says | hv-vp `inputs::lemma_restored_view`, `lemma_taken_view`; `Refused::ok`, which `Host::unchanged` requires |
 | In the model, DispatchVp fails with FEATURE_UNAVAILABLE on exactly the CPUs on which one of hv's checks fails, since boot's record takes the CPUs that can run children from these checks (`Enumerations::of`) | hv-vp `dispatch::cpus::proofs::lemma_child_cpus`, `lemma_unavailable` |
 | SetVpState drops, replaces, or keeps a VP's latched INIT and SIPI as the model says, and once a VMM has written the saved ones back, the VP starts as it would have | hv-spec `lemma_set_state_latches`, `abi::latched::proofs::lemma_restored`; hv-partition's `Vps::set_apic`, `set_apic_state` |
@@ -1736,9 +1736,11 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
     `dispatch::model::lemma_dispatch_a` names the dispatch's call as hv-spec's DispatchVp: `dispatch::spec::refusal`
     is none exactly where hv-spec's `valid` allows the call, and the record with the latches applied, from which the run
     starts once it takes the pending event, has the model of the VP that hv-spec's DispatchVp enters (`take_inputs`,
-    `apply_latches`), given that the glue read the run page as hv-spec's decode does (`dispatch::spec::read_as`) and
-    that the record's delivery to redo is well formed (`redo_wf`, #3036). No statement says it yet for a stage B VP,
-    whose latches the dispatch applies in its hold.
+    `apply_latches`), given that the glue read the run page as hv-spec's decode does where the dispatch reads it
+    (`dispatch::spec::reads`, `read_as`), that the call's registers hold none that the check of the deliveries reads,
+    as hv-spec's decode's never do (`spares_deliveries`, `lemma_page_spares`), and that the record's delivery to redo
+    is well formed (`redo_wf`, #3036). No statement says it yet for a stage B VP, whose latches the dispatch applies
+    in its hold.
   - **What hv reads and writes of the root's and the children's pages (#3033).** A call's step is proved for hv's copies
     of the root's pages. It's code that the dispatcher copies them in and out (`RootPages::copy_in`, `copy_out`), that a
     call that changes a VP's state rewrites its register page, and that turning a fast path's page on writes it. And
