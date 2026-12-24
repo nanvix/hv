@@ -755,6 +755,7 @@ impl Vps for Directory {
         reference_tsc: u64,
         tsc_page: Option<u64>,
         offset: Option<u64>,
+        _tsc_hz: u64,
         _aspace: Ghost<Map<Gfn, Mapping>>,
     ) -> Option<Stores> {
         assert!(self.phases.contains_key(&p));

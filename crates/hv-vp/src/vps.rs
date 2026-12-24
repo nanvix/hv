@@ -33,7 +33,7 @@ use hv_partition::guest::SpaceMemory;
 #[cfg(verus_only)]
 use hv_partition::ports::spec::{
     apic_fold, apic_held, apic_read, apic_written, cpuid_of, held_regs, keeps_page_of,
-    keeps_tsc_page_of, marked, msr_set, pool_of, retabled, set_regs, stage_b,
+    keeps_tsc_page_of, marked, msr_set, pool_of, retabled, set_regs, stage_b, tsc_stored,
 };
 use hv_partition::ports::vps::{APIC_STATE_DWORDS, ApicRegs, CpuidEntry, Running, Vps};
 use hv_partition::ports::{AddressSpace, NoMemory, Stores};
@@ -3052,6 +3052,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         reference_tsc: u64,
         tsc_page: Option<u64>,
         offset: Option<u64>,
+        tsc_hz: u64,
         aspace: Ghost<Map<Gfn, Mapping>>,
     ) -> (r: Option<Stores>) {
         let _ = aspace;
@@ -3061,10 +3062,12 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         if let Some(tsc_page) = tsc_page {
             let _ = frames;
             msrs.sequence = time::next_sequence(msrs.sequence);
-            let scale = time::scale(M::tsc_frequency());
+            let scale = time::scale(tsc_hz);
             // SAFETY: the partition table checked that `tsc_page` is the root's RAM.
             let written = unsafe { pages::write_tsc_page::<B, M>(tsc_page, msrs.sequence, scale) };
             assert(written.log() == abi::pages::tsc_stores(msrs.sequence, scale));
+            assert(scale == hv_spec::exit::time::scale(tsc_hz as nat) as u64);
+            assert(tsc_stored(written, tsc_hz as nat));
             stores = Some(written);
         }
         self.set_words(p, offset, Some(page), Some(reference_tsc));
