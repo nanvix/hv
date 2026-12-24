@@ -51,6 +51,8 @@ pub mod own;
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
 #[cfg(verus_keep_ghost)]
+pub mod reflect_exit;
+#[cfg(verus_keep_ghost)]
 pub mod reflected;
 #[cfg(verus_keep_ghost)]
 pub mod served;
