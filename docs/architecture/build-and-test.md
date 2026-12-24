@@ -199,8 +199,8 @@ flowchart LR
 - **Snapshots of children** (`child-tests`): `child-linux-snapshot` has OpenVMM save two running Linux children, one in
   each stage, and restore them in a new process, where each must go on from where it was (#2980).
   `child-snapshots` does it to bare-metal children, at random moments, while an INIT, a SIPI or an interrupt waits for
-  one of their CPUs: none may get lost, or come twice. Each has a twin with the root under SVM, `svm-` before the
-  name. All are on the KVM lane's image lists.
+  one of their CPUs: none of these may get lost. Each has a twin with the root under SVM, `svm-` before the name. All
+  are on the KVM lane's image lists.
 
 ## CI topology
 

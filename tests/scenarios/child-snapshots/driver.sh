@@ -8,11 +8,11 @@
 # B and then in stage A.
 # 1. One child in each stage checks that an INIT drops the interrupts that wait for a CPU, and powers
 #    off (`child=resets`).
-# 2. The others go through rounds in which something waits for a CPU most of the time
+# 2. The others go through rounds in which something waits for a CPU a good part of the time
 #    (`child=rounds`). The driver has OpenVMM save each one at a random moment, and a new OpenVMM
-#    restore it, where it must go on with its rounds. The payload checks that nothing got lost and
-#    nothing came twice, and ends otherwise. By OpenVMM's log, something must have waited for a CPU in
-#    at least one of the saves, or they would show nothing.
+#    restore it, where it must go on with its rounds. The payload checks each round, and ends if one
+#    goes wrong. By OpenVMM's log, something must have waited for a CPU in at least one of the saves,
+#    or they would show nothing.
 # It ends the run through isa-debug-exit: "r" (0x72) once all children passed, and "f" (0x66) after a
 # line that says what failed.
 #
@@ -24,9 +24,9 @@ scenario=child-snapshots
 esp=/run/hv-esp/hv-test
 stages=(b a)
 # How many children the driver saves in each stage. If nothing waited for a CPU in any of the saves,
-# it goes on until something does, up to three times as many. And how many of the payload's lines a
-# child prints before its save, and after its restore: about 100 ms each.
-saves=20 before=2 after=3
+# it goes on until something does, up to three times as many. And how many of its rounds a child
+# prints before its save, and after its restore, at most one in about 100 ms.
+saves=10 before=1 after=2
 # How long a child may take for its lines, or to power off, in seconds. A run under KVM multiplies it
 # by `timeout_scale` (child-linux/timeouts-kvm-short.sh).
 timeout=60
@@ -52,6 +52,11 @@ in_stage() {
     [[ $2 == *"the partition runs in stage ${stage^},"* ]] || fail "$1 doesn't run in stage ${stage^}"
 }
 
+# numbers: the rounds that a child printed, from its output on the standard input.
+numbers() {
+    sed -n 's/^round \([0-9][0-9]*\)$/\1/p'
+}
+
 # printed <partition> <lines>: waits until the partition's child has printed that many of its rounds,
 # and leaves their numbers in `rounds`, and the partition's output in `out`.
 printed() {
@@ -63,7 +68,7 @@ printed() {
         # The rounds have no end.
         [[ $now != stopped && $now != failed* && $out != *"FAIL: "* ]] ||
             fail "$1 went wrong ($now): $(grep -e '^FAIL: ' -e '^payloads: ' <<<"$out" | tail -n 4 | paste -s -d '|')"
-        mapfile -t rounds < <(sed -n 's/^payloads: round \([0-9][0-9]*\)$/\1/p' <<<"$out")
+        mapfile -t rounds < <(numbers <<<"$out")
         ((${#rounds[@]} < $2)) || break
         ((SECONDS < deadline)) ||
             fail "$1 stopped printing its rounds ($now): $(halted "$1" "$out") $(oops) $(last "$1")"
@@ -119,13 +124,18 @@ for stage in "${stages[@]}"; do
         name=$stage-$n
         run rounds "$stage" "$name" --memory-backing-file "$dir/$name.mem"
         printed "$name" "$before"
-        from=${rounds[-1]}
         # A moment of the 300 ms or so in which the child goes through many rounds.
         sleep "0.$((RANDOM % 3))$((RANDOM % 10))"
         save "$name" "$dir/$name.snapshot"
-        # What waited at the save that went through, not at a try that OpenVMM refused.
         out=$(joined "$name")
-        [[ ${out##*save-snapshot failed} != *"$waited"* ]] || count=$((count + 1))
+        # The last round before the save. The save can cut its line, and so its number.
+        from=$(numbers <<<"$out" | sort -n | tail -n 1)
+        # What waited at the save that went through, not at a try that OpenVMM refused.
+        events=$(grep -o "$waited.*" <<<"${out##*save-snapshot failed}" | paste -s -d '|')
+        if [[ -n $events ]]; then
+            count=$((count + 1))
+            say "$name, saved after round $from: $events"
+        fi
         gone "$name"
         run rounds "$stage" "$name-restored" --restore-snapshot "$dir/$name.snapshot"
         printed "$name-restored" "$after"

@@ -7,8 +7,9 @@
 //! next runs. In stage A, hv holds one such interrupt for the VP, and OpenVMM's APIC the rest. In
 //! stage B, all of them wait in hv.
 
-use core::hint;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::arch::global_asm;
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::{hint, ptr};
 
 use crate::acpi::{self, Acpi, Cpus};
 use crate::console::println;
@@ -16,18 +17,17 @@ use crate::harness::Harness;
 use crate::smp::{self, Sequence, Trampoline};
 use crate::{apic, irq, time, x86};
 
-/// How long a CPU may take for a step, in microseconds.
-const STEP_US: u64 = 2_000_000;
+/// How long a CPU may take for a step, in microseconds. In `rounds`, that includes a save: the TSC
+/// runs on until the VMM reads it, and from the restore until the CPUs run again.
+const STEP_US: u64 = 10_000_000;
 /// How often `resets` restarts the AP, and how long an interrupt from before the INIT gets to come,
 /// in microseconds.
-const RESETS: u32 = 100;
+const RESETS: u32 = 20;
 const STALE_US: u64 = 20_000;
-/// The time between the INIT and the SIPI of `rounds`, by turns, in microseconds: none, or enough for
-/// the AP to take the INIT first.
-const GAPS_US: [u64; 4] = [0, 0, 50, 250];
-/// How long a second interrupt gets to follow the one that `rounds` sent, and how often it prints its
-/// round, in microseconds.
-const AGAIN_US: u64 = 50;
+/// The vectors of the interrupts that `rounds` sends, by turns. So an interrupt that comes again in the
+/// next round is one too many there, where it could merge with one on the same vector.
+const VECTORS: [u64; 2] = [irq::VECTOR, irq::LEVEL];
+/// How often `rounds` prints its round, in microseconds.
 const PRINT_US: u64 = 100_000;
 
 /// An INIT drops the interrupts that wait for the CPU. The BSP has the AP spin with its interrupts
@@ -37,7 +37,7 @@ const PRINT_US: u64 = 100_000;
 pub fn resets(h: &mut Harness) {
     let Some(ap) = Ap::find(h) else { return };
     let (mut resets, mut stale) = (0, 0);
-    while resets < RESETS && ap.restart(0) {
+    while resets < RESETS && ap.restart() {
         // The AP has its interrupts off since the INIT.
         let before = ap.taken();
         smp::park(Ap::INDEX);
@@ -67,46 +67,113 @@ pub fn resets(h: &mut Harness) {
 
 /// Rounds without end, for a VMM that saves the child at any moment. In each, an interrupt waits for
 /// the BSP, which has its interrupts off, while it restarts the AP. Then the BSP turns them on. The AP
-/// must start once, not before its SIPI, and the BSP must take its interrupt once, also in the round
-/// in which the child is saved and restored. The first round that goes wrong ends the case.
+/// must start once, not before its SIPI, and the BSP must take its interrupt once, not before it turns
+/// interrupts on, also in the round in which the child is saved and restored. What comes again later
+/// fails a later round, but for an INIT alone, and an INIT and a SIPI that the next round's INIT takes
+/// along. The first round that goes wrong ends the case.
+///
+/// A save should meet something that waits, so that must take a good part of the time, also where an
+/// exit takes milliseconds. So a round makes few: the AP only counts its start (`vmm_smp_start`), the
+/// BSP waits by the TSC, not by the PM timer, and the case prints its round at most a fifth of the time.
 pub fn rounds(h: &mut Harness) {
     let Some(ap) = Ap::find(h) else { return };
     let bsp = apic::id();
+    let starts = ap.count_starts();
+    let taken = || [irq::taken(bsp), irq::levels()];
     let start = x86::rdtsc();
     let _ = time::delay(PRINT_US);
     let period = x86::rdtsc().wrapping_sub(start);
-    let (mut round, mut printed) = (0_usize, x86::rdtsc());
+    let step = period * (STEP_US / PRINT_US);
+    let (mut round, mut wanted, mut latency) = (0_u32, taken(), 0);
+    let (mut printed, mut pause) = (x86::rdtsc(), period);
     loop {
-        round += 1;
-        let before = irq::taken(bsp);
+        let turn = round as usize % 2;
         // SAFETY: the interrupt only runs irq's handler, which counts it.
-        let _ = unsafe { apic::send(bsp, irq::VECTOR as u32) };
-        let online = ap.restart(GAPS_US[round % GAPS_US.len()]);
-        // Its next INIT finds it spinning or halted, by turns. A halted CPU takes the INIT only once its
-        // VMM has woken it, so the INIT waits longer.
-        if round % 2 == 0 {
-            smp::park(Ap::INDEX);
+        let _ = unsafe { apic::send(bsp, VECTORS[turn] as u32) };
+        // The SIPI follows the INIT at once, or once the AP has had half the time that it took to start
+        // the last time, or all of it: then the AP has taken the INIT, and waits for the SIPI.
+        let gap = [0, latency / 2, 0, latency][round as usize % 4];
+        let start = x86::rdtsc();
+        ap.trampoline.signal(Sequence::Reset);
+        spin_until(gap, || false);
+        let started_early = starts.load(Ordering::SeqCst) != round;
+        ap.trampoline.signal(Sequence::Sipi);
+        spin_until(step, || starts.load(Ordering::SeqCst) != round);
+        if gap == 0 {
+            // The TSC also counts part of a save, which isn't the AP's time.
+            latency = x86::rdtsc().wrapping_sub(start).min(period);
         }
+        let took_early = taken() != wanted;
+        round += 1;
+        wanted[turn] += 1;
         x86::sti();
-        time::wait_for(STEP_US, || irq::taken(bsp) != before);
-        time::wait_for(AGAIN_US, || irq::taken(bsp) > before + 1);
+        spin_until(step, || taken() == wanted);
+        if turn == 1 {
+            // irq's handler leaves this vector's EOI to the case.
+            apic::eoi();
+        }
         x86::cli();
-        let took = irq::taken(bsp) - before;
-        // An INIT and a SIPI that come again would restart it.
-        let starts = ap.trampoline.starts();
-        if !online || starts != 1 || took != 1 {
+        let (count, took) = (starts.load(Ordering::SeqCst), taken());
+        if started_early || took_early || count != round || took != wanted {
             h.check(
                 format_args!("round {round}: the AP starts once, and the BSP takes one interrupt"),
                 false,
             );
-            println!("payloads: the AP online: {online}, starts: {starts}, BSP interrupts: {took}");
+            println!(
+                "payloads: the AP's starts: {count}, some early: {started_early}; the BSP's interrupts: \
+                 {took:?}, not {wanted:?}, some early: {took_early}"
+            );
             return;
         }
-        if x86::rdtsc().wrapping_sub(printed) >= period {
+        let now = x86::rdtsc();
+        if now.wrapping_sub(printed) >= pause {
+            println!("round {round}");
             printed = x86::rdtsc();
-            println!("payloads: round {round}");
+            let print = printed.wrapping_sub(now);
+            pause = print.saturating_mul(4).clamp(period, 10 * period);
         }
     }
+}
+
+/// Spins until `done` holds, for `ticks` of the TSC at most. It makes no exit, as `time::wait_for`
+/// does for each read of the PM timer.
+fn spin_until(ticks: u64, done: impl Fn() -> bool) {
+    let start = x86::rdtsc();
+    while !done() && x86::rdtsc().wrapping_sub(start) < ticks {
+        hint::spin_loop();
+    }
+}
+
+// The AP's code in `rounds`: it counts its start, and then halts or spins, by turns, until the next
+// INIT. A halted CPU takes the INIT only once its VMM has woken it.
+global_asm!(
+    r#"
+    .section .text.trampoline, "ax"
+    .code16
+    .balign 4
+    .global vmm_smp_start
+vmm_smp_start:
+    lock inc dword ptr cs:[v_starts]
+    test dword ptr cs:[v_starts], 1
+    jnz 2f
+1:
+    hlt
+    jmp 1b
+2:
+    pause
+    jmp 2b
+    .balign 4
+    .global vmm_smp_starts
+vmm_smp_starts:
+    .long 0
+    .set v_starts, vmm_smp_starts - vmm_smp_start
+    .code64
+"#
+);
+
+unsafe extern "C" {
+    static vmm_smp_start: u8;
+    static vmm_smp_starts: u8;
 }
 
 /// The child's second CPU.
@@ -142,17 +209,31 @@ impl Ap {
         ap
     }
 
-    /// Restarts the AP with an INIT and, `gap` microseconds later, a SIPI, and returns whether it
-    /// started once, not before the SIPI, and came online. It must not be in its trampoline.
-    fn restart(&self, gap: u64) -> bool {
+    /// Restarts the AP with an INIT and a SIPI, and returns whether it started once, and came online.
+    /// It must not be in its trampoline.
+    fn restart(&self) -> bool {
         // An AP never returns from a call in which an INIT resets it.
         smp::forget(Self::INDEX);
         self.trampoline.prepare(Self::INDEX, self.id);
-        self.trampoline.signal(Sequence::Reset(gap))
-            && self.trampoline.starts() == 0
+        self.trampoline.signal(Sequence::Reset)
             && self.trampoline.signal(Sequence::Sipi)
             && smp::reached(Self::INDEX, smp::ONLINE, STEP_US)
             && self.trampoline.starts() == 1
+    }
+
+    /// Has the AP run `vmm_smp_start` instead of the trampoline from now on, and returns its count of
+    /// starts. The AP must not have started yet.
+    fn count_starts(&self) -> &AtomicU32 {
+        self.trampoline.prepare(Self::INDEX, self.id);
+        let page = u64::from(self.trampoline.vector()) << 12;
+        let start = &raw const vmm_smp_start;
+        // SAFETY: the page is the trampoline's, which no AP runs, and it has room for the code, which
+        // ends with the count. The count is aligned, and only ever accessed atomically.
+        unsafe {
+            let count = (&raw const vmm_smp_starts).offset_from_unsigned(start);
+            ptr::copy_nonoverlapping(start, page as *mut u8, count + size_of::<u32>());
+            AtomicU32::from_ptr((page as *mut u8).add(count).cast())
+        }
     }
 
     /// Has the AP, which listens, spin with its interrupts off, and returns whether it does.

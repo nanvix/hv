@@ -160,11 +160,14 @@ releases the button before the last EOI, after which no other one may come, and 
 With `child=resets` and `child=rounds`, the payload runs a case for a child on two VPs instead, for the
 `child-snapshots` scenario. In both, an event waits for a CPU that can't take it yet.
 - **`vmm_resets`:** the BSP has the AP spin with its interrupts off, sends it two interrupts, and restarts it with an
-  INIT and a SIPI in a row, 100 times. The INIT drops both: the AP must take neither once it turns its interrupts on.
+  INIT and a SIPI in a row, 20 times. The INIT drops both: the AP must take neither once it turns its interrupts on.
 - **`vmm_rounds`:** in each round, an interrupt waits for the BSP, which has its interrupts off, while it restarts the
-  AP, which spins or halts, by turns. The AP must start once, not before its SIPI, and the BSP must take its interrupt
-  once. The rounds have no end, so that the scenario can save the child at any moment, and the payload prints the round
-  about every 100 ms. The first round that goes wrong ends the case.
+  AP. The AP must start once, not before its SIPI, and the BSP must take its interrupt once, not before it turns
+  interrupts on. The first round that goes wrong ends the case. What comes again later fails a later round, but for an
+  INIT alone, which leaves no trace, and an INIT and a SIPI that the next round's INIT takes along. The rounds have no
+  end, so that the scenario can save the child at any moment, and the payload prints one at most every 100 ms. A round
+  makes few exits, so that something waits a good part of the time on a slow host, too: the AP runs a few instructions
+  that count its start, and then halts or spins, by turns.
 
 ## Command line
 

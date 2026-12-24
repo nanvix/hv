@@ -67,8 +67,8 @@ pub enum Sequence {
     Linux,
     /// INIT, then 10 ms.
     Init,
-    /// INIT, then as many microseconds, if any.
-    Reset(u64),
+    /// INIT.
+    Reset,
     /// A SIPI.
     Sipi,
 }
@@ -283,7 +283,7 @@ impl Trampoline {
                     && send(sipi)
             }
             Sequence::Init => send(INIT) && wait(INIT_US),
-            Sequence::Reset(us) => send(INIT) && (us == 0 || wait(us)),
+            Sequence::Reset => send(INIT),
             Sequence::Sipi => send(sipi),
         }
     }

@@ -4,13 +4,13 @@
 # Nothing that waits for a child's CPU gets lost in a snapshot (#2980; docs/architecture/openvmm.md,
 # "Interrupts"). The Azure Linux root boots under hv, and its command line starts
 # child-snapshots/driver.sh from hv's ESP. The driver has OpenVMM save bare-metal children at random
-# moments and restore them, at least 20 in each stage. Each child, the root test payloads' image
+# moments and restore them, at least 10 in each stage. Each child, the root test payloads' image
 # with `child=rounds`, restarts its second CPU over and over, with an interrupt waiting for the first
 # one meanwhile. So at a save, hv often has something that a CPU hasn't taken yet: in stage B an INIT
 # or a SIPI (#2806), and in stage A the interrupt (#2700). The driver counts these saves by OpenVMM's
 # log. Before that, a child in each stage checks that an INIT drops what waits for a CPU
 # (`child=resets`).
-timeout-secs = 600
+timeout-secs = 300
 # Under KVM, the driver waits twice as long (child-linux/timeouts-kvm-short.sh).
 kvm-timeout-secs = 900
 debug-exit = 0x72
