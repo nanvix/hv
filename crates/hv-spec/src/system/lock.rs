@@ -11,7 +11,7 @@ use vstd::prelude::*;
 use hv_abi_verus::policy::MSR_REFERENCE_TSC;
 
 use super::{Step, next};
-use crate::env::runs_settle;
+use crate::env;
 use crate::exit::Exit;
 use crate::hypercall::fast_path::page_msrs;
 use crate::hypercall::partition::in_setup;
@@ -127,16 +127,25 @@ pub open spec fn guarded_alike(s: State, t: State) -> bool {
         s.partitions.contains_key(p) ==> partition_alike(p, s.partitions[p], t.partitions[p])
 }
 
+/// Every partition of `s` has the same pages' MSRs in `t`: its hypercall page's and its reference
+/// TSC page's.
+pub open spec fn pages_kept(s: State, t: State) -> bool {
+    forall|p: PartitionId| #[trigger]
+        s.partitions.contains_key(p) ==> t.partitions[p].hypercall_page
+            == s.partitions[p].hypercall_page
+}
+
 /// `actual` is `view` once the other CPUs have run while CPU `cpu` holds the lock: T7's
 /// `env::runs_settle`, with every child's pages' MSRs as they were. T7 itself would let a running
-/// VP write them meanwhile (`env::vps_run`), which hv does only under the lock (`needs_lock`). The
-/// accounts of a call that hv-partition's proofs give T7 have no such write, but no contract says
-/// so yet.
-pub open spec fn runs_settle_locked(view: State, actual: State, cpu: CpuId) -> bool {
-    &&& runs_settle(view, actual, cpu)
-    &&& forall|p: PartitionId| #[trigger]
-        view.partitions.contains_key(p) ==> actual.partitions[p].hypercall_page
-            == view.partitions[p].hypercall_page
+/// VP write them meanwhile (`env::vps_run`), which hv does only under the lock (`needs_lock`). So
+/// the contracts of a call that holds the lock say this instead.
+pub open spec fn runs_settle(view: State, actual: State, cpu: CpuId) -> bool {
+    env::runs_settle(view, actual, cpu) && pages_kept(view, actual)
+}
+
+/// T7's `env::runs_lag` for a call that holds the lock, as `runs_settle` is its `env::runs_settle`.
+pub open spec fn runs_lag(view: State, actual: State, cpu: CpuId) -> bool {
+    env::runs_lag(view, actual, cpu) && pages_kept(view, actual)
 }
 
 } // verus!

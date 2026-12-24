@@ -34,8 +34,6 @@ use hv_spec::abi::encode::{dwords, state_pages};
 use hv_spec::abi::reset_value;
 #[cfg(verus_only)]
 use hv_spec::env::proofs::lemma_runs_settle_refl;
-#[cfg(verus_only)]
-use hv_spec::env::{runs_lag, runs_settle};
 use hv_spec::hypercall::Output;
 #[cfg(verus_only)]
 use hv_spec::hypercall::partition::tsc_offset_property;
@@ -48,6 +46,8 @@ use hv_spec::prim::Regs;
 use hv_spec::state::State;
 #[cfg(verus_only)]
 use hv_spec::state::Vp;
+#[cfg(verus_only)]
+use hv_spec::system::lock::{runs_lag, runs_settle};
 use vstd::prelude::*;
 
 use super::super::status;
