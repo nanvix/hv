@@ -887,8 +887,11 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         checks: &'a mut Tracked<CheckSlot>,
     ) -> Option<Tracked<Refreshed<'a>>> {
         // hv-vp's run hands its VP's partition, and the nested root of the VP's block, which it
-        // enters next.
-        let check = shootdown::enter(p as u16, root, checks);
+        // enters next. The partition fits: `run` found it below `capacity()`, which is at most
+        // `MAX_PARTITIONS`, 1_0000h. If it didn't, the VP wouldn't enter.
+        let check = u16::try_from(p)
+            .ok()
+            .and_then(|p| shootdown::enter(p, root, checks));
         self.entered = check.is_some().then_some(root);
         check
     }
