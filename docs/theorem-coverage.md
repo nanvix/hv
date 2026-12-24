@@ -832,25 +832,25 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 | A completed call but DispatchVp is one step of the model, over hv's copy of the input page, or, for a finalized child's AssertVirtualInterrupt, the sequence of its holds | hv-hypercall `vmcall::handle` (`vmcall::spec::handled`, `ran`, `scan_ran`), `vmcall::proofs::lemma_t7` |
 | Each call but DispatchVp is decoded as the model decodes it, its status is one that the model explains, and its output page holds the model's encoding, but for Stats and LogRead, whose bytes the model leaves open | hv-hypercall `vmcall::spec::handled`, `wrote`, and `encodes` for RAX and RCX; hv-spec `abi::explain::proofs::lemma_explains`, `lemma_rep_explains` |
 | A rep call that stops at its time bound took a step, and continues with another | hv-hypercall `rep::run` (`clocked`) |
-| The partition, memory, VP, register, state, CPUID and policy calls | hv-partition's `Partitions`, and its `*_call` functions in `dispatch`, by hv-hypercall's `handler::spec` |
-| What CPUID, MSR policies and register values hv takes for a child, and that hv can handle each policy | hv-vp `vps::policy::check`, `handles`, `default`, `vps::policy::cpuid::supported`, `allowed`; hv-spec `lemma_handleable_msrs`, `lemma_supported_allowed`, `invariant::inv` |
+| The partition, memory, VP, register, state, CPUID and policy calls change hv's table as the model's calls change its state, and fail as they do | the contracts of hv-partition's `Partitions`, and of its forwarders in `dispatch`, by hv-hypercall's `handler::spec::simple_ok`, `simple_failed`, `rep_ok`, `rep_failed`, `vp_single`, `vp_scanned` |
+| hv takes for a child only the CPUID tables, MSR policies and register values that the model allows, and it can handle every child's MSR policy | hv-vp `vps::policy::check`, `handles`, `default`, `vps::policy::cpuid::supported`, `allowed`; hv-spec `lemma_handleable_msrs`, `lemma_supported_allowed`, `invariant::inv` |
 | One CPU at a time runs a VP, and the VP port refines the model's VPs | hv-vp `directory::slot` (`RunProtocol`), `impl Vps for Children` (`vps::spec::inv`) |
 | A VP that shut down stays parked shut until a call holds or deletes it | hv-partition `ports::vps::parked_shut`, `from_child`; hv-vp `Slot::park_shut`, `hold_shut`, `LocalHistory::sealed_clean` |
-| TranslateGva's result is the model's, for some memory | hv-guest `memo::walk`; hv-vp `vps::translate`; hv-partition `Partitions::translate_gva`; hv-spec `translate::vp_gva` |
-| The bytes of a VP's register page and of its state | hv-vp `vps::page::encode`, `vps::xsave::write`; hv-partition `got_pages` |
+| TranslateGva's result is the model's, for some memory (below) | hv-guest `memo::walk`; hv-vp `vps::translate::translate_gva`; hv-partition `Partitions::translate_gva`; hv-spec `translate::vp_gva` |
+| The bytes that hv makes of a VP's registers and state, for its register page and for GetVpState, are the model's encoding of them | hv-vp `vps::page::encode`, `vps::xsave::write`; hv-partition `got_pages` |
 | Every parked VP's record is one that hv can check and the CPUs can load, and a dispatch leaves it so | hv-vp `Record::parkable`, which `Slot::park` requires; `child::run` keeps it checkable, and `dispatch::finish_run` makes it parkable again |
-| DispatchVp's checks of a VP's registers fail exactly where the model's `state_valid` does | hv-vp `lemma_refused`; stage B: `switch::stage_b::valid::lemma_refused_b`, `lemma_expire_valid`; hv-partition `spec::represents` |
+| DispatchVp's checks of a VP's registers fail exactly where the model's `state_valid` does, given that an event to redo is well formed (`redo_wf`, #3036) | hv-vp `lemma_refused`; stage B: `switch::stage_b::valid::lemma_refused_b`, `lemma_expire_valid`; hv-partition `spec::represents` |
 | What a refused dispatch leaves of the VP, and what the VMM's inputs make of one that runs | hv-vp `inputs::lemma_restored_view`, `lemma_taken_view`; `Refused::ok`, which `Host::unchanged` requires |
-| Which CPUs run children in the model: those on which hv's checks pass | hv-vp `dispatch::cpus::proofs::lemma_child_cpus`, `lemma_unavailable` |
-| SetVpState and a VP's latched INIT and SIPI | hv-spec `lemma_set_state_latches`, `abi::latched::proofs::lemma_restored`; hv-partition's `Vps::set_apic`, `set_apic_state` |
-| AssertVirtualInterrupt's scan, and that a stable one is the setup rule's | hv-spec `hypercall::interrupt::scan::proofs::lemma_execution`, `lemma_stable_results`, `lemma_stable_effect`; hv-partition `Partitions::virtual_interrupt_call` |
-| Fast paths: a child's calls and MSR accesses are the model's, in the VP's registers | hv-vp `child::call::proofs::lemma_call_agrees`, `switch::answered::lemma_own_regs`, `lemma_own_msr`; `child::mtrr::access`, `switch::msr_exit` |
-| Fast paths' pages: hv's writes go to no other frame, and leave the page that hv-spec says, with some scale in the reference TSC page | hv-partition `ports::spec::hypercall_frame`, `tsc_frame`; hv-vp `vps::pages`; hv-spec `abi::pages::proofs` |
+| In the model, DispatchVp fails with FEATURE_UNAVAILABLE on exactly the CPUs on which one of hv's checks fails | hv-vp `dispatch::cpus::proofs::lemma_child_cpus`, `lemma_unavailable` |
+| SetVpState drops, replaces, or keeps a VP's latched INIT and SIPI as the model says, and once a VMM has written the saved ones back, the VP starts as it would have | hv-spec `lemma_set_state_latches`, `abi::latched::proofs::lemma_restored`; hv-partition's `Vps::set_apic`, `set_apic_state` |
+| AssertVirtualInterrupt's scan is one step of the model for each VP that it visits, and gives what the rule for setup gives if nothing changes meanwhile | hv-spec `hypercall::interrupt::scan::proofs::lemma_execution`, `lemma_stable_results`, `lemma_stable_effect`; hv-partition `Partitions::virtual_interrupt_call` |
+| Fast paths: a child's calls and MSR accesses leave the VP's registers as the model does, given the glue's word on what hv reads of the host | hv-vp `child::call::proofs::lemma_call_agrees`, `switch::answered::lemma_own_regs`, `lemma_own_msr`; `switch::msr_exit::lemma_mtrr_read`, `lemma_mtrr_written` |
+| Fast paths' pages: hv's writes go to no other frame, and leave the page that hv-spec says, with some scale in the reference TSC page | hv-partition `Vps::write_hypercall_page`, `set_page_msrs`, by `ports::spec::hypercall_frame`, `tsc_frame`; hv-spec `abi::pages::proofs::lemma_hypercall_stores`, `lemma_tsc_stores` |
 | A run that ends before an entry, or at one that ran nothing, leaves the VP as `Yield` does | hv-vp `switch::unplanned::lemma_unplanned_a`, `lemma_unplanned_b`, `lemma_late_a`; `switch::stage_b::early::lemma_late_b` |
 | A forwarded exit but a stage A VP's HLT, and a shutdown, leave it as `to_root` does | hv-vp `switch::exited::lemma_exited_a`, `lemma_exited_b`; `switch::shut::lemma_shut_a`, `lemma_shut_b` |
 | A stage B VP's HLT leaves it as `StageBHlt` does | hv-vp `switch::stage_b::halted::lemma_halted_b` |
-| An exit that hv serves itself leaves the VP as `handled` or the exit's own step does, and never goes to the VMM | hv-vp `switch::served::lemma_served_a`, `lemma_served_b`; `switch::own::lemma_answered_a`, `lemma_answered_b`; `switch::reflected`; `child::handle_exit` |
-| A flush, once hv waited, leaves the VP as `fast_call`, other CPUs' steps, and `FlushDone` do | hv-vp `switch::flushed::lemma_flushed_a`, `lemma_flushed_b`; hv-spec `system::proofs::elsewhere::lemma_runs_stay`; `Directory::flush`, for why each wait ended |
+| An exit that hv serves itself leaves the VP as `handled` or the exit's own step does, and never goes to the VMM, given `features_hosted` and `limits_ok` (#3036) | hv-vp `switch::served::lemma_served_a`, `lemma_served_b`; `switch::own::lemma_answered_a`, `lemma_answered_b`; for a reflected exception, `switch::reflected::lemma_reflected_a`, `lemma_reflected_b`, `lemma_injected_a`, `lemma_injected_b`; `child::handle_exit` |
+| A flush, once hv waited, leaves the VP as `fast_call`, other CPUs' steps, and `FlushDone` do, given that the ends of the wait are the model's (#2820) | hv-vp `switch::flushed::lemma_flushed_a`, `lemma_flushed_b`; hv-spec `system::proofs::elsewhere::lemma_runs_stay`; `Directory::flush`, for why each wait ended |
 | hv decodes the delivery that an exit cut short, and its instruction's length, as hv-spec does | hv-virt `Processor::enter` (`ExitInfo::reports`); hv-vmx `exits::event`; hv-svm `block::events::interrupted` |
 
 The rows on a refusal and on a child's run hold where hv's code states the step, and those on the run under the premises
@@ -1488,16 +1488,17 @@ that the section lists.
     that the directory stores the values that it's given (`Directory::set_words`); that a run opens the windows that the
     VMM asks for, and tells its host of each entry and exit; and three premises that nothing supplies: `redo_wf` of
     `lemma_refused`, and `features_hosted` and `limits_ok` of `lemma_effected_regs`, while a VP runs.
+- **Trusted.** The calling CPU is a model CPU in root mode, by the root run loop's glue (root-vmx); that it's at CPL 0
+  is proved. hv's hypercall glue (approved): it holds the lock from the table's first use to the VMCALL's end, copies
+  root frames only after the table says the root reaches them, reads each input once, applies the result as the verified
+  return says, starts the table once, and takes the table's refined state as the ghost pre-state; and after LogRead and
+  Stats, it logs up to 64 recorded DMA faults through the table's verified fault drain. hv's DispatchVp glue: what hv
+  reads of the host for a child's exits, and T5's links between a slot's events and the model's. hv's VP directory and
+  blocks glue, and its EPT invalidation glue, as [TRUSTED.md](TRUSTED.md) has them.
 - **Open.**
   - The premises of the run's steps (above), each under #2033: the cross-CPU part of a flush wait's end and of a stage B
     VP's events and registers during it (#2820); and the registers that a stage B VP's vLAPIC access completes, with a
     MOV to CR8's operand (#2784).
-  - The boundary: the calling CPU is a model CPU in root mode at CPL 0. CPL is proved; the rest comes from the
-    root run loop's trusted glue (root-vmx). The hypercall glue is trusted (approved): it holds the lock from the
-    table's first use to the VMCALL's end, copies root frames only after the table says the root reaches them,
-    reads each input once, applies the result as the verified return says, starts the table once, and takes the
-    table's refined state as the ghost pre-state; and after LogRead and Stats, it logs up to 64 recorded DMA faults
-    through the table's verified fault drain.
   - The fast path that hv doesn't have yet: the IPI fast path, fast path 2, which needs hv's own APICs (stage B,
     #2025; #2385). Fast paths 0, 1, 3, 4, and 5 are hv's (above); the fork opts its HV#1 children into 0, 1, 3, and 4
     (#2059, #2369), and every child into 5 (#2457).
