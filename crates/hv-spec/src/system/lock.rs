@@ -106,14 +106,14 @@ pub open spec fn vp_alike(x: Vp, y: Vp) -> bool {
 
 /// `a` and `b`, as partition `p`, are alike in what the lock guards of a partition: everything but
 /// what `vp_alike` leaves out of its VPs, the VPs that a remote flush marked, and the flushes that
-/// wait. A child in setup has the same VPs in both, since no dispatch runs them.
+/// wait. A child in setup is the same in both, since no dispatch runs its VPs.
 pub open spec fn partition_alike(p: PartitionId, a: Partition, b: Partition) -> bool {
     &&& b == Partition { vps: b.vps, stale: b.stale, flushes: b.flushes, ..a }
     &&& b.vps.dom() == a.vps.dom()
     &&& forall|i: VpIndex|
         #![trigger b.vps[i]]
         b.vps.contains_key(i) ==> vp_alike(a.vps[i], b.vps[i])
-    &&& p != ROOT && a.phase is Setup ==> b.vps == a.vps
+    &&& p != ROOT && a.phase is Setup ==> b == a
 }
 
 /// `s` and `t` are alike in what the lock guards: everything but the CPUs, the IOTLBs, and what
