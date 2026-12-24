@@ -9,6 +9,10 @@
 //! the exit to its caller: the hypercall, the ICR, the MTRRs, a platform reset, and the exits that
 //! aren't the root's instructions (NMIs, INIT, windows, interrupts). `spec::step` says what it
 //! does, as a function of the VP's guest state, the exit, the policies, and the CPU's answers.
+//! The module forbids `unsafe`, which hv's MSR and port wrappers need: `Platform` is the only way
+//! to either.
+
+#![forbid(unsafe_code)]
 
 use vstd::prelude::*;
 
