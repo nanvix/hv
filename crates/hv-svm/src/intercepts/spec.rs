@@ -15,9 +15,11 @@ use hv_hwspec::svm::intercepts::{
 };
 use hv_hwspec::svm::vmcb::Control;
 use hv_virt::caps::Intercepts;
+use hv_virt::guest::Owned;
 use vstd::prelude::*;
 
 use super::*;
+use crate::view::MP_TS;
 
 verus! {
 
@@ -111,6 +113,29 @@ pub open spec fn always_exits(c: Control, invlpgb: bool) -> bool {
     &&& exits(c, Instruction::Skinit) && exits(c, Instruction::Invlpga)
     &&& forall|tlbi_ctl: bool| #[trigger]
         tlbi_outcome(c, false, invlpgb, tlbi_ctl) != Outcome::Native
+}
+
+/// The guest's write of CR`n`, 0 or 4, is caught by controls `c`, by hv-hwspec's model: a MOV, or
+/// for CR0 CLTS (`clts`) or LMSW (`lmsw`), which changes a CR0 bit other than MP and TS if `other`.
+pub open spec fn write_caught(c: Control, n: u64, clts: bool, lmsw: bool, other: bool) -> bool {
+    instruction_outcome(c, Instruction::CrWrite { n, clts, lmsw, other }) is Exits
+}
+
+/// A guest with controls `c`, whose CR0 and CR4 hold `v0` and `v4`, exits, by hv-hwspec's model, at
+/// every access to them that hv must see to own the bits `cr0` and `cr4`: at the writes that exit by
+/// hv-virt's `Owned`, and at the reads of a register that holds other than what the guest reads.
+pub open spec fn owned_exits(c: Control, cr0: Owned, cr4: Owned, v0: u64, v4: u64) -> bool {
+    &&& forall|value: u64| #[trigger]
+        cr0.write_exits(value) ==> write_caught(c, 0, false, false, (value ^ v0) & !MP_TS != 0)
+    &&& forall|source: u16, other: bool|
+        #![trigger cr0.lmsw_exits(source), write_caught(c, 0, false, true, other)]
+        cr0.lmsw_exits(source) ==> write_caught(c, 0, false, true, other)
+    &&& cr0.clts_exits() ==> write_caught(c, 0, true, false, false)
+    &&& forall|value: u64, other: bool|
+        #![trigger cr4.write_exits(value), write_caught(c, 4, false, false, other)]
+        cr4.write_exits(value) ==> write_caught(c, 4, false, false, other)
+    &&& cr0.visible(v0) != v0 ==> exits(c, Instruction::CrRead { n: 0 })
+    &&& cr4.visible(v4) != v4 ==> exits(c, Instruction::CrRead { n: 4 })
 }
 
 } // verus!

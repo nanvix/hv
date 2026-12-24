@@ -2,10 +2,10 @@
 // Licensed under the MIT License.
 
 //! What the vectors make exit, by hv-hwspec's model of what a VMCB's intercepts catch
-//! (`svm::intercepts`, APM Vol. 2 §15.7, §15.9 to §15.13), is what hv-virt's intercepts say, and
-//! what every VMCB intercepts: under the VMCB with which VMRUN enters a block (`lemma_vmrun`). The
-//! constants of `intercepts` are hv's own list of the vectors' bits, so this is what ties them to
-//! the processor's.
+//! (`svm::intercepts`, APM Vol. 2 §15.7, §15.9 to §15.13), is what hv-virt's intercepts say, what
+//! every VMCB intercepts, and what hv's ownership of CR0's and CR4's bits needs: under the VMCB with
+//! which VMRUN enters a block (`lemma_vmrun`). The constants of `intercepts` and `view` are hv's own
+//! list of the vectors' bits, so this is what ties them to the processor's.
 
 use hv_hwspec::bits::bit;
 use hv_hwspec::svm::caps::SvmCaps;
@@ -14,13 +14,13 @@ use hv_hwspec::svm::vmcb::Control;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Intercepts;
 use hv_virt::event::Injection;
-use hv_virt::guest::Reg;
+use hv_virt::guest::{Owned, Reg};
 use vstd::prelude::*;
 
 use crate::block::Block;
 use crate::block::entry::spec::at_vmrun;
 use crate::block::events::spec::window_intercepts;
-use crate::intercepts::spec::{always_exits, exits_by, flag, vectors};
+use crate::intercepts::spec::{always_exits, exits_by, flag, owned_exits, vectors, write_caught};
 use crate::intercepts::*;
 use crate::step::spec as step;
 use crate::view::spec::{cr_intercepts, differs};
@@ -152,6 +152,83 @@ proof fn lemma_exits(c: Control, x: Intercepts, invlpgb: bool, armed: bool, cr: 
     }
 }
 
+/// Controls `c` that have the intercepts of hv's ownership of CR0's bits `cr0` and CR4's bits `cr4`
+/// (`view::spec::cr_intercepts`) catch every access that the ownership needs, by hv-hwspec's model.
+proof fn lemma_owned(c: Control, cr0: Owned, cr4: Owned, v0: u64, v4: u64)
+    requires
+        c.intercept_cr & cr_intercepts(cr0, cr4, v0, v4).0 == cr_intercepts(cr0, cr4, v0, v4).0,
+        c.intercept_misc1 & cr_intercepts(cr0, cr4, v0, v4).1 == cr_intercepts(cr0, cr4, v0, v4).1,
+    ensures
+        owned_exits(c, cr0, cr4, v0, v4),
+{
+    let (d0, d4) = (differs(cr0, v0), differs(cr4, v4));
+    assert(CR0_READ == 1 && CR4_READ == 0x10 && CR0_WRITE == 0x1_0000 && CR4_WRITE == 0x10_0000)
+        by (compute_only);
+    assert(CR0_SELECTIVE == 0x20 && MP_TS == 0xa) by (compute_only);
+    let (w, r0, r4, w0, w4) = (
+        c.intercept_cr,
+        flag(d0, CR0_READ),
+        flag(d4, CR4_READ),
+        flag(cr0.mask & MP_TS != 0 || d0, CR0_WRITE),
+        flag(cr4.mask != 0, CR4_WRITE),
+    );
+    assert({
+        let w = w as u64;
+        &&& r0 != 0 ==> w & (1u64 << 0u64) != 0
+        &&& r4 != 0 ==> w & (1u64 << 4u64) != 0
+        &&& w0 != 0 ==> w & (1u64 << 16u64) != 0
+        &&& w4 != 0 ==> w & (1u64 << 20u64) != 0
+    }) by (bit_vector)
+        requires
+            w & (r0 | r4 | w0 | w4) == (r0 | r4 | w0 | w4),
+            r0 == 0 || r0 == 1,
+            r4 == 0 || r4 == 0x10,
+            w0 == 0 || w0 == 0x1_0000,
+            w4 == 0 || w4 == 0x10_0000,
+    ;
+    let (w, s) = (c.intercept_misc1, flag(cr0.mask != 0, CR0_SELECTIVE));
+    assert(s != 0 ==> (w as u64) & (1u64 << 5u64) != 0) by (bit_vector)
+        requires
+            w & s == s,
+            s == 0 || s == 0x20,
+    ;
+    let (m, h) = (cr0.mask, cr0.shadow);
+    assert forall|value: u64| #[trigger] cr0.write_exits(value) implies write_caught(
+        c,
+        0,
+        false,
+        false,
+        (value ^ v0) & !MP_TS != 0,
+    ) by {
+        assert(m != 0 && (m & 0xa != 0 || (h ^ v0) & m != 0 || (value ^ v0) & !0xau64 != 0))
+            by (bit_vector)
+            requires
+                (value ^ h) & m != 0,
+        ;
+    }
+    assert forall|source: u16, other: bool|
+        #![trigger cr0.lmsw_exits(source), write_caught(c, 0, false, true, other)]
+        cr0.lmsw_exits(source) implies write_caught(c, 0, false, true, other) by {
+        let v = source as u64;
+        assert(m != 0) by (bit_vector)
+            requires
+                m & 1 != 0 || (v ^ h) & m & 0xe != 0,
+        ;
+    }
+    assert(m & 8 != 0 ==> m & 0xa != 0) by (bit_vector);
+    let (m4, h4) = (cr4.mask, cr4.shadow);
+    assert forall|value: u64, other: bool|
+        #![trigger cr4.write_exits(value), write_caught(c, 4, false, false, other)]
+        cr4.write_exits(value) implies write_caught(c, 4, false, false, other) by {
+        assert(m4 != 0) by (bit_vector)
+            requires
+                (value ^ h4) & m4 != 0,
+        ;
+    }
+    assert((h ^ v0) & m == 0 ==> (v0 & !m) | (h & m) == v0) by (bit_vector);
+    assert((h4 ^ v4) & m4 == 0 ==> (v4 & !m4) | (h4 & m4) == v4) by (bit_vector);
+}
+
 /// The intercepts that an entry of block `b` adds for hv's ownership of CR0's and CR4's bits and for
 /// the windows are those of CR0's and CR4's accesses, of the selective CR0 write, of VINTR, and of
 /// IRET, none of them hv-virt's.
@@ -198,10 +275,11 @@ proof fn lemma_added(b: Block)
     ;
 }
 
-/// The guest of block `b` exits by exactly hv-virt's intercepts that the block has, and by what
-/// every VMCB intercepts, by hv-hwspec's model, under the VMCB with which VMRUN enters the block,
-/// for a step or not (`armed`): during a step, it exits by physical interrupts and by every
-/// exception too.
+/// By hv-hwspec's model, under the VMCB with which VMRUN enters block `b`, for a step or not
+/// (`armed`), the guest exits by exactly hv-virt's intercepts that the block has (during a step, by
+/// physical interrupts and by every exception too), by what every VMCB intercepts, and at every
+/// access to CR0 and CR4 that hv's ownership of their bits needs, while the registers hold these
+/// bits as they did at the entry, whatever the guest does to the others (`v0`, `v4`).
 pub proof fn lemma_vmrun(caps: SvmCaps, b: Block, invlpgb: bool, armed: bool, asid: u32, tlb: u8)
     ensures
         ({
@@ -216,6 +294,12 @@ pub proof fn lemma_vmrun(caps: SvmCaps, b: Block, invlpgb: bool, armed: bool, as
                 },
             )
             &&& always_exits(c, invlpgb)
+            &&& forall|v0: u64, v4: u64|
+                {
+                    let g = b.guest();
+                    &&& v0 & g.cr0_owned.mask == g.reg(Reg::Cr0) & g.cr0_owned.mask
+                    &&& v4 & g.cr4_owned.mask == g.reg(Reg::Cr4) & g.cr4_owned.mask
+                } ==> #[trigger] owned_exits(c, b.guest().cr0_owned, b.guest().cr4_owned, v0, v4)
             &&& intercepts_modeled(c, invlpgb)
         }),
 {
@@ -228,6 +312,23 @@ pub proof fn lemma_vmrun(caps: SvmCaps, b: Block, invlpgb: bool, armed: bool, as
     let (m1, m2, o1, w0, s) = (v.misc1, v.misc2, o.1, w.0, flag(armed, INTR));
     assert((m1 | o1 | w0) | s == m1 | (o1 | w0) | s && m2 | 1 | 0 == m2 | 1) by (bit_vector);
     lemma_exits(c, g.intercepts, invlpgb, armed, o.0, o.1 | w.0);
+    let (cr, o0) = (v.cr, o.0);
+    assert((cr | o0) & o0 == o0 && ((m1 | o1 | w0) | s) & o1 == o1) by (bit_vector);
+    let (cr0, cr4, r0, r4) = (g.cr0_owned, g.cr4_owned, g.reg(Reg::Cr0), g.reg(Reg::Cr4));
+    assert forall|v0: u64, v4: u64|
+        v0 & cr0.mask == r0 & cr0.mask && v4 & cr4.mask == r4
+            & cr4.mask implies #[trigger] owned_exits(c, cr0, cr4, v0, v4) by {
+        let (m0, h0, m4, h4) = (cr0.mask, cr0.shadow, cr4.mask, cr4.shadow);
+        assert((h0 ^ v0) & m0 == (h0 ^ r0) & m0) by (bit_vector)
+            requires
+                v0 & m0 == r0 & m0,
+        ;
+        assert((h4 ^ v4) & m4 == (h4 ^ r4) & m4) by (bit_vector)
+            requires
+                v4 & m4 == r4 & m4,
+        ;
+        lemma_owned(c, cr0, cr4, v0, v4);
+    }
 }
 
 } // verus!
