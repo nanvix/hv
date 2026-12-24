@@ -408,8 +408,9 @@ absent translation (CAP.CM clear, which hv requires). An AMD IOMMU may cache the
 (§2.1.3). A faulting walk only denies access, so the revealed frame is safe, but a device's DMA to it may keep
 faulting until the next invalidation. So the port says, per vendor, whether reveals drain (`REVEAL_DRAINS`):
 AMD-Vi's do, and VT-d's don't. Where they do, a call that reveals frames, a withdrawal or a deposit that undoes its
-hide, leaves a drain for the end of its reps, as a deposit's hides do, and a drain that fails stops hv. No proof
-depends on it, since it's about liveness, not isolation.
+hide, leaves a drain for the end of its reps, as a deposit's hides do, and a drain that fails stops hv. No theorem
+depends on it, since it's about liveness, not isolation, but the contracts of `Root::reveal_to_devices` and of `end_reps`
+ensure it (#3035).
 
 iommu-port built the port in five steps, with paging-ept and hypercall-core reviewing, and virt-arch on the design:
 the design (#2012), AMD-Vi's ghost registers (#2013), VT-d's side of the port in `hv-iommu` (#2014), the port generic

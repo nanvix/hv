@@ -33,34 +33,19 @@ use hv_spec::abi::xsave::{XSAVE_REST, rest};
 use hv_spec::prim::Regs;
 use hv_spec::state::Event;
 use hv_virt::block::ControlBlock;
-use hv_virt::caps::Caps;
-use hv_virt::guest::{CHILD_CR0, Fixed, Owned, Reg, Segment};
+use hv_virt::guest::{CHILD_CR0, Fixed, Reg, Segment};
 
 use super::spec::*;
 use super::*;
-use crate::exits::{OWNED_CR0, OWNED_CR4};
+use crate::exits::OWNED_CR4;
 use crate::record::Record;
-use crate::record::spec::settled;
+use crate::record::spec::determined;
 use crate::vps::regs::Loc;
 use crate::vps::regs::spec::{
     area, at, held, loc, names, segment_at, segment_bits, segment_index, table_bits, xmm_bits,
 };
 
 verus! {
-
-/// hv's ownership of the CR0 and CR4 bits of a child's VP, as `vps::regs`'s writes, CreateVp's
-/// block, and `exits::mov_to_cr0` set it, and as a run keeps it (`hv_virt::guest::spec::ran`):
-/// CR0's CD, NW, NE, and PG (`exits::OWNED_CR0`), which the child runs with clear, clear, set
-/// where the backend keeps it set (`ControlBlock::fixed`; VMX does) and else as it reads it, and as
-/// it reads it (its shadow's PG), and CR4's `exits::OWNED_CR4`, which it reads as 0 and runs with
-/// only the backend's fixed bits set (VMX: VMXE).
-pub open spec fn hv_owned<B: ControlBlock>(rec: Record<B>) -> bool {
-    let g = rec.block.guest();
-    &&& g.cr0_owned.mask == OWNED_CR0
-    &&& g.reg(Reg::Cr0) == (g.cr0_owned.visible(g.reg(Reg::Cr0)) & !CHILD_CR0) | B::spec_fixed().cr0
-    &&& g.cr4_owned == (Owned { mask: OWNED_CR4, shadow: 0 })
-    &&& g.reg(Reg::Cr4) & OWNED_CR4 == B::spec_fixed().cr4
-}
 
 /// Register `r` is one that hv-spec's model of a VP holds: every register that a child reaches
 /// but IA32_SPEC_CTRL and IA32_DEBUGCTL, which the ABI doesn't name.
@@ -271,57 +256,30 @@ pub proof fn lemma_held<B: ControlBlock>(rec: Record<B>, events: Set<Event>, id:
     assert(rec.view(events).regs == held(rec, rec.limits.features));
 }
 
-/// hv owns the CR0 and CR4 bits of a child's VP as `hv_owned` says: the record's invariant
-/// (`Record::wf`) says which bits, and a settled block what they hold (`record::spec::settled`,
-/// `determined`). Every parked record has both (`Record::parkable`, as a checkable block is
-/// settled), and a run keeps both at each of its entries, where it may have planned an injection.
-pub proof fn lemma_hv_owned<B: ControlBlock>(rec: Record<B>, caps: Caps)
-    requires
-        rec.wf(),
-        settled(rec.block, caps),
-    ensures
-        hv_owned(rec),
-{
-    B::lemma_fixed();
-    let (cr4, f4) = (rec.block.guest().reg(Reg::Cr4), B::spec_fixed().cr4);
-    assert(OWNED_CR4 == 0x1_0388_6000) by (compute_only);
-    assert(cr4 & 0x1_0388_6000u64 == f4) by (bit_vector)
-        requires
-            cr4 == (((cr4 & !0x1_0388_6000u64) | (0u64 & 0x1_0388_6000u64)) & !0x1_0388_6000u64)
-                | f4,
-            f4 & !0x2000u64 == 0,
-    ;
-}
-
-/// What CR0 and CR4 read as, under hv's ownership, gives the values that the child runs with.
+/// What CR0 and CR4 read as, under hv's ownership (`determined`), gives the values that the child
+/// runs with.
 proof fn lemma_owned_crs<B: ControlBlock>(rec: Record<B>)
     requires
-        hv_owned(rec),
+        determined(rec.block.guest(), B::spec_fixed()),
     ensures
         cr0_run(at(rec, Loc::Cr0), B::spec_fixed()) == (rec.block.guest().reg(Reg::Cr0)
             & !CHILD_CR0) as int,
         cr4_run(at(rec, Loc::Cr4), B::spec_fixed()) == rec.block.guest().reg(Reg::Cr4) as int,
 {
     let g = rec.block.guest();
-    let (cr0, cr4, f) = (g.reg(Reg::Cr0), g.reg(Reg::Cr4), B::spec_fixed());
-    let (vis, f0, f4) = (g.cr0_owned.visible(cr0), f.cr0, f.cr4);
+    let (cr0, f0) = (g.reg(Reg::Cr0), B::spec_fixed().cr0);
+    let vis = g.cr0_owned.visible(cr0);
     B::lemma_fixed();
-    assert(CHILD_CR0 == 0x6000_0000 && OWNED_CR4 == 0x1_0388_6000) by (compute_only);
+    assert(CHILD_CR0 == 0x6000_0000) by (compute_only);
     assert((vis & !0x6000_0000u64) | f0 == cr0 & !0x6000_0000u64) by (bit_vector)
         requires
             cr0 == (vis & !0x6000_0000u64) | f0,
             f0 & !0x20u64 == 0,
     ;
-    assert((((cr4 & !0x1_0388_6000u64) | (0u64 & 0x1_0388_6000u64)) & !0x1_0388_6000u64) | f4
-        == cr4) by (bit_vector)
-        requires
-            cr4 & 0x1_0388_6000u64 == f4,
-            f4 & !0x2000u64 == 0,
-    ;
 }
 
 /// A segment register's TLFS name is where the record holds it.
-pub proof fn lemma_segment_name(s: Segment)
+proof fn lemma_segment_name(s: Segment)
     ensures
         loc(segment_name(s)) == Loc::Segment(s),
 {
@@ -343,17 +301,15 @@ pub proof fn lemma_segment_name(s: Segment)
 /// ownership fixes the bits that it doesn't read. The model doesn't hold IA32_SPEC_CTRL, so whether
 /// hv switches it doesn't matter here: `reachable` takes the case where it does, which reaches the
 /// most.
-pub proof fn lemma_loaded<B: ControlBlock>(rec: Record<B>, caps: Caps, events: Set<Event>, r: HwReg)
+pub proof fn lemma_loaded<B: ControlBlock>(rec: Record<B>, events: Set<Event>, r: HwReg)
     requires
-        rec.wf(),
-        settled(rec.block, caps),
+        determined(rec.block.guest(), B::spec_fixed()),
         reachable(r, true),
         modeled(r),
     ensures
         loaded(rec, r) == hw(rec.view(events).regs, r, B::spec_fixed()),
 {
     let regs = rec.view(events).regs;
-    lemma_hv_owned(rec, caps);
     match r {
         HwReg::Gpr(n) => lemma_held(rec, events, (name::RAX.0 + n) as nat),
         HwReg::Rip => lemma_held(rec, events, name::RIP.0 as nat),

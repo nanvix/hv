@@ -291,7 +291,7 @@ pub proof fn lemma_encls_exits(prior: Map<u32, u64>, v: Vmcs, xss_exiting: u64, 
 /// An entry is prepared (`Prepared::ok`) once the current VMCS holds its shadow (`write_fields`), if
 /// the shadow's controls use only the fields that hv writes, the shadow passes the VM-entry checks,
 /// and the CPU checked the root that its EPT pointer names.
-pub proof fn lemma_prepared(p: Prepared)
+pub proof fn lemma_prepared(p: Prepared<'_>)
     requires
         holds(p.writes.fields(), p.vmcs),
         fields_written(p.vmcs.checked.controls),
@@ -307,7 +307,7 @@ pub proof fn lemma_prepared(p: Prepared)
 /// its shadow holds in every field: those that the checks read, but for a TSC multiplier that the
 /// controls don't use, and those that hv writes and they don't read (`unchecked_held`). So the
 /// processor runs the guest on the tables that the CPU checked (T4).
-pub proof fn lemma_prepared_passes(p: Prepared, launched: bool)
+pub proof fn lemma_prepared_passes(p: Prepared<'_>, launched: bool)
     requires
         p.ok(launched),
     ensures

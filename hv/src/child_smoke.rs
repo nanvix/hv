@@ -44,7 +44,7 @@ use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Caps, Intercepts};
 use hv_virt::event::Injection;
 use hv_virt::exit::{Exit, ExitInfo, HANDLED_LIMIT};
-use hv_virt::flush::{Flush, Refreshed};
+use hv_virt::flush::{CheckSlot, Flush, Refreshed};
 use hv_virt::guest::{Owned, Reg, Segment};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
@@ -64,7 +64,7 @@ use hv_vp::switch::ChildFilter;
 use hv_vp::tags::child_vp_tag;
 use hv_vp::vps::Blocks;
 use hv_vp::vps::xsave::{RESET_FEATURES, reset_area};
-use vstd::prelude::{Ghost, Tracked, nat};
+use vstd::prelude::{Ghost, Tracked};
 use vstd::raw_ptr::PointsTo;
 
 use crate::backend::{Backend, Vmx};
@@ -404,14 +404,14 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
     fn assert(&mut self, _: Injection) {}
 
     /// No other CPU changes the child's tables, so what the CPU caches of them stays current.
-    fn refresh(
+    fn refresh<'a>(
         &mut self,
         _: u64,
+        _: u64,
         _: Ghost<K::Block>,
-        _: Ghost<nat>,
-        _: Ghost<nat>,
         _: Tracked<&NestedRoot>,
-    ) -> Option<Tracked<Refreshed>> {
+        _: &'a mut CheckSlot,
+    ) -> Option<Tracked<Refreshed<'a>>> {
         Some(Tracked::assume_new())
     }
 
@@ -685,7 +685,7 @@ impl<P: Processor> Processor for Counted<'_, P> {
         self.inner.clear(block);
     }
 
-    fn enter(&mut self, block: &mut P::Block, check: Tracked<Refreshed>) -> ExitInfo {
+    fn enter(&mut self, block: &mut P::Block, check: Tracked<Refreshed<'_>>) -> ExitInfo {
         self.inner.enter(block, check)
     }
 
@@ -721,6 +721,7 @@ fn go_vp<K: SmokeBackend>(
         &mut host,
         directory.msr_rules(),
         Ghost::assume_new(),
+        &mut hv_virt::flush::check_slot(Ghost::assume_new()),
     );
     VP_FLUSHES.fetch_add(counted.vp_flushes, Ordering::Relaxed);
     if let Some(claim) = shut {

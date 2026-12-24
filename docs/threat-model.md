@@ -105,6 +105,10 @@ flowchart LR
 - RAM wins over a device's registers. The root can move a device's BAR over RAM, hv's own included, and hv doesn't stop
   it: at such an address, the CPU still reaches the RAM. "In the case of overlapping ranges with memory, the memory
   decode will be given priority", say the datasheets of the lines that hv accepts (volume 2, §2.3).
+- The MADT that hv reads, the first where the firmware lists two, marks every processor that the firmware leaves able
+  to run code as Enabled, and every one that the platform can turn on later as Online Capable. hv refuses to start
+  unless each Enabled one runs hv, and where any is Online Capable alone
+  ([boot](architecture/boot.md#every-processor-runs-hv)).
 - No malicious DMA happens between the loader's start and the moment hv enables VT-d, unless firmware's pre-boot
   DMA protection covers that window and hv takes it over. If hv can't take firmware's VT-d over, as when firmware's
   invalidation queue won't stop, it refuses to start (owner decision, 2026-12-03).
@@ -187,7 +191,11 @@ flowchart LR
   ([boot](architecture/boot.md#open-points)).
 - **No interrupt remapping yet.** A device can send arbitrary interrupt messages, including NMIs and INITs, to any
   CPU. hv treats an NMI that no mailbox explains as the root's, and it drops a native INIT, because the root's INIT
-  and SIPI reach hv only through the ICR intercept. So this threatens the root's availability, not hv's memory.
+  and SIPI reach hv only through the ICR intercept. So this threatens the root's availability, not hv's memory, as
+  long as every processor runs hv, which hv checks: an INIT and then a start-up message from a device would start the
+  root's code on one that doesn't ([boot](architecture/boot.md#every-processor-runs-hv)). On AMD's processors, it's
+  VM_CR.R_INIT that keeps a running processor in hv: it turns the INIT into #SX, which stops hv. AMD's manual leaves
+  open what a start-up message does to a running processor.
 - **Merged root NMIs:** a root NMI that coincides with a kick is lost.
 - **iTLB multihit in the root:** on CPUs affected by it, the root's identity EPT keeps its large pages, so the root
   could lock up a CPU the way a child no longer can. That's denial of service by the root, which is out of scope.

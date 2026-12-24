@@ -40,7 +40,7 @@ const CHECKS: [(&str, bool, &str); 27] = [
     ("locks-smrr-tseg", true, REPLAY),
     ("acpi-tables", true, LATER),
     ("survey-smt", false, LATER),
-    ("survey-cpus", false, LATER),
+    ("survey-cpus", true, LATER),
     ("survey-tsc", true, LATER),
     ("acpi-sleep", true, LATER),
     ("dmar-present", true, REPLAY),
