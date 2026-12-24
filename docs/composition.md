@@ -921,8 +921,9 @@ its VMCB and gives hv-svm's fetch the child's memory.
   - `hv_vp::dispatch::dispatch`, which requires that the binding is this CPU's and that the capabilities are the
     CPU's. It ensures that no block is current once it succeeds, and that a failure leaves the current block as it
     was. It refuses a VP that it holds exactly as `dispatch::spec::refusal` says, by the records that it saw
-    (`dispatch::Seen`, #3055). For a stage A VP, that makes it hv-spec's DispatchVp, given that the glue reads the run
-    page as hv-spec's decode does (`dispatch::model::lemma_dispatch_a`, #3088).
+    (`dispatch::Seen`, #3055). That makes it hv-spec's DispatchVp, given that the glue reads the run page as hv-spec's
+    decode does, and for a stage B VP, that the model's APIC side is the one that it saw
+    (`dispatch::model::lemma_dispatch_a` and `lemma_dispatch_b`, #3088, #3106).
   - Inside it: the slot protocol (hold, run, park), `hv_vp::child::run` (the entry checks before every entry, T8),
     the exit loaders, the VP policy and register calls, the shootdown, and the mitigation choice.
   - The glue's `child::Host` keeps what the dispatcher's contract names across `handle` and `leave`. The
@@ -964,8 +965,8 @@ Nothing checks:
   NMI handler that its `nmi` hook runs, which #774's glue makes, with the child loop's `Stop::MachineCheck` sending
   #MC to the fatal path (#1035) and the exits counted: review only;
 - that a child's run is the sequence of its steps (#3034), that DispatchVp returns to the root as the model's step does
-  (#3031), and of a dispatch, that a stage B VP's is the model's DispatchVp, that the records that it saw are the VP's
-  own, and that the run checks for 32-bit PAE paging before each entry (#3032): code and review, as
+  (#3031), and of a dispatch, that the records that it saw are the VP's own, that its VP sleeps where the model's does,
+  and that the run checks for 32-bit PAE paging before each entry (#3032): code and review, as
   [theorem coverage](theorem-coverage.md#t7-hypercall-correctness) says;
 - the premises of the T7 refinement of the run's steps, which is on main and builds on #912's mapping too (#2231): that
   what hv reads of the host for the exits that take steps of their own is the model's, which hv's DispatchVp glue
