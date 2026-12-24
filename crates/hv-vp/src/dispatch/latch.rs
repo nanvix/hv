@@ -28,6 +28,8 @@ use hv_virt::guest::Reg;
 use hv_virt::processor::Processor;
 
 use super::invalid;
+#[cfg(verus_keep_ghost)]
+use super::spec::checks_fail;
 use crate::apic::halt::{Halt, Waiting, decide};
 use crate::apic::history::LocalHistory;
 #[cfg(verus_keep_ghost)]
@@ -80,19 +82,21 @@ verus! {
 /// window, and `now` the time, at which the timer expires first if it's due. INIT applies first,
 /// then a SIPI that starts the VP: one that INIT left waiting for it, or that waited already
 /// (`apic::latch::spec::started`). The record that they give must pass DispatchVp's checks of its
-/// state, with MSR rules `rules` (`super::invalid`); it returns `None` if it fails them, with every
-/// place of the record holding its value from before the latches, and no write of the VP's history
-/// after the timer's expiry, whose write it states as for a dispatch that succeeds
-/// (`spec::expiry`). Otherwise it returns `Some` of hv's decision for the VP from the side and the
-/// record that the latches left, `None` for a VP that they leave active, as `spec::latch_holds`
-/// says, or of `Halt::Interrupt`, hv's own return, for a slot that holds no APIC side, which a
-/// dispatch never finds, and whether an INIT applied. A processor's INIT flushes its TLBs, so an
-/// INIT that applies leaves the record with no CPU whose translations are current for the VP
-/// (`Record::last_cpu`, as a call that sets the VP's registers does), and the dispatch's flush
-/// decision flushes the VP's tag before its next entry (`super::Binding::stale`). It also returns
-/// the entries of the VP's history that the hold found, that it wrote at the timer's expiry, or
-/// found if the timer didn't expire, and that it wrote last, all of `instance`'s. The expiry pends
-/// its events from the VP whose lock it is (`apic::LocalPred::vp`).
+/// state, with MSR rules `rules` (`super::invalid`), as the record that the hold gets does, so a
+/// record that it hands on for a run passes them (`super::spec::checks_fail`); it returns `None`
+/// if it fails them, with every place of the record holding its value from before the latches,
+/// and no write of the VP's history after the timer's expiry, whose write it states as for a
+/// dispatch that succeeds (`spec::expiry`). Otherwise it returns `Some` of hv's decision for the
+/// VP from the side and the record that the latches left, `None` for a VP that they leave active,
+/// as `spec::latch_holds` says, or of `Halt::Interrupt`, hv's own return, for a slot that holds no
+/// APIC side, which a dispatch never finds, and whether an INIT applied. A processor's INIT
+/// flushes its TLBs, so an INIT that applies leaves the record with no CPU whose translations are
+/// current for the VP (`Record::last_cpu`, as a call that sets the VP's registers does), and the
+/// dispatch's flush decision flushes the VP's tag before its next entry
+/// (`super::Binding::stale`). It also returns the entries of the VP's history that the hold found,
+/// that it wrote at the timer's expiry, or found if the timer didn't expire, and that it wrote
+/// last, all of `instance`'s. The expiry pends its events from the VP whose lock it is
+/// (`apic::LocalPred::vp`).
 // Only ghost code reads the history's instance, and plain builds erase ghost code; the hold needs
 // each of its ten inputs.
 #[allow(unused_variables, clippy::too_many_arguments)]
@@ -115,9 +119,11 @@ pub fn latch_hold<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>
         !seal.value(),
         old(rec).areas::<M>(),
         xstate_ok(*old(rec)),
+        !checks_fail(cpu, *old(rec), rules),
         pic matches Some(v) ==> 16 <= v,
     ensures
         final(rec).areas::<M>(),
+        r.0 is Some ==> !checks_fail(cpu, *final(rec), rules),
         kept(*old(rec), Record { last_cpu: old(rec).last_cpu, ..*final(rec) }),
         final(rec).last_cpu == if r.1 {
             None
@@ -315,7 +321,8 @@ pub fn latch_hold<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>
 /// if any (`signal::child`), and checks the record that they give, if they changed it, as
 /// DispatchVp checks its state, with MSR rules `rules` (`super::invalid`). It returns whether the
 /// record fails the checks, in which case it puts back what INIT and the SIPI replaced
-/// (`signal::child::restore`), and the record between INIT and the SIPI.
+/// (`signal::child::restore`), and the record between INIT and the SIPI. The record comes to it
+/// passing them, so one that it keeps passes them too (`super::spec::checks_fail`).
 fn latch_record<P: Processor, M: Records<Record<P::Block>>>(
     cpu: &P,
     rec: &mut Record<P::Block>,
@@ -326,9 +333,11 @@ fn latch_record<P: Processor, M: Records<Record<P::Block>>>(
     requires
         old(rec).areas::<M>(),
         xstate_ok(*old(rec)),
+        !checks_fail(cpu, *old(rec), rules),
     ensures
         final(rec).areas::<M>(),
         kept(*old(rec), *final(rec)),
+        !r.0 ==> !checks_fail(cpu, *final(rec), rules),
         xstate_ok(*final(rec)),
         r.0 ==> {
             &&& forall|m: Loc|

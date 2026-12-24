@@ -74,6 +74,11 @@ mod tests;
 #[cfg(verus_keep_ghost)]
 pub mod cpus;
 pub mod latch;
+#[cfg(verus_keep_ghost)]
+pub mod spec;
+
+#[cfg(verus_keep_ghost)]
+use spec::checks_fail;
 
 verus! {
 
@@ -177,8 +182,11 @@ pub fn pae_paging<B: ControlBlock>(block: &B) -> (r: bool)
 /// delivery is one that VM entry can't make (`child::delivery_ok`), or its switched MSRs hold
 /// values that the CPUs, with rules `rules`, wouldn't load (`exits::msrs_loadable`). The dispatch
 /// checks the record that the VMM's inputs give, and a stage B VP's that its latches then give
-/// (`latch::latch_hold`).
-fn invalid<P: Processor>(cpu: &P, rec: &Record<P::Block>, rules: MsrRules) -> bool {
+/// (`latch::latch_hold`). It refuses exactly where one of the checks fails (`spec::checks_fail`).
+fn invalid<P: Processor>(cpu: &P, rec: &Record<P::Block>, rules: MsrRules) -> (r: bool)
+    ensures
+        r == checks_fail(cpu, *rec, rules),
+{
     pae_paging(&rec.block) || !cpu.check(&rec.block) || !delivery_ok(
         rec.block.reg(Reg::Cr0),
         rec.redo,
@@ -754,13 +762,15 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
         }
         let ghost pre = *rec;
         // The record's XSAVE state is one that the CPUs load: every parked record's is, and the
-        // VMM's fields keep it so (`inputs::take`). So the host's switch loads it unchecked. It
+        // VMM's fields keep it so (`inputs::take`). So the host's switch loads it unchecked. Its
+        // switched MSRs passed the checks (`invalid`), as a stage B VP's latched record's did
+        // (`latch::latch_hold`), and taking the event keeps them, so WRMSR takes them. It
         // keeps the record but for what the block holds beyond its view, so a checkable record
         // stays checkable. A stage B VP that sleeps never enters, so hv switches none of its
         // state, which saves a spurious wake the XSAVE switch and the mitigations' IBPB.
         let switched = asleep.is_none();
         if switched {
-            host.enter(rec);
+            host.enter(rec, Ghost(rules));
         }
         proof {
             lemma_same_guest(pre.block, rec.block, caps);
