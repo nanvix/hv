@@ -30,10 +30,14 @@ pub open spec fn holds(pm: PhysMem, pa: PhysAddr, words: Seq<u64>) -> bool {
 }
 
 impl Filter {
-    /// Physical memory `pm`, as the processor reads it, holds the filter's maps at their addresses,
-    /// as `Filter::new`'s and `Filter::split`'s callers vouch: each address is its map's own, the
-    /// map's frames are physically contiguous, and nothing changes the maps any more. The filter
-    /// keeps its invariant (`inv`), as every filter does.
+    /// Physical memory `pm`, as the processor reads it, holds the filter's maps at their addresses:
+    /// - `Filter::new`'s and `Filter::split`'s callers vouch that each address is its map's own, and
+    ///   that the map's frames are physically contiguous;
+    /// - `Filter::new` puts the MSRPM 3000h after the IOPM, by the layout of `Maps`, which a unit
+    ///   test checks (`maps_apart_filter_like_maps_together`);
+    /// - the filter's references to the maps are `'static`, so nothing changes them any more.
+    ///
+    /// The filter keeps its invariant (`inv`), as every filter does.
     pub open(crate) spec fn in_memory(&self, pm: PhysMem) -> bool {
         self.inv() && holds(pm, self.io_pa(), self.io@) && holds(pm, self.msr_pa(), self.msr@)
     }
