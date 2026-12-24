@@ -4,6 +4,7 @@
 //! What SVM permission maps intercept (§15.10.1, §15.11), and what the backend builds from a
 //! policy.
 
+use hv_hwspec::addr::{PhysAddr, PhysMem};
 use hv_hwspec::bits::bit;
 use hv_virt::filter::spec as virt;
 use vstd::prelude::*;
@@ -18,6 +19,23 @@ impl View for Filter {
     /// What the filter makes exit to hv's interface (`view_of`).
     open(crate) spec fn view(&self) -> virt::Filter {
         view_of(self.io@, self.msr@, self.kept)
+    }
+}
+
+/// Physical memory `pm`, as the processor reads it, holds map `words` from `pa` on: word `i` is the
+/// 8 bytes at `pa + 8 * i`.
+pub open spec fn holds(pm: PhysMem, pa: PhysAddr, words: Seq<u64>) -> bool {
+    &&& pa + 8 * words.len() <= u64::MAX
+    &&& forall|i: int| 0 <= i < words.len() ==> pm((pa + 8 * i) as u64) == #[trigger] words[i]
+}
+
+impl Filter {
+    /// Physical memory `pm`, as the processor reads it, holds the filter's maps at their addresses,
+    /// as `Filter::new`'s and `Filter::split`'s callers vouch: each address is its map's own, the
+    /// map's frames are physically contiguous, and nothing changes the maps any more. The filter
+    /// keeps its invariant (`inv`), as every filter does.
+    pub open(crate) spec fn in_memory(&self, pm: PhysMem) -> bool {
+        self.inv() && holds(pm, self.io_pa(), self.io@) && holds(pm, self.msr_pa(), self.msr@)
     }
 }
 
