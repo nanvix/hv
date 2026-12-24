@@ -19,7 +19,7 @@ use super::{Armed, BS, BTF, Finished, NT, TF};
 use crate::block::Block;
 use crate::block::complete::mode;
 use crate::decode::spec::sysret;
-use crate::intercepts::{DB, INTR, NMI_VECTOR};
+use crate::intercepts::{DB, INTR, RESERVED_VECTORS};
 
 verus! {
 
@@ -58,11 +58,12 @@ pub open spec fn stepping(g: Guest) -> Guest {
     g.with_reg(Reg::Rflags, g.reg(Reg::Rflags) | TF).with_reg(Reg::Dr6, g.reg(Reg::Dr6) & !BS)
 }
 
-/// What a step adds to the intercept vectors at 008h and 00Ch if `armed`: every exception but the
-/// NMI's vector, and physical interrupts. VMRUN's own intercept, at 010h, isn't among them.
+/// What a step adds to the intercept vectors at 008h and 00Ch if `armed`: every exception but
+/// vectors 2 and 9 (`RESERVED_VECTORS`), and physical interrupts. VMRUN's own intercept, at 010h,
+/// isn't among them.
 pub open spec fn vectors(armed: bool) -> (u32, u32) {
     if armed {
-        (!NMI_VECTOR, INTR)
+        (!RESERVED_VECTORS, INTR)
     } else {
         (0, 0)
     }

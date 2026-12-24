@@ -11,10 +11,11 @@ use hv_virt::caps::{Caps, Intercepts};
 use hv_virt::event::{Injection, Interruptibility, Plan};
 use hv_virt::exit::{CrOp, Exit, ExitInfo};
 use hv_virt::filter::FilterPolicy;
-use hv_virt::flush::Flush;
+use hv_virt::flush::{Flush, Refreshed};
 use hv_virt::guest::{Activity, CHILD_CR0, CHILD_CR4, Fixed, Owned, Reg, Segment};
 use hv_virt::processor::Processor;
 use hv_virt::reflect::DEBUG_CONDITIONS;
+use vstd::prelude::Tracked;
 
 /// RFLAGS.IF.
 pub const IF: u64 = 1 << 9;
@@ -387,7 +388,7 @@ impl Processor for Cpu {
         }
     }
 
-    fn enter(&mut self, block: &mut Block) -> ExitInfo {
+    fn enter(&mut self, block: &mut Block, _: Tracked<Refreshed>) -> ExitInfo {
         assert_eq!(
             self.current,
             Some(block.id),
