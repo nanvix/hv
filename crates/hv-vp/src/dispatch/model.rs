@@ -2,9 +2,10 @@
 // Licensed under the MIT License.
 
 //! hv-spec's DispatchVp is the call that `super::dispatch` makes (T7): the dispatch runs a VP
-//! exactly where hv-spec's `valid` allows the call, and the run starts from the VP as hv-spec's
-//! DispatchVp enters it, once it took the VMM's inputs (`hypercall::vp::take_inputs`) and applied
-//! the VP's latches (`apply_latches`).
+//! exactly where hv-spec's `valid` allows the call, and the record with the VP's latches applied,
+//! from which the run starts once it takes the VP's pending event (`spec::started`), has the VP
+//! that hv-spec's DispatchVp enters, once it took the VMM's inputs (`hypercall::vp::take_inputs`)
+//! and applied the VP's latches (`apply_latches`).
 
 use vstd::prelude::*;
 
@@ -59,15 +60,15 @@ proof fn lemma_redo_some(redo: Option<Injection>)
 
 /// hv-spec's DispatchVp of stage A VP `v` of state `s` is the call that a dispatch on `cpu`, with
 /// MSR rules `rules`, makes of the VP that it saw as `seen` (T7): it runs the VP exactly where
-/// hv-spec's `valid` allows the call, and the record that it latched, which its run starts from
-/// (`super::spec::started`), has the model of the VP that hv-spec's DispatchVp enters, once it
+/// hv-spec's `valid` allows the call, and the record with the VP's latches applied, from which its
+/// run starts once it takes the VP's pending event (`super::spec::started`), has the model of the VP that hv-spec's DispatchVp enters, once it
 /// took the VMM's inputs (`take_inputs`), with the interrupt window that they ask for: a stage A VP
 /// latches nothing, and never sleeps (`sleeps`).
 ///
 /// It takes what the dispatch says of the record that it made (`super::spec::made`); that the
 /// record that it found is checkable, with an XSAVE area that holds its components; that the
 /// record with the inputs taken has a delivery to redo that reads back from its pending
-/// interruption (`switch::alike::redo_wf`); that the model has that record's VP, which is idle, of
+/// interruption (`switch::alike::redo_wf`); that the model has the found record's VP, which is idle, of
 /// a finalized child that isn't in stage B, and the platform's enterable set for the CPU and the
 /// rules (`record::spec::enterable`); and that the glue read the inputs as hv-spec's decode does
 /// (`super::spec::read_as`), the call's `dirty`, `event`, `window`, and `inputs_wf`. The checks of
