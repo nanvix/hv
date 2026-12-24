@@ -38,9 +38,9 @@ use crate::directory::ipi::spec::bits;
 use crate::record::Record;
 #[cfg(verus_keep_ghost)]
 use crate::record::spec::ready;
+use crate::root::hvctl::store_value;
 #[cfg(verus_keep_ghost)]
 use crate::switch::exited::reports;
-use crate::root::hvctl::store_value;
 #[cfg(verus_keep_ghost)]
 use crate::vps::policy::spec::limits_ok;
 #[cfg(verus_keep_ghost)]
