@@ -1,8 +1,11 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_hwspec::regs::Reg as HwReg;
 use hv_hwspec::svm::caps::SvmCaps;
+use hv_hwspec::svm::regs::{vmload_loads, vmrun_loads};
 use hv_virt::block::ControlBlock;
+use hv_virt::block::spec::{IA32_SPEC_CTRL, backend_switched, backend_untouched, syscall_msr};
 use hv_virt::caps::Caps;
 use hv_virt::guest::proofs::lemma_regs;
 use hv_virt::guest::{Reg, Segment as Name};
@@ -205,6 +208,22 @@ pub(super) proof fn lemma_placed(a: Block, b: Block)
 {
     assert(forall|r: Reg| #[trigger] a.reg_view(r) == b.reg_view(r));
     assert(a.guest().regs =~= b.guest().regs);
+}
+
+/// hv-svm switches every register that hv leaves to a backend, and the SYSCALL MSRs and
+/// IA32_KERNEL_GS_BASE too, and leaves alone the ones that hv switches around a child's runs
+/// (`ControlBlock::lemma_switches`). Its own code switches only registers that SVM's transitions
+/// leave alone, so neither undoes what the other does, but for IA32_SPEC_CTRL: where VMRUN loads the
+/// guest's, the trampoline loads hv's own (`Block::prepare_switch`).
+pub proof fn lemma_switches(r: HwReg, spec_ctrl: bool)
+    ensures
+        backend_switched(r, spec_ctrl) || syscall_msr(r) ==> vmrun_switches(r) || vmload_loads(r)
+            || code_switches(r, spec_ctrl),
+        backend_untouched(r) ==> transitions_spare(r) && !code_switches(r, true),
+        code_switches(r, spec_ctrl) && r != HwReg::Msr(IA32_SPEC_CTRL) ==> transitions_spare(r),
+        transitions_spare(r) ==> !vmrun_switches(r) && !vmload_loads(r),
+{
+    assert(transitions_spare(r) ==> !vmrun_loads(false, false, r));
 }
 
 } // verus!

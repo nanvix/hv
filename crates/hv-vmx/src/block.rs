@@ -12,6 +12,8 @@
 //! Each of hv-virt's setters encodes its change in the shadow (`view`) likewise. An activity that
 //! hv never enters, such as wait-for-SIPI, changes only the shadow, never a VMCS.
 
+#[cfg(verus_only)]
+use hv_hwspec::regs::Reg as HwReg;
 use hv_hwspec::vmx::guest::{Segment as Descriptor, VmcsGuest};
 use hv_hwspec::vmx::host::VmcsHost;
 use hv_virt::block::ControlBlock;
@@ -785,6 +787,23 @@ impl ControlBlock for Block {
 
     fn fixed() -> (f: Fixed) {
         Fixed { cr0: 0x20, cr4: 0x2000, efer: 0 }
+    }
+
+    /// VMX's transitions do, with any controls that hv enters with, or hv-vmx's own code.
+    open spec fn switches(r: HwReg, spec_ctrl: bool) -> bool {
+        vmcs::spec::transitions_switch(r) || vmcs::spec::code_switches(r, spec_ctrl)
+    }
+
+    open spec fn untouched(r: HwReg) -> bool {
+        vmcs::spec::transitions_spare(r) && !vmcs::spec::code_switches(r, true)
+    }
+
+    open spec fn switches_syscall() -> bool {
+        false
+    }
+
+    proof fn lemma_switches(r: HwReg, spec_ctrl: bool) {
+        vmcs::proofs::lemma_switches(r, spec_ctrl);
     }
 
     /// The bitmaps' three frames, the I/O bitmaps' two from `Filter::io_pa` and the MSR bitmap's at
