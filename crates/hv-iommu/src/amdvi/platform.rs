@@ -299,8 +299,9 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
     }
 
     /// `new` is this AMD-Vi after `next_fault` returned `r`: if IOMMU `iommu` logged an event, it's
-    /// the one at the head of that IOMMU's log, past which hv moved the head (`Log::took`); the
-    /// other IOMMUs' logs, and every IOMMU's if hv took no event, are as they were.
+    /// the one in the entry at the head of that IOMMU's log, which joins the entries that hv took,
+    /// and past which hv moved the head (`Log::took`); the other IOMMUs' logs, and every IOMMU's if
+    /// hv took no event, are as they were.
     pub open spec fn took(&self, new: &Self, r: Option<Fault>) -> bool {
         &&& new.units().len() == self.units().len()
         &&& match r {
