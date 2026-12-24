@@ -4,7 +4,8 @@
 //! What a guest must find at each of its entries in the registers that hv-vmx's code switches (T6,
 //! `due`), the soft ones and the general ones (`covered`), and what one entry did with them: the
 //! guest ran, found that, and is due next what it left (`ran`); or hv put its block back, so that
-//! the same is due to it again (`put_back`); or it didn't run, and the same still is (`waits`).
+//! the same is due to it again, but for the root's soft registers (`put_back`); or it didn't run,
+//! and the same still is (`waits`).
 
 use hv_hwspec::regs::{Reg, entry_loads, exit_overwrites};
 use hv_hwspec::vmx::controls::VmcsControls;
