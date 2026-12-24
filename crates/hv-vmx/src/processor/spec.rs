@@ -264,6 +264,7 @@ pub open(crate) spec fn concluded(prepared: Block, block: Block, info: ExitInfo)
         ..prepared.vmcs.checked.controls
     })
     &&& canonical_guest(prepared.vmcs.checked.guest) ==> canonical_guest(block.vmcs.checked.guest)
+    &&& block.vmcs.unchecked.xss_exiting == prepared.vmcs.unchecked.xss_exiting
     &&& block.nested_root == prepared.nested_root
     &&& block.vp_tag == prepared.vp_tag
     &&& block.filter == prepared.filter

@@ -122,6 +122,16 @@ pub open spec fn canonical_controls(c: VmcsControls) -> bool {
         & 0x8000_0000 == 0
 }
 
+/// The XSS-exiting bitmap of a block, a child's if `child` (`Unchecked::xss_exiting`): a child's
+/// names every state component, and the root's none.
+pub open spec fn xss_exiting(child: bool) -> u64 {
+    if child {
+        u64::MAX
+    } else {
+        0
+    }
+}
+
 /// Block `new`, which a setter made of `old`, is canonical if `old` was (`Block::is_canonical`).
 pub open(crate) spec fn keeps_canonical(old: Block, new: Block) -> bool {
     old.is_canonical() ==> new.is_canonical()
@@ -224,9 +234,13 @@ impl Block {
     }
 
     /// The block's state beyond hv-virt's view follows from the view (`canonical_guest`,
-    /// `canonical_controls`).
+    /// `canonical_controls`), and its XSS-exiting bitmap from whether the VP is a child's
+    /// (`xss_exiting`). `new` makes a block so, and every setter and entry keeps it so. hv-vp needs
+    /// it of every child's block, so no child runs with another bitmap.
     pub open(crate) spec fn is_canonical(&self) -> bool {
-        canonical_guest(self.vmcs.checked.guest) && canonical_controls(self.vmcs.checked.controls)
+        &&& canonical_guest(self.vmcs.checked.guest)
+        &&& canonical_controls(self.vmcs.checked.controls)
+        &&& self.vmcs.unchecked.xss_exiting == xss_exiting(self.child)
     }
 
     /// The bitmaps that the controls name lie below 2^`width` (`ControlBlock::filter_ok`).
