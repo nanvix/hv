@@ -59,6 +59,8 @@ use crate::bits::bit;
 use crate::block::Block;
 #[cfg(verus_only)]
 use crate::block::entry::spec::{accepts, apic_unvirtualized, controls_ok, entered, valid};
+#[cfg(verus_keep_ghost)]
+use crate::block::exit::Broke;
 use crate::block::exit::End;
 #[cfg(verus_only)]
 use crate::block::exit::Routed;
@@ -583,10 +585,11 @@ impl<H> Runner<H> {
                 ..old(block).spec_routed()
             }),
             r.0 matches Ran::Broken(e) ==> {
-                &&& (final(block).spec_routed().end matches End::Broken(c) && (c == VMEXIT_SHUTDOWN
-                    ==> e is TripleFault) && (c != VMEXIT_SHUTDOWN ==> e == Exit::Unsupported {
-                    reason: c as u32,
-                }))
+                &&& (final(block).spec_routed().end matches End::Broken(c, why) && spec::broke(
+                    c,
+                    why,
+                ) && (c == VMEXIT_SHUTDOWN ==> e is TripleFault) && (c != VMEXIT_SHUTDOWN ==> e
+                    == Exit::Unsupported { reason: c as u32 }))
             },
             r.0 is Broken ==> final(block).asid_given_up(),
     {
@@ -621,17 +624,44 @@ impl<H> Runner<H> {
         // (hv-hwspec's `svm::tlb::vmrun_tlb`), so the processor's ASIDs hear only of one that
         // passed them, and still owe a flush that they owed (`Cpu::exited`).
         self.cpu.exited(a, code, Tracked(ran.tracked_unwrap()));
+        // What the run found of a VMRUN that broke (`spec::broke`).
+        let ghost mut why = Broke::Code;
         let broken = if code == VMEXIT_SHUTDOWN {
             Some(Exit::TripleFault)
-        } else if code == VMEXIT_INVALID || !block.conclude_switch(&switch, debugctl)
-            || !block.settle(&snapshot, Ghost(taken)) {
+        } else if code == VMEXIT_INVALID {
             Some(Exit::Unsupported { reason: code as u32 })
         } else {
-            None
+            let ghost exited = *block;
+            if !block.conclude_switch(&switch, debugctl) {
+                proof {
+                    why =
+                    Broke::SpecCtrl {
+                        taken: crate::block::run_msrs::spec::taken(exited, switch),
+                        bits: exited.spec_ctrl_bits(),
+                    };
+                }
+                Some(Exit::Unsupported { reason: code as u32 })
+            } else if !block.settle(&snapshot, Ghost(taken)) {
+                proof {
+                    let (g, h) = (block.guest(), taken.guest());
+                    why =
+                    Broke::Owned {
+                        cr0: g.reg(Reg::Cr0),
+                        cr4: g.reg(Reg::Cr4),
+                        was_cr0: h.reg(Reg::Cr0),
+                        was_cr4: h.reg(Reg::Cr4),
+                        cr0_mask: h.cr0_owned.mask,
+                        cr4_mask: h.cr4_owned.mask,
+                    };
+                }
+                Some(Exit::Unsupported { reason: code as u32 })
+            } else {
+                None
+            }
         };
         match broken {
             Some(exit) => {
-                put_back_at(block, &snapshot, Ghost(taken), Ghost(End::Broken(code)));
+                put_back_at(block, &snapshot, Ghost(taken), Ghost(End::Broken(code, why)));
                 // The run may have cached translations, under the ASID that it used, of state that
                 // the put-back discards, such as a CR3 that the guest loaded: the block's next
                 // entry takes a fresh ASID, which holds none of them.
