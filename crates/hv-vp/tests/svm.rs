@@ -227,7 +227,7 @@ impl Blocks<SvmBlock> for Host {
 struct NoRam;
 
 impl HostRam for NoRam {
-    fn load(&self, _: u64, _: Ghost<Map<Gfn, Mapping>>, _: Ghost<u64>) -> u64 {
+    fn load_ram(&self, _: u64, _: Ghost<Map<Gfn, Mapping>>, _: Ghost<u64>) -> u64 {
         unreachable!()
     }
 }

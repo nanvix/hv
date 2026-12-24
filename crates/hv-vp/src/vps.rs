@@ -31,6 +31,8 @@ use hv_mm::frames::Frames;
 use hv_mm::table::PARTITIONS;
 use hv_partition::guest::SpaceMemory;
 #[cfg(verus_only)]
+use hv_partition::ports::HostRam;
+#[cfg(verus_only)]
 use hv_partition::ports::spec::{
     apic_fold, apic_held, apic_read, apic_written, cpuid_of, held_regs, keeps_page_of,
     keeps_tsc_page_of, marked, msr_set, pool_of, retabled, set_regs, stage_b, tsc_stored,
@@ -1334,6 +1336,10 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         M::backend()
     }
 
+    open spec fn gave(addr: u64, value: u64) -> bool {
+        exists|ram: M::Ram| #[trigger] ram.gave(addr, value)
+    }
+
     open spec fn cpuid_allowed(key: CpuidKey, result: (nat, nat, nat, nat)) -> bool {
         hv_spec::hypercall::vp::cpuid_allowed(key, result)
     }
@@ -1818,27 +1824,49 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         }
     }
 
-    fn vp_count(&self, p: u16) -> u32 {
+    fn vp_count(&self, p: u16) -> (n: u32) {
+        let ghost vps = self.vps_of(p as nat).dom();
+        proof {
+            assert(self.part_wf(p as nat));
+        }
         if p as usize >= self.phases.len() {
+            proof {
+                assert(vps =~= Set::<nat>::empty());
+            }
             return 0;
         }
         let mut n: u32 = 0;
         let mut i: u32 = 0;
+        proof {
+            assert(vps.filter(|j: nat| j < 0) =~= Set::<nat>::empty());
+        }
         while i < MAX_VPS as u32
             invariant
                 i <= MAX_VPS,
                 n <= i,
                 self.inv(),
                 p < self.phases@.len(),
+                vps == self.vps_of(p as nat).dom(),
+                n == vps.filter(|j: nat| j < i).len(),
             decreases MAX_VPS - i,
         {
             proof {
                 proofs::lemma_key_range(p as nat, i as nat, self.phases@.len());
+                assert(self.part_wf(p as nat));
+                let (below, next) = (vps.filter(|j: nat| j < i), vps.filter(|j: nat| j < i + 1));
+                if self.present(p as nat, i as nat) {
+                    assert(next =~= below.insert(i as nat));
+                } else {
+                    assert(next =~= below);
+                }
             }
             if self.entries[key(p, i)].is_some() {
                 n += 1;
             }
             i += 1;
+        }
+        proof {
+            assert(vps.filter(|j: nat| j < MAX_VPS) =~= vps);
         }
         n
     }
@@ -2090,6 +2118,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 proof {
                     let (q, j) = (p as nat, i as nat);
                     lemma_limits_reset();
+                    xsave::spec::lemma_table_ok(Map::empty(), rec);
                     lemma_agrees_new_vp(run_page, apic, j, xsave::RESET_FEATURES, rec);
                     assert(side_wf(rec.side, rec.apic, q)) by {
                         reveal(side_wf);
@@ -3036,6 +3065,13 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 flags,
                 r,
             );
+            assert forall|a: u64, v: u64| mem.ram().gave(a, v) implies #[trigger] Self::gave(
+                a,
+                v,
+            ) by {
+                assert(mem.ram().gave(a, v));
+            }
+            translate::proofs::lemma_read_through(&mem, |a: u64, v: u64| Self::gave(a, v));
         }
         r
     }
@@ -3051,10 +3087,11 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             Self::lemma_unchanged(before, *self);
             Self::lemma_words_written(before, *self, p as nat);
         }
+        let ghost written = *self;
         self.rearm_tsc(p);
         proof {
             Self::lemma_unchanged(before, *self);
-            Self::lemma_words_written(before, *self, p as nat);
+            Self::lemma_writers_kept(written, *self);
         }
     }
 
@@ -3114,10 +3151,11 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             Self::lemma_words_written(before, *self, p as nat);
         }
         if rearm {
+            let ghost written = *self;
             self.rearm_tsc(p);
             proof {
                 Self::lemma_unchanged(before, *self);
-                Self::lemma_words_written(before, *self, p as nat);
+                Self::lemma_writers_kept(written, *self);
             }
         }
         stores

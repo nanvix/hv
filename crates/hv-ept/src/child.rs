@@ -11,6 +11,7 @@ use hv_paging::ept::Ept;
 use hv_paging::format::Entry;
 use hv_paging::mem::{FrameAlloc, Load, TableMem};
 use hv_paging::nested::{MemType, Nested};
+use hv_paging::table::loads::Loads;
 use hv_paging::table::{PageTable, index};
 
 pub use hv_paging::nested::Rights;
@@ -19,6 +20,7 @@ use crate::root::GPA_END;
 #[cfg(verus_only)]
 use hv_paging::table::{
     Leaf,
+    loads::{chained, given, lemma_chained_push, lemma_given_push, references},
     spec::{disciplined, growing, same_page, shrinking, walk},
 };
 
@@ -1182,10 +1184,6 @@ pub enum Fault {
     Unmapped,
 }
 
-/// What a walk that takes no lock loaded, for the proofs: one entry per level, from level 4 down,
-/// each with the table that holds it (`spec::given`).
-pub type Loads = Ghost<Seq<(u64, u64)>>;
-
 /// What the child's tables, of format `F`, whose root table is at `root`, make of an access to
 /// `gpa` that needs every right in `access`: whether the page that the walk of `gpa` ends in allows
 /// the access or denies it, or the walk ends without a page. The child's VP asks, while other
@@ -1200,8 +1198,8 @@ pub fn fault_in<F: Nested, L: Load>(mem: &L, root: u64, gpa: u64, access: Rights
     Loads,
 ))
     ensures
-        spec::given(mem, gpa, r.1@),
-        spec::chained::<F>(root, r.1@),
+        given(mem, gpa, r.1@),
+        chained::<F>(root, r.1@),
         forall|m: Map<u64, Seq<u64>>| #[trigger]
             spec::holds(m, gpa, r.1@) ==> r.0 == spec::fault::<F>(
                 spec::page_at::<F>(m, root, gpa),
@@ -1231,8 +1229,8 @@ pub fn fault_in<F: Nested, L: Load>(mem: &L, root: u64, gpa: u64, access: Rights
 /// VP that tells what a nested page fault hit ([`fault_in`]), and a reader that needs the frame
 /// and its memory type, such as one that reads a guest's bytes through hv's direct map.
 ///
-/// It also gives, for the proofs, what it loaded (`spec::given`), from `root` on down
-/// (`spec::chained`). In any tables that hold all of that (`spec::holds`), the format's walk of
+/// It also gives, for the proofs, what it loaded (`hv_paging::table::loads::given`), from `root`
+/// on down (`chained`). In any tables that hold all of that (`spec::holds`), the format's walk of
 /// `gpa` from `root` finds what the answer says. Where a child's own tables do, the answer is what
 /// its address space translates `gpa` to (`Child::lemma_lookup_in`).
 ///
@@ -1256,8 +1254,8 @@ pub fn lookup_in<F: Nested, L: Load>(mem: &L, root: u64, gpa: u64) -> (r: (
     Loads,
 ))
     ensures
-        spec::given(mem, gpa, r.1@),
-        spec::chained::<F>(root, r.1@),
+        given(mem, gpa, r.1@),
+        chained::<F>(root, r.1@),
         forall|m: Map<u64, Seq<u64>>| #[trigger]
             spec::holds(m, gpa, r.1@) ==> spec::found(spec::page_at::<F>(m, root, gpa), gpa, r.0),
 {
@@ -1272,10 +1270,10 @@ pub fn lookup_in<F: Nested, L: Load>(mem: &L, root: u64, gpa: u64) -> (r: (
             1 <= level <= 4,
             gpa < GPA_END,
             loads.len() == 4 - level,
-            spec::given(mem, gpa, loads),
-            spec::chained::<F>(root, loads),
+            given(mem, gpa, loads),
+            chained::<F>(root, loads),
             level == 4 ==> table == root,
-            level < 4 ==> spec::references::<F>(loads.last().1, (level + 1) as nat, table),
+            level < 4 ==> references::<F>(loads.last().1, (level + 1) as nat, table),
             forall|m: Map<u64, Seq<u64>>| #[trigger]
                 spec::holds(m, gpa, loads) ==> walk::<F>(m, root, 4, gpa) == walk::<F>(
                     m,
@@ -1287,8 +1285,9 @@ pub fn lookup_in<F: Nested, L: Load>(mem: &L, root: u64, gpa: u64) -> (r: (
     {
         let entry = mem.load(table, index(gpa, level));
         proof {
-            proofs::lemma_given_push(mem, gpa, loads, table, entry);
-            proofs::lemma_chained_push::<F>(root, loads, table, entry);
+            lemma_given_push(mem, gpa, loads, table, entry);
+            lemma_chained_push::<F>(root, loads, table, entry);
+            proofs::lemma_holds_push(gpa, loads, table, entry);
             loads = loads.push((table, entry));
         }
         match F::decode(entry, level) {

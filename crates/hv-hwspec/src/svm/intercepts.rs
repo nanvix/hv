@@ -23,9 +23,9 @@
 //! raise #UD for SVM being off, since VMRUN requires the guest's EFER.SVME (§15.5.1). INVLPGB and
 //! TLBSYNC, which the VMCB's enable bit for them can turn into #UD, have a predicate of their own
 //! (`tlbi_outcome`). The model covers VMCBs whose intercept vector 5 sets at most INVLPGB's
-//! intercept, and that only on processors with INVLPGB, and whose exception intercepts leave vector
-//! 2's bit clear (`intercepts_modeled`), so that HLT has no idle intercept, INVPCID, MCOMMIT,
-//! TLBSYNC, and bus locks don't exit, and no intercept's effect is undefined.
+//! intercept, and that only on processors with INVLPGB, and whose exception intercepts leave the
+//! bits of vectors 2 and 9 clear (`intercepts_modeled`), so that HLT has no idle intercept, INVPCID,
+//! MCOMMIT, TLBSYNC, and bus locks don't exit, and no intercept's effect is undefined.
 
 use vstd::prelude::*;
 
@@ -45,12 +45,13 @@ verus! {
 
 /// Whether controls `c` are within the model, on a processor that has INVLPGB and TLBSYNC if
 /// `invlpgb` (Fn8000_0008_EBX[3]): intercept vector 5 (014h) sets at most bit 0, INVLPGB's
-/// intercept, and that only with INVLPGB; and the exception intercept of vector 2, which isn't
-/// implemented and whose effect is undefined (§15.12.3), is clear.
+/// intercept, and that only with INVLPGB; and the exception intercepts of vectors 2 and 9, which
+/// aren't implemented and whose effect is undefined (§15.12.3, §15.12.10), are clear.
 pub open spec fn intercepts_modeled(c: Control, invlpgb: bool) -> bool {
     &&& c.intercept_misc3 & !1u32 == 0
     &&& bit(c.intercept_misc3 as u64, 0) ==> invlpgb
     &&& !bit(c.intercept_exceptions as u64, 2)
+    &&& !bit(c.intercept_exceptions as u64, 9)
 }
 
 // The codes of the instruction intercepts that hv's VMCBs don't set (Table C-1).
@@ -325,7 +326,7 @@ pub open spec fn pause_must_exit(c: Control) -> bool {
 }
 
 /// Whether exception `vector` that the guest raises exits in a guest with controls `c` (§15.12):
-/// when its bit in the exception vector (008h) is set, but for vector 2, whose bit
+/// when its bit in the exception vector (008h) is set, but for vectors 2 and 9, whose bits
 /// `intercepts_modeled` keeps clear, and INT1's #DB, which only the ICEBP intercept catches
 /// (`icebp`). Software interrupts (INTn) and external interrupts aren't exceptions, whatever their
 /// vectors. An exception that arises while another is delivered checks its intercept before they
@@ -334,7 +335,7 @@ pub open spec fn exception_exits(c: Control, vector: u64, icebp: bool) -> bool
     recommends
         vector < 32,
 {
-    vector != 2 && !icebp && bit(c.intercept_exceptions as u64, vector)
+    vector != 2 && vector != 9 && !icebp && bit(c.intercept_exceptions as u64, vector)
 }
 
 /// Whether an instruction that exits with code `code`, an instruction intercept's, can carry a

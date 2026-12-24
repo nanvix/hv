@@ -339,9 +339,12 @@ states what T3 needs of them, and hv-partition proves that the root's policies m
 policies answer as hv-spec's handlings say. It proves that for each backend, with its vendor's MSR table: under VMX on
 Intel's processors, and under SVM on AMD's, where hv also owns EFER.SVME. The SVM part rests on the backend's
 completion of the root's EFER accesses, which hv-svm proves to keep SVME set (`canonical_save`). The proof covers every
-platform that hv starts on: hv refuses to start where a sleep register isn't a PM1 control register in I/O space, and
-it polices firmware's S4BIOS request at the SMI command port, which ACPI doesn't define on hardware-reduced platforms.
-hv-vp proves what T3 needs of the ICR's emulation: no physical INIT or SIPI, and IPIs only to root vCPUs.
+platform that hv starts on, but for one whose chipset lets the root move the PM1 ports (#3085): hv refuses to start
+where the firmware lists no FADT, which names the sleep registers, or two (#3046), and where a sleep register isn't a
+PM1 control register in I/O space. It polices firmware's S4BIOS request at the SMI command port, if the FADT names one.
+hv-vp proves what T3 needs of the ICR's emulation: no physical INIT or SIPI, and IPIs only to root vCPUs. It also
+proves that its dispatcher of the root's exits makes an MSR or port access only where those policies pass it, or hand
+it to hv's configuration lock (#3022).
 
 | Intercept | Why | Effect |
 |---|---|---|
@@ -364,7 +367,7 @@ hv-vp proves what T3 needs of the ICR's emulation: no physical INIT or SIPI, and
 | x2APIC ICR writes | No CPU may start outside hv's control, and no IPI may reach a parked sibling | INIT and SIPI become hv's own signals to the addressed root vCPUs ([INIT/SIPI state machine](boot.md#ap-start-the-initsipi-state-machine)), and an INIT for the BSP resets the platform; other IPIs re-sent to each addressed root vCPU in physical mode; reserved bits get #GP ([the LAPIC contract](#the-lapic-contract)) |
 | VMCALL | Hypercalls | From the root kernel, the hypercall dispatcher; from root user mode, #UD |
 | Microcode loads | A microcode update would change the CPU underneath hv; hv-managed early microcode comes later | Blocked |
-| ACPI sleep requests | hv doesn't support suspend and resume | A write that sets SLP_EN in a PM1 control register (the FADT's I/O ports) is dropped unless its sleep type is the platform's S5 (soft-off), from the DSDT's `\_S5` object; if hv finds no `\_S5`, every such write is dropped. Before it forwards an S5 write, hv logs that the root powers the platform off. A write of the FADT's S4BIOS_REQ to its SMI command port, with which the firmware would hibernate the platform itself, is dropped too; every other SMI command passes. hv refuses to start where a sleep register isn't an I/O port that it polices: a sleep control register (hardware-reduced ACPI), a PM1 control block outside I/O space or past its first port's bit 0, or a PM1 control block or SMI command port past port FFFFh ([bare metal](../bare-metal.md#what-hv-refuses-on-bare-metal)). The root uses s2idle, with hibernation off |
+| ACPI sleep requests | hv doesn't support suspend and resume | A write that sets SLP_EN in a PM1 control register (the FADT's I/O ports) is dropped unless its sleep type is the platform's S5 (soft-off), from the DSDT's `\_S5` object; if hv finds no `\_S5`, every such write is dropped. Before it forwards an S5 write, hv logs that the root powers the platform off. A write of the FADT's S4BIOS_REQ to its SMI command port, with which the firmware would hibernate the platform itself, is dropped too; every other SMI command passes. hv refuses to start where a sleep register isn't an I/O port that it polices: a sleep control register (hardware-reduced ACPI), a PM1 control block outside I/O space or past its first port's bit 0, a PM1 control block or SMI command port past port FFFFh, or a PM1 control block for which the FADT's two fields give different ports ([bare metal](../bare-metal.md#what-hv-refuses-on-bare-metal)). The root uses s2idle, with hibernation off |
 | INVD | It would discard dirty cache lines, including hv's | Never executed natively: hv executes WBINVD instead, which writes the dirty lines back first |
 | GETSEC | SMX is hidden, because TXT/SMX state affects VMX | Inject #UD |
 | ENCLS, where the processor allows "enable ENCLS exiting" (VMX only: AMD's processors have no SGX) | SGX is hidden, but CPUID doesn't control ENCLS itself | Every leaf that gets past ENCLS's own checks exits, through an all-ones ENCLS-exiting bitmap: inject #UD |

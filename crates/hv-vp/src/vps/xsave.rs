@@ -639,6 +639,7 @@ pub fn set_state<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
             &&& !regs.contains_key(name::TSC_DEADLINE.0 as nat)
         }),
         table_ok(vp.cpuid, *old(rec)) ==> table_ok(vp.cpuid, *final(rec)),
+        final(rec).table() == old(rec).table(),
         xstate_ok(*old(rec)) && old(rec).limits.features == features ==> xstate_ok(*final(rec)),
 {
     proof {
@@ -877,6 +878,7 @@ pub fn set_cpuid<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
                 let kept = old(rec).limits.features == features;
                 &&& limits_ok(cpuid, l)
                 &&& table_ok(cpuid, *final(rec))
+                &&& limits_ok(final(rec).table(), l)
                 &&& agrees(Vp { cpuid, regs, ..vp }, l.features, *final(rec))
                 &&& xstate_ok(*old(rec)) && kept ==> xstate_ok(new)
                 &&& features_hosted(*old(rec)) && kept ==> features_hosted(new)

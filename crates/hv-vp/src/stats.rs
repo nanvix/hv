@@ -12,6 +12,11 @@ use hv_abi_verus::diag::EXIT_OTHER;
 use hv_virt::exit::Exit;
 use vstd::prelude::*;
 
+#[cfg(verus_keep_ghost)]
+use spec::vmx_reason;
+
+#[cfg(verus_keep_ghost)]
+pub mod spec;
 #[cfg(test)]
 mod tests;
 
@@ -30,6 +35,7 @@ pub fn svm_reason(exit: Exit) -> (r: Option<usize>)
     ensures
         (r is None) == (exit is Gated),
         r matches Some(i) ==> i <= EXIT_OTHER,
+        r == vmx_reason(exit),
 {
     match exit {
         Exit::Nmi | Exit::Exception { .. } | Exit::MachineCheck { entry: false } => Some(0),

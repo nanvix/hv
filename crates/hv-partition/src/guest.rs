@@ -14,6 +14,8 @@ use crate::ports::{AddressSpace, HostRam};
 
 #[cfg(verus_only)]
 use crate::ports::spec::readable_at;
+#[cfg(verus_only)]
+use hv_spec::prim::{Gfn, Mapping};
 
 #[cfg(verus_keep_ghost)]
 mod proofs;
@@ -78,6 +80,22 @@ impl<'a, A: AddressSpace, R: HostRam> SpaceMemory<'a, A, R> {
     }
 }
 
+/// Whether each word of memory, by guest-physical address, holds a value that a load gave
+/// (gave) at the host address where space maps the word with read access: the memory that a
+/// walk through a child's address space read (SpaceMemory::gave), rather than some memory.
+pub open spec fn read_through(
+    aspace: Map<Gfn, Mapping>,
+    memory: Map<nat, nat>,
+    gave: spec_fn(u64, u64) -> bool,
+) -> bool {
+    forall|gpa: u64| #[trigger]
+        memory.contains_key(gpa as nat) ==> {
+            &&& memory[gpa as nat] < 0x1_0000_0000_0000_0000
+            &&& exists|addr: u64|
+                readable_at(aspace, gpa, addr) && #[trigger] gave(addr, memory[gpa as nat] as u64)
+        }
+}
+
 impl<'a, A: AddressSpace, R: HostRam> RawReader for SpaceMemory<'a, A, R> {
     open spec fn readable(&self, gpa: u64) -> bool {
         &&& self.space().view().contains_key(gpa as nat / 4096)
@@ -90,11 +108,13 @@ impl<'a, A: AddressSpace, R: HostRam> RawReader for SpaceMemory<'a, A, R> {
         true
     }
 
+    /// A word that a read gives was loaded at the host address where the space maps it.
+    open spec fn word(&self, gpa: u64, value: u64) -> bool {
+        self.gave(gpa, value)
+    }
+
     /// The word at the host address that the space translates `gpa` to, where it can be read.
-    fn read(&self, gpa: u64) -> (value: Option<u64>)
-        ensures
-            value matches Some(v) ==> self.gave(gpa, v),
-    {
+    fn read(&self, gpa: u64) -> (value: Option<u64>) {
         proof {
             use_type_invariant(self);
         }
@@ -106,7 +126,7 @@ impl<'a, A: AddressSpace, R: HostRam> RawReader for SpaceMemory<'a, A, R> {
             proofs::lemma_word(frame, gpa);
         }
         let addr = (frame << 12) | (gpa & 0xfff);
-        let value = self.ram.load(addr, Ghost(self.space.view()), Ghost(gpa));
+        let value = self.ram.load_ram(addr, Ghost(self.space.view()), Ghost(gpa));
         assert(self.ram().gave(addr, value));
         Some(value)
     }

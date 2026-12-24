@@ -31,18 +31,18 @@
 use hv_hwspec::vmx::caps::VmxCaps;
 #[cfg(verus_only)]
 use hv_hwspec::vmx::controls::VmcsControls;
-use hv_intrinsics::vmx::{InveptType, InvvpidType, invept, invvpid, vmclear, vmptrld};
+use hv_intrinsics::vmx::{vmclear, vmptrld};
 use hv_spec::exit as model;
 #[cfg(verus_only)]
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps as Shared;
+#[cfg(verus_only)]
+use hv_virt::event::spec::len_fits;
 use hv_virt::event::{Injection, cut_len};
 #[cfg(verus_only)]
 use hv_virt::exit::proofs::lemma_report;
 use hv_virt::exit::{Exit, ExitInfo};
-use hv_virt::flush::Flush;
-#[cfg(verus_only)]
-use hv_virt::flush::spec::{flushed, linear_flushed};
+use hv_virt::flush::{Flush, Refreshed};
 #[cfg(verus_only)]
 use hv_virt::guest::Reg;
 #[cfg(verus_only)]
@@ -52,9 +52,11 @@ use vstd::prelude::*;
 
 use crate::block::Block;
 use crate::checks::{controls, guest, host};
-use crate::cpu::{Cpu, copy_host, stall};
+use crate::cpu::{Cpu, cached, copy_host, stall};
 use crate::exits;
 use crate::run;
+#[cfg(verus_only)]
+use crate::run::soft_spec::own;
 use crate::view;
 use crate::vmcs;
 #[cfg(verus_only)]
@@ -139,12 +141,12 @@ impl Cpu {
 
     /// `Processor::cached`.
     pub open(crate) spec fn spec_cached(&self) -> Set<u64> {
-        self.tags@
+        self.cached@.roots()
     }
 
     /// `Processor::linear`.
     pub open(crate) spec fn spec_linear(&self) -> Set<u64> {
-        self.vp_tags@
+        self.cached@.vp_tags()
     }
 
     /// The controls with which `block` enters on this processor (`vmcs::spec::adopted`), with
@@ -316,9 +318,17 @@ impl Cpu {
     /// Runs the guest of `block`, which `ready` prepared, until its next exit (`run::run`): behind
     /// the processor's gate, with its mitigations, and with the guest's soft registers in it. A VMX
     /// instruction that fails although the shadow passed the checks leaves the VMCS's launch state
-    /// unknown, so the processor stops there. Of `run::run`'s contract, this one passes on only what
+    /// unknown, so the processor stops there. `check` is the CPU's check of the tables that the guest
+    /// runs on, which this uses up (T4). Of `run::run`'s contract, this one passes on only what
     /// `enter` needs, which keeps `enter`'s proof apart from the rest.
-    fn run(&mut self, block: &mut Block) -> (outcome: Result<run::Exit, run::NotRun>)
+    fn run(&mut self, block: &mut Block, check: Tracked<Refreshed>) -> (outcome: Result<
+        run::Exit,
+        run::NotRun,
+    >)
+        requires
+            old(self).current == Some(old(block).vmcs.region),
+            old(block).vmcs.checked.host == old(self).host,
+            old(block).vmcs.checked.controls.eptp == vmcs::spec::ept_pointer(check@.root()),
         ensures
             *final(self) == (Cpu { soft: final(self).soft, ..*old(self) }),
             forall|b: Block| #[trigger] final(self).spec_valid(&b) == old(self).spec_valid(&b),
@@ -326,6 +336,13 @@ impl Cpu {
                 final(self).spec_controls_ok(&b) == old(self).spec_controls_ok(&b),
             !(outcome matches Err(run::NotRun::Failed(_))),
             spec::run_kept(*old(block), *final(block), outcome),
+            run::soft_spec::switched(
+                outcome,
+                old(self).soft,
+                own(old(block).vmcs, old(block).child),
+                final(self).soft,
+                own(final(block).vmcs, old(block).child),
+            ),
     {
         proof {
             use_type_invariant(&*self);
@@ -342,6 +359,7 @@ impl Cpu {
                 &mut switch,
                 &mut self.soft,
                 block.child,
+                check,
             )
         };
         block.spec_ctrl = switch.guest_spec_ctrl;
@@ -455,10 +473,20 @@ impl Cpu {
             planned == prepared.guest().injection,
         ensures
             spec::concluded(prepared, *final(block), r.0),
+            spec::soft_concluded(
+                own(prepared.vmcs, prepared.child),
+                own(old(block).vmcs, prepared.child),
+                outcome,
+                own(final(block).vmcs, prepared.child),
+                r.0.exit,
+            ),
             self.spec_valid(final(block)),
             r.0.reports(r.1@),
             r.0.exit.described(r.1@),
     {
+        proof {
+            reveal(spec::soft_concluded);
+        }
         // A machine check failed the entry (basic reason 41 with bit 31): the guest didn't run,
         // the VMCS keeps its launch state, and what the exit saved is stale but for the exit
         // reason (§29.8).
@@ -526,10 +554,20 @@ impl Cpu {
             planned == prepared.guest().injection,
         ensures
             spec::concluded(prepared, *final(block), r.0),
+            spec::soft_concluded(
+                own(prepared.vmcs, prepared.child),
+                own(old(block).vmcs, prepared.child),
+                outcome,
+                own(final(block).vmcs, prepared.child),
+                r.0.exit,
+            ),
             self.spec_valid(final(block)),
             r.0.reports(r.1@),
             r.0.exit.described(r.1@),
     {
+        proof {
+            reveal(spec::soft_concluded);
+        }
         let ghost entered = *block;
         block.vmcs.checked.controls.event = 0;
         block.vmcs.checked.controls.event_error_code = 0;
@@ -703,6 +741,7 @@ impl Cpu {
                     raw.idt_vectoring_info,
                 )
                 &&& info.reason == raw.reason
+                &&& len_fits(info.interrupted)
                 &&& info.reports(run::spec::report(*raw))
                 &&& info.exit.described(run::spec::report(*raw))
             },
@@ -792,6 +831,12 @@ impl Processor for Cpu {
         self.spec_linear()
     }
 
+    /// Always: a VMX guest runs IRET natively, and the processor tracks NMI blocking itself, which
+    /// hv reads from the VMCS's interruptibility state at each exit.
+    open spec fn iret_ran(&self) -> bool {
+        true
+    }
+
     open spec fn valid(&self, block: &Block) -> bool {
         self.spec_valid(block)
     }
@@ -859,6 +904,7 @@ impl Processor for Cpu {
     fn load(&mut self, block: &mut Block)
         ensures
             final(self).spec_mitigations() == old(self).spec_mitigations(),
+            spec::soft_kept(*old(self), *old(block), *final(self), *final(block)),
     {
         proof {
             use_type_invariant(&*self);
@@ -886,6 +932,7 @@ impl Processor for Cpu {
     fn clear(&mut self, block: &mut Block)
         ensures
             final(self).spec_mitigations() == old(self).spec_mitigations(),
+            spec::soft_kept(*old(self), *old(block), *final(self), *final(block)),
     {
         proof {
             use_type_invariant(&*self);
@@ -907,15 +954,15 @@ impl Processor for Cpu {
     }
 
     #[verifier::spinoff_prover]
-    fn enter(&mut self, block: &mut Block) -> (info: ExitInfo)
+    fn enter(&mut self, block: &mut Block, check: Tracked<Refreshed>) -> (info: ExitInfo)
         ensures
             final(self).spec_mitigations() == old(self).spec_mitigations(),
+            spec::soft_switched(*old(self), *old(block), *final(self), *final(block), info.exit),
     {
         proof {
             use_type_invariant(&*self);
+            self.cached.borrow_mut().enter(block.guest().nested_root, block.guest().vp_tag);
         }
-        self.tags = Ghost(self.tags@.insert(block.guest().nested_root));
-        self.vp_tags = Ghost(self.vp_tags@.insert(block.guest().vp_tag));
         let ghost entered = block.vmcs.checked.controls;
         self.ready(block);
         let ghost prepared = *block;
@@ -926,7 +973,8 @@ impl Processor for Cpu {
             controls.event_error_code,
             controls.entry_instruction_length,
         );
-        let ran = self.run(block);
+        let ran = self.run(block, check);
+        let ghost after = *block;
         let (info, report) = self.conclude(block, ran, saved, planned, Ghost(prepared));
         proof {
             proofs::lemma_adopted_again(
@@ -946,44 +994,34 @@ impl Processor for Cpu {
         block.exit_report = report;
         proof {
             assert(block.guest().regs =~= before.guest().regs);
+            proofs::lemma_soft_switched(
+                *old(self),
+                *old(block),
+                *self,
+                *block,
+                prepared,
+                after,
+                ran,
+                info.exit,
+                r.exit,
+            );
         }
         r
     }
 
-    /// INVEPT and INVVPID single-context, falling back to all-context for a tag that they can't
-    /// name, and INVEPT all-context, which drops the translations under every EPT root and VPID.
-    /// A fallback drops more than `f` names, while `cached` and `linear` keep the tags that `f`
-    /// doesn't name, as hv-virt's exact update says: they remain upper bounds. INVVPID all-context
-    /// spares VPID 0000H, which no entry uses: hv's controls enable VPIDs.
+    /// The INVEPT or INVVPID that drops what `f` names (`cached::flush`). A processor on which it
+    /// fails stops there.
     fn flush(&mut self, f: Flush)
         ensures
             final(self).spec_mitigations() == old(self).spec_mitigations(),
+            cached::executed(f),
+            spec::soft_held(*old(self), *final(self)),
     {
         proof {
             use_type_invariant(&*self);
         }
-        self.tags = Ghost(flushed(self.tags@, f));
-        self.vp_tags = Ghost(linear_flushed(self.vp_tags@, f));
-        let named = match f {
-            Flush::Partition(tag) => tag & 0xfff == 0 && invept(
-                InveptType::SingleContext,
-                tag | 0x1e,
-            ).is_ok(),
-            Flush::Vp(tag) => 0 < tag && tag <= 0xffff && invvpid(
-                InvvpidType::SingleContext,
-                tag as u16,
-                0,
-            ).is_ok(),
-            Flush::All => false,
-        };
-        if !named {
-            let all = match f {
-                Flush::Vp(_) => invvpid(InvvpidType::AllContext, 0, 0).is_ok(),
-                _ => invept(InveptType::AllContext, 0).is_ok(),
-            };
-            if !all {
-                stall();
-            }
+        if cached::flush(Tracked(self.cached.borrow_mut()), f).is_err() {
+            stall();
         }
     }
 }

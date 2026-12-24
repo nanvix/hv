@@ -48,7 +48,7 @@ use crate::block::Block;
 #[cfg(verus_only)]
 use crate::block::proofs::lemma_written;
 use crate::decode::step::{loads_rflags, skip, sysret};
-use crate::intercepts::{DB, INTR, NMI_VECTOR};
+use crate::intercepts::{DB, INTR, RESERVED_VECTORS};
 
 #[cfg(verus_keep_ghost)]
 pub mod spec;
@@ -127,14 +127,15 @@ pub fn arm(block: &mut Block, bytes: &[u8], iret: bool) -> (a: Option<Armed>)
     Some(Armed { tf, loads_rflags: loads, sysret: now, iret, dr6 })
 }
 
-/// The intercepts that an armed step adds at 008h and 00Ch (`spec::vectors`): every exception
-/// but the NMI's vector, which isn't an exception's, and physical interrupts.
+/// The intercepts that an armed step adds at 008h and 00Ch (`spec::vectors`): every exception's
+/// but those of vectors 2 and 9, which the APM reserves (`RESERVED_VECTORS`), and that of physical
+/// interrupts.
 pub fn vectors(armed: bool) -> (v: (u32, u32))
     ensures
         v == spec::vectors(armed),
 {
     if armed {
-        (!NMI_VECTOR, INTR)
+        (!RESERVED_VECTORS, INTR)
     } else {
         (0, 0)
     }

@@ -26,7 +26,7 @@ use super::spec::{
 use crate::child::{both_pending, spec_delivery_ok};
 use crate::dispatch::{CR0_PG, CR4_PAE, EFER_LMA, spec_pae_paging};
 use crate::exits::{MsrRules, OWNED_CR0, msr_values_ok};
-use crate::switch::alike::{lemma_plan_inputs, redo_wf};
+use crate::switch::alike::lemma_plan_inputs;
 use crate::vps::regs::Loc;
 use crate::vps::regs::spec::{
     held, interrupt_bits, loc, name_of, names, plain, segment_at, segment_bits, segment_index,
@@ -256,10 +256,10 @@ pub proof fn lemma_state_of<B: ControlBlock>(rec: Record<B>, events: Set<Event>)
 /// pending interruption, has deliveries that DispatchVp takes exactly where its view does
 /// (`spec::deliverable`): the view's pending interruption and pending event 0 are the record's,
 /// and the VP runs with the CR0.PE that it reads, since hv doesn't own PE.
-proof fn lemma_deliverable<B: ControlBlock>(rec: Record<B>, events: Set<Event>)
+pub(crate) proof fn lemma_deliverable<B: ControlBlock>(rec: Record<B>, events: Set<Event>)
     requires
         determined(rec.block.guest(), B::spec_fixed()),
-        redo_wf(rec.redo),
+        rec.wf(),
     ensures
         deliverable(rec.view(events).regs) == (!both_pending(rec) && spec_delivery_ok(
             rec.block.guest().reg(Reg::Cr0),
@@ -325,7 +325,7 @@ proof fn lemma_msrs<B: ControlBlock>(rec: Record<B>, events: Set<Event>, rules: 
 /// `rules` wouldn't load (`exits::msrs_loadable`), exactly when hv-spec's `state_valid` fails for
 /// the record's view on a platform whose enterable set is `spec::enterable` of the CPU's entry
 /// capabilities and those rules. Its delivery to redo reads back from its pending interruption
-/// (`switch::alike::redo_wf`).
+/// (`switch::alike::redo_wf`), as every record's does (`Record::wf`).
 pub proof fn lemma_refused<P: Processor>(
     cpu: &P,
     rec: Record<P::Block>,
@@ -334,7 +334,7 @@ pub proof fn lemma_refused<P: Processor>(
 )
     requires
         checkable(rec, cpu.caps()),
-        redo_wf(rec.redo),
+        rec.wf(),
     ensures
         (both_pending(rec) || !spec_delivery_ok(
             rec.block.guest().reg(Reg::Cr0),

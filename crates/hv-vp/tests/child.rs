@@ -22,7 +22,7 @@ use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Caps, Intercepts, Native, TimeBound};
 use hv_virt::event::Injection;
 use hv_virt::exit::{CrOp, Exit, ExitInfo, HANDLED_LIMIT};
-use hv_virt::flush::Flush;
+use hv_virt::flush::{Flush, Refreshed};
 use hv_virt::guest::{Activity, Reg, Segment};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
@@ -43,7 +43,7 @@ use hv_vp::tags::child_vp_tag;
 use hv_vp::vps::blocks::Blocks;
 use hv_vp::vps::policy::{Limits, RESET_LIMITS};
 use hv_vp::vps::xsave::{RESET_FEATURES, reset_area};
-use vstd::prelude::{Ghost, Map, Tracked};
+use vstd::prelude::{Ghost, Map, Tracked, nat};
 use vstd::raw_ptr::PointsTo;
 
 use mock::{Block, Cpu, IF, Run};
@@ -391,9 +391,9 @@ impl Host<Block> for Hv<'_> {
         }
     }
 
-    fn refresh(&mut self, root: u64, _: Ghost<Block>) -> bool {
+    fn refresh(&mut self, root: u64, _: Ghost<Block>, _: Ghost<nat>) -> Option<Tracked<Refreshed>> {
         self.roots.push(root);
-        !self.closing
+        (!self.closing).then(Tracked::assume_new)
     }
 
     fn tsc_offset(&self) -> u64 {
@@ -2615,7 +2615,7 @@ impl Blocks<Block> for Heap {
 struct NoRam;
 
 impl HostRam for NoRam {
-    fn load(&self, _: u64, _: Ghost<Map<Gfn, Mapping>>, _: Ghost<u64>) -> u64 {
+    fn load_ram(&self, _: u64, _: Ghost<Map<Gfn, Mapping>>, _: Ghost<u64>) -> u64 {
         unreachable!()
     }
 }

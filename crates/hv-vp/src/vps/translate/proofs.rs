@@ -7,14 +7,16 @@
 use vstd::prelude::*;
 
 use hv_abi_verus::register::register_name as name;
-use hv_guest::memo::Memo;
+use hv_guest::memo::{Memo, read_by};
 use hv_guest::memory::GpaReader;
 use hv_guest::translate::spec::linear_reads;
 use hv_hwspec::bits::{bit, mask};
 use hv_hwspec::linear::{self, LinearRegs};
 use hv_hwspec::pae::PaeMode;
 use hv_hwspec::paging;
+use hv_partition::guest::read_through;
 use hv_partition::partition::vp::spec::regs_of;
+use hv_partition::ports::spec::readable_at;
 use hv_partition::ports::vps::TSC;
 use hv_spec::abi::decode::le_u64;
 use hv_spec::abi::decode::vp::known_register;
@@ -306,10 +308,17 @@ pub(super) proof fn lemma_pdpt_unreadable<G: ChildMemory>(
             flags as nat,
             memo.words(),
         ) == (translate::unreadable(mem.aspace(), gpa as nat), 0nat),
+        translate::read_all(features, mem.aspace(), vp.linear(), gva_page as nat, memo.words()),
 {
     let k = choose|k: u64| k < 4 && gpa == #[trigger] translate::pdpte_addr(vp.cr3, k);
     lemma_pdpte_addrs(vp.cr3, k);
     mem.lemma_readable(gpa);
+    assert forall|j: u64| j < 4 implies !translate::readable(
+        mem.aspace(),
+        #[trigger] translate::pdpte_addr(vp.cr3, j) as nat,
+    ) by {
+        lemma_pdpte_addrs(vp.cr3, j);
+    }
 }
 
 /// The PDPTEs that the walk loaded through `memo` are those that hv-spec's walk reads through the
@@ -351,6 +360,10 @@ pub(super) proof fn lemma_refused<G: ChildMemory>(
         gva_page < 0x10_0000_0000_0000,
         vp.pae(),
         memo.agrees(mem),
+        forall|k: u64|
+            k < 4 ==> #[trigger] memo.read_spec(translate::pdpte_addr(vp.cr3, k)) == Some(
+                pdptes@[k as int],
+            ),
         translate::pdptes(memo.mem(), vp.linear()) == pdptes@,
         translate::readable(mem.aspace(), translate::pdpte_addr(vp.cr3, 0) as nat),
         translate::pdptes_refused(
@@ -368,8 +381,15 @@ pub(super) proof fn lemma_refused<G: ChildMemory>(
             flags as nat,
             memo.words(),
         ) == (translate_result::INVALID_PAGE_TABLE_FLAGS.0 as nat, 0nat),
+        translate::read_all(features, mem.aspace(), vp.linear(), gva_page as nat, memo.words()),
 {
     lemma_memory(mem, memo);
+    hv_guest::memo::proofs::lemma_words(memo);
+    assert forall|k: u64| k < 4 implies memo.words().contains_key(
+        #[trigger] translate::pdpte_addr(vp.cr3, k) as nat,
+    ) by {
+        assert(memo.read_spec(translate::pdpte_addr(vp.cr3, k)) is Some);
+    }
 }
 
 /// After the walk through `memo`, which extends `loaded`, the memo after the PDPTEs, with the
@@ -433,6 +453,7 @@ pub(super) proof fn lemma_walked<G: ChildMemory>(
                 vp.rflags,
             ),
         },
+        translate::read_all(features, mem.aspace(), vp.linear(), gva_page as nat, memo.words()),
 {
     let aspace = mem.aspace();
     let la = (gva_page * 4096) as u64;
@@ -447,12 +468,33 @@ pub(super) proof fn lemma_walked<G: ChildMemory>(
         }
     }
     assert(translate::pdptes(memo.mem(), vp.linear()) =~= pdptes@);
+    hv_guest::memo::proofs::lemma_words(memo);
+    if vp.pae() {
+        assert forall|k: u64| k < 4 implies memo.words().contains_key(
+            #[trigger] translate::pdpte_addr(vp.cr3, k) as nat,
+        ) by {
+            let a = translate::pdpte_addr(vp.cr3, k);
+            assert(loaded.read_spec(a) == Some(pdptes@[k as int]));
+            assert(loaded.entry(a) is Some);
+            assert(memo.read_spec(a) is Some);
+        }
+    }
+    assert(LinearRegs { pdptes: translate::pdptes(m, vp.linear()), ..vp.linear() } == lr);
     match r {
         Err(Fault::Unreadable(gpa)) => {
             mem.lemma_readable(gpa);
             assert(translate::faults(features, aspace, m, lr, la));
             let c = translate::fault(features, aspace, m, lr, la);
             hv_hwspec::linear::proofs::lemma_reads_zero(m, features, lr, la, gpa, c);
+            assert forall|a: u64| #[trigger]
+                linear_reads(m, features, lr, la, a) && translate::readable(
+                    aspace,
+                    a as nat,
+                ) implies memo.words().contains_key(a as nat) by {
+                if !memo.words().contains_key(a as nat) {
+                    hv_hwspec::linear::proofs::lemma_reads_zero(m, features, lr, la, gpa, a);
+                }
+            }
         },
         _ => {
             if translate::faults(features, aspace, m, lr, la) {
@@ -460,13 +502,56 @@ pub(super) proof fn lemma_walked<G: ChildMemory>(
                 mem.lemma_readable(a);
                 assert(memo.entry(a) is Some);
             }
+            assert forall|a: u64| #[trigger]
+                linear_reads(m, features, lr, la, a) implies memo.words().contains_key(
+                a as nat,
+            ) by {
+                assert(memo.readable(a));
+                assert(memo.read_spec(a) is Some);
+            }
         },
+    }
+}
+
+/// The words that a walk read through a child's address space are values that loads gave at the
+/// host addresses that the space maps them to, for any `gave` that holds of each load from the
+/// memory's host RAM.
+pub(crate) proof fn lemma_read_through<A: AddressSpace, R: HostRam>(
+    mem: &SpaceMemory<A, R>,
+    gave: spec_fn(u64, u64) -> bool,
+)
+    requires
+        forall|a: u64, v: u64| mem.ram().gave(a, v) ==> #[trigger] gave(a, v),
+    ensures
+        forall|memory: Map<nat, nat>| #[trigger]
+            read_by(mem, memory) ==> read_through(mem.space().view(), memory, gave),
+{
+    assert forall|memory: Map<nat, nat>| #[trigger] read_by(mem, memory) implies read_through(
+        mem.space().view(),
+        memory,
+        gave,
+    ) by {
+        assert forall|gpa: u64| #[trigger] memory.contains_key(gpa as nat) implies {
+            &&& memory[gpa as nat] < 0x1_0000_0000_0000_0000
+            &&& exists|addr: u64|
+                readable_at(mem.space().view(), gpa, addr) && #[trigger] gave(
+                    addr,
+                    memory[gpa as nat] as u64,
+                )
+        } by {
+            let v = memory[gpa as nat] as u64;
+            assert(mem.word(gpa, v));
+            let addr = choose|addr: u64|
+                readable_at(mem.space().view(), gpa, addr) && #[trigger] mem.ram().gave(addr, v);
+            assert(gave(addr, v));
+        }
     }
 }
 
 /// `translate_gva`'s result for VP `vp`, whose record `rec` holds its registers and XSAVE state of
 /// components `features`, with the register page's dirty fields `dirty` in place and the record's
-/// PKRU, `pkru`, is hv-spec's `translate::vp_gva` through the words that the walk read.
+/// PKRU, `pkru`, is hv-spec's `translate::vp_gva` through the words that the walk read through
+/// `mem`.
 pub(crate) proof fn lemma_translated<B: ControlBlock, G: ChildMemory>(
     mem: &G,
     vp: Vp,
@@ -494,7 +579,13 @@ pub(crate) proof fn lemma_translated<B: ControlBlock, G: ChildMemory>(
                 gva_page as nat,
                 flags as nat,
                 memory,
-            ) == (r.0 as nat, r.1 as nat),
+            ) == (r.0 as nat, r.1 as nat) && read_by(mem, memory) && translate::read_all(
+                translate::features(),
+                mem.aspace(),
+                spec::vp_regs(rec, pkru, dirty).linear(),
+                gva_page as nat,
+                memory,
+            ),
     ensures
         exists|memory: Map<nat, nat>| #[trigger]
             translate::vp_gva(
@@ -504,7 +595,13 @@ pub(crate) proof fn lemma_translated<B: ControlBlock, G: ChildMemory>(
                 flags as nat,
                 regs_of(dirty),
                 memory,
-            ) == (r.0 as nat, r.1 as nat),
+            ) == (r.0 as nat, r.1 as nat) && read_by(mem, memory) && translate::vp_read_all(
+                mem.aspace(),
+                vp,
+                gva_page as nat,
+                regs_of(dirty),
+                memory,
+            ),
 {
     lemma_pkru(vp, features, rec);
     lemma_vp_regs(vp, rec, features, pkru, dirty);
@@ -518,7 +615,13 @@ pub(crate) proof fn lemma_translated<B: ControlBlock, G: ChildMemory>(
             gva_page as nat,
             flags as nat,
             memory,
-        ) == (r.0 as nat, r.1 as nat);
+        ) == (r.0 as nat, r.1 as nat) && read_by(mem, memory) && translate::read_all(
+            translate::features(),
+            mem.aspace(),
+            spec::vp_regs(rec, pkru, dirty).linear(),
+            gva_page as nat,
+            memory,
+        );
     assert(translate::vp_gva(
         mem.aspace(),
         vp,
