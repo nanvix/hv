@@ -19,7 +19,7 @@ use super::{Armed, BS, BTF, Finished, NT, TF};
 use crate::block::Block;
 use crate::block::complete::mode;
 use crate::decode::spec::sysret;
-use crate::intercepts::{DB, INTR, NMI_VECTOR};
+use crate::intercepts::{DB, INTR, RESERVED_VECTORS};
 
 verus! {
 
@@ -58,11 +58,12 @@ pub open spec fn stepping(g: Guest) -> Guest {
     g.with_reg(Reg::Rflags, g.reg(Reg::Rflags) | TF).with_reg(Reg::Dr6, g.reg(Reg::Dr6) & !BS)
 }
 
-/// What a step adds to the intercept vectors at 008h and 00Ch if `armed`: every exception but the
-/// NMI's vector, and physical interrupts. VMRUN's own intercept, at 010h, isn't among them.
+/// What a step adds to the intercept vectors at 008h and 00Ch if `armed`: every exception but
+/// vectors 2 and 9 (`RESERVED_VECTORS`), and physical interrupts. VMRUN's own intercept, at 010h,
+/// isn't among them.
 pub open spec fn vectors(armed: bool) -> (u32, u32) {
     if armed {
-        (!NMI_VECTOR, INTR)
+        (!RESERVED_VECTORS, INTR)
     } else {
         (0, 0)
     }
@@ -144,7 +145,7 @@ pub open spec fn exception(vector: u64, info1: u64) -> Injection {
 ///   (`insn::step_skip`), and so is the NMI's vector, which the step doesn't intercept
 ///   (`vectors`); #TS, which a far CALL through a call gate can still raise in 64-bit code, is
 ///   `exits::decode`'s unsupported exit, since its exit leaves the error code undefined
-///   (§15.12.11);
+///   (§15.12.11). Vector 9 is unreachable for the same reason as the NMI's;
 /// - a physical interrupt that only the step intercepts, at the root, ends the step before its
 ///   instruction, so that the root takes it when the guest runs again;
 /// - any other exit, of an instruction that exits by itself among them, ends the step with that
