@@ -13,9 +13,13 @@ use hv_spec::state::{
 use vstd::prelude::*;
 
 use super::*;
-use crate::ports::MAX_GFN;
-use crate::ports::spec::{pool_of, stage_b};
+use crate::ports::spec::{hypercall_stored, pool_of, stage_b, tsc_stored};
 use crate::ports::vps::MAX_VPS;
+use crate::ports::{MAX_GFN, Stores};
+use hv_abi_verus::policy::{MSR_HYPERCALL, MSR_REFERENCE_TSC};
+use hv_spec::exit::time::tsc_page_gfn;
+use hv_spec::exit::{page_enabled, page_gfn};
+use hv_spec::state::Backend;
 
 verus! {
 
@@ -117,6 +121,40 @@ pub open spec fn mapped_writable(part: Partition, gfn: Gfn, f: Frame) -> bool {
     &&& part.aspace.contains_key(gfn)
     &&& part.aspace[gfn].frame == f
     &&& part.aspace[gfn].perms.write
+}
+
+/// A page's MSR that changes from `old` to `msr` places the page anew: `msr` enables it, where
+/// `old` doesn't enable it at the same guest page (hv-spec's `exit::page_mapped`). The hypercall
+/// MSR and the reference TSC MSR place their pages by the same bits (`time::tsc_page_mapped`).
+pub open spec fn places(old: nat, msr: nat) -> bool {
+    page_enabled(msr) && !(page_enabled(old) && page_gfn(old) == page_gfn(msr))
+}
+
+/// A WRMSR of synthetic MSR `msr` with `value` places child `part`'s hypercall page or reference
+/// TSC page anew (`places`): where hv writes the page.
+pub open spec fn page_placed(part: Partition, msr: u32, value: nat) -> bool {
+    ||| msr == MSR_HYPERCALL && places(part.hypercall_page.msr, value)
+    ||| msr == MSR_REFERENCE_TSC && places(part.hypercall_page.reference_tsc, value)
+}
+
+/// `s` is the evidence of the stores of the page that a WRMSR of `msr` with `value` places for
+/// child `part` (`page_placed`), where the TSC counts `hz` Hz and hv's processors' backend is
+/// `backend`: into the frame that the child maps with write access at the guest page that `value`
+/// names, the hypercall page's code, or a reference TSC page with the scale for that TSC
+/// (`ports::spec::hypercall_stored`, `ports::spec::tsc_stored`).
+pub open spec fn page_stored(
+    part: Partition,
+    msr: u32,
+    value: nat,
+    hz: nat,
+    backend: Backend,
+    s: Stores,
+) -> bool {
+    if msr == MSR_HYPERCALL {
+        mapped_writable(part, page_gfn(value), s.page() as nat) && hypercall_stored(s, backend)
+    } else {
+        mapped_writable(part, tsc_page_gfn(value), s.page() as nat) && tsc_stored(s, hz)
+    }
 }
 
 /// Frame number `f`, if any, as hv-spec numbers frames.

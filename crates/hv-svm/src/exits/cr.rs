@@ -49,8 +49,8 @@ verus! {
 /// Completes or reports an intercepted access to a control register, `insn`: a MOV to or from
 /// CR0, CR4, or CR8, CLTS, LMSW from a register, or SMSW into one, which the guest's code gave
 /// `len` bytes and operand size `size` (SMSW's), on a processor with capabilities `caps`, as
-/// `access` decides it from the block. A LOCK that the instruction can't take never reaches it:
-/// the exit layer raises the #UD first.
+/// `access` decides it from the block (`spec::cr_handled`, which says what it wrote). A LOCK that
+/// the instruction can't take never reaches it: the exit layer raises the #UD first.
 pub fn complete(block: &mut Block, caps: &SvmCaps, insn: Insn, len: u8, size: u8) -> (h: Handled)
     requires
         old(block).guest().injection is None,
@@ -58,6 +58,7 @@ pub fn complete(block: &mut Block, caps: &SvmCaps, insn: Insn, len: u8, size: u8
     ensures
         handled(*old(block), *final(block), h),
         h matches Handled::Exit(e) ==> old(block).guest().cr_exit_ok(e),
+        spec::cr_handled(*caps, *old(block), *final(block), insn, len, size, h),
 {
     let n = match insn {
         Insn::MovToCr { gpr, .. } => gpr,
