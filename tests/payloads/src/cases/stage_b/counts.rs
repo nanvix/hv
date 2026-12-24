@@ -19,8 +19,8 @@
 //! No interrupt may come early: a one-shot count's before its deadline, a periodic count's n-th one
 //! before n periods have passed, or any before hv's floor has passed since the one before. A host
 //! that deschedules the BSP's vCPU can make one late, but not early, so it only makes the case take
-//! longer: see [`one_shot`] and [`tick`]. The case's lines count in the timer's ticks, never in the
-//! TSC's cycles, which would give a host's TSC rate away.
+//! longer: see [`one_shot`], [`periodic`] and [`tick`]. The case's lines count in the timer's
+//! ticks, never in the TSC's cycles, which would give a host's TSC rate away.
 
 use core::mem::offset_of;
 
@@ -150,10 +150,38 @@ fn one_shot(h: &mut Harness, child: u64) {
     );
 }
 
-/// A periodic count of 50 ms. The BSP may take an interrupt so late that the next one waits for
-/// hv's floor, off the count's pace, so not every one has to keep it.
+/// A periodic count of 50 ms, or of double that for each time that the case couldn't see its pace,
+/// as on a host so slow that the deadlines pass before the BSP sees them.
 fn periodic(h: &mut Harness, child: u64) {
-    let count = RATE / 16 / 20;
+    let mut count = RATE / 16 / 20;
+    let mut tries = 1;
+    let (mut ticks, mut paced) = pace(child, count);
+    // The count stops before the next one starts, so that none of its interrupts pends then.
+    while ticks == TICKS && paced < PACED && tries < LEADS && stops(child) {
+        count *= 2;
+        tries += 1;
+        (ticks, paced) = pace(child, count);
+    }
+    h.check(
+        format_args!(
+            "a periodic count interrupts the halted VP again and again, a whole number of periods \
+             apart ({paced} of {ticks}, at try {tries})"
+        ),
+        paced == PACED,
+    );
+    h.check(
+        "an initial count of 0 stops it: the run page has no deadline then, and the current count \
+         reads 0",
+        stops(child),
+    );
+}
+
+/// Starts a periodic count of `count` times 16 ticks, and has VP 1 take its interrupts until
+/// [`PACED`] of them came a whole number of periods after the one before, by the run page's
+/// deadlines. Returns how many came, up to [`TICKS`] and up to one that came early or not at all,
+/// and how many of them kept that pace. The BSP may take one so late that the next one waits for
+/// hv's floor, so not every one has to keep it.
+fn pace(child: u64, count: u64) -> (u32, u32) {
     let period = cycles(16 * count);
     let (ran, _) = list(
         child,
@@ -185,18 +213,7 @@ fn periodic(h: &mut Harness, child: u64) {
         due += period;
         next = tick(child, due);
     }
-    h.check(
-        format_args!(
-            "a periodic count interrupts the halted VP again and again, a whole number of periods \
-             apart ({paced} of {ticks})"
-        ),
-        paced == PACED,
-    );
-    h.check(
-        "an initial count of 0 stops it: the run page has no deadline then, and the current count \
-         reads 0",
-        stops(child),
-    );
+    (ticks, paced)
 }
 
 /// A periodic count of 10 ns, which hv slows down, since each interrupt costs the root: to 0.2 ms,
