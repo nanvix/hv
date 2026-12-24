@@ -99,16 +99,21 @@ flowchart LR
   that could remap memory or move the IOMMU's registers, as the host bridge's datasheet says: its lock bits, and
   MSR_BIOS_DONE's IA_UNTRUSTED, which keeps the registers that place memory or an IOMMU's registers read-only outside
   SMM. Others stay writable, such as power limits, performance counters, and the power controller's mailbox. None of
-  those places memory, but for the PAM registers, which a lock bit of their own covers. The datasheets' "OS"
+  those places memory by its description, but for the PAM registers, which a lock bit of their own covers. What the
+  mailbox's commands do isn't public, and hv assumes that none of them does that, either. The datasheets' "OS"
   access column is read as all software outside SMM once IA_UNTRUSTED is set (owner decision, 2026-12-04). hv
   doesn't police the root's PCI configuration accesses beyond that.
 - RAM wins over a device's registers. The root can move a device's BAR over RAM, hv's own included, and hv doesn't stop
-  it: at such an address, the CPU still reaches the RAM. "In the case of overlapping ranges with memory, the memory
-  decode will be given priority", say the datasheets of the lines that hv accepts (volume 2, §2.3). Where a BAR lies
-  over other registers, they promise nothing: that "may produce indeterminate results". Once the root runs, the only
-  such registers that hv uses are the IOMMUs', and there it fails closed: after each invalidation, it waits for a new
-  value that only the IOMMU writes, into hv's own memory, and stops if it doesn't come. So the root could stop hv that
-  way, which is out of scope (below), but not make it go on with a stale translation.
+  it: at such an address, the CPU and the IOMMUs still reach the RAM. Of low memory, the datasheets of the lines that hv
+  accepts say so for every address: "The processor will route all addresses within this range to the DRAM", but for
+  TSEG, the ISA hole, and the graphics' stolen memory (volume 2, §2.5). Above 4 GB, they say it only of the host
+  bridge's own ranges: "In the case of overlapping ranges with memory, the memory decode will be given priority"
+  (§2.3).
+- Where the root moves a BAR over an IOMMU's registers, hv fails closed. Such an overlap "may produce indeterminate
+  results" (§2.3), and the IOMMUs' are the only device registers that hv uses once the root runs. After each
+  invalidation, hv waits for a new value that only the IOMMU writes, into hv's own memory, and stops if it doesn't come.
+  So the root could stop hv that way, which is out of scope (below), but not make it go on with a stale translation. hv
+  also reads the IOMMUs' fault registers, for its log alone.
 - The MADT that hv reads, the first where the firmware lists two, marks every processor that the firmware leaves able
   to run code as Enabled, and every one that the platform can turn on later as Online Capable. hv refuses to start
   unless each Enabled one runs hv, and where any is Online Capable alone
