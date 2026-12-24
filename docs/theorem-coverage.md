@@ -960,7 +960,10 @@ state has each CPU in the partition that the protocol has it in, which is the op
     exits, host tests check CPUID, HLT, VMCALL, MSR accesses, port I/O, and a nested fault's address. For XSETBV, the
     VMX instructions, an external interrupt, the windows, and an EPT misconfiguration, only the scenarios could (#3027).
     That each value comes from its own field of the VMCS is in `run`'s contract (`run::spec::read`, #3045), which
-    `Processor::enter` doesn't pass on yet;
+    `Processor::enter` doesn't pass on yet. Nor does the decoder call an exit unsupported that it could decode: no
+    exit that the block allows fits the processor's report (hv-virt's `exit::spec::unfit`), or the decoder declines
+    it as a failed entry, a delivery that it can't read, or ENCLS or the preemption timer with their controls off
+    (`exits::declined`). `Processor::enter` doesn't pass that on yet either;
   - on SVM, hv writes the report from the exit that it has already decoded (hv-virt's `Exit::encoded`), so
     `described` holds by construction, and a misdecode, such as a CR4 write taken for a CR0 write, would carry on
     into the report. What ties EXITCODE to hv's exit there, against hv-hwspec's `svm::exit`, is `exits::decode`'s
