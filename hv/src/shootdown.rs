@@ -153,15 +153,15 @@ pub fn admits(cpu: &PerCpu) -> bool {
 /// makes what it caches of `p` current, as the protocol requires before every entry. The CPU's
 /// dispatcher takes `root` as p's, the root whose translations its flushes of `p` drop
 /// (`Dispatcher::adopt`): the caller hands the nested root of the very block that it enters next.
-/// Returns false if `p` is closing, so the CPU must not enter it. Without the protocol, before the
-/// partition table starts it, there's nothing to do.
-pub fn enter(p: u16, root: u64) -> bool {
-    enter_with(p, Some(root)).is_some()
+/// Returns the token of that check, for `root`, which the entry uses up (hv-virt's
+/// `Processor::enter`), or none if `p` is closing, so the CPU must not enter it. Without the
+/// protocol, before the partition table starts it, there's nothing to do.
+pub fn enter(p: u16, root: u64) -> Option<Tracked<Refreshed>> {
+    enter_with(p, Some(root))
 }
 
 /// `enter`, before a VMRUN that SVM's processor makes again by itself, of the block whose root the
-/// run's `enter` handed the dispatcher, which keeps it. Returns the token of the CPU's check of that
-/// root, which the VMRUN uses up, or none if `p` is closing.
+/// run's `enter` handed the dispatcher, which keeps it. The token is for that root.
 pub fn reenter(p: u16) -> Option<Tracked<Refreshed>> {
     enter_with(p, None)
 }

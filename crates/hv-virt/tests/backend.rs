@@ -18,6 +18,8 @@ use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_virt::reflect::{RFLAGS_RF, Recorded, Reflection, reflection};
 
+use vstd::prelude::Tracked;
+
 use mock::{Block, Cpu, Filter, IF, Run};
 
 /// What nested VMX under QEMU/WHPX offers (docs/nested-probe.md), with or without a halted
@@ -164,7 +166,7 @@ fn run<P: Processor>(cpu: &mut P, block: &mut P::Block, pending: &mut Pending, r
         if !cpu.check(block) {
             return Stop::Invalid;
         }
-        let info = cpu.enter(block);
+        let info = cpu.enter(block, Tracked::assume_new());
         match fresh {
             Some(Injection::Interrupt { vector }) => {
                 pending.interrupts.remove(&vector);

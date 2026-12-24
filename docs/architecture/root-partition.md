@@ -342,7 +342,9 @@ completion of the root's EFER accesses, which hv-svm proves to keep SVME set (`c
 platform that hv starts on, but for one whose firmware lists no FADT, or two (#3046): hv refuses to start where a sleep
 register isn't a PM1 control register in I/O space, and it polices firmware's S4BIOS request at the SMI command port,
 if the FADT names one.
-hv-vp proves what T3 needs of the ICR's emulation: no physical INIT or SIPI, and IPIs only to root vCPUs.
+hv-vp proves what T3 needs of the ICR's emulation: no physical INIT or SIPI, and IPIs only to root vCPUs. It also
+proves that its dispatcher of the root's exits makes an MSR or port access only where those policies pass it, or hand
+it to hv's configuration lock (#3022).
 
 | Intercept | Why | Effect |
 |---|---|---|
