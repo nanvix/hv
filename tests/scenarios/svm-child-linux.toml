@@ -11,7 +11,7 @@
 # which hv serves (#2066), and it ticks on the APIC's TSC-deadline timer, which hv's local APICs
 # offer on AMD's processors too.
 #
-# It runs under WHPX on an AMD host, and in the KVM lane's AMD jobs' image list, non-blocking: TCG
+# It runs under WHPX on an AMD host, and in the KVM lane's AMD jobs' image list: TCG
 # has neither XSAVEC nor XSAVES, without which hv runs no children.
 timeout-secs = 600
 # Under KVM, the driver waits 4 times as long for the child (child-linux/timeouts-kvm.sh).

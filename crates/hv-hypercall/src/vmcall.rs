@@ -13,7 +13,7 @@ use vstd::prelude::*;
 use hv_abi_verus::hypercall::{PAGE_SIZE, Status, status};
 use hv_abi_verus::vp::call_code::DISPATCH_VP;
 #[cfg(verus_only)]
-use hv_spec::abi::decode::{Inputs, decode, generic_failure};
+use hv_spec::abi::decode::{Inputs, decode, generic_failure, root_ram};
 #[cfg(verus_only)]
 use hv_spec::hypercall::Outcome;
 #[cfg(verus_only)]
@@ -105,6 +105,7 @@ pub fn handle<H, C: Clock>(
             model(r.2@),
         ),
         r.0 is Continue ==> final(clock).passed(),
+        spec::copied(pre@, r.1@, regs, *old(h), *final(h), final(input)@, final(output)@),
 {
     proof {
         h.lemma_kept_refl();
@@ -203,6 +204,13 @@ fn simple<H: PartitionCalls + VpCalls + DiagCalls + RootPages>(
         final(h).kept(old(h)),
         r.0 is Complete,
         spec::handled(pre@, r.1@, cpu as nat, regs, input@, final(output)@, r.0, model(r.2@)),
+        spec::copied_out(
+            old(h).copies(),
+            final(h).copies(),
+            regs.r8 / PAGE_SIZE as u64,
+            final(output)@,
+            d.form == (Form::Simple { output: true }) && root_ram(r.1@, regs.r8 as nat / 4096),
+        ),
 {
     let class = d.code >> 8u16;
     if class != 0 && class != 5 {
@@ -269,6 +277,13 @@ fn vp<H: VpCalls + RootPages>(
         final(h).kept(old(h)),
         r.0 is Complete,
         spec::handled(pre@, r.1@, cpu as nat, regs, input@, final(output)@, r.0, model(r.2@)),
+        spec::copied_out(
+            old(h).copies(),
+            final(h).copies(),
+            regs.r8 / PAGE_SIZE as u64,
+            final(output)@,
+            d.form == (Form::Simple { output: true }) && root_ram(r.1@, regs.r8 as nat / 4096),
+        ),
 {
     let ghost start = *h;
     proof {
@@ -314,6 +329,16 @@ fn run_reps<H: MemoryCalls + RootPages, C: Clock>(
         r.0 is Complete || r.0 is Continue,
         spec::handled_in(pre@, r.1@, regs, input@, final(output)@, r.0),
         r.0 is Continue ==> final(clock).passed(),
+        spec::copied_out(
+            old(h).copies(),
+            final(h).copies(),
+            regs.r8 / PAGE_SIZE as u64,
+            final(output)@,
+            d.form matches Form::Rep { output: true, .. } && decode(
+                pre@,
+                spec::inputs(regs, input@),
+            ) is Rep && root_ram(r.1@, regs.r8 as nat / 4096),
+        ),
 {
     let ghost i = spec::inputs(regs, input@);
     let ghost start = *h;

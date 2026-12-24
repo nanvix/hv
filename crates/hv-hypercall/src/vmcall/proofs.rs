@@ -84,7 +84,9 @@ pub proof fn lemma_hypercall(
 /// What `handle` did from `pre`, the state under hv's lock, is the start of T7's conclusion
 /// (`hv_spec::theorems::t7_hypercall_correctness`) once hv returns to the root past the VMCALL of
 /// `len` bytes, from a CPU that runs its root VP at CPL 0, with `holds`, the receivers' holds that
-/// `handle` returned in hv-spec's terms (`handler::spec::model`), in one of T7's two forms:
+/// `handle` returned in hv-spec's terms (`handler::spec::model`), in one of T7's two forms, both
+/// for the call that hv-spec decodes in `lin` from the VMCALL's registers `regs` and `page`, hv's
+/// copy of the input page, which `handle` read of the frame that RDX names (`spec::copied`):
 /// - with no holds, in a state `lin` that other CPUs' runs reached from `pre`, hv-spec's hypercall
 ///   step with an outcome that `ret` encodes, followed by the pool moves of the components to the
 ///   root's return from a state `after`, from where other CPUs' runs reach the root's return from
@@ -114,15 +116,23 @@ pub proof fn lemma_t7(
         ({
             ||| holds.dom().is_empty() && exists|
                 lin: State,
-                hc: Hypercall,
+                i: Inputs,
                 outcome: Outcome,
                 mid: State,
                 after: State,
             |
-                #![trigger hypercall(lin, returned(mid, cpu, outcome, len), cpu, hc, outcome, len), pool_moves(returned(mid, cpu, outcome, len), returned(after, cpu, outcome, len))]
+                #![trigger hypercall(lin, returned(mid, cpu, outcome, len), cpu, decode(lin, i), outcome, len), pool_moves(returned(mid, cpu, outcome, len), returned(after, cpu, outcome, len))]
                 {
                     &&& runs_settle(pre, lin, cpu)
-                    &&& hypercall(lin, returned(mid, cpu, outcome, len), cpu, hc, outcome, len)
+                    &&& i.rcx == regs.rcx && i.rdx == regs.rdx && i.r8 == regs.r8 && i.page == page
+                    &&& hypercall(
+                        lin,
+                        returned(mid, cpu, outcome, len),
+                        cpu,
+                        decode(lin, i),
+                        outcome,
+                        len,
+                    )
                     &&& pool_moves(
                         returned(mid, cpu, outcome, len),
                         returned(after, cpu, outcome, len),
@@ -134,15 +144,16 @@ pub proof fn lemma_t7(
                     )
                     &&& encodes(ret, regs.rcx, outcome)
                 }
-            ||| exists|lin: State, hc: Hypercall, outcome: Outcome, end: State|
-                #![trigger execution(lin, returned(end, cpu, outcome, len), cpu, hc, outcome, len, holds)]
+            ||| exists|lin: State, i: Inputs, outcome: Outcome, end: State|
+                #![trigger execution(lin, returned(end, cpu, outcome, len), cpu, decode(lin, i), outcome, len, holds)]
                 {
                     &&& runs_settle(pre, lin, cpu)
+                    &&& i.rcx == regs.rcx && i.rdx == regs.rdx && i.r8 == regs.r8 && i.page == page
                     &&& execution(
                         lin,
                         returned(end, cpu, outcome, len),
                         cpu,
-                        hc,
+                        decode(lin, i),
                         outcome,
                         len,
                         holds,
