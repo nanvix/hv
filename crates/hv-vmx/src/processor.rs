@@ -40,9 +40,9 @@ use hv_virt::event::{Injection, cut_len};
 #[cfg(verus_only)]
 use hv_virt::exit::proofs::lemma_report;
 use hv_virt::exit::{Exit, ExitInfo};
-use hv_virt::flush::Flush;
 #[cfg(verus_only)]
 use hv_virt::flush::spec::{flushed, linear_flushed};
+use hv_virt::flush::{Flush, Refreshed};
 #[cfg(verus_only)]
 use hv_virt::guest::Reg;
 #[cfg(verus_only)]
@@ -907,7 +907,7 @@ impl Processor for Cpu {
     }
 
     #[verifier::spinoff_prover]
-    fn enter(&mut self, block: &mut Block) -> (info: ExitInfo)
+    fn enter(&mut self, block: &mut Block, _: Tracked<Refreshed>) -> (info: ExitInfo)
         ensures
             final(self).spec_mitigations() == old(self).spec_mitigations(),
     {
