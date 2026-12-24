@@ -16,9 +16,9 @@ use crate::event::Injection;
 #[cfg(verus_only)]
 use crate::event::spec::len_fits;
 use crate::exit::ExitInfo;
-use crate::flush::Flush;
 #[cfg(verus_only)]
 use crate::flush::spec::{flushed, linear_flushed};
+use crate::flush::{Flush, Refreshed};
 #[cfg(verus_only)]
 use crate::guest::spec::{Guest, GuestState, cr0_switch, ran};
 #[cfg(verus_only)]
@@ -249,9 +249,12 @@ pub trait Processor {
     /// (`Guest::cpl0`), which a backend can also check without trusting the hardware, in the state
     /// that the exit saved: VMX's exits are those (SDM Vol. 3C §28.1.3), and SVM completes the
     /// other accesses itself. An access to CR8 exits only as a MOV, since LMSW and CLTS write only
-    /// CR0, which VMX's backend checks too.
-    fn enter(&mut self, block: &mut Self::Block) -> (info: ExitInfo)
+    /// CR0, which VMX's backend checks too. The entry uses up `check`, the CPU's check that what it
+    /// caches under the block's nested root is current (T4), so the next one needs a check of its own.
+    fn enter(&mut self, block: &mut Self::Block, check: Tracked<Refreshed>) -> (info: ExitInfo)
         requires
+            check@.root() == old(block).guest().nested_root,
+            check@.cpu() == old(self).cpu(),
             old(self).current() == Some(old(block).placement().id),
             old(block).placement().cpu == Some(old(self).cpu()),
             old(self).valid(old(block)),

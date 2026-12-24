@@ -256,7 +256,7 @@ pub proof fn lemma_state_of<B: ControlBlock>(rec: Record<B>, events: Set<Event>)
 /// pending interruption, has deliveries that DispatchVp takes exactly where its view does
 /// (`spec::deliverable`): the view's pending interruption and pending event 0 are the record's,
 /// and the VP runs with the CR0.PE that it reads, since hv doesn't own PE.
-proof fn lemma_deliverable<B: ControlBlock>(rec: Record<B>, events: Set<Event>)
+pub(crate) proof fn lemma_deliverable<B: ControlBlock>(rec: Record<B>, events: Set<Event>)
     requires
         determined(rec.block.guest(), B::spec_fixed()),
         rec.wf(),

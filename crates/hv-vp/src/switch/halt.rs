@@ -114,7 +114,7 @@ proof fn lemma_can_take(regs: Regs, activity: Activity, e: Event)
 
 /// TLFS pending interruption `pending_bits(kind, ..)` of a type below 8 has its pending bit, bit 0,
 /// set, and its type in bits 3:1, whatever its vector, error code and instruction length.
-proof fn lemma_pending_type(kind: u64, vector: u8, error_code: Option<u32>, insn_len: u8)
+pub(crate) proof fn lemma_pending_type(kind: u64, vector: u8, error_code: Option<u32>, insn_len: u8)
     requires
         kind < 8,
     ensures

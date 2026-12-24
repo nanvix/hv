@@ -497,6 +497,12 @@ fn port_io() {
         run(&mut block, io_exit(0x3f8, 1, true, true), 1, &mut cpu),
         GP
     );
+    // To any other port, it goes to the caller, and hv makes no access.
+    assert_eq!(
+        run(&mut block, io_exit(0x80, 1, true, true), 1, &mut cpu),
+        Next::Other
+    );
+    assert_eq!(cpu.out, [(0x604, 2, 0x1400)]);
 }
 
 #[test]

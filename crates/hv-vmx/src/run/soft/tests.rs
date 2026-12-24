@@ -6,7 +6,8 @@ extern crate std;
 use std::vec::Vec;
 
 use super::*;
-use crate::fixtures::shadow;
+use crate::caps::discover;
+use crate::fixtures::{NESTED, shadow};
 
 /// The soft registers in the order of their bits in `Vmcs::soft_set`: CR2, DR0 to DR3, and DR6.
 type Regs = [u64; 6];
@@ -67,6 +68,8 @@ impl RegFile for Fake {
         _gprs: &mut Gprs,
         _gate: Option<&AtomicU32>,
         _switch: &mut Switch,
+        _caps: &Caps,
+        _prepared: Tracked<Prepared>,
     ) -> Result<Entry, VmFail> {
         if self.outcome == Ok(Entry::Exited) {
             self.found.push(self.held);
@@ -105,8 +108,10 @@ fn enter(
 ) -> u8 {
     (cpu.regs.outcome, cpu.regs.writes, cpu.regs.written) = (outcome, writes, 0);
     let mut switch = NO_MITIGATIONS;
+    let caps = discover(&NESTED).unwrap();
     // SAFETY: the fake enters no guest.
-    let e = unsafe { cpu.enter_checked(vmcs, child, None, &mut switch) };
+    let e =
+        unsafe { cpu.enter_checked(vmcs, child, None, &mut switch, &caps, Tracked::assume_new()) };
     assert_eq!(e, outcome);
     cpu.regs.written
 }

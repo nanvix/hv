@@ -114,20 +114,10 @@ pub struct Cpu {
     pub(crate) r_init: bool,
 }
 
-/// The check that comes before one of a run's VMRUNs (T4), that what the processor caches of the
-/// partition is current (hv-virt's `Refreshed`).
-pub tracked enum Check {
-    /// Before a run's first VMRUN: the check of whoever called `Processor::enter`, by its word.
-    /// Nothing proves it, so `Runner::run` alone makes one, once.
-    Caller,
-    /// Before each VMRUN that the run makes again by itself: hv's wiring's (`Reentry::reenter`).
-    Own(Refreshed),
-}
-
 /// The permit for one VMRUN (T4), which the processor's steps before it fill in, each from the one
 /// before:
-/// - the check that what the processor caches is current, and then CLGI, which make the permit
-///   (`Cpu::hold_events`);
+/// - the check that what the processor caches is current (hv-virt's `Refreshed`), and then CLGI,
+///   which make the permit (`Cpu::hold_events`);
 /// - the take of the processor's request for a flush of every ASID, which the check, or an NMI since,
 ///   may have stored (`Cpu::take_flush_request`);
 /// - what the processor's pool gives for the VMRUN (`Cpu::assign`), which uses up the take.
@@ -137,7 +127,7 @@ pub tracked enum Check {
 pub tracked struct Permit {
     // Only ghost code reads them, and plain builds erase ghost code.
     #[allow(dead_code)]
-    check: Check,
+    check: Refreshed,
     #[allow(dead_code)]
     ghost cpu: u32,
     #[allow(dead_code)]
@@ -262,7 +252,11 @@ impl Cpu {
     ///
     /// `svm::clgi`'s conditions: the processor has SVM enabled (`enable`), and the caller reaches the
     /// trampoline's VMRUN on every path from here, without waiting on anything.
-    pub unsafe fn hold_events(&self, Tracked(check): Tracked<Check>) -> (permit: Tracked<Permit>)
+    pub unsafe fn hold_events(&self, Tracked(check): Tracked<Refreshed>) -> (permit: Tracked<
+        Permit,
+    >)
+        requires
+            check.cpu() == self.spec_asids().spec_cpu(),
         ensures
             permit@.check() == check,
             permit@.cpu() == self.spec_asids().spec_cpu(),
