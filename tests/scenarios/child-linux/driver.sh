@@ -473,7 +473,12 @@ for i in "${!children[@]}"; do
     # (docs/linux-images.md, `hv_minimal.hold`), and only its clockevent wakes it. The lines' times
     # are the root's, which don't depend on the child's own clock: one that runs fast shortens the
     # sleep, and a late timer stretches it. Each line reaches the journal after a delay of its own,
-    # though, so a sleep may look up to a second too short, and up to 5 s too long.
+    # though, so a sleep may look up to a second too short, and up to 5 s too long. That of a child in
+    # `timers` has no upper limit here: on the KVM lane's slowest runners, a periodic tick can cost more
+    # than its period, and leave init no time to say that it woke, and a sleep of 5 s looked up to 36.9 s
+    # long in 200 boots on the two slowest models (#3013). What bounds it is the child's init, which
+    # judges the sleep by the child's own clock and its ticks, and must have said so (below), and the
+    # deadline above: a child that never wakes never says that it's up.
     if [[ -n $hold ]]; then
         from=$(seen_at "$name" "hv-minimal: hold: sleeping ") ||
             fail "can't tell when $name began to sleep: $(last "$name")"
@@ -481,7 +486,7 @@ for i in "${!children[@]}"; do
             fail "can't tell when $name woke: $(last "$name")"
         ((to - from >= (hold - 1) * 1000000)) ||
             fail "$name slept $hold s in only $(secs $((to - from))) s of the root's time"
-        ((to - from <= (hold + 5) * 1000000)) ||
+        [[ -n ${timers[i]-} ]] || ((to - from <= (hold + 5) * 1000000)) ||
             fail "$name slept $hold s in as long as $(secs $((to - from))) s of the root's time"
         say "$name slept $hold s in $(secs $((to - from))) s of the root's time"
     fi
@@ -494,6 +499,8 @@ for i in "${!children[@]}"; do
         back=$(grep -c 'hotplug: cpu[0-9]* is back online' <<<"$out")
         ((cpus > 0)) && [[ -n $ticks ]] ||
             fail "$name's init didn't check that it ticks in ${timers[i]} mode"
+        [[ -z $hold || $out == *"hv-minimal: stageb: the sleep of $hold s took "* ]] ||
+            fail "$name's init didn't judge its sleep"
         say "$name ticks in ${timers[i]} mode (CPUs: $cpus, back online: $back): $ticks"
     fi
     # On AMD's processors that TSA affects, the child's Linux clears what TSA reads, on its way to a
