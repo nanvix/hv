@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 use super::*;
+use crate::fadt::HW_REDUCED_ACPI;
 use crate::gas::SYSTEM_MEMORY;
 use crate::testing::{Memory, table};
 
@@ -56,9 +57,10 @@ fn controls(pm1a: Option<u16>, pm1b: Option<u16>, smi: Option<Smi>) -> Controls 
     }
 }
 
-/// The extended fields name the PM1 control registers where they're nonzero, and the legacy fields
-/// otherwise. A hardware-reduced FADT names none, since ACPI has OSPM ignore its PM1 control blocks
-/// and SMI_CMD.
+/// Each field that isn't 0 names a PM1 control register, and hv takes them and SMI_CMD on a
+/// hardware-reduced platform, too. Of such platforms' FADTs in linuxhw/ACPI, a public collection,
+/// all seven name SMI_CMD, and four PM1a_CNT_BLK. Without a PM1 control register, PM1_CNT_LEN may be
+/// 0.
 #[test]
 fn finds_the_sleep_controls() {
     let qemu = controls(Some(0x604), None, None);
@@ -72,14 +74,14 @@ fn finds_the_sleep_controls() {
     };
     let legacy = controls(Some(0x404), Some(0x408), Some(smi));
     assert_eq!(find(&memory(), &f), Ok(legacy));
-    (f.flags, f.smi_cmd, f.pm1_cnt_len) = (HW_REDUCED_ACPI, 0x1_00b2, 0);
-    let none = Controls {
-        pm1a: None,
-        pm1b: None,
-        smi: None,
-        s5: None,
-    };
-    assert_eq!(find(&memory(), &f), Ok(none));
+    f.flags = HW_REDUCED_ACPI;
+    assert_eq!(find(&memory(), &f), Ok(legacy));
+    (f.pm1a_cnt_blk, f.pm1b_cnt_blk, f.pm1_cnt_len) = (0, 0, 0);
+    assert_eq!(find(&memory(), &f), Ok(controls(None, None, Some(smi))));
+    let extended = reg(SYSTEM_IO, 0x404);
+    (f.x_pm1a_cnt_blk, f.pm1_cnt_len, f.smi_cmd) = (extended, 2, 0);
+    let extended = controls(Some(0x404), None, None);
+    assert_eq!(find(&memory(), &f), Ok(extended));
 }
 
 /// hv refuses each register that the root's port policy couldn't police, the first one in the
@@ -90,7 +92,7 @@ fn refuses_registers_that_the_port_policy_cant_police() {
     let memory_reg = reg(SYSTEM_MEMORY, 0xfed0_0000);
     let at_bit_8 = reg(SYSTEM_IO, 0x1004).map(|r| GenericAddress { bit_offset: 8, ..r });
     let (a, b) = (Block::Pm1a, Block::Pm1b);
-    let refusals: [(Change, Refusal, &str); 7] = [
+    let refusals: [(Change, Refusal, &str); 9] = [
         (
             &|f| (f.sleep_control_reg, f.flags) = (memory_reg, HW_REDUCED_ACPI),
             Refusal::SleepControl {
@@ -121,7 +123,28 @@ fn refuses_registers_that_the_port_policy_cant_police() {
              hv doesn't police",
         ),
         (
-            &|f| f.x_pm1a_cnt_blk = reg(SYSTEM_IO, 0x1_0000),
+            &|f| f.x_pm1a_cnt_blk = reg(SYSTEM_IO, 0x804),
+            Refusal::Differ {
+                block: a,
+                legacy: 0x604,
+                port: 0x804,
+            },
+            "the FADT's PM1a_CNT_BLK, 0x604, and X_PM1a_CNT_BLK, 0x804, name different registers",
+        ),
+        (
+            &|f| {
+                (f.pm1b_cnt_blk, f.x_pm1b_cnt_blk) = (0x1_0804, reg(SYSTEM_IO, 0x804));
+                f.flags = HW_REDUCED_ACPI
+            },
+            Refusal::Differ {
+                block: b,
+                legacy: 0x1_0804,
+                port: 0x804,
+            },
+            "the FADT's PM1b_CNT_BLK, 0x10804, and X_PM1b_CNT_BLK, 0x804, name different registers",
+        ),
+        (
+            &|f| (f.pm1a_cnt_blk, f.x_pm1a_cnt_blk) = (0, reg(SYSTEM_IO, 0x1_0000)),
             Refusal::Port {
                 block: a,
                 extended: true,
