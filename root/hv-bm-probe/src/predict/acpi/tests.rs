@@ -7,7 +7,8 @@ use std::path::Path;
 use super::{STOPPED, checks};
 use crate::Ctx;
 use crate::acpi::tests::{
-    NVS_REGION, TABLES_REGION, firmware, fixtures, machine, poke, rsdp_to, sdt,
+    MADT, NVS_REGION, TABLES_REGION, WSMT, firmware, fixtures, machine, poke, rsdp_to, sdt, vouch,
+    wsmt,
 };
 use crate::predict::{MAX_PROCESSORS, Prediction, Verdict};
 use crate::sys;
@@ -16,10 +17,12 @@ use crate::testing::{FakeCpu, ctx, qemu_cpus, scratch};
 /// A region of 1 MiB and a page past q35's, for large tables.
 const LARGE: (u64, u64, &str) = (0x8000_0000, 0x8010_1000, "ACPI Tables");
 
-/// QEMU's q35 under `dir`, with 4 CPUs, x2APIC IDs 0 to 3, as hv finds it.
+/// QEMU's q35 under `dir`, with 4 CPUs, x2APIC IDs 0 to 3, as hv finds it, and the WSMT that hv
+/// needs.
 fn q35(dir: &Path) {
     machine(dir, "q35");
     firmware(dir, "q35", &[TABLES_REGION, NVS_REGION]);
+    vouch(dir, MADT);
 }
 
 /// A context for `dir` whose CPU 0 gives CPUID's `leaves`, by leaf, and zeros for the others.
@@ -60,8 +63,7 @@ fn madt_at(dir: &Path, at: u64, last: u32) {
         body.extend(entry.concat());
     }
     poke(dir, at, &sdt(b"APIC", &body));
-    let xsdt = changed("XSDT", |x| x[44..52].copy_from_slice(&at.to_le_bytes()));
-    poke(dir, 0x7fb7_d0e8, &xsdt);
+    vouch(dir, at);
 }
 
 /// A table that hv's boot lookup refuses gives hv's line, and the area predicts no check after it.
@@ -71,7 +73,7 @@ fn refuses_the_tables_as_hv_does() {
     q35(&dir);
     let mut madt = fs::read(fixtures("q35").join("APIC.dat")).unwrap();
     madt[9] ^= 1;
-    poke(&dir, 0x7fb7_8000, &madt);
+    poke(&dir, MADT, &madt);
     let line = "hv refuses to start: the firmware's ACPI tables: Checksum";
     let mut expected = std::vec![Prediction::refuse("acpi-tables", line.to_owned())];
     expected.extend(
@@ -81,6 +83,31 @@ fn refuses_the_tables_as_hv_does() {
     );
     assert_eq!(checks(&ctx(&dir)).unwrap(), expected);
     fs::remove_dir_all(dir).unwrap();
+}
+
+/// Without a WSMT, as on QEMU, or with a flag missing, hv refuses to start, in its own words, and
+/// the area predicts no check after it.
+#[test]
+fn refuses_a_firmware_that_does_not_vouch_for_smm() {
+    let short = "its WSMT's flags, 0x5, lack COMM_BUFFER_NESTED_PTR_PROTECTION";
+    for (flags, why) in [(None, "it lists no WSMT"), (Some(5), short)] {
+        let dir = scratch("predict-acpi-wsmt");
+        machine(&dir, "q35");
+        firmware(&dir, "q35", &[TABLES_REGION, NVS_REGION]);
+        if let Some(flags) = flags {
+            vouch(&dir, MADT);
+            poke(&dir, WSMT, &wsmt(flags));
+        }
+        let line =
+            format!("hv refuses to start: the firmware doesn't vouch for its SMI handlers: {why}");
+        let predictions = checks(&ctx(&dir)).unwrap();
+        assert_eq!(predictions[0].verdict, Verdict::Pass);
+        assert_eq!(predictions[1], Prediction::refuse("acpi-wsmt", line));
+        for (prediction, &id) in predictions[2..].iter().zip(&super::IDS[2..]) {
+            assert_eq!(prediction, &Prediction::unknown(id, STOPPED));
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 /// With two threads per core, hv's survey and the root's view pass on q35: CPUID gives the TSC's
@@ -106,9 +133,9 @@ fn predicts_the_survey_and_the_root_view() {
             "CPUID gives the TSC's frequency, 2496000000 Hz",
         ),
     ];
-    assert_eq!(details[1..4], survey);
+    assert_eq!(details[2..5], survey);
     let view = "hv builds it for 2 root vCPUs with SMT off";
-    assert_eq!(details[5], (Verdict::Pass, view));
+    assert_eq!(details[6], (Verdict::Pass, view));
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -131,7 +158,7 @@ fn tells_a_contradictory_smt_level_from_a_missing_one() {
         Prediction::refuse("survey-smt", line.to_owned()),
         Prediction::pass("survey-cpus", "hv runs on 4 CPUs, roots on 1 with SMT off"),
     ];
-    assert_eq!(predictions[1..3], survey);
+    assert_eq!(predictions[2..4], survey);
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -146,7 +173,7 @@ fn predicts_the_survey_on_qemus_cpu_as_on_qemu() {
         ..ctx(&dir)
     };
     let predictions = checks(&ctx).unwrap();
-    let survey: Vec<_> = (predictions[1..4].iter())
+    let survey: Vec<_> = (predictions[2..5].iter())
         .map(|p| (p.verdict, p.detail.as_deref().unwrap_or_default()))
         .collect();
     let measured = "hv measures the TSC against the PM timer at port 0x608";
@@ -168,7 +195,7 @@ fn refuses_a_root_vcpu_that_interrupts_cant_reach() {
     let predictions = checks(&with_cpuid(&dir, &far)).unwrap();
     let line = "the root kernel can't boot: the root's ACPI view: ApicId; hv runs no root";
     assert_eq!(
-        predictions[5],
+        predictions[6],
         Prediction::refuse("acpi-root-view", line.to_owned())
     );
     fs::remove_dir_all(dir).unwrap();
@@ -193,7 +220,7 @@ fn refuses_to_calibrate_the_tsc_without_a_timer() {
             Prediction::unknown("acpi-root-view", STOPPED),
         ];
         assert_eq!(
-            (&predictions[3], &predictions[4..]),
+            (&predictions[4], &predictions[5..]),
             (&refusal, &stopped[..])
         );
         fs::remove_dir_all(dir).unwrap();
@@ -209,7 +236,7 @@ fn counts_the_processors_past_hvs_list() {
     let predictions = checks(&ctx(&dir)).unwrap();
     let line = "7 more processors than the 64 that hv runs on";
     assert_eq!(
-        predictions[2],
+        predictions[3],
         Prediction::refuse("survey-cpus", line.to_owned())
     );
     fs::remove_dir_all(dir).unwrap();
@@ -229,7 +256,7 @@ fn leaves_a_long_list_of_processors_unknown() {
         &Prediction::unknown("survey-cpus", why),
         &Prediction::unknown("acpi-root-view", why),
     );
-    assert_eq!((&predictions[2], &predictions[5]), unknown);
+    assert_eq!((&predictions[3], &predictions[6]), unknown);
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -241,7 +268,7 @@ fn leaves_a_measured_tsc_unknown() {
     q35(&dir);
     let measured = "hv measures the TSC against the PM timer at port 0x608";
     assert_eq!(
-        checks(&ctx(&dir)).unwrap()[3],
+        checks(&ctx(&dir)).unwrap()[4],
         Prediction::unknown("survey-tsc", measured)
     );
     // A hardware-reduced FADT, whose PM timer OSPM ignores, leaves q35's HPET.
@@ -249,7 +276,7 @@ fn leaves_a_measured_tsc_unknown() {
     let measured = "hv measures the TSC against the HPET at 0xfed00000, if the entry identity map \
                     holds its registers";
     assert_eq!(
-        checks(&ctx(&dir)).unwrap()[3],
+        checks(&ctx(&dir)).unwrap()[4],
         Prediction::unknown("survey-tsc", measured)
     );
     fs::remove_dir_all(dir).unwrap();
@@ -266,7 +293,7 @@ fn predicts_a_measurement_that_the_base_frequency_backs() {
         (0x15, [2, 216, 0, 0]),
         (0x16, [2600, 0, 0, 0]),
     ];
-    let predicted = || checks(&with_cpuid(&dir, &leaves)).unwrap().swap_remove(3);
+    let predicted = || checks(&with_cpuid(&dir, &leaves)).unwrap().swap_remove(4);
     let measured = "hv measures the TSC against the PM timer at port 0x608, or else takes CPUID's \
                     base frequency, 2600000000 Hz";
     assert_eq!(predicted(), Prediction::pass("survey-tsc", measured));
