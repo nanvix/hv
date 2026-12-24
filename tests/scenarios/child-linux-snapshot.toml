@@ -13,7 +13,7 @@
 # child, the CPU that the program isn't on must take an IPI. The children sleep nearly all the time,
 # so a save finds their VPs halted, with a timer that still runs.
 timeout-secs = 300
-# Under KVM, the driver waits twice as long (child-linux/timeouts-kvm-short.sh).
+# Under KVM, the driver waits 4 times as long (child-linux/timeouts-kvm.sh).
 kvm-timeout-secs = 600
 debug-exit = 0x72
 vmx = true
@@ -33,7 +33,7 @@ qemu-args = ["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"]
 'child/initramfs.img' = "target/images/minimal/initramfs.img"
 
 [esp.kvm-files]
-'hv-test/timeouts.sh' = "tests/scenarios/child-linux/timeouts-kvm-short.sh"
+'hv-test/timeouts.sh' = "tests/scenarios/child-linux/timeouts-kvm.sh"
 
 [root]
 disk = "target/images/root.raw"

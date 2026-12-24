@@ -8,7 +8,7 @@
 # It runs under WHPX on an AMD host, and on the KVM lane's AMD jobs. TCG can't run it: it has neither
 # XSAVEC nor XSAVES, without which hv runs no children.
 timeout-secs = 300
-# As in child-linux-snapshot.
+# Under KVM, the driver waits twice as long (child-linux/timeouts-kvm-short.sh).
 kvm-timeout-secs = 600
 debug-exit = 0x72
 svm = true
