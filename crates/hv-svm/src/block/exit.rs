@@ -356,9 +356,9 @@ impl Block {
                 ),
                 x,
             ),
+            i matches Some(x) ==> (len_fits(old(self).guest().injection) ==> len_fits(x)),
             i matches Some(x) ==> (spec::nmi_owed(old(self).guest())
                 ==> final(self).guest().nmi_blocked || x == Some(Injection::Nmi)),
-            i matches Some(x) ==> (len_fits(old(self).guest().injection) ==> len_fits(x)),
             final(self).spec_kicked() == old(self).spec_kicked(),
     {
         let insn = if self.needs_insn(events) {
