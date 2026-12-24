@@ -3,6 +3,7 @@
 
 //! The VMX control block's view: what hv-virt sees of the VMCS shadow and the state beside it.
 
+use hv_hwspec::regs::Reg as HwReg;
 use hv_hwspec::vmx::controls::VmcsControls;
 use hv_hwspec::vmx::guest::{Segment as Descriptor, VmcsGuest};
 use hv_virt::block::spec::Placement;
@@ -11,6 +12,8 @@ use hv_virt::guest::{Owned, Reg, Segment};
 use vstd::prelude::*;
 
 use super::{Block, Part};
+use crate::run::soft_spec::{bit, due, own, soft};
+use crate::run::{CpuRegFile, SoftSwitch};
 use crate::view::spec as view;
 
 verus! {
@@ -74,6 +77,32 @@ pub open(crate) spec fn assigned(old: Block, new: Block, r: Reg, v: u64) -> bool
     &&& new.filter == old.filter && new.timer == old.timer
     &&& new.nested_root == old.nested_root && new.vp_tag == old.vp_tag
     &&& new.cpu == old.cpu && new.launched == old.launched && new.child == old.child
+    &&& new.vmcs.soft_set == match soft_name(r) {
+        Some(q) => old.vmcs.soft_set | bit(q),
+        None => old.vmcs.soft_set,
+    }
+}
+
+/// hv-hwspec's name of register `r`, if it's a soft one (`run::soft_spec::soft`).
+pub open spec fn soft_name(r: Reg) -> Option<HwReg> {
+    match r {
+        Reg::Cr2 => Some(HwReg::Cr2),
+        Reg::Dr(n) => Some(HwReg::Dr(n)),
+        Reg::Dr6 => Some(HwReg::Dr(6)),
+        _ => None,
+    }
+}
+
+/// After hv set register `r` of block `old` to `v`, which gave `new`: `v` is due to the guest in
+/// `r` at its next entry, if `r` is a soft register, and in every other one, what was due before
+/// (`run::soft_spec::due`, T6). That holds on whatever processor the guest enters next (`s`).
+pub open(crate) spec fn soft_assigned(old: Block, new: Block, r: Reg, v: u64) -> bool {
+    forall|s: SoftSwitch<CpuRegFile>, q: HwReg|
+        soft(q) ==> #[trigger] due(s, own(new.vmcs, new.child), q) == if soft_name(r) == Some(q) {
+            s.loaded(q, v) as int
+        } else {
+            due(s, own(old.vmcs, old.child), q)
+        }
 }
 
 /// Interruptibility states `old` and `new` block alike what hv-virt sees, the shadow and NMIs, and

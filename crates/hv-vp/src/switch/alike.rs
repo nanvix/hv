@@ -47,10 +47,10 @@ use crate::vps::regs::spec::{
 
 verus! {
 
-/// Two records whose views hold the same registers load the same values into every register that
-/// a child reaches and the model holds: what a child's run finds in the processor is a function
-/// of its view (T6). The model doesn't hold IA32_SPEC_CTRL, so `reachable` takes the case where hv
-/// switches it, which reaches the most.
+/// Two records whose views hold the same registers have the world switch load the same values into
+/// every register that a child reaches and the model holds: what it must load for a child's run is
+/// a function of its view (T6). The model doesn't hold IA32_SPEC_CTRL, so `reachable` takes the
+/// case where hv switches it, which reaches the most.
 pub proof fn lemma_same_view<B: ControlBlock>(
     rec1: Record<B>,
     events1: Set<Event>,

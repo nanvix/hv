@@ -828,9 +828,13 @@ impl ControlBlock for Block {
         self.read(r)
     }
 
-    fn set_reg(&mut self, r: Reg, v: u64) {
+    fn set_reg(&mut self, r: Reg, v: u64)
+        ensures
+            spec::soft_assigned(*old(self), *final(self), r, v),
+    {
         self.write(r, v);
         proof {
+            proofs::lemma_soft_assigned(*old(self), *self, r, v);
             reveal(spec::canonical_guest);
             reveal(spec::assigned);
             lemma_regs(r);

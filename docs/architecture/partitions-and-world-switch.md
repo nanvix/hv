@@ -225,10 +225,11 @@ exit (`ChildFilter`), and the root's raise #GP (its MSR policy's `Config`), so n
 next, even on a nested host that lets the register work though CPUID doesn't list it. hv raises #GP for a child's
 accesses where the child's MSR policy holds the register, as a CPU without it does, and its VMM gets them otherwise.
 The backend also switches CR2, DR0 to DR3, and DR6, which no VM transition switches: its `run` loads a child's before
-each of the child's entries and saves them after the exit, and the root gets its own back at its next entry. hv
-switches the rest that a child can reach in software: the other general registers, XCR0, the XSAVE components that a
-child may enable (x87, SSE, AVX, AVX-512, and PKRU), the syscall MSRs, `KERNEL_GS_BASE`, `TSC_AUX`, and `IA32_XSS`,
-which XSAVES and XRSTORS use. Each dispatch reads the MSRs and writes LSTAR and CSTAR always, since they hold the root's kernel
+each of the child's entries and saves them after the exit, and the root gets its own back at its next entry. The VMX
+backend proves that each guest finds its own there: what it left, or what hv has set since. SVM's hardware switches CR2
+and DR6 itself. hv switches the rest that a child can reach in software: the other general registers, XCR0, the XSAVE
+components that a child may enable (x87, SSE, AVX, AVX-512, and PKRU), the syscall MSRs, `KERNEL_GS_BASE`, `TSC_AUX`,
+and `IA32_XSS`, which XSAVES and XRSTORS use. Each dispatch reads the MSRs and writes LSTAR and CSTAR always, since they hold the root's kernel
 addresses, and the others only where the CPU doesn't already hold their value, through hv-vp's verified `switch::msrs`, which proves that the CPU holds the VP's values as the VP runs and the
 root's after it; `leave` takes the VP's `IA32_XSS` from its record, since a child's accesses to it exit. XSETBV runs
 only where XCR0 holds another value.
