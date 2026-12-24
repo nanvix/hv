@@ -460,13 +460,18 @@ that stays unproven; see each path's "Nothing checks".
   (`switch::reflected::lemma_reflected_a`, `lemma_reflected_b`): hv-spec's reflection gives such an exception the
   record's registers, with no pending interruption (`exit::handled::reflect::reflected`,
   `switch::reflect_exit::lemma_shutdown_regs`), given that the backend's report decodes as the exception
-  (`reflect_exit::reported`; #2232). No such exit, one that `route` has hv serve itself
-  (`child::serves_itself`), ends the run for the VMM (`Handled::Vmm`): the record's invariant keeps the exits that
-  `route` has hv handle to those that hv handles (`record::spec::child_exits`), so `handle_exit` returns no
-  `Stop::Exit` for them (`child::handles`, `child::vmm`), given the glue's `Host::covered` and `Host::handle`, whose
-  `ensures` keep the host's MSRs to those that a policy can hold, and its own exits from the VMM, and its
-  `Blocks::fresh`, whose `ensures` gives every child's block the children's filter. The exits that `route` forwards,
-  such as port I/O, still go to the VMM. `switch::handled` proves three register results that hv's handlers for
+  (`reflect_exit::reported`; #2232). A reflected exception that hv injects (`Reflection::Inject`) records the
+  delivery's state in the guest and makes the injection the delivery to redo (`child::Exited::injected`), which are
+  the registers that hv-spec's `reflected` gives, a double fault's or the delivery's
+  (`switch::reflect_exit::lemma_injected_regs`), and so `served`'s premise for the exit
+  (`switch::reflected::lemma_injected_a`, `lemma_injected_b`), under the same premise. No such exit, one that
+  `route` has hv serve itself (`child::serves_itself`), ends the run for the VMM (`Handled::Vmm`): the record's
+  invariant keeps the exits that `route` has hv handle to those that hv handles (`record::spec::child_exits`), so
+  `handle_exit` returns no `Stop::Exit` for them (`child::handles`, `child::vmm`), given the glue's `Host::covered`
+  and `Host::handle`, whose `ensures` keep the host's MSRs to those that a policy can hold, and its own exits from
+  the VMM, and its `Blocks::fresh`, whose `ensures` gives every child's block the children's filter. The exits that
+  `route` forwards, such as port I/O, still go to the VMM. `switch::handled` proves three register results that hv's
+  handlers for
   the exits that it serves itself share, each as one of hv-spec's helpers for `handled_effect` under its own
   premises, over the record's registers and its stage B model: `redo` leaves unchanged registers that already hold
   the delivery that the exit cut short (`lemma_redo`), hv's completion of the instruction is `completed`

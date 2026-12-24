@@ -1237,13 +1237,20 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     stage A (`lemma_reflected_a`), and in stage B its model with the APIC side and the run page's vector after the
     `Untake` step of the delivery that the entry held back (`lemma_reflected_b`). For a child's exception exit,
     `handled_effect` is hv-spec's `exit::handled::reflect::reflected`, which `switch::reflect_exit` proves of the
-    record (#2232): a cut-short exception that the backend reports (`ExitInfo::reports`) is the one that
-    `reflect::first` decodes (`lemma_first`), so hv-spec's reflection shuts the VP down too, and leaves the record's
-    registers, with no pending interruption and no PIC origin (`lemma_shutdown_regs`, from
-    `reflect::proofs::lemma_shutdown`). It rests on a premise about the backend's report, that it decodes as the
+    record (#2232): the delivery that an exit cut short, as the backend reports it (`ExitInfo::reports`), is an
+    exception exactly where `reflect::first` decodes one (`lemma_first`), so hv-spec's reflection shuts the VP down
+    too, and leaves the record's registers, with no pending interruption and no PIC origin (`lemma_shutdown_regs`,
+    from `reflect::proofs::lemma_shutdown`). It rests on a premise about the backend's report, that it decodes as the
     exception that hv reflects (`reflect_exit::reported`: the basic reason, the vector, its kind, its error code, and
-    a hardware #DB's or #PF's qualification), which hv-virt's `ExitInfo::reports` doesn't state yet. The exceptions
-    that hv injects (`Reflection::Inject`) aren't proved against `reflected` yet.
+    a hardware #DB's or #PF's qualification), which hv-virt's `ExitInfo::reports` doesn't state yet.
+  - For a reflected exception that hv injects (`Reflection::Inject`), `handle_exit` records the state that the
+    delivery records in the guest and makes the injection the record's delivery to redo, and changes nothing else
+    but the delivery's PIC mark (`child::reflected_on`, `child::Exited::injected`, which `handled_itself` requires
+    of every served exception exit). `switch::reflect_exit::lemma_injected_regs` proves the record's registers then
+    the ones that hv-spec's `reflected` gives: a double fault (`reflect::double`) with a #PF's CR2 only, and
+    otherwise the delivery (`reflect::delivered`) with its RFLAGS.RF, DR6, DR7.GD and CR2, under the same premise
+    `reported`. `switch::reflected` turns this into `served`'s premise for the exit (`lemma_injected_a`,
+    `lemma_injected_b`), given that the model's VP holds the registers of the record that the VP ran with.
   - `switch::handled` proves three register results that hv's handlers for the exits that it serves itself
     (`child::Handled`) share, each as one of hv-spec's helpers for `exit::handled_effect` and each under its own
     premises, over the registers that the record holds and over its stage B model with any APIC side and PIC vector.
