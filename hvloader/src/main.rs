@@ -251,8 +251,8 @@ fn boot_hv(
     let mut memory = Pages::allocate(image.size())?;
     image.load(memory.as_mut_slice());
     let framebuffer = platform::framebuffer();
-    let memory_end = platform::memory_end()?.max(framebuffer.memory.base + framebuffer.memory.size);
-    let entry = handoff::entry_state(&image, memory.base(), memory_end, &mut handover)?;
+    let identity = platform::identity(framebuffer.memory)?;
+    let entry = handoff::entry_state(&image, memory.base(), &identity, &mut handover)?;
     let entry_point = image.entry();
     let image = PhysRange {
         base: handover.add(memory).base,

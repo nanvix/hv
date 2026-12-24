@@ -530,7 +530,8 @@ fn boot(record: &Record<'_>) -> Result<(Boot, Option<String>), Fail> {
 }
 
 /// The frame table that `frames::table` builds, over the frames that CPUID 80000008H:EAX gives,
-/// capped at the root EPT's width (`root::ept_width`), with its census.
+/// capped at the root EPT's width (`root::ept_width`), and from the regions that it needs
+/// (`platform::needed`), with its census.
 fn frame_table(
     record: &Record<'_>,
     boot: &Boot,
@@ -548,7 +549,8 @@ fn frame_table(
             format!("root EPT: none, VMX lacks {missing:?}"),
         ),
     };
-    let (regions, layout) = (&boot.regions, &boot.layout);
+    let needed = platform::needed(&boot.regions, platform::frame_limit(address_sizes));
+    let (regions, layout) = (&boot.regions[..needed], &boot.layout);
     let (rmrrs, units) = (&dmar.rmrrs, &dmar.windows);
     let table = FrameTable::from_platform(regions, layout, address_sizes, rmrrs, units, None)
         .map_err(|refusal| refuses(refusal.to_string()))?;
