@@ -43,6 +43,11 @@ pub struct VmcsControls {
 }
 
 impl VmcsControls {
+    /// "External-interrupt exiting": pin-based bit 0.
+    pub open spec fn external_interrupt_exiting(self) -> bool {
+        bit(self.pin as u64, 0)
+    }
+
     /// "NMI exiting": pin-based bit 3.
     pub open spec fn nmi_exiting(self) -> bool {
         bit(self.pin as u64, 3)
