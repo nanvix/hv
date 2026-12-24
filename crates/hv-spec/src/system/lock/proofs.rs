@@ -8,8 +8,10 @@ use vstd::prelude::*;
 use super::*;
 use crate::exit::proofs::{lemma_fast_call_shape, lemma_flush_done_shape};
 use crate::exit::{ExitInfo, exit, flush};
+use crate::hypercall::interrupt::delivered;
+use crate::hypercall::rep::after_reps;
 use crate::hypercall::vp::{init_applied, sipi_applied};
-use crate::hypercall::{Call, Outcome, Output, effect, valid};
+use crate::hypercall::{Outcome, Output, Rep, effect, valid};
 use crate::invariant::*;
 use crate::state::proofs::lemma_running;
 use crate::system::proofs::lemma_next;
@@ -136,8 +138,22 @@ proof fn lemma_dispatch_alike(s: State, c: CpuId, call: Call, out: Output, len: 
     }
 }
 
-/// A VMCALL that doesn't need the lock keeps what it guards: DispatchVp, and one that fails or that
-/// completes no rep, which only returns to the root VP.
+/// Reps that only query leave the state as it is.
+proof fn lemma_queries(s: State, reps: Seq<Rep>, outs: Seq<Output>, from: nat, to: nat)
+    requires
+        forall|i: int| from <= i < to ==> #[trigger] reps[i] is QueryGpa,
+    ensures
+        after_reps(s, reps, outs, from, to) == s,
+    decreases to - from,
+{
+    if from < to {
+        assert(reps[from as int] is QueryGpa);
+        lemma_queries(s, reps, outs.drop_first(), from + 1, to);
+    }
+}
+
+/// A VMCALL that doesn't need the lock keeps what it guards: one that fails, that only reads or
+/// queries, or that asserts an interrupt at a finalized child, and DispatchVp.
 #[verifier::spinoff_prover]
 proof fn lemma_hypercall_alike(
     s: State,
@@ -155,10 +171,31 @@ proof fn lemma_hypercall_alike(
         guarded_alike(s, t),
 {
     lemma_running(s, c);
-    if let Hypercall::Simple { call } = call {
-        if outcome.status == Some(Status::Success) {
-            lemma_dispatch_alike(s, c, call, outcome.out[0], len);
-        }
+    let r = VpRef { partition: ROOT, index: c };
+    match call {
+        Hypercall::Simple { call } if outcome.status == Some(Status::Success) => {
+            let mid = effect(s, c, call, outcome.out[0], len);
+            match call {
+                Call::DispatchVp { .. } => lemma_dispatch_alike(s, c, call, outcome.out[0], len),
+                Call::AssertInterrupt { vp, .. } => {
+                    lemma_vp_alike(s, vp, mid.vp(vp));
+                    lemma_vp_alike(mid, r, t.vp(r));
+                    lemma_alike_trans(s, mid, t);
+                },
+                Call::AssertVirtualInterrupt { partition: p, .. } => {
+                    reveal(delivered);
+                    assert(mid.partitions.dom() =~= s.partitions.dom());
+                    assert(mid.partitions[p].vps.dom() =~= s.partitions[p].vps.dom());
+                    lemma_vp_alike(mid, r, t.vp(r));
+                    lemma_alike_trans(s, mid, t);
+                },
+                _ => {},
+            }
+        },
+        Hypercall::Rep { reps, start } => {
+            lemma_queries(s, reps, outcome.out, start, outcome.reps);
+        },
+        _ => {},
     }
     assert(t.partitions.dom() =~= s.partitions.dom());
     assert(t.partitions[ROOT].vps.dom() =~= s.partitions[ROOT].vps.dom());
