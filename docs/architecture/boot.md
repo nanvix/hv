@@ -98,18 +98,23 @@ own hypervisor, and defined an ACPI table for it, the WSMT
 ([documentation](https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/oem-uefi-wsmt)). In it,
 the firmware promises up to three things, each with a flag:
 
-- **FIXED_COMM_BUFFERS:** a handler checks that its caller's buffers lie in fixed memory. The firmware set that aside
-  before it started hvloader, which takes hv's memory from what was free then, so none of it is hv's.
+- **FIXED_COMM_BUFFERS:** a handler checks that its caller's buffers lie in fixed memory. The specification doesn't
+  define that. hv takes it, as EDK2's check does, for what the firmware set aside before it started hvloader, which
+  takes hv's memory from what was free then, so none of it is hv's.
 - **COMM_BUFFER_NESTED_PTR_PROTECTION:** it checks the pointers in those buffers in the same way.
 - **SYSTEM_RESOURCE_PROTECTION:** once an OS runs, no software can move RAM, the IOMMUs, PCI's configuration space, or
-  the registers that ACPI's fixed tables name, and an address of RAM reaches RAM even if a device's BAR has it, too.
+  the registers that ACPI's fixed tables name, and an address of any of these reaches it even if a device's BAR has
+  it, too.
+
+The flags leave open the SMIs that hardware raises, and what a handler writes outside memory, such as an IOMMU's
+registers or an MSR. hv assumes that no handler does that for the root ([threat model](../threat-model.md#assumptions)).
 
 hv refuses to start unless the firmware promises all three (`hv_acpi::wsmt`). Where the firmware lists two WSMTs, as
 some of HP's does, hv takes only what both promise. It can't check that the firmware keeps its word, but without it,
 nothing says that the root can't reach hv's memory through a handler. `unsafe_unlocked_platform` turns this refusal
 into a warning, too. QEMU needs that: the firmware that hv's scenarios run has no WSMT, and a recent OVMF lists one only
-if it was built with SMM, and without the third flag. hv makes no exception where it runs under another hypervisor,
-whose virtual firmware may have no WSMT either.
+if it was built with SMM or QEMU's variable store, and without the third flag. hv makes no exception where it runs
+under another hypervisor, whose virtual firmware may have no WSMT either.
 
 hv then parses ACPI with DMAR first and marks every RMRR and ACPI region `Reserved` before it allocates anything. It
 refuses a second DMAR, whose units it would leave undriven (#3046), a DMAR without units, a unit outside PCI segment 0,

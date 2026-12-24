@@ -6,7 +6,8 @@
 //! above hv, with all of memory in reach, and the root calls them through the SMI command port: one
 //! that takes an address from the root, and doesn't check it, reads or writes hv's memory for the
 //! root. So hv starts only where the firmware makes all of the table's promises
-//! (docs/threat-model.md). They're its word: hv can't check whether it keeps them.
+//! (docs/threat-model.md). They're its word: hv can't check whether it keeps them. Nor do they cover
+//! the SMIs that hardware raises, or what a handler writes outside memory, such as an MSR.
 //!
 //! Some machines' firmware lists two, such as the chipset vendor's and the machine vendor's. Each
 //! may speak for other handlers, so hv takes only what both promise.
@@ -34,8 +35,9 @@ pub const SIGNATURE: [u8; 4] = *b"WSMT";
 
 pub const LEN: usize = 40;
 
-/// `Protection Flags` bit 0: the handlers check that their callers' buffers lie in fixed memory,
-/// which the firmware set aside before it started hvloader, so no memory of hv's is among it.
+/// `Protection Flags` bit 0: the handlers check that their callers' buffers lie in "the expected
+/// fixed memory regions". hv takes these, as EDK2's check does, for what the firmware set aside
+/// before it started hvloader, so no memory of hv's is among them.
 pub const FIXED_COMM_BUFFERS: u32 = 1 << 0;
 
 /// Bit 1: they check the pointers in those buffers likewise.
@@ -43,7 +45,8 @@ pub const COMM_BUFFER_NESTED_PTR_PROTECTION: u32 = 1 << 1;
 
 /// Bit 2: once an OS runs, no software can move the IOMMUs, the interrupt controllers, PCI's
 /// configuration space, or a register that ACPI's fixed tables name, such as PM1's, nor change
-/// where RAM is, and an address of RAM reaches RAM even if a device's BAR has it, too.
+/// where RAM is, and an address of RAM, or of one of these, reaches it even if a device's BAR has
+/// it, too.
 pub const SYSTEM_RESOURCE_PROTECTION: u32 = 1 << 2;
 
 /// The flags that hv needs, which are all that the table has.
@@ -131,8 +134,8 @@ pub struct Refusal(pub Option<u32>);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Refused(pub Refusal);
 
-/// Checks that the firmware lists a WSMT, and promises every flag that hv needs, given what
-/// `promises` says, `wsmt`.
+/// Checks that the firmware vouches for its SMI handlers (`proofs::lemma_vouched`), given what
+/// `promises` says, `wsmt`: it lists a WSMT, and each one has every flag that hv needs.
 pub fn check(wsmt: Option<Wsmt>) -> (r: Result<(), Refusal>)
     ensures
         r is Ok <==> (wsmt matches Some(w) && w.flags & NEEDED == NEEDED),
