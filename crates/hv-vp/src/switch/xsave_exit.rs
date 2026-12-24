@@ -19,8 +19,7 @@
 //! VP's CPUID enables and that the CPU supports (`host`, `child::own::spec::hosted`), and hv-spec
 //! against the VP's alone, so XSETBV's lemmas take a `host` that supports every component that the
 //! VP's CPUID enables. The lemmas take the record that `child::own::handle` leaves
-//! (`child::own::spec::effect`); that it leaves it under these premises waits for #2232's
-//! composition.
+//! (`child::own::spec::effect`), which `switch::effected` gives them under these premises.
 
 use vstd::arithmetic::power2::lemma2_to64;
 use vstd::prelude::*;

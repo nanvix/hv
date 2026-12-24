@@ -53,7 +53,7 @@ verus! {
 /// 0): the exception's vector and kind in its interruption information, its error code, if it has
 /// one, a hardware #DB's conditions, and a hardware #PF's address, in its qualification. hv-vmx
 /// decodes the exit from the same fields (`exits::event`), which hv-virt's `ExitInfo::reports`
-/// doesn't state yet, so the proofs take it as their premise (#2232).
+/// doesn't state yet, so the proofs take it as their premise (#2787).
 pub open spec fn reported(info: ExitInfo, m: Report) -> bool {
     match info.exit {
         Exit::Exception { vector, error_code, payload, software } => {

@@ -387,8 +387,9 @@ that stays unproven; see each path's "Nothing checks".
 
   Its T7 refinement is on main (#2231): every return of the run is the model's step, a stage A VP's after an entry
   that ran nothing included (#2783), given four premises, which the paragraph below names where it takes them. Three
-  have an issue under #2033: the registers of the exits that hv serves itself (#2232), the cross-CPU part of a flush
-  wait's end and of a stage B VP's events during it (#2820), and the registers that a stage B VP's vLAPIC access
+  have an issue under #2033: the registers of the exits that hv serves itself, which `switch::effected` proves given
+  that the backend's report describes the exit (#2787), the cross-CPU part of a flush wait's end and of a stage B
+  VP's events during it (#2820), and the registers that a stage B VP's vLAPIC access
   completes (#2784). The fourth, under which `switch::answered` proves the registers of the exits that take steps of
   their own, rests on the word of hv's DispatchVp glue since #2938, but for a stage B flush's part, which is #2820's.
   #912, on main, maps a parked VP's
@@ -434,8 +435,10 @@ that stays unproven; see each path's "Nothing checks".
   (`child::Exited::served`), and the VP's slot keeps its pending events, so the record holds the VP as those steps
   leave it (`switch::served::lemma_served_a`, `lemma_served_b`, `switch::own::lemma_answered_a`, `lemma_answered_b`),
   given that its registers are the ones that the step gives, which hv-spec defines for the fast calls, CPUID, the own
-  steps' MSRs and a child's exits, and leaves opaque for the rest (`exit::handled_effect`,
-  #2232). For the steps of their own, `switch::answered` proves that premise from what `child::run` ensures, under
+  steps' MSRs and a child's exits, and leaves opaque for the rest (`exit::handled_effect`, #2788). For a child's exits
+  that hv handles itself, `switch::effected` proves that premise from what `child::run` ensures
+  (`lemma_effected_regs`), given that hv-spec's exit and report describe hv's (#2787). For the steps of their own,
+  `switch::answered` proves that premise from what `child::run` ensures, under
   narrower premises that it names: that hv's exit and what hv read of the host are the model's (`answered_as`): to
   answer a synthetic MSR, and a call's input and XMMs, which are the ones that `Host::leave` saves
   (`child::HostRead`, `switch::answered::saved`); and that a stage B flush's caller's registers, at the call and at the
@@ -460,7 +463,7 @@ that stays unproven; see each path's "Nothing checks".
   (`switch::reflected::lemma_reflected_a`, `lemma_reflected_b`): hv-spec's reflection gives such an exception the
   record's registers, with no pending interruption (`exit::handled::reflect::reflected`,
   `switch::reflect_exit::lemma_shutdown_regs`), given that the backend's report decodes as the exception
-  (`reflect_exit::reported`; #2232). A reflected exception that hv injects (`Reflection::Inject`) records the
+  (`reflect_exit::reported`; #2787). A reflected exception that hv injects (`Reflection::Inject`) records the
   delivery's state in the guest and makes the injection the delivery to redo (`child::Exited::injected`), which are
   the registers that hv-spec's `reflected` gives, a double fault's or the delivery's
   (`switch::reflect_exit::lemma_injected_regs`), and so `served`'s premise for the exit
@@ -493,8 +496,10 @@ that stays unproven; see each path's "Nothing checks".
   hv-spec's `cr_effect`: a MOV from CR8 and one to it of a value below 16 complete with the task priority read or set
   (`lemma_cr8_read`, `lemma_cr8_written`), a MOV to CR0 where the processor doesn't fault completes and sets CR0 and
   IA32_EFER (`lemma_cr0_written`), the accesses that hv refuses with #GP(0) are `raised` (`lemma_cr_refused`), and
-  those that hv leaves to the VMM are `redo` (`lemma_cr_vmm`), given the records that the handler goes through. The
-  proofs of the other exits' handlers are still to come (#2232).
+  those that hv leaves to the VMM are `redo` (`lemma_cr_vmm`), given the records that the handler goes through.
+  `switch::effected` composes these lemmas with what the run ensures of each exit that hv handles itself
+  (`child::Exited::effected`) into the registers that `handled_effect` gives (`lemma_effected_regs`), given that
+  hv-spec's exit and report describe hv's (#2787).
 - **Kicks** aren't transitions of their own. The mailbox requests that a kick serves, such as a shootdown's flush,
   belong to the transition of the call that posted them.
 
@@ -924,7 +929,8 @@ Nothing checks:
   NMI handler that its `nmi` hook runs, which #774's glue makes, with the child loop's `Stop::MachineCheck` sending
   #MC to the fatal path (#1035) and the exits counted: review only;
 - the premises of the T7 refinement from the dispatch's run to hv-spec's DispatchVp step, which is on main and builds
-  on #912's mapping too (#2231): the registers of the exits that hv serves itself (#2232), that what hv reads of the
+  on #912's mapping too (#2231): the registers of the exits that hv serves itself, which `switch::effected` proves
+  given that the backend's report describes the exit (#2787), that what hv reads of the
   host for the exits that take steps of their own is the model's, which hv's DispatchVp glue promises (#2938), the
   cross-CPU part of a flush wait's end and of a stage B VP's events and registers during it (#2820), and the registers
   that a stage B VP's vLAPIC access completes (#2784).

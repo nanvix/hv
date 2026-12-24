@@ -10,7 +10,7 @@
 //! the record's view holds besides the VP's registers and activity (`child::Exited::reflected`).
 //! `handled` changes only the VP's registers, by `exit::handled_effect`, which for a child's
 //! exception exit is hv-spec's `reflect::reflected`: where the exit's report decodes as the
-//! exception (`reflect_exit::reported`, the premise that the backend's decode leaves, #2232),
+//! exception (`reflect_exit::reported`, the premise that the backend's decode leaves, #2787),
 //! those are the record's registers, with no pending interruption and no PIC origin
 //! (`reflect_exit::lemma_shutdown_regs`). So the record holds the VP as the two steps leave it,
 //! shut down: its view in

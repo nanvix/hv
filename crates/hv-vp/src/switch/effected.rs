@@ -1,14 +1,16 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! A child's exit that hv handles itself gives the registers that hv-spec's `exit::handled` gives
-//! (T6, #2232), over the registers that the VP's record holds (`vps::regs::spec::held`), and over
-//! its stage B model (`Record::view_b`), but for an access to CR8, which is a stage B VP's
-//! vLAPIC's (`gives`). Each exit's lemma below proves it from the record that `child::serves` says
-//! the handler left and the one that `child::concluded` ends with (`settled`), through the lemma
-//! that proves its effect: `switch::xsave_exit` for XSETBV and IA32_XSS, `switch::cr_exit` for the
-//! control registers, `switch::msr_exit` for IA32_PRED_CMD and the MSRs that hv refuses, and
-//! `switch::handled` for the exits that complete or raise a fault.
+//! A child's exit that hv handles itself, as the run states it (`child::Exited::effected`), gives
+//! the registers that hv-spec's `exit::handled` gives (T6, #2232), over the registers that the VP's
+//! record holds (`vps::regs::spec::held`), and over its stage B model (`Record::view_b`), but for
+//! an access to CR8, which is a stage B VP's vLAPIC's (`lemma_effected_regs`). The run handled the
+//! exit through a record that `child::serves` says the handler left, and that `child::concluded`
+//! ends with; this module lifts both to the record that the exit left (`Exited::at`, `settled`),
+//! and gives each exit to the lemma that proves its effect (`gives`): `switch::msr_exit` for the
+//! MSRs that hv answers, `switch::xsave_exit` for XSETBV and IA32_XSS, `switch::cr_exit` for the
+//! control registers, and `switch::handled` for the exits that complete or raise a fault.
+//! `switch::served` takes the registers that this module gives as its premise.
 //!
 //! The exit is the one that hv-spec's exit and report describe (`describes`), which is #2787's
 //! premise, as `reports` is. CPUID, the synthetic MSRs, and the calls that hv serves are the
@@ -21,7 +23,7 @@ use hv_hwspec::vmx::exit_info::{
     EXIT_GETSEC, EXIT_INVD, EXIT_MONITOR, EXIT_MWAIT, EXIT_PAUSE, EXIT_RDPMC, EXIT_WBINVD,
 };
 use hv_spec::exit::handled::child_effect;
-use hv_spec::exit::{Exit, ExitInfo as Report, cpuid_view};
+use hv_spec::exit::{Exit, ExitInfo as Report, cpuid_view, handled, handled_effect};
 use hv_spec::prim::{ROOT, Regs, VpRef};
 use hv_spec::state::{Backend, State};
 use hv_virt::block::ControlBlock;
@@ -33,23 +35,26 @@ use hv_virt::reflect::RFLAGS_RF;
 
 use crate::apic::history::LocalView;
 use crate::child::call::CallRegs;
+use crate::child::mtrr::spec::{access, answered, read};
 use crate::child::own::spec::{effect as own_effect, hosted};
 use crate::child::spec::{gp, synthetic_msr};
-use crate::child::{Handled, concluded, spec_keep};
-use crate::exits::IA32_PRED_CMD;
+use crate::child::{Exited, Handled, HostRead, concluded, serves, spec_keep};
+use crate::exits::{IA32_DEBUGCTL, IA32_PRED_CMD, debugctl_ok};
 use crate::record::Record;
 use crate::record::spec::{child_exits, child_guest, determined};
 use crate::root::spec::edx_eax;
 use crate::switch::cr_exit::{
     lemma_cr_refused, lemma_cr0_written, lemma_cr8_read, lemma_cr8_written, reported,
 };
-use crate::switch::exited::{cut_held, reports};
+use crate::switch::exited::{cut_held, lemma_held_saved, reports};
 use crate::switch::handled::{lemma_completed, lemma_raised};
-use crate::switch::msr_exit::{lemma_pred_cmd, lemma_refused};
+use crate::switch::msr_exit::{
+    lemma_debugctl, lemma_mtrr_read, lemma_mtrr_written, lemma_pred_cmd, lemma_refused,
+};
 use crate::switch::xsave_exit::{
     lemma_xsetbv, lemma_xsetbv_refused, lemma_xss_read, lemma_xss_written,
 };
-use crate::switch::{CHILD_XSTATE, IA32_XSS};
+use crate::switch::{CHILD_XSTATE, IA32_SPEC_CTRL, IA32_XSS};
 use crate::vps::policy::spec::limits_ok;
 use crate::vps::regs::spec::held;
 use crate::vps::xsave::spec::features_hosted;
@@ -178,6 +183,143 @@ pub open spec fn premised<B: ControlBlock>(
     &&& cut_held(held(at, at.limits.features), m)
 }
 
+/// A VP's run that handled child VP `v`'s exit itself, as `exited` says
+/// (`child::Exited::effected`), on CPUs that have SYSCFG if `syscfg`, as the host's backend has
+/// it, where hv-spec's exit `x` and report `m` describe the exit (`describes`, `reports`), from
+/// state `s` whose VP holds the registers that the record holds as the exit left it
+/// (`Exited::at`): the record then holds the registers that hv-spec's `exit::handled` gives, its
+/// view's in stage A, and its model's in stage B with any APIC side `l` and the PIC's vector
+/// `pic`, but for CR8's, which are the vLAPIC's there. The VP ran with the guest that hv keeps a
+/// child's (`record::spec::determined`, `child_exits`), with the XSAVE components that a child may
+/// enable (`vps::xsave::spec::features_hosted`) and the limits of its CPUID table
+/// (`vps::policy::spec::limits_ok`).
+pub proof fn lemma_effected_regs<B: ControlBlock>(
+    s: State,
+    v: VpRef,
+    x: Exit,
+    m: Report,
+    exited: Exited<B>,
+    served: Option<CallRegs>,
+    read: HostRead,
+    syscfg: bool,
+    l: LocalView,
+    pic: Option<u8>,
+)
+    requires
+        v.partition != ROOT,
+        syscfg == (s.platform.backend == Backend::Svm),
+        exited.effected(served, read, syscfg),
+        describes(exited.info, served, x, m),
+        reports(exited.info, m),
+        exited.info.wf(),
+        child_guest(exited.ran),
+        determined(exited.ran.block.guest(), B::spec_fixed()),
+        child_exits(exited.ran.block.guest()),
+        features_hosted(exited.ran),
+        limits_ok(s.vp(v).cpuid, exited.ran.limits),
+    ensures
+        ({
+            let (at, rec, t) = (exited.at(), exited.rec, handled(s, v, x, m));
+            &&& s.vp(v).regs == held(at, at.limits.features) ==> t.vp(v).regs == held(
+                rec,
+                rec.limits.features,
+            )
+            &&& s.vp(v).regs == at.view_b(l, pic).regs && apic_access(exited.info.exit) is None
+                ==> t.vp(v).regs == rec.view_b(l, pic).regs
+        }),
+{
+    reveal(Exited::effected);
+    let (ran, rec, info, kept, at) = (
+        exited.ran,
+        exited.rec,
+        exited.info,
+        exited.held,
+        exited.at(),
+    );
+    let (mid, h) = choose|mid: Record<B>, h: Handled| #[trigger]
+        serves(ran, mid, info, served, read, syscfg, h) && !(h is Vmm) && concluded(
+            mid,
+            Record { redo_pic: mid.redo_pic, ..rec },
+            info,
+            kept,
+            h,
+        );
+    lemma_held_saved(at, info, kept, m);
+    lemma_effected(s, v, x, m, ran, mid, rec, at, info, kept, served, read, syscfg, h, l, pic);
+    reveal(handled_effect);
+}
+
+/// `lemma_effected_regs` from the records that `child::serves` and `child::concluded` name: `ran`,
+/// which the exit left, `mid`, which the handler left with `h`, and `rec`, which `settle_exit`
+/// left.
+proof fn lemma_effected<B: ControlBlock>(
+    s: State,
+    v: VpRef,
+    x: Exit,
+    m: Report,
+    ran: Record<B>,
+    mid: Record<B>,
+    rec: Record<B>,
+    at: Record<B>,
+    info: ExitInfo,
+    kept: Option<Injection>,
+    served: Option<CallRegs>,
+    read: HostRead,
+    syscfg: bool,
+    h: Handled,
+    l: LocalView,
+    pic: Option<u8>,
+)
+    requires
+        premised(s, v, m, info, ran, at, syscfg),
+        serves(ran, mid, info, served, read, syscfg, h),
+        !(h is Vmm),
+        settled(ran, mid, rec, at, info, kept, h),
+        describes(info, served, x, m),
+    ensures
+        gives(s, v, x, m, info, at, rec, l, pic),
+{
+    reveal(serves);
+    if info.exit is Hypercall {
+        lemma_settled_raise(ran, mid, rec, at, info, kept, 6, None);
+        lemma_raised(at, rec, 6, None, l, pic);
+    } else {
+        assert(describes(info, None, x, m));
+        match info.exit {
+            HvExit::Msr { msr, write } => {
+                lemma_msr(
+                    s,
+                    v,
+                    x,
+                    m,
+                    ran,
+                    mid,
+                    rec,
+                    at,
+                    info,
+                    kept,
+                    msr,
+                    write,
+                    read,
+                    syscfg,
+                    h,
+                    l,
+                    pic,
+                );
+            },
+            HvExit::Xsetbv => {
+                lemma_xsetbv_effected(s, v, x, m, ran, mid, rec, at, info, kept, syscfg, h, l, pic);
+            },
+            HvExit::CrAccess { cr, op } => {
+                lemma_cr(s, v, x, m, ran, mid, rec, at, info, kept, cr, op, syscfg, h, l, pic);
+            },
+            _ => {
+                lemma_own(s, v, x, m, ran, mid, rec, at, info, kept, syscfg, h, l, pic);
+            },
+        }
+    }
+}
+
 /// `settle_exit`'s ending of a fault `vector` (`child::concluded`), from a record `mid` that kept
 /// the guest of `ran`, which the exit left, is `raised_from` the record `at` with the delivery to
 /// redo.
@@ -220,6 +362,138 @@ proof fn lemma_settled_done<B: ControlBlock>(
         rec == (Record { redo: at.redo, redo_pic: at.redo_pic, ..mid }),
 {
     reveal(concluded);
+}
+
+/// An RDMSR, or a WRMSR if `write`, of `msr` gives its effect (`gives`, `child::msr_handled`).
+proof fn lemma_msr<B: ControlBlock>(
+    s: State,
+    v: VpRef,
+    x: Exit,
+    m: Report,
+    ran: Record<B>,
+    mid: Record<B>,
+    rec: Record<B>,
+    at: Record<B>,
+    info: ExitInfo,
+    kept: Option<Injection>,
+    msr: u32,
+    write: bool,
+    read: HostRead,
+    syscfg: bool,
+    h: Handled,
+    l: LocalView,
+    pic: Option<u8>,
+)
+    requires
+        premised(s, v, m, info, ran, at, syscfg),
+        info.exit == (HvExit::Msr { msr, write }),
+        crate::child::msr_handled(ran, mid, info, msr, write, read, syscfg, h),
+        !(h is Vmm),
+        settled(ran, mid, rec, at, info, kept, h),
+        describes(info, None, x, m),
+    ensures
+        gives(s, v, x, m, info, at, rec, l, pic),
+{
+    let (g, len) = (ran.block.guest(), info.insn_len);
+    if write && msr == IA32_DEBUGCTL && debugctl_ok(edx_eax(g)) {
+        lemma_settled_done(ran, mid, rec, at, info, kept, h);
+        lemma_debugctl(s, v, at, rec, len, m, l, pic);
+    } else if write && msr == IA32_DEBUGCTL || msr == IA32_SPEC_CTRL {
+        lemma_settled_raise(ran, mid, rec, at, info, kept, 13, Some(0));
+        lemma_refused(s, v, at, rec, msr, write, len, syscfg, m, l, pic);
+    } else if answered(msr) {
+        lemma_mtrr(s, v, x, m, ran, mid, rec, at, info, kept, msr, write, syscfg, h, l, pic);
+    } else {
+        lemma_own(s, v, x, m, ran, mid, rec, at, info, kept, syscfg, h, l, pic);
+    }
+}
+
+/// hv answers no access to IA32_XSS or IA32_PRED_CMD as an MTRR's (`child::mtrr::spec::answered`).
+proof fn lemma_not_mtrr()
+    ensures
+        !answered(IA32_XSS),
+        !answered(IA32_PRED_CMD),
+{
+    reveal(answered);
+}
+
+/// `child::mtrr::spec::access` completes or raises #GP(0), keeping the guest, for an MSR that hv
+/// answers (`answered`).
+proof fn lemma_access(
+    g: hv_virt::guest::spec::Guest,
+    mtrrs: Seq<u64>,
+    limits: crate::vps::policy::Limits,
+    msr: u32,
+    write: bool,
+    len: u8,
+    syscfg: bool,
+)
+    requires
+        answered(msr),
+    ensures
+        ({
+            let r = access(g, mtrrs, limits, msr, write, len, syscfg);
+            r.2 == Handled::Done || (r.2 == gp() && r.0 == g)
+        }),
+{
+    reveal(answered);
+    reveal(access);
+}
+
+/// `lemma_msr` for an MTRR, IA32_MTRRCAP or SYSCFG (`child::mtrr_served`).
+proof fn lemma_mtrr<B: ControlBlock>(
+    s: State,
+    v: VpRef,
+    x: Exit,
+    m: Report,
+    ran: Record<B>,
+    mid: Record<B>,
+    rec: Record<B>,
+    at: Record<B>,
+    info: ExitInfo,
+    kept: Option<Injection>,
+    msr: u32,
+    write: bool,
+    syscfg: bool,
+    h: Handled,
+    l: LocalView,
+    pic: Option<u8>,
+)
+    requires
+        premised(s, v, m, info, ran, at, syscfg),
+        info.exit == (HvExit::Msr { msr, write }),
+        answered(msr),
+        !(write && msr == IA32_DEBUGCTL),
+        msr != IA32_SPEC_CTRL,
+        crate::child::mtrr_served(ran, mid, msr, write, info.insn_len, syscfg, h),
+        settled(ran, mid, rec, at, info, kept, h),
+        describes(info, None, x, m),
+    ensures
+        gives(s, v, x, m, info, at, rec, l, pic),
+{
+    let (g, len) = (ran.block.guest(), info.insn_len);
+    lemma_access(g, ran.mtrrs@, ran.limits, msr, write, len, syscfg);
+    lemma_not_mtrr();
+    if h is Done {
+        lemma_settled_done(ran, mid, rec, at, info, kept, h);
+        if write {
+            lemma_mtrr_written(s, v, at, rec, msr, len, syscfg, m, l, pic);
+        } else {
+            let b = choose|b: B| #[trigger]
+                crate::child::spec::msr_answered(
+                    ran.block,
+                    b,
+                    mid.block,
+                    read(ran.mtrrs@, msr),
+                    len,
+                );
+            lemma_mtrr_read(s, v, at, Record { block: b, ..at }, rec, msr, len, syscfg, m, l, pic);
+        }
+    } else {
+        assert(mid == Record { block: mid.block, ..ran });
+        lemma_settled_raise(ran, mid, rec, at, info, kept, 13, Some(0));
+        lemma_refused(s, v, at, rec, msr, write, len, syscfg, m, l, pic);
+    }
 }
 
 /// An XSETBV gives its effect (`gives`, `child::own::spec::effect`), on a CPU that supports in XCR0
