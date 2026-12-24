@@ -508,7 +508,8 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
 /// enters with its tag dropped from the CPU's guest-linear tags. The tag is the VP's own unless it's
 /// the children's shared one, and an own tag's fast path rests on what `Binding::stale` says such a
 /// tag must be. Its contract names each of the rule's conditions, so that dropping one fails
-/// verification. Its own function, so that `dispatch`'s proof doesn't carry the flush.
+/// verification, and `run_held` asserts each of them, for the VP as it was before the run. Its own
+/// function, so that `run_held`'s proof doesn't carry the flush.
 fn flush_stale<P: Processor>(
     cpu: &mut P,
     binding: &Binding,
@@ -579,6 +580,7 @@ fn run_held<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Bl
         final(cpu).current() is None,
         final(rec).parkable::<M>(old(cpu).caps()),
         final(rec).runs_as(*old(rec)),
+        final(rec).last_cpu == Some(binding.cpu),
         r.3 is Some ==> r.0 is Interrupted || r.0 is Shutdown,
 {
     let mut last = last;
@@ -603,6 +605,10 @@ fn run_held<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Bl
         assert(inited ==> stale);
         // hv-spec's `fresh`: a VP that a remote TLB flush marked enters only after the flush.
         assert(marked ==> stale);
+        // So does one that ran elsewhere since it last ran here, or whose registers were set, and
+        // under the shared tag, one after which another VP ran here (`Binding::stale`).
+        assert(old(rec).last_cpu != Some(binding.cpu) ==> stale);
+        assert(tag == CHILD_VP_TAG && binding.last != Some(key) ==> stale);
     }
     let ghost pre = *rec;
     // The record's XSAVE state is one that the CPUs load: every parked record's is, and the
@@ -933,6 +939,16 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
         return (Err(refused), None, Ghost(seen));
     }
     let mut claim = slot.run(claim, binding.cpu);
+    proof {
+        // The flush rule (`run_held`) reads the VP's last CPU as the dispatch found it, which a
+        // latched INIT alone drops, and the CPU's last VP as it came.
+        assert(claim.record().last_cpu == if inited {
+            None
+        } else {
+            found.last_cpu
+        });
+        assert(binding.last == old(binding).last);
+    }
     let (stop, pic, deadline, wake) = run_held::<P, H, M>(
         cpu,
         binding,

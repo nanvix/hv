@@ -55,6 +55,8 @@ use hv_virt::processor::Processor;
 use vstd::prelude::*;
 
 use crate::asid::Assigned;
+#[cfg(verus_only)]
+use crate::asid::Pool;
 use crate::bits::bit;
 use crate::block::Block;
 #[cfg(verus_only)]
@@ -188,6 +190,11 @@ impl<H> Runner<H> {
         self.cpu.spec_caps()
     }
 
+    /// The processor's guest ASIDs (`Cpu::spec_asids`).
+    pub open(crate) spec fn spec_asids(&self) -> Pool {
+        self.cpu.spec_asids()
+    }
+
     /// The physical address of the processor's host save area (`Cpu::spec_hsave`).
     pub open(crate) spec fn spec_hsave(&self) -> u64 {
         self.cpu.spec_hsave()
@@ -224,8 +231,8 @@ impl<H> Runner<H> {
     /// Processor `cpu`, with hv's wiring `wiring`, and no block loaded, whose runs return to hv's
     /// state in its host VMCB at physical address `host`, enter a guest only while its gate `gate`
     /// holds 0, if it has one, and kick it with `kick` for an NMI window, if hv gives one
-    /// (`svm::vmrun`). Its next VMRUN flushes every ASID, so that it caches nothing yet under any
-    /// nested root, as hv-virt sees it.
+    /// (`svm::vmrun`). Its next VMRUN flushes every ASID (`Pool::flushed`), so that it caches
+    /// nothing yet under any nested root, as hv-virt sees it.
     ///
     /// # Safety
     ///
@@ -254,6 +261,7 @@ impl<H> Runner<H> {
             r.spec_current() is None,
             r.spec_cached() == Set::<u64>::empty(),
             r.spec_linear() == Set::<u64>::empty(),
+            r.spec_asids().flushed(Flush::All),
             r.spec_caps() == cpu.spec_caps(),
             r.spec_hsave() == cpu.spec_hsave(),
             r.spec_mitigations() == cpu.spec_mitigations(),
@@ -409,7 +417,8 @@ impl<H> Runner<H> {
     }
 
     /// `Processor::flush`: retires the processor's ASIDs that stand for what `f` names, at once
-    /// (`cpu::Cpu::flush`).
+    /// (`cpu::Cpu::flush`). It ensures that too (`Pool::flushed`), so that the record of what the
+    /// processor caches drops no tag without them.
     pub fn retire(&mut self, f: Flush)
         ensures
             final(self).id() == old(self).id(),
@@ -418,6 +427,7 @@ impl<H> Runner<H> {
             final(self).spec_current() == old(self).spec_current(),
             final(self).spec_cached() == flushed(old(self).spec_cached(), f),
             final(self).spec_linear() == linear_flushed(old(self).spec_linear(), f),
+            final(self).spec_asids().flushed(f),
             final(self).spec_mitigations() == old(self).spec_mitigations(),
             forall|b: Block| #[trigger] final(self).spec_valid(&b) == old(self).spec_valid(&b),
             forall|b: Block| #[trigger]
@@ -744,7 +754,10 @@ impl<H: Port + Reentry> Processor for Runner<H> {
         self.run(block, check)
     }
 
-    fn flush(&mut self, f: Flush) {
+    fn flush(&mut self, f: Flush)
+        ensures
+            final(self).spec_asids().flushed(f),
+    {
         self.retire(f)
     }
 }
