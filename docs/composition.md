@@ -791,7 +791,8 @@ which reads the exit and the guest state back.
     caller, is on main.
 - Checked by:
   - the trust report: only `run`'s two files (`run.rs` and `run/record.rs`) and hv-intrinsics' wrappers name VMWRITE,
-    VMLAUNCH and VMRESUME (#1102), and review checks that those files open no other way to them;
+    VMLAUNCH and VMRESUME (#1102), and `run`'s files don't name VMPTRLD, so `run` makes no other VMCS current before
+    its entry (#3021). Review checks that those files open no other way to them;
   - a test and review: the field encodings are SDM Vol. 3D Appendix B's (#1110);
   - TRUSTED: the VM entry and exit trampolines and the VMX instruction wrappers;
   - vmx-smoke: CPUID and VMCALL exits on every CPU, from a VMCS shadow and through hv-virt (#1244), with every

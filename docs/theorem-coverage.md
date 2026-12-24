@@ -600,8 +600,7 @@ state has each CPU in the partition that the protocol has it in, which is the op
     CPU's latest. hv-vp's `child::run`, hv-svm's `Runner::run`, and the root's loop each ask for one right before the
     entry, but a token stays good after the CPU has checked another partition, and then no unmap in the first one waits
     for the CPU. And under SVM, that `Cpu::hold_events` executes CLGI, and that `Cpu::take_flush_request` clears the
-    CPU's request. And under VMX, that `run` makes no other VMCS current between its writes and the entry
-    ([T8](#t8-vm-entry-validity)), since the guest would run on that one's EPT pointer.
+    CPU's request.
   - **That a flush in hv's record of the CPUs' tags is one that the processor made, under SVM (#3035).**
     `Processor::cached` and `linear` are hv's own ghost record. That hv-svm's `Runner::retire` has the ASID pool drop
     the tag that the record drops is code and review.
@@ -1837,9 +1836,9 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
   #3045). The root's INIT and SIPI delivered through the latches, and a proof, on a model of the gated entry window,
   that it applies every acknowledged request, a model that hv's stubs and NMI handler are trusted to follow (#398,
   #575), root-vmx. The trust report checks that only hv-intrinsics' VMX wrappers and hv-vmx's `run` name VMWRITE,
-  VMLAUNCH, VMRESUME, or the entry trampoline, as identifiers or in assembly, TRUSTED.md's restricted names, and that
-  the code that it checks comes from no source that it doesn't read (#1102, with
-  #1180's fix for a guarded match arm's binding, and #1198, which reads an item under an attribute that may be a
+  VMLAUNCH, VMRESUME, or the entry trampoline, that `run` doesn't name VMPTRLD (as identifiers or in assembly,
+  TRUSTED.md's restricted names), and that the code that it checks comes from no source that it doesn't read (#1102,
+  with #1180's fix for a guarded match arm's binding, and #1198, which reads an item under an attribute that may be a
   macro's, and every attribute's own tokens, as the macro's input), xtask-build-test. SVM's VMRUN isn't among those
   names (#3035). A test checks each VMCS field encoding in `vmcs::field` against a second transcription of the SDM's
   (#1110), xtask-build-test. hv-vmx's adoption of the entry split, vmx-enable: a run keeps hv's CR0 and CR4 bits and
@@ -1899,8 +1898,7 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
   - **That under VMX, hv enters with its block's own shadow (#3025):** that `Processor::enter` gives `run` that one, of
     which only the EPT pointer is proved to be the block's ([T4](#t4-unmap-and-tlb-safety)), and says rightly whether
     the block is a child's. It's also code that the shadow's launch state is the VMCS's, which `Processor::load` keeps
-    after its VMCLEAR. And that between its writes and the entry, `run` makes no other VMCS current, is review of that
-    one function.
+    after its VMCLEAR.
   - **That DispatchVp refuses a VP exactly where its state fails the checks (#3032).** `dispatch::invalid` decides each
     check, and what comes next takes only a VP that passed: a stage B VP's latch hold all of them, and `Host::enter` the
     switched MSRs'. But `dispatch`'s own contract doesn't say when it refuses a VP, and it's code that the run checks
@@ -1908,9 +1906,10 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
   - That the exit that hv handles is the one that the processor took, for every exit (#3027); which mitigations
     run around a child (#3025); and hv-vmx's switch of CR2 and the debug registers (#3017):
     [T6](#t6-cpu-state-isolation) has them.
-  - What a tool or a test checks: that only hv-vmx's path names VMX's entry instructions, by the trust report, which
-    doesn't restrict SVM's VMRUN (#3035); the VMCS's field encodings, by a second transcription; and a test guest
-    through VMRUN, by svm-smoke.
+  - What a tool or a test checks: that only hv-vmx's path names VMWRITE and VMX's entry instructions, and that it makes
+    no other VMCS current in between, which would be the one that the guest runs on, by the trust report, which doesn't
+    restrict SVM's VMRUN (#3035); the VMCS's field encodings, by a second transcription; and a test guest through
+    VMRUN, by svm-smoke.
 - **Trusted.** The root's run loop, which builds the root's VMCSs or VMCBs, and checks each entry. hv-vmx's `run` checks
   it again, but hv-svm's `Runner` only requires that it passed, so the root's entries under SVM rest on the loop. hv's
   bring-up of VMX and SVM on each CPU, which lets only the CPUs that pass the check of their capabilities run guests.

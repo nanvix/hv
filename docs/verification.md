@@ -403,11 +403,12 @@ each call site against these contracts.
 T8's proof reaches the hardware through two facts that Verus can't check
 ([theorem-coverage.md](theorem-coverage.md), T8):
 
-- **Only the checked path executes VMWRITE, VMLAUNCH, and VMRESUME.** `cargo xtask trust-report` checks it:
-  only hv-intrinsics' wrappers and hv-vmx's `run`, the files that [TRUSTED.md](TRUSTED.md)'s restricted-names
-  table lists, may name the instructions, their wrappers, or the entry trampoline, and none of the code that it
-  checks may come from a file that it doesn't read, such as through `include!`. An instruction that assembly
-  encodes as raw bytes, and an assembly macro that a macro's metavariable names, escape the check, so review
+- **Only the checked path executes VMWRITE, VMLAUNCH, and VMRESUME, and it makes no other VMCS current in between.**
+  `cargo xtask trust-report` checks it: only hv-intrinsics' wrappers and hv-vmx's `run`, the files that
+  [TRUSTED.md](TRUSTED.md)'s restricted-names table lists, may name the instructions, their wrappers, or the entry
+  trampoline. `run`'s files may not name VMPTRLD, which hv-vmx's `Processor::load` executes. And none of the code
+  that the report checks may come from a file that it doesn't read, such as through `include!`. An instruction that
+  assembly encodes as raw bytes, and an assembly macro that a macro's metavariable names, escape the check, so review
   still covers those.
 - **The VMCS field encodings match the SDM's.** On 2026-12-03, at `main` 2f64bb3a, every encoding that hv
   uses matched Linux's `enum vmcs_field` (`arch/x86/include/asm/vmx.h`): the 87 in hv-vmx's `vmcs::field`,
