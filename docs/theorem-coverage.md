@@ -978,8 +978,10 @@ state has each CPU in the partition that the protocol has it in, which is the op
     `Block::route` passes them on: the block keeps what it read of the exit (`block::exit::Routed`), from the registers
     that the exit left (`block::exit::spec::exited`), from which the exit that it reports comes
     (`block::exit::spec::source`), and which ends the entry's step rather than being the step's own
-    (`block::exit::spec::stepped`). But `Processor::enter` doesn't, so that hv handles the exit that EXITCODE names
-    is code and tests (#3027).
+    (`block::exit::spec::stepped`). `Runner::run` passes that on, with the exits that hv-svm makes itself
+    (`processor::spec::took`, `made`): the NMI window at an entry, the #DB that the entry would raise, hv's NMI after
+    a route that enters again, the gate's hold, and the exits where the run gives up (`processor::spec::gave_up`). But
+    `Processor::enter` doesn't, so that hv handles the exit that EXITCODE names is code and tests (#3027).
 
   hv-spec's exit itself is hv-virt's `model_exit`'s (`switch::effected::modeled`). Of the record's facts that the
   proof takes, the run states `child_guest`, `determined` and `child_exits` (`child::handled_itself`); the two others,

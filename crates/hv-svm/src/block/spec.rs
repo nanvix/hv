@@ -405,6 +405,7 @@ pub open(super) spec fn assigned(old: Block, new: Block, r: Reg, v: u64) -> bool
     &&& unheld(new.page().save) == unheld(old.page().save)
     &&& canonical_save(old.page().save) ==> canonical_save(new.page().save)
     &&& new.controls == old.controls
+    &&& new.routed == old.routed
 }
 
 /// Physical address `a` starts a 4-KByte frame below 2^`width`.

@@ -49,7 +49,7 @@ use vstd::slice::slice_subrange;
 
 use super::refused::Refusal;
 #[cfg(verus_only)]
-use super::spec::{child_kept, looping, ran_on, same_runner};
+use super::spec::{child_kept, looping, ran_on, reentered, same_runner};
 use super::{Ran, Reentry, Runner};
 use crate::block::Block;
 use crate::block::events::{OwnDebug, Window};
@@ -57,7 +57,7 @@ use crate::block::exit::Route;
 #[cfg(verus_only)]
 use crate::block::exit::proofs::{lemma_ran_allows, lemma_ran_trans};
 #[cfg(verus_only)]
-use crate::block::exit::spec::{holds_nmi, nmi_owed};
+use crate::block::exit::spec::{holds_nmi, nmi_owed, source};
 use crate::block::run::Snapshot;
 #[cfg(verus_only)]
 use crate::block::run::proofs::lemma_same;
@@ -186,6 +186,7 @@ impl<H: Port + Reentry> Runner<H> {
             final(block).guest().reg(Reg::DebugCtl) == old(block).guest().reg(Reg::DebugCtl),
             final(block).guest().activity == old(block).guest().activity,
             final(block).guest().nmi_blocked == old(block).guest().nmi_blocked,
+            final(block).spec_routed() == old(block).spec_routed(),
     {
         let f = fetch::fetch(block, &self.wiring, self.paging.features());
         let a = step::arm(block, slice_subrange(&f.bytes, 0, f.len), false);
@@ -226,6 +227,12 @@ impl<H: Port + Reentry> Runner<H> {
             len_fits(b0.guest().injection) ==> len_fits(old(block).guest().injection),
             exit is Nmi || exit is TripleFault || exit is Unsupported,
             nmi_owed(b0.guest()) ==> nmi_owed(old(block).guest()) || self.spec_iret(),
+            exit is Nmi ==> code == 0 && reentered(*old(block)),
+            exit is TripleFault ==> code == VMEXIT_SHUTDOWN,
+            exit matches Exit::Unsupported { reason } ==> {
+                ||| reason == code as u32
+                ||| code == 0 && (reason == DEBUG_REFUSED || reason == DEBUG_UNCHECKED)
+            },
         ensures
             ran_on(r0, *self, b0, *final(block), info),
     {
@@ -382,6 +389,8 @@ impl<H: Port + Reentry> Runner<H> {
                 &&& rc.0 matches Route::Report(info) ==> len_fits(info.interrupted)
                 &&& rc.0 is Again ==> len_fits(final(block).guest().injection)
             },
+            final(block).spec_routed().route == rc.0,
+            rc.0 matches Route::Report(info) ==> source(final(block).spec_routed(), info),
             final(block).placement() == old(block).placement(),
             old(block).canonical() ==> final(block).canonical(),
             forall|c: Caps| #[trigger] final(block).filter_ok(c) == old(block).filter_ok(c),
@@ -457,6 +466,7 @@ impl<H: Port + Reentry> Runner<H> {
             n matches Next::Again { armed: a, .. } ==> {
                 &&& looping(r0, *self, b0, *final(block), a)
                 &&& child_kept(start.child, start.debugctl, start.activity, final(block).guest())
+                &&& reentered(*final(block))
             },
     {
         let rip = block.exit_rip();
@@ -557,6 +567,7 @@ impl<H: Port + Reentry> Runner<H> {
                 start.activity,
                 final(block).guest(),
             ),
+            end is None ==> final(block).spec_routed() == old(block).spec_routed(),
     {
         let ghost g = block.guest();
         let debug = block.take_debug();
@@ -664,11 +675,13 @@ impl<H: Port + Reentry> Runner<H> {
             holds(*first, b0),
             check.root() == b0.guest().nested_root,
             check.cpu() == old(self).id(),
+            again ==> reentered(*old(block)),
         ensures
             n matches Next::Done(info) ==> ran_on(r0, *final(self), b0, *final(block), info),
             n matches Next::Again { armed: a, .. } ==> {
                 &&& looping(r0, *final(self), b0, *final(block), a)
                 &&& child_kept(start.child, start.debugctl, start.activity, final(block).guest())
+                &&& reentered(*final(block))
             },
     {
         let ghost iret = self.iret@ || (armed matches Some(a) && a.iret);
@@ -747,6 +760,7 @@ impl<H: Port + Reentry> Runner<H> {
                 !again ==> armed is None,
                 !again ==> (check matches Some(c) && c.root() == b0.guest().nested_root && c.cpu()
                     == self.id()),
+                again ==> reentered(*block),
         {
             if again {
                 let (root, cpu) = (Ghost(b0.guest().nested_root), Ghost(self.id()));
