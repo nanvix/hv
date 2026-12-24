@@ -57,7 +57,9 @@ pub open spec fn took(
 /// CPU `cpu`'s VMCALL `hc` with `outcome`, which left the table's view `post`, fits the machine's
 /// state `s`. The machine can take its part (`took`), if `cpu` runs the root at CPL 0 in `s`, too,
 /// and the VP whose slot a DeleteVp or a SetVpState holds is idle there (`held_vp`). And whatever
-/// state that part leads to is alike `post`, once the pool is as the call left it.
+/// state that part leads to, the call's pool moves lead on from there to one that's alike `post`.
+/// So where the call needs the lock, all of the machine's part is a run of hv-spec's steps
+/// (`hv_spec::env::proofs::lemma_pool_moves_run`).
 pub open spec fn fits(
     s: State,
     post: State,
@@ -73,7 +75,7 @@ pub open spec fn fits(
     &&& forall|t: State| #[trigger]
         took(s, t, cpu, hc, outcome, len) ==> {
             let u = State { frames: post.frames, ..t };
-            guarded_alike(post, u) && inv(u)
+            pool_moves(t, u) && guarded_alike(post, u) && inv(u)
         }
 }
 
@@ -81,7 +83,7 @@ pub open spec fn fits(
 /// state alike the table's view: from any state `s` of the machine that's alike `view`, its part of
 /// the call leads to one that's alike `post` (`fits`). The call and its outcome are T7's
 /// (`lemma_t7`): the call that hv-spec decodes in the state `lin` that it found, and an outcome that
-/// `ret` encodes. `post` keeps hv-spec's invariant, so the next call can start from it.
+/// `ret` encodes. `post` keeps hv-spec's invariant, which the next call's contract asks for.
 pub proof fn lemma_alike(
     view: State,
     post: State,
@@ -264,7 +266,7 @@ proof fn lemma_alike_step(
     }
     assert forall|t: State| #[trigger] took(s, t, cpu, hc, outcome, len) implies {
         let u = State { frames: post.frames, ..t };
-        guarded_alike(post, u) && inv(u)
+        pool_moves(t, u) && guarded_alike(post, u) && inv(u)
     } by {
         lemma_vmcall_alike(view, lin, m, a, b, s, t, cpu, hc, outcome, len);
         lemma_alike_trans(post, b, State { frames: post.frames, ..t });
@@ -337,7 +339,7 @@ proof fn lemma_alike_scan(
     assert(took(s, s, cpu, hc, outcome, len));
     assert forall|t: State| #[trigger] took(s, t, cpu, hc, outcome, len) implies {
         let u = State { frames: post.frames, ..t };
-        guarded_alike(post, u) && inv(u)
+        pool_moves(t, u) && guarded_alike(post, u) && inv(u)
     } by {
         lemma_alike_trans(post, s, t);
         assert(State { frames: post.frames, ..t } == t);

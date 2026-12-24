@@ -350,6 +350,7 @@ pub proof fn lemma_vmcall_alike(
             guarded_alike(s, t) && inv(t)
         },
     ensures
+        pool_moves(t, State { frames: after.frames, ..t }),
         guarded_alike(post, State { frames: after.frames, ..t }),
         inv(State { frames: after.frames, ..t }),
 {
