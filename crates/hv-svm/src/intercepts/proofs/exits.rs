@@ -9,7 +9,7 @@
 
 use hv_hwspec::bits::bit;
 use hv_hwspec::svm::caps::SvmCaps;
-use hv_hwspec::svm::intercepts::{exception_exits, intercepts_modeled};
+use hv_hwspec::svm::intercepts::{Instruction, exception_exits, intercepts_modeled};
 use hv_hwspec::svm::vmcb::Control;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Intercepts;
@@ -20,13 +20,22 @@ use vstd::prelude::*;
 use crate::block::Block;
 use crate::block::entry::spec::at_vmrun;
 use crate::block::events::spec::window_intercepts;
-use crate::intercepts::spec::{always_exits, exits_by, flag, owned_exits, vectors, write_caught};
+use crate::intercepts::spec::{
+    always_exits, exits_by, exits_if, flag, owned_exits, vectors, write_caught,
+};
 use crate::intercepts::*;
 use crate::step::spec as step;
 use crate::view::spec::{cr_intercepts, differs};
 use crate::view::{CR0_READ, CR0_SELECTIVE, CR0_WRITE, CR4_READ, CR4_WRITE, MP_TS};
 
 verus! {
+
+/// An entry of block `b` waits for the guest's IRET, which ends the blocking of NMIs: they're
+/// blocked, or the entry injects one, and no step runs the IRET.
+pub open spec fn nmi_waits(b: Block) -> bool {
+    let g = b.guest();
+    (g.nmi_blocked || g.injection == Some(Injection::Nmi)) && !b.spec_iret_step()
+}
 
 /// Controls `c` whose vectors are `x`'s (`spec::vectors`), and what an entry adds to them, make a
 /// guest exit by exactly the intercepts of `x`, and by what every VMCB intercepts, by hv-hwspec's
@@ -55,12 +64,14 @@ proof fn lemma_exits(c: Control, x: Intercepts, invlpgb: bool, armed: bool, cr: 
             },
         ),
         always_exits(c, invlpgb),
+        exits_if(c, Instruction::Iret, events & IRET != 0),
         intercepts_modeled(c, invlpgb),
 {
     assert(INTR == 0x1 && NMI == 0x2 && RDPMC == 0x8000 && PAUSE == 0x80_0000 && HLT == 0x100_0000)
         by (compute_only);
     assert(WBINVD == 0x200 && MONITOR == 0x400 && MWAIT == 0x800) by (compute_only);
-    assert(CR8_READ | CR8_WRITE == 0x100_0100 && NMI_VECTOR == 0x4) by (compute_only);
+    assert(CR8_READ | CR8_WRITE == 0x100_0100 && NMI_VECTOR == 0x4 && IRET == 0x10_0000)
+        by (compute_only);
     let (w, a, b, d, e, f, g) = (
         c.intercept_misc1,
         flag(x.external_interrupt, INTR),
@@ -80,6 +91,7 @@ proof fn lemma_exits(c: Control, x: Intercepts, invlpgb: bool, armed: bool, cr: 
         &&& w & (1u64 << 2u64) != 0 && w & (1u64 << 3u64) != 0 && w & (1u64 << 18u64) != 0
         &&& w & (1u64 << 22u64) != 0 && w & (1u64 << 26u64) != 0 && w & (1u64 << 27u64) != 0
         &&& w & (1u64 << 28u64) != 0 && w & (1u64 << 31u64) != 0
+        &&& (w & (1u64 << 20u64) != 0) == (events & 0x10_0000 != 0)
     }) by (bit_vector)
         requires
             w == 0x9c44_000c | (a | b) | (d | e | f) | events | g,
@@ -229,16 +241,61 @@ proof fn lemma_owned(c: Control, cr0: Owned, cr4: Owned, v0: u64, v4: u64)
     assert((h4 ^ v4) & m4 == 0 ==> (v4 & !m4) | (h4 & m4) == v4) by (bit_vector);
 }
 
+/// The guest's writes of CR0 and CR4 that controls `c` don't catch leave the bits that hv owns as
+/// the registers hold them (`v0`, `v4`), so that these bits stay as they were at the entry for the
+/// whole run, as `lemma_vmrun` takes them: a MOV of `value`, LMSW of `source`, and CLTS.
+pub proof fn lemma_owned_kept(
+    c: Control,
+    cr0: Owned,
+    cr4: Owned,
+    v0: u64,
+    v4: u64,
+    value: u64,
+    source: u16,
+    other: bool,
+)
+    requires
+        owned_exits(c, cr0, cr4, v0, v4),
+    ensures
+        write_caught(c, 0, false, false, (value ^ v0) & !MP_TS != 0) || value & cr0.mask == v0
+            & cr0.mask,
+        write_caught(c, 0, false, true, other) || ((v0 & !0xe) | (source as u64 & 0xf)) & cr0.mask
+            == v0 & cr0.mask,
+        write_caught(c, 0, true, false, false) || (v0 & !8) & cr0.mask == v0 & cr0.mask,
+        write_caught(c, 4, false, false, other) || value & cr4.mask == v4 & cr4.mask,
+{
+    let (m, h, m4, h4, s) = (cr0.mask, cr0.shadow, cr4.mask, cr4.shadow, source as u64);
+    // Where the guest reads an owned bit otherwise than the register holds it, even a MOV of the
+    // register's own value must exit, so every write does.
+    if (v0 ^ h) & m != 0 {
+        assert(cr0.write_exits(v0));
+        assert((v0 ^ v0) & !0xau64 == 0) by (bit_vector);
+        assert(write_caught(c, 0, false, false, false));
+    }
+    if (v4 ^ h4) & m4 != 0 {
+        assert(cr4.write_exits(v4));
+        assert(write_caught(c, 4, false, false, false));
+    }
+    let _ = (cr0.write_exits(value), cr4.write_exits(value), cr0.lmsw_exits(source));
+    assert((v0 ^ h) & m == 0 && (value ^ h) & m == 0 ==> value & m == v0 & m) by (bit_vector);
+    assert((v4 ^ h4) & m4 == 0 && (value ^ h4) & m4 == 0 ==> value & m4 == v4 & m4) by (bit_vector);
+    assert((v0 ^ h) & m == 0 && !(m & 1 != 0 && s & 1 != 0 && h & 1 == 0) && (s ^ h) & m & 0xe == 0
+        ==> ((v0 & !0xe) | (s & 0xf)) & m == v0 & m) by (bit_vector);
+    assert((v0 ^ h) & m == 0 && !(m & 8 != 0 && h & 8 != 0) ==> (v0 & !8) & m == v0 & m)
+        by (bit_vector);
+}
+
 /// The intercepts that an entry of block `b` adds for hv's ownership of CR0's and CR4's bits and for
 /// the windows are those of CR0's and CR4's accesses, of the selective CR0 write, of VINTR, and of
-/// IRET, none of them hv-virt's.
+/// IRET, none of them hv-virt's; IRET's where hv waits for the end of NMI blocking (`nmi_waits`).
 proof fn lemma_added(b: Block)
     ensures
         ({
             let g = b.guest();
             let o = cr_intercepts(g.cr0_owned, g.cr4_owned, g.reg(Reg::Cr0), g.reg(Reg::Cr4));
             let w = window_intercepts(g, b.spec_iret_step());
-            o.0 & 0x11_0011 == o.0 && (o.1 | w.0) & 0x10_0030 == o.1 | w.0 && w.1 == 0
+            &&& o.0 & 0x11_0011 == o.0 && (o.1 | w.0) & 0x10_0030 == o.1 | w.0 && w.1 == 0
+            &&& ((o.1 | w.0) & IRET != 0) == nmi_waits(b)
         }),
 {
     let g = b.guest();
@@ -267,7 +324,8 @@ proof fn lemma_added(b: Block)
         flag((g.nmi_blocked || g.injection == Some(Injection::Nmi)) && !b.spec_iret_step(), IRET),
     );
     assert(w.0 == vi | ir);
-    assert((s | (vi | ir)) & 0x10_0030 == s | (vi | ir)) by (bit_vector)
+    assert((s | (vi | ir)) & 0x10_0030 == s | (vi | ir) && ((s | (vi | ir)) & 0x10_0000 != 0) == (ir
+        != 0)) by (bit_vector)
         requires
             s == 0 || s == 0x20,
             vi == 0 || vi == 0x10,
@@ -277,9 +335,11 @@ proof fn lemma_added(b: Block)
 
 /// By hv-hwspec's model, under the VMCB with which VMRUN enters block `b`, for a step or not
 /// (`armed`), the guest exits by exactly hv-virt's intercepts that the block has (during a step, by
-/// physical interrupts and by every exception too), by what every VMCB intercepts, and at every
-/// access to CR0 and CR4 that hv's ownership of their bits needs, while the registers hold these
-/// bits as they did at the entry, whatever the guest does to the others (`v0`, `v4`).
+/// physical interrupts and by every exception too), by what every VMCB intercepts, at IRET where hv
+/// waits for the end of NMI blocking (`nmi_waits`), and at every access to CR0 and CR4 that hv's
+/// ownership of their bits needs, while the registers hold these bits as they did at the entry,
+/// whatever the guest does to the others (`v0`, `v4`). They do for the whole run
+/// (`lemma_owned_kept`).
 pub proof fn lemma_vmrun(caps: SvmCaps, b: Block, invlpgb: bool, armed: bool, asid: u32, tlb: u8)
     ensures
         ({
@@ -294,6 +354,7 @@ pub proof fn lemma_vmrun(caps: SvmCaps, b: Block, invlpgb: bool, armed: bool, as
                 },
             )
             &&& always_exits(c, invlpgb)
+            &&& exits_if(c, Instruction::Iret, nmi_waits(b))
             &&& forall|v0: u64, v4: u64|
                 {
                     let g = b.guest();

@@ -79,6 +79,16 @@ pub open spec fn exits(c: Control, i: Instruction) -> bool {
     instruction_outcome(c, i) == Outcome::Exits(instruction_code(i))
 }
 
+/// Instruction `i` exits in a guest with controls `c`, with its own code, if `on`, and runs natively
+/// if not, by hv-hwspec's model: an MWAIT doesn't exit with its conditional intercept's code either.
+pub open spec fn exits_if(c: Control, i: Instruction, on: bool) -> bool {
+    instruction_outcome(c, i) == if on {
+        Outcome::Exits(instruction_code(i))
+    } else {
+        Outcome::Native
+    }
+}
+
 /// Of hv-virt's intercepts, a guest with controls `c` exits by exactly those of `x`, by hv-hwspec's
 /// model (`svm::intercepts`, `svm::exit`). Exception vector 2 stands for no exception, and an NMI
 /// exits by `x.nmi`. A PAUSE may exit exactly where `x.pause` says, and each one does then, unless
@@ -86,23 +96,23 @@ pub open spec fn exits(c: Control, i: Instruction) -> bool {
 pub open spec fn exits_by(c: Control, x: Intercepts) -> bool {
     &&& intercepted(c, VMEXIT_INTR) == x.external_interrupt
     &&& intercepted(c, VMEXIT_NMI) == x.nmi
-    &&& exits(c, Instruction::Hlt) == x.hlt
-    &&& forall|armed: bool| #[trigger] exits(c, Instruction::Mwait { armed }) == x.mwait
-    &&& exits(c, Instruction::Monitor) == x.monitor
+    &&& exits_if(c, Instruction::Hlt, x.hlt)
+    &&& forall|armed: bool| #[trigger] exits_if(c, Instruction::Mwait { armed }, x.mwait)
+    &&& exits_if(c, Instruction::Monitor, x.monitor)
     &&& pause_may_exit(c) == x.pause
-    &&& exits(c, Instruction::Wbinvd) == x.wbinvd
-    &&& exits(c, Instruction::Rdpmc) == x.rdpmc
-    &&& exits(c, Instruction::CrRead { n: 8 }) == x.cr8
+    &&& exits_if(c, Instruction::Wbinvd, x.wbinvd)
+    &&& exits_if(c, Instruction::Rdpmc, x.rdpmc)
+    &&& exits_if(c, Instruction::CrRead { n: 8 }, x.cr8)
     &&& forall|other: bool| #[trigger]
-        exits(c, Instruction::CrWrite { n: 8, clts: false, lmsw: false, other }) == x.cr8
+        exits_if(c, Instruction::CrWrite { n: 8, clts: false, lmsw: false, other }, x.cr8)
     &&& forall|v: u64|
         v < 32 && v != 2 ==> #[trigger] exception_exits(c, v, false) == bit(x.exceptions as u64, v)
 }
 
 /// A guest with controls `c` exits by what every VMCB intercepts (`ALWAYS3`, `ALWAYS4`), and by
 /// INVLPGB on a CPU that has it (`invlpgb`), by hv-hwspec's model: port I/O and MSR accesses where
-/// the permission maps say, SMIs, physical INITs, shutdown events, and the instructions that no
-/// guest of hv's may run.
+/// the permission maps say, SMIs (unless HWCR.SMMLOCK has the processor ignore that intercept,
+/// §15.13.3), physical INITs, shutdown events, and the instructions that no guest of hv's may run.
 pub open spec fn always_exits(c: Control, invlpgb: bool) -> bool {
     &&& intercepted(c, VMEXIT_IOIO) && intercepted(c, VMEXIT_MSR)
     &&& intercepted(c, VMEXIT_SMI) && intercepted(c, VMEXIT_INIT) && intercepted(c, VMEXIT_SHUTDOWN)
@@ -124,7 +134,9 @@ pub open spec fn write_caught(c: Control, n: u64, clts: bool, lmsw: bool, other:
 
 /// A guest with controls `c`, whose CR0 and CR4 hold `v0` and `v4`, exits, by hv-hwspec's model, at
 /// every access to them that hv must see to own the bits `cr0` and `cr4`: at the writes that exit by
-/// hv-virt's `Owned`, and at the reads of a register that holds other than what the guest reads.
+/// hv-virt's `Owned`, and at the reads of a register that holds other than what the guest reads. A
+/// write's operand stands for what the register becomes, so `cr0` has none of CR0's bits that no
+/// write changes, ET and the reserved ones.
 pub open spec fn owned_exits(c: Control, cr0: Owned, cr4: Owned, v0: u64, v4: u64) -> bool {
     &&& forall|value: u64| #[trigger]
         cr0.write_exits(value) ==> write_caught(c, 0, false, false, (value ^ v0) & !MP_TS != 0)
