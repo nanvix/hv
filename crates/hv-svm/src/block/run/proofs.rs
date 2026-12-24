@@ -46,6 +46,7 @@ verus! {
 pub proof fn lemma_prepared(p: Prepared, cpu: Cpu, r: Assigned, before: Block, b: Block, s: Switch)
     requires
         valid(cpu.spec_caps()@, p.taken),
+        b.canonical(),
         entered(cpu.spec_caps()@, p.taken) == entered(cpu.spec_caps()@, before),
         p.taken.page()@ == composed(
             cpu.spec_caps()@,
