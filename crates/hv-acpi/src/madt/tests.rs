@@ -91,9 +91,10 @@ fn rejects_malformed_structures() {
     );
 }
 
-/// The enabled processors' x2APIC IDs, from local APIC and x2APIC entries alike, as hv lists them.
+/// The enabled processors' x2APIC IDs, from local APIC and x2APIC entries alike, as hv lists them,
+/// and whether an entry describes a processor that can be turned on later.
 #[test]
-fn gives_the_enabled_processors_ids() {
+fn tells_the_enabled_processors_from_those_that_come_later() {
     let local = |apic_id, flags| MadtEntry::LocalApic {
         processor_uid: 0,
         apic_id,
@@ -110,4 +111,11 @@ fn gives_the_enabled_processors_ids() {
     assert_eq!(x2(0x105, ENABLED).enabled_processor(), Some(0x105));
     assert_eq!(x2(u32::MAX, ENABLED).enabled_processor(), None);
     assert_eq!(MadtEntry::Other { kind: 0x7f }.enabled_processor(), None);
+    // The bit is reserved in an enabled processor's entry, and says nothing there.
+    for entry in [local(3, 0), local(3, ENABLED), local(3, 3), x2(0x105, 0)] {
+        assert!(!entry.comes_later());
+    }
+    for entry in [local(3, 2), local(0xff, 2), x2(0x105, 2), x2(u32::MAX, 2)] {
+        assert!(entry.comes_later());
+    }
 }

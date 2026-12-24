@@ -50,6 +50,7 @@ use hv_partition::root::cr::{CR0_NW, cr0_owned, cr0_shadow, cr4_owned};
 use hv_partition::root::mtrr::Write;
 use hv_partition::root::{io, msr};
 use hv_smp::lock::{TicketLock, Unconstrained};
+use hv_smp::startup::AllInHv;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Caps, Intercepts};
 use hv_virt::event::{self, Injection};
@@ -130,8 +131,9 @@ impl<F> Shared<F> {
 /// The root table of the root's identity tables (`RootSpace`), the capabilities that the CPUs
 /// share, the root's intercept filter, an `F`, the platform's part of its policies, the MSR
 /// policy's configuration, from which the filter was built and with which each CPU's dispatcher
-/// answers the root's MSR accesses (`policy::new`), and whether the root's spins on PAUSE exit to
-/// hv (`pause_exits`, for `vmx_block` and `svm::block`).
+/// answers the root's MSR accesses (`policy::new`), whether the root's spins on PAUSE exit to
+/// hv (`pause_exits`, for `vmx_block` and `svm::block`), and that every processor runs hv (`all`),
+/// without which there's no record, and so no root.
 #[derive(Clone, Copy)]
 pub(crate) struct Record<F> {
     tables: u64,
@@ -140,6 +142,8 @@ pub(crate) struct Record<F> {
     facts: Facts,
     msr: msr::Config,
     pause_exits: bool,
+    #[allow(dead_code, reason = "it only has to exist for hv to run the root")]
+    all: AllInHv,
 }
 
 // SAFETY: only the call to `share` that claims the record writes it, before it publishes it, and
@@ -203,25 +207,25 @@ pub fn build_npt(
 /// Publishes what the root's vCPUs share under backend `K` once the APs are online, after the
 /// backend's `share`: the root's identity tables, whose root table is `tables`, the capabilities
 /// that the CPUs share, the intercept filter of the root's policies with the MSR policy's `Config`
-/// that built it, the platform's `facts`, and whether another hypervisor runs hv. Without the
-/// tables or the capabilities, it publishes that hv runs no root, and so it does where the
+/// that built it, the platform's `facts`, whether another hypervisor runs hv, and `all`. Without
+/// the tables, the capabilities, or `all`, it publishes that hv runs no root, and so it does where the
 /// processor forces external-interrupt exiting: the root takes its interrupts natively, and the
 /// loop has no way to hand it one that exits, which would exit again at each entry. Only the first
 /// call publishes.
-pub fn share<K: RootBackend>(tables: Option<u64>, facts: Facts) {
+pub fn share<K: RootBackend>(tables: Option<u64>, facts: Facts, all: Option<AllInHv>) {
     let shared = K::root_shared();
     if shared.claimed.swap(true, Ordering::AcqRel) {
         return;
     }
-    let record = match (tables, K::caps()) {
-        (Some(_), Some(caps)) if caps.forced.external_interrupt => {
+    let record = match (tables, K::caps(), all) {
+        (Some(_), Some(caps), _) if caps.forced.external_interrupt => {
             error!(
                 "no root to run: the processor forces external-interrupt exiting, and the root \
                  takes its interrupts natively"
             );
             None
         }
-        (Some(tables), Some(caps)) => {
+        (Some(tables), Some(caps), Some(all)) => {
             let nested = nested_workarounds();
             let msr = msr::Config {
                 spec_ctrl: mitigation::switches_spec_ctrl(),
@@ -238,14 +242,15 @@ pub fn share<K: RootBackend>(tables: Option<u64>, facts: Facts) {
                 facts,
                 msr,
                 pause_exits: nested,
+                all,
             })
         }
         // Without the tables, the backend's discovery, or its pick, has logged why.
-        (None, _) => {
+        (None, ..) => {
             info!("no root to run");
             None
         }
-        (Some(_), None) => {
+        (Some(_), ..) => {
             info!("no root to run without {}", K::NAME);
             None
         }
@@ -442,6 +447,10 @@ pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Start<'_, K::Block>) {
     let signature = hv_intrinsics::cpu::cpuid(1, 0).eax;
     let bsp = start.is_some();
     let mut local = Local { index, nmi: false };
+    // The CPU's slot for its checks before each entry (hv-virt's `CheckSlot`), the only one that hv
+    // makes for this CPU: only this loop runs guests on it, and it lends the slot to each check of
+    // its own, and to DispatchVp's.
+    let mut checks = hv_virt::flush::check_slot(Ghost::assume_new());
     let init = Pending {
         init: true,
         sipi: None,
@@ -551,7 +560,9 @@ pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Start<'_, K::Block>) {
         // The CPU publishes the root before it checks the root's EPT generation, which an unmap
         // bumps before it reads the CPUs' words (`shootdown`), and hands its dispatcher the nested
         // root of this block, the one that the entry below runs.
-        let Some(check) = shootdown::enter(hv_vp::shootdown::ROOT, block.nested_root()) else {
+        let Some(check) =
+            shootdown::enter(hv_vp::shootdown::ROOT, block.nested_root(), &mut checks)
+        else {
             reset(index, "the root's partition identifier is closed");
         };
         if !processor.check(&block) {
@@ -593,7 +604,7 @@ pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Start<'_, K::Block>) {
             Next::Flush => processor.flush(Flush::Vp(VPID)),
             Next::Hypercall => {
                 if let Some(fault) =
-                    hypercall::vmcall::<K>(cpu, processor, &mut block, info.insn_len)
+                    hypercall::vmcall::<K>(cpu, processor, &mut block, info.insn_len, &mut checks)
                 {
                     first(&mut interrupted, fault, &mut local, &mut held);
                 }

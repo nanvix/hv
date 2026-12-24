@@ -15,9 +15,9 @@
 //! With SMT on, which takes `hv.toml`'s explicit opt-in and the SMT level that CPUID gives
 //! ([`smt_on`]), every CPU runs a root vCPU ([`runs_root_smt`]).
 //!
-//! hv runs on the bootstrap processor and the MADT's enabled processors, as many as it has room
-//! for: those that run root vCPUs with SMT off first, so that a full list leaves out the other
-//! threads, parked or, with SMT on, running root vCPUs too, before those ([`list`]).
+//! hv runs on the bootstrap processor and the MADT's enabled processors: those that run root vCPUs
+//! with SMT off first, then the other threads, parked or, with SMT on, running root vCPUs too
+//! ([`list`]). It refuses to start where there are more than it has room for ([`More`]).
 
 use core::fmt;
 
@@ -222,7 +222,8 @@ pub fn apic_id_from_cpuid(max_leaf: u32, ebx: u32, edx: u32, leaf_1_ebx: u32) ->
     }
 }
 
-/// The most CPUs that hv runs on, which [`list`] has room for. hv doesn't start the others.
+/// The most CPUs that hv runs on, which [`list`] has room for. hv refuses to start where the
+/// firmware lists more processors ([`More`]).
 pub const MAX_CPUS: usize = 64;
 
 /// Lists in `cpus` the CPUs that hv runs on, by x2APIC ID: the bootstrap processor's, `bsp`, then
@@ -376,7 +377,8 @@ impl fmt::Display for UnknownTopology {
     }
 }
 
-/// The MADT lists `more` processors past the `max` that hv runs on, and they stay off.
+/// The MADT lists `more` processors past the `max` that hv runs on. hv refuses to start then: the
+/// root could run code of its own on a processor outside hv (`crate::startup`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct More {
     pub more: usize,
@@ -388,7 +390,13 @@ pub struct More {
 #[verifier::external]
 impl fmt::Display for More {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} more processors than the {} that hv runs on", self.more, self.max)
+        write!(
+            f,
+            "hv refuses to start: the firmware lists {} more processors than the {} that hv runs \
+             on: switch SMT off in the firmware, or some cores",
+            self.more,
+            self.max
+        )
     }
 }
 

@@ -12,6 +12,7 @@ use super::spec::abi_properties;
 use super::*;
 #[cfg(verus_only)]
 use crate::guest::read_through;
+use crate::ports::CurrentRoot;
 #[cfg(verus_only)]
 use crate::ports::spec::{apic_held, apic_read, stage_b};
 #[cfg(verus_only)]
@@ -201,7 +202,12 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         proof {
             assert(model::run_page_valid(pre@, pages));
         }
-        let nested_root = self.child_at(i).space.root();
+        proof {
+            self.lemma_root_frame(i as nat);
+        }
+        // The child's field alone, not `child_at`, since the token borrows it until the VP has it.
+        let space = &self.children[i].as_ref().unwrap().space;
+        let nested_root = CurrentRoot::of(space, &self.frames, i as u16);
         proof {
             // The root table lies below its space's bound, which every child's space shares, and
             // which the VP directory's nested roots may reach (the table's `wf`).

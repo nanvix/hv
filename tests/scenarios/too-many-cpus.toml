@@ -1,0 +1,21 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# hv runs on 64 CPUs at most, and starts the root only once every processor that the firmware lists
+# runs hv, since the root could run code of its own on one that doesn't (docs/architecture/boot.md,
+# "Every processor runs hv"). QEMU gives it 65 here, so hv refuses to start as soon as it has read
+# the MADT, before it starts any AP.
+timeout-secs = 180
+debug-exit = 0x11
+smp = 65
+
+[esp.files]
+'EFI/hv/hv.toml' = "tests/scenarios/smp-smoke/hv.toml"
+'EFI/hv/vmlinuz' = "tests/scenarios/boot-smoke/vmlinuz.placeholder"
+'EFI/hv/initramfs.img' = "tests/scenarios/boot-smoke/initramfs.placeholder"
+
+[serial]
+com1 = [
+    "hv: ACPI: 65 processors",
+    "hv: error: hv refuses to start: the firmware lists 1 more processors than the 64 that hv runs on",
+]

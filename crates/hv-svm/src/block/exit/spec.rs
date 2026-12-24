@@ -16,7 +16,7 @@ use hv_virt::guest::Reg;
 use hv_virt::guest::spec::{Guest, ran};
 use vstd::prelude::*;
 
-use super::{Route, Routed};
+use super::{End, Route, Routed};
 use crate::block::Block;
 use crate::block::complete::mode;
 use crate::block::events::spec::{exit_nmi_blocked, rewinds, rewound, window_open};
@@ -207,6 +207,7 @@ pub open spec fn read(
             _ => false,
         },
         route: r,
+        end: End::Routed,
     }
 }
 

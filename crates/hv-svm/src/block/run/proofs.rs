@@ -43,7 +43,14 @@ verus! {
 /// processor's pool gave for it, once hv composed it from `before`, which left `p.taken`
 /// (`Block::compose`), filled the trampoline's switch `s` (`Block::prepare_switch`), and wrote the
 /// RIP and the next RIP that it enters with, which left `b` (`Block::advance_for_injection`).
-pub proof fn lemma_prepared(p: Prepared, cpu: Cpu, r: Assigned, before: Block, b: Block, s: Switch)
+pub proof fn lemma_prepared(
+    p: Prepared<'_>,
+    cpu: Cpu,
+    r: Assigned,
+    before: Block,
+    b: Block,
+    s: Switch,
+)
     requires
         valid(cpu.spec_caps()@, p.taken),
         b.canonical(),
@@ -90,7 +97,7 @@ pub proof fn lemma_prepared(p: Prepared, cpu: Cpu, r: Assigned, before: Block, b
 /// T8 at the VMRUN: each that hv prepared (`Prepared::of`), as all of `Block::run_raw`'s are,
 /// passes VMRUN's checks as hv-hwspec models them, on the VMCB that it finds, and leaves every APIC
 /// feature off.
-pub proof fn lemma_prepared_passes(p: Prepared, cpu: Cpu, b: Block, s: Switch)
+pub proof fn lemma_prepared_passes(p: Prepared<'_>, cpu: Cpu, b: Block, s: Switch)
     requires
         p.of(cpu, b, s),
     ensures
@@ -111,20 +118,20 @@ pub proof fn lemma_prepared_passes(p: Prepared, cpu: Cpu, b: Block, s: Switch)
 /// `entered` (`spec::made`), as its precondition describes them (`Prepared::of`).
 ///
 /// hv executes VMRUN only in `run_raw`: hv-intrinsics' wrapper for it is unsafe, and `run_raw` alone
-/// calls it, which review checks, but for the guest of the SVM guest test (`test-svm`). Every block
-/// reaches the processor through `run_raw`, so this covers the root's and the children's alike,
-/// whoever builds them, and every VMRUN that a run makes again by itself. That a block passes the
-/// entry checks as a run starts is `Processor::enter`'s precondition: hv-vp proves it of a child's,
-/// and the root's run loop, trusted glue, checks its own. The rest of T8 rests on hv-hwspec's model
-/// of the checks being sound in one direction (provisionally approved), and on the trusted wrappers
-/// and trampoline in docs/TRUSTED.md. hv-spec's own part of T8 is that DispatchVp enters a VP only
-/// when hv can enter its state (`hv_spec::hypercall::vp::state_valid`).
+/// calls it, as the trust report checks, but for the guest of the SVM guest test (`test-svm`).
+/// Every block reaches the processor through `run_raw`, so this covers the root's and the
+/// children's alike, whoever builds them, and every VMRUN that a run makes again by itself. That a
+/// block passes the entry checks as a run starts is `Processor::enter`'s precondition: hv-vp proves
+/// it of a child's, and the root's run loop, trusted glue, checks its own. The rest of T8 rests on
+/// hv-hwspec's model of the checks being sound in one direction (provisionally approved), and on
+/// the trusted wrappers and trampoline in docs/TRUSTED.md. hv-spec's own part of T8 is that
+/// DispatchVp enters a VP only when hv can enter its state (`hv_spec::hypercall::vp::state_valid`).
 pub proof fn lemma_t8()
     ensures
         t8_vm_entry_validity(|e: Entry| made(e), |e: Entry| passes(e)),
 {
     assert forall|e: Entry| made(e) implies passes(e) by {
-        let (p, cpu, b, s) = choose|p: Prepared, cpu: Cpu, b: Block, s: Switch| #[trigger]
+        let (p, cpu, b, s) = choose|p: Prepared<'_>, cpu: Cpu, b: Block, s: Switch| #[trigger]
             p.of(cpu, b, s) && e == entry(cpu, b);
         lemma_prepared_passes(p, cpu, b, s);
     }

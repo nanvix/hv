@@ -10,12 +10,10 @@
 //! which run root vCPUs too with SMT on, each group in the MADT's order. A CPU's index is its place
 //! in the list, so root vCPU *i* runs on CPU *i*.
 
-use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::slice;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
-use hv_acpi::madt::Madt;
 use hv_intrinsics::{cpu, msr};
 use hv_smp::mailbox::Mailbox;
 use hv_smp::topology::{self, Leaves, Level, UnknownTopology};
@@ -29,8 +27,8 @@ use crate::svm::Wiring;
 /// IA32_GS_BASE (SDM Vol. 4 Table 2-2).
 const GS_BASE_MSR: u32 = 0xc000_0101;
 
-/// The most CPUs that hv runs on: `hv_smp::topology`'s list has room for them. hv doesn't start
-/// the others, which keep CR4.MCE clear.
+/// The most CPUs that hv runs on: `hv_smp::topology`'s list has room for them. hv refuses to start
+/// where the firmware lists more processors.
 pub use hv_smp::topology::MAX_CPUS;
 
 /// What a CPU does for the root.
@@ -343,28 +341,24 @@ pub unsafe fn adopt_stacks() {
     unsafe { gdt::set_ist(cpu.tables.get(), stacks::ist(cpu.index)) };
 }
 
-/// Lists the MADT's other enabled processors after the bootstrap processor, each once and at most
-/// [`MAX_CPUS`] in all, with their roles, where `smt` says whether `hv.toml` turns SMT on: SMT is
-/// on only where CPUID also gives the SMT level (`hv_smp::topology::smt_on`), and
+/// Lists `processors`, the MADT's enabled ones by x2APIC ID, after the bootstrap processor, each
+/// once and at most [`MAX_CPUS`] in all, with their roles, where `smt` says whether `hv.toml` turns
+/// SMT on: SMT is on only where CPUID also gives the SMT level (`hv_smp::topology::smt_on`), and
 /// `hv_smp::topology::list` and `hv_smp::topology::runs_root_smt` decide. Returns how many more
 /// processors there were, and whether SMT is on.
 ///
 /// # Safety
 ///
 /// The bootstrap processor calls this once, after [`install_bsp`] and before it starts any AP.
-pub unsafe fn list(madt: &Madt, smt: bool) -> (usize, bool) {
+pub unsafe fn list(processors: &[u32], smt: bool) -> (usize, bool) {
     let (bsp, bits) = (apic_id(), thread_bits());
     if let Err(why) = bits {
         error!("{why}");
     }
     let bits = bits.ok();
     let smt = topology::smt_on(smt, bits);
-    // The boot pool never frees, so the vector takes its full size at once rather than growing.
-    let enabled = || madt.entries().filter_map(|entry| entry.enabled_processor());
-    let mut processors = Vec::with_capacity(enabled().count());
-    processors.extend(enabled());
     let mut ids = [0; MAX_CPUS];
-    let (count, more) = topology::list(&processors, bsp, bits, &mut ids);
+    let (count, more) = topology::list(processors, bsp, bits, &mut ids);
     let cpus = &raw mut CPUS;
     // The bootstrap processor is already CPU 0, as `install_bsp` listed it.
     for (index, &id) in ids.iter().enumerate().take(count).skip(1) {

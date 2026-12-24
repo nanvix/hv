@@ -118,6 +118,7 @@ impl Vmcs {
     pub fn new(region: u64, checked: Checked, unchecked: Unchecked) -> (v: Vmcs)
         ensures
             v.region == region && v.checked == checked && v.unchecked == unchecked,
+            v.soft_set == 0,
             !v.launched,
     {
         Vmcs {

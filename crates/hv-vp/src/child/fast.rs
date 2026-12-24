@@ -120,6 +120,7 @@ pub(super) fn flush_call<B: ControlBlock, H: Host<B>>(
         final(block).placement() == old(block).placement(),
         final(block).guest().intercepts == old(block).guest().intercepts,
         final(block).guest().vp_tag == old(block).guest().vp_tag,
+        final(block).guest().nested_root == old(block).guest().nested_root,
         old(block).guest().child_owned() ==> final(block).guest().child_owned(),
         call_returned(r, final(input)@, *old(block), *final(block), len),
         forall|caps: Caps| ready(*old(block), caps) ==> #[trigger] ready(*final(block), caps),

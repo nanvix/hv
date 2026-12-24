@@ -14,6 +14,7 @@
 
 pub mod lock;
 pub mod mailbox;
+pub mod startup;
 pub mod topology;
 pub mod tsc;
 pub mod x2apic;
