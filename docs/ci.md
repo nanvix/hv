@@ -455,6 +455,8 @@ them on every job of their vendor: a Xeon 6975P-C one and two 8573C ones, and an
 Their first clean days on `main` were 2026-12-07 for `child-linux-smp` and `svm-child-smoke`, 2026-12-22 for the two
 with the root payloads, and 2026-12-24 for the other four. `svm-child-smoke` had stayed non-blocking for #2130, which
 closed on 2026-12-22.
+`child-linux-snapshot` and `svm-child-linux-snapshot` have blocked since 2026-12-24 too (#3014): that day's nightly, the
+first run on `main` that had them, passed them on every job of their vendor. It was their first clean day there.
 `child-linux-apic-timer`, `child-snapshots`, and their twins under SVM stay non-blocking: the first one's checks fail on
 slow Intel runners (#3013), and `child-snapshots` looks for its children's last lines, which can get lost when a child
 powers off (#3052).
