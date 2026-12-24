@@ -86,7 +86,7 @@ fn refuses_the_tables_as_hv_does() {
 }
 
 /// Without a WSMT, as on QEMU, or with a flag missing, hv refuses to start, in its own words, and
-/// the area predicts no check after it.
+/// the area predicts no check after it, even where the probe can't read a CPU's CPUID.
 #[test]
 fn refuses_a_firmware_that_does_not_vouch_for_smm() {
     let short = "its WSMT's flags, 0x5, lack COMM_BUFFER_NESTED_PTR_PROTECTION";
@@ -100,7 +100,15 @@ fn refuses_a_firmware_that_does_not_vouch_for_smm() {
         }
         let line =
             format!("hv refuses to start: the firmware doesn't vouch for its SMI handlers: {why}");
-        let predictions = checks(&ctx(&dir)).unwrap();
+        let cpu = FakeCpu {
+            broken: vec![0],
+            ..FakeCpu::default()
+        };
+        let broken = Ctx {
+            cpu: Box::new(cpu),
+            ..ctx(&dir)
+        };
+        let predictions = checks(&broken).unwrap();
         assert_eq!(predictions[0].verdict, Verdict::Pass);
         assert_eq!(predictions[1], Prediction::refuse("acpi-wsmt", line));
         for (prediction, &id) in predictions[2..].iter().zip(&super::IDS[2..]) {

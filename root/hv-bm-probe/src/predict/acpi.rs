@@ -65,12 +65,16 @@ pub fn checks(ctx: &Ctx) -> Result<Vec<Prediction>> {
             return Ok(stopped(vec![refusal]));
         }
     };
-    let mut predictions = vec![Prediction::pass(IDS[0], found(&tables))];
+    let mut predictions = vec![Prediction::pass(IDS[0], found(&tables)), smm(&tables)];
+    // hv asks for the firmware's word before it surveys the CPUs, so a refusal stands even where the
+    // probe can't read their CPUID.
+    if predictions[1].stops_hv() {
+        return Ok(stopped(predictions));
+    }
     let cpus = cpus_of(ctx, &tables.madt)?;
     let roots: Option<Vec<u32>> =
         (cpus.ids.as_ref()).map(|ids| ids.iter().copied().filter(|&id| cpus.root(id)).collect());
     let survey = [
-        smm(&tables),
         smt(&cpus),
         processors(&cpus, roots.as_deref()),
         calibration(ctx, &tables)?,
