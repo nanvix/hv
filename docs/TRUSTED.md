@@ -60,12 +60,13 @@ policy, and the [verification architecture](architecture/verification.md) shows 
   only hv-vmx's checked path executes VMWRITE, VMLAUNCH, and VMRESUME, restricts those three mnemonics,
   hv-intrinsics' wrappers of the same names (`vmwrite`, `vmlaunch`, `vmresume`), the entry trampoline, `vm_enter`,
   and hv-vmx's `enter_checked`, through which that path enters. T6's, that while hv runs guests, only the switch
-  between them writes CR2, DR0 to DR3, and DR6, restricts hv-intrinsics' `write_cr2`, `write_dr`, and `write_dr6`, and
-  those registers' names in assembly alone, with the other names that they can go by: `db0` for `dr0`, and `dr4` for
-  `dr6` (SDM Vol. 3B §20.2.2). Only the files that the [restricted names](#restricted-names) table lists may use them.
-  The trust report checks the code of hv's and hvloader's binaries: the files that hv, hvloader, and the workspace packages
-  that they build on, with all their features, compile outside `#[cfg(test)]` modules and items (an attribute in
-  another macro's input, or in an attribute's own tokens, exempts nothing; outside the verified crates, where
+  between them writes a register that hv must switch in software (under VMX CR2, DR0 to DR3 and DR6; under SVM DR0 to
+  DR3, since VMRUN loads the others), restricts hv-intrinsics' `write_cr2`, `write_dr`, and `write_dr6`, and those six
+  registers' names in assembly alone, with the other names that they can go by: `db0` for `dr0`, and `dr4` for `dr6`
+  (SDM Vol. 3B §20.2.2). Only the files that the [restricted names](#restricted-names) table lists may use them.
+  The trust report checks the code of hv's and hvloader's binaries: the files that hv, hvloader, and the workspace
+  packages that they build on, with all their features, compile outside `#[cfg(test)]` modules and items (an attribute
+  in another macro's input, or in an attribute's own tokens, exempts nothing; outside the verified crates, where
   nothing keeps the name Verus's, `verus!` is another macro, and the item under an attribute that may be a macro's,
   being none of rustc's inert attributes, such as uefi's `#[entry]`, a `#[derive]` that an import could shadow, or
   a tool's path, which `#![no_implicit_prelude]` makes a plain path, is that macro's input, where a module counts
@@ -77,17 +78,21 @@ policy, and the [verification architecture](architecture/verification.md) shows 
   comes from a source that the report doesn't read: `include!` (the identifier `include`, raw or not), a module
   declared outside a module's items, such as in a function or a macro, an assembly macro renamed with `as`, and in
   an assembly macro's arguments, a template that isn't a string literal (what `concat!`, `include_str!`, or a
-  metavariable gives), a control or debug register whose number the template is given (`dr{n}`), or a directive that
-  includes a file (`.include`, `#include`, `.incbin`), of which the last two also count in an assembly file.
+  metavariable gives), a control or debug register whose number the template or an assembler macro is given (`dr{n}`,
+  `dr\n`), or a directive that includes a file (`.include`, `#include`, `.incbin`), of which the last two also count
+  in an assembly file.
   Listing a file is a trusted-base change, which needs the orchestrator's approval. A listed
   file mustn't open another way in, such as a public `write_field` that executes VMWRITE: a function there that
   executes or calls a restricted name, directly or through the file's other functions, is restricted itself, so
   its name joins the report's list (`RESTRICTED` in `xtask/src/trust/restricted.rs`) and its callers' files join
   the table. The exceptions are a function private to the file that runs only on the listed paths, as `run.rs`'s
   `put` and `write_fields` do, and the checked path's entry, `hv_vmx::run::run`, which checks the VMCS before it
-  writes it or enters. Reviewing a change to a listed file includes checking this. The report reads tokens, so an
-  instruction that assembly encodes as raw bytes (`.byte 0x0f, 0x01, 0xc2`), and an assembly macro that a
-  metavariable names (`$asm!("vmlaunch")`), escape it: review still covers those.
+  writes it or enters. T6 has three more: hv-svm's `Block::run`, which loads its guest's own DR0 to DR3 and enters it;
+  hv-vmx's `CpuRegFile::write`, which nothing outside `hv_vmx::run` can call; and the test-db hook, which runs before
+  any guest. A function that only reads these registers isn't restricted. Reviewing a change to a listed file includes
+  checking this. The report reads tokens, so an instruction that assembly encodes as raw bytes
+  (`.byte 0x0f, 0x01, 0xc2`), a name that an assembler macro joins (`vm\op`), and an assembly macro that a
+  metavariable names (`$asm!("vmlaunch")`) escape it: review still covers those.
 - The trusted base doesn't grow without review. A PR that adds an entry, or widens what an entry trusts, lists the
   change under "Trusted base" in its description and needs explicit approval. The owner delegated routine
   approvals on 2026-12-02:

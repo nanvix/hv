@@ -17,10 +17,10 @@ use super::outside::{ITEMS, cfg_test, end, is_punct, unraw};
 /// same names execute them, VMLAUNCH and VMRESUME in the entry trampoline, `vm_enter`, and that
 /// path reaches the latter two through hv-vmx's functions named `enter_checked`. A function
 /// in a listed file that executes or calls one of these, directly or not, is restricted too, and
-/// belongs here, unless it's private to the file and runs only on the listed paths, or it's the
-/// checked path's entry (docs/TRUSTED.md, "Policy"). T6's is that while hv runs guests, only the
-/// switch between them writes CR2, DR0 to DR3, and DR6: hv-intrinsics' wrappers `write_cr2`,
-/// `write_dr`, and `write_dr6` write them.
+/// belongs here, unless it's private to the file and runs only on the listed paths, or it's one of
+/// the exceptions that docs/TRUSTED.md's "Policy" names, such as the checked path's entry. T6's is
+/// that while hv runs guests, only the switch between them writes a register that hv must switch in
+/// software: hv-intrinsics' wrappers `write_cr2`, `write_dr`, and `write_dr6` write those.
 const RESTRICTED: [(&str, &str); 8] = [
     ("enter_checked", "T8"),
     ("vm_enter", "T8"),

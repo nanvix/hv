@@ -417,8 +417,9 @@ T8's proof reaches the hardware through two facts that Verus can't check
   index, with the reserved bits clear, so that a typo in either one shows. A field that `vmcs::field` gains
   needs a row there, and the test reads the module's source and fails on a public constant without one.
 
-T6 takes a fact of the first kind: while hv runs guests, only the switch between them writes CR2, DR0 to DR3, and
-DR6. The same check confines their wrappers, and the registers' names in assembly, to the files that the table lists.
+T6 takes a fact of the first kind: while hv runs guests, only the switch between them writes a register that hv must
+switch in software, which is CR2, DR0 to DR3, or DR6 under VMX, and DR0 to DR3 under SVM. The same check confines
+these registers' wrappers, and their names in assembly, to the files that the table lists.
 
 ## Timings
 
