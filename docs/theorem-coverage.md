@@ -817,10 +817,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   - on SVM, hv writes the report from the exit that it has already decoded (hv-virt's `Exit::encoded`), so
     `described` holds by construction, and a misdecode, such as a CR4 write taken for a CR0 write, would carry on
     into the report. What ties EXITCODE to hv's exit there, against hv-hwspec's `svm::exit`, is `exits::decode`'s
-    contract, and `insn::complete`'s (`insn::spec::step`, whose `kind` ties each exit code to the instruction at RIP)
-    for every instruction but the control-register and MSR accesses and VMMCALL, of which it gives the length alone. But
-    neither `Block::decoded`, which calls the two, nor `Processor::enter` passes them on, so that hv handles the exit
-    that EXITCODE names is code and tests (#3027).
+    contract, and `insn::complete`'s (`insn::spec::step`, whose `kind` ties each exit code to the instruction at RIP).
+    `Block::route` passes them on: the block keeps what it read of the exit (`block::exit::Routed`), from which the
+    exit that it reports comes (`block::exit::spec::source`). But `Processor::enter` doesn't, so that hv handles the
+    exit that EXITCODE names is code and tests (#3027).
 
   hv-spec's exit itself is hv-virt's `model_exit`'s (`switch::effected::modeled`). Of the record's facts that the
   proof takes, the run states `child_guest`, `determined` and `child_exits` (`child::handled_itself`); the two others,
