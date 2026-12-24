@@ -155,9 +155,10 @@ log. Once withdrawn, the page takes the device's DMA again.
 
 With `child` on its command line, the payload is the kernel of one of hv's children under OpenVMM, as the
 `child-events` scenario runs it, in either stage of the child's local APIC. It then runs the cases of `cases::CHILD`
-in place of the root's, which check what the VMM sends its child, and powers the machine off, which ends OpenVMM.
-For each event, the payload prints `payloads: console: <command>`, with the command of OpenVMM's console that
-sends it, and waits for it. The scenario's driver types the command there.
+in place of the root's, which check what the VMM sends its child, and powers the machine off, which ends OpenVMM. It
+waits 200 ms before that, since OpenVMM can lose what the child printed last. For each event, the payload prints
+`payloads: console: <command>`, with the command of OpenVMM's console that sends it, and waits for it. The scenario's
+driver types the command there.
 
 The `vmm_nmi` case takes three NMIs (`nmi`): one in a loop that makes no exit, one halted with interrupts off, and one
 halted with interrupts on, with every other source of an interrupt masked. Each must come once, and must interrupt
