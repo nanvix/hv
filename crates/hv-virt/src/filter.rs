@@ -13,10 +13,15 @@ use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 
-#[cfg(verus_only)]
-use spec::Filter;
-
 verus! {
+
+/// Which MSR accesses and which byte ports exit. Only ghost code reads it; it's here, outside
+/// `spec`, for `guest::Guest`.
+pub ghost struct Filter {
+    /// By MSR, and whether the access is a write.
+    pub msr: spec_fn(u32, bool) -> bool,
+    pub port: spec_fn(u16) -> bool,
+}
 
 /// Which MSR accesses and which ports exit, as a partition's policy decides.
 pub trait FilterPolicy {

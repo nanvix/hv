@@ -8,7 +8,9 @@
 
 use vstd::prelude::*;
 
-use crate::caps::Caps;
+use crate::caps::{Caps, Intercepts};
+use crate::event::Injection;
+use crate::filter::Filter;
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
@@ -243,6 +245,42 @@ pub struct Fixed {
     pub cr0: u64,
     pub cr4: u64,
     pub efer: u64,
+}
+
+/// A control block's guest state and controls, as hv sees them. Only ghost code reads it; it's here,
+/// outside `spec`, so that what a backend's block keeps for its contracts can hold it.
+pub ghost struct Guest {
+    /// The registers. A register absent from the map is 0.
+    pub regs: Map<Reg, u64>,
+    pub activity: Activity,
+    /// Interrupts and NMIs wait for one more instruction, after STI, MOV SS, or POP SS.
+    pub shadow: bool,
+    /// An NMI handler runs and hasn't returned yet (IRET).
+    pub nmi_blocked: bool,
+    /// The event that the next entry injects.
+    pub injection: Option<Injection>,
+    pub interrupt_window: bool,
+    pub nmi_window: bool,
+    pub intercepts: Intercepts,
+    /// The MSR accesses and the port I/O that exit.
+    pub filter: Filter,
+    /// The bits of CR0 and CR4 that hv owns. `regs` holds the registers' actual values.
+    pub cr0_owned: Owned,
+    pub cr4_owned: Owned,
+    /// The guest timer's deadline, in the CPU's TSC ticks (not the guest's), if hv armed it.
+    pub timer: Option<u64>,
+    /// What the guest's TSC adds to the CPU's, modulo 2^64 (VMX: TSC offsetting; SVM:
+    /// TSC_OFFSET): RDTSC, RDTSCP, and reads of IA32_TIME_STAMP_COUNTER that don't exit return the
+    /// CPU's TSC plus the offset. A child's offset is its partition's, and the root's is 0. Writes
+    /// aren't offset (VMX: one that doesn't exit sets the CPU's TSC), so a child's filter
+    /// intercepts them.
+    pub tsc_offset: u64,
+    /// The physical address of the root of the partition's nested tables, which is also the tag
+    /// under which CPUs cache the partition's translations (VMX: the EPT root; SVM: nCR3).
+    pub nested_root: u64,
+    /// The VP's tag for its guest-linear translations (VMX: its VPID; SVM: the backend tags them
+    /// with ASIDs, each of which stands for one VP tag and one nested root on its CPU).
+    pub vp_tag: u64,
 }
 
 } // verus!

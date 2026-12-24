@@ -3,16 +3,10 @@
 
 use vstd::prelude::*;
 
+pub use super::Filter;
 use crate::block::ControlBlock;
 
 verus! {
-
-/// Which MSR accesses and which byte ports exit.
-pub struct Filter {
-    /// By MSR, and whether the access is a write.
-    pub msr: spec_fn(u32, bool) -> bool,
-    pub port: spec_fn(u16) -> bool,
-}
 
 impl Filter {
     /// Port I/O of `size` bytes (1, 2, or 4) at `port` exits: one of its byte ports does, or it
