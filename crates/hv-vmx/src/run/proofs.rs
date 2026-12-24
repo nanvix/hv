@@ -9,20 +9,24 @@
 //! of an encoding give (SDM Vol. 3D B.1.2: 0 for control fields, 2 for guest state, and 3 for host
 //! state), or the four fields of one segment register. So a field keeps the value that its group
 //! wrote through the groups after it.
+//!
+//! What `run` reads back after an exit is what VMREAD gave, but for the bits that it puts back or
+//! drops (`lemma_read_back`).
 
 use hv_hwspec::vmx::caps::VmxCaps;
 use hv_hwspec::vmx::controls::{VmcsControls, controls_modeled, controls_ok};
 use hv_hwspec::vmx::entry::vm_entry_checks_pass;
 use hv_hwspec::vmx::exits::proofs::lemma_encls_all_exit;
 use hv_hwspec::vmx::exits::{Instruction, instruction_exits};
-use hv_hwspec::vmx::guest::{Segment, guest_state_ok};
+use hv_hwspec::vmx::guest::{Segment, VmcsGuest, guest_state_ok};
 use hv_hwspec::vmx::host::host_state_ok;
+use hv_intrinsics::vmx;
 use hv_spec::theorems::t8_vm_entry_validity;
 use vstd::prelude::*;
 
 use super::spec::{
-    Entry, control_writes, entered, entry, guest_writes, host_writes, made, passes, ran,
-    segment_writes, writes,
+    Entry, control_writes, entered, entry, guest_read, guest_writes, host_writes, made, passes,
+    ran, read_back, read_guest, segment_writes, writes,
 };
 use super::{Exit, NotRun};
 use crate::vmcs::{Checked, ENCLS_EXITING, Vmcs, field};
@@ -302,6 +306,38 @@ pub proof fn lemma_t8()
             };
         assert(passes(entry(caps, v, prior)));
     }
+}
+
+/// What `run` reads back (`spec::read_back`): `read_guest`'s reads (`spec::read_guest`), in `read`,
+/// with the bits of CR0 and CR4 that hv owns put back, and blocking by NMI perhaps dropped, in `v`.
+pub proof fn lemma_read_back(read: Vmcs, v: Vmcs)
+    requires
+        read_guest(read),
+        v == (Vmcs {
+            checked: Checked {
+                guest: VmcsGuest {
+                    cr0: v.checked.guest.cr0,
+                    cr4: v.checked.guest.cr4,
+                    interruptibility: v.checked.guest.interruptibility,
+                    ..read.checked.guest
+                },
+                ..read.checked
+            },
+            ..read
+        }),
+        v.checked.guest.cr0 & !v.unchecked.cr0_mask == read.checked.guest.cr0
+            & !v.unchecked.cr0_mask,
+        v.checked.guest.cr4 & !v.unchecked.cr4_mask == read.checked.guest.cr4
+            & !v.unchecked.cr4_mask,
+        v.checked.guest.interruptibility & !8u32 == read.checked.guest.interruptibility & !8u32,
+    ensures
+        read_back(v),
+{
+    reveal(guest_read);
+    let x = choose|x: u64| #[trigger]
+        vmx::gave(field::GUEST_INTERRUPTIBILITY, x) && x as u32
+            == read.checked.guest.interruptibility;
+    assert(vmx::gave(field::GUEST_INTERRUPTIBILITY, x));
 }
 
 } // verus!

@@ -313,9 +313,10 @@ impl Msrs for CpuMsrs {
 
     fn write(&mut self, slot: usize, value: u64) {
         // SAFETY: the CPU has these MSRs, as in `read`, and takes the values that hv-vp's switch
-        // writes: the VP's, which hv-vp's dispatch checked with the directory's rules
-        // (`Directory::msr_rules`, `exits::msrs_loadable`), or the root's, the ones that the CPU
-        // had. hv uses none of them itself.
+        // writes: the VP's, which hv-vp's `Host::enter` requires to be ones that the CPUs take
+        // with the rules that the dispatch checked them with (`exits::msr_values_ok`), the
+        // directory's (`Directory::msr_rules`), or the root's, the ones that the CPU had. hv uses
+        // none of them itself.
         unsafe { msr::write(SWITCHED_MSRS[slot], value) }
     }
 }
@@ -761,7 +762,7 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         unsafe { addr_of_mut!((*self.registers()).dirty).write_volatile(0) };
     }
 
-    fn enter(&mut self, rec: &mut Record<K::Block>) {
+    fn enter(&mut self, rec: &mut Record<K::Block>, _: Ghost<exits::MsrRules>) {
         mitigation::ibpb();
         let xcr0 = cpu::xgetbv();
         let all = xcr0 | self.switched();
