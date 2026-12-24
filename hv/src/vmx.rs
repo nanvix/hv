@@ -84,7 +84,10 @@ pub unsafe fn start(cpu: &PerCpu) {
     let pa = physical(region as *const Region as u64);
     // SAFETY: the caller guarantees the CPU's state, with its tables loaded, hv's IDT among them,
     // whose #GP handler resumes at the fixups, and its GS base at `cpu`, and the region is this
-    // CPU's own frame in hv's image, at `pa`.
+    // CPU's own frame in hv's image, at `pa`. The `Cpu` stays in this CPU's data, and hv enters
+    // guests here through it alone, once the smoke test's runs from its own VMCS shadow are over.
+    // Nothing else writes CR2 or DR0 to DR3 meanwhile, and only hv's #DB handler writes DR6, after
+    // a general-detect #DB, which can't come under VMX (`exception::general_detect`).
     match unsafe { cpu::enter(region, pa, cpu.index, &tables(cpu)) } {
         Ok(vmx) => {
             info!(

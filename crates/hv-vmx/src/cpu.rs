@@ -20,7 +20,7 @@ use crate::caps::{
 };
 use crate::offer;
 use crate::processor::refused::Refused;
-use crate::run::SoftSwitch;
+use crate::run::{CpuRegFile, SoftSwitch};
 use crate::vmcs::{self, Choice};
 use crate::vmxon::{Blocked, FeatureControl, control_registers, feature_control};
 
@@ -360,7 +360,7 @@ pub struct Cpu {
     /// The mitigations around the processor's guest runs (`set_mitigations`).
     pub(crate) mitigations: Mitigations,
     /// Whose CR2, DR0 to DR3, and DR6 the processor holds (`run::run`).
-    pub(crate) soft: SoftSwitch,
+    pub(crate) soft: SoftSwitch<CpuRegFile>,
     /// The exit with which the processor's last entry ended unsupported, if an exit reached it
     /// (`refused`).
     pub(crate) refused: Option<Refused>,
@@ -572,7 +572,9 @@ pub fn copy_host(h: &VmcsHost) -> (r: VmcsHost)
 /// hv runs on this processor at CPL 0 in 64-bit mode, outside VMX operation, with the descriptor
 /// tables in `tables` loaded, an IDT whose #GP handler resumes at the fixups (`msr::try_write`)
 /// among them, and its GS base at its per-CPU data, and `pa` is the physical address of `region`,
-/// which nothing else uses while the processor is in VMX operation.
+/// which nothing else uses while the processor is in VMX operation. hv uses the `Cpu` on this
+/// processor alone, and once it enters a guest with it, nothing else of hv's enters one there, or
+/// writes CR2, DR0 to DR3, or DR6 there.
 pub unsafe fn enter(region: &mut Region, pa: u64, index: u32, tables: &HostTables) -> (r: Result<
     Cpu,
     Unusable,
@@ -623,7 +625,8 @@ pub unsafe fn enter(region: &mut Region, pa: u64, index: u32, tables: &HostTable
                 fill_rsb: false,
                 clear_bhb: None,
             },
-            soft: SoftSwitch::new(),
+            // SAFETY: as the caller guarantees of the `Cpu`, which holds this one.
+            soft: SoftSwitch::new(unsafe { CpuRegFile::new() }),
             refused: None,
         },
     )
