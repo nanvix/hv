@@ -112,8 +112,7 @@ pub fn lookup_inputs(ctx: &Ctx) -> Result<std::result::Result<(Regions, u64), St
 fn found(tables: &Tables) -> String {
     let listed = |found: bool| if found { "listed" } else { "not listed" };
     format!(
-        "the MADT is listed, the FADT {}, the HPET {}, the DMAR {}, the IVRS {}, and the MCFG {}",
-        listed(tables.fadt.is_some()),
+        "the MADT and the FADT are listed, the HPET {}, the DMAR {}, the IVRS {}, and the MCFG {}",
         listed(tables.hpet.is_some()),
         listed(tables.dmar.is_some()),
         listed(tables.ivrs.is_some()),
@@ -176,7 +175,7 @@ fn calibration(ctx: &Ctx, tables: &Tables) -> Result<Prediction> {
         Reported::Nominal(hz) => Some(hz),
         Reported::Nothing => None,
     };
-    let pm_timer = tables.fadt.as_ref().and_then(|fadt| fadt.pm_timer());
+    let pm_timer = tables.fadt.pm_timer();
     let hpet = tables.hpet.as_ref().and_then(Hpet::registers);
     let measured = if let Some(timer) = pm_timer {
         let port = timer.port;
@@ -206,20 +205,15 @@ fn calibration(ctx: &Ctx, tables: &Tables) -> Result<Prediction> {
 
 /// `acpi-sleep`: hv can police every sleep register that the FADT names.
 fn sleep(regions: &Regions, tables: &Tables) -> Prediction {
-    match tables
-        .fadt
-        .as_ref()
-        .map(|fadt| controls::find(regions, fadt))
-    {
-        None => Prediction::pass(IDS[4], "no FADT, so no sleep register"),
-        Some(Ok(controls)) if controls.s5.is_some() => {
+    match controls::find(regions, &tables.fadt) {
+        Ok(controls) if controls.s5.is_some() => {
             Prediction::pass(IDS[4], "hv reads S5 sleep types from the DSDT's \\_S5_")
         }
-        Some(Ok(_)) => Prediction::pass(
+        Ok(_) => Prediction::pass(
             IDS[4],
             "hv reads no S5 sleep types from the DSDT, so it drops every sleep request",
         ),
-        Some(Err(refusal)) => Prediction::refuse(IDS[4], refusal.to_string()),
+        Err(refusal) => Prediction::refuse(IDS[4], refusal.to_string()),
     }
 }
 

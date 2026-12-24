@@ -70,6 +70,7 @@ impl Block {
     /// changes.
     pub fn adopt_spec_ctrl(&mut self, virtualized: bool)
         ensures
+            final(self).spec_routed() == old(self).spec_routed(),
             final(self).virtualizes_spec_ctrl() == virtualized,
             final(self).spec_ctrl_view() == old(self).spec_ctrl_view(),
             final(self).spec_ctrl_bits() == old(self).spec_ctrl_bits(),
@@ -161,8 +162,8 @@ impl Block {
     /// exit as unsupported. It changes nothing else of the block.
     ///
     /// `switched` is `s.debugctl` as `prepare_switch` set it before the run, which the caller
-    /// carries across the run: the trampoline's contract (`vmrun`) says nothing of the flag after
-    /// it, and a run that switched nothing, a step's among them, takes nothing back.
+    /// carries across the run: the trampoline's contract (`vmrun_guest`) says nothing of the flag
+    /// after it, and a run that switched nothing, a step's among them, takes nothing back.
     pub fn conclude_switch(&mut self, s: &Switch, switched: bool) -> (ok: bool)
         ensures
             ok == (spec::taken(*old(self), *s) & !old(self).spec_ctrl_bits() == 0),

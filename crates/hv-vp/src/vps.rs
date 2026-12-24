@@ -31,12 +31,14 @@ use hv_mm::frames::Frames;
 use hv_mm::table::PARTITIONS;
 use hv_partition::guest::SpaceMemory;
 #[cfg(verus_only)]
+use hv_partition::ports::HostRam;
+#[cfg(verus_only)]
 use hv_partition::ports::spec::{
     apic_fold, apic_held, apic_read, apic_written, cpuid_of, held_regs, keeps_page_of,
     keeps_tsc_page_of, marked, msr_set, pool_of, retabled, set_regs, stage_b, tsc_stored,
 };
 use hv_partition::ports::vps::{APIC_STATE_DWORDS, ApicRegs, CpuidEntry, Running, Vps};
-use hv_partition::ports::{AddressSpace, NoMemory, Stores};
+use hv_partition::ports::{AddressSpace, CurrentRoot, NoMemory, Stores};
 #[cfg(verus_only)]
 use hv_spec::abi;
 #[cfg(verus_only)]
@@ -824,8 +826,8 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             directory.cpus() <= MAX_CPUS,
             directory.rules().star_low_reserved == abi::star_low_reserved(),
             capacity <= directory.len(),
-            forall|t: nat, r: Record<B>| #[trigger]
-                M::parked(t, r) == r.parked_under::<M>(M::caps(), t),
+            forall|k: nat, t: nat, r: Record<B>| #[trigger]
+                M::parked(k, t, r) == r.parked_under::<M>(M::caps(), k, t),
         ensures
             c.wf(),
             c.held() is None,
@@ -1334,6 +1336,10 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         M::backend()
     }
 
+    open spec fn gave(addr: u64, value: u64) -> bool {
+        exists|ram: M::Ram| #[trigger] ram.gave(addr, value)
+    }
+
     open spec fn cpuid_allowed(key: CpuidKey, result: (nat, nat, nat, nat)) -> bool {
         hv_spec::hypercall::vp::cpuid_allowed(key, result)
     }
@@ -1367,7 +1373,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
     closed spec fn shut_claim(&self, p: nat, i: nat, c: Claim<Record<B>, M>) -> bool {
         &&& self.present(p, i)
         &&& self.entry(p, i).slot.owns(c)
-        &&& M::parked(self.entry(p, i).slot.tag(), c.record())
+        &&& M::parked(self.entry(p, i).slot.key(), self.entry(p, i).slot.tag(), c.record())
         &&& c.sealed() is Some
     }
 
@@ -1818,27 +1824,49 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         }
     }
 
-    fn vp_count(&self, p: u16) -> u32 {
+    fn vp_count(&self, p: u16) -> (n: u32) {
+        let ghost vps = self.vps_of(p as nat).dom();
+        proof {
+            assert(self.part_wf(p as nat));
+        }
         if p as usize >= self.phases.len() {
+            proof {
+                assert(vps =~= Set::<nat>::empty());
+            }
             return 0;
         }
         let mut n: u32 = 0;
         let mut i: u32 = 0;
+        proof {
+            assert(vps.filter(|j: nat| j < 0) =~= Set::<nat>::empty());
+        }
         while i < MAX_VPS as u32
             invariant
                 i <= MAX_VPS,
                 n <= i,
                 self.inv(),
                 p < self.phases@.len(),
+                vps == self.vps_of(p as nat).dom(),
+                n == vps.filter(|j: nat| j < i).len(),
             decreases MAX_VPS - i,
         {
             proof {
                 proofs::lemma_key_range(p as nat, i as nat, self.phases@.len());
+                assert(self.part_wf(p as nat));
+                let (below, next) = (vps.filter(|j: nat| j < i), vps.filter(|j: nat| j < i + 1));
+                if self.present(p as nat, i as nat) {
+                    assert(next =~= below.insert(i as nat));
+                } else {
+                    assert(next =~= below);
+                }
             }
             if self.entries[key(p, i)].is_some() {
                 n += 1;
             }
             i += 1;
+        }
+        proof {
+            assert(vps.filter(|j: nat| j < MAX_VPS) =~= vps);
         }
         n
     }
@@ -1981,7 +2009,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         frames: &mut Frames,
         p: u16,
         i: u32,
-        nested_root: u64,
+        nested_root: (u64, Tracked<CurrentRoot<'_>>),
         run_page: [u64; 2],
         apic: Option<u64>,
     ) -> (r: Result<(), NoMemory>) {
@@ -2004,9 +2032,10 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         proof {
             proofs::lemma_address(t[0]);
             let w = M::caps().phys_width;
-            assert(nested_root >> w == 0) by (bit_vector)
+            let root = nested_root.0;
+            assert(root >> w == 0) by (bit_vector)
                 requires
-                    nested_root < 1u64 << w,
+                    root < 1u64 << w,
                     w < 64,
             ;
         }
@@ -2018,11 +2047,12 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             Some(rate) => Some(Local::power_up(i).with_clock(rate)),
             None => None,
         };
+        let (root, Tracked(token)) = nested_root;
         // SAFETY: as above, for the control block's region.
         let record = unsafe {
             regs::build::<B, M>(
                 block_at,
-                nested_root,
+                (root, Tracked(token.keep())),
                 self.directory.own_tags(),
                 p,
                 i,
@@ -2090,6 +2120,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 proof {
                     let (q, j) = (p as nat, i as nat);
                     lemma_limits_reset();
+                    xsave::spec::lemma_table_ok(Map::empty(), rec);
                     lemma_agrees_new_vp(run_page, apic, j, xsave::RESET_FEATURES, rec);
                     assert(side_wf(rec.side, rec.apic, q)) by {
                         reveal(side_wf);
@@ -2111,6 +2142,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                         }
                     }
                     proofs::lemma_parked::<B, M>(rec);
+                    directory::proofs::lemma_partition_of(q, j);
                     assert(self.entry_wf(q, j));
                     Self::lemma_bounds_grown(before, *self, q, j);
                     Self::lemma_created(before, *self, q, j, vp);
@@ -3036,6 +3068,13 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 flags,
                 r,
             );
+            assert forall|a: u64, v: u64| mem.ram().gave(a, v) implies #[trigger] Self::gave(
+                a,
+                v,
+            ) by {
+                assert(mem.ram().gave(a, v));
+            }
+            translate::proofs::lemma_read_through(&mem, |a: u64, v: u64| Self::gave(a, v));
         }
         r
     }
@@ -3051,10 +3090,11 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             Self::lemma_unchanged(before, *self);
             Self::lemma_words_written(before, *self, p as nat);
         }
+        let ghost written = *self;
         self.rearm_tsc(p);
         proof {
             Self::lemma_unchanged(before, *self);
-            Self::lemma_words_written(before, *self, p as nat);
+            Self::lemma_writers_kept(written, *self);
         }
     }
 
@@ -3114,10 +3154,11 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             Self::lemma_words_written(before, *self, p as nat);
         }
         if rearm {
+            let ghost written = *self;
             self.rearm_tsc(p);
             proof {
                 Self::lemma_unchanged(before, *self);
-                Self::lemma_words_written(before, *self, p as nat);
+                Self::lemma_writers_kept(written, *self);
             }
         }
         stores

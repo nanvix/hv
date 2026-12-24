@@ -38,7 +38,7 @@ pub const EFER: u32 = 0xc000_0080;
 /// IA32_DEBUGCTL, whose writes the MSRPM intercepts whatever a policy says: the trampoline loads
 /// the VP's value before VMRUN and hv's after #VMEXIT, taking back from the MSR only the clear of
 /// BTF that a #DB makes (`block::run_msrs`), so a write that ran natively would be lost, and
-/// hv-intrinsics' `vmrun` takes it that the guest's writes exit.
+/// hv-intrinsics' `vmrun_guest` takes it that the guest's writes exit.
 pub const DEBUGCTL: u32 = 0x1d9;
 
 /// What a policy decides for IA32_EFER's reads and writes, which the MSRPM intercepts whatever it

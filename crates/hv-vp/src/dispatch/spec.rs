@@ -14,6 +14,7 @@ use hv_virt::event::Injection;
 use hv_virt::guest::Reg;
 use hv_virt::processor::Processor;
 
+use super::latch::spec::latched_as;
 use super::{Refusal, Seen, spec_pae_paging};
 use crate::child::{both_pending, spec_delivery_ok};
 use crate::exits::{MsrRules, msr_values_ok};
@@ -98,7 +99,10 @@ pub open spec fn reads<B: ControlBlock>(s: Seen<B>) -> bool {
 /// What a dispatch made of the record of the VP that it saw as `s`: it has inputs only if it read
 /// them (`reads`); the record with the VMM's inputs taken is the one that it found with their
 /// fields taken (`inputs::took`), and only them, with its mark of the PIC's delivery, if they're
-/// valid, and otherwise the one that it found; and a stage A VP has no latches.
+/// valid, and otherwise the one that it found; a stage A VP has no latches; and a stage B VP's
+/// latches, if the dispatch applied them to the APIC side that it saw (`side`), applied as hv-spec
+/// applies them, with the run page's NMI pended and the PIC's vector seen
+/// (`latch::spec::latched_as`).
 pub open spec fn made<B: ControlBlock>(s: Seen<B>) -> bool {
     &&& s.inputs is Some ==> reads(s)
     &&& if inputs_ok(s.inputs) {
@@ -109,6 +113,39 @@ pub open spec fn made<B: ControlBlock>(s: Seen<B>) -> bool {
         s.taken == s.found
     }
     &&& !s.taken.apic ==> s.latched == s.taken
+    &&& s.side matches Some(l) ==> (s.inputs matches Some(i) && latched_as(
+        s.taken,
+        l,
+        nmi_of(i.event),
+        pic_of(i.event),
+        s.latched,
+    ))
+}
+
+/// The dispatch that saw its VP as `s`, on `cpu` with MSR rules `rules`, applies a stage B VP's
+/// latches (`super::latch::latch_hold`): it read valid inputs, and the record with them taken
+/// passes the checks and has no two events.
+pub open spec fn latches<P: Processor>(cpu: &P, s: Seen<P::Block>, rules: MsrRules) -> bool {
+    &&& reads(s)
+    &&& inputs_ok(s.inputs)
+    &&& !checks_fail(cpu, s.taken, rules)
+    &&& !both_pending(s.taken)
+    &&& s.taken.apic
+}
+
+/// Whether a run page's injection that asks for `e` pends an NMI from the VMM to a stage B VP's
+/// APIC side (`super::latch::latch_hold`).
+pub open spec fn nmi_of(e: Option<Injection>) -> bool {
+    e matches Some(Injection::Nmi)
+}
+
+/// The PIC's vector that a run page's injection that asks for `e` gives a stage B VP
+/// (`super::take_injection`): an external interrupt's.
+pub open spec fn pic_of(e: Option<Injection>) -> Option<u8> {
+    match e {
+        Some(Injection::Interrupt { vector }) => Some(vector),
+        _ => None,
+    }
 }
 
 /// The record that the run of the VP that a dispatch saw as `s` starts from is the record with its

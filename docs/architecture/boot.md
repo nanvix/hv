@@ -54,7 +54,7 @@ sequenceDiagram
     Note over B: own page tables<br/>x2APIC mode, VMXON or SVM
     B->>A: INIT-SIPI-SIPI through the trampoline, to every thread
     Note over A: per-CPU setup, with machine checks enabled<br/>x2APIC mode, VMXON or SVM<br/>SMT siblings park in hv for good, unless SMT is on
-    Note over B: refuse to start if a CPU lacks a fix against speculation that hv needs<br/>finish the root partition
+    Note over B: refuse to start if a processor stays outside hv, or lacks a fix against speculation that hv needs<br/>finish the root partition
     B->>A: root partition ready
     Note over A: park in hv as root vCPU i, until its SIPI
     B->>R: enter root vCPU 0 at the Linux 64-bit entry point
@@ -91,7 +91,8 @@ on every CPU, or if it doesn't know the host bridge, as on other Intel lines, se
 development-only `unsafe_unlocked_platform` says otherwise.
 
 hv then parses ACPI with DMAR first and marks every RMRR and ACPI region `Reserved` before it allocates anything. It
-refuses a DMAR without units, a unit outside PCI segment 0, the only one that v0 drives, and register bases that are 0,
+refuses a second DMAR, whose units it would leave undriven (#3046), a DMAR without units, a unit outside PCI segment 0,
+the only one that v0 drives, and register bases that are 0,
 not 4-KByte-aligned, or shared by two units. The frame table refuses an IOMMU's registers, VT-d's or AMD-Vi's, and the
 ECAM page of an IOMMU's function, where they lie over RAM, the root's or hv's own (its image, its boot pool, or the
 persistent log region), which MMIO decoding there would shadow. hv also refuses to start unless every unit drains and
@@ -191,6 +192,8 @@ reads those of types 20h and 21h, IVMDs for every device and for one. AMD's spec
 firmware code writes them after a type 40h IVHD (AGESA's `IvrsIvmdrBlock` and `IvrsIvmdrBlockSingle`, in coreboot 4.12),
 and six known notebooks' tables have type 51h, as a copy of their type 21h block (#3047). hv refuses to start in these
 cases:
+- a second IVRS, whose IOMMUs hv would leave undriven, though a system has only one (§5.2), or a second MCFG, in whose
+  ECAM ranges hv wouldn't hide the IOMMUs' functions (#3046);
 - an IVRS without IOMMUs;
 - a block of any other type (§5.2), since it could describe an IOMMU, which hv would leave undriven. The specification
   doesn't say what software does with a type that it doesn't define;
@@ -514,11 +517,12 @@ a core, as some processors with SMT do, which threads share a core is unknown. S
 leaves, 0x1F and AMD's 0x8000_0026, isn't empty and doesn't give the same field, since the root's kernel goes by those
 first, and would tell a core's threads apart differently. Then only the bootstrap processor runs a root vCPU, and SMT
 stays off even where `hv.toml` turns it on (`topology::thread_bits_from_cpuid` and `smt_on`). With SMT on, every listed
-CPU runs a root vCPU, and the list keeps the same order, so that a full list still leaves out siblings first. A CPU's
+CPU runs a root vCPU, and the list keeps the same order. A CPU's
 index is its place in the list, so root vCPU *i* runs on CPU *i*. hv-smp proves that the list holds each CPU once, with
 those that run root vCPUs with SMT off first (`topology::spec::listed`). So, as the threads of a core share their
 x2APIC IDs' bits above the SMT field (SDM Vol. 3A §11.9; AMD's APM Vol. 3, §E.3.8), each CPU that runs a root vCPU with
-SMT off is its core's first on the list (#2390). For now, hv runs on at most 64 CPUs. The bootstrap processor lists the
+SMT off is its core's first on the list (#2390). For now, hv runs on at most 64 CPUs, and refuses to start where the
+firmware lists more processors ([below](#every-processor-runs-hv)). The bootstrap processor lists the
 CPUs, and calibrates the TSC, before it moves onto its own page tables: until then, the entry page tables' identity map
 reaches the ACPI tables and the HPET's registers.
 
@@ -541,18 +545,48 @@ The AP then:
 An AP claims its start when it leaves the trampoline. One that doesn't claim it within a second gets INIT again,
 which stops it before the next AP reuses the page. One that claims it no longer needs the page, and gets ten seconds
 to come online: milliseconds suffice on hardware, but an emulator on a busy host can take more than a second. The
-startup tables stay in place until it has moved onto hv's. hv logs every AP that isn't online by then. If one of them
-runs a root vCPU, hv refuses to start (#2540): the root's MADT lists that CPU, but it would never run its vCPU.
-hv-boot's verified `cpus::offline_root` decides that, after the SMRR check, so an AP whose SMRR differs is refused
-for that first. An SMT sibling that isn't online, with SMT off, parks as it would online, and hv goes on without it;
-with SMT on, it runs a root vCPU, so hv refuses to start without it. So every CPU that runs a root vCPU comes online
-and enters its root vCPU's loop (`root::run`), and every other AP parks in hv, where NMI kicks reach those online.
+startup tables stay in place until it has moved onto hv's. hv logs every AP that isn't online by then, and refuses to
+start (below). So every CPU that runs a root vCPU comes online and enters its root vCPU's loop (`root::run`), and every
+other AP parks in hv, where NMI kicks reach it.
 
 Before any guest runs, hv also refuses to start where an online CPU is known to lack a fix against speculation
 that hv needs there, such as IBPB, and names what each such CPU lacks (hv-vp's verified `SpecCtrl::refusal`;
 [speculation mitigations](partitions-and-world-switch.md#speculation-mitigations)). hv loads no microcode, so on a real
 machine, only newer firmware brings a fix. On a test setup whose outer hypervisor hides the fixes,
 `unsafe_missing_microcode = true` in `hv.toml` lets hv start.
+
+### Every processor runs hv
+
+hv starts the root only once every processor that the firmware lists runs hv (#3107). On one that doesn't, the root
+could run code of its own, with all of memory in reach, hv's included (T2):
+- The firmware leaves the processors that it started in a loop. EDK2 keeps the loop in reserved memory, which is the
+  root's, so the root could write its own code over it.
+- An INIT ends the loop, but then the processor waits for a start-up IPI (SIPI), and a device may send one. The SDM
+  only reserves that delivery mode in a device's message (110b, Vol. 3A §13.11.2), and Intel hardware has delivered it
+  (Wojtczuk and Rutkowska, "Following the White Rabbit: Software attacks against Intel VT-d technology", 2011,
+  attack 1). AMD's IOMMU specification names start-up among a device's interrupts (48882 §2.2.5). The root programs
+  its devices, and hv remaps no interrupts in v0. The processor would start in real mode below 1 MiB, in the root's
+  memory.
+
+So once hv has started the APs, it refuses to go on unless:
+- every enabled processor in the MADT is online in hv, the SMT siblings that hv parks among them. It refuses more than
+  64 as soon as it has read the MADT;
+- each of them is in VMX operation or has SVM on, parked or not. In VMX operation, an INIT is blocked while hv runs,
+  and causes a VM exit while a guest does, which hv drops, and there a SIPI is discarded (SDM Vol. 3C §26.8, §28.2).
+  What's blocked waits for VMXOFF, which hv never executes on a CPU that's online. With SVM on, VM_CR.R_INIT turns an
+  INIT into #SX, which stops hv (APM Vol. 2 §15.28). hv can't use a CPU on which that bit doesn't stick, unless a
+  hypervisor runs hv, which may not model it ([SVM backend](svm-backend.md#open-points)). Outside both, a device could
+  send the CPU an INIT, and then a SIPI. Where the bootstrap processor has neither, hv runs no root, so the others
+  needn't have them, either;
+- the MADT lists no processor that the platform can turn on while the root runs, one that is Online Capable but not
+  Enabled (ACPI 6.5 §5.2.12.2). It would come up outside hv, waiting for a SIPI. None of the 662 machines in
+  [linuxhw/ACPI](https://github.com/linuxhw/ACPI), a public collection, lists one, nor does QEMU for its hot-pluggable
+  CPUs.
+
+hv-smp's verified `startup::check` decides it, from what the bootstrap processor finds in the CPUs' data, and gives an
+`AllInHv`. What the root's vCPUs share holds one (`root::share`), so there's no root without it. The SMRR check comes
+first, so an AP whose SMRR differs is refused for that. That the MADT marks every processor that can run code, now or
+later, is the firmware's word ([threat model](../threat-model.md#assumptions)).
 
 ## Root construction
 
@@ -638,8 +672,8 @@ from QEMU's tables and parse it back with hv's ACPI parsers.
 
 The root starts its own APs, as on bare metal, by writing INIT and SIPI to its interrupt command register (ICR).
 That's the x2APIC ICR MSR, the only APIC register that hv intercepts; there's no xAPIC MMIO trapping. INIT and SIPI
-become hv's own signals to the root vCPUs they address, and never reach a thread that isn't a root vCPU (the parked
-SMT siblings, or a CPU that hv failed to start). hv re-sends every other IPI to the root vCPUs it addresses
+become hv's own signals to the root vCPUs they address, and never reach a thread that isn't a root vCPU, such as a
+parked SMT sibling. hv re-sends every other IPI to the root vCPUs it addresses
 ([root partition](root-partition.md#the-lapic-contract)). So the root can never start a CPU outside hv's control.
 
 On every platform, INIT and SIPI for the root's CPUs are hv's own signals, not the hardware's, and hv never uses the

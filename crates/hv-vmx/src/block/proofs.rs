@@ -10,6 +10,7 @@
 //! (`lemma_cr_exits`). A child's XSAVES and XRSTORS exit wherever they'd touch a state component
 //! that IA32_XSS enables (`lemma_xsaves_exits`).
 
+use hv_hwspec::regs::Reg as HwReg;
 use hv_hwspec::vmx::caps::{VmxCaps, canonical, pat_ok};
 use hv_hwspec::vmx::controls::VmcsControls;
 use hv_hwspec::vmx::exits::{
@@ -25,7 +26,9 @@ use vstd::prelude::*;
 use super::Block;
 use super::spec::*;
 use crate::caps::spec::fixed_ok;
+use crate::run::soft_spec::{covered, due, general, own};
 use crate::run::spec::{entered, writes};
+use crate::run::{CpuRegFile, SoftSwitch, lemma_loaded};
 use crate::view::spec as view;
 use crate::vmcs::field;
 use crate::vmcs::proofs::{
@@ -39,6 +42,50 @@ verus! {
 /// writes (hv-virt's `Fixed`): NE and VMXE.
 pub open spec fn vmx_fixed() -> Fixed {
     Fixed { cr0: 0x20, cr4: 0x2000, efer: 0 }
+}
+
+/// A register that hv sets in a block is due to its guest next, if hv-vmx's code switches it
+/// (`soft_assigned`): the shadow holds its value, and `Vmcs::soft_set` names it if it's a soft one,
+/// so that even the root gets it.
+pub(crate) proof fn lemma_soft_assigned(old: Block, new: Block, r: Reg, v: u64)
+    requires
+        r.wf(),
+        assigned(old, new, r, v),
+    ensures
+        soft_assigned(old, new, r, v),
+{
+    reveal(assigned);
+    assert forall|s: SoftSwitch<CpuRegFile>, q: HwReg| covered(q) implies #[trigger] due(
+        s,
+        own(new.vmcs, new.child),
+        q,
+    ) == if switched_name(r) == Some(q) {
+        s.loaded(q, v) as int
+    } else {
+        due(s, own(old.vmcs, old.child), q)
+    } by {
+        lemma_loaded(s, q, v);
+        let k = match q {
+            HwReg::Gpr(n) => Reg::Gpr(n),
+            HwReg::Dr(n) => if n == 6 {
+                Reg::Dr6
+            } else {
+                Reg::Dr(n)
+            },
+            _ => Reg::Cr2,
+        };
+        assert(new.reg_view(k) == if k == r {
+            v
+        } else {
+            old.reg_view(k)
+        });
+        let x = old.vmcs.soft_set;
+        assert(forall|a: u8, b: u8|
+            #![trigger (x | a) & b]
+            (a == 1 || a == 2 || a == 4 || a == 8 || a == 0x10 || a == 0x20) && (b == 1 || b == 2
+                || b == 4 || b == 8 || b == 0x10 || b == 0x20) ==> ((x | a) & b != 0) == (a == b
+                || x & b != 0)) by (bit_vector);
+    }
 }
 
 /// A present segment that hv-virt sees with attributes `a`, and whose access rights set no bit

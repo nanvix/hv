@@ -1,24 +1,37 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! That no VM transition switches the soft registers, by hv-hwspec's model, what the switch's
-//! contracts build on, and what they add up to over several entries (`lemma_own_again`).
+//! That no VM transition switches the registers that hv-vmx's code does, by hv-hwspec's model, what
+//! the switch's contracts build on, what they add up to over several entries (`lemma_own_again`) and
+//! on another processor (`lemma_own_elsewhere`), and what's due to a guest whose block hv puts back
+//! (`lemma_put_back`).
 
 use hv_hwspec::regs::Reg;
 use vstd::prelude::*;
 
-use super::spec::{Own, bit, ran, soft, unswitched, waits};
+use super::spec::{
+    Own, bit, covered, due, one_entry, others_keep, put_back, ran, soft, unswitched, waits,
+};
 use super::{RegFile, SoftSwitch};
 use crate::vmcs::SOFT_ALL;
 
 verus! {
 
-/// No VM transition loads or overwrites a soft register, whatever the VMCS's controls: hv-hwspec's
-/// `entry_loads` and `exit_overwrites` name none of them. So hv must switch them itself, and what
-/// a guest finds in them, or leaves there, is what the processor holds around its run.
+/// No VM transition loads or overwrites a register that hv-vmx's code switches, whatever the VMCS's
+/// controls: hv-hwspec's `entry_loads` and `exit_overwrites` name none of them. So hv must switch
+/// them itself, and what a guest finds in them, or leaves there, is what the processor holds right
+/// around its run.
 pub proof fn lemma_unswitched()
     ensures
-        forall|r: Reg| #[trigger] soft(r) ==> unswitched(r),
+        forall|r: Reg| #[trigger] covered(r) ==> unswitched(r),
+{
+}
+
+/// What the processor holds in soft register `r` once hv has loaded `v` into it is `v` itself, but
+/// for DR6, of which the processor fixes some bits (`RegFile::dr6`).
+pub proof fn lemma_loaded<R: RegFile>(s: SoftSwitch<R>, r: Reg, v: u64)
+    ensures
+        r != Reg::Dr(6) ==> s.loaded(r, v) == v,
 {
 }
 
@@ -32,29 +45,99 @@ pub proof fn lemma_masks()
             & b == 0) by (bit_vector);
 }
 
-/// A guest finds in the soft registers what it left there, though another guest entered in between
-/// (T6): guest `g` ran and left `h`, then guest `o` had an entry, and then the first guest ran again.
-/// The four switches are the processor's, before the first entry and after each.
+/// What's due to guest `g` stays as it was, however many entries other guests have meanwhile:
+/// guest `o[i]` had entry `i`, which left it as `p[i]`. The switches are the processor's, before the
+/// first of these entries and after each.
+proof fn lemma_due_stays<R: RegFile>(switches: Seq<SoftSwitch<R>>, o: Seq<Own>, p: Seq<Own>, g: Own)
+    requires
+        switches.len() == o.len() + 1,
+        p.len() == o.len(),
+        forall|i: int|
+            0 <= i < o.len() ==> (g.child || (#[trigger] o[i]).child) && one_entry(
+                switches[i],
+                o[i],
+                switches[i + 1],
+                p[i],
+            ),
+    ensures
+        forall|r: Reg|
+            covered(r) ==> #[trigger] due(switches.last(), g, r) == due(switches[0], g, r),
+    decreases o.len(),
+{
+    if o.len() > 0 {
+        let n = o.len() - 1;
+        lemma_due_stays(switches.drop_last(), o.drop_last(), p.drop_last(), g);
+        reveal(ran);
+        reveal(waits);
+        reveal(put_back);
+        assert(switches.drop_last().last() == switches[n]);
+        assert(switches.last() == switches[n + 1]);
+        assert(g.child || o[n].child);
+        assert(others_keep(switches[n], o[n], switches[n + 1]));
+    }
+}
+
+/// A guest finds in the registers that hv-vmx's code switches what it left there, however many
+/// entries other guests had in between (T6): guest `g` ran and left `h`, then guest `o[i]` had
+/// entry `i`, for each `i`, and then the first guest ran again. `switches` are the processor's,
+/// after the first run and after each of these entries, `before` is the one before them, and `after`
+/// the one after them.
 pub proof fn lemma_own_again<R: RegFile>(
-    switches: [SoftSwitch<R>; 4],
+    before: SoftSwitch<R>,
+    switches: Seq<SoftSwitch<R>>,
+    after: SoftSwitch<R>,
     g: Own,
     h: Own,
     again: Own,
-    o: Own,
-    p: Own,
+    o: Seq<Own>,
+    p: Seq<Own>,
 )
     requires
-        g.child || o.child,
-        ran(switches[0], g, switches[1], h),
-        ran(switches[1], o, switches[2], p) || waits(switches[1], o, switches[2], p),
-        ran(switches[2], h, switches[3], again),
+        switches.len() == o.len() + 1,
+        p.len() == o.len(),
+        ran(before, g, switches[0], h),
+        forall|i: int|
+            0 <= i < o.len() ==> (g.child || (#[trigger] o[i]).child) && one_entry(
+                switches[i],
+                o[i],
+                switches[i + 1],
+                p[i],
+            ),
+        ran(switches.last(), h, after, again),
     ensures
         forall|r: Reg|
-            soft(r) ==> #[trigger] (switches[3].runs().last().found)(r) == (
-            switches[1].runs().last().left)(r),
+            covered(r) ==> #[trigger] (after.runs().last().found)(r) == (
+            switches[0].runs().last().left)(r),
 {
     reveal(ran);
-    reveal(waits);
+    lemma_due_stays(switches, o, p, h);
+    assert forall|r: Reg| covered(r) implies #[trigger] (after.runs().last().found)(r) == (
+    switches[0].runs().last().left)(r) by {
+        assert(due(switches.last(), h, r) == due(switches[0], h, r));
+    }
+}
+
+/// A child finds in the same registers what it left there, though it runs next on another processor
+/// (T6): it ran on the processor of `here` and left `h`, and then it runs on the one of `there`,
+/// whatever ran on either in between. The two processors fix the same of DR6's bits.
+pub proof fn lemma_own_elsewhere<R: RegFile>(
+    here: [SoftSwitch<R>; 2],
+    there: [SoftSwitch<R>; 2],
+    g: Own,
+    h: Own,
+    again: Own,
+)
+    requires
+        g.child,
+        ran(here[0], g, here[1], h),
+        ran(there[0], h, there[1], again),
+        forall|v: u64| #[trigger] there[0].loaded(Reg::Dr(6), v) == here[1].loaded(Reg::Dr(6), v),
+    ensures
+        forall|r: Reg|
+            covered(r) ==> #[trigger] (there[1].runs().last().found)(r) == (
+            here[1].runs().last().left)(r),
+{
+    reveal(ran);
 }
 
 /// Nothing was done: the same is still due to the guest.
@@ -63,6 +146,37 @@ pub(crate) proof fn lemma_waits<R: RegFile>(s: SoftSwitch<R>, g: Own)
         waits(s, g, s, g),
 {
     reveal(waits);
+}
+
+/// What an entry did, from switch `s` and guest `g` to switch `t` and guest `a`, as hv hands the
+/// guest back (`h`) once it has put back what `g`'s shadow held of its registers: a guest that
+/// didn't run still waits, and one that ran was put back.
+pub(crate) proof fn lemma_put_back<R: RegFile>(
+    s: SoftSwitch<R>,
+    g: Own,
+    t: SoftSwitch<R>,
+    a: Own,
+    h: Own,
+)
+    requires
+        h == (Own { soft: g.soft, gprs: g.gprs, ..a }),
+    ensures
+        waits(s, g, t, a) ==> waits(s, g, t, h),
+        ran(s, g, t, a) ==> put_back(s, g, t, h),
+{
+    reveal(waits);
+    reveal(ran);
+    reveal(put_back);
+    lemma_masks();
+    if waits(s, g, t, a) {
+        assert(h == a);
+    }
+    if ran(s, g, t, a) && !g.child {
+        let run = t.runs().last();
+        assert forall|r: Reg| soft(r) implies due(t, h, r) == #[trigger] (run.left)(r) by {
+            assert(due(t, a, r) == (run.left)(r));
+        }
+    }
 }
 
 } // verus!
