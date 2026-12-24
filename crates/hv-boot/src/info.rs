@@ -36,7 +36,7 @@ pub const IDENTITY_MIN: u64 = 0x1_0000_0000;
 /// map can cover: higher addresses aren't canonical.
 pub const LOWER_HALF_END: u64 = 1 << 47;
 
-/// The page size of the entry identity map.
+/// What the entry identity map's end is a multiple of: the size of its smaller pages, 2 MiB.
 pub const LARGE_PAGE: u64 = 0x20_0000;
 
 /// The frames that 52-bit physical addresses reach, the most that x86-64 has.
