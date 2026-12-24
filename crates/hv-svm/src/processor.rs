@@ -117,8 +117,12 @@ pub trait Reentry {
     /// Before a VMRUN that the run makes again by itself on its processor, `cpu`, of a block with
     /// nested root `root`, the one that the run entered with: the processor's check that what it
     /// caches under `root` is current, which that VMRUN uses up, or none where the guest may not run
-    /// again.
-    fn reenter(&mut self, root: Ghost<u64>, cpu: Ghost<nat>) -> (check: Option<Tracked<Refreshed>>)
+    /// again. The run's caller has lent it the CPU's slot (hv-virt's `CheckSlot`) until `enter`
+    /// returns, with the token of its own check, so this one needs none: the CPU checks no other
+    /// partition meanwhile.
+    fn reenter(&mut self, root: Ghost<u64>, cpu: Ghost<nat>) -> (check: Option<
+        Tracked<Refreshed<'static>>,
+    >)
         ensures
             check matches Some(c) ==> c@.root() == root@ && c@.cpu() == cpu@,
     ;
@@ -437,7 +441,7 @@ impl<H> Runner<H> {
         block: &mut Block,
         armed: bool,
         kicked: bool,
-        Tracked(check): Tracked<Refreshed>,
+        Tracked(check): Tracked<Refreshed<'_>>,
     ) -> (r: (Assigned, Snapshot, Ghost<Block>, Switch, bool, Tracked<Prepared>))
         requires
             old(self).spec_valid(old(block)),
@@ -532,7 +536,7 @@ impl<H> Runner<H> {
         block: &mut Block,
         armed: Option<Armed>,
         kick: bool,
-        Tracked(check): Tracked<Refreshed>,
+        Tracked(check): Tracked<Refreshed<'_>>,
     ) -> (r: (Ran, Snapshot, Ghost<Block>))
         requires
             old(self).spec_valid(old(block)),
@@ -735,7 +739,7 @@ impl<H: Port + Reentry> Processor for Runner<H> {
     /// block keeps hv-spec's report of the exit in VMX's form: for an exit that the run routed,
     /// the IDT-vectoring information that EXITINTINFO gives (`block::events::spec::exit_vectoring`),
     /// and the exit's instruction length, and for any other, the run's own (`ExitInfo::report`).
-    fn enter(&mut self, block: &mut Block, check: Tracked<Refreshed>) -> (info: ExitInfo) {
+    fn enter(&mut self, block: &mut Block, check: Tracked<Refreshed<'_>>) -> (info: ExitInfo) {
         self.tags = Ghost(self.tags@.insert(block.guest().nested_root));
         self.vp_tags = Ghost(self.vp_tags@.insert(block.guest().vp_tag));
         self.run(block, check)

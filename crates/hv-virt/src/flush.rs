@@ -19,7 +19,10 @@
 //! Before each entry, the CPU checks that what it caches of the partition is current, and drops it
 //! where it isn't. The check gives a token (`Refreshed`), which the entry uses up
 //! (`Processor::enter`), so that no guest is entered twice on one check: hv-svm asks for one more
-//! before each VMRUN that it makes again by itself.
+//! before each VMRUN that it makes again by itself. Until then, the check borrows the CPU's slot for
+//! its checks (`CheckSlot`), so that the CPU can't check another partition in between.
+
+use core::marker::PhantomData;
 
 use vstd::prelude::*;
 
@@ -47,21 +50,54 @@ pub enum Flush {
     All,
 }
 
+/// The slot of CPU `cpu` for its checks (`Refreshed`), of which each CPU has one (T4). While a CPU
+/// checks and enters one partition, no unmap in another waits for it, so a check is only good until
+/// the CPU makes its next one. A check borrows the slot, and its token keeps the borrow. So a CPU's
+/// token is always of its latest check, and an older one doesn't compile, not even in hv's glue.
+/// Only `check_slot` makes a slot, for that glue, once for each CPU.
+pub tracked struct CheckSlot {
+    // Only ghost code reads it, and plain builds erase ghost code.
+    #[allow(dead_code)]
+    ghost cpu: nat,
+}
+
+impl CheckSlot {
+    /// The CPU whose checks take it.
+    pub closed spec fn cpu(self) -> nat {
+        self.cpu
+    }
+}
+
+/// Makes the slot of CPU `cpu` for its checks. It can't tell whether the CPU has one already, so its
+/// name is restricted (docs/TRUSTED.md, "Restricted names"): only hv's run loop calls it, once for
+/// its own CPU, before the CPU's first check, and the smoke tests do, before that loop starts.
+// Only ghost code reads `cpu`, and plain builds erase ghost code.
+#[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+pub fn check_slot(cpu: Ghost<nat>) -> (slot: Tracked<CheckSlot>)
+    ensures
+        slot@.cpu() == cpu@,
+{
+    Tracked(CheckSlot { cpu: cpu@ })
+}
+
 /// The check of CPU `cpu`, right before it enters a guest once, that what it caches under nested
 /// root `root` is current: nothing there is from before a flush that hv has waited for (hv's
 /// shootdown protocol, hv-shootdown's `Dispatcher::refresh`), and the partition isn't closing. One
-/// check buys one entry. Only hv's trusted glue makes one, where the check passed, or where nothing
-/// can be out of date, as before the protocol starts, and in the smoke tests, whose tables no CPU
-/// changes. Verified code can't make one, since its fields are private.
-pub tracked struct Refreshed {
+/// check buys one entry, and borrows the CPU's slot (`CheckSlot`) until then. Only hv's trusted glue
+/// makes one, where the check passed, or where nothing can be out of date, as before the protocol
+/// starts, and in the smoke tests, whose tables no CPU changes. Verified code can't make one, since
+/// its fields are private.
+pub tracked struct Refreshed<'a> {
     // Only ghost code reads them, and plain builds erase ghost code.
     #[allow(dead_code)]
     ghost root: u64,
     #[allow(dead_code)]
     ghost cpu: nat,
+    #[allow(dead_code)]
+    ghost slot: PhantomData<&'a mut CheckSlot>,
 }
 
-impl Refreshed {
+impl<'a> Refreshed<'a> {
     /// The nested root whose translations the CPU checked.
     pub closed spec fn root(self) -> u64 {
         self.root

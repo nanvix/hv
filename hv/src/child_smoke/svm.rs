@@ -71,7 +71,7 @@ impl Reentry for SmokeWiring {
     /// Nothing: no other CPU changes the child's tables, and the test's runs are short, and on a
     /// CPU that isn't the root's yet, so neither the shootdown protocol nor the watchdog follows
     /// them. So what the CPU caches of the tables stays current, without a check.
-    fn reenter(&mut self, _: Ghost<u64>, _: Ghost<nat>) -> Option<Tracked<Refreshed>> {
+    fn reenter(&mut self, _: Ghost<u64>, _: Ghost<nat>) -> Option<Tracked<Refreshed<'static>>> {
         Some(Tracked::assume_new())
     }
 

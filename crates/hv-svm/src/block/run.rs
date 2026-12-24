@@ -433,7 +433,7 @@ impl Block {
             r.tlb_control == final(cpu).spec_asids().spec_tlb_control(),
             r.generation == final(cpu).spec_asids().spec_generation(),
             final(permit).given() == Some(r),
-            final(permit).check() == old(permit).check(),
+            final(permit).root() == old(permit).root(),
             final(permit).cpu() == old(permit).cpu(),
     {
         if self.asid_flush() {
@@ -508,7 +508,7 @@ impl Block {
             r.tlb_control == final(cpu).spec_asids().spec_tlb_control(),
             r.generation == final(cpu).spec_asids().spec_generation(),
             final(permit).given() == Some(r),
-            final(permit).check() == old(permit).check(),
+            final(permit).root() == old(permit).root(),
             final(permit).cpu() == old(permit).cpu(),
         no_unwind
     {

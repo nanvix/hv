@@ -116,8 +116,8 @@ pub struct Cpu {
 
 /// The permit for one VMRUN (T4), which the processor's steps before it fill in, each from the one
 /// before:
-/// - the check that what the processor caches is current (hv-virt's `Refreshed`), and then CLGI,
-///   which make the permit (`Cpu::hold_events`);
+/// - the check that what the processor caches under `root` is current (hv-virt's `Refreshed`), and
+///   then CLGI, which make the permit (`Cpu::hold_events`);
 /// - the take of the processor's request for a flush of every ASID, which the check, or an NMI since,
 ///   may have stored (`Cpu::take_flush_request`);
 /// - what the processor's pool gives for the VMRUN (`Cpu::assign`), which uses up the take.
@@ -127,7 +127,7 @@ pub struct Cpu {
 pub tracked struct Permit {
     // Only ghost code reads them, and plain builds erase ghost code.
     #[allow(dead_code)]
-    check: Refreshed,
+    ghost root: u64,
     #[allow(dead_code)]
     ghost cpu: u32,
     #[allow(dead_code)]
@@ -252,20 +252,22 @@ impl Cpu {
     ///
     /// `svm::clgi`'s conditions: the processor has SVM enabled (`enable`), and the caller reaches the
     /// trampoline's VMRUN on every path from here, without waiting on anything.
-    pub unsafe fn hold_events(&self, Tracked(check): Tracked<Refreshed>) -> (permit: Tracked<
+    pub unsafe fn hold_events(&self, Tracked(check): Tracked<Refreshed<'_>>) -> (permit: Tracked<
         Permit,
     >)
         requires
             check.cpu() == self.spec_asids().spec_cpu(),
         ensures
-            permit@.check() == check,
+            permit@.root() == check.root(),
             permit@.cpu() == self.spec_asids().spec_cpu(),
             !permit@.taken(),
             permit@.given() is None,
     {
         // SAFETY: the caller's.
         unsafe { clgi() };
-        Tracked(Permit { check, cpu: self.asids.spec_cpu(), taken: false, given: None })
+        Tracked(
+            Permit { root: check.root(), cpu: self.asids.spec_cpu(), taken: false, given: None },
+        )
     }
 
     /// Takes the request for a flush of every ASID that hv's NMI handler made in the processor's
@@ -294,7 +296,7 @@ impl Cpu {
             ).spec_asids().spec_epoch(),
             !requested ==> final(self).spec_asids() == old(self).spec_asids(),
             final(permit).taken(),
-            final(permit).check() == old(permit).check(),
+            final(permit).root() == old(permit).root(),
             final(permit).cpu() == old(permit).cpu(),
         no_unwind
     {
@@ -347,7 +349,7 @@ impl Cpu {
             ),
             final(permit).given() == Some(r),
             !final(permit).taken(),
-            final(permit).check() == old(permit).check(),
+            final(permit).root() == old(permit).root(),
             final(permit).cpu() == old(permit).cpu(),
         no_unwind
     {

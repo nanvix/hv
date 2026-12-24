@@ -35,7 +35,7 @@ use hv_abi_verus::vp::WakeSet;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps;
 use hv_virt::event::Injection;
-use hv_virt::flush::Flush;
+use hv_virt::flush::{CheckSlot, Flush};
 #[cfg(verus_only)]
 use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Activity, Reg};
@@ -541,7 +541,8 @@ fn flush_stale<P: Processor>(
 /// after which the record parks again (`Record::parkable`). A stage B VP that sleeps, which
 /// `asleep` ends, never enters. `pic` is the PIC's vector in the run page of a stage B VP, `last`
 /// the last entry of its APIC history that the dispatch's holds of its side found or wrote, and
-/// `inited` whether a latched INIT of its applied. Returns the stop that the dispatch reports, the
+/// `inited` whether a latched INIT of its applied; `checks` is the CPU's slot for its checks before
+/// each entry (`Host::refresh`). Returns the stop that the dispatch reports, the
 /// PIC's vector that's left, the deadline for the run page (`run_page_deadline`), and the wake set
 /// of a run that hv ended for its receivers, and counts a run that entered the VP. Its own function,
 /// so that `dispatch`'s proof doesn't carry these steps.
@@ -561,9 +562,11 @@ fn run_held<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Bl
     pic: Option<u8>,
     last: Tracked<Option<LocalHistory::history>>,
     Ghost(inited): Ghost<bool>,
+    checks: &mut Tracked<CheckSlot>,
 ) -> (r: (Stop, Option<u8>, u64, Option<WakeSet>))
     requires
         binding.cpu as nat == old(cpu).cpu(),
+        old(checks)@.cpu() == old(cpu).cpu(),
         old(rec).parkable::<M>(old(cpu).caps()),
         old(rec).rooted(bus@.partition() as nat),
         asleep is None ==> msrs_take(*old(rec), rules),
@@ -621,7 +624,7 @@ fn run_held<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Bl
     }
     let (stop, handled, entered, untaken, wake) = match asleep {
         Some(stop) => (stop, 0, false, pic, None),
-        None => run(cpu, rec, host, bus, pic, &mut last),
+        None => run(cpu, rec, host, bus, pic, &mut last, checks),
     };
     let stop = finish_run::<P, H, M>(cpu, rec, host, bus, stop, switched, Ghost(pre), last);
     rec.last_cpu = Some(binding.cpu);
@@ -680,7 +683,8 @@ fn run_held<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Bl
 /// VP's, tells the proofs that it changed nothing of the VP (`Host::unchanged`). It also returns,
 /// for the proofs, what it saw of a VP that it held (`Seen`): it refuses the VP exactly as
 /// `spec::refusal` says, from what it made of the VP's record (`spec::made`), and a VP that it runs
-/// starts from the record that `spec::started` says.
+/// starts from the record that `spec::started` says. `checks` is the CPU's slot for its checks before
+/// each entry (`Host::refresh`), which its caller lends it.
 // Its own prover, so that the module's other queries don't crowd its own (#3036).
 #[verifier::spinoff_prover]
 pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Block>>>(
@@ -690,8 +694,10 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
     host: &mut H,
     rules: MsrRules,
     Ghost(caps): Ghost<Caps>,
+    checks: &mut Tracked<CheckSlot>,
 ) -> (r: Dispatched<P::Block, M>)
     requires
+        old(checks)@.cpu() == old(cpu).cpu(),
         bus.wf(),
         bus.cpu() == old(binding).cpu,
         old(binding).cpu as nat == old(cpu).cpu(),
@@ -940,6 +946,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
         pic,
         last,
         Ghost(inited),
+        checks,
     );
     claim.put_seal(Tracked(seal));
     binding.last = Some(key);

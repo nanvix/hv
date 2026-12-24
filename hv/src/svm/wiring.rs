@@ -484,7 +484,7 @@ impl Reentry for Wiring {
     /// partition is closing, so that `enter` returns hv's NMI and the loop handles the closed
     /// partition as it does before its own entries. The fetch port's reads before it were for
     /// earlier exits or entries.
-    fn reenter(&mut self, _: Ghost<u64>, _: Ghost<nat>) -> Option<Tracked<Refreshed>> {
+    fn reenter(&mut self, _: Ghost<u64>, _: Ghost<nat>) -> Option<Tracked<Refreshed<'static>>> {
         self.unread.set(None);
         watchdog::enter();
         watchdog::check();

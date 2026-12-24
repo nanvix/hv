@@ -2,8 +2,8 @@
 // Licensed under the MIT License.
 
 //! Finds the uses of restricted names: the names of instructions that a review fact confines to a
-//! few files, of the wrappers that execute them, and of a load. Only the files that
-//! docs/TRUSTED.md's "Restricted names" table lists may use one.
+//! few files, of the wrappers that execute them, of a load, and of a ghost value's maker. Only the
+//! files that docs/TRUSTED.md's "Restricted names" table lists may use one.
 
 use std::str::FromStr;
 
@@ -24,8 +24,10 @@ use super::outside::{ITEMS, cfg_test, end, is_punct, unraw};
 /// register that hv must switch in software: hv-intrinsics' wrappers `write_cr2`, `write_dr`, and
 /// `write_dr6` write those. T1's is that TranslateGva's walk loads a word of RAM only where the
 /// child's address space maps it: `load_ram` is hv-paging's load for that walk, and hv-partition's
-/// port to it.
-const RESTRICTED: [(&str, &str); 11] = [
+/// port to it. T4's is that each CPU has one slot for its checks before an entry (hv-virt's
+/// `CheckSlot`), so that a check's token is of the CPU's latest one: `check_slot` makes the slot.
+const RESTRICTED: [(&str, &str); 12] = [
+    ("check_slot", "T4"),
     ("enter_checked", "T8"),
     ("load_ram", "T1"),
     ("vm_enter", "T8"),

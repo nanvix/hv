@@ -667,7 +667,7 @@ impl<H: Port + Reentry> Runner<H> {
         again: bool,
         start: &Start,
         first: &Snapshot,
-        Tracked(check): Tracked<Refreshed>,
+        Tracked(check): Tracked<Refreshed<'_>>,
         Ghost(r0): Ghost<Runner<H>>,
         Ghost(b0): Ghost<Block>,
     ) -> (n: Next)
@@ -725,8 +725,11 @@ impl<H: Port + Reentry> Runner<H> {
     /// hv's wiring (`Reentry::reenter`).
     #[verifier::exec_allows_no_decreases_clause]
     #[verifier::spinoff_prover]
-    pub(super) fn run(&mut self, block: &mut Block, Tracked(check): Tracked<Refreshed>) -> (info:
-        ExitInfo)
+    pub(super) fn run(
+        &mut self,
+        block: &mut Block,
+        Tracked(check): Tracked<Refreshed<'_>>,
+    ) -> (info: ExitInfo)
         requires
             check.root() == old(block).guest().nested_root,
             old(block).canonical(),

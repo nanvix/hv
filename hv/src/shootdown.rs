@@ -38,7 +38,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use hv_intrinsics::vmx::{InveptType, invept};
 use hv_shootdown::cpu::{Dispatcher, Tlb};
 use hv_shootdown::partition::{Kick, Purge};
-use hv_virt::flush::Refreshed;
+use hv_virt::flush::{CheckSlot, Refreshed};
 use hv_vp::shootdown::{self as protocol, Cpus, Shared, Table};
 use vstd::prelude::Tracked;
 
@@ -154,15 +154,21 @@ pub fn admits(cpu: &PerCpu) -> bool {
 /// dispatcher takes `root` as p's, the root whose translations its flushes of `p` drop
 /// (`Dispatcher::adopt`): the caller hands the nested root of the very block that it enters next.
 /// Returns the token of that check, for `root`, which the entry uses up (hv-virt's
-/// `Processor::enter`), or none if `p` is closing, so the CPU must not enter it. Without the
-/// protocol, before the partition table starts it, there's nothing to do.
-pub fn enter(p: u16, root: u64) -> Option<Tracked<Refreshed>> {
+/// `Processor::enter`), or none if `p` is closing, so the CPU must not enter it. The token borrows
+/// `checks`, this CPU's slot for its checks, so the CPU publishes no other partition before the
+/// entry. Without the protocol, before the partition table starts it, there's nothing to do.
+pub fn enter<'a>(
+    p: u16,
+    root: u64,
+    _checks: &'a mut Tracked<CheckSlot>,
+) -> Option<Tracked<Refreshed<'a>>> {
     enter_with(p, Some(root))
 }
 
 /// `enter`, before a VMRUN that SVM's processor makes again by itself, of the block whose root the
-/// run's `enter` handed the dispatcher, which keeps it. The token is for that root.
-pub fn reenter(p: u16) -> Option<Tracked<Refreshed>> {
+/// run's `enter` handed the dispatcher, which keeps it. The token is for that root. That `enter`'s
+/// caller lends the processor the CPU's slot until the run ends, with its own token.
+pub fn reenter(p: u16) -> Option<Tracked<Refreshed<'static>>> {
     enter_with(p, None)
 }
 
@@ -170,7 +176,7 @@ pub fn reenter(p: u16) -> Option<Tracked<Refreshed>> {
 /// verified code can't make (hv-virt's `Refreshed`): it's for the root that the dispatcher holds for
 /// `p`, and comes only once the dispatcher found `p` open and what the CPU caches of it current, or
 /// where the protocol hasn't started.
-fn enter_with(p: u16, root: Option<u64>) -> Option<Tracked<Refreshed>> {
+fn enter_with(p: u16, root: Option<u64>) -> Option<Tracked<Refreshed<'static>>> {
     let Some(shared) = shared() else {
         return Some(Tracked::assume_new());
     };

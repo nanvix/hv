@@ -204,21 +204,21 @@ unsafe fn write_from(w: Tracked<Writes>, v: &Vmcs) -> (r: Result<Tracked<Writes>
 /// The record of hv's writes of one shadow to the current VMCS (`Writes`), and the CPU's check for
 /// which hv made them. One check makes one of these, and an entry uses it up (`Prepared`), since the
 /// run after it changes the VMCS: so what an entry finds is what hv wrote last.
-pub tracked struct Written {
+pub tracked struct Written<'a> {
     #[allow(dead_code)]
     writes: Writes,
     #[allow(dead_code)]
-    check: Refreshed,
+    check: Refreshed<'a>,
 }
 
-impl Written {
+impl<'a> Written<'a> {
     /// The value of each field, by encoding.
     pub closed spec fn fields(self) -> Map<u32, u64> {
         self.writes.fields
     }
 
     /// The CPU's check of the tables that the guest runs on (T4).
-    pub closed spec fn check(self) -> Refreshed {
+    pub closed spec fn check(self) -> Refreshed<'a> {
         self.check
     }
 }
@@ -229,8 +229,8 @@ impl Written {
 /// # Safety
 ///
 /// As for `run`.
-pub unsafe fn write_fields(v: &Vmcs, Tracked(check): Tracked<Refreshed>) -> (r: Result<
-    Tracked<Written>,
+pub unsafe fn write_fields<'a>(v: &Vmcs, Tracked(check): Tracked<Refreshed<'a>>) -> (r: Result<
+    Tracked<Written<'a>>,
     VmFail,
 >)
     ensures

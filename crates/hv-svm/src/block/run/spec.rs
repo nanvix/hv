@@ -72,8 +72,7 @@ impl Prepared {
             })
             &&& r.tlb_control == pool.spec_tlb_control()
             &&& r.generation == pool.spec_generation()
-            &&& self.permit.check().root() == v.control.nested_cr3
-            &&& self.permit.check().cpu() == pool.spec_cpu()
+            &&& self.permit.root() == v.control.nested_cr3
             &&& s.guest_debugctl & !DEBUGCTL_BTF == 0 && (self.armed ==> !s.debugctl)
         }
     }

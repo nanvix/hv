@@ -71,7 +71,7 @@ impl RegFile for Fake {
         _gate: Option<&AtomicU32>,
         _switch: &mut Switch,
         _caps: &Caps,
-        _prepared: Tracked<Prepared>,
+        _prepared: Tracked<Prepared<'_>>,
     ) -> Result<Entry, VmFail> {
         if self.outcome == Ok(Entry::Exited) {
             self.found.push(self.held);
