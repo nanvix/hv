@@ -476,7 +476,8 @@ for i in "${!children[@]}"; do
     # though, so a sleep may look up to a second too short, and up to 5 s too long. That of a child in
     # `timers` may look up to 55 s too long, and its init judges it too, by the child's own clock and
     # its ticks. On the KVM lane's slowest runners, a periodic tick can cost more than its period, and
-    # leave init no time to say that it woke: in 80 boots there, up to 15.5 s went by (#3013).
+    # leave init no time to say that it woke: a sleep of 5 s looked up to 20.5 s long in 120 boots on
+    # the two slowest models (#3013).
     if [[ -n $hold ]]; then
         from=$(seen_at "$name" "hv-minimal: hold: sleeping ") ||
             fail "can't tell when $name began to sleep: $(last "$name")"

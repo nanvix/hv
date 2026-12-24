@@ -288,9 +288,11 @@ sent() {
 #
 # With hv_minimal.hold, ticking also judges that sleep, in which the CPUs are idle
 # and only their timers wake them. In one-shot mode, it may take twice as long at
-# most, by the child's own clock. In periodic mode, a seventh of the ticks must
-# come meanwhile, but it may take any time: on the lane's slowest runners, a tick
-# can cost more than its period, and leave the processes no time for many seconds.
+# most, by the child's own clock. In periodic mode, it may take any time: on the
+# lane's slowest runners, a tick can cost more than its period, and leave the
+# processes no time for many seconds. But a quarter of the ticks must come
+# meanwhile, where right timers gave at least half. So a timer that stops for 15 s
+# or more doesn't pass for a slow host.
 #
 # What these checks don't find: a timer of another CPU that's twice too slow, or 4
 # times in about half of the boots, or up to 8 times on a slow host, since Linux
@@ -336,7 +338,7 @@ ticking() {
             "clock, with timer interrupts:$idle, of $asleep if its CPUs tick while idle"
         if [ "$timer" = periodic ]; then
             for n in $idle; do
-                [ $((n * 7)) -ge "$asleep" ] ||
+                [ $((n * 4)) -ge "$asleep" ] ||
                     wrong="an idle CPU's timer gave $n interrupts of $asleep in $slept hundredths of a second"
             done
         elif [ "$asleep" -gt $((hold * 200)) ]; then
