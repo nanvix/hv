@@ -38,8 +38,8 @@ impl Prepared {
     ///   past a software injection's instruction, and its VMCB is the one that hv composed
     ///   (`at_vmrun`): with the block's intercepts, hv's CR0 and CR4 bits among them, and
     ///   INVLPGB's where this processor has it, and the event that it injects (T3, T8);
-    /// - the VMCB's ASID and TLB_CONTROL are what the processor's pool gave for this VMRUN, after a
-    ///   take of the processor's flush request, as the pool stands now (T4): the ASID stands for the
+    /// - the VMCB's ASID and TLB_CONTROL are what this processor's pool gave for this VMRUN, after a
+    ///   take of this processor's flush request, as the pool stands now (T4): the ASID stands for the
     ///   VMCB's nested root and the block's VP tag, no flush has retired it, and TLB_CONTROL flushes
     ///   every ASID where the processor owes that;
     /// - the check that came first is of that nested root (`Check::of`);
@@ -58,6 +58,7 @@ impl Prepared {
             &&& valid(caps@, self.taken)
             &&& v == at_vmrun(caps@, self.taken, invlpgb, step, r.asid, r.tlb_control)
             &&& b.guest() == self.taken.guest().with_reg(Reg::Rip, v.save.rip)
+            &&& self.permit.cpu() == pool.spec_cpu()
             &&& 1 <= r.asid < pool.spec_next() && r.asid < caps@.nasid
             &&& pool.slot(r.asid) == (Slot {
                 root: v.control.nested_cr3,

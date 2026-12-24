@@ -59,6 +59,7 @@ pub proof fn lemma_prepared(p: Prepared, cpu: Cpu, r: Assigned, before: Block, b
             entered(cpu.spec_caps()@, p.taken).save.rip,
         ),
         p.permit.given() == Some(r),
+        p.permit.cpu() == cpu.spec_asids().spec_cpu(),
         p.permit.check().of(p.taken.guest().nested_root),
         1 <= r.asid < cpu.spec_asids().spec_next() && r.asid < cpu.spec_caps()@.nasid,
         cpu.spec_asids().slot(r.asid) == (Slot {

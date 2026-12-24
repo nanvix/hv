@@ -463,6 +463,7 @@ impl<H> Runner<H> {
             armed ==> !r.4,
             r.5@.of(final(self).cpu, *final(block), r.3),
             r.5@.permit.given() == Some(r.0),
+            r.5@.permit.cpu() == final(self).cpu.spec_asids().spec_cpu(),
     {
         block.adopt_spec_ctrl(bit(self.cpu.caps().svm().features as u64, 20));
         // SAFETY: the processor has SVM enabled (`cpu::enable`), and every path from here reaches

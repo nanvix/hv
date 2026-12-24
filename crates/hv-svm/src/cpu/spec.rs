@@ -28,6 +28,11 @@ impl Permit {
         self.check
     }
 
+    /// The processor whose steps fill the permit in, by its index.
+    pub open(super) spec fn cpu(self) -> u32 {
+        self.cpu
+    }
+
     /// The processor has taken its flush request for the VMRUN, and its pool has given it nothing
     /// since.
     pub open(super) spec fn taken(self) -> bool {
@@ -41,6 +46,11 @@ impl Permit {
 }
 
 impl Vmrun {
+    /// The processor that made the VMRUN, by its index.
+    pub open(super) spec fn cpu(self) -> u32 {
+        self.cpu
+    }
+
     /// The ASID and TLB_CONTROL that the VMRUN ran with, and the generation that they're from.
     pub open(super) spec fn with(self) -> Assigned {
         self.with

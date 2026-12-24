@@ -132,21 +132,28 @@ pub tracked enum Check {
 ///   may have stored (`Cpu::take_flush_request`);
 /// - what the processor's pool gives for the VMRUN (`Cpu::assign`), which uses up the take.
 ///
-/// The VMRUN uses up the permit (`Block::run_raw`), so the next one needs all of them again.
+/// The VMRUN uses up the permit (`Block::run_raw`), so the next one needs all of them again. It's
+/// processor `cpu`'s from its start, so all of its steps are that processor's.
 pub tracked struct Permit {
     // Only ghost code reads them, and plain builds erase ghost code.
     #[allow(dead_code)]
     check: Check,
+    #[allow(dead_code)]
+    ghost cpu: u32,
     #[allow(dead_code)]
     ghost taken: bool,
     #[allow(dead_code)]
     ghost given: Option<Assigned>,
 }
 
-/// A VMRUN that the processor made (T4), which only the VMRUN itself gives (`Block::run_raw`), and
-/// which its ASIDs hear of once (`Cpu::exited`): what it ran with, and the code with which it exited.
+/// A VMRUN that processor `cpu` made (T4), which only the VMRUN itself gives (`Block::run_raw`), and
+/// which that processor's ASIDs hear of once (`Cpu::exited`): what it ran with, and the code with
+/// which it exited. No two processors are the same `cpu`: that's `enable`'s safety condition, and hv's
+/// bring-up gives each its own index (docs/TRUSTED.md, "hv's SVM bring-up").
 pub tracked struct Vmrun {
     // Only ghost code reads them, and plain builds erase ghost code.
+    #[allow(dead_code)]
+    ghost cpu: u32,
     #[allow(dead_code)]
     ghost with: Assigned,
     #[allow(dead_code)]
@@ -258,12 +265,13 @@ impl Cpu {
     pub unsafe fn hold_events(&self, Tracked(check): Tracked<Check>) -> (permit: Tracked<Permit>)
         ensures
             permit@.check() == check,
+            permit@.cpu() == self.spec_asids().spec_cpu(),
             !permit@.taken(),
             permit@.given() is None,
     {
         // SAFETY: the caller's.
         unsafe { clgi() };
-        Tracked(Permit { check, taken: false, given: None })
+        Tracked(Permit { check, cpu: self.asids.spec_cpu(), taken: false, given: None })
     }
 
     /// Takes the request for a flush of every ASID that hv's NMI handler made in the processor's
@@ -276,6 +284,8 @@ impl Cpu {
     /// sound because hv's NMI handler acknowledges the shootdown only after that #VMEXIT, once it
     /// has stored to the cell. `permit` is the VMRUN's, which has its check.
     pub fn take_flush_request(&mut self, Tracked(permit): Tracked<&mut Permit>) -> (requested: bool)
+        requires
+            old(permit).cpu() == old(self).spec_asids().spec_cpu(),
         ensures
             final(self).spec_caps() == old(self).spec_caps(),
             final(self).spec_hsave() == old(self).spec_hsave(),
@@ -291,6 +301,7 @@ impl Cpu {
             !requested ==> final(self).spec_asids() == old(self).spec_asids(),
             final(permit).taken(),
             final(permit).check() == old(permit).check(),
+            final(permit).cpu() == old(permit).cpu(),
         no_unwind
     {
         proof {
@@ -318,6 +329,7 @@ impl Cpu {
     ) -> (r: Assigned)
         requires
             old(permit).taken(),
+            old(permit).cpu() == old(self).spec_asids().spec_cpu(),
         ensures
             final(self).spec_caps() == old(self).spec_caps(),
             final(self).spec_hsave() == old(self).spec_hsave(),
@@ -342,6 +354,7 @@ impl Cpu {
             final(permit).given() == Some(r),
             !final(permit).taken(),
             final(permit).check() == old(permit).check(),
+            final(permit).cpu() == old(permit).cpu(),
         no_unwind
     {
         proof {
@@ -360,6 +373,7 @@ impl Cpu {
     /// so the processor never takes a flush for made that no VMRUN made.
     pub fn exited(&mut self, r: Assigned, code: u64, Tracked(ran): Tracked<Vmrun>)
         requires
+            ran.cpu() == old(self).spec_asids().spec_cpu(),
             ran.with() == r,
             ran.code() == code,
         ensures

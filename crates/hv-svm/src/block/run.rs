@@ -139,8 +139,9 @@ impl Block {
                 self,
             ).gprs && final(self).dr == old(self).dr,
             r.0 is Exited ==> spec::run_frame(old(self).page(), final(self).page()),
-            r.0 is Exited ==> (r.1@ matches Some(v) && prepared.permit.given() == Some(v.with())
-                && v.code() == final(self).page().control.exit_code),
+            r.0 is Exited ==> (r.1@ matches Some(v) && v.cpu() == prepared.permit.cpu()
+                && prepared.permit.given() == Some(v.with()) && v.code()
+                == final(self).page().control.exit_code),
             r.0 is Gated ==> r.1@ is None,
     {
         for n in 0..4u8 {
@@ -194,8 +195,9 @@ impl Block {
                 self,
             ).guest(),
             r.0 is Exited ==> spec::run_frame(old(self).page(), final(self).page()),
-            r.0 is Exited ==> (r.1@ matches Some(v) && prepared.permit.given() == Some(v.with())
-                && v.code() == final(self).page().control.exit_code),
+            r.0 is Exited ==> (r.1@ matches Some(v) && v.cpu() == prepared.permit.cpu()
+                && prepared.permit.given() == Some(v.with()) && v.code()
+                == final(self).page().control.exit_code),
             r.0 is Gated ==> r.1@ is None,
             old(self).canonical() && !(r.0 is Exited && final(self).page().control.exit_code
                 == VMEXIT_SHUTDOWN) ==> final(self).exited(),
@@ -393,6 +395,7 @@ impl Block {
         Assigned)
         requires
             old(permit).taken(),
+            old(permit).cpu() == old(cpu).spec_asids().spec_cpu(),
         ensures
             final(self).guest() == old(self).guest(),
             final(self).page() == old(self).page(),
@@ -428,6 +431,7 @@ impl Block {
             r.generation == final(cpu).spec_asids().spec_generation(),
             final(permit).given() == Some(r),
             final(permit).check() == old(permit).check(),
+            final(permit).cpu() == old(permit).cpu(),
     {
         if self.asid_flush() {
             self.forget_asid();
@@ -480,6 +484,7 @@ impl Block {
     fn take_asid(&mut self, cpu: &mut Cpu, Tracked(permit): Tracked<&mut Permit>) -> (r: Assigned)
         requires
             old(permit).taken(),
+            old(permit).cpu() == old(cpu).spec_asids().spec_cpu(),
         ensures
             *final(self) == (Block { asid: final(self).asid, ..*old(self) }),
             final(cpu).spec_caps() == old(cpu).spec_caps(),
@@ -500,6 +505,7 @@ impl Block {
             r.generation == final(cpu).spec_asids().spec_generation(),
             final(permit).given() == Some(r),
             final(permit).check() == old(permit).check(),
+            final(permit).cpu() == old(permit).cpu(),
         no_unwind
     {
         proof {
