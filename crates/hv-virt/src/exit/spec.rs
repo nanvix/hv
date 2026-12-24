@@ -80,7 +80,9 @@ impl Exit {
     /// a hardware #DB's conditions or #PF's address in its qualification. A virtualization
     /// instruction is one of those that a VMCS intercepts. It says nothing of a gated entry,
     /// which reaches no processor, or of an unsupported exit, whose reason `Processor::enter`
-    /// gives.
+    /// gives. Nor does it say whether a nested fault is `reserved`, which VMX's report has no bit
+    /// for, or whether a backend that leaves out a final translation's linear address could have
+    /// given it; hv-vmx's decoder states both for itself, where the processor's report is at hand.
     pub open spec fn described(self, m: model::ExitInfo) -> bool {
         let q = field(m.qualification, 0, pow2(64)) as u64;
         match self {

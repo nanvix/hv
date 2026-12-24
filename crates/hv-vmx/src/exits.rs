@@ -41,7 +41,9 @@ verus! {
 /// The exit interrupted an event delivery exactly when the IDT-vectoring information is valid
 /// (bit 31), and then `interrupted` is that event. A valid entry that the decoder can't decode
 /// makes the exit `Exit::Unsupported`, so the event is never lost. Every report `m` of the exit
-/// (`run::spec::reported`) describes the exit as hv-spec's step reads it (`Exit::described`).
+/// (`run::spec::reported`) describes the exit as hv-spec's step reads it (`Exit::described`). A
+/// nested fault is never `reserved`, which VMX doesn't report, and has a linear address exactly
+/// when its qualification's bit 7 says it's valid (Table 30-7).
 pub fn decode(raw: &run::Exit, block: &Block) -> (info: ExitInfo)
     ensures
         info.wf(),
@@ -55,6 +57,8 @@ pub fn decode(raw: &run::Exit, block: &Block) -> (info: ExitInfo)
         forall|m: model::ExitInfo| #[trigger] run::spec::reported(*raw, m) ==> info.reports(m),
         forall|m: model::ExitInfo| #[trigger]
             run::spec::reported(*raw, m) ==> info.exit.described(m),
+        info.exit matches Exit::NestedFault { linear, reserved, .. } ==> !reserved && (
+        linear is Some == (raw.qualification & 0x80 != 0)),
 {
     let length = raw.instruction_length;
     let interrupted = event(raw.idt_vectoring_info, raw.idt_vectoring_error_code, length);
@@ -226,13 +230,15 @@ fn event(info: u32, error_code: u32, length: u32) -> (r: Option<Injection>)
 }
 
 /// The exit that `raw` reports, if `block`'s controls enable it, which `raw`'s report describes
-/// (`Exit::described`).
+/// (`Exit::described`), with a nested fault's `reserved` and linear address as `decode` says.
 fn exit(raw: &run::Exit, block: &Block) -> (e: Exit)
     ensures
         e.wf(),
         block.guest().allows_exit(e),
         e.entered(),
         e.described(run::spec::report(*raw)),
+        e matches Exit::NestedFault { linear, reserved, .. } ==> !reserved && (linear is Some == (
+        raw.qualification & 0x80 != 0)),
 {
     let unsupported = Exit::Unsupported { reason: raw.reason };
     proof {
