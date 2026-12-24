@@ -10,6 +10,10 @@
 //! by its proof alone. `confirm_cr` refuses, the same way, an access to CR0 or CR4 that the
 //! guest/host mask and read shadow say doesn't exit, and an access to CR0 above CPL 0 or in
 //! virtual-8086 mode, where the processor faults first (`Guest::cr_exit_ok`).
+//!
+//! Nor does it call an exit unsupported that it could decode: where it does, no exit that the
+//! block allows fits the processor's report (hv-virt's `exit::spec::unfit`), or the report is one
+//! that hv-virt's exits leave out (`declined`).
 
 #[cfg(verus_only)]
 use hv_spec::exit as model;
@@ -18,6 +22,8 @@ use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
 #[cfg(verus_only)]
 use hv_virt::event::spec::{interruption, len_fits, vectored};
+#[cfg(verus_only)]
+use hv_virt::exit::spec::unfit;
 use hv_virt::exit::{CrOp, Exit, ExitInfo, Linear};
 use hv_virt::guest::{Reg, Segment};
 use hv_virt::nested::Rights;
@@ -34,6 +40,22 @@ mod tests;
 
 verus! {
 
+/// The processor's report `raw` of an exit of `block`'s guest is one that the decoder declines
+/// although an exit of hv-virt's may fit it (#3027): a failed VM entry (bit 31), which ran no
+/// guest; IDT-vectoring information that's valid with a type that it doesn't use (1 or 7,
+/// §30.2.4), so that the delivery it cut short is unknown; or ENCLS (basic reason 60) or the
+/// VMX-preemption timer's expiry (52) while their controls are off (secondary bit 15, pin-based bit
+/// 6), which hv-virt's interface doesn't tie to a control of its own.
+pub open(crate) spec fn declined(raw: run::Exit, block: Block) -> bool {
+    let reason = raw.reason & 0xffff;
+    let c = block.vmcs.checked.controls;
+    ||| raw.reason & 0x8000_0000 != 0
+    ||| raw.idt_vectoring_info & 0x8000_0000 != 0 && ((raw.idt_vectoring_info >> 8) & 7 == 1 || (
+    raw.idt_vectoring_info >> 8) & 7 == 7)
+    ||| reason == 60 && c.proc2 & 0x8000 == 0
+    ||| reason == 52 && c.pin & 0x40 == 0
+}
+
 /// What `raw` reports about the exit of `block`'s guest, decoded with the guest state that the
 /// exit saved in `block`: the exit, the length of the instruction that caused it, the event
 /// whose delivery it interrupted (§30.2.4), and the exit reason, as hv's exit statistics count it.
@@ -43,7 +65,8 @@ verus! {
 /// makes the exit `Exit::Unsupported`, so the event is never lost. Every report `m` of the exit
 /// (`run::spec::reported`) describes the exit as hv-spec's step reads it (`Exit::described`). A
 /// nested fault is never `reserved`, which VMX doesn't report, and has a linear address exactly
-/// when its qualification's bit 7 says it's valid (Table 30-7).
+/// when its qualification's bit 7 says it's valid (Table 30-7). An unsupported exit is one that
+/// no exit that `block` allows fits (`unfit`), or one that the decoder `declined`.
 pub fn decode(raw: &run::Exit, block: &Block) -> (info: ExitInfo)
     ensures
         info.wf(),
@@ -60,6 +83,10 @@ pub fn decode(raw: &run::Exit, block: &Block) -> (info: ExitInfo)
             run::spec::reported(*raw, m) ==> info.exit.described(m),
         info.exit matches Exit::NestedFault { linear, reserved, .. } ==> !reserved && (
         linear is Some == (raw.qualification & 0x80 != 0)),
+        info.exit is Unsupported ==> unfit(block.guest(), run::spec::report(*raw)) || declined(
+            *raw,
+            *block,
+        ),
 {
     let length = raw.instruction_length;
     let interrupted = event(raw.idt_vectoring_info, raw.idt_vectoring_error_code, length);
@@ -75,6 +102,10 @@ pub fn decode(raw: &run::Exit, block: &Block) -> (info: ExitInfo)
                 run::spec::length(*raw),
             );
         }
+    }
+    proof {
+        let ghost i = raw.idt_vectoring_info;
+        assert((i >> 8u32) & 7 < 8) by (bit_vector);
     }
     let e = if raw.idt_vectoring_info & 0x8000_0000 != 0 && interrupted.is_none() {
         Exit::Unsupported { reason: raw.reason }
@@ -106,10 +137,8 @@ pub fn confirm_cr(info: ExitInfo, block: &Block) -> (r: ExitInfo)
         info.wf(),
     ensures
         block.guest().cr_exit_ok(r.exit),
-        r == info || (info.exit is CrAccess && r == (ExitInfo {
-            exit: Exit::Unsupported { reason: info.reason },
-            ..info
-        })),
+        r == info || (info.exit is CrAccess && !block.guest().cr_exit_ok(info.exit) && r == (
+        ExitInfo { exit: Exit::Unsupported { reason: info.reason }, ..info })),
         r.wf(),
         r.exit.entered() == info.exit.entered(),
 {
@@ -231,7 +260,9 @@ fn event(info: u32, error_code: u32, length: u32) -> (r: Option<Injection>)
 }
 
 /// The exit that `raw` reports, if `block`'s controls enable it, which `raw`'s report describes
-/// (`Exit::described`), with a nested fault's `reserved` and linear address as `decode` says.
+/// (`Exit::described`), with a nested fault's `reserved` and linear address as `decode` says, and
+/// otherwise unsupported, where no exit that they enable fits the report (`unfit`) or the decoder
+/// `declined` it.
 fn exit(raw: &run::Exit, block: &Block) -> (e: Exit)
     ensures
         e.wf(),
@@ -240,6 +271,10 @@ fn exit(raw: &run::Exit, block: &Block) -> (e: Exit)
         e.described(run::spec::report(*raw)),
         e matches Exit::NestedFault { linear, reserved, .. } ==> !reserved && (linear is Some == (
         raw.qualification & 0x80 != 0)),
+        e is Unsupported ==> unfit(block.guest(), run::spec::report(*raw)) || declined(
+            *raw,
+            *block,
+        ),
 {
     let unsupported = Exit::Unsupported { reason: raw.reason };
     proof {
@@ -296,6 +331,8 @@ fn exit(raw: &run::Exit, block: &Block) -> (e: Exit)
             }
         },
         49 => Exit::NestedMisconfig { gpa: raw.guest_physical },
+        // The VMX-preemption timer, which no entry arms (`Block::set_timer`).
+        52 => when(c.pin & 0x40 != 0 && block.timer.is_some(), Exit::TimerExpired, unsupported),
         54 => when(c.proc2 & 0x40 != 0, Exit::Wbinvd, unsupported),
         55 => Exit::Xsetbv,
         // ENCLS, which a root VP's VMCS intercepts where the processor allows it, and which hv
@@ -336,6 +373,7 @@ fn exception(raw: &run::Exit, block: &Block) -> (e: Exit)
         block.guest().allows_exit(e),
         e.entered(),
         e.described(run::spec::report(*raw)),
+        e is Unsupported ==> unfit(block.guest(), run::spec::report(*raw)),
 {
     let info = raw.interruption_info;
     let unsupported = Exit::Unsupported { reason: raw.reason };
@@ -349,6 +387,7 @@ fn exception(raw: &run::Exit, block: &Block) -> (e: Exit)
     proof {
         proofs::lemma_interruption(info, raw.interruption_error_code);
         proofs::lemma_qualification(raw.qualification);
+        proofs::lemma_reasons();
     }
     if info & 0x8000_0000 == 0 {
         unsupported
@@ -399,6 +438,7 @@ fn cr_access(raw: &run::Exit, block: &Block) -> (e: Exit)
         block.guest().allows_exit(e),
         e.entered(),
         e.described(run::spec::report(*raw)),
+        e is Unsupported ==> unfit(block.guest(), run::spec::report(*raw)),
 {
     let q = raw.qualification;
     let cr = (q & 0xf) as u8;
@@ -406,6 +446,7 @@ fn cr_access(raw: &run::Exit, block: &Block) -> (e: Exit)
     proof {
         assert((q >> 8) & 0xf < 16 && q & 0xf < 16) by (bit_vector);
         proofs::lemma_qualification(q);
+        proofs::lemma_reasons();
     }
     let op = match (q >> 4) & 3 {
         0 => CrOp::Write { gpr },
@@ -432,11 +473,13 @@ fn port_io(raw: &run::Exit, block: &Block) -> (e: Exit)
         block.guest().allows_exit(e),
         e.entered(),
         e.described(run::spec::report(*raw)),
+        e is Unsupported ==> unfit(block.guest(), run::spec::report(*raw)),
 {
     let q = raw.qualification;
     proof {
         hv_virt::exit::proofs::lemma_io_access(q);
         proofs::lemma_qualification(q);
+        proofs::lemma_reasons();
     }
     let size: u8 = match q & 7 {
         0 => 1,
@@ -476,7 +519,14 @@ fn msr(block: &Block, write: bool, unsupported: Exit) -> (e: Exit)
         e.entered(),
         e matches Exit::Msr { write: w, .. } ==> w == write,
         e is Msr || e is Unsupported,
+        e is Unsupported ==> !(block.guest().filter.msr)(
+            block.guest().reg(Reg::Gpr(1)) as u32,
+            write,
+        ),
 {
+    proof {
+        hv_virt::guest::proofs::lemma_regs(Reg::Gpr(1));
+    }
     let msr = block.vmcs.gprs[1] as u32;
     if block.filter.msr_exits(msr, write) {
         Exit::Msr { msr, write }

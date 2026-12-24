@@ -271,6 +271,24 @@ impl Exit {
     }
 }
 
+/// Exit `e` is one that the processor could report of guest `g`: well formed, an exit of the
+/// guest's run (`Exit::entered`), other than an unsupported one, that the guest allows
+/// (`Guest::allows_exit`), and, for an MSR access, of the MSR that the guest's ECX names, as the
+/// guest state that the exit saved holds it (SDM Vol. 3C §28.1.3).
+pub open spec fn fits(g: Guest, e: Exit) -> bool {
+    &&& e.wf() && e.entered() && !(e is Unsupported)
+    &&& g.allows_exit(e)
+    &&& e matches Exit::Msr { msr, .. } ==> msr == g.reg(Reg::Gpr(1)) as u32
+}
+
+/// No exit that the processor could report of guest `g` (`fits`) fits report `m`
+/// (`Exit::described`), as of a task switch, for which hv-virt has no exit, or of an exit that the
+/// guest's controls don't turn on (#3027). A backend that calls an exit unsupported for this reason
+/// decodes each that fits.
+pub open spec fn unfit(g: Guest, m: model::ExitInfo) -> bool {
+    forall|e: Exit| #[trigger] e.described(m) ==> !fits(g, e)
+}
+
 /// Report `r` with basic exit reason `x`.
 pub open spec fn with_reason(r: model::ExitInfo, x: u16) -> model::ExitInfo {
     model::ExitInfo { reason: x as nat, ..r }

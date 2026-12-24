@@ -16,7 +16,8 @@ use super::outside::{ITEMS, cfg_test, end, is_punct, unraw};
 /// hv-vmx's checked path executes VMWRITE, VMLAUNCH, and VMRESUME: hv-intrinsics' wrappers of the
 /// same names execute them, VMLAUNCH and VMRESUME in the entry trampoline, `vm_enter`, and that
 /// path reaches VMWRITE through hv-vmx's `write_fields`, and the latter two through its functions
-/// named `enter_checked`. A function in a listed file that executes or calls one of these, directly
+/// named `enter_checked`. And that path makes no other VMCS current in between, so its files don't
+/// name `vmptrld`. A function in a listed file that executes or calls one of these, directly
 /// or not, is restricted too, and belongs here, unless it's private to the file and runs only on the
 /// listed paths, or it's one of the exceptions that docs/TRUSTED.md's "Policy" names, such as the
 /// checked path's entry. T6's is that while hv runs guests, only the switch between them writes a
@@ -24,11 +25,12 @@ use super::outside::{ITEMS, cfg_test, end, is_punct, unraw};
 /// `write_dr6` write those. T1's is that TranslateGva's walk loads a word of RAM only where the
 /// child's address space maps it: `load_ram` is hv-paging's load for that walk, and hv-partition's
 /// port to it.
-const RESTRICTED: [(&str, &str); 10] = [
+const RESTRICTED: [(&str, &str); 11] = [
     ("enter_checked", "T8"),
     ("load_ram", "T1"),
     ("vm_enter", "T8"),
     ("vmlaunch", "T8"),
+    ("vmptrld", "T8"),
     ("vmresume", "T8"),
     ("vmwrite", "T8"),
     ("write_fields", "T8"),
