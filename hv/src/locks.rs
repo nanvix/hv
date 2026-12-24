@@ -5,12 +5,14 @@
 //! bridge's PCI IDs and, if hv-boot's table knows the host bridge, its locks, and checks that SMRR
 //! covers TSEG on every CPU. It refuses to start if firmware left a lock open, or if it doesn't
 //! know the host bridge, unless hv.toml's development-only override lets it. A lock MSR that the
-//! processor doesn't have counts as open.
+//! processor doesn't have counts as open. hv also refuses to start, under the same override, unless
+//! the firmware vouches for its SMI handlers in its WSMT.
 
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use hv_abi::boot::UnsafeSettings;
+use hv_acpi::wsmt::{self, Wsmt};
 use hv_boot::locks::table::{BGSM, LOCKS, TSEGMB};
 use hv_boot::locks::{
     self, CONFIG_ADDRESS, CONFIG_DATA, IA32_SMRR_PHYSBASE, IA32_SMRR_PHYSMASK, Refusal, Refused,
@@ -87,6 +89,17 @@ fn smrr(unlocked: bool) {
             info!("platform locks: SMRR covers TSEG, {start:#x} to {end:#x}");
         }
         Err(refusal) => refuse(unlocked, refusal),
+    }
+}
+
+/// Checks that the firmware vouches for its SMI handlers, which run above hv and which the root
+/// calls: that it lists a WSMT, `wsmt`, with every flag that hv needs (docs/threat-model.md). hv
+/// refuses to start otherwise, unless `unsafe_settings` lets it, with a warning.
+pub fn check_smm(wsmt: Option<Wsmt>, unsafe_settings: UnsafeSettings) {
+    match wsmt::check(wsmt) {
+        Ok(()) => info!("platform locks: the firmware's WSMT vouches for its SMI handlers"),
+        Err(refusal) if unlocked(unsafe_settings) => warning!("platform locks: {refusal}"),
+        Err(refusal) => stop::fatal(|| error!("{}", wsmt::Refused(refusal))),
     }
 }
 
