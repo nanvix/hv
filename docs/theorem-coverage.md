@@ -948,7 +948,7 @@ has it in, which is the open rest of the run loop's induction (#3054, below).
     into the report. What ties EXITCODE to hv's exit there, against hv-hwspec's `svm::exit`, is `exits::decode`'s
     contract, and `insn::complete`'s (`insn::spec::step`, whose `kind` ties each exit code to the instruction at RIP).
     `Block::route` passes them on: the block keeps what it read of the exit (`block::exit::Routed`), from the registers
-    that the exit left (`block::exit::spec::left`), from which the exit that it reports comes
+    that the exit left (`block::exit::spec::exited`), from which the exit that it reports comes
     (`block::exit::spec::source`). But `Processor::enter` doesn't, so that hv handles the exit that EXITCODE names is
     code and tests (#3027).
 

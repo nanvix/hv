@@ -4,6 +4,7 @@
 //! What each stage of the exit pipeline (`Block::route`) promises of the block that it leaves.
 
 use hv_hwspec::svm::caps::SvmCaps;
+use hv_hwspec::svm::delivery::interrupt_shadow;
 use hv_hwspec::svm::exit::{VMEXIT_EXCP0, VMEXIT_NMI};
 use hv_spec::exit as model;
 use hv_virt::block::ControlBlock;
@@ -18,7 +19,7 @@ use vstd::prelude::*;
 use super::{Route, Routed};
 use crate::block::Block;
 use crate::block::complete::mode;
-use crate::block::events::spec::window_open;
+use crate::block::events::spec::{exit_nmi_blocked, rewinds, rewound, window_open};
 use crate::exits::Handled;
 use crate::exits::cr::Access;
 use crate::exits::cr::spec::{access, operand, regs};
@@ -27,7 +28,8 @@ use crate::exits::decode::spec::decode;
 use crate::exits::insn::Step;
 use crate::exits::insn::spec::step;
 use crate::exits::msr::spec::raises;
-use crate::step::{BS, TF};
+use crate::step::spec::finished;
+use crate::step::{Armed, BS, TF};
 
 verus! {
 
@@ -99,6 +101,31 @@ pub open spec fn left(g0: Guest, g: Guest) -> bool {
         r != Reg::Rip && r != Reg::Rflags && r != Reg::Dr6 ==> #[trigger] g.reg(r) == g0.reg(r)
     &&& g.reg(Reg::Rflags) & !TF == g0.reg(Reg::Rflags) & !TF
     &&& g.reg(Reg::Dr6) & !BS == g0.reg(Reg::Dr6) & !BS
+}
+
+/// The guest that block `b`'s exit with EXITINTINFO `events` leaves, as `Block::note_exit` takes it in:
+/// RIP back where the exit cut a delivery short, the interrupt shadow and NMI blocking as the exit
+/// left them, and no injection planned.
+pub open spec fn noted(b: Block, events: u64) -> Guest {
+    let (g, entry_rip, rip) = (b.guest(), b.entry_rip(), b.page().save.rip);
+    Guest {
+        shadow: interrupt_shadow(b.page().control.interrupt_state),
+        nmi_blocked: exit_nmi_blocked(g, entry_rip, rip, events),
+        injection: None,
+        ..rewound(g, rewinds(g, entry_rip, rip, events), b.rewind_rip())
+    }
+}
+
+/// The guest from which `Block::route` reads the exit of block `b`, after an entry that stepped it
+/// if `armed`: the one that the exit left (`noted`), and, after a step, as the step's end leaves it
+/// (`step::spec::finished`).
+pub open spec fn exited(b: Block, armed: Option<Armed>) -> Guest {
+    let c = b.page().control;
+    let g = noted(b, c.exit_int_info);
+    match armed {
+        Some(a) => finished(g, a, c.exit_code, c.exit_info1, c.exit_info2),
+        None => g,
+    }
 }
 
 /// What `Block::route` reads of the exit with code, EXITINFO1, and EXITINFO2 `exit` that left
