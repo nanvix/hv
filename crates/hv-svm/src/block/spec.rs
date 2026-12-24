@@ -5,6 +5,7 @@
 //! in.
 
 use hv_hwspec::addr::PhysMem;
+use hv_hwspec::init::cet_msr;
 use hv_hwspec::regs::{IA32_DEBUGCTL, Reg as HwReg};
 use hv_hwspec::svm::regs::{vmexit_overwrites, vmload_loads, vmrun_loads};
 use hv_virt::block::spec::{IA32_SPEC_CTRL, Placement};
@@ -249,15 +250,26 @@ impl Block {
     }
 }
 
-/// VMRUN loads register `r` from the VMCB, and #VMEXIT saves it there, whether or not the block sets
-/// V_INTR_MASKING, and whether or not the processor virtualizes SPEC_CTRL. #VMEXIT leaves some of
-/// the guest's values in the processor (CR2, DR6, and DR7), and the next VMRUN overwrites them.
+/// VMRUN loads register `r` from the VMCB, and #VMEXIT saves it there, whether or not the block
+/// sets V_INTR_MASKING, and whether or not the processor virtualizes SPEC_CTRL. #VMEXIT leaves some
+/// of the guest's values in the processor (CR2, DR6, and DR7), and the next VMRUN overwrites them.
 pub open spec fn vmrun_switches(r: HwReg) -> bool {
     forall|vintr_masking: bool, spec_ctrl: bool| #[trigger] vmrun_loads(vintr_masking, spec_ctrl, r)
 }
 
+/// Register `r` is one of CET's: the shadow-stack pointer, or a CET MSR. The VMCB holds some of
+/// them, and VMRUN and #VMEXIT canonicalize some (APM Vol. 2 §15.5.1), but the APM doesn't say
+/// whether they load and save them, so hv-hwspec's model leaves them out (`svm::regs`).
+pub open spec fn cet(r: HwReg) -> bool {
+    match r {
+        HwReg::Ssp => true,
+        HwReg::Msr(index) => cet_msr(index),
+        _ => false,
+    }
+}
+
 /// VMRUN, #VMEXIT, VMLOAD, and VMSAVE leave register `r` alone, whatever the block and the
-/// processor.
+/// processor. It's false of CET's registers (`cet`), of which the model says nothing.
 pub open spec fn transitions_spare(r: HwReg) -> bool {
     &&& forall|vintr_masking: bool, spec_ctrl: bool|
         !#[trigger] vmrun_loads(vintr_masking, spec_ctrl, r) && !vmexit_overwrites(
@@ -265,7 +277,7 @@ pub open spec fn transitions_spare(r: HwReg) -> bool {
             spec_ctrl,
             r,
         )
-    &&& !vmload_loads(r)
+    &&& !vmload_loads(r) && !cet(r)
 }
 
 /// The registers that hv-svm's own code switches around SVM's transitions, where `spec_ctrl` says

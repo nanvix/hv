@@ -162,7 +162,9 @@ pub open spec fn adopted(
 }
 
 /// Some entry of hv's may take controls `e`: `adopted`'s, with the IA-32e mode control that the
-/// guest's IA32_EFER sets. Every entry's are among them (`proofs::lemma_entry_controls`).
+/// guest's IA32_EFER sets. Every entry's are among them (`proofs::lemma_entry_controls`). hv enters
+/// only with those that hv-hwspec's models cover (`controls_modeled`): its entry checks refuse the
+/// others, such as the ones that load IA32_PERF_GLOBAL_CTRL.
 pub open spec fn entered(e: VmcsControls) -> bool {
     exists|caps: VmxCaps, c: VmcsControls, root: u64, tag: u64, root_vp: bool, efer: u64|
         e == #[trigger] in_mode(adopted(caps, c, root, tag, root_vp), efer)
