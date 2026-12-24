@@ -4,8 +4,8 @@
 //! What a call checks of the state is what hv's partition-table lock guards. So a call that hv-spec
 //! allows in the lock holder's view, it allows in the machine's state, too, with the same outcome
 //! (`lemma_call_allowed`), and the machine can take the step that T7 has the holder take. DeleteVp
-//! and SetVpState also read the VP that they name. They hold its slot, so the machine has the VP
-//! as they found it (`held_vp`).
+//! and SetVpState also need the VP that they name idle (`held_vp`). They hold its slot, and only a
+//! dispatch that holds it runs the VP.
 use vstd::prelude::*;
 
 use super::calls::*;
@@ -14,12 +14,14 @@ use crate::abi::explain::frame_unusable;
 use crate::hypercall::memory::{in_page, withdraw_valid};
 use crate::hypercall::partition::property_valid;
 use crate::hypercall::rep::{after_reps, rep_effect, rep_output, rep_valid, reps_succeed};
+use crate::hypercall::vp::values_valid;
 use crate::hypercall::{hypercall, output, rep_explains, returned, root_caller};
 
 verus! {
 
-/// The VP that call `call` holds while it changes it, of the calls that need the lock: DeleteVp's
-/// and SetVpState's.
+/// The VP of a finalized child that call `call` changes, of the calls that need the lock:
+/// DeleteVp's and SetVpState's. The call holds the VP's slot, so that no dispatch runs the VP
+/// meanwhile.
 pub open spec fn held_vp(call: Hypercall) -> Option<VpRef> {
     match call {
         Hypercall::Simple { call: Call::DeleteVp { vp } } => Some(vp),
@@ -165,7 +167,7 @@ proof fn lemma_reps_allowed(
 }
 
 /// A valid call that needs the lock is valid in every state that's alike, with the same outputs, if
-/// the VP that it holds is the same there.
+/// the VP that it holds is idle there. Of that VP, it reads only the CPUID table besides.
 #[verifier::spinoff_prover]
 proof fn lemma_valid_alike(s: State, t: State, call: Call, out: Output)
     requires
@@ -173,7 +175,7 @@ proof fn lemma_valid_alike(s: State, t: State, call: Call, out: Output)
         call_needs_lock(s, call),
         valid(s, call),
         output(s, call, out),
-        held_vp(Hypercall::Simple { call }) matches Some(v) ==> t.vp(v) == s.vp(v),
+        held_vp(Hypercall::Simple { call }) matches Some(v) ==> t.vp(v).run is Idle,
     ensures
         valid(t, call),
         output(t, call, out),
@@ -187,7 +189,9 @@ proof fn lemma_valid_alike(s: State, t: State, call: Call, out: Output)
         },
         Call::DeleteVp { vp } | Call::SetVpState { vp, .. } => {
             let p = vp.partition;
+            reveal(values_valid);
             assert(partition_alike(p, s.partitions[p], t.partitions[p]));
+            assert(vp_alike(s.vp(vp), t.vp(vp)));
         },
         Call::DeletePartition { partition: p } => {
             assert(partition_alike(p, s.partitions[p], t.partitions[p]));
@@ -201,8 +205,8 @@ proof fn lemma_valid_alike(s: State, t: State, call: Call, out: Output)
 }
 
 /// A call that needs the lock, which takes the system from `s` to `s2`, takes it from every state
-/// `t` that's alike `s` to some `t2`, with the same outcome, and `t2` is alike `s2`. CPU `cpu` has to
-/// be in its root VP at CPL 0 there, too, and the VP that the call holds has to be as it is in `s`.
+/// `t` that's alike `s` to some `t2`, with the same outcome, and `t2` is alike `s2`. CPU `cpu` has
+/// to be in its root VP at CPL 0 there, too, and the VP that the call holds has to be idle.
 #[verifier::spinoff_prover]
 pub proof fn lemma_call_allowed(
     s: State,
@@ -220,7 +224,7 @@ pub proof fn lemma_call_allowed(
         hypercall(s, s2, cpu, call, outcome, len),
         needs_lock(s, Step::Hypercall { cpu, call, outcome, len }),
         root_caller(t, cpu),
-        held_vp(call) matches Some(v) ==> t.vp(v) == s.vp(v),
+        held_vp(call) matches Some(v) ==> t.vp(v).run is Idle,
     ensures
         hypercall(t, t2, cpu, call, outcome, len),
         guarded_alike(s2, t2),
