@@ -27,6 +27,9 @@ fn nothing_is_expected_before_two_equal_gaps() {
     assert_eq!(passes(&Beat::new(), 5), 0);
     assert_eq!(passes(&after(&[50_000]), 50_001), 0);
     assert_eq!(passes(&after(&[50_000, 60_000]), 60_001), 0);
+    // The first one is no gap away from anything, not even where the second comes as far after it.
+    assert_eq!(passes(&after(&[50_000, 100_000]), 100_001), 0);
+    assert_eq!(passes(&after(&[50_000, 50_005]), 50_006), 0);
     assert_eq!(
         passes(&after(&[50_000, 60_000, 70_000]), 70_001),
         80_000 - LEAD
@@ -99,6 +102,13 @@ fn another_pace_takes_two_equal_gaps() {
     assert_eq!(passes(&beat, 1_238_600), 0);
     beat.reported(1_242_567, LEAD);
     assert_eq!(passes(&beat, 1_242_600), 1_246_567 - LEAD);
+    // One that can't keep up any longer takes every third tick, and later each one again.
+    let beat = after(&[50_000, 60_000, 70_000, 100_000, 130_000]);
+    assert_eq!(passes(&beat, 130_300), 160_000 - LEAD);
+    beat.reported(140_000, LEAD);
+    assert_eq!(passes(&beat, 140_300), 0);
+    beat.reported(150_000, LEAD);
+    assert_eq!(passes(&beat, 150_300), 160_000 - LEAD);
 }
 
 #[test]

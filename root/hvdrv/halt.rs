@@ -191,7 +191,7 @@ impl Halt {
         let mut deadline = self.deadline.load(Ordering::Relaxed);
         if !matches!(deadline, 0 | PASSED | NEVER) && deadline.saturating_sub(now) <= 2 * lead {
             // It's so close that a timer would only cost the VP an entry and an exit. The wait has
-            // no PAUSE, which exits to hv where hv is nested.
+            // no PAUSE, which can exit to hv where hv is nested.
             while now < deadline {
                 now = tsc();
             }

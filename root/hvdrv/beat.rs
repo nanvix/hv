@@ -37,10 +37,11 @@ impl Beat {
 
     /// Takes a deadline that hv reported. It keeps the pace if it's as far after the last one as that
     /// one was after the one before, give or take `lead`, which then is the period, or a whole number
-    /// of periods after it, as where ticks were missed.
+    /// of periods after it, as where ticks were missed. A guest that keeps missing them, and takes
+    /// every third one, say, has a slower pace, which this follows for as long as it lasts.
     pub(crate) fn reported(&self, deadline: u64, lead: u64) {
-        let last = self.last.load(Relaxed);
-        if deadline == last {
+        let last = self.last.swap(deadline, Relaxed);
+        if last == 0 || deadline == last {
             return;
         }
         let gap = deadline.wrapping_sub(last);
@@ -55,7 +56,6 @@ impl Beat {
                 steady = rest.min(period - rest) <= lead;
             }
         }
-        self.last.store(deadline, Relaxed);
         self.gap.store(gap, Relaxed);
         self.steady.store(steady, Relaxed);
         self.expected.store(0, Relaxed);

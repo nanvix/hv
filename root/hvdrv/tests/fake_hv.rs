@@ -94,10 +94,16 @@ const LATE: u64 = 0x4554_414c;
 /// and its deadlines come RBX cycles apart, of which a dispatch that finds one passed sets the next,
 /// as hv's does for a periodic count. Once three in a row have come a period apart, hvdrv knows their
 /// pace. A dispatch for a tick that's less than a quarter of a period late then finds the run page's
-/// `armed` at most [`NEAR`] before the next deadline, and after [`TICKS`] of those, the VP exits to
-/// the VMM with a halt. If one doesn't, it exits with an unrecoverable exception, and that `armed` in
-/// RCX. A tick doesn't count if its deadline passed after hvdrv had armed its timer for it, on the
-/// way here. The VP's RAX then becomes 0.
+/// `armed` at most [`NEAR`] before the next deadline. If one doesn't, the VP exits to the VMM with an
+/// unrecoverable exception, that `armed` in its RCX, and 0 in its RAX. A tick doesn't count if its
+/// deadline passed before the run page had it, or after hvdrv had armed its timer for it, on the way
+/// here.
+///
+/// After [`TICKS`] that count, the VP sets no other deadline. Half a period later, it halts, with
+/// [`HALT`] in its RAX, and its dispatches until then in its RCX. By then, hvdrv's timer for the next
+/// tick is the only one that can wake its thread: the VP set its last deadline just a fiftieth of a
+/// period ahead, so a timer for that one has fired, though late, since the CPU's TSC is faster than
+/// the fake hv says.
 const TICK: u64 = 0x4b43_4954;
 const TICKS: u8 = 20;
 /// 10 us, at the fake hv's 1 GHz.
@@ -560,18 +566,34 @@ impl Vp {
     /// `DISPATCH_VP` of a stage B VP that ticks every `period` cycles ([`TICK`]).
     fn tick(&mut self, control: u64, registers: u64, period: u64) -> DispatchOutcome {
         let gp = |k: usize| registers + (offset_of!(RegisterPage, gp) + k * 8) as u64;
+        let field = |offset: usize| control + offset as u64;
         let now = rdtsc();
         if self.deadline == 0 {
             (self.deadline, self.paced, self.ticks) = (now + period, 0, 0);
         }
-        let mut end = None;
-        if let Some(late) = now.checked_sub(self.deadline) {
+        let mut outcome = DispatchOutcome::INTERRUPTED;
+        if self.ticks == TICKS {
+            if now >= self.deadline - period / 2 {
+                self.deadline = 0;
+                outcome = DispatchOutcome::HALTED;
+                // SAFETY: The register page is root RAM that the VP registered.
+                unsafe {
+                    write(gp(1), self.stats.dispatches);
+                    write(gp(0), HALT);
+                }
+            }
+        } else if let Some(late) = now.checked_sub(self.deadline) {
             // SAFETY: The run page is root RAM that the VP registered.
-            let armed: u64 = unsafe { read(control + offset_of!(ControlPage, armed) as u64) };
+            let (armed, told) = unsafe {
+                (
+                    read::<u64>(field(offset_of!(ControlPage, armed))),
+                    read::<u64>(field(offset_of!(ControlPage, deadline))),
+                )
+            };
             let crossed = self.deadline.wrapping_sub(armed) <= NEAR;
+            let known = told == self.deadline && self.paced == 2 && late < period / 4;
             let periods = late / period + 1;
             self.deadline += periods * period;
-            let known = self.paced == 2 && late < period / 4;
             self.paced = if periods == 1 {
                 2.min(self.paced + 1)
             } else {
@@ -581,31 +603,41 @@ impl Vp {
                 if armed == 0 || self.deadline.wrapping_sub(armed) > NEAR {
                     // SAFETY: As above.
                     unsafe { write(gp(1), armed) };
-                    end = Some(MessageType::UNRECOVERABLE_EXCEPTION);
+                    outcome = DispatchOutcome::EXIT;
                 } else {
                     self.ticks += 1;
-                    end = (self.ticks == TICKS).then_some(MessageType::X64_HALT);
                 }
             }
         }
-        let field = |offset: usize| control + offset as u64;
-        // SAFETY: As above.
-        unsafe {
-            write(field(offset_of!(ControlPage, deadline)), self.deadline);
-            write(field(offset_of!(ControlPage, wake)), WakeSet::default());
-        }
-        let Some(kind) = end else {
-            self.stats.interrupted += 1;
-            return DispatchOutcome::INTERRUPTED;
+        let near = self.deadline.saturating_sub(now) <= period / 50;
+        let set = match TICKS - self.ticks {
+            0 => false,
+            1 => near || outcome == DispatchOutcome::EXIT,
+            _ => true,
         };
         // SAFETY: As above.
         unsafe {
-            write(field(offset_of!(ControlPage, message.header.kind)), kind);
-            write(gp(0), 0u64);
+            write(
+                field(offset_of!(ControlPage, deadline)),
+                if set { self.deadline } else { 0 },
+            );
+            write(field(offset_of!(ControlPage, wake)), WakeSet::default());
         }
-        self.deadline = 0;
-        self.stats.vmm_exits += 1;
-        DispatchOutcome::EXIT
+        match outcome {
+            DispatchOutcome::INTERRUPTED => self.stats.interrupted += 1,
+            DispatchOutcome::EXIT => {
+                let kind = field(offset_of!(ControlPage, message.header.kind));
+                // SAFETY: As above.
+                unsafe {
+                    write(kind, MessageType::UNRECOVERABLE_EXCEPTION);
+                    write(gp(0), 0u64);
+                }
+                self.deadline = 0;
+                self.stats.vmm_exits += 1;
+            }
+            _ => {}
+        }
+        outcome
     }
 }
 

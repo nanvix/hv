@@ -191,23 +191,36 @@ pub(crate) fn timer(file: &File) -> Outcome {
 }
 
 /// Once hvdrv knows the pace of a VP's deadlines, it arms its timer for the next one as each passes,
-/// and tells hv so in the run page's `armed`, which the fake hv checks at 20 ticks.
+/// and tells hv so in the run page's `armed`, which the fake hv checks at 20 ticks. The VP then sets
+/// no other deadline and halts, so hvdrv's timer for the next one must wake its thread, and only
+/// once, since hvdrv expects none after that.
 pub(crate) fn pace(file: &File) -> Outcome {
     let (id, pages) = stage_b(file)?;
     pages[0].write(RAX, TICK);
-    // 5 ms, at the fake hv's 1 GHz.
-    pages[0].write(RBX, 5_000_000u64);
+    // 40 ms, at the fake hv's 1 GHz.
+    pages[0].write(RBX, 40_000_000u64);
     let (result, status) = running(file, id, 0, || {
-        wait("a VP's ticks", || Ok(vp_stats(file, id, 0)?.vmm_exits == 1))
+        // A slow machine may leave hvdrv no time to arm its last timer, so the VP gets three tries.
+        for _ in 0..3 {
+            wait("a VP's ticks", || Ok(pages[0].read::<u64>(RAX) != TICK))?;
+            let rcx: u64 = pages[0].read(RCX);
+            if pages[0].read::<u64>(RAX) != HALT {
+                let next: u64 = pages[0].read(DEADLINE);
+                return Err(format!("a tick: {rcx:#x} armed as {next:#x} was next"));
+            }
+            thread::sleep(ASLEEP);
+            match vp_stats(file, id, 0)?.dispatches - rcx {
+                0 => {
+                    pages[0].write(RAX, TICK);
+                    assert_interrupt(file, id, 0)?;
+                }
+                1 => return Ok(()),
+                wakes => return Err(format!("hvdrv's timer woke a halted VP {wakes} times")),
+            }
+        }
+        Err("hvdrv's timer doesn't come where its `armed` says".into())
     })?;
-    result.map_err(|e| format!("a run of a VP that ticks: {e}"))?;
-    let kind: MessageType = pages[0].read(offset_of!(ControlPage, message.header.kind));
-    if status != 0 || kind != MessageType::X64_HALT {
-        let (next, armed) = (pages[0].read::<u64>(DEADLINE), pages[0].read::<u64>(RCX));
-        return Err(format!(
-            "status {status:#x}, message {kind:?}: armed {armed:#x} as {next:#x} was next"
-        ));
-    }
+    stopped(result, status)?;
     drop(pages);
     delete(file, id).map_err(|e| format!("DELETE_PARTITION: {e}"))
 }
