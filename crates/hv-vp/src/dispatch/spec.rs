@@ -37,7 +37,11 @@ pub open spec fn msrs_take<B>(rec: Record<B>, rules: MsrRules) -> bool {
 /// (`child::spec_delivery_ok`), or its switched MSRs hold values that the CPUs wouldn't load
 /// (`msrs_take`). It's the check that `record::proofs::lemma_refused` relates to hv-spec's
 /// `state_valid`, but for the pending events, which the dispatch checks on their own.
-pub open spec fn checks_fail<P: Processor>(cpu: &P, rec: Record<P::Block>, rules: MsrRules) -> bool {
+pub open spec fn checks_fail<P: Processor>(
+    cpu: &P,
+    rec: Record<P::Block>,
+    rules: MsrRules,
+) -> bool {
     ||| spec_pae_paging(rec.block.guest())
     ||| !cpu.valid(&rec.block)
     ||| !spec_delivery_ok(rec.block.guest().reg(Reg::Cr0), rec.redo, rec.event0)
