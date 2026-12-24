@@ -192,7 +192,8 @@ pub fn take<B: Bus>(regs: &mut Regs<B>, log: &mut Log) -> (r: Option<Report>)
         return None;
     }
     if log.head() != tail {
-        let (lo, hi) = log.advance(&read);
+        let (lo, hi) = log.entry(&read);
+        log.advance(&read);
         regs.set_evt_head(log);
         return Some(Report::Logged(decode(lo, hi)));
     }

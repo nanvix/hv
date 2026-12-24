@@ -3,7 +3,10 @@
 
 //! An IOMMU's event log, as hv reads it. Its fields are private to this module, so `events::take`
 //! can't move the head, or add to the entries that hv took, but through `Log::advance`, which takes
-//! only the entry that the trusted `Log::entry` read.
+//! only the entry that the trusted `Log::entry` read. Each function here that writes them, `new`,
+//! `entry`, and `advance`, states in its contract the value of every field after it, so none of
+//! them can change a field otherwise: neither the address that `entry` reads at, nor the entry
+//! that hv holds, which only `entry` makes.
 
 use vstd::prelude::*;
 
@@ -28,8 +31,8 @@ pub struct Log {
     va: usize,
     addr: u64,
     head: u64,
-    /// The entry that `advance` read last, and the tail that it had read before it, once it has read
-    /// one.
+    /// The entry that `advance` took last, and the tail, elsewhere, that hv had read before it,
+    /// once it has taken one.
     last: Ghost<Option<(u64, u64)>>,
     /// The entry at the head, its slot and its bits 63:0 and 127:64, once hv has read it, until
     /// `advance` moves the head past it.
@@ -41,6 +44,16 @@ pub struct Log {
 impl Log {
     pub closed spec fn spec_addr(&self) -> u64 {
         self.addr
+    }
+
+    /// The virtual address at which hv reads the log, which only `new` sets.
+    pub closed spec fn spec_va(&self) -> usize {
+        self.va
+    }
+
+    /// The entry that `advance` took last, and the tail that hv had read before it.
+    pub closed spec fn spec_last(&self) -> Option<(u64, u64)> {
+        self.last@
     }
 
     /// The entry that hv reads next.
@@ -88,7 +101,7 @@ impl Log {
         }
     }
 
-    /// The head is one past the entry that `advance` read last, which it read while the tail that it
+    /// The head is one past the entry that `advance` took last, which hv read while a tail that it
     /// had read was elsewhere: the head doesn't pass that tail (§2.5).
     pub closed spec fn moved(&self) -> bool {
         &&& self.last@ matches Some((read, tail))
@@ -117,6 +130,11 @@ impl Log {
     pub unsafe fn new(va: usize, addr: u64) -> (log: Log)
         ensures
             log.spec_addr() == addr,
+            log.spec_va() == va,
+            log.spec_head() == 0,
+            log.spec_last() is None,
+            log.spec_held() is None,
+            log.spec_taken() == Seq::<(u64, u64, u64)>::empty(),
             log.wf(),
     {
         Log { va, addr, head: 0, last: Ghost(None), held: Ghost(None), taken: Ghost(Seq::empty()) }
@@ -145,15 +163,21 @@ impl Log {
     /// uncached (APM Vol. 2 §7.4.2, Table 7-4's rule a). hv then holds the entry, with its slot,
     /// and an entry that it held reads as it held it.
     #[verifier::external_body]
-    fn entry(&mut self, tail: &Tail) -> (r: (u64, u64))
+    pub(super) fn entry(&mut self, tail: &Tail) -> (r: (u64, u64))
         requires
             old(self).wf(),
             tail.spec_index() < SLOTS,
             old(self).spec_head() != tail.spec_index(),
             tail.spec_log() matches Some(r) && log_base_of(r) == old(self).spec_addr(),
         ensures
-            old(self).spec_held() matches Some(h) ==> r == (h.1, h.2),
-            *final(self) == (Log { held: Ghost(Some((old(self).head, r.0, r.1))), ..*old(self) }),
+            old(self).spec_held() matches Some(h) ==> h == (old(self).spec_head(), r.0, r.1),
+            final(self).spec_held() == Some((old(self).spec_head(), r.0, r.1)),
+            final(self).spec_va() == old(self).spec_va(),
+            final(self).spec_addr() == old(self).spec_addr(),
+            final(self).spec_head() == old(self).spec_head(),
+            final(self).spec_last() == old(self).spec_last(),
+            final(self).spec_taken() == old(self).spec_taken(),
+            final(self).wf(),
     {
         debug_assert_ne!(self.head, tail.index());
         let at = (self.va + 16 * self.head as usize) as *const u64;
@@ -162,33 +186,33 @@ impl Log {
         unsafe { (at.read_volatile(), at.add(1).read_volatile()) }
     }
 
-    /// Takes the entry at the head, which `entry` reads, where `tail` is a tail pointer that hv
-    /// read before from the IOMMU whose event log base register names this log, elsewhere: it joins
-    /// the entries that hv took, with its slot, as hv held it if it held it, and the head moves past
-    /// it, by one entry. Returns its bits 63:0 and 127:64.
-    pub(super) fn advance(&mut self, tail: &Tail) -> (r: (u64, u64))
+    /// Takes the entry that hv holds, which `entry` read at the head, where `tail` is a tail
+    /// pointer that hv read before from the IOMMU whose event log base register names this log,
+    /// elsewhere: it joins the entries that hv took, with its slot, and the head moves past it, by
+    /// one entry. It reads nothing, and it changes no other field.
+    pub(super) fn advance(&mut self, tail: &Tail)
         requires
             old(self).wf(),
+            old(self).spec_held() is Some,
             tail.spec_index() < SLOTS,
             old(self).spec_head() != tail.spec_index(),
             tail.spec_log() matches Some(b) && log_base_of(b) == old(self).spec_addr(),
         ensures
-            final(self).wf(),
-            final(self).moved(),
-            final(self).spec_taken() == old(self).spec_taken().push(
-                (old(self).spec_head(), r.0, r.1),
-            ),
-            old(self).spec_held() matches Some(h) ==> h == (old(self).spec_head(), r.0, r.1),
+            final(self).spec_taken() == old(self).spec_taken().push(old(self).spec_held()->Some_0),
             final(self).spec_held() is None,
+            final(self).spec_last() == Some((old(self).spec_head(), tail.spec_index())),
+            final(self).spec_va() == old(self).spec_va(),
             final(self).spec_addr() == old(self).spec_addr(),
             final(self).spec_head() == if old(self).spec_head() + 1 == SLOTS {
                 0
             } else {
                 old(self).spec_head() + 1
             },
+            final(self).wf(),
+            final(self).moved(),
     {
+        let _ = tail;
         let ghost t = tail.spec_index();
-        let r = self.entry(tail);
         let next = if self.head + 1 == SLOTS {
             0
         } else {
@@ -198,7 +222,6 @@ impl Log {
         self.taken = Ghost(self.taken@.push(self.held@->Some_0));
         self.held = Ghost(None);
         self.head = next;
-        r
     }
 }
 
