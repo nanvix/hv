@@ -18,9 +18,16 @@ pub fn fixtures(config: &str) -> PathBuf {
         .join(config)
 }
 
+/// The bridge that names the machine's chipset to hv, and one that hv knows, unlike q35's: the 11th
+/// generation Intel Core's.
+pub const BRIDGE: &str = "/sys/bus/pci/devices/0000:00:1f.0/config";
+const KNOWN_BRIDGE: u32 = 0xa080_8086;
+
 /// A sysfs tree under `dir/root` with the tables that Linux lists of QEMU's `config`: all but the
-/// RSDP, the RSDT, and the XSDT, which it doesn't list. The fixtures hold no DSDT or FACS.
+/// RSDP, the RSDT, and the XSDT, which it doesn't list. The fixtures hold no DSDT or FACS. Its
+/// chipset is one that hv knows.
 pub fn machine(dir: &Path, config: &str) -> Vec<(String, Vec<u8>)> {
+    file(&dir.join("root"), BRIDGE, KNOWN_BRIDGE.to_le_bytes());
     let mut tables = Vec::new();
     for entry in fs::read_dir(fixtures(config)).unwrap() {
         let path = entry.unwrap().path();

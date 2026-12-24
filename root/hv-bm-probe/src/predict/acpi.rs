@@ -4,10 +4,11 @@
 //! The ACPI checks that hv runs at boot, run by hv's own code over the ACPI regions that the probe
 //! reads, as hv reads them, and over the bootstrap processor's CPUID, in hv's order: the boot
 //! lookup of the tables that hv uses (`acpi-tables`); the survey of the CPUs (`survey-smt`,
-//! `survey-cpus`) and of the timers that calibrate the TSC (`survey-tsc`); the sleep registers that
-//! the root's port policy must police (`acpi-sleep`); and the root's ACPI view (`acpi-root-view`).
-//! The bootstrap processor is the one that firmware boots, and hvloader and Linux with it: Linux's
-//! CPU 0.
+//! `survey-cpus`) and of the timers that calibrate the TSC (`survey-tsc`); the chipset, which decides
+//! where the FADT's sleep registers are (`locks-chipset`), and which hv checks only where the
+//! firmware lists no IVRS; the sleep registers that the root's port policy must police
+//! (`acpi-sleep`); and the root's ACPI view (`acpi-root-view`). The bootstrap processor is the one
+//! that firmware boots, and hvloader and Linux with it: Linux's CPU 0.
 
 #[cfg(test)]
 mod tests;
@@ -23,22 +24,30 @@ use hv_acpi::rsdt::Rsdt;
 use hv_acpi::sleep::controls;
 use hv_acpi::xsdt::Xsdt;
 use hv_boot::linux::NoRoot;
+use hv_boot::locks::chipset;
 use hv_smp::topology::{MAX_CPUS, More};
 use hv_smp::tsc::{self, Reported, Uncalibrated};
 
 use super::{Cpus, Prediction, STOPPED, cpus_of};
 use crate::Ctx;
 use crate::acpi::{self, Regions};
+use crate::sys;
 
 /// The checks that this area predicts, in hv's order.
-pub const IDS: [&str; 6] = [
+pub const IDS: [&str; 7] = [
     "acpi-tables",
     "survey-smt",
     "survey-cpus",
     "survey-tsc",
+    "locks-chipset",
     "acpi-sleep",
     "acpi-root-view",
 ];
+
+/// The chipset's bridge, P2SB, and the power-management controller, as Linux lists them.
+const BRIDGE: &str = "/sys/bus/pci/devices/0000:00:1f.0/config";
+const P2SB: &str = "/sys/bus/pci/devices/0000:00:1f.1";
+const PMC: &str = "/sys/bus/pci/devices/0000:00:1f.2";
 
 /// The most bytes of the tables that the root tables list that the probe lets hv's code check. Each
 /// lookup checks every table that the root table lists before the one it seeks, so a root table
@@ -71,7 +80,8 @@ pub fn checks(ctx: &Ctx) -> Result<Vec<Prediction>> {
         processors(&cpus, roots.as_deref()),
         calibration(ctx, &tables)?,
     ];
-    for prediction in survey.into_iter().chain([sleep(&regions, &tables)]) {
+    let platform = [chipset(ctx, &tables)?, sleep(&regions, &tables)];
+    for prediction in survey.into_iter().chain(platform) {
         let stops = prediction.stops_hv();
         predictions.push(prediction);
         if stops {
@@ -80,7 +90,7 @@ pub fn checks(ctx: &Ctx) -> Result<Vec<Prediction>> {
     }
     predictions.push(match &roots {
         Some(roots) => view(&regions, rsdp, tables.dmar, tables.ivrs, roots),
-        None => Prediction::unknown(IDS[5], cpus.unlisted()),
+        None => Prediction::unknown(IDS[6], cpus.unlisted()),
     });
     Ok(predictions)
 }
@@ -203,17 +213,49 @@ fn calibration(ctx: &Ctx, tables: &Tables) -> Result<Prediction> {
     })
 }
 
+/// `locks-chipset`: hv knows the chipset, and can keep the root from moving the ports of the FADT's
+/// sleep registers there. Only hv's boot reads P2SB, which it takes out of hiding, and DMI's lock in
+/// P2SB's memory range, so the probe decides only a chipset that hv doesn't know, and says which of
+/// the two functions that hv hides Linux sees.
+fn chipset(ctx: &Ctx, tables: &Tables) -> Result<Prediction> {
+    if tables.dmar.is_none() && tables.ivrs.is_some() {
+        return Ok(Prediction::pass(IDS[4], "hv checks no chipset with AMD-Vi"));
+    }
+    // hv reads ones where there's no such function.
+    let config = sys::read(&ctx.root, BRIDGE)?.unwrap_or_default();
+    let ids = match config.first_chunk() {
+        Some(&ids) => u32::from_le_bytes(ids),
+        None => chipset::NOTHING,
+    };
+    if let Err(refusal) = chipset::known(ids) {
+        let message = format!("hv refuses to start: {refusal}");
+        return Ok(Prediction::refuse(IDS[4], message));
+    }
+    let shown = |function| -> Result<&str> {
+        let shown = sys::exists(&ctx.root, function)?;
+        Ok(if shown { "shows" } else { "is hidden" })
+    };
+    let (bridge, p2sb, pmc) = (ids >> 16, shown(P2SB)?, shown(PMC)?);
+    Ok(Prediction::unknown(
+        IDS[4],
+        format!(
+            "hv knows chipset {bridge:04x}, but only its boot reads the rest; to Linux, 00:1f.1 \
+             (P2SB) {p2sb}, and 00:1f.2 (PMC) {pmc}"
+        ),
+    ))
+}
+
 /// `acpi-sleep`: hv can police every sleep register that the FADT names.
 fn sleep(regions: &Regions, tables: &Tables) -> Prediction {
     match controls::find(regions, &tables.fadt) {
         Ok(controls) if controls.s5.is_some() => {
-            Prediction::pass(IDS[4], "hv reads S5 sleep types from the DSDT's \\_S5_")
+            Prediction::pass(IDS[5], "hv reads S5 sleep types from the DSDT's \\_S5_")
         }
         Ok(_) => Prediction::pass(
-            IDS[4],
+            IDS[5],
             "hv reads no S5 sleep types from the DSDT, so it drops every sleep request",
         ),
-        Err(refusal) => Prediction::refuse(IDS[4], refusal.to_string()),
+        Err(refusal) => Prediction::refuse(IDS[5], refusal.to_string()),
     }
 }
 
@@ -248,10 +290,10 @@ fn view(
     let mut kept = vec![empty; ranges];
     match build().and_then(|view| reserved::reserved(dmar, ivrs, &view, &mut kept)) {
         Ok(_) => Prediction::pass(
-            IDS[5],
+            IDS[6],
             format!("hv builds it for {} root vCPUs with SMT off", roots.len()),
         ),
-        Err(error) => Prediction::refuse(IDS[5], NoRoot(root_view::Refusal(error)).to_string()),
+        Err(error) => Prediction::refuse(IDS[6], NoRoot(root_view::Refusal(error)).to_string()),
     }
 }
 

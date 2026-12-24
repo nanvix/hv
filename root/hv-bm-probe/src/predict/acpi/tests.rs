@@ -7,11 +7,11 @@ use std::path::Path;
 use super::{STOPPED, checks};
 use crate::Ctx;
 use crate::acpi::tests::{
-    NVS_REGION, TABLES_REGION, firmware, fixtures, machine, poke, rsdp_to, sdt,
+    BRIDGE, NVS_REGION, TABLES_REGION, firmware, fixtures, machine, poke, rsdp_to, sdt,
 };
 use crate::predict::{MAX_PROCESSORS, Prediction, Verdict};
 use crate::sys;
-use crate::testing::{FakeCpu, ctx, qemu_cpus, scratch};
+use crate::testing::{FakeCpu, ctx, file, qemu_cpus, scratch};
 
 /// A region of 1 MiB and a page past q35's, for large tables.
 const LARGE: (u64, u64, &str) = (0x8000_0000, 0x8010_1000, "ACPI Tables");
@@ -108,7 +108,7 @@ fn predicts_the_survey_and_the_root_view() {
     ];
     assert_eq!(details[1..4], survey);
     let view = "hv builds it for 2 root vCPUs with SMT off";
-    assert_eq!(details[5], (Verdict::Pass, view));
+    assert_eq!(details[6], (Verdict::Pass, view));
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -168,7 +168,7 @@ fn refuses_a_root_vcpu_that_interrupts_cant_reach() {
     let predictions = checks(&with_cpuid(&dir, &far)).unwrap();
     let line = "the root kernel can't boot: the root's ACPI view: ApicId; hv runs no root";
     assert_eq!(
-        predictions[5],
+        predictions[6],
         Prediction::refuse("acpi-root-view", line.to_owned())
     );
     fs::remove_dir_all(dir).unwrap();
@@ -188,10 +188,8 @@ fn refuses_to_calibrate_the_tsc_without_a_timer() {
         poke(&dir, 0x7fb7_7000, &changed("HPET", hpet));
         let predictions = checks(&ctx(&dir)).unwrap();
         let refusal = Prediction::refuse("survey-tsc", "no way to calibrate the TSC".to_owned());
-        let stopped = [
-            Prediction::unknown("acpi-sleep", STOPPED),
-            Prediction::unknown("acpi-root-view", STOPPED),
-        ];
+        let stopped = ["locks-chipset", "acpi-sleep", "acpi-root-view"]
+            .map(|id| Prediction::unknown(id, STOPPED));
         assert_eq!(
             (&predictions[3], &predictions[4..]),
             (&refusal, &stopped[..])
@@ -210,7 +208,12 @@ fn refuses_more_processors_than_hv_runs_on() {
     let line = "hv refuses to start: the firmware lists 7 more processors than the 64 that hv runs \
                 on: switch SMT off in the firmware, or some cores";
     let refusal = Prediction::refuse("survey-cpus", line.to_owned());
-    let stopped = ["survey-tsc", "acpi-sleep", "acpi-root-view"];
+    let stopped = [
+        "survey-tsc",
+        "locks-chipset",
+        "acpi-sleep",
+        "acpi-root-view",
+    ];
     let stopped = stopped.map(|id| Prediction::unknown(id, STOPPED));
     assert_eq!(
         (&predictions[2], &predictions[3..]),
@@ -233,7 +236,7 @@ fn leaves_a_long_list_of_processors_unknown() {
         &Prediction::unknown("survey-cpus", why),
         &Prediction::unknown("acpi-root-view", why),
     );
-    assert_eq!((&predictions[2], &predictions[5]), unknown);
+    assert_eq!((&predictions[2], &predictions[6]), unknown);
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -279,6 +282,46 @@ fn predicts_a_measurement_that_the_base_frequency_backs() {
     poke(&dir, 0x7fb7_7000, &changed("HPET", |h| h[40] = 1));
     let base = "hv takes CPUID's base frequency for the TSC's, 2600000000 Hz";
     assert_eq!(predicted(), Prediction::pass("survey-tsc", base));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// On a chipset that hv knows, the probe says which of the functions that hv hides Linux sees, and
+/// leaves the rest to hv's boot. One that hv doesn't know, as q35's own, gives hv's line, and the
+/// area predicts no check after it, unless the firmware lists an IVRS alone.
+#[test]
+fn tells_a_chipset_that_hv_doesnt_know() {
+    let dir = scratch("predict-acpi-chipset");
+    q35(&dir);
+    let root = dir.join("root");
+    let pmc = "/sys/bus/pci/devices/0000:00:1f.2/config";
+    file(&root, pmc, 0xa0a1_8086u32.to_le_bytes());
+    let known = "hv knows chipset a080, but only its boot reads the rest; to Linux, 00:1f.1 (P2SB) \
+                 is hidden, and 00:1f.2 (PMC) shows";
+    assert_eq!(
+        checks(&ctx(&dir)).unwrap()[4],
+        Prediction::unknown("locks-chipset", known)
+    );
+    file(&root, BRIDGE, 0x2918_8086u32.to_le_bytes());
+    let line = "hv refuses to start: hv doesn't know the chipset whose bridge is 8086:2918, so it \
+                can't keep the root from moving the PM1 ports";
+    let refused = [
+        Prediction::refuse("locks-chipset", line.to_owned()),
+        Prediction::unknown("acpi-sleep", STOPPED),
+        Prediction::unknown("acpi-root-view", STOPPED),
+    ];
+    assert_eq!(checks(&ctx(&dir)).unwrap()[4..], refused);
+    // An IVRS in place of the last table that q35's XSDT lists.
+    let ivrs = fs::read(fixtures("q35-amd-iommu").join("IVRS.dat")).unwrap();
+    poke(&dir, 0x7fb7_a800, &ivrs);
+    let xsdt = changed("XSDT", |x| {
+        let last = x.len() - 8;
+        x[last..].copy_from_slice(&0x7fb7_a800u64.to_le_bytes());
+    });
+    poke(&dir, 0x7fb7_d0e8, &xsdt);
+    assert_eq!(
+        checks(&ctx(&dir)).unwrap()[4],
+        Prediction::pass("locks-chipset", "hv checks no chipset with AMD-Vi")
+    );
     fs::remove_dir_all(dir).unwrap();
 }
 
