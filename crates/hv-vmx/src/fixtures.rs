@@ -5,8 +5,8 @@
 
 use hv_hwspec::vmx::host::VmcsHost;
 
-use crate::caps::{Controls, Raw};
-use crate::vmcs::Choice;
+use crate::caps::{Controls, Raw, discover};
+use crate::vmcs::{Checked, Choice, Unchecked, Vmcs, controls, real_mode_guest};
 
 /// A host state like hv's: long mode with SMEP, SMAP, and VMXE; GDT selectors with RPL 0; and
 /// higher-half bases.
@@ -83,3 +83,29 @@ pub const NESTED: Raw = Raw {
     cr4_fixed1: 0x00b7_2fff,
     debugctl_freezes: 0,
 };
+
+/// The shadow of a clear VMCS with the root's controls, whose guest is in real mode, and whose CR0
+/// and CR4 bits hv owns in part.
+pub fn shadow() -> Vmcs {
+    let caps = discover(&NESTED).unwrap();
+    let checked = Checked {
+        controls: controls(&caps, &root_choice()),
+        host: host(),
+        guest: real_mode_guest(&caps, 0x8000, 0),
+    };
+    let unchecked = Unchecked {
+        rsp: 0,
+        guest_sysenter_cs: 0,
+        host_sysenter_cs: 0,
+        exception_bitmap: 0,
+        pf_error_code_mask: 0,
+        pf_error_code_match: 0,
+        cr0_mask: 0x6000_0000,
+        cr0_read_shadow: 0,
+        cr4_mask: 0x2000,
+        cr4_read_shadow: 0,
+        tsc_offset: 0,
+        xss_exiting: 0,
+    };
+    Vmcs::new(0x0040_0000, checked, unchecked)
+}
