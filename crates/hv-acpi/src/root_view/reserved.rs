@@ -14,7 +14,7 @@ use super::RootView;
 use crate::Error;
 use crate::bytes::{read_u16, read_u64};
 use crate::dmar::{FIXED_LEN, RMRR, RemappingKind, SIGNATURE};
-use crate::ivrs::{self, BlockKind, IVMD_ALL, IVMD_RANGE, IVMD_SELECT};
+use crate::ivrs::{self, BlockKind};
 #[cfg(verus_only)]
 use crate::sdt::spec::table_at;
 use crate::{entries, sdt};
@@ -146,8 +146,7 @@ pub fn reserved(
             decreases t.len() - pos,
         {
             let len = read_u16(t, pos + 2) as usize;
-            let kind = t[pos];
-            if kind == IVMD_ALL || kind == IVMD_SELECT || kind == IVMD_RANGE {
+            if ivrs::is_ivmd(t[pos]) {
                 let (start, length) = (read_u64(t, pos + 16), read_u64(t, pos + 24));
                 if length != 0 {
                     if start > MAX_END || length > MAX_END - start {
