@@ -988,9 +988,10 @@ state has each CPU in the partition that the protocol has it in, which is the op
     `processor::spec::broke`): the code, the VP's IA32_SPEC_CTRL that it left, or the bits of CR0 and CR4 that hv
     owns; a refused #DB's reason is `own_debug`'s refusal or the failed checks (`End::Debug`); and hv's NMI and the
     gate's hold need the run to have been held (`End::Held`), which only the gate's `Ran::Gated` and hv's wiring's
-    `Reentry::reenter` record, the gate's hold with no route back into the guest (`reentered`). `Processor::gave_up`
-    adds the unsupported exit that `exits::decode` found and `route` reported. `route`'s own `PutBack` has no finer
-    reason: it is the safe side, where the exit pipeline doesn't take the exit.
+    `Reentry::reenter` record, the gate's hold only with no route back into the guest (`reentered`), so that a hold
+    at a reentry reports hv's NMI rather than discarding what the guest ran. `Processor::gave_up` adds the unsupported
+    exit that `exits::decode` found and `route` reported. `route`'s own `PutBack` has no finer reason: it is the
+    safe side, where the exit pipeline doesn't take the exit.
 
   Some of it holds by construction. hv-vmx's predicate says what a VMREAD of each field gave, not that it was this
   run's, and its `Invalid`, `Unfit`, and `Unkept` name states that the code records, so `gave` says that some such
@@ -1022,6 +1023,7 @@ state has each CPU in the partition that the protocol has it in, which is the op
   - Two of the exits that hv-svm makes itself are checked against less than the entry: the NMI window at an entry,
     which `made` reads of the guest that the run leaves, and a made #DB's DR6, which isn't tied to the conditions that
     the entry takes (`debug_taken`). Both are left over from #3027 (above).
+  - Stats' count of a child's interrupts that named no VP, which has no contract, and which the model leaves open: no
     theorem speaks of it, and its tests cover it.
 - **Trusted.** The DispatchVp glue's switch of XCR0, the XSAVE components, and the software-switched MSRs, with IBPB
   both ways (approved); the general registers and the mitigations across VM entries and exits, IA32_SPEC_CTRL's switch
@@ -1931,6 +1933,7 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
     no other VMCS current in between, which would be the one that the guest runs on, by the trust report, which doesn't
     restrict SVM's VMRUN (#3035); the VMCS's field encodings, by a second transcription; and a test guest through
     VMRUN, by svm-smoke.
+- **Trusted.** The root's run loop, which builds the root's VMCSs or VMCBs, and checks each entry. hv-vmx's `run` checks
   it again, but hv-svm's `Runner` only requires that it passed, so the root's entries under SVM rest on the loop. hv's
   bring-up of VMX and SVM on each CPU, which lets only the CPUs that pass the check of their capabilities run guests.
   The path to the hardware, each part with a row in [TRUSTED.md](TRUSTED.md): VMWRITE stores the field, VMLAUNCH and
