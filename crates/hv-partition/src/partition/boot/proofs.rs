@@ -83,7 +83,7 @@ pub proof fn lemma_state(b: Boot)
         lemma_first_threads(b);
         lemma_threads(p);
     }
-    lemma_confines(b.io, b.smi_cmd, b.s4bios_req, b.iommus, b.msrs);
+    lemma_confines(b.io, b.pm1s, b.smi_cmd, b.s4bios_req, b.iommus, b.msrs);
     lemma_fast_paths_platform(p);
     assert(hidden_pages(p) == hidden_pages(boot_platform(b.ones, b.ecam, b.io.hidden@)));
     assert(s.partitions.dom() =~= set![ROOT]);

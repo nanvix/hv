@@ -41,7 +41,7 @@ pub fn ram() -> DirectMem {
 pub struct Words(pub BTreeMap<u64, u64>);
 
 impl HostRam for Words {
-    fn load(&self, addr: u64, _: Ghost<Map<Gfn, Mapping>>, _: Ghost<u64>) -> u64 {
+    fn load_ram(&self, addr: u64, _: Ghost<Map<Gfn, Mapping>>, _: Ghost<u64>) -> u64 {
         assert!(addr.is_multiple_of(8) && addr < 1 << 52);
         self.0.get(&addr).copied().unwrap_or(0)
     }
