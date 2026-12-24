@@ -91,7 +91,8 @@ on every CPU, or if it doesn't know the host bridge, as on other Intel lines, se
 development-only `unsafe_unlocked_platform` says otherwise.
 
 hv then parses ACPI with DMAR first and marks every RMRR and ACPI region `Reserved` before it allocates anything. It
-refuses a DMAR without units, a unit outside PCI segment 0, the only one that v0 drives, and register bases that are 0,
+refuses a second DMAR, whose units it would leave undriven (#3046), a DMAR without units, a unit outside PCI segment 0,
+the only one that v0 drives, and register bases that are 0,
 not 4-KByte-aligned, or shared by two units. The frame table refuses an IOMMU's registers, VT-d's or AMD-Vi's, and the
 ECAM page of an IOMMU's function, where they lie over RAM, the root's or hv's own (its image, its boot pool, or the
 persistent log region), which MMIO decoding there would shadow. hv also refuses to start unless every unit drains and
@@ -187,6 +188,8 @@ units are emulated, as QEMU's are, and read its tables coherently, through the h
 
 hv parses ACPI with the IVRS first, as it does with the DMAR. It marks `Reserved` every range that an IVMD block lists,
 unity and exclusion ranges alike (§5.2.2.2), before it allocates anything. hv refuses to start in these cases:
+- a second IVRS, whose IOMMUs hv would leave undriven, though a system has only one (§5.2), or a second MCFG, in whose
+  ECAM ranges hv wouldn't hide the IOMMUs' functions (#3046);
 - an IVRS without IOMMUs;
 - an IOMMU outside PCI segment 0;
 - an IOMMU that hv would leave undriven, and its devices' DMA untranslated, because only IVHDs that hv doesn't read

@@ -380,23 +380,7 @@ pub fn find<'m, M: AcpiMemory>(mem: &'m M, rsdp: &Rsdp, signature: &[u8; 4]) -> 
         r matches Ok(t) ==> table_at(t@) == Some(t@),
         r matches Err(error) ==> error == Error::Missing ==> spec::unlisted(mem, *rsdp, signature@),
 {
-    let xsdt = rsdp.xsdt_address.unwrap_or(0);
-    let (root, wide) = if xsdt != 0 {
-        (xsdt, true)
-    } else if rsdp.rsdt_address != 0 {
-        (rsdp.rsdt_address as u64, false)
-    } else {
-        return Err(Error::Missing);
-    };
-    let t = table(mem, root)?;
-    let expected = if wide {
-        &crate::xsdt::SIGNATURE
-    } else {
-        &crate::rsdt::SIGNATURE
-    };
-    if !starts_with(t, 0, expected) {
-        return Err(Error::Signature);
-    }
+    let (t, wide) = primary(mem, rsdp)?;
     let width: usize = if wide {
         8
     } else {
@@ -405,8 +389,6 @@ pub fn find<'m, M: AcpiMemory>(mem: &'m M, rsdp: &Rsdp, signature: &[u8; 4]) -> 
     let mut pos = HEADER_LEN;
     while t.len() - pos >= width
         invariant
-            spec::primary(*rsdp) == Some((root, wide)),
-            spec::root_table(mem, root, wide) == Some(t@),
             HEADER_LEN <= pos <= t.len(),
             width == spec::width(wide),
             spec::found(mem, *rsdp, signature@) == spec::find_in(
@@ -434,6 +416,101 @@ pub fn find<'m, M: AcpiMemory>(mem: &'m M, rsdp: &Rsdp, signature: &[u8; 4]) -> 
         pos += width;
     }
     Err(Error::Missing)
+}
+
+/// The table with `signature` that the RSDP's root table lists, as `find` finds it, where the root
+/// table lists only one. Fails with `second` if it lists another one, and also if any table that it
+/// lists isn't valid; and with `Missing` only if each is valid, and none has `signature`.
+pub fn single<'m, M: AcpiMemory>(mem: &'m M, rsdp: &Rsdp, signature: &[u8; 4], second: Error) -> (r:
+    Result<&'m [u8], Error>)
+    requires
+        second != Error::Missing,
+    ensures
+        r matches Ok(t) ==> spec::single(mem, *rsdp, signature@) == Some(t@),
+        r matches Ok(t) ==> table_at(t@) == Some(t@),
+        r matches Err(error) ==> error == Error::Missing ==> spec::unlisted(mem, *rsdp, signature@),
+{
+    let (t, wide) = primary(mem, rsdp)?;
+    let width: usize = if wide {
+        8
+    } else {
+        4
+    };
+    let mut found: Option<&[u8]> = None;
+    let mut pos = HEADER_LEN;
+    while t.len() - pos >= width
+        invariant
+            second != Error::Missing,
+            found matches Some(f) ==> table_at(f@) == Some(f@),
+            HEADER_LEN <= pos <= t.len(),
+            width == spec::width(wide),
+            ({
+                let rest = spec::listed(t@, pos as int, wide);
+                let single = spec::single(mem, *rsdp, signature@);
+                match found {
+                    Some(f) => spec::none_in(mem, rest, signature@) ==> single == Some(f@),
+                    None => single == spec::single_in(mem, rest, signature@) && spec::unlisted(
+                        mem,
+                        *rsdp,
+                        signature@,
+                    ) == spec::none_in(mem, rest, signature@),
+                }
+            }),
+        decreases t.len() - pos,
+    {
+        let address = if wide {
+            read_u64(t, pos)
+        } else {
+            read_u32(t, pos) as u64
+        };
+        proof { proofs::lemma_find_step(mem, t@, pos as int, wide, signature@) }
+        let listed = table(mem, address)?;
+        if starts_with(listed, 0, signature) {
+            if found.is_some() {
+                return Err(second);
+            }
+            found = Some(listed);
+        }
+        pos += width;
+    }
+    match found {
+        Some(f) => Ok(f),
+        None => Err(Error::Missing),
+    }
+}
+
+/// The root table that the RSDP leads to, and whether it's the XSDT, with entries of 8 bytes: the
+/// XSDT if the RSDP gives one, as OSPM does, and the RSDT otherwise. Fails if it isn't valid, and
+/// with `Missing` if the RSDP gives neither.
+fn primary<'m, M: AcpiMemory>(mem: &'m M, rsdp: &Rsdp) -> (r: Result<(&'m [u8], bool), Error>)
+    ensures
+        match (r, spec::primary(*rsdp)) {
+            (Ok((t, wide)), Some((root, w))) => wide == w && spec::root_table(mem, root, wide)
+                == Some(t@) && HEADER_LEN <= t.len(),
+            (Err(error), Some((root, w))) => spec::root_table(mem, root, w) is None && error
+                != Error::Missing,
+            (Err(error), None) => error == Error::Missing,
+            (Ok(_), None) => false,
+        },
+{
+    let xsdt = rsdp.xsdt_address.unwrap_or(0);
+    let (root, wide) = if xsdt != 0 {
+        (xsdt, true)
+    } else if rsdp.rsdt_address != 0 {
+        (rsdp.rsdt_address as u64, false)
+    } else {
+        return Err(Error::Missing);
+    };
+    let t = table(mem, root)?;
+    let expected = if wide {
+        &crate::xsdt::SIGNATURE
+    } else {
+        &crate::rsdt::SIGNATURE
+    };
+    if !starts_with(t, 0, expected) {
+        return Err(Error::Signature);
+    }
+    Ok((t, wide))
 }
 
 /// Where the next copy goes after `at`: the next multiple of 8, if `len` bytes have room for a

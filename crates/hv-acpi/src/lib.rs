@@ -53,8 +53,21 @@ pub enum Error {
     Entry,
     /// An address that a table holds lies outside the firmware's ACPI memory.
     Address,
-    /// A table that hv needs isn't listed.
+    /// A table that hv looks for isn't listed.
     Missing,
+    /// The firmware lists no MADT, which lists the processors.
+    NoMadt,
+    /// The firmware lists no FADT, which names the sleep registers that hv polices.
+    NoFadt,
+    /// The firmware lists a second FADT, whose sleep registers hv wouldn't police.
+    SecondFadt,
+    /// The firmware lists a second DMAR, whose IOMMUs hv wouldn't drive.
+    SecondDmar,
+    /// The firmware lists a second IVRS, whose IOMMUs hv wouldn't drive.
+    SecondIvrs,
+    /// The firmware lists a second MCFG beside an IVRS: hv wouldn't hide the IOMMUs, which are PCI
+    /// functions on AMD's platforms, in its ECAM ranges.
+    SecondMcfg,
     /// A memory range that a table reports isn't aligned to pages.
     Alignment,
     /// A memory range that a table reports runs into the address space's last page, or past it.
