@@ -69,7 +69,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 | Theorem | Proved on main | In review | Open, with no pull request yet |
 |---|---|---|---|
 | [T1, T10](#t1-and-t10-children-and-their-memory) | One owner per frame; children's EPTs, and their NPTs under SVM (M8), as the hardware walks them; the partition calls; map, unmap, and protect, with large pages; failed maps | — | T4's gaps, first that each entry of a child's VP runs on its own child's tables (#3021); that hv reads a child's memory only where the child's own tables give it (#3029) |
-| [T2](#t2-hv-integrity) | hv's frames never change after boot, and only root RAM is deposited or shared; the root's EPT or NPT, and the root's DMA through VT-d's or AMD-Vi's identity domain, reach none of them; deposits, withdrawals, hides, and the drain; the boot frame table, from what boot reads of the platform; that hv takes every IOMMU and every reserved region that the DMAR or the IVRS lists, and the IOMMUs' bring-up, on both vendors | — | That an IVRS block of a type that hv doesn't know describes no IOMMU (#3047); that the root runs on its own tables, which is T4's gap (#3021); the boot inputs' raw reads are trusted |
+| [T2](#t2-hv-integrity) | hv's frames never change after boot, and only root RAM is deposited or shared; the root's EPT or NPT, and the root's DMA through VT-d's or AMD-Vi's identity domain, reach none of them; deposits, withdrawals, hides, and the drain; the boot frame table, from what boot reads of the platform; that hv takes every IOMMU and every reserved region that the DMAR or the IVRS lists, and the IOMMUs' bring-up, on both vendors | — | That an IVRS block of a type that hv doesn't know describes no IOMMU (#3047), and that the firmware lists no second DMAR or IVRS (#3046); that the root runs on its own tables, which is T4's gap (#3021); the boot inputs' raw reads are trusted |
 | [T3](#t3-root-confinement) | The root's EPT or NPT, with its memory types; the root policies for CPUID, MSRs, ports, control registers, and MTRRs, and that they confine the root in the model, on each backend; what the root's VP sees of each exit; the ICR's confinement; in hv's block, CR0.NW and CR0.NE kept hv's, with CR4.CET where the root's CPUID view hides CET, and EFER.SVME under SVM; the lock bits' check, which fails closed; the root's DMA, as in T2; hidden PCI functions, in the ports' decision and in their ECAM pages; the virtualized IOMMU's regions; where a guest's writes land, over provisionally approved hardware models and a trace of the CPUs' writes | — | That hv makes only the accesses that the policies pass (#3022); that the processor runs the root with the intercepts, the filters, and the tables of hv's block (#3021); that hv polices every sleep register that the firmware names (#3023); the intercept bitmaps against hv-hwspec's models (#3024); the test machine (#2053); runs on AMD hardware (#2073); the root's ENCLS on a processor that offers ENCLS exiting (#2111) |
 | [T4](#t4-unmap-and-tlb-safety) | The shootdown protocol: an unmap returns once every CPU shows the new generation, or another partition; coverage, the quarantine, and the pool side; the assembly, and T4 next to T7; what a CPU may cache while hv changes a table (O1), and that a flush follows its generation (O2), for EPT and NPT; guests' and devices' writes; the IOMMUs' caches, drains, and DMA in flight, for VT-d and AMD-Vi; the machine's invariant (`system_ok`), from the start of the run loop and through each hold of the table's lock, over traces that trusted rows vouch for; SVM's ASID pool; the flush of a stale VP's tag, in hv's record, and each VP's own VPID | — | That each entry comes after the CPU's check of the tables, and runs on its own partition's (#3021); that a flush in hv's record of the CPUs' tags is one that the processor made (#3035); the rest of the run loop's induction, for a CPU inside a child at a hold's end (#3054); review of boot's order; that the flush rule is the right one for a VP's VPID, which stays argued by decision (#2602) |
 | [T5](#t5-interrupt-isolation) | Which event hv injects, and when: one that the guest can take, in order, and the one that the model injects; AssertInterrupt and AssertVirtualInterrupt; the slot's event words and their snapshot; the vLAPIC and its timer, against hv-hwspec's models of the local APIC, which are trusted; what a stage B VP's run does to the VP's APIC and events at each hold, exit and return, as the model's steps, given T7's premises (#2231) | — | That a child's run gives a displaced event back and delivers the run page's, and that a stage A VP's run takes the one that it injects (#3030); that a run is the sequence of its steps (#3034); that an NMI that an SVM guest took blocks the next until its IRET, which hv-virt's `Processor::enter` doesn't say (#3037); T7's premises for stage B (#2784, #2820, #3036) |
@@ -171,9 +171,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   ([across the theorems](#across-the-theorems)). Both bring-ups take the frame table, leave out exactly its frames of
   hv's below the bound, and keep that bound for the root's domain, in verified code (`boot::hv_runs`, #2336).
 - **Not proved.**
-  - **That an IVRS block of a type that hv doesn't know describes no IOMMU (#3047).** `ivrs::take` skips such a block,
-    and the devices behind an IOMMU that only it describes would do DMA untranslated. hv knows every type that AMD's
-    specification (48882, revision 3.11) defines.
+  - **That an IVRS block of a type that hv doesn't know describes no IOMMU (#3047), and that the firmware lists no
+    second DMAR or IVRS (#3046).** `ivrs::take` skips such a block, though hv knows every type that AMD's specification
+    (48882, revision 3.11) defines, and hv reads the first table with a signature alone. The devices behind an IOMMU
+    that only such a block or a second table describes would do DMA untranslated.
   - On AMD's platforms, that each device's entry has the SysMgt that the IVRS gives it, which decides what the IOMMU
     does with the device's system management messages. Only the bound is proved, 0 to 3 (hv-iommu `amdvi::sysmgt::of`),
     and none of these values lets a device reach memory but through the domain. Unit tests and the `amdvi-ivrs` fuzz
@@ -188,7 +189,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   BootInfo, of which hv-mm leaves out what reaches past the frame table's end and holds no memory (`platform::needed`,
   #2972), the DMAR's bytes, which hv-acpi parses and hv-iommu takes (#1448), the IVRS's on AMD's platforms, which
   hv-acpi parses and hv-iommu takes too (`ivrs::take`), and CPUID 80000008H:EAX, capped at the width of the root's EPT
-  (#680) or NPT (#2953) by the glue, plus the glue's call. hv-hwspec's models of VT-d and AMD-Vi, and hv-iommu's
+  (#680) or NPT (#2953) by the glue, plus the glue's call. hv's glue also hands over what `take` returned: it brings up
+  every unit or IOMMU, and gives the frame table every RMRR or IVMD (docs/TRUSTED.md, "hv's VT-d bring-up", "hv's AMD-Vi
+  bring-up", and "hv's frame-table glue"). hv-hwspec's models of VT-d and AMD-Vi, and hv-iommu's
   wrappers of the units' registers, are trusted too. hv checks the chipset's lock bits at boot, which keep the root from
   changing how memory decodes, and refuses a host bridge that its table doesn't list (T3).
 
@@ -1968,8 +1971,9 @@ What M8 proves of SVM and AMD-Vi is in the theorems' own tables.
   into hv-mm (#1105, #1106, #1142, #1143), and hv's wiring calls it (#1235), so for the memory map and hv's ranges only
   the raw reads stay trusted, and the direct map's base stays trusted wiring. hv takes every unit and every RMRR of the
   DMAR, as `dmar::take` proves (#3023). On AMD's platforms, hv-iommu takes the IOMMUs, their register windows, and the
-  IVMD ranges from the IVRS in verified code (`ivrs::take`), which proves that it takes them all, and each IOMMU valid
-  and within reach (#3023), and hv-mm takes the IOMMUs' records in a
+  IVMD ranges from the IVRS in verified code (`ivrs::take`), which proves that it takes them all (#3023), but for what a
+  block of a type that hv doesn't know may describe (#3047), and that each IOMMU is valid and within reach, and hv-mm
+  takes the IOMMUs' records in a
   vendor-neutral form (#1605).
   From them, hv-mm's verified `FrameTable::boot` builds exactly the frame table that its inputs describe, one that the
   model's initial states allow, or refuses, and `FrameTable::from_platform` (#1142), through `boot_iommu` and `boot`, is

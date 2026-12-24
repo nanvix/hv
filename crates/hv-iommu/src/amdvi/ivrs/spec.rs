@@ -114,7 +114,8 @@ pub open spec fn usable(b: Block) -> bool {
     }
 }
 
-/// `ivrs` is all that hv uses of the valid IVRS at the start of `bytes`, whose bytes are `t`'s:
+/// `ivrs` is all that hv uses of the valid IVRS at the start of `bytes`, whose bytes are `t`'s, but
+/// for each DeviceID's SysMgt, of which only the bound is proved (`sysmgt::of`):
 /// - its IVinfo;
 /// - the IOMMU of every IVHD of the type that hv reads (`read`). Every other IVHD describes one of
 ///   these IOMMUs again, so that hv leaves out none;
