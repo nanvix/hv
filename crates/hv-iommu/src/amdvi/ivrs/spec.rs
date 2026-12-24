@@ -104,13 +104,13 @@ pub open spec fn gives(
     &&& ivmds == blocks.filter_map(|b: Block| ivmd(b))
 }
 
-/// hv can use block `b`: an IVHD's IOMMU lies on segment 0, and an IVMD's memory doesn't run past
-/// the end of the address space.
+/// hv can use block `b`: it knows the block's type, an IVHD's IOMMU lies on segment 0, and an IVMD's
+/// memory doesn't run past the end of the address space.
 pub open spec fn usable(b: Block) -> bool {
     match b {
         Block::Ivhd(h) => h.segment == 0,
         Block::Ivmd(m) => m.start_address + m.length <= 0x1_0000_0000_0000_0000,
-        Block::Other { .. } => true,
+        Block::Other { .. } => false,
     }
 }
 
@@ -121,8 +121,7 @@ pub open spec fn usable(b: Block) -> bool {
 ///   these IOMMUs again, so that hv leaves out none;
 /// - the memory of every IVMD. An IVMD of length 0 lists none.
 ///
-/// A block of a type that hv doesn't know adds nothing here: hv skips it, whatever it describes
-/// (#3047).
+/// It has no block of a type that hv doesn't know (`usable`), so hv skips none.
 pub open spec fn taken(bytes: Seq<u8>, ivrs: Ivrs) -> bool {
     exists|t: &[u8]|
         {

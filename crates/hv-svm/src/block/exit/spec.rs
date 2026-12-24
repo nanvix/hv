@@ -99,6 +99,22 @@ pub open spec fn routed(g: Guest, new: Block, r: Route) -> bool {
     }
 }
 
+/// Guest `g` owes an IRET for an NMI: NMIs are blocked, or the plan delivers an NMI, whose
+/// delivery blocks them until its handler's IRET.
+pub open spec fn nmi_owed(g: Guest) -> bool {
+    g.nmi_blocked || g.injection == Some(Injection::Nmi)
+}
+
+/// Route `r`, which leaves block `new`, keeps the IRET that an NMI owed (`nmi_owed`) where `owed`:
+/// the view still owes it, unless the route puts back the state from before the entry, or reports
+/// the NMI's delivery as interrupted, which unblocks NMIs (`routed`). Only an IRET's step ends the
+/// blocking (`step::spec::finished`).
+pub open spec fn holds_nmi(owed: bool, new: Block, r: Route) -> bool {
+    owed && !(r is PutBack) && !(r matches Route::Report(info) && info.interrupted == Some(
+        Injection::Nmi,
+    )) ==> nmi_owed(new.guest())
+}
+
 /// Guest `g` holds what the exit left in guest `g0` (`Block::note_exit` and `step::finish`, for an
 /// exit that the step doesn't catch): every register but RIP, which goes back where the exit cut a
 /// delivery short, RFLAGS.TF and DR6.BS, which the entry's step takes back.

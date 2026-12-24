@@ -56,6 +56,8 @@ use crate::block::events::{OwnDebug, Window};
 use crate::block::exit::Route;
 #[cfg(verus_only)]
 use crate::block::exit::proofs::{lemma_ran_allows, lemma_ran_trans};
+#[cfg(verus_only)]
+use crate::block::exit::spec::{holds_nmi, nmi_owed};
 use crate::block::run::Snapshot;
 #[cfg(verus_only)]
 use crate::block::run::proofs::lemma_same;
@@ -183,6 +185,7 @@ impl<H: Port + Reentry> Runner<H> {
             forall|c: Caps| #[trigger] final(block).filter_ok(c) == old(block).filter_ok(c),
             final(block).guest().reg(Reg::DebugCtl) == old(block).guest().reg(Reg::DebugCtl),
             final(block).guest().activity == old(block).guest().activity,
+            final(block).guest().nmi_blocked == old(block).guest().nmi_blocked,
     {
         let f = fetch::fetch(block, &self.wiring, self.paging.features());
         let a = step::arm(block, slice_subrange(&f.bytes, 0, f.len), false);
@@ -222,6 +225,7 @@ impl<H: Port + Reentry> Runner<H> {
             ),
             len_fits(b0.guest().injection) ==> len_fits(old(block).guest().injection),
             exit is Nmi || exit is TripleFault || exit is Unsupported,
+            nmi_owed(b0.guest()) ==> nmi_owed(old(block).guest()) || self.spec_iret(),
         ensures
             ran_on(r0, *self, b0, *final(block), info),
     {
@@ -329,6 +333,7 @@ impl<H: Port + Reentry> Runner<H> {
                 taken.guest(),
             ),
             len_fits(b0.guest().injection) ==> len_fits(taken.guest().injection),
+            nmi_owed(b0.guest()) ==> nmi_owed(taken.guest()) || self.spec_iret(),
         ensures
             ran_on(r0, *self, b0, *final(block), info),
     {
@@ -372,6 +377,11 @@ impl<H: Port + Reentry> Runner<H> {
                 &&& rc.0 matches Route::Report(info) ==> len_fits(info.interrupted)
                 &&& rc.0 is Again ==> len_fits(final(block).guest().injection)
             },
+            !(armed matches Some(a) && a.iret) ==> holds_nmi(
+                nmi_owed(taken.guest()),
+                *final(block),
+                rc.0,
+            ),
             final(block).placement() == old(block).placement(),
             old(block).canonical() ==> final(block).canonical(),
             forall|c: Caps| #[trigger] final(block).filter_ok(c) == old(block).filter_ok(c),
@@ -441,6 +451,7 @@ impl<H: Port + Reentry> Runner<H> {
             old(block).placement() == taken.placement(),
             taken.canonical() ==> old(block).canonical(),
             forall|c: Caps| #[trigger] old(block).filter_ok(c) == taken.filter_ok(c),
+            armed matches Some(a) && a.iret ==> self.spec_iret(),
         ensures
             n matches Next::Done(info) ==> ran_on(r0, *self, b0, *final(block), info),
             n matches Next::Again { armed: a, .. } ==> {
@@ -660,6 +671,8 @@ impl<H: Port + Reentry> Runner<H> {
                 &&& child_kept(start.child, start.debugctl, start.activity, final(block).guest())
             },
     {
+        let ghost iret = self.iret@ || (armed matches Some(a) && a.iret);
+        self.iret = Ghost(iret);
         let (outcome, s, taken) = self.enter_once(block, armed, kick, Tracked(check));
         proof {
             if !(outcome is Exited) {
@@ -704,6 +717,7 @@ impl<H: Port + Reentry> Runner<H> {
             ran_on(*old(self), *final(self), *old(block), *final(block), info),
     {
         let ghost (r0, b0) = (*self, *block);
+        self.iret = Ghost(false);
         let start = Start::of(block);
         let first = block.snapshot();
         let mut armed: Option<Armed> = None;
