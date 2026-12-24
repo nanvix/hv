@@ -281,7 +281,7 @@ check.
 | `hv_intrinsics::vmx::vmxoff` | `crates/hv-intrinsics/src/vmx.rs` | Executes `vmxoff` and reports CF and ZF | The same scenario leaves VMX operation |
 | `hv_intrinsics::vmx::vmclear` | `crates/hv-intrinsics/src/vmx.rs` | Executes `vmclear` and reports CF and ZF | The same scenario clears each VMCS before its first VMPTRLD |
 | `hv_intrinsics::vmx::vmptrld` | `crates/hv-intrinsics/src/vmx.rs` | Executes `vmptrld` and reports CF and ZF | The same scenario loads each CPU's VMCS |
-| `hv_intrinsics::vmx::vmread` | `crates/hv-intrinsics/src/vmx.rs` | Executes `vmread` and reports CF and ZF | The same scenario reads the exit reason and the guest state |
+| `hv_intrinsics::vmx::vmread` | `crates/hv-intrinsics/src/vmx.rs` | Executes `vmread` and reports CF and ZF, and that the read gave its value (`gave`, closed and `true`, so it assumes nothing about the value) | The same scenario reads the exit reason and the guest state |
 | `hv_intrinsics::vmx::vmwrite` | `crates/hv-intrinsics/src/vmx.rs` | Executes `vmwrite` and reports CF and ZF | VM entry checks every field the scenario writes |
 | `hv_intrinsics::vmx::exit_rip` | `crates/hv-intrinsics/src/vmx.rs` | Returns the address of the trampoline's exit path, which hv writes to the host RIP field | Every VM exit in the scenario returns through it |
 | `hv_intrinsics::vmx::vmlaunch` | `crates/hv-intrinsics/src/vmx.rs` | Runs the entry trampoline with VMLAUNCH, the CPU's gate, if it has one, and the mitigations of its `Switch` | The scenario's trivial guest runs and exits on every CPU |
