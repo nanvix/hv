@@ -652,9 +652,10 @@ state has each CPU in the partition that the protocol has it in, which is the op
     ==> stale`, since hv-spec's `init_applied` doesn't mark the VP stale). Each of the rule's conditions forces the
     flush in `flush_stale`'s contract, so dropping one there fails verification. The shared tag's condition, another
     VP's run since, is the guests' correctness rather than T4's isolation: a partition's VPs share its EPT, so a VP that
-    skipped that flush would see another VP's guest-linear translations. The run's own flush of the VP's tag is in
-    `child::settle_exit`'s contract, which drops the tag from `linear`. A CR0 write that switches paging asks for it by
-    contract (`child::spec::write_cr0`), and a flush call that names the caller by tested code. A VP keeps its tag for
+    skipped that flush would see another VP's guest-linear translations. The run's own flush of the VP's tag drops the
+    tag from `linear`. For a CR0 write that switches paging, `child::handle_exit`'s contract says so
+    (`child::spec::paging_flushed`). For a flush call that names the caller, `child::settle_exit`'s does, but that the
+    call asks for it is tested code. A VP keeps its tag for
     its life, which is proven: each VP slot has its VP's tag for good, CreateVp gives a new VP its slot's tag, and the
     slots' run-owner protocol parks and hands out a VP's record only under it (`directory::Records::parked`), which
     DispatchVp's run keeps through each iteration of its loop (`Record::keeps_areas`) and asserts of each entry: the
@@ -850,8 +851,8 @@ state has each CPU in the partition that the protocol has it in, which is the op
 | hv chooses the mitigations that each CPU's enumeration calls for, and the CPUs that its checks let run children are the model's, given that boot's record takes them from the same enumerations (`Enumerations::of`) | hv-vp `mitigation`: `Enumerated::choose`, `SpecCtrl::shared`, `fits`, `covers`, `Enumerated::runs_children`; `dispatch::cpus::proofs::lemma_child_cpus`, `lemma_unavailable` |
 | On AMD's CPUs, by hv-hwspec's models of speculation, with the mitigations that hv chooses, and where hv names no gap (`Enumerated::gaps`, `srso_window`): a guest's training steers no indirect branch of hv's after the trampoline; a child's training mistargets none of hv's steps after the exit's IBPB; no return of hv's after the trampoline goes where the child, or its training, pushed; a child can't infer through TSA what the host left; and hv's steps after the trampoline don't run ahead of its LFENCE. Given that the CPU is as hv enumerated it, and keeps the settings that hv wrote and read back (`mitigation::spec::runs`), that hv's IA32_SPEC_CTRL sets IBRS only where the CPU can hold it, as `SpecCtrl::shared` ensures of the CPUs that have the MSR (#3053), and that the trampoline runs the steps that its row in TRUSTED.md gives | hv-vp `mitigation::proofs`: `lemma_branch_target`, `lemma_btc`, `lemma_return`, `lemma_srso`, `lemma_tsa`, `lemma_lfence`, `lemma_gaps` |
 | On the same terms, after DispatchVp's IBPB at a partition change, the first guest's training steers no indirect branch of the next guest's and mistargets none of its steps, and no return of the next guest's goes where a child, or its training, pushed | hv-vp `mitigation::proofs`: `lemma_change_steer`, `lemma_change_btc`, `lemma_change_return`, `lemma_change_srso` |
-| A child's record holds its VP's registers in the model, given the record's invariant and a settled block (`record::spec::settled`), which every parked record has: they give hv's ownership of its bits of CR0 and CR4 (`hv_owned`). Records with the same view plan the same, as a record's invariant has its event to redo well formed (`redo_wf`): a software event's length is below 16, which a run keeps, as each backend hands back an event of such a length if the one that went in had one | hv-vp `switch::view::lemma_loaded`, `lemma_hv_owned`; `switch::alike::lemma_same_view`, `lemma_same_plan`; stage B: `switch::stage_b::lemma_same_plan_b`; hv-vp `Record::wf`, which a child's run (`child::finish_exit` and the other exit handlers) and `vps::regs::write` keep; hv-virt `Processor::enter`'s `len_fits` postcondition, proved by hv-vmx's `exits::decode` and hv-svm's `processor::enter` |
-| hv owns a child's CR0.PG, and a MOV to CR0 that switches paging leaves the registers that hv-hwspec's model gives. hv then drops what the CPU holds of the VP's guest-linear translations, as the MOV does | hv-vp `child_exits`, `exits::mov_to_cr0`, `switch::cr_exit::lemma_cr0_written`; `child::spec::write_cr0`, `child::settle_exit` |
+| A child's record holds its VP's registers in the model, given `record::spec::determined`, which every parked record has, and a running one at each of its entries and exits: hv owns its bits of CR0 and CR4, and they are as hv sets them. Records with the same view plan the same, as a record's invariant has its event to redo well formed (`redo_wf`): a software event's length is below 16, which a run keeps, as each backend hands back an event of such a length if the one that went in had one | hv-vp `switch::view::lemma_loaded`; `switch::alike::lemma_same_view`, `lemma_same_plan`; stage B: `switch::stage_b::lemma_same_plan_b`; hv-vp `Record::wf`, which a child's run (`child::finish_exit` and the other exit handlers) and `vps::regs::write` keep; hv-virt `Processor::enter`'s `len_fits` postcondition, proved by hv-vmx's `exits::decode` and hv-svm's `processor::enter` |
+| hv owns a child's CR0.PG, and a MOV to CR0 that switches paging leaves the registers that hv-hwspec's model gives. hv then drops what the CPU holds of the VP's guest-linear translations, at least where the MOV would | hv-vp `child_exits`, `exits::mov_to_cr0`, `switch::cr_exit::lemma_cr0_written`; `child::handle_exit` (`child::spec::paging_flushed`) |
 | A child's IA32_DEBUGCTL stays 0 | hv-vp `record::spec::determined`, which the run's loop keeps; `exits::write_debugctl`, `switch::msr_exit::lemma_debugctl`; hv-virt `Processor::enter` |
 | A child's CPUID, its control-register accesses, and its accesses to reference time's MSRs are answered as the model answers them, given what the glue reads of the TSC | hv-vp `exits::cpuid::lemma_cpuid_result`, `switch::cpuid::lemma_cpuid_return`; `switch::cr_exit::lemma_cr8_read`, `lemma_cr8_written`, `lemma_cr0_written`, `lemma_cr_refused`; `child::read_only_value`, `switch::answered::lemma_own_regs`; hv-partition `Partitions::write_page_msr` |
 | A finalized AssertVirtualInterrupt's return follows from the VPs as its scan's visits find them | hv-spec `lemma_t6_scan_returned`, `interrupt::scan::reads::lemma_execution_scan`; hv-hypercall `lemma_t7` |
@@ -908,8 +909,9 @@ state has each CPU in the partition that the protocol has it in, which is the op
   ([across the theorems](#across-the-theorems)). The map from a parked VP's record to hv-spec's model of the VP
   (`Record::view`, #912), a definition that the VP port's reads of the record agree with (`record::spec::lemma_view`),
   world-switch. A child's record holds its VP's value in the model for every register that the child reaches, but for
-  IA32_SPEC_CTRL and IA32_DEBUGCTL, which the ABI doesn't name and which take the VP's own values, given hv's ownership
-  of CR0's and CR4's bits (`switch::view::lemma_loaded`, #1013), spec-model. So two such records with the same view hold
+  IA32_SPEC_CTRL and IA32_DEBUGCTL, which the ABI doesn't name and which take the VP's own values, given that hv keeps
+  its bits of CR0 and CR4 as in every parked record (`record::spec::determined`; `switch::view::lemma_loaded`, #1013),
+  spec-model. So two such records with the same view hold
   the same values, and hv plans their next entries from the same delivery to redo, blocking, and task priority, so the
   event that hv injects follows from injection planning's guarantees (#222) from inputs that are the child's view
   (#1014). A child's IA32_SPEC_CTRL value never reaches a CPU that lacks one of its bits: DispatchVp runs children only
@@ -918,7 +920,7 @@ state has each CPU in the partition that the protocol has it in, which is the op
   speculation facts are too (#1587, #1622, vp-regs), which each CPU records as it applies its mitigations
   (`mitigation::runs_children`, #1325), and the glue, which is trusted, checks before every run (#774), world-switch, as
   the owner confirmed on 2026-12-04. hv owns a child's PG too, which
-  #1025 adds to hv's CR0 bits, restating #1013's `hv_owned` for it, and emulates every paging switch, as the owner
+  #1025 adds to hv's CR0 bits, and emulates every paging switch, as the owner
   confirmed on 2026-12-03 (#1025); a child's IA32_DEBUGCTL stays 0, its LBR and BTF writes ignored, since hv switches no
   LBR stack and a child's view has no DEBUGCTL (#1249, under the owner-confirmed rule of 2026-12-04, 12:55Z); and the
   exits that hv handles itself in verified code: a child's CPUID, answered as the model's `exit::cpuid_result` from the
@@ -1914,8 +1916,8 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
   delivery that VM entry can't make, hold exactly where its view leaves hv-vp's enterable states (#1233, #1529), and a
   child's run keeps such a record checkable (#1510), world-switch. The model's enterable states are hv-vp's: the
   partition table's refinement pins them to the VP port's set, which hv-vp defines from the backend's processor, the
-  children's entry capabilities, and the switched MSRs' rules (#1770, #1810, world-switch), over #1017's split, #1014's
-  `block_reg`, the shadow's canonical form, and the registers' VMCS mapping (#1017, #400 to #402), with the model's set
+  children's entry capabilities, and the switched MSRs' rules (#1770, #1810, world-switch), over #1017's split,
+  `state_of`, the shadow's canonical form, and the registers' VMCS mapping (#1017, #400 to #402), with the model's set
   possibly infinite (#1228). That the capabilities are the children's shared ones, equal on every CPU, which boot checks
   (vmx-enable), stays a premise of the hypercall glue.
 - **Not proved.**
