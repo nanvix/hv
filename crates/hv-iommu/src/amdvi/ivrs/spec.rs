@@ -7,6 +7,14 @@ use super::*;
 
 verus! {
 
+/// IVHD `h` describes IOMMU `iommu`: it gives the same DeviceID and capability offset, since one
+/// function may hold several IOMMUs (§3.1), and the same register base.
+pub open spec fn describes(h: Ivhd, iommu: Iommu) -> bool {
+    &&& h.device_id == iommu.device_id
+    &&& h.capability_offset == iommu.capability_offset
+    &&& h.base_address == iommu.base
+}
+
 /// IOMMU `iommu`'s register base is nonzero and 512-KByte aligned (`regs::WINDOW_ALIGN`).
 pub open spec fn aligned(iommu: Iommu) -> bool {
     iommu.base != 0 && iommu.base & 0x7_ffff == 0
