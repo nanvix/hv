@@ -64,13 +64,6 @@ struct Platform {
 /// host bridge is one whose locks hv knows, with every lock closed, and SMRR covers its TSEG, 8 MiB
 /// at 0x7b800000. Its processor has the fixes against speculation that it needs, as far as it says.
 fn platform() -> Platform {
-    let descriptor = |(kind, start, pages): (u32, u64, u64)| {
-        let mut bytes = vec![0; 48];
-        bytes[0..4].copy_from_slice(&kind.to_le_bytes());
-        bytes[8..16].copy_from_slice(&start.to_le_bytes());
-        bytes[24..32].copy_from_slice(&pages.to_le_bytes());
-        bytes
-    };
     let map: Vec<u8> = [
         (7, 0, 0x9f),
         (0, 0x9_f000, 0x61),
@@ -260,6 +253,15 @@ fn rmrr(base: u64, last: u64) -> Vec<u8> {
     [&[1, 0, 24, 0, 0, 0, 0, 0][..], &fields].concat()
 }
 
+/// The descriptor of `pages` pages of UEFI memory type `kind` at `start`.
+fn descriptor((kind, start, pages): (u32, u64, u64)) -> Vec<u8> {
+    let mut bytes = vec![0; 48];
+    bytes[0..4].copy_from_slice(&kind.to_le_bytes());
+    bytes[8..16].copy_from_slice(&start.to_le_bytes());
+    bytes[24..32].copy_from_slice(&pages.to_le_bytes());
+    bytes
+}
+
 /// Replays the record that hvloader writes of `platform`.
 fn replayed(platform: &Platform) -> Replay {
     let mut buffer = vec![0; 0x8000];
@@ -400,6 +402,24 @@ fn caps_the_frame_table_at_the_root_epts_width() {
     let table = replay.checks.iter().find(|check| check.id == "frame-table");
     assert_eq!(table.map(|check| check.verdict), Some(Verdict::Unknown));
     assert_eq!(replay.census, None);
+}
+
+#[test]
+fn leaves_out_what_holds_no_memory_past_the_frame_table() {
+    // The root's EPT ends at 48 address bits, and so does the frame table, on a processor with 52.
+    let listed = |kind| {
+        let mut platform = platform();
+        nested(&mut platform);
+        platform.map.extend(descriptor((kind, 1 << 48, 0x100)));
+        platform.boot.memory_map.size = platform.map.len() as u64;
+        let replay = replayed(&platform);
+        let table = replay.checks.iter().find(|check| check.id == "frame-table");
+        (table.map(|check| check.verdict), replay.census)
+    };
+    // MMIO, as some firmware lists a PCI host bridge's.
+    assert_eq!(listed(11), (Some(Verdict::Pass), census(1 << 36)));
+    // Persistent memory. RAM there wouldn't get this far: the entry identity map can't reach it.
+    assert_eq!(listed(14), (Some(Verdict::Refuse), None));
 }
 
 #[test]

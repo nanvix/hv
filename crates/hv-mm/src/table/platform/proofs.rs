@@ -8,12 +8,13 @@ use hv_spec::state::FrameState;
 use vstd::prelude::*;
 
 use super::spec::{
-    address_bits, frame_limit, hv_frames, is_ones, nonempty, ram, range, root_ram, table_region,
-    table_regions,
+    address_bits, apart, frame_limit, hv_frames, is_ones, nonempty, ram, range, root_ram, spare,
+    table_region, table_regions,
 };
 use super::*;
 use crate::table::build::proofs::{
-    lemma_described_dom, lemma_described_root, lemma_with_ranges, lemma_with_ranges_dom,
+    lemma_described_dom, lemma_described_rest, lemma_described_root, lemma_described_take,
+    lemma_with_ranges, lemma_with_ranges_dom,
 };
 use crate::table::build::spec::{booted, covered, hv_ranges, initial, with_ranges};
 use crate::table::iommu::spec::{reserved, unit_ranges};
@@ -32,6 +33,34 @@ pub(super) proof fn lemma_frame_limit(address_sizes: u32)
         requires
             20 <= n <= 40,
     ;
+}
+
+/// Without its regions from `n` on, which are all spare, a sorted memory map describes the same
+/// table.
+pub(super) proof fn lemma_needed(regions: Seq<hv_boot::regions::Region>, n: int, limit: u64)
+    requires
+        0 <= n <= regions.len(),
+        forall|i: int| n <= i < regions.len() ==> spare(#[trigger] regions[i], limit),
+    ensures
+        apart(regions) ==> initial(table_regions(regions.take(n)), limit as nat) == initial(
+            table_regions(regions),
+            limit as nat,
+        ),
+{
+    if apart(regions) {
+        let all = table_regions(regions);
+        assert(table_regions(regions.take(n)) =~= all.take(n));
+        assert forall|i: int, j: int|
+            #![trigger all[i], all[j]]
+            0 <= i < j < all.len() implies all[i].end() <= all[j].start by {
+            assert(all[i] == table_region(regions[i]) && all[j] == table_region(regions[j]));
+        }
+        assert forall|i: int| n <= i < all.len() implies (#[trigger] all[i]).kind is Reserved by {
+            assert(all[i] == table_region(regions[i]) && spare(regions[i], limit));
+        }
+        lemma_described_take(all, n, n, limit as nat);
+        lemma_described_rest(all, n, all.len() as int, limit as nat);
+    }
 }
 
 /// A frame of one of `frames` lies in one of their nonempty ranges, as the table's.
