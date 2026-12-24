@@ -37,8 +37,8 @@ use hv_guest::regs::Features;
 use hv_hypercall::page::Page as HypercallPage;
 use hv_intrinsics::msr;
 use hv_paging::mem::DirectRam;
-use hv_partition::ports::Stores;
 use hv_partition::ports::vps::CpuidEntry;
+use hv_partition::ports::{NestedRoot, Stores};
 use hv_smp::x2apic::Icr;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Caps, Intercepts};
@@ -404,7 +404,14 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
     fn assert(&mut self, _: Injection) {}
 
     /// No other CPU changes the child's tables, so what the CPU caches of them stays current.
-    fn refresh(&mut self, _: u64, _: Ghost<K::Block>, _: Ghost<nat>) -> Option<Tracked<Refreshed>> {
+    fn refresh(
+        &mut self,
+        _: u64,
+        _: Ghost<K::Block>,
+        _: Ghost<nat>,
+        _: Ghost<nat>,
+        _: Tracked<&NestedRoot>,
+    ) -> Option<Tracked<Refreshed>> {
         Some(Tracked::assume_new())
     }
 
@@ -605,6 +612,7 @@ fn park<B: ControlBlock>(
     // The smoke's VPs have no run page, and share the empty CPUID table, which nothing writes.
     let record_of = Record::new(
         block,
+        Tracked::assume_new(),
         [0; 2],
         physical(area as u64),
         Tracked::assume_new(),

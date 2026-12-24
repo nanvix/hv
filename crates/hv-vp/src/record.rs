@@ -8,6 +8,7 @@
 use vstd::prelude::*;
 use vstd::raw_ptr::PointsTo;
 
+use hv_partition::ports::NestedRoot;
 use hv_partition::ports::vps::CpuidEntry;
 #[cfg(verus_only)]
 use hv_virt::block::ControlBlock;
@@ -38,6 +39,9 @@ pub struct Record<B> {
     /// The VP's control block (VMX: its VMCS shadow, with the registers that the VMCS lacks; SVM:
     /// its VMCB, with the view's registers and bits that the VMCB lacks).
     pub block: B,
+    /// The token of the root of its partition's nested tables, which the control block names, from
+    /// CreateVp on: each entry shows it (`child::Host::refresh`).
+    pub root: Tracked<NestedRoot>,
     /// The delivery that the VP's next entry makes first: one that an exit interrupted, or an
     /// exception that hv reflects or raises (the ABI's pending-interruption register).
     pub redo: Option<Injection>,
@@ -103,14 +107,17 @@ pub struct Record<B> {
 }
 
 impl<B> Record<B> {
-    /// The record of a VP whose control block is `block`, with run page `run_page`, and the XSAVE
+    /// The record of a VP whose control block is `block`, with `root`, the token of the root of its
+    /// partition's nested tables, with run page `run_page`, and the XSAVE
     /// area and the CPUID table at physical addresses `xsave` and `cpuid`, which `xsave_perm` and
     /// `cpuid_perm` reach, in a stage B partition if `apic`. The VP has no delivery to redo and no
     /// pending event, a task priority of 0, no CPU that ran it, the reset values of XCR0, the
     /// switched MSRs, and the MTRRs, an empty CPUID table, with its limits, and no APIC side in the
     /// record.
+    #[allow(clippy::too_many_arguments, reason = "each area's address and permission")]
     pub fn new(
         block: B,
+        root: Tracked<NestedRoot>,
         run_page: [u64; 2],
         xsave: u64,
         xsave_perm: Tracked<PointsTo<XsaveArea>>,
@@ -120,6 +127,7 @@ impl<B> Record<B> {
     ) -> (r: Self)
         ensures
             r.block == block,
+            r.root == root,
             r.redo is None,
             !r.redo_pic,
             r.event0 == 0,
@@ -144,6 +152,7 @@ impl<B> Record<B> {
         }
         Record {
             block,
+            root,
             redo: None,
             redo_pic: false,
             event0: 0,
