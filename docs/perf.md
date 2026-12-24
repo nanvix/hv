@@ -296,8 +296,8 @@ medians of the later passes, with the lowest and the highest:
 
 - **What it shows.** hv completes a stage B child's accesses to its APIC, all of which go to OpenVMM in stage A.
   - Without the HV#1 interface, an IPI takes 0.37 times as long, and a tick costs the root about one hypercall less,
-    since hv completes the EOI. The write of the next deadline still returns to hvdrv, which arms a timer for it, and an
-    IPI to a CPU that runs still ends that CPU's run ([vLAPIC](architecture/vlapic.md)).
+    since hv completes the EOI. The write of the next deadline still returned to hvdrv, which arms a timer for it (until
+    #3063, below), and an IPI to a CPU that runs still ends that CPU's run ([vLAPIC](architecture/vlapic.md)).
   - With the interface, an IPI takes 0.48 times as long, but a tick costs the root as many hypercalls as before. hv
     completes the EOI there too, but OpenVMM keeps the synthetic timers, and raises their interrupts with a hypercall.
   - Disk and network are as fast in both stages, within the passes' spread.
@@ -497,15 +497,17 @@ deadline. hvdrv now expects the next deadline of a VP that ticks at a steady pac
 one passes, so that return is gone (#3063, [hvdrv](hvdrv.md#the-devhv-interface)).
 
 - **What's checked.** hvdrv's host tests check when it expects a deadline, and which one (`beat.rs`). Its test against
-  its fake hv checks at 20 ticks of a running VP that hvdrv has armed its timer for the next one.
-- **How it was measured.** On the KVM lane (runs 51644721184 and 51658319846), nested, with hv under KVM on four
-  runners. A test build of hvdrv expected deadlines in every other turn of 8 s, so both ways ran within the same boot,
-  over three boots in each mode on each runner. The child had 1 VP in stage B without `--hv`, and ticked at 100 Hz
-  (`nohz=off`), on hv's TSC-deadline timer or on its periodic one. While busy, it read the TSC in a loop, and the time
-  that it lost, over its ticks, is a tick's cost. While idle, that's the CPU time of its service, over its ticks. The
-  gain compares the turns within each boot, and its 95% range is from a bootstrap over them. hvdrv armed its timer 2 µs
-  before a deadline in these runs, and 1 µs since: at least 99.97% of the deadlines that kept the pace were within
-  that. The harness isn't in the tree.
+  its fake hv checks that hvdrv says, at 20 ticks of a running VP, that its timer is armed for the next one. The VP then
+  stops its own timer and halts, and hvdrv's must wake its thread, once.
+- **How it was measured.** On the KVM lane (runs 51644721184, 51658319846, and 51671870040), nested, with hv under KVM
+  on six runners of five models. A test build of hvdrv expected deadlines in half of the turns, of 8 s each and in an
+  order that evens out drifts, so both ways ran within the same boot, over three boots in each mode on each runner. The
+  child had 1 VP in stage B without `--hv`, and ticked at 100 Hz (`nohz=off`), on hv's TSC-deadline timer or on its
+  periodic one. While busy, it read the TSC in a loop, and the time that it lost, over its ticks, is a tick's cost.
+  While idle, that's the CPU time of its service, over its ticks. The gain compares the turns within each boot, and its
+  95% range is from a bootstrap over them, so it doesn't say how boots differ. hvdrv armed its timer 2 µs before a
+  deadline in the first two runs, and 1 µs before it in the last one, as it does now: at least 99.97% of the deadlines
+  that kept the pace were within that. The harness isn't in the tree.
 
 | A tick's cost, before and after | TSC-deadline, busy | TSC-deadline, idle | Periodic, busy | Periodic, idle |
 | --- | --- | --- | --- | --- |
@@ -513,13 +515,24 @@ one passes, so that return is gone (#3063, [hvdrv](hvdrv.md#the-devhv-interface)
 | Xeon Platinum 8573C | 7.5 → 6.8 ms, 9% (6 to 12) | 5.8 → 4.5 ms, 22% (19 to 25) | 6.3 → 5.4 ms, 13% (9 to 17) | 5.1 → 3.8 ms, 26% (23 to 28) |
 | EPYC 7763 | 2.09 → 1.79 ms, 15% (14 to 16) | 1.59 → 1.26 ms, 21% (16 to 26) | 1.88 → 1.60 ms, 15% (13 to 17) | 1.27 → 0.95 ms, 26% (22 to 29) |
 | EPYC 9V74 | 1.60 → 1.38 ms, 14% (13 to 15) | 0.98 → 0.75 ms, 24% (23 to 25) | 1.50 → 1.26 ms, 16% (14 to 18) | 0.93 → 0.68 ms, 27% (26 to 28) |
+| EPYC 9V74, 1 µs | 1.60 → 1.38 ms, 14% (13 to 15) | 1.06 → 0.83 ms, 22% (21 to 23) | 1.47 → 1.23 ms, 17% (14 to 19) | 0.92 → 0.68 ms, 28% (25 to 30) |
+| Xeon Platinum 8370C, 1 µs | 6.0 → 5.2 ms, 14% (10 to 19) | 5.1 → 4.0 ms, 22% (16 to 27) | 5.4 → 4.4 ms, 18% (16 to 21) | 4.1 → 3.2 ms, 21% (17 to 26) |
 
 - **What that says.** The root's VMCALLs that no exit of the child's explains went from about 1 for each tick to 0 in
   periodic mode, and to at most 0.22 in TSC-deadline mode. A busy child kept more of its CPU for itself in TSC-deadline
-  mode: 14% in place of 3% on the 6975P-C, 32% in place of 25% on the 8573C, and 2 to 3 points more on the EPYCs. No
-  child got fewer ticks.
+  mode: 14% in place of 3% on the 6975P-C, 32% in place of 25% on the 8573C, 48% in place of 40% on the 8370C, and 2 to
+  3 points more on the EPYCs. On average, no child got fewer ticks.
+- **Where it costs more.** The root's own tick comes at 100 Hz too, and moves slowly against the child's. Where it fell
+  into the return that's gone now, that return took it in. Now the child exits for it, which costs more. So on the first
+  two Xeons, there are stretches of up to three minutes in which a tick costs more with a deadline expected than
+  without: in 19 of the 6975P-C's 95 turns, by up to 2.8 ms against the turns next to them, each with fewer ticks for
+  the child, and in 3 of the 8573C's 91, by 0.8 ms. In each of them, the child exits for more of the root's interrupts
+  than next to them, by 0.3 to 1.2 for each tick. One of three TSC-deadline boots on the 6975P-C lost 11% while idle.
+  None of the EPYCs' turns in these runs cost more. On the 8370C, the two ticks moved against each other some 20 times
+  as fast: 4 of 96 turns cost more, by up to 0.8 ms, and no boot got fewer ticks.
 - **What it can't say.** What it saves on bare metal, where a tick costs microseconds (deferred to v2, #2053). By a
-  simulation, it's about 8% of a busy child's tick there, some 1 µs.
+  simulation that takes 0.5 µs for each entry and each exit of the child, 0.7 µs for each of the root's, and 2 µs for
+  the interrupt of the root's timer, it's about 8% of a busy child's tick there, some 1 µs.
 
 **A child's halts (by design, unmeasured).** hv forces HLT exiting for children on every platform, so that a child's
 VP never halts in its control block. In stage A, each HLT ends the dispatch: hv completes it, and the VMM gets

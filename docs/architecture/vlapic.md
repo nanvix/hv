@@ -459,7 +459,7 @@ decides before the switch and rewrites the register page from the VP's record.
   entry, which a timer armed in the past would only interrupt at once, at the cost of an entry and an exit. For a VP
   that ticks at a steady pace, `hvdrv` arms the hrtimer for the next deadline by then, before hv knows it, so that hv
   needn't return for it ([hvdrv](../hvdrv.md#the-devhv-interface)).
-- **An earlier deadline.** `hvdrv` tells hv, in the run page, which deadline it armed, or 0 for none. When the VP's
+- **An earlier deadline.** `hvdrv` tells hv, in the run page, where its timer is armed, or 0 for nowhere. When the VP's
   deadline is earlier than that, or is set while that value is 0, hv returns to the root, **interrupted**, so that
   `hvdrv` re-arms: before it enters the VP, which catches a deadline that a VMM's call set while the VP was idle,
   such as a restore's, and as soon as a running VP moves its deadline. hv checks before each entry, against the
