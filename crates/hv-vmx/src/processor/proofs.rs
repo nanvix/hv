@@ -28,20 +28,22 @@ use hv_virt::block::ControlBlock;
 use hv_virt::block::spec::controls_wf;
 use hv_virt::caps::Caps as Shared;
 use hv_virt::event::Injection;
-use hv_virt::exit::Exit;
+use hv_virt::exit::spec::fits;
+use hv_virt::exit::{Exit, ExitInfo};
 use hv_virt::guest::proofs::lemma_regs;
 use hv_virt::guest::spec::{GuestState, cr0_switch};
 use hv_virt::guest::{Activity, Reg, Segment};
 use vstd::prelude::*;
 
 use super::spec::{
-    accepts, access_rights, apic_unvirtualized, child_kept, controls, controls_pass, cpu_ok, guest,
-    plain, soft_concluded, soft_switched, unblocked,
+    accepts, access_rights, apic_unvirtualized, child_kept, controls, controls_pass, cpu_ok, gave,
+    guest, plain, soft_concluded, soft_switched, unblocked,
 };
 use crate::block::Block;
 use crate::block::spec::{canonical_controls, canonical_guest, canonical_rights};
 use crate::caps::spec::{narrowed, requirements_met};
 use crate::cpu::Cpu;
+use crate::processor::Gave;
 use crate::run;
 use crate::run::soft_spec::{own, switched};
 use crate::view::spec as view;
@@ -862,6 +864,57 @@ pub(crate) proof fn lemma_soft_switched(
     let (g, a, h) = (own(pre.vmcs, pre.child), own(after.vmcs, pre.child), own(c.vmcs, pre.child));
     if h != a {
         run::lemma_put_back(p.soft, g, q.soft, a, h);
+    }
+}
+
+/// What `enter` records of an unsupported exit (`spec::gave`): the reason `g` that `conclude` gave
+/// of exit `info` with report `m`, from processor `p` and block `b`, or that hv refuses the access
+/// to a control register that `info` is (`exits::confirm_cr`), where that made exit `r`
+/// unsupported. Neither keeping the refusal in processor `q` nor the report and the reason in block
+/// `c` changes either.
+pub(crate) proof fn lemma_gave(
+    p: Cpu,
+    b: Block,
+    q: Cpu,
+    c: Block,
+    m: hv_spec::exit::ExitInfo,
+    g: Gave,
+    info: ExitInfo,
+    r: ExitInfo,
+)
+    requires
+        q == (Cpu { refused: q.refused, ..p }),
+        c == (Block { exit_report: c.exit_report, gave: c.gave, ..b }),
+        c.exit_report@ == m,
+        c.gave@ == (if r.exit is Unsupported && !(info.exit is Unsupported) {
+            Gave::Refused(info.exit)
+        } else {
+            g
+        }),
+        info.exit is Unsupported ==> gave(p, b, m, g),
+        info.exit is CrAccess ==> fits(b.guest(), info.exit),
+        info.exit.described(m),
+        r == info || (info.exit is CrAccess && !b.guest().cr_exit_ok(info.exit)
+            && r.exit is Unsupported),
+    ensures
+        r.exit is Unsupported ==> gave(q, c, c.exit_report@, c.gave@),
+{
+    reveal(gave);
+    assert(b.guest().regs =~= c.guest().regs);
+    assert(b.guest() == c.guest());
+    if r.exit is Unsupported && info.exit is Unsupported {
+        if let Gave::Unfit(v, s) = g {
+            let (x, y) = (
+                Block { vmcs: v, spec_ctrl: s, ..b },
+                Block { vmcs: v, spec_ctrl: s, ..c },
+            );
+            assert(x.guest().regs =~= y.guest().regs);
+            assert(x.guest() == y.guest());
+            assert(p.spec_valid(&x) == q.spec_valid(&y));
+        }
+        assert(gave(q, c, m, g));
+    } else if r.exit is Unsupported {
+        assert(gave(q, c, m, Gave::Refused(info.exit)));
     }
 }
 

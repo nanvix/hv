@@ -295,6 +295,12 @@ impl Block {
         self.exit_report@
     }
 
+    /// Why `Cpu::enter` ended the block's last entry on an unsupported exit
+    /// (`processor::spec::gave`).
+    pub open(crate) spec fn spec_gave(&self) -> crate::processor::Gave {
+        self.gave@
+    }
+
     /// The block's state beyond hv-virt's view follows from the view (`canonical_guest`,
     /// `canonical_controls`), and its XSS-exiting bitmap from whether the VP is a child's
     /// (`xss_exiting`). Its page-fault error-code mask and match are 0, so a page fault exits by its

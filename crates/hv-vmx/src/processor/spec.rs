@@ -10,13 +10,16 @@
 
 use hv_hwspec::vmx::caps::VmxCaps;
 use hv_hwspec::vmx::controls::{VmcsControls, controls_modeled, controls_ok};
+use hv_hwspec::vmx::entry::vm_entry_checks_pass;
 use hv_hwspec::vmx::guest::{Segment as Descriptor, VmcsGuest, guest_modeled, guest_state_ok};
 use hv_hwspec::vmx::host::{VmcsHost, host_state_ok};
+use hv_spec::exit as model;
 use hv_virt::block::ControlBlock;
 use hv_virt::block::spec::Placement;
 use hv_virt::caps::{Caps as Shared, Intercepts};
 use hv_virt::event::Injection;
 use hv_virt::event::spec::len_fits;
+use hv_virt::exit::spec::{fits, unfit};
 use hv_virt::exit::{Exit, ExitInfo};
 use hv_virt::guest::spec::{Guest, GuestState, ran};
 use hv_virt::guest::{Activity, Reg, Segment};
@@ -26,7 +29,9 @@ use crate::block::Block;
 use crate::block::spec::{canonical_guest, soft_same};
 use crate::caps::spec::requirements_met;
 use crate::cpu::Cpu;
+use crate::exits::declined;
 use crate::offer::spec::offer;
+use crate::processor::Gave;
 use crate::run;
 use crate::run::soft_spec::{Own, one_entry, own, ran as soft_ran, waits};
 use crate::vmcs::spec::adopted;
@@ -277,6 +282,42 @@ pub open(crate) spec fn concluded(prepared: Block, block: Block, info: ExitInfo)
     &&& block.filter == prepared.filter
     &&& info.wf()
     &&& prepared.guest().allows_exit(info.exit)
+}
+
+/// Reason `g` holds of an unsupported exit that processor `cpu` reported as `m` and handed back
+/// with block `b`:
+/// - the report fits none of the exits that `b` allows (`unfit`), or is one that the decoder
+///   declines (`exits::declined`);
+/// - it fits an access to CR0, CR4, or CR8 that `b` allows but that hv doesn't take
+///   (`Guest::cr_exit_ok`);
+/// - the shadow that `enter` prepared fails the entry checks, or uses a field that `run::run`
+///   doesn't write (`run::spec::fields_written`), so that the guest didn't run;
+/// - the guest state that the exit saved isn't in the form that hv-virt's view reads
+///   (`canonical_guest`), or fails the entry checks here, in `b` with the shadow and
+///   IA32_SPEC_CTRL that the run left;
+/// - or a child's run set a bit of its IA32_DEBUGCTL, or halted it (`child_kept`).
+///
+/// Each of the last three puts `b` back as `enter` prepared it (`Cpu::restore`).
+#[verifier::opaque]
+pub open(crate) spec fn gave(cpu: Cpu, b: Block, m: model::ExitInfo, g: Gave) -> bool {
+    match g {
+        Gave::Decoded(raw) => m == run::spec::report(raw) && (unfit(b.guest(), m) || declined(
+            raw,
+            b,
+        )),
+        Gave::Refused(e) => {
+            &&& e is CrAccess
+            &&& e.described(m)
+            &&& fits(b.guest(), e)
+            &&& !b.guest().cr_exit_ok(e)
+        },
+        Gave::Invalid(v) => !(vm_entry_checks_pass(cpu.caps@, v.checked, v.launched, v.launched)
+            && run::spec::fields_written(v.checked.controls)),
+        Gave::Unfit(v, s) => !(canonical_guest(v.checked.guest) && cpu.spec_valid(
+            &Block { vmcs: v, spec_ctrl: s, ..b },
+        )),
+        Gave::Unkept(before, after) => b.child && !child_kept(before, after),
+    }
 }
 
 /// What a run with outcome `outcome` keeps of the block that `enter` prepared (`b`), which it

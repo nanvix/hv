@@ -20,7 +20,9 @@ use crate::apic::latch::spec::applied;
 use crate::apic::plan::spec::{expires, tied_view, vlapic_regs_wf};
 use crate::apic::timer::Now;
 use crate::apic::timer::spec::due_at;
+use crate::child::{Latched, both_pending};
 use crate::record::Record;
+use crate::vps::regs::spec::kept;
 
 verus! {
 
@@ -120,6 +122,29 @@ pub open spec fn latched_regs<B: ControlBlock>(
     &&& a.cpuid == m.cpuid
     &&& mid.run_page == rec.run_page
     &&& after.run_page == mid.run_page
+}
+
+/// A dispatch's hold applied the latches of a stage B VP whose record was `rec` and whose APIC side
+/// it read as `l`, once the timer expired, with the run page's NMI if `nmi` and the PIC's vector
+/// `pic` in the run page, as hv-spec's DispatchVp applies them (T5, `child::Latched::ok`): to the
+/// side with the NMI pended (`apic::halt::spec::pended`), giving record `latched`, which it then
+/// checked, on the refusal's path too. `l` is tied, and `latched` keeps `rec`'s parts that a
+/// register write keeps (`vps::regs::spec::kept`) and has both a delivery to redo and a pending
+/// exception event only if `rec` has (`child::both_pending`), as INIT clears the delivery and a
+/// SIPI keeps it.
+#[verifier::opaque]
+pub open spec fn latched_as<B: ControlBlock>(
+    rec: Record<B>,
+    l: LocalView,
+    nmi: bool,
+    pic: Option<u8>,
+    latched: Record<B>,
+) -> bool {
+    let apic = pended(l, nmi);
+    &&& tied_view(l)
+    &&& (Latched { rec, apic, pic, latched, applied: applied(apic) }).ok()
+    &&& kept(rec, latched)
+    &&& both_pending(latched) ==> both_pending(rec)
 }
 
 } // verus!

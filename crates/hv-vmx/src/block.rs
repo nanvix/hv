@@ -70,6 +70,9 @@ pub struct Block {
     pub(crate) spec_ctrl: u64,
     /// hv-spec's report of the last exit (`ControlBlock::exit_report`), which `Cpu::enter` sets.
     pub(crate) exit_report: Ghost<hv_spec::exit::ExitInfo>,
+    /// Why `Cpu::enter` ended the last entry on an unsupported exit (`processor::spec::gave`),
+    /// which it sets with `exit_report`.
+    pub(crate) gave: Ghost<crate::processor::Gave>,
 }
 
 /// A part of a segment register, as hv-virt names it.
@@ -162,6 +165,7 @@ impl Block {
             child,
             spec_ctrl: 0,
             exit_report: Ghost(arbitrary()),
+            gave: Ghost(arbitrary()),
         };
         proof {
             assert(forall|x: u32| x & 0x28 == 0x28 ==> (x & 0x20 != 0) == (x & 8 != 0))

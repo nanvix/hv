@@ -2,8 +2,8 @@
 // Licensed under the MIT License.
 
 //! Running a guest from a VMCS shadow on the processor that runs this code (SDM Vol. 3C Chapters
-//! 27 to 30), through hv-intrinsics' trusted wrappers: making the VMCS current, writing the
-//! shadow to it, entering the guest, and reading the exit and the guest state back.
+//! 27 to 30), through hv-intrinsics' trusted wrappers: writing the shadow to the current VMCS,
+//! entering the guest, and reading the exit and the guest state back.
 //!
 //! T8 holds at the hardware: `run` enters only with a shadow that passes
 //! `vm_entry_checks_pass`, and first writes every field that the check reads to the current VMCS.
@@ -166,26 +166,6 @@ pub struct Exit {
 /// it's valid (bit 31), with interruption type NMI (2, bits 10:8) (§30.2.4).
 pub open spec fn nmi_cut_short(info: u32) -> bool {
     info & 0x8000_0000 != 0 && (info >> 8) & 7 == 2
-}
-
-/// Makes `vmcs` this processor's current VMCS, clear: VMCLEAR, then VMPTRLD (§27.11.3).
-///
-/// # Safety
-///
-/// The processor is in VMX root operation, and `vmcs.region` is a 4-KByte frame of hv's that
-/// starts with the VMCS revision identifier and isn't active on another processor.
-pub unsafe fn load(vmcs: &mut Vmcs) -> (r: Result<(), VmFail>)
-    ensures
-        !final(vmcs).launched,
-        final(vmcs).region == old(vmcs).region && final(vmcs).checked == old(vmcs).checked,
-{
-    vmcs.launched = false;
-    // SAFETY: the caller guarantees that the region is a VMCS region of hv's, inactive elsewhere;
-    // VMPTRLD then makes the clear VMCS current.
-    unsafe {
-        vmx::vmclear(vmcs.region)?;
-        vmx::vmptrld(vmcs.region)
-    }
 }
 
 /// The VM-instruction error number of the current VMCS, after a VMfailValid (§33.4).
@@ -400,7 +380,7 @@ fn keep_owned(vmcs: &mut Vmcs, cr0: u64, cr4: u64)
 ///
 /// # Safety
 ///
-/// `vmcs` is this processor's current VMCS (`load`), its host state is this processor's
+/// `vmcs` is this processor's current VMCS (`Processor::load`), its host state is this processor's
 /// (`cpu::host_state`), so that the exit resumes hv, and its EPT and bitmaps give the guest only
 /// what it may use. The processor supports what `switch` turns on (`vmx::vmlaunch`). `soft` is
 /// this processor's.
@@ -423,6 +403,12 @@ pub unsafe fn run(
             old(vmcs).launched,
             old(vmcs).launched,
         ),
+        r matches Err(NotRun::Invalid) ==> !(hv_hwspec::vmx::entry::vm_entry_checks_pass(
+            caps@,
+            old(vmcs).checked,
+            old(vmcs).launched,
+            old(vmcs).launched,
+        ) && spec::fields_written(old(vmcs).checked.controls)),
         r matches Err(NotRun::Gated) ==> *final(vmcs) == (Vmcs { soft_set: 0, ..*old(vmcs) }),
         // T6 for the soft and general registers: a guest that ran found its own, and what it left
         // is due to it next (`soft_spec::due`), and to one that didn't run, the same is still due.

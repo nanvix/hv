@@ -680,6 +680,7 @@ impl<H: Port + Reentry> Runner<H> {
             holds(*first, b0),
             again ==> reentered(*old(block)),
             check.root() == b0.guest().nested_root,
+            b0.canonical(),
             check.cpu() == old(self).id(),
         ensures
             n matches Next::Done(info) ==> ran_on(r0, *final(self), b0, *final(block), info),
@@ -728,6 +729,7 @@ impl<H: Port + Reentry> Runner<H> {
         ExitInfo)
         requires
             check.root() == old(block).guest().nested_root,
+            old(block).canonical(),
             check.cpu() == old(self).id(),
             old(self).spec_valid(old(block)),
             old(block).guest().intercepts.nmi,
@@ -762,6 +764,7 @@ impl<H: Port + Reentry> Runner<H> {
                 start.debugctl == b0.guest().reg(Reg::DebugCtl),
                 start.activity == b0.guest().activity,
                 holds(first, b0),
+                b0.canonical(),
                 again ==> reentered(*block),
                 !again ==> armed is None,
                 !again ==> (check matches Some(c) && c.root() == b0.guest().nested_root && c.cpu()
