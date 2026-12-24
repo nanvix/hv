@@ -237,6 +237,12 @@ spin() {
     while read -r up _ </proc/uptime && [ $((${up%.*} * 100 + 1${up#*.} - 100)) -lt "$1" ]; do :; done
 }
 
+# sent: waits until the console has sent everything, which stty does before it
+# sets a mode of the terminal.
+sent() {
+    stty onlcr </dev/console
+}
+
 # ticking: that each CPU's own timer gives it its tick, 100 times a second
 # (kernel.config), and that it counts at 200 MHz, as the VMM's APICs do. With a
 # timer that never fires, Linux finds that out as it boots and ticks on the PIT,
@@ -244,8 +250,8 @@ spin() {
 # can still be called lapic. So no CPU may take the PIT's ticks, by
 # /proc/timer_list's broadcast mask. And while every CPU is busy for 2 s, its LOC
 # must count one interrupt for each hundredth of a second:
-# - as few as a seventh, since a slow host merges ticks. On the KVM lane's Intel
-#   runners, right timers gave 28% to 98% of them;
+# - as few as a seventh, since a slow host merges ticks (#3013 has numbers from
+#   the KVM lane's Intel runners);
 # - at least two thirds of CPU 0's, for the others. That finds a wrong divide
 #   value on a CPU that came back from an INIT;
 # - at most half as many again, since Linux's measure of the timer's rate can be
@@ -263,6 +269,10 @@ spin() {
 # one-shot mode; and interrupts that come late while the count is right, as long
 # as a seventh of the ticks still come.
 ticking() {
+    # The bytes that init just printed would cost CPU 0 its timer's interrupts: it
+    # sends them with interrupts off, with an exit to the VMM for each, which left
+    # it as few as 2% of its ticks on a slow runner (#3013).
+    sent
     start=$(hundredths)
     before=$(locs)
     for dir in /sys/devices/system/cpu/cpu[0-9]*; do

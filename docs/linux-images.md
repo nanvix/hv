@@ -150,21 +150,23 @@ and then starts a shell. Seven words on the command line change that:
   It reports what it found, with the kernel's lines about the TSC-deadline timer, on
   `hv-minimal: stageb:` lines, and prints `HV_MINIMAL_FAIL: stageb: <reason>` in place of the
   marker if a check fails.
-- `hv_minimal.timer=oneshot` or `hv_minimal.timer=periodic`, beside `hv_minimal.stageb`, for a
-  child whose kernel leaves TSC-deadline mode alone (`lapic=notscdeadline`), and so hides its flag
-  from `/proc/cpuinfo`: no CPU may have the flag, and each online CPU's clockevent device must be
-  the local APIC's in its other modes (`lapic`) and tick in the mode that the word names, by
+- `hv_minimal.timer=oneshot` or `hv_minimal.timer=periodic`, beside `hv_minimal.stageb`, for a child
+  whose kernel leaves TSC-deadline mode alone (`lapic=notscdeadline`), and so hides its flag from
+  `/proc/cpuinfo`: no CPU may have the flag, and each online CPU's clockevent device must be the
+  local APIC's in its other modes (`lapic`) and tick in the mode that the word names, by
   `/proc/timer_list`. Linux ticks in one-shot mode, or, with `nohz=off highres=off`, in periodic
-  mode (`child-linux-apic-timer`). Init then keeps every CPU busy for 2 s, and each one's timer must
-  give it its 100 interrupts a second, by `LOC` in `/proc/interrupts`: at least a seventh of them,
-  since a slow host merges ticks, and at most half as many again, since Linux's measure of the
-  timer's rate can be that far off there. In one-shot mode, it may be three times as many, since a
-  tick that such an error makes early costs a second interrupt. Every other CPU's timer must give at
-  least two thirds of what CPU 0's gives. No CPU may take the PIT's ticks instead: with a dead APIC
-  timer, Linux still comes up on those, and its clockevent devices can still be called `lapic`. The
-  timer's rate must be about the 200 MHz of OpenVMM's APICs, from two thirds of that to half as much
-  again, by what Linux measured as it booted. It logs that with `apic=verbose`, which this word
-  needs, and programs its ticks by it, so their number says nothing about the rate.
+  mode (`child-linux-apic-timer`). Init waits until the console has sent what it printed, since
+  those bytes cost CPU 0 its ticks on a slow host. It then keeps every CPU busy for 2 s, and each
+  one's timer must give it its 100 interrupts a second, by `LOC` in `/proc/interrupts`: at least a
+  seventh of them, since a slow host merges ticks, and at most half as many again, since Linux's
+  measure of the timer's rate can be that far off there. In one-shot mode, it may be three times as
+  many, since a tick that such an error makes early costs a second interrupt. Every other CPU's
+  timer must give at least two thirds of what CPU 0's gives. No CPU may take the PIT's ticks
+  instead: with a dead APIC timer, Linux still comes up on those, and its clockevent devices can
+  still be called `lapic`. The timer's rate must be about the 200 MHz of OpenVMM's APICs, from two
+  thirds of that to half as much again, by what Linux measured as it booted. It logs that with
+  `apic=verbose`, which this word needs, and programs its ticks by it, so their number says nothing
+  about the rate.
 - `hv_minimal.hold=S`: init waits S seconds before the marker, or the failure, and prints
   `hv-minimal: hold: sleeping S s` right before the wait and `hv-minimal: hold: slept` right after
   it. So children started one after another all run at once, however fast they boot
