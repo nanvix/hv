@@ -109,6 +109,9 @@ instructions as on VMX.
     an NMI window; it's taken before the IRET executes (Table 15-7), and the backend then steps the guest over the
     IRET, with the guest's exceptions intercepted for the step. If the IRET faults, the blocking and the IRET
     intercept stay, so the handler's IRET is caught too; a nested fault during the step leaves the IRET to run again.
+    Only the end of that step clears the blocking: `Processor::enter` promises that an NMI that the guest took, or
+    one that blocked NMIs at the entry, still blocks them at the exit unless the run stepped over an IRET
+    (`iret_ran`) or reports the NMI's delivery as interrupted (`processor::spec::ran_on`, #3037).
   - **The NMI window** opens once the guest can take an NMI: hv tracks no blocked NMI, no interrupt shadow holds,
     and no event is being delivered. VMX exits there before the guest's next instruction. The backend finds that
     point from the state that it enters the guest with, and checks again after each step:
