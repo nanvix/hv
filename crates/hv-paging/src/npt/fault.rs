@@ -7,7 +7,6 @@
 //! reach. `malformed_in` walks the tables to tell the two apart, as Linux's KVM does
 //! (`handle_mmio_page_fault`).
 
-use hv_hwspec::addr::PhysAddr;
 #[cfg(verus_only)]
 use hv_hwspec::addr::{Perms, PhysMem};
 #[cfg(verus_only)]
@@ -21,9 +20,14 @@ use vstd::prelude::*;
 
 use super::ADDR;
 #[cfg(verus_only)]
+use super::Npt;
+#[cfg(verus_only)]
 use super::proofs::lemma_hw_bits;
 use crate::mem::Load;
 use crate::table::index;
+use crate::table::loads::Loads;
+#[cfg(verus_only)]
+use crate::table::loads::{chained, given, lemma_chained_push, lemma_given_push, references};
 #[cfg(verus_only)]
 use crate::x64::proofs::lemma_entry_addr;
 
@@ -32,27 +36,26 @@ mod tests;
 
 verus! {
 
-/// `mem` gave each entry of `loads` for the entry at its address: a walk's record is of its loads.
-pub open spec fn given<L: Load>(mem: &L, loads: Seq<(PhysAddr, u64)>) -> bool {
-    forall|i: int| 0 <= i < loads.len() ==> mem.gave(#[trigger] loads[i].0, loads[i].1)
+/// Physical memory `pm` holds what a walk of `gpa` loaded ([`given`]): each entry, at its address.
+pub open spec fn holds(pm: PhysMem, gpa: u64, loads: Seq<(u64, u64)>) -> bool {
+    forall|k: int|
+        0 <= k < loads.len() ==> pm((loads[k].0 + 8 * table_index(gpa, (4 - k) as nat)) as u64)
+            == #[trigger] loads[k].1
 }
 
-/// Physical memory `pm` holds what a walk loaded: each entry, at its address.
-pub open spec fn holds(pm: PhysMem, loads: Seq<(PhysAddr, u64)>) -> bool {
-    forall|i: int| 0 <= i < loads.len() ==> pm(#[trigger] loads[i].0) == loads[i].1
-}
-
-proof fn lemma_holds_push(pm: PhysMem, loads: Seq<(PhysAddr, u64)>, at: PhysAddr, entry: u64)
+proof fn lemma_holds_push(pm: PhysMem, gpa: u64, loads: Seq<(u64, u64)>, table: u64, entry: u64)
     requires
-        holds(pm, loads.push((at, entry))),
+        holds(pm, gpa, loads.push((table, entry))),
     ensures
-        holds(pm, loads),
-        pm(at) == entry,
+        holds(pm, gpa, loads),
+        pm((table + 8 * table_index(gpa, (4 - loads.len()) as nat)) as u64) == entry,
 {
-    let all = loads.push((at, entry));
-    assert(all[loads.len() as int].0 == at && all[loads.len() as int].1 == entry);
-    assert forall|i: int| 0 <= i < loads.len() implies pm(#[trigger] loads[i].0) == loads[i].1 by {
-        assert(all[i] == loads[i]);
+    let all = loads.push((table, entry));
+    assert(all[loads.len() as int].1 == entry);
+    assert forall|k: int| 0 <= k < loads.len() implies pm(
+        (loads[k].0 + 8 * table_index(gpa, (4 - k) as nat)) as u64,
+    ) == #[trigger] loads[k].1 by {
+        assert(all[k] == loads[k]);
     }
 }
 
@@ -80,26 +83,24 @@ fn reserved(caps: &NptCaps, entry: u64, level: u64) -> (r: bool)
 /// with `caps`, reads an entry that sets a reserved bit, so that the tables explain a fault with
 /// RSV set. It loads one entry per level from `mem` and takes no lock, as hv-ept's `lookup_in`
 /// does, whose terms for its callers it shares. Also gives, for the proofs, what it loaded
-/// ([`given`]): in any memory that holds that, hardware's walk ends at a reserved bit exactly where
-/// this one says. `root` is the table's address, without N_CR3's other bits. A `gpa` past the
-/// walk's reach selects its entries by the bits within.
-pub fn malformed_in<L: Load>(mem: &L, root: u64, gpa: u64, caps: &NptCaps) -> (r: (
-    bool,
-    Ghost<Seq<(PhysAddr, u64)>>,
-))
+/// ([`given`]), from `root` on down ([`chained`]): in any memory that holds that, hardware's walk
+/// ends at a reserved bit exactly where this one says. `root` is the table's address, without
+/// N_CR3's other bits. A `gpa` past the walk's reach selects its entries by the bits within.
+pub fn malformed_in<L: Load>(mem: &L, root: u64, gpa: u64, caps: &NptCaps) -> (r: (bool, Loads))
     requires
         12 <= caps.phys_width <= 52,
         !caps.la57,
         root % 0x1000 == 0,
         root < 0x10_0000_0000_0000,
     ensures
-        given(mem, r.1@),
+        given(mem, gpa, r.1@),
+        chained::<Npt>(root, r.1@),
         forall|pm: PhysMem| #[trigger]
-            holds(pm, r.1@) ==> r.0 == (npt_walk(pm, *caps, root, gpa) is Reserved),
+            holds(pm, gpa, r.1@) ==> r.0 == (npt_walk(pm, *caps, root, gpa) is Reserved),
 {
     let mut table = root;
     let mut level: u64 = 4;
-    let ghost mut loads: Seq<(PhysAddr, u64)> = Seq::empty();
+    let ghost mut loads: Seq<(u64, u64)> = Seq::empty();
     let ghost mut perms = Perms::all();
     proof {
         hv_hwspec::bits::proofs::lemma_address_masks();
@@ -112,9 +113,13 @@ pub fn malformed_in<L: Load>(mem: &L, root: u64, gpa: u64, caps: &NptCaps) -> (r
             mask(51, 12) == ADDR,
             table % 0x1000 == 0,
             table < 0x10_0000_0000_0000,
-            given(mem, loads),
+            loads.len() == 4 - level,
+            given(mem, gpa, loads),
+            chained::<Npt>(root, loads),
+            level == 4 ==> table == root,
+            level < 4 ==> references::<Npt>(loads.last().1, (level + 1) as nat, table),
             forall|pm: PhysMem| #[trigger]
-                holds(pm, loads) ==> npt_walk(pm, *caps, root, gpa) == npt_walk_from(
+                holds(pm, gpa, loads) ==> npt_walk(pm, *caps, root, gpa) == npt_walk_from(
                     pm,
                     *caps,
                     gpa,
@@ -136,21 +141,17 @@ pub fn malformed_in<L: Load>(mem: &L, root: u64, gpa: u64, caps: &NptCaps) -> (r
                     table < 0x10_0000_0000_0000,
                     i < 512,
             ;
-            loads = loads.push((at, entry));
-            assert forall|k: int| 0 <= k < loads.len() implies mem.gave(
-                #[trigger] loads[k].0,
-                loads[k].1,
-            ) by {
-                if k < before.len() {
-                    assert(loads[k] == before[k]);
-                }
-            }
+            lemma_given_push(mem, gpa, before, table, entry);
+            lemma_chained_push::<Npt>(root, before, table, entry);
+            loads = before.push((table, entry));
             perms = perms.and(npt_entry_perms(*caps, entry));
             lemma_hw_bits(entry);
-            assert forall|pm: PhysMem| #[trigger] holds(pm, loads) implies holds(pm, before) && pm(
-                at,
-            ) == entry by {
-                lemma_holds_push(pm, before, at, entry);
+            assert forall|pm: PhysMem| #[trigger] holds(pm, gpa, loads) implies holds(
+                pm,
+                gpa,
+                before,
+            ) && pm(at) == entry by {
+                lemma_holds_push(pm, gpa, before, table, entry);
             }
         }
         if entry & 1 == 0 {

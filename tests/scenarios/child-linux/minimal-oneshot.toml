@@ -18,5 +18,6 @@ mode = "direct"
 kernel = "/run/hv-esp/child/vmlinuz"
 initrd = "/run/hv-esp/child/initramfs.img"
 # As in minimal-smp.toml, with the two words above. Linux measures the APIC's timer against the TSC,
-# whose rate it's given. It logs what it measured (`apic=verbose`), which init checks.
+# whose rate it's given. It logs what it measured (`apic=verbose`), from which init works out the
+# timer's rate.
 cmdline = "loglevel=6 console=ttyS0 earlycon=uart8250,io,0x3f8 panic=-1 lapic=notscdeadline apic=verbose hv_minimal.timer=oneshot hv_minimal.cpus=2 hv_minimal.hotplug hv_minimal.stageb hv_minimal.hold=5 hv_minimal.poweroff no_timer_check tsc_early_khz=@TSC_KHZ@ tsc=reliable"

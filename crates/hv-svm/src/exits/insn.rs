@@ -141,6 +141,18 @@ pub fn complete(
     }
 }
 
+/// Where an intercepted instruction goes (`spec::step`): to one of the hooks, which gets the
+/// instruction and its length, with its operand size (SMSW's) for `cr::complete`, and whether it's
+/// WRMSR for `msr::complete`; or to the backend's own result. Each has the instruction's length.
+/// Only ghost code reads it; it's here, outside `spec`, so that the block's record of the exit that
+/// it routed can hold it (`block::exit::Routed`).
+pub ghost enum Step {
+    Cr { insn: Insn, len: u8, size: u8 },
+    Msr { write: bool, len: u8 },
+    Vmmcall { len: u8 },
+    Done(Handled, u8),
+}
+
 /// Whether instruction `insn` exits with code `code`, and RDMSR's and WRMSR's with EXITINFO1
 /// `info1` (`spec::kind`).
 fn kind(code: u64, info1: u64, insn: &Insn) -> (r: bool)
