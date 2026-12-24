@@ -42,13 +42,13 @@ pub open spec fn nmi_waits(b: Block) -> bool {
 /// model, which covers them (`intercepts_modeled`). An entry adds the intercepts of CR0's and
 /// CR4's accesses `cr`, those of the selective CR0 write, of VINTR, and of IRET `events`, INVLPGB's
 /// where the CPU has it (`invlpgb`), and, for a step (`armed`), those of physical interrupts and of
-/// every exception (`step::spec::vectors`), by which the guest exits then too.
+/// every exception that has one (`step::spec::vectors`), by which the guest exits then too.
 proof fn lemma_exits(c: Control, x: Intercepts, invlpgb: bool, armed: bool, cr: u32, events: u32)
     requires
         ({
             let v = vectors(x, false);
             &&& c.intercept_cr == v.cr | cr && cr & 0x11_0011 == cr
-            &&& c.intercept_exceptions == v.exceptions | flag(armed, !NMI_VECTOR)
+            &&& c.intercept_exceptions == v.exceptions | flag(armed, !RESERVED_VECTORS)
             &&& c.intercept_misc1 == v.misc1 | events | flag(armed, INTR)
             &&& events & 0x10_0030 == events
             &&& c.intercept_misc2 == v.misc2 | 1
@@ -59,7 +59,7 @@ proof fn lemma_exits(c: Control, x: Intercepts, invlpgb: bool, armed: bool, cr: 
             c,
             Intercepts {
                 external_interrupt: x.external_interrupt || armed,
-                exceptions: x.exceptions | flag(armed, !NMI_VECTOR),
+                exceptions: x.exceptions | flag(armed, !RESERVED_VECTORS),
                 ..x
             },
         ),
@@ -70,7 +70,7 @@ proof fn lemma_exits(c: Control, x: Intercepts, invlpgb: bool, armed: bool, cr: 
     assert(INTR == 0x1 && NMI == 0x2 && RDPMC == 0x8000 && PAUSE == 0x80_0000 && HLT == 0x100_0000)
         by (compute_only);
     assert(WBINVD == 0x200 && MONITOR == 0x400 && MWAIT == 0x800) by (compute_only);
-    assert(CR8_READ | CR8_WRITE == 0x100_0100 && NMI_VECTOR == 0x4 && IRET == 0x10_0000)
+    assert(CR8_READ | CR8_WRITE == 0x100_0100 && RESERVED_VECTORS == 0x204 && IRET == 0x10_0000)
         by (compute_only);
     let (w, a, b, d, e, f, g) = (
         c.intercept_misc1,
@@ -144,22 +144,21 @@ proof fn lemma_exits(c: Control, x: Intercepts, invlpgb: bool, armed: bool, cr: 
             w == 0 | a,
             a == 0 || a == 1,
     ;
-    let (w, y, s) = (c.intercept_exceptions, x.exceptions, flag(armed, !NMI_VECTOR));
-    assert((w as u64) & (1u64 << 2u64) == 0) by (bit_vector)
+    let (w, y, s) = (c.intercept_exceptions, x.exceptions, flag(armed, !RESERVED_VECTORS));
+    assert((w as u64) & (1u64 << 2u64) == 0 && (w as u64) & (1u64 << 9u64) == 0) by (bit_vector)
         requires
-            w == (y & !0x4) | s,
-            s == 0 || s == !0x4u32,
+            w == (y & !0x204) | s,
+            s == 0 || s == !0x204u32,
     ;
-    assert forall|v: u64| v < 32 && v != 2 implies #[trigger] exception_exits(c, v, false) == bit(
-        (y | s) as u64,
-        v,
-    ) by {
+    assert forall|v: u64| v < 32 && v != 2 && v != 9 implies #[trigger] exception_exits(c, v, false)
+        == bit((y | s) as u64, v) by {
         assert(((w as u64) & (1u64 << v) != 0) == (((y | s) as u64) & (1u64 << v) != 0))
             by (bit_vector)
             requires
-                w == (y & !0x4) | s,
+                w == (y & !0x204) | s,
                 v < 32,
                 v != 2,
+                v != 9,
         ;
     }
 }
@@ -351,7 +350,7 @@ pub proof fn lemma_vmrun(caps: SvmCaps, b: Block, invlpgb: bool, armed: bool, as
                 c,
                 Intercepts {
                     external_interrupt: x.external_interrupt || armed,
-                    exceptions: x.exceptions | flag(armed, !NMI_VECTOR),
+                    exceptions: x.exceptions | flag(armed, !RESERVED_VECTORS),
                     ..x
                 },
             )
