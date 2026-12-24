@@ -26,8 +26,8 @@ use vstd::prelude::*;
 
 use super::Prepared;
 use super::spec::{
-    Entry, control_writes, entered, fields_written, guest_read, guest_writes, host_writes, made,
-    passes, read_back, read_guest, segment_writes, unchecked_held, writes,
+    Entry, control_writes, entered, fields_written, guest_read, guest_writes, holds, host_writes,
+    made, passes, read_back, read_guest, segment_writes, unchecked_held, writes,
 };
 use crate::vmcs::{Checked, ENCLS_EXITING, Vmcs, field};
 
@@ -287,12 +287,12 @@ pub proof fn lemma_encls_exits(prior: Map<u32, u64>, v: Vmcs, xss_exiting: u64, 
     lemma_encls_all_exit(entered(prior, v).controls, xss_exiting, eax);
 }
 
-/// An entry is prepared (`Prepared::ok`) once `write_fields` wrote its shadow over what the current
-/// VMCS held, `prior`, if the shadow's controls use only the fields that it writes, and the shadow
-/// passes the VM-entry checks.
-pub proof fn lemma_prepared(p: Prepared, prior: Map<u32, u64>)
+/// An entry is prepared (`Prepared::ok`) once the current VMCS holds its shadow (`write_fields`), if
+/// the shadow's controls use only the fields that hv writes, and the shadow passes the VM-entry
+/// checks.
+pub proof fn lemma_prepared(p: Prepared)
     requires
-        p.writes.fields() == writes(prior, p.vmcs),
+        holds(p.writes.fields(), p.vmcs),
         fields_written(p.vmcs.checked.controls),
         vm_entry_checks_pass(p.caps, p.vmcs.checked, p.vmcs.launched, p.vmcs.launched),
     ensures
@@ -330,10 +330,11 @@ pub proof fn lemma_prepared_passes(p: Prepared, launched: bool)
 /// as `entered` the entries with what the step that enters requires (`spec::made`).
 ///
 /// hv executes VMLAUNCH and VMRESUME only in that step, `CpuRegFile`'s `enter_checked`, and VMWRITE
-/// only in `put`, which alone adds to the record that the step requires, but for the trampoline's
-/// write of the host RSP, which no check reads. The trust report checks which files use
-/// hv-intrinsics' wrappers for them (docs/TRUSTED.md, "Restricted names"). Review checks that
-/// nothing else in `run`'s module does, and that `field`'s encodings are SDM Vol. 3D Appendix B's.
+/// only in `record::put`, which alone adds to the record that the step requires, but for the
+/// trampoline's write of the host RSP, which no check reads. The trust report checks which files use
+/// hv-intrinsics' wrappers for them (docs/TRUSTED.md, "Restricted names"). Review checks that `run`
+/// makes no other VMCS current between its writes and the entry, and that `field`'s encodings are
+/// SDM Vol. 3D Appendix B's.
 /// The checks' capabilities are those of the `Caps` that the step is given: a `Cpu`'s own, which
 /// `cpu::enter` read on that processor. Every VMCS reaches the processor through `run`, so this
 /// covers the root's VMCSs, the children's, and the APs' after INIT and SIPI alike, whoever builds
