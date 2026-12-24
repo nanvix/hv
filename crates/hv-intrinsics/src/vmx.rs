@@ -506,9 +506,20 @@ pub unsafe fn vmptrld(vmcs: u64) -> Result<(), VmFail>
     status(cf, zf)
 }
 
-/// Reads the field with encoding `field` of the current VMCS (§33.3 VMREAD, Appendix B).
+/// Whether a VMREAD of the field with encoding `field` gave `value`. Only `vmread` shows it, so a
+/// caller that promises it of a value can't make the value up, or read it from another field. It
+/// says nothing about what the VMCS holds. True, and closed: `vmread` assumes nothing about the
+/// value, and a proof can't use this.
+pub closed spec fn gave(field: u32, value: u64) -> bool {
+    true
+}
+
+/// Reads the field with encoding `field` of the current VMCS (§33.3 VMREAD, Appendix B), and
+/// shows that the read gave its value (`gave`).
 #[verifier::external_body]
-pub fn vmread(field: u32) -> Result<u64, VmFail>
+pub fn vmread(field: u32) -> (r: Result<u64, VmFail>)
+    ensures
+        r matches Ok(value) ==> gave(field, value),
     opens_invariants none
     no_unwind
 {
