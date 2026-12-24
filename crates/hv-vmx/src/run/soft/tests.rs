@@ -140,7 +140,7 @@ enum Step {
     RunAlike(usize),
     /// The gate holds the guest's entry back.
     Gated(usize),
-    /// hv sets the guest's CR2, DR0, and DR6 to values that no guest had before.
+    /// hv sets one of the guest's, `alone`, to a value that no guest had before.
     Set(usize),
     /// hv sets all six of the guest's, as INIT does, to the root's first values.
     SetAlike(usize),
@@ -153,7 +153,8 @@ fn every_short_sequence_gives_each_guest_its_own() {
         steps.extend([Step::Run(g), Step::RunAlike(g), Step::Gated(g)]);
         steps.extend([Step::Set(g), Step::SetAlike(g)]);
     }
-    for sequence in 0..steps.len().pow(4) {
+    let count = steps.len().pow(4);
+    for (sequence, alone) in (0..count).flat_map(|s| (0..6).map(move |r| (s, r))) {
         let mut cpu = processor(ROOT);
         let mut guests = [guest([0; 6]), guest(A), guest(B)];
         // What each guest must find next.
@@ -170,12 +171,11 @@ fn every_short_sequence_gives_each_guest_its_own() {
                 Step::RunAlike(g) => (g, RAN, ROOT),
                 Step::Gated(g) => (g, GATED, fresh),
                 Step::Set(g) => {
-                    let mut v = own[g];
-                    (v[0], v[1], v[5]) = (fresh[0], fresh[1], fresh[5]);
-                    let s = &mut guests[g];
-                    (s.soft.cr2, s.soft.dr[0], s.soft.dr6) = (v[0], v[1], v[5]);
-                    s.soft_set |= SOFT_CR2 | SOFT_DR0 | SOFT_DR6;
-                    own[g] = v;
+                    let mut v = regs(&guests[g].soft);
+                    v[alone] = fresh[alone];
+                    own[g][alone] = fresh[alone];
+                    guests[g].soft = soft(v);
+                    guests[g].soft_set |= 1 << alone;
                     continue;
                 }
                 Step::SetAlike(g) => {
@@ -187,11 +187,15 @@ fn every_short_sequence_gives_each_guest_its_own() {
             let runs = cpu.regs.found.len();
             enter(&mut cpu, &mut guests[g], g != 0, outcome, Some(left));
             if outcome == RAN {
-                assert_eq!(cpu.regs.found[runs..], [fixed(own[g])], "{taken:?}");
+                assert_eq!(
+                    cpu.regs.found[runs..],
+                    [fixed(own[g])],
+                    "{taken:?}, {alone}"
+                );
                 own[g] = fixed(left);
             }
             if g != 0 {
-                assert_eq!(regs(&guests[g].soft), own[g], "{taken:?}");
+                assert_eq!(regs(&guests[g].soft), own[g], "{taken:?}, {alone}");
             }
         }
     }
