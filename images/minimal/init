@@ -275,7 +275,8 @@ sent() {
 # programmed for that time: one for each hundredth of a second, or fewer by the
 # factor above, if its measure was too high:
 # - as few as a seventh, since a slow host merges ticks (#3013 has numbers from
-#   the KVM lane's Intel runners);
+#   the KVM lane's Intel runners), but never none, even if Linux's measure was so
+#   far off that none is due;
 # - at least half of CPU 0's, for the others. That finds a wrong divide value on a
 #   CPU that came back from an INIT. More would be too much on the lane's slowest
 #   runners, where right timers gave 0.70 to 1.40 times CPU 0's in 58 boots: by
@@ -328,7 +329,7 @@ ticking() {
     wrong=
     for n in $ticks; do
         first=${first:-$n}
-        { [ $((n * 7)) -ge "$due" ] && [ "$n" -le "$most" ] && [ $((n * 2)) -ge "$first" ]; } ||
+        { [ "$n" -gt 0 ] && [ $((n * 7)) -ge "$due" ] && [ "$n" -le "$most" ] && [ $((n * 2)) -ge "$first" ]; } ||
             wrong="a CPU's timer gave $n interrupts of $due in $spent hundredths of a second, and CPU 0's $first"
     done
     if [ -n "$hold" ]; then
@@ -338,7 +339,7 @@ ticking() {
             "clock, with timer interrupts:$idle, of $asleep if its CPUs tick while idle"
         if [ "$timer" = periodic ]; then
             for n in $idle; do
-                [ $((n * 4)) -ge "$asleep" ] ||
+                { [ "$n" -gt 0 ] && [ $((n * 4)) -ge "$asleep" ]; } ||
                     wrong="an idle CPU's timer gave $n interrupts of $asleep in $slept hundredths of a second"
             done
         elif [ "$asleep" -gt $((hold * 200)) ]; then
@@ -430,18 +431,26 @@ stageb() {
 }
 
 if [ -n "$hold" ]; then
-    # A scenario that times these two lines times the sleep, and so the clockevent
-    # that ends it. So the sleep starts once the first line is out: on a slow host,
-    # that takes long enough to make the sleep look too short (#3013). With
-    # hv_minimal.timer, ticking judges it too, by the child's own clock and ticks.
-    echo "hv-minimal: hold: sleeping $hold s"
+    # What init printed before goes out first. On a slow host, it would delay the
+    # first of the two lines below, and so make the sleep look too short.
     sent
-    idle_before=$(locs)
-    slept=$(hundredths)
+    # A scenario times the sleep, and so the clockevent that ends it, from the first
+    # of these lines to the second, which is as long, so that both come equally late.
+    # In between, init only reads its own clock, without a fork, which tells how long
+    # the sleep itself took. With hv_minimal.timer, where ticking judges the sleep, it
+    # also waits until the console has sent the first line, and reads the CPUs' ticks.
+    # On a slow host, that can take more than a second (#3013).
+    echo "hv-minimal: hold: sleeping $hold s"
+    if [ -n "$timer" ]; then
+        sent
+        idle_before=$(locs)
+    fi
+    read -r from _ </proc/uptime
     sleep "$hold"
-    slept=$(($(hundredths) - slept))
-    idle_after=$(locs)
-    echo "hv-minimal: hold: slept"
+    read -r to _ </proc/uptime
+    [ -z "$timer" ] || idle_after=$(locs)
+    slept=$(((${to%.*} - ${from%.*}) * 100 + 1${to#*.} - 1${from#*.}))
+    printf 'hv-minimal: hold: slept %d.%02d s\n' $((slept / 100)) $((slept % 100))
 fi
 count=$(grep -c '^processor' /proc/cpuinfo)
 if [ -n "$cpus" ] && [ "$count" != "$cpus" ]; then

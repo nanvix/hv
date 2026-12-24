@@ -176,10 +176,12 @@ and then starts a shell. Seven words on the command line change that:
   time, since on a very slow host, a tick can cost more than its period, and leave the processes no
   time for many seconds. But a quarter of the ticks must come meanwhile.
 - `hv_minimal.hold=S`: init waits S seconds before the marker, or the failure, and prints
-  `hv-minimal: hold: sleeping S s` right before the wait and `hv-minimal: hold: slept` right after
-  it. The wait starts once the console has sent the first line. So children started one after
-  another all run at once, however fast they boot (`children-4x`), and a scenario can time the wait
-  on the root's clock, since only the child's clockevent ends it (`child-linux`).
+  `hv-minimal: hold: sleeping S s` right before the wait and `hv-minimal: hold: slept T s` right
+  after it, with T by the child's own clock. So children started one after another all run at once,
+  however fast they boot (`children-4x`), and a scenario can time the wait on the root's clock,
+  since only the child's clockevent ends it (`child-linux`). The first line comes once the console
+  has sent what init printed before, which would delay it on a slow host. With `hv_minimal.timer`,
+  the wait then starts once the console has sent that line too.
 - `hv_minimal.poweroff`: init powers the machine off (S5) after the marker or the failure,
   instead of starting a shell, so that the VMM exits. It closes the console first, which waits
   until the UART has sent everything: `poweroff -f` doesn't wait, and a fast child lost its marker
