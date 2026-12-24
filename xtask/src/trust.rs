@@ -232,9 +232,11 @@ pub fn run(workspace: &Workspace) -> Result<()> {
         misplaced == 0 && unused.is_empty() && repeated_sites.is_empty() && unread.is_empty(),
         "only the files that docs/TRUSTED.md's \"Restricted names\" table lists may use a \
          restricted name. T8 rests on its review fact that only hv-vmx's checked path executes \
-         VMWRITE, VMLAUNCH, and VMRESUME, and T6 on the one that while hv runs guests, only the \
-         switch between them writes a register that hv must switch in software: write the VMCS \
-         and enter guests through hv_vmx::run, and leave CR2 and the debug registers alone, \
+         VMWRITE, VMLAUNCH, and VMRESUME, T6 on the one that while hv runs guests, only the \
+         switch between them writes a register that hv must switch in software, and T1 on the \
+         one that TranslateGva's walk loads a word of RAM only where the child's address space \
+         maps it: write the VMCS and enter guests through hv_vmx::run, leave CR2 and the debug \
+         registers alone, and read a child's page tables through hv-partition's SpaceMemory, \
          instead of each UNLISTED use, or list its file in the table, a trusted-base change that \
          needs the orchestrator's approval; fix or remove each STALE site, and each DUPLICATE \
          one; and keep hv's binaries' code where the report reads it: replace each UNREAD \

@@ -309,34 +309,15 @@ proof fn lemma_frame_in_page(addr: u64, level: u64, gpa: u64)
     }
 }
 
-/// A walk of `gpa` that loads its next level's entry, `entry` of the table at `table`, still has
-/// its record ([`given`]). Tables that hold it hold what the walk loaded before, and that entry.
-pub(super) proof fn lemma_given_push<L: Load>(
-    mem: &L,
-    gpa: u64,
-    loads: Seq<(u64, u64)>,
-    table: u64,
-    entry: u64,
-)
-    requires
-        given(mem, gpa, loads),
-        loads.len() < 4,
-        mem.gave((table + 8 * table_index(gpa, (4 - loads.len()) as nat)) as u64, entry),
+/// Tables that hold the record `loads` of a walk of `gpa` with its next level's entry, `entry` of
+/// the table at `table`, hold what the walk loaded before, and that entry.
+pub(super) proof fn lemma_holds_push(gpa: u64, loads: Seq<(u64, u64)>, table: u64, entry: u64)
     ensures
-        given(mem, gpa, loads.push((table, entry))),
         forall|m: Map<u64, Seq<u64>>| #[trigger]
             holds(m, gpa, loads.push((table, entry))) ==> holds(m, gpa, loads)
                 && m[table][table_index(gpa, (4 - loads.len()) as nat) as int] == entry,
 {
     let all = loads.push((table, entry));
-    assert forall|k: int| 0 <= k < all.len() implies mem.gave(
-        (all[k].0 + 8 * table_index(gpa, (4 - k) as nat)) as u64,
-        #[trigger] all[k].1,
-    ) by {
-        if k < loads.len() {
-            assert(all[k] == loads[k]);
-        }
-    }
     assert forall|m: Map<u64, Seq<u64>>| #[trigger] holds(m, gpa, all) implies holds(m, gpa, loads)
         && m[table][table_index(gpa, (4 - loads.len()) as nat) as int] == entry by {
         assert(all[loads.len() as int].1 == entry);
@@ -345,35 +326,6 @@ pub(super) proof fn lemma_given_push<L: Load>(
             (4 - k) as nat,
         ) as int] == #[trigger] loads[k].1 by {
             assert(all[k] == loads[k]);
-        }
-    }
-}
-
-/// A walk that goes on in the table at `table`, which is the root table if it has loaded nothing
-/// yet, and otherwise the one that its last entry references, still has a chain for its record
-/// ([`chained`]) once it loads an entry there.
-pub(super) proof fn lemma_chained_push<F: Nested>(
-    root: u64,
-    loads: Seq<(u64, u64)>,
-    table: u64,
-    entry: u64,
-)
-    requires
-        chained::<F>(root, loads),
-        loads.len() == 0 ==> table == root,
-        loads.len() > 0 ==> references::<F>(loads.last().1, (5 - loads.len()) as nat, table),
-    ensures
-        chained::<F>(root, loads.push((table, entry))),
-{
-    let all = loads.push((table, entry));
-    assert forall|k: int| 0 <= k && k + 1 < all.len() implies references::<F>(
-        #[trigger] all[k].1,
-        (4 - k) as nat,
-        all[k + 1].0,
-    ) by {
-        assert(all[k] == loads[k]);
-        if k + 1 < loads.len() {
-            assert(all[k + 1] == loads[k + 1]);
         }
     }
 }
@@ -700,9 +652,6 @@ impl<F: Nested, M: TableMem> Child<F, M> {
                 None => !self.view().contains_key(spec::gfn(gpa)),
             },
     {
-        hide(walk);
-        hide(spec::translations);
-
         let (m, root) = (self.table.contents(), self.spec_root());
         self.table.lemma_walk_wf(gpa);
         lemma_walk_leaf::<F>(m, root, 4, gpa, 2, self.spec_max_phys());
