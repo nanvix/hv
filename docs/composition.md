@@ -274,8 +274,11 @@ that stays unproven; see each path's "Nothing checks".
   receiver drops legal fixed vectors but still records an illegal vector if globally enabled. A new vector from the
   error LVT pends from the receiver itself. The VMM's NMI always pends; an IPI's NMI requires global enable. An IPI's
   INIT or SIPI latches (hv-spec's `env::latch`): an INIT drops a latched SIPI and latches unless one is, and a SIPI
-  latches unless one is; an INIT level de-assert makes no step. The
-  stage B runtime paths must realize these receipts when wired. A stage B VP's access to its vLAPIC (hv-vp's
+  latches unless one is; an INIT level de-assert makes no step. `pend`'s contract says what each delivery does to the
+  side (`apic::send::spec::observed` and `pends`). That the receiver is then as the model's receipt leaves it
+  (`env::received`) is proved for what the VMM sends, a fixed vector (`apic::send::proofs::lemma_owned_fixed`) or an
+  NMI (`directory::slot::addressed::proofs::lemma_nmi`). For another VP's IPI, no lemma says so. A stage B VP's access
+  to its vLAPIC (hv-vp's
   `apic::access::apply`) is its exit step (`Apic`), which
   linearizes in its hold: a write at its write of the history, and a read or a fault, which write none, at the hold's
   read of the side. hv-vp proves the access against the model (`switch::stage_b::access::lemma_access_b`, #2664), as
@@ -338,7 +341,9 @@ that stays unproven; see each path's "Nothing checks".
   runs, and an IPI pends its sender's event (`env::proofs::lemma_ipi_shut_run`); in hv, the VP port's views hold no
   PIC event, since the side's lock keeps its events from the VMM or the partition's VPs (hv-vp's `apic::sourced`),
   and hv-partition's `lemma_shut_read` and `lemma_settles` show the clause from them. hv-vp's dispatch refuses a
-  shut-down VP before it reads the run page, by its code, which is reviewed but not proven. The VMM may write another
+  shut-down VP, and takes the run page's inputs only past that check, by the record that it saw
+  (`dispatch::spec::refusal` and `made`, #3055); that it saw the VP's own is code, reviewed but not proven (#3032).
+  The VMM may write another
   vector to an idle VP's run page meanwhile, a parked-shut VP's included, and only the VP's next dispatch takes it. So
   an idle stage B VP's PIC event, in the model of hv's state, is the vector that its last dispatch left in the run page
   (`Host::ended`'s `pic`), not the page's current one, and with it hv's states meet `runs_settle`'s `inv(actual)`,
@@ -447,8 +452,8 @@ that stays unproven; see each path's "Nothing checks".
   that hv handles itself, `switch::effected` proves that premise from what the run's code states
   (`lemma_effected_regs`), for hv-spec's exit as hv-virt's `model_exit` gives it, given that the backend's report
   gives its exit reason and qualification as hv-spec reads them, which `Processor::enter` ensures and the run states
-  (`child::handled_itself`, #2787), and given two facts that every parked record has, and that the run keeps by argument
-  (`features_hosted`, `limits_ok`, #3036). For the steps of their own, `switch::answered` proves that premise from what
+  (`child::handled_itself`, #2787), and given two facts that every parked record has, and that the run states too
+  (`features_hosted`, `limits_ok`, #3078). For the steps of their own, `switch::answered` proves that premise from what
   the run's code states, under narrower premises that it names: that hv's exit and what hv read of the host are the
   model's (`answered_as`): to answer a synthetic MSR, and a call's input and XMMs, which are the ones that `Host::leave`
   saves (`child::HostRead`, `switch::answered::saved`); and that a stage B flush's caller's registers, at the call and
@@ -915,7 +920,10 @@ its VMCB and gives hv-svm's fetch the child's memory.
 - **Verified contracts.**
   - `hv_vp::dispatch::dispatch`, which requires that the binding is this CPU's and that the capabilities are the
     CPU's. It ensures that no block is current once it succeeds, and that a failure leaves the current block as it
-    was.
+    was. It refuses a VP that it holds exactly as `dispatch::spec::refusal` says, by the records that it saw
+    (`dispatch::Seen`, #3055). That makes it hv-spec's DispatchVp, given that the glue reads the run page as hv-spec's
+    decode does, and for a stage B VP, that the model's APIC side is the one that it saw
+    (`dispatch::model::lemma_dispatch_a` and `lemma_dispatch_b`, #3088, #3106).
   - Inside it: the slot protocol (hold, run, park), `hv_vp::child::run` (the entry checks before every entry, T8),
     the exit loaders, the VP policy and register calls, the shootdown, and the mitigation choice.
   - The glue's `child::Host` keeps what the dispatcher's contract names across `handle` and `leave`. The
@@ -957,7 +965,8 @@ Nothing checks:
   NMI handler that its `nmi` hook runs, which #774's glue makes, with the child loop's `Stop::MachineCheck` sending
   #MC to the fatal path (#1035) and the exits counted: review only;
 - that a child's run is the sequence of its steps (#3034), that DispatchVp returns to the root as the model's step does
-  (#3031), and that a dispatch makes its checks, and is the model's DispatchVp (#3032): code and review, as
+  (#3031), and of a dispatch, that the records that it saw are the VP's own, that its VP sleeps where the model's does,
+  and that the run checks for 32-bit PAE paging before each entry (#3032): code and review, as
   [theorem coverage](theorem-coverage.md#t7-hypercall-correctness) says;
 - the premises of the T7 refinement of the run's steps, which is on main and builds on #912's mapping too (#2231): that
   what hv reads of the host for the exits that take steps of their own is the model's, which hv's DispatchVp glue
