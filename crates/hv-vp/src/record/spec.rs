@@ -10,6 +10,7 @@ use hv_partition::ports::spec::cpuid_of;
 use hv_partition::ports::vps::TSC;
 use hv_spec::abi::apic::derived;
 use hv_spec::abi::decode::vp::known_register;
+use hv_spec::abi::registers::Table;
 use hv_spec::abi::xsave::XSAVE_REST;
 use hv_spec::abi::{reg, reg_value};
 use hv_spec::prim::Regs;
@@ -29,6 +30,7 @@ use crate::child::spec_delivery_ok;
 use crate::directory::Records;
 use crate::exits::{MsrRules, OWNED_CR0, OWNED_CR4, msr_values_ok};
 use crate::switch::children_filter;
+use crate::vps::policy::spec::limits_ok;
 use crate::vps::regs::Loc;
 use crate::vps::regs::spec::{
     agrees, delivery, held, lemma_agrees, name_of, names, plain, segment_index, value,
@@ -65,8 +67,8 @@ impl<B: ControlBlock> Record<B> {
         &&& self.cpuid_len <= CPUID_ENTRIES
     }
 
-    /// The record reaches the same areas as `old`, whatever they hold now, and its VP runs under
-    /// the same VP tag (`directory::slot::Slot::tag`).
+    /// The record reaches the same areas as `old`, whatever its XSAVE area holds now, with the same
+    /// CPUID entries (`table`), and its VP runs under the same VP tag (`directory::slot::Slot::tag`).
     pub open spec fn keeps_areas(&self, old: Self) -> bool {
         &&& self.xsave == old.xsave
         &&& self.xsave_perm@.ptr() == old.xsave_perm@.ptr()
@@ -75,6 +77,7 @@ impl<B: ControlBlock> Record<B> {
         &&& self.cpuid_len == old.cpuid_len
         &&& self.cpuid_perm@.ptr() == old.cpuid_perm@.ptr()
         &&& self.cpuid_perm@.is_init() == old.cpuid_perm@.is_init()
+        &&& self.cpuid_perm@.value() == old.cpuid_perm@.value()
         &&& self.block.guest().vp_tag == old.block.guest().vp_tag
     }
 
@@ -106,12 +109,21 @@ impl<B: ControlBlock> Record<B> {
     /// What `M` says of every parked record (`directory::Records::parked`): it's idle for CPUs with
     /// capabilities `caps`, it reaches its areas where `M` says, and its XSAVE state is one that
     /// the CPUs load (`vps::xsave::spec::xstate_ok`), for components that they support
-    /// (`features_hosted`), so that DispatchVp's switch loads it with no check of its own (T7).
+    /// (`features_hosted`), so that DispatchVp's switch loads it with no check of its own (T7); and
+    /// its limits are those of its CPUID table (`vps::policy::spec::limits_ok`), which a run keeps,
+    /// so that the run's statements give them (`child::handled_itself`, `child::accessed`).
     pub open spec fn parkable<M: Records<Self>>(&self, caps: Caps) -> bool {
         &&& self.idle(caps)
         &&& self.areas::<M>()
         &&& xstate_ok(*self)
         &&& features_hosted(*self)
+        &&& limits_ok(self.table(), self.limits)
+    }
+
+    /// The CPUID table of the record's VP: the results of the first `cpuid_len` entries of its
+    /// table's frame (`view`).
+    pub open spec fn table(&self) -> Table {
+        cpuid_of(self.cpuid_perm@.value()@.take(self.cpuid_len as int))
     }
 
     /// What `M` says of a record that a slot whose VPs run under VP tag `tag` parks
@@ -142,7 +154,7 @@ impl<B: ControlBlock> Record<B> {
             activity: self.block.guest().activity@,
             regs: held(*self, self.limits.features),
             events,
-            cpuid: cpuid_of(self.cpuid_perm@.value()@.take(self.cpuid_len as int)),
+            cpuid: self.table(),
             run_page: set![self.run_page[0] as nat, self.run_page[1] as nat],
             window: false,
         }

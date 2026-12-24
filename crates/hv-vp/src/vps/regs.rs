@@ -1034,6 +1034,7 @@ pub fn set<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
             *final(rec),
         ),
         table_ok(vp.cpuid, *old(rec)) ==> table_ok(vp.cpuid, *final(rec)),
+        final(rec).table() == old(rec).table(),
         xstate_ok(*old(rec)) && old(rec).limits.features == features ==> xstate_ok(*final(rec)),
 {
     let _ = features;
@@ -1104,6 +1105,7 @@ pub fn activate<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         final(rec).last_cpu is None,
         agrees(Vp { activity: hv_spec::state::Activity::Active, ..vp }, features, *final(rec)),
         table_ok(vp.cpuid, *old(rec)) ==> table_ok(vp.cpuid, *final(rec)),
+        final(rec).table() == old(rec).table(),
         xstate_ok(*old(rec)) ==> xstate_ok(*final(rec)),
 {
     let _ = features;

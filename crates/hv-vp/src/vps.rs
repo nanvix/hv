@@ -2067,6 +2067,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 proof {
                     let (q, j) = (p as nat, i as nat);
                     lemma_limits_reset();
+                    xsave::spec::lemma_table_ok(Map::empty(), rec);
                     lemma_agrees_new_vp(run_page, apic, j, xsave::RESET_FEATURES, rec);
                     assert(side_wf(rec.side, rec.apic, q)) by {
                         reveal(side_wf);

@@ -21,12 +21,12 @@ use hv_spec::exit::{self as model, Halt};
 use hv_spec::prim::{CpuId, ROOT};
 use hv_spec::state::{Activity, RunState, State, Vp};
 use hv_virt::block::ControlBlock;
-use hv_virt::guest::Reg;
 
 use crate::apic::halt::spec::decision;
 use crate::apic::history::LocalView;
 use crate::apic::plan::spec::tied_view;
 use crate::child::Halting;
+use crate::record::spec::child_guest;
 use crate::switch::exited::{lemma_held_saved, reports};
 use crate::switch::halt::{model_halt, waiting};
 use crate::switch::stage_b::side::models;
@@ -38,11 +38,12 @@ verus! {
 /// A stage B VP's HLT, which hv completed as `halting` says (`child::Halting::ok`), from a state `s`
 /// whose VP on CPU `cpu` the model holds as the record that hv completed the HLT from, with APIC
 /// side `apic` and the PIC's vector `pic` in its run page (`side::models`), whatever its run state
-/// and window request, and with IA32_DEBUGCTL at 0, as a ready block's is
-/// (`record::spec::determined`), is hv-spec's `Exit::StageBHlt` for hv's decision `d`, where the
-/// backend reports the exit as `halting.report()`: the decision is the model's for the VP that the
-/// HLT halts (`exit::hlt_vp`), which is the completed record's model, halted, and the step leaves
-/// the VP as that model, active on its CPU if it wakes, and otherwise idle, with no window request.
+/// and window request, from a record with the guest that hv keeps a ready block's, whose
+/// IA32_DEBUGCTL is 0 (`record::spec::child_guest`), as the run states (`child::halting`), is
+/// hv-spec's `Exit::StageBHlt` for hv's decision `d`, where the backend reports the exit as
+/// `halting.report()`: the decision is the model's for the VP that the HLT halts (`exit::hlt_vp`),
+/// which is the completed record's model, halted, and the step leaves the VP as that model, active
+/// on its CPU if it wakes, and otherwise idle, with no window request.
 pub proof fn lemma_halted_b<B: ControlBlock>(
     s: State,
     cpu: CpuId,
@@ -54,7 +55,7 @@ pub proof fn lemma_halted_b<B: ControlBlock>(
     requires
         halting.ok(),
         reports(halting.info, halting.report()),
-        halting.ran.block.guest().reg(Reg::DebugCtl) == 0,
+        child_guest(halting.ran),
         s.running(cpu).partition != ROOT,
         models(s.vp(s.running(cpu)), halting.kept(), apic, pic),
         tied_view(apic),

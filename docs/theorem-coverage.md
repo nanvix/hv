@@ -683,7 +683,7 @@ has it in, which is the open rest of the run loop's induction (#3054, below).
 | Every hold of a stage B VP's APIC side leaves its vLAPIC tied to its pending events, which come only from its VMM or its partition's VPs | hv-vp `apic::LocalPred` (`inv`) |
 | A plan, a delivery, a take-back, an access, a halt, and a latched INIT or SIPI change that side as their specifications say | hv-vp `apic::plan::plan_take`, `apic::send::pend`, `apic::untake`, `apic::access::apply`, `apic::halt::hold`; `dispatch::latch::latch_hold` |
 | An IPI goes only to VPs of the sender's partition that it addresses, and for the lowest priority to one of them | hv-vp `Directory::send_ipi`, whose `sent` names the receivers |
-| A stage B VP's entries are planned from its APIC side, and its holds are the model's steps on the VP, those that serve an access to its vLAPIC as far as that side goes (#2784), given the operand of a MOV to CR8 (#2784), the limits of the VP's CPUID table (`limits_ok`, #3036), and for a HLT, that its IA32_DEBUGCTL is 0 (#3036) | hv-vp `PlannedB::ok`, which `Host::planned_b` requires; `switch::stage_b`: `lemma_expire_b`, `lemma_inject_b`, `lemma_early_b`, `lemma_late_b`, `lemma_access_b`, `lemma_untake_b`, `lemma_pic_back_b`, `lemma_pic_b`, `lemma_halted_b`; `switch::latch::lemma_latched_ok` |
+| A stage B VP's entries are planned from its APIC side, and its holds are the model's steps on the VP, those that serve an access to its vLAPIC as far as that side goes (#2784), given the operand of a MOV to CR8 (#2784); the limits of the VP's CPUID table (`limits_ok`), and for a HLT, its IA32_DEBUGCTL of 0 (`child_guest`), are the run's statements | hv-vp `PlannedB::ok`, which `Host::planned_b` requires; `child::accessed`, `child::halting`; `switch::stage_b`: `lemma_expire_b`, `lemma_inject_b`, `lemma_early_b`, `lemma_late_b`, `lemma_access_b`, `lemma_untake_b`, `lemma_pic_back_b`, `lemma_pic_b`, `lemma_halted_b`; `switch::latch::lemma_latched_ok` |
 | A dispatch's holds of its VP's own side are of its own slot's side | hv-vp `child::HeldBus`; `Slot::park`, which requires the side's seal back |
 | In the model, the VMM's interrupt pends only at VPs that it names, and a VP has at most one PIC event | hv-spec `hypercall::interrupt::proofs`: `lemma_receivers_named`, `lemma_delivered`; `invariant::inv_pic` |
 
@@ -830,7 +830,7 @@ has it in, which is the open rest of the run loop's induction (#3054, below).
 | A child's IA32_DEBUGCTL stays 0 | hv-vp `record::spec::determined`, which the run's loop keeps; `exits::write_debugctl`, `switch::msr_exit::lemma_debugctl`; hv-virt `Processor::enter` |
 | A child's CPUID, its control-register accesses, and its accesses to reference time's MSRs are answered as the model answers them, given what the glue reads of the TSC | hv-vp `exits::cpuid::lemma_cpuid_result`, `switch::cpuid::lemma_cpuid_return`; `switch::cr_exit::lemma_cr8_read`, `lemma_cr8_written`, `lemma_cr0_written`, `lemma_cr_refused`; `child::read_only_value`, `switch::answered::lemma_own_regs`; hv-partition `Partitions::write_page_msr` |
 | A finalized AssertVirtualInterrupt's return follows from the VPs as its scan's visits find them | hv-spec `lemma_t6_scan_returned`, `interrupt::scan::reads::lemma_execution_scan`; hv-hypercall `lemma_t7` |
-| At an exit that hv handles itself, it leaves the registers that the model gives, given the backend's report of the exit, and two facts of a parked record that must hold while the VP runs (`features_hosted`, `limits_ok`, #3036) | hv-vp `switch::effected::lemma_effected_regs`; for an exception, `switch::reflect_exit::lemma_injected_regs`, `lemma_shutdown_regs` |
+| At an exit that hv handles itself, it leaves the registers that the model gives, given the backend's report of the exit; two facts of a parked record that the run keeps (`features_hosted`, `limits_ok`) are its statements | hv-vp `switch::effected::lemma_effected_regs`, `child::handled_itself`, `record::Record::parkable`; for an exception, `switch::reflect_exit::lemma_injected_regs`, `lemma_shutdown_regs` |
 
 - **On main.** T6's statement over the child's view, which the owner approved on 2026-12-03 (#994, spec-model), as
   three facts proved for every step: every step acts alike on states that the child can't tell apart; every step
@@ -954,8 +954,8 @@ has it in, which is the open rest of the run loop's induction (#3054, below).
   hv-spec's exit itself is hv-virt's `model_exit`'s (`switch::effected::modeled`). Of the record's facts that the
   proof takes, the run states `child_guest`, `determined` and `child_exits` (`child::handled_itself`); the two others,
   on the XSAVE components that the child may enable (`features_hosted`) and on the CPUID table's limits (`limits_ok`),
-  hold of every parked record (`Record::parkable`, `vps::spec::entry_wf`), and that they hold through a run is argued
-  (#3036).
+  hold of every parked record (`Record::parkable`, `vps::spec::entry_wf`), the run's loop keeps them, since a run
+  keeps the record's limits and CPUID entries (`Record::keeps_areas`), and the run states them too.
 - **Not proved.**
   - **That a child runs on its own registers, and the root on its own again (#3017, #3026).** The model leaves the world
     switch to hv, and hv's proofs stop at its own records (above): no contract says that the processor holds a record's
@@ -981,10 +981,9 @@ has it in, which is the open rest of the run loop's induction (#3054, below).
   - That hv drops a VP's guest-linear translations where the VP switches paging, as a MOV to CR0 does
     (`child::settle_exit`, #3026): a host test checks it. A lost flush would leave the child on stale translations of
     its own, so isolation doesn't rest on it.
-  - Four premises of the lemmas above. That hv owns its bits of CR0 and CR4 follows from the record's invariant, but no
-    lemma says so (`hv_owned`, #3026). That an event to redo is well formed (`redo_wf`), that the CPUs have the XSAVE
-    components that a VP enables (`features_hosted`), and that its record has the limits of its CPUID table
-    (`limits_ok`), each while the VP runs, is argued (#3036).
+  - Two premises of the lemmas above. That hv owns its bits of CR0 and CR4 follows from the record's invariant, but no
+    lemma says so (`hv_owned`, #3026). That an event to redo is well formed while the VP runs (`redo_wf`) is argued
+    (#3036).
   - Stats' other numbers, of a child's VPs and its interrupts, which have no contract (#3036), and which the model
     leaves open.
 - **Trusted.** The DispatchVp glue's switch of XCR0, the XSAVE components, and the software-switched MSRs, with IBPB
@@ -1067,8 +1066,8 @@ has it in, which is the open rest of the run loop's induction (#3054, below).
 | Fast paths' pages: hv's writes go to no other frame, and leave the page that hv-spec says, with some scale in the reference TSC page | hv-partition `Vps::write_hypercall_page`, `set_page_msrs`, by `ports::spec::hypercall_frame`, `tsc_frame`; hv-spec `abi::pages::proofs::lemma_hypercall_stores`, `lemma_tsc_stores` |
 | A run that ends before an entry, or at one that ran nothing, leaves the VP as `Yield` does | hv-vp `switch::unplanned::lemma_unplanned_a`, `lemma_unplanned_b`, `lemma_late_a`; `switch::stage_b::early::lemma_late_b` |
 | A forwarded exit but a stage A VP's HLT, and a shutdown, leave it as `to_root` does | hv-vp `switch::exited::lemma_exited_a`, `lemma_exited_b`; `switch::shut::lemma_shut_a`, `lemma_shut_b` |
-| A stage B VP's HLT leaves it as `StageBHlt` does, given that its IA32_DEBUGCTL is 0 (#3036) | hv-vp `switch::stage_b::halted::lemma_halted_b` |
-| An exit that hv serves itself leaves the VP as `handled` or the exit's own step does, and never goes to the VMM, given `features_hosted` and `limits_ok` (#3036) | hv-vp `switch::served::lemma_served_a`, `lemma_served_b`; `switch::own::lemma_answered_a`, `lemma_answered_b`; for a reflected exception, `switch::reflected::lemma_reflected_a`, `lemma_reflected_b`, `lemma_injected_a`, `lemma_injected_b`; `child::handle_exit` |
+| A stage B VP's HLT leaves it as `StageBHlt` does, from a record whose IA32_DEBUGCTL is 0, as the run states | hv-vp `switch::stage_b::halted::lemma_halted_b`, `child::halting` |
+| An exit that hv serves itself leaves the VP as `handled` or the exit's own step does, and never goes to the VMM, from a record with `features_hosted` and `limits_ok`, as the run states | hv-vp `switch::served::lemma_served_a`, `lemma_served_b`; `switch::own::lemma_answered_a`, `lemma_answered_b`; for a reflected exception, `switch::reflected::lemma_reflected_a`, `lemma_reflected_b`, `lemma_injected_a`, `lemma_injected_b`; `child::handle_exit` |
 | A flush, once hv waited, leaves the VP as `fast_call`, other CPUs' steps, and `FlushDone` do, given that the ends of the wait are the model's (#2820) | hv-vp `switch::flushed::lemma_flushed_a`, `lemma_flushed_b`, and `Directory::flush` for why each wait ended; hv-spec `system::proofs::elsewhere::lemma_runs_stay` |
 | hv decodes the delivery that an exit cut short, and its instruction's length, as hv-spec does | hv-virt `Processor::enter` (`ExitInfo::reports`); hv-vmx `exits::event`; hv-svm `block::events::interrupted` |
 
@@ -1573,8 +1572,8 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
     exit as hv-virt's `model_exit` gives it, with the arguments for which `route` has hv handle it (`modeled`), given
     that the backend's report gives its exit reason and qualification (`Exit::described`, #2787), and the record's facts
     that the run's other lemmas take: `child_guest`, `determined` and `child_exits`, which the run states
-    (`child::handled_itself`), and `features_hosted` and `limits_ok`, which every parked record has, and the run keeps
-    by argument (below).
+    (`child::handled_itself`), and `features_hosted` and `limits_ok`, which every parked record has
+    (`Record::parkable`), and which the run's loop keeps and states too (`child::run`, `child::handled_itself`).
   - The exits that hv serves itself and that hv-spec gives steps of their own take those steps: CPUID
     (`exit::cpuid_return`), an access to the hypercall page's MSRs (`exit::page_access`) or to the VP index's and
     reference time's (`exit::time::time_access`), a fast call that hv refuses (`exit::flush::fast_call`), and a
@@ -1716,9 +1715,8 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
   - **Smaller gaps (#3036).** The values that Stats returns, of which the table's own functions state only a child's
     mapped pages and pool frames, and the census's sum; which DMA fault the drain returns, and which record it clears;
     that the directory stores the values that it's given (`Directory::set_words`); that a run opens the windows that the
-    VMM asks for, and tells its host of each entry and exit; and a few premises that nothing supplies: `redo_wf` of
-    `lemma_refused`, and while a VP runs, `features_hosted` and `limits_ok` of `lemma_effected_regs`, `limits_ok` of
-    `lemma_access_b`, and an IA32_DEBUGCTL of 0 of `lemma_halted_b`.
+    VMM asks for, and tells its host of each entry and exit; and a premise that nothing supplies: `redo_wf` of
+    `lemma_refused`.
 - **Trusted.** The calling CPU is a model CPU in root mode, by the root run loop's glue (root-vmx); that it's at CPL 0
   is proved. hv's hypercall glue (approved): it holds the lock from the table's first use to the VMCALL's end, copies
   root frames only after the table says the root reaches them, reads each input once, applies the result as the verified
