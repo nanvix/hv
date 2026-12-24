@@ -273,8 +273,8 @@ impl<H: Port + Reentry> Runner<H> {
     }
 
     /// Ends the run with the gate's hold before anything ran (`Exit::Gated`), where the run
-    /// recorded it (`End::Held`): puts back the block as `first` holds it, from the run's start,
-    /// and reports the planned injection as interrupted.
+    /// recorded it (`End::Held`) and the guest hasn't run (`!reentered`): puts back the block as
+    /// `first` holds it, from the run's start, and reports the planned injection as interrupted.
     fn not_run(
         &self,
         block: &mut Block,
@@ -289,6 +289,7 @@ impl<H: Port + Reentry> Runner<H> {
             old(block).placement() == b0.placement(),
             b0.canonical() ==> old(block).canonical(),
             old(block).spec_routed().end is Held,
+            !reentered(*old(block)),
         ensures
             ran_on(r0, *self, b0, *final(block), info),
     {
@@ -740,6 +741,7 @@ impl<H: Port + Reentry> Runner<H> {
             start.activity == b0.guest().activity,
             holds(*first, b0),
             again ==> reentered(*old(block)),
+            !again ==> !reentered(*old(block)),
             check.root() == b0.guest().nested_root,
             check.cpu() == old(self).id(),
         ensures
@@ -826,6 +828,7 @@ impl<H: Port + Reentry> Runner<H> {
                 start.activity == b0.guest().activity,
                 holds(first, b0),
                 again ==> reentered(*block),
+                !again ==> !reentered(*block),
                 !again ==> armed is None,
                 !again ==> (check matches Some(c) && c.root() == b0.guest().nested_root && c.cpu()
                     == self.id()),

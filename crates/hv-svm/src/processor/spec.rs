@@ -5,7 +5,7 @@
 //! (`enter`).
 
 use hv_hwspec::svm::caps::{SvmCaps, np};
-use hv_hwspec::svm::exit::{VMEXIT_EXCP0, VMEXIT_SHUTDOWN};
+use hv_hwspec::svm::exit::{VMEXIT_EXCP0, VMEXIT_INVALID, VMEXIT_SHUTDOWN};
 use hv_virt::block::ControlBlock;
 use hv_virt::block::spec::Placement;
 use hv_virt::caps::Caps;
@@ -21,7 +21,7 @@ use crate::block::Block;
 use crate::block::events::Window;
 use crate::block::events::spec::window_at_entry;
 use crate::block::exit::spec::{nmi_owed, source};
-use crate::block::exit::{End, Route};
+use crate::block::exit::{Broke, End, Route};
 use crate::exits::decode::spec::debug_conditions;
 use crate::step::Armed;
 
@@ -128,7 +128,7 @@ pub open spec fn took(b0: Block, b: Block, info: ExitInfo) -> bool {
 /// - hv's NMI, where the gate or hv's wiring (`Reentry::reenter`) held back a VMRUN after the
 ///   guest ran: the exit pipeline routed the guest's last exit back into it (`Route::Again`,
 ///   `Route::Step`), and the run ended held (`End::Held`);
-/// - the gate's hold before the run's first VMRUN (`End::Held`);
+/// - the gate's hold before the run's first VMRUN (`End::Held`, with no route back into the guest);
 /// - an unsupported exit or a triple fault, where the run gives up (`gave_up`).
 ///
 /// The first two are of no instruction, and interrupt no event.
@@ -151,8 +151,20 @@ pub open spec fn made(b0: Block, b: Block, info: ExitInfo) -> bool {
         &&& b0.guest().reg(Reg::PendingDebug) != 0 || reentered(b)
     }
     ||| info.exit is Nmi && info.reason == 0 && reentered(b) && t.end is Held
-    ||| info.exit is Gated && info.reason == 0 && t.end is Held
+    ||| info.exit is Gated && info.reason == 0 && t.end is Held && !reentered(b)
     ||| gave_up(b, info)
+}
+
+/// A VMRUN that left exit code `code` broke, as the run found it (`why`): the code is
+/// VMEXIT_SHUTDOWN or VMEXIT_INVALID, the VP's IA32_SPEC_CTRL that the run left sets a bit outside
+/// the block's, or the run changed a bit of CR0 or CR4 that hv owns.
+pub open spec fn broke(code: u64, why: Broke) -> bool {
+    match why {
+        Broke::Code => code == VMEXIT_SHUTDOWN || code == VMEXIT_INVALID,
+        Broke::SpecCtrl { taken, bits } => taken & !bits != 0,
+        Broke::Owned { cr0, cr4, was_cr0, was_cr4, cr0_mask, cr4_mask } => cr0 & cr0_mask != was_cr0
+            & cr0_mask || cr4 & cr4_mask != was_cr4 & cr4_mask,
+    }
 }
 
 /// The exit pipeline routed the last exit that it took from block `b`'s guest back into the guest
@@ -167,8 +179,8 @@ pub open spec fn reentered(b: Block) -> bool {
 ///   route put it back (`Refusal::Route`), the state that the route left fails the entry checks
 ///   (`Checks`), a child's guest didn't keep what the interface promises (`Kept`), or the route
 ///   reported an exit that didn't enter (`NotEntered`);
-/// - where a VMRUN broke (`End::Broken`), with the code that it left in the VMCB: a triple fault
-///   for VMEXIT_SHUTDOWN, and an unsupported exit otherwise;
+/// - where a VMRUN broke (`End::Broken`, `broke`), with the code that it left in the VMCB: a
+///   triple fault for VMEXIT_SHUTDOWN, and an unsupported exit otherwise;
 /// - with reason 0, where it refused the guest's pending #DB (`End::Debug`), under an interrupt
 ///   shadow (#DB's exception code, 41h), or for a block that fails the entry checks once the #DB is
 ///   taken (VMEXIT_INVALID's code).
@@ -182,7 +194,8 @@ pub open spec fn gave_up(b: Block, info: ExitInfo) -> bool {
             &&& why is NotEntered ==> (t.route matches Route::Report(i) && !i.exit.entered())
             &&& !(why is Reported)
         },
-        End::Broken(code) => {
+        End::Broken(code, why) => {
+            &&& broke(code, why)
             &&& info.reason == code as u32
             &&& code == VMEXIT_SHUTDOWN ==> info.exit is TripleFault
             &&& code != VMEXIT_SHUTDOWN ==> info.exit == (Exit::Unsupported { reason: code as u32 })

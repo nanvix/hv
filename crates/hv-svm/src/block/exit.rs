@@ -120,13 +120,24 @@ pub ghost enum End {
     Routed,
     /// The run gave up on the exit that `route` routed last, for this reason.
     Refused(Refusal),
-    /// A VMRUN broke, with this exit code in the VMCB (`Ran::Broken`).
-    Broken(u64),
+    /// A VMRUN broke, with this exit code in the VMCB (`Ran::Broken`), as the run found it.
+    Broken(u64, Broke),
     /// The run refused the guest's pending #DB, with this reason.
     Debug(u32),
     /// The gate held back a VMRUN (`Ran::Gated`), or hv's wiring didn't let the guest run again
     /// (`Reentry::reenter`).
     Held,
+}
+
+/// What the run found of a VMRUN that broke (`End::Broken`): its exit code alone, VMEXIT_SHUTDOWN
+/// or VMEXIT_INVALID (`Code`); the VP's IA32_SPEC_CTRL that the run left, `taken`, with a bit
+/// outside the block's, `bits` (`Block::conclude_switch`); or the guest's CR0 and CR4 that the run
+/// left, whose bits that hv owns (`cr0_mask`, `cr4_mask`) aren't as they were before it (`was_cr0`,
+/// `was_cr4`; `Block::settle`).
+pub ghost enum Broke {
+    Code,
+    SpecCtrl { taken: u64, bits: u64 },
+    Owned { cr0: u64, cr4: u64, was_cr0: u64, was_cr4: u64, cr0_mask: u64, cr4_mask: u64 },
 }
 
 impl Block {
