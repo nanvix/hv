@@ -67,18 +67,22 @@ env:
   # svm-root-dma-isolation needs the AMD jobs' own QEMU (below).
   VMX: ${{ inputs.vmx || 'boot-smoke smp-smoke smp-smoke-smt-on smp-smoke-smt-no-level vmx-smoke child-smoke root-smoke shootdown-smoke vmx-root-payloads vmx-root-payloads-smt vmx-root-payloads-smt-on root-dma-isolation exception-ud' }}
   SVM: ${{ inputs.svm || 'svm-probe svm-smoke svm-guest svm-root-smoke svm-root-smoke-wide svm-child-smoke svm-root-payloads svm-root-payloads-smt-on svm-root-dma-isolation exception-ud' }}
-  # The scenarios new to the lane, whose failures the summary shows without failing the job, until
-  # their first clean day on main makes them count (docs/ci.md records the date). svm-child-smoke and
-  # the root payloads with SMT on wait for a run on main with their guests as they are since
-  # 2026-12-23 (#2734), and svm-child-azurelinux and its -xapic and -stagea variants for #2108.
-  NONBLOCKING: child-linux-smp child-linux-hv1 svm-child-smoke svm-root-smoke-wide svm-child-azurelinux svm-child-azurelinux-xapic child-linux-smp-stagea svm-child-linux svm-child-linux-smp svm-child-linux-hv1 svm-child-azurelinux-stagea vmx-root-payloads-smt-on svm-root-payloads-smt-on child-linux-snapshot svm-child-linux-snapshot child-linux-apic-timer svm-child-linux-apic-timer child-snapshots svm-child-snapshots
+  # The scenarios whose failures the summary shows without failing the job. One that's new to the lane
+  # is here until its first clean day on main (docs/ci.md records the date): child-linux-snapshot and
+  # svm-child-linux-snapshot (#3014). The others stay for a reason of their own:
+  # - child-linux-smp-stagea: its child's slowdown on one runner model (#2715);
+  # - child-linux-hv1: that model's slow exits, which used to keep its child from coming up in time
+  #   (#2374);
+  # - svm-child-azurelinux, svm-child-azurelinux-xapic, and svm-child-azurelinux-stagea: their child's
+  #   UEFI firmware overflows its stack where it runs too slowly (#2108);
+  # - child-linux-apic-timer: its checks fail on slow Intel runners. svm-child-linux-apic-timer waits
+  #   with it (#3013);
+  # - child-snapshots and svm-child-snapshots: they look for their children's last lines, which can get
+  #   lost when a child powers off (#3052).
+  NONBLOCKING: child-linux-hv1 svm-child-azurelinux svm-child-azurelinux-xapic child-linux-smp-stagea svm-child-azurelinux-stagea child-linux-snapshot svm-child-linux-snapshot child-linux-apic-timer svm-child-linux-apic-timer child-snapshots svm-child-snapshots
   # child-linux, child-linux-smp, child-linux-hv1, child-linux-concurrent, children-4x, and
   # children-smt-on boot minimal Linux children, whose driver waits longer under KVM
   # (child-linux/timeouts-kvm*.sh).
-  # child-linux-smp-stagea stays non-blocking while its child's slowdown on one runner model is open,
-  # and so does child-linux-smp, which ran that child in stage A until #2907 (#2715), and
-  # child-linux-hv1 while that model's slow exits are, which used to keep its child from coming up in
-  # time (#2374; docs/ci.md).
   # The children run in stage B, OpenVMM's default, where hv keeps their local APICs (vlapic-hv), but
   # for child-linux-smp-stagea's, and one of child-linux-concurrent's, which ask for stage A,
   # OpenVMM's local APICs (#2052).
@@ -101,14 +105,14 @@ env:
   # its manual trial run, on the three AMD runner models it drew: with hv's release build on all
   # three, and with its dev build, which the list runs, on two. It joined non-blocking because, on
   # the third, the EPYC 7763, its firmware's DXE stack overflowed with the dev build. That still
-  # happens there, each time in stage A, and on some runners in stage B, in which its child runs now
-  # (docs/ci.md). svm-child-azurelinux-xapic boots that child with its APICs in xAPIC mode, so that its
-  # firmware uses the xAPIC page (#2918).
+  # happens there in most boots, and has happened on EPYC 9V74 runners (docs/ci.md).
+  # svm-child-azurelinux-xapic boots that child with its APICs in xAPIC mode, so that its firmware
+  # uses the xAPIC page (#2918).
   # svm-children-smt-on runs two minimal children under SVM with SMT on (#2399), and in svm-smt-split,
   # hvdrv runs no partition, since Linux doesn't pair a core's threads (#2735).
-  # svm-child-linux, svm-child-linux-smp and svm-child-linux-hv1, which joined non-blocking, run the
-  # minimal children under SVM, in stage B, as the list's other Linux children do, but for the -stagea
-  # scenarios', which ask for stage A (#2052).
+  # svm-child-linux, svm-child-linux-smp and svm-child-linux-hv1 run the minimal children under SVM,
+  # in stage B, as the list's other Linux children do, but for the -stagea scenarios', which ask for
+  # stage A (#2052).
   SVM_IMAGES: ${{ inputs.svm-images || 'svm-root-azurelinux svm-child-azurelinux svm-child-azurelinux-xapic svm-child-linux svm-child-linux-smp svm-child-linux-hv1 svm-child-linux-smp-stagea svm-child-linux-hv1-stagea svm-child-azurelinux-stagea svm-children-smt-on svm-smt-split svm-child-events svm-child-linux-snapshot svm-child-linux-apic-timer svm-child-snapshots' }}
 
 jobs:

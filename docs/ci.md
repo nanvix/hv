@@ -33,7 +33,7 @@ The checks of `ci.yml`, each a step of the `checks` job but Verus, which has a j
 | `boot-smoke` | `cargo xtask qemu boot-smoke --accel tcg` | The `boot-smoke` scenario passes. TCG's CPU model is AMD's, with SVM, so hv picks SVM there, builds the root's NPT, and runs no root, since the scenario's kernel is a placeholder; the KVM lane's Intel jobs run it under VMX |
 | `exception-pf` | `cargo xtask qemu exception-pf --accel tcg` | The `exception-pf` scenario passes: hv's test-pf hook reads an address that no page table maps, and hv's exception report gives the page fault, the registers, RIP's physical address through hv's page tables, and the bytes at RIP, read twice ([crash diagnostics](architecture/crash-diagnostics.md#the-bytes-at-rip)). Blocking since its clean days on `main` (below) |
 | `vendor-refusal` | `cargo xtask qemu vendor-refusal --accel tcg` | The `vendor-refusal` scenario passes: on TCG's CPU model with the vendor `CentaurHauls`, which keeps SVM and nested paging, hv names the vendor and runs no root rather than take SVM, then stops as in `boot-smoke`. Blocking since its clean days on `main` (below) |
-| `missing-microcode` | `cargo xtask qemu missing-microcode --accel tcg`, then `missing-microcode-allowed` and `missing-microcode-cpu1` | The three scenarios pass: on two CPUs that list none of the fixes against speculation that hv needs, hv refuses to start, and names what each lacks; with `hv.toml`'s development-only `unsafe_missing_microcode`, it warns instead and goes on; and it refuses too where CPU 1 alone lacks one ([testing](testing.md)). Non-blocking until its first clean day on `main` (below) |
+| `missing-microcode` | `cargo xtask qemu missing-microcode --accel tcg`, then `missing-microcode-allowed` and `missing-microcode-cpu1` | The three scenarios pass: on two CPUs that list none of the fixes against speculation that hv needs, hv refuses to start, and names what each lacks; with `hv.toml`'s development-only `unsafe_missing_microcode`, it warns instead and goes on; and it refuses too where CPU 1 alone lacks one ([testing](testing.md)). Blocking since its clean days on `main` (below) |
 | `svm-probe` | `cargo xtask qemu svm-probe --accel tcg` | The `svm-probe` scenario passes: the runner's QEMU runs a guest under SVM with nested paging under TCG, which M8's SVM scenarios need ([testing](testing.md)) |
 | `wrong-reads` | `cargo xtask qemu wrong-reads --accel tcg` | The `wrong-reads` scenario passes: the probe for the wrong reads under nested WHPX (#2590) runs for 10 seconds, with an L2 under SVM with nested paging on each of four CPUs, and ends with nothing read wrong ([testing](testing.md)). Blocking since its clean days on `main` (below) |
 | `svm-smoke` | `cargo xtask qemu svm-smoke --accel tcg` | The `svm-smoke` scenario passes: hv boots on four CPUs with SVM and nested paging and with 52-bit physical addresses, of which it uses the 48 that the root's NPT maps, and the SVM backend's stages pass as they land ([testing](testing.md)) |
@@ -79,7 +79,8 @@ from 2026-12-20 on. The two runs cancelled by hand fall in `exception-pf`'s and 
 of them passed both first. `wrong-reads` started so on 2026-12-22 (#2652), its first clean day on `main`, and has
 blocked since 2026-12-23 (#2734): every run on `main` that reached it since it last changed, on 2026-12-22, had passed
 it. Of the runs that were cancelled by hand on 2026-12-23, one had passed it first, and the others hadn't reached it.
-`missing-microcode` starts so with #2794.
+`missing-microcode` started so on 2026-12-23 (#2794), its first clean day on `main`, and has blocked since 2026-12-24
+(#2734): every run on `main` that reached it since its scenarios last changed, on 2026-12-23, had passed all three.
 Verus, the slowest check, keeps a job of its own.
 
 A pull request that changes only documentation (`docs/`, `LICENSE`, and Markdown files outside every cargo package,
@@ -354,6 +355,12 @@ them, and the check passed in 100 of 100 runs nested under WHPX and in 180 of 18
 Intel host, so the values come from below hv (#2193), as `map-stress`'s stale reads on the same runners do; which
 layer below hv they come from isn't known. The check stays strict on every runner, and a new failure is investigated
 as any other.
+On a Xeon 6973P-C runner, `vmx-root-payloads` failed one or both of two checks of its `world` case in 3 of 36 boots
+(lane run 51565638186), once with `main`'s hv and twice with a branch's: "the VP reads its own CR2, DR0 to DR3, and
+DR6, not the root's" and "the root gets its own CR2, DR0 to DR3, and DR6 back". By a review and a model of how hv
+switches these registers, that comes from below hv too, though no test without hv has shown it yet (#2193). So rerun
+a job on a 6973P-C or an 8573C runner that fails nothing but these two checks, in `vmx-root-payloads`,
+`vmx-root-payloads-smt`, or `vmx-root-payloads-smt-on`, which run the same case.
 The lane runs one run at a time, three jobs at once, so that it doesn't starve `ci.yml` of the
 organization's job slots, and not on pull requests. The runs that wait for it queue in order (`queue: max`), where
 by default each new run would cancel the one that waits, whoever dispatched it; GitHub cancels a run that finds 100
@@ -428,10 +435,11 @@ and 2026-12-18 for `children-4x`, which that day's nightly, the first to run it,
 jobs. They last changed on 2026-12-21, the root payloads with #2689 and the minimal children's driver with #2696, and
 the lane's first run on `main` since, that day's nightly, passed them on every job that ran them, in every attempt:
 the two SVM scenarios on its five AMD jobs, and the other three on its one Intel job. `child-linux-smp`, whose record
-was as clean from 2026-12-07 on, stays non-blocking: in that nightly, on a 6975P-C runner, the first there with
-OpenVMM's release 14, its child was up only after 436 s, against 77 to 136 s on that model before, and logged an RCU
-stall (#2715). That child ran in stage A, as `child-linux-smp-stagea`'s does now, which stays non-blocking for the same
-reason: in the nightly of 2026-12-23, its child was up after 112, 133, and 381 s on three 6975P-C runners.
+was as clean from 2026-12-07 on, stayed non-blocking until 2026-12-24 (below): in that nightly, on a 6975P-C runner, the
+first there with OpenVMM's release 14, its child was up only after 436 s, against 77 to 136 s on that model before, and
+logged an RCU stall (#2715). That child ran in stage A, as `child-linux-smp-stagea`'s does now, which stays
+non-blocking for that reason: in the nightly of 2026-12-23, its child was up after 112, 133, and 381 s on three 6975P-C
+runners.
 `smp-smoke-smt-on` has blocked since 2026-12-23 (#2734). Its first clean day on `main` was 2026-12-22,
 when that day's nightly, the lane's first run on `main` since it joined, passed it on both of its Intel jobs.
 `smp-smoke-smt-no-level`, `children-smt-on`, `svm-children-smt-on`, `svm-smt-split`, `hvctl-raise`, `child-events`,
@@ -440,9 +448,16 @@ when that day's nightly, the lane's first run on `main` since it joined, passed 
 them on every job of their vendor: three Xeon 6975P-C ones, and an EPYC 9V74 and two 9V45 ones, with no EPYC 7763. It
 was their first clean day on `main`, but for the first three, which the nightly of 2026-12-22 had passed on every such
 job.
-The lane's `svm-child-smoke`, which stayed non-blocking for #2130 until that issue closed on 2026-12-22,
-`vmx-root-payloads-smt-on`, and `svm-root-payloads-smt-on` wait for a run on `main` with their guests as they are now:
-those last changed on 2026-12-23, after that day's nightly had started (#2734).
+`child-linux-smp`, `svm-child-linux`, `svm-child-linux-smp`, `svm-child-linux-hv1`, the lane's `svm-child-smoke`,
+`svm-root-smoke-wide`, `vmx-root-payloads-smt-on`, and `svm-root-payloads-smt-on` have blocked since 2026-12-24
+(#2734). That day's nightly was the first on `main` to run them since what each of them runs last changed, and passed
+them on every job of their vendor: a Xeon 6975P-C one and two 8573C ones, and an EPYC 7763, a 9V74, and a 9V45 one.
+Their first clean days on `main` were 2026-12-07 for `child-linux-smp` and `svm-child-smoke`, 2026-12-22 for the two
+with the root payloads, and 2026-12-24 for the other four. `svm-child-smoke` had stayed non-blocking for #2130, which
+closed on 2026-12-22.
+`child-linux-apic-timer`, `child-snapshots`, and their twins under SVM stay non-blocking: the first one's checks fail on
+slow Intel runners (#3013), and `child-snapshots` looks for its children's last lines, which can get lost when a child
+powers off (#3052).
 
 
 The lane's `images` job builds the Linux images once per run, on any runner, before the other jobs start. It downloads
@@ -542,7 +557,10 @@ scenarios have taken over those children and their checks. What the lane showed 
     On two VPs, it did on all three of 51304719876, at 8 to 11 s, and didn't on the ones of 51261001543 and
     51351790043. The second VP doesn't seem to matter, though: what separates the boots that overflow from the others,
     in either stage and with either build, is how fast the firmware runs from its start (#2914). Stage A's overflowed
-    on all four EPYC 7763 runners that it had in these runs.
+    on all four EPYC 7763 runners that it had in these runs. It has overflowed on EPYC 9V74 runners since (lane runs
+    51428443096 and 51455439101). The 180 boots that #2108 has times for show the edge: from its "set gpa for
+    diagnostics" to its first `IoMmuLibInit` line, the firmware took less than 3.68 s in 129, none of which overflowed,
+    and more than 3.79 s in 39, all of which did.
 - **The Azure Linux child under VT-x,** now `child-azurelinux`'s: with hv's release build, its firmware was still in DXE
   on two Xeon 6975P-C runners when OpenVMM's watchdog fired, at 121.6 s (lane run 50718447254), as stage A's is.
 - **The rehearsal of the new default,** lane run 51261001543: the plain children asked for stage B by name, and all of
@@ -550,14 +568,13 @@ scenarios have taken over those children and their checks. What the lane showed 
   build, and after 329 s with its release build. In stage A, in the same job, it took 337 s, and logged an RCU stall
   while it powered off.
 
-`svm-child-linux`, `svm-child-linux-smp` and `svm-child-linux-hv1` are on the AMD jobs' image list, non-blocking, as
-scenarios new to the lane are. So is `svm-child-azurelinux-xapic` (#2918), whose UEFI firmware uses the xAPIC page, as
-no other child's on the lane does. In its trial, lane run 51351790043, it passed with each of hv's builds on two EPYC
-9V74 runners. On an EPYC 7763, its firmware's stack overflowed with each of them, at 8 s, where
-`svm-child-azurelinux`'s didn't with the dev build. That's the overflow above: in those two boots, too, the firmware
-ran slowly from its start. It needn't be the page's doing: against older boots on EPYC 9V74 runners, the page shows no
-sign of slowing the firmware. So the scenario stays non-blocking for #2108 as well. Its VT-x twin stays out as
-`child-azurelinux` does.
+`svm-child-linux`, `svm-child-linux-smp` and `svm-child-linux-hv1` are on the AMD jobs' image list, and so is
+`svm-child-azurelinux-xapic` (#2918), whose UEFI firmware uses the xAPIC page, as no other child's on the lane does. In
+its trial, lane run 51351790043, it passed with each of hv's builds on two EPYC 9V74 runners. On an EPYC 7763, its
+firmware's stack overflowed with each of them, at 8 s, where `svm-child-azurelinux`'s didn't with the dev build. That's
+the overflow above: in those two boots, too, the firmware ran slowly from its start. It needn't be the page's doing:
+against older boots on EPYC 9V74 runners, the page shows no sign of slowing the firmware. So the scenario stays
+non-blocking for #2108 as well. Its VT-x twin stays out as `child-azurelinux` does.
 
 **Stage A keeps scenarios of its own,** whatever OpenVMM's default is (#2052): `child-linux-smp-stagea`,
 `child-linux-hv1-stagea` with the HV#1 interface, and `child-azurelinux-stagea`, each with an SVM twin. One of
