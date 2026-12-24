@@ -10,12 +10,16 @@
 use alloc::vec::Vec;
 use core::fmt;
 
+#[cfg(verus_only)]
+use hv_acpi::dmar::spec::structures;
 use hv_acpi::dmar::{Dmar as Table, RemappingStructure};
 use hv_mm::table::iommu::{Reserved, Unit};
 use vstd::prelude::*;
 
 use crate::drhd::{self, Drhd};
 
+#[cfg(verus_keep_ghost)]
+mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -57,16 +61,17 @@ pub enum Refusal {
     UnitBeyondIdentity { base: u64 },
 }
 
-/// Takes the units and the RMRRs from `table`, the firmware's DMAR, if it lists one. The units
-/// must pass `drhd::check`, which lets them do without a unit that catches every device if
-/// `without_catch_all`, and their registers must lie below `identity_end`, on the entry identity
-/// map, where hv brings them up.
+/// Takes the units and the RMRRs from `table`, the firmware's DMAR, if it lists one, and leaves out
+/// none (`spec::taken`). The units must pass `drhd::check`, which lets them do without a unit that
+/// catches every device if `without_catch_all`, and their registers must lie below `identity_end`,
+/// on the entry identity map, where hv brings them up.
 pub fn take(table: Option<&[u8]>, identity_end: u64, without_catch_all: bool) -> (r: Result<
     Dmar,
     Refusal,
 >)
     ensures
         r matches Ok(dmar) ==> {
+            &&& table matches Some(bytes) && spec::taken(bytes@, dmar)
             &&& drhd::spec::valid(dmar.units@)
             &&& without_catch_all || drhd::spec::catch_all(dmar.units@)
             &&& dmar.units@.len() <= MAX_UNITS
@@ -85,10 +90,15 @@ pub fn take(table: Option<&[u8]>, identity_end: u64, without_catch_all: bool) ->
     let mut units: Vec<Drhd> = Vec::new();
     let mut windows: Vec<Unit> = Vec::new();
     let mut rmrrs: Vec<Reserved> = Vec::new();
-    for structure in table.structures()
+    for structure in it: table.structures()
         invariant
+            it.seq() == structures(table.spec_table()),
+            spec::gives(it.seq().take(it.index()), units@, windows@, rmrrs@),
             spec::paired(units@, windows@),
     {
+        proof {
+            proofs::lemma_next(it.seq(), it.index(), units@, windows@, rmrrs@);
+        }
         match structure {
             RemappingStructure::Drhd(unit) => {
                 units.push(
@@ -127,6 +137,10 @@ pub fn take(table: Option<&[u8]>, identity_end: u64, without_catch_all: bool) ->
             return Err(Refusal::UnitBeyondIdentity { base: window.base });
         }
         i += 1;
+    }
+    proof {
+        let all = structures(table.spec_table());
+        assert(all.take(all.len() as int) =~= all);
     }
     Ok(Dmar { haw: table.host_address_width(), units, windows, rmrrs, identity_end })
 }
