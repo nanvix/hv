@@ -46,7 +46,7 @@ pub fn ap(cpu: &PerCpu) {
     while !GO.load(Ordering::Acquire) {
         cpu::pause();
     }
-    if !shootdown::enter(ROOT, TABLES) {
+    if shootdown::enter(ROOT, TABLES).is_none() {
         stop::fatal(|| error!("shootdown: CPU {}: the root is closed", cpu.index));
     }
     if one_context() {
@@ -63,7 +63,7 @@ pub fn run() {
     };
     let guard = LOCK.lock();
     GO.store(true, Ordering::Release);
-    if !shootdown::enter(ROOT, TABLES) {
+    if shootdown::enter(ROOT, TABLES).is_none() {
         stop::fatal(|| error!("shootdown: the root is closed"));
     }
     let aps = percpu::cpus()

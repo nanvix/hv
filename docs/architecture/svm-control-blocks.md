@@ -33,6 +33,10 @@ The backend reports what the interface's capabilities ask, from CPUID and the VM
   step, leaves its delivery to the processor. Under SVM, the guest's own #DF handler doesn't run: an unsupported exit
   of the root resets the platform, and one of a child's shuts its VP down, which its VMM learns as an unrecoverable
   exception, as after a triple fault.
+
+  The intercepts of vectors 2 and 9 aren't implemented, and setting their bits has an undefined effect (§15.12.3,
+  §15.12.10). So the VMCB's bits for them stay clear, whatever a block or a step asks for. Nothing is lost: an NMI
+  exits by its own intercept, and processors no longer raise vector 9, the coprocessor segment overrun (§8.2.10).
 - **Bounded runs:** SVM has no preemption timer, so runs are bounded by external-interrupt exits, the interface's
   fallback. A block with that intercept, a child's, runs with virtual interrupt masking (V_INTR_MASKING), and hv
   enters it with interrupts enabled under GIF=0, so neither the guest's IF nor its CR8 can hold off the interrupt
@@ -243,8 +247,9 @@ sequenceDiagram
   hv-svm's proof fails where one of these steps is missing, comes out of order, or serves two VMRUNs (T3, T4, #3021):
   the check that what the CPU caches of the partition is current; CLGI (`Cpu::hold_events`); the take of the CPU's
   flush request; the pool's ASID and TLB_CONTROL for the block's nested root (`Cpu::assign`); and the VMCB, composed
-  from a block that passes the entry checks. The check before the first VMRUN of an `enter` is the caller's. Before
-  each later one, the re-entry hook (below) makes it, and returns its token (hv-virt's `Refreshed`).
+  from a block that passes the entry checks. The check gives a token (hv-virt's
+  `Refreshed`): `enter`'s caller hands one for the first VMRUN, and before each later one, the re-entry hook
+  (below) makes the check and returns its token.
 - An entry that the run path makes again within one `enter`, after an exit that the interface doesn't see (an SMI, a
   step, or an instruction that the backend completes), first calls hv's re-entry hook (`Reentry::reenter`), which
   does the work that `enter`'s caller does before the first entry, and passes the gate check again. If either holds

@@ -17,7 +17,7 @@ use crate::block::events::{OwnDebug, V_IGN_TPR, V_INTR_MASKING, V_IRQ, Window};
 use crate::block::{Block, GuestBits};
 use crate::filter::{Filter, Maps};
 use crate::fixtures::KEPT;
-use crate::intercepts::{HLT, INTR, INVLPGB, IRET, NMI_VECTOR, VINTR};
+use crate::intercepts::{HLT, INTR, INVLPGB, IRET, VINTR};
 use crate::step::vectors;
 use crate::view::CR0_SELECTIVE;
 use crate::vmcb::Vmcb;
@@ -154,7 +154,8 @@ fn compose_writes_what_each_entry_writes_in_full() {
     let (c, s) = unsafe { ((*page).control, (*page).save) };
     assert_eq!((c.intercept_cr, c.intercept_dr), (x.cr, x.dr));
     assert_eq!(c.intercept_exceptions, x.exceptions | step.0);
-    assert_eq!(c.intercept_exceptions & NMI_VECTOR, 0);
+    // Every exception but vectors 2 and 9, whose intercepts the APM reserves.
+    assert_eq!(c.intercept_exceptions, 0xffff_fdfb);
     assert_eq!(
         (c.intercept_misc1, c.intercept_misc2),
         (x.misc1 | step.1, x.misc2)

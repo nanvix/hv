@@ -93,6 +93,14 @@ pub open spec fn writable_at(aspace: Map<Gfn, Mapping>, gfn: Gfn, f: Frame) -> b
     &&& aspace[gfn].perms.write
 }
 
+/// Host address `addr` is where a child whose address space is `aspace` reads guest address `gpa`:
+/// at `gpa`'s offset in the frame that `aspace` maps its guest frame to, with read access.
+pub open spec fn readable_at(aspace: Map<Gfn, Mapping>, gpa: u64, addr: u64) -> bool {
+    &&& aspace.contains_key(gpa as nat / 4096)
+    &&& aspace[gpa as nat / 4096].perms.read
+    &&& addr == aspace[gpa as nat / 4096].frame * 4096 + gpa % 4096
+}
+
 /// The frame that `aspace` maps with write access at the guest page that hypercall MSR value `msr`
 /// names is where `write_hypercall_page` may write the page.
 pub proof fn lemma_hypercall_frame(aspace: Map<Gfn, Mapping>, msr: nat, f: Frame)

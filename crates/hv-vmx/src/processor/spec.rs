@@ -266,6 +266,8 @@ pub open(crate) spec fn concluded(prepared: Block, block: Block, info: ExitInfo)
     })
     &&& canonical_guest(prepared.vmcs.checked.guest) ==> canonical_guest(block.vmcs.checked.guest)
     &&& block.vmcs.unchecked.xss_exiting == prepared.vmcs.unchecked.xss_exiting
+    &&& block.vmcs.unchecked.pf_error_code_mask == prepared.vmcs.unchecked.pf_error_code_mask
+    &&& block.vmcs.unchecked.pf_error_code_match == prepared.vmcs.unchecked.pf_error_code_match
     &&& block.nested_root == prepared.nested_root
     &&& block.vp_tag == prepared.vp_tag
     &&& block.filter == prepared.filter

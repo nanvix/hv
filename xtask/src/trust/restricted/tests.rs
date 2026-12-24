@@ -64,6 +64,53 @@ fn log() {
 }
 
 #[test]
+fn a_register_is_restricted_in_assembly_alone() {
+    let source = r#"
+fn switch(cr2: u64, dr6: u64) {
+    cr::write_cr2(cr2);
+    dr::write_dr(0, 0);
+    dr::write_dr6(dr6);
+    let dr0 = dr::read_dr(0);
+    asm!("mov cr2, {}", in(reg) cr2);
+    asm!("movq {}, %DB3", in(reg) dr0, options(att_syntax));
+    asm!("mov {dr6}, dr6", dr6 = out(reg) _);
+    asm!("mov DR4, {}", in(reg) dr6);
+    asm!("mov db5, {}", in(reg) 0x400);
+    asm!("mov dr7, {}", in(reg) 0x400);
+}
+"#;
+    assert_eq!(
+        uses(source),
+        [
+            (3, "write_cr2", false),
+            (4, "write_dr", false),
+            (5, "write_dr6", false),
+            (7, "cr2", true),
+            (8, "db3", true),
+            (9, "dr6", true),
+            (9, "dr6", true),
+            (10, "dr4", true),
+            (11, "db5", true),
+        ]
+    );
+}
+
+#[test]
+fn a_register_whose_number_a_template_is_given_is_unread() {
+    let source = r#"
+fn switch(value: u64) {
+    asm!("mov dr{n}, {}", in(reg) value, n = const 0);
+    asm!("mov {}, %CR{}", out(reg) _, const 2, options(att_syntax));
+    global_asm!(".macro put n", "mov db\\n, rax", ".endm");
+    asm!("mov {dr}, {cr}", dr = out(reg) _, cr = in(reg) value);
+}
+"#;
+    let found: Vec<_> = unread(source);
+    let expected = [(3, "dr{"), (4, "CR{"), (5, "db\\")];
+    assert_eq!(found, expected.map(|(line, what)| (line, what.to_owned())));
+}
+
+#[test]
 fn tests_are_not_uses() {
     let source = r#"
 #[cfg(test)]

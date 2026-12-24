@@ -540,8 +540,15 @@ pub fn vmread(field: u32) -> (r: Result<u64, VmFail>)
     status(cf, zf).map(|()| value)
 }
 
+/// Whether a VMWRITE wrote `value` to the field with encoding `field`. Only `vmwrite` shows it, so a
+/// caller that promises it has made that write. It says nothing about what the VMCS holds. True, and
+/// closed, like `gave`: `vmwrite` assumes nothing about the VMCS, and a proof can't use this.
+pub closed spec fn wrote(field: u32, value: u64) -> bool {
+    true
+}
+
 /// Writes `value` to the field with encoding `field` of the current VMCS (§33.3 VMWRITE,
-/// Appendix B).
+/// Appendix B), and shows that it did (`wrote`).
 ///
 /// # Safety
 ///
@@ -549,7 +556,9 @@ pub fn vmread(field: u32) -> (r: Result<u64, VmFail>)
 /// guest-state fields keep every guest within what it may use: memory (EPT), ports and MSRs (the
 /// bitmaps), and events.
 #[verifier::external_body]
-pub unsafe fn vmwrite(field: u32, value: u64) -> Result<(), VmFail>
+pub unsafe fn vmwrite(field: u32, value: u64) -> (r: Result<(), VmFail>)
+    ensures
+        r is Ok ==> wrote(field, value),
     opens_invariants none
     no_unwind
 {
@@ -638,10 +647,20 @@ fn entry(r: u64) -> Result<Entry, VmFail> {
     }
 }
 
+/// Whether an INVEPT of type `kind`, with EPT pointer `eptp`, succeeded. Only `invept` shows it, so a
+/// caller that promises it has executed one. It says nothing about what the processor caches. True,
+/// and closed, like `gave`: `invept` assumes nothing about the TLBs, and a proof can't use this.
+pub closed spec fn invept_ran(kind: InveptType, eptp: u64) -> bool {
+    true
+}
+
 /// Invalidates the translations derived from EPT that `kind` names, on this processor (§33.3
-/// INVEPT); `eptp` is the EPT pointer of a single-context invalidation.
+/// INVEPT); `eptp` is the EPT pointer of a single-context invalidation. It shows that it did
+/// (`invept_ran`).
 #[verifier::external_body]
-pub fn invept(kind: InveptType, eptp: u64) -> Result<(), VmFail>
+pub fn invept(kind: InveptType, eptp: u64) -> (r: Result<(), VmFail>)
+    ensures
+        r is Ok ==> invept_ran(kind, eptp),
     opens_invariants none
     no_unwind
 {
@@ -669,10 +688,18 @@ pub fn invept(kind: InveptType, eptp: u64) -> Result<(), VmFail>
     status(cf, zf)
 }
 
+/// Whether an INVVPID of type `kind`, with `vpid` and linear address `addr`, succeeded, as
+/// `invept_ran` says of INVEPT: only `invvpid` shows it, true, and closed.
+pub closed spec fn invvpid_ran(kind: InvvpidType, vpid: u16, addr: u64) -> bool {
+    true
+}
+
 /// Invalidates the translations by VPID that `kind` names, on this processor (§33.3 INVVPID):
-/// those under `vpid`, or at linear address `addr` under it.
+/// those under `vpid`, or at linear address `addr` under it. It shows that it did (`invvpid_ran`).
 #[verifier::external_body]
-pub fn invvpid(kind: InvvpidType, vpid: u16, addr: u64) -> Result<(), VmFail>
+pub fn invvpid(kind: InvvpidType, vpid: u16, addr: u64) -> (r: Result<(), VmFail>)
+    ensures
+        r is Ok ==> invvpid_ran(kind, vpid, addr),
     opens_invariants none
     no_unwind
 {

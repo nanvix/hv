@@ -127,6 +127,8 @@ pub struct Block {
     asid: Tag,
     /// hv-spec's report of the last exit (`ControlBlock::exit_report`), which `Cpu::enter` sets.
     exit_report: Ghost<hv_spec::exit::ExitInfo>,
+    /// What `exit::route` read of the last exit that it routed, and the route (`exit::Routed`).
+    routed: Ghost<exit::Routed>,
 }
 
 /// What a block holds of hv-virt's view beside the VMCB but the registers, and where it stands.
@@ -429,6 +431,7 @@ impl Block {
             },
             asid: Tag::stale(),
             exit_report: Ghost(arbitrary()),
+            routed: Ghost(arbitrary()),
         }
     }
 
@@ -1030,6 +1033,25 @@ impl Block {
             use_type_invariant(&*self);
         }
         self.exit_report = Ghost(m);
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
+        }
+    }
+
+    /// Keeps `t`, what `exit::route` read of the exit that it routed, which changes nothing else.
+    pub(crate) fn set_routed(&mut self, Ghost(t): Ghost<exit::Routed>)
+        ensures
+            final(self).spec_routed() == t,
+            final(self).exit_report() == old(self).exit_report(),
+            final(self).placement() == old(self).placement(),
+            final(self).guest() == old(self).guest(),
+            final(self).canonical() == old(self).canonical(),
+            forall|c: virt::Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.routed = Ghost(t);
         proof {
             assert(self.guest().regs =~= old(self).guest().regs);
         }
