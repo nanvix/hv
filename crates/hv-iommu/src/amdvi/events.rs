@@ -89,11 +89,11 @@ pub struct Log {
     /// The entry that `take` read last, and the tail that it had read before it, once it has read
     /// one.
     last: Ghost<Option<(u64, u64)>>,
-    /// The entry at the head, bits 63:0 and 127:64, once hv has read it, until `take` moves the
-    /// head past it.
-    held: Ghost<Option<(u64, u64)>>,
-    /// The entries that `take` took, in order.
-    taken: Ghost<Seq<(u64, u64)>>,
+    /// The entry at the head, its slot and its bits 63:0 and 127:64, once hv has read it, until
+    /// `take` moves the head past it.
+    held: Ghost<Option<(u64, u64, u64)>>,
+    /// The entries that `take` took, in order, each with its slot.
+    taken: Ghost<Seq<(u64, u64, u64)>>,
 }
 
 impl Log {
@@ -106,31 +106,33 @@ impl Log {
         self.head
     }
 
-    /// The entry that hv reads next lies in the log.
+    /// The entry that hv reads next lies in the log, and an entry that hv holds is that one.
     pub closed spec fn wf(&self) -> bool {
-        self.head < SLOTS
+        &&& self.head < SLOTS
+        &&& self.held@ matches Some(h) ==> h.0 == self.head
     }
 
-    /// The entry at the head, bits 63:0 and 127:64, once hv has read it (`entry`), until `take`
-    /// moves the head past it.
-    pub closed spec fn spec_held(&self) -> Option<(u64, u64)> {
+    /// The entry at the head, its slot and its bits 63:0 and 127:64, once hv has read it
+    /// (`entry`), until `take` moves the head past it.
+    pub closed spec fn spec_held(&self) -> Option<(u64, u64, u64)> {
         self.held@
     }
 
-    /// The entries that `take` took, in order, each with its bits 63:0 and 127:64.
-    pub closed spec fn spec_taken(&self) -> Seq<(u64, u64)> {
+    /// The entries that `take` took, in order, each with its slot and its bits 63:0 and 127:64.
+    pub closed spec fn spec_taken(&self) -> Seq<(u64, u64, u64)> {
         self.taken@
     }
 
     /// `new` is this log after `take` reported `event`: if it reported one, it's the event in the
-    /// entry at the head, which joins the entries that hv took, as hv held it if it held it
-    /// before, and hv moved the head past it, by one entry; if not, the log is as it was.
+    /// entry at the head, which joins the entries that hv took, with its slot, as hv held it if it
+    /// held it before, and hv moved the head past it, by one entry; if not, the log is as it was.
     pub open spec fn took(&self, new: Log, event: Option<Event>) -> bool {
         match event {
             Some(e) => {
-                let (lo, hi) = new.spec_taken().last();
-                &&& new.spec_taken() == self.spec_taken().push((lo, hi))
-                &&& self.spec_held() matches Some(h) ==> h == (lo, hi)
+                let (slot, lo, hi) = new.spec_taken().last();
+                &&& new.spec_taken() == self.spec_taken().push((slot, lo, hi))
+                &&& slot == self.spec_head()
+                &&& self.spec_held() matches Some(h) ==> h == (slot, lo, hi)
                 &&& new.spec_held() is None
                 &&& e@ == amdvi_event(lo, hi)
                 &&& new.spec_addr() == self.spec_addr()
@@ -198,8 +200,8 @@ impl Log {
     /// register names this log (`Regs::evt_tail`), elsewhere: the IOMMU wrote the entry in
     /// full before it moved the tail past it (§2.5), and doesn't write it again until hv has moved
     /// the head past it. The reads, write-back, don't pass hv's earlier read of the tail pointer,
-    /// uncached (APM Vol. 2 §7.4.2, Table 7-4's rule a). hv then holds the entry, and an entry that
-    /// it held reads as it held it.
+    /// uncached (APM Vol. 2 §7.4.2, Table 7-4's rule a). hv then holds the entry, with its slot,
+    /// and an entry that it held reads as it held it.
     #[verifier::external_body]
     fn entry(&mut self, tail: &Tail) -> (r: (u64, u64))
         requires
@@ -208,8 +210,8 @@ impl Log {
             old(self).spec_head() != tail.spec_index(),
             tail.spec_log() matches Some(r) && log_base_of(r) == old(self).spec_addr(),
         ensures
-            old(self).spec_held() matches Some(h) ==> r == h,
-            *final(self) == (Log { held: Ghost(Some(r)), ..*old(self) }),
+            old(self).spec_held() matches Some(h) ==> r == (h.1, h.2),
+            *final(self) == (Log { held: Ghost(Some((old(self).head, r.0, r.1))), ..*old(self) }),
     {
         debug_assert_ne!(self.head, tail.index());
         let at = (self.va + 16 * self.head as usize) as *const u64;
@@ -338,7 +340,7 @@ pub fn take<B: Bus>(regs: &mut Regs<B>, log: &mut Log) -> (r: Option<Report>)
             log.head + 1
         };
         log.last = Ghost(Some((log.head, tail)));
-        log.taken = Ghost(log.taken@.push((lo, hi)));
+        log.taken = Ghost(log.taken@.push(log.held@->Some_0));
         log.held = Ghost(None);
         log.head = next;
         regs.set_evt_head(log);

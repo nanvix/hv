@@ -31,13 +31,14 @@ pub open spec fn fault_of(lo: u64, hi: u64) -> Fault {
 }
 
 /// `new` is what hv has read of a unit's faults, `old`, after it took `fault`: if it took one, it
-/// cleared one record that it held, and no other, and `fault` is the one that the record held;
-/// if it took none, it cleared none, and holds what it held.
+/// cleared one record that it held, and no other, and `fault` is the one that the record held,
+/// as hv held it if it held it before; if it took none, it cleared none, and holds what it held.
 pub open spec fn took(old: Faults, new: Faults, fault: Option<Fault>) -> bool {
     match fault {
         Some(f) => {
             let (offset, lo, hi) = new.taken.last();
             &&& new.taken == old.taken.push((offset, lo, hi))
+            &&& old.held.contains_key(offset) ==> old.held[offset] == (lo, hi)
             &&& new.held == old.held.remove(offset)
             &&& f == fault_of(lo, hi)
         },
