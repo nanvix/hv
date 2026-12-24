@@ -63,18 +63,18 @@ that stays unproven; see each path's "Nothing checks".
   - the root's intercepts (`root_intercepts`) are hv's root policies, and they confine the root
     (`intercepts::confines`, T3). That needs hv-partition's description of the policies and its proof, hv-vp's proof
     that its ICR emulation meets `ipi_confined` (#1104, #1135), and boot's sleep facts (#608, #1268), which hv-acpi's
-    verified `sleep::controls::find` decides, with a contract that states what `lemma_confines` takes of them: hv
-    refuses to start where a sleep register isn't a PM1 control register in I/O space, or where the FADT's SMI_CMD
-    isn't an I/O port, and the port policy polices the FADT's SMI command port, if it names one, against the FADT's
-    S4BIOS request. A hardware-reduced FADT names none, since ACPI has OSPM ignore its SMI_CMD, so the platform's
-    `root_intercepts` record no SMI command port there. CR0.NW stays clear while the root runs (`cr0_clear`, #1287):
-    hv never sets it for the root (#1277), and VM entries and exits leave CR0's CD and NW as they are (SDM Vol. 3C
-    §27.3.2.1 for VM entries and §28.5.1 for VM exits), so the processor keeps hv's own, which boot clears. The
-    bootstrap processor clears CD and NW, after a WBINVD where either was set, before the APs copy its CR0 through the
-    trampoline, and boot-smoke checks that both read clear (#1289). Where the IVRS lists IOMMUs, which are PCI
-    functions, `confines` also needs each of them among the functions that hv hides, whose configuration accesses the
-    port policy answers (#1740). Boot's wiring fills both lists from the IVRS (A8d): the port policy's hidden
-    functions and the platform's `root_intercepts` are the IOMMUs' DeviceIDs (`amdvi::Iommus::hiding`);
+    verified `sleep::controls::find` decides. Its contract states what `lemma_confines` takes of them, but for the PM1
+    registers, which are code and tests (#3023): hv refuses to start where a sleep register isn't a PM1 control register
+    in I/O space, or where the FADT's SMI_CMD isn't an I/O port, and the port policy polices the FADT's SMI command
+    port, if it names one, against the FADT's S4BIOS request. A hardware-reduced FADT names none, since ACPI has OSPM
+    ignore its SMI_CMD, so the platform's `root_intercepts` record no SMI command port there. CR0.NW stays clear while
+    the root runs (`cr0_clear`, #1287): hv never sets it for the root (#1277), and VM entries and exits leave CR0's CD
+    and NW as they are (SDM Vol. 3C §27.3.2.1 for VM entries and §28.5.1 for VM exits), so the processor keeps hv's own,
+    which boot clears. The bootstrap processor clears CD and NW, after a WBINVD where either was set, before the APs
+    copy its CR0 through the trampoline, and boot-smoke checks that both read clear (#1289). Where the IVRS lists
+    IOMMUs, which are PCI functions, `confines` also needs each of them among the functions that hv hides, whose
+    configuration accesses the port policy answers (#1740). Boot's wiring fills both lists from the IVRS (A8d): the port
+    policy's hidden functions and the platform's `root_intercepts` are the IOMMUs' DeviceIDs (`amdvi::Iommus::hiding`);
   - the backend (`backend`) is the one that hv's boot enters on every CPU that runs guests: VMX, on Intel's
     processors, where `confines` takes VMX's conjuncts, or SVM, on AMD's and Hygon's, which hv picks by the
     bootstrap processor's vendor (`backend::pick`, M8, #2143), where it takes AMD's instead: EFER.SVME stays hv's,
