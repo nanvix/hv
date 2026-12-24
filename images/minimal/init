@@ -271,7 +271,7 @@ sent() {
 ticking() {
     # The bytes that init just printed would cost CPU 0 its timer's interrupts: it
     # sends them with interrupts off, with an exit to the VMM for each, which left
-    # it as few as 2% of its ticks on a slow runner (#3013).
+    # it a quarter of its ticks in the worst of 20 boots on a slow runner (#3013).
     sent
     start=$(hundredths)
     before=$(locs)
