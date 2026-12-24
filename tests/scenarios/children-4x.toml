@@ -15,9 +15,9 @@
 # the run through isa-debug-exit with 0x72 ("r"), or 0x66 ("f") after a line that says what failed.
 #
 # This needs what child-linux needs, and hv's room for four children.
+# This leaves room under KVM too, where the driver waits twice as long for the children
+# (child-linux/timeouts-kvm-short.sh).
 timeout-secs = 900
-# Under KVM, the driver waits twice as long for the children (child-linux/timeouts-kvm-short.sh).
-kvm-timeout-secs = 900
 debug-exit = 0x72
 vmx = true
 smp = 4
