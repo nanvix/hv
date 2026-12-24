@@ -1809,7 +1809,7 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
 
 - **On main.** hv-vmx decides hv-hwspec's VM-entry checks exactly, keeps the VMCS as a typed shadow checked as a whole,
   and enters through one verified path, which rechecks the shadow and writes every field the checks read, with the
-  shadow's values (#894), though no contract ties the entry to those writes (below). hv-vmx states the model's T8
+  shadow's values (#894), and an entry requires hv's record of those writes (#3021). hv-vmx states the model's T8
   predicate for the entries that `run`'s contract describes, for the root's, the children's, and the APs' VMCSs alike
   (#899). hv-virt's control-block and processor contracts (#194), and hv-vmx's capabilities for them (#332). Under VMX,
   real-mode states, such as RESET's, the one after INIT and a SIPI, and CreateVp's, pass the checks at the shadow, given
