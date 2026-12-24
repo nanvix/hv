@@ -41,7 +41,7 @@ pub open spec fn vectors(x: Intercepts, invlpgb: bool) -> Vectors {
     Vectors {
         cr: flag(x.cr8, CR8_READ | CR8_WRITE),
         dr: 0,
-        exceptions: x.exceptions & !NMI_VECTOR,
+        exceptions: x.exceptions & !RESERVED_VECTORS,
         misc1: ALWAYS3 | interrupts | instructions,
         misc2: ALWAYS4 | flag(x.wbinvd, WBINVD) | idle,
         misc3: flag(invlpgb, INVLPGB),
@@ -91,8 +91,9 @@ pub open spec fn exits_if(c: Control, i: Instruction, on: bool) -> bool {
 
 /// Of hv-virt's intercepts, a guest with controls `c` exits by exactly those of `x`, by hv-hwspec's
 /// model (`svm::intercepts`, `svm::exit`). Exception vector 2 stands for no exception, and an NMI
-/// exits by `x.nmi`. A PAUSE may exit exactly where `x.pause` says, and each one does then, unless
-/// the VMCB has a PAUSE filter count, which no code of hv's sets.
+/// exits by `x.nmi`; vector 9 has no intercept, and processors no longer raise it. A PAUSE may exit
+/// exactly where `x.pause` says, and each one does then, unless the VMCB has a PAUSE filter count,
+/// which no code of hv's sets.
 pub open spec fn exits_by(c: Control, x: Intercepts) -> bool {
     &&& intercepted(c, VMEXIT_INTR) == x.external_interrupt
     &&& intercepted(c, VMEXIT_NMI) == x.nmi
@@ -106,7 +107,10 @@ pub open spec fn exits_by(c: Control, x: Intercepts) -> bool {
     &&& forall|other: bool| #[trigger]
         exits_if(c, Instruction::CrWrite { n: 8, clts: false, lmsw: false, other }, x.cr8)
     &&& forall|v: u64|
-        v < 32 && v != 2 ==> #[trigger] exception_exits(c, v, false) == bit(x.exceptions as u64, v)
+        v < 32 && v != 2 && v != 9 ==> #[trigger] exception_exits(c, v, false) == bit(
+            x.exceptions as u64,
+            v,
+        )
 }
 
 /// A guest with controls `c` exits by what every VMCB intercepts (`ALWAYS3`, `ALWAYS4`), and by
