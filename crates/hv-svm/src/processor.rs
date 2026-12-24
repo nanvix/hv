@@ -450,13 +450,13 @@ impl<H> Runner<H> {
     /// what the rest of `enter_once` reads of the entry, so that `enter_once`'s proof doesn't carry
     /// the composed VMCB's terms, which made its query costly.
     #[allow(clippy::type_complexity, reason = "what the rest of the entry reads of these steps")]
-    fn prepare_entry(
+    fn prepare_entry<'a>(
         &mut self,
         block: &mut Block,
         armed: bool,
         kicked: bool,
-        Tracked(check): Tracked<Refreshed<'_>>,
-    ) -> (r: (Assigned, Snapshot, Ghost<Block>, Switch, bool, Tracked<Prepared>))
+        Tracked(check): Tracked<Refreshed<'a>>,
+    ) -> (r: (Assigned, Snapshot, Ghost<Block>, Switch, bool, Tracked<Prepared<'a>>))
         requires
             old(self).spec_valid(old(block)),
             check.root() == old(block).guest().nested_root,

@@ -82,8 +82,8 @@ pub struct Snapshot {
 /// One VMRUN as hv prepared it (`Runner::prepare_entry`), which the VMRUN uses up: its permit, which
 /// the processor's steps before it filled in; the block as hv composed the VMRUN from it, `taken`;
 /// and whether a step is armed. What a VMRUN asks of them is `Prepared::of`.
-pub tracked struct Prepared {
-    pub permit: Permit,
+pub tracked struct Prepared<'a> {
+    pub permit: Permit<'a>,
     pub ghost taken: Block,
     pub ghost armed: bool,
 }
@@ -122,7 +122,7 @@ impl Block {
         switch: &mut Switch,
         kick: Option<&Kick<'_>>,
         cpu: &Cpu,
-        Tracked(prepared): Tracked<Prepared>,
+        Tracked(prepared): Tracked<Prepared<'_>>,
     ) -> (r: (Entry, Tracked<Option<Vmrun>>))
         requires
             prepared.of(*cpu, *old(self), *old(switch)),
@@ -175,7 +175,7 @@ impl Block {
         switch: &mut Switch,
         kick: Option<&Kick<'_>>,
         cpu: &Cpu,
-        Tracked(prepared): Tracked<Prepared>,
+        Tracked(prepared): Tracked<Prepared<'_>>,
     ) -> (r: (Entry, Tracked<Option<Vmrun>>))
         requires
             prepared.of(*cpu, *old(self), *old(switch)),
@@ -393,7 +393,7 @@ impl Block {
     /// and hv must report it to the processor once it ran (`cpu::Cpu::exited`). Nothing else that
     /// hv-virt, the entry checks, or the run path read changes. `permit` is the VMRUN's, which keeps
     /// what this gives.
-    pub fn assign_asid(&mut self, cpu: &mut Cpu, Tracked(permit): Tracked<&mut Permit>) -> (r:
+    pub fn assign_asid(&mut self, cpu: &mut Cpu, Tracked(permit): Tracked<&mut Permit<'_>>) -> (r:
         Assigned)
         requires
             old(permit).taken(),
@@ -433,7 +433,7 @@ impl Block {
             r.tlb_control == final(cpu).spec_asids().spec_tlb_control(),
             r.generation == final(cpu).spec_asids().spec_generation(),
             final(permit).given() == Some(r),
-            final(permit).root() == old(permit).root(),
+            final(permit).check() == old(permit).check(),
             final(permit).cpu() == old(permit).cpu(),
     {
         if self.asid_flush() {
@@ -485,7 +485,8 @@ impl Block {
     }
 
     /// `cpu::Cpu::assign` for the block's ASID, nested root, and VP tag (`assign_asid`).
-    fn take_asid(&mut self, cpu: &mut Cpu, Tracked(permit): Tracked<&mut Permit>) -> (r: Assigned)
+    fn take_asid(&mut self, cpu: &mut Cpu, Tracked(permit): Tracked<&mut Permit<'_>>) -> (r:
+        Assigned)
         requires
             old(permit).taken(),
             old(permit).cpu() == old(cpu).spec_asids().spec_cpu(),
@@ -508,7 +509,7 @@ impl Block {
             r.tlb_control == final(cpu).spec_asids().spec_tlb_control(),
             r.generation == final(cpu).spec_asids().spec_generation(),
             final(permit).given() == Some(r),
-            final(permit).root() == old(permit).root(),
+            final(permit).check() == old(permit).check(),
             final(permit).cpu() == old(permit).cpu(),
         no_unwind
     {

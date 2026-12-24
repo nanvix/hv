@@ -34,7 +34,7 @@ verus! {
 /// EVENTINJDATA (178h) follows.
 pub spec const INT_DATA: int = 0x90;
 
-impl Prepared {
+impl Prepared<'_> {
     /// What a VMRUN of block `b` on processor `cpu`, with the trampoline's switch `s`, asks of what hv
     /// prepared:
     /// - `b` is the block that hv composed the VMRUN from, which passes the entry checks, with RIP
@@ -72,7 +72,8 @@ impl Prepared {
             })
             &&& r.tlb_control == pool.spec_tlb_control()
             &&& r.generation == pool.spec_generation()
-            &&& self.permit.root() == v.control.nested_cr3
+            &&& self.permit.check().root() == v.control.nested_cr3
+            &&& self.permit.check().cpu() == pool.spec_cpu()
             &&& s.guest_debugctl & !DEBUGCTL_BTF == 0 && (self.armed ==> !s.debugctl)
         }
     }
@@ -98,7 +99,7 @@ pub open spec fn entry(cpu: Cpu, b: Block) -> Entry {
 /// T8's `entered` for hv under SVM: the VMRUNs that hv executes, which are `Block::run_raw`'s, as
 /// its precondition (`Prepared::of`) describes them.
 pub open spec fn made(e: Entry) -> bool {
-    exists|p: Prepared, cpu: Cpu, b: Block, s: Switch| #[trigger]
+    exists|p: Prepared<'_>, cpu: Cpu, b: Block, s: Switch| #[trigger]
         p.of(cpu, b, s) && e == entry(cpu, b)
 }
 

@@ -43,7 +43,14 @@ verus! {
 /// processor's pool gave for it, once hv composed it from `before`, which left `p.taken`
 /// (`Block::compose`), filled the trampoline's switch `s` (`Block::prepare_switch`), and wrote the
 /// RIP and the next RIP that it enters with, which left `b` (`Block::advance_for_injection`).
-pub proof fn lemma_prepared(p: Prepared, cpu: Cpu, r: Assigned, before: Block, b: Block, s: Switch)
+pub proof fn lemma_prepared(
+    p: Prepared<'_>,
+    cpu: Cpu,
+    r: Assigned,
+    before: Block,
+    b: Block,
+    s: Switch,
+)
     requires
         valid(cpu.spec_caps()@, p.taken),
         b.canonical(),
@@ -70,7 +77,8 @@ pub proof fn lemma_prepared(p: Prepared, cpu: Cpu, r: Assigned, before: Block, b
         ),
         p.permit.given() == Some(r),
         p.permit.cpu() == cpu.spec_asids().spec_cpu(),
-        p.permit.root() == p.taken.guest().nested_root,
+        p.permit.check().root() == p.taken.guest().nested_root,
+        p.permit.check().cpu() == cpu.spec_asids().spec_cpu(),
         1 <= r.asid < cpu.spec_asids().spec_next() && r.asid < cpu.spec_caps()@.nasid,
         cpu.spec_asids().slot(r.asid) == (Slot {
             root: p.taken.guest().nested_root,
@@ -89,7 +97,7 @@ pub proof fn lemma_prepared(p: Prepared, cpu: Cpu, r: Assigned, before: Block, b
 /// T8 at the VMRUN: each that hv prepared (`Prepared::of`), as all of `Block::run_raw`'s are,
 /// passes VMRUN's checks as hv-hwspec models them, on the VMCB that it finds, and leaves every APIC
 /// feature off.
-pub proof fn lemma_prepared_passes(p: Prepared, cpu: Cpu, b: Block, s: Switch)
+pub proof fn lemma_prepared_passes(p: Prepared<'_>, cpu: Cpu, b: Block, s: Switch)
     requires
         p.of(cpu, b, s),
     ensures
@@ -123,7 +131,7 @@ pub proof fn lemma_t8()
         t8_vm_entry_validity(|e: Entry| made(e), |e: Entry| passes(e)),
 {
     assert forall|e: Entry| made(e) implies passes(e) by {
-        let (p, cpu, b, s) = choose|p: Prepared, cpu: Cpu, b: Block, s: Switch| #[trigger]
+        let (p, cpu, b, s) = choose|p: Prepared<'_>, cpu: Cpu, b: Block, s: Switch| #[trigger]
             p.of(cpu, b, s) && e == entry(cpu, b);
         lemma_prepared_passes(p, cpu, b, s);
     }

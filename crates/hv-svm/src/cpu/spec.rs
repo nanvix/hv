@@ -8,6 +8,7 @@
 use hv_hwspec::bits::bit;
 use hv_hwspec::svm::caps::SvmCaps;
 use hv_intrinsics::svm::Switch;
+use hv_virt::flush::Refreshed;
 use vstd::prelude::*;
 
 use super::{Mitigations, Permit, Vmrun};
@@ -15,10 +16,10 @@ use crate::asid::Assigned;
 
 verus! {
 
-impl Permit {
-    /// The nested root whose translations the processor checked first.
-    pub open(super) spec fn root(self) -> u64 {
-        self.root
+impl<'a> Permit<'a> {
+    /// The check that came first.
+    pub open(super) spec fn check(self) -> Refreshed<'a> {
+        self.check
     }
 
     /// The processor whose steps fill the permit in, by its index.

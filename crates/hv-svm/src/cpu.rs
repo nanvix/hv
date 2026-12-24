@@ -116,18 +116,19 @@ pub struct Cpu {
 
 /// The permit for one VMRUN (T4), which the processor's steps before it fill in, each from the one
 /// before:
-/// - the check that what the processor caches under `root` is current (hv-virt's `Refreshed`), and
-///   then CLGI, which make the permit (`Cpu::hold_events`);
+/// - the check that what the processor caches is current (hv-virt's `Refreshed`), and then CLGI,
+///   which make the permit (`Cpu::hold_events`);
 /// - the take of the processor's request for a flush of every ASID, which the check, or an NMI since,
 ///   may have stored (`Cpu::take_flush_request`);
 /// - what the processor's pool gives for the VMRUN (`Cpu::assign`), which uses up the take.
 ///
-/// The VMRUN uses up the permit (`Block::run_raw`), so the next one needs all of them again. It's
-/// processor `cpu`'s from its start, so all of its steps are that processor's.
-pub tracked struct Permit {
+/// The VMRUN uses up the permit (`Block::run_raw`), so the next one needs all of them again. Until
+/// then, the permit keeps the check, and with it the loan of the CPU's slot (hv-virt's `CheckSlot`).
+/// It's processor `cpu`'s from its start, so all of its steps are that processor's.
+pub tracked struct Permit<'a> {
     // Only ghost code reads them, and plain builds erase ghost code.
     #[allow(dead_code)]
-    ghost root: u64,
+    check: Refreshed<'a>,
     #[allow(dead_code)]
     ghost cpu: u32,
     #[allow(dead_code)]
@@ -252,22 +253,19 @@ impl Cpu {
     ///
     /// `svm::clgi`'s conditions: the processor has SVM enabled (`enable`), and the caller reaches the
     /// trampoline's VMRUN on every path from here, without waiting on anything.
-    pub unsafe fn hold_events(&self, Tracked(check): Tracked<Refreshed<'_>>) -> (permit: Tracked<
-        Permit,
-    >)
+    pub unsafe fn hold_events<'a>(&self, Tracked(check): Tracked<Refreshed<'a>>) -> (permit:
+        Tracked<Permit<'a>>)
         requires
             check.cpu() == self.spec_asids().spec_cpu(),
         ensures
-            permit@.root() == check.root(),
+            permit@.check() == check,
             permit@.cpu() == self.spec_asids().spec_cpu(),
             !permit@.taken(),
             permit@.given() is None,
     {
         // SAFETY: the caller's.
         unsafe { clgi() };
-        Tracked(
-            Permit { root: check.root(), cpu: self.asids.spec_cpu(), taken: false, given: None },
-        )
+        Tracked(Permit { check, cpu: self.asids.spec_cpu(), taken: false, given: None })
     }
 
     /// Takes the request for a flush of every ASID that hv's NMI handler made in the processor's
@@ -279,7 +277,8 @@ impl Cpu {
     /// request. The VMRUN may still deliver an injected event through the old translations first:
     /// sound because hv's NMI handler acknowledges the shootdown only after that #VMEXIT, once it
     /// has stored to the cell. `permit` is the VMRUN's, which has its check.
-    pub fn take_flush_request(&mut self, Tracked(permit): Tracked<&mut Permit>) -> (requested: bool)
+    pub fn take_flush_request(&mut self, Tracked(permit): Tracked<&mut Permit<'_>>) -> (requested:
+        bool)
         requires
             old(permit).cpu() == old(self).spec_asids().spec_cpu(),
         ensures
@@ -296,7 +295,7 @@ impl Cpu {
             ).spec_asids().spec_epoch(),
             !requested ==> final(self).spec_asids() == old(self).spec_asids(),
             final(permit).taken(),
-            final(permit).root() == old(permit).root(),
+            final(permit).check() == old(permit).check(),
             final(permit).cpu() == old(permit).cpu(),
         no_unwind
     {
@@ -321,7 +320,7 @@ impl Cpu {
         tag: &mut Tag,
         root: u64,
         vp: u64,
-        Tracked(permit): Tracked<&mut Permit>,
+        Tracked(permit): Tracked<&mut Permit<'_>>,
     ) -> (r: Assigned)
         requires
             old(permit).taken(),
@@ -349,7 +348,7 @@ impl Cpu {
             ),
             final(permit).given() == Some(r),
             !final(permit).taken(),
-            final(permit).root() == old(permit).root(),
+            final(permit).check() == old(permit).check(),
             final(permit).cpu() == old(permit).cpu(),
         no_unwind
     {
