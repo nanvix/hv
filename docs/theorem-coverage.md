@@ -842,8 +842,13 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   dispatcher itself (#386, #390, #408, #589, #755, #609): the calls it currently implements refine one hypercall
   step, up to the pool frames that the handlers take and return and to what other CPUs do meanwhile, whose runs
   go from the root's return from the model's state after the call to its return from the state that the
-  components hold after it, as T7's last step has them (`lemma_t7`). Where a VP call finds its VP running, the
-  components' view lags behind the model's state only in the VPs that other CPUs run, and keeps the invariant, so
+  components hold after it, as T7's last step has them (`lemma_t7`). The step is the one for the call that hv-spec
+  decodes from the root's registers and hv's copy of its input page, which is what hv read of the frame that RDX
+  names, and hv copies the call's output alone to the root, to the frame that R8 names, if the call has an output
+  page: `vmcall::handle` ensures `vmcall::spec::copied`, over hv's ghost log of its copies to the root's pages, on
+  the hypercall glue's word that its copies read and reach those frames ([TRUSTED](TRUSTED.md), "hv's hypercall
+  glue"), and `lemma_t7` keeps the call (#3033). Where a VP call finds its VP running, the components' view lags
+  behind the model's state only in the VPs that other CPUs run, and keeps the invariant, so
   hv-spec reverses the runs from it (`env::runs_lag`, #2629). T7 instead
   requires a sequence for a successful finalized 0303h: one `InterruptVisit` at each visited VP's hold, then
   `InterruptReturn` to the root. There is no common linearization point for those visits. The dispatcher's
@@ -1428,7 +1433,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   - The boundary: the calling CPU is a model CPU in root mode at CPL 0. CPL is proved; the rest comes from the
     root run loop's trusted glue (root-vmx). The hypercall glue is trusted (approved): it holds the lock from the
     table's first use to the VMCALL's end, copies root frames only after the table says the root reaches them,
-    reads each input once, applies the result as the verified return says, starts the table once, and takes the
+    reads each input once, copies to the frames that its ghost values name (`RootPages::read`, `Model::copies`),
+    applies the result as the verified return says, starts the table once, and takes the
     table's refined state as the ghost pre-state; and after LogRead and Stats, it logs up to 64 recorded DMA faults
     through the table's verified fault drain.
   - The fast path that hv doesn't have yet: the IPI fast path, fast path 2, which needs hv's own APICs (stage B,
