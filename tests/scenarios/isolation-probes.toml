@@ -16,7 +16,7 @@
 # (`hypercall-core`, `world-switch`), hvdrv (`hvdrv-module`), and the root image's hv-tools with
 # hv-testvmm's map stress and GPA probes; the payloads' flat images come on hv's ESP, built from
 # this tree. Until the root boots, the run ends without the driver's exit value.
-timeout-secs = 900
+timeout-secs = 600
 debug-exit = 0x30
 vmx = true
 # Two root CPUs, so that both children's VP threads can run at once.
