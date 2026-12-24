@@ -5,11 +5,13 @@
 
 use vstd::prelude::*;
 
+use hv_hwspec::bits::bits;
 use hv_hwspec::lapic::access::{Apic, LVT_MASK, lvt_index};
-use hv_hwspec::lapic::regs::Lvt;
-use hv_hwspec::lapic::timer::{Count, timer_mode};
+use hv_hwspec::lapic::regs::{Lvt, Reg, reserved_bits};
+use hv_hwspec::lapic::timer::{Count, divide_value, timer_mode};
 
 use super::{Counter, Entry};
+use crate::regs::VERSION;
 
 verus! {
 
@@ -45,6 +47,29 @@ impl Counter {
     /// after its last one (`Counter::expire`). It's hv's own, so the model's view leaves it out.
     pub open(super) spec fn held(&self) -> nat {
         self.hold as nat
+    }
+}
+
+/// A count can read `initial`, `current` and `dcr` in its three registers while the LVT timer entry
+/// is `lvt`: the current count is at most the initial one, both are 0 unless the entry selects one
+/// of the modes that count, and the DCR sets no reserved bit.
+pub open spec fn restorable(initial: u32, current: u32, dcr: u32, lvt: u32) -> bool {
+    &&& current <= initial
+    &&& initial == 0 || bits(lvt as u64, 18, 17) < 2
+    &&& dcr as u64 & reserved_bits(Reg::Dcr, VERSION) == 0
+}
+
+/// The count that has `current` counts to go at clock value `now`, of `initial`, with DCR `dcr`: it
+/// ends after as many whole steps, and is stopped for none.
+pub open spec fn restored(initial: u32, current: u32, dcr: u32, now: nat) -> Count {
+    Count {
+        initial,
+        dcr,
+        end: if current == 0 {
+            None
+        } else {
+            Some((now + current * divide_value(dcr)) as nat)
+        },
     }
 }
 
