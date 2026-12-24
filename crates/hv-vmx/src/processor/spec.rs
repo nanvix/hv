@@ -339,6 +339,7 @@ pub open spec fn took(g: Gave, m: model::ExitInfo, info: ExitInfo) -> bool {
             info.reason == raw.reason && raw.reason == 0x8000_0029
         } else {
             &&& m == run::spec::report(raw)
+            &&& !(info.exit is Gated)
             &&& info.exit matches Exit::NestedFault { linear, reserved, .. } ==> !reserved && (
             linear is Some == (raw.qualification & 0x80 != 0))
         },

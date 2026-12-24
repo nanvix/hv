@@ -514,6 +514,9 @@ impl Cpu {
             spec::took(r.2@, r.1@, r.0),
             r.0.exit is Unsupported ==> spec::gave(*self, *final(block), r.1@, r.2@),
             r.0.exit is CrAccess ==> fits(final(block).guest(), r.0.exit),
+            r.0.exit matches Exit::Msr { msr, .. } ==> msr == final(block).guest().reg(
+                Reg::Gpr(1),
+            ) as u32,
             spec::concluded(prepared, *final(block), r.0),
             spec::soft_concluded(
                 own(prepared.vmcs, prepared.child),
@@ -609,6 +612,9 @@ impl Cpu {
             spec::took(r.2@, r.1@, r.0),
             r.0.exit is Unsupported ==> spec::gave(*self, *final(block), r.1@, r.2@),
             r.0.exit is CrAccess ==> fits(final(block).guest(), r.0.exit),
+            r.0.exit matches Exit::Msr { msr, .. } ==> msr == final(block).guest().reg(
+                Reg::Gpr(1),
+            ) as u32,
             spec::concluded(prepared, *final(block), r.0),
             spec::soft_concluded(
                 own(prepared.vmcs, prepared.child),
@@ -819,6 +825,9 @@ impl Cpu {
                 &&& info.exit.described(run::spec::report(*raw))
                 &&& info.exit matches Exit::NestedFault { linear, reserved, .. } ==> !reserved && (
                 linear is Some == (raw.qualification & 0x80 != 0))
+                &&& info.exit matches Exit::Msr { msr, .. } ==> msr == old(block).guest().reg(
+                    Reg::Gpr(1),
+                ) as u32
                 &&& info.exit is Unsupported ==> spec::gave(
                     *self,
                     *final(block),
@@ -977,9 +986,11 @@ impl Processor for Cpu {
         self.spec_valid(block)
     }
 
-    /// As the block records how `enter` ended the entry (`spec::took`).
+    /// As the block records how `enter` ended the entry (`spec::took`), with an MSR exit's MSR the
+    /// one that the saved ECX names (`exits::decode`).
     open spec fn took(&self, before: &Block, after: &Block, info: ExitInfo) -> bool {
-        spec::took(after.spec_gave(), after.exit_report(), info)
+        &&& spec::took(after.spec_gave(), after.exit_report(), info)
+        &&& info.exit matches Exit::Msr { msr, .. } ==> msr == after.guest().reg(Reg::Gpr(1)) as u32
     }
 
     /// The reason that the block records (`spec::gave`).

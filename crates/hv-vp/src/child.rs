@@ -2925,7 +2925,7 @@ fn vlapic_access<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
         if access is PageRead || access is PageWrite {
             spec::page_op(old(rec).block.guest(), access, op, gpr, len, store)
         } else {
-            op == access_view(access)
+            op == access_view(access) && len == info.insn_len
         },
         limits_ok(old(rec).table(), old(rec).limits),
     ensures

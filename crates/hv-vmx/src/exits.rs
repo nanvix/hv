@@ -65,8 +65,9 @@ pub open(crate) spec fn declined(raw: run::Exit, block: Block) -> bool {
 /// makes the exit `Exit::Unsupported`, so the event is never lost. Every report `m` of the exit
 /// (`run::spec::reported`) describes the exit as hv-spec's step reads it (`Exit::described`). A
 /// nested fault is never `reserved`, which VMX doesn't report, and has a linear address exactly
-/// when its qualification's bit 7 says it's valid (Table 30-7). An unsupported exit is one that
-/// no exit that `block` allows fits (`unfit`), or one that the decoder `declined`.
+/// when its qualification's bit 7 says it's valid (Table 30-7). An MSR exit's MSR is the one that
+/// `block`'s saved ECX names. An unsupported exit is one that no exit that `block` allows fits
+/// (`unfit`), or one that the decoder `declined`.
 pub fn decode(raw: &run::Exit, block: &Block) -> (info: ExitInfo)
     ensures
         info.wf(),
@@ -83,6 +84,7 @@ pub fn decode(raw: &run::Exit, block: &Block) -> (info: ExitInfo)
             run::spec::reported(*raw, m) ==> info.exit.described(m),
         info.exit matches Exit::NestedFault { linear, reserved, .. } ==> !reserved && (
         linear is Some == (raw.qualification & 0x80 != 0)),
+        info.exit matches Exit::Msr { msr, .. } ==> msr == block.guest().reg(Reg::Gpr(1)) as u32,
         info.exit is Unsupported ==> unfit(block.guest(), run::spec::report(*raw)) || declined(
             *raw,
             *block,
@@ -271,6 +273,7 @@ fn exit(raw: &run::Exit, block: &Block) -> (e: Exit)
         e.described(run::spec::report(*raw)),
         e matches Exit::NestedFault { linear, reserved, .. } ==> !reserved && (linear is Some == (
         raw.qualification & 0x80 != 0)),
+        e matches Exit::Msr { msr, .. } ==> msr == block.guest().reg(Reg::Gpr(1)) as u32,
         e is Unsupported ==> unfit(block.guest(), run::spec::report(*raw)) || declined(
             *raw,
             *block,
@@ -517,7 +520,9 @@ fn msr(block: &Block, write: bool, unsupported: Exit) -> (e: Exit)
         e.wf(),
         block.guest().allows_exit(e),
         e.entered(),
-        e matches Exit::Msr { write: w, .. } ==> w == write,
+        e matches Exit::Msr { msr: x, write: w } ==> w == write && x == block.guest().reg(
+            Reg::Gpr(1),
+        ) as u32,
         e is Msr || e is Unsupported,
         e is Unsupported ==> !(block.guest().filter.msr)(
             block.guest().reg(Reg::Gpr(1)) as u32,
