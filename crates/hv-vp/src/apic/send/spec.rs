@@ -190,12 +190,12 @@ pub open spec fn fixed_allows(base: u64, pre: Apic, vector: u8, level: bool, pos
 }
 
 /// A delivery of `p` from `source` took stage B VP `vp`'s APIC side from `before` to `after`, both
-/// tied: a fixed interrupt changes only the vLAPIC's registers, as `fixed_allows` says, but not the
-/// IRR or the TMR of a software-disabled one, which takes only an illegal vector, as an error; and
-/// the events, which keep the IRR (`exit::written_events`), with the sender's event for the vector if
+/// tied: a fixed interrupt changes only the vLAPIC's registers, as `fixed_allows` says, and the
+/// events, which keep the IRR (`exit::written_events`), with the sender's event for the vector if
 /// the vLAPIC takes fixed interrupts (`takes_fixed`), and the VP's own for an error interrupt; an
 /// NMI adds the sender's event of vector 2; an INIT or a SIPI latches the sender's event
-/// (hv-spec's `env::latch`), and changes nothing else.
+/// (hv-spec's `env::latch`), and changes nothing else. A software-disabled vLAPIC keeps its IRR and
+/// TMR: the only fixed interrupt that it takes is an illegal vector, which is an error.
 pub open spec fn pends(
     before: LocalView,
     after: LocalView,
