@@ -111,10 +111,6 @@ impl Blocks<Block> for Heap {
         0
     }
 
-    fn tsc_frequency() -> u64 {
-        unreachable!()
-    }
-
     fn kick_runner(_: usize) {
         unreachable!()
     }

@@ -7,7 +7,11 @@
 
 use hv_hwspec::bits::{bits, mask};
 use hv_hwspec::vmx::exit_info::{
-    EXIT_GETSEC, EXIT_INVD, EXIT_MONITOR, EXIT_MWAIT, EXIT_PAUSE, EXIT_RDPMC, EXIT_WBINVD,
+    EXIT_CPUID, EXIT_CR_ACCESS, EXIT_ENCLS, EXIT_EPT_MISCONFIG, EXIT_EPT_VIOLATION,
+    EXIT_EXTERNAL_INTERRUPT, EXIT_GETSEC, EXIT_HLT, EXIT_INIT, EXIT_INTERRUPT_WINDOW, EXIT_INVD,
+    EXIT_INVEPT, EXIT_INVVPID, EXIT_IO_INSTRUCTION, EXIT_MONITOR, EXIT_MWAIT, EXIT_NMI_WINDOW,
+    EXIT_PAUSE, EXIT_RDMSR, EXIT_RDPMC, EXIT_TRIPLE_FAULT, EXIT_VMCALL, EXIT_VMCLEAR, EXIT_VMXON,
+    EXIT_WBINVD, EXIT_WRMSR, EXIT_XSETBV,
 };
 use hv_spec::abi::field;
 use hv_spec::exit as model;
@@ -28,11 +32,13 @@ pub(super) proof fn lemma_interruption(info: u32, code: u32)
         field(info as nat, 0, 0x100) == (info & 0xff) as nat,
         field(info as nat, 8, 8) == ((info >> 8) & 7) as nat,
         (field(info as nat, 11, 2) == 1) == (info & 0x800 != 0),
+        (field(info as nat, 31, 2) == 1) == (info & 0x8000_0000 != 0),
         field(code as nat, 0, 0x1_0000_0000) == code as nat,
 {
     lemma2_to64();
     assert(info & 0xff == info % 0x100 && (info >> 8) & 7 == (info / 0x100) % 8 && (info & 0x800
-        != 0) == ((info / 0x800) % 2 == 1)) by (bit_vector);
+        != 0) == ((info / 0x800) % 2 == 1) && (info & 0x8000_0000 != 0) == ((info / 0x8000_0000) % 2
+        == 1)) by (bit_vector);
     assert(info as nat / 1 == info as nat) by (nonlinear_arith);
     assert(code as nat / 1 == code as nat) by (nonlinear_arith);
     lemma_small_mod(code as nat, 0x1_0000_0000);
@@ -59,11 +65,24 @@ pub(super) proof fn lemma_qualification(q: u64)
 /// The basic exit reasons that `Exit::described` reads (Appendix C).
 pub(super) proof fn lemma_reasons()
     ensures
-        EXIT_GETSEC == 11 && EXIT_INVD == 13 && EXIT_RDPMC == 15 && EXIT_MWAIT == 36 && EXIT_MONITOR
-            == 39 && EXIT_PAUSE == 40 && EXIT_WBINVD == 54,
+        EXIT_EXTERNAL_INTERRUPT == 1 && EXIT_TRIPLE_FAULT == 2 && EXIT_INIT == 3
+            && EXIT_INTERRUPT_WINDOW == 7 && EXIT_NMI_WINDOW == 8 && EXIT_CPUID == 10,
+        EXIT_GETSEC == 11 && EXIT_HLT == 12 && EXIT_INVD == 13 && EXIT_RDPMC == 15 && EXIT_VMCALL
+            == 18 && EXIT_VMCLEAR == 19 && EXIT_VMXON == 27 && EXIT_CR_ACCESS == 28,
+        EXIT_IO_INSTRUCTION == 30 && EXIT_RDMSR == 31 && EXIT_WRMSR == 32 && EXIT_MWAIT == 36
+            && EXIT_MONITOR == 39 && EXIT_PAUSE == 40 && EXIT_EPT_VIOLATION == 48,
+        EXIT_EPT_MISCONFIG == 49 && EXIT_INVEPT == 50 && EXIT_INVVPID == 53 && EXIT_WBINVD == 54
+            && EXIT_XSETBV == 55 && EXIT_ENCLS == 60,
 {
-    assert(EXIT_GETSEC == 11 && EXIT_INVD == 13 && EXIT_RDPMC == 15 && EXIT_MWAIT == 36
-        && EXIT_MONITOR == 39 && EXIT_PAUSE == 40 && EXIT_WBINVD == 54) by (compute_only);
+    assert(EXIT_EXTERNAL_INTERRUPT == 1 && EXIT_TRIPLE_FAULT == 2 && EXIT_INIT == 3
+        && EXIT_INTERRUPT_WINDOW == 7 && EXIT_NMI_WINDOW == 8 && EXIT_CPUID == 10)
+        by (compute_only);
+    assert(EXIT_GETSEC == 11 && EXIT_HLT == 12 && EXIT_INVD == 13 && EXIT_RDPMC == 15 && EXIT_VMCALL
+        == 18 && EXIT_VMCLEAR == 19 && EXIT_VMXON == 27 && EXIT_CR_ACCESS == 28) by (compute_only);
+    assert(EXIT_IO_INSTRUCTION == 30 && EXIT_RDMSR == 31 && EXIT_WRMSR == 32 && EXIT_MWAIT == 36
+        && EXIT_MONITOR == 39 && EXIT_PAUSE == 40 && EXIT_EPT_VIOLATION == 48) by (compute_only);
+    assert(EXIT_EPT_MISCONFIG == 49 && EXIT_INVEPT == 50 && EXIT_INVVPID == 53 && EXIT_WBINVD == 54
+        && EXIT_XSETBV == 55 && EXIT_ENCLS == 60) by (compute_only);
 }
 
 /// Every report `m` of exit `raw` (`run::spec::reported`) describes exit `e` where `raw`'s own
