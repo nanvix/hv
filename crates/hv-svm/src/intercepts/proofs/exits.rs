@@ -1,0 +1,233 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! What the vectors make exit, by hv-hwspec's model of what a VMCB's intercepts catch
+//! (`svm::intercepts`, APM Vol. 2 §15.7, §15.9 to §15.13), is what hv-virt's intercepts say, and
+//! what every VMCB intercepts: under the VMCB with which VMRUN enters a block (`lemma_vmrun`). The
+//! constants of `intercepts` are hv's own list of the vectors' bits, so this is what ties them to
+//! the processor's.
+
+use hv_hwspec::bits::bit;
+use hv_hwspec::svm::caps::SvmCaps;
+use hv_hwspec::svm::intercepts::{exception_exits, intercepts_modeled};
+use hv_hwspec::svm::vmcb::Control;
+use hv_virt::block::ControlBlock;
+use hv_virt::caps::Intercepts;
+use hv_virt::event::Injection;
+use hv_virt::guest::Reg;
+use vstd::prelude::*;
+
+use crate::block::Block;
+use crate::block::entry::spec::at_vmrun;
+use crate::block::events::spec::window_intercepts;
+use crate::intercepts::spec::{always_exits, exits_by, flag, vectors};
+use crate::intercepts::*;
+use crate::step::spec as step;
+use crate::view::spec::{cr_intercepts, differs};
+use crate::view::{CR0_READ, CR0_SELECTIVE, CR0_WRITE, CR4_READ, CR4_WRITE, MP_TS};
+
+verus! {
+
+/// Controls `c` whose vectors are `x`'s (`spec::vectors`), and what an entry adds to them, make a
+/// guest exit by exactly the intercepts of `x`, and by what every VMCB intercepts, by hv-hwspec's
+/// model, which covers them (`intercepts_modeled`). An entry adds the intercepts of CR0's and
+/// CR4's accesses `cr`, those of the selective CR0 write, of VINTR, and of IRET `events`, INVLPGB's
+/// where the CPU has it (`invlpgb`), and, for a step (`armed`), those of physical interrupts and of
+/// every exception (`step::spec::vectors`), by which the guest exits then too.
+proof fn lemma_exits(c: Control, x: Intercepts, invlpgb: bool, armed: bool, cr: u32, events: u32)
+    requires
+        ({
+            let v = vectors(x, false);
+            &&& c.intercept_cr == v.cr | cr && cr & 0x11_0011 == cr
+            &&& c.intercept_exceptions == v.exceptions | flag(armed, !NMI_VECTOR)
+            &&& c.intercept_misc1 == v.misc1 | events | flag(armed, INTR)
+            &&& events & 0x10_0030 == events
+            &&& c.intercept_misc2 == v.misc2 | 1
+            &&& c.intercept_misc3 == v.misc3 | flag(invlpgb, INVLPGB)
+        }),
+    ensures
+        exits_by(
+            c,
+            Intercepts {
+                external_interrupt: x.external_interrupt || armed,
+                exceptions: x.exceptions | flag(armed, !NMI_VECTOR),
+                ..x
+            },
+        ),
+        always_exits(c, invlpgb),
+        intercepts_modeled(c, invlpgb),
+{
+    assert(INTR == 0x1 && NMI == 0x2 && RDPMC == 0x8000 && PAUSE == 0x80_0000 && HLT == 0x100_0000)
+        by (compute_only);
+    assert(WBINVD == 0x200 && MONITOR == 0x400 && MWAIT == 0x800) by (compute_only);
+    assert(CR8_READ | CR8_WRITE == 0x100_0100 && NMI_VECTOR == 0x4) by (compute_only);
+    let (w, a, b, d, e, f, g) = (
+        c.intercept_misc1,
+        flag(x.external_interrupt, INTR),
+        flag(x.nmi, NMI),
+        flag(x.rdpmc, RDPMC),
+        flag(x.pause, PAUSE),
+        flag(x.hlt, HLT),
+        flag(armed, INTR),
+    );
+    assert({
+        let w = w as u64;
+        &&& (w & (1u64 << 0u64) != 0) == (a != 0 || g != 0)
+        &&& (w & (1u64 << 1u64) != 0) == (b != 0)
+        &&& (w & (1u64 << 15u64) != 0) == (d != 0)
+        &&& (w & (1u64 << 23u64) != 0) == (e != 0)
+        &&& (w & (1u64 << 24u64) != 0) == (f != 0)
+        &&& w & (1u64 << 2u64) != 0 && w & (1u64 << 3u64) != 0 && w & (1u64 << 18u64) != 0
+        &&& w & (1u64 << 22u64) != 0 && w & (1u64 << 26u64) != 0 && w & (1u64 << 27u64) != 0
+        &&& w & (1u64 << 28u64) != 0 && w & (1u64 << 31u64) != 0
+    }) by (bit_vector)
+        requires
+            w == 0x9c44_000c | (a | b) | (d | e | f) | events | g,
+            a == 0 || a == 0x1,
+            b == 0 || b == 0x2,
+            d == 0 || d == 0x8000,
+            e == 0 || e == 0x80_0000,
+            f == 0 || f == 0x100_0000,
+            g == 0 || g == 0x1,
+            events & 0x10_0030 == events,
+    ;
+    let (w, a, b, d) = (
+        c.intercept_misc2,
+        flag(x.wbinvd, WBINVD),
+        flag(x.monitor, MONITOR),
+        flag(x.mwait, MWAIT),
+    );
+    assert({
+        let w = w as u64;
+        &&& (w & (1u64 << 9u64) != 0) == (a != 0)
+        &&& (w & (1u64 << 10u64) != 0) == (b != 0)
+        &&& (w & (1u64 << 11u64) != 0) == (d != 0)
+        &&& w & (1u64 << 12u64) == 0
+        &&& w & (1u64 << 0u64) != 0 && w & (1u64 << 1u64) != 0 && w & (1u64 << 2u64) != 0
+        &&& w & (1u64 << 3u64) != 0 && w & (1u64 << 4u64) != 0 && w & (1u64 << 5u64) != 0
+        &&& w & (1u64 << 6u64) != 0 && w & (1u64 << 8u64) != 0 && w & (1u64 << 13u64) != 0
+        &&& w & (1u64 << 14u64) != 0
+    }) by (bit_vector)
+        requires
+            w == 0x617f | a | (b | d) | 1,
+            a == 0 || a == 0x200,
+            b == 0 || b == 0x400,
+            d == 0 || d == 0x800,
+    ;
+    let (w, a) = (c.intercept_cr, flag(x.cr8, CR8_READ | CR8_WRITE));
+    assert({
+        let w = w as u64;
+        &&& (w & (1u64 << 8u64) != 0) == (a != 0)
+        &&& (w & (1u64 << 24u64) != 0) == (a != 0)
+    }) by (bit_vector)
+        requires
+            w == a | cr,
+            a == 0 || a == 0x100_0100,
+            cr & 0x11_0011 == cr,
+    ;
+    let (w, a) = (c.intercept_misc3, flag(invlpgb, INVLPGB));
+    assert(INVLPGB == 0x1) by (compute_only);
+    assert(w & !1u32 == 0 && ((w as u64) & (1u64 << 0u64) != 0) == (a != 0)) by (bit_vector)
+        requires
+            w == 0 | a,
+            a == 0 || a == 1,
+    ;
+    let (w, y, s) = (c.intercept_exceptions, x.exceptions, flag(armed, !NMI_VECTOR));
+    assert((w as u64) & (1u64 << 2u64) == 0) by (bit_vector)
+        requires
+            w == (y & !0x4) | s,
+            s == 0 || s == !0x4u32,
+    ;
+    assert forall|v: u64| v < 32 && v != 2 implies #[trigger] exception_exits(c, v, false) == bit(
+        (y | s) as u64,
+        v,
+    ) by {
+        assert(((w as u64) & (1u64 << v) != 0) == (((y | s) as u64) & (1u64 << v) != 0))
+            by (bit_vector)
+            requires
+                w == (y & !0x4) | s,
+                v < 32,
+                v != 2,
+        ;
+    }
+}
+
+/// The intercepts that an entry of block `b` adds for hv's ownership of CR0's and CR4's bits and for
+/// the windows are those of CR0's and CR4's accesses, of the selective CR0 write, of VINTR, and of
+/// IRET, none of them hv-virt's.
+proof fn lemma_added(b: Block)
+    ensures
+        ({
+            let g = b.guest();
+            let o = cr_intercepts(g.cr0_owned, g.cr4_owned, g.reg(Reg::Cr0), g.reg(Reg::Cr4));
+            let w = window_intercepts(g, b.spec_iret_step());
+            o.0 & 0x11_0011 == o.0 && (o.1 | w.0) & 0x10_0030 == o.1 | w.0 && w.1 == 0
+        }),
+{
+    let g = b.guest();
+    let (cr0, cr4) = (g.cr0_owned, g.cr4_owned);
+    let (d0, d4) = (differs(cr0, g.reg(Reg::Cr0)), differs(cr4, g.reg(Reg::Cr4)));
+    assert(CR0_READ == 1 && CR4_READ == 0x10 && CR0_WRITE == 0x1_0000 && CR4_WRITE == 0x10_0000)
+        by (compute_only);
+    assert(CR0_SELECTIVE == 0x20 && VINTR == 0x10 && IRET == 0x10_0000) by (compute_only);
+    let (r0, r4, w0, w4) = (
+        flag(d0, CR0_READ),
+        flag(d4, CR4_READ),
+        flag(cr0.mask & MP_TS != 0 || d0, CR0_WRITE),
+        flag(cr4.mask != 0, CR4_WRITE),
+    );
+    assert((r0 | r4 | w0 | w4) & 0x11_0011 == (r0 | r4 | w0 | w4)) by (bit_vector)
+        requires
+            r0 == 0 || r0 == 1,
+            r4 == 0 || r4 == 0x10,
+            w0 == 0 || w0 == 0x1_0000,
+            w4 == 0 || w4 == 0x10_0000,
+    ;
+    let w = window_intercepts(g, b.spec_iret_step());
+    let (s, vi, ir) = (
+        flag(cr0.mask != 0, CR0_SELECTIVE),
+        flag(g.interrupt_window, VINTR),
+        flag((g.nmi_blocked || g.injection == Some(Injection::Nmi)) && !b.spec_iret_step(), IRET),
+    );
+    assert(w.0 == vi | ir);
+    assert((s | (vi | ir)) & 0x10_0030 == s | (vi | ir)) by (bit_vector)
+        requires
+            s == 0 || s == 0x20,
+            vi == 0 || vi == 0x10,
+            ir == 0 || ir == 0x10_0000,
+    ;
+}
+
+/// The guest of block `b` exits by exactly hv-virt's intercepts that the block has, and by what
+/// every VMCB intercepts, by hv-hwspec's model, under the VMCB with which VMRUN enters the block,
+/// for a step or not (`armed`): during a step, it exits by physical interrupts and by every
+/// exception too.
+pub proof fn lemma_vmrun(caps: SvmCaps, b: Block, invlpgb: bool, armed: bool, asid: u32, tlb: u8)
+    ensures
+        ({
+            let c = at_vmrun(caps, b, invlpgb, step::vectors(armed), asid, tlb).control;
+            let x = b.guest().intercepts;
+            &&& exits_by(
+                c,
+                Intercepts {
+                    external_interrupt: x.external_interrupt || armed,
+                    exceptions: x.exceptions | flag(armed, !NMI_VECTOR),
+                    ..x
+                },
+            )
+            &&& always_exits(c, invlpgb)
+            &&& intercepts_modeled(c, invlpgb)
+        }),
+{
+    let c = at_vmrun(caps, b, invlpgb, step::vectors(armed), asid, tlb).control;
+    let g = b.guest();
+    let v = vectors(g.intercepts, false);
+    let o = cr_intercepts(g.cr0_owned, g.cr4_owned, g.reg(Reg::Cr0), g.reg(Reg::Cr4));
+    let w = window_intercepts(g, b.spec_iret_step());
+    lemma_added(b);
+    let (m1, m2, o1, w0, s) = (v.misc1, v.misc2, o.1, w.0, flag(armed, INTR));
+    assert((m1 | o1 | w0) | s == m1 | (o1 | w0) | s && m2 | 1 | 0 == m2 | 1) by (bit_vector);
+    lemma_exits(c, g.intercepts, invlpgb, armed, o.0, o.1 | w.0);
+}
+
+} // verus!
