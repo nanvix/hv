@@ -20,7 +20,7 @@ use hv_vlapic::vlapic::Destination;
 
 use super::{Entries, Pend, Receipt, Sender};
 use crate::apic::history::LocalView;
-use crate::apic::plan::spec::tied_view;
+use crate::apic::plan::spec::{tied_view, vlapic_regs_wf};
 use crate::apic::{Activity, activity_view};
 
 verus! {
@@ -85,6 +85,12 @@ pub open spec fn observed(
             }
         },
     }
+}
+
+/// The APIC side that a hold with entries `e` found, if the slot has one, is as its lock keeps it:
+/// tied (`apic::tied`), with a vLAPIC whose registers are as hv-vlapic's always are.
+pub open spec fn found_wf(e: Entries) -> bool {
+    e.0.value() matches Some(b) ==> tied_view(b) && vlapic_regs_wf(b)
 }
 
 /// The history entries and disposition of one hold. Without a filter `pend` keeps its
@@ -184,8 +190,9 @@ pub open spec fn fixed_allows(base: u64, pre: Apic, vector: u8, level: bool, pos
 }
 
 /// A delivery of `p` from `source` took stage B VP `vp`'s APIC side from `before` to `after`, both
-/// tied: a fixed interrupt changes only the vLAPIC's registers, as `fixed_allows` says, and the
-/// events, which keep the IRR (`exit::written_events`), with the sender's event for the vector if
+/// tied: a fixed interrupt changes only the vLAPIC's registers, as `fixed_allows` says, but not the
+/// IRR or the TMR of a software-disabled one, which takes only an illegal vector, as an error; and
+/// the events, which keep the IRR (`exit::written_events`), with the sender's event for the vector if
 /// the vLAPIC takes fixed interrupts (`takes_fixed`), and the VP's own for an error interrupt; an
 /// NMI adds the sender's event of vector 2; an INIT or a SIPI latches the sender's event
 /// (hv-spec's `env::latch`), and changes nothing else.
@@ -201,6 +208,8 @@ pub open spec fn pends(
     &&& match p {
         Pend::Fixed { vector, level } => {
             &&& fixed_allows(before.base, before.apic, vector, level, after.apic)
+            &&& !software_enabled(before.apic.ints) ==> after.apic.ints.irr == before.apic.ints.irr
+                && after.apic.ints.tmr == before.apic.ints.tmr
             &&& after == LocalView {
                 apic: after.apic,
                 events: written_events(
