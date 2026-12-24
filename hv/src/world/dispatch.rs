@@ -185,7 +185,7 @@ fn run<K: RootBackend>(
     // SAFETY: the child's partition, for this dispatch of one of its VPs on this CPU, until the
     // root's goes back right after `dispatch` returns.
     unsafe { K::wire(processor, host.partition) };
-    let (outcome, shut) = dispatch(
+    let (outcome, shut, _) = dispatch(
         processor,
         binding,
         &bus,

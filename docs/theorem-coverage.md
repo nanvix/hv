@@ -1717,11 +1717,16 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
   - **That a dispatch makes its checks, and is the model's DispatchVp (#3032).** `lemma_refused` says what the checks of
     a VP's registers decide. That the dispatch makes each one is in its contracts: `dispatch::invalid` refuses exactly
     where one fails (`dispatch::spec::checks_fail`), and `Host::enter` requires switched MSRs that the CPUs take
-    (`msrs_take`). It's code and review that it makes them in the model's order, that the run checks for 32-bit PAE
-    paging again before each entry, and that the glue returns a status that hv-spec explains. The
-    processor's own entry checks are proved to come before each entry: `Processor::enter` requires what
-    `Processor::check` found. No statement says that hv runs the VP exactly where hv-spec's `valid` allows the call, or
-    that the run starts from the VP that hv-spec's DispatchVp enters.
+    (`msrs_take`). `dispatch::dispatch` says, for the proofs, what it saw of the VP (`dispatch::Seen`): it refuses the
+    VP exactly as `dispatch::spec::refusal` says, in the order that it checks, from the record with the VMM's inputs
+    taken (`dispatch::spec::made`), and a VP that it runs starts from the record with its latches applied and its
+    pending event taken (`dispatch::spec::started`). That `Seen` holds the VP's own records, and the host's answer,
+    rests on the code that threads them, as `dispatch`'s ghost code takes them; and `started` doesn't say yet that the
+    delivery to redo is the event taken (#3030). It's code and review that the run checks for 32-bit PAE paging
+    again before each entry, and that the glue returns a status that hv-spec explains. The processor's own entry checks
+    are proved to come before each entry: `Processor::enter` requires what `Processor::check` found. No statement says
+    yet that `dispatch::spec::refusal` is none exactly where hv-spec's `valid` allows the call, or that the run starts
+    from the VP that hv-spec's DispatchVp enters.
   - **What hv reads and writes of the root's and the children's pages (#3033).** A call's step is proved for hv's copies
     of the root's pages. It's code that the dispatcher copies them in and out (`RootPages::copy_in`, `copy_out`), that a
     call that changes a VP's state rewrites its register page, and that turning a fast path's page on writes it. And
