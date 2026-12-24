@@ -1865,9 +1865,10 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
   - **Under SVM, that the processor enters with what the checks passed (#3021).** `Block::compose` writes the VMCB that
     the checks passed, but no contract says that VMRUN gets it, and hv-svm has no lemma for the model's T8. That each
     VMRUN comes after the writes is review's, and the scenarios'.
-  - Under VMX, that `Processor::enter` gives `run` its block's shadow (#3025). And that between its writes and the entry,
-    `run` writes no field beside its record, and makes no other VMCS current, which is review of one file, the only one
-    that may name VMWRITE.
+  - Under VMX, that `Processor::enter` gives `run` its block's shadow, and says rightly whether the block is a child's
+    (#3025); that the shadow's launch state is the VMCS's, which `Processor::load` keeps after its VMCLEAR. And that
+    between its writes and the entry, `run` writes no field beside its record, and makes no other VMCS current, which is
+    review of one file, the only one that may name VMWRITE.
   - **That DispatchVp refuses a VP exactly where its state fails the checks (#3032).** `dispatch::invalid` decides each
     check, and what comes next takes only a VP that passed: a stage B VP's latch hold all of them, and `Host::enter` the
     switched MSRs'. But `dispatch`'s own contract doesn't say when it refuses a VP, and it's code that the run checks
