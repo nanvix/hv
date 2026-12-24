@@ -106,29 +106,31 @@ pub open spec fn ran_on<H>(
     &&& info.exit.described(b.exit_report())
     &&& b0.guest().allows_exit(info.exit)
     &&& b.guest().cr_exit_ok(info.exit)
-    &&& took(b, info)
+    &&& took(b0, b, info)
 }
 
-/// The run that left block `b` reports exit `info` for a reason (#3027): it's the exit that the
-/// exit pipeline routed last, which the VMCB's fields and the instruction at RIP gave
-/// (`block::exit::spec::source`), or one that hv-svm makes itself (`made`).
-pub open spec fn took(b: Block, info: ExitInfo) -> bool {
+/// The run from block `b0` that left block `b` reports exit `info` for a reason (#3027): it's
+/// the exit that the exit pipeline routed last, which the VMCB's fields and the instruction at RIP
+/// gave (`block::exit::spec::source`), or one that hv-svm makes itself (`made`).
+pub open spec fn took(b0: Block, b: Block, info: ExitInfo) -> bool {
     let t = b.spec_routed();
     ||| t.route == Route::Report(info) && source(t, info)
-    ||| made(b, info)
+    ||| made(b0, b, info)
 }
 
 /// Exit `info` is one that hv-svm makes itself, without a VMRUN's exit of its own, for its reason,
-/// with the run having left block `b`:
+/// with the run from block `b0` having left block `b`:
 /// - the NMI window, open at an entry, which the run reports without one;
 /// - the #DB that the next entry would deliver, which the block intercepts, with its conditions
-///   from DR6, as its own intercept would report them;
+///   from DR6, as its own intercept would report them, where a debug exception was pending at the
+///   run's start, or the exit pipeline routed the guest's last exit back into it, which can leave
+///   one (`reentered`);
 /// - hv's NMI, where the gate or hv's wiring (`Reentry::reenter`) held back a VMRUN after the
 ///   guest ran: the exit pipeline routed the guest's last exit back into it (`Route::Again`,
 ///   `Route::Step`);
 /// - the gate's hold before the run's first VMRUN;
 /// - an unsupported exit or a triple fault, where the run gives up (`gave_up`).
-pub open spec fn made(b: Block, info: ExitInfo) -> bool {
+pub open spec fn made(b0: Block, b: Block, info: ExitInfo) -> bool {
     let t = b.spec_routed();
     ||| info.exit is NmiWindow && info.reason == 0 && window_at_entry(b.guest()) is Open
     ||| {
@@ -140,6 +142,7 @@ pub open spec fn made(b: Block, info: ExitInfo) -> bool {
         })
         &&& info.reason == (VMEXIT_EXCP0 + 1) as u32
         &&& b.guest().intercepts.exceptions & 2 != 0
+        &&& b0.guest().reg(Reg::PendingDebug) != 0 || reentered(b)
     }
     ||| info.exit is Nmi && info.reason == 0 && reentered(b)
     ||| info.exit is Gated && info.reason == 0

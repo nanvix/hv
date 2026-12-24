@@ -559,6 +559,7 @@ impl<H: Port + Reentry> Runner<H> {
             start.child == b0.placement().child,
             start.debugctl == b0.guest().reg(Reg::DebugCtl),
             start.activity == b0.guest().activity,
+            *old(block) == b0 || reentered(*old(block)),
         ensures
             end matches Some(info) ==> ran_on(r0, *self, b0, *final(block), info),
             end is None ==> looping(r0, *self, b0, *final(block), None) && child_kept(
@@ -573,6 +574,9 @@ impl<H: Port + Reentry> Runner<H> {
         let debug = block.take_debug();
         proof {
             super::proofs::lemma_debug_taken(b0.guest(), g, block.guest());
+            let p = g.reg(Reg::PendingDebug);
+            let m = 0x10 | hv_virt::event::spec::enabled_breakpoints(g.reg(Reg::Dr7));
+            assert(p & m != 0 ==> p != 0) by (bit_vector);
         }
         let refusal = match debug {
             OwnDebug::Refused => Some(DEBUG_REFUSED),
@@ -610,6 +614,7 @@ impl<H: Port + Reentry> Runner<H> {
             looping(r0, *self, b0, *old(block), None),
             old(block).guest().injection is None,
             old(block).guest().intercepts.exceptions & 2 != 0,
+            b0.guest().reg(Reg::PendingDebug) != 0 || reentered(*old(block)),
             child_kept(
                 b0.placement().child,
                 b0.guest().reg(Reg::DebugCtl),
@@ -673,9 +678,9 @@ impl<H: Port + Reentry> Runner<H> {
             start.debugctl == b0.guest().reg(Reg::DebugCtl),
             start.activity == b0.guest().activity,
             holds(*first, b0),
+            again ==> reentered(*old(block)),
             check.root() == b0.guest().nested_root,
             check.cpu() == old(self).id(),
-            again ==> reentered(*old(block)),
         ensures
             n matches Next::Done(info) ==> ran_on(r0, *final(self), b0, *final(block), info),
             n matches Next::Again { armed: a, .. } ==> {
@@ -757,10 +762,10 @@ impl<H: Port + Reentry> Runner<H> {
                 start.debugctl == b0.guest().reg(Reg::DebugCtl),
                 start.activity == b0.guest().activity,
                 holds(first, b0),
+                again ==> reentered(*block),
                 !again ==> armed is None,
                 !again ==> (check matches Some(c) && c.root() == b0.guest().nested_root && c.cpu()
                     == self.id()),
-                again ==> reentered(*block),
         {
             if again {
                 let (root, cpu) = (Ghost(b0.guest().nested_root), Ghost(self.id()));
