@@ -28,19 +28,9 @@ children=(stage-a stage-b) nmis=5 presses=5 timeout=120
 # shellcheck source=../lib/hv-test.sh
 source "$esp/lib/hv-test.sh" || exit 1
 
-# type_at <name> <command>: types the command at the console of the partition's OpenVMM, and notes it
-# in /run/hv-test/<name>.typed. OpenVMM reads its console's commands from its standard input, a pipe
-# from hvctl that root can write to (docs/hvctl.md).
-type_at() {
-    local pid
-    pid=$(systemctl show --property MainPID --value "hv-partition@$1.service")
-    printf '%s\n' "$2" >"/proc/$pid/fd/0" || return
-    printf '%s\n' "$2" >>"/run/hv-test/$1.typed"
-}
-
 # serve <name>: relays the partition's console as `relay` does, and types each command that its
-# payload asks for. It types a second after the line came: the payload waits by then, in its loop or
-# halted, as its check needs.
+# payload asks for, which it notes in /run/hv-test/<name>.typed. It types a second after the line
+# came: the payload waits by then, in its loop or halted, as its check needs.
 serve() {
     local line command
     journal --unit "hv-partition@$1.service" --boot --follow --lines all | rejoin |
@@ -51,7 +41,11 @@ serve() {
             "$line") ;;
             nmi | "shutdown --acpi")
                 sleep 1
-                type_at "$1" "$command" || say "can't type $command at $1's console"
+                if type_at "$1" "$command"; then
+                    printf '%s\n' "$command" >>"/run/hv-test/$1.typed"
+                else
+                    say "can't type $command at $1's console"
+                fi
                 ;;
             *) say "$1 asks for a command that the driver doesn't type: $command" ;;
             esac

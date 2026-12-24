@@ -27,7 +27,7 @@ pub fn handle() {
     apic::eoi();
 }
 
-/// The interrupts on [`LEVEL`], which only a child's one VP takes.
+/// The interrupts on [`LEVEL`], which only a child takes, on one of its CPUs.
 static LEVELS: AtomicU32 = AtomicU32::new(0);
 
 /// Called by the IDT's handler on an interrupt on [`LEVEL`]. The vmm_level case signals its EOI.
