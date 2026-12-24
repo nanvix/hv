@@ -24,6 +24,7 @@ use hv_paging::mem::DirectMem;
 use hv_partition::ports::interrupt::{Kind, Outcome, Request, SetupInterrupts};
 use hv_partition::ports::vps::{ApicRegs, Running};
 use hv_partition::ports::{HostRam, NoMemory, Stores, Vps};
+use hv_spec::prim::{Gfn, Mapping};
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Intercepts;
 use hv_virt::event::Injection;
@@ -41,7 +42,7 @@ use hv_vp::switch::ChildFilter;
 use hv_vp::tags::own_vp_tag;
 use hv_vp::vps::Children;
 use hv_vp::vps::blocks::Blocks;
-use vstd::prelude::{Ghost, Tracked};
+use vstd::prelude::{Ghost, Map, Tracked};
 use vstd::raw_ptr::PointsTo;
 
 use mock::Block;
@@ -235,7 +236,7 @@ impl Blocks<Block> for Host {
 struct NoRam;
 
 impl HostRam for NoRam {
-    fn load(&self, _: u64) -> u64 {
+    fn load_ram(&self, _: u64, _: Ghost<Map<Gfn, Mapping>>, _: Ghost<u64>) -> u64 {
         unreachable!()
     }
 }

@@ -48,6 +48,13 @@ pub open spec fn none() -> SvmTlbState {
     SvmTlbState { nested: Set::empty(), linear: Set::empty() }
 }
 
+/// The pool gives only the TLB_CONTROLs that hv-hwspec models, 0 and 1 (`vmrun::vmcb_modeled`).
+pub proof fn lemma_tlb_control(pool: Pool)
+    ensures
+        pool.spec_tlb_control() <= 1,
+{
+}
+
 /// The mappings of `tlb` under the ASIDs in `asids`.
 pub open spec fn slice(tlb: SvmTlbState, asids: ISet<u32>) -> SvmTlbState {
     SvmTlbState {

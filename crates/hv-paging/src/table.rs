@@ -14,6 +14,7 @@ use crate::format::{MAX_PHYS, encodable, page_size};
 #[cfg(verus_only)]
 use hv_hwspec::table::table_index;
 
+pub mod loads;
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
 mod range;

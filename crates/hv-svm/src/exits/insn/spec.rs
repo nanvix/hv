@@ -19,6 +19,7 @@ use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Reg, Segment};
 use vstd::prelude::*;
 
+pub use super::Step;
 use crate::block::complete::mode;
 use crate::block::entry::spec::v86;
 use crate::decode::spec::{decoded, legacy};
@@ -177,16 +178,6 @@ pub open spec fn port_io(g: Guest, mode: Mode, info1: u64, info2: u64, bytes: Se
         };
         (Handled::Exit(exit), len as u8)
     }
-}
-
-/// Where an intercepted instruction goes (`step`): to one of the hooks, which gets the instruction
-/// and its length, with its operand size (SMSW's) for `cr::complete`, and whether it's WRMSR for
-/// `msr::complete`; or to the backend's own result. Each has the instruction's length.
-pub enum Step {
-    Cr { insn: Insn, len: u8, size: u8 },
-    Msr { write: bool, len: u8 },
-    Vmmcall { len: u8 },
-    Done(Handled, u8),
 }
 
 /// What the backend makes of the instruction that exited with SVM exit code `code`, EXITINFO1

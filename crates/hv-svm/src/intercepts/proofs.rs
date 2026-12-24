@@ -14,13 +14,13 @@ pub mod exits;
 
 verus! {
 
-/// Vectors `vectors(x, invlpgb)` intercept what `x` does, but exception vector 2, whose bit they
-/// leave clear, and what every VMCB intercepts on a CPU that has INVLPGB if `invlpgb`, ICEBP among
-/// it.
+/// Vectors `vectors(x, invlpgb)` intercept what `x` does, but exception vectors 2 and 9, whose bits
+/// they leave clear, and what every VMCB intercepts on a CPU that has INVLPGB if `invlpgb`, ICEBP
+/// among it.
 pub(super) proof fn lemma_vectors(x: Intercepts, invlpgb: bool)
     ensures
         intercepts(vectors(x, invlpgb)) == (Intercepts {
-            exceptions: x.exceptions & !NMI_VECTOR,
+            exceptions: x.exceptions & !RESERVED_VECTORS,
             ..x
         }),
         always(vectors(x, invlpgb), invlpgb),
