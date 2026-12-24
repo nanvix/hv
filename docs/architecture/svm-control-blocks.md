@@ -239,6 +239,12 @@ sequenceDiagram
 - A kick that lands after the gate check waits under GIF=0, then makes the guest exit with an NMI right after
   VMRUN. That's an ordinary NMI exit, which the interface already routes, and EXITINTINFO tells whether the entry's
   injection completed, as for any exit: no NMI rewind and no reflected NMI is needed.
+- Each VMRUN uses up what hv prepared for it alone (`Prepared`), and requires all of it (`Block::run_raw`), so
+  hv-svm's proof fails where one of these steps is missing, comes out of order, or serves two VMRUNs (T3, T4, #3021):
+  the check that what the CPU caches of the partition is current; CLGI (`Cpu::hold_events`); the take of the CPU's
+  flush request; the pool's ASID and TLB_CONTROL for the block's nested root (`Cpu::assign`); and the VMCB, composed
+  from a block that passes the entry checks. The check before the first VMRUN of an `enter` is the caller's. Before
+  each later one, the re-entry hook (below) makes it, and returns its token (hv-virt's `Refreshed`).
 - An entry that the run path makes again within one `enter`, after an exit that the interface doesn't see (an SMI, a
   step, or an instruction that the backend completes), first calls hv's re-entry hook (`Reentry::reenter`), which
   does the work that `enter`'s caller does before the first entry, and passes the gate check again. If either holds

@@ -10,6 +10,8 @@ use vstd::prelude::*;
 use super::spec::*;
 use super::*;
 
+pub mod exits;
+
 verus! {
 
 /// Vectors `vectors(x, invlpgb)` intercept what `x` does, but exception vector 2, whose bit they
