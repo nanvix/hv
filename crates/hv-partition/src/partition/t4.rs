@@ -17,8 +17,12 @@
 //! with what the dispatches run and ran laid over those VPs: the VPs that they run are `Running`,
 //! their CPUs inside them, and each VP's registers, activity, events, and window request the
 //! dispatches', its run page and CPUID table the table's, as the VPs of a child in setup are
-//! (`runs`, `ran`, which `unrun` undoes).
-//! A state that the table refines is its own view, so the table runs it too (`lemma_unrun`).
+//! (`runs`, `ran`, which `unrun` undoes). The table's view has no VP marked by a remote flush and no
+//! flush that waits, which are the dispatches' too.
+//! A state that the table refines is its own view, so the table runs it too (`lemma_unrun`), and
+//! with the dispatches laid over it, it's the machine's (`machine`).
+
+pub mod machine;
 
 use hv_shootdown::protocol::{Phase, ShootdownProtocol};
 use hv_shootdown::refinement::proofs::{lemma_caches, lemma_cpu_tlbs, lemma_inv_tlbs_cpus};
@@ -86,9 +90,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// hv-spec's state `st` with each child's VPs as the table's view has them (`Vps::vps`): idle,
-    /// and as the lock holder last read them. What the dispatches run and ran on them, which `st`
-    /// lays over the table's view, is taken off. The CPUs keep their modes, which the table doesn't
-    /// constrain.
+    /// and as the lock holder last read them, with no VP marked by a remote flush, and no flush that
+    /// waits. What the dispatches run and ran on them, which `st` lays over the table's view, is
+    /// taken off. The CPUs keep their modes, which the table doesn't constrain.
     pub open(super) spec fn unrun(&self, st: State) -> State {
         State {
             partitions: Map::new(
@@ -97,7 +101,12 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     if p == ROOT {
                         st.partitions[p]
                     } else {
-                        Partition { vps: self.vps.vps(p), ..st.partitions[p] }
+                        Partition {
+                            vps: self.vps.vps(p),
+                            stale: Set::empty(),
+                            flushes: Map::empty(),
+                            ..st.partitions[p]
+                        }
                     },
             ),
             ..st
@@ -108,10 +117,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// (`unrun`), and each child's VPs are the table's but for what a dispatch changes (`ran`),
     /// and exactly the table's in setup, when no dispatch runs them: `st` is the table's view with
     /// the VPs that the dispatches run `Running`, the CPUs that run them inside them, and each VP's
-    /// registers, activity, events, and window request the dispatches'. It is a compatibility check:
-    /// it bounds which fields may differ from the table's, not that a dispatch made them differ (it
-    /// takes an idle VP of a finalized child with another window request, say). That `st`'s VPs
-    /// are the dispatches' is the run loop's glue's obligation, still open.
+    /// registers, activity, events, and window request the dispatches', as are the marks that a
+    /// child's remote flush leaves until the marked VPs enter, and the flushes that wait. It is a
+    /// compatibility check: it bounds which fields may differ from the table's, not that a dispatch
+    /// made them differ (it takes an idle VP of a finalized child with another window request, say).
+    /// That `st`'s VPs are the dispatches' is the run loop's glue's obligation, still open (#3054).
     pub open(super) spec fn runs(&self, st: State) -> bool {
         &&& self.refines(self.unrun(st))
         &&& forall|p: PartitionId| #[trigger]

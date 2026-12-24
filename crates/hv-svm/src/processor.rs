@@ -65,7 +65,7 @@ use crate::block::run::proofs::{lemma_prepared, lemma_same_of};
 use crate::block::run::spec::{holds, owned_kept, same};
 use crate::block::run::{Prepared, Snapshot};
 use crate::caps::Caps;
-use crate::cpu::{Check, Cpu, Mitigations, Paging};
+use crate::cpu::{Cpu, Mitigations, Paging};
 use crate::fetch::Port;
 use crate::step::{self, Armed};
 use refused::Refused;
@@ -95,6 +95,8 @@ pub struct Runner<H> {
     /// The VP tags under which the processor may cache guest-linear translations
     /// (`Processor::linear`).
     pub(crate) vp_tags: Ghost<Set<u64>>,
+    /// The processor's last entry stepped its guest over an IRET (`Processor::iret_ran`).
+    pub(crate) iret: Ghost<bool>,
     /// The physical address of the processor's host VMCB, which holds hv's state.
     pub(crate) host: u64,
     /// The processor's gate, if it has one: its entries enter a guest only while it holds 0.
@@ -112,12 +114,13 @@ pub struct Runner<H> {
 /// And where the run ends unsupported after an exit that its pipeline took, what it knows of the
 /// exit (`refused`).
 pub trait Reentry {
-    /// Before a VMRUN that the run makes again by itself, of a block with nested root `root`, the
-    /// one that the run entered with: the processor's check that what it caches under `root` is
-    /// current, which that VMRUN uses up, or none where the guest may not run again.
-    fn reenter(&mut self, root: Ghost<u64>) -> (check: Option<Tracked<Refreshed>>)
+    /// Before a VMRUN that the run makes again by itself on its processor, `cpu`, of a block with
+    /// nested root `root`, the one that the run entered with: the processor's check that what it
+    /// caches under `root` is current, which that VMRUN uses up, or none where the guest may not run
+    /// again.
+    fn reenter(&mut self, root: Ghost<u64>, cpu: Ghost<nat>) -> (check: Option<Tracked<Refreshed>>)
         ensures
-            check matches Some(c) ==> c@.root() == root@,
+            check matches Some(c) ==> c@.root() == root@ && c@.cpu() == cpu@,
     ;
 
     /// Hears of an exit with which the run ends unsupported, `r`: one that it gives up on, right
@@ -170,6 +173,11 @@ impl<H> Runner<H> {
     /// `Processor::linear`.
     pub open(crate) spec fn spec_linear(&self) -> Set<u64> {
         self.vp_tags@
+    }
+
+    /// `Processor::iret_ran`.
+    pub open(crate) spec fn spec_iret(&self) -> bool {
+        self.iret@
     }
 
     /// The processor's SVM capabilities (`Cpu::spec_caps`).
@@ -256,6 +264,7 @@ impl<H> Runner<H> {
             current: None,
             tags: Ghost(Set::empty()),
             vp_tags: Ghost(Set::empty()),
+            iret: Ghost(false),
             host,
             gate,
             kick,
@@ -428,11 +437,12 @@ impl<H> Runner<H> {
         block: &mut Block,
         armed: bool,
         kicked: bool,
-        Tracked(check): Tracked<Check>,
+        Tracked(check): Tracked<Refreshed>,
     ) -> (r: (Assigned, Snapshot, Ghost<Block>, Switch, bool, Tracked<Prepared>))
         requires
             old(self).spec_valid(old(block)),
-            check.of(old(block).guest().nested_root),
+            check.root() == old(block).guest().nested_root,
+            check.cpu() == old(self).id(),
         ensures
             final(self).id() == old(self).id(),
             final(self).spec_offer() == old(self).spec_offer(),
@@ -445,6 +455,7 @@ impl<H> Runner<H> {
             forall|b: Block| #[trigger]
                 final(self).spec_controls_ok(&b) == old(self).spec_controls_ok(&b),
             final(self).kick == old(self).kick,
+            final(self).spec_iret() == old(self).spec_iret(),
             r.2@.guest() == old(block).guest(),
             r.2@.placement() == old(block).placement(),
             old(block).canonical() ==> r.2@.canonical(),
@@ -518,12 +529,13 @@ impl<H> Runner<H> {
         block: &mut Block,
         armed: Option<Armed>,
         kick: bool,
-        Tracked(check): Tracked<Check>,
+        Tracked(check): Tracked<Refreshed>,
     ) -> (r: (Ran, Snapshot, Ghost<Block>))
         requires
             old(self).spec_valid(old(block)),
             old(block).guest().intercepts.nmi,
-            check.of(old(block).guest().nested_root),
+            check.root() == old(block).guest().nested_root,
+            check.cpu() == old(self).id(),
         ensures
             final(self).id() == old(self).id(),
             final(self).spec_offer() == old(self).spec_offer(),
@@ -535,6 +547,7 @@ impl<H> Runner<H> {
             forall|b: Block| #[trigger] final(self).spec_valid(&b) == old(self).spec_valid(&b),
             forall|b: Block| #[trigger]
                 final(self).spec_controls_ok(&b) == old(self).spec_controls_ok(&b),
+            final(self).spec_iret() == old(self).spec_iret(),
             r.2@.guest() == old(block).guest(),
             r.2@.placement() == old(block).placement(),
             old(block).canonical() ==> r.2@.canonical(),
@@ -650,6 +663,10 @@ impl<H: Port + Reentry> Processor for Runner<H> {
         self.spec_linear()
     }
 
+    open spec fn iret_ran(&self) -> bool {
+        self.spec_iret()
+    }
+
     open spec fn valid(&self, block: &Block) -> bool {
         self.spec_valid(block)
     }
@@ -713,10 +730,10 @@ impl<H: Port + Reentry> Processor for Runner<H> {
     /// block keeps hv-spec's report of the exit in VMX's form: for an exit that the run routed,
     /// the IDT-vectoring information that EXITINTINFO gives (`block::events::spec::exit_vectoring`),
     /// and the exit's instruction length, and for any other, the run's own (`ExitInfo::report`).
-    fn enter(&mut self, block: &mut Block) -> (info: ExitInfo) {
+    fn enter(&mut self, block: &mut Block, check: Tracked<Refreshed>) -> (info: ExitInfo) {
         self.tags = Ghost(self.tags@.insert(block.guest().nested_root));
         self.vp_tags = Ghost(self.vp_tags@.insert(block.guest().vp_tag));
-        self.run(block)
+        self.run(block, check)
     }
 
     fn flush(&mut self, f: Flush) {

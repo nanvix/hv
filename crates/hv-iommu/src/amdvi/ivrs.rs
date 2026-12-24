@@ -26,12 +26,18 @@
 use alloc::vec::Vec;
 use core::fmt;
 
+#[cfg(verus_only)]
+use hv_acpi::bytes::spec::spec_u32;
+#[cfg(verus_only)]
+use hv_acpi::ivrs::spec::blocks;
 use hv_acpi::ivrs::{Block, EFR_SUP, IVHD_10H, Ivhd, Ivrs as Table};
 use hv_mm::table::iommu::{Reserved, Unit};
 use vstd::prelude::*;
 
 use super::{regs, sysmgt};
 
+#[cfg(verus_keep_ghost)]
+mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -121,6 +127,8 @@ pub enum Refusal {
     BeyondIdentity { base: u64 },
     /// An IVMD's range runs past the end of the address space.
     Ivmd { start: u64 },
+    /// The IVRS has a block of type `kind`, which hv doesn't know, so it could describe an IOMMU.
+    Unknown { kind: u8 },
     /// An END_OF_RANGE device entry for this DeviceID follows no open start.
     RangeUnopened { last: u16 },
     /// A range of device entries ends below its first DeviceID.
@@ -132,12 +140,14 @@ pub enum Refusal {
 }
 
 /// Takes the IOMMUs, the IVMD ranges, and each DeviceID's SysMgt from `table`, the firmware's IVRS,
-/// if it lists one. The IOMMUs must lie on segment 0, with distinct, nonzero, 512-KByte-aligned
-/// register bases, at most `MAX_IOMMUS` of them, whose registers lie below `identity_end`, on the
-/// entry identity map, where hv brings them up.
+/// if it lists one, and leaves out no IOMMU and no range (`spec::taken`). The IOMMUs must lie on
+/// segment 0, with distinct, nonzero, 512-KByte-aligned register bases, at most `MAX_IOMMUS` of
+/// them, whose registers lie below `identity_end`, on the entry identity map, where hv brings them
+/// up.
 pub fn take(table: Option<&[u8]>, identity_end: u64) -> (r: Result<Ivrs, Refusal>)
     ensures
         r matches Ok(ivrs) ==> {
+            &&& table matches Some(bytes) && spec::taken(bytes@, ivrs)
             &&& 1 <= ivrs.iommus@.len() <= MAX_IOMMUS
             &&& spec::valid(ivrs.iommus@)
             &&& spec::reachable(ivrs.iommus@, ivrs.windows@, identity_end)
@@ -156,7 +166,15 @@ pub fn take(table: Option<&[u8]>, identity_end: u64) -> (r: Result<Ivrs, Refusal
     // The first IVHD's DeviceID, and the highest type of the blocks that give it.
     let mut first: Option<u16> = None;
     let mut kind: u8 = 0;
-    for block in table.blocks() {
+    for block in it: table.blocks()
+        invariant
+            it.seq() == blocks(table.spec_table()),
+            spec::read(it.seq().take(it.index())) == match first {
+                Some(id) => Some((id, kind)),
+                None => None,
+            },
+    {
+        assert(it.seq().take(it.index() + 1).drop_last() =~= it.seq().take(it.index()));
         if let Block::Ivhd(ivhd) = block {
             match first {
                 None => {
@@ -178,10 +196,18 @@ pub fn take(table: Option<&[u8]>, identity_end: u64) -> (r: Result<Ivrs, Refusal
     let mut iommus: Vec<Iommu> = Vec::new();
     let mut windows: Vec<Unit> = Vec::new();
     let mut ivmds: Vec<Reserved> = Vec::new();
-    for block in table.blocks()
+    let ghost info = spec_u32(table.spec_table()@, 36);
+    for block in it: table.blocks()
         invariant
+            it.seq() == blocks(table.spec_table()),
+            efr_sup == (info & EFR_SUP != 0),
+            spec::gives(it.seq().take(it.index()), kind, info, iommus@, ivmds@),
+            forall|j: int| 0 <= j < it.index() ==> spec::usable(#[trigger] it.seq()[j]),
             spec::paired(iommus@, windows@),
     {
+        proof {
+            proofs::lemma_next(it.seq(), it.index(), kind, info, iommus@, ivmds@);
+        }
         match block {
             Block::Ivhd(ivhd) => {
                 if ivhd.segment != 0 {
@@ -218,14 +244,20 @@ pub fn take(table: Option<&[u8]>, identity_end: u64) -> (r: Result<Ivrs, Refusal
                     }
                 }
             },
-            Block::Other { .. } => {},
+            Block::Other { kind } => return Err(Refusal::Unknown { kind }),
         }
     }
     // A block at the first IVHD's DeviceID has the type read, so there's at least one.
     if iommus.is_empty() {
         return Err(Refusal::NoIommu);
     }
-    for block in table.blocks() {
+    for block in it: table.blocks()
+        invariant
+            it.seq() == blocks(table.spec_table()),
+            forall|j: int|
+                0 <= j < it.index() ==> (#[trigger] it.seq()[j] matches Block::Ivhd(h)
+                    ==> spec::described(h, iommus@)),
+    {
         match block {
             Block::Ivhd(ivhd) if !described(iommus.as_slice(), &ivhd) => {
                 return Err(
@@ -263,23 +295,30 @@ pub fn take(table: Option<&[u8]>, identity_end: u64) -> (r: Result<Ivrs, Refusal
         i += 1;
     }
     let sysmgt = sysmgt::of(&table, kind)?;
+    proof {
+        let all = blocks(table.spec_table());
+        assert(all.take(all.len() as int) =~= all);
+    }
     Ok(Ivrs { info: table.info(), kind, iommus, windows, ivmds, sysmgt, identity_end })
 }
 
 /// Whether an IVHD block with EFR image `efr` (types 11h and 40h) or IOMMU Feature Reporting
 /// `features` (type 10h) says that its IOMMU has performance counters: PCSup in the image, or
 /// PNCounters or PNBanks nonzero, since Table 94 has them absent only when both are 0.
-fn has_counters(efr: Option<u64>, features: u32) -> bool {
+fn has_counters(efr: Option<u64>, features: u32) -> (r: bool)
+    ensures
+        r == spec::has_counters(efr, features),
+{
     match efr {
         Some(efr) => regs::features(efr, 0).pc_sup,
         None => features & (PN_COUNTERS | PN_BANKS) != 0,
     }
 }
 
-/// Whether one of `iommus` is the IOMMU that `ivhd` describes (`spec::describes`).
+/// Whether one of `iommus` is the IOMMU that `ivhd` describes.
 fn described(iommus: &[Iommu], ivhd: &Ivhd<'_>) -> (r: bool)
     ensures
-        r == exists|i: int| 0 <= i < iommus@.len() && spec::describes(*ivhd, #[trigger] iommus@[i]),
+        r == spec::described(*ivhd, iommus@),
 {
     let mut i: usize = 0;
     while i < iommus.len()
@@ -400,6 +439,9 @@ impl fmt::Display for Refusal {
             },
             Refusal::Ivmd { start } => {
                 write!(f, "the IVMD range at {start:#x} runs past the end of the address space")
+            },
+            Refusal::Unknown { kind } => {
+                write!(f, "the IVRS has a block of type {kind:#04x}, which hv doesn't know")
             },
             Refusal::RangeUnopened {
                 last,

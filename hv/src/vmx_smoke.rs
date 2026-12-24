@@ -31,6 +31,7 @@ use hv_vmx::cpu::{BhbClear, Cpu, Mitigations, Region};
 use hv_vmx::filter::{Bitmaps, Filter};
 use hv_vmx::run::{self, CpuRegFile, Exit, NotRun, SoftSwitch};
 use hv_vmx::vmcs::{self, Checked, Choice, Unchecked, Vmcs};
+use vstd::prelude::Tracked;
 
 use crate::log::{error, info};
 use crate::nmi;
@@ -502,7 +503,8 @@ fn run_virt(index: u32, vmx: &mut Cpu) {
         if !vmx.check(&block) {
             stop::fatal(|| error!("vmx: CPU {index}: the block fails the VM-entry checks"));
         }
-        let info = vmx.enter(&mut block);
+        // No CPU changes the test's tables, so its entries need no check of them.
+        let info = vmx.enter(&mut block, Tracked::assume_new());
         let rip = block.reg(Reg::Rip);
         block.set_reg(Reg::Rip, rip + u64::from(info.insn_len));
         *exit = info.exit;
@@ -597,7 +599,7 @@ fn read_dr0(index: u32, vmx: &mut Cpu, pa: u64, child: Option<(u64, u64)>) -> (u
     if !vmx.check(&block) {
         stop::fatal(|| error!("vmx: CPU {index}: the DR0 block fails the VM-entry checks"));
     }
-    let info = vmx.enter(&mut block);
+    let info = vmx.enter(&mut block, Tracked::assume_new());
     let read = (block.reg(Reg::Gpr(0)) & 0xffff_ffff, block.reg(Reg::Dr(0)));
     vmx.clear(&mut block);
     if info.exit != VirtExit::Hypercall {

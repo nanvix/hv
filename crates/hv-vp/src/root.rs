@@ -9,6 +9,10 @@
 //! the exit to its caller: the hypercall, the ICR, the MTRRs, a platform reset, and the exits that
 //! aren't the root's instructions (NMIs, INIT, windows, interrupts). `spec::step` says what it
 //! does, as a function of the VP's guest state, the exit, the policies, and the CPU's answers.
+//! The module forbids `unsafe`, which hv's MSR and port wrappers need: `Platform` is the only way
+//! to either.
+
+#![forbid(unsafe_code)]
 
 use vstd::prelude::*;
 
@@ -39,8 +43,16 @@ mod tests;
 
 verus! {
 
-/// The CPU's own operations that the root's exits need, on the CPU that runs the root VP.
+/// The CPU's own operations that the root's exits need, on the CPU that runs the root VP. Each one
+/// that reaches an MSR or a port requires that the root's policy answers the access with that very
+/// operation, so `handle` makes none that the policy refuses or drops. A precondition can't say
+/// that a call happens: that hv makes the accesses that the policy passes, and runs WBINVD for the
+/// root's INVD, isn't in `handle`'s contract. An exit makes at most one of these accesses, so no
+/// operation says that it keeps `policy`.
 pub trait Platform {
+    /// The root's policies on this CPU: the ones that `handle` is given.
+    spec fn policy(&self) -> Policy;
+
     /// The XCR0 states that the CPU supports (CPUID.(EAX=0DH,ECX=0):EDX:EAX).
     spec fn xcr0_supported(&self) -> u64;
 
@@ -48,11 +60,23 @@ pub trait Platform {
     fn cpuid(&mut self, leaf: u32, subleaf: u32) -> Regs;
 
     /// WRMSR, which reports whether the CPU took the write, instead of raising #GP.
-    fn write_msr(&mut self, msr: u32, value: u64) -> bool;
+    fn write_msr(&mut self, msr: u32, value: u64) -> bool
+        requires
+            msr::spec::handle(
+                msr,
+                Some(value),
+                old(self).policy().msr,
+                old(self).policy().msr_config,
+            ) == msr::Outcome::WriteMsr(value),
+    ;
 
     /// RDMSR, which reports the value, or `None` where the CPU refuses the read, instead of
     /// raising #GP.
-    fn read_msr(&mut self, msr: u32) -> Option<u64>;
+    fn read_msr(&mut self, msr: u32) -> Option<u64>
+        requires
+            msr::spec::handle(msr, None, old(self).policy().msr, old(self).policy().msr_config)
+                == msr::Outcome::ReadMsr,
+    ;
 
     /// XSETBV of XCR0, with a value that the CPU takes.
     fn xsetbv(&mut self, value: u64)
@@ -63,10 +87,20 @@ pub trait Platform {
     fn wbinvd(&mut self);
 
     /// IN of `size` bytes (1, 2, or 4) from `port`.
-    fn port_in(&mut self, port: u16, size: u32) -> u32;
+    fn port_in(&mut self, port: u16, size: u32) -> u32
+        requires
+            size == 1 || size == 2 || size == 4,
+            io::spec::handle(port, size, None, false, old(self).policy().io)
+                == io::Outcome::Forward,
+    ;
 
     /// OUT of `size` bytes (1, 2, or 4) of `value` to `port`.
-    fn port_out(&mut self, port: u16, size: u32, value: u32);
+    fn port_out(&mut self, port: u16, size: u32, value: u32)
+        requires
+            size == 1 || size == 2 || size == 4,
+            io::spec::handle(port, size, Some(value), false, old(self).policy().io)
+                == io::Outcome::Forward,
+    ;
 
     /// The root's access of `size` bytes at a configuration port, an IN if `write` is `None` and an
     /// OUT of `write` otherwise, that the port policy hands to hv's configuration lock
@@ -75,6 +109,8 @@ pub trait Platform {
     fn config_port(&mut self, port: u16, size: u32, write: Option<u32>) -> u32
         requires
             size == 1 || size == 2 || size == 4,
+            io::spec::handle(port, size, write, false, old(self).policy().io)
+                == io::Outcome::Config,
     ;
 }
 
@@ -201,6 +237,7 @@ pub fn raise_gp<B: ControlBlock>(block: &mut B) -> (i: Injection)
     ensures
         final(block).guest() == spec::faulted(old(block).guest()),
         final(block).placement() == old(block).placement(),
+        old(block).canonical() ==> final(block).canonical(),
         i == spec::gp_injection(old(block).guest()),
 {
     let i = gp_injection(block);
@@ -213,6 +250,7 @@ pub fn raise_ud<B: ControlBlock>(block: &mut B) -> (i: Injection)
     ensures
         final(block).guest() == spec::faulted(old(block).guest()),
         final(block).placement() == old(block).placement(),
+        old(block).canonical() ==> final(block).canonical(),
         i == spec::ud_injection(),
 {
     set_rf(block);
@@ -223,6 +261,7 @@ fn set_rf<B: ControlBlock>(block: &mut B)
     ensures
         final(block).guest() == spec::faulted(old(block).guest()),
         final(block).placement() == old(block).placement(),
+        old(block).canonical() ==> final(block).canonical(),
 {
     let rflags = block.reg(Reg::Rflags);
     block.set_reg(Reg::Rflags, rflags | RFLAGS_RF);
@@ -232,6 +271,7 @@ fn gp<B: ControlBlock>(block: &mut B) -> (n: Next)
     ensures
         final(block).guest() == spec::faulted(old(block).guest()),
         final(block).placement() == old(block).placement(),
+        old(block).canonical() ==> final(block).canonical(),
         n == spec::gp(old(block).guest()),
 {
     Next::Enter { raise: Some(raise_gp(block)) }
@@ -241,6 +281,7 @@ fn ud<B: ControlBlock>(block: &mut B) -> (n: Next)
     ensures
         final(block).guest() == spec::faulted(old(block).guest()),
         final(block).placement() == old(block).placement(),
+        old(block).canonical() ==> final(block).canonical(),
         n == spec::ud(),
 {
     Next::Enter { raise: Some(raise_ud(block)) }
@@ -289,10 +330,12 @@ pub fn handle<B: ControlBlock, P: Platform>(
     platform: &mut P,
 ) -> (r: (Next, Ghost<Observed>))
     requires
+        *policy == old(platform).policy(),
         policy.xcr0 & !old(platform).xcr0_supported() == 0,
     ensures
         (final(block).guest(), r.0) == spec::step(old(block).guest(), info, *policy, r.1@),
         final(block).placement() == old(block).placement(),
+        old(block).canonical() ==> final(block).canonical(),
 {
     let len = info.insn_len;
     let none = Ghost(
@@ -404,6 +447,7 @@ fn mov_to_cr0<B: ControlBlock>(block: &mut B, len: u8, gpr: u8) -> (n: Next)
     ensures
         (final(block).guest(), n) == spec::mov_to_cr0(old(block).guest(), len, gpr),
         final(block).placement() == old(block).placement(),
+        old(block).canonical() ==> final(block).canonical(),
 {
     let efer = block.reg(Reg::Efer);
     let cs = block.reg(Reg::Attributes(Segment::Cs));
@@ -447,6 +491,7 @@ fn lmsw<B: ControlBlock>(block: &mut B, len: u8, source: u16) -> (n: Next)
     ensures
         (final(block).guest(), n) == spec::lmsw(old(block).guest(), len, source),
         final(block).placement() == old(block).placement(),
+        old(block).canonical() ==> final(block).canonical(),
 {
     let cr0 = cr::cr0_lmsw(block.reg(Reg::Cr0), source);
     complete(block, len);
@@ -468,6 +513,7 @@ fn decided<B: ControlBlock, P: Platform>(
     ensures
         (final(block).guest(), r.0) == spec::decided(old(block).guest(), len, e, halt_state),
         final(block).placement() == old(block).placement(),
+        old(block).canonical() ==> final(block).canonical(),
 {
     let none = Ghost(
         Observed {
@@ -508,6 +554,8 @@ fn handle_msr<B: ControlBlock, P: Platform>(
     policy: &Policy,
     platform: &mut P,
 ) -> (r: (Next, Ghost<Observed>))
+    requires
+        *policy == old(platform).policy(),
     ensures
         (final(block).guest(), r.0) == spec::msr_step(
             old(block).guest(),
@@ -518,6 +566,7 @@ fn handle_msr<B: ControlBlock, P: Platform>(
             r.1@,
         ),
         final(block).placement() == old(block).placement(),
+        old(block).canonical() ==> final(block).canonical(),
 {
     let none = Ghost(
         Observed {
@@ -589,6 +638,8 @@ fn handle_io<B: ControlBlock, P: Platform>(
     policy: &Policy,
     platform: &mut P,
 ) -> (r: (Next, Ghost<Observed>))
+    requires
+        *policy == old(platform).policy(),
     ensures
         (final(block).guest(), r.0) == spec::io_step(
             old(block).guest(),
@@ -601,6 +652,7 @@ fn handle_io<B: ControlBlock, P: Platform>(
             r.1@,
         ),
         final(block).placement() == old(block).placement(),
+        old(block).canonical() ==> final(block).canonical(),
 {
     let none = Ghost(
         Observed {

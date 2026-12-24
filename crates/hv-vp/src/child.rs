@@ -57,7 +57,7 @@ use hv_virt::event::spec::{
 };
 use hv_virt::event::{Injection, Interruptibility, Plan, above_cr8, debug_pending, plan};
 use hv_virt::exit::{CrOp, Disposition, Exit, ExitInfo, HANDLED_LIMIT, route};
-use hv_virt::flush::Flush;
+use hv_virt::flush::{Flush, Refreshed};
 #[cfg(verus_keep_ghost)]
 use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Activity, Owned, Reg, Segment};
@@ -1736,13 +1736,18 @@ pub trait Host<B: ControlBlock>: RawReader {
     /// dispatch takes as AssertInterrupt would, or one that hv took and didn't deliver.
     fn assert(&mut self, e: Injection);
 
-    /// Before an entry of `block`, the VP's control block, whose nested root is `root`, makes the
-    /// CPU's cached translations of the VP's partition current, as the shootdown protocol requires:
-    /// the CPU takes `root` as the partition's, the root whose translations its flushes of the
-    /// partition drop. False if the partition is closing.
-    fn refresh(&mut self, root: u64, block: Ghost<B>) -> bool
+    /// Before an entry of `block`, the VP's control block, whose nested root is `root`, on `cpu`, the
+    /// CPU that the run is on: makes the CPU's cached translations of the VP's partition current, as
+    /// the shootdown protocol requires. The CPU takes `root` as the partition's, the root whose
+    /// translations its flushes of the partition drop. Returns the token of that check, which the
+    /// entry uses up (`Processor::enter`), or none if the partition is closing.
+    fn refresh(&mut self, root: u64, block: Ghost<B>, cpu: Ghost<nat>) -> (check: Option<
+        Tracked<Refreshed>,
+    >)
         requires
             root == block@.guest().nested_root,
+        ensures
+            check matches Some(c) ==> c@.root() == root && c@.cpu() == cpu@,
     ;
 
     /// The partition's TSC offset now: what its VPs read as their TSC, less the host's. A call may
@@ -4711,7 +4716,8 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
 /// setters keep: `run` passes the tag that it started with, so each of its entries runs under it. A
 /// ready block stays ready (`record::spec::ready`). Its own function, so that `run`'s loop doesn't
 /// carry these steps, with which an assertion of the entry's tag made the loop's proof unstable
-/// (#2602).
+/// (#2602). The entry uses up `check`, the CPU's check of what it caches under `root`
+/// (`Host::refresh`).
 #[allow(clippy::too_many_arguments, reason = "the entry's plan and offset, and its ghost facts")]
 #[verifier::spinoff_prover]
 fn enter_planned<P: Processor, H: Host<P::Block>>(
@@ -4725,8 +4731,11 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
     Ghost(ok): Ghost<bool>,
     Ghost(root): Ghost<u64>,
     Ghost(tag): Ghost<u64>,
+    Tracked(check): Tracked<Refreshed>,
 ) -> (r: Option<ExitInfo>)
     requires
+        check.root() == root,
+        check.cpu() == old(cpu).cpu(),
         old(block).placement().child,
         old(block).guest().intercepts.child_safe(),
         old(block).guest().child_owned(),
@@ -4802,7 +4811,7 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
             }
         }
     }
-    let info = cpu.enter(block);
+    let info = cpu.enter(block, Tracked(check));
     proof {
         if ok {
             assert(ready(*block, caps)) by {
@@ -4841,9 +4850,12 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
     Ghost(ok): Ghost<bool>,
     Ghost(root): Ghost<u64>,
     Ghost(tag): Ghost<u64>,
+    Tracked(check): Tracked<Refreshed>,
     last: &mut Tracked<Option<LocalHistory::history>>,
 ) -> (r: Result<ExitInfo, Stop>)
     requires
+        check.root() == root,
+        check.cpu() == old(cpu).cpu(),
         old(rec).wf(),
         old(cpu).current() == Some(old(rec).block.placement().id),
         old(rec).block.placement().cpu == Some(old(cpu).cpu()),
@@ -4903,6 +4915,7 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
         Ghost(ok),
         Ghost(root),
         Ghost(tag),
+        Tracked(check),
     ) else {
         let redo = match plan.inject {
             Some(e) => Some(e),
@@ -5047,12 +5060,12 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         let ghost start = *rec;
         let ghost left = pic.left;
         let root = rec.block.nested_root();
-        if !host.refresh(root, Ghost(rec.block)) {
+        let Some(Tracked(check)) = host.refresh(root, Ghost(rec.block), Ghost(cpu.cpu())) else {
             proof {
                 unplanned(start, *rec, left, pic.left);
             }
             return (Stop::Interrupted, handled, entered, pic.left, None);
-        }
+        };
         if !rec.block.activity().enterable(cpu.capabilities()) {
             proof {
                 unplanned(start, *rec, left, pic.left);
@@ -5125,6 +5138,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             Ghost(ok),
             Ghost(root),
             Ghost(old(rec).block.guest().vp_tag),
+            Tracked(check),
             last,
         ) {
             Ok(info) => info,
