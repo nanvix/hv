@@ -72,6 +72,14 @@ fn a_change_in_fuzz_affects_the_fuzz_targets_alone() {
 }
 
 #[test]
+fn a_scenarios_manifest_affects_xtask_alone() {
+    let manifest = affected(&["tests/scenarios/root-smoke.toml", "docs/testing.md"]);
+    assert_eq!(manifest, names(&["xtask"]));
+    let driver = affected(&["tests/scenarios/child-linux/driver.sh"]);
+    assert_eq!(driver, names(&[]));
+}
+
+#[test]
 fn a_shared_input_affects_everything() {
     for shared in [
         "Cargo.lock",

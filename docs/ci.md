@@ -48,14 +48,14 @@ The checks of `ci.yml`, each a step of the `checks` job but Verus, which has a j
 On a pull request, `lint`, `build`, `test`, and `verify` cover only the packages that its changes can affect. They run
 with `--affected HEAD^1`, which diffs the pull request's merge commit against its first parent, the base branch.
 xtask maps each changed file to the package whose directory holds it, and adds every package that depends on one,
-directly or not. A change can't affect any other package, so the narrower check loses nothing. A pull request that
-touches only `crates/hv-spec`, for example, lints, tests, and verifies `hv-spec` alone; one that touches only
-`docs/` checks no package at all. Every package is checked instead when the diff includes an input that they all
-share: `Cargo.lock`, the workspace's `Cargo.toml`, `rust-toolchain.toml`, `tools/versions.toml`, `rustfmt.toml`,
-`clippy.toml`, `.cargo/`, `.github/`, or `xtask/`. That also happens when git can't compute the diff.
-`cargo fmt --check` always covers the workspace, and `trust-report`, `boot-smoke`, `exception-pf`, `vendor-refusal`,
-`missing-microcode`, the SVM scenarios, and `hvloader` always run in full. Pushes to `main`, runs on demand, and the
-nightly stability runs check everything.
+directly or not. The scenarios' manifests count as xtask's, since its tests load them. A change can't affect any other
+package, so the narrower check loses nothing. A pull request that touches only `crates/hv-spec`, for example, lints,
+tests, and verifies `hv-spec` alone; one that touches only `docs/` checks no package at all. Every package is checked
+instead when the diff includes an input that they all share: `Cargo.lock`, the workspace's `Cargo.toml`,
+`rust-toolchain.toml`, `tools/versions.toml`, `rustfmt.toml`, `clippy.toml`, `.cargo/`, `.github/`, or `xtask/`. That
+also happens when git can't compute the diff. `cargo fmt --check` always covers the workspace, and `trust-report`,
+`boot-smoke`, `exception-pf`, `vendor-refusal`, `missing-microcode`, the SVM scenarios, and `hvloader` always run in
+full. Pushes to `main`, runs on demand, and the nightly stability runs check everything.
 
 The checks that build Rust share one job because hv shares the organization's 20 hosted job slots on GitHub Free,
 and under contention a job waits far longer for a runner than it runs: over a day of pull requests (2026-12-02), each

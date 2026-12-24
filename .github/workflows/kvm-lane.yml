@@ -73,7 +73,8 @@ env:
   # 2026-12-23 (#2734), and svm-child-azurelinux and its -xapic and -stagea variants for #2108.
   NONBLOCKING: child-linux-smp child-linux-hv1 svm-child-smoke svm-root-smoke-wide svm-child-azurelinux svm-child-azurelinux-xapic child-linux-smp-stagea svm-child-linux svm-child-linux-smp svm-child-linux-hv1 svm-child-azurelinux-stagea vmx-root-payloads-smt-on svm-root-payloads-smt-on child-linux-snapshot svm-child-linux-snapshot child-linux-apic-timer svm-child-linux-apic-timer
   # child-linux, child-linux-smp, child-linux-hv1, child-linux-concurrent, children-4x, and
-  # children-smt-on boot minimal Linux children, and wait longer under KVM (kvm-timeout-secs).
+  # children-smt-on boot minimal Linux children, whose driver waits longer under KVM
+  # (child-linux/timeouts-kvm*.sh).
   # child-linux-smp-stagea stays non-blocking while its child's slowdown on one runner model is open,
   # and so does child-linux-smp, which ran that child in stage A until #2907 (#2715), and
   # child-linux-hv1 while that model's slow exits are, which used to keep its child from coming up in
