@@ -94,7 +94,7 @@ pub enum Route {
 /// what the backend makes of an intercepted instruction (`exits::insn::spec::step`), what hv does
 /// with an access to a control register (`exits::cr::spec::access`), ECX, which names an MSR, and
 /// whether the MSR's hook raises #GP(0) for the access (`exits::msr::spec::raises`). `route` alone
-/// writes it.
+/// writes these, and the run clears the route at its start; the run's end goes in `end`.
 pub ghost struct Routed {
     pub code: u64,
     pub info1: u64,
@@ -107,6 +107,37 @@ pub ghost struct Routed {
     pub ecx: u32,
     pub raised: bool,
     pub route: Route,
+    pub end: End,
+}
+
+/// How far the run that last entered the block got (`Routed::end`), for the exits that hv-svm
+/// makes itself (`processor::spec::made`). Each is written where the run gets there, and the
+/// reasons to give up only with their evidence (`Runner::give_up`).
+pub ghost enum End {
+    /// The run started (`Runner::run`) and routed no exit yet.
+    Started,
+    /// `route` routed an exit.
+    Routed,
+    /// The run gave up on the exit that `route` routed last, for this reason.
+    Refused(Refusal),
+    /// A VMRUN broke, with this exit code in the VMCB (`Ran::Broken`), as the run found it.
+    Broken(u64, Broke),
+    /// The run refused the guest's pending #DB, with this reason.
+    Debug(u32),
+    /// The gate held back a VMRUN (`Ran::Gated`), or hv's wiring didn't let the guest run again
+    /// (`Reentry::reenter`).
+    Held,
+}
+
+/// What the run found of a VMRUN that broke (`End::Broken`): its exit code alone, VMEXIT_SHUTDOWN
+/// or VMEXIT_INVALID (`Code`); the VP's IA32_SPEC_CTRL that the run left, `taken`, with a bit
+/// outside the block's, `bits` (`Block::conclude_switch`); or the guest's CR0 and CR4 that the run
+/// left, whose bits that hv owns (`cr0_mask`, `cr4_mask`) aren't as they were before it (`was_cr0`,
+/// `was_cr4`; `Block::settle`).
+pub ghost enum Broke {
+    Code,
+    SpecCtrl { taken: u64, bits: u64 },
+    Owned { cr0: u64, cr4: u64, was_cr0: u64, was_cr4: u64, cr0_mask: u64, cr4_mask: u64 },
 }
 
 impl Block {
@@ -211,6 +242,8 @@ impl Block {
                 Reg::Gpr(1),
             ) as u32,
             final(self).spec_routed().route == r,
+            final(self).spec_routed().end is Routed,
+            final(self).spec_routed().code == old(self).page().control.exit_code,
             r matches Route::Report(info) ==> spec::source(final(self).spec_routed(), info),
     {
         let ghost b0 = *self;
