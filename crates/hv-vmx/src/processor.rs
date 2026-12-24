@@ -818,7 +818,10 @@ impl Processor for Cpu {
 
     /// A block that isn't active anywhere is cleared first, which a VMCS region needs before its
     /// first VMPTRLD (SDM Vol. 3C §27.11.3) and which leaves it clear, as hv-virt's placement says.
-    fn load(&mut self, block: &mut Block) {
+    fn load(&mut self, block: &mut Block)
+        ensures
+            final(self).spec_mitigations() == old(self).spec_mitigations(),
+    {
         proof {
             use_type_invariant(&*self);
         }
@@ -842,7 +845,10 @@ impl Processor for Cpu {
         }
     }
 
-    fn clear(&mut self, block: &mut Block) {
+    fn clear(&mut self, block: &mut Block)
+        ensures
+            final(self).spec_mitigations() == old(self).spec_mitigations(),
+    {
         proof {
             use_type_invariant(&*self);
         }
@@ -863,7 +869,10 @@ impl Processor for Cpu {
     }
 
     #[verifier::spinoff_prover]
-    fn enter(&mut self, block: &mut Block) -> (info: ExitInfo) {
+    fn enter(&mut self, block: &mut Block) -> (info: ExitInfo)
+        ensures
+            final(self).spec_mitigations() == old(self).spec_mitigations(),
+    {
         proof {
             use_type_invariant(&*self);
         }
@@ -934,7 +943,10 @@ impl Processor for Cpu {
     /// A fallback drops more than `f` names, while `cached` and `linear` keep the tags that `f`
     /// doesn't name, as hv-virt's exact update says: they remain upper bounds. INVVPID all-context
     /// spares VPID 0000H, which no entry uses: hv's controls enable VPIDs.
-    fn flush(&mut self, f: Flush) {
+    fn flush(&mut self, f: Flush)
+        ensures
+            final(self).spec_mitigations() == old(self).spec_mitigations(),
+    {
         proof {
             use_type_invariant(&*self);
         }
