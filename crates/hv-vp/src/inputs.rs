@@ -255,7 +255,7 @@ pub(crate) proof fn lemma_kept_same<B: ControlBlock>(a: Record<B>)
 
 /// A record that keeps another's other parts (`kept`) is as well formed as it, as idle, and as
 /// checkable: `kept` carries what `record::spec::ready` reads of the control block. It also has the
-/// other's stage, areas, and limits, for a proof that doesn't look into `kept`
+/// other's stage, last CPU, areas, and limits, for a proof that doesn't look into `kept`
 /// (`dispatch::dispatch`).
 pub proof fn lemma_kept_idle<B: ControlBlock>(a: Record<B>, b: Record<B>, caps: Caps)
     requires
@@ -265,6 +265,7 @@ pub proof fn lemma_kept_idle<B: ControlBlock>(a: Record<B>, b: Record<B>, caps: 
         a.idle(caps) ==> b.idle(caps),
         checkable(a, caps) ==> checkable(b, caps),
         b.apic == a.apic,
+        b.last_cpu == a.last_cpu,
         b.keeps_areas(a),
         b.limits == a.limits,
 {
