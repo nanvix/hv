@@ -40,6 +40,7 @@ use hv_spec::prim::Regs;
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
 use hv_virt::exit::CrOp;
+use hv_virt::exit::spec::cr_reported;
 use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{CHILD_CR0, Fixed, Reg, Segment};
 use hv_virt::reflect::RFLAGS_RF;
@@ -62,23 +63,9 @@ use crate::vps::regs::spec::{held, names, segment_bits};
 
 verus! {
 
-/// Exit `m`'s qualification reports hv-virt's access `op` to control register `cr`, as hv-spec
-/// decodes it (hv-hwspec's `vmx::exit_info::cr_access`): the register, the kind of access, and a
-/// MOV's general register.
-pub open spec fn reported(m: Report, cr: u8, op: CrOp) -> bool {
-    let q = hv_hwspec::vmx::exit_info::cr_access(field(m.qualification, 0, pow2(64)) as u64);
-    &&& q.cr == cr as u64
-    &&& match op {
-        CrOp::Write { gpr } => q.kind is MovTo && q.gpr == gpr,
-        CrOp::Read { gpr } => q.kind is MovFrom && q.gpr == gpr,
-        CrOp::Clts => q.kind is Clts,
-        CrOp::Lmsw { .. } => q.kind is Lmsw,
-    }
-}
-
 /// The premises of this module's lemmas, for record `rec` of a child's VP, its access `op` to
 /// control register `cr`, `len` bytes long, and exit `m`: the record's guest is as hv keeps a
-/// child's (`record::spec::determined` and `child_exits`), `m` reports the access (`reported`) and
+/// child's (`record::spec::determined` and `child_exits`), `m` reports the access (hv-virt's `cr_reported`) and
 /// its length, the record's registers hold the delivery that the exit cut short (`cut_held`), and a
 /// MOV's general register is one of the 16.
 pub open spec fn serves<B: ControlBlock>(
@@ -91,7 +78,7 @@ pub open spec fn serves<B: ControlBlock>(
     let g = rec.block.guest();
     &&& determined(g, B::spec_fixed())
     &&& child_exits(g)
-    &&& reported(m, cr, op)
+    &&& cr_reported(m, cr, op)
     &&& m.instruction_length == len as nat
     &&& cut_held(held(rec, rec.limits.features), m)
     &&& op matches CrOp::Write { gpr } ==> gpr < 16

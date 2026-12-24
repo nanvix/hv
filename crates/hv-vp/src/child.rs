@@ -1258,7 +1258,8 @@ proof fn lemma_answered_pic<B: ControlBlock>(
 /// (`Exited::served`), which is hv-spec's `exit::handled` (`switch::served`), and answered an exit
 /// that hv answers as its handler does, with the call registers `served` and what hv read of the
 /// host for a synthetic MSR, `read` (`Exited::answered`), which is the exit's own step
-/// (`switch::answered`), where the backend reported the exit as `Exited::report`. The VP ran to
+/// (`switch::answered`), where the backend reported the exit as `Exited::report`, which describes
+/// the exit as hv-spec reads it (hv-virt's `Exit::described`). The VP ran to
 /// the exit with the guest that hv keeps a ready block's (`record::spec::child_guest`), which
 /// `switch::answered` and `switch::msr_exit` read, and that `record::spec::determined` and
 /// `child_exits` say. An exception that the run served it injected (`Exited::injected`), which
@@ -1274,6 +1275,7 @@ pub proof fn handled_itself<B: ControlBlock>(
     requires
         exited.served(),
         reports(exited.info, exited.report()),
+        exited.info.exit.described(exited.report()),
         answers(exited.info.exit) ==> exited.answered(served, read),
         !(exited.info.exit is Exception) ==> exited.effected(served, read, syscfg),
         exited.info.exit is Exception ==> exited.injected(),
@@ -1335,11 +1337,14 @@ proof fn lemma_reflected_off<B: ControlBlock>(
 
 /// Right before a VP's run returns the CPU to the root where an exception that hv reflects shuts
 /// the VP down (`Reflection::Shutdown`), for the proofs (T7): the run left the VP as `exited` says
-/// (`Exited::reflected`), which is hv-spec's `exit::handled` and then `exit::to_root` after a
-/// triple fault (`switch::reflected`). Like `exited`, it only requires, and it does nothing.
+/// (`Exited::reflected`), and the backend reported the exit as `Exited::report`, which is hv-spec's
+/// `exit::handled` and then `exit::to_root` after a triple fault (`switch::reflected`). Like
+/// `exited`, it only requires, and it does nothing.
 pub proof fn reflected_shut<B: ControlBlock>(exited: Exited<B>)
     requires
         exited.reflected(),
+        reports(exited.info, exited.report()),
+        exited.info.exit.described(exited.report()),
 {
 }
 
@@ -4588,6 +4593,7 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
         old(rec).areas::<H::Memory>(),
         info.wf(),
         reports(info, old(rec).block.exit_report()),
+        info.exit.described(old(rec).block.exit_report()),
         pic.wf(),
         pic_from(entry, *old(rec), pic.carried, pic.left),
         *old(wake) == None,
@@ -4745,6 +4751,7 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
         ok ==> ready(*final(block), caps),
         r matches Some(info) ==> info.wf(),
         r matches Some(info) ==> reports(info, final(block).exit_report()),
+        r matches Some(info) ==> info.exit.described(final(block).exit_report()),
         r matches Some(info) ==> final(block).guest().allows_exit(info.exit),
         r matches Some(info) ==> final(block).guest().cr_exit_ok(info.exit),
         r is None || !r->Some_0.exit.entered() ==> replanned(
@@ -4868,6 +4875,7 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
         r matches Ok(info) ==> {
             &&& info.wf()
             &&& reports(info, final(rec).block.exit_report())
+            &&& info.exit.described(final(rec).block.exit_report())
             &&& final(rec).redo == old(rec).redo
             &&& final(rec).redo_pic == old(rec).redo_pic
             &&& pic_from(entry, *final(rec), carried, left)
