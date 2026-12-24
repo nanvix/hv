@@ -231,6 +231,17 @@ locs() {
     sed -n 's/^ *LOC:\([ 0-9]*\).*/\1/p' /proc/interrupts
 }
 
+# grew <before> <after>: how far each CPU's count went, by two outputs of locs.
+grew() {
+    before=$1
+    # shellcheck disable=SC2086 # One word for each CPU.
+    set -- $2
+    for old in $before; do
+        printf ' %s' $((${1:-0} - old))
+        [ $# = 0 ] || shift
+    done
+}
+
 # spin <hundredths>: keeps a CPU busy until the uptime gets there. It reads the
 # uptime itself: a command substitution forks, and the CPU can go idle meanwhile.
 spin() {
@@ -248,26 +259,46 @@ sent() {
 # timer that never fires, Linux finds that out as it boots and ticks on the PIT,
 # whose ticks one CPU passes on to the others, while each CPU's clockevent device
 # can still be called lapic. So no CPU may take the PIT's ticks, by
-# /proc/timer_list's broadcast mask. And while every CPU is busy for 2 s, its LOC
-# must count one interrupt for each hundredth of a second:
+# /proc/timer_list's broadcast mask.
+#
+# Linux programs its ticks by its own measure of the timer's rate, so their number
+# can't show a wrong rate. The measure does, and with apic=verbose, Linux logs it:
+# how far the boot CPU's timer counted in a tick, and the TSC in the same time.
+# How long that took, it reads off the PM timer, which wraps after 4.7 s. On the
+# KVM lane's slowest runners, it can take longer (#3013), and both numbers are then
+# too high by the same factor. So the timer's true counts in a tick are its number
+# times the TSC's true cycles in a tick (tsc_early_khz), over the TSC's number.
+# They're 2,000,000 at 200 MHz, from two thirds of that to half as many again,
+# since the two aren't read at the same moment.
+#
+# While every CPU is busy for 2 s, its LOC must count the interrupts that Linux
+# programmed for that time: one for each hundredth of a second, or fewer by the
+# factor above, if its measure was too high:
 # - as few as a seventh, since a slow host merges ticks (#3013 has numbers from
-#   the KVM lane's Intel runners);
-# - at least two thirds of CPU 0's, for the others. That finds a wrong divide
-#   value on a CPU that came back from an INIT;
-# - at most half as many again, since Linux's measure of the timer's rate can be
-#   that far off on a slow host. This must stay below twice as many: where hv is
-#   nested, a periodic timer that's too fast gives 200 a second at most, by hv's
-#   floor of 5 ms;
+#   the KVM lane's Intel runners), but never none, even if Linux's measure was so
+#   far off that none is due;
+# - at least half of CPU 0's, for the others. That finds a wrong divide value on a
+#   CPU that came back from an INIT. More would be too much on the lane's slowest
+#   runners, where right timers gave 0.70 to 1.40 times CPU 0's in 58 boots: by
+#   that spread, one boot in 60 would miss two thirds;
+# - at most half as many again, for the same error as in the rate. This must stay
+#   below twice as many: where hv is nested, a periodic timer that's too fast gives
+#   200 a second at most, by hv's floor of 5 ms;
 # - and three times as many in one-shot mode, where a tick that comes early by
 #   such an error costs a second interrupt for the rest.
-# Linux programs its ticks by its own measure, so their number can't show a wrong
-# rate. The measure does: the boot CPU's timer's counts in a tick, which
-# apic=verbose has Linux log. They're 2,000,000 at 200 MHz, from two thirds of
-# that to half as many again, for the same error.
-# What these checks don't find: a timer of another CPU that's twice too slow, or
-# up to 8 times on a slow host, since Linux then still gets most of its ticks in
-# one-shot mode; and interrupts that come late while the count is right, as long
-# as a seventh of the ticks still come.
+#
+# With hv_minimal.hold, ticking also judges that sleep, in which the CPUs are idle
+# and only their timers wake them. In one-shot mode, it may take twice as long as
+# Linux programmed at most, by the child's own clock. In periodic mode, it may take
+# any time: on the lane's slowest runners, a tick can cost more than its period, and
+# leave the processes no time for many seconds. But a quarter of the ticks must come
+# meanwhile, where right timers gave at least half. So a timer that stops for 15 s
+# or more doesn't pass for a slow host.
+#
+# What these checks don't find: a timer of another CPU that's twice too slow, or 4
+# times in about half of the boots, or up to 8 times on a slow host, since Linux
+# then still gets many of its ticks in one-shot mode; and interrupts that come late
+# while the count is right, as long as a seventh of the ticks still come.
 ticking() {
     # The bytes that init just printed would cost CPU 0 its timer's interrupts: it
     # sends them with interrupts off, with an exit to the VMM for each, which left
@@ -281,25 +312,43 @@ ticking() {
     wait
     after=$(locs)
     spent=$(($(hundredths) - start))
-    most=$((spent * 3 / 2))
-    [ "$timer" = periodic ] || most=$((spent * 3))
-    ticks=
+    # Linux's two numbers: of the timer's counts in a tick, and of the TSC's cycles,
+    # as MHz with four decimals, which is the same at 100 ticks a second. The second
+    # is the processor's clock, so init never prints it.
+    measured=$(dmesg | sed -n 's/.*\.\.\.\.\. calibration result: \([0-9]*\).*/\1/p')
+    cycles=$(dmesg | sed -n 's/.*\.\.\.\.\. CPU clock speed is \([0-9]*\)\.\([0-9]\{4\}\) MHz.*/\1\2/p')
+    khz=$(sed -n 's/.*tsc_early_khz=\([0-9]*\).*/\1/p' /proc/cmdline)
+    { [ "${measured:-0}" -gt 0 ] && [ "${cycles:-0}" -gt 0 ] && [ "${khz:-0}" -gt 0 ]; } ||
+        { echo "HV_MINIMAL_FAIL: stageb: Linux's log has no measure of the timer's rate"; return 1; }
+    counts=$((measured * khz * 10 / cycles))
+    due=$((spent * khz * 10 / cycles))
+    most=$((due * 3 / 2))
+    [ "$timer" = periodic ] || most=$((due * 3))
+    ticks=$(grew "$before" "$after")
     first=
     wrong=
-    # shellcheck disable=SC2086 # One word for each CPU.
-    set -- $after
-    for old in $before; do
-        n=$((${1:-0} - old))
-        [ $# = 0 ] || shift
-        ticks="$ticks $n"
+    for n in $ticks; do
         first=${first:-$n}
-        { [ "$n" -ge $((spent / 7)) ] && [ "$n" -le "$most" ] && [ $((n * 3)) -ge $((first * 2)) ]; } ||
-            wrong="a CPU's timer gave $n interrupts in $spent hundredths of a second, and CPU 0's $first"
+        { [ "$n" -gt 0 ] && [ $((n * 7)) -ge "$due" ] && [ "$n" -le "$most" ] && [ $((n * 2)) -ge "$first" ]; } ||
+            wrong="a CPU's timer gave $n interrupts of $due in $spent hundredths of a second, and CPU 0's $first"
     done
+    if [ -n "$hold" ]; then
+        idle=$(grew "$idle_before" "$idle_after")
+        asleep=$((slept * khz * 10 / cycles))
+        echo "hv-minimal: stageb: the sleep of $hold s took $slept hundredths of a second by the child's" \
+            "clock, with timer interrupts:$idle, of $asleep if its CPUs tick while idle"
+        if [ "$timer" = periodic ]; then
+            for n in $idle; do
+                { [ "$n" -gt 0 ] && [ $((n * 4)) -ge "$asleep" ]; } ||
+                    wrong="an idle CPU's timer gave $n interrupts of $asleep in $slept hundredths of a second"
+            done
+        elif [ "$asleep" -gt $((hold * 200)) ]; then
+            wrong="the sleep of $hold s took $slept hundredths of a second by the child's clock"
+        fi
+    fi
     broadcast=$(sed -n 's/^tick_broadcast_mask: *//p' /proc/timer_list)
-    counts=$(dmesg | sed -n 's/.*\.\.\.\.\. calibration result: \([0-9]*\).*/\1/p')
-    echo "hv-minimal: stageb: timer interrupts in $spent hundredths of a second:$ticks," \
-        "counts in a tick: ${counts:-unknown}, CPUs on the PIT's ticks: ${broadcast:-unknown}"
+    echo "hv-minimal: stageb: timer interrupts in $spent hundredths of a second:$ticks, of $due," \
+        "counts in a tick: $counts (Linux took $measured), CPUs on the PIT's ticks: ${broadcast:-unknown}"
     [ -n "$ticks" ] ||
         { echo "HV_MINIMAL_FAIL: stageb: /proc/interrupts has no LOC"; return 1; }
     [ -z "$wrong" ] ||
@@ -307,8 +356,8 @@ ticking() {
     case $broadcast in
     "" | *[!0,]*) echo "HV_MINIMAL_FAIL: stageb: a CPU takes the PIT's ticks"; return 1 ;;
     esac
-    { [ "${counts:-0}" -ge 1333333 ] && [ "$counts" -le 3000000 ]; } ||
-        { echo "HV_MINIMAL_FAIL: stageb: ${counts:-no} counts in a tick, not about 2000000"; return 1; }
+    { [ "$counts" -ge 1333333 ] && [ "$counts" -le 3000000 ]; } ||
+        { echo "HV_MINIMAL_FAIL: stageb: $counts counts in a tick, not about 2000000"; return 1; }
 }
 
 # stageb: that the child runs in stage B, where hv keeps its CPUs' local APICs.
@@ -382,11 +431,26 @@ stageb() {
 }
 
 if [ -n "$hold" ]; then
-    # Nothing else runs between these two lines, so that a scenario that times
-    # them times the sleep, and so the clockevent that ends it.
+    # What init printed before goes out first. On a slow host, it would delay the
+    # first of the two lines below, and so make the sleep look too short.
+    sent
+    # A scenario times the sleep, and so the clockevent that ends it, from the first
+    # of these lines to the second, which is as long, so that both come equally late.
+    # In between, init only reads its own clock, without a fork, which tells how long
+    # the sleep itself took. With hv_minimal.timer, where ticking judges the sleep, it
+    # also waits until the console has sent the first line, and reads the CPUs' ticks.
+    # On a slow host, that can take more than a second (#3013).
     echo "hv-minimal: hold: sleeping $hold s"
+    if [ -n "$timer" ]; then
+        sent
+        idle_before=$(locs)
+    fi
+    read -r from _ </proc/uptime
     sleep "$hold"
-    echo "hv-minimal: hold: slept"
+    read -r to _ </proc/uptime
+    [ -z "$timer" ] || idle_after=$(locs)
+    slept=$(((${to%.*} - ${from%.*}) * 100 + 1${to#*.} - 1${from#*.}))
+    printf 'hv-minimal: hold: slept %d.%02d s\n' $((slept / 100)) $((slept % 100))
 fi
 count=$(grep -c '^processor' /proc/cpuinfo)
 if [ -n "$cpus" ] && [ "$count" != "$cpus" ]; then
