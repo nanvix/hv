@@ -593,6 +593,7 @@ impl Block {
             _ => s.dr7 = v,
         }
         proof {
+            assert(self.routed == old(self).routed);
             proofs::lemma_same_segments(old(self).page().save, self.page().save);
             reveal(spec::assigned);
         }
@@ -986,6 +987,7 @@ impl Block {
     /// `Processor::enter` does after every exit but one that ran nothing. Nothing else changes.
     pub(crate) fn set_launched(&mut self)
         ensures
+            final(self).spec_routed() == old(self).spec_routed(),
             final(self).placement() == (Placement { launched: true, ..old(self).placement() }),
             final(self).guest() == old(self).guest(),
             final(self).exit_report() == old(self).exit_report(),
@@ -1012,6 +1014,7 @@ impl Block {
     /// changes nothing else.
     pub(crate) fn set_exit_report(&mut self, Ghost(m): Ghost<hv_spec::exit::ExitInfo>)
         ensures
+            final(self).spec_routed() == old(self).spec_routed(),
             final(self).exit_report() == m,
             final(self).placement() == old(self).placement(),
             final(self).guest() == old(self).guest(),

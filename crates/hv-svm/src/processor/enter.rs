@@ -45,13 +45,15 @@ use vstd::slice::slice_subrange;
 
 use super::refused::Refusal;
 #[cfg(verus_only)]
-use super::spec::{child_kept, looping, ran_on, same_runner};
+use super::spec::{child_kept, looping, ran_on, reentered, same_runner};
 use super::{Ran, Reentry, Runner};
 use crate::block::Block;
 use crate::block::events::{OwnDebug, Window};
 use crate::block::exit::Route;
 #[cfg(verus_only)]
 use crate::block::exit::proofs::{lemma_ran_allows, lemma_ran_trans};
+#[cfg(verus_only)]
+use crate::block::exit::spec::source;
 use crate::block::run::Snapshot;
 #[cfg(verus_only)]
 use crate::block::run::proofs::lemma_same;
@@ -179,6 +181,7 @@ impl<H: Port + Reentry> Runner<H> {
             forall|c: Caps| #[trigger] final(block).filter_ok(c) == old(block).filter_ok(c),
             final(block).guest().reg(Reg::DebugCtl) == old(block).guest().reg(Reg::DebugCtl),
             final(block).guest().activity == old(block).guest().activity,
+            final(block).spec_routed() == old(block).spec_routed(),
     {
         let f = fetch::fetch(block, &self.wiring, self.paging.features());
         let a = step::arm(block, slice_subrange(&f.bytes, 0, f.len), false);
@@ -217,6 +220,12 @@ impl<H: Port + Reentry> Runner<H> {
                 old(block).guest(),
             ),
             exit is Nmi || exit is TripleFault || exit is Unsupported,
+            exit is Nmi ==> code == 0 && reentered(*old(block)),
+            exit is TripleFault ==> code == VMEXIT_SHUTDOWN,
+            exit matches Exit::Unsupported { reason } ==> {
+                ||| reason == code as u32
+                ||| code == 0 && (reason == DEBUG_REFUSED || reason == DEBUG_UNCHECKED)
+            },
         ensures
             ran_on(r0, *self, b0, *final(block), info),
     {
@@ -362,6 +371,8 @@ impl<H: Port + Reentry> Runner<H> {
             owned_kept(old(block).guest(), taken.guest()),
         ensures
             routed_from(b0, *final(block), rc.0),
+            final(block).spec_routed().route == rc.0,
+            rc.0 matches Route::Report(info) ==> source(final(block).spec_routed(), info),
             final(block).placement() == old(block).placement(),
             old(block).canonical() ==> final(block).canonical(),
             forall|c: Caps| #[trigger] final(block).filter_ok(c) == old(block).filter_ok(c),
@@ -436,6 +447,7 @@ impl<H: Port + Reentry> Runner<H> {
             n matches Next::Again { armed: a, .. } ==> {
                 &&& looping(r0, *self, b0, *final(block), a)
                 &&& child_kept(start.child, start.debugctl, start.activity, final(block).guest())
+                &&& reentered(*final(block))
             },
     {
         let rip = block.exit_rip();
@@ -536,6 +548,7 @@ impl<H: Port + Reentry> Runner<H> {
                 start.activity,
                 final(block).guest(),
             ),
+            end is None ==> final(block).spec_routed() == old(block).spec_routed(),
     {
         let ghost g = block.guest();
         let debug = block.take_debug();
@@ -639,11 +652,13 @@ impl<H: Port + Reentry> Runner<H> {
             start.debugctl == b0.guest().reg(Reg::DebugCtl),
             start.activity == b0.guest().activity,
             holds(*first, b0),
+            again ==> reentered(*old(block)),
         ensures
             n matches Next::Done(info) ==> ran_on(r0, *final(self), b0, *final(block), info),
             n matches Next::Again { armed: a, .. } ==> {
                 &&& looping(r0, *final(self), b0, *final(block), a)
                 &&& child_kept(start.child, start.debugctl, start.activity, final(block).guest())
+                &&& reentered(*final(block))
             },
     {
         let (outcome, s, taken) = self.enter_once(block, armed, kick);
@@ -712,6 +727,7 @@ impl<H: Port + Reentry> Runner<H> {
                 start.activity == b0.guest().activity,
                 holds(first, b0),
                 !again ==> armed is None,
+                again ==> reentered(*block),
         {
             if again && !self.wiring.reenter() {
                 return self.held(block, armed, Exit::Nmi, 0, Ghost(r0), Ghost(b0));

@@ -69,6 +69,7 @@ pub proof fn lemma_written(old: Block, new: Block, r: Reg, v: u64)
         old.canonical() ==> new.canonical(),
         forall|c: Caps| #[trigger] new.filter_ok(c) == old.filter_ok(c),
         new.spec_iret_step() == old.spec_iret_step(),
+        new.spec_routed() == old.spec_routed(),
         new.asid_flush_requested() == old.asid_flush_requested(),
         new.spec_ctrl_view() == old.spec_ctrl_view(),
         new.spec_ctrl_bits() == old.spec_ctrl_bits(),
@@ -146,6 +147,7 @@ pub(super) proof fn lemma_set_segment(old: Block, new: Block, r: Reg, n: Name, p
         new.page().control == old.page().control,
         new.page().reserved_6e8 == old.page().reserved_6e8,
         new.controls == old.controls,
+        new.routed == old.routed,
         without_segments(new.page().save) == without_segments(with_cpl(old.page().save, n, p, v)),
         forall|t: Name|
             t != n ==> #[trigger] segment(new.page().save, t) == segment(old.page().save, t),

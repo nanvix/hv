@@ -446,6 +446,8 @@ impl<H> Runner<H> {
             forall|c: virt::Caps| #[trigger] final(block).filter_ok(c) == r.2@.filter_ok(c),
             final(block).page().reserved_6e8 == r.2@.page().reserved_6e8,
             final(block).spec_iret_step() == r.2@.spec_iret_step(),
+            r.2@.spec_routed() == old(block).spec_routed(),
+            final(block).spec_routed() == old(block).spec_routed(),
             r.4 == r.3.debugctl,
             armed ==> !r.4,
     {
@@ -534,6 +536,7 @@ impl<H> Runner<H> {
                 block,
             ).guest().reg(Reg::DebugCtl),
             r.0 matches Ran::Broken(e) ==> e is TripleFault || e is Unsupported,
+            r.0 is Gated ==> final(block).spec_routed() == old(block).spec_routed(),
             r.0 is Broken ==> final(block).asid_given_up(),
     {
         let kicked = kick && self.kick.is_some();
