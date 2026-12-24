@@ -58,6 +58,8 @@ use crate::exits::MsrRules;
 use crate::tags::spec_child_vp_tag;
 use count::CountProtocol;
 #[cfg(verus_only)]
+use count::{Writer, unwritten};
+#[cfg(verus_only)]
 use proofs::lemma_key_parts;
 use slot::Slot;
 #[cfg(verus_only)]
@@ -257,7 +259,7 @@ struct_with_invariants! {
 
         invariant on writer with (instance) is (v: bool, g: Option<CountProtocol::writing>) {
             &&& v == g is None
-            &&& g matches Some(w) ==> w.instance_id() == instance@.id() && !w.value()
+            &&& g matches Some(w) ==> w.instance_id() == instance@.id() && w.value() == unwritten()
         }
 
         invariant on tsc_offset with (instance) is (v: u64, g: CountProtocol::tsc_offset) {
@@ -287,6 +289,36 @@ struct_with_invariants! {
         invariant on reference_tsc with (instance) is (v: u64, g: CountProtocol::reference_tsc) {
             g.instance_id() == instance@.id() && g.value() == v
         }
+    }
+}
+
+/// The writer `w` after a write that sets the words that are given (`Directory::set_words`): the
+/// TSC offset to `offset`, the hypercall page's MSRs to `page`, and the reference TSC MSR to
+/// `reference_tsc`. The other words keep their values.
+pub open spec fn written(
+    w: Writer,
+    offset: Option<u64>,
+    page: Option<(u64, u64)>,
+    reference_tsc: Option<u64>,
+) -> Writer {
+    Writer {
+        open: false,
+        tsc_offset: match offset {
+            Some(o) => o,
+            None => w.tsc_offset,
+        },
+        guest_os_id: match page {
+            Some(m) => m.0,
+            None => w.guest_os_id,
+        },
+        hypercall_msr: match page {
+            Some(m) => m.1,
+            None => w.hypercall_msr,
+        },
+        reference_tsc: match reference_tsc {
+            Some(r) => r,
+            None => w.reference_tsc,
+        },
     }
 }
 
@@ -345,7 +377,7 @@ impl<R, M: Records<R>> Directory<R, M> {
     /// `w` is the right to write partition `p`'s words (`set_words`), with no write open.
     pub open spec fn writes(&self, p: nat, w: CountProtocol::writing) -> bool {
         &&& w.instance_id() == self.count_id(p)
-        &&& !w.value()
+        &&& !w.value().open
     }
 
     /// The CPUs that may run VPs: those below it.
@@ -731,7 +763,8 @@ impl<R, M: Records<R>> Directory<R, M> {
     /// after any page that the write places, so the words equal the table's whenever the lock is
     /// free. The lock's holders write one at a time, and each makes the entry's count odd before
     /// its stores and even again after them, so a reader without the lock, which retries while the
-    /// count is odd or changes (`word`), sees every word as one write left them all. A write is
+    /// count is odd or changes (`word`), sees every word as one write left them all. The words are
+    /// then those given, and the rest as they were, as the writer's token says (`written`). A write is
     /// linearized at its count's last store, and a read at its load of the word: a VP that reads
     /// one word and then another can't see one's new value with the other's old one, as it could
     /// while SetVpRegisters sets the TSC and the hypercall page's MSRs. The lock's holder holds the
@@ -750,6 +783,7 @@ impl<R, M: Records<R>> Directory<R, M> {
             self.writes(p as nat, *old(writer)),
         ensures
             self.writes(p as nat, *final(writer)),
+            final(writer).value() == written(old(writer).value(), offset, page, reference_tsc),
     {
         let entry = &self.entries[p as usize];
         proof {
@@ -801,7 +835,7 @@ impl<R, M: Records<R>> Directory<R, M> {
         requires
             p < self.len(),
         ensures
-            w matches Some(w) ==> self.writes(p as nat, w@),
+            w matches Some(w) ==> self.writes(p as nat, w@) && w@.value() == unwritten(),
     {
         let entry = &self.entries[p as usize];
         proof {
