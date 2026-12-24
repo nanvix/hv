@@ -34,6 +34,8 @@ use hv_hwspec::svm::exit::{
 };
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
+#[cfg(verus_keep_ghost)]
+use hv_virt::event::spec::len_fits;
 use hv_virt::exit::Exit;
 use hv_virt::guest::{Reg, Segment};
 use vstd::prelude::*;
@@ -75,6 +77,7 @@ pub fn complete(
     ensures
         handled(*old(block), *final(block), r.0),
         r.0 matches Handled::Exit(e) ==> e.wf(),
+        r.0 matches Handled::Deliver(e) ==> len_fits(Some(e)),
         r.1 <= 15,
         match spec::step(old(block).guest(), code, info1, info2, bytes@) {
             spec::Step::Done(h, len) => r == (h, len),
@@ -136,6 +139,18 @@ pub fn complete(
         Insn::Vmmcall => (vmmcall::complete(block, len), len),
         _ => (local(block, &d.insn, len), len),
     }
+}
+
+/// Where an intercepted instruction goes (`spec::step`): to one of the hooks, which gets the
+/// instruction and its length, with its operand size (SMSW's) for `cr::complete`, and whether it's
+/// WRMSR for `msr::complete`; or to the backend's own result. Each has the instruction's length.
+/// Only ghost code reads it; it's here, outside `spec`, so that the block's record of the exit that
+/// it routed can hold it (`block::exit::Routed`).
+pub ghost enum Step {
+    Cr { insn: Insn, len: u8, size: u8 },
+    Msr { write: bool, len: u8 },
+    Vmmcall { len: u8 },
+    Done(Handled, u8),
 }
 
 /// Whether instruction `insn` exits with code `code`, and RDMSR's and WRMSR's with EXITINFO1

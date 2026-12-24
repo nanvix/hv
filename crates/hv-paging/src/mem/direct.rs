@@ -152,13 +152,22 @@ impl DirectRam {
         DirectRam { offset }
     }
 
+    /// Whether a load at `addr` gave `value`. True, and closed: `load_ram` assumes nothing about
+    /// the value, and a proof elsewhere can't use this.
+    pub closed spec fn gave(&self, addr: u64, value: u64) -> bool {
+        true
+    }
+
     /// Loads the 8 bytes at `addr`, an 8-byte-aligned physical address: whatever the word holds
-    /// at that moment.
+    /// at that moment. Its name is restricted (docs/TRUSTED.md): only hv-partition's `HostRam`
+    /// calls it, for a word where a child's address space maps it.
     #[verifier::external_body]
-    pub fn load(&self, addr: u64) -> u64
+    pub fn load_ram(&self, addr: u64) -> (value: u64)
         requires
             addr & 7 == 0,
             addr < 0x10_0000_0000_0000,
+        ensures
+            self.gave(addr, value),
     {
         let word = addr.wrapping_add(self.offset) as *mut u64;
         // SAFETY: the word is RAM mapped at its address plus the offset (`DirectRam::new`), and

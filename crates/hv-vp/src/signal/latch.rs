@@ -312,6 +312,7 @@ pub fn park<B: ControlBlock, L: Local, W: Wait>(
         next is Reset ==> bsp,
         !(next is Park),
         final(block).placement() == old(block).placement(),
+        old(block).canonical() ==> final(block).canonical(),
         final(taker).latch() == old(taker).latch(),
         old(taker).taken().is_prefix_of(final(taker).taken()),
 {
@@ -325,6 +326,7 @@ pub fn park<B: ControlBlock, L: Local, W: Wait>(
         invariant
             block.placement() == placement,
             placement == old(block).placement(),
+            old(block).canonical() ==> block.canonical(),
             start == old(taker).taken(),
             taker.latch() == old(taker).latch(),
             start.is_prefix_of(taker.taken()),

@@ -82,7 +82,10 @@ pub const SOFT_DR6: u8 = 0x20;
 pub const SOFT_ALL: u8 = 0x3f;
 
 /// The bit of `Vmcs::soft_set` for DR`n`, 0 to 3.
-pub fn soft_dr(n: u8) -> u8 {
+pub fn soft_dr(n: u8) -> (bit: u8)
+    ensures
+        n < 4 ==> bit == crate::run::soft_spec::bit(hv_hwspec::regs::Reg::Dr(n)),
+{
     match n {
         0 => SOFT_DR0,
         1 => SOFT_DR1,

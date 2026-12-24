@@ -54,15 +54,53 @@ impl Native {
                 unsafe { port::write_u32(io::CONFIG_ADDRESS, *address.get()) };
                 match write {
                     Some(value) => {
-                        self.port_out(port, size, value);
+                        self.output(port, size, value);
                         0
                     }
-                    None => self.port_in(port, size),
+                    None => input(port, size),
                 }
             }
         };
         address.unlock();
         value
+    }
+
+    /// OUT of `size` bytes (1, 2, or 4) of `value` to `port`, an access that the root's port policy
+    /// or `io::config` forwards.
+    fn output(&self, port: u16, size: u32, value: u32) {
+        // The port policy forwards a write that sets SLP_EN only with S5's sleep type, and the
+        // platform turns off as the write lands, so hv says so first: its console polls, so the
+        // line is out before the write.
+        if [self.io.pm1a, self.io.pm1b]
+            .into_iter()
+            .any(|pm1| sleeps(pm1, port, size, value))
+        {
+            info!("the root powers the platform off (S5)");
+        }
+        // SAFETY: as for `input`.
+        unsafe {
+            match size {
+                1 => port::write_u8(port, value as u8),
+                2 => port::write_u16(port, value as u16),
+                _ => port::write_u32(port, value),
+            }
+        }
+    }
+}
+
+/// IN of `size` bytes (1, 2, or 4) from `port`, an access that the root's port policy or
+/// `io::config` forwards.
+fn input(port: u16, size: u32) -> u32 {
+    // SAFETY: the root's port policy forwards only the ports that hv neither owns nor polices,
+    // and `config_access` only the configuration accesses that `io::config` forwards, which
+    // reach no function that hv hides. A device that a port access starts can't reach hv's
+    // memory by DMA, which the root's DMA domain leaves out.
+    unsafe {
+        match size {
+            1 => u32::from(port::read_u8(port)),
+            2 => u32::from(port::read_u16(port)),
+            _ => port::read_u32(port),
+        }
     }
 }
 
@@ -123,37 +161,11 @@ impl Platform for Native {
     }
 
     fn port_in(&mut self, port: u16, size: u32) -> u32 {
-        // SAFETY: the root's port policy forwards only the ports that hv neither owns nor polices,
-        // and `config_access` only the configuration accesses that `io::config` forwards, which
-        // reach no function that hv hides. A device that a port access starts can't reach hv's
-        // memory by DMA, which the root's DMA domain leaves out.
-        unsafe {
-            match size {
-                1 => u32::from(port::read_u8(port)),
-                2 => u32::from(port::read_u16(port)),
-                _ => port::read_u32(port),
-            }
-        }
+        input(port, size)
     }
 
     fn port_out(&mut self, port: u16, size: u32, value: u32) {
-        // The port policy forwards a write that sets SLP_EN only with S5's sleep type, and the
-        // platform turns off as the write lands, so hv says so first: its console polls, so the
-        // line is out before the write.
-        if [self.io.pm1a, self.io.pm1b]
-            .into_iter()
-            .any(|pm1| sleeps(pm1, port, size, value))
-        {
-            info!("the root powers the platform off (S5)");
-        }
-        // SAFETY: as for `port_in`.
-        unsafe {
-            match size {
-                1 => port::write_u8(port, value as u8),
-                2 => port::write_u16(port, value as u16),
-                _ => port::write_u32(port, value),
-            }
-        }
+        self.output(port, size, value);
     }
 
     fn config_port(&mut self, port: u16, size: u32, write: Option<u32>) -> u32 {

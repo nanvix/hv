@@ -66,7 +66,9 @@ flowchart TB
   collects run-time DMA faults whenever the root asks for stats or reads the log). It takes them through the
   partition table's root identity domain, under the same hold of the lock, which the table's refinement survives,
   and at most 64 a call: a device that keeps faulting refills the records as hv clears them, and the rest wait for
-  the next call. The next read of the log returns them.
+  the next call. Each one that it takes is a fault that a unit recorded, or an event at the head of an IOMMU's log,
+  and taking it clears that record, or moves the head past that entry, and no other. The next read of the log returns
+  them.
 - **`DispatchVp`:** the dispatcher checks its control word, as any call's, but leaves the call itself to the glue,
   which hands it to the world switch without the lock. The world switch reads its arguments, and completes the
   VMCALL when the run ends ([world switch](partitions-and-world-switch.md#the-run-loop)).

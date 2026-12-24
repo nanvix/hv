@@ -19,7 +19,7 @@ use super::{Armed, BS, BTF, Finished, NT, TF};
 use crate::block::Block;
 use crate::block::complete::mode;
 use crate::decode::spec::sysret;
-use crate::intercepts::{DB, INTR, NMI_VECTOR};
+use crate::intercepts::{DB, INTR, RESERVED_VECTORS};
 
 verus! {
 
@@ -58,11 +58,12 @@ pub open spec fn stepping(g: Guest) -> Guest {
     g.with_reg(Reg::Rflags, g.reg(Reg::Rflags) | TF).with_reg(Reg::Dr6, g.reg(Reg::Dr6) & !BS)
 }
 
-/// What a step adds to the intercept vectors at 008h and 00Ch if `armed`: every exception but the
-/// NMI's vector, and physical interrupts. VMRUN's own intercept, at 010h, isn't among them.
+/// What a step adds to the intercept vectors at 008h and 00Ch if `armed`: every exception but
+/// vectors 2 and 9 (`RESERVED_VECTORS`), and physical interrupts. VMRUN's own intercept, at 010h,
+/// isn't among them.
 pub open spec fn vectors(armed: bool) -> (u32, u32) {
     if armed {
-        (!NMI_VECTOR, INTR)
+        (!RESERVED_VECTORS, INTR)
     } else {
         (0, 0)
     }
@@ -70,8 +71,10 @@ pub open spec fn vectors(armed: bool) -> (u32, u32) {
 
 /// Block `new` keeps what the run path holds of block `old` beyond the guest's registers: where it
 /// stands, its canonical form, its filter, the request for a fresh ASID, which a completion before
-/// the step may have left (`Block::flush_asid_on_entry`), and the VP's IA32_SPEC_CTRL, its bits,
-/// and where it lives, which the register switch reads around each run.
+/// the step may have left (`Block::flush_asid_on_entry`), the VP's IA32_SPEC_CTRL, its bits, and
+/// where it lives, which the register switch reads around each run, the bits of IA32_EFER that the
+/// guest may set, by which `exits::msr` checks a WRMSR of it (`Block::efer_bits`), and what the exit
+/// pipeline read of the last exit that it routed (`Block::route`).
 pub open spec fn kept(old: Block, new: Block) -> bool {
     &&& new.placement() == old.placement()
     &&& old.canonical() ==> new.canonical()
@@ -80,6 +83,8 @@ pub open spec fn kept(old: Block, new: Block) -> bool {
     &&& new.spec_ctrl_view() == old.spec_ctrl_view()
     &&& new.spec_ctrl_bits() == old.spec_ctrl_bits()
     &&& new.virtualizes_spec_ctrl() == old.virtualizes_spec_ctrl()
+    &&& new.efer_bits() == old.efer_bits()
+    &&& new.spec_routed() == old.spec_routed()
 }
 
 /// Whether exit `code`, after which DR6 is `dr6`, is the single-step trap after the stepped

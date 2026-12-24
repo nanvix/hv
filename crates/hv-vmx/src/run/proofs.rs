@@ -24,11 +24,12 @@ use hv_intrinsics::vmx;
 use hv_spec::theorems::t8_vm_entry_validity;
 use vstd::prelude::*;
 
+use super::Prepared;
 use super::spec::{
-    Entry, control_writes, entered, entry, guest_read, guest_writes, host_writes, made, passes,
-    ran, read_back, read_guest, segment_writes, writes,
+    Entry, control_writes, entered, fields_written, guest_read, guest_writes, holds, host_writes,
+    made, passes, read_back, read_guest, segment_writes, unchecked_held, writes,
 };
-use super::{Exit, NotRun};
+use crate::vmcs::spec::ept_pointer;
 use crate::vmcs::{Checked, ENCLS_EXITING, Vmcs, field};
 
 verus! {
@@ -52,6 +53,14 @@ proof fn lemma_control_writes(w: Map<u32, u64>, v: Vmcs)
         control_writes(w, v)[field::IO_BITMAP_B] == v.checked.controls.io_bitmap_b,
         control_writes(w, v)[field::MSR_BITMAP] == v.checked.controls.msr_bitmap,
         control_writes(w, v)[field::VPID] == v.checked.controls.vpid as u64,
+        control_writes(w, v)[field::TSC_OFFSET] == v.unchecked.tsc_offset,
+        control_writes(w, v)[field::EXCEPTION_BITMAP] == v.unchecked.exception_bitmap as u64,
+        control_writes(w, v)[field::PF_ERROR_CODE_MASK] == v.unchecked.pf_error_code_mask as u64,
+        control_writes(w, v)[field::PF_ERROR_CODE_MATCH] == v.unchecked.pf_error_code_match as u64,
+        control_writes(w, v)[field::CR0_GUEST_HOST_MASK] == v.unchecked.cr0_mask,
+        control_writes(w, v)[field::CR0_READ_SHADOW] == v.unchecked.cr0_read_shadow,
+        control_writes(w, v)[field::CR4_GUEST_HOST_MASK] == v.unchecked.cr4_mask,
+        control_writes(w, v)[field::CR4_READ_SHADOW] == v.unchecked.cr4_read_shadow,
         control_writes(w, v)[field::EPT_POINTER] == v.checked.controls.eptp,
         control_writes(w, v)[field::EXIT_MSR_STORE_COUNT]
             == v.checked.controls.exit_msr_store_count as u64,
@@ -92,6 +101,7 @@ proof fn lemma_host_writes(w: Map<u32, u64>, v: Vmcs)
         host_writes(w, v)[field::HOST_TR_BASE] == v.checked.host.tr_base,
         host_writes(w, v)[field::HOST_GDTR_BASE] == v.checked.host.gdtr_base,
         host_writes(w, v)[field::HOST_IDTR_BASE] == v.checked.host.idtr_base,
+        host_writes(w, v)[field::HOST_SYSENTER_CS] == v.unchecked.host_sysenter_cs as u64,
         host_writes(w, v)[field::HOST_SYSENTER_ESP] == v.checked.host.sysenter_esp,
         host_writes(w, v)[field::HOST_SYSENTER_EIP] == v.checked.host.sysenter_eip,
         host_writes(w, v)[field::HOST_PAT] == v.checked.host.pat,
@@ -108,6 +118,8 @@ proof fn lemma_guest_writes(w: Map<u32, u64>, v: Vmcs)
         guest_writes(w, v)[field::GUEST_CR3] == v.checked.guest.cr3,
         guest_writes(w, v)[field::GUEST_CR4] == v.checked.guest.cr4,
         guest_writes(w, v)[field::GUEST_DR7] == v.checked.guest.dr7,
+        guest_writes(w, v)[field::GUEST_RSP] == v.unchecked.rsp,
+        guest_writes(w, v)[field::GUEST_SYSENTER_CS] == v.unchecked.guest_sysenter_cs as u64,
         guest_writes(w, v)[field::GUEST_RIP] == v.checked.guest.rip,
         guest_writes(w, v)[field::GUEST_RFLAGS] == v.checked.guest.rflags,
         guest_writes(w, v)[field::GUEST_GDTR_BASE] == v.checked.guest.gdtr_base,
@@ -158,7 +170,8 @@ proof fn lemma_segment_writes(w: Map<u32, u64>, index: u32, s: Segment)
 /// The fields that VM-entry checks read, as a VM entry by `run` finds them, are the shadow's, but
 /// the TSC multiplier while secondary bit 25 is clear: `run` writes it only while that bit is set,
 /// since the field exists only where "use TSC scaling" can be 1. While secondary bit 15 is set, the
-/// entry also finds hv's ENCLS-exiting bitmap, which the checks don't read (`ENCLS_EXITING`).
+/// entry also finds hv's ENCLS-exiting bitmap, which the checks don't read (`ENCLS_EXITING`), and it
+/// finds the shadow's values in the others that they don't read (`unchecked_held`).
 proof fn lemma_entered(prior: Map<u32, u64>, v: Vmcs)
     ensures
         entered(prior, v) == (Checked {
@@ -172,6 +185,7 @@ proof fn lemma_entered(prior: Map<u32, u64>, v: Vmcs)
             == v.checked.controls.tsc_multiplier,
         v.checked.controls.proc2 & 0x8000 != 0 ==> writes(prior, v)[field::ENCLS_EXIT_BITMAP]
             == ENCLS_EXITING,
+        unchecked_held(writes(prior, v), v),
 {
     let g = v.checked.guest;
     lemma_control_writes(prior, v);
@@ -274,37 +288,71 @@ pub proof fn lemma_encls_exits(prior: Map<u32, u64>, v: Vmcs, xss_exiting: u64, 
     lemma_encls_all_exit(entered(prior, v).controls, xss_exiting, eax);
 }
 
-/// T8, VM-entry validity, for hv (`hv_spec::theorems::t8_vm_entry_validity`): every VM entry
-/// that hv executes passes hv-hwspec's VM-entry checks, with those checks as `passes`
-/// (`spec::passes`) and `run`'s entries as `entered` (`spec::made`), as its postcondition
-/// describes them (`spec::ran`).
+/// An entry is prepared (`Prepared::ok`) once the current VMCS holds its shadow (`write_fields`), if
+/// the shadow's controls use only the fields that hv writes, the shadow passes the VM-entry checks,
+/// and the CPU checked the root that its EPT pointer names.
+pub proof fn lemma_prepared(p: Prepared)
+    requires
+        holds(p.writes.fields(), p.vmcs),
+        fields_written(p.vmcs.checked.controls),
+        vm_entry_checks_pass(p.caps, p.vmcs.checked, p.vmcs.launched, p.vmcs.launched),
+        p.vmcs.checked.controls.eptp == ept_pointer(p.writes.check().root()),
+    ensures
+        p.ok(p.vmcs.launched),
+{
+    reveal(Prepared::ok);
+}
+
+/// A prepared entry (`Prepared::ok`) passes the VM-entry checks, and finds in the current VMCS what
+/// its shadow holds in every field: those that the checks read, but for a TSC multiplier that the
+/// controls don't use, and those that hv writes and they don't read (`unchecked_held`). So the
+/// processor runs the guest on the tables that the CPU checked (T4).
+pub proof fn lemma_prepared_passes(p: Prepared, launched: bool)
+    requires
+        p.ok(launched),
+    ensures
+        passes(p.entry(launched)),
+        p.entry(launched).vmcs == (Checked {
+            controls: VmcsControls {
+                tsc_multiplier: p.entry(launched).vmcs.controls.tsc_multiplier,
+                ..p.vmcs.checked.controls
+            },
+            ..p.vmcs.checked
+        }),
+        unchecked_held(p.writes.fields(), p.vmcs),
+        p.entry(launched).vmcs.controls.eptp == ept_pointer(p.writes.check().root()),
+{
+    reveal(Prepared::ok);
+    let prior = choose|prior: Map<u32, u64>| p.writes.fields() == #[trigger] writes(prior, p.vmcs);
+    lemma_entered(prior, p.vmcs);
+    lemma_entered_passes(p.caps, prior, p.vmcs, launched, launched);
+}
+
+/// T8, VM-entry validity, for hv (`hv_spec::theorems::t8_vm_entry_validity`): every VM entry that
+/// hv makes passes hv-hwspec's VM-entry checks, with those checks as `passes` (`spec::passes`), and
+/// as `entered` the entries with what the step that enters requires (`spec::made`).
 ///
-/// hv executes VMLAUNCH and VMRESUME only in `run`: hv-intrinsics' wrappers for them are unsafe,
-/// and `run` alone calls them, which review checks, as it checks that `put` makes `write_fields`'
-/// only VMWRITEs and that `field`'s encodings are SDM Vol. 3D Appendix B's. Every VMCS reaches the
-/// processor through `run`, so this covers the root's VMCSs, the children's, and the APs' after
-/// INIT and SIPI alike, whoever builds them. The rest of T8 rests on hv-hwspec's model of the
-/// checks being sound in one direction (owner-approved) and on the trusted wrappers and
-/// trampolines in docs/TRUSTED.md. hv-spec's own part of T8 is that DispatchVp enters a VP only
-/// when hv can enter its state (`hv_spec::hypercall::vp::state_valid`).
+/// hv executes VMLAUNCH and VMRESUME only in that step, `CpuRegFile`'s `enter_checked`, and VMWRITE
+/// only in `record::put`, which alone adds to the record that the step requires, but for the
+/// trampoline's write of the host RSP, which no check reads. The trust report checks which files use
+/// hv-intrinsics' wrappers for them (docs/TRUSTED.md, "Restricted names"). Review checks that `run`
+/// makes no other VMCS current between its writes and the entry, and that `field`'s encodings are
+/// SDM Vol. 3D Appendix B's.
+/// The checks' capabilities are those of the `Caps` that the step is given: a `Cpu`'s own, which
+/// `cpu::enter` read on that processor. Every VMCS reaches the processor through `run`, so this
+/// covers the root's VMCSs, the children's, and the APs' after INIT and SIPI alike, whoever builds
+/// them. The rest of T8 rests on hv-hwspec's model of the checks being sound in one direction
+/// (owner-approved) and on the trusted wrappers and trampolines in docs/TRUSTED.md. hv-spec's own
+/// part of T8 is that DispatchVp enters a VP only when hv can enter its state
+/// (`hv_spec::hypercall::vp::state_valid`).
 pub proof fn lemma_t8()
     ensures
         t8_vm_entry_validity(|e: Entry| made(e), |e: Entry| passes(e)),
 {
     assert forall|e: Entry| made(e) implies passes(e) by {
-        let (caps, v, r, prior) = choose|
-            caps: VmxCaps,
-            v: Vmcs,
-            r: Result<Exit, NotRun>,
-            prior: Map<u32, u64>,
-        |
-            #![trigger ran(caps, v, r), entry(caps, v, prior)]
-            {
-                &&& ran(caps, v, r)
-                &&& !(r matches Err(NotRun::Invalid))
-                &&& e == entry(caps, v, prior)
-            };
-        assert(passes(entry(caps, v, prior)));
+        let (p, launched) = choose|p: Prepared, launched: bool| #[trigger]
+            p.ok(launched) && e == p.entry(launched);
+        lemma_prepared_passes(p, launched);
     }
 }
 

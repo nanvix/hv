@@ -300,21 +300,29 @@ The refusals that real firmware may trip:
 - **Invalid ACPI tables.** Every table in the root's view (each that the RSDT or XSDT lists, and the FADT's DSDT
   and FACS) must lie whole in one of the memory map's ACPI regions, with a valid checksum if it has one. In v0, hv
   refuses rather than leave a table out (owner decision, 2026-12-02), until real firmware shows that it must be
-  more lenient. A table that hv's boot reads on its way to the MADT, FADT, HPET, DMAR, IVRS, and MCFG stops it:
-  the symptom is `hv refuses to start: the firmware's ACPI tables: ERROR`, where ERROR names the check, such as
-  `Address` (outside the ACPI regions) or `Checksum`. Where the firmware lists no IVRS, as on Intel's platforms, or
-  no DMAR, as on AMD's, the boot reads every table that the XSDT lists (the RSDT without an XSDT). Any other table,
-  such as the DSDT or the FACS, leaves hv running without a root: `the root kernel can't boot: the root's ACPI view:
-  ERROR; hv runs no root`.
+  more lenient. A table that the XSDT lists (the RSDT without an XSDT) stops hv's boot: the symptom is `hv refuses to
+  start: the firmware's ACPI tables: ERROR`, where ERROR names the check, such as `Address` (outside the ACPI regions)
+  or `Checksum`. Any other table, such as the DSDT or the FACS, leaves hv running without a root: `the root kernel
+  can't boot: the root's ACPI view: ERROR; hv runs no root`.
+- **A missing ACPI table, or a second one.** hv takes the processors from the MADT, the sleep registers that it
+  polices from the FADT, and the IOMMUs from the DMAR or the IVRS. It reads one of each, so it refuses firmware that
+  lists no MADT or no FADT (`NoMadt` and `NoFadt`, as ERROR above), and firmware that lists a second FADT, DMAR, or
+  IVRS, whose registers or IOMMUs it would leave out (`SecondFadt`, `SecondDmar`, and `SecondIvrs`). On AMD's
+  platforms, it also refuses a second MCFG (`SecondMcfg`): the IOMMUs are PCI functions there, and hv hides them from
+  the root in the ECAM ranges of the first one alone. The same table listed twice counts as two. None of the 662
+  machines in [linuxhw/ACPI](https://github.com/linuxhw/ACPI), a public collection, has any of these (#3046). A few
+  list two MADTs, which give the same processors, or two HPETs, or on Intel two MCFGs, and hv takes the first one, as
+  Linux does.
 - **A sleep register that hv can't police.** The root may enter no sleep state but S5, since the platform would
   resume without hv, so hv polices every register that requests one ([root
   partition](architecture/root-partition.md#intercepts)). It refuses a FADT with a PM1 control block
   (`X_PM1a_CNT_BLK` or `X_PM1b_CNT_BLK`) outside I/O space or past its first port's bit 0, a PM1 control block or
   `SMI_CMD` past port FFFFh, which names no I/O port, and a `PM1_CNT_LEN` below 2, and names the register in the log
-  (owner decision, 2026-12-03, to revisit on the test machine if it trips). It also refuses a sleep control register
-  (`SLEEP_CONTROL_REG`) on a hardware-reduced platform, and on any other platform unless it's the first or second byte
-  of PM1a's control register, where hv polices it. Many real machines name one there (#3046): hv's check takes 656 of
-  the 662 FADTs in [linuxhw/ACPI](https://github.com/linuxhw/ACPI), a public collection, and the other 6 are of
+  (owner decision, 2026-12-03, to revisit on the test machine if it trips). It also refuses a PM1 control block for
+  which the older field (`PM1a_CNT_BLK` or `PM1b_CNT_BLK`) and the newer one name different registers, and a sleep
+  control register (`SLEEP_CONTROL_REG`) on a hardware-reduced platform, and on any other platform unless it's the
+  first or second byte of PM1a's control register, where hv polices it. Many real machines name one there (#3046): hv's
+  check takes 656 of the 662 FADTs in [linuxhw/ACPI](https://github.com/linuxhw/ACPI), and the other 6 are of
   hardware-reduced platforms.
 - **No x2APIC**, and an invalid BootInfo (hvloader and hv out of step).
 - **Memory past the root's tables.** The root's EPT or NPT ends at 48 address bits at most, and lower where Intel's
@@ -820,11 +828,11 @@ The checks, in hv's order:
 | `locks-host-bridge` | hv's lock table knows the host bridge (00:00.0) by its vendor and device IDs |
 | `locks-closed` | Firmware closed every lock that the table lists for that host bridge, both the configuration-space bits and the MSRs, read on the bootstrap processor. An MSR whose RDMSR faults counts as open |
 | `locks-smrr-tseg` | The bootstrap processor's SMRR is valid and covers TSEG (TSEGMB up to BGSM) |
-| `acpi-tables` | hv's boot lookup: the RSDP, the root table (the XSDT, else the RSDT), and each table that it lists, up to the last of the MADT, FADT, HPET, DMAR, IVRS, and MCFG (all of them, if one is missing), lie whole in the ACPI regions and sum to zero; the firmware lists a MADT; and the MADT, FADT, and HPET parse |
+| `acpi-tables` | hv's boot lookup: the RSDP, the root table (the XSDT, else the RSDT), and each table that it lists lie whole in the ACPI regions and sum to zero; the firmware lists a MADT and a FADT, and no second FADT, DMAR, or IVRS, nor a second MCFG beside an IVRS; and the MADT, FADT, and HPET parse |
 | `survey-smt` | CPUID leaf 0BH gives the SMT level, with bits enough for the threads that it counts in a core, and leaves 1FH and 80000026H give the same or are empty. Otherwise, only the bootstrap processor runs a root vCPU, and hv's line says whether no leaf gives the level or CPUID contradicts itself on it |
 | `survey-cpus` | The MADT's enabled processors, each ID counted once, are at most as many as hv runs on. Past that, hv leaves the others out |
 | `survey-tsc` | CPUID, the FADT's PM timer, or the HPET gives the TSC's frequency |
-| `acpi-sleep` | hv can police every sleep control that the FADT names: if it sets HW_REDUCED_ACPI, it names no sleep control register; otherwise, its PM1 control blocks are I/O ports below 64 KiB, at bit offset 0, and at least 2 bytes long, its sleep control register, if it names one, is the first or second byte of PM1a's, and its SMI command port is below 64 KiB. Whether `\_S5_` is usable is no refusal, and goes in `detail` |
+| `acpi-sleep` | hv can police every sleep control that the FADT names: its PM1 control blocks are I/O ports below 64 KiB, at bit offset 0, and at least 2 bytes long, and each block's older and newer field, where both name one, give the same port; its sleep control register, if it names one, is the first or second byte of PM1a's, and the platform isn't hardware-reduced; and its SMI command port is below 64 KiB. Whether `\_S5_` is usable is no refusal, and goes in `detail` |
 | `dmar-present` | The firmware lists a DMAR |
 | `dmar-table` | The DMAR parses |
 | `dmar-units` | At least one unit, each on PCI segment 0, with a nonzero, 4-KByte-aligned register base that no other unit shares, and one unit with INCLUDE_PCI_ALL |

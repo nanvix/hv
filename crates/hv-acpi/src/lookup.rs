@@ -1,12 +1,15 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The tables that hv uses at boot, which it finds through the firmware's RSDP: the MADT, which it
-//! needs, and the FADT, the HPET, the DMAR, the IVRS, and the MCFG, where the firmware lists them.
-//! Each is the first table with its signature that the root table lists (`root_view::find`), so
-//! each table that the root table lists before it must be valid too, and hv refuses to start
-//! otherwise (owner, 2026-12-02). Where the firmware leaves one of them out, every table that the
-//! root table lists must be valid.
+//! The tables that hv uses at boot, which it finds through the firmware's RSDP: the MADT and the
+//! FADT, which it needs, and the HPET, the DMAR, the IVRS, and the MCFG, where the firmware lists
+//! them. hv reads one of each. A second FADT could name sleep registers that hv doesn't police, and
+//! a second DMAR or IVRS IOMMUs that it doesn't drive, so hv refuses to start where the firmware
+//! lists one (`root_view::single`). It also refuses a second MCFG beside an IVRS, since it hides
+//! AMD's IOMMUs from the root in the ECAM ranges of the one that it reads. Of the others, it takes
+//! the first (`root_view::find`): some machines' firmware lists two MADTs, HPETs, or MCFGs. Every
+//! table that the root table lists must be valid, too, and hv refuses to start otherwise (owner,
+//! 2026-12-02).
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -33,9 +36,8 @@ verus! {
 pub struct Tables<'a> {
     /// The processors and the interrupt controllers.
     pub madt: Madt<'a>,
-    /// The fixed ACPI hardware, among it the PM timer and the sleep registers, if the firmware lists
-    /// the table. Without it, hv polices no sleep register (#3046).
-    pub fadt: Option<Fadt>,
+    /// The fixed ACPI hardware, among it the PM timer and the sleep registers.
+    pub fadt: Fadt,
     /// The HPET, if the firmware lists one.
     pub hpet: Option<Hpet>,
     /// The DMAR, which VT-d parses, if the firmware lists one.
@@ -50,9 +52,9 @@ pub struct Tables<'a> {
 /// FADT, the HPET, the DMAR, the IVRS, and the MCFG. It parses the first three, and leaves the
 /// others to their users: the DMAR and the IVRS to the IOMMUs' drivers, and the MCFG to AMD-Vi's
 /// bring-up and the hv-ctl device. It leaves one out only if the root table lists none
-/// (`spec::all`). Fails if the RSDP or the root table isn't valid, if a table that the root table
-/// lists up to one that it looks for isn't, if a table that it parses doesn't parse, or if the
-/// firmware lists no MADT.
+/// (`spec::all`). Fails if the RSDP, the root table, or a table that the root table lists isn't
+/// valid, if a table that it parses doesn't parse, if the firmware lists no MADT or no FADT, or if
+/// it lists a second FADT, DMAR, or IVRS, or a second MCFG beside an IVRS.
 pub fn tables<M: AcpiMemory>(mem: &M, rsdp: u64) -> (r: Result<Tables<'_>, Error>)
     ensures
         r matches Ok(tables) ==> mem.spec_bytes_at(rsdp) matches Some(bytes) && valid_rsdp(bytes)
@@ -64,19 +66,24 @@ pub fn tables<M: AcpiMemory>(mem: &M, rsdp: u64) -> (r: Result<Tables<'_>, Error
     };
     let madt = match optional(root_view::find(mem, &rsdp, &madt::SIGNATURE))? {
         Some(t) => Madt::parse(t)?,
-        None => return Err(Error::Missing),
+        None => return Err(Error::NoMadt),
     };
-    let fadt = match optional(root_view::find(mem, &rsdp, &fadt::SIGNATURE))? {
-        Some(t) => Some(Fadt::parse(t)?),
-        None => None,
+    let fadt = match optional(root_view::single(mem, &rsdp, &fadt::SIGNATURE, Error::SecondFadt))? {
+        Some(t) => Fadt::parse(t)?,
+        None => return Err(Error::NoFadt),
     };
     let hpet = match optional(root_view::find(mem, &rsdp, &hpet::SIGNATURE))? {
         Some(t) => Some(Hpet::parse(t)?),
         None => None,
     };
-    let dmar = optional(root_view::find(mem, &rsdp, &dmar::SIGNATURE))?;
-    let ivrs = optional(root_view::find(mem, &rsdp, &ivrs::SIGNATURE))?;
-    let mcfg = optional(root_view::find(mem, &rsdp, &mcfg::SIGNATURE))?;
+    let dmar = optional(root_view::single(mem, &rsdp, &dmar::SIGNATURE, Error::SecondDmar))?;
+    let ivrs = optional(root_view::single(mem, &rsdp, &ivrs::SIGNATURE, Error::SecondIvrs))?;
+    let mcfg = if ivrs.is_some() {
+        root_view::single(mem, &rsdp, &mcfg::SIGNATURE, Error::SecondMcfg)
+    } else {
+        root_view::find(mem, &rsdp, &mcfg::SIGNATURE)
+    };
+    let mcfg = optional(mcfg)?;
     Ok(Tables { madt, fadt, hpet, dmar, ivrs, mcfg })
 }
 
