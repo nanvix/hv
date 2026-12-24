@@ -56,7 +56,7 @@ use hv_vp::directory::events::Entry;
 use hv_vp::directory::rearm::RearmCpus;
 use hv_vp::directory::{Directory, Records};
 use hv_vp::dispatch::{Binding, dispatch};
-use hv_vp::exits::{OWNED_CR0, OWNED_CR4};
+use hv_vp::exits::{MsrRules, OWNED_CR0, OWNED_CR4};
 use hv_vp::inputs::{Inputs, MAX_FIELDS};
 use hv_vp::record::{CPUID_ENTRIES, CpuidTable, Record, XsaveArea};
 use hv_vp::root::complete;
@@ -372,7 +372,7 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
 
     fn took(&mut self) {}
 
-    fn enter(&mut self, _: &mut Record<K::Block>) {}
+    fn enter(&mut self, _: &mut Record<K::Block>, _: Ghost<MsrRules>) {}
 
     fn leave(&mut self, _: &mut Record<K::Block>) {}
 
