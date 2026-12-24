@@ -43,7 +43,7 @@ pub fn handle<B: ControlBlock, H: Host<B>>(rec: &mut Record<B>, host: &mut H, in
         final(rec).keeps_areas(*old(rec)),
         super::spec::handled(*old(rec), *final(rec), h is Done, info.insn_len),
         super::spec::host_handles(info.exit) ==> !(h is Vmm),
-        spec::effect(*old(rec), *final(rec), info, old(host).cpu_ibpb(), h),
+        spec::effect(*old(rec), *final(rec), info, h),
 {
     proof {
         reveal(spec::effect);
@@ -80,7 +80,7 @@ fn xsetbv<B: ControlBlock, H: Host<B>>(rec: &mut Record<B>, host: &mut H, info: 
         final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
         final(rec).keeps_areas(*old(rec)),
         super::spec::handled(*old(rec), *final(rec), h is Done, info.insn_len),
-        spec::effect(*old(rec), *final(rec), info, old(host).cpu_ibpb(), h),
+        spec::effect(*old(rec), *final(rec), info, h),
 {
     proof {
         reveal(spec::effect);
@@ -124,7 +124,7 @@ fn msr_exit<B: ControlBlock, H: Host<B>>(
         final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
         final(rec).keeps_areas(*old(rec)),
         super::spec::handled(*old(rec), *final(rec), h is Done, info.insn_len),
-        spec::effect(*old(rec), *final(rec), info, old(host).cpu_ibpb(), h),
+        spec::effect(*old(rec), *final(rec), info, h),
 {
     proof {
         reveal(spec::effect);

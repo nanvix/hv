@@ -302,6 +302,28 @@ pub open spec fn msr_answered<B: ControlBlock>(
     &&& after.guest() == completed(mid.guest(), len)
 }
 
+/// Block `after` is `before` once hv wrote `v` to general register `gpr`, which left it as `mid`,
+/// and then completed the instruction, `len` bytes long: a MOV from CR8 (`child::cr_access`).
+/// `mid` lets the proofs name the record between the two steps (`switch::cr_exit`).
+pub open spec fn gpr_answered<B: ControlBlock>(
+    before: B,
+    mid: B,
+    after: B,
+    gpr: u8,
+    v: u64,
+    len: u8,
+) -> bool {
+    &&& mid.guest() == before.guest().with_reg(Reg::Gpr(gpr), v)
+    &&& after.guest() == completed(mid.guest(), len)
+}
+
+/// Block `mid` is `before` once hv completed the instruction, `len` bytes long: the first step of
+/// a MOV to CR0 that hv takes (`child::write_cr0`), which lets the proofs name the record between
+/// its steps (`switch::cr_exit`).
+pub open spec fn completed_to<B: ControlBlock>(before: B, mid: B, len: u8) -> bool {
+    mid.guest() == completed(before.guest(), len)
+}
+
 /// Block `after` is `before` once hv answered the CPUID, `len` bytes long, that the VP exited on
 /// with results `r` in EAX, EBX, ECX, and EDX (`with_cpuid`), which left it as `mid`, and then
 /// completed the instruction (`root::spec::completed`). `mid` lets the proofs over the VP's record

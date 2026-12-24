@@ -30,14 +30,15 @@ pub open spec fn hosted() -> u64 {
 }
 
 /// hv handled exit `info` of the VP of record `before`, of an instruction `info.insn_len` bytes
-/// long (`len`), which left it as `after`, with `h`, on a CPU that has IBPB if `ibpb`:
+/// long (`len`), which left it as `after`, with `h`:
 /// - XSETBV loads EDX:EAX into XCR0 and completes (`stage_b::hlt::completes`), where XSETBV takes
 ///   it for the components that the record's limits enable and hv's CPUs support (`hosted`), of
 ///   those that a child may (`CHILD_XSTATE`), and raises #GP(0) elsewhere;
 /// - an RDMSR of IA32_XSS answers the record's value (`child::spec::msr_answered`), and a WRMSR
 ///   sets it to 0 and completes, or raises #GP(0) for any other value;
 /// - a WRMSR of 0 or 1 to IA32_PRED_CMD completes where the children's CPUID announces IBPB
-///   (hv-spec's `has_ibpb`) and the CPU has it, and every other access to it raises #GP(0);
+///   (hv-spec's `has_ibpb`), where the CPU has it too (`Host::has_ibpb`), and every other access
+///   to it raises #GP(0);
 /// - RDPMC raises #GP(0), and MWAIT, MONITOR, GETSEC, and the virtualization instructions #UD;
 /// - INVD, WBINVD, and PAUSE complete;
 /// - every other exit goes to the VMM.
@@ -48,7 +49,6 @@ pub open spec fn effect<B: ControlBlock>(
     before: Record<B>,
     after: Record<B>,
     info: ExitInfo,
-    ibpb: bool,
     h: Handled,
 ) -> bool {
     let g = before.block.guest();
@@ -73,7 +73,7 @@ pub open spec fn effect<B: ControlBlock>(
             &&& h is Done
             &&& after.msrs@ == before.msrs@.update(6, 0)
             &&& completes(Record { msrs: after.msrs, ..before }, after, len)
-        } else if msr == IA32_PRED_CMD && write && ibpb && has_ibpb() && v <= 1 {
+        } else if msr == IA32_PRED_CMD && write && has_ibpb() && v <= 1 {
             h is Done && completes(before, after, len)
         } else if msr == IA32_XSS || msr == IA32_PRED_CMD {
             h == gp() && after == before
