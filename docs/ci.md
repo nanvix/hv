@@ -48,14 +48,14 @@ The checks of `ci.yml`, each a step of the `checks` job but Verus, which has a j
 On a pull request, `lint`, `build`, `test`, and `verify` cover only the packages that its changes can affect. They run
 with `--affected HEAD^1`, which diffs the pull request's merge commit against its first parent, the base branch.
 xtask maps each changed file to the package whose directory holds it, and adds every package that depends on one,
-directly or not. A change can't affect any other package, so the narrower check loses nothing. A pull request that
-touches only `crates/hv-spec`, for example, lints, tests, and verifies `hv-spec` alone; one that touches only
-`docs/` checks no package at all. Every package is checked instead when the diff includes an input that they all
-share: `Cargo.lock`, the workspace's `Cargo.toml`, `rust-toolchain.toml`, `tools/versions.toml`, `rustfmt.toml`,
-`clippy.toml`, `.cargo/`, `.github/`, or `xtask/`. That also happens when git can't compute the diff.
-`cargo fmt --check` always covers the workspace, and `trust-report`, `boot-smoke`, `exception-pf`, `vendor-refusal`,
-`missing-microcode`, the SVM scenarios, and `hvloader` always run in full. Pushes to `main`, runs on demand, and the
-nightly stability runs check everything.
+directly or not. The scenarios' manifests count as xtask's, since its tests load them. A change can't affect any other
+package, so the narrower check loses nothing. A pull request that touches only `crates/hv-spec`, for example, lints,
+tests, and verifies `hv-spec` alone; one that touches only `docs/` checks no package at all. Every package is checked
+instead when the diff includes an input that they all share: `Cargo.lock`, the workspace's `Cargo.toml`,
+`rust-toolchain.toml`, `tools/versions.toml`, `rustfmt.toml`, `clippy.toml`, `.cargo/`, `.github/`, or `xtask/`. That
+also happens when git can't compute the diff. `cargo fmt --check` always covers the workspace, and `trust-report`,
+`boot-smoke`, `exception-pf`, `vendor-refusal`, `missing-microcode`, the SVM scenarios, and `hvloader` always run in
+full. Pushes to `main`, runs on demand, and the nightly stability runs check everything.
 
 The checks that build Rust share one job because hv shares the organization's 20 hosted job slots on GitHub Free,
 and under contention a job waits far longer for a runner than it runs: over a day of pull requests (2026-12-02), each
@@ -404,6 +404,8 @@ each of hv-ctl's MSI-X entries for `hvdrv`'s vectors to deliver (#2613), joined 
 (#2805), joined it non-blocking too, and `svm-child-events`, its twin under SVM, the AMD jobs' image list.
 `child-linux-snapshot`, which saves two running Linux children, one in each stage, and restores them, joined the
 image list non-blocking, and its twin `svm-child-linux-snapshot` the AMD jobs' image list (#2980).
+`child-linux-apic-timer`, whose two minimal children tick in their APIC timers' one-shot and periodic modes, joined it
+non-blocking too, and its twin `svm-child-linux-apic-timer` the AMD jobs' image list (#2803).
 `svm-guest`, `root-reboot-children`, `child-tests-stick`, `child-restart`, and `svm-root-smoke` have blocked since
 2026-12-21 (#2074). Their first clean days on `main` were 2026-12-06 for `svm-guest`, which that day's nightly passed
 on all six of its AMD jobs, 2026-12-07 for `child-tests-stick`, `child-restart`, and `svm-root-smoke`, and 2026-12-08
@@ -448,16 +450,15 @@ runs `cargo xtask images --rpms` on its RPMs, with `--minimal` on its minimal ch
 ([docker/README.md](../docker/README.md)). Its summary names that run and the commit that it built the artifacts
 from. The jobs take the images as a one-day artifact, whose disks are compressed with zstd, decompress them sparse,
 and boot them as snapshots. Every Intel job runs the whole image list, as it does the VMX list, so a run with two Intel
-jobs, often of two models, boots the images on both, for up to about 280 minutes each.
-`-f images='<scenarios>'` names the Intel jobs' image-based scenarios, and `-f images=none` with
-`-f svm-images=none` builds no images, for a quick run of the other lists (the AMD jobs' list, `svm-images`, holds
-`svm-root-azurelinux`, `svm-child-azurelinux`, `svm-child-azurelinux-xapic`, `svm-child-linux`, `svm-child-linux-smp`,
-`svm-child-linux-hv1`, `svm-child-linux-smp-stagea`, `svm-child-linux-hv1-stagea`, `svm-child-azurelinux-stagea`,
-`svm-children-smt-on`, `svm-smt-split`, `svm-child-events`, and `svm-child-linux-snapshot` by default);
-a name with `:release`, such as `child-azurelinux:release`, boots hv's
-release build. The lists that need no images run even when the images can't be built or downloaded; a job
-then fails, with its image-based scenarios listed as not run. Neither the images nor the
-scenarios' disks go into `setup-rust`'s cache.
+jobs, often of two models, boots the images on both, for up to about 275 minutes each. `-f images='<scenarios>'` names
+the Intel jobs' image-based scenarios, and `-f images=none` with `-f svm-images=none` builds no images, for a quick run
+of the other lists (the AMD jobs' list, `svm-images`, holds `svm-root-azurelinux`, `svm-child-azurelinux`,
+`svm-child-azurelinux-xapic`, `svm-child-linux`, `svm-child-linux-smp`, `svm-child-linux-hv1`,
+`svm-child-linux-smp-stagea`, `svm-child-linux-hv1-stagea`, `svm-child-azurelinux-stagea`, `svm-children-smt-on`,
+`svm-smt-split`, `svm-child-events`, `svm-child-linux-snapshot`, and `svm-child-linux-apic-timer` by default); a name
+with `:release`, such as `child-azurelinux:release`, boots hv's release build. The lists that need no images run even
+when the images can't be built or downloaded; a job then fails, with its image-based scenarios listed as not run.
+Neither the images nor the scenarios' disks go into `setup-rust`'s cache.
 
 The images job builds what the run's configurations in `images/` name, from the RPMs of the last `linux-artifacts`
 run on `main`. The root's kernel and tools come from those RPMs too (hvdrv, hv-tools' hvctl, their tests, and
@@ -484,7 +485,8 @@ Both are in the lane's image list, and under KVM they still wait longer (`kvm-ti
 driver's `timeouts-kvm-short.sh`, twice as long). So does `child-linux-concurrent`, whose three minimal children
 were up in 51 to 72 s on three Intel jobs of trial run 47657544003. On 17 Intel jobs of the lane's runs on main from
 2026-12-10 to 2026-12-16, `child-linux` passed in 50 to 100 s, `child-linux-smp` in 61 to 171 s, and
-`child-linux-concurrent` in 61 to 103 s. `child-linux-hv1`, whose child takes its TSC's rate from the HV#1 interface
+`child-linux-concurrent` in 61 to 103 s. `children-4x` waits as they do too: the longest of its 34 runs there from
+2026-12-16 to 2026-12-23 took 190 s. `child-linux-hv1`, whose child takes its TSC's rate from the HV#1 interface
 instead, waits 4 times as long (`timeouts-kvm.sh`) and 1500 s: on 6 of those jobs it passed in 143 to 943 s, or
 wasn't up after the driver's 1200 s. On the 6975P-C runners, it often wasn't up in time, whether hv or OpenVMM's
 emulator answered its VP index and reference time (runs 49518040771 and 49526445484): each tick of its synthetic
@@ -554,7 +556,7 @@ sign of slowing the firmware. So the scenario stays non-blocking for #2108 as we
 `child-linux-hv1-stagea` with the HV#1 interface, and `child-azurelinux-stagea`, each with an SVM twin. One of
 `child-linux-concurrent`'s three children runs in stage A too.
 - The AMD jobs' image list has the three SVM twins. Only the Azure Linux child's is non-blocking (#2108).
-- The Intel jobs' image list has `child-linux-smp-stagea`, non-blocking (#2715). An Intel job's scenarios take 324 of
+- The Intel jobs' image list has `child-linux-smp-stagea`, non-blocking (#2715). An Intel job's scenarios take 319 of
   340 minutes at their timeouts, which leaves no room for the 25 minutes of `child-linux-hv1-stagea`, and
   `child-azurelinux-stagea` stays out as `child-azurelinux` does. A dispatch can name both.
 
