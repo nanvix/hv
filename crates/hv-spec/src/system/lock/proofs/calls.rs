@@ -307,8 +307,16 @@ pub proof fn lemma_call_alike(
 /// A VMCALL under the lock leaves the machine's state alike the holder's, if it found it so. T7
 /// (`theorems::t7_hypercall_correctness`) has the holder's account, from `view` to `post`: the
 /// other CPUs' runs to `lin`, the call's step to `mid`, its pool moves to `after`, and the other
-/// CPUs' runs again, which keep the children's pages (`runs_settle_locked`). The machine takes the
-/// call from its own state `s` to `t`, with the same outcome, and then the same pool moves.
+/// CPUs' runs again, which keep the children's pages (`runs_settle_locked`). The machine goes from
+/// its own state `s` to `t`, and then makes the same pool moves:
+/// - Where the call changes what the lock guards (`needs_lock`), the machine takes the same call
+///   with the same outcome.
+/// - Otherwise, steps that need no lock lead to `t`. A call that hv refuses may even be one that
+///   hv-spec allows in `s`. hv refuses a call on a VP once a dispatch has marked the VP's slot as
+///   running (hv-vp's `Slot::run`). In the machine's state, the VP is idle until the dispatch
+///   enters it, and stays idle where it's a stage B VP that sleeps, which the dispatch never enters
+///   (`vp::halt_now`). For such a call, the machine takes only hv's return to the root VP, which is
+///   a run of that VP.
 pub proof fn lemma_vmcall_alike(
     view: State,
     lin: State,
@@ -329,7 +337,11 @@ pub proof fn lemma_vmcall_alike(
         hypercall(lin, mid, cpu, call, outcome, len),
         pool_moves(mid, after),
         runs_settle_locked(after, post, cpu),
-        hypercall(s, t, cpu, call, outcome, len),
+        if needs_lock(lin, Step::Hypercall { cpu, call, outcome, len }) {
+            hypercall(s, t, cpu, call, outcome, len)
+        } else {
+            guarded_alike(s, t) && inv(t)
+        },
     ensures
         guarded_alike(post, State { frames: after.frames, ..t }),
         inv(State { frames: after.frames, ..t }),
@@ -338,8 +350,16 @@ pub proof fn lemma_vmcall_alike(
     lemma_settle_alike(view, lin, cpu);
     lemma_alike_sym(view, lin);
     lemma_alike_trans(lin, view, s);
-    lemma_call_alike(lin, mid, s, t, cpu, call, outcome, len);
-    lemma_hypercall(s, t, cpu, call, outcome, len);
+    let step = Step::Hypercall { cpu, call, outcome, len };
+    if needs_lock(lin, step) {
+        lemma_call_alike(lin, mid, s, t, cpu, call, outcome, len);
+        lemma_hypercall(s, t, cpu, call, outcome, len);
+    } else {
+        lemma_step_alike(lin, mid, step);
+        lemma_alike_sym(lin, mid);
+        lemma_alike_trans(mid, lin, s);
+        lemma_alike_trans(mid, s, t);
+    }
     assert(pool_moves(t, u));
     lemma_pool_moves_inv(t, u);
     assert(guarded_alike(after, u)) by {

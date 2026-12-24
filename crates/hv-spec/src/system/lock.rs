@@ -128,9 +128,10 @@ pub open spec fn guarded_alike(s: State, t: State) -> bool {
 }
 
 /// `actual` is `view` once the other CPUs have run while CPU `cpu` holds the lock: T7's
-/// `env::runs_settle`, with every child's pages' MSRs as they were. T7 lets a running VP write them
-/// meanwhile (`env::vps_run`). hv doesn't: it takes the lock for such a write (`page_msr`, the
-/// DispatchVp glue's), so none comes while another CPU holds it.
+/// `env::runs_settle`, with every child's pages' MSRs as they were. T7 itself would let a running
+/// VP write them meanwhile (`env::vps_run`), which hv does only under the lock (`needs_lock`). The
+/// accounts of a call that hv-partition's proofs give T7 have no such write, but no contract says
+/// so yet.
 pub open spec fn runs_settle_locked(view: State, actual: State, cpu: CpuId) -> bool {
     &&& runs_settle(view, actual, cpu)
     &&& forall|p: PartitionId| #[trigger]
