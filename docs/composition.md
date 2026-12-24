@@ -63,11 +63,12 @@ that stays unproven; see each path's "Nothing checks".
   - the root's intercepts (`root_intercepts`) are hv's root policies, and they confine the root
     (`intercepts::confines`, T3). That needs hv-partition's description of the policies and its proof, hv-vp's proof
     that its ICR emulation meets `ipi_confined` (#1104, #1135), and boot's sleep facts (#608, #1268), which hv-acpi's
-    verified `sleep::controls::find` decides. Its contract states what `lemma_confines` takes of them, but for the PM1
-    registers, which are code and tests (#3023): hv refuses to start where a sleep register isn't a PM1 control register
-    in I/O space, or where the FADT's SMI_CMD isn't an I/O port, and the port policy polices the FADT's SMI command
-    port, if it names one, against the FADT's S4BIOS request. A hardware-reduced FADT names none, since ACPI has OSPM
-    ignore its SMI_CMD, so the platform's `root_intercepts` record no SMI command port there. CR0.NW stays clear while
+    verified `sleep::controls::find` decides, with a contract that states what `lemma_confines` takes of them: hv
+    refuses to start where a sleep register isn't a PM1 control register in I/O space, or where the FADT's SMI_CMD isn't
+    an I/O port, and `find` gives the port policy every PM1 control register that the FADT names, but for those that
+    ACPI has OSPM ignore (#3046), with the sleep type that the DSDT gives S5 there, and the FADT's SMI command port, if
+    it names one, with its S4BIOS request. On a hardware-reduced platform, where OSPM ignores all of them, it gives
+    none, so the platform's `root_intercepts` record none there, even where the FADT names some. CR0.NW stays clear while
     the root runs (`cr0_clear`, #1287): hv never sets it for the root (#1277), and VM entries and exits leave CR0's CD
     and NW as they are (SDM Vol. 3C §27.3.2.1 for VM entries and §28.5.1 for VM exits), so the processor keeps hv's own,
     which boot clears. The bootstrap processor clears CD and NW, after a WBINVD where either was set, before the APs
@@ -107,7 +108,8 @@ that stays unproven; see each path's "Nothing checks".
   which hv-smp proves holds each CPU once, with those that run root vCPUs with SMT off first (`listed`); the CPUs'
   physical cores, which hv doesn't read; whether SMT is on; the CPUs that run guests, and those that can run children;
   whether the lock check passed; the TSC's frequency; the partition cap; the enterable states; the port policy, the
-  FADT's SMI command port and S4BIOS request, and the IOMMUs that are PCI functions; the MSR policy's configuration;
+  FADT's PM1 control registers with S5's sleep types, its SMI command port and S4BIOS request, and the IOMMUs that are
+  PCI functions; the MSR policy's configuration;
   the frame of all ones and the ECAM frame; the PCI devices; the protocol's generations; and each root vCPU's
   registers and activity as boot leaves them, which `signal::apply`'s INIT leaves waiting for a SIPI and the bootstrap
   processor's `start` then makes active (`root_vps`), since the root's next steps read them; the record holds exactly
@@ -372,7 +374,9 @@ that stays unproven; see each path's "Nothing checks".
      mirror's odd count, after the page's code and both MSRs, as is every locked write of the words that the count
      covers, the page's MSRs, the reference TSC MSR and the partition's TSC offset, SetVpRegisters' included, which
      stores the offset in the same write as the MSRs that it sets. hv-vp's count protocol (`directory::count`) checks
-     that store order: only a write that its odd count opened stores a word, and its even count closes it; hv-vp's and
+     that store order: only a write that its odd count opened stores a word, and its even count closes it. The writer's
+     token holds the words' values, so a write leaves the values that it's given (`Directory::set_words`), and the VP
+     port's own copy is the directory's whenever the lock is free (`vps::spec::writers_wf`). hv-vp's and
      hv-partition's tests check that hv writes each page before that write. A lock-free read of any of them retries
      while the count is odd or changes, so it sees no write half done, and the VP's completion stays pending,
      unobservable, until the run applies it. Other CPUs' runs may then see the page change between a view and the

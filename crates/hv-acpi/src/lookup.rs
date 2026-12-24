@@ -7,6 +7,8 @@
 //! each table that the root table lists before it must be valid too, and hv refuses to start
 //! otherwise (owner, 2026-12-02). Where the firmware leaves one of them out, every table that the
 //! root table lists must be valid.
+#[cfg(verus_keep_ghost)]
+pub mod spec;
 #[cfg(test)]
 mod tests;
 
@@ -21,6 +23,8 @@ use crate::madt::{self, Madt};
 use crate::mcfg;
 use crate::root_view::{self, AcpiMemory};
 use crate::rsdp::Rsdp;
+#[cfg(verus_only)]
+use crate::rsdp::spec::{spec_rsdp, valid_rsdp};
 use vstd::prelude::*;
 
 verus! {
@@ -30,7 +34,7 @@ pub struct Tables<'a> {
     /// The processors and the interrupt controllers.
     pub madt: Madt<'a>,
     /// The fixed ACPI hardware, among it the PM timer and the sleep registers, if the firmware lists
-    /// the table.
+    /// the table. Without it, hv polices no sleep register (#3046).
     pub fadt: Option<Fadt>,
     /// The HPET, if the firmware lists one.
     pub hpet: Option<Hpet>,
@@ -45,10 +49,15 @@ pub struct Tables<'a> {
 /// Finds the tables that hv uses through the RSDP at `rsdp` in `mem`, in this order: the MADT, the
 /// FADT, the HPET, the DMAR, the IVRS, and the MCFG. It parses the first three, and leaves the
 /// others to their users: the DMAR and the IVRS to the IOMMUs' drivers, and the MCFG to AMD-Vi's
-/// bring-up and the hv-ctl device. Fails if the RSDP or the root table isn't valid, if a table that
-/// the root table lists up to one that it looks for isn't, if a table that it parses doesn't
-/// parse, or if the firmware lists no MADT.
-pub fn tables<M: AcpiMemory>(mem: &M, rsdp: u64) -> (r: Result<Tables<'_>, Error>) {
+/// bring-up and the hv-ctl device. It leaves one out only if the root table lists none
+/// (`spec::all`). Fails if the RSDP or the root table isn't valid, if a table that the root table
+/// lists up to one that it looks for isn't, if a table that it parses doesn't parse, or if the
+/// firmware lists no MADT.
+pub fn tables<M: AcpiMemory>(mem: &M, rsdp: u64) -> (r: Result<Tables<'_>, Error>)
+    ensures
+        r matches Ok(tables) ==> mem.spec_bytes_at(rsdp) matches Some(bytes) && valid_rsdp(bytes)
+            && spec::all(mem, spec_rsdp(bytes), tables),
+{
     let rsdp = match mem.bytes_at(rsdp) {
         Some(bytes) => Rsdp::parse(bytes)?,
         None => return Err(Error::Address),
@@ -72,7 +81,14 @@ pub fn tables<M: AcpiMemory>(mem: &M, rsdp: u64) -> (r: Result<Tables<'_>, Error
 }
 
 /// A table that the firmware may leave out: `None` if it does.
-fn optional(table: Result<&[u8], Error>) -> (r: Result<Option<&[u8]>, Error>) {
+fn optional(table: Result<&[u8], Error>) -> (r: Result<Option<&[u8]>, Error>)
+    ensures
+        r == match table {
+            Ok(t) => Ok(Some(t)),
+            Err(Error::Missing) => Ok(None),
+            Err(error) => Err(error),
+        },
+{
     match table {
         Ok(t) => Ok(Some(t)),
         Err(Error::Missing) => Ok(None),

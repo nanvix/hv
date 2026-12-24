@@ -29,7 +29,7 @@ pub(super) proof fn lemma_whole(b: Seq<u8>, len: int)
 }
 
 /// Looking for `signature` from the entry at `pos` on either ends at that entry's table or goes on
-/// with the next entry.
+/// with the next entry, and so does checking that no table has it.
 pub(super) proof fn lemma_find_step<M: AcpiMemory>(
     mem: &M,
     t: Seq<u8>,
@@ -49,6 +49,14 @@ pub(super) proof fn lemma_find_step<M: AcpiMemory>(
             },
             None => None,
         },
+        none_in(mem, listed(t, pos, wide), signature) == (table(
+            mem,
+            entry_at(t, pos, wide),
+        ) matches Some(found) && found.subrange(0, 4) != signature && none_in(
+            mem,
+            listed(t, pos + width(wide), wide),
+            signature,
+        )),
 {
     lemma_listed(mem, t, pos, wide);
     assert(listed(t, pos, wide).drop_first() =~= listed(t, pos + width(wide), wide));

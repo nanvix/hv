@@ -13,6 +13,7 @@ use std::mem::MaybeUninit;
 use hv_abi_verus::register::register_name as name;
 use hv_hypercall::page::Page;
 use hv_partition::ports::{HostRam, Stores};
+use hv_spec::prim::{Gfn, Mapping};
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Intercepts;
 use hv_virt::event::Injection;
@@ -24,7 +25,7 @@ use hv_vp::switch::ChildFilter;
 use hv_vp::tags::own_vp_tag;
 use hv_vp::vps::blocks::Blocks;
 use hv_vp::vps::regs::{build, read, write};
-use vstd::prelude::{Ghost, Tracked};
+use vstd::prelude::{Ghost, Map, Tracked};
 use vstd::raw_ptr::PointsTo;
 
 use mock::Block;
@@ -46,7 +47,7 @@ impl Records<Record<Block>> for Heap {
 struct NoRam;
 
 impl HostRam for NoRam {
-    fn load(&self, _: u64) -> u64 {
+    fn load(&self, _: u64, _: Ghost<Map<Gfn, Mapping>>, _: Ghost<u64>) -> u64 {
         unreachable!()
     }
 }
