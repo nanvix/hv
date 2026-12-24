@@ -60,6 +60,8 @@ use crate::asid::Pool;
 use crate::bits::bit;
 use crate::block::Block;
 #[cfg(verus_only)]
+use crate::block::DEBUGCTL_BTF;
+#[cfg(verus_only)]
 use crate::block::entry::spec::{accepts, apic_unvirtualized, controls_ok, entered, valid};
 #[cfg(verus_keep_ghost)]
 use crate::block::exit::Broke;
@@ -67,9 +69,9 @@ use crate::block::exit::End;
 #[cfg(verus_only)]
 use crate::block::exit::Routed;
 #[cfg(verus_only)]
-use crate::block::run::proofs::{lemma_prepared, lemma_same_of};
+use crate::block::run::proofs::{lemma_prepared, lemma_same_of, lemma_switched};
 #[cfg(verus_only)]
-use crate::block::run::spec::{holds, owned_kept, same};
+use crate::block::run::spec::{holds, owned_kept, same, switched};
 use crate::block::run::{Prepared, Snapshot};
 use crate::caps::Caps;
 use crate::cpu::{Cpu, Mitigations, Paging};
@@ -443,6 +445,25 @@ impl<H> Runner<H> {
         self.vp_tags = Ghost(linear_flushed(self.vp_tags@, f));
     }
 
+    /// What the trampoline does around a run of `block`, with step `armed` (`switched`): what the
+    /// processor's mitigations ask (`Cpu::switch`), with the VP's own values
+    /// (`Block::prepare_switch`).
+    fn switch_for(&self, block: &Block, armed: bool) -> (s: Switch)
+        requires
+            valid(self.cpu.spec_caps()@, *block),
+        ensures
+            s == switched(self.cpu, *block, armed),
+            s.guest_debugctl & !DEBUGCTL_BTF == 0,
+            armed ==> !s.debugctl,
+    {
+        let mut switch = self.cpu.switch(block.child(), block.spec_ctrl());
+        block.prepare_switch(self.cpu.caps().svm(), armed, &mut switch);
+        proof {
+            reveal(switched);
+        }
+        switch
+    }
+
     /// Steps 1 to 3 of `enter_once`, up to its VMRUN, with step `armed` and with a kick for an NMI
     /// window where `kicked`, after check `check`. It returns the block's ASID, the snapshot, the
     /// block that it holds, the trampoline's switch, whether the switch takes IA32_DEBUGCTL, and the
@@ -491,6 +512,7 @@ impl<H> Runner<H> {
             final(block).spec_iret_step() == r.2@.spec_iret_step(),
             r.2@.spec_routed() == old(block).spec_routed(),
             final(block).spec_routed() == old(block).spec_routed(),
+            final(block).spec_ctrl_view() == old(block).spec_ctrl_view(),
             r.4 == r.3.debugctl,
             armed ==> !r.4,
             r.5@.of(final(self).cpu, *final(block), r.3),
@@ -510,8 +532,7 @@ impl<H> Runner<H> {
         block.compose(caps, invlpgb, step::vectors(armed), a.asid, a.tlb_control);
         let snapshot = block.snapshot();
         let ghost taken = *block;
-        let mut switch = self.cpu.switch(block.child(), block.spec_ctrl());
-        block.prepare_switch(caps, armed, &mut switch);
+        let switch = self.switch_for(block, armed);
         // `vmrun_guest` says nothing of the switch's flags after the run, so the exit takes back
         // IA32_DEBUGCTL only where this run switched it (`Block::conclude_switch`).
         let debugctl = switch.debugctl;
@@ -519,6 +540,7 @@ impl<H> Runner<H> {
         block.note_entry(kicked);
         let tracked prepared = Prepared { permit, taken, armed };
         proof {
+            lemma_switched(self.cpu, taken, *block, armed);
             lemma_prepared(prepared, self.cpu, a, before, *block, switch);
         }
         (a, snapshot, Ghost(taken), switch, debugctl, Tracked(prepared))
@@ -789,11 +811,17 @@ impl<H: Port + Reentry> Processor for Runner<H> {
         self.passes(block)
     }
 
-    fn load(&mut self, block: &mut Block) {
+    fn load(&mut self, block: &mut Block)
+        ensures
+            final(self).spec_mitigations() == old(self).spec_mitigations(),
+    {
         self.place(block)
     }
 
-    fn clear(&mut self, block: &mut Block) {
+    fn clear(&mut self, block: &mut Block)
+        ensures
+            final(self).spec_mitigations() == old(self).spec_mitigations(),
+    {
         self.release(block)
     }
 
@@ -802,7 +830,10 @@ impl<H: Port + Reentry> Processor for Runner<H> {
     /// block keeps hv-spec's report of the exit in VMX's form: for an exit that the run routed,
     /// the IDT-vectoring information that EXITINTINFO gives (`block::events::spec::exit_vectoring`),
     /// and the exit's instruction length, and for any other, the run's own (`ExitInfo::report`).
-    fn enter(&mut self, block: &mut Block, check: Tracked<Refreshed<'_>>) -> (info: ExitInfo) {
+    fn enter(&mut self, block: &mut Block, check: Tracked<Refreshed<'_>>) -> (info: ExitInfo)
+        ensures
+            final(self).spec_mitigations() == old(self).spec_mitigations(),
+    {
         self.tags = Ghost(self.tags@.insert(block.guest().nested_root));
         self.vp_tags = Ghost(self.vp_tags@.insert(block.guest().vp_tag));
         self.run(block, check)
@@ -810,6 +841,7 @@ impl<H: Port + Reentry> Processor for Runner<H> {
 
     fn flush(&mut self, f: Flush)
         ensures
+            final(self).spec_mitigations() == old(self).spec_mitigations(),
             final(self).spec_asids().flushed(f),
     {
         self.retire(f)
