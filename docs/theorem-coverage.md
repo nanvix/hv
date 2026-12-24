@@ -848,7 +848,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 | Fast paths' pages: hv's writes go to no other frame, and leave the page that hv-spec says, with some scale in the reference TSC page | hv-partition `Vps::write_hypercall_page`, `set_page_msrs`, by `ports::spec::hypercall_frame`, `tsc_frame`; hv-spec `abi::pages::proofs::lemma_hypercall_stores`, `lemma_tsc_stores` |
 | A run that ends before an entry, or at one that ran nothing, leaves the VP as `Yield` does | hv-vp `switch::unplanned::lemma_unplanned_a`, `lemma_unplanned_b`, `lemma_late_a`; `switch::stage_b::early::lemma_late_b` |
 | A forwarded exit but a stage A VP's HLT, and a shutdown, leave it as `to_root` does | hv-vp `switch::exited::lemma_exited_a`, `lemma_exited_b`; `switch::shut::lemma_shut_a`, `lemma_shut_b` |
-| A stage B VP's HLT leaves it as `StageBHlt` does | hv-vp `switch::stage_b::halted::lemma_halted_b` |
+| A stage B VP's HLT leaves it as `StageBHlt` does, given that its IA32_DEBUGCTL is 0 (#3036) | hv-vp `switch::stage_b::halted::lemma_halted_b` |
 | An exit that hv serves itself leaves the VP as `handled` or the exit's own step does, and never goes to the VMM, given `features_hosted` and `limits_ok` (#3036) | hv-vp `switch::served::lemma_served_a`, `lemma_served_b`; `switch::own::lemma_answered_a`, `lemma_answered_b`; for a reflected exception, `switch::reflected::lemma_reflected_a`, `lemma_reflected_b`, `lemma_injected_a`, `lemma_injected_b`; `child::handle_exit` |
 | A flush, once hv waited, leaves the VP as `fast_call`, other CPUs' steps, and `FlushDone` do, given that the ends of the wait are the model's (#2820) | hv-vp `switch::flushed::lemma_flushed_a`, `lemma_flushed_b`, and `Directory::flush` for why each wait ended; hv-spec `system::proofs::elsewhere::lemma_runs_stay` |
 | hv decodes the delivery that an exit cut short, and its instruction's length, as hv-spec does | hv-virt `Processor::enter` (`ExitInfo::reports`); hv-vmx `exits::event`; hv-svm `block::events::interrupted` |
@@ -1491,8 +1491,9 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
   - **Smaller gaps (#3036).** The values that Stats returns, of which the table's own functions state only a child's
     mapped pages and pool frames, and the census's sum; which DMA fault the drain returns, and which record it clears;
     that the directory stores the values that it's given (`Directory::set_words`); that a run opens the windows that the
-    VMM asks for, and tells its host of each entry and exit; and three premises that nothing supplies: `redo_wf` of
-    `lemma_refused`, and `features_hosted` and `limits_ok` of `lemma_effected_regs`, while a VP runs.
+    VMM asks for, and tells its host of each entry and exit; and a few premises that nothing supplies: `redo_wf` of
+    `lemma_refused`, and while a VP runs, `features_hosted` and `limits_ok` of `lemma_effected_regs`, `limits_ok` of
+    `lemma_access_b`, and an IA32_DEBUGCTL of 0 of `lemma_halted_b`.
 - **Trusted.** The calling CPU is a model CPU in root mode, by the root run loop's glue (root-vmx); that it's at CPL 0
   is proved. hv's hypercall glue (approved): it holds the lock from the table's first use to the VMCALL's end, copies
   root frames only after the table says the root reaches them, reads each input once, applies the result as the verified
