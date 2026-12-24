@@ -170,12 +170,16 @@ and then starts a shell. Seven words on the command line change that:
   (`tsc_early_khz`). So it's right even where Linux's measure isn't: on a very slow host, Linux
   takes longer than the 4.7 s after which its PM timer wraps, and gets both numbers too high by the
   same factor. Linux then programs fewer ticks by that factor, and init expects as many. This word
-  needs both of the other two.
+  needs both of the other two. With `hv_minimal.hold`, init also judges that wait, in which the CPUs
+  are idle and only their timers wake them. In one-shot mode, it may take twice as long at most, by
+  the child's own clock. In periodic mode, a seventh of the ticks must come meanwhile, but it may
+  take any time: on a very slow host, a tick can cost more than its period, and leave the processes
+  no time for many seconds.
 - `hv_minimal.hold=S`: init waits S seconds before the marker, or the failure, and prints
   `hv-minimal: hold: sleeping S s` right before the wait and `hv-minimal: hold: slept` right after
-  it. So children started one after another all run at once, however fast they boot
-  (`children-4x`), and a scenario can time the wait on the root's clock, since only the child's
-  clockevent ends it (`child-linux`).
+  it. The wait starts once the console has sent the first line. So children started one after
+  another all run at once, however fast they boot (`children-4x`), and a scenario can time the wait
+  on the root's clock, since only the child's clockevent ends it (`child-linux`).
 - `hv_minimal.poweroff`: init powers the machine off (S5) after the marker or the failure,
   instead of starting a shell, so that the VMM exits. It closes the console first, which waits
   until the UART has sent everything: `poweroff -f` doesn't wait, and a fast child lost its marker

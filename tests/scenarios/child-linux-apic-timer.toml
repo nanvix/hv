@@ -10,9 +10,10 @@
 # from the timer. It came up all the same, since Linux then ticks on the PIT.
 #
 # The root's command line starts child-linux/driver.sh from hv's ESP, as in child-linux. Each child
-# sleeps 5 s on its timer, which the driver times on the root's clock. Its init then checks that the
-# timer is each CPU's clockevent device, in the mode that the child is there for, that it gives each
-# busy CPU its ticks, rather than the PIT, and that Linux measured its rate as about that frequency
+# sleeps 5 s on its timer, which the driver times on the root's clock, and init on the child's own.
+# Its init then checks that the timer is each CPU's clockevent device, in the mode that the child is
+# there for, that it woke the idle CPUs in time, that it gives each busy CPU its ticks, rather than
+# the PIT, and that it counts at about that frequency, by Linux's measure
 # (`hv_minimal.timer`, docs/linux-images.md). Then it prints its marker and powers off. The first
 # child's init takes its second CPU offline and online again before that, so that CPU's timer starts
 # again after an INIT.

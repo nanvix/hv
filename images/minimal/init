@@ -231,6 +231,17 @@ locs() {
     sed -n 's/^ *LOC:\([ 0-9]*\).*/\1/p' /proc/interrupts
 }
 
+# grew <before> <after>: how far each CPU's count went, by two outputs of locs.
+grew() {
+    before=$1
+    # shellcheck disable=SC2086 # One word for each CPU.
+    set -- $2
+    for old in $before; do
+        printf ' %s' $((${1:-0} - old))
+        [ $# = 0 ] || shift
+    done
+}
+
 # spin <hundredths>: keeps a CPU busy until the uptime gets there. It reads the
 # uptime itself: a command substitution forks, and the CPU can go idle meanwhile.
 spin() {
@@ -274,6 +285,13 @@ sent() {
 #   200 a second at most, by hv's floor of 5 ms;
 # - and three times as many in one-shot mode, where a tick that comes early by
 #   such an error costs a second interrupt for the rest.
+#
+# With hv_minimal.hold, ticking also judges that sleep, in which the CPUs are idle
+# and only their timers wake them. In one-shot mode, it may take twice as long at
+# most, by the child's own clock. In periodic mode, a seventh of the ticks must
+# come meanwhile, but it may take any time: on the lane's slowest runners, a tick
+# can cost more than its period, and leave the processes no time for many seconds.
+#
 # What these checks don't find: a timer of another CPU that's twice too slow, or 4
 # times in about half of the boots, or up to 8 times on a slow host, since Linux
 # then still gets many of its ticks in one-shot mode; and interrupts that come late
@@ -303,19 +321,28 @@ ticking() {
     due=$((spent * khz * 10 / cycles))
     most=$((due * 3 / 2))
     [ "$timer" = periodic ] || most=$((due * 3))
-    ticks=
+    ticks=$(grew "$before" "$after")
     first=
     wrong=
-    # shellcheck disable=SC2086 # One word for each CPU.
-    set -- $after
-    for old in $before; do
-        n=$((${1:-0} - old))
-        [ $# = 0 ] || shift
-        ticks="$ticks $n"
+    for n in $ticks; do
         first=${first:-$n}
-        { [ "$n" -ge $((due / 7)) ] && [ "$n" -le "$most" ] && [ $((n * 2)) -ge "$first" ]; } ||
+        { [ $((n * 7)) -ge "$due" ] && [ "$n" -le "$most" ] && [ $((n * 2)) -ge "$first" ]; } ||
             wrong="a CPU's timer gave $n interrupts of $due in $spent hundredths of a second, and CPU 0's $first"
     done
+    if [ -n "$hold" ]; then
+        idle=$(grew "$idle_before" "$idle_after")
+        asleep=$((slept * khz * 10 / cycles))
+        echo "hv-minimal: stageb: the sleep of $hold s took $slept hundredths of a second by the child's" \
+            "clock, with timer interrupts:$idle, of $asleep if its CPUs tick while idle"
+        if [ "$timer" = periodic ]; then
+            for n in $idle; do
+                [ $((n * 7)) -ge "$asleep" ] ||
+                    wrong="an idle CPU's timer gave $n interrupts of $asleep in $slept hundredths of a second"
+            done
+        elif [ "$asleep" -gt $((hold * 200)) ]; then
+            wrong="the sleep of $hold s took $slept hundredths of a second by the child's clock"
+        fi
+    fi
     broadcast=$(sed -n 's/^tick_broadcast_mask: *//p' /proc/timer_list)
     echo "hv-minimal: stageb: timer interrupts in $spent hundredths of a second:$ticks, of $due," \
         "counts in a tick: $counts (Linux took $measured), CPUs on the PIT's ticks: ${broadcast:-unknown}"
@@ -403,10 +430,15 @@ stageb() {
 if [ -n "$hold" ]; then
     # A scenario that times these two lines times the sleep, and so the clockevent
     # that ends it. So the sleep starts once the first line is out: on a slow host,
-    # that takes long enough to make the sleep look too short (#3013).
+    # that takes long enough to make the sleep look too short (#3013). ticking
+    # judges it too, by the child's own clock and its ticks.
     echo "hv-minimal: hold: sleeping $hold s"
     sent
+    idle_before=$(locs)
+    slept=$(hundredths)
     sleep "$hold"
+    slept=$(($(hundredths) - slept))
+    idle_after=$(locs)
     echo "hv-minimal: hold: slept"
 fi
 count=$(grep -c '^processor' /proc/cpuinfo)
