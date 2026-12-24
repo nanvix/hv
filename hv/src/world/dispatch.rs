@@ -34,6 +34,7 @@ use hv_guest::regs::Features;
 use hv_hypercall::result;
 use hv_intrinsics::{cpu, msr};
 use hv_paging::nested::{MemType, Nested};
+use hv_partition::ports::NestedRoot;
 use hv_partition::root::msr::Vendor;
 use hv_smp::lock::{TicketLock, Unconstrained};
 use hv_virt::block::ControlBlock;
@@ -879,6 +880,8 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         root: u64,
         _: Ghost<K::Block>,
         _: Ghost<nat>,
+        _: Ghost<nat>,
+        _: Tracked<&NestedRoot>,
     ) -> Option<Tracked<Refreshed>> {
         // hv-vp's run hands the nested root of the VP's block, which it enters next.
         let check = shootdown::enter(self.partition, root);
