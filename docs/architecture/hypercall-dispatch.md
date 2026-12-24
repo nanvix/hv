@@ -142,7 +142,10 @@ While every slot is taken, `CreatePartition` fails with `NO_RESOURCES`, which no
   views. So they don't depend on the EPT's format, VT-d's registers, or how the CPUs' invalidations interleave, and
   the SVM backend's nested page tables can stand behind the same port later.
 - **A thin trusted glue:** only the register access, the lock's hold, and the copies are trusted. Whether a frame is
-  the root's, whether a call is valid, and what it does are all decided in verified code.
+  the root's, whether a call is valid, and what it does are all decided in verified code. The dispatcher's contract
+  names the copies too: the input page that it decodes is what the glue read of the frame that RDX names, and the
+  glue's ghost log of its copies to the root grows by the call's output alone, at the frame that R8 names, so the
+  glue's word covers only that each copy reads or reaches the frame that it names.
 
 ## Open points
 
