@@ -68,7 +68,7 @@ pub open spec fn ecx(regs: Regs) -> nat {
 /// hv's CPUs have IBPB, as hv's mitigations take it (hv-vp's `mitigation::Enumerated::choose`):
 /// AMD's leaf 8000_0008h announces it in EBX[12], and Intel's leaf 7 in EDX[26] (IBRS_IBPB), both
 /// of which `abi::host_cpuid` clears where a CPU lacks the IBPB that the mitigations take. This is
-/// the IBPB that the children's CPUID announces, which hv's glue checks with the IBPB of the CPU
+/// the IBPB that the children's CPUID announces, which hv-vp checks with the IBPB of the CPU
 /// that serves the exit (hv-vp's `exits::ibpb_announced`, and hv's `mitigation::has_ibpb`).
 pub open spec fn has_ibpb() -> bool {
     ||| field(host_cpuid((7, 0)).3, 26, 2) == 1

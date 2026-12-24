@@ -1265,7 +1265,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     IA32_DEBUGCTL that hv accepts is `msr_written` (`lemma_debugctl`), as is one to an MTRR that SetVpRegisters
     would take, with the MTRR set (`lemma_mtrr_written`), and the accesses that hv refuses with #GP(0), a WRMSR to
     IA32_XSS of a value other than 0 among them, are `msr_refused` (`lemma_refused`), each under `serves`'s premises
-    and given the record that the handler leaves. `switch::xsave_exit` does the same for exits that hv's glue
+    and given the record that the handler leaves. `switch::xsave_exit` does the same for exits that `own::handle`
     answers: an XSETBV that hv-vp's `exits::xsetbv` takes sets XCR0 and completes, and one that it refuses raises
     #GP(0), each as hv-spec's `xsetbv_effect` (`lemma_xsetbv`, `lemma_xsetbv_refused`), given a CPU that supports in
     XCR0 every component that the VP's CPUID enables; an RDMSR of IA32_XSS is `msr_read` of the record's value

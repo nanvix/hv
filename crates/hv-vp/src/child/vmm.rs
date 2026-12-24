@@ -112,7 +112,7 @@ pub proof fn lemma_handles(
 }
 
 /// An exit that `d` has hv handle (`child::handles`), and that is none of an MSR access, a
-/// VMCALL, a control-register access, CPUID, an exception, and a stage B VP's HLT, is one that the
+/// VMCALL, a control-register access, CPUID, an exception, and a stage B VP's HLT, is one that
 /// hv handles itself (`child::handle_exit`'s hand-off to `vmm_exit`, `own::handle`).
 pub proof fn lemma_host_handles(g: Guest, apic: bool, d: Disposition, e: Exit)
     requires

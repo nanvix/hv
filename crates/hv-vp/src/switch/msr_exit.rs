@@ -102,7 +102,7 @@ pub open spec fn serves<B: ControlBlock>(
 /// as `child::msr_exit` routes it, on CPUs that have SYSCFG if `syscfg`: a WRMSR to IA32_DEBUGCTL
 /// that `debugctl_ok` rejects, IA32_SPEC_CTRL, a WRMSR to IA32_XSS of a value other than 0, an
 /// access to IA32_PRED_CMD other than a WRMSR of 0 or 1 where the children's CPUID announces IBPB
-/// (`exits::pred_cmd`, given the glue's IBPB as `has_ibpb`), or an access that
+/// (`exits::pred_cmd`, given the CPU's IBPB as `has_ibpb`), or an access that
 /// `child::mtrr::access` refuses.
 pub open spec fn refuses<B: ControlBlock>(
     rec: Record<B>,
@@ -480,8 +480,8 @@ pub proof fn lemma_mtrr_read<B: ControlBlock>(
 }
 
 /// hv's handling of a WRMSR of 0 or 1 to IA32_PRED_CMD, of `len` bytes, from record `before` to
-/// `after`, where the children's CPUID announces IBPB (`has_ibpb`), which the glue takes
-/// (`exits::pred_cmd`'s `Ibpb` or `Nothing`, given the glue's IBPB as `has_ibpb`): IBPB, for 1,
+/// `after`, where the children's CPUID announces IBPB (`has_ibpb`), which hv takes
+/// (`exits::pred_cmd`'s `Ibpb` or `Nothing`, given the CPU's IBPB as `has_ibpb`): IBPB, for 1,
 /// changes no register, and the instruction completes, which is hv-spec's `msr_written`, of the
 /// registers that `before` holds, and of its stage B model with any APIC side `l` and the PIC's
 /// vector `pic`.
