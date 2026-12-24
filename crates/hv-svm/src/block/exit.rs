@@ -45,7 +45,7 @@ use super::events::insn_matches;
 #[cfg(verus_keep_ghost)]
 use super::events::proofs::lemma_exit_vectoring;
 #[cfg(verus_keep_ghost)]
-use super::events::spec::{exit_vectoring, rewinds};
+use super::events::spec::{exit_vectoring, rewinds, window_open};
 use crate::decode::decode;
 use crate::exits::cr::Access;
 use crate::exits::decode::{Decoded, decode as decode_exit};
@@ -86,8 +86,9 @@ pub enum Route {
 
 /// What `Block::route` read of the last exit that it routed, which the block keeps for the run's
 /// end (`Block::spec_routed`), and where it routed it, for which exit it reports (`spec::source`):
-/// the VMCB's EXITCODE, EXITINFO1, and EXITINFO2, the guest's DR6 as the exit left it, and whether
-/// the entry kicked its own CPU for an NMI window; and, from the guest and the bytes at its RIP,
+/// the VMCB's EXITCODE, EXITINFO1, and EXITINFO2, the guest's DR6 as the exit left it, whether the
+/// entry kicked its own CPU for an NMI window, and whether that window is open
+/// (`events::spec::window_open`); and, from the guest and the bytes at its RIP,
 /// what the backend makes of an intercepted instruction (`exits::insn::spec::step`), what hv does
 /// with an access to a control register (`exits::cr::spec::access`), ECX, which names an MSR, and
 /// whether the MSR's hook raises #GP(0) for the access (`exits::msr::spec::raises`). `route` alone
@@ -98,6 +99,7 @@ pub ghost struct Routed {
     pub info2: u64,
     pub dr6: u64,
     pub kicked: bool,
+    pub window: bool,
     pub step: Step,
     pub access: Access,
     pub ecx: u32,
@@ -156,7 +158,7 @@ impl Block {
     /// planned. The block keeps what it read of the exit, and the route (`spec_routed`), from which
     /// the exit that it reports comes (`spec::source`). It read the registers that the exit left,
     /// but for RIP, where the exit cut a delivery short, and the TF and DR6.BS that the entry's step
-    /// takes back (`spec::left`).
+    /// takes back (`spec::left`), with the block's own bits of IA32_EFER (`Block::efer_bits`).
     pub fn route(&mut self, caps: &SvmCaps, armed: Option<Armed>, bytes: &[u8]) -> (r: Route)
         requires
             save_defined(old(self).page().control.exit_code),
@@ -180,6 +182,7 @@ impl Block {
                 {
                     &&& ran(old(self).guest(), b.guest())
                     &&& spec::left(old(self).guest(), b.guest())
+                    &&& b.efer_bits() == old(self).efer_bits()
                     &&& final(self).spec_routed() == spec::read(
                         b,
                         (
@@ -246,6 +249,7 @@ impl Block {
             ),
             r.0 is Report ==> ran(old(self).guest(), r.1@.guest()),
             r.0 is Report ==> spec::left(old(self).guest(), r.1@.guest()),
+            r.0 is Report ==> r.1@.efer_bits() == old(self).efer_bits(),
             r.0 matches Route::Report(info) ==> spec::source(
                 spec::read(
                     r.1@,
@@ -323,6 +327,7 @@ impl Block {
             spec::kept(*old(self), *final(self)),
             i is Some ==> ran(old(self).guest(), final(self).guest()),
             i is Some ==> spec::left(old(self).guest(), final(self).guest()),
+            final(self).efer_bits() == old(self).efer_bits(),
             i matches Some(x) ==> spec::vectors(
                 exit_vectoring(
                     old(self).guest(),
@@ -384,6 +389,7 @@ impl Block {
             ),
             r matches Some(Route::Report(info)) ==> {
                 &&& code == VMEXIT_NMI && kicked
+                &&& window_open(old(self).guest())
                 &&& info.exit is NmiWindow
                 &&& info.reason == code as u32
             },
