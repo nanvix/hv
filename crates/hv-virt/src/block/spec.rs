@@ -3,6 +3,7 @@
 
 use vstd::prelude::*;
 
+use hv_hwspec::regs::{IA32_DEBUGCTL, IA32_EFER, IA32_PAT, Reg as HwReg, always_loaded_msr};
 use hv_spec::prim::CpuId;
 
 use crate::caps::Caps;
@@ -26,6 +27,56 @@ pub struct Placement {
     /// of a child's block needs the intercepts that a child can't turn off
     /// (`Intercepts::child_safe`).
     pub child: bool,
+}
+
+pub spec const IA32_SPEC_CTRL: u32 = 0x48;
+
+pub spec const IA32_XSS: u32 = 0xda0;
+
+pub spec const IA32_STAR: u32 = 0xc000_0081;
+
+pub spec const IA32_FMASK: u32 = 0xc000_0084;
+
+pub spec const IA32_KERNEL_GS_BASE: u32 = 0xc000_0102;
+
+pub spec const IA32_TSC_AUX: u32 = 0xc000_0103;
+
+/// The registers that every backend switches (`ControlBlock::switches`), where `spec_ctrl` says
+/// whether hv switches IA32_SPEC_CTRL: the general registers, RIP, RFLAGS, CR0 but its CD and NW,
+/// CR2, CR3, CR4, DR0 to DR3, DR6, DR7, the segment and descriptor-table registers, the SYSENTER
+/// MSRs, the FS and GS bases, IA32_DEBUGCTL, IA32_PAT, IA32_EFER, and IA32_SPEC_CTRL.
+pub open spec fn backend_switched(r: HwReg, spec_ctrl: bool) -> bool {
+    match r {
+        HwReg::Gpr(n) => n < 16,
+        HwReg::Dr(n) => n < 4 || n == 6,
+        HwReg::Msr(index) => {
+            ||| always_loaded_msr(index)
+            ||| index == IA32_DEBUGCTL || index == IA32_PAT || index == IA32_EFER
+            ||| index == IA32_SPEC_CTRL && spec_ctrl
+        },
+        HwReg::Cr0CacheControl | HwReg::Cr8 | HwReg::Xcr0 | HwReg::Xstate(_) | HwReg::Ssp => false,
+        _ => true,
+    }
+}
+
+/// The registers that every backend leaves alone (`ControlBlock::untouched`), so that hv can switch
+/// them around a child's runs: XCR0, the XSAVE components, IA32_TSC_AUX, and IA32_XSS.
+pub open spec fn backend_untouched(r: HwReg) -> bool {
+    match r {
+        HwReg::Xcr0 | HwReg::Xstate(_) => true,
+        HwReg::Msr(index) => index == IA32_TSC_AUX || index == IA32_XSS,
+        _ => false,
+    }
+}
+
+/// The SYSCALL MSRs, IA32_STAR, IA32_LSTAR, IA32_CSTAR, and IA32_FMASK, whose indices follow each
+/// other, and IA32_KERNEL_GS_BASE, which one backend switches and the other leaves alone
+/// (`ControlBlock::switches_syscall`).
+pub open spec fn syscall_msr(r: HwReg) -> bool {
+    match r {
+        HwReg::Msr(index) => IA32_STAR <= index <= IA32_FMASK || index == IA32_KERNEL_GS_BASE,
+        _ => false,
+    }
 }
 
 /// Every CPU with `caps` accepts `b`'s controls (`Processor::lemma_controls_ok`): the root of the

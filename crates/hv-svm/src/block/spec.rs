@@ -5,7 +5,9 @@
 //! in.
 
 use hv_hwspec::addr::PhysMem;
-use hv_virt::block::spec::Placement;
+use hv_hwspec::regs::{IA32_DEBUGCTL, Reg as HwReg};
+use hv_hwspec::svm::regs::{vmexit_overwrites, vmload_loads, vmrun_loads};
+use hv_virt::block::spec::{IA32_SPEC_CTRL, Placement};
 use hv_virt::guest::spec::{Guest, regs};
 use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
@@ -244,6 +246,38 @@ impl Block {
             Reg::IdtrBase => s.idtr.base,
             Reg::IdtrLimit => (s.idtr.limit & 0xffff) as u64,
         }
+    }
+}
+
+/// VMRUN loads register `r` from the VMCB, and #VMEXIT saves it there, whether or not the block sets
+/// V_INTR_MASKING, and whether or not the processor virtualizes SPEC_CTRL. #VMEXIT leaves some of
+/// the guest's values in the processor (CR2, DR6, and DR7), and the next VMRUN overwrites them.
+pub open spec fn vmrun_switches(r: HwReg) -> bool {
+    forall|vintr_masking: bool, spec_ctrl: bool| #[trigger] vmrun_loads(vintr_masking, spec_ctrl, r)
+}
+
+/// VMRUN, #VMEXIT, VMLOAD, and VMSAVE leave register `r` alone, whatever the block and the
+/// processor.
+pub open spec fn transitions_spare(r: HwReg) -> bool {
+    &&& forall|vintr_masking: bool, spec_ctrl: bool|
+        !#[trigger] vmrun_loads(vintr_masking, spec_ctrl, r) && !vmexit_overwrites(
+            vintr_masking,
+            spec_ctrl,
+            r,
+        )
+    &&& !vmload_loads(r)
+}
+
+/// The registers that hv-svm's own code switches around SVM's transitions, where `spec_ctrl` says
+/// whether hv switches IA32_SPEC_CTRL: in the trampoline (`hv_intrinsics::svm`'s `svm_enter`), the
+/// general registers but RAX and RSP, IA32_DEBUGCTL, and IA32_SPEC_CTRL, but where the processor
+/// virtualizes it, and VMRUN switches it; and in `Block::run_raw`, DR0 to DR3.
+pub open spec fn code_switches(r: HwReg, spec_ctrl: bool) -> bool {
+    match r {
+        HwReg::Gpr(n) => n < 16 && n != 0 && n != 4,
+        HwReg::Dr(n) => n < 4,
+        HwReg::Msr(index) => index == IA32_DEBUGCTL || index == IA32_SPEC_CTRL && spec_ctrl,
+        _ => false,
     }
 }
 
