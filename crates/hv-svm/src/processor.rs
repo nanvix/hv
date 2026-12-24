@@ -701,7 +701,7 @@ fn put_back_at(block: &mut Block, s: &Snapshot, Ghost(taken): Ghost<Block>, Ghos
         same(*final(block), taken),
         final(block).spec_routed() == (Routed { end: e, ..old(block).spec_routed() }),
 {
-    block.set_end(Ghost(block.spec_routed().route), Ghost(e));
+    block.set_end(Ghost(e));
     block.put_back(s, Ghost(taken));
     proof {
         lemma_same_of(*block, taken);

@@ -19,7 +19,7 @@ use vstd::prelude::*;
 use super::Runner;
 use crate::block::Block;
 use crate::block::events::Window;
-use crate::block::events::spec::window_at_entry;
+use crate::block::events::spec::{debug_taken, own_debug, window_at_entry};
 use crate::block::exit::spec::{nmi_owed, source};
 use crate::block::exit::{Broke, End, Route};
 use crate::exits::decode::spec::debug_conditions;
@@ -120,11 +120,10 @@ pub open spec fn took(b0: Block, b: Block, info: ExitInfo) -> bool {
 
 /// Exit `info` is one that hv-svm makes itself, without a VMRUN's exit of its own, for its reason,
 /// with the run from block `b0` having left block `b`:
-/// - the NMI window, open at an entry, which the run reports without one;
-/// - the #DB that the next entry would deliver, which the block intercepts, with its conditions
-///   from DR6, as its own intercept would report them, where a debug exception was pending at the
-///   run's start, or the exit pipeline routed the guest's last exit back into it, which can leave
-///   one (`reentered`);
+/// - the NMI window, open at an entry (`at_entry`), which the run reports without one;
+/// - the #DB that an entry would deliver (`at_entry`), which was pending and which the block
+///   intercepts (`own_debug`), with its conditions from DR6 as the #DB's detection leaves it
+///   (`debug_taken`), as its own intercept would report them;
 /// - hv's NMI, where the gate or hv's wiring (`Reentry::reenter`) held back a VMRUN after the
 ///   guest ran: the exit pipeline routed the guest's last exit back into it (`Route::Again`,
 ///   `Route::Step`), and the run ended held (`End::Held`);
@@ -137,6 +136,7 @@ pub open spec fn made(b0: Block, b: Block, info: ExitInfo) -> bool {
     ||| {
         &&& info.exit is NmiWindow && info.reason == 0 && window_at_entry(b.guest()) is Open
         &&& info.insn_len == 0 && info.interrupted is None
+        &&& at_entry(b0, b)
     }
     ||| {
         &&& info.exit == (Exit::Exception {
@@ -147,8 +147,7 @@ pub open spec fn made(b0: Block, b: Block, info: ExitInfo) -> bool {
         })
         &&& info.reason == (VMEXIT_EXCP0 + 1) as u32
         &&& info.insn_len == 0 && info.interrupted is None
-        &&& b.guest().intercepts.exceptions & 2 != 0
-        &&& b0.guest().reg(Reg::PendingDebug) != 0 || reentered(b)
+        &&& at_entry(b0, b) && own_debug(t.guest) is Intercepted
     }
     ||| info.exit is Nmi && info.reason == 0 && reentered(b) && t.end is Held
     ||| info.exit is Gated && info.reason == 0 && t.end is Held && !reentered(b)
@@ -165,6 +164,18 @@ pub open spec fn broke(code: u64, why: Broke) -> bool {
         Broke::Owned { cr0, cr4, was_cr0, was_cr4, cr0_mask, cr4_mask } => cr0 & cr0_mask != was_cr0
             & cr0_mask || cr4 & cr4_mask != was_cr4 & cr4_mask,
     }
+}
+
+/// The run from block `b0` that left block `b` stopped at an entry, with no exit of the guest's to
+/// report: it routed none yet (`End::Started`), or the last one back into the guest (`reentered`),
+/// and got no further (`End::Routed`), and the guest is as the run's start or that route left it
+/// (`Routed::guest`), but for a pending #DB, which the run took for the entry (`debug_taken`). A run
+/// that dropped an exit since then couldn't keep this, as an exit can leave any guest that
+/// hv-virt's `ran` allows.
+pub open spec fn at_entry(b0: Block, b: Block) -> bool {
+    let t = b.spec_routed();
+    &&& t.end is Started && t.guest == b0.guest() || t.end is Routed && reentered(b)
+    &&& b.guest() == debug_taken(t.guest)
 }
 
 /// The exit pipeline routed the last exit that it took from block `b`'s guest back into the guest

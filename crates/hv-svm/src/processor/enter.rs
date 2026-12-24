@@ -49,19 +49,19 @@ use vstd::slice::slice_subrange;
 
 use super::refused::Refusal;
 #[cfg(verus_only)]
-use super::spec::{child_kept, gave_up, looping, ran_on, reentered, same_runner};
+use super::spec::{at_entry, child_kept, gave_up, looping, ran_on, reentered, same_runner};
 use super::{Ran, Reentry, Runner};
 use crate::block::Block;
 #[cfg(verus_only)]
 use crate::block::events::spec::own_debug;
 use crate::block::events::{OwnDebug, Window};
-#[cfg(verus_only)]
-use crate::block::exit::End;
 use crate::block::exit::Route;
 #[cfg(verus_only)]
 use crate::block::exit::proofs::{lemma_ran_allows, lemma_ran_trans};
 #[cfg(verus_only)]
 use crate::block::exit::spec::{holds_nmi, nmi_owed, source};
+#[cfg(verus_only)]
+use crate::block::exit::{End, Routed};
 use crate::block::run::Snapshot;
 #[cfg(verus_only)]
 use crate::block::run::proofs::lemma_same;
@@ -370,7 +370,7 @@ impl<H: Port + Reentry> Runner<H> {
         ensures
             ran_on(r0, *self, b0, *final(block), info),
     {
-        block.set_end(Ghost(block.spec_routed().route), Ghost(End::Refused(why)));
+        block.set_end(Ghost(End::Refused(why)));
         // The run may have cached translations, under the ASID that it used, of state that the
         // put-back discards, such as a CR3 that the guest loaded: the block's next entry takes a
         // fresh ASID, which holds none of them. The put-back leaves the ASID alone.
@@ -417,6 +417,7 @@ impl<H: Port + Reentry> Runner<H> {
                 rc.0,
             ),
             final(block).spec_routed().route == rc.0,
+            final(block).spec_routed().guest == final(block).guest(),
             final(block).spec_routed().end is Routed,
             final(block).spec_routed().code == rc.1,
             rc.0 matches Route::Report(info) ==> source(final(block).spec_routed(), info),
@@ -496,6 +497,7 @@ impl<H: Port + Reentry> Runner<H> {
                 &&& looping(r0, *self, b0, *final(block), a)
                 &&& child_kept(start.child, start.debugctl, start.activity, final(block).guest())
                 &&& reentered(*final(block))
+                &&& a is None ==> at_entry(b0, *final(block))
             },
     {
         let rip = block.exit_rip();
@@ -588,7 +590,9 @@ impl<H: Port + Reentry> Runner<H> {
             start.child == b0.placement().child,
             start.debugctl == b0.guest().reg(Reg::DebugCtl),
             start.activity == b0.guest().activity,
-            old(block).guest() == b0.guest() || reentered(*old(block)),
+            old(block).spec_routed().end is Started && old(block).spec_routed().guest == b0.guest()
+                || old(block).spec_routed().end is Routed && reentered(*old(block)),
+            old(block).guest() == old(block).spec_routed().guest,
         ensures
             end matches Some(info) ==> ran_on(r0, *self, b0, *final(block), info),
             end is None ==> looping(r0, *self, b0, *final(block), None) && child_kept(
@@ -597,15 +601,15 @@ impl<H: Port + Reentry> Runner<H> {
                 start.activity,
                 final(block).guest(),
             ),
-            end is None ==> final(block).spec_routed() == old(block).spec_routed(),
+            end is None ==> final(block).spec_routed() == old(block).spec_routed() && at_entry(
+                b0,
+                *final(block),
+            ),
     {
         let ghost g = block.guest();
         let debug = block.take_debug();
         proof {
             super::proofs::lemma_debug_taken(b0.guest(), g, block.guest());
-            let p = g.reg(Reg::PendingDebug);
-            let m = 0x10 | hv_virt::event::spec::enabled_breakpoints(g.reg(Reg::Dr7));
-            assert(p & m != 0 ==> p != 0) by (bit_vector);
         }
         let refusal = match debug {
             OwnDebug::Refused => Some(DEBUG_REFUSED),
@@ -657,7 +661,7 @@ impl<H: Port + Reentry> Runner<H> {
         ensures
             ran_on(r0, *self, b0, *final(block), info),
     {
-        block.set_end(Ghost(block.spec_routed().route), Ghost(End::Debug(reason)));
+        block.set_end(Ghost(End::Debug(reason)));
         self.held(block, None, Exit::Unsupported { reason }, 0, Ghost(r0), Ghost(b0))
     }
 
@@ -674,9 +678,8 @@ impl<H: Port + Reentry> Runner<H> {
     ) -> (info: ExitInfo)
         requires
             looping(r0, *self, b0, *old(block), None),
-            old(block).guest().injection is None,
-            old(block).guest().intercepts.exceptions & 2 != 0,
-            b0.guest().reg(Reg::PendingDebug) != 0 || reentered(*old(block)),
+            at_entry(b0, *old(block)),
+            own_debug(old(block).spec_routed().guest) is Intercepted,
             child_kept(
                 b0.placement().child,
                 b0.guest().reg(Reg::DebugCtl),
@@ -751,6 +754,7 @@ impl<H: Port + Reentry> Runner<H> {
                 &&& looping(r0, *final(self), b0, *final(block), a)
                 &&& child_kept(start.child, start.debugctl, start.activity, final(block).guest())
                 &&& reentered(*final(block))
+                &&& a is None ==> at_entry(b0, *final(block))
             },
     {
         let ghost iret = self.iret@ || (armed matches Some(a) && a.iret);
@@ -803,8 +807,18 @@ impl<H: Port + Reentry> Runner<H> {
         self.iret = Ghost(false);
         let start = Start::of(block);
         let first = block.snapshot();
-        // What the block keeps of an earlier run's route and end doesn't count for this one.
-        block.set_end(Ghost(Route::PutBack), Ghost(End::Started));
+        // What the block keeps of an earlier run's route and end doesn't count for this one, which
+        // starts with the guest as the block has it.
+        block.set_routed(
+            Ghost(
+                Routed {
+                    guest: b0.guest(),
+                    route: Route::PutBack,
+                    end: End::Started,
+                    ..b0.spec_routed()
+                },
+            ),
+        );
         let mut armed: Option<Armed> = None;
         let mut may_kick = true;
         let mut again = false;
@@ -833,6 +847,7 @@ impl<H: Port + Reentry> Runner<H> {
                 again ==> reentered(*block),
                 !again ==> !reentered(*block),
                 !again ==> armed is None,
+                armed is None ==> at_entry(b0, *block),
                 loan.root() == b0.guest().nested_root,
                 loan.cpu() == self.id(),
                 !again ==> loan.fresh(),
@@ -841,7 +856,7 @@ impl<H: Port + Reentry> Runner<H> {
                 match self.wiring.reenter(&mut loan) {
                     Some(own) => own,
                     None => {
-                        block.set_end(Ghost(block.spec_routed().route), Ghost(End::Held));
+                        block.set_end(Ghost(End::Held));
                         return self.held(block, armed, Exit::Nmi, 0, Ghost(r0), Ghost(b0));
                     },
                 }

@@ -1041,7 +1041,8 @@ impl Block {
         }
     }
 
-    /// Keeps `t`, what `exit::route` read of the exit that it routed, which changes nothing else.
+    /// Keeps `t`, what `exit::route` read of the exit that it routed, or what the run starts with,
+    /// which changes nothing else.
     pub(crate) fn set_routed(&mut self, Ghost(t): Ghost<exit::Routed>)
         ensures
             final(self).spec_routed() == t,
@@ -1050,6 +1051,13 @@ impl Block {
             final(self).guest() == old(self).guest(),
             final(self).canonical() == old(self).canonical(),
             forall|c: virt::Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+            forall|c: SvmCaps| #[trigger]
+                entry::spec::valid(c, *final(self)) == entry::spec::valid(c, *old(self)),
+            forall|c: SvmCaps| #[trigger]
+                entry::spec::controls_ok(c, *final(self)) == entry::spec::controls_ok(
+                    c,
+                    *old(self),
+                ),
     {
         proof {
             use_type_invariant(&*self);
@@ -1060,15 +1068,10 @@ impl Block {
         }
     }
 
-    /// Records how far the run got (`exit::Routed::end`), with route `route`, which changes
-    /// nothing else: the run's start clears the route (`Route::PutBack`), and its end keeps it.
-    pub(crate) fn set_end(&mut self, Ghost(route): Ghost<exit::Route>, Ghost(e): Ghost<exit::End>)
+    /// Records how far the run got (`exit::Routed::end`), which changes nothing else.
+    pub(crate) fn set_end(&mut self, Ghost(e): Ghost<exit::End>)
         ensures
-            final(self).spec_routed() == (exit::Routed {
-                route,
-                end: e,
-                ..old(self).spec_routed()
-            }),
+            final(self).spec_routed() == (exit::Routed { end: e, ..old(self).spec_routed() }),
             final(self).exit_report() == old(self).exit_report(),
             final(self).placement() == old(self).placement(),
             final(self).guest() == old(self).guest(),
@@ -1088,7 +1091,7 @@ impl Block {
         proof {
             use_type_invariant(&*self);
         }
-        self.routed = Ghost(exit::Routed { route, end: e, ..self.routed@ });
+        self.routed = Ghost(exit::Routed { end: e, ..self.routed@ });
         proof {
             assert(self.guest().regs =~= old(self).guest().regs);
         }
