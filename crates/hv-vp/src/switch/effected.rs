@@ -14,20 +14,17 @@
 //!
 //! hv-virt's `model_exit` gives hv-spec's exit, with the arguments for which `route` has hv handle
 //! it itself (`modeled`), and the report gives its basic exit reason and a control register
-//! access's qualification (`reasoned`), which is #2787's premise, as `reports` is. CPUID, the
-//! synthetic MSRs, and the calls that hv serves are the exits that hv answers
+//! access's qualification (hv-virt's `Exit::described`), as `reports` gives the delivery that
+//! the exit cut short. `Processor::enter` ensures both of the report that the backend leaves in
+//! the control block, and the run states them of that report (`child::handled_itself`). CPUID,
+//! the synthetic MSRs, and the calls that hv serves are the exits that hv answers
 //! (`switch::answered`), and the exceptions are reflected (`switch::reflected`), so `modeled`
-//! leaves them out. Every exit that a report can report has one that `reasoned`, `reports` and, for
-//! an exception, `reflect_exit::reported` hold of (`lemma_witness`), so those premises aren't
-//! vacuous.
+//! leaves them out.
 
-use vstd::arithmetic::div_mod::{lemma_fundamental_div_mod_converse, lemma_small_mod};
-use vstd::arithmetic::power2::{lemma2_to64, lemma2_to64_rest, pow2};
 use vstd::prelude::*;
 
-use hv_hwspec::bits::mask;
 use hv_hwspec::vmx::exit_info::{
-    EXIT_EXCEPTION_OR_NMI, EXIT_GETSEC, EXIT_INVD, EXIT_MONITOR, EXIT_MWAIT, EXIT_PAUSE,
+    EXIT_GETSEC, EXIT_INVD, EXIT_MONITOR, EXIT_MWAIT, EXIT_PAUSE,
     EXIT_RDPMC, EXIT_WBINVD,
 };
 use hv_spec::exit::handled::child_effect;
@@ -38,7 +35,7 @@ use hv_spec::prim::{ROOT, Regs, VpRef};
 use hv_spec::state::{Backend, State};
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
-use hv_virt::exit::spec::{apic_access, model_exit};
+use hv_virt::exit::spec::{apic_access, cr_reported, model_exit};
 use hv_virt::exit::{CrOp, Exit as HvExit, ExitInfo, route};
 use hv_virt::guest::Reg;
 use hv_virt::guest::spec::Guest;
@@ -54,9 +51,7 @@ use crate::exits::{IA32_DEBUGCTL, IA32_PRED_CMD, debugctl_ok};
 use crate::record::Record;
 use crate::record::spec::{child_exits, child_guest, determined};
 use crate::root::spec::edx_eax;
-use crate::switch::cr_exit::{
-    lemma_cr_refused, lemma_cr0_written, lemma_cr8_read, lemma_cr8_written, reported,
-};
+use crate::switch::cr_exit::{lemma_cr_refused, lemma_cr0_written, lemma_cr8_read, lemma_cr8_written};
 use crate::switch::exited::{cut_held, lemma_held_saved, reports};
 use crate::switch::handled::{lemma_completed, lemma_raised};
 use crate::switch::msr_exit::{
@@ -123,25 +118,8 @@ pub open spec fn modeled(info: ExitInfo, served: Option<CallRegs>, apic: bool, x
         routed(info.exit, apic, x, g, covered, vmm_window, insn, refused, halt, result, tsc)
 }
 
-/// Report `m` reports exit `info` as far as hv-spec's step reads it: the basic exit reason of the
-/// instructions that hv-spec has as `Local`, and a control register access's qualification
-/// (`switch::cr_exit::reported`). That the backend's report is hv-spec's is #2787's premise.
-pub open spec fn reasoned(info: ExitInfo, m: Report) -> bool {
-    match info.exit {
-        HvExit::CrAccess { cr, op } => reported(m, cr, op),
-        HvExit::Rdpmc => m.reason == EXIT_RDPMC as nat,
-        HvExit::Mwait => m.reason == EXIT_MWAIT as nat,
-        HvExit::Monitor => m.reason == EXIT_MONITOR as nat,
-        HvExit::Getsec => m.reason == EXIT_GETSEC as nat,
-        HvExit::Invd => m.reason == EXIT_INVD as nat,
-        HvExit::Wbinvd => m.reason == EXIT_WBINVD as nat,
-        HvExit::Pause => m.reason == EXIT_PAUSE as nat,
-        _ => true,
-    }
-}
-
 /// hv-spec's exit `x` and report `m` describe hv's exit `info`, one that hv handles itself and
-/// doesn't answer, with the call registers `served`, as `modeled` and `reasoned` give
+/// doesn't answer, with the call registers `served`, as `modeled` and `Exit::described` give
 /// (`lemma_described`): an access to an MSR other than a synthetic one, XSETBV, a MOV to or from
 /// a control register that `m` reports, a VMCALL that hv refuses, and the exits that
 /// `child::own::spec::effect` handles, by `m`'s basic exit reason where hv-spec has them `Local`.
@@ -152,7 +130,7 @@ pub open spec fn describes(info: ExitInfo, served: Option<CallRegs>, x: Exit, m:
             _ => false,
         },
         HvExit::Xsetbv => x is Xsetbv,
-        HvExit::CrAccess { cr, op } => x is CrAccess && reported(m, cr, op),
+        HvExit::CrAccess { cr, op } => x is CrAccess && cr_reported(m, cr, op),
         HvExit::Hypercall => served is None && x is VmcallRefused,
         HvExit::Rdpmc => x is Local && m.reason == EXIT_RDPMC as nat,
         HvExit::Mwait => x is Local && m.reason == EXIT_MWAIT as nat,
@@ -255,7 +233,7 @@ pub open spec fn premised<B: ControlBlock>(
 /// A VP's run that handled child VP `v`'s exit itself, as `exited` says
 /// (`child::Exited::effected`), on CPUs that have SYSCFG if `syscfg`, as the host's backend has
 /// it, where hv-virt's `model_exit` gives hv-spec's exit `x` (`modeled`) and report `m` reports
-/// the exit (`reasoned`, `reports`), from state `s` whose VP holds the registers that the record
+/// the exit (`Exit::described`, `reports`), from state `s` whose VP holds the registers that the record
 /// holds as the exit left it (`Exited::at`): the record then holds the registers that hv-spec's
 /// `exit::handled` gives, its view's in stage A, and its model's in stage B with any APIC side `l`
 /// and the PIC's vector `pic`, but for CR8's, which are the vLAPIC's there. The VP ran with the
@@ -280,7 +258,7 @@ pub proof fn lemma_effected_regs<B: ControlBlock>(
         syscfg == (s.platform.backend == Backend::Svm),
         exited.effected(served, read, syscfg),
         modeled(exited.info, served, exited.ran.apic, x),
-        reasoned(exited.info, m),
+        exited.info.exit.described(m),
         reports(exited.info, m),
         exited.info.wf(),
         child_guest(exited.ran),
@@ -322,13 +300,13 @@ pub proof fn lemma_effected_regs<B: ControlBlock>(
 }
 
 /// The exit that hv-virt's `model_exit` gives (`modeled`), which report `m` reports
-/// (`reasoned`), is one that `x` and `m` describe (`describes`): `route` has hv handle an MSR
+/// (`Exit::described`), is one that `x` and `m` describe (`describes`): `route` has hv handle an MSR
 /// access only where the policy covers the MSR, which `model_exit` gives as `Exit::Msr`, and a
 /// VMCALL only where hv refuses it, which it gives as `Exit::VmcallRefused`.
 proof fn lemma_described(info: ExitInfo, served: Option<CallRegs>, apic: bool, x: Exit, m: Report)
     requires
         modeled(info, served, apic, x),
-        reasoned(info, m),
+        info.exit.described(m),
     ensures
         describes(info, served, x, m),
 {
@@ -343,122 +321,6 @@ proof fn lemma_described(info: ExitInfo, served: Option<CallRegs>, apic: bool, x
         tsc: nat,
     | #[trigger]
         routed(info.exit, apic, x, g, covered, vmm_window, insn, refused, halt, result, tsc);
-}
-
-/// The qualification of an access `op` to control register `cr`, as `reported` decodes it: the
-/// register in bits 3:0, the kind of access in bits 5:4, and a MOV's general register in bits 11:8.
-pub open spec fn qualification(cr: u8, op: CrOp) -> u64 {
-    let (kind, gpr) = match op {
-        CrOp::Write { gpr } => (0u64, gpr),
-        CrOp::Read { gpr } => (1u64, gpr),
-        CrOp::Clts => (2u64, 0u8),
-        CrOp::Lmsw { .. } => (3u64, 0u8),
-    };
-    (cr as u64) | (kind << 4u64) | ((gpr as u64) << 8u64)
-}
-
-/// A report that reports exit `info` as `reasoned`, `reports` and, for an exception,
-/// `reflect_exit::reported` read it: hv-virt's `report` of the exit, with its basic exit reason, a
-/// control register access's `qualification`, and an exception's interruption information, error
-/// code and payload. Its interruption information has bit 31, the valid bit, set, as every real
-/// exception report has, though the premises don't read it.
-pub open spec fn witness(info: ExitInfo) -> Report {
-    let r = info.report();
-    let reason = match info.exit {
-        HvExit::Rdpmc => EXIT_RDPMC as nat,
-        HvExit::Mwait => EXIT_MWAIT as nat,
-        HvExit::Monitor => EXIT_MONITOR as nat,
-        HvExit::Getsec => EXIT_GETSEC as nat,
-        HvExit::Invd => EXIT_INVD as nat,
-        HvExit::Wbinvd => EXIT_WBINVD as nat,
-        HvExit::Pause => EXIT_PAUSE as nat,
-        _ => 0,
-    };
-    match info.exit {
-        HvExit::CrAccess { cr, op } => Report { qualification: qualification(cr, op) as nat, ..r },
-        HvExit::Exception { vector, error_code, payload, software } => Report {
-            reason: EXIT_EXCEPTION_OR_NMI as nat,
-            qualification: payload as nat,
-            interruption_info: 0x8000_0000nat + vector as nat + 0x100 * (if software {
-                6nat
-            } else {
-                3
-            }) + (if error_code is Some {
-                0x800nat
-            } else {
-                0
-            }),
-            interruption_error_code: match error_code {
-                Some(code) => code as nat,
-                None => 0,
-            },
-            ..r
-        },
-        _ => Report { reason, ..r },
-    }
-}
-
-/// The premises on the report of `lemma_effected_regs` and `switch::reflected`'s aren't vacuous:
-/// every well-formed exit that a report can report (`ExitInfo::reportable`), and whose control
-/// register, if any, is one of the 16 that a qualification names, has a report that reports it
-/// (`witness`). That the backend's report is one is #2787's.
-pub proof fn lemma_witness(info: ExitInfo)
-    requires
-        info.exit.wf(),
-        info.reportable(),
-        info.exit matches HvExit::CrAccess { cr, .. } ==> cr < 16,
-    ensures
-        reasoned(info, witness(info)),
-        reports(info, witness(info)),
-        info.exit is Exception ==> crate::switch::reflect_exit::reported(info, witness(info)),
-{
-    hv_virt::exit::proofs::lemma_report(info);
-    lemma2_to64();
-    lemma2_to64_rest();
-    if let HvExit::CrAccess { cr, op } = info.exit {
-        let (q, c) = (qualification(cr, op), cr as u64);
-        let (k, g) = match op {
-            CrOp::Write { gpr } => (0u64, gpr as u64),
-            CrOp::Read { gpr } => (1u64, gpr as u64),
-            CrOp::Clts => (2u64, 0u64),
-            CrOp::Lmsw { .. } => (3u64, 0u64),
-        };
-        assert(mask(3, 0) == 0xf && mask(5, 4) == 0x30 && mask(11, 8) == 0xf00) by (compute);
-        assert((q & 0xf) >> 0u64 == c && (q & 0x30) >> 4u64 == k && (q & 0xf00) >> 8u64 == g)
-            by (bit_vector)
-            requires
-                q == c | (k << 4u64) | (g << 8u64),
-                c < 16 && k < 4 && g < 16,
-        ;
-        assert((q as nat) / 1 == q as nat) by (nonlinear_arith);
-        lemma_small_mod(q as nat, pow2(64));
-        assert(hv_spec::abi::field(q as nat, 0, pow2(64)) == q);
-    } else if let HvExit::Exception { vector, error_code, payload, software } = info.exit {
-        let m = witness(info);
-        let t: int = if software {
-            6
-        } else {
-            3
-        };
-        let b: int = if error_code is Some {
-            1
-        } else {
-            0
-        };
-        let i = m.interruption_info as int;
-        lemma_fundamental_div_mod_converse(i, 0x100, 0x80_0000 + 8 * b + t, vector as int);
-        lemma_fundamental_div_mod_converse(0x80_0000 + 8 * b + t, 8, 0x10_0000 + b, t);
-        lemma_fundamental_div_mod_converse(i, 0x800, 0x10_0000 + b, vector as int + 0x100 * t);
-        lemma_fundamental_div_mod_converse(0x10_0000 + b, 2, 0x8_0000, b);
-        assert(m.interruption_info / 1 == m.interruption_info) by (nonlinear_arith);
-        assert(m.qualification / 1 == m.qualification) by (nonlinear_arith);
-        assert(m.interruption_error_code / 1 == m.interruption_error_code) by (nonlinear_arith);
-        lemma_small_mod(payload as nat, pow2(64));
-        if let Some(code) = error_code {
-            lemma_small_mod(code as nat, 0x1_0000_0000);
-        }
-        assert(payload & !0x1_e80fu64 == 0 ==> payload & 0x1_e80fu64 == payload) by (bit_vector);
-    }
 }
 
 /// `lemma_effected_regs` from the records that `child::serves` and `child::concluded` name: `ran`,
