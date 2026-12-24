@@ -590,11 +590,11 @@ request theirs, the table keeping their run pages and CPUID tables (`runs`, #243
 its park, where its slot is released (`lemma_system_exit`), so the clause asks nothing of a CPU's context from then
 until its next `shootdown::enter`, while the protocol still has it inside the child (`running_ok`, #2438).
 The traces and the rest of the running clause are obligations on the run loop's glue
-([T4's table](#t4-for-the-caches-that-the-cpus-really-hold)), as is the calls' view of that state: a call
-(`vmcall::handle`, `Partitions::write_page_msr`) takes `refines(pre)` and `inv(pre)`, which no state meets while a
-CPU is inside a child (`st` fails `refines`, and the table's view, `unrun(st)`, fails hv-spec's `inv_vps`, which
-needs that CPU's VP `Running`), so the call's view, and its relation to the state that the hold runs, are still to
-establish.
+([T4's table](#t4-for-the-caches-that-the-cpus-really-hold)). A call (`vmcall::handle`, `Partitions::write_page_msr`)
+takes and leaves the table's own view (`refines`, `inv`), in which no CPU is inside a child. With what the dispatches
+run and ran laid over it, that view is the state that the hold leaves: the table runs it, and hv-spec's invariant holds
+there (`t4::machine::lemma_laid`, #3054), given that the dispatches are as `Dispatches::ok` says, which is an obligation
+on the glue too.
 
 Guests' writes between calls keep both: writes to frames that hold no table keep what fills read (#1032), and
 guests' writes miss the tables (#1047). A guest's write reaches only a frame that its CPU's walks and cached
