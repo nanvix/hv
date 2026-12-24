@@ -64,7 +64,8 @@ that stays unproven; see each path's "Nothing checks".
     (`intercepts::confines`, T3). That needs hv-partition's description of the policies and its proof, hv-vp's proof
     that its ICR emulation meets `ipi_confined` (#1104, #1135), and boot's sleep facts (#608, #1268), which hv-acpi's
     verified `sleep::controls::find` decides, with a contract that states what `lemma_confines` takes of them: hv
-    refuses to start where a sleep register isn't a PM1 control register in I/O space, or where the FADT's SMI_CMD isn't
+    refuses to start where a sleep register is neither a PM1 control register in I/O space nor the first or second byte
+    of one, or where the FADT's SMI_CMD isn't
     an I/O port, and `find` gives the port policy every PM1 control register that the FADT names, but for those that
     ACPI has OSPM ignore (#3046), with the sleep type that the DSDT gives S5 there, and the FADT's SMI command port, if
     it names one, with its S4BIOS request. On a hardware-reduced platform, where OSPM ignores all of them, it gives

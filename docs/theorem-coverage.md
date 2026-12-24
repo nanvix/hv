@@ -200,7 +200,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 | The root's address space is its EPT's, or its NPT's | hv-partition `Partitions::refines`; hv-spec `theorems::proofs::lemma_inv_t3` |
 | The root policies decide as their specifications say | hv-partition `root::cpuid::view`, `root::msr::handle`, `root::io::handle`, `root::mtrr::Mtrrs`, `root::exits::decide`, and `root::cr` |
 | The intercepts that the policies describe confine the root, on each backend, given that the FADT's PM1 control registers are the platform's only sleep registers, that the port policy has each of them and the FADT's SMI command port, and that it hides each IOMMU that is a PCI function | hv-partition `root::proofs::lemma_confines`, `lemma_policed`, `lemma_answers`, `lemma_config_hidden`; hv-spec `intercepts::spec::confines` |
-| The PM1 control registers, the SMI command port, and S5's sleep types that hv takes are the ones that the FADT and its DSDT give, and hv refuses one that the port policy can't police. It takes a PM1 register's newer field over the older one, and no register on a hardware-reduced platform (#3046) | hv-acpi `sleep::controls::find` |
+| The PM1 control registers, the SMI command port, and S5's sleep types that hv takes are the ones that the FADT and its DSDT give, and hv refuses one that the port policy can't police. A sleep control register that the FADT names is the first or second byte of one of these PM1 control registers, or hv refuses it. hv takes a PM1 register's newer field over the older one, and no register on a hardware-reduced platform (#3046) | hv-acpi `sleep::controls::find` |
 | Each table that hv takes is the first with its signature that the firmware's root table lists, the XSDT where the RSDP gives one, and hv does without one only if the root table lists none | hv-acpi `lookup::tables`, `root_view::find` |
 | hv answers each MSR access of the root's that exits as that description says, given that the IA32_XSS states which hv's glue passes in are ones that the root's CPUID shows | hv-partition `root::proofs::lemma_handled` |
 | A run keeps the intercepts, the filters, and the bits of CR0 and CR4 that hv owns, in hv's block | hv-virt `Processor::enter` (`guest::spec::ran`) |
@@ -265,14 +265,15 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   (`npt::tom2_undefined`), root-vmx. hv-partition's root policies described in those terms, with proofs that the
   description meets them and that the MSR and port policies answer as each handling says (#1104), acpi-root-view. That
   proof takes the FADT's PM1 registers for the platform's only sleep registers, and that the policy has each of them
-  (`polices`, #3023). hv refuses to
-  start where a sleep register isn't a PM1 control register in I/O space (`pm1_only`, which
-  #608's boot check gives), and it polices firmware's S4BIOS request at the FADT's SMI command port, if it names one
+  (`polices`, #3023). hv refuses to start where a sleep register is neither a PM1 control register in I/O space nor the
+  first or second byte of one, where the policy polices it too (`pm1_only`, which #608's boot check gives; #3046), and
+  it polices firmware's S4BIOS request at the FADT's SMI command port, if it names one
   (#1269), acpi-root-view. hv-acpi decides in verified code which sleep registers and SMI command ports boot refuses,
   and finds the DSDT's `\_S5_`, with a contract that states what `lemma_confines` takes of the platform, so that the
   glue only copies its result (`sleep::controls::find`, #1373, #3023), acpi-root-view. The
   intercept filter, with boot's refusal of the sleep registers and SMI command ports that hv doesn't police: a sleep
-  control register, a PM1 control register outside I/O space or past its first port's bit 0, or a PM1_CNT_LEN below 2
+  control register that isn't one of those two bytes, a PM1 control register outside I/O space or past its first port's
+  bit 0, or a PM1_CNT_LEN below 2
   (#608), and a PM1 control register or an SMI command port at an I/O address past FFFFh (#1268), root-vmx; the verified
   port policy also polices the S4BIOS request at the SMI command port (`io::Config.smi`, #608). One root VMCS per root
   CPU that runs guests, which trusted glue builds with the root's EPT and filter (#610), root-vmx. hv-vp's ICR emulation

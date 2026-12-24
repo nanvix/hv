@@ -41,6 +41,19 @@ pub open spec fn names(
     }
 }
 
+/// The root's port policy, given the sleep controls `c`, polices the FADT's sleep control register
+/// `reg` (SLEEP_CONTROL_REG, ACPI 6.5 §4.8.3.7), if the FADT names one (its address isn't 0): it's
+/// the first or second byte of one of the PM1 control registers.
+pub open spec fn polices(c: Controls, reg: Option<GenericAddress>) -> bool {
+    reg matches Some(reg) ==> reg.address != 0 ==> holds(c.pm1a, reg) || holds(c.pm1b, reg)
+}
+
+/// `reg` is the first or second byte of `pm1`: 8 bits wide, from bit 0 of that I/O port.
+pub open spec fn holds(pm1: Option<Pm1>, reg: GenericAddress) -> bool {
+    &&& reg.space_id == SYSTEM_IO && reg.bit_width == 8 && reg.bit_offset == 0
+    &&& pm1 matches Some(b) && (reg.address == b.port || reg.address == b.port + 1)
+}
+
 /// \_S5_'s sleep types for PM1a and PM1b, from the valid DSDT that `fadt` points at in `mem`, at
 /// X_DSDT if it isn't 0 and at DSDT otherwise, if there's one and `s5` decodes its \_S5_.
 pub open spec fn soft_off<M: AcpiMemory>(mem: &M, fadt: Fadt) -> Option<(u8, u8)> {
