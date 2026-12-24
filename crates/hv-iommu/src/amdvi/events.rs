@@ -106,6 +106,28 @@ impl Log {
         self.head < SLOTS
     }
 
+    /// The entry at the head, bits 63:0 and 127:64: the one that the IOMMU wrote there, in full,
+    /// before it moved the tail past it, and which it doesn't write again until hv moves the head
+    /// past it (§2.5).
+    pub uninterp spec fn at_head(&self) -> (u64, u64);
+
+    /// `new` is this log after `take` reported `event`: if it reported one, it's the event in the
+    /// entry at the head, past which hv moved the head, by one entry; if not, the log is as it was.
+    pub open spec fn took(&self, new: Log, event: Option<Event>) -> bool {
+        match event {
+            Some(e) => {
+                &&& e@ == amdvi_event(self.at_head().0, self.at_head().1)
+                &&& new.spec_addr() == self.spec_addr()
+                &&& new.spec_head() == if self.spec_head() + 1 == SLOTS {
+                    0
+                } else {
+                    self.spec_head() + 1
+                }
+            },
+            None => new == *self,
+        }
+    }
+
     /// The head is one past the entry that `take` read last, which it read while the tail that it
     /// had read was elsewhere: the head doesn't pass that tail (§2.5).
     pub closed spec fn moved(&self) -> bool {
@@ -159,11 +181,14 @@ impl Log {
     /// reads only entries between the head pointer and a tail pointer that it read before, which
     /// the IOMMU wrote in full before it moved the tail past them (§2.5), and which it doesn't
     /// write again until hv has moved the head past them. The reads, write-back, don't pass hv's
-    /// earlier read of the tail pointer, uncached (APM Vol. 2 §7.4.2, Table 7-4's rule a).
+    /// earlier read of the tail pointer, uncached (APM Vol. 2 §7.4.2, Table 7-4's rule a). The
+    /// entry at the head, so read, is `at_head`.
     #[verifier::external_body]
-    fn entry(&self, i: u64) -> (u64, u64)
+    fn entry(&self, i: u64) -> (r: (u64, u64))
         requires
             i < SLOTS,
+        ensures
+            i == self.spec_head() ==> r == self.at_head(),
     {
         let at = (self.va + 16 * i as usize) as *const u64;
         // SAFETY: `new`'s caller vouches that `va` maps the log's 4 KBytes, which hold `SLOTS`
@@ -264,6 +289,13 @@ pub fn take<B: Bus>(regs: &mut Regs<B>, log: &mut Log) -> (r: Option<Report>)
         final(regs).hw() == old(regs).hw(),
         final(log).wf(),
         final(log).spec_addr() == old(log).spec_addr(),
+        old(log).took(
+            *final(log),
+            match r {
+                Some(Report::Logged(e)) => Some(e),
+                _ => None,
+            },
+        ),
 {
     let overflowed = regs.status() & EVENT_OVERFLOW != 0;
     let tail = regs.evt_tail();

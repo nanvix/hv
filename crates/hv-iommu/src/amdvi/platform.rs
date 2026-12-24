@@ -298,6 +298,25 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
         &&& self.domain.kept_by(&new.domain)
     }
 
+    /// `new` is this AMD-Vi after `next_fault` returned `r`: if IOMMU `iommu` logged an event, it's
+    /// the one at the head of that IOMMU's log, past which hv moved the head (`Log::took`); the
+    /// other IOMMUs' logs, and every IOMMU's if hv took no event, are as they were.
+    pub open spec fn took(&self, new: &Self, r: Option<Fault>) -> bool {
+        &&& new.units().len() == self.units().len()
+        &&& match r {
+            Some(Fault { iommu, report: Report::Logged(e) }) => {
+                &&& iommu < self.units().len()
+                &&& self.units()[iommu as int].log.took(new.units()[iommu as int].log, Some(e))
+                &&& forall|j: int|
+                    0 <= j < self.units().len() && j != iommu ==> #[trigger] new.units()[j].log
+                        == self.units()[j].log
+            },
+            _ => forall|j: int|
+                0 <= j < self.units().len() ==> #[trigger] new.units()[j].log
+                    == self.units()[j].log,
+        }
+    }
+
     /// How many IOMMUs there are.
     pub fn count(&self) -> (n: usize)
         ensures
@@ -532,6 +551,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
             final(self).hw() == old(self).hw(),
             old(self).kept_by(final(self)),
             r matches Some(f) ==> f.iommu < old(self).units().len(),
+            old(self).took(final(self), r),
     {
         let mut found: Option<Fault> = None;
         let mut i: usize = 0;
@@ -546,7 +566,8 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
                 self.units@.len() == old(self).units@.len(),
                 i <= self.units@.len(),
                 old(self).wf(),
-                found matches Some(f) ==> f.iommu < self.units@.len(),
+                found matches Some(f) ==> f.iommu < i,
+                old(self).took(&*self, found),
                 forall|j: int|
                     #![trigger self.units@[j]]
                     0 <= j < self.units@.len() ==> {

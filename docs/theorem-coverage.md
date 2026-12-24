@@ -924,6 +924,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 | A rep call that stops at its time bound took a step, and continues with another | hv-hypercall `rep::run` (`clocked`) |
 | The partition, memory, VP, register, state, CPUID and policy calls change hv's table as the model's calls change its state, and fail as they do | the contracts of hv-partition's `Partitions`, and of its forwarders in `dispatch`, by hv-hypercall's `handler::spec::simple_ok`, `simple_failed`, `rep_ok`, `rep_failed`, `vp_single`, `vp_scanned` |
 | hv takes for a child only the CPUID tables, MSR policies and register values that the model allows, and it can handle every child's MSR policy | hv-vp `vps::policy::check`, `handles`, `default`, `vps::policy::cpuid::supported`, `allowed`; hv-spec `lemma_handleable_msrs`, `lemma_supported_allowed`, `invariant::inv` |
+| The DMA fault drain returns a fault that an IOMMU recorded, and clears that record and no other: under VT-d, the fault that a unit's fault-recording register held, whose F bit it clears; under AMD-Vi, the event at the head of an IOMMU's log, past which it moves the head. If it returns no fault, it clears no record, and moves no head | hv-partition `Partitions::next_fault` (`Iommu::took`); hv-iommu `Iommu::next_fault` (`Iommu::took`), `Unit::take_fault`, `fault::take_fault` (`fault::spec::took`); `AmdVi::next_fault` (`AmdVi::took`), `events::take` (`Log::took`) |
 | One CPU at a time runs a VP, and the VP port refines the model's VPs | hv-vp `directory::slot` (`RunProtocol`), `impl Vps for Children` (`vps::spec::inv`) |
 | A VP that shut down stays parked shut until a call holds or deletes it | hv-partition `ports::vps::parked_shut`, `from_child`; hv-vp `Slot::park_shut`, `hold_shut`, `LocalHistory::sealed_clean` |
 | TranslateGva's result is the model's, for some memory (below) | hv-guest `memo::walk`; hv-vp `vps::translate::translate_gva`; hv-partition `Partitions::translate_gva`; hv-spec `translate::vp_gva` |
@@ -1585,11 +1586,11 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
     processor runs the VP with that record's registers and controls (#3026, #3021), and that the exit that hv handles is
     the one that the processor took (#3027), is [T6](#t6-cpu-state-isolation)'s.
   - **Smaller gaps (#3036).** The values that Stats returns, of which the table's own functions state only a child's
-    mapped pages and pool frames, and the census's sum; which DMA fault the drain returns, and which record it clears;
-    that the directory stores the values that it's given (`Directory::set_words`); that a run opens the windows that the
-    VMM asks for, and tells its host of each entry and exit; and a few premises that nothing supplies: `redo_wf` of
-    `lemma_refused`, and while a VP runs, `features_hosted` and `limits_ok` of `lemma_effected_regs`, `limits_ok` of
-    `lemma_access_b`, and an IA32_DEBUGCTL of 0 of `lemma_halted_b`.
+    mapped pages and pool frames, and the census's sum; that the directory stores the values that it's given
+    (`Directory::set_words`); that a run opens the windows that the VMM asks for, and tells its host of each entry and
+    exit; and a few premises that nothing supplies: `redo_wf` of `lemma_refused`, and while a VP runs, `features_hosted`
+    and `limits_ok` of `lemma_effected_regs`, `limits_ok` of `lemma_access_b`, and an IA32_DEBUGCTL of 0 of
+    `lemma_halted_b`.
 - **Trusted.** The calling CPU is a model CPU in root mode, by the root run loop's glue (root-vmx); that it's at CPL 0
   is proved. hv's hypercall glue (approved): it holds the lock from the table's first use to the VMCALL's end, copies
   root frames only after the table says the root reaches them, reads each input once, applies the result as the verified
