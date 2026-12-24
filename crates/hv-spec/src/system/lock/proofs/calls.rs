@@ -55,7 +55,7 @@ proof fn lemma_settle_alike(view: State, actual: State, cpu: CpuId)
 
 /// A rep keeps states alike. Reps change the partitions' memory, never the root's VPs.
 #[verifier::spinoff_prover]
-proof fn lemma_rep_alike(s: State, t: State, r: Rep, out: Output)
+pub(super) proof fn lemma_rep_alike(s: State, t: State, r: Rep, out: Output)
     requires
         guarded_alike(s, t),
         s.partitions.contains_key(ROOT),
@@ -84,7 +84,14 @@ proof fn lemma_rep_alike(s: State, t: State, r: Rep, out: Output)
 }
 
 /// So does every run of reps.
-proof fn lemma_reps_alike(s: State, t: State, reps: Seq<Rep>, outs: Seq<Output>, from: nat, to: nat)
+pub(super) proof fn lemma_reps_alike(
+    s: State,
+    t: State,
+    reps: Seq<Rep>,
+    outs: Seq<Output>,
+    from: nat,
+    to: nat,
+)
     requires
         guarded_alike(s, t),
         s.partitions.contains_key(ROOT),

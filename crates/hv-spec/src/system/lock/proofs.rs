@@ -17,6 +17,7 @@ use crate::invariant::*;
 use crate::state::proofs::lemma_running;
 use crate::system::proofs::lemma_next;
 
+pub mod allowed;
 pub mod calls;
 
 verus! {
