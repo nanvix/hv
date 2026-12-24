@@ -274,8 +274,10 @@ that stays unproven; see each path's "Nothing checks".
   receiver drops legal fixed vectors but still records an illegal vector if globally enabled. A new vector from the
   error LVT pends from the receiver itself. The VMM's NMI always pends; an IPI's NMI requires global enable. An IPI's
   INIT or SIPI latches (hv-spec's `env::latch`): an INIT drops a latched SIPI and latches unless one is, and a SIPI
-  latches unless one is; an INIT level de-assert makes no step. The
-  stage B runtime paths must realize these receipts when wired. A stage B VP's access to its vLAPIC (hv-vp's
+  latches unless one is; an INIT level de-assert makes no step. `pend`'s contract says what each delivery does to the
+  side (`apic::send::spec::observed` and `pends`). That the receiver is then as the model's receipt leaves it
+  (`env::received`) is proved for a fixed vector of the VMM's (`apic::send::proofs::lemma_owned_fixed`). For another
+  VP's IPI, no lemma says so. A stage B VP's access to its vLAPIC (hv-vp's
   `apic::access::apply`) is its exit step (`Apic`), which
   linearizes in its hold: a write at its write of the history, and a read or a fault, which write none, at the hold's
   read of the side. hv-vp proves the access against the model (`switch::stage_b::access::lemma_access_b`, #2664), as
@@ -338,7 +340,9 @@ that stays unproven; see each path's "Nothing checks".
   runs, and an IPI pends its sender's event (`env::proofs::lemma_ipi_shut_run`); in hv, the VP port's views hold no
   PIC event, since the side's lock keeps its events from the VMM or the partition's VPs (hv-vp's `apic::sourced`),
   and hv-partition's `lemma_shut_read` and `lemma_settles` show the clause from them. hv-vp's dispatch refuses a
-  shut-down VP before it reads the run page, by its code, which is reviewed but not proven. The VMM may write another
+  shut-down VP, and takes the run page's inputs only past that check, by the record that it saw
+  (`dispatch::spec::refusal` and `made`, #3055); that it saw the VP's own is code, reviewed but not proven (#3032).
+  The VMM may write another
   vector to an idle VP's run page meanwhile, a parked-shut VP's included, and only the VP's next dispatch takes it. So
   an idle stage B VP's PIC event, in the model of hv's state, is the vector that its last dispatch left in the run page
   (`Host::ended`'s `pic`), not the page's current one, and with it hv's states meet `runs_settle`'s `inv(actual)`,

@@ -458,9 +458,9 @@ with the root payloads, and 2026-12-24 for the other four. `svm-child-smoke` had
 closed on 2026-12-22.
 `child-linux-snapshot` and `svm-child-linux-snapshot` have blocked since 2026-12-24 too (#3014): that day's nightly, the
 first run on `main` that had them, passed them on every job of their vendor. It was their first clean day there.
-`child-linux-apic-timer`, `child-snapshots`, and their twins under SVM stay non-blocking: the first one's checks failed
-on slow Intel runners until the fix for #3013, so it waits for a clean day with that (#3014), and `child-snapshots`
-looks for its children's last lines, which can get lost when a child powers off (#3052).
+`child-linux-apic-timer`, `child-snapshots`, and their twins under SVM stay non-blocking until a clean day on `main`
+with two fixes of 2026-12-24 (#3014): the first one's checks failed on slow Intel runners (#3013), and `child-snapshots`
+looks for its children's last lines, which could get lost when a child powers off (#3052).
 
 
 The lane's `images` job builds the Linux images once per run, on any runner, before the other jobs start. It downloads
