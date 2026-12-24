@@ -1,13 +1,19 @@
-//! Platform information for hv: firmware tables, the framebuffer, and the extent of memory.
+//! Platform information for hv: firmware tables, the framebuffer, and what its first page tables
+//! have to map.
+
+use core::arch::x86_64::__cpuid;
 
 use hv_abi::boot::{FirmwareTables, Framebuffer, PAGE_SIZE, PhysRange, PixelFormat};
+use hv_boot::map::kind;
+use hv_intrinsics::msr;
+use hvloader_core::paging::Identity;
 use uefi::boot::{self, MemoryType, OpenProtocolAttributes, OpenProtocolParams};
 use uefi::mem::memory_map::MemoryMap as _;
 use uefi::proto::console::gop::{self, GraphicsOutput};
 use uefi::system;
 use uefi::table::cfg::ConfigTableEntry;
 
-use crate::error::{Context, Result};
+use crate::error::{Context, Error, Result};
 
 /// The ACPI and SMBIOS entry points in the UEFI configuration table.
 pub fn firmware_tables() -> FirmwareTables {
@@ -68,11 +74,24 @@ pub fn framebuffer() -> Framebuffer {
     }
 }
 
-/// The end of the highest range in the firmware's memory map.
-pub fn memory_end() -> Result<u64> {
+/// What hv's first page tables identity-map, by the firmware's memory map and the `framebuffer`.
+pub fn identity(framebuffer: PhysRange) -> Result<Identity> {
     let map = boot::memory_map(MemoryType::LOADER_DATA).context("reading the memory map")?;
-    let ends = map
-        .entries()
-        .map(|range| range.phys_start + range.page_count * PAGE_SIZE);
-    Ok(ends.max().unwrap_or(0))
+    let ranges = map.entries().map(|range| {
+        let size = range.page_count.saturating_mul(PAGE_SIZE);
+        let end = range.phys_start.saturating_add(size);
+        (kind(range.ty.0, range.att.bits()), range.phys_start..end)
+    });
+    let framebuffer = framebuffer.base..framebuffer.base + framebuffer.size;
+    Identity::new(ranges, framebuffer, huge_pages()).map_err(Error::new)
+}
+
+/// Whether the identity map may take 1 GiB pages: the processor has them (CPUID leaf 8000_0001h's
+/// EDX bit 26), and the PAT entry that they use, 3, is UC (0), as at power-up.
+fn huge_pages() -> bool {
+    // SAFETY: every 64-bit processor has IA32_PAT, and reading it has no side effect.
+    let pat = unsafe { msr::read(0x277) };
+    let enumerated =
+        __cpuid(0x8000_0000).eax > 0x8000_0000 && __cpuid(0x8000_0001).edx & 1 << 26 != 0;
+    enumerated && pat >> 24 & 0xff == 0
 }
