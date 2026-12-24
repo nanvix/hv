@@ -12,7 +12,7 @@
 # root-reboot-children's first run asks to run again, with status 75, and leaves its children
 # running. It ends the run through isa-debug-exit with 0x30, or 0x31 after a line that says what
 # failed.
-timeout-secs = 900
+timeout-secs = 600
 debug-exit = 0x30
 vmx = true
 smp = 2

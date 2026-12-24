@@ -419,6 +419,7 @@ impl Cpu {
             spec::concluded(prepared, *final(block), r.0),
             self.spec_valid(final(block)),
             r.0.reports(r.1@),
+            r.0.exit.described(r.1@),
     {
         // A machine check failed the entry (basic reason 41 with bit 31): the guest didn't run,
         // the VMCS keeps its launch state, and what the exit saved is stale but for the exit
@@ -489,6 +490,7 @@ impl Cpu {
             spec::concluded(prepared, *final(block), r.0),
             self.spec_valid(final(block)),
             r.0.reports(r.1@),
+            r.0.exit.described(r.1@),
     {
         let ghost entered = *block;
         block.vmcs.checked.controls.event = 0;
@@ -664,6 +666,7 @@ impl Cpu {
                 )
                 &&& info.reason == raw.reason
                 &&& info.reports(run::spec::report(*raw))
+                &&& info.exit.described(run::spec::report(*raw))
             },
     {
         let info = exits::decode(raw, block);

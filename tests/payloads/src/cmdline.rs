@@ -11,7 +11,8 @@
 //!   image, through the Linux boot protocol, as hv's root loader would but off the image's
 //!   alignment (`chain`), instead of running the cases. The payload that boots ignores `chain`.
 //! - `child`: the payload is the kernel of one of hv's children, under OpenVMM, so it runs a child's
-//!   cases in place of the root's, and then powers the machine off.
+//!   cases in place of the root's, and then powers the machine off. `child=resets` and
+//!   `child=rounds` run a case for a child on two VPs or more instead, the second one without end.
 //! - `nested`: with `env=hv`, hv runs under another hypervisor that forces MWAIT and MONITOR exits,
 //!   as QEMU's WHPX does, so hv hides MONITOR and MWAIT from the root. `nested=kvm` instead: hv
 //!   runs under KVM, which forces neither, so hv leaves their leaf to the root. The cpuid case, the
@@ -25,7 +26,8 @@
 
 use core::fmt;
 
-use crate::console;
+use crate::harness::Case;
+use crate::{cases, console};
 
 /// Where the payload runs.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -51,8 +53,8 @@ pub struct Options {
     pub console: u16,
     /// Whether to boot the PVH module through the Linux boot protocol.
     pub chain: bool,
-    /// Whether to run a child's cases, and then power the machine off.
-    pub child: bool,
+    /// The child's cases to run in place of the root's, before the machine powers off, if any.
+    pub child: Option<&'static [Case]>,
 }
 
 impl Options {
@@ -61,13 +63,19 @@ impl Options {
             env: Env::Native,
             console: console::DEFAULT,
             chain: false,
-            child: false,
+            child: None,
         };
         for word in cmdline.split(u8::is_ascii_whitespace) {
             if word == b"chain" {
                 options.chain = true;
             } else if word == b"child" {
-                options.child = true;
+                options.child = Some(cases::CHILD);
+            } else if let Some(cases) = word.strip_prefix(b"child=") {
+                options.child = Some(match cases {
+                    b"resets" => cases::RESETS,
+                    b"rounds" => cases::ROUNDS,
+                    _ => return Err("child= takes resets or rounds"),
+                });
             } else if let Some(env) = word.strip_prefix(b"env=") {
                 options.env = match env {
                     b"native" => Env::Native,

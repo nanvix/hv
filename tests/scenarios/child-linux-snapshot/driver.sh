@@ -22,37 +22,32 @@ esp=/run/hv-esp/hv-test
 children=(stage-b stage-a)
 # How many beats a child prints before its save, and how many after its restore.
 before=3 after=10
-# In seconds, which a run under KVM multiplies by `timeout_scale` (child-linux/timeouts-kvm-short.sh):
-# how long the children may take for their beats before the save, how long they stay saved, how long
-# a restored child may take for its first beat, and how long for each one after it, and how far its
-# clock and the root's may drift apart meanwhile. The scenarios' own time limits leave room for all of
-# that.
-boot=120 stopped=5 first_beat=5 slowest=2 drift=1
+# In seconds, which a run under KVM multiplies by `timeout_scale`, 4 for VT-x and 2 for SVM
+# (child-linux/timeouts-kvm.sh and timeouts-kvm-short.sh): how long the children may take for their
+# beats before the save, how long they stay saved, how long a restored child may take for its first
+# beat, and how long for each one after it. The scenarios' own time limits leave room for all of that.
+boot=60 stopped=5 first_beat=5 slowest=2
+# How far a restored child's clock and the root's may drift apart over its beats, in percent, times
+# `timeout_scale` too: on a slow host, a line can take a second longer than the next to reach the
+# root's journal.
+drift=5
 # The children's memory and their snapshots, on one file system: a snapshot's memory.bin is a hard
 # link to its child's memory file.
 dir=/dev/shm/hv-test
 # shellcheck source=../lib/hv-test.sh
 source "$esp/lib/hv-test.sh" || exit 1
+# shellcheck source=../lib/snapshot.sh
+source "$esp/lib/snapshot.sh" || fail "hv's ESP has no hv-test/lib/snapshot.sh"
 timeout_scale=1
 # shellcheck source=../child-linux/timeouts.sh
 source "$esp/timeouts.sh" || fail "hv's ESP's hv-test/timeouts.sh doesn't run"
 
-# run_child <child> <partition> <option> <path>: creates and starts the partition from the child's
-# manifest, with OpenVMM's option and its path, and relays its console.
-run_child() {
-    local manifest=/run/hv-test/$2.toml
-    sed -e "s/@NAME@/$2/" -e "s/@OPTION@/$3/" -e "s|@PATH@|$4|" -e "s/@TSC_KHZ@/$tsc_khz/" \
-        "$esp/$1.toml" >"$manifest" || fail "can't write $manifest"
-    hvctl create "$manifest" || fail "hvctl create $2 failed"
-    hvctl start "$2" || fail "hvctl start $2 failed"
+# run <child> <partition> <option> <path>: runs the child, with hv's TSC rate in kHz in its manifest,
+# and relays its console.
+run() {
+    run_child "$@" -e "s/@TSC_KHZ@/$tsc_khz/"
     relay "$2" &
     say "started $2"
-}
-
-# type_at <partition> <command>: types the command at the console of the partition's OpenVMM, whose
-# standard input is a pipe that root can write to (docs/hvctl.md).
-type_at() {
-    printf '%s\n' "$2" >"/proc/$(systemctl show --property MainPID --value "hv-partition@$1.service")/fd/0"
 }
 
 # beats <partition>: a line for each beat that the partition's child has printed: when its line
@@ -80,27 +75,6 @@ counted() {
     done
 }
 
-# save <partition> <directory>: has the partition's OpenVMM save its child there. OpenVMM refuses
-# that while hv has an event for the child's very next entry, so the driver tries it up to 5 times.
-save() {
-    local try answers
-    for try in {1..5}; do
-        type_at "$1" "save-snapshot $2" || fail "can't type at $1's console"
-        for _ in {1..60}; do
-            # OpenVMM's answers so far, one for each try.
-            mapfile -t answers < <(output "$1" | grep -o -e 'snapshot saved' -e 'save-snapshot failed.*')
-            ((${#answers[@]} < try)) || break
-            sleep 1
-        done
-        ((${#answers[@]} >= try)) || fail "$1's OpenVMM saved nothing in 60 s: $(last "$1")"
-        [[ ${answers[-1]} != "snapshot saved" ]] || return 0
-        say "$1's OpenVMM refused try $try: ${answers[-1]}"
-        type_at "$1" resume
-        sleep 1
-    done
-    fail "$1's OpenVMM refused every try"
-}
-
 root_booted
 command -v hvctl >/dev/null || fail "no hvctl: the root image has no hv-tools"
 [[ -x /usr/bin/openvmm ]] || fail "no /usr/bin/openvmm: the root image has no openvmm-hv"
@@ -113,7 +87,7 @@ tsc_khz=$((${hz:-0} / 1000))
 
 mkdir -p /run/hv-test "$dir" || fail "can't create /run/hv-test and $dir"
 for name in "${children[@]}"; do
-    run_child "$name" "$name" --memory-backing-file "$dir/$name.mem"
+    run "$name" "$name" --memory-backing-file "$dir/$name.mem"
 done
 deadline=$((SECONDS + boot * timeout_scale))
 for name in "${children[@]}"; do
@@ -130,7 +104,7 @@ done
 sleep $((stopped * timeout_scale))
 deadline=$((SECONDS + first_beat * timeout_scale))
 for name in "${children[@]}"; do
-    run_child "$name" "$name-restored" --restore-snapshot "$dir/$name.snapshot"
+    run "$name" "$name-restored" --restore-snapshot "$dir/$name.snapshot"
 done
 for name in "${children[@]}"; do
     counted "$name-restored" 1 "$deadline"
@@ -158,7 +132,7 @@ for name in "${children[@]}"; do
         fail "$name's clock went on by $over ms from beat ${saved[$name]} to beat $first, over its save"
     # The nine seconds or so between the lines, on both clocks.
     took=$((to - from)) ran=$(((until - since) * 10)) apart=$((took - ran))
-    ((${apart#-} <= drift * timeout_scale * 1000)) ||
+    ((${apart#-} * 100 <= took * drift * timeout_scale)) ||
         fail "$name's beats after its restore took $took ms, but $ran ms on its own clock"
     ((took <= (after - 1) * slowest * timeout_scale * 1000)) ||
         fail "$name's $((after - 1)) seconds after its restore took $took ms"
