@@ -994,15 +994,16 @@ state has each CPU in the partition that the protocol has it in, which is the op
     `msr`, `port_io`, #3051), and `took` keeps what it proves that `described` leaves open: a nested fault is never
     `reserved`, with a linear address exactly where the qualification's bit 7 says that one is valid, an MSR exit's MSR
     is the one that the saved ECX names, and an LMSW's source is in the qualification's bits 31:16 (`exits::decode`); a
-    decoded exit is never a held-back one, and is unsupported where the IDT-vectoring information is valid but names no
-    event that the decoder reads. It calls an exit unsupported only where no exit that the block allows fits the report,
-    or where it declines it, as a failed entry, a delivery that it can't read, or ENCLS or the preemption timer with
-    their controls off (`exits::declined`, #3109). `enter` keeps the reason for every other unsupported exit, with its
-    evidence (`processor::Gave`, `processor::spec::gave`, #3116): an access to a control register that the block allows
-    but hv doesn't take; a shadow that fails the entry checks or uses a field that `run::run` doesn't write; a saved
-    state that isn't in hv-virt's form or fails the checks; or a child's run that set a bit of its IA32_DEBUGCTL or
-    halted it. A machine check during the entry keeps only its basic exit reason, since the entry left the guest as it
-    was.
+    decoded exit is never a held-back one or one that the decoder declines, has the exit reason that the processor
+    reported, and is unsupported where the IDT-vectoring information is valid but names no event that the decoder reads.
+    It calls an exit unsupported only where no exit that the block allows fits the report, or where it declines it, as a
+    failed entry, a delivery that it can't read, or ENCLS or the preemption timer with their controls off
+    (`exits::declined`, #3109). `enter` keeps the reason for every other unsupported exit, with its evidence
+    (`processor::Gave`, `processor::spec::gave`, #3116): an access to a control register that the block allows but hv
+    doesn't take, with the reason and LMSW source that the decoder read; a shadow that fails the entry checks or uses a
+    field that `run::run` doesn't write; a saved state that isn't in hv-virt's form or fails the checks; or a child's
+    run that set a bit of its IA32_DEBUGCTL or halted it. A machine check during the entry keeps only its basic exit
+    reason, since the entry left the guest as it was.
   - **SVM.** The report is the exit that the VMCB's fields decode to, not the one that hv decoded
     (`processor::spec::took`, #3098): the exit that `Block::route` routed last in this run, from EXITCODE, EXITINFO1,
     EXITINFO2, and DR6 by `exits::decode`'s contract, against hv-hwspec's `svm::exit`, or from the instruction at RIP

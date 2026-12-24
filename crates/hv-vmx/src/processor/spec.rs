@@ -326,13 +326,14 @@ pub open(crate) spec fn gave(cpu: Cpu, b: Block, m: model::ExitInfo, g: Gave) ->
 /// Exit `info`, with report `m`, is the one that the processor took, as `enter` recorded how the
 /// entry ended (`g`, `Block::gave`): VMREADs of the VM-exit information fields gave exit `raw`
 /// (`run::spec::read`), whose report `m` is, and which the decoder took `info` from, as
-/// `exits::decode` takes it: never a held-back one; unsupported where the IDT-vectoring information
-/// is valid but names no event that the decoder reads; a nested fault never `reserved`, with a
-/// linear address exactly where the qualification's bit 7 says that it's valid; and an LMSW with
-/// the source in the qualification's bits 31:16. Or hv refused it as an access to a control
-/// register, or it failed the entry on a machine check (basic reason 41 with bit 31), with that
-/// exit reason; the gate held the entry back; or `enter` put the block back, with an unsupported
-/// exit.
+/// `exits::decode` takes it: with that exit reason; never a held-back one, nor one that the decoder
+/// `declined` (which `Processor::took` says, as it needs the block); unsupported where the
+/// IDT-vectoring information is valid but names no event that the decoder reads; a nested fault
+/// never `reserved`, with a linear address exactly where the qualification's bit 7 says that it's
+/// valid; and an LMSW with the source in the qualification's bits 31:16. Or hv refused it as an
+/// access to a control register, with the exit reason and LMSW source that the decoder read; or it
+/// failed the entry on a machine check (basic reason 41 with bit 31), with that exit reason; the
+/// gate held the entry back; or `enter` put the block back, with an unsupported exit.
 pub open spec fn took(g: Gave, m: model::ExitInfo, info: ExitInfo) -> bool {
     match g {
         Gave::Decoded(raw) => run::spec::read(raw) && if info.exit == (Exit::MachineCheck {
@@ -341,6 +342,8 @@ pub open spec fn took(g: Gave, m: model::ExitInfo, info: ExitInfo) -> bool {
             info.reason == raw.reason && raw.reason == 0x8000_0029
         } else {
             &&& m == run::spec::report(raw)
+            &&& info.reason == raw.reason
+            &&& info.exit is Unsupported ==> info.exit == (Exit::Unsupported { reason: raw.reason })
             &&& !(info.exit is Gated)
             &&& info.exit matches Exit::NestedFault { linear, reserved, .. } ==> !reserved && (
             linear is Some == (raw.qualification & 0x80 != 0))
@@ -349,8 +352,14 @@ pub open spec fn took(g: Gave, m: model::ExitInfo, info: ExitInfo) -> bool {
             &&& raw.idt_vectoring_info & 0x8000_0000 != 0 ==> info.interrupted is Some
                 || info.exit is Unsupported
         },
-        Gave::Refused(_, raw) => run::spec::read(raw) && m == run::spec::report(raw)
-            && info.exit is Unsupported,
+        Gave::Refused(e, raw) => {
+            &&& run::spec::read(raw)
+            &&& m == run::spec::report(raw)
+            &&& info.reason == raw.reason
+            &&& info.exit == (Exit::Unsupported { reason: raw.reason })
+            &&& e matches Exit::CrAccess { op: CrOp::Lmsw { source }, .. } ==> source == ((
+            raw.qualification >> 16) & 0xffff) as u16
+        },
         Gave::Held => info.exit is Gated,
         _ => info.exit is Unsupported,
     }

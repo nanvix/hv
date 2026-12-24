@@ -519,6 +519,8 @@ impl Cpu {
             r.0.exit matches Exit::Msr { msr, .. } ==> msr == final(block).guest().reg(
                 Reg::Gpr(1),
             ) as u32,
+            r.2@ matches Gave::Decoded(raw) ==> (!(r.0.exit is Unsupported) && r.0.exit != (
+            Exit::MachineCheck { entry: true }) ==> !exits::declined(raw, *final(block))),
             spec::concluded(prepared, *final(block), r.0),
             spec::soft_concluded(
                 own(prepared.vmcs, prepared.child),
@@ -617,6 +619,8 @@ impl Cpu {
             r.0.exit matches Exit::Msr { msr, .. } ==> msr == final(block).guest().reg(
                 Reg::Gpr(1),
             ) as u32,
+            r.2@ matches Gave::Decoded(raw) ==> (!(r.0.exit is Unsupported) && r.0.exit != (
+            Exit::MachineCheck { entry: true }) ==> !exits::declined(raw, *final(block))),
             spec::concluded(prepared, *final(block), r.0),
             spec::soft_concluded(
                 own(prepared.vmcs, prepared.child),
@@ -834,6 +838,10 @@ impl Cpu {
                 &&& info.exit matches Exit::Msr { msr, .. } ==> msr == old(block).guest().reg(
                     Reg::Gpr(1),
                 ) as u32
+                &&& info.exit is Unsupported ==> info.exit == (Exit::Unsupported {
+                    reason: raw.reason,
+                })
+                &&& !(info.exit is Unsupported) ==> !exits::declined(*raw, *final(block))
                 &&& info.exit is Unsupported ==> spec::gave(
                     *self,
                     *final(block),
@@ -911,10 +919,14 @@ impl Cpu {
             info.exit is CrAccess ==> fits(old(block).guest(), info.exit),
             info.exit.described(report@),
             spec::took(gave@, report@, *info),
-            *r == *info || (info.exit is CrAccess && !old(block).guest().cr_exit_ok(info.exit)
-                && r.exit is Unsupported),
+            gave@ matches Gave::Decoded(raw) ==> (!(info.exit is Unsupported) && info.exit != (
+            Exit::MachineCheck { entry: true }) ==> !exits::declined(raw, *old(block))),
+            *r == *info || (info.exit is CrAccess && !old(block).guest().cr_exit_ok(info.exit) && *r
+                == (ExitInfo { exit: Exit::Unsupported { reason: info.reason }, ..*info })),
         ensures
             spec::took(final(block).gave@, final(block).exit_report@, *r),
+            final(block).gave@ matches Gave::Decoded(raw) ==> (!(r.exit is Unsupported) && r.exit
+                != (Exit::MachineCheck { entry: true }) ==> !exits::declined(raw, *final(block))),
             *final(block) == (Block {
                 exit_report: final(block).exit_report,
                 gave: final(block).gave,
@@ -993,10 +1005,13 @@ impl Processor for Cpu {
     }
 
     /// As the block records how `enter` ended the entry (`spec::took`), with an MSR exit's MSR the
-    /// one that the saved ECX names (`exits::decode`).
+    /// one that the saved ECX names, and a decoded exit that's supported never one that the decoder
+    /// declines with the block's controls (`exits::decode`).
     open spec fn took(&self, before: &Block, after: &Block, info: ExitInfo) -> bool {
         &&& spec::took(after.spec_gave(), after.exit_report(), info)
         &&& info.exit matches Exit::Msr { msr, .. } ==> msr == after.guest().reg(Reg::Gpr(1)) as u32
+        &&& after.spec_gave() matches Gave::Decoded(raw) ==> (!(info.exit is Unsupported)
+            && info.exit != (Exit::MachineCheck { entry: true }) ==> !exits::declined(raw, *after))
     }
 
     /// The reason that the block records (`spec::gave`).
