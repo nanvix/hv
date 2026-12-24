@@ -4,13 +4,39 @@
 //! What VMX bitmaps intercept (SDM Vol. 3C §27.6.4, §27.6.9), and what the backend builds from a
 //! policy.
 
+use hv_hwspec::addr::{PhysAddr, PhysMem};
 use hv_hwspec::bits::bit;
+use hv_hwspec::vmx::controls::VmcsControls;
 use hv_virt::filter::spec as virt;
 use vstd::prelude::*;
 
 use super::{Bitmaps, Filter};
 
 verus! {
+
+/// Physical memory `pm`, as the processor reads it, holds bitmap `words` from `pa` on: word `i` is
+/// the 8 bytes at `pa + 8 * i`.
+pub open spec fn holds(pm: PhysMem, pa: PhysAddr, words: Seq<u64>) -> bool {
+    &&& pa + 8 * words.len() <= u64::MAX
+    &&& forall|i: int| 0 <= i < words.len() ==> pm((pa + 8 * i) as u64) == #[trigger] words[i]
+}
+
+impl Filter {
+    /// Physical memory `pm`, as the processor reads it, holds the filter's bitmaps at their
+    /// addresses, as `Filter::new`'s and `Filter::split`'s callers vouch: each address is its
+    /// bitmaps' own, their frames are physically contiguous, and nothing changes them any more.
+    pub open(crate) spec fn in_memory(&self, pm: PhysMem) -> bool {
+        holds(pm, self.io_pa(), self.io@) && holds(pm, self.msr_pa(), self.msr@)
+    }
+
+    /// Controls `c` name the filter's bitmaps, each where the processor looks for it (§27.6.4,
+    /// §27.6.9): I/O bitmap A, I/O bitmap B, which follows it, and the MSR bitmap.
+    pub open spec fn named_by(&self, c: VmcsControls) -> bool {
+        &&& c.io_bitmap_a == self.io_pa()
+        &&& c.io_bitmap_b == self.io_pa() + 0x1000
+        &&& c.msr_bitmap == self.msr_pa()
+    }
+}
 
 impl View for Filter {
     type V = virt::Filter;

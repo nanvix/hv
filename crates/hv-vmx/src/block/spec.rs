@@ -3,6 +3,7 @@
 
 //! The VMX control block's view: what hv-virt sees of the VMCS shadow and the state beside it.
 
+use hv_hwspec::addr::PhysMem;
 use hv_hwspec::vmx::controls::VmcsControls;
 use hv_hwspec::vmx::guest::{Segment as Descriptor, VmcsGuest};
 use hv_virt::block::spec::Placement;
@@ -224,9 +225,18 @@ impl Block {
     }
 
     /// The block's state beyond hv-virt's view follows from the view (`canonical_guest`,
-    /// `canonical_controls`).
+    /// `canonical_controls`), and its controls name its filter's bitmaps (`Filter::named_by`), so
+    /// that the processor finds there what the view's filter says
+    /// (`processor::proofs::exits::lemma_filter_exits`).
     pub open(crate) spec fn is_canonical(&self) -> bool {
-        canonical_guest(self.vmcs.checked.guest) && canonical_controls(self.vmcs.checked.controls)
+        &&& canonical_guest(self.vmcs.checked.guest)
+        &&& canonical_controls(self.vmcs.checked.controls)
+        &&& self.filter.named_by(self.vmcs.checked.controls)
+    }
+
+    /// Physical memory `pm` holds the bitmaps of the block's filter (`filter::Filter::in_memory`).
+    pub open(crate) spec fn filter_in_memory(&self, pm: PhysMem) -> bool {
+        self.filter.in_memory(pm)
     }
 
     /// The bitmaps that the controls name lie below 2^`width` (`ControlBlock::filter_ok`).
