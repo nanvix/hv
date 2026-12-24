@@ -934,7 +934,7 @@ Nothing checks:
   NMI handler that its `nmi` hook runs, which #774's glue makes, with the child loop's `Stop::MachineCheck` sending
   #MC to the fatal path (#1035) and the exits counted: review only;
 - that a child's run is the sequence of its steps (#3034), that DispatchVp returns to the root as the model's step does
-  (#3031), and that a dispatch makes its checks (#3032): code and review, as
+  (#3031), and that a dispatch makes its checks, and is the model's DispatchVp (#3032): code and review, as
   [theorem coverage](theorem-coverage.md#t7-hypercall-correctness) says;
 - the premises of the T7 refinement of the run's steps, which is on main and builds on #912's mapping too (#2231): that
   what hv reads of the host for the exits that take steps of their own is the model's, which hv's DispatchVp glue
