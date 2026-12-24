@@ -57,13 +57,15 @@ pub open spec fn kept(old: Block, new: Block) -> bool {
 /// CR4 only as the interface says (`Guest::cr_exit_ok`), and leaves no injection planned, as is the
 /// case for a step's entry, and NMIs unblocked where it cut an NMI's delivery short, since no
 /// handler runs yet. Its instruction length is one that hv-spec's report of it can give
-/// (`ExitInfo::reportable`), and the block keeps a report of it (`ControlBlock::exit_report`).
+/// (`ExitInfo::reportable`), and the block keeps a report of it (`ControlBlock::exit_report`),
+/// which describes it in VMX's form (`Exit::described`).
 pub open spec fn routed(g: Guest, new: Block, r: Route) -> bool {
     &&& !(r is PutBack) ==> ran(g, Guest { injection: None, ..new.guest() })
     &&& r matches Route::Report(info) ==> {
         &&& info.wf()
         &&& info.reportable()
         &&& info.reports(new.exit_report())
+        &&& info.exit.described(new.exit_report())
         &&& g.allows_exit(info.exit)
         &&& new.guest().cr_exit_ok(info.exit)
         &&& new.guest().injection is None

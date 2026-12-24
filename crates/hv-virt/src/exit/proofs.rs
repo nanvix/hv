@@ -122,16 +122,37 @@ pub proof fn lemma_yield(s: State, cpu: CpuId, x: Option<model::Exit>, info: Mod
 /// A `reportable` exit's own report of it (`ExitInfo::report`) reports it (`ExitInfo::reports`):
 /// hv-spec decodes its IDT-vectoring information as the delivery that the exit cut short
 /// (`event::proofs::lemma_vectored`, `event::proofs::lemma_encoded`), with the exit's instruction
-/// length, which is a software event's own as far as its pending interruption holds it.
+/// length, which is a software event's own as far as its pending interruption holds it. It
+/// describes a well-formed exit (Exit::described), one whose control register, if any, a
+/// qualification names (lemma_encoded).
 pub proof fn lemma_report(info: ExitInfo)
     requires
         info.reportable(),
     ensures
         info.reports(info.report()),
+        info.exit.wf() && (info.exit matches Exit::CrAccess { cr, .. } ==> cr < 16)
+            ==> info.exit.described(info.report()),
 {
     use crate::event::spec::{encoded, interruption};
     let (m, len) = (info.report(), info.insn_len);
     let (vectoring, code) = encoded(info.interrupted);
+    if info.exit.wf() && (info.exit matches Exit::CrAccess { cr, .. } ==> cr < 16) {
+        lemma_encoded(
+            info.exit,
+            model::ExitInfo {
+                reason: 0,
+                qualification: 0,
+                instruction_length: len as nat,
+                instruction_info: 0,
+                interruption_info: 0,
+                interruption_error_code: 0,
+                idt_vectoring_info: vectoring as nat,
+                idt_vectoring_error_code: code as nat,
+                guest_physical_address: 0,
+                guest_linear_address: 0,
+            },
+        );
+    }
     crate::event::proofs::lemma_vectored(m, vectoring, code, len);
     crate::event::proofs::lemma_encoded(info.interrupted, len);
     if let Some(Injection::Software { insn_len, .. }) = info.interrupted {
@@ -141,6 +162,73 @@ pub proof fn lemma_report(info: ExitInfo)
         ;
     }
     assert(model::cut_short(m) == interruption(info.interrupted) as int);
+}
+
+/// Exit `e`'s fields in VMX's form (`Exit::encoded`) describe it (`Exit::described`), where `e` is
+/// well formed and its control register, if any, is one of the 16 that a qualification names, and
+/// leave the rest of report `r`, so the delivery that it says that the exit cut short too
+/// (`model::cut_short`).
+pub proof fn lemma_encoded(e: Exit, r: model::ExitInfo)
+    requires
+        e.wf(),
+        e matches Exit::CrAccess { cr, .. } ==> cr < 16,
+    ensures
+        e.described(e.encoded(r)),
+        e.encoded(r).instruction_length == r.instruction_length,
+        e.encoded(r).idt_vectoring_info == r.idt_vectoring_info,
+        e.encoded(r).idt_vectoring_error_code == r.idt_vectoring_error_code,
+        model::cut_short(e.encoded(r)) == model::cut_short(r),
+{
+    use hv_hwspec::bits::mask;
+    use vstd::arithmetic::div_mod::{lemma_fundamental_div_mod_converse, lemma_small_mod};
+    use vstd::arithmetic::power2::{lemma2_to64, lemma2_to64_rest, pow2};
+
+    lemma2_to64();
+    lemma2_to64_rest();
+    let m = e.encoded(r);
+    if let Exit::CrAccess { cr, op } = e {
+        let (q, c) = (qualification(cr, op), cr as u64);
+        let (k, g) = match op {
+            CrOp::Write { gpr } => (0u64, gpr as u64),
+            CrOp::Read { gpr } => (1u64, gpr as u64),
+            CrOp::Clts => (2u64, 0u64),
+            CrOp::Lmsw { .. } => (3u64, 0u64),
+        };
+        assert(mask(3, 0) == 0xf && mask(5, 4) == 0x30 && mask(11, 8) == 0xf00) by (compute);
+        assert((q & 0xf) >> 0u64 == c && (q & 0x30) >> 4u64 == k && (q & 0xf00) >> 8u64 == g)
+            by (bit_vector)
+            requires
+                q == c | (k << 4u64) | (g << 8u64),
+                c < 16 && k < 4 && g < 16,
+        ;
+        assert((q as nat) / 1 == q as nat) by (nonlinear_arith);
+        lemma_small_mod(q as nat, pow2(64));
+        assert(hv_spec::abi::field(q as nat, 0, pow2(64)) == q);
+    } else if let Exit::Exception { vector, error_code, payload, software } = e {
+        let t: int = if software {
+            6
+        } else {
+            3
+        };
+        let b: int = if error_code is Some {
+            1
+        } else {
+            0
+        };
+        let i = m.interruption_info as int;
+        lemma_fundamental_div_mod_converse(i, 0x100, 0x80_0000 + 8 * b + t, vector as int);
+        lemma_fundamental_div_mod_converse(0x80_0000 + 8 * b + t, 8, 0x10_0000 + b, t);
+        lemma_fundamental_div_mod_converse(i, 0x800, 0x10_0000 + b, vector as int + 0x100 * t);
+        lemma_fundamental_div_mod_converse(0x10_0000 + b, 2, 0x8_0000, b);
+        assert(m.interruption_info / 1 == m.interruption_info) by (nonlinear_arith);
+        assert(m.qualification / 1 == m.qualification) by (nonlinear_arith);
+        assert(m.interruption_error_code / 1 == m.interruption_error_code) by (nonlinear_arith);
+        lemma_small_mod(payload as nat, pow2(64));
+        if let Some(code) = error_code {
+            lemma_small_mod(code as nat, 0x1_0000_0000);
+        }
+        assert(payload & !0x1_e80fu64 == 0 ==> payload & 0x1_e80fu64 == payload) by (bit_vector);
+    }
 }
 
 } // verus!

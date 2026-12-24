@@ -296,6 +296,10 @@ pub trait Processor {
             // `info` does (`exit::ExitInfo::reports`): VMX decodes the IDT-vectoring information
             // so (`exits::event`), and SVM EXITINTINFO (`block::events::interrupted`).
             info.reports(final(block).exit_report()),
+            // The report gives the exit's own fields as hv-spec's effect of an exit that hv
+            // handles itself reads them, in VMX's form (`Exit::described`, #2232): VMX's decoder
+            // reads the exit from them (`exits::decode`), and SVM writes them (`Exit::encoded`).
+            info.exit.described(final(block).exit_report()),
             old(block).guest().allows_exit(info.exit),
             final(block).guest().cr_exit_ok(info.exit),
     ;
