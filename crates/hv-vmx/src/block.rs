@@ -107,6 +107,7 @@ impl Block {
             b.guest().timer is None,
             b.guest().tsc_offset == 0,
             b.guest().nested_root == 0 && b.guest().vp_tag == 0,
+            b.nothing_set(),
             b.is_canonical(),
             forall|c: virt::Caps| #[trigger]
                 b.filter_ok(c) == spec::filter_frames_ok(
