@@ -564,7 +564,8 @@ impl Block {
             r matches Route::Report(info) ==> final(self).exit_report() == info.exit.encoded(
                 spec::report(v, info.insn_len),
             ),
-            r matches Route::Report(info) ==> info.exit == e && info.reason == code as u32,
+            r matches Route::Report(info) ==> info.exit == e && info.insn_len == len && info.reason
+                == code as u32,
     {
         proof {
             proofs::lemma_ran_allows(b0.guest(), self.guest());
