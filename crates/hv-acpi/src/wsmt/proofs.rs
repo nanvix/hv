@@ -2,9 +2,12 @@
 // Licensed under the MIT License.
 
 //! Lemmas for what the firmware's WSMTs promise together.
-use super::Wsmt;
 use super::spec::*;
+use super::{NEEDED, Wsmt};
 use crate::root_view::AcpiMemory;
+use crate::root_view::spec::{listed, primary, root_table};
+use crate::rsdp::Rsdp;
+use crate::sdt::HEADER_LEN;
 use vstd::prelude::*;
 
 verus! {
@@ -20,43 +23,72 @@ pub(super) proof fn lemma_both(a: Option<Wsmt>, b: Option<Wsmt>, c: Option<Wsmt>
     }
 }
 
-/// Where the WSMTs among the tables at `addresses` promise `flags` together, each of them does.
-pub proof fn lemma_each<M: AcpiMemory>(mem: &M, addresses: Seq<u64>, flags: u32, i: int)
-    requires
-        together(mem, addresses) matches Some(all) && all.flags & flags == flags,
-        0 <= i < addresses.len(),
+/// Where the WSMTs among the tables at `addresses` promise something together, one of the tables is
+/// a WSMT, and each one that is has every flag that they promise. Otherwise, none is.
+proof fn lemma_together<M: AcpiMemory>(mem: &M, addresses: Seq<u64>)
     ensures
-        promise(mem, addresses[i]) matches Some(one) ==> one.flags & flags == flags,
+        match together(mem, addresses) {
+            Some(all) => {
+                &&& exists|i: int|
+                    0 <= i < addresses.len() && #[trigger] promise(mem, addresses[i]) is Some
+                &&& forall|i: int|
+                    0 <= i < addresses.len() ==> (#[trigger] promise(
+                        mem,
+                        addresses[i],
+                    ) matches Some(one) ==> one.flags & all.flags == all.flags)
+            },
+            None => forall|i: int|
+                0 <= i < addresses.len() ==> #[trigger] promise(mem, addresses[i]) is None,
+        },
     decreases addresses.len(),
 {
-    let rest = addresses.drop_first();
-    if let (Some(first), Some(others)) = (promise(mem, addresses[0]), together(mem, rest)) {
-        let (a, b) = (first.flags, others.flags);
-        assert((a & b) & flags == flags ==> a & flags == flags && b & flags == flags)
-            by (bit_vector);
-    }
-    if i > 0 {
-        assert(rest[i - 1] == addresses[i]);
+    if addresses.len() > 0 {
+        let rest = addresses.drop_first();
+        lemma_together(mem, rest);
+        assert(forall|i: int| 0 < i < addresses.len() ==> #[trigger] addresses[i] == rest[i - 1]);
+        if let Some(all) = together(mem, addresses) {
+            assert forall|i: int|
+                0 <= i < addresses.len() && #[trigger] promise(
+                    mem,
+                    addresses[i],
+                ) is Some implies promise(mem, addresses[i]).unwrap().flags & all.flags
+                == all.flags by {
+                let c = promise(mem, addresses[i]).unwrap().flags;
+                assert(c & c == c) by (bit_vector);
+                if let (Some(first), Some(others)) = (
+                    promise(mem, addresses[0]),
+                    together(mem, rest),
+                ) {
+                    let (a, b) = (first.flags, others.flags);
+                    assert(c == a || c & b == b ==> c & (a & b) == a & b) by (bit_vector);
+                }
+            }
+        }
         if together(mem, rest) is Some {
-            lemma_each(mem, rest, flags, i - 1);
-        } else {
-            lemma_none(mem, rest, i - 1);
+            let i = choose|i: int| 0 <= i < rest.len() && #[trigger] promise(mem, rest[i]) is Some;
+            assert(promise(mem, addresses[i + 1]) is Some);
         }
     }
 }
 
-/// Where no table at `addresses` promises anything, none of them is a WSMT.
-proof fn lemma_none<M: AcpiMemory>(mem: &M, addresses: Seq<u64>, i: int)
+/// Where the WSMTs that the firmware lists promise every flag that hv needs together, as `check`
+/// asks, the firmware vouches for its SMI handlers.
+pub proof fn lemma_vouched<M: AcpiMemory>(mem: &M, rsdp: Rsdp)
     requires
-        together(mem, addresses) is None,
-        0 <= i < addresses.len(),
+        promises(mem, rsdp) matches Some(all) && all.flags & NEEDED == NEEDED,
     ensures
-        promise(mem, addresses[i]) is None,
-    decreases addresses.len(),
+        vouched(mem, rsdp),
 {
-    if i > 0 {
-        assert(addresses.drop_first()[i - 1] == addresses[i]);
-        lemma_none(mem, addresses.drop_first(), i - 1);
+    if let Some((root, wide)) = primary(rsdp) {
+        if let Some(t) = root_table(mem, root, wide) {
+            lemma_together(mem, listed(t, HEADER_LEN as int, wide));
+            let all = promises(mem, rsdp).unwrap().flags;
+            assert forall|one: u32| #[trigger] (one & all) == all implies one & NEEDED
+                == NEEDED by {
+                assert(one & all == all && all & NEEDED == NEEDED ==> one & NEEDED == NEEDED)
+                    by (bit_vector);
+            }
+        }
     }
 }
 

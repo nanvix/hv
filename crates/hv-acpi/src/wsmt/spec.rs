@@ -3,7 +3,7 @@
 
 //! The WSMT's layout (Microsoft's specification of the WSMT, version 1.0, Table 1), and what the
 //! firmware promises with every one that it lists.
-use super::{SIGNATURE, Wsmt};
+use super::{NEEDED, SIGNATURE, Wsmt};
 use crate::bytes::spec::*;
 use crate::root_view::AcpiMemory;
 use crate::root_view::spec::{listed, primary, root_table, table};
@@ -53,6 +53,18 @@ pub open spec fn promises<M: AcpiMemory>(mem: &M, rsdp: Rsdp) -> Option<Wsmt> {
             None => None,
         },
         None => None,
+    }
+}
+
+/// The firmware vouches for its SMI handlers: the RSDP's primary root table lists a WSMT, and each
+/// one that it lists has every flag that hv needs.
+pub open spec fn vouched<M: AcpiMemory>(mem: &M, rsdp: Rsdp) -> bool {
+    primary(rsdp) matches Some((root, wide)) && root_table(mem, root, wide) matches Some(t) && {
+        let addresses = listed(t, HEADER_LEN as int, wide);
+        &&& exists|i: int| 0 <= i < addresses.len() && #[trigger] promise(mem, addresses[i]) is Some
+        &&& forall|i: int|
+            0 <= i < addresses.len() ==> (#[trigger] promise(mem, addresses[i]) matches Some(one)
+                ==> one.flags & NEEDED == NEEDED)
     }
 }
 

@@ -147,7 +147,7 @@ otherwise remap memory or move the IOMMU's registers underneath the models. It c
 that its table of host bridges lists: MSR_BIOS_DONE's IA_UNTRUSTED, which keeps every host-bridge register
 read-only outside SMM, SMRR over TSEG on every CPU, and the lock bits that those lines still have. It refuses every
 other host bridge. The models leave SMM out, so hv also refuses to start unless the firmware promises, in its ACPI
-table WSMT, that its SMI handlers reach nothing of hv's for the root (#3121). And it refuses to start unless VT-d
+table WSMT, that its SMI handlers reach no memory of hv's for the root (#3121). And it refuses to start unless VT-d
 supports draining and needs no write-buffer flushing (RWBF = 0), as the VT-d models assume, and refuses units in
 caching mode (CM = 1), which may cache non-present entries ([boot](boot.md#vt-d-first)). QEMU's q35 machine has no such
 locks, and its firmware makes no such promise, so an explicit, documented dev-only override lets hv start there,
