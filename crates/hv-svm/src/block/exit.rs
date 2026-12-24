@@ -89,8 +89,9 @@ pub enum Route {
 /// the VMCB's EXITCODE, EXITINFO1, and EXITINFO2, the guest's DR6 as the exit left it, and whether
 /// the entry kicked its own CPU for an NMI window; and, from the guest and the bytes at its RIP,
 /// what the backend makes of an intercepted instruction (`exits::insn::spec::step`), what hv does
-/// with an access to a control register (`exits::cr::spec::access`), and ECX, which names an MSR.
-/// `route` alone writes it.
+/// with an access to a control register (`exits::cr::spec::access`), ECX, which names an MSR, and
+/// whether the MSR's hook raises #GP(0) for the access (`exits::msr::spec::raises`). `route` alone
+/// writes it.
 pub ghost struct Routed {
     pub code: u64,
     pub info1: u64,
@@ -100,6 +101,7 @@ pub ghost struct Routed {
     pub step: Step,
     pub access: Access,
     pub ecx: u32,
+    pub raised: bool,
     pub route: Route,
 }
 
@@ -152,7 +154,9 @@ impl Block {
     /// as a run of the guest could (hv-virt's `ran`), but for what the plan injects next, and an
     /// exit that it reports is well formed, one that the block allows, and leaves no injection
     /// planned. The block keeps what it read of the exit, and the route (`spec_routed`), from which
-    /// the exit that it reports comes (`spec::source`).
+    /// the exit that it reports comes (`spec::source`). It read the registers that the exit left,
+    /// but for RIP, where the exit cut a delivery short, and the TF and DR6.BS that the entry's step
+    /// takes back (`spec::left`).
     pub fn route(&mut self, caps: &SvmCaps, armed: Option<Armed>, bytes: &[u8]) -> (r: Route)
         requires
             save_defined(old(self).page().control.exit_code),
@@ -171,19 +175,27 @@ impl Block {
                     info.insn_len,
                 ),
             ),
-            r is Report ==> exists|g: Guest| #[trigger]
-                ran(old(self).guest(), g) && final(self).spec_routed() == spec::read(
-                    g,
-                    (
-                        old(self).page().control.exit_code,
-                        old(self).page().control.exit_info1,
-                        old(self).page().control.exit_info2,
-                    ),
-                    bytes@,
-                    *caps,
-                    old(self).spec_kicked(),
-                    r,
-                ),
+            r is Report ==> exists|b: Block|
+                #![trigger ran(old(self).guest(), b.guest())]
+                {
+                    &&& ran(old(self).guest(), b.guest())
+                    &&& spec::left(old(self).guest(), b.guest())
+                    &&& final(self).spec_routed() == spec::read(
+                        b,
+                        (
+                            old(self).page().control.exit_code,
+                            old(self).page().control.exit_info1,
+                            old(self).page().control.exit_info2,
+                        ),
+                        bytes@,
+                        *caps,
+                        old(self).spec_kicked(),
+                        r,
+                    )
+                },
+            r is Report ==> final(self).spec_routed().ecx == old(self).guest().reg(
+                Reg::Gpr(1),
+            ) as u32,
             final(self).spec_routed().route == r,
             r matches Route::Report(info) ==> spec::source(final(self).spec_routed(), info),
     {
@@ -191,7 +203,7 @@ impl Block {
         let (r, Ghost(b1)) = self.follow(caps, armed, bytes);
         let ghost c = b0.page().control;
         let ghost t = spec::read(
-            b1.guest(),
+            b1,
             (c.exit_code, c.exit_info1, c.exit_info2),
             bytes@,
             *caps,
@@ -202,6 +214,7 @@ impl Block {
         proof {
             if r is Report {
                 assert(ran(b0.guest(), b1.guest()));
+                assert(b1.guest().reg(Reg::Gpr(1)) == b0.guest().reg(Reg::Gpr(1)));
             }
         }
         r
@@ -232,9 +245,10 @@ impl Block {
                 ),
             ),
             r.0 is Report ==> ran(old(self).guest(), r.1@.guest()),
+            r.0 is Report ==> spec::left(old(self).guest(), r.1@.guest()),
             r.0 matches Route::Report(info) ==> spec::source(
                 spec::read(
-                    r.1@.guest(),
+                    r.1@,
                     (
                         old(self).page().control.exit_code,
                         old(self).page().control.exit_info1,
@@ -273,6 +287,10 @@ impl Block {
             let f = step::finish(self, a, code, info1, info2);
             proof {
                 proofs::lemma_ran_trans(b0.guest(), g1, self.guest());
+                if f is Exit {
+                    proofs::lemma_finished_left(g1, a, code, info1, info2);
+                    proofs::lemma_left_trans(b0.guest(), g1, self.guest());
+                }
             }
             match f {
                 Finished::Again => return (self.again(Ghost(b0), i, true), Ghost(b0)),
@@ -304,6 +322,7 @@ impl Block {
         ensures
             spec::kept(*old(self), *final(self)),
             i is Some ==> ran(old(self).guest(), final(self).guest()),
+            i is Some ==> spec::left(old(self).guest(), final(self).guest()),
             i matches Some(x) ==> spec::vectors(
                 exit_vectoring(
                     old(self).guest(),
@@ -422,7 +441,7 @@ impl Block {
                 spec::report(v, info.insn_len),
             ),
             r matches Route::Report(info) ==> spec::found(
-                spec::read(old(self).guest(), exit, bytes@, *caps, false, r),
+                spec::read(*old(self), exit, bytes@, *caps, false, r),
                 info,
             ),
     {

@@ -25,6 +25,8 @@ use crate::exits::decode::Decoded;
 use crate::exits::decode::spec::decode;
 use crate::exits::insn::Step;
 use crate::exits::insn::spec::step;
+use crate::exits::msr::spec::raises;
+use crate::step::{BS, TF};
 
 verus! {
 
@@ -86,14 +88,25 @@ pub open spec fn routed(g: Guest, new: Block, r: Route) -> bool {
     &&& r is Step ==> new.guest().injection is None
 }
 
+/// Guest `g` holds what the exit left in guest `g0` (`Block::note_exit` and `step::finish`, for an
+/// exit that the step doesn't catch): every register but RIP, which goes back where the exit cut a
+/// delivery short, RFLAGS.TF and DR6.BS, which the entry's step takes back.
+pub open spec fn left(g0: Guest, g: Guest) -> bool {
+    &&& forall|r: Reg|
+        r != Reg::Rip && r != Reg::Rflags && r != Reg::Dr6 ==> #[trigger] g.reg(r) == g0.reg(r)
+    &&& g.reg(Reg::Rflags) & !TF == g0.reg(Reg::Rflags) & !TF
+    &&& g.reg(Reg::Dr6) & !BS == g0.reg(Reg::Dr6) & !BS
+}
+
 /// What `Block::route` reads of the exit with code, EXITINFO1, and EXITINFO2 `exit` that left
-/// guest `g`, with the bytes `bytes` at RIP, on a processor with capabilities `caps`, after an
+/// block `b`, with the bytes `bytes` at RIP, on a processor with capabilities `caps`, after an
 /// entry that kicked its own CPU if `kicked`, which it routes `r` (`Routed`): the guest's DR6, which
 /// `exits::decode` reads, where `exits::insn` takes an intercepted instruction, what hv makes of
 /// the access to a control register that it takes to `exits::cr` (`cr::spec::cr_handled`'s), and
-/// ECX, which `exits::msr` reads.
+/// ECX, which names the MSR that `exits::msr` takes, and whether its hook raises #GP(0) for it
+/// (`msr::spec::raises`).
 pub open spec fn read(
-    g: Guest,
+    b: Block,
     exit: (u64, u64, u64),
     bytes: Seq<u8>,
     caps: SvmCaps,
@@ -101,6 +114,7 @@ pub open spec fn read(
     r: Route,
 ) -> Routed {
     let (code, info1, info2) = exit;
+    let g = b.guest();
     let s = step(g, code, info1, info2, bytes);
     Routed {
         code,
@@ -122,6 +136,10 @@ pub open spec fn read(
             _ => Access::Refused,
         },
         ecx: g.reg(Reg::Gpr(1)) as u32,
+        raised: match s {
+            Step::Msr { write, .. } => raises(b, g.reg(Reg::Gpr(1)) as u32, write),
+            _ => false,
+        },
         route: r,
     }
 }
@@ -144,7 +162,7 @@ pub open spec fn gave(h: Handled, code: u64, info: ExitInfo) -> bool {
 /// (`Routed`), which `exits::decode` decodes, or which completing its instruction gives
 /// (`exits::insn`): by the instruction's step (`exits::insn::spec::step`), the backend's own
 /// result, the access to a control register that exits (`cr::spec::access`), the MSR exit for the
-/// MSR that ECX names, or #GP(0), which its hook raises, or VMMCALL's hypercall.
+/// MSR that ECX names, or #GP(0) where its hook raises that, or VMMCALL's hypercall.
 pub open spec fn found(t: Routed, info: ExitInfo) -> bool {
     match decode(t.code, t.info1, t.info2, t.dr6) {
         Decoded::Exit(e) => info.exit == e && info.reason == t.code as u32,
@@ -155,9 +173,10 @@ pub open spec fn found(t: Routed, info: ExitInfo) -> bool {
                 t.code,
                 info,
             ),
-            Step::Msr { write, .. } => {
-                ||| gave(Handled::Exit(Exit::Msr { msr: t.ecx, write }), t.code, info)
-                ||| gave(Handled::Raise { vector: 13, error_code: Some(0) }, t.code, info)
+            Step::Msr { write, .. } => if t.raised {
+                gave(Handled::Raise { vector: 13, error_code: Some(0) }, t.code, info)
+            } else {
+                gave(Handled::Exit(Exit::Msr { msr: t.ecx, write }), t.code, info)
             },
             Step::Vmmcall { .. } => gave(Handled::Exit(Exit::Hypercall), t.code, info),
         },
