@@ -202,7 +202,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 | The intercepts that the policies describe confine the root, on each backend, given that they name each of the platform's sleep registers and IOMMUs (#3023) | hv-partition `root::proofs::lemma_confines`, `lemma_policed`, `lemma_answers`, `lemma_config_hidden`; hv-spec `intercepts::spec::confines` |
 | hv answers each MSR access of the root's that exits as that description says, given that the IA32_XSS states which hv's glue passes in are ones that the root's CPUID shows | hv-partition `root::proofs::lemma_handled` |
 | A run keeps the intercepts, the filters, and the bits of CR0 and CR4 that hv owns, in hv's block | hv-virt `Processor::enter` (`guest::spec::ran`) |
-| A VMCB's intercept vectors are the ones that hv-virt's intercepts ask for, NMIs by their own bit alone, with those that every VMCB sets, by hv-svm's own list of their bits (#3024) | hv-svm `intercepts::Vectors::of` |
+| Under SVM, by hv-hwspec's model of what a VMCB's intercepts catch, the VMCB that an entry of a block has to have (`block::entry::spec::at_vmrun`; that VMRUN gets it is #3021's) makes the guest exit by the block's intercepts and no other of hv-virt's, by those that every VMCB sets, at IRET where hv waits for the end of NMI blocking, and at each access to CR0 and CR4 that hv's ownership of their bits needs, so that no write of the guest's changes a bit that hv owns; during a step, by physical interrupts and every exception too | hv-svm `intercepts::proofs::exits::lemma_vmrun`, `lemma_owned_kept` |
 | hv-svm's decoder finds an instruction exactly where the bytes start with one that hv-hwspec's model covers | hv-svm `decode::decode` |
 | Under SVM, each VMRUN of a block, the root's or a child's, finds the VMCB that hv composed from that block, which passed the entry checks: the block's intercepts and nested root, hv's intercepts for its own bits of CR0 and CR4, and INVLPGB's where the CPU has it. Where the block is in canonical form, it also names the maps of the block's own filter | hv-svm `Block::run_raw`'s precondition (`block::run::spec::Prepared::of`, `block::entry::spec::at_vmrun`), `Block::is_canonical` |
 | Each exit leaves the root's VP as `root::spec::step` says | hv-vp `root::handle` |
@@ -2188,12 +2188,11 @@ What M8 proves of SVM and AMD-Vi is in the theorems' own tables.
     undefined, stays outside the model, an assumption of AMD-Vi's DMA isolation, hwspec.
   - T3: the root's intercept filter on SVM, as permission maps that verified code fills from a filter policy: the I/O
     map (#1346), the MSR map, which intercepts the range of SVM's and AMD's system MSRs, and EFER, whatever the policy
-    says (#1347), and the filter that control blocks point at, proved to be the one that hv-virt asks for, by hv-svm's
-    own reading of the maps' layout (#1348; #3024), all on main. So are a VMCB's intercept vectors, built from hv-virt's
-    intercepts, with the intercepts that every VMCB sets (SMIs, INIT, CPUID, the SVM instructions, RDPRU, and others),
-    verified to intercept exactly what hv-virt's intercepts say, by hv-svm's list of the vectors' bits (#1372), with
-    INVLPGB's on the CPUs that have it (#1407); hv-hwspec's model of what a VMCB's intercepts catch, the permission
-    maps' lookups included, is on main (#1406, #1469, hwspec), and no proof of hv's uses it yet (#3024). The root's
+    says (#1347), and the filter that control blocks point at, proved to be the one that hv-virt asks for (#1348), all
+    on main. So are a VMCB's intercept vectors, built from hv-virt's intercepts, with the intercepts that every VMCB
+    sets (SMIs, INIT, CPUID, the SVM instructions, RDPRU, and others), verified to intercept exactly what hv-virt's
+    intercepts say (#1372), with INVLPGB's on the CPUs that have it (#1407). Both are proved against hv-hwspec's model
+    of what a VMCB's intercepts catch, the permission maps' lookups included (#1406, #1469, hwspec; #3058). The root's
     CPUID view hides SVM and SKINIT, the instructions that no control block lets a guest run (MONITORX, INVLPGB,
     TLBSYNC, and RDPRU), memory encryption, AMD's features that work only through MSRs that the root's policy denies,
     and CET where the backend doesn't switch it (#1459, root-vmx), and counts only the root's processors in AMD's
