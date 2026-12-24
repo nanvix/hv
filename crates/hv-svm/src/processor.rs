@@ -447,6 +447,7 @@ impl<H> Runner<H> {
         requires
             old(self).spec_valid(old(block)),
             check.root() == old(block).guest().nested_root,
+            old(block).canonical(),
             check.cpu() == old(self).id(),
         ensures
             final(self).id() == old(self).id(),
@@ -542,6 +543,7 @@ impl<H> Runner<H> {
             old(self).spec_valid(old(block)),
             old(block).guest().intercepts.nmi,
             check.root() == old(block).guest().nested_root,
+            old(block).canonical(),
             check.cpu() == old(self).id(),
         ensures
             final(self).id() == old(self).id(),

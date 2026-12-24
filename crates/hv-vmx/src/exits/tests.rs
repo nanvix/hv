@@ -77,6 +77,20 @@ fn exits_that_the_controls_dont_enable_are_unsupported() {
     );
     block.vmcs.checked.controls.proc2 |= 0x8000;
     assert_eq!(decode(&raw(60, 0), &block).exit, Exit::VirtInstruction);
+    // The VMX-preemption timer expires only once its control (pin-based bit 6) is on, and only for
+    // a guest that asked for a timer.
+    block.timer = Some(1);
+    assert_eq!(
+        decode(&raw(52, 0), &block).exit,
+        Exit::Unsupported { reason: 52 }
+    );
+    block.vmcs.checked.controls.pin |= 0x40;
+    assert_eq!(decode(&raw(52, 0), &block).exit, Exit::TimerExpired);
+    block.timer = None;
+    assert_eq!(
+        decode(&raw(52, 0), &block).exit,
+        Exit::Unsupported { reason: 52 }
+    );
     // A failed entry is never an exit of the guest's.
     let failed = Exit::Unsupported {
         reason: 0x8000_0021,

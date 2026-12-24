@@ -28,17 +28,18 @@ use hv_spec::abi::reg_value;
 use hv_spec::prim::Regs;
 use hv_spec::state::Event;
 use hv_virt::block::ControlBlock;
+use hv_virt::caps::Caps;
 use hv_virt::event::spec::{debug_pending, len_fits};
 use hv_virt::event::{Injection, Interruptibility};
-use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Fixed, Reg};
 
 use super::spec::reachable;
 use super::view::{
-    cr0_run, cr4_run, hv_owned, lemma_held, lemma_loaded, loaded, modeled, segment_name,
+    cr0_run, cr4_run, lemma_held, lemma_hv_owned, lemma_loaded, loaded, modeled, segment_name,
 };
 use crate::exits::OWNED_CR4;
 use crate::record::Record;
+use crate::record::spec::settled;
 use crate::vps::regs::Loc;
 use crate::vps::regs::spec::{
     delivery, event_bits, interrupt_bits, interruption, loc, name_of, pending_bits, plain,
@@ -56,19 +57,20 @@ pub proof fn lemma_same_view<B: ControlBlock>(
     events1: Set<Event>,
     rec2: Record<B>,
     events2: Set<Event>,
+    caps: Caps,
     r: HwReg,
 )
     requires
-        hv_owned(rec1),
-        hv_owned(rec2),
+        rec1.wf() && settled(rec1.block, caps),
+        rec2.wf() && settled(rec2.block, caps),
         rec1.view(events1).regs == rec2.view(events2).regs,
         reachable(r, true),
         modeled(r),
     ensures
         loaded(rec1, r) == loaded(rec2, r),
 {
-    lemma_loaded(rec1, events1, r);
-    lemma_loaded(rec2, events2, r);
+    lemma_loaded(rec1, caps, events1, r);
+    lemma_loaded(rec2, caps, events2, r);
 }
 
 /// Delivery `redo` reads back from its TLFS pending interruption: a software event's instruction
@@ -262,12 +264,6 @@ pub proof fn lemma_same_plan<B: ControlBlock>(
     lemma_plan_inputs(rec2, events2);
 }
 
-/// Every register of guest state `g` fits its width (`Reg::fits`), as `ControlBlock::set_reg`
-/// requires of what it writes.
-pub open spec fn fits_all(g: Guest) -> bool {
-    forall|q: Reg| q.wf() ==> #[trigger] q.fits(g.reg(q))
-}
-
 /// The value of register `r` in the control block of a child's VP whose model registers are
 /// `regs`, on a backend that keeps the bits `fixed` set, where hv keeps the block as `hv_owned`
 /// says and IA32_DEBUGCTL at 0, as the backend's entry checks read it: CR0 and CR4 as the child
@@ -333,18 +329,23 @@ proof fn lemma_table_fields(base: u64, limit: u64)
     ;
 }
 
-/// The control block of a child's VP holds the registers that its view gives it (`block_reg`),
-/// where hv keeps the block as `hv_owned` says, with IA32_DEBUGCTL at 0, and every register fits:
-/// so the backend's entry checks read a function of the view (T7, T8).
-pub proof fn lemma_block_regs<B: ControlBlock>(rec: Record<B>, events: Set<Event>, r: Reg)
+/// The control block of a child's VP holds the registers that its view gives it (`block_reg`): so
+/// the backend's entry checks read a function of the view (T7, T8).
+pub proof fn lemma_block_regs<B: ControlBlock>(
+    rec: Record<B>,
+    caps: Caps,
+    events: Set<Event>,
+    r: Reg,
+)
     requires
-        hv_owned(rec),
-        rec.block.guest().reg(Reg::DebugCtl) == 0,
-        fits_all(rec.block.guest()),
+        rec.wf(),
+        settled(rec.block, caps),
         r.wf(),
     ensures
         rec.block.guest().reg(r) == block_reg(rec.view(events).regs, r, B::spec_fixed()),
 {
+    lemma_hv_owned(rec, caps);
+    rec.block.lemma_regs_fit();
     let g = rec.block.guest();
     let regs = rec.view(events).regs;
     match r {
