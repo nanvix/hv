@@ -4766,6 +4766,7 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
 ) -> (r: Option<ExitInfo>)
     requires
         check.root() == root,
+        ok,
         check.cpu() == old(cpu).cpu(),
         old(block).placement().child,
         old(block).guest().intercepts.child_safe(),
@@ -4887,6 +4888,7 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
 ) -> (r: Result<ExitInfo, Stop>)
     requires
         check.root() == root,
+        ok,
         check.cpu() == old(cpu).cpu(),
         old(rec).wf(),
         old(cpu).current() == Some(old(rec).block.placement().id),
