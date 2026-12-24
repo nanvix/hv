@@ -41,7 +41,7 @@ use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Activity, Reg};
 use hv_virt::processor::Processor;
 
-use crate::apic::history::LocalHistory;
+use crate::apic::history::{LocalHistory, LocalView};
 use crate::apic::timer::deadline;
 #[cfg(verus_keep_ghost)]
 use crate::child::proofs::{lemma_same_guest, lemma_shut};
@@ -51,17 +51,19 @@ use crate::child::{
 #[cfg(verus_keep_ghost)]
 use crate::child::{LatchRefused, Refused, Shown, Unhalted};
 use crate::directory::Records;
-use crate::directory::slot::{Claim, Observed};
+use crate::directory::slot::{Claim, Observed, Slot};
 use crate::exits::{MsrRules, msrs_loadable};
 use crate::inputs::{Inputs, event_ok, restore, take};
 #[cfg(verus_only)]
-use crate::inputs::{lemma_kept_idle, lemma_kept_trans, lemma_undoes_same};
+use crate::inputs::{lemma_kept_idle, lemma_kept_same, lemma_kept_trans, lemma_undoes_same, took};
 #[cfg(verus_only)]
 use crate::record::spec::{checkable, lemma_derived_cr8, ready};
 use crate::record::{Record, XsaveArea};
 use crate::switch::area_header_ok;
 #[cfg(verus_only)]
-use crate::vps::regs::spec::area as area_of;
+use crate::vps::policy::spec::limits_ok;
+#[cfg(verus_only)]
+use crate::vps::regs::spec::{area as area_of, at, kept};
 use crate::vps::xsave::reset_keeping_xmms;
 #[cfg(verus_only)]
 use crate::vps::xsave::spec::{features_hosted, xcr0_ok, xstate_ok};
@@ -80,7 +82,7 @@ pub mod model;
 pub mod spec;
 
 #[cfg(verus_keep_ghost)]
-use spec::checks_fail;
+use spec::{checks_fail, msrs_take};
 
 verus! {
 
@@ -208,8 +210,9 @@ pub type Dispatched<B, M> = (
 /// What a dispatch that held the VP saw of it, for the proofs: the VP's record as the dispatch
 /// found it (`found`), the VMM's inputs if it read them (`inputs`, `Host::inputs`), the record
 /// with them taken (`taken`, `inputs::take`), a stage B VP's record with its latches applied
-/// (`latched`, `latch::latch_hold`), whether hv then decided that the VP sleeps (`sleeps`), and
-/// the record that the run starts from (`start`). `spec::refusal` says why the dispatch refuses
+/// (`latched`, `latch::latch_hold`), the view of its APIC side that the latches applied to, if
+/// they did (`side`), whether hv then decided that the VP sleeps (`sleeps`), and the record that
+/// the run starts from (`start`). `spec::refusal` says why the dispatch refuses
 /// the VP, and `spec::made` what it made of the record. That these are the VP's own records, and
 /// the host's answer, rests on the code that threads them, as `dispatch`'s ghost code takes them:
 /// `found` right after `Slot::hold`, `inputs` from `Host::inputs`' answer, and `start` right
@@ -220,6 +223,7 @@ pub struct Seen<B> {
     pub inputs: Option<Inputs>,
     pub taken: Record<B>,
     pub latched: Record<B>,
+    pub side: Option<LocalView>,
     pub sleeps: bool,
     pub start: Record<B>,
 }
@@ -242,6 +246,7 @@ fn take_injection<B: ControlBlock, H: Host<B>>(
     ensures
         pic matches Some(v) ==> 16 <= v,
         !apic ==> pic is None,
+        apic ==> pic == spec::pic_of(event),
 {
     match event {
         Some(e) if !apic => {
@@ -440,6 +445,7 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         old(rec).limits == pre.limits,
         xcr0_ok(old(rec).xcr0, old(rec).limits.features),
         features_hosted(*old(rec)),
+        limits_ok(old(rec).table(), old(rec).limits),
         bus.of_side(last),
     ensures
         final(cpu).cpu() == old(cpu).cpu(),
@@ -527,6 +533,103 @@ fn flush_stale<P: Processor>(
     stale
 }
 
+/// Runs the VP of record `rec`, which the dispatch holds as running on `cpu`, the CPU that `binding`
+/// describes, in slot `slot` of key `key`, and which it found fit to run: it makes the VP's control
+/// block current, drops the VP's guest-linear translations where the CPU's may not be its own
+/// (`flush_stale`), switches the state that hv switches in software to the VP's (`Host::enter`),
+/// runs it until hv returns the CPU to the root (`child::run`), and ends the run (`finish_run`),
+/// after which the record parks again (`Record::parkable`). A stage B VP that sleeps, which
+/// `asleep` ends, never enters. `pic` is the PIC's vector in the run page of a stage B VP, `last`
+/// the last entry of its APIC history that the dispatch's holds of its side found or wrote, and
+/// `inited` whether a latched INIT of its applied. Returns the stop that the dispatch reports, the
+/// PIC's vector that's left, the deadline for the run page (`run_page_deadline`), and the wake set
+/// of a run that hv ended for its receivers, and counts a run that entered the VP. Its own function,
+/// so that `dispatch`'s proof doesn't carry these steps.
+// Only ghost code reads the flush's `stale`, and plain builds erase ghost code.
+#[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+#[allow(clippy::too_many_arguments, reason = "what the dispatch found of the VP before its run")]
+fn run_held<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Block>>>(
+    cpu: &mut P,
+    binding: &Binding,
+    slot: &Slot<Record<P::Block>, M>,
+    key: u64,
+    rec: &mut Record<P::Block>,
+    host: &mut H,
+    bus: &HeldBus<'_, '_, Record<P::Block>, M, H::Kicks>,
+    rules: MsrRules,
+    asleep: Option<Stop>,
+    pic: Option<u8>,
+    last: Tracked<Option<LocalHistory::history>>,
+    Ghost(inited): Ghost<bool>,
+) -> (r: (Stop, Option<u8>, u64, Option<WakeSet>))
+    requires
+        binding.cpu as nat == old(cpu).cpu(),
+        old(rec).parkable::<M>(old(cpu).caps()),
+        asleep is None ==> msrs_take(*old(rec), rules),
+        inited ==> old(rec).last_cpu is None,
+        pic matches Some(v) ==> 16 <= v,
+        bus.of_side(last@),
+    ensures
+        final(cpu).cpu() == old(cpu).cpu(),
+        final(cpu).caps() == old(cpu).caps(),
+        final(cpu).current() is None,
+        final(rec).parkable::<M>(old(cpu).caps()),
+        final(rec).block.guest().vp_tag == old(rec).block.guest().vp_tag,
+        r.3 is Some ==> r.0 is Interrupted || r.0 is Shutdown,
+{
+    let mut last = last;
+    let ghost caps = cpu.caps();
+    // A checkable record stays checkable through the run: loading and clearing the block keep
+    // its guest state, canonical form, and filter, the host's switch keeps the block, and the
+    // run keeps it checkable (`child::run`).
+    let ghost parked = rec.block;
+    cpu.load(&mut rec.block);
+    proof {
+        lemma_same_guest(parked, rec.block, caps);
+    }
+    // The run is published (`Slot::run`) before the dispatch takes the VP's stale mark, so a
+    // remote TLB flush that marks the VP later sees the run. A stage B VP that sleeps keeps
+    // its mark, as hv-spec's `vp::halt_now` keeps it stale.
+    let marked = asleep.is_none() && bus.take_stale();
+    let ghost tag = rec.block.guest().vp_tag;
+    let stale = flush_stale(cpu, binding, key, rec, marked);
+    proof {
+        // An INIT that applied dropped the VP's translations, as a processor's INIT flushes
+        // its TLBs (`latch::latch_hold`), so the flush comes whatever CPU the VP ran on last.
+        assert(inited ==> stale);
+        // hv-spec's `fresh`: a VP that a remote TLB flush marked enters only after the flush.
+        assert(marked ==> stale);
+    }
+    let ghost pre = *rec;
+    // The record's XSAVE state is one that the CPUs load: every parked record's is, and the
+    // VMM's fields keep it so (`inputs::take`). So the host's switch loads it unchecked. Its
+    // switched MSRs passed the checks (`invalid`), as a stage B VP's latched record's did
+    // (`latch::latch_hold`), and taking the event keeps them, so WRMSR takes them. It
+    // keeps the record but for what the block holds beyond its view, so a checkable record
+    // stays checkable. A stage B VP that sleeps never enters, so hv switches none of its
+    // state, which saves a spurious wake the XSAVE switch and the mitigations' IBPB.
+    let switched = asleep.is_none();
+    if switched {
+        host.enter(rec, Ghost(rules));
+    }
+    proof {
+        lemma_same_guest(pre.block, rec.block, caps);
+        // So the VP enters with no guest-linear translation under its tag on the CPU
+        // (`Processor::linear`) unless the CPU ran it last and they're still current.
+        assert(stale ==> !cpu.linear().contains(tag));
+    }
+    let (stop, handled, entered, untaken, wake) = match asleep {
+        Some(stop) => (stop, 0, false, pic, None),
+        None => run(cpu, rec, host, bus, pic, &mut last),
+    };
+    let stop = finish_run::<P, H, M>(cpu, rec, host, bus, stop, switched, Ghost(pre), last);
+    rec.last_cpu = Some(binding.cpu);
+    if entered {
+        slot.count(matches!(stop, Stop::Interrupted), handled);
+    }
+    (stop, untaken, run_page_deadline::<P::Block, H>(host, bus, rec.apic), wake)
+}
+
 /// Dispatches the VP that APIC bus `bus` names, in the slot of its directory that the bus selects
 /// (`ApicBus::slot`), on `cpu`, the CPU that `binding` describes and that the bus names too, and
 /// runs it until hv returns the CPU to the root, with the partition's TSC offset that `host` gives
@@ -577,8 +680,8 @@ fn flush_stale<P: Processor>(
 /// for the proofs, what it saw of a VP that it held (`Seen`): it refuses the VP exactly as
 /// `spec::refusal` says, from what it made of the VP's record (`spec::made`), and a VP that it runs
 /// starts from the record that `spec::started` says.
-// Only ghost code reads the flush's `stale`, and plain builds erase ghost code.
-#[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+// Its own prover, so that the module's other queries don't crowd its own (#3036).
+#[verifier::spinoff_prover]
 pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Block>>>(
     cpu: &mut P,
     binding: &mut Binding,
@@ -617,6 +720,13 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
             &&& r.0 is Ok ==> spec::refusal(old(cpu), s, rules) is None && spec::started(s)
         },
 {
+    // What each step says of the record's places and of its XSAVE area's bytes goes on as it is, to
+    // the next step, `made`, and `Host::unchanged`. So this proof doesn't look into it: those
+    // quantifiers were most of its query.
+    hide(area_valid);
+    hide(at);
+    hide(kept);
+    hide(took);
     let (slot, key) = bus.slot();
     let mut claim = match slot.hold(binding.cpu) {
         Ok(c) => c,
@@ -650,6 +760,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
     let ghost mut seen_inputs: Option<Inputs> = None;
     let ghost mut taken_seen = found;
     let ghost mut latched_seen = found;
+    let ghost mut side_seen: Option<LocalView> = None;
     // The last entry of the VP's APIC history that the dispatch's holds of the side found or wrote,
     // which the run's holds then replace, and which the dispatch's read of the TPR's class comes at
     // or after (`Host::shown`).
@@ -718,6 +829,14 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
                                 proof {
                                     inited = hold.1;
                                     latched_seen = hold.3@;
+                                    side_seen = hold.2@.1.value();
+                                    assert(side_seen matches Some(l) ==> latch::spec::latched_as(
+                                        taken,
+                                        l,
+                                        spec::nmi_of(inputs.event),
+                                        spec::pic_of(inputs.event),
+                                        latched_seen,
+                                    ));
                                 }
                                 match hold.0 {
                                     Some(d) => {
@@ -780,6 +899,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
             inputs: seen_inputs,
             taken: taken_seen,
             latched: latched_seen,
+            side: side_seen,
             sleeps: asleep.is_some(),
             start: claim.record(),
         },
@@ -795,6 +915,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
             return (Err(refused), Some(slot.run(claim, binding.cpu)), Ghost(seen));
         }
         proof {
+            lemma_kept_same(found);
             host.unchanged(
                 Refused { found, left: claim.record(), refusal: refused, took: called@, latched },
             );
@@ -804,61 +925,20 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
         return (Err(refused), None, Ghost(seen));
     }
     let mut claim = slot.run(claim, binding.cpu);
-    let (stop, deadline, wake) = {
-        let rec = claim.get_mut();
-        // A checkable record stays checkable through the run: loading and clearing the block keep
-        // its guest state, canonical form, and filter, the host's switch keeps the block, and the
-        // run keeps it checkable (`child::run`).
-        let ghost (parked, ok) = (rec.block, checkable(*rec, caps));
-        cpu.load(&mut rec.block);
-        proof {
-            lemma_same_guest(parked, rec.block, caps);
-            assert(ok ==> checkable(*rec, caps));
-        }
-        // The run is published (`Slot::run`) before the dispatch takes the VP's stale mark, so a
-        // remote TLB flush that marks the VP later sees the run. A stage B VP that sleeps keeps
-        // its mark, as hv-spec's `vp::halt_now` keeps it stale.
-        let marked = asleep.is_none() && bus.take_stale();
-        let ghost tag = rec.block.guest().vp_tag;
-        let stale = flush_stale(cpu, binding, key, rec, marked);
-        proof {
-            // An INIT that applied dropped the VP's translations, as a processor's INIT flushes
-            // its TLBs (`latch::latch_hold`), so the flush comes whatever CPU the VP ran on last.
-            assert(inited ==> stale);
-            // hv-spec's `fresh`: a VP that a remote TLB flush marked enters only after the flush.
-            assert(marked ==> stale);
-        }
-        let ghost pre = *rec;
-        // The record's XSAVE state is one that the CPUs load: every parked record's is, and the
-        // VMM's fields keep it so (`inputs::take`). So the host's switch loads it unchecked. Its
-        // switched MSRs passed the checks (`invalid`), as a stage B VP's latched record's did
-        // (`latch::latch_hold`), and taking the event keeps them, so WRMSR takes them. It
-        // keeps the record but for what the block holds beyond its view, so a checkable record
-        // stays checkable. A stage B VP that sleeps never enters, so hv switches none of its
-        // state, which saves a spurious wake the XSAVE switch and the mitigations' IBPB.
-        let switched = asleep.is_none();
-        if switched {
-            host.enter(rec, Ghost(rules));
-        }
-        proof {
-            lemma_same_guest(pre.block, rec.block, caps);
-            assert(ok ==> checkable(*rec, caps));
-            // So the VP enters with no guest-linear translation under its tag on the CPU
-            // (`Processor::linear`) unless the CPU ran it last and they're still current.
-            assert(stale ==> !cpu.linear().contains(tag));
-        }
-        let (stop, handled, entered, untaken, wake) = match asleep {
-            Some(stop) => (stop, 0, false, pic, None),
-            None => run(cpu, rec, host, &bus, pic, &mut last),
-        };
-        pic = untaken;
-        let stop = finish_run::<P, H, M>(cpu, rec, host, &bus, stop, switched, Ghost(pre), last);
-        rec.last_cpu = Some(binding.cpu);
-        if entered {
-            slot.count(matches!(stop, Stop::Interrupted), handled);
-        }
-        (stop, run_page_deadline::<P::Block, H>(host, &bus, rec.apic), wake)
-    };
+    let (stop, pic, deadline, wake) = run_held::<P, H, M>(
+        cpu,
+        binding,
+        slot,
+        key,
+        claim.get_mut(),
+        host,
+        &bus,
+        rules,
+        asleep,
+        pic,
+        last,
+        Ghost(inited),
+    );
     claim.put_seal(Tracked(seal));
     binding.last = Some(key);
     // A shutdown may supersede the interrupted stop, but not a receiver's completed delivery.

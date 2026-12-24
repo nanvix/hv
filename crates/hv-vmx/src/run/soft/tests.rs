@@ -42,7 +42,8 @@ fn fixed(mut v: Regs) -> Regs {
 
 /// A processor that holds `held`, notes the registers that hv writes, by their bits, and enters
 /// guests: its next entry ends with `outcome`, and if the guest runs, it notes what the guest finds,
-/// and leaves what the guest writes, `writes`, or else what it found.
+/// and leaves what the guest writes, `writes`, or else what it found. The guest adds 1 to each of
+/// its general registers.
 struct Fake {
     held: Regs,
     written: u8,
@@ -57,6 +58,7 @@ impl RegFile for Fake {
     }
 
     fn write(&mut self, r: Reg, v: u64) {
+        assert!(slot(&r) != 5 || v >> 32 == 0, "DR6's bits 63:32 raise #GP");
         self.written |= 1 << slot(&r);
         self.held[slot(&r)] = v;
         self.held = fixed(self.held);
@@ -65,7 +67,7 @@ impl RegFile for Fake {
     unsafe fn enter_checked(
         &mut self,
         _launched: bool,
-        _gprs: &mut Gprs,
+        gprs: &mut Gprs,
         _gate: Option<&AtomicU32>,
         _switch: &mut Switch,
         _caps: &Caps,
@@ -74,6 +76,7 @@ impl RegFile for Fake {
         if self.outcome == Ok(Entry::Exited) {
             self.found.push(self.held);
             self.held = fixed(self.writes.unwrap_or(self.held));
+            gprs.regs = gprs.regs.map(|r| r + 1);
         }
         self.outcome
     }
@@ -98,7 +101,8 @@ fn guest(v: Regs) -> Vmcs {
 }
 
 /// Enters the guest of `vmcs`, a child's if `child`, which writes `writes` if it runs, and gives the
-/// registers that hv wrote for it, by their bits.
+/// soft registers that hv wrote for it, by their bits. The guest runs on its own general registers,
+/// and `vmcs` gets the ones that it leaves.
 fn enter(
     cpu: &mut SoftSwitch<Fake>,
     vmcs: &mut Vmcs,
@@ -108,11 +112,13 @@ fn enter(
 ) -> u8 {
     (cpu.regs.outcome, cpu.regs.writes, cpu.regs.written) = (outcome, writes, 0);
     let mut switch = NO_MITIGATIONS;
+    vmcs.gprs = std::array::from_fn(|i| 0x100 + i as u64);
+    let left = vmcs.gprs.map(|r| r + u64::from(outcome == RAN));
     let caps = discover(&NESTED).unwrap();
     // SAFETY: the fake enters no guest.
     let e =
         unsafe { cpu.enter_checked(vmcs, child, None, &mut switch, &caps, Tracked::assume_new()) };
-    assert_eq!(e, outcome);
+    assert_eq!((e, vmcs.gprs), (outcome, left));
     cpu.regs.written
 }
 
@@ -143,6 +149,9 @@ enum Step {
     Run(usize),
     /// The guest runs and leaves the root's first values, which another guest may have too.
     RunAlike(usize),
+    /// The guest runs, and hv then puts its block back. The guest is a child: the root's own stay in
+    /// the processor.
+    PutBack(usize),
     /// The gate holds the guest's entry back.
     Gated(usize),
     /// hv sets one of the guest's, `alone`, to a value that no guest had before.
@@ -158,6 +167,7 @@ fn every_short_sequence_gives_each_guest_its_own() {
         steps.extend([Step::Run(g), Step::RunAlike(g), Step::Gated(g)]);
         steps.extend([Step::Set(g), Step::SetAlike(g)]);
     }
+    steps.extend([Step::PutBack(1), Step::PutBack(2)]);
     let count = steps.len().pow(4);
     for (sequence, alone) in (0..count).flat_map(|s| (0..6).map(move |r| (s, r))) {
         let mut cpu = processor(ROOT);
@@ -170,10 +180,12 @@ fn every_short_sequence_gives_each_guest_its_own() {
             rest /= steps.len();
             taken.push(step);
             let n = i << 8;
-            let fresh = [n, n + 1, n + 2, n + 3, n + 4, 0x4000 | i];
+            // DR6's bit 32 is reserved, so the processor never holds it.
+            let fresh = [n, n + 1, n + 2, n + 3, n + 4, 1 << 32 | 0x4000 | i];
             let (g, outcome, left) = match step {
                 Step::Run(g) => (g, RAN, fresh),
                 Step::RunAlike(g) => (g, RAN, ROOT),
+                Step::PutBack(g) => (g, RAN, fresh),
                 Step::Gated(g) => (g, GATED, fresh),
                 Step::Set(g) => {
                     let mut v = regs(&guests[g].soft);
@@ -189,7 +201,7 @@ fn every_short_sequence_gives_each_guest_its_own() {
                     continue;
                 }
             };
-            let runs = cpu.regs.found.len();
+            let (runs, before) = (cpu.regs.found.len(), guests[g].soft);
             enter(&mut cpu, &mut guests[g], g != 0, outcome, Some(left));
             if outcome == RAN {
                 assert_eq!(
@@ -199,10 +211,35 @@ fn every_short_sequence_gives_each_guest_its_own() {
                 );
                 own[g] = fixed(left);
             }
+            if let Step::PutBack(_) = step {
+                (guests[g].soft, own[g]) = (before, regs(&before));
+            }
             if g != 0 {
                 assert_eq!(regs(&guests[g].soft), own[g], "{taken:?}, {alone}");
             }
         }
+    }
+}
+
+#[test]
+fn a_register_that_hv_sets_back_reaches_the_root() {
+    for gated_first in [false, true] {
+        let mut cpu = processor(ROOT);
+        let (mut root, mut a) = (guest([0; 6]), guest(A));
+        enter(&mut cpu, &mut a, true, RAN, None);
+        if gated_first {
+            enter(&mut cpu, &mut root, false, GATED, None);
+        }
+        for r in 0..6 {
+            let mut other = ROOT;
+            other[r] = 0x77;
+            for v in [other, ROOT] {
+                (root.soft, root.soft_set) = (soft(v), 1 << r);
+                enter(&mut cpu, &mut root, false, GATED, None);
+            }
+        }
+        enter(&mut cpu, &mut root, false, RAN, None);
+        assert_eq!(cpu.regs.found.last(), Some(&ROOT), "{gated_first}");
     }
 }
 

@@ -2,16 +2,20 @@
 // Licensed under the MIT License.
 
 //! What a guest exits by under the controls with which its block enters (`Cpu::entry_controls`), by
-//! hv-hwspec's model of what makes a guest exit (`vmx::exits`, SDM Vol. 3C §28.1): its accesses to
-//! MSRs and ports exactly where the block's filter says (`lemma_filter_exits`), and instructions
-//! exactly where hv-virt's intercepts say (`lemma_intercepts_exit`), the others that a control could
-//! make exit never (`lemma_no_other_exits`).
+//! hv-hwspec's model of what makes a guest exit (`vmx::exits`, SDM Vol. 3C §28.1, §28.2): its
+//! accesses to MSRs and ports exactly where the block's filter says (`lemma_filter_exits`); physical
+//! interrupts, NMIs, exceptions, and instructions exactly where hv-virt's intercepts say, and the
+//! opening of its interrupt or NMI window exactly where the block asks for it
+//! (`lemma_intercepts_exit`); and the other instructions that a control could make exit never
+//! (`lemma_no_other_exits`).
 
 use hv_hwspec::addr::PhysMem;
+use hv_hwspec::bits::bit;
 use hv_hwspec::vmx::controls::VmcsControls;
+use hv_hwspec::vmx::exits::proofs::lemma_page_fault_fields;
 use hv_hwspec::vmx::exits::{
-    Instruction, instruction_exits, io_access_exits, mov_from_cr8_exits, mov_to_cr8_exits,
-    msr_access_exits,
+    ExceptionControls, Instruction, exception_exits, instruction_exits, io_access_exits,
+    mov_from_cr8_exits, mov_to_cr8_exits, msr_access_exits,
 };
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Intercepts;
@@ -78,11 +82,16 @@ pub open spec fn exits_if(c: VmcsControls, i: Instruction, on: bool) -> bool {
     forall|xss: u64, encls: u64| #[trigger] instruction_exits(c, xss, encls, i) == on
 }
 
-/// Of hv-virt's intercepts, a guest with controls `c` exits by exactly those of `x`, by hv-hwspec's
-/// model, which has no name for the control of external-interrupt exiting, and leaves out the
-/// exception bitmap.
-pub open spec fn exits_by(c: VmcsControls, x: Intercepts) -> bool {
+/// Of hv-virt's intercepts, a guest with controls `c` and exception fields `e` exits by exactly
+/// those of `x`, by hv-hwspec's model. External-interrupt exiting makes every physical interrupt
+/// exit only where "process posted interrupts" is off, which would keep the one with the
+/// notification vector in the guest (SDM Vol. 3C §32.6). No entry of hv's turns that on
+/// (`Processor::lemma_apic_unvirtualized`).
+pub open spec fn exits_by(c: VmcsControls, e: ExceptionControls, x: Intercepts) -> bool {
+    &&& c.external_interrupt_exiting() == x.external_interrupt
     &&& c.nmi_exiting() == x.nmi
+    &&& forall|v: u64, code: u32|
+        v < 32 ==> #[trigger] exception_exits(e, v, code) == bit(x.exceptions as u64, v)
     &&& exits_if(c, Instruction::Hlt, x.hlt)
     &&& exits_if(c, Instruction::Mwait, x.mwait)
     &&& exits_if(c, Instruction::Monitor, x.monitor)
@@ -92,16 +101,32 @@ pub open spec fn exits_by(c: VmcsControls, x: Intercepts) -> bool {
     &&& mov_to_cr8_exits(c) == x.cr8 && mov_from_cr8_exits(c) == x.cr8
 }
 
-/// The guest of block `b` exits by exactly hv-virt's intercepts that the block has (`exits_by`), on
-/// whichever processor `cpu` the block enters whose capabilities allow them.
+/// The guest of block `b` exits by exactly hv-virt's intercepts that the block has (`exits_by`), and
+/// once it can take an interrupt, or an NMI, exactly if the block asks for that window, on whichever
+/// processor `cpu` the block enters whose capabilities allow the intercepts. A page fault exits so
+/// whatever its error code, since a canonical block's page-fault mask and match are 0. A physical
+/// interrupt that makes the guest exit stays pending at the CPU, as hv-virt's
+/// `Exit::ExternalInterrupt` says, so the root can take it: "acknowledge interrupt on exit", with
+/// which the exit would take it from the interrupt controller (SDM Vol. 3C §30.1), is off.
 pub proof fn lemma_intercepts_exit(cpu: Cpu, b: Block)
     requires
         cpu.inv(),
+        b.canonical(),
         cpu.spec_shared().allows(b.guest().intercepts),
     ensures
-        exits_by(cpu.entry_controls(&b), b.guest().intercepts),
+        exits_by(cpu.entry_controls(&b), b.exception_controls(), b.guest().intercepts),
+        cpu.entry_controls(&b).interrupt_window_exiting() == b.guest().interrupt_window,
+        cpu.entry_controls(&b).nmi_window_exiting() == b.guest().nmi_window,
+        !cpu.entry_controls(&b).acknowledge_interrupt_on_exit(),
 {
     lemma_bitmaps_on(cpu, b);
+    assert forall|v: u64, code: u32| v < 32 implies #[trigger] exception_exits(
+        b.exception_controls(),
+        v,
+        code,
+    ) == bit(b.guest().intercepts.exceptions as u64, v) by {
+        lemma_page_fault_fields(b.exception_controls().bitmap, v, code);
+    }
     let (c, g, u) = (b.vmcs.checked.controls, b.vmcs.checked.guest, b.vmcs.unchecked);
     let e = cpu.entry_controls(&b);
     assert(crate::offer::spec::offer(
@@ -133,15 +158,24 @@ pub proof fn lemma_intercepts_exit(cpu: Cpu, b: Block)
     ;
     assert({
         let (pin64, p1, p2) = (pin as u64, proc1 as u64, proc2 as u64);
+        &&& (pin64 & (1u64 << 0u64) != 0) == (pin & 1 != 0)
         &&& (pin64 & (1u64 << 3u64) != 0) == (pin & 8 != 0)
+        &&& (p1 & (1u64 << 2u64) != 0) == (proc1 & 4 != 0)
         &&& (p1 & (1u64 << 7u64) != 0) == (proc1 & 0x80 != 0)
         &&& (p1 & (1u64 << 10u64) != 0) == (proc1 & 0x400 != 0)
         &&& (p1 & (1u64 << 11u64) != 0) == (proc1 & 0x800 != 0)
+        &&& (p1 & (1u64 << 22u64) != 0) == (proc1 & 0x40_0000 != 0)
         &&& (p1 & (1u64 << 29u64) != 0) == (proc1 & 0x2000_0000 != 0)
         &&& (p1 & (1u64 << 30u64) != 0) == (proc1 & 0x4000_0000 != 0)
         &&& (p2 & (1u64 << 6u64) != 0) == (proc2 & 0x40 != 0)
     }) by (bit_vector);
     assert(view::intercepts(pin, proc1, proc2, u.exception_bitmap) == b.guest().intercepts);
+    let (fx, exit) = (cpu.caps@.exit, e.exit);
+    assert((exit as u64) & (1u64 << 15u64) == 0) by (bit_vector)
+        requires
+            exit == ((fx & 0xffff_ffff) | 0x3c_0204) as u32,
+            fx & 0xffff_ffff & !0x3f_6fffu64 == 0,
+    ;
 }
 
 /// A guest with controls `c` runs the other instructions that have an exiting control of their own

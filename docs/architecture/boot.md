@@ -91,7 +91,8 @@ on every CPU, or if it doesn't know the host bridge, as on other Intel lines, se
 development-only `unsafe_unlocked_platform` says otherwise.
 
 hv then parses ACPI with DMAR first and marks every RMRR and ACPI region `Reserved` before it allocates anything. It
-refuses a DMAR without units, a unit outside PCI segment 0, the only one that v0 drives, and register bases that are 0,
+refuses a second DMAR, whose units it would leave undriven (#3046), a DMAR without units, a unit outside PCI segment 0,
+the only one that v0 drives, and register bases that are 0,
 not 4-KByte-aligned, or shared by two units. The frame table refuses an IOMMU's registers, VT-d's or AMD-Vi's, and the
 ECAM page of an IOMMU's function, where they lie over RAM, the root's or hv's own (its image, its boot pool, or the
 persistent log region), which MMIO decoding there would shadow. hv also refuses to start unless every unit drains and
@@ -191,6 +192,8 @@ reads those of types 20h and 21h, IVMDs for every device and for one. AMD's spec
 firmware code writes them after a type 40h IVHD (AGESA's `IvrsIvmdrBlock` and `IvrsIvmdrBlockSingle`, in coreboot 4.12),
 and six known notebooks' tables have type 51h, as a copy of their type 21h block (#3047). hv refuses to start in these
 cases:
+- a second IVRS, whose IOMMUs hv would leave undriven, though a system has only one (§5.2), or a second MCFG, in whose
+  ECAM ranges hv wouldn't hide the IOMMUs' functions (#3046);
 - an IVRS without IOMMUs;
 - a block of any other type (§5.2), since it could describe an IOMMU, which hv would leave undriven. The specification
   doesn't say what software does with a type that it doesn't define;

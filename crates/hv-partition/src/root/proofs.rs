@@ -138,9 +138,7 @@ pub open spec fn hidden(c: io::Config) -> Seq<nat> {
 /// each with the sleep type that the DSDT gives S5 there, whether they're its only ones
 /// (`pm1_only`), and the FADT's SMI command port and S4BIOS_REQ, with the IOMMUs that the IVRS
 /// lists as PCI functions (`iommus`, by DeviceID on segment 0), and the MSR policy's `config`. The
-/// SMI command port is zero where the FADT names none. On a hardware-reduced platform, whose OSPM
-/// ignores the FADT's fields for these registers (ACPI 6.5 §5.2.9), hv takes none of them, even
-/// where the FADT names some (#3046).
+/// SMI command port is zero where the FADT names none.
 ///
 /// Both extensions' instructions raise #UD, other than their hypercall instructions, VMCALL and
 /// VMMCALL, which hv-vp hands to the hypercall dispatcher (`Exit::Hypercall`). hv decides the exits

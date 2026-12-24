@@ -1,9 +1,10 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! T6's refinement of the register split (`spec::switched`): while a child's VP runs, each
-//! register that it reaches holds the value that hv-spec's model of the VP (`Record::view`) gives
-//! it, so the VP runs on its own registers.
+//! T6's refinement of the register split (`spec::switched`): what the world switch must load into
+//! each register that a child reaches is the value that hv-spec's model of the VP (`Record::view`)
+//! gives it. That the processor then holds it, so that the VP runs on its own registers, is for
+//! the switch's own contracts to say.
 //!
 //! The world switch loads each such register from the VP's record (`loaded`):
 //! - a VM entry, from the control block's guest state;
@@ -32,12 +33,14 @@ use hv_spec::abi::xsave::{XSAVE_REST, rest};
 use hv_spec::prim::Regs;
 use hv_spec::state::Event;
 use hv_virt::block::ControlBlock;
+use hv_virt::caps::Caps;
 use hv_virt::guest::{CHILD_CR0, Fixed, Owned, Reg, Segment};
 
 use super::spec::*;
 use super::*;
 use crate::exits::{OWNED_CR0, OWNED_CR4};
 use crate::record::Record;
+use crate::record::spec::settled;
 use crate::vps::regs::Loc;
 use crate::vps::regs::spec::{
     area, at, held, loc, names, segment_at, segment_bits, segment_index, table_bits, xmm_bits,
@@ -268,6 +271,28 @@ pub proof fn lemma_held<B: ControlBlock>(rec: Record<B>, events: Set<Event>, id:
     assert(rec.view(events).regs == held(rec, rec.limits.features));
 }
 
+/// hv owns the CR0 and CR4 bits of a child's VP as `hv_owned` says: the record's invariant
+/// (`Record::wf`) says which bits, and a settled block what they hold (`record::spec::settled`,
+/// `determined`). Every parked record has both (`Record::parkable`, as a checkable block is
+/// settled), and a run keeps both at each of its entries, where it may have planned an injection.
+pub proof fn lemma_hv_owned<B: ControlBlock>(rec: Record<B>, caps: Caps)
+    requires
+        rec.wf(),
+        settled(rec.block, caps),
+    ensures
+        hv_owned(rec),
+{
+    B::lemma_fixed();
+    let (cr4, f4) = (rec.block.guest().reg(Reg::Cr4), B::spec_fixed().cr4);
+    assert(OWNED_CR4 == 0x1_0388_6000) by (compute_only);
+    assert(cr4 & 0x1_0388_6000u64 == f4) by (bit_vector)
+        requires
+            cr4 == (((cr4 & !0x1_0388_6000u64) | (0u64 & 0x1_0388_6000u64)) & !0x1_0388_6000u64)
+                | f4,
+            f4 & !0x2000u64 == 0,
+    ;
+}
+
 /// What CR0 and CR4 read as, under hv's ownership, gives the values that the child runs with.
 proof fn lemma_owned_crs<B: ControlBlock>(rec: Record<B>)
     requires
@@ -312,20 +337,23 @@ pub proof fn lemma_segment_name(s: Segment)
     }
 }
 
-/// While a child's VP runs, each register that it reaches and the model holds has the value that
-/// the VP's registers in its view give it (T6): the world switch loads it from the VP's record,
-/// and the view reads it there. CR0 and CR4 read as the child reads them, and hv's ownership
-/// fixes the bits that it doesn't read. The model doesn't hold IA32_SPEC_CTRL, so whether hv
-/// switches it doesn't matter here: `reachable` takes the case where it does, which reaches the most.
-pub proof fn lemma_loaded<B: ControlBlock>(rec: Record<B>, events: Set<Event>, r: HwReg)
+/// What the world switch must load into each register that a child reaches and the model holds is
+/// the value that the VP's registers in its view give it (T6): the switch loads it from the VP's
+/// record, and the view reads it there. CR0 and CR4 read as the child reads them, and hv's
+/// ownership fixes the bits that it doesn't read. The model doesn't hold IA32_SPEC_CTRL, so whether
+/// hv switches it doesn't matter here: `reachable` takes the case where it does, which reaches the
+/// most.
+pub proof fn lemma_loaded<B: ControlBlock>(rec: Record<B>, caps: Caps, events: Set<Event>, r: HwReg)
     requires
-        hv_owned(rec),
+        rec.wf(),
+        settled(rec.block, caps),
         reachable(r, true),
         modeled(r),
     ensures
         loaded(rec, r) == hw(rec.view(events).regs, r, B::spec_fixed()),
 {
     let regs = rec.view(events).regs;
+    lemma_hv_owned(rec, caps);
     match r {
         HwReg::Gpr(n) => lemma_held(rec, events, (name::RAX.0 + n) as nat),
         HwReg::Rip => lemma_held(rec, events, name::RIP.0 as nat),

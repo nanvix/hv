@@ -41,7 +41,7 @@ use hv_spec::state::{Event, IrqSource, Vp};
 use hv_virt::block::ControlBlock;
 use hv_virt::event::spec::{agrees, debug_pending, interrupt_b, pic_alone};
 
-use super::alike::{blocking, debug_of, lemma_blocking_held, lemma_plan_inputs, redo_wf};
+use super::alike::{blocking, debug_of, lemma_blocking_held, lemma_plan_inputs};
 use super::inject::lemma_blocking_agrees;
 use super::view::lemma_held;
 use crate::apic::history::LocalView;
@@ -220,8 +220,8 @@ pub proof fn lemma_same_plan_b<B: ControlBlock>(
     pic2: Option<u8>,
 )
     requires
-        redo_wf(rec1.redo),
-        redo_wf(rec2.redo),
+        rec1.wf(),
+        rec2.wf(),
         tied_view(apic1),
         tied_view(apic2),
         apic_wf(apic1.apic),

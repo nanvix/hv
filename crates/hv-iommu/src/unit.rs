@@ -23,9 +23,11 @@ use crate::caps::spec::{spec_caps, supported};
 #[cfg(verus_only)]
 use crate::descriptor::spec::{Desc, decode};
 #[cfg(verus_only)]
-use crate::regs::Hw;
+use crate::fault::spec::took;
 #[cfg(verus_only)]
 use crate::regs::spec::*;
+#[cfg(verus_only)]
+use crate::regs::{Faults, Hw};
 
 #[cfg(test)]
 mod tests;
@@ -103,6 +105,11 @@ impl<B: Bus, M: TableMem> Unit<B, M> {
     /// The unit's state.
     pub closed spec fn hw(&self) -> Hw {
         self.regs.hw()
+    }
+
+    /// What hv has read of the unit's faults.
+    pub closed spec fn faults(&self) -> Faults {
+        self.regs.faults()
     }
 
     pub closed spec fn spec_caps(&self) -> Caps {
@@ -265,6 +272,7 @@ impl<B: Bus, M: TableMem> Unit<B, M> {
             final(self).wf(),
             final(self).hw() == old(self).hw(),
             final(self).spec_caps() == old(self).spec_caps(),
+            took(old(self).faults(), final(self).faults(), fault),
     {
         fault::take_fault(&mut self.regs, &self.records)
     }
@@ -277,6 +285,7 @@ impl<B: Bus, M: TableMem> Unit<B, M> {
             final(self).wf(),
             final(self).hw() == old(self).hw(),
             final(self).spec_caps() == old(self).spec_caps(),
+            final(self).faults() == old(self).faults(),
     {
         fault::take_overflow(&mut self.regs)
     }

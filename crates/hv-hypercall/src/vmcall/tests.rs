@@ -263,7 +263,7 @@ impl DiagCalls for Hv {
         ((first + length) as u64, 0, length)
     }
 
-    fn hv_stats(&self) -> HvStats {
+    fn hv_stats(&self, _pre: Ghost<State>) -> HvStats {
         HvStats {
             partitions: 1,
             pool_frames: 2,
@@ -289,7 +289,7 @@ impl DiagCalls for Hv {
         stats
     }
 
-    fn frame_stats(&self) -> FrameStats {
+    fn frame_stats(&self, _pre: Ghost<State>) -> FrameStats {
         FrameStats {
             frames: 13,
             hv: 1,

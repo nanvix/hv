@@ -42,6 +42,9 @@ impl Prepared {
     ///   (`at_vmrun`): with the block's intercepts, hv's CR0 and CR4 bits among them, and
     ///   INVLPGB's where this processor has it, and the event that it injects (T3, T8). So the VMRUN
     ///   passes the checks (`proofs::lemma_prepared_passes`);
+    /// - `b` itself is in canonical form, so its VMCB names the maps of its own filter
+    ///   (`Block::is_canonical`, T3). `taken` can't stand for it there: the two agree in hv-virt's
+    ///   view, which leaves out where a filter's maps are;
     /// - the VMCB's ASID and TLB_CONTROL are what this processor's pool gave for this VMRUN, after a
     ///   take of this processor's flush request, as the pool stands now (T4): the ASID stands for the
     ///   VMCB's nested root and the block's VP tag, no flush has retired it, and TLB_CONTROL flushes
@@ -50,9 +53,6 @@ impl Prepared {
     /// - the trampoline's switch `s` loads an IA32_DEBUGCTL that every processor takes, with no bit
     ///   but BTF, and none while a step is armed.
     ///
-    /// It doesn't say that the VMCB names the maps of the block's own filter: that's the canonical
-    /// form's (`Block::is_canonical`), which `Processor::enter` doesn't require yet.
-    ///
     /// It's opaque, so that the run path hands it on without the composed VMCB's terms.
     #[verifier::opaque]
     pub open(super) spec fn of(self, cpu: Cpu, b: Block, s: Switch) -> bool {
@@ -60,6 +60,7 @@ impl Prepared {
         let (v, invlpgb, step) = (b.page()@, caps.spec_invlpgb(), vectors(self.armed));
         self.permit.given() matches Some(r) && {
             &&& valid(caps@, self.taken)
+            &&& b.canonical()
             &&& v == at_vmrun(caps@, self.taken, invlpgb, step, r.asid, r.tlb_control)
             &&& b.guest() == self.taken.guest().with_reg(Reg::Rip, v.save.rip)
             &&& self.permit.cpu() == pool.spec_cpu()
