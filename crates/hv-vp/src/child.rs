@@ -1255,8 +1255,9 @@ proof fn lemma_answered_pic<B: ControlBlock>(
 /// host for a synthetic MSR, `read` (`Exited::answered`), which is the exit's own step
 /// (`switch::answered`), where the backend reported the exit as `Exited::report`. The VP ran to
 /// the exit with the guest that hv keeps a ready block's (`record::spec::child_guest`), which
-/// `switch::answered` and `switch::msr_exit` read. Like `exited`, it only requires, and it does
-/// nothing.
+/// `switch::answered` and `switch::msr_exit` read. An exception that the run served it injected
+/// (`Exited::injected`), which `switch::reflected` proves hv-spec's `reflect::reflected`. Like
+/// `exited`, it only requires, and it does nothing.
 pub proof fn handled_itself<B: ControlBlock>(
     exited: Exited<B>,
     served: Option<CallRegs>,
@@ -1266,6 +1267,7 @@ pub proof fn handled_itself<B: ControlBlock>(
         exited.served(),
         reports(exited.info, exited.report()),
         answers(exited.info.exit) ==> exited.answered(served, read),
+        exited.info.exit is Exception ==> exited.injected(),
         child_guest(exited.ran),
 {
 }
@@ -1328,6 +1330,73 @@ pub proof fn reflected_shut<B: ControlBlock>(exited: Exited<B>)
     requires
         exited.reflected(),
 {
+}
+
+/// The state of guest `g` that delivering an exception records (`recorded_by`).
+pub open spec fn recorded_of(g: Guest) -> Recorded {
+    Recorded {
+        rflags: g.reg(Reg::Rflags),
+        dr6: g.reg(Reg::Dr6),
+        dr7: g.reg(Reg::Dr7),
+        cr2: g.reg(Reg::Cr2),
+    }
+}
+
+/// Guest `g` with `r` recorded in it, as delivering an exception records it (`record`).
+pub open spec fn with_recorded(g: Guest, r: Recorded) -> Guest {
+    g.with_reg(Reg::Rflags, r.rflags).with_reg(Reg::Dr6, r.dr6).with_reg(Reg::Dr7, r.dr7).with_reg(
+        Reg::Cr2,
+        r.cr2,
+    )
+}
+
+/// `handle_exit` injected the exception of exit `info`, which it reflects, from record `ran` to
+/// `rec` (`Reflection::Inject`, from hv-virt's `reflect::reflection` of the state that `ran`'s
+/// guest records): hv recorded the reflection's state in the guest, made its injection the
+/// record's delivery to redo, and changed nothing else but the delivery's PIC mark, which the run
+/// sets afterwards (`finish_exit`). Opaque, as `reflected_off` is.
+#[verifier::opaque]
+pub open spec fn reflected_on<B: ControlBlock>(
+    ran: Record<B>,
+    rec: Record<B>,
+    info: ExitInfo,
+) -> bool {
+    &&& info.exit is Exception
+    &&& reflection(info, recorded_of(ran.block.guest()), false) matches Reflection::Inject {
+        now,
+        recorded,
+        ..
+    } && rec == Record { block: rec.block, redo: Some(now), redo_pic: rec.redo_pic, ..ran }
+        && rec.block.guest() == with_recorded(ran.block.guest(), recorded)
+}
+
+impl<B: ControlBlock> Exited<B> {
+    /// The run injected an exception that it reflects, as `reflected_on` says. So the record holds
+    /// the registers that hv-spec's `exit::handled` leaves (`switch::reflect_exit`), as
+    /// `switch::served` takes them. Opaque, as `ok` is.
+    #[verifier::opaque]
+    pub open spec fn injected(self) -> bool {
+        reflected_on(self.ran, self.rec, self.info)
+    }
+}
+
+/// A record that `handle_exit` injected an exception that it reflects in (`reflected_on`), and
+/// that the run then gave only a new PIC mark, still has it injected.
+proof fn lemma_reflected_on<B: ControlBlock>(
+    ran: Record<B>,
+    handled_rec: Record<B>,
+    rec: Record<B>,
+    info: ExitInfo,
+    held: Option<Injection>,
+)
+    requires
+        reflected_on(ran, handled_rec, info),
+        rec == (Record { redo_pic: rec.redo_pic, ..handled_rec }),
+    ensures
+        (Exited { ran, rec, info, held }).injected(),
+{
+    reveal(reflected_on);
+    reveal(Exited::injected);
 }
 
 /// What a stage B VP's run left of the VP once hv completed its HLT, right before hv decides the
@@ -2118,7 +2187,10 @@ fn reassert<B: ControlBlock, H: Host<B>>(
 }
 
 /// The guest state of `block` that delivering an exception records.
-fn recorded_by<B: ControlBlock>(block: &B) -> Recorded {
+fn recorded_by<B: ControlBlock>(block: &B) -> (r: Recorded)
+    ensures
+        r == recorded_of(block.guest()),
+{
     Recorded {
         rflags: block.reg(Reg::Rflags),
         dr6: block.reg(Reg::Dr6),
@@ -2130,6 +2202,7 @@ fn recorded_by<B: ControlBlock>(block: &B) -> Recorded {
 /// Records `r` in `block`, as delivering an exception does. A ready block stays ready.
 fn record<B: ControlBlock>(block: &mut B, r: Recorded)
     ensures
+        final(block).guest() == with_recorded(old(block).guest(), r),
         final(block).placement() == old(block).placement(),
         final(block).guest().intercepts == old(block).guest().intercepts,
         final(block).guest().cr0_owned == old(block).guest().cr0_owned,
@@ -3971,6 +4044,44 @@ fn reflect_off<B: ControlBlock>(
     }
 }
 
+/// Injects the exception of exit `info` that hv reflects into the VP of record `rec`, where its
+/// reflection from the state that the guest records injects `now` and records `recorded`
+/// (`Reflection::Inject`): it records `recorded` in the guest and makes `now` the record's
+/// delivery to redo, as `reflected_on` says, and keeps a ready block ready. Apart from
+/// `handle_exit`, as `reflect_off` is.
+fn reflect_on<B: ControlBlock>(
+    rec: &mut Record<B>,
+    Ghost(info): Ghost<ExitInfo>,
+    Ghost(caps): Ghost<Caps>,
+    now: Injection,
+    recorded: Recorded,
+)
+    requires
+        old(rec).wf(),
+        info.exit is Exception,
+        reflection(info, recorded_of(old(rec).block.guest()), false) matches Reflection::Inject {
+            now: n,
+            recorded: r,
+            ..
+        } && n == now && r == recorded,
+    ensures
+        final(rec).wf(),
+        final(rec).keeps_areas(*old(rec)),
+        final(rec).block.placement() == old(rec).block.placement(),
+        final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
+        final(rec).limits == old(rec).limits,
+        final(rec).xcr0 == old(rec).xcr0,
+        ready(old(rec).block, caps) ==> ready(final(rec).block, caps),
+        steady(*old(rec), *final(rec)),
+        reflected_on(*old(rec), *final(rec), info),
+{
+    record(&mut rec.block, recorded);
+    rec.redo = Some(now);
+    proof {
+        reveal(reflected_on);
+    }
+}
+
 /// Handles exit `info` of an entry that ran the child's VP of record `rec` on `cpu`, which `route`
 /// sends to `disposition`, with `held` the delivery that the entry held back, `carried` the PIC's
 /// vector of a stage B VP's delivery (`Pic::carried`), which the handling never gives to the
@@ -4033,6 +4144,8 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
         serves_itself(old(rec).apic, disposition, info.exit) && (r is None || r == Some(
             (Stop::Interrupted, true),
         )) ==> steady(*old(rec), *final(rec)),
+        serves_itself(old(rec).apic, disposition, info.exit) && info.exit is Exception && (r is None
+            || r == Some((Stop::Interrupted, true))) ==> reflected_on(*old(rec), *final(rec), info),
         serves_itself(old(rec).apic, disposition, info.exit) && r == Some((Stop::Shutdown, false))
             ==> reflected_off(*old(rec), *final(rec), info),
         serves_itself(old(rec).apic, disposition, info.exit) ==> r is None || r == Some(
@@ -4056,8 +4169,7 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
             let before = recorded_by(&rec.block);
             match reflection(info, before, false) {
                 Reflection::Inject { now, after, recorded, to_root } => {
-                    record(&mut rec.block, recorded);
-                    rec.redo = Some(now);
+                    reflect_on(rec, Ghost(info), Ghost(caps), now, recorded);
                     reassert(host, bus, rec.apic, carried, after, last);
                     reassert(host, bus, rec.apic, carried, held, last);
                     // The run ends at one of hv's bounds, after hv handled this exit itself.
@@ -4297,6 +4409,9 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
             reveal(Exited::served);
             if answers(info.exit) {
                 lemma_answered_pic(ran, handled, *rec, info, held, served, read@);
+            }
+            if info.exit is Exception {
+                lemma_reflected_on(ran, handled, *rec, info, held);
             }
             lemma_child_guest(ran, caps);
             handled_itself(Exited { ran, rec: *rec, info, held }, served, read@);
