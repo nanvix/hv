@@ -487,13 +487,14 @@ each names its owners here:
   emulated legacy FERR handling (IRQ13 and IGNNE#, §15.30.2). Under VMX, VMX operation fixes NE, so a child always
   runs with it set and takes x87 errors as #MF (vector 16). Forcing NE under SVM too, as VMX does, with hv's CR0
   shadow showing the child its own bit, is the alternative after v0.
-- **State switching (T6), world-switch:** `hv-vp`'s split of the registers that a child reaches credits CR2, DR0 to
-  DR3, and DR6 to the backend, which `hv-svm` switches by the same contract: CR2 and DR6 through the VMCB, the
-  others in software. What the VM transitions themselves load and save is VMX's model in the split's proofs; under
-  SVM it's the VMCB's save area, without the state that VMLOAD and VMSAVE move. That part becomes a function of the
-  backend. On Zen1 and Zen2, XSAVES may fail to save the XMM registers (AMD's erratum 1386). hv's switch uses
-  XSAVEC and XRSTOR only, so the erratum touches only a child's own XSAVES, which the children's CPUID hides on
-  those CPUs, as Linux does for itself (the policies item, below).
+- **State switching (T6), world-switch:** `hv-vp`'s split of the registers that a child reaches holds for either
+  backend now ([above](#order-and-owners), #3028). Two facts about AMD's processors bear on the XSAVE state, which
+  `hv-vp` switches. On Zen1 and Zen2, XSAVES may fail to save the XMM registers (AMD's erratum 1386). hv's switch
+  uses XSAVEC and XRSTOR only, so the erratum touches only a child's own XSAVES, which the children's CPUID hides on
+  those CPUs, as Linux does for itself (the policies item, below). And XRSTOR always restores x87's error pointers,
+  the addresses of its last instruction and operand, only where CPUID Fn8000_0008_EBX[2] is 1 (APM Vol. 2 rev. 3.46
+  §11.5.10), as it is on Zen2 (AMD's PPR 55803). Without it, a child could find the root's there, but hv runs no
+  children on older CPUs on bare metal (hv-vp's `Enumerated::below_floor`).
 - **A guest's DR7.GD, smp-bringup:** no VMCB intercepts a debug-register access, so a guest may set DR7.GD natively,
   and #VMEXIT keeps it while it disables DR7's breakpoints (`hv_hwspec::svm::regs`). hv's first access of a debug
   register after the exit, in the run's switch of DR0 to DR3, then raises a general-detect #DB before it runs, which
