@@ -23,6 +23,10 @@ use hv_partition::ports::{AddressSpace, HostRam};
 use hv_virt::block::ControlBlock;
 
 #[cfg(verus_only)]
+use hv_guest::memo::proofs::lemma_read_by;
+#[cfg(verus_only)]
+use hv_guest::memo::read_by;
+#[cfg(verus_only)]
 use hv_hwspec::pae::PaeMode;
 #[cfg(verus_only)]
 use hv_partition::partition::vp::spec::regs_of;
@@ -217,8 +221,9 @@ fn field<B: ControlBlock, M: Records<Record<B>>>(
 /// TranslateGva's result for guest-virtual page `gva_page` of a VP with registers `vp`, on CPUs
 /// with `features`, through the child's memory `mem`, as an access with the checks `flags` would:
 /// its result code and, if it succeeds, the guest-physical page. That's hv-spec's
-/// `translate::walk` through the words that the walk read: with PRIVILEGE_EXEMPT, the checks
-/// ignore the access mode, and a page above the 52 bits of a linear address isn't present.
+/// `translate::walk` through the words that the walk read, each a value that a read through `mem`
+/// returned at it (`read_by`): with PRIVILEGE_EXEMPT, the checks ignore the access mode, and a
+/// page above the 52 bits of a linear address isn't present.
 pub fn translate_gva<G: ChildMemory>(
     features: &Features,
     mem: &G,
@@ -239,11 +244,12 @@ pub fn translate_gva<G: ChildMemory>(
                 gva_page as nat,
                 flags as nat,
                 memory,
-            ) == (r.0 as nat, r.1 as nat),
+            ) == (r.0 as nat, r.1 as nat) && read_by(mem, memory),
 {
     if gva_page >= 0x10_0000_0000_0000 {
         proof {
             proofs::lemma_beyond(features@, mem, *vp, gva_page, flags);
+            assert(read_by(mem, Map::<nat, nat>::empty()));
         }
         return (translate_result::PAGE_NOT_PRESENT.0, 0);
     }
@@ -260,6 +266,7 @@ pub fn translate_gva<G: ChildMemory>(
             Err(gpa) => {
                 proof {
                     proofs::lemma_pdpt_unreadable(features@, mem, *vp, gva_page, flags, gpa, memo);
+                    lemma_read_by(memo, mem);
                 }
                 return (unreadable(mem, gpa), 0);
             },
@@ -283,6 +290,7 @@ pub fn translate_gva<G: ChildMemory>(
     if pae && refused(&c, &pdptes) {
         proof {
             proofs::lemma_refused(features@, mem, *vp, gva_page, flags, memo, pdptes);
+            lemma_read_by(memo, mem);
         }
         return (translate_result::INVALID_PAGE_TABLE_FLAGS.0, 0);
     }
@@ -301,6 +309,7 @@ pub fn translate_gva<G: ChildMemory>(
             regs@,
             walked,
         );
+        lemma_read_by(memo, mem);
     }
     let t = match walked {
         Ok(Mapping::Unpaged(gpa)) => {

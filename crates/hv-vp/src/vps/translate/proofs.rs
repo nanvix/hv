@@ -7,14 +7,16 @@
 use vstd::prelude::*;
 
 use hv_abi_verus::register::register_name as name;
-use hv_guest::memo::Memo;
+use hv_guest::memo::{Memo, read_by};
 use hv_guest::memory::GpaReader;
 use hv_guest::translate::spec::linear_reads;
 use hv_hwspec::bits::{bit, mask};
 use hv_hwspec::linear::{self, LinearRegs};
 use hv_hwspec::pae::PaeMode;
 use hv_hwspec::paging;
+use hv_partition::guest::read_through;
 use hv_partition::partition::vp::spec::regs_of;
+use hv_partition::ports::spec::readable_at;
 use hv_partition::ports::vps::TSC;
 use hv_spec::abi::decode::le_u64;
 use hv_spec::abi::decode::vp::known_register;
@@ -464,9 +466,45 @@ pub(super) proof fn lemma_walked<G: ChildMemory>(
     }
 }
 
+/// The words that a walk read through a child's address space are values that loads gave at the
+/// host addresses that the space maps them to, for any `gave` that holds of each load from the
+/// memory's host RAM.
+pub(crate) proof fn lemma_read_through<A: AddressSpace, R: HostRam>(
+    mem: &SpaceMemory<A, R>,
+    gave: spec_fn(u64, u64) -> bool,
+)
+    requires
+        forall|a: u64, v: u64| mem.ram().gave(a, v) ==> #[trigger] gave(a, v),
+    ensures
+        forall|memory: Map<nat, nat>| #[trigger]
+            read_by(mem, memory) ==> read_through(mem.space().view(), memory, gave),
+{
+    assert forall|memory: Map<nat, nat>| #[trigger] read_by(mem, memory) implies read_through(
+        mem.space().view(),
+        memory,
+        gave,
+    ) by {
+        assert forall|gpa: u64| #[trigger] memory.contains_key(gpa as nat) implies {
+            &&& memory[gpa as nat] < 0x1_0000_0000_0000_0000
+            &&& exists|addr: u64|
+                readable_at(mem.space().view(), gpa, addr) && #[trigger] gave(
+                    addr,
+                    memory[gpa as nat] as u64,
+                )
+        } by {
+            let v = memory[gpa as nat] as u64;
+            assert(mem.word(gpa, v));
+            let addr = choose|addr: u64|
+                readable_at(mem.space().view(), gpa, addr) && #[trigger] mem.ram().gave(addr, v);
+            assert(gave(addr, v));
+        }
+    }
+}
+
 /// `translate_gva`'s result for VP `vp`, whose record `rec` holds its registers and XSAVE state of
 /// components `features`, with the register page's dirty fields `dirty` in place and the record's
-/// PKRU, `pkru`, is hv-spec's `translate::vp_gva` through the words that the walk read.
+/// PKRU, `pkru`, is hv-spec's `translate::vp_gva` through the words that the walk read through
+/// `mem`.
 pub(crate) proof fn lemma_translated<B: ControlBlock, G: ChildMemory>(
     mem: &G,
     vp: Vp,
@@ -494,7 +532,7 @@ pub(crate) proof fn lemma_translated<B: ControlBlock, G: ChildMemory>(
                 gva_page as nat,
                 flags as nat,
                 memory,
-            ) == (r.0 as nat, r.1 as nat),
+            ) == (r.0 as nat, r.1 as nat) && read_by(mem, memory),
     ensures
         exists|memory: Map<nat, nat>| #[trigger]
             translate::vp_gva(
@@ -504,7 +542,7 @@ pub(crate) proof fn lemma_translated<B: ControlBlock, G: ChildMemory>(
                 flags as nat,
                 regs_of(dirty),
                 memory,
-            ) == (r.0 as nat, r.1 as nat),
+            ) == (r.0 as nat, r.1 as nat) && read_by(mem, memory),
 {
     lemma_pkru(vp, features, rec);
     lemma_vp_regs(vp, rec, features, pkru, dirty);
@@ -518,7 +556,7 @@ pub(crate) proof fn lemma_translated<B: ControlBlock, G: ChildMemory>(
             gva_page as nat,
             flags as nat,
             memory,
-        ) == (r.0 as nat, r.1 as nat);
+        ) == (r.0 as nat, r.1 as nat) && read_by(mem, memory);
     assert(translate::vp_gva(
         mem.aspace(),
         vp,
