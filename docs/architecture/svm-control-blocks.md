@@ -33,6 +33,10 @@ The backend reports what the interface's capabilities ask, from CPUID and the VM
   step, leaves its delivery to the processor. Under SVM, the guest's own #DF handler doesn't run: an unsupported exit
   of the root resets the platform, and one of a child's shuts its VP down, which its VMM learns as an unrecoverable
   exception, as after a triple fault.
+
+  The intercepts of vectors 2 and 9 aren't implemented, and setting their bits has an undefined effect (§15.12.3,
+  §15.12.10). So the VMCB's bits for them stay clear, whatever a block or a step asks for. Nothing is lost: an NMI
+  exits by its own intercept, and processors no longer raise vector 9, the coprocessor segment overrun (§8.2.10).
 - **Bounded runs:** SVM has no preemption timer, so runs are bounded by external-interrupt exits, the interface's
   fallback. A block with that intercept, a child's, runs with virtual interrupt masking (V_INTR_MASKING), and hv
   enters it with interrupts enabled under GIF=0, so neither the guest's IF nor its CR8 can hold off the interrupt
