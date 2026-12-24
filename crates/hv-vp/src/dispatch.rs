@@ -541,12 +541,13 @@ fn flush_stale<P: Processor>(
 /// runs it until hv returns the CPU to the root (`child::run`), and ends the run (`finish_run`),
 /// after which the record parks again (`Record::parkable`). A stage B VP that sleeps, which
 /// `asleep` ends, never enters. `pic` is the PIC's vector in the run page of a stage B VP, `last`
-/// the last entry of its APIC history that the dispatch's holds of its side found or wrote, and
-/// `inited` whether a latched INIT of its applied; `checks` is the CPU's slot for its checks before
-/// each entry (`Host::refresh`). Returns the stop that the dispatch reports, the
-/// PIC's vector that's left, the deadline for the run page (`run_page_deadline`), and the wake set
-/// of a run that hv ended for its receivers, and counts a run that entered the VP. Its own function,
-/// so that `dispatch`'s proof doesn't carry these steps.
+/// the last entry of its APIC history that the dispatch's holds of its side found or wrote,
+/// `inited` whether a latched INIT of its applied, and `found` the VP's last CPU and the CPU's last
+/// VP as the dispatch found them, which the flush rule is about; `checks` is the CPU's slot for its
+/// checks before each entry (`Host::refresh`). Returns the stop that the dispatch reports, the PIC's
+/// vector that's left, the deadline for the run page (`run_page_deadline`), and the wake set of a run
+/// that hv ended for its receivers, and counts a run that entered the VP. Its own function, so that
+/// `dispatch`'s proof doesn't carry these steps.
 // Only ghost code reads the flush's `stale`, and plain builds erase ghost code.
 #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
 #[allow(clippy::too_many_arguments, reason = "what the dispatch found of the VP before its run")]
@@ -563,6 +564,7 @@ fn run_held<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Bl
     pic: Option<u8>,
     last: Tracked<Option<LocalHistory::history>>,
     Ghost(inited): Ghost<bool>,
+    Ghost(found): Ghost<(Option<u64>, Option<u64>)>,
     checks: &mut CheckSlot,
 ) -> (r: (Stop, Option<u8>, u64, Option<WakeSet>))
     requires
@@ -571,7 +573,14 @@ fn run_held<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Bl
         old(rec).parkable::<M>(old(cpu).caps()),
         old(rec).rooted(bus@.partition() as nat),
         asleep is None ==> msrs_take(*old(rec), rules),
-        inited ==> old(rec).last_cpu is None,
+        // What the flush rule reads (`Binding::stale`) is as the dispatch found it, but for the
+        // VP's last CPU, which a latched INIT drops.
+        old(rec).last_cpu == if inited {
+            None
+        } else {
+            found.0
+        },
+        binding.last == found.1,
         pic matches Some(v) ==> 16 <= v,
         bus.of_side(last@),
     ensures
@@ -939,16 +948,6 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
         return (Err(refused), None, Ghost(seen));
     }
     let mut claim = slot.run(claim, binding.cpu);
-    proof {
-        // The flush rule (`run_held`) reads the VP's last CPU as the dispatch found it, which a
-        // latched INIT alone drops, and the CPU's last VP as it came.
-        assert(claim.record().last_cpu == if inited {
-            None
-        } else {
-            found.last_cpu
-        });
-        assert(binding.last == old(binding).last);
-    }
     let (stop, pic, deadline, wake) = run_held::<P, H, M>(
         cpu,
         binding,
@@ -962,6 +961,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
         pic,
         last,
         Ghost(inited),
+        Ghost((found.last_cpu, old(binding).last)),
         checks,
     );
     claim.put_seal(Tracked(seal));

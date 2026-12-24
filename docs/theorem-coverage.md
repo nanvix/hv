@@ -423,7 +423,7 @@ state has each CPU in the partition that the protocol has it in, which is the op
 | At each entry of a child's VP, the block's nested root is the root of the VP's own child's tables: CreateVp takes a token of that root from the child's address space, the VP's record keeps it for the VP's life, and the CPU's check before the entry asks for it, with the partition that the dispatch runs a VP of; given that CreateVp takes it from the address space that the partition table keeps for the child, as its code does, that the child keeps its root table while it has a VP, as each call's contract (`kept`) and `Vps::close` say, piece by piece, and that hv enters no VP after its DeleteVp, which is code (below) | hv-partition `ports::NestedRoot`, `Vps::create`; hv-vp `Record::rooted`, `Record::parked_under`, `child::Host::refresh` |
 | Under SVM, each VMRUN has an ASID that the CPU's pool gave for the VMCB's nested root, and the pool's TLB_CONTROL, as the pool stands then, by a permit of its own that `Cpu::hold_events` (CLGI), `Cpu::take_flush_request`, and `Cpu::assign` filled in, in this order. And `Cpu::exited` tells the pool of a flush of every ASID only by the record of a VMRUN that ran with TLB_CONTROL 1 and passed VMRUN's checks | hv-svm `Block::run_raw`'s precondition (`block::run::spec::Prepared::of`), `cpu::Permit`; `Cpu::exited`, `cpu::Vmrun` |
 | Under SVM, where hv's record of a processor's tags drops one, the pool has retired the ASIDs that stand for it, and where the record drops them all, or starts empty, the next VMRUN flushes every ASID | hv-svm `Runner::retire`, `Runner::new`, and `Processor::flush` for `Runner` (`asid::Pool::flushed`) |
-| In hv's record of the tags, a VP enters with its tag dropped wherever the flush rule finds it stale, by the mark that the dispatch took, by the record that it found, and by the VP that ran on the CPU last, and after a latched INIT | hv-vp `dispatch::flush_stale`, `Binding::stale`, and the assertions of `dispatch::run_held` and `dispatch::dispatch`; the setters `vps::regs::set`, `activate`, `vps::xsave::set_state` |
+| In hv's record of the tags, a VP enters with its tag dropped wherever the flush rule finds it stale, by the mark that the dispatch took, by the record that it found, and by the VP that ran on the CPU last, and after a latched INIT | hv-vp `dispatch::flush_stale`, `Binding::stale`, and `dispatch::run_held`'s preconditions and assertions; the setters `vps::regs::set`, `activate`, `vps::xsave::set_state` |
 | Each VP keeps its own VPID for its life, and no two VP indices of a partition share one, under VMX | hv-vp `vps::regs::build`, `tags::proofs::lemma_own_apart`, `lemma_child_apart`, `Record::parked_under` |
 | Under VMX, hv's record of the EPT roots and VPIDs under which a processor may cache translations starts empty only with an INVEPT of all contexts that succeeded, before the processor's first entry, and drops a tag only with an INVEPT or INVVPID for it that succeeded. By hv-hwspec's model of the two, what the processor caches then stays under the record's tags, given that a partition's tag is an EPT root's address | hv-vmx `cpu::cached`: `drop_all`, `flush`, `executed`, `proofs::lemma_drop_all_within`, `lemma_flush_within`; `cpu::enter`, `Processor::flush` |
 
@@ -505,8 +505,9 @@ state has each CPU in the partition that the protocol has it in, which is the op
     `dma_ok`'s steps (`AmdVi::lemma_tables`, `lemma_dma_framed`, `lemma_dma_fill`, `lemma_dma_evict`,
     `lemma_dma_global`, `lemma_dma_drain`, `lemma_dma_kept`, `lemma_dma_same`, #2003), svm-backend. A call that
     reveals frames drains before it returns where the vendor needs it, as AMD-Vi does, since an AMD IOMMU may keep the
-    walk that faulted on a hidden frame (`Iommu::REVEAL_DRAINS`, #2016). That's code whose contract doesn't say it
-    (#3035), and it matters to the root's DMA, not to T4.
+    walk that faulted on a hidden frame (`Iommu::REVEAL_DRAINS`, #2016): a rep that reveals leaves a drain pending
+    (`Root::reveal_to_devices`), no rep of the pool's loses one that was pending before, and `end_reps` makes it
+    (#3035). It matters to the root's DMA, not to T4.
   - The run loop's induction, ept-manager: `system_ok`, an invariant of the machine between calls, which every
     hardware step between calls keeps (#1188), relaxed for a CPU that is between two partitions (#1199), and kept by
     the run loop's protocol steps (#1206), by purges, and by the calls that change no EPT (#1207). hv-hypercall's
@@ -1866,8 +1867,9 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
   VMLAUNCH, VMRESUME, or the entry trampoline, that `run` doesn't name VMPTRLD (as identifiers or in assembly,
   TRUSTED.md's restricted names), and that the code that it checks comes from no source that it doesn't read (#1102,
   with #1180's fix for a guarded match arm's binding, and #1198, which reads an item under an attribute that may be a
-  macro's, and every attribute's own tokens, as the macro's input), xtask-build-test. SVM's VMRUN isn't among those
-  names (#3035). A test checks each VMCS field encoding in `vmcs::field` against a second transcription of the SDM's
+  macro's, and every attribute's own tokens, as the macro's input), xtask-build-test. It checks the same of VMRUN: only
+  hv-intrinsics' SVM wrapper and hv-svm's `Block::run_raw` name it, but for a test guest (#3035). A test checks each
+  VMCS field encoding in `vmcs::field` against a second transcription of the SDM's
   (#1110), xtask-build-test. hv-vmx's adoption of the entry split, vmx-enable: a run keeps hv's CR0 and CR4 bits and
   states what an entry and an exit leave of the shadow (#1152), an exit's guest state is put in the view's form (#1153),
   a block enters with controls taken from the processor that runs it (#1155), and `accepts` is specified as the checks
@@ -1932,10 +1934,10 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
     processor's own checks either way.
   - That the exit that hv handles is the one that the processor took, for every exit (#3027), and which mitigations
     run around a child (#3025): [T6](#t6-cpu-state-isolation) has both.
-  - What a tool or a test checks: that only hv-vmx's path names VMWRITE and VMX's entry instructions, and that it makes
-    no other VMCS current in between, which would be the one that the guest runs on, by the trust report, which doesn't
-    restrict SVM's VMRUN (#3035); the VMCS's field encodings, by a second transcription; and a test guest through
-    VMRUN, by svm-smoke.
+  - What a tool or a test checks: that only hv-vmx's path names VMWRITE and VMX's entry instructions, that it makes no
+    other VMCS current in between, which would be the one that the guest runs on, and that only hv-svm's
+    `Block::run_raw` names VMRUN, by the trust report; the VMCS's field encodings, by a second transcription; and a
+    test guest through VMRUN, by svm-smoke.
 - **Trusted.** The root's run loop, which builds the root's VMCSs or VMCBs, and checks each entry. hv-vmx's `run` checks
   it again, but hv-svm's `Runner` only requires that it passed, so the root's entries under SVM rest on the loop. hv's
   bring-up of VMX and SVM on each CPU, which lets only the CPUs that pass the check of their capabilities run guests.

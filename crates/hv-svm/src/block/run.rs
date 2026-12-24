@@ -24,7 +24,7 @@ use hv_hwspec::svm::caps::SvmCaps;
 #[cfg(verus_keep_ghost)]
 use hv_hwspec::svm::exit::VMEXIT_SHUTDOWN;
 use hv_intrinsics::dr;
-use hv_intrinsics::svm::{Entry, Gprs, Kick, Switch, vmrun};
+use hv_intrinsics::svm::{Entry, Gprs, Kick, Switch, vmrun_guest};
 #[cfg(verus_keep_ghost)]
 use hv_virt::block::ControlBlock;
 #[cfg(verus_keep_ghost)]
@@ -90,11 +90,11 @@ pub tracked struct Prepared<'a> {
 
 impl Block {
     /// Runs the block's guest on this processor until its next #VMEXIT (§15.5, §15.6), through
-    /// hv-intrinsics' trampoline (`svm::vmrun`), unless `gate` holds a value other than 0, with the
-    /// mitigations that `switch` turns on, and kicking this processor itself with `kick`. The VMCB
-    /// then holds what `spec::run_frame` allows, and the block the guest's general registers but RAX
-    /// and RSP, which the VMCB holds, and DR0 to DR3; the rest of the block stays as it was. A gated
-    /// entry changes nothing.
+    /// hv-intrinsics' trampoline (`svm::vmrun_guest`), unless `gate` holds a value other than 0,
+    /// with the mitigations that `switch` turns on, and kicking this processor itself with `kick`.
+    /// The VMCB then holds what `spec::run_frame` allows, and the block the guest's general
+    /// registers but RAX and RSP, which the VMCB holds, and DR0 to DR3; the rest of the block stays
+    /// as it was. A gated entry changes nothing.
     ///
     /// It's hv's only VMRUN of a block, and each uses up what hv prepared for it on this processor,
     /// `cpu` (`Prepared::of`): the VMCB is the one that hv composed, and its ASID and TLB_CONTROL
@@ -111,8 +111,8 @@ impl Block {
     ///
     /// # Safety
     ///
-    /// As `vmrun`'s, for the block's VMCB at its physical address, with `host` this processor's
-    /// host VMCB.
+    /// As `vmrun_guest`'s, for the block's VMCB at its physical address, with `host` this
+    /// processor's host VMCB.
     #[verifier::external_body]
     #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
     unsafe fn run_raw(
@@ -152,7 +152,7 @@ impl Block {
         }
         let mut gprs = Gprs { regs: self.gprs };
         // SAFETY: the caller's, for the block's VMCB at its physical address.
-        let e = unsafe { vmrun(&mut gprs, self.pa, host, gate, switch, kick) };
+        let e = unsafe { vmrun_guest(&mut gprs, self.pa, host, gate, switch, kick) };
         self.gprs = gprs.regs;
         self.dr = [dr::read_dr(0), dr::read_dr(1), dr::read_dr(2), dr::read_dr(3)];
         (e, Tracked::assume_new())
@@ -165,10 +165,13 @@ impl Block {
     /// nothing. A canonical block keeps `exited`'s form, but after a shutdown, whose state-save
     /// area is undefined: the run path puts that block back.
     ///
+    /// Only this crate can call it, since code that isn't verified, as hv's glue is, could make
+    /// `prepared` up.
+    ///
     /// # Safety
     ///
     /// As `run_raw`'s.
-    pub unsafe fn run(
+    pub(crate) unsafe fn run(
         &mut self,
         host: u64,
         gate: Option<&AtomicU32>,
