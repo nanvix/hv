@@ -27,7 +27,8 @@ use vstd::prelude::*;
 
 use hv_hwspec::bits::mask;
 use hv_hwspec::vmx::exit_info::{
-    EXIT_EXCEPTION_OR_NMI, EXIT_GETSEC, EXIT_INVD, EXIT_MONITOR, EXIT_MWAIT, EXIT_PAUSE, EXIT_RDPMC, EXIT_WBINVD,
+    EXIT_EXCEPTION_OR_NMI, EXIT_GETSEC, EXIT_INVD, EXIT_MONITOR, EXIT_MWAIT, EXIT_PAUSE,
+    EXIT_RDPMC, EXIT_WBINVD,
 };
 use hv_spec::exit::handled::child_effect;
 use hv_spec::exit::{
