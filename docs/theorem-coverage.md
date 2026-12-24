@@ -394,7 +394,7 @@ has it in, which is the open rest of the run loop's induction (#3054, below).
 | At a hold's end, each CPU's and each IOMMU's caches are within these bounds again, from its trace through the hold | hv-partition `partition::o1::hold`: `lemma_hold_tags`, `lemma_hold_pair`, `lemma_hold_cpus`, `lemma_unit_hold`, `lemma_units_hold`, `lemma_memory_hold` |
 | The IOMMUs' DMA in flight reaches none of the pool's frames after the drain | hv-partition `Partitions::lemma_pending_write`, with `lemma_pending_hold` and `lemma_complete` |
 | `system_ok`, the machine's invariant between calls, holds at the run loop's start, and each step of the hardware and of the run loop, and each hold, keeps it | hv-partition `partition::o1::system::lemma_system_start`, `lemma_system_boot`, `lemma_system_fill`; `partition::o1::steps::lemma_system_publish`, `lemma_system_exit`; `partition::o1::hold::system::lemma_system_hold`, `lemma_running_hold` |
-| The machine's state at a hold is the call's with what the dispatches run and ran laid over it: the table fits it (`runs`), hv-spec's invariant holds there, the other CPUs' runs reach it from the call's as T7 has them, and the root's MTRR write and a child's write of its pages' MSRs change both alike, up to the CPUs' caches. Given that the dispatches are as `Dispatches::ok` says, which no trusted row states yet (#3054), and for T7's part, that a VP that shut down stays so, and that no remote flush waits or has left a mark (#2820) | hv-partition `partition::t4::machine`: `lemma_laid`, `lemma_laid_runs`, `lemma_laid_retyped`, `lemma_laid_page` |
+| The machine's state at a hold is the call's with what the dispatches run and ran laid over it: the table fits it (`runs`), hv-spec's invariant holds there, the other CPUs' runs reach it from the call's as T7 has them, where the calling CPU runs no child, and the root's MTRR write and a child's write of its pages' MSRs change both alike, up to the CPUs' caches. Given that the dispatches are as `Dispatches::ok` says, which is all that `runs` and the invariant ask of the children's VPs, and which nothing proves yet (#3054), and for T7's part, that a VP that shut down stays so, and that no remote flush waits or has left a mark (#2820) | hv-partition `partition::t4::machine`: `lemma_laid`, `lemma_laid_ok`, `lemma_laid_runs`, `lemma_laid_retyped`, `lemma_laid_page` |
 | From boot's takeover to the run loop's start, the IOMMUs' caches come within these bounds | hv-partition `partition::o1::takeover::lemma_units_start`, `lemma_memory_start` |
 | SVM's ASID pool gives a VMRUN an ASID and a flush under which no stale translation is used | hv-svm `asid::Pool`, `asid::proofs` |
 | In hv's record of the tags, `flush_stale` drops a VP's tag wherever the flush rule finds the VP stale, and a VP with a stale mark or a latched INIT enters with its tag dropped | hv-vp `dispatch::flush_stale`, `Binding::stale`, and the assertions of `dispatch::dispatch`; the setters `vps::regs::set`, `activate`, `vps::xsave::set_state` |
@@ -598,15 +598,15 @@ has it in, which is the open rest of the run loop's induction (#3054, below).
     parked, as `lemma_running_hold` takes it; and that `st`'s VPs are the dispatches', which `runs` doesn't say (it
     bounds only which fields may differ from the table's). A call takes and leaves a state in which no CPU is inside a
     child. That such a state leads to the machine's is proved (`t4::machine`), given that the dispatches are as
-    `Dispatches::ok` says. H1 and the two timeline premises stay hypotheses. What other CPUs' fills read during a call
-    needs no software walk of a child's EPT by hv to span an acknowledgment of an unmap's wait, which the walk's
-    shootdown hold-off gives (`shootdown::withheld`, #929, world-switch). Physical memory changes only by the writes
-    that a model allows; for guests' writes and their walks', hv-partition derives it from the hardware models: over a
-    trace of the CPUs' write steps, each one CPU's write as its model relates it, which may change several words, from
-    its first memory to its last (`lemma_cpus_wrote`), and over a trace that includes devices' writes, step by step
-    (`lemma_system_writes`), which the run loop doesn't supply yet. The IOMMUs' caches and DMA in flight at takeover,
-    which each unit's trace through a hold takes at its start (`unit_ok` and `pending_ok`, premises of
-    `lemma_pending_hold` and `lemma_complete`), rest on boot's traces, the units' in-order completion of the queue's
+    `Dispatches::ok` says, which nothing proves yet. H1 and the two timeline premises stay hypotheses. What other CPUs'
+    fills read during a call needs no software walk of a child's EPT by hv to span an acknowledgment of an unmap's wait,
+    which the walk's shootdown hold-off gives (`shootdown::withheld`, #929, world-switch). Physical memory changes only
+    by the writes that a model allows; for guests' writes and their walks', hv-partition derives it from the hardware
+    models: over a trace of the CPUs' write steps, each one CPU's write as its model relates it, which may change
+    several words, from its first memory to its last (`lemma_cpus_wrote`), and over a trace that includes devices'
+    writes, step by step (`lemma_system_writes`), which the run loop doesn't supply yet. The IOMMUs' caches and DMA in
+    flight at takeover, which each unit's trace through a hold takes at its start (`unit_ok` and `pending_ok`, premises
+    of `lemma_pending_hold` and `lemma_complete`), rest on boot's traces, the units' in-order completion of the queue's
     descriptors, `Regs::new`'s handover assumption, and the threat model's boot-time DMA assumption until every unit
     translates with hv's tables ([composition](composition.md#tlb-fills)).
   - VPIDs: hv-spec has no guest-linear translations, so the rule for flushing a VP's VPID is checked against the

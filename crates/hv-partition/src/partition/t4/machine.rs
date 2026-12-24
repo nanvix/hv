@@ -5,9 +5,15 @@
 //!
 //! A call takes and leaves a state that the table refines: the table's own view, in which every
 //! child's VP is idle, and so every CPU is in its root VP (`lemma_root_mode`). The machine's state is
-//! that one with what the dispatches run and ran laid over it (`laid`). The run loop says of them
-//! only that they're `Dispatches::ok`, and from that:
-//! - the table `runs` the machine's state, whose invariant holds (`lemma_laid`), as a hold's lemmas
+//! that one with what the dispatches run and ran laid over it (`laid`). The root's VPs are the call's
+//! state's. The table reads nothing of them but their run pages, so that state may have them as
+//! DispatchVp's returns and their own runs have left them since the call.
+//!
+//! What the dispatches are is a premise, `Dispatches::ok`, that nothing proves yet (#3054). As far
+//! as the children's VPs go, it's all that the first result below asks (`lemma_laid_ok`). So that
+//! result proves the table's part of the machine's state, and takes the VPs' part as given: which VP
+//! runs where, where its events come from, and what a dispatch changes of it.
+//! - The table `runs` the machine's state, whose invariant holds (`lemma_laid`), as a hold's lemmas
 //!   take the state at its end (`o1::hold::system`);
 //! - the other CPUs' runs reach it from the call's, as T7 has them (`lemma_laid_runs`), so T4 and T7
 //!   speak of the same state;
@@ -46,8 +52,8 @@ pub ghost struct Dispatches {
 }
 
 impl Dispatches {
-    /// The dispatches are ones that the run loop makes on the children's VPs of `s`, a state that
-    /// the table refines:
+    /// The dispatches are ones that can be laid over the children's VPs of `s`, a state that the
+    /// table refines:
     /// - they change of a VP only what a dispatch changes (`ran`), and nothing of a child in setup;
     /// - each VP's pending events are ones that hv-spec allows: their sources reach the VP, and at
     ///   most one is its VMM's PIC's;
@@ -220,6 +226,53 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 <= t.last_gen by {
                 assert(t.cpus[c].flushed_gen(p) == s.cpus[c].flushed_gen(p));
             }
+        }
+    }
+
+    /// `Dispatches::ok` is no more than what `lemma_laid` concludes: where the table `runs` the
+    /// machine's state, and hv-spec's invariant holds there, the dispatches are `ok`, if they have
+    /// only CPUs of `s`. So a step of hv-spec's that keeps `runs` keeps `ok` too, since it keeps the
+    /// invariant.
+    pub proof fn lemma_laid_ok(&self, s: State, d: Dispatches)
+        requires
+            self.refines(s),
+            inv(s),
+            forall|c: CpuId| #[trigger] d.on.contains_key(c) ==> s.cpus.contains_key(c),
+            self.runs(laid(s, d)),
+            inv(laid(s, d)),
+        ensures
+            d.ok(s),
+    {
+        let t = laid(s, d);
+        self.lemma_root_mode(s);
+        reveal(pics_alone);
+        assert forall|p: PartitionId| #[trigger] s.partitions.contains_key(p) && p != ROOT implies {
+            &&& ran(s.partitions[p].vps, (d.vps)(p))
+            &&& s.partitions[p].phase is Setup ==> (d.vps)(p) == s.partitions[p].vps
+        } by {
+            assert(self.live(p));
+            assert(t.partitions.contains_key(p));
+        }
+        assert forall|p: PartitionId, i: VpIndex|
+            #![trigger (d.vps)(p)[i]]
+            s.partitions.contains_key(p) && p != ROOT && (d.vps)(p).contains_key(i) implies {
+            let v = VpRef { partition: p, index: i };
+            let vp = (d.vps)(p)[i];
+            &&& pic_one(vp.events)
+            &&& forall|e: Event| #[trigger]
+                vp.events.contains(e) ==> s.permitted_source(v, e.source)
+            &&& vp.run is Running ==> d.on.contains_key(vp.run->cpu) && d.on[vp.run->cpu] == v
+        } by {
+            assert(t.partitions[p].vps[i] == (d.vps)(p)[i]);
+            assert(t.vp(VpRef { partition: p, index: i }) == (d.vps)(p)[i]);
+        }
+        assert forall|c: CpuId| #[trigger] d.on.contains_key(c) implies {
+            let v = d.on[c];
+            &&& s.is_child(v.partition)
+            &&& (d.vps)(v.partition).contains_key(v.index)
+            &&& (d.vps)(v.partition)[v.index].run == (RunState::Running { cpu: c })
+        } by {
+            assert(t.cpus.contains_key(c));
         }
     }
 
