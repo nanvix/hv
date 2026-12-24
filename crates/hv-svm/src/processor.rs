@@ -59,8 +59,9 @@ use crate::bits::bit;
 use crate::block::Block;
 #[cfg(verus_only)]
 use crate::block::entry::spec::{accepts, apic_unvirtualized, controls_ok, entered, valid};
+use crate::block::exit::End;
 #[cfg(verus_only)]
-use crate::block::exit::{End, Routed};
+use crate::block::exit::Routed;
 #[cfg(verus_only)]
 use crate::block::run::proofs::{lemma_prepared, lemma_same_of};
 #[cfg(verus_only)]

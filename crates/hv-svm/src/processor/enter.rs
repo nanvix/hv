@@ -323,6 +323,7 @@ impl<H: Port + Reentry> Runner<H> {
     /// stepped or not, with a fresh ASID for its next entry (`Block::give_up_asid`), and ends the
     /// run with an unsupported exit with code `code`.
     #[allow(clippy::too_many_arguments, reason = "the snapshot, the step, the code, and ghosts")]
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
     fn give_up(
         &self,
         block: &mut Block,
