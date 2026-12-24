@@ -88,6 +88,17 @@ pub struct ExitInfo {
     pub guest_linear_address: nat,
 }
 
+/// What the CPU answered while hv handled one of the root's intercepts (`Exit::RootIntercept`),
+/// as hv-vp's `root::Observed` records it: whether the CPU took a WRMSR or an RDMSR that hv made
+/// for the root (`taken`), what that RDMSR read (`read`), and what an IN that hv made for it read
+/// (`input`). An exit uses at most one of them. CPUID's results, which `root::Observed` also
+/// records, are `Exit::Cpuid`'s (`root_cpuid`).
+pub struct Observed {
+    pub taken: bool,
+    pub read: nat,
+    pub input: nat,
+}
+
 /// A VM exit of the VP that a CPU runs. A triple fault of the root, or an INIT at its bootstrap
 /// processor, resets the platform (§4.3), which ends the system, so neither has a step.
 pub enum Exit {
@@ -113,8 +124,10 @@ pub enum Exit {
     /// (blocked), ACPI sleep requests (refused), GETSEC, INVD, the hidden ports of hv's serial
     /// console, ICR writes, which hv emulates, accesses to frames that hv keeps, and the HLT,
     /// MWAIT, and MONITOR exits that nested VMX forces (hv resumes the root halted, and hides
-    /// MONITOR and MWAIT), plus PAUSE and WBINVD where enabled.
-    RootIntercept,
+    /// MONITOR and MWAIT), plus PAUSE and WBINVD where enabled. `observed` is what the CPU
+    /// answered while hv handled the exit, an input that the model leaves free, as it leaves
+    /// `Msr`'s `tsc`: a port read returns what the CPU read, for example.
+    RootIntercept { observed: Observed },
     /// Any other exit that hv handles itself. At a child: MONITOR, MWAIT, and GETSEC, which CPUID
     /// hides, so they get #UD; RDPMC, which gets #GP, since children have no PMU; and INVD,
     /// WBINVD, and PAUSE (the root's are `RootIntercept`). At the root or a child: the exceptions
@@ -824,7 +837,7 @@ pub open spec fn exit(pre: State, post: State, cpu: CpuId, exit: Exit, info: Exi
             &&& cr == 8 ==> !part.apic
             &&& post == handled(pre, v, exit, info)
         },
-        Exit::RootIntercept => v.partition == ROOT && post == handled(pre, v, exit, info),
+        Exit::RootIntercept { .. } => v.partition == ROOT && post == handled(pre, v, exit, info),
         Exit::Init => {
             &&& v.partition == ROOT
             &&& v.index != 0

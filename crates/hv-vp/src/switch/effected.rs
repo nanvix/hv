@@ -78,7 +78,8 @@ pub open spec fn effect(s: State, v: VpRef, x: Exit, m: Report, regs: Regs) -> R
 /// whether it's a stage B VP's (`apic`), with arguments for which `route` has hv handle the exit
 /// itself (`child::serves_itself`), as the run routes it: the MSR's coverage `covered`, with which
 /// `route` sends an MSR that the partition's policy doesn't cover to the VMM, and hv's refusal of
-/// a VMCALL `refused`.
+/// a VMCALL `refused`. A child's exit carries none of the CPU's answers, which only the root's
+/// intercepts carry (`Exit::RootIntercept`), so `routed` gives `model_exit` zeros for them.
 #[allow(clippy::too_many_arguments, reason = "`model_exit`'s")]
 pub open spec fn routed(
     e: HvExit,
@@ -93,8 +94,9 @@ pub open spec fn routed(
     result: ApicResult,
     tsc: nat,
 ) -> bool {
+    let o = hv_spec::exit::Observed { taken: false, read: 0, input: 0 };
     &&& serves_itself(apic, route(e, false, covered, vmm_window, refused, apic), e)
-    &&& model_exit(e, g, false, covered, vmm_window, apic, insn, refused, halt, result, tsc)
+    &&& model_exit(e, g, false, covered, vmm_window, apic, insn, refused, halt, result, tsc, o)
         == Some(x)
 }
 
