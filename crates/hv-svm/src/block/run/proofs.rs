@@ -60,7 +60,8 @@ pub proof fn lemma_prepared(p: Prepared, cpu: Cpu, r: Assigned, before: Block, b
         ),
         p.permit.given() == Some(r),
         p.permit.cpu() == cpu.spec_asids().spec_cpu(),
-        p.permit.check().of(p.taken.guest().nested_root),
+        p.permit.check().root() == p.taken.guest().nested_root,
+        p.permit.check().cpu() == cpu.spec_asids().spec_cpu(),
         1 <= r.asid < cpu.spec_asids().spec_next() && r.asid < cpu.spec_caps()@.nasid,
         cpu.spec_asids().slot(r.asid) == (Slot {
             root: p.taken.guest().nested_root,

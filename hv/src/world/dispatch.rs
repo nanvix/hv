@@ -39,6 +39,7 @@ use hv_smp::lock::{TicketLock, Unconstrained};
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
 use hv_virt::exit::{Exit, ExitInfo};
+use hv_virt::flush::Refreshed;
 use hv_virt::guest::{Activity, Reg};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
@@ -57,7 +58,7 @@ use hv_vp::switch::{
 };
 use hv_vp::vps::policy;
 use hv_vp::vps::{Paging, page, regs};
-use vstd::prelude::{Ghost, Tracked};
+use vstd::prelude::{Ghost, Tracked, nat};
 
 use super::fetch::ChildPort;
 use super::{Frames, Vps, Xsave, capacity, children, directory, xsave, xsave_same};
@@ -873,11 +874,16 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         self.slot.give(e, Tracked::assume_new());
     }
 
-    fn refresh(&mut self, root: u64, _: Ghost<K::Block>) -> bool {
+    fn refresh(
+        &mut self,
+        root: u64,
+        _: Ghost<K::Block>,
+        _: Ghost<nat>,
+    ) -> Option<Tracked<Refreshed>> {
         // hv-vp's run hands the nested root of the VP's block, which it enters next.
-        let entered = shootdown::enter(self.partition, root);
-        self.entered = entered.then_some(root);
-        entered
+        let check = shootdown::enter(self.partition, root);
+        self.entered = check.is_some().then_some(root);
+        check
     }
 
     fn tsc_offset(&self) -> u64 {
