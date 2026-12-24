@@ -55,6 +55,8 @@ use crate::checks::{controls, guest, host};
 use crate::cpu::{Cpu, cached, copy_host, stall};
 use crate::exits;
 use crate::run;
+#[cfg(verus_only)]
+use crate::run::soft_spec::own;
 use crate::view;
 use crate::vmcs;
 #[cfg(verus_only)]
@@ -319,6 +321,9 @@ impl Cpu {
     /// unknown, so the processor stops there. Of `run::run`'s contract, this one passes on only what
     /// `enter` needs, which keeps `enter`'s proof apart from the rest.
     fn run(&mut self, block: &mut Block) -> (outcome: Result<run::Exit, run::NotRun>)
+        requires
+            old(self).current == Some(old(block).vmcs.region),
+            old(block).vmcs.checked.host == old(self).host,
         ensures
             *final(self) == (Cpu { soft: final(self).soft, ..*old(self) }),
             forall|b: Block| #[trigger] final(self).spec_valid(&b) == old(self).spec_valid(&b),
@@ -326,6 +331,13 @@ impl Cpu {
                 final(self).spec_controls_ok(&b) == old(self).spec_controls_ok(&b),
             !(outcome matches Err(run::NotRun::Failed(_))),
             spec::run_kept(*old(block), *final(block), outcome),
+            run::soft_spec::switched(
+                outcome,
+                old(self).soft,
+                own(old(block).vmcs, old(block).child),
+                final(self).soft,
+                own(final(block).vmcs, old(block).child),
+            ),
     {
         proof {
             use_type_invariant(&*self);
@@ -455,10 +467,20 @@ impl Cpu {
             planned == prepared.guest().injection,
         ensures
             spec::concluded(prepared, *final(block), r.0),
+            spec::soft_concluded(
+                own(prepared.vmcs, prepared.child),
+                own(old(block).vmcs, prepared.child),
+                outcome,
+                own(final(block).vmcs, prepared.child),
+                r.0.exit,
+            ),
             self.spec_valid(final(block)),
             r.0.reports(r.1@),
             r.0.exit.described(r.1@),
     {
+        proof {
+            reveal(spec::soft_concluded);
+        }
         // A machine check failed the entry (basic reason 41 with bit 31): the guest didn't run,
         // the VMCS keeps its launch state, and what the exit saved is stale but for the exit
         // reason (§29.8).
@@ -526,10 +548,20 @@ impl Cpu {
             planned == prepared.guest().injection,
         ensures
             spec::concluded(prepared, *final(block), r.0),
+            spec::soft_concluded(
+                own(prepared.vmcs, prepared.child),
+                own(old(block).vmcs, prepared.child),
+                outcome,
+                own(final(block).vmcs, prepared.child),
+                r.0.exit,
+            ),
             self.spec_valid(final(block)),
             r.0.reports(r.1@),
             r.0.exit.described(r.1@),
     {
+        proof {
+            reveal(spec::soft_concluded);
+        }
         let ghost entered = *block;
         block.vmcs.checked.controls.event = 0;
         block.vmcs.checked.controls.event_error_code = 0;
@@ -866,6 +898,7 @@ impl Processor for Cpu {
     fn load(&mut self, block: &mut Block)
         ensures
             final(self).spec_mitigations() == old(self).spec_mitigations(),
+            spec::soft_kept(*old(self), *old(block), *final(self), *final(block)),
     {
         proof {
             use_type_invariant(&*self);
@@ -893,6 +926,7 @@ impl Processor for Cpu {
     fn clear(&mut self, block: &mut Block)
         ensures
             final(self).spec_mitigations() == old(self).spec_mitigations(),
+            spec::soft_kept(*old(self), *old(block), *final(self), *final(block)),
     {
         proof {
             use_type_invariant(&*self);
@@ -917,6 +951,7 @@ impl Processor for Cpu {
     fn enter(&mut self, block: &mut Block, _: Tracked<Refreshed>) -> (info: ExitInfo)
         ensures
             final(self).spec_mitigations() == old(self).spec_mitigations(),
+            spec::soft_switched(*old(self), *old(block), *final(self), *final(block), info.exit),
     {
         proof {
             use_type_invariant(&*self);
@@ -933,6 +968,7 @@ impl Processor for Cpu {
             controls.entry_instruction_length,
         );
         let ran = self.run(block);
+        let ghost after = *block;
         let (info, report) = self.conclude(block, ran, saved, planned, Ghost(prepared));
         proof {
             proofs::lemma_adopted_again(
@@ -952,6 +988,17 @@ impl Processor for Cpu {
         block.exit_report = report;
         proof {
             assert(block.guest().regs =~= before.guest().regs);
+            proofs::lemma_soft_switched(
+                *old(self),
+                *old(block),
+                *self,
+                *block,
+                prepared,
+                after,
+                ran,
+                info.exit,
+                r.exit,
+            );
         }
         r
     }
@@ -962,6 +1009,7 @@ impl Processor for Cpu {
         ensures
             final(self).spec_mitigations() == old(self).spec_mitigations(),
             cached::executed(f),
+            spec::soft_held(*old(self), *final(self)),
     {
         proof {
             use_type_invariant(&*self);
