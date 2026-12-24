@@ -243,7 +243,9 @@ proof fn lemma_owned(c: Control, cr0: Owned, cr4: Owned, v0: u64, v4: u64)
 
 /// The guest's writes of CR0 and CR4 that controls `c` don't catch leave the bits that hv owns as
 /// the registers hold them (`v0`, `v4`), so that these bits stay as they were at the entry for the
-/// whole run, as `lemma_vmrun` takes them: a MOV of `value`, LMSW of `source`, and CLTS.
+/// whole run, as `lemma_vmrun` takes them: a MOV of `value`, LMSW of `source`, and CLTS. A hardware
+/// task switch sets CR0.TS without such a write, and hv intercepts none, so this holds for a run as
+/// long as hv doesn't own TS, which it doesn't.
 pub proof fn lemma_owned_kept(
     c: Control,
     cr0: Owned,
