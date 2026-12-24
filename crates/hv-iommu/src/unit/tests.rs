@@ -187,6 +187,21 @@ fn waits_for_a_change_of_protected_memory_that_firmware_left_pending() {
 }
 
 #[test]
+fn stops_before_its_first_command_when_a_pending_change_never_completes() {
+    let sim = Sim {
+        pmen: Cell::new(EPM),
+        extra_cap: Cell::new(1 << 5),
+        prs_reads: Cell::new(u32::MAX),
+        ..Sim::default()
+    };
+    let word = Word::alloc();
+    assert!(matches!(start(&sim, &word), Err(Error::Timeout)));
+    // The unit is as firmware left it.
+    assert!(sim.commands.borrow().is_empty());
+    assert_eq!((sim.pmen.get(), sim.fectl.get()), (EPM, 0));
+}
+
+#[test]
 fn stops_when_protected_memory_stays_on() {
     let sim = Sim {
         pmen: Cell::new(EPM | PRS),
