@@ -630,12 +630,13 @@ const GP: Injection = Injection::Exception {
 #[test]
 fn hv_handles_a_childs_xsetbv_and_its_accesses_to_ia32_xss_and_ia32_pred_cmd_itself() {
     // XCR0 of x87 and SSE, which the reset limits and hv's CPUs hold, and then AVX, which they
-    // don't; IA32_XSS of 0; and an IBPB, which the CPU has but the tests' CPUID doesn't announce.
+    // don't; IA32_XSS of 0; and IBPB, which the CPU has and the tests' CPUID announces, then 2.
     let (mut cpu, mut rec) = child([
         with_edx_eax(3, Exit::Xsetbv, 3),
         with_edx_eax(7, Exit::Xsetbv, 3),
         with_edx_eax(0, msr_exit(IA32_XSS, true), 2),
         with_edx_eax(1, msr_exit(IA32_PRED_CMD, true), 2),
+        with_edx_eax(2, msr_exit(IA32_PRED_CMD, true), 2),
         Run::exit(IO, 1),
     ]);
     rec.block.set_reg(Reg::Cr0, 0x11);
@@ -646,8 +647,8 @@ fn hv_handles_a_childs_xsetbv_and_its_accesses_to_ia32_xss_and_ia32_pred_cmd_its
     };
     assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
     assert_eq!((rec.xcr0, hv.xcr0s), (3, vec![3]));
-    assert_eq!((hv.cleared_xss, hv.ibpbs), (1, 0));
-    assert_eq!(rec.block.reg(Reg::Rip), 5);
+    assert_eq!((hv.cleared_xss, hv.ibpbs), (1, 1));
+    assert_eq!(rec.block.reg(Reg::Rip), 7);
     assert_eq!(rec.block.injected, [GP, GP]);
 }
 #[test]
@@ -2581,8 +2582,9 @@ impl Blocks<Block> for Heap {
         unreachable!()
     }
 
-    fn cpuid(_: u32, _: u32) -> [u32; 4] {
-        [0; 4]
+    fn cpuid(leaf: u32, _: u32) -> [u32; 4] {
+        // The children's CPUID announces IBPB (leaf 7's EDX bit 26) and nothing else.
+        [0, 0, 0, if leaf == 7 { 1 << 26 } else { 0 }]
     }
 
     fn tsc() -> u64 {
