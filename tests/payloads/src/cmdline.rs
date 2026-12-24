@@ -14,8 +14,9 @@
 //!   cases in place of the root's, and then powers the machine off.
 //! - `nested`: with `env=hv`, hv runs under another hypervisor that forces MWAIT and MONITOR exits,
 //!   as QEMU's WHPX does, so hv hides MONITOR and MWAIT from the root. `nested=kvm` instead: hv
-//!   runs under KVM, which forces neither, so hv leaves their leaf to the root. The cpuid case, and
-//!   the stage_b case, for hv's floor under a periodic timer, read them with [`has`] and [`value`].
+//!   runs under KVM, which forces neither, so hv leaves their leaf to the root. The cpuid case, the
+//!   world case, for a child's MWAIT and MONITOR, and the stage_b case, for hv's floor under a
+//!   periodic timer, read them with [`has`] and [`value`].
 //! - `partitions=<n>`: with `env=hv`, the partition cap that hv.toml gives hv (`partitions`), the
 //!   root's included, which hv's limits leaf reports. The default is hv.toml's, 256. The cpuid case
 //!   reads it with [`value`].
