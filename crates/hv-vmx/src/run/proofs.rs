@@ -27,7 +27,7 @@ use vstd::prelude::*;
 use super::Prepared;
 use super::spec::{
     Entry, control_writes, entered, fields_written, guest_read, guest_writes, host_writes, made,
-    passes, read_back, read_guest, segment_writes, writes,
+    passes, read_back, read_guest, segment_writes, unchecked_held, writes,
 };
 use crate::vmcs::{Checked, ENCLS_EXITING, Vmcs, field};
 
@@ -52,6 +52,14 @@ proof fn lemma_control_writes(w: Map<u32, u64>, v: Vmcs)
         control_writes(w, v)[field::IO_BITMAP_B] == v.checked.controls.io_bitmap_b,
         control_writes(w, v)[field::MSR_BITMAP] == v.checked.controls.msr_bitmap,
         control_writes(w, v)[field::VPID] == v.checked.controls.vpid as u64,
+        control_writes(w, v)[field::TSC_OFFSET] == v.unchecked.tsc_offset,
+        control_writes(w, v)[field::EXCEPTION_BITMAP] == v.unchecked.exception_bitmap as u64,
+        control_writes(w, v)[field::PF_ERROR_CODE_MASK] == v.unchecked.pf_error_code_mask as u64,
+        control_writes(w, v)[field::PF_ERROR_CODE_MATCH] == v.unchecked.pf_error_code_match as u64,
+        control_writes(w, v)[field::CR0_GUEST_HOST_MASK] == v.unchecked.cr0_mask,
+        control_writes(w, v)[field::CR0_READ_SHADOW] == v.unchecked.cr0_read_shadow,
+        control_writes(w, v)[field::CR4_GUEST_HOST_MASK] == v.unchecked.cr4_mask,
+        control_writes(w, v)[field::CR4_READ_SHADOW] == v.unchecked.cr4_read_shadow,
         control_writes(w, v)[field::EPT_POINTER] == v.checked.controls.eptp,
         control_writes(w, v)[field::EXIT_MSR_STORE_COUNT]
             == v.checked.controls.exit_msr_store_count as u64,
@@ -92,6 +100,7 @@ proof fn lemma_host_writes(w: Map<u32, u64>, v: Vmcs)
         host_writes(w, v)[field::HOST_TR_BASE] == v.checked.host.tr_base,
         host_writes(w, v)[field::HOST_GDTR_BASE] == v.checked.host.gdtr_base,
         host_writes(w, v)[field::HOST_IDTR_BASE] == v.checked.host.idtr_base,
+        host_writes(w, v)[field::HOST_SYSENTER_CS] == v.unchecked.host_sysenter_cs as u64,
         host_writes(w, v)[field::HOST_SYSENTER_ESP] == v.checked.host.sysenter_esp,
         host_writes(w, v)[field::HOST_SYSENTER_EIP] == v.checked.host.sysenter_eip,
         host_writes(w, v)[field::HOST_PAT] == v.checked.host.pat,
@@ -108,6 +117,8 @@ proof fn lemma_guest_writes(w: Map<u32, u64>, v: Vmcs)
         guest_writes(w, v)[field::GUEST_CR3] == v.checked.guest.cr3,
         guest_writes(w, v)[field::GUEST_CR4] == v.checked.guest.cr4,
         guest_writes(w, v)[field::GUEST_DR7] == v.checked.guest.dr7,
+        guest_writes(w, v)[field::GUEST_RSP] == v.unchecked.rsp,
+        guest_writes(w, v)[field::GUEST_SYSENTER_CS] == v.unchecked.guest_sysenter_cs as u64,
         guest_writes(w, v)[field::GUEST_RIP] == v.checked.guest.rip,
         guest_writes(w, v)[field::GUEST_RFLAGS] == v.checked.guest.rflags,
         guest_writes(w, v)[field::GUEST_GDTR_BASE] == v.checked.guest.gdtr_base,
@@ -158,7 +169,8 @@ proof fn lemma_segment_writes(w: Map<u32, u64>, index: u32, s: Segment)
 /// The fields that VM-entry checks read, as a VM entry by `run` finds them, are the shadow's, but
 /// the TSC multiplier while secondary bit 25 is clear: `run` writes it only while that bit is set,
 /// since the field exists only where "use TSC scaling" can be 1. While secondary bit 15 is set, the
-/// entry also finds hv's ENCLS-exiting bitmap, which the checks don't read (`ENCLS_EXITING`).
+/// entry also finds hv's ENCLS-exiting bitmap, which the checks don't read (`ENCLS_EXITING`), and it
+/// finds the shadow's values in the others that they don't read (`unchecked_held`).
 proof fn lemma_entered(prior: Map<u32, u64>, v: Vmcs)
     ensures
         entered(prior, v) == (Checked {
@@ -172,6 +184,7 @@ proof fn lemma_entered(prior: Map<u32, u64>, v: Vmcs)
             == v.checked.controls.tsc_multiplier,
         v.checked.controls.proc2 & 0x8000 != 0 ==> writes(prior, v)[field::ENCLS_EXIT_BITMAP]
             == ENCLS_EXITING,
+        unchecked_held(writes(prior, v), v),
 {
     let g = v.checked.guest;
     lemma_control_writes(prior, v);
@@ -289,8 +302,9 @@ pub proof fn lemma_prepared(p: Prepared, prior: Map<u32, u64>)
 }
 
 /// A prepared entry (`Prepared::ok`) passes the VM-entry checks, and finds in the current VMCS what
-/// its shadow holds in every field that they read, the EPT pointer among them (T4), but for a TSC
-/// multiplier that the controls don't use (`lemma_entered`).
+/// its shadow holds in every field: those that the checks read, the EPT pointer among them (T4), but
+/// for a TSC multiplier that the controls don't use, and those that hv writes and they don't read
+/// (`unchecked_held`).
 pub proof fn lemma_prepared_passes(p: Prepared, launched: bool)
     requires
         p.ok(launched),
@@ -303,6 +317,7 @@ pub proof fn lemma_prepared_passes(p: Prepared, launched: bool)
             },
             ..p.vmcs.checked
         }),
+        unchecked_held(p.writes.fields(), p.vmcs),
 {
     reveal(Prepared::ok);
     let prior = choose|prior: Map<u32, u64>| p.writes.fields() == #[trigger] writes(prior, p.vmcs);

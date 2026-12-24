@@ -273,6 +273,25 @@ pub open spec fn passes(e: Entry) -> bool {
     vm_entry_checks_pass(e.caps, e.vmcs, e.launched, e.resume)
 }
 
+/// A current VMCS that holds `w` has shadow `v`'s values in the fields that hv writes and no VM-entry
+/// check reads (`Unchecked`): hv's bits of CR0 and CR4 and what the guest reads there, and the
+/// exceptions that exit, among them (T3, T6).
+pub open spec fn unchecked_held(w: Map<u32, u64>, v: Vmcs) -> bool {
+    let u = v.unchecked;
+    &&& w[field::GUEST_RSP] == u.rsp
+    &&& w[field::GUEST_SYSENTER_CS] == u.guest_sysenter_cs as u64
+    &&& w[field::HOST_SYSENTER_CS] == u.host_sysenter_cs as u64
+    &&& w[field::EXCEPTION_BITMAP] == u.exception_bitmap as u64
+    &&& w[field::PF_ERROR_CODE_MASK] == u.pf_error_code_mask as u64
+    &&& w[field::PF_ERROR_CODE_MATCH] == u.pf_error_code_match as u64
+    &&& w[field::CR0_GUEST_HOST_MASK] == u.cr0_mask
+    &&& w[field::CR0_READ_SHADOW] == u.cr0_read_shadow
+    &&& w[field::CR4_GUEST_HOST_MASK] == u.cr4_mask
+    &&& w[field::CR4_READ_SHADOW] == u.cr4_read_shadow
+    &&& w[field::TSC_OFFSET] == u.tsc_offset
+    &&& v.checked.controls.proc2 & 0x10_0000 != 0 ==> w[field::XSS_EXIT_BITMAP] == u.xss_exiting
+}
+
 /// Controls `c` use only VMCS fields that `write_fields` writes. It doesn't write the VMX-preemption
 /// timer value (pin-based bit 6), the CR3-target values, or the PAUSE-loop exiting gap and window
 /// (secondary bit 10), which no VMCS of hv's uses.

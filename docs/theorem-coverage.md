@@ -1750,7 +1750,7 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
 | Under SVM, the VMCB that hv-svm composes for an entry passes VMRUN's checks exactly where its block does, given an ASID that the CPU has, and a TLB_CONTROL of 0 or 1 | hv-svm `Block::compose`, `block::entry::proofs::lemma_composed_checks` |
 | A child's VP enters only with a block that passed them. So does the root, given that its run loop, trusted glue, checks first, as `enter` requires; under VMX, `run` checks again | hv-virt `Processor::enter`, `Processor::check`; hv-vp `child::enter_planned`; hv-svm `Runner::enter_once` |
 | hv-vmx's `run` rechecks its shadow of the VMCS, and its record of the writes has every field that the checks read, with the shadow's values | hv-vmx `run::run`, `run::write_fields`, `run::proofs::lemma_entered_passes` |
-| Under VMX, T8 holds of every entry that hv makes, the root's, the children's, and the APs' alike: the step that enters requires hv's record of its writes, which has every field of a shadow that passes the checks, and uses it up. The entry finds that shadow's values in the fields that the checks read, the EPT pointer among them | hv-vmx `run::soft::RegFile::enter_checked`, which requires `run::Prepared::ok`; `run::proofs::lemma_t8`, `lemma_prepared_passes` |
+| Under VMX, T8 holds of every entry that hv makes, the root's, the children's, and the APs' alike: the step that enters requires hv's record of its writes, which has every field of a shadow that passes the checks, and uses it up. The entry finds that shadow's values in every field that hv writes, the EPT pointer and hv's bits of CR0 and CR4 among them | hv-vmx `run::soft::RegFile::enter_checked`, which requires `run::Prepared::ok`; `run::proofs::lemma_t8`, `lemma_prepared_passes` |
 | The checks split into those of hv's controls, which pass on every CPU that hv lets run guests, and those of the guest's state, for a canonical block with well-formed controls and no injection, outside 32-bit PAE paging mode | hv-virt `Processor::lemma_valid_splits`, `lemma_controls_ok`, as each backend proves them |
 | A write of a register to hv-vmx's block changes that register of its view and no other, and the checks decide a canonical block's guest state as they decide its view, outside 32-bit PAE paging mode | hv-vmx `block::spec::assigned`, `processor::proofs::lemma_guest_view` |
 | Under VMX, a canonical block in real mode, with no breakpoint pending, passes the checks of the guest's state, given values of IA32_PAT, the SYSENTER MSRs, and IA32_DEBUGCTL that the checks accept. A new child VP's block is in real mode, and so is a root's vCPU after INIT and a SIPI, given that a vCPU which waits for its SIPI is as INIT left it, since the run loop, trusted glue, doesn't enter it | hv-vmx `block::proofs::lemma_view_passes`; hv-vp `vps::regs::build`, `signal::proofs::lemma_entered` |
@@ -1850,8 +1850,9 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
   - **Under SVM, that the processor enters with what the checks passed (#3021).** `Block::compose` writes the VMCB that
     the checks passed, but no contract says that VMRUN gets it, and hv-svm has no lemma for the model's T8. That each
     VMRUN comes after the writes is review's, and the scenarios'.
-  - Under VMX, that `run` writes no field beside its record, which is review of one file, the only one that may name
-    VMWRITE; and that `Processor::enter` gives `run` its block's shadow (#3025).
+  - Under VMX, that `Processor::enter` gives `run` its block's shadow (#3025). And that between its writes and the entry,
+    `run` writes no field beside its record, and makes no other VMCS current, which is review of one file, the only one
+    that may name VMWRITE.
   - **That DispatchVp refuses a VP exactly where its state fails the checks (#3032).** `dispatch::invalid` decides each
     check, and what comes next takes only a VP that passed: a stage B VP's latch hold all of them, and `Host::enter` the
     switched MSRs'. But `dispatch`'s own contract doesn't say when it refuses a VP, and it's code that the run checks
