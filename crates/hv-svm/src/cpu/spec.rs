@@ -1,16 +1,43 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The trampoline's switch for a run on a processor, from the processor's mitigations.
+//! The trampoline's switch for a run on a processor, from the processor's mitigations; and a VMRUN's
+//! permit, as far as the processor's steps before the VMRUN have filled it in.
 
 use hv_hwspec::bits::bit;
 use hv_hwspec::svm::caps::SvmCaps;
 use hv_intrinsics::svm::Switch;
 use vstd::prelude::*;
 
-use super::Mitigations;
+use super::{Check, Mitigations, Permit};
+use crate::asid::Assigned;
 
 verus! {
+
+impl Check {
+    /// A check of the run's own is of what the processor caches under nested root `root`.
+    pub open spec fn of(self, root: u64) -> bool {
+        self matches Check::Own(c) ==> c.root() == root
+    }
+}
+
+impl Permit {
+    /// The check that came first.
+    pub open(super) spec fn check(self) -> Check {
+        self.check
+    }
+
+    /// The processor has taken its flush request for the VMRUN, and its pool has given it nothing
+    /// since.
+    pub open(super) spec fn taken(self) -> bool {
+        self.taken
+    }
+
+    /// What the processor's pool gave for the VMRUN, after a take of its own.
+    pub open(super) spec fn given(self) -> Option<Assigned> {
+        self.given
+    }
+}
 
 /// The processor moves a guest's IA32_SPEC_CTRL itself at VMRUN and #VMEXIT, between the CPU and
 /// the VMCB's save area (2E0h), and its writes outside a guest reach only hv's copy: GuestSpecCtrl,

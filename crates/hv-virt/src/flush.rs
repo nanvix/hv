@@ -15,6 +15,11 @@
 //! hv tracks the VP tags under which each CPU may cache guest-linear translations the same way
 //! (`spec::linear_flushed`), so that hv-vp can show that a VP enters with its tag's translations
 //! dropped where it must.
+//!
+//! Before each entry, the CPU checks that what it caches of the partition is current, and drops it
+//! where it isn't. The check can give a token (`Refreshed`), which the entry then uses up, so that
+//! verified code that asks for one can't enter twice on one check: hv-svm asks for one before each
+//! VMRUN that it makes again by itself.
 
 use vstd::prelude::*;
 
@@ -40,6 +45,24 @@ pub enum Flush {
     /// for a guest (VMX: no linear mappings are created or used while EPT is in use), so this
     /// drops every translation of every guest, its VPs' guest-linear ones included.
     All,
+}
+
+/// The CPU's check, right before it enters a guest once, that what it caches under nested root
+/// `root` is current: nothing there is from before a flush that hv has waited for (hv's shootdown
+/// protocol, hv-shootdown's `Dispatcher::refresh`), and the partition isn't closing. One check buys
+/// one entry. Only hv's trusted glue makes one, where the check passed: verified code can't, since
+/// `root` is private.
+pub tracked struct Refreshed {
+    // Only ghost code reads it, and plain builds erase ghost code.
+    #[allow(dead_code)]
+    ghost root: u64,
+}
+
+impl Refreshed {
+    /// The nested root whose translations the CPU checked.
+    pub closed spec fn root(self) -> u64 {
+        self.root
+    }
 }
 
 } // verus!

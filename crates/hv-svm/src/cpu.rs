@@ -17,8 +17,8 @@ use hv_guest::regs::Features;
 use hv_hwspec::svm::exit::VMEXIT_INVALID;
 use hv_intrinsics::cpu::cpuid;
 use hv_intrinsics::msr;
-use hv_intrinsics::svm::Switch;
-use hv_virt::flush::Flush;
+use hv_intrinsics::svm::{Switch, clgi};
+use hv_virt::flush::{Flush, Refreshed};
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
@@ -114,11 +114,39 @@ pub struct Cpu {
     pub(crate) r_init: bool,
 }
 
+/// The check that comes before one of a run's VMRUNs (T4), that what the processor caches of the
+/// partition is current (hv-virt's `Refreshed`).
+pub tracked enum Check {
+    /// Before a run's first VMRUN: the check of whoever called `Processor::enter`, by its word.
+    Caller,
+    /// Before each VMRUN that the run makes again by itself: hv's wiring's (`Reentry::reenter`).
+    Own(Refreshed),
+}
+
+/// The permit for one VMRUN (T4), which the processor's steps before it fill in, each from the one
+/// before:
+/// - the check that what the processor caches is current, and then CLGI, which make the permit
+///   (`Cpu::hold_events`);
+/// - the take of the processor's request for a flush of every ASID, which the check, or an NMI since,
+///   may have stored (`Cpu::take_flush_request`);
+/// - what the processor's pool gives for the VMRUN (`Cpu::assign`), which uses up the take.
+///
+/// The VMRUN uses up the permit (`Block::run_raw`), so the next one needs all of them again.
+pub tracked struct Permit {
+    // Only ghost code reads them, and plain builds erase ghost code.
+    #[allow(dead_code)]
+    check: Check,
+    #[allow(dead_code)]
+    ghost taken: bool,
+    #[allow(dead_code)]
+    ghost given: Option<Assigned>,
+}
+
 impl Cpu {
-    /// The processor's guest ASIDs are always usable (`Pool::wf`).
+    /// The processor's guest ASIDs are always usable (`Pool::wf`), and ones that it has.
     #[verifier::type_invariant]
     pub closed spec fn inv(&self) -> bool {
-        self.asids.wf()
+        self.asids.wf() && self.asids.spec_last() < self.caps@.nasid
     }
 
     /// The processor's SVM capabilities, in specifications.
@@ -208,6 +236,25 @@ impl Cpu {
         self.mitigations = m;
     }
 
+    /// Holds NMIs, interrupts, INIT, and SMIs back until the VMRUN (CLGI), once its check has come,
+    /// `check`, and returns the VMRUN's permit. An NMI that comes before it may store a flush
+    /// request, which the take then sees; one that comes after it waits.
+    ///
+    /// # Safety
+    ///
+    /// `svm::clgi`'s conditions: the processor has SVM enabled (`enable`), and the caller reaches the
+    /// trampoline's VMRUN on every path from here, without waiting on anything.
+    pub unsafe fn hold_events(&self, Tracked(check): Tracked<Check>) -> (permit: Tracked<Permit>)
+        ensures
+            permit@.check() == check,
+            !permit@.taken(),
+            permit@.given() is None,
+    {
+        // SAFETY: the caller's.
+        unsafe { clgi() };
+        Tracked(Permit { check, taken: false, given: None })
+    }
+
     /// Takes the request for a flush of every ASID that hv's NMI handler made in the processor's
     /// cell, clearing it, and makes the processor's next VMRUN flush every ASID if there was one
     /// (`Pool::flush` of everything). The entry path takes it with GIF clear, after CLGI and
@@ -216,8 +263,8 @@ impl Cpu {
     /// VMRUN runs no guest instruction before the NMI's #VMEXIT, and the next take sees the
     /// request. The VMRUN may still deliver an injected event through the old translations first:
     /// sound because hv's NMI handler acknowledges the shootdown only after that #VMEXIT, once it
-    /// has stored to the cell.
-    pub fn take_flush_request(&mut self) -> (requested: bool)
+    /// has stored to the cell. `permit` is the VMRUN's, which has its check.
+    pub fn take_flush_request(&mut self, Tracked(permit): Tracked<&mut Permit>) -> (requested: bool)
         ensures
             final(self).spec_caps() == old(self).spec_caps(),
             final(self).spec_hsave() == old(self).spec_hsave(),
@@ -231,12 +278,17 @@ impl Cpu {
                 self,
             ).spec_asids().spec_epoch(),
             !requested ==> final(self).spec_asids() == old(self).spec_asids(),
+            final(permit).taken(),
+            final(permit).check() == old(permit).check(),
         no_unwind
     {
         proof {
             use_type_invariant(&*self);
         }
         let requested = self.flush_request.swap(false, Ordering::AcqRel);
+        proof {
+            permit.taken = true;
+        }
         if requested {
             self.asids.flush(Flush::All);
         }
@@ -244,8 +296,17 @@ impl Cpu {
     }
 
     /// The ASID and TLB_CONTROL for the VMRUN of a block that last held `tag`, with nested root
-    /// `root` and VP tag `vp`, from the processor's ASIDs (`Pool::assign`).
-    pub fn assign(&mut self, tag: &mut Tag, root: u64, vp: u64) -> (r: Assigned)
+    /// `root` and VP tag `vp`, from the processor's ASIDs (`Pool::assign`), once the processor has
+    /// taken its flush request for it. `permit`, the VMRUN's, keeps them.
+    pub fn assign(
+        &mut self,
+        tag: &mut Tag,
+        root: u64,
+        vp: u64,
+        Tracked(permit): Tracked<&mut Permit>,
+    ) -> (r: Assigned)
+        requires
+            old(permit).taken(),
         ensures
             final(self).spec_caps() == old(self).spec_caps(),
             final(self).spec_hsave() == old(self).spec_hsave(),
@@ -257,6 +318,7 @@ impl Cpu {
             old(self).spec_asids().usable(*old(tag), root, vp) ==> r.asid == old(tag).spec_asid(),
             1 <= r.asid <= final(self).spec_asids().spec_last(),
             r.asid < final(self).spec_asids().spec_next(),
+            r.asid < final(self).spec_caps()@.nasid,
             final(self).spec_asids().slot(r.asid) == (Slot { root, vp, retired: false }),
             r.tlb_control == final(self).spec_asids().spec_tlb_control(),
             r.generation == final(self).spec_asids().spec_generation(),
@@ -266,12 +328,20 @@ impl Cpu {
                 root,
                 vp,
             ),
+            final(permit).given() == Some(r),
+            !final(permit).taken(),
+            final(permit).check() == old(permit).check(),
         no_unwind
     {
         proof {
             use_type_invariant(&*self);
         }
-        self.asids.assign(tag, root, vp)
+        let r = self.asids.assign(tag, root, vp);
+        proof {
+            permit.taken = false;
+            permit.given = Some(r);
+        }
+        r
     }
 
     /// The processor ran VMRUN with `r`, which `assign` gave, past VMRUN's checks

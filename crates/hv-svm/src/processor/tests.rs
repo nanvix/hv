@@ -78,7 +78,7 @@ fn block() -> Block {
 /// Runs a block that last held `tag`, with nested root `root`, on `r`'s processor, as the entry
 /// path does, and returns the VMRUN's ASID and TLB_CONTROL.
 fn run(r: &mut Runner<()>, tag: &mut Tag, root: u64) -> (u32, u8) {
-    let a = r.cpu.assign(tag, root, VP);
+    let a = r.cpu.assign(tag, root, VP, Tracked::assume_new());
     r.cpu.entered(a);
     (a.asid, a.tlb_control)
 }
@@ -102,7 +102,7 @@ fn the_first_vmrun_after_a_new_runner_flushes_every_asid() {
     let mut cpu = cpu();
     let mut tag = Tag::stale();
     // The processor has run a guest already, whose VMRUN took the flush that `enable` left owed.
-    let a = cpu.assign(&mut tag, ROOT, VP);
+    let a = cpu.assign(&mut tag, ROOT, VP, Tracked::assume_new());
     cpu.entered(a);
     let mut r = runner(cpu);
     assert_eq!(run(&mut r, &mut tag, ROOT), (1, 1));

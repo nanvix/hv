@@ -10,7 +10,7 @@ use hv_virt::block::ControlBlock;
 use hv_virt::guest::{Owned, Reg, Segment as Name};
 use vstd::prelude::{Ghost, Tracked};
 
-use crate::asid::Pool;
+use crate::asid::{Assigned, Pool};
 use crate::block::{Block, GuestBits};
 use crate::caps::discover;
 use crate::cpu::{Cpu, Mitigations};
@@ -197,30 +197,35 @@ fn cpu() -> Cpu {
     }
 }
 
+/// What `cpu` gives block `b`'s next VMRUN.
+fn assign(b: &mut Block, cpu: &mut Cpu) -> Assigned {
+    b.assign_asid(cpu, Tracked::assume_new())
+}
+
 #[test]
 fn a_block_that_asked_for_a_fresh_asid_takes_one_once() {
     let (mut b, _) = block();
     let mut cpu = cpu();
-    let first = b.assign_asid(&mut cpu);
+    let first = assign(&mut b, &mut cpu);
     cpu.entered(first);
-    assert_eq!(b.assign_asid(&mut cpu).asid, first.asid);
+    assert_eq!(assign(&mut b, &mut cpu).asid, first.asid);
     // An instruction that hv completed would have flushed the guest's TLB.
     b.flush_asid_on_entry();
-    let fresh = b.assign_asid(&mut cpu);
+    let fresh = assign(&mut b, &mut cpu);
     assert_ne!(fresh.asid, first.asid);
     assert!(!b.asid_flush());
-    assert_eq!(b.assign_asid(&mut cpu).asid, fresh.asid);
+    assert_eq!(assign(&mut b, &mut cpu).asid, fresh.asid);
 }
 
 #[test]
 fn a_block_that_gave_up_its_asid_takes_a_fresh_one() {
     let (mut b, _) = block();
     let mut cpu = cpu();
-    let first = b.assign_asid(&mut cpu);
+    let first = assign(&mut b, &mut cpu);
     cpu.entered(first);
     // A run that the run path put back may have cached translations of the discarded state.
     b.give_up_asid();
-    let fresh = b.assign_asid(&mut cpu);
+    let fresh = assign(&mut b, &mut cpu);
     assert_ne!(fresh.asid, first.asid);
-    assert_eq!(b.assign_asid(&mut cpu).asid, fresh.asid);
+    assert_eq!(assign(&mut b, &mut cpu).asid, fresh.asid);
 }
