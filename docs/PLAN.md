@@ -1262,8 +1262,9 @@ $qemu = Get-HvToolDir qemu
   the ABI's VP state uses, and switches IA32_XSS, which only CPUs with XSAVES have. So CI runs the SVM scenarios
   through `svm-child-smoke`, whose test child switches no XSAVE state, and the scenarios that run children through
   DispatchVp, through `child-linux`, run under nested SVM on the AMD development host's WHPX, with their results
-  recorded (orchestrator, 2026-12-05, provisionally). The KVM lane's AMD runners, whose CPUs have both, run them too
-  since 2026-12-17 (#2431).
+  recorded (orchestrator, 2026-12-05, provisionally). The KVM lane's AMD runners, whose CPUs have both, run some of
+  them too: the root payloads' child since 2026-12-17 (#2431), and Linux children since 2026-12-18 (#2555), but not
+  `svm-child-payload` yet.
 
 ---
 
@@ -1352,8 +1353,10 @@ scenarios passed 30 of 30 there at `main` with OpenVMM's release 13, and the sam
 scenarios that it ran with hv's dev build, at 6e30c85d4, and all 19 that it ran again with the release build
 ([results](https://github.com/nanvix/hv/issues/2031#issuecomment-7993327317)). On 2026-12-24, with release 22, all 65
 scenarios that an Intel host can run passed there at 90976ecf0, and all 13 with children in OpenVMM again with the
-release build ([results](https://github.com/nanvix/hv/issues/2031#issuecomment-8019586650)). An outside contributor's
-Intel host, nested under QEMU/WHPX, ran `child-azurelinux` at
+release build ([results](https://github.com/nanvix/hv/issues/2031#issuecomment-8019586650)). A smaller sweep at
+51f3c371a, with release 23, passed all 17, `child-linux-apic-timer` among them
+([results](https://github.com/nanvix/hv/issues/2031#issuecomment-8023143009)). An outside contributor's Intel host,
+nested under QEMU/WHPX, ran `child-azurelinux` at
 `main` of 2026-12-07, which failed (#2108), and again at `main` of 2026-12-17 and, with fast path 5, of 2026-12-18,
 which failed the same way, in the child's UEFI firmware; on that host, `vmx-root-payloads` passes (#2422, #2423,
 #2426), `children-4x` passes (#2459), `child-perf` gave `docs/perf.md` its first results (#2425), and VMCS option B's
