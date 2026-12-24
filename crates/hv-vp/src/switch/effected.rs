@@ -360,7 +360,8 @@ pub open spec fn qualification(cr: u8, op: CrOp) -> u64 {
 /// A report that reports exit `info` as `reasoned`, `reports` and, for an exception,
 /// `reflect_exit::reported` read it: hv-virt's `report` of the exit, with its basic exit reason, a
 /// control register access's `qualification`, and an exception's interruption information, error
-/// code and payload.
+/// code and payload. Its interruption information has bit 31, the valid bit, set, as every real
+/// exception report has, though the premises don't read it.
 pub open spec fn witness(info: ExitInfo) -> Report {
     let r = info.report();
     let reason = match info.exit {
@@ -378,7 +379,7 @@ pub open spec fn witness(info: ExitInfo) -> Report {
         HvExit::Exception { vector, error_code, payload, software } => Report {
             reason: EXIT_EXCEPTION_OR_NMI as nat,
             qualification: payload as nat,
-            interruption_info: vector as nat + 0x100 * (if software {
+            interruption_info: 0x8000_0000nat + vector as nat + 0x100 * (if software {
                 6nat
             } else {
                 3
@@ -445,10 +446,10 @@ pub proof fn lemma_witness(info: ExitInfo)
             0
         };
         let i = m.interruption_info as int;
-        lemma_fundamental_div_mod_converse(i, 0x100, 8 * b + t, vector as int);
-        lemma_fundamental_div_mod_converse(8 * b + t, 8, b, t);
-        lemma_fundamental_div_mod_converse(i, 0x800, b, vector as int + 0x100 * t);
-        lemma_small_mod(b as nat, 2);
+        lemma_fundamental_div_mod_converse(i, 0x100, 0x80_0000 + 8 * b + t, vector as int);
+        lemma_fundamental_div_mod_converse(0x80_0000 + 8 * b + t, 8, 0x10_0000 + b, t);
+        lemma_fundamental_div_mod_converse(i, 0x800, 0x10_0000 + b, vector as int + 0x100 * t);
+        lemma_fundamental_div_mod_converse(0x10_0000 + b, 2, 0x8_0000, b);
         assert(m.interruption_info / 1 == m.interruption_info) by (nonlinear_arith);
         assert(m.qualification / 1 == m.qualification) by (nonlinear_arith);
         assert(m.interruption_error_code / 1 == m.interruption_error_code) by (nonlinear_arith);
