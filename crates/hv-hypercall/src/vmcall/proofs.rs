@@ -14,9 +14,8 @@ use hv_abi_verus::register::register_name;
 use hv_spec::abi::decode::{self, Inputs, generic_failure};
 use hv_spec::abi::{self, reg};
 use hv_spec::env::proofs::returned::lemma_runs_returned;
-use hv_spec::env::proofs::reverse::lemma_runs_lag;
 use hv_spec::env::proofs::{lemma_pool_moves_inv, lemma_pool_moves_refl, lemma_runs_settle_refl};
-use hv_spec::env::{pool_moves, runs_settle};
+use hv_spec::env::{self, pool_moves};
 use hv_spec::hypercall::interrupt::scan::Hold;
 use hv_spec::hypercall::interrupt::scan::spec::execution;
 use hv_spec::hypercall::proofs::{
@@ -28,6 +27,8 @@ use hv_spec::hypercall::{
 use hv_spec::invariant::inv;
 use hv_spec::prim::{CpuId, ROOT, Regs, VpIndex, VpRef};
 use hv_spec::state::{State, TlbEntry};
+use hv_spec::system::lock::proofs::lemma_runs_lag;
+use hv_spec::system::lock::runs_settle;
 use hv_spec::theorems::t4_tlb_safety;
 
 use super::spec::{
@@ -123,7 +124,7 @@ pub proof fn lemma_t7(
             |
                 #![trigger hypercall(lin, returned(mid, cpu, outcome, len), cpu, decode(lin, i), outcome, len), pool_moves(returned(mid, cpu, outcome, len), returned(after, cpu, outcome, len))]
                 {
-                    &&& runs_settle(pre, lin, cpu)
+                    &&& env::runs_settle(pre, lin, cpu)
                     &&& i.rcx == regs.rcx && i.rdx == regs.rdx && i.r8 == regs.r8 && i.page == page
                     &&& hypercall(
                         lin,
@@ -137,7 +138,7 @@ pub proof fn lemma_t7(
                         returned(mid, cpu, outcome, len),
                         returned(after, cpu, outcome, len),
                     )
-                    &&& runs_settle(
+                    &&& env::runs_settle(
                         returned(after, cpu, outcome, len),
                         returned(post, cpu, outcome, len),
                         cpu,
@@ -147,7 +148,7 @@ pub proof fn lemma_t7(
             ||| exists|lin: State, i: Inputs, outcome: Outcome, end: State|
                 #![trigger execution(lin, returned(end, cpu, outcome, len), cpu, decode(lin, i), outcome, len, holds)]
                 {
-                    &&& runs_settle(pre, lin, cpu)
+                    &&& env::runs_settle(pre, lin, cpu)
                     &&& i.rcx == regs.rcx && i.rdx == regs.rdx && i.r8 == regs.r8 && i.page == page
                     &&& execution(
                         lin,
@@ -158,7 +159,7 @@ pub proof fn lemma_t7(
                         len,
                         holds,
                     )
-                    &&& runs_settle(
+                    &&& env::runs_settle(
                         returned(end, cpu, outcome, len),
                         returned(post, cpu, outcome, len),
                         cpu,
