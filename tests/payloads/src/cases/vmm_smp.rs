@@ -29,6 +29,8 @@ const STALE_US: u64 = 20_000;
 const VECTORS: [u64; 2] = [irq::VECTOR, irq::LEVEL];
 /// How often `rounds` prints its round, in microseconds.
 const PRINT_US: u64 = 100_000;
+/// How many APIC IDs CPUID leaf 1 can give, each with its own count in `vmm_smp_start`.
+const IDS: usize = 256;
 
 /// An INIT drops the interrupts that wait for the CPU. The BSP has the AP spin with its interrupts
 /// off, and sends it two of different priority: in stage A, hv then holds the first, and the second
@@ -68,13 +70,18 @@ pub fn resets(h: &mut Harness) {
 ///
 /// A save should meet something that waits, so that must take a good part of the time, also where an
 /// exit takes milliseconds. The APs help: a child with more of them than its host has CPUs has their
-/// INITs and SIPIs queue there. And a round makes few exits: an AP only counts its start
-/// (`vmm_smp_start`), the BSP waits by the TSC, not by the PM timer, and the case prints its round at
+/// INITs and SIPIs queue there. And a round makes few exits: an AP only counts its start, by its APIC
+/// ID (`vmm_smp_start`), the BSP waits by the TSC, not by the PM timer, and the case prints its round at
 /// most a fifth of the time.
 pub fn rounds(h: &mut Harness) {
     let Some(ap) = Ap::find(h) else { return };
     let bsp = apic::id();
     let starts = ap.count_starts();
+    // Whether each AP has started that often.
+    let started = |count| {
+        let mut aps = ap.cpus.ids().iter().filter(|&&id| id != bsp);
+        aps.all(|&id| starts[id as usize].load(Ordering::SeqCst) == count)
+    };
     let taken = || [irq::taken(bsp), irq::levels()];
     let start = x86::rdtsc();
     let _ = time::delay(PRINT_US);
@@ -94,11 +101,9 @@ pub fn rounds(h: &mut Harness) {
         let start = x86::rdtsc();
         signal(Sequence::Reset);
         spin_until(gap, || false);
-        let started_early = starts.load(Ordering::SeqCst) != round * ap.others;
+        let started_early = !started(round);
         signal(Sequence::Sipi);
-        spin_until(step, || {
-            starts.load(Ordering::SeqCst) == (round + 1) * ap.others
-        });
+        spin_until(step, || started(round + 1));
         if gap == 0 {
             // The TSC also counts part of a save, which isn't the APs' time.
             latency = x86::rdtsc().wrapping_sub(start).min(period);
@@ -113,16 +118,16 @@ pub fn rounds(h: &mut Harness) {
             apic::eoi();
         }
         x86::cli();
-        let (count, took) = (starts.load(Ordering::SeqCst), taken());
-        if started_early || took_early || count != round * ap.others || took != wanted {
+        let took = taken();
+        if started_early || took_early || !started(round) || took != wanted {
             h.check(
                 format_args!("round {round}: each AP starts once, and the BSP takes one interrupt"),
                 false,
             );
             println!(
-                "payloads: starts of {} APs: {count}, some early: {started_early}; the BSP's interrupts: \
+                "payloads: starts by APIC ID: {:?}, some early: {started_early}; the BSP's interrupts: \
                  {took:?}, not {wanted:?}, some early: {took_early}",
-                ap.others
+                &starts[..ap.cpus.ids().len()]
             );
             return;
         }
@@ -145,7 +150,7 @@ fn spin_until(ticks: u64, done: impl Fn() -> bool) {
     }
 }
 
-// The APs' code in `rounds`: each counts its start, in one count for all, and halts until the next INIT.
+// The APs' code in `rounds`: each counts its start, by its APIC ID, and halts until the next INIT.
 global_asm!(
     r#"
     .section .text.trampoline, "ax"
@@ -153,29 +158,36 @@ global_asm!(
     .balign 4
     .global vmm_smp_start
 vmm_smp_start:
-    lock inc dword ptr cs:[v_starts]
+    mov eax, 1
+    cpuid
+    shr ebx, 24                     /* the initial APIC ID */
+    lock inc dword ptr cs:[ebx * 4 + v_starts]
 1:
     hlt
     jmp 1b
     .balign 4
     .global vmm_smp_starts
 vmm_smp_starts:
-    .long 0
+    .fill {ids}, 4, 0
+    .global vmm_smp_end
+vmm_smp_end:
     .set v_starts, vmm_smp_starts - vmm_smp_start
     .code64
-"#
+"#,
+    ids = const IDS,
 );
 
 unsafe extern "C" {
     static vmm_smp_start: u8;
     static vmm_smp_starts: u8;
+    static vmm_smp_end: u8;
 }
 
-/// The child's first AP, and how many of them it has.
+/// The child's first AP, and all of its CPUs.
 struct Ap {
     trampoline: Trampoline,
     id: u32,
-    others: u32,
+    cpus: Cpus,
 }
 
 /// Whether the AP runs [`spin`].
@@ -199,7 +211,7 @@ impl Ap {
             Some(Self {
                 trampoline,
                 id,
-                others: cpus.ids().len() as u32 - 1,
+                cpus,
             })
         });
         h.check(
@@ -221,17 +233,18 @@ impl Ap {
             && self.trampoline.starts() == 1
     }
 
-    /// Has every AP run `vmm_smp_start` instead of the trampoline from now on, and returns the count of
-    /// their starts. None may have started yet.
-    fn count_starts(&self) -> &AtomicU32 {
+    /// Has every AP run `vmm_smp_start` instead of the trampoline from now on, and returns the counts of
+    /// their starts, by APIC ID. None may have started yet.
+    fn count_starts(&self) -> &[AtomicU32; IDS] {
         let page = u64::from(self.trampoline.vector()) << 12;
         let start = &raw const vmm_smp_start;
         // SAFETY: the page is the trampoline's, which no AP runs, and it has room for the code, which
-        // ends with the count. The count is aligned, and only ever accessed atomically.
+        // ends with the counts. They are aligned, and only ever accessed atomically.
         unsafe {
-            let count = (&raw const vmm_smp_starts).offset_from_unsigned(start);
-            ptr::copy_nonoverlapping(start, page as *mut u8, count + size_of::<u32>());
-            AtomicU32::from_ptr((page as *mut u8).add(count).cast())
+            let size = (&raw const vmm_smp_end).offset_from_unsigned(start);
+            let counts = (&raw const vmm_smp_starts).offset_from_unsigned(start);
+            ptr::copy_nonoverlapping(start, page as *mut u8, size);
+            &*(page as *const u8).add(counts).cast()
         }
     }
 
