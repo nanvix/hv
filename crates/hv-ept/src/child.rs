@@ -1182,15 +1182,34 @@ pub enum Fault {
     Unmapped,
 }
 
+/// What a walk that takes no lock loaded, for the proofs: one entry per level, from level 4 down,
+/// each with the table that holds it (`spec::given`).
+pub type Loads = Ghost<Seq<(u64, u64)>>;
+
 /// What the child's tables, of format `F`, whose root table is at `root`, make of an access to
 /// `gpa` that needs every right in `access`: whether the page that the walk of `gpa` ends in allows
 /// the access or denies it, or the walk ends without a page. The child's VP asks, while other
 /// processors change the tables, whether a nested page fault is spurious, and if it isn't, whether
 /// it hit a page. The answer comes from one walk ([`lookup_in`]), so it's what the tables said at
 /// one moment during that walk: two walks could each find another state, such as no page and then
-/// the page that a map added in between.
-pub fn fault_in<F: Nested, L: Load>(mem: &L, root: u64, gpa: u64, access: Rights) -> Fault {
-    match lookup_in::<F, L>(mem, root, gpa) {
+/// the page that a map added in between. Also gives, for the proofs, what that walk loaded. Where a
+/// child's own tables hold it, the answer is what its address space makes of the access
+/// (`Child::lemma_fault_in`).
+pub fn fault_in<F: Nested, L: Load>(mem: &L, root: u64, gpa: u64, access: Rights) -> (r: (
+    Fault,
+    Loads,
+))
+    ensures
+        spec::given(mem, gpa, r.1@),
+        spec::chained::<F>(root, r.1@),
+        forall|m: Map<u64, Seq<u64>>| #[trigger]
+            spec::holds(m, gpa, r.1@) ==> r.0 == spec::fault::<F>(
+                spec::page_at::<F>(m, root, gpa),
+                access,
+            ),
+{
+    let (page, loads) = lookup_in::<F, L>(mem, root, gpa);
+    let fault = match page {
         Some((_, attrs)) => {
             let rights = F::rights_of(attrs);
             if (rights.read || !access.read) && (rights.write || !access.write) && (rights.execute
@@ -1201,7 +1220,8 @@ pub fn fault_in<F: Nested, L: Load>(mem: &L, root: u64, gpa: u64, access: Rights
             }
         },
         None => Fault::Unmapped,
-    }
+    };
+    (fault, loads)
 }
 
 /// Where the child's tables, of format `F`, whose root table is at `root`, translate `gpa`: the
@@ -1211,9 +1231,18 @@ pub fn fault_in<F: Nested, L: Load>(mem: &L, root: u64, gpa: u64, access: Rights
 /// VP that tells what a nested page fault hit ([`fault_in`]), and a reader that needs the frame
 /// and its memory type, such as one that reads a guest's bytes through hv's direct map.
 ///
-/// The answer is what the tables said at one moment during the walk. That holds because:
-/// - each entry of a child's tables changes in one store;
-/// - a table is linked once it's cleared or filled, and unlinked only once it's empty;
+/// It also gives, for the proofs, what it loaded (`spec::given`), from `root` on down
+/// (`spec::chained`). In any tables that hold all of that (`spec::holds`), the format's walk of
+/// `gpa` from `root` finds what the answer says. Where a child's own tables do, the answer is what
+/// its address space translates `gpa` to (`Child::lemma_lookup_in`).
+///
+/// Other processors may change the tables between two loads. That the tables still held the whole
+/// record at one moment during the walk, so that the answer is what they said then, isn't proved.
+/// It holds because:
+/// - only hv writes these entries, each change in one store: EPT's accessed and dirty flags are off,
+///   and NPT's are preset ([`hv_paging::nested::Nested`]);
+/// - a table is linked once it's cleared or filled, and unlinked only once it's empty, or never, if
+///   it's one of the root's;
 /// - the caller keeps the pool from handing out an unlinked table again before the walk ends
 ///   ([`hv_paging::mem::DirectMem::loads`]), so nothing writes it meanwhile.
 ///
@@ -1222,18 +1251,47 @@ pub fn fault_in<F: Nested, L: Load>(mem: &L, root: u64, gpa: u64, access: Rights
 /// reads that from a table that's linked at its last load, or from one that an unmap emptied and
 /// unlinked after the walk loaded the link to it, and the tables said no page right before that
 /// unlink.
-pub fn lookup_in<F: Nested, L: Load>(mem: &L, root: u64, gpa: u64) -> Option<(u64, F::Attrs)> {
+pub fn lookup_in<F: Nested, L: Load>(mem: &L, root: u64, gpa: u64) -> (r: (
+    Option<(u64, F::Attrs)>,
+    Loads,
+))
+    ensures
+        spec::given(mem, gpa, r.1@),
+        spec::chained::<F>(root, r.1@),
+        forall|m: Map<u64, Seq<u64>>| #[trigger]
+            spec::holds(m, gpa, r.1@) ==> spec::found(spec::page_at::<F>(m, root, gpa), gpa, r.0),
+{
+    let ghost mut loads: Seq<(u64, u64)> = Seq::empty();
     if gpa >= GPA_END {
-        return None;
+        return (None, Ghost(loads));
     }
     let mut table = root;
     let mut level: u64 = 4;
     loop
         invariant
             1 <= level <= 4,
+            gpa < GPA_END,
+            loads.len() == 4 - level,
+            spec::given(mem, gpa, loads),
+            spec::chained::<F>(root, loads),
+            level == 4 ==> table == root,
+            level < 4 ==> spec::references::<F>(loads.last().1, (level + 1) as nat, table),
+            forall|m: Map<u64, Seq<u64>>| #[trigger]
+                spec::holds(m, gpa, loads) ==> walk::<F>(m, root, 4, gpa) == walk::<F>(
+                    m,
+                    table,
+                    level as nat,
+                    gpa,
+                ),
         decreases level,
     {
-        match F::decode(mem.load(table, index(gpa, level)), level) {
+        let entry = mem.load(table, index(gpa, level));
+        proof {
+            proofs::lemma_given_push(mem, gpa, loads, table, entry);
+            proofs::lemma_chained_push::<F>(root, loads, table, entry);
+            loads = loads.push((table, entry));
+        }
+        match F::decode(entry, level) {
             Entry::Page { addr, attrs } => {
                 let offset: u64 = if level == 1 {
                     0xfff
@@ -1244,12 +1302,25 @@ pub fn lookup_in<F: Nested, L: Load>(mem: &L, root: u64, gpa: u64) -> Option<(u6
                 } else {
                     0x7f_ffff_ffff
                 };
-                return Some((addr | (gpa & offset), attrs));
+                proof {
+                    proofs::lemma_in_page(addr, gpa);
+                }
+                return (Some((addr | (gpa & offset), attrs)), Ghost(loads));
             },
-            Entry::Absent => return None,
+            Entry::Absent => return (None, Ghost(loads)),
             Entry::Table { addr } => {
                 if level == 1 {
-                    return None;
+                    proof {
+                        assert forall|m: Map<u64, Seq<u64>>| #[trigger]
+                            spec::holds(m, gpa, loads) implies spec::page_at::<F>(
+                            m,
+                            root,
+                            gpa,
+                        ) is None by {
+                            assert(walk::<F>(m, addr, 0, gpa) is None);
+                        }
+                    }
+                    return (None, Ghost(loads));
                 }
                 table = addr;
                 level -= 1;
