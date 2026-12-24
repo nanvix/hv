@@ -1223,10 +1223,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     exits that its record's invariant allows
     (`record::spec::child_exits`: hv's exact masks of CR0 and CR4, CR4's shadow 0, and the children's filter,
     `switch::children_filter`), and `route` has hv handle only an MSR that a policy can hold or that the vLAPIC takes
-    (`child::handles`, `child::vmm`). It rests on the glue's `Host::covered` and `Host::handle`, whose `ensures` say
-    that the host covers only such MSRs and leaves none of the exits that it handles itself to the VMM
-    (`child::spec::handleable`, `host_handles`, [TRUSTED.md](TRUSTED.md)), and on its `Blocks::fresh`, whose
-    `ensures` gives every child's block the children's filter.
+    (`child::handles`, `child::vmm`). It rests on the glue's `Host::covered`, whose `ensures` says that the host
+    covers only such MSRs (`child::spec::handleable`, [TRUSTED.md](TRUSTED.md)), on hv-vp's `child::own::handle`,
+    which leaves none of the exits that it handles to the VMM (`host_handles`), and on the glue's `Blocks::fresh`,
+    whose `ensures` gives every child's block the children's filter.
   - For a reflected exception that shuts the VP down (`Reflection::Shutdown`: a #DF, or a #MC on top of a #MC, in
     the delivery that the exit cut short), the run takes two of the model's steps for the one exit, as hv-virt's
     `exit::spec::yielded` does: `exit::handled`, and then `to_root` for `Exit::TripleFault` with a report of its own
@@ -1269,12 +1269,12 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     answers: an XSETBV that hv-vp's `exits::xsetbv` takes sets XCR0 and completes, and one that it refuses raises
     #GP(0), each as hv-spec's `xsetbv_effect` (`lemma_xsetbv`, `lemma_xsetbv_refused`), given a CPU that supports in
     XCR0 every component that the VP's CPUID enables; an RDMSR of IA32_XSS is `msr_read` of the record's value
-    (`lemma_xss_read`), and a WRMSR of 0 sets it, as `msr_written` (`lemma_xss_written`). hv's glue takes a child's
+    (`lemma_xss_read`), and a WRMSR of 0 sets it, as `msr_written` (`lemma_xss_written`). hv takes a child's
     IBPB where the children's CPUID announces it (`exits::ibpb_announced`, hv-spec's `has_ibpb`) and the CPU that
     serves the exit has it. An RDMSR of an MTRR, IA32_MTRRCAP or SYSCFG that hv answers is `msr_read` of the
     MTRR's value in the record, of `MTRR_CAP`, or of 0 (`lemma_mtrr_read`), given the records that the handler
-    goes through. A WRMSR of 0 or 1 to IA32_PRED_CMD that the glue takes is `msr_written` (`lemma_pred_cmd`), and
-    the glue's other accesses to it are `msr_refused` (`lemma_refused`), given that the CPU that serves the exit
+    goes through. A WRMSR of 0 or 1 to IA32_PRED_CMD that hv takes is `msr_written` (`lemma_pred_cmd`), and
+    its other accesses to it are `msr_refused` (`lemma_refused`), given that the CPU that serves the exit
     has IBPB where the children's CPUID announces it. `switch::cr_exit` does the same for `child::cr_access`,
     against hv-spec's `cr_effect`: a MOV from CR8 writes the record's task priority to the general register and
     completes (`lemma_cr8_read`), a MOV to CR8 of a value below 16 sets it and completes (`lemma_cr8_written`), a

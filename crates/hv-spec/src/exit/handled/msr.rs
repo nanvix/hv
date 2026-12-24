@@ -2,8 +2,8 @@
 // Licensed under the MIT License.
 
 //! The effect of a child's XSETBV (`xsetbv_effect`), and of its RDMSR or WRMSR of an MSR that its
-//! partition's policy covers (`msr_effect`), as hv-vp's `child::msr_exit` and hv's glue
-//! (`Host::handle`) answer them. A write that hv takes sets the register where SetVpRegisters
+//! partition's policy covers (`msr_effect`), as hv-vp's `child::msr_exit` and `child::own::handle`
+//! answer them. A write that hv takes sets the register where SetVpRegisters
 //! would take the value for it, by the VP's CPUID (`abi::registers::valid`): XCR0 as XSETBV allows
 //! it, IA32_XSS only to 0, and the MTRRs as `abi::registers::mtrr_valid` says. A read gives the
 //! register's value, or the constant that hv answers with. The other writes raise #GP(0).

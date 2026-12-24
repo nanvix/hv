@@ -11,19 +11,19 @@
 //!   (`child::mtrr::spec::access`) sets its register and completes, as `msr_written`;
 //! - `lemma_refused`: the accesses that hv refuses with #GP(0) (`refuses`), as `msr_refused`: a
 //!   WRMSR to IA32_DEBUGCTL that `debugctl_ok` rejects, IA32_SPEC_CTRL, a WRMSR to IA32_XSS of a
-//!   value other than 0, which hv's glue refuses (`exits::write_xss`), the accesses to
-//!   IA32_PRED_CMD that the glue refuses (`exits::pred_cmd`), and the accesses to the MTRRs,
+//!   value other than 0, which hv refuses (`exits::write_xss`), the accesses to IA32_PRED_CMD
+//!   that hv refuses (`exits::pred_cmd`), and the accesses to the MTRRs,
 //!   IA32_MTRRCAP and SYSCFG that `access` refuses;
 //! - `lemma_mtrr_read`: an RDMSR of an MTRR, IA32_MTRRCAP or SYSCFG that `access` answers loads
 //!   EDX:EAX with the MTRR's value in the record, `MTRR_CAP` or 0 (`mtrr_read`) and completes, as
 //!   `msr_read`;
-//! - `lemma_pred_cmd`: a WRMSR of 0 or 1 to IA32_PRED_CMD, which the glue takes where the
+//! - `lemma_pred_cmd`: a WRMSR of 0 or 1 to IA32_PRED_CMD, which hv takes where the
 //!   children's CPUID announces IBPB (`exits::pred_cmd`), completes, as `msr_written`.
 //!
 //! Each holds under `serves`'s premises, about a child's VP whose record hv-spec's state holds.
-//! `switch::xsave_exit` proves IA32_XSS's other accesses, which hv's glue answers, on these. The
-//! lemmas take the records that hv's handler goes through, and `child::msr_exit`'s ensures, and the
-//! glue's, don't state them yet.
+//! `switch::xsave_exit` proves IA32_XSS's other accesses on these. The lemmas take the records that
+//! hv's handlers go through (`child::own::spec::effect` for IA32_XSS and IA32_PRED_CMD); that the
+//! handlers meet the lemmas' premises waits for #2232's composition.
 
 use vstd::prelude::*;
 

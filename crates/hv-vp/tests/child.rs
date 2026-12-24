@@ -27,19 +27,17 @@ use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_virt::reflect::RFLAGS_RF;
 use hv_vp::apic::{Activity as Side, Local, store};
-use hv_vp::child::{
-    ApicBus, Events, Handled, HeldBus, Host, Stop, Windows, delivery_ok, take_event,
-};
+use hv_vp::child::{ApicBus, Events, HeldBus, Host, Stop, Windows, delivery_ok, take_event};
 use hv_vp::directory::events::Entry;
 use hv_vp::directory::interrupt::Fixed;
 use hv_vp::directory::rearm::RearmCpus;
 use hv_vp::directory::slot::{Observed, Slot, Stats};
 use hv_vp::directory::{Directory, Records};
 use hv_vp::dispatch::{Binding, CHILD_VP_TAG, Dispatched, Refusal, dispatch};
-use hv_vp::exits::MsrRules;
+use hv_vp::exits::{IA32_PRED_CMD, MsrRules};
 use hv_vp::inputs::{Inputs, MAX_FIELDS};
 use hv_vp::record::{CPUID_ENTRIES, CpuidTable, Record, XsaveArea};
-use hv_vp::root::complete;
+use hv_vp::switch::IA32_XSS;
 use hv_vp::tags::child_vp_tag;
 use hv_vp::vps::blocks::Blocks;
 use hv_vp::vps::policy::{Limits, RESET_LIMITS};
@@ -178,6 +176,13 @@ struct Hv<'a> {
     offset: u64,
     /// A TSC offset that a call on another CPU sets while hv handles the next XSETBV.
     retsc: Option<u64>,
+    /// The XCR0s that hv loaded into the CPU, and the times it cleared IA32_XSS and took an IBPB.
+    xcr0s: Vec<u64>,
+    cleared_xss: u32,
+    ibpbs: u32,
+    /// The CPU has IBPB, and the partition's MSR policy holds IA32_XSS and IA32_PRED_CMD.
+    has_ibpb: bool,
+    xss: bool,
     /// VP 0's slot, which CPU 7 looks at as each run ends.
     slot: Option<&'a Slot<Record<Block>, Heap>>,
     /// What CPU 7 found in the slot as each run ended: none if it held the VP itself.
@@ -416,6 +421,11 @@ impl Host<Block> for Hv<'_> {
 
     fn exited(&mut self, info: &ExitInfo) {
         self.reasons.push(info.reason);
+        if info.exit == Exit::Xsetbv
+            && let Some(offset) = self.retsc.take()
+        {
+            self.offset = offset;
+        }
         if self.drops {
             let (lock, history) = self.held_slot().local();
             store(lock, history, None, Tracked::assume_new());
@@ -447,6 +457,7 @@ impl Host<Block> for Hv<'_> {
             || (READ_ONLY.contains(&msr) && self.read_only)
             || (msr == REFERENCE_TSC && self.tsc_page)
             || (hv_vp::child::mtrr::answered(msr) && self.mtrrs)
+            || ((msr == IA32_XSS || msr == IA32_PRED_CMD) && self.xss)
     }
 
     fn syscfg(&self) -> bool {
@@ -511,21 +522,20 @@ impl Host<Block> for Hv<'_> {
         }
     }
 
-    fn handle(&mut self, rec: &mut Record<Block>, info: ExitInfo) -> Handled {
-        match info.exit {
-            Exit::Xsetbv => {
-                if let Some(offset) = self.retsc.take() {
-                    self.offset = offset;
-                }
-                complete(&mut rec.block, info.insn_len);
-                Handled::Done
-            }
-            Exit::Rdpmc => Handled::Raise {
-                vector: 13,
-                error_code: Some(0),
-            },
-            _ => Handled::Vmm,
-        }
+    fn xsetbv(&mut self, xcr0: u64) {
+        self.xcr0s.push(xcr0);
+    }
+
+    fn clear_xss(&mut self) {
+        self.cleared_xss += 1;
+    }
+
+    fn has_ibpb(&self) -> bool {
+        self.has_ibpb
+    }
+
+    fn ibpb(&mut self) {
+        self.ibpbs += 1;
     }
 }
 
@@ -612,6 +622,34 @@ fn a_tsc_write_on_another_cpu_reaches_the_running_vp_at_its_next_entry() {
     assert_eq!(rec.block.tsc_offset, 0x2000);
 }
 
+const GP: Injection = Injection::Exception {
+    vector: 13,
+    error_code: Some(0),
+};
+
+#[test]
+fn hv_handles_a_childs_xsetbv_and_its_accesses_to_ia32_xss_and_ia32_pred_cmd_itself() {
+    // XCR0 of x87 and SSE, which the reset limits and hv's CPUs hold, and then AVX, which they
+    // don't; IA32_XSS of 0; and an IBPB, which the CPU has but the tests' CPUID doesn't announce.
+    let (mut cpu, mut rec) = child([
+        with_edx_eax(3, Exit::Xsetbv, 3),
+        with_edx_eax(7, Exit::Xsetbv, 3),
+        with_edx_eax(0, msr_exit(IA32_XSS, true), 2),
+        with_edx_eax(1, msr_exit(IA32_PRED_CMD, true), 2),
+        Run::exit(IO, 1),
+    ]);
+    rec.block.set_reg(Reg::Cr0, 0x11);
+    let mut hv = Hv {
+        has_ibpb: true,
+        xss: true,
+        ..Hv::default()
+    };
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
+    assert_eq!((rec.xcr0, hv.xcr0s), (3, vec![3]));
+    assert_eq!((hv.cleared_xss, hv.ibpbs), (1, 0));
+    assert_eq!(rec.block.reg(Reg::Rip), 5);
+    assert_eq!(rec.block.injected, [GP, GP]);
+}
 #[test]
 fn each_entry_hands_the_shootdown_protocol_the_root_that_it_runs_the_vp_under() {
     let (mut cpu, mut rec) = child([Run::exit(Exit::Cpuid, 2), Run::exit(IO, 1)]);
