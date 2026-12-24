@@ -88,22 +88,32 @@ pub trait ControlBlock {
 
     /// Whether the backend keeps each guest's own value of the processor's register `r`, where
     /// `spec_ctrl` says whether hv switches IA32_SPEC_CTRL: at each entry of a block, the guest
-    /// finds in `r` what it left there at its last exit, or what hv has set in the block since. Where
-    /// hv put the block back as it was before an entry, the guest finds what it found at that
-    /// entry. It never finds another guest's value.
+    /// finds in `r` what it left there at its last exit, or what hv has set in the block since, but
+    /// for bits that the processor itself fixes. It never finds another guest's value. Two cases
+    /// differ:
+    /// - Where hv put the block back as it was before an entry, the guest finds what the block held
+    ///   then. But under VMX, the root finds in CR2, DR0 to DR3, and DR6 what it left there, since
+    ///   they stay in the processor, and its block doesn't hold them.
+    /// - An instruction that hv steps the guest over under SVM (hv-svm's `step`) runs with hv's
+    ///   RFLAGS.TF, DR6.BS, and IA32_DEBUGCTL.BTF.
     ///
-    /// This is the backend's claim, not a proof that the switch happens. Its processor half, what
-    /// the processor's own transitions switch, is derived from hv-hwspec's model of them, for the
-    /// controls that the backend enters with. Its code half is a list of what the backend's code
-    /// switches around them. What makes that list true is the word of the trusted entry and exit
-    /// stubs, and of SVM's `run_raw` (docs/TRUSTED.md), and the contracts of the code that runs
-    /// them: hv-vmx's `run` has one for CR2 and the debug registers (#3017), and the rest is #3026.
+    /// This is the backend's claim, not a proof that the switch happens. Its processor half is what
+    /// the processor's own transitions switch, for the controls that the backend enters with, as
+    /// hv-hwspec's model of them has it. Under SVM, VMLOAD and VMSAVE count among them, though the
+    /// trampoline has to run those two. Its code half is a list of what the backend's code switches
+    /// around them. What makes that list true is the word of the trusted entry and exit stubs, and
+    /// of SVM's `run_raw` (docs/TRUSTED.md), and the contracts of the code that runs them: hv-vmx's
+    /// `run` has one for CR2 and the debug registers (#3017), and the rest is #3026.
     spec fn switches(r: HwReg, spec_ctrl: bool) -> bool;
 
     /// Whether the backend's entries and exits leave the processor's register `r` alone: the guest
     /// finds in it what the processor held when hv called `Processor::enter`, and after the exit
     /// the processor holds what the guest left. So hv can switch `r` around the runs of a block,
     /// as hv-vp does for a child's. This is the backend's claim, with the same two halves.
+    ///
+    /// hv-hwspec's models leave some registers out, such as SSP and S_CET under SVM, and
+    /// IA32_PERF_GLOBAL_CTRL under VMX, which hv's controls never load. Of those, this says
+    /// nothing, though it may be true.
     spec fn untouched(r: HwReg) -> bool;
 
     /// Whether the backend switches the SYSCALL MSRs and IA32_KERNEL_GS_BASE (`spec::syscall_msr`),

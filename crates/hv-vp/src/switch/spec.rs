@@ -33,6 +33,11 @@ pub open spec fn child_xstate(i: u8) -> bool {
 /// IA32_KERNEL_GS_BASE, and IA32_TSC_AUX, and read IA32_DEBUGCTL, whose writes exit. XSAVES and
 /// XRSTORS use IA32_XSS. Every other MSR access exits. The list names each MSR rather than refer to
 /// what hv switches, so that one that hv no longer switched would fail `proofs::lemma_switched`.
+///
+/// It leaves out three that instructions use without an access. The TSC, which RDTSC reads, is the
+/// CPU's clock: hv offsets it, and never switches it. In IA32_PASID, which ENQCMD uses, and in the
+/// address masks of AMD's breakpoints, no partition can leave a value: the root's MSR policy
+/// refuses them, and its IA32_XSS can't enable PASID.
 pub open spec fn reachable_msr(index: u32, spec_ctrl: bool) -> bool {
     ||| always_loaded_msr(index)
     ||| index == IA32_PAT || index == IA32_EFER || index == IA32_DEBUGCTL
@@ -57,7 +62,8 @@ pub open spec fn apic_msr(index: u32) -> bool {
 /// Whether a child's instructions use register `r` without an exit, where `spec_ctrl` says whether
 /// hv switches IA32_SPEC_CTRL. Accesses to CR8 exit, hv owns CR0.CD and CR0.NW, so the child reads
 /// them from its CR0 shadow, and the shadow-stack pointer belongs to CET, which children don't
-/// have.
+/// have. This is a definition: the children's filter ties it down for the MSRs that it lets through
+/// (`proofs::lemma_filter_switched`), and no proof does for the other registers.
 pub open spec fn reachable(r: Reg, spec_ctrl: bool) -> bool {
     match r {
         Reg::Gpr(n) => n < 16,
@@ -69,9 +75,10 @@ pub open spec fn reachable(r: Reg, spec_ctrl: bool) -> bool {
     }
 }
 
-/// The first place in `SWITCHED_MSRS` that hv-vp switches around the runs of a child of backend `B`
-/// (`msrs::enter` and `msrs::leave`): 0, or the place after the SYSCALL MSRs and
-/// IA32_KERNEL_GS_BASE where the backend switches those (`ControlBlock::switches_syscall`).
+/// The first place in `SWITCHED_MSRS` that hv-vp has to switch around the runs of a child of
+/// backend `B`: 0, or the place after the SYSCALL MSRs and IA32_KERNEL_GS_BASE where the backend
+/// switches those (`ControlBlock::switches_syscall`). `msrs::enter` and `msrs::leave` start where
+/// hv's DispatchVp glue tells them to, and nothing ties that place to this one yet (#3026).
 pub open spec fn first_msr<B: ControlBlock>() -> int {
     if B::switches_syscall() {
         5
