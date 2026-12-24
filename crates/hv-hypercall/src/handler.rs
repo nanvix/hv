@@ -476,14 +476,25 @@ pub trait DiagCalls: Model {
             spec::log_read(self.log(), position, old(out)@, at as nat, final(out)@, r),
     ;
 
-    /// hv's counters.
-    fn hv_stats(&self) -> HvStats;
+    /// hv's counters, which count state `pre` (`spec::hv_counted`).
+    fn hv_stats(&self, pre: Ghost<State>) -> (stats: HvStats)
+        requires
+            self.refines(pre@),
+        ensures
+            spec::hv_counted(pre@, stats),
+    ;
 
     /// hv's VM exits by basic exit reason, from the root's VPs and from the children's.
     fn exit_stats(&self) -> ExitStats;
 
-    /// The census of the frames that hv's frame table covers, by owner.
-    fn frame_stats(&self) -> FrameStats;
+    /// The census of the frames that hv's frame table covers, by owner, in state `pre`
+    /// (`spec::frames_counted`).
+    fn frame_stats(&self, pre: Ghost<State>) -> (stats: FrameStats)
+        requires
+            self.refines(pre@),
+        ensures
+            spec::frames_counted(pre@, stats),
+    ;
 
     /// The counters of child `partition`.
     fn partition_stats(&self, pre: Ghost<State>, partition: u64) -> (r: Result<
@@ -499,7 +510,11 @@ pub trait DiagCalls: Model {
                     scope: StatsScope::Partition { partition: partition as nat },
                 };
                 match r {
-                    Ok(_) => valid(pre@, call),
+                    Ok(stats) => valid(pre@, call) && spec::partition_counted(
+                        pre@,
+                        partition as nat,
+                        stats,
+                    ),
                     Err(status) => spec::simple_failed(pre@, pre@, call, status),
                 }
             }),

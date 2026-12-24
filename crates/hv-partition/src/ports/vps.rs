@@ -433,10 +433,12 @@ pub trait Vps: Sized {
             exists == self.vps(p as nat).contains_key(i as nat),
     ;
 
-    /// The number of child `p`'s VPs, for GetStats, which doesn't specify it.
-    fn vp_count(&self, p: u16) -> u32
+    /// The number of child `p`'s VPs, for GetStats.
+    fn vp_count(&self, p: u16) -> (n: u32)
         requires
             self.wf(),
+        ensures
+            n == self.vps(p as nat).len(),
     ;
 
     /// The destination-based VMM interrupts that named no VP of child `p`, for GetStats.

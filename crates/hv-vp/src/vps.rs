@@ -1795,27 +1795,49 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         }
     }
 
-    fn vp_count(&self, p: u16) -> u32 {
+    fn vp_count(&self, p: u16) -> (n: u32) {
+        let ghost vps = self.vps_of(p as nat).dom();
+        proof {
+            assert(self.part_wf(p as nat));
+        }
         if p as usize >= self.phases.len() {
+            proof {
+                assert(vps =~= Set::<nat>::empty());
+            }
             return 0;
         }
         let mut n: u32 = 0;
         let mut i: u32 = 0;
+        proof {
+            assert(vps.filter(|j: nat| j < 0) =~= Set::<nat>::empty());
+        }
         while i < MAX_VPS as u32
             invariant
                 i <= MAX_VPS,
                 n <= i,
                 self.inv(),
                 p < self.phases@.len(),
+                vps == self.vps_of(p as nat).dom(),
+                n == vps.filter(|j: nat| j < i).len(),
             decreases MAX_VPS - i,
         {
             proof {
                 proofs::lemma_key_range(p as nat, i as nat, self.phases@.len());
+                assert(self.part_wf(p as nat));
+                let (below, next) = (vps.filter(|j: nat| j < i), vps.filter(|j: nat| j < i + 1));
+                if self.present(p as nat, i as nat) {
+                    assert(next =~= below.insert(i as nat));
+                } else {
+                    assert(next =~= below);
+                }
             }
             if self.entries[key(p, i)].is_some() {
                 n += 1;
             }
             i += 1;
+        }
+        proof {
+            assert(vps.filter(|j: nat| j < MAX_VPS) =~= vps);
         }
         n
     }
