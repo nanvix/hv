@@ -111,7 +111,7 @@ pub fn complete(block: &mut Block, caps: &SvmCaps, insn: Insn, len: u8, size: u8
         Access::Read { gpr: d, value } => {
             block.complete_insn(len);
             proof {
-                // NMIs stay as blocked as they were (handled), said before the registers change.
+                // NMIs stay as blocked as they were (`handled`), said before the registers change.
                 assert(block.guest().nmi_blocked == g.nmi_blocked);
             }
             block.set_reg(Reg::Gpr(d), value);
