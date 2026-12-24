@@ -110,7 +110,8 @@ pub open spec fn side_result(o: Outcome, l: LocalView) -> ApicResult {
 /// A write with effect `e`, which leaves the timer's count as `count`, leaves its floor as `after`
 /// of `held` (hv-vlapic's `Counter::held`): a count that runs on keeps the floor, and one that the
 /// write of the initial count starts has none. So a guest gets an interrupt before the floor only
-/// if it starts a new count, which costs it that write. It's opaque, since `serve` only passes it on.
+/// if it starts a new count, which costs it that write. It's opaque, since `serve` only passes it
+/// on.
 #[verifier::opaque]
 pub open spec fn floor_kept(count: Count, e: Effect, held: nat, after: nat) -> bool {
     count.end is Some ==> after == if e matches Effect::Timer(r, _) && r is InitialCount {

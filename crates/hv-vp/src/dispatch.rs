@@ -42,7 +42,7 @@ use hv_virt::guest::{Activity, Reg};
 use hv_virt::processor::Processor;
 
 use crate::apic::history::LocalHistory;
-use crate::apic::timer::{armed_deadline, reported};
+use crate::apic::timer::deadline;
 #[cfg(verus_keep_ghost)]
 use crate::child::proofs::{lemma_same_guest, lemma_shut};
 use crate::child::{
@@ -220,8 +220,8 @@ fn take_injection<B: ControlBlock, H: Host<B>>(
 }
 
 /// The deadline that the run page reports as a dispatch of the VP that `host` holds returns
-/// (docs/abi.md): a stage B VP's (`apic`) timer's armed deadline, read in one hold of its lock, in
-/// the root's TSC now (`apic::timer::reported`), and 0 for a stage A VP's.
+/// (docs/abi.md): when a stage B VP's (`apic`) timer is due next, read in one hold of its lock, in
+/// the root's TSC (`apic::timer::deadline`), and 0 for a stage A VP's.
 fn run_page_deadline<B: ControlBlock, H: Host<B>>(
     host: &H,
     bus: &HeldBus<'_, '_, Record<B>, H::Memory, H::Kicks>,
@@ -229,7 +229,7 @@ fn run_page_deadline<B: ControlBlock, H: Host<B>>(
 ) -> u64 {
     if apic {
         let (lock, _) = bus.local();
-        reported(armed_deadline(lock), host.tsc(), host.tsc_offset())
+        deadline(lock, timer_now(host))
     } else {
         0
     }

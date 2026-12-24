@@ -1421,6 +1421,51 @@ fn a_stage_b_vps_vlapic_serves_its_xapic_pages_movs() {
 }
 
 #[test]
+fn a_stage_b_vps_count_runs_from_the_hosts_tsc_through_either_interface() {
+    // Each guest starts a periodic count of 10, two ticks a step, with vector 60H. The clock ticks
+    // once every two cycles of the root's TSC, so the period is 40 cycles.
+    let timer = |mut local: Local| {
+        local.rate = 1 << 63;
+        local
+    };
+    let then = || [Run::exit(IO, 1), Run::exit(IO, 1)];
+    let script = [
+        with_edx_eax(0x2_0060, msr_exit(0x832, true), 2),
+        with_edx_eax(10, msr_exit(0x838, true), 2),
+    ];
+    let (cpu, mut rec) = child(script.into_iter().chain(then()));
+    let hv = Hv::default();
+    stage_b(&mut rec, &hv, Some(timer(x2apic(&[]))));
+    let msrs = (cpu, rec, hv);
+    // MOV DWORD [FEE00320H], 20060H; MOV DWORD [FEE00380H], 0AH.
+    let code = [
+        0xc7, 0x05, 0x20, 0x03, 0xe0, 0xfe, 0x60, 0x00, 0x02, 0x00, // the LVT timer entry
+        0xc7, 0x05, 0x80, 0x03, 0xe0, 0xfe, 0x0a, 0x00, 0x00, 0x00, // the initial count
+    ];
+    let script = [0xfee0_0320, 0xfee0_0380].map(|gpa| Run::exit(page_fault(gpa, true), 0));
+    let page = xapic_child(&code, script.into_iter().chain(then()), timer(xapic()));
+    for (mut cpu, mut rec, mut hv) in [msrs, page] {
+        rec.block.set_reg(Reg::Rflags, IF | 2);
+        hv.tsc = 800;
+        // hvdrv's timer isn't armed, so the run ends before the entry after the count's start.
+        assert_eq!(
+            run(&mut cpu, &mut rec, &mut hv),
+            (Stop::Interrupted, 2, true)
+        );
+        // Armed at the count's end, it ends a run there, and the next one takes the interrupt.
+        hv.armed = 840;
+        for (tsc, injected) in [(839, vec![]), (840, vec![0x60])] {
+            hv.tsc = tsc;
+            assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
+            let vectors = injected
+                .into_iter()
+                .map(|vector| Injection::Interrupt { vector });
+            assert_eq!(rec.block.injected, vectors.collect::<Vec<_>>());
+        }
+    }
+}
+
+#[test]
 fn an_eoi_that_a_stage_b_vps_xapic_store_broadcasts_ends_the_run_for_the_vmm() {
     // MOV [FEE000B0H], EBX.
     let code = [0x89, 0x1d, 0xb0, 0x00, 0xe0, 0xfe];
