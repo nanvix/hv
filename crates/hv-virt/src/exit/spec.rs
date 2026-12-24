@@ -5,8 +5,12 @@ use vstd::arithmetic::power2::pow2;
 use vstd::prelude::*;
 
 use hv_hwspec::vmx::exit_info::{
-    EXIT_EXCEPTION_OR_NMI, EXIT_GETSEC, EXIT_INVD, EXIT_MONITOR, EXIT_MWAIT, EXIT_PAUSE,
-    EXIT_RDPMC, EXIT_WBINVD, cr_access,
+    EXIT_CPUID, EXIT_CR_ACCESS, EXIT_ENCLS, EXIT_EPT_MISCONFIG, EXIT_EPT_VIOLATION,
+    EXIT_EXCEPTION_OR_NMI, EXIT_EXTERNAL_INTERRUPT, EXIT_GETSEC, EXIT_HLT, EXIT_INIT,
+    EXIT_INTERRUPT_WINDOW, EXIT_INVD, EXIT_INVEPT, EXIT_INVVPID, EXIT_IO_INSTRUCTION,
+    EXIT_MACHINE_CHECK, EXIT_MONITOR, EXIT_MWAIT, EXIT_NMI_WINDOW, EXIT_PAUSE,
+    EXIT_PREEMPTION_TIMER, EXIT_RDMSR, EXIT_RDPMC, EXIT_TRIPLE_FAULT, EXIT_VMCALL, EXIT_VMCLEAR,
+    EXIT_VMXON, EXIT_WBINVD, EXIT_WRMSR, EXIT_XSETBV, cr_access, ept_violation, io_access,
 };
 use hv_spec::abi::apic::apic_msr;
 use hv_spec::abi::field;
@@ -28,9 +32,12 @@ impl Exit {
     /// An exit as a backend decodes it: general registers numbered 0 to 15, port I/O of 1, 2,
     /// or 4 bytes, and exception vectors below 32 but 18, since a machine check is
     /// `Exit::MachineCheck`. Only #DB and #PF carry a payload, and #DB's holds only debug
-    /// conditions. Only INT1, INT3, and INTO are software exceptions.
+    /// conditions. Only INT1, INT3, and INTO are software exceptions. A nested fault with a
+    /// linear address is its final translation exactly when it's that address's.
     pub open spec fn wf(self) -> bool {
         match self {
+            Exit::NestedFault { linear, final_translation, .. } => linear matches Some(l)
+                ==> l.translated == final_translation,
             Exit::CrAccess { op, .. } => match op {
                 CrOp::Write { gpr } => gpr < 16,
                 CrOp::Read { gpr } => gpr < 16,
@@ -58,16 +65,83 @@ impl Exit {
         }
     }
 
-    /// hv-spec's report `m` describes the exit in VMX's form, as far as hv-spec's effect of an
-    /// exit that hv handles itself reads it (`model::handled_effect`, #2232): the basic exit reason
-    /// of the exits that hv-spec has as `Local`, a control register access's qualification
-    /// (`cr_reported`), and an exception's basic reason 0, with its vector, its type, a hardware
-    /// (3) or a software (5 or 6) exception's, and its error code, if it has one, in its
-    /// interruption information, and a hardware #DB's conditions or #PF's address in its
-    /// qualification. It says nothing of the other exits.
+    /// hv-spec's report `m` describes the exit in VMX's form (#2232, #3027): its basic exit
+    /// reason (Appendix C), and where the exit has them, the fields of its qualification
+    /// (hv-hwspec's `vmx::exit_info`), its interruption information, and its guest-physical and
+    /// guest-linear addresses. That's a control register access's qualification
+    /// (`cr_reported`); an MSR access's RDMSR or WRMSR; port I/O's size, direction, string and
+    /// REP prefix, and port (`io_access`); a nested fault's access, its guest-physical address,
+    /// its linear address and whether it's that address's final translation (`ept_violation`),
+    /// where bit 7 without a linear address marks only a final translation, which SVM reports
+    /// without its address; an NMI's or a machine check's interruption information, valid, of
+    /// type 2, or of type 3 with vector 18, or, for a machine check that failed the entry, basic
+    /// reason 41; and an exception's interruption information, valid, with its vector, its type,
+    /// a hardware (3) or a software (5 or 6) exception's, and its error code, if it has one, and
+    /// a hardware #DB's conditions or #PF's address in its qualification. A virtualization
+    /// instruction is one of those that a VMCS intercepts. It says nothing of a gated entry,
+    /// which reaches no processor, or of an unsupported exit, whose reason `Processor::enter`
+    /// gives.
     pub open spec fn described(self, m: model::ExitInfo) -> bool {
+        let q = field(m.qualification, 0, pow2(64)) as u64;
         match self {
-            Exit::CrAccess { cr, op } => cr_reported(m, cr, op),
+            Exit::ExternalInterrupt => m.reason == EXIT_EXTERNAL_INTERRUPT as nat,
+            Exit::Nmi => {
+                &&& m.reason == EXIT_EXCEPTION_OR_NMI as nat
+                &&& event_reported(m, 2)
+            },
+            Exit::InterruptWindow => m.reason == EXIT_INTERRUPT_WINDOW as nat,
+            Exit::NmiWindow => m.reason == EXIT_NMI_WINDOW as nat,
+            Exit::TimerExpired => m.reason == EXIT_PREEMPTION_TIMER as nat,
+            Exit::Init => m.reason == EXIT_INIT as nat,
+            Exit::TripleFault => m.reason == EXIT_TRIPLE_FAULT as nat,
+            Exit::MachineCheck { entry } => if entry {
+                m.reason == EXIT_MACHINE_CHECK as nat
+            } else {
+                &&& m.reason == EXIT_EXCEPTION_OR_NMI as nat
+                &&& event_reported(m, 3)
+                &&& reflect::vector(m) == 18
+            },
+            Exit::Cpuid => m.reason == EXIT_CPUID as nat,
+            Exit::Hlt => m.reason == EXIT_HLT as nat,
+            Exit::Xsetbv => m.reason == EXIT_XSETBV as nat,
+            Exit::Hypercall => m.reason == EXIT_VMCALL as nat,
+            Exit::VirtInstruction => {
+                ||| EXIT_VMCLEAR as nat <= m.reason <= EXIT_VMXON as nat
+                ||| m.reason == EXIT_INVEPT as nat
+                ||| m.reason == EXIT_INVVPID as nat
+                ||| m.reason == EXIT_ENCLS as nat
+            },
+            Exit::Msr { write, .. } => m.reason == if write {
+                EXIT_WRMSR as nat
+            } else {
+                EXIT_RDMSR as nat
+            },
+            Exit::PortIo { port, size, write, string, rep } => {
+                let io = io_access(q);
+                &&& m.reason == EXIT_IO_INSTRUCTION as nat
+                &&& io.size == size as u64 && io.input == !write && io.port == port
+                &&& io.string == string && io.rep == rep
+            },
+            Exit::NestedFault { gpa, access, linear, final_translation, .. } => {
+                let v = ept_violation(q);
+                &&& m.reason == EXIT_EPT_VIOLATION as nat
+                &&& m.guest_physical_address == gpa as nat
+                &&& v.read == access.read && v.write == access.write && v.fetch == access.execute
+                &&& v.linear_translation == final_translation
+                &&& match linear {
+                    Some(l) => v.linear_valid && m.guest_linear_address == l.addr as nat,
+                    None => v.linear_valid ==> final_translation,
+                }
+            },
+            Exit::NestedMisconfig { gpa } => {
+                &&& m.reason == EXIT_EPT_MISCONFIG as nat
+                &&& m.guest_physical_address == gpa as nat
+            },
+            Exit::CrAccess { cr, op } => m.reason == EXIT_CR_ACCESS as nat && cr_reported(
+                m,
+                cr,
+                op,
+            ),
             Exit::Rdpmc => m.reason == EXIT_RDPMC as nat,
             Exit::Mwait => m.reason == EXIT_MWAIT as nat,
             Exit::Monitor => m.reason == EXIT_MONITOR as nat,
@@ -76,42 +150,102 @@ impl Exit {
             Exit::Wbinvd => m.reason == EXIT_WBINVD as nat,
             Exit::Pause => m.reason == EXIT_PAUSE as nat,
             Exit::Exception { vector, error_code, payload, software } => {
-                let q = field(m.qualification, 0, pow2(64));
                 &&& m.reason == EXIT_EXCEPTION_OR_NMI as nat
+                &&& field(m.interruption_info, 31, 2) == 1
                 &&& reflect::vector(m) == vector as nat
                 &&& reflect::software(m) == software
+                &&& !software ==> event_reported(m, 3)
                 &&& (field(m.interruption_info, 11, 2) == 1) == (error_code is Some)
                 &&& error_code matches Some(code) ==> field(
                     m.interruption_error_code,
                     0,
                     0x1_0000_0000,
                 ) == code as nat
-                &&& vector == 1 && !software ==> q as u64 & reflect::DEBUG_CONDITIONS == payload
-                &&& vector == 14 && !software ==> q == payload as nat
+                &&& vector == 1 && !software ==> q & reflect::DEBUG_CONDITIONS == payload
+                &&& vector == 14 && !software ==> field(m.qualification, 0, pow2(64))
+                    == payload as nat
             },
-            _ => true,
+            Exit::Gated | Exit::Unsupported { .. } => true,
         }
     }
 
-    /// Report `r` with this exit's own fields in VMX's form, as `described` reads them (#2232):
-    /// the basic exit reason of the exits that hv-spec has as `Local`, a control register access's
-    /// `qualification`, and an exception's basic reason 0, its interruption information, valid
-    /// (bit 31), with its vector, its type, 3 for a hardware exception and 6 for a software one,
-    /// and its error-code bit, its error code, and its payload as the qualification. It keeps
-    /// the rest of `r`, as for every other exit (`proofs::lemma_encoded`).
+    /// Report `r` with this exit's own fields in VMX's form, as `described` reads them (#2232,
+    /// #3027, `proofs::lemma_encoded`): its basic exit reason, VMCLEAR's for a virtualization
+    /// instruction; a control register access's `qualification`, port I/O's (`io_qualification`),
+    /// and a nested fault's (`fault_qualification`), with its guest-physical address and its
+    /// linear address, if it has one; a nested misconfiguration's guest-physical address; and an
+    /// NMI's, a machine check's, or an exception's interruption information, valid (bit 31), with
+    /// its vector (2 for an NMI) and its type, 2 for an NMI, 3 for a machine check or a hardware
+    /// exception, and 6 for a software one, and an exception's error-code bit, its error code,
+    /// and its payload as the qualification. It keeps the rest of `r`.
     pub open spec fn encoded(self, r: model::ExitInfo) -> model::ExitInfo {
         match self {
+            Exit::ExternalInterrupt => with_reason(r, EXIT_EXTERNAL_INTERRUPT),
+            Exit::Nmi => model::ExitInfo {
+                reason: EXIT_EXCEPTION_OR_NMI as nat,
+                interruption_info: 0x8000_0202,
+                ..r
+            },
+            Exit::InterruptWindow => with_reason(r, EXIT_INTERRUPT_WINDOW),
+            Exit::NmiWindow => with_reason(r, EXIT_NMI_WINDOW),
+            Exit::TimerExpired => with_reason(r, EXIT_PREEMPTION_TIMER),
+            Exit::Init => with_reason(r, EXIT_INIT),
+            Exit::TripleFault => with_reason(r, EXIT_TRIPLE_FAULT),
+            Exit::MachineCheck { entry: true } => with_reason(r, EXIT_MACHINE_CHECK),
+            Exit::MachineCheck { entry: false } => model::ExitInfo {
+                reason: EXIT_EXCEPTION_OR_NMI as nat,
+                interruption_info: 0x8000_0312,
+                ..r
+            },
+            Exit::Cpuid => with_reason(r, EXIT_CPUID),
+            Exit::Hlt => with_reason(r, EXIT_HLT),
+            Exit::Xsetbv => with_reason(r, EXIT_XSETBV),
+            Exit::Hypercall => with_reason(r, EXIT_VMCALL),
+            Exit::VirtInstruction => with_reason(r, EXIT_VMCLEAR),
+            Exit::Msr { write, .. } => with_reason(
+                r,
+                if write {
+                    EXIT_WRMSR
+                } else {
+                    EXIT_RDMSR
+                },
+            ),
+            Exit::PortIo { port, size, write, string, rep } => model::ExitInfo {
+                reason: EXIT_IO_INSTRUCTION as nat,
+                qualification: io_qualification(port, size, write, string, rep) as nat,
+                ..r
+            },
+            Exit::NestedFault { gpa, access, linear, final_translation, .. } => model::ExitInfo {
+                reason: EXIT_EPT_VIOLATION as nat,
+                qualification: fault_qualification(
+                    access,
+                    linear is Some || final_translation,
+                    final_translation,
+                ) as nat,
+                guest_physical_address: gpa as nat,
+                guest_linear_address: match linear {
+                    Some(l) => l.addr as nat,
+                    None => r.guest_linear_address,
+                },
+                ..r
+            },
+            Exit::NestedMisconfig { gpa } => model::ExitInfo {
+                reason: EXIT_EPT_MISCONFIG as nat,
+                guest_physical_address: gpa as nat,
+                ..r
+            },
             Exit::CrAccess { cr, op } => model::ExitInfo {
+                reason: EXIT_CR_ACCESS as nat,
                 qualification: qualification(cr, op) as nat,
                 ..r
             },
-            Exit::Rdpmc => model::ExitInfo { reason: EXIT_RDPMC as nat, ..r },
-            Exit::Mwait => model::ExitInfo { reason: EXIT_MWAIT as nat, ..r },
-            Exit::Monitor => model::ExitInfo { reason: EXIT_MONITOR as nat, ..r },
-            Exit::Getsec => model::ExitInfo { reason: EXIT_GETSEC as nat, ..r },
-            Exit::Invd => model::ExitInfo { reason: EXIT_INVD as nat, ..r },
-            Exit::Wbinvd => model::ExitInfo { reason: EXIT_WBINVD as nat, ..r },
-            Exit::Pause => model::ExitInfo { reason: EXIT_PAUSE as nat, ..r },
+            Exit::Rdpmc => with_reason(r, EXIT_RDPMC),
+            Exit::Mwait => with_reason(r, EXIT_MWAIT),
+            Exit::Monitor => with_reason(r, EXIT_MONITOR),
+            Exit::Getsec => with_reason(r, EXIT_GETSEC),
+            Exit::Invd => with_reason(r, EXIT_INVD),
+            Exit::Wbinvd => with_reason(r, EXIT_WBINVD),
+            Exit::Pause => with_reason(r, EXIT_PAUSE),
             Exit::Exception { vector, error_code, payload, software } => model::ExitInfo {
                 reason: EXIT_EXCEPTION_OR_NMI as nat,
                 qualification: payload as nat,
@@ -130,9 +264,45 @@ impl Exit {
                 },
                 ..r
             },
-            _ => r,
+            Exit::Gated | Exit::Unsupported { .. } => r,
         }
     }
+}
+
+/// Report `r` with basic exit reason `x`.
+pub open spec fn with_reason(r: model::ExitInfo, x: u16) -> model::ExitInfo {
+    model::ExitInfo { reason: x as nat, ..r }
+}
+
+/// Bit `b` if `on`, and none otherwise.
+pub open spec fn flag(on: bool, b: u64) -> u64 {
+    if on {
+        b
+    } else {
+        0
+    }
+}
+
+/// The qualification of port I/O, as `io_access` decodes it: the size less 1 in bits 2:0, IN in
+/// bit 3, a string instruction in bit 4, a REP prefix in bit 5, and the port in bits 31:16
+/// (Table 30-5).
+pub open spec fn io_qualification(
+    port: u16,
+    size: u8,
+    write: bool,
+    string: bool,
+    rep: bool,
+) -> u64 {
+    ((size - 1) as u64) | flag(!write, 0x8) | flag(string, 0x10) | flag(rep, 0x20) | ((port as u64)
+        << 16u64)
+}
+
+/// The qualification of a nested fault, as `ept_violation` decodes it: the access in bits 2:0,
+/// a valid guest-linear address in bit 7 (`valid`), and the final translation in bit 8
+/// (`translation`, Table 30-7).
+pub open spec fn fault_qualification(access: Rights, valid: bool, translation: bool) -> u64 {
+    flag(access.read, 0x1) | flag(access.write, 0x2) | flag(access.execute, 0x4) | flag(valid, 0x80)
+        | flag(translation, 0x100)
 }
 
 /// The qualification of an access `op` to control register `cr`, as `cr_reported` decodes it:
@@ -146,6 +316,11 @@ pub open spec fn qualification(cr: u8, op: CrOp) -> u64 {
         CrOp::Lmsw { .. } => (3u64, 0u8),
     };
     (cr as u64) | (kind << 4u64) | ((gpr as u64) << 8u64)
+}
+
+/// Report `m`'s interruption information is valid (bit 31) and of type `kind` (bits 10:8, §30.2.2).
+pub open spec fn event_reported(m: model::ExitInfo, kind: nat) -> bool {
+    field(m.interruption_info, 31, 2) == 1 && field(m.interruption_info, 8, 8) == kind
 }
 
 /// Report `m`'s qualification reports access `op` to control register `cr`, as hv-spec decodes it
