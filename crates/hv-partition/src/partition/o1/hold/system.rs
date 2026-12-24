@@ -337,7 +337,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
     /// calls (`system_ok`), while the other CPUs run children, enter them, and park them. The hold
     /// finds the table's view `view`, and leaves `post`. In what the lock guards, the machine's
     /// state agrees with the first at its start, and with the second at its end, so the next hold
-    /// can start from there. The premises are:
+    /// can start from there (a VMCALL's from `t4::lemma_next_call`'s view). The premises are:
     /// - the machine's steps, from `st` to `st_m`: steps that need no lock (`runs_unlocked`), to
     ///   `st_a`; the holder's own, to `st_b`; and steps that need no lock again. Then each CPU
     ///   inside the partition that it runs is taken to be the protocol's (`settle`);

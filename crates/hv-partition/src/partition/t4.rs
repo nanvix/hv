@@ -28,9 +28,13 @@ use hv_shootdown::refinement::proofs::{lemma_caches, lemma_cpu_tlbs, lemma_inv_t
 use hv_shootdown::refinement::{History, abs_cpu, covered, cpu_tlbs_ok, holds, protocol_ok};
 use hv_spec::env::caches_settle;
 use hv_spec::env::proofs::lemma_caches_settle_inv;
+use hv_spec::hypercall::root_caller;
 use hv_spec::invariant::{inv, inv_tlbs};
 use hv_spec::prim::*;
+use hv_spec::state::proofs::lemma_vp_update;
 use hv_spec::state::{IotlbEntry, Partition, State, TlbEntry, Vp};
+use hv_spec::system::lock::proofs::calls::lemma_alike_sym;
+use hv_spec::system::lock::proofs::{lemma_alike_trans, lemma_vp_alike};
 use hv_spec::system::lock::{guarded_alike, partition_alike, vp_alike};
 use vstd::prelude::*;
 
@@ -190,6 +194,45 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 assert(vp_alike(st.partitions[p].vps[i], st2.partitions[p].vps[i]));
             }
         }
+    }
+
+    /// The view from which CPU `c` makes its next call, while it runs the root at CPL 0 in the
+    /// machine's state `st`: `view`, which the last hold left, with the root's VP on `c` as `st` has
+    /// it. That VP has run since, so `view` may not have it at CPL 0, which the account of a call
+    /// needs (`root_caller`). The table keeps nothing of the root's VPs (`represents`), so it
+    /// refines the new view, too, and the lock guards nothing of what changes.
+    pub proof fn lemma_next_call(&self, view: State, st: State, c: CpuId) -> (v: State)
+        requires
+            self.refines(view),
+            inv(view),
+            guarded_alike(view, st),
+            inv(st),
+            root_caller(st, c),
+        ensures
+            self.refines(v),
+            inv(v),
+            guarded_alike(v, st),
+            v.cpus.dom() == view.cpus.dom(),
+            root_caller(v, c),
+    {
+        let root = VpRef { partition: ROOT, index: c };
+        let x = st.vp(root);
+        let v = view.with_vp(root, x);
+        assert(view.has_vp(root) && st.has_vp(root));
+        assert(partition_alike(ROOT, view.partitions[ROOT], st.partitions[ROOT]));
+        assert(vp_alike(view.vp(root), x));
+        lemma_vp_update(view, root, x);
+        lemma_vp_alike(view, root, x);
+        lemma_alike_sym(view, v);
+        lemma_alike_trans(v, view, st);
+        // The table's view has every child's VP idle, so no CPU is inside a child in it.
+        if view.cpus[c].mode is Child {
+            let w = view.cpus[c].mode->vp;
+            assert(view.partitions[w.partition] == self.child_view(w.partition));
+            assert(self.vps.vps(w.partition)[w.index].run is Idle);
+        }
+        assert(self.represents(v));
+        v
     }
 
     /// The caches that the CPUs really hold are `reads`, as far as T4 needs, while the table refines
