@@ -6,6 +6,7 @@ extern crate std;
 use std::boxed::Box;
 
 use core::sync::atomic::AtomicBool;
+use hv_hwspec::svm::exit::VMEXIT_HLT;
 use hv_virt::flush::Flush;
 use vstd::prelude::Tracked;
 
@@ -78,8 +79,8 @@ fn block() -> Block {
 /// Runs a block that last held `tag`, with nested root `root`, on `r`'s processor, as the entry
 /// path does, and returns the VMRUN's ASID and TLB_CONTROL.
 fn run(r: &mut Runner<()>, tag: &mut Tag, root: u64) -> (u32, u8) {
-    let a = r.cpu.assign(tag, root, VP);
-    r.cpu.entered(a);
+    let a = r.cpu.assign(tag, root, VP, Tracked::assume_new());
+    r.cpu.exited(a, VMEXIT_HLT, Tracked::assume_new());
     (a.asid, a.tlb_control)
 }
 
@@ -102,8 +103,8 @@ fn the_first_vmrun_after_a_new_runner_flushes_every_asid() {
     let mut cpu = cpu();
     let mut tag = Tag::stale();
     // The processor has run a guest already, whose VMRUN took the flush that `enable` left owed.
-    let a = cpu.assign(&mut tag, ROOT, VP);
-    cpu.entered(a);
+    let a = cpu.assign(&mut tag, ROOT, VP, Tracked::assume_new());
+    cpu.exited(a, VMEXIT_HLT, Tracked::assume_new());
     let mut r = runner(cpu);
     assert_eq!(run(&mut r, &mut tag, ROOT), (1, 1));
     assert_eq!(run(&mut r, &mut tag, ROOT), (1, 0));

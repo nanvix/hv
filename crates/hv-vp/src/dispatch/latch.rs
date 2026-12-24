@@ -75,6 +75,15 @@ pub mod spec;
 
 verus! {
 
+/// What `latch_hold` returns: hv's decision for the VP, none if the hold refuses it, whether a
+/// latched INIT applied, the entries of the VP's history that the hold found and wrote, and, for
+/// the proofs, the record that the latches gave.
+pub type Held<B> = (Option<Option<Halt>>, bool, Tracked<Entries>, Ghost<Record<B>>);
+
+/// What `latch_record` returns: whether the record fails the checks, and, for the proofs, the
+/// record between INIT and the SIPI, and the record that they give.
+type Recorded<B> = (bool, Ghost<Record<B>>, Ghost<Record<B>>);
+
 /// Applies the latched INIT and SIPI of the stage B VP of record `rec`, whose dispatch took the
 /// VMM's inputs into the record, and decides what hv does with the VP, in one hold of the VP's
 /// lock `lock`, whose APIC side and history are `lock`'s and `instance`'s, with `nmi` the run
@@ -95,8 +104,9 @@ verus! {
 /// dispatch's flush decision flushes the VP's tag before its next entry
 /// (`super::Binding::stale`). It also returns the entries of the VP's history that the hold found,
 /// that it wrote at the timer's expiry, or found if the timer didn't expire, and that it wrote
-/// last, all of `instance`'s. The expiry pends its events from the VP whose lock it is
-/// (`apic::LocalPred::vp`).
+/// last, all of `instance`'s, and the record that the latches gave, which it checked: it refuses
+/// exactly where that record fails the checks. The expiry pends its events from the VP whose lock
+/// it is (`apic::LocalPred::vp`).
 // Only ghost code reads the history's instance, and plain builds erase ghost code; the hold needs
 // each of its ten inputs.
 #[allow(unused_variables, clippy::too_many_arguments)]
@@ -112,7 +122,7 @@ pub fn latch_hold<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>
     window: bool,
     now: Now,
     rules: MsrRules,
-) -> (r: (Option<Option<Halt>>, bool, Tracked<Entries>))
+) -> (r: Held<P::Block>)
     requires
         lock.pred().inst == instance@.id(),
         seal.instance_id() == instance@.id(),
@@ -123,7 +133,8 @@ pub fn latch_hold<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>
         pic matches Some(v) ==> 16 <= v,
     ensures
         final(rec).areas::<M>(),
-        r.0 is Some ==> !checks_fail(cpu, *final(rec), rules),
+        r.0 is None <==> checks_fail(cpu, r.3@, rules),
+        r.0 is Some ==> *final(rec) == (Record { last_cpu: final(rec).last_cpu, ..r.3@ }),
         kept(*old(rec), Record { last_cpu: old(rec).last_cpu, ..*final(rec) }),
         final(rec).last_cpu == if r.1 {
             None
@@ -182,7 +193,12 @@ pub fn latch_hold<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>
         Some(l) => l,
         None => {
             handle.release_write(LocalCell { local: None, clock: Tracked(clock) });
-            return (Some(Some(Halt::Interrupt)), false, Tracked((found, found, found)));
+            return (
+                Some(Some(Halt::Interrupt)),
+                false,
+                Tracked((found, found, found)),
+                Ghost(*rec),
+            );
         },
     };
     l.dirty = true;
@@ -223,11 +239,17 @@ pub fn latch_hold<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>
         None
     };
     let ghost taken = *rec;
-    let (refused, Ghost(mid)) = latch_record::<P, M>(cpu, rec, init_latched, starts, rules);
+    let (refused, Ghost(mid), Ghost(latched)) = latch_record::<P, M>(
+        cpu,
+        rec,
+        init_latched,
+        starts,
+        rules,
+    );
     if refused {
         let tracked last = instance.borrow().observe(&clock);
         handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
-        return (None, false, Tracked((found, before, last)));
+        return (None, false, Tracked((found, before, last)), Ghost(latched));
     }
     // The record that the latches give passed the checks: the run page's NMI pends, and the latches
     // apply to the APIC side.
@@ -314,22 +336,23 @@ pub fn latch_hold<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>
     if init_latched {
         rec.last_cpu = None;
     }
-    (Some(d), init_latched, Tracked((found, before, last)))
+    (Some(d), init_latched, Tracked((found, before, last)), Ghost(latched))
 }
 
 /// Applies INIT to the stage B VP of record `rec` if `inits`, and then the SIPI of vector `starts`
 /// if any (`signal::child`), and checks the record that they give, if they changed it, as
 /// DispatchVp checks its state, with MSR rules `rules` (`super::invalid`). It returns whether the
 /// record fails the checks, in which case it puts back what INIT and the SIPI replaced
-/// (`signal::child::restore`), and the record between INIT and the SIPI. The record comes to it
-/// passing them, so one that it keeps passes them too (`super::spec::checks_fail`).
+/// (`signal::child::restore`), the record between INIT and the SIPI, and the record that they
+/// give, which it checked. The record comes to it passing them, so one that it keeps passes them
+/// too (`super::spec::checks_fail`).
 fn latch_record<P: Processor, M: Records<Record<P::Block>>>(
     cpu: &P,
     rec: &mut Record<P::Block>,
     inits: bool,
     starts: Option<u8>,
     rules: MsrRules,
-) -> (r: (bool, Ghost<Record<P::Block>>))
+) -> (r: Recorded<P::Block>)
     requires
         old(rec).areas::<M>(),
         xstate_ok(*old(rec)),
@@ -337,7 +360,8 @@ fn latch_record<P: Processor, M: Records<Record<P::Block>>>(
     ensures
         final(rec).areas::<M>(),
         kept(*old(rec), *final(rec)),
-        !r.0 ==> !checks_fail(cpu, *final(rec), rules),
+        r.0 == checks_fail(cpu, r.2@, rules),
+        !r.0 ==> *final(rec) == r.2@,
         xstate_ok(*final(rec)),
         r.0 ==> {
             &&& forall|m: Loc|
@@ -353,7 +377,7 @@ fn latch_record<P: Processor, M: Records<Record<P::Block>>>(
     let ghost taken = *rec;
     let ghost mut mid = *rec;
     if !inits && starts.is_none() {
-        return (false, Ghost(mid));
+        return (false, Ghost(mid), Ghost(taken));
     }
     let saved = save::<P::Block, M>(rec);
     if inits {
@@ -380,11 +404,12 @@ fn latch_record<P: Processor, M: Records<Record<P::Block>>>(
             }
         }
     }
+    let ghost latched = *rec;
     if invalid(cpu, rec, rules) {
         restore::<P::Block, M>(rec, &saved, Ghost(taken));
-        return (true, Ghost(mid));
+        return (true, Ghost(mid), Ghost(latched));
     }
-    (false, Ghost(mid))
+    (false, Ghost(mid), Ghost(latched))
 }
 
 } // verus!

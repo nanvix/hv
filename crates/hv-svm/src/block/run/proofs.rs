@@ -3,27 +3,78 @@
 
 //! What two blocks that hold the same state share (`spec::same`): every view that hv-virt, the
 //! entry checks, and the events and exit layers read, so that a block put back (`Block::put_back`)
-//! reads as it did when its snapshot was taken; and the forms in which the run path keeps what a
-//! run left (`spec::settled`).
+//! reads as it did when its snapshot was taken; the forms in which the run path keeps what a
+//! run left (`spec::settled`); and what makes a VMRUN prepared (`Prepared::of`).
 
 use hv_hwspec::bits::bit;
 use hv_hwspec::svm::caps::SvmCaps;
 use hv_hwspec::svm::state::compared;
+use hv_intrinsics::svm::Switch;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps;
 use hv_virt::guest::proofs::lemma_regs;
 use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
 
+use super::Prepared;
 use super::spec::{alike, same, settled, settled_rflags, settled_segment};
-use crate::block::Block;
-use crate::block::entry::spec::{controls_ok, entered, rflags_fixed, valid, vm_ok};
+use crate::asid::{Assigned, Slot};
+use crate::block::entry::spec::{composed, controls_ok, entered, rflags_fixed, valid, vm_ok};
 use crate::block::spec::canonical_save;
+use crate::block::{Block, DEBUGCTL_BTF};
+use crate::cpu::Cpu;
+use crate::step::spec::vectors;
 use crate::view::spec::{form, normalized, segment_reg};
-use crate::vmcb::Save;
 use crate::vmcb::spec::zero;
+use crate::vmcb::{Control, Save, Vmcb};
 
 verus! {
+
+/// A VMRUN of block `b` on processor `cpu` is prepared (`Prepared::of`) with `r`, which the
+/// processor's pool gave for it, once hv composed it from `before`, which left `p.taken`
+/// (`Block::compose`), filled the trampoline's switch `s` (`Block::prepare_switch`), and wrote the
+/// RIP and the next RIP that it enters with, which left `b` (`Block::advance_for_injection`).
+pub proof fn lemma_prepared(p: Prepared, cpu: Cpu, r: Assigned, before: Block, b: Block, s: Switch)
+    requires
+        valid(cpu.spec_caps()@, p.taken),
+        entered(cpu.spec_caps()@, p.taken) == entered(cpu.spec_caps()@, before),
+        p.taken.page()@ == composed(
+            cpu.spec_caps()@,
+            before,
+            cpu.spec_caps().spec_invlpgb(),
+            vectors(p.armed),
+            r.asid,
+            r.tlb_control,
+        ),
+        b.page() == (Vmcb {
+            save: Save { rip: entered(cpu.spec_caps()@, p.taken).save.rip, ..p.taken.page().save },
+            control: Control {
+                next_rip: entered(cpu.spec_caps()@, p.taken).control.next_rip,
+                ..p.taken.page().control
+            },
+            ..p.taken.page()
+        }),
+        b.guest() == p.taken.guest().with_reg(
+            Reg::Rip,
+            entered(cpu.spec_caps()@, p.taken).save.rip,
+        ),
+        p.permit.given() == Some(r),
+        p.permit.cpu() == cpu.spec_asids().spec_cpu(),
+        p.permit.check().of(p.taken.guest().nested_root),
+        1 <= r.asid < cpu.spec_asids().spec_next() && r.asid < cpu.spec_caps()@.nasid,
+        cpu.spec_asids().slot(r.asid) == (Slot {
+            root: p.taken.guest().nested_root,
+            vp: p.taken.guest().vp_tag,
+            retired: false,
+        }),
+        r.tlb_control == cpu.spec_asids().spec_tlb_control(),
+        r.generation == cpu.spec_asids().spec_generation(),
+        s.guest_debugctl & !DEBUGCTL_BTF == 0 && (p.armed ==> !s.debugctl),
+    ensures
+        p.of(cpu, b, s),
+{
+    reveal(Prepared::of);
+}
 
 /// Blocks that hold the same state (`spec::same`) read the same in every view: hv-virt's view and
 /// placement, the form of the VMCB's fields, the filter, the entry checks, and what the events and
