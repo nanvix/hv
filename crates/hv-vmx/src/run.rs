@@ -216,7 +216,7 @@ fn fields_written(c: &VmcsControls) -> (r: bool)
 }
 
 /// Reads the field of the current VMCS whose encoding is `encoding`, and shows which field it was
-/// (`vmx::gave`): `put`'s counterpart.
+/// (`vmx::gave`): `record::put`'s counterpart.
 fn get(encoding: u32) -> (r: Result<u64, VmFail>)
     ensures
         r matches Ok(v) ==> vmx::gave(encoding, v),
