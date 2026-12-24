@@ -855,8 +855,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     lemma says so (`hv_owned`, #3026). That an event to redo is well formed (`redo_wf`), that the CPUs have the XSAVE
     components that a VP enables (`features_hosted`), and that its record has the limits of its CPUID table
     (`limits_ok`), each while the VP runs, is argued (#3036).
-  - Stats' count of a child's interrupts that named no VP, which has no contract (#3036), and which the model leaves
-    open.
+  - Stats' count of a child's interrupts that named no VP, which has no contract, and which the model leaves open: no
+    theorem speaks of it, and its tests cover it.
 - **Trusted.** The DispatchVp glue's switch of XCR0, the XSAVE components, and the software-switched MSRs, with IBPB
   both ways (approved); the general registers and the mitigations across VM entries and exits, IA32_SPEC_CTRL's switch
   among them, in both backends' entry and exit stubs, with every path out of hv-vmx's fenced (#665, #1309); DR0 to DR3
@@ -1579,8 +1579,10 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
   - **What T6 leaves open holds here too:** the rows on a child's run are about hv's record of the VP. That the
     processor runs the VP with that record's registers and controls (#3026, #3021), and that the exit that hv handles is
     the one that the processor took (#3027), is [T6](#t6-cpu-state-isolation)'s.
-  - **Smaller gaps (#3036).** Stats' count of a child's interrupts that named no VP, which the directory keeps in an
-    atomic counter that no proof reads; which DMA fault the drain returns, and which record it clears;
+  - **Stats' diagnostic counters.** A child's interrupts that named no VP, which the directory keeps in an atomic
+    counter that no proof reads, the VPs' own counters, the exits scope, and the log's bytes: no theorem speaks of them,
+    the model leaves their values open, and their tests cover them.
+  - **Smaller gaps (#3036).** Which DMA fault the drain returns, and which record it clears;
     that the directory stores the values that it's given (`Directory::set_words`); that a run opens the windows that the
     VMM asks for, and tells its host of each entry and exit; and a few premises that nothing supplies: `redo_wf` of
     `lemma_refused`, and while a VP runs, `features_hosted` and `limits_ok` of `lemma_effected_regs`, `limits_ok` of
@@ -1588,7 +1590,8 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
 - **Trusted.** The calling CPU is a model CPU in root mode, by the root run loop's glue (root-vmx); that it's at CPL 0
   is proved. hv's hypercall glue (approved): it holds the lock from the table's first use to the VMCALL's end, copies
   root frames only after the table says the root reaches them, reads each input once, applies the result as the verified
-  return says, starts the table once, and takes the table's refined state as the ghost pre-state; and after LogRead and
+  return says, starts the table once, takes the table's refined state as the ghost pre-state, and passes Stats the
+  table's verified counts and census, each number in the field of its name; and after LogRead and
   Stats, it logs up to 64 recorded DMA faults through the table's verified fault drain. hv's DispatchVp glue: what hv
   reads of the host for a child's exits, and T5's links between a slot's events and the model's. hv's VP directory and
   blocks glue, and its EPT invalidation glue, as [TRUSTED.md](TRUSTED.md) has them.
