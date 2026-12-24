@@ -21,8 +21,8 @@
 //! the child reads them, through their shadows. Under `record::spec::determined`'s ties between the
 //! two, the bits that `mov_to_cr0_faults` reads agree (`lemma_state`). A stage B VP's accesses to
 //! CR8 are its vLAPIC's (hv-spec's `Exit::Apic`), so CR8's lemmas hold over the record's registers
-//! alone. The lemmas take the records that hv's handler goes through, which `child::cr_access`'s
-//! ensures don't state yet.
+//! alone. The lemmas take the records that hv's handler goes through (`child::cr_served`), which
+//! `switch::effected` gives them.
 
 use vstd::arithmetic::power2::{lemma_pow2_adds, lemma2_to64, lemma2_to64_rest, pow2};
 use vstd::prelude::*;

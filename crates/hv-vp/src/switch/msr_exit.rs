@@ -22,8 +22,8 @@
 //!
 //! Each holds under `serves`'s premises, about a child's VP whose record hv-spec's state holds.
 //! `switch::xsave_exit` proves IA32_XSS's other accesses on these. The lemmas take the records that
-//! hv's handlers go through (`child::own::spec::effect` for IA32_XSS and IA32_PRED_CMD); that the
-//! handlers meet the lemmas' premises waits for #2232's composition.
+//! hv's handlers go through (`child::own::spec::effect` for IA32_XSS and IA32_PRED_CMD), which
+//! `switch::effected` gives them under these premises.
 
 use vstd::prelude::*;
 
