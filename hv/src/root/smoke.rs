@@ -10,8 +10,9 @@
 //! Intel's processors, a write of IA32_MISC_ENABLE's own value, which hv's MSR policy passes on
 //! (AMD's have no such MSR); and, where the FADT lists PM1a's control register, a word read of it
 //! and word and doubleword writes of what it read, with SLP_EN clear, which hv's port policy
-//! forwards. Then it starts every root AP as Linux does, with INIT, INIT de-assert, SIPI, and SIPI
-//! to all but itself through the x2APIC ICR, which hv emulates. Each AP's vCPU starts at the
+//! forwards, and a request for S3, which the policy drops and hv logs. Then it starts every root AP
+//! as Linux does, with INIT, INIT de-assert, SIPI, and SIPI to all but itself through the x2APIC
+//! ICR, which hv emulates. Each AP's vCPU starts at the
 //! program's page, notes its x2APIC ID, and switches to long mode as Linux's trampoline does:
 //! protected mode, with CR0.CD set, as RESET leaves it, then CR4.PAE, IA32_EFER.LME, and CR0.PG,
 //! under page tables that hv writes beside the program. hv emulates the CR0 writes that switch
@@ -282,7 +283,8 @@ global_asm!(
     "cmp ebx, {signature}",
     "jne .Lsmoke_signature",
     // INVD, then WBINVD, which hv doesn't intercept; IA32_MISC_ENABLE written back; PM1a's control
-    // register read, then written back as a word and as a doubleword, with SLP_EN clear.
+    // register read, then written back as a word and as a doubleword, with SLP_EN clear, and then a
+    // request for S3.
     "invd",
     "wbinvd",
     // AMD's and Hygon's processors have no IA32_MISC_ENABLE, whose reads raise #GP there: the
@@ -305,6 +307,9 @@ global_asm!(
     "out dx, ax",
     "movzx eax, ax",
     "out dx, eax",
+    // A request for S3 as QEMU's firmware types it, which hv drops: the machine stays on.
+    "mov ax, {s3}",
+    "out dx, ax",
     "10:",
     "mov ecx, {icr}",
     "xor edx, edx",
@@ -808,6 +813,8 @@ global_asm!(
     mtrrs_off = const !0xcffu32,
     // PM1 control's bits but SLP_EN (bit 13).
     awake = const !(1u16 << 13),
+    // SLP_EN with sleep type 1 (bits 12:10), S3's on QEMU, where S5's is 0.
+    s3 = const (1u16 << 13) | (1 << 10),
     x2apic_id = const 0x802,
     // The x2APIC's TPR, and the task priority that the checks give it, Linux's: every vector but 0
     // to 31.

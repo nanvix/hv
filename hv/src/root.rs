@@ -606,6 +606,16 @@ pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Start<'_, K::Block>) {
             interrupted = Some(machine_check(index, &block, info, &mut local, &mut held));
             continue;
         }
+        if let Exit::PortIo {
+            port,
+            size,
+            write: true,
+            string: false,
+            ..
+        } = info.exit
+        {
+            native.log_dropped_sleep(port, size.into(), block.reg(Reg::Gpr(0)) as u32);
+        }
         let (next, _) = exits::handle(&mut block, info, &policy, &mut native);
         if K::COPIES_CACHE_DISABLE
             && matches!(info.exit, Exit::CrAccess { cr: 0, .. })
