@@ -64,7 +64,7 @@ fn ivhds_of_each_format() {
 #[test]
 fn ivmds_and_other_blocks() {
     // An exclusion range for every device, then IR, IW, and Unity for one device, IR for a range of
-    // DeviceIDs in segment 1, and the one device's block again as type 51h.
+    // DeviceIDs in segment 1, and the first two again as types 50h and 51h.
     let all = Ivmd {
         kind: IVMD_ALL,
         flags: 1 << 3,
@@ -87,18 +87,22 @@ fn ivmds_and_other_blocks() {
         segment: 1,
         ..select
     };
+    let all_50h = Ivmd {
+        kind: IVMD_ALL_50H,
+        ..all
+    };
     let select_51h = Ivmd {
         kind: IVMD_SELECT_51H,
         ..select
     };
-    let ivmds = [all, select, range, select_51h];
+    let ivmds = [all, select, range, all_50h, select_51h];
     let ivmd = |m: &Ivmd| {
         let ids = [m.device_id, m.last_device_id, m.segment].map(u16::to_le_bytes);
         let (start, length) = (m.start_address.to_le_bytes(), m.length.to_le_bytes());
         block(m.kind, m.flags, &[&ids.concat(), &[0; 6], &start, &length])
     };
     let mut blocks: Vec<_> = ivmds.iter().map(ivmd).collect();
-    blocks.push(block(0x50, 0, &[&[0; 4]]));
+    blocks.push(block(0x52, 0, &[&[0; 4]]));
     let parsed: Vec<_> = Ivrs::parse(&ivrs(0, &blocks))
         .unwrap()
         .blocks()
@@ -108,13 +112,13 @@ fn ivmds_and_other_blocks() {
             _ => panic!("expected an IVMD, got {block:?}"),
         })
         .collect();
-    let expected = ivmds.map(Ok).into_iter().chain([Err(0x50)]);
-    assert!(parsed.into_iter().eq(expected));
+    let expected: Vec<_> = ivmds.map(Ok).into_iter().chain([Err(0x52)]).collect();
+    assert_eq!(parsed, expected);
 }
 
 #[test]
 fn rejects_malformed_blocks() {
-    let mut past_end = block(0x50, 0, &[&[0; 4]]);
+    let mut past_end = block(0x52, 0, &[&[0; 4]]);
     past_end[2] += 1;
     let mut zero_length = past_end.clone();
     zero_length[2] = 0;

@@ -15,10 +15,14 @@ pub open spec fn is_ivhd(kind: u8) -> bool {
     kind == IVHD_10H || kind == IVHD_11H || kind == IVHD_40H
 }
 
-/// An IVMD's type: the specification's three, and type 51h, whose layout is type 21h's in every
-/// table that is known to have it (#3047).
+/// An IVMD's type: the specification's three, and types 50h and 51h, which AMD's firmware code
+/// writes with the same fields (#3047).
 pub open spec fn is_ivmd(kind: u8) -> bool {
-    kind == IVMD_ALL || kind == IVMD_SELECT || kind == IVMD_RANGE || kind == IVMD_SELECT_51H
+    ||| kind == IVMD_ALL
+    ||| kind == IVMD_SELECT
+    ||| kind == IVMD_RANGE
+    ||| kind == IVMD_ALL_50H
+    ||| kind == IVMD_SELECT_51H
 }
 
 /// The size of the fields that a block of this type holds: an IVHD's before its device entries,

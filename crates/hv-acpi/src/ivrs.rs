@@ -49,9 +49,13 @@ pub const IVMD_SELECT: u8 = 0x21;
 
 pub const IVMD_RANGE: u8 = 0x22;
 
-/// An IVMD for one device, like `IVMD_SELECT`, that the specification doesn't define. Some
-/// notebooks' tables have it right after the type 40h IVHD, as a copy of the type 21h block that
-/// follows the type 11h one, in every byte but the type (#3047).
+/// IVMDs for every device and for one device, like `IVMD_ALL` and `IVMD_SELECT`, that the
+/// specification doesn't define. AMD's firmware code writes them with the same fields after a type
+/// 40h IVHD, and type 50h also for a range of devices, whose last DeviceID it doesn't give (AGESA's
+/// `IvrsIvmdrBlock` and `IvrsIvmdrBlockSingle`, in coreboot 4.12). Some notebooks' tables have type
+/// 51h, as a copy of their type 21h block (#3047).
+pub const IVMD_ALL_50H: u8 = 0x50;
+
 pub const IVMD_SELECT_51H: u8 = 0x51;
 
 /// Whether a block of type `kind` is an IVMD.
@@ -59,7 +63,8 @@ pub fn is_ivmd(kind: u8) -> (r: bool)
     ensures
         r == spec::is_ivmd(kind),
 {
-    kind == IVMD_ALL || kind == IVMD_SELECT || kind == IVMD_RANGE || kind == IVMD_SELECT_51H
+    kind == IVMD_ALL || kind == IVMD_SELECT || kind == IVMD_RANGE || kind == IVMD_ALL_50H || kind
+        == IVMD_SELECT_51H
 }
 
 /// A validated IVRS table: each IVHD and IVMD holds its type's fields.
@@ -158,16 +163,17 @@ pub struct Ivhd<'a> {
 /// asks the OS to map one to one, to keep from devices, or to exclude from translation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ivmd {
-    /// `IVMD_ALL`, `IVMD_SELECT`, `IVMD_RANGE`, or `IVMD_SELECT_51H`.
+    /// `IVMD_ALL`, `IVMD_SELECT`, `IVMD_RANGE`, `IVMD_ALL_50H`, or `IVMD_SELECT_51H`.
     pub kind: u8,
     /// `Flags` (Table 113): Unity (bit 0), IR (1), IW (2), and ExclusionRange (3), which makes the
     /// others moot.
     pub flags: u8,
-    /// `IVMD_SELECT`'s or `IVMD_SELECT_51H`'s device, or the first DeviceID of `IVMD_RANGE`'s range.
+    /// `IVMD_SELECT`'s or `IVMD_SELECT_51H`'s device, or the first DeviceID of `IVMD_RANGE`'s range,
+    /// or of `IVMD_ALL_50H`'s, if that block is for a range.
     pub device_id: u16,
     /// The last DeviceID of `IVMD_RANGE`'s range, inclusive.
     pub last_device_id: u16,
-    /// The PCI segment of the DeviceIDs, of every type but `IVMD_ALL`.
+    /// The PCI segment of the DeviceIDs.
     pub segment: u16,
     pub start_address: u64,
     /// The range's size in bytes, which the OS may round up to 4 KiB.

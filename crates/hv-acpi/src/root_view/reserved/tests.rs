@@ -1,6 +1,6 @@
 use super::*;
 use crate::dmar::{ATSR, DRHD};
-use crate::ivrs::{IVHD_10H, IVMD_ALL, IVMD_RANGE, IVMD_SELECT, IVMD_SELECT_51H};
+use crate::ivrs::{IVHD_10H, IVMD_ALL, IVMD_ALL_50H, IVMD_RANGE, IVMD_SELECT, IVMD_SELECT_51H};
 use crate::testing::table;
 
 fn dmar(structures: &[Vec<u8>]) -> Vec<u8> {
@@ -133,12 +133,13 @@ fn reserves_every_ivmd_rounded_out_to_whole_pages() {
         ivmd(IVMD_RANGE, 0, 0x1ff0, 0x20),
         // An empty range.
         ivmd(IVMD_ALL, 0x7, 0x9000, 0),
-        // The exclusion range again, as type 51h.
+        // The first two again, as types 50h and 51h.
+        ivmd(IVMD_ALL_50H, 0x7, 0x7f00_0000, 0x10_0000),
         ivmd(IVMD_SELECT_51H, 0x8, 0x1234, 0x10),
     ]);
     let bytes = dmar(&[rmrr(0x7d00_0000, 0x7d7f_ffff)]);
-    let mut out = [EMPTY; 6];
-    assert_eq!(reserved(Some(&bytes), Some(&table), &VIEW, &mut out), Ok(6));
+    let mut out = [EMPTY; 7];
+    assert_eq!(reserved(Some(&bytes), Some(&table), &VIEW, &mut out), Ok(7));
     let ivmd = |start, end| Reserved {
         start,
         end,
@@ -161,6 +162,7 @@ fn reserves_every_ivmd_rounded_out_to_whole_pages() {
             ivmd(0x7f00_0000, 0x7f10_0000),
             ivmd(0x1000, 0x2000),
             ivmd(0x1000, 0x3000),
+            ivmd(0x7f00_0000, 0x7f10_0000),
             ivmd(0x1000, 0x2000),
             view
         ]
