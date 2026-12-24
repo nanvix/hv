@@ -16,6 +16,7 @@ use vstd::prelude::*;
 
 use super::Runner;
 use crate::block::Block;
+use crate::block::exit::spec::nmi_owed;
 use crate::step::Armed;
 
 verus! {
@@ -58,7 +59,9 @@ pub open spec fn same_runner<H>(r0: Runner<H>, r: Runner<H>) -> bool {
 /// it left as `r` and `b`, with exit `info` (`enter::Runner::run`), but the tags, which `enter`
 /// itself adds the block's nested root to. `b` keeps hv-spec's report of the exit, which an exit
 /// that the run routed takes from EXITINTINFO (`block::exit::spec::report`), with the exit's own
-/// fields in VMX's form (hv-virt's `Exit::encoded`).
+/// fields in VMX's form (hv-virt's `Exit::encoded`). An NMI that `b0` owed an IRET for
+/// (`nmi_owed`) still blocks NMIs in `b`, unless its delivery is reported as interrupted or the run
+/// stepped over an IRET (`Runner::spec_iret`).
 pub open spec fn ran_on<H>(
     r0: Runner<H>,
     r: Runner<H>,
@@ -77,6 +80,8 @@ pub open spec fn ran_on<H>(
         &&& info.interrupted == b0.guest().injection
     }
     &&& info.exit.entered() && info.interrupted == Some(Injection::Nmi) ==> !b.guest().nmi_blocked
+    &&& nmi_owed(b0.guest()) && info.interrupted != Some(Injection::Nmi) ==> b.guest().nmi_blocked
+        || r.spec_iret()
     &&& child_kept(
         b0.placement().child,
         b0.guest().reg(Reg::DebugCtl),
@@ -98,7 +103,8 @@ pub open spec fn ran_on<H>(
 /// What the run keeps at each of its entries of block `b`, from the start of `enter` with runner
 /// `r0` and block `b0` (`enter::Runner::run`): the runner, the placement, a valid block that runs
 /// of the guest could have left, but for the plan's next injection, none planned under a step
-/// (`armed`), and the canonical form and the filter.
+/// (`armed`), an NMI that `b0` owed an IRET for still owed unless the run stepped over an IRET,
+/// and the canonical form and the filter.
 pub open spec fn looping<H>(
     r0: Runner<H>,
     r: Runner<H>,
@@ -111,6 +117,7 @@ pub open spec fn looping<H>(
     &&& r.spec_valid(&b)
     &&& ran(b0.guest(), Guest { injection: None, ..b.guest() })
     &&& armed is Some ==> b.guest().injection is None
+    &&& nmi_owed(b0.guest()) ==> nmi_owed(b.guest()) || r.spec_iret()
     &&& b0.canonical() ==> b.canonical()
     &&& forall|c: Caps| #[trigger] b.filter_ok(c) == b0.filter_ok(c)
     &&& b0.guest().intercepts.nmi

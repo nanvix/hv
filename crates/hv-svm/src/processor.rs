@@ -95,6 +95,8 @@ pub struct Runner<H> {
     /// The VP tags under which the processor may cache guest-linear translations
     /// (`Processor::linear`).
     pub(crate) vp_tags: Ghost<Set<u64>>,
+    /// The processor's last entry stepped its guest over an IRET (`Processor::iret_ran`).
+    pub(crate) iret: Ghost<bool>,
     /// The physical address of the processor's host VMCB, which holds hv's state.
     pub(crate) host: u64,
     /// The processor's gate, if it has one: its entries enter a guest only while it holds 0.
@@ -164,6 +166,11 @@ impl<H> Runner<H> {
     /// `Processor::linear`.
     pub open(crate) spec fn spec_linear(&self) -> Set<u64> {
         self.vp_tags@
+    }
+
+    /// `Processor::iret_ran`.
+    pub open(crate) spec fn spec_iret(&self) -> bool {
+        self.iret@
     }
 
     /// The processor's SVM capabilities (`Cpu::spec_caps`).
@@ -250,6 +257,7 @@ impl<H> Runner<H> {
             current: None,
             tags: Ghost(Set::empty()),
             vp_tags: Ghost(Set::empty()),
+            iret: Ghost(false),
             host,
             gate,
             kick,
@@ -432,6 +440,7 @@ impl<H> Runner<H> {
             forall|b: Block| #[trigger]
                 final(self).spec_controls_ok(&b) == old(self).spec_controls_ok(&b),
             final(self).kick == old(self).kick,
+            final(self).spec_iret() == old(self).spec_iret(),
             r.2@.guest() == old(block).guest(),
             r.2@.placement() == old(block).placement(),
             old(block).canonical() ==> r.2@.canonical(),
@@ -509,6 +518,7 @@ impl<H> Runner<H> {
             forall|b: Block| #[trigger] final(self).spec_valid(&b) == old(self).spec_valid(&b),
             forall|b: Block| #[trigger]
                 final(self).spec_controls_ok(&b) == old(self).spec_controls_ok(&b),
+            final(self).spec_iret() == old(self).spec_iret(),
             r.2@.guest() == old(block).guest(),
             r.2@.placement() == old(block).placement(),
             old(block).canonical() ==> r.2@.canonical(),
@@ -619,6 +629,10 @@ impl<H: Port + Reentry> Processor for Runner<H> {
 
     open spec fn linear(&self) -> Set<u64> {
         self.spec_linear()
+    }
+
+    open spec fn iret_ran(&self) -> bool {
+        self.spec_iret()
     }
 
     open spec fn valid(&self, block: &Block) -> bool {
