@@ -15,7 +15,7 @@ use hv_guest::memo::RawReader;
 use hv_guest::regs::Features;
 use hv_hypercall::page::Page;
 use hv_partition::ports::vps::CpuidEntry;
-use hv_partition::ports::{HostRam, Stores};
+use hv_partition::ports::{HostRam, NestedRoot, Stores};
 use hv_shootdown::partition::Kick;
 use hv_spec::prim::{Gfn, Mapping};
 use hv_virt::block::ControlBlock;
@@ -108,6 +108,7 @@ fn record() -> Record<Block> {
     let table: &'static mut CpuidTable = Box::leak(Box::new([empty; CPUID_ENTRIES]));
     Record::new(
         block(),
+        Tracked::assume_new(),
         [0; 2],
         area as *mut XsaveArea as u64,
         Tracked::assume_new(),
@@ -391,7 +392,14 @@ impl Host<Block> for Hv<'_> {
         }
     }
 
-    fn refresh(&mut self, root: u64, _: Ghost<Block>, _: Ghost<nat>) -> Option<Tracked<Refreshed>> {
+    fn refresh(
+        &mut self,
+        root: u64,
+        _: Ghost<Block>,
+        _: Ghost<nat>,
+        _: Ghost<nat>,
+        _: Tracked<&NestedRoot>,
+    ) -> Option<Tracked<Refreshed>> {
         self.roots.push(root);
         (!self.closing).then(Tracked::assume_new)
     }

@@ -26,10 +26,10 @@ use hv_hypercall::page::Page;
 use hv_mm::frames::Frames;
 use hv_partition::partition::Phase;
 use hv_partition::ports::vps::*;
-use hv_partition::ports::{AddressSpace, NoMemory, Stores};
+use hv_partition::ports::{AddressSpace, CurrentRoot, NoMemory, Stores};
 use hv_spec::prim::{Gfn, Mapping};
 use hv_spec::state::{Receipt, Vp};
-use vstd::prelude::{Ghost, Map, Seq, nat};
+use vstd::prelude::{Ghost, Map, Seq, Tracked, nat};
 
 /// What CreateVp records of a VP: the pool frames that hold its control block, registers, and
 /// XSAVE area, and the root of its child's nested tables.
@@ -283,7 +283,7 @@ impl Vps for Directory {
         frames: &mut Frames,
         p: u16,
         i: u32,
-        nested_root: u64,
+        nested_root: (u64, Tracked<CurrentRoot<'_>>),
         run_page: [u64; 2],
         apic: Option<u64>,
     ) -> Result<(), NoMemory> {
@@ -315,7 +315,7 @@ impl Vps for Directory {
             (p, i),
             Record {
                 frames: taken,
-                nested_root,
+                nested_root: nested_root.0,
             },
         );
         Ok(())

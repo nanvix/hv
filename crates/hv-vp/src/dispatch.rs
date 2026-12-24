@@ -452,7 +452,7 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         final(cpu).caps() == old(cpu).caps(),
         final(cpu).current() is None,
         final(rec).parkable::<M>(old(cpu).caps()),
-        final(rec).block.guest().vp_tag == old(rec).block.guest().vp_tag,
+        final(rec).runs_as(*old(rec)),
         r == stop || r is Shutdown,
 {
     let ghost caps = cpu.caps();
@@ -508,7 +508,8 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
 /// enters with its tag dropped from the CPU's guest-linear tags. The tag is the VP's own unless it's
 /// the children's shared one, and an own tag's fast path rests on what `Binding::stale` says such a
 /// tag must be. Its contract names each of the rule's conditions, so that dropping one fails
-/// verification. Its own function, so that `dispatch`'s proof doesn't carry the flush.
+/// verification, and `run_held` asserts each of them, for the VP as it was before the run. Its own
+/// function, so that `run_held`'s proof doesn't carry the flush.
 fn flush_stale<P: Processor>(
     cpu: &mut P,
     binding: &Binding,
@@ -565,6 +566,7 @@ fn run_held<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Bl
     requires
         binding.cpu as nat == old(cpu).cpu(),
         old(rec).parkable::<M>(old(cpu).caps()),
+        old(rec).rooted(bus@.partition() as nat),
         asleep is None ==> msrs_take(*old(rec), rules),
         inited ==> old(rec).last_cpu is None,
         pic matches Some(v) ==> 16 <= v,
@@ -574,7 +576,8 @@ fn run_held<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Bl
         final(cpu).caps() == old(cpu).caps(),
         final(cpu).current() is None,
         final(rec).parkable::<M>(old(cpu).caps()),
-        final(rec).block.guest().vp_tag == old(rec).block.guest().vp_tag,
+        final(rec).runs_as(*old(rec)),
+        final(rec).last_cpu == Some(binding.cpu),
         r.3 is Some ==> r.0 is Interrupted || r.0 is Shutdown,
 {
     let mut last = last;
@@ -599,6 +602,10 @@ fn run_held<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Bl
         assert(inited ==> stale);
         // hv-spec's `fresh`: a VP that a remote TLB flush marked enters only after the flush.
         assert(marked ==> stale);
+        // So does one that ran elsewhere since it last ran here, or whose registers were set, and
+        // under the shared tag, one after which another VP ran here (`Binding::stale`).
+        assert(old(rec).last_cpu != Some(binding.cpu) ==> stale);
+        assert(tag == CHILD_VP_TAG && binding.last != Some(key) ==> stale);
     }
     let ghost pre = *rec;
     // The record's XSAVE state is one that the CPUs load: every parked record's is, and the
@@ -695,8 +702,8 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
         bus.cpu() == old(binding).cpu,
         old(binding).cpu as nat == old(cpu).cpu(),
         old(cpu).caps() == caps,
-        forall|t: nat, r: Record<P::Block>| #[trigger]
-            M::parked(t, r) == r.parked_under::<M>(caps, t),
+        forall|k: nat, t: nat, r: Record<P::Block>| #[trigger]
+            M::parked(k, t, r) == r.parked_under::<M>(caps, k, t),
     ensures
         final(cpu).cpu() == old(cpu).cpu(),
         final(cpu).caps() == old(cpu).caps(),
@@ -708,6 +715,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
         r.0 matches Ok(Stop::Shutdown) ==> r.1 is Some,
         r.1 is Some ==> (r.0 matches Ok(Stop::Shutdown)) || (r.0 matches Err(Refusal::Shutdown)),
         r.1 matches Some(c) ==> bus.holds(c) && c.status() is Running && M::parked(
+            bus.key(),
             bus.directory().tag(bus.partition() as nat, bus.vp() as nat),
             c.record(),
         ) && c.sealed() is Some,
@@ -925,6 +933,16 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
         return (Err(refused), None, Ghost(seen));
     }
     let mut claim = slot.run(claim, binding.cpu);
+    proof {
+        // The flush rule (`run_held`) reads the VP's last CPU as the dispatch found it, which a
+        // latched INIT alone drops, and the CPU's last VP as it came.
+        assert(claim.record().last_cpu == if inited {
+            None
+        } else {
+            found.last_cpu
+        });
+        assert(binding.last == old(binding).last);
+    }
     let (stop, pic, deadline, wake) = run_held::<P, H, M>(
         cpu,
         binding,

@@ -38,7 +38,7 @@ use hv_partition::ports::spec::{
     keeps_tsc_page_of, marked, msr_set, pool_of, retabled, set_regs, stage_b, tsc_stored,
 };
 use hv_partition::ports::vps::{APIC_STATE_DWORDS, ApicRegs, CpuidEntry, Running, Vps};
-use hv_partition::ports::{AddressSpace, NoMemory, Stores};
+use hv_partition::ports::{AddressSpace, CurrentRoot, NoMemory, Stores};
 #[cfg(verus_only)]
 use hv_spec::abi;
 #[cfg(verus_only)]
@@ -826,8 +826,8 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             directory.cpus() <= MAX_CPUS,
             directory.rules().star_low_reserved == abi::star_low_reserved(),
             capacity <= directory.len(),
-            forall|t: nat, r: Record<B>| #[trigger]
-                M::parked(t, r) == r.parked_under::<M>(M::caps(), t),
+            forall|k: nat, t: nat, r: Record<B>| #[trigger]
+                M::parked(k, t, r) == r.parked_under::<M>(M::caps(), k, t),
         ensures
             c.wf(),
             c.held() is None,
@@ -1373,7 +1373,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
     closed spec fn shut_claim(&self, p: nat, i: nat, c: Claim<Record<B>, M>) -> bool {
         &&& self.present(p, i)
         &&& self.entry(p, i).slot.owns(c)
-        &&& M::parked(self.entry(p, i).slot.tag(), c.record())
+        &&& M::parked(self.entry(p, i).slot.key(), self.entry(p, i).slot.tag(), c.record())
         &&& c.sealed() is Some
     }
 
@@ -2009,7 +2009,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         frames: &mut Frames,
         p: u16,
         i: u32,
-        nested_root: u64,
+        nested_root: (u64, Tracked<CurrentRoot<'_>>),
         run_page: [u64; 2],
         apic: Option<u64>,
     ) -> (r: Result<(), NoMemory>) {
@@ -2032,9 +2032,10 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         proof {
             proofs::lemma_address(t[0]);
             let w = M::caps().phys_width;
-            assert(nested_root >> w == 0) by (bit_vector)
+            let root = nested_root.0;
+            assert(root >> w == 0) by (bit_vector)
                 requires
-                    nested_root < 1u64 << w,
+                    root < 1u64 << w,
                     w < 64,
             ;
         }
@@ -2046,11 +2047,12 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             Some(rate) => Some(Local::power_up(i).with_clock(rate)),
             None => None,
         };
+        let (root, Tracked(token)) = nested_root;
         // SAFETY: as above, for the control block's region.
         let record = unsafe {
             regs::build::<B, M>(
                 block_at,
-                nested_root,
+                (root, Tracked(token.keep())),
                 self.directory.own_tags(),
                 p,
                 i,
@@ -2140,6 +2142,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                         }
                     }
                     proofs::lemma_parked::<B, M>(rec);
+                    directory::proofs::lemma_partition_of(q, j);
                     assert(self.entry_wf(q, j));
                     Self::lemma_bounds_grown(before, *self, q, j);
                     Self::lemma_created(before, *self, q, j, vp);

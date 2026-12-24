@@ -28,6 +28,7 @@ use crate::apic::regs::fold::lemma_side_class;
 use crate::apic::regs::spec::side_regs;
 use crate::child::spec_delivery_ok;
 use crate::directory::Records;
+use crate::directory::spec::partition_of;
 use crate::exits::{MsrRules, OWNED_CR0, OWNED_CR4, msr_values_ok};
 use crate::switch::alike::redo_wf;
 use crate::switch::children_filter;
@@ -68,8 +69,23 @@ impl<B: ControlBlock> Record<B> {
         &&& self.cpuid_len <= CPUID_ENTRIES
     }
 
+    /// The record's VP runs on partition `p`'s own nested tables: its control block names their
+    /// root, by the record's token of it.
+    pub open spec fn rooted(&self, p: nat) -> bool {
+        &&& self.root@.partition() == p
+        &&& self.root@.root() == self.block.guest().nested_root
+    }
+
+    /// The record's VP runs as `old`'s does: under the same VP tag (`directory::slot::Slot::tag`),
+    /// on the same nested tables (`rooted`).
+    pub open spec fn runs_as(&self, old: Self) -> bool {
+        &&& self.block.guest().vp_tag == old.block.guest().vp_tag
+        &&& self.block.guest().nested_root == old.block.guest().nested_root
+        &&& self.root == old.root
+    }
+
     /// The record reaches the same areas as `old`, whatever its XSAVE area holds now, with the same
-    /// CPUID entries (`table`), and its VP runs under the same VP tag (`directory::slot::Slot::tag`).
+    /// CPUID entries (`table`), and its VP runs as `old`'s does (`runs_as`).
     pub open spec fn keeps_areas(&self, old: Self) -> bool {
         &&& self.xsave == old.xsave
         &&& self.xsave_perm@.ptr() == old.xsave_perm@.ptr()
@@ -79,7 +95,7 @@ impl<B: ControlBlock> Record<B> {
         &&& self.cpuid_perm@.ptr() == old.cpuid_perm@.ptr()
         &&& self.cpuid_perm@.is_init() == old.cpuid_perm@.is_init()
         &&& self.cpuid_perm@.value() == old.cpuid_perm@.value()
-        &&& self.block.guest().vp_tag == old.block.guest().vp_tag
+        &&& self.runs_as(old)
     }
 
     /// The record holds a child's VP, which runs only with the intercepts that a child can't turn
@@ -130,11 +146,13 @@ impl<B: ControlBlock> Record<B> {
         cpuid_of(self.cpuid_perm@.value()@.take(self.cpuid_len as int))
     }
 
-    /// What `M` says of a record that a slot whose VPs run under VP tag `tag` parks
-    /// (`directory::Records::parked`): it's parkable, and its control block carries that tag.
-    pub open spec fn parked_under<M: Records<Self>>(&self, caps: Caps, tag: nat) -> bool {
+    /// What `M` says of a record that the slot of key `k`, whose VPs run under VP tag `tag`, parks
+    /// (`directory::Records::parked`): it's parkable, its control block carries that tag, and its VP
+    /// runs on its own partition's nested tables, the slot's.
+    pub open spec fn parked_under<M: Records<Self>>(&self, caps: Caps, k: nat, tag: nat) -> bool {
         &&& self.parkable::<M>(caps)
         &&& self.block.guest().vp_tag == tag
+        &&& self.rooted(partition_of(k))
     }
 
     /// The VP that this record holds while it's parked, as hv-spec's model has it, with the
