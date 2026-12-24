@@ -3,6 +3,7 @@
 
 extern crate std;
 
+use core::mem::{align_of, offset_of, size_of};
 use std::boxed::Box;
 
 use super::*;
@@ -56,6 +57,15 @@ fn every_access_to_an_uncovered_msr_exits() {
 
 #[test]
 fn the_bits_sit_where_the_processor_reads_them() {
+    // `Filter::new` puts the MSR bitmap 2000h after I/O bitmap A.
+    assert_eq!(
+        (
+            size_of::<Bitmaps>(),
+            align_of::<Bitmaps>(),
+            offset_of!(Bitmaps, msr)
+        ),
+        (0x3000, 0x1000, 0x2000)
+    );
     let (_, bitmaps) = filled();
     // The write bitmap for low MSRs starts at byte 800h; MSR 10h is bit 0 of its byte 2.
     assert_eq!(bitmaps.msr[0x4010 / 64], 1 << (0x4010 % 64));

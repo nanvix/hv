@@ -28,7 +28,7 @@ use crate::exits::decode::spec::decode;
 use crate::exits::insn::Step;
 use crate::exits::insn::spec::step;
 use crate::exits::msr::spec::raises;
-use crate::step::spec::finished;
+use crate::step::spec::{finished, outcome};
 use crate::step::{Armed, BS, TF};
 
 verus! {
@@ -126,6 +126,18 @@ pub open spec fn exited(b: Block, armed: Option<Armed>) -> Guest {
         Some(a) => finished(g, a, c.exit_code, c.exit_info1, c.exit_info2),
         None => g,
     }
+}
+
+/// Whether block `b`'s exit, after an entry that stepped the guest if `armed`, ends the step
+/// (`step::spec::outcome`'s `Exit`): the exit is the guest's, not the step's own.
+pub open spec fn stepped(b: Block, armed: Option<Armed>) -> bool {
+    let c = b.page().control;
+    armed matches Some(a) ==> outcome(
+        noted(b, c.exit_int_info),
+        a,
+        c.exit_code,
+        c.exit_info1,
+    ) is Exit
 }
 
 /// What `Block::route` reads of the exit with code, EXITINFO1, and EXITINFO2 `exit` that left

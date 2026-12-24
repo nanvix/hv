@@ -159,7 +159,8 @@ impl Block {
     /// the exit that it reports comes (`spec::source`). It read the guest that the exit left, with RIP
     /// back where the exit cut a delivery short, and as the end of the entry's step leaves it
     /// (`spec::exited`), which keeps the registers but for RIP, TF and DR6.BS (`spec::left`), with
-    /// the block's own bits of IA32_EFER (`Block::efer_bits`).
+    /// the block's own bits of IA32_EFER (`Block::efer_bits`). An exit that it reports ends the
+    /// entry's step, and isn't the step's own (`spec::stepped`).
     pub fn route(&mut self, caps: &SvmCaps, armed: Option<Armed>, bytes: &[u8]) -> (r: Route)
         requires
             save_defined(old(self).page().control.exit_code),
@@ -198,6 +199,7 @@ impl Block {
                         r,
                     )
                 },
+            r is Report ==> spec::stepped(*old(self), armed),
             r is Report ==> final(self).spec_routed().ecx == old(self).guest().reg(
                 Reg::Gpr(1),
             ) as u32,
@@ -253,6 +255,7 @@ impl Block {
             r.0 is Report ==> spec::left(old(self).guest(), r.1@.guest()),
             r.0 is Report ==> r.1@.efer_bits() == old(self).efer_bits(),
             r.0 is Report ==> r.1@.guest() == spec::exited(*old(self), armed),
+            r.0 is Report ==> spec::stepped(*old(self), armed),
             r.0 matches Route::Report(info) ==> spec::source(
                 spec::read(
                     r.1@,
