@@ -111,6 +111,16 @@ pub open spec fn optional(root_vp: bool) -> u64 {
     }
 }
 
+/// The EPT pointer with which hv enters under nested root `root`: that root, with write-back memory
+/// and a walk of four levels, or 0, which no VM entry takes, where the root isn't a page's address.
+pub open spec fn ept_pointer(root: u64) -> u64 {
+    if root & 0xfff == 0 {
+        root | 0x1e
+    } else {
+        0
+    }
+}
+
 /// The controls with which a block whose controls are `c`, with nested root `root` and VP tag
 /// `tag`, enters on a processor with capabilities `caps` (`vmcs::adopt`):
 /// - what the processor forces on and what hv always sets, with the optional secondary controls
@@ -148,11 +158,7 @@ pub open spec fn adopted(
         } else {
             0
         },
-        eptp: if root & 0xfff == 0 {
-            root | 0x1e
-        } else {
-            0
-        },
+        eptp: ept_pointer(root),
         tsc_multiplier: 0,
         exit_msr_store_count: 0,
         exit_msr_load_count: 0,

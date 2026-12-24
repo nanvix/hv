@@ -754,7 +754,8 @@ kick round trips.
 which reads the exit and the guest state back.
 
 - Verified: `run` enters only with a shadow that passes hv-hwspec's VM-entry checks, and the VMCS that the entry
-  finds passes them too (T8; `hv_vmx::run::proofs::lemma_t8`, #894, #899).
+  finds passes them too (T8; `hv_vmx::run::proofs::lemma_t8`, #894, #899). Each entry uses up a check by the CPU of
+  the tables that it runs on (T4, #3021).
 - On main too, hv-vmx's hv-virt backend adds more:
   - `Processor::enter` rechecks the state that an exit saved, and when a machine check fails the entry, hands the
     block back unchanged but for its injection, which it clears and returns as the interrupted event
@@ -792,8 +793,8 @@ which reads the exit and the guest state back.
     on main); or no NMI arrives while guests run (`Cpu::set_mitigations`' contract, #665). #728, the production
     caller, is on main.
 - Checked by:
-  - the trust report: only `run`'s file and hv-intrinsics' wrappers name VMWRITE, VMLAUNCH and VMRESUME (#1102),
-    and review checks that those files open no other way to them;
+  - the trust report: only `run`'s two files (`run.rs` and `run/record.rs`) and hv-intrinsics' wrappers name VMWRITE,
+    VMLAUNCH and VMRESUME (#1102), and review checks that those files open no other way to them;
   - a test and review: the field encodings are SDM Vol. 3D Appendix B's (#1110);
   - TRUSTED: the VM entry and exit trampolines and the VMX instruction wrappers;
   - vmx-smoke: CPUID and VMCALL exits on every CPU, from a VMCS shadow and through hv-virt (#1244), with every
