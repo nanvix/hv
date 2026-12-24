@@ -1,15 +1,16 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The trampoline's switch for a run on a processor, from the processor's mitigations; and a VMRUN's
-//! permit, as far as the processor's steps before the VMRUN have filled it in.
+//! The trampoline's switch for a run on a processor, from the processor's mitigations; a VMRUN's
+//! permit, as far as the processor's steps before the VMRUN have filled it in; and what the VMRUN
+//! then gives back.
 
 use hv_hwspec::bits::bit;
 use hv_hwspec::svm::caps::SvmCaps;
 use hv_intrinsics::svm::Switch;
 use vstd::prelude::*;
 
-use super::{Check, Mitigations, Permit};
+use super::{Check, Mitigations, Permit, Vmrun};
 use crate::asid::Assigned;
 
 verus! {
@@ -36,6 +37,18 @@ impl Permit {
     /// What the processor's pool gave for the VMRUN, after a take of its own.
     pub open(super) spec fn given(self) -> Option<Assigned> {
         self.given
+    }
+}
+
+impl Vmrun {
+    /// The ASID and TLB_CONTROL that the VMRUN ran with, and the generation that they're from.
+    pub open(super) spec fn with(self) -> Assigned {
+        self.with
+    }
+
+    /// The code with which the VMRUN exited (EXITCODE).
+    pub open(super) spec fn code(self) -> u64 {
+        self.code
     }
 }
 

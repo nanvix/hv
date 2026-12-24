@@ -6,6 +6,7 @@ extern crate std;
 use std::boxed::Box;
 
 use core::sync::atomic::AtomicBool;
+use hv_hwspec::svm::exit::VMEXIT_HLT;
 use hv_virt::block::ControlBlock;
 use hv_virt::guest::{Owned, Reg, Segment as Name};
 use vstd::prelude::{Ghost, Tracked};
@@ -207,7 +208,7 @@ fn a_block_that_asked_for_a_fresh_asid_takes_one_once() {
     let (mut b, _) = block();
     let mut cpu = cpu();
     let first = assign(&mut b, &mut cpu);
-    cpu.entered(first);
+    cpu.exited(first, VMEXIT_HLT, Tracked::assume_new());
     assert_eq!(assign(&mut b, &mut cpu).asid, first.asid);
     // An instruction that hv completed would have flushed the guest's TLB.
     b.flush_asid_on_entry();
@@ -222,7 +223,7 @@ fn a_block_that_gave_up_its_asid_takes_a_fresh_one() {
     let (mut b, _) = block();
     let mut cpu = cpu();
     let first = assign(&mut b, &mut cpu);
-    cpu.entered(first);
+    cpu.exited(first, VMEXIT_HLT, Tracked::assume_new());
     // A run that the run path put back may have cached translations of the discarded state.
     b.give_up_asid();
     let fresh = assign(&mut b, &mut cpu);

@@ -462,6 +462,7 @@ impl<H> Runner<H> {
             r.4 == r.3.debugctl,
             armed ==> !r.4,
             r.5@.of(final(self).cpu, *final(block), r.3),
+            r.5@.permit.given() == Some(r.0),
     {
         block.adopt_spec_ctrl(bit(self.cpu.caps().svm().features as u64, 20));
         // SAFETY: the processor has SVM enabled (`cpu::enable`), and every path from here reaches
@@ -579,7 +580,9 @@ impl<H> Runner<H> {
         // supports what `set_mitigations` turned on. The block's IA32_DEBUGCTL sets no bit but BTF
         // (`prepare_switch`), and its filter's MSRPM intercepts the guest's writes to the MSR
         // whatever its policy decides (`Filter`'s invariant, `filter::spec::guarded`).
-        let e = unsafe { block.run(self.host, self.gate, &mut switch, kick, &self.cpu, prepared) };
+        let (e, Tracked(ran)) = unsafe {
+            block.run(self.host, self.gate, &mut switch, kick, &self.cpu, prepared)
+        };
         if let Entry::Gated = e {
             block.put_back(&snapshot, Ghost(taken));
             proof {
@@ -591,7 +594,7 @@ impl<H> Runner<H> {
         // A VMRUN that its checks refused isn't counted on to have carried out TLB_CONTROL
         // (hv-hwspec's `svm::tlb::vmrun_tlb`), so the processor's ASIDs hear only of one that
         // passed them, and still owe a flush that they owed (`Cpu::exited`).
-        self.cpu.exited(a, code);
+        self.cpu.exited(a, code, Tracked(ran.tracked_unwrap()));
         let broken = if code == VMEXIT_SHUTDOWN {
             Some(Exit::TripleFault)
         } else if code == VMEXIT_INVALID || !block.conclude_switch(&switch, debugctl)

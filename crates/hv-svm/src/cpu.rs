@@ -143,6 +143,16 @@ pub tracked struct Permit {
     ghost given: Option<Assigned>,
 }
 
+/// A VMRUN that the processor made (T4), which only the VMRUN itself gives (`Block::run_raw`), and
+/// which its ASIDs hear of once (`Cpu::exited`): what it ran with, and the code with which it exited.
+pub tracked struct Vmrun {
+    // Only ghost code reads them, and plain builds erase ghost code.
+    #[allow(dead_code)]
+    ghost with: Assigned,
+    #[allow(dead_code)]
+    ghost code: u64,
+}
+
 impl Cpu {
     /// The processor's guest ASIDs are always usable (`Pool::wf`), and ones that it has.
     #[verifier::type_invariant]
@@ -345,35 +355,13 @@ impl Cpu {
         r
     }
 
-    /// The processor ran VMRUN with `r`, which `assign` gave, past VMRUN's checks
-    /// (`Pool::entered`).
-    pub fn entered(&mut self, r: Assigned)
-        ensures
-            final(self).spec_caps() == old(self).spec_caps(),
-            final(self).spec_hsave() == old(self).spec_hsave(),
-            final(self).spec_mitigations() == old(self).spec_mitigations(),
-            final(self).spec_asids().spec_cpu() == old(self).spec_asids().spec_cpu(),
-            final(self).spec_asids().spec_last() == old(self).spec_asids().spec_last(),
-            final(self).spec_asids().kept(old(self).spec_asids()),
-            final(self).spec_asids().spec_generation() == old(self).spec_asids().spec_generation(),
-            final(self).spec_asids().spec_epoch() == old(self).spec_asids().spec_epoch(),
-            final(self).spec_asids().spec_next() == old(self).spec_asids().spec_next(),
-            forall|a: u32| #[trigger]
-                final(self).spec_asids().slot(a) == old(self).spec_asids().slot(a),
-            final(self).spec_asids().owed() == (old(self).spec_asids().owed() && !old(
-                self,
-            ).spec_asids().acknowledges(r)),
-        no_unwind
-    {
-        proof {
-            use_type_invariant(&*self);
-        }
-        self.asids.entered(r)
-    }
-
     /// The processor ran VMRUN with `r`, which `assign` gave, and the VMRUN exited with `code`
-    /// (`Pool::exited`): its ASIDs hear of it only if it passed VMRUN's checks.
-    pub fn exited(&mut self, r: Assigned, code: u64)
+    /// (`Pool::exited`): its ASIDs hear of it only if it passed VMRUN's checks. `ran` is that VMRUN,
+    /// so the processor never takes a flush for made that no VMRUN made.
+    pub fn exited(&mut self, r: Assigned, code: u64, Tracked(ran): Tracked<Vmrun>)
+        requires
+            ran.with() == r,
+            ran.code() == code,
         ensures
             final(self).spec_caps() == old(self).spec_caps(),
             final(self).spec_hsave() == old(self).spec_hsave(),

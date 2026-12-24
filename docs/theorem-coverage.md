@@ -305,9 +305,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   - **That under VMX, the processor runs the root with the intercepts, the filters, and the tables of hv's block
     (#3021).** T3's proofs are about that block. hv-vmx's `run` writes the VMCS from it, but no contract ties the entry
     to those writes. Under SVM, each VMRUN requires the VMCB that hv composed (above).
-  - That the root's block is in canonical form at each entry, so that it names the maps of its own filter. `Block::new`
-    and each setter keep that form, but the root's run loop, which calls them, is trusted, and `Processor::enter`
-    doesn't ask for it.
+  - That the root's block is in canonical form at each entry, so that it names the maps of its own filter. `Block::new`,
+    each setter, and `enter` keep that form. But hv-vp's functions that the root's run loop calls between two entries,
+    such as `root::handle`, don't say so (#3024), the loop itself is trusted, and `Processor::enter` doesn't ask for the
+    form (#3021).
   - **That hv polices every sleep register that the firmware names (#3023).** `sleep::controls::find` doesn't say which
     PM1 registers it returns, or that it refuses one whose address it can't police, and `lemma_confines` takes the
     policy's PM1 registers for the platform's. `lookup::tables`, which finds the FADT, the DMAR, and the IVRS, has no
@@ -400,7 +401,7 @@ has it in, which is the open rest of the run loop's induction (#3054, below).
 | `system_ok`, the machine's invariant between calls, holds at the run loop's start, and each step of the hardware and of the run loop, and each hold, keeps it | hv-partition `partition::o1::system::lemma_system_start`, `lemma_system_boot`, `lemma_system_fill`; `partition::o1::steps::lemma_system_publish`, `lemma_system_exit`; `partition::o1::hold::system::lemma_system_hold`, `lemma_running_hold` |
 | From boot's takeover to the run loop's start, the IOMMUs' caches come within these bounds | hv-partition `partition::o1::takeover::lemma_units_start`, `lemma_memory_start` |
 | SVM's ASID pool gives a VMRUN an ASID and a flush under which no stale translation is used | hv-svm `asid::Pool`, `asid::proofs` |
-| Under SVM, each VMRUN has an ASID that the CPU's pool gave for the VMCB's nested root, and the pool's TLB_CONTROL, as the pool stands then, by a permit of its own that `Cpu::hold_events` (CLGI), `Cpu::take_flush_request`, and `Cpu::assign` filled in, in this order. Each VMRUN that a run makes again by itself also has a check of its own of that nested root, given that hv's trusted glue gives the check's token only where the check passed, and that a run takes its caller's check for its first VMRUN alone, which is by review | hv-svm `Block::run_raw`'s precondition (`block::run::spec::Prepared::of`), `cpu::Permit`, and `Runner::enter_route`'s; hv-virt `flush::Refreshed` |
+| Under SVM, each VMRUN has an ASID that the CPU's pool gave for the VMCB's nested root, and the pool's TLB_CONTROL, as the pool stands then, by a permit of its own that `Cpu::hold_events` (CLGI), `Cpu::take_flush_request`, and `Cpu::assign` filled in, in this order. Each VMRUN that a run makes again by itself also has a check of its own of that nested root, given that hv's trusted glue gives the check's token only where the check passed, and that a run takes its caller's check for its first VMRUN alone, which is by review. And `Cpu::exited` tells the pool of a flush of every ASID only by the record of a VMRUN that ran with TLB_CONTROL 1 and passed VMRUN's checks | hv-svm `Block::run_raw`'s precondition (`block::run::spec::Prepared::of`), `cpu::Permit`, and `Runner::enter_route`'s; `Cpu::exited`, `cpu::Vmrun`; hv-virt `flush::Refreshed` |
 | In hv's record of the tags, `flush_stale` drops a VP's tag wherever the flush rule finds the VP stale, and a VP with a stale mark or a latched INIT enters with its tag dropped | hv-vp `dispatch::flush_stale`, `Binding::stale`, and the assertions of `dispatch::dispatch`; the setters `vps::regs::set`, `activate`, `vps::xsave::set_state` |
 | Each VP keeps its own VPID for its life, and no two VP indices of a partition share one, under VMX | hv-vp `vps::regs::build`, `tags::proofs::lemma_own_apart`, `lemma_child_apart`, `Record::parked_under` |
 
@@ -577,9 +578,9 @@ has it in, which is the open rest of the run loop's induction (#3054, below).
     DispatchVp glue. Host tests watch a child's checks and the root that `create_vp` hands over. The rest,
     `vps::regs::build` and hv-vmx's entries included, has only review and the scenarios. Under SVM, each VMRUN runs on
     its block's nested root, with the flush that the CPU owed, and those that hv-svm makes again by itself each have a
-    check of their own (above). So there, the check before a run's first VMRUN is what's left, and what no model says:
-    that `Cpu::hold_events` executes CLGI, that `Cpu::take_flush_request` clears the CPU's request, and that the pool
-    hears of each VMRUN as it ran (`Cpu::exited`), which are review's.
+    check of their own (above). So there, the check before a run's first VMRUN is what's left, and what no model says,
+    which is review's: that `Cpu::hold_events` executes CLGI, and that `Cpu::take_flush_request` clears the CPU's
+    request.
   - **That a flush in hv's record of the CPUs' tags is one that the processor made (#3035).** `Processor::cached` and
     `linear` are hv's own ghost record. That hv-vmx executes the INVEPT or INVVPID for which the record drops a tag, and
     that hv-svm's `Runner::retire` has the ASID pool drop one, is code and review. So is the INVEPT right after VMXON

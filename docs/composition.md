@@ -572,9 +572,9 @@ Besides the run loop's facts at the hold's start and end, they take three premis
 - the CPU holds no pair of a partition that the hold created, which has no VPs yet;
 - at each fill, the CPU runs a partition of the table at the hold's start or end, in a context whose tags stand for
   the partition's root (the cache model's `current`). That always holds under VMX, whose tags are the roots. Under
-  SVM (`NptCache`), hv's entry into a guest gives it: the take of the CPU's flush request, `assign`, and VMRUN
-  (`Caches::enters`), with the VMCB's N_CR3 holding the root's table address alone. The run loop's glue gives this
-  premise and the previous one, with the traces themselves (TRUSTED: hv's caches through a hold);
+  SVM (`NptCache`), each VMRUN gives it (`Caches::enters`), since it requires the take of the CPU's flush request, an
+  `assign`, and an N_CR3 that holds the root's table address alone (hv-svm's `Block::run_raw`, #3021). The run loop's
+  glue gives the previous premise and the traces themselves (TRUSTED: hv's caches through a hold);
 - each EPT is `settled` at the hold's end: no table has left it since its current generation began. It follows
   from `settled` at the hold's start and the calls' `kept`: its clauses on each EPT's new generations and drops for
   the partitions that the hold keeps (#1292, `lemma_settled_kept`), and one for those that it creates (#1307).
