@@ -9,9 +9,12 @@
 //! IOMMUs' registers. `Refusal` says why.
 //!
 //! An IOMMU may appear in IVHD blocks of several types (§5.2.2.1). hv reads the blocks of one type,
-//! as Linux does: the highest of those that describe the first block's IOMMU. It refuses an IVRS
-//! that describes an IOMMU only in blocks of other types, which hv would leave undriven, and its
-//! devices' DMA untranslated.
+//! as Linux does: the highest of those at the first block's DeviceID. It refuses an IVRS that
+//! describes an IOMMU only in blocks of other types, which hv would leave undriven, and its devices'
+//! DMA untranslated. One PCI function may hold several IOMMUs, each with a capability block of its
+//! own (§3.1), so two blocks describe the same IOMMU only where their DeviceID, capability offset,
+//! and register base are all the same (`spec::describes`). hv drives at most one IOMMU in a
+//! function, and refuses two there in blocks of the type that it reads, too.
 //!
 //! Each IOMMU's register window, which the root's tables and the DMA domain leave out, is
 //! `regs::window`'s: 512 KBytes where it has performance counters, and 16 KBytes otherwise (§2.3).
@@ -23,7 +26,7 @@
 use alloc::vec::Vec;
 use core::fmt;
 
-use hv_acpi::ivrs::{Block, EFR_SUP, IVHD_10H, Ivrs as Table};
+use hv_acpi::ivrs::{Block, EFR_SUP, IVHD_10H, Ivhd, Ivrs as Table};
 use hv_mm::table::iommu::{Reserved, Unit};
 use vstd::prelude::*;
 
@@ -102,9 +105,11 @@ pub enum Refusal {
     NoIommu,
     /// An IVHD describes an IOMMU outside PCI segment 0.
     Segment { device_id: u16, segment: u16 },
-    /// An IVHD describes an IOMMU only in blocks of a type other than the one that hv reads.
-    Unread { device_id: u16 },
-    /// Two IVHDs of the type that hv reads describe the same IOMMU.
+    /// Only IVHDs of types that hv doesn't read describe the IOMMU whose capability block lies at
+    /// `offset` in the function at `device_id`, and whose registers lie at `base`.
+    Unread { device_id: u16, offset: u16, base: u64 },
+    /// Two IVHDs of the type that hv reads give the same DeviceID: they describe one IOMMU twice, or
+    /// two IOMMUs of one function (§3.1).
     Duplicate { device_id: u16 },
     /// An IOMMU's register base is 0, or not 512-KByte aligned (`regs::WINDOW_ALIGN`).
     Base { device_id: u16, base: u64 },
@@ -148,7 +153,7 @@ pub fn take(table: Option<&[u8]>, identity_end: u64) -> (r: Result<Ivrs, Refusal
         Ok(table) => table,
         Err(error) => return Err(Refusal::Table(error)),
     };
-    // The first IVHD's IOMMU, and the highest type of the blocks that describe it.
+    // The first IVHD's DeviceID, and the highest type of the blocks that give it.
     let mut first: Option<u16> = None;
     let mut kind: u8 = 0;
     for block in table.blocks() {
@@ -166,10 +171,9 @@ pub fn take(table: Option<&[u8]>, identity_end: u64) -> (r: Result<Ivrs, Refusal
             }
         }
     }
-    let first = match first {
-        Some(id) => id,
-        None => return Err(Refusal::NoIommu),
-    };
+    if first.is_none() {
+        return Err(Refusal::NoIommu);
+    }
     let efr_sup = table.info() & EFR_SUP != 0;
     let mut iommus: Vec<Iommu> = Vec::new();
     let mut windows: Vec<Unit> = Vec::new();
@@ -217,14 +221,20 @@ pub fn take(table: Option<&[u8]>, identity_end: u64) -> (r: Result<Ivrs, Refusal
             Block::Other { .. } => {},
         }
     }
-    // The first IOMMU has a block of the type read, so hv reads at least it.
-    if !listed(iommus.as_slice(), first) {
+    // A block at the first IVHD's DeviceID has the type read, so there's at least one.
+    if iommus.is_empty() {
         return Err(Refusal::NoIommu);
     }
     for block in table.blocks() {
         match block {
-            Block::Ivhd(ivhd) if !listed(iommus.as_slice(), ivhd.device_id) => {
-                return Err(Refusal::Unread { device_id: ivhd.device_id });
+            Block::Ivhd(ivhd) if !described(iommus.as_slice(), &ivhd) => {
+                return Err(
+                    Refusal::Unread {
+                        device_id: ivhd.device_id,
+                        offset: ivhd.capability_offset,
+                        base: ivhd.base_address,
+                    },
+                );
             },
             _ => {},
         }
@@ -266,19 +276,21 @@ fn has_counters(efr: Option<u64>, features: u32) -> bool {
     }
 }
 
-/// Whether one of `iommus` has DeviceID `device_id`.
-fn listed(iommus: &[Iommu], device_id: u16) -> (r: bool)
+/// Whether one of `iommus` is the IOMMU that `ivhd` describes (`spec::describes`).
+fn described(iommus: &[Iommu], ivhd: &Ivhd<'_>) -> (r: bool)
     ensures
-        r == exists|i: int| 0 <= i < iommus@.len() && #[trigger] iommus@[i].device_id == device_id,
+        r == exists|i: int| 0 <= i < iommus@.len() && spec::describes(*ivhd, #[trigger] iommus@[i]),
 {
     let mut i: usize = 0;
     while i < iommus.len()
         invariant
             i <= iommus@.len(),
-            forall|k: int| 0 <= k < i ==> #[trigger] iommus@[k].device_id != device_id,
+            forall|k: int| 0 <= k < i ==> !spec::describes(*ivhd, #[trigger] iommus@[k]),
         decreases iommus.len() - i,
     {
-        if iommus[i].device_id == device_id {
+        let iommu = iommus[i];
+        if iommu.device_id == ivhd.device_id && iommu.capability_offset == ivhd.capability_offset
+            && iommu.base == ivhd.base_address {
             return true;
         }
         i += 1;
@@ -357,14 +369,20 @@ impl fmt::Display for Refusal {
             ),
             Refusal::Unread {
                 device_id,
+                offset,
+                base,
             } => write!(
                 f,
-                "the IVRS describes the IOMMU at DeviceID {device_id:#06x} only in IVHD types \
-                 that hv doesn't read"
+                "the IVRS describes the IOMMU at DeviceID {device_id:#06x}, with its capability \
+                 block at {offset:#x} and its registers at {base:#x}, only in IVHD types that hv \
+                 doesn't read"
             ),
-            Refusal::Duplicate { device_id } => {
-                write!(f, "the IVRS describes the IOMMU at DeviceID {device_id:#06x} twice")
-            },
+            Refusal::Duplicate {
+                device_id,
+            } => write!(
+                f,
+                "the IVRS describes one IOMMU at DeviceID {device_id:#06x} twice, or two there"
+            ),
             Refusal::Base {
                 device_id,
                 base,

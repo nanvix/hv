@@ -189,6 +189,11 @@ hv parses ACPI with the IVRS first, as it does with the DMAR. It marks `Reserved
 unity and exclusion ranges alike (§5.2.2.2), before it allocates anything. hv refuses to start in these cases:
 - an IVRS without IOMMUs;
 - an IOMMU outside PCI segment 0;
+- an IOMMU that hv would leave undriven, and its devices' DMA untranslated, because only IVHDs that hv doesn't read
+  describe it. The IVRS may describe an IOMMU in IVHDs of several types (§5.2.2.1), and hv reads those of one type: the
+  highest at the first IVHD's DeviceID. Each other IVHD must describe an IOMMU that hv reads, with the same DeviceID,
+  capability offset, and register base, since one PCI function may hold several IOMMUs (§3.1);
+- two IVHDs of the type that hv reads at one DeviceID, whether they describe one IOMMU twice, or two of one function;
 - device entries whose ranges hv can't read one way (Tables 105 and 107): an END_OF_RANGE with no start before it, an
   end below its start, a start while another is open, or a start still open at the end of its IVHD;
 - a register base that is 0, shared by two IOMMUs, or not 512-KByte aligned. The specification disagrees with
