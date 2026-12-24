@@ -1,14 +1,15 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! What `run` writes to the current VMCS, and the VMCS that its VM entry then finds there (T8).
+//! What `run` writes to the current VMCS, the VMCS that its VM entry then finds there, and what an
+//! entry asks of both (`Prepared::ok`, T8).
 //!
 //! A VMCS's contents are a map from each field's encoding to its value. `write_fields` records its
-//! writes as such a map, from `Map::empty()`, and VM entry finds the same writes over whatever the
-//! VMCS held before, which hv doesn't track (`writes`). `decode` gives the fields that VM-entry
-//! checks read (`hv_hwspec::vmx::entry::Vmcs`) from a VMCS's contents. Also what a run keeps of
-//! its shadow (`kept`), and where what it reads back after an exit comes from: the VMREAD of each
-//! field (`read`, `read_back`).
+//! writes in such a map, over whatever the VMCS held before, which hv doesn't track (`writes`), and
+//! VM entry finds that map. `decode` gives the fields that VM-entry checks read
+//! (`hv_hwspec::vmx::entry::Vmcs`) from a VMCS's contents. Also what a run keeps of its shadow
+//! (`kept`), and where what it reads back after an exit comes from: the VMREAD of each field
+//! (`read`, `read_back`).
 
 use hv_hwspec::vmx::caps::VmxCaps;
 use hv_hwspec::vmx::controls::VmcsControls;
@@ -19,7 +20,7 @@ use hv_intrinsics::vmx;
 use hv_spec::exit as model;
 use vstd::prelude::*;
 
-use super::{Exit, NotRun};
+use super::{Exit, Prepared};
 use crate::vmcs::{Checked, ENCLS_EXITING, Vmcs, field};
 
 verus! {
@@ -137,8 +138,8 @@ pub open spec fn guest_writes(w: Map<u32, u64>, v: Vmcs) -> Map<u32, u64> {
     w.insert(field::GUEST_PDPTE3, g.pdpte3)
 }
 
-/// `w` with the writes that `write_fields` makes for shadow `v`, in its order: its record of them
-/// from `Map::empty()`, or the current VMCS's contents from what the VMCS held before.
+/// `w` with the writes that `write_fields` makes for shadow `v`, in its order: what the current VMCS
+/// holds after them, where it held `w` before.
 pub open spec fn writes(w: Map<u32, u64>, v: Vmcs) -> Map<u32, u64> {
     let g = v.checked.guest;
     let w = guest_writes(host_writes(control_writes(w, v), v), v);
@@ -272,32 +273,48 @@ pub open spec fn passes(e: Entry) -> bool {
     vm_entry_checks_pass(e.caps, e.vmcs, e.launched, e.resume)
 }
 
-/// The VM entry that `run` executes for shadow `v`, on a processor with capabilities `caps`, over
-/// a current VMCS that held `prior` before: VMRESUME while the shadow is launched, and VMLAUNCH
-/// while it's clear.
-pub open spec fn entry(caps: VmxCaps, v: Vmcs, prior: Map<u32, u64>) -> Entry {
-    Entry { caps, vmcs: entered(prior, v), launched: v.launched, resume: v.launched }
+/// Controls `c` use only VMCS fields that `write_fields` writes. It doesn't write the VMX-preemption
+/// timer value (pin-based bit 6), the CR3-target values, or the PAUSE-loop exiting gap and window
+/// (secondary bit 10), which no VMCS of hv's uses.
+pub open spec fn fields_written(c: VmcsControls) -> bool {
+    c.pin & 0x40 == 0 && c.cr3_target_count == 0 && c.proc2 & 0x400 == 0
 }
 
-/// What `run` ensures of its VM entries, for shadow `v` on a processor with capabilities `caps`,
-/// when it returns `r`: unless it refused the shadow, and so executed no VMLAUNCH or VMRESUME, its
-/// entry passes the checks, whatever the VMCS held before in the fields that it doesn't write.
-pub open spec fn ran(caps: VmxCaps, v: Vmcs, r: Result<Exit, NotRun>) -> bool {
-    !(r matches Err(NotRun::Invalid)) ==> forall|prior: Map<u32, u64>| #[trigger]
-        passes(entry(caps, v, prior))
-}
+impl Prepared {
+    /// What an entry asks of what hv prepared for it, with VMRESUME if `launched` and VMLAUNCH
+    /// otherwise (T8):
+    /// - the current VMCS holds the shadow: hv wrote every field of it (`writes`), over whatever
+    ///   the VMCS held before (`prior`), and the shadow's controls use no other (`fields_written`);
+    /// - the shadow passes the VM-entry checks;
+    /// - the entry is VMRESUME if the shadow is launched, and VMLAUNCH if it's clear.
+    ///
+    /// It's opaque, so that the switch of the soft registers hands it on without the terms of the
+    /// writes and the checks.
+    #[verifier::opaque]
+    pub open spec fn ok(self, launched: bool) -> bool {
+        &&& exists|prior: Map<u32, u64>|
+            self.writes.fields() == #[trigger] writes(prior, self.vmcs)
+        &&& fields_written(self.vmcs.checked.controls)
+        &&& vm_entry_checks_pass(self.caps, self.vmcs.checked, launched, launched)
+        &&& launched == self.vmcs.launched
+    }
 
-/// T8's `entered` for hv: the VM entries that hv executes, which are `run`'s, as its postcondition
-/// (`ran`) describes them: those of a call that didn't refuse its shadow, over whatever the VMCS
-/// held before.
-pub open spec fn made(e: Entry) -> bool {
-    exists|caps: VmxCaps, v: Vmcs, r: Result<Exit, NotRun>, prior: Map<u32, u64>|
-        #![trigger ran(caps, v, r), entry(caps, v, prior)]
-        {
-            &&& ran(caps, v, r)
-            &&& !(r matches Err(NotRun::Invalid))
-            &&& e == entry(caps, v, prior)
+    /// The VM entry that hv makes with this, VMRESUME if `launched` and VMLAUNCH otherwise: the
+    /// checks read what the current VMCS holds.
+    pub open spec fn entry(self, launched: bool) -> Entry {
+        Entry {
+            caps: self.caps,
+            vmcs: decode(self.writes.fields()),
+            launched: self.vmcs.launched,
+            resume: launched,
         }
+    }
+}
+
+/// T8's `entered` for hv: the VM entries that hv makes, which are those with what the step that
+/// enters requires (`RegFile::enter_checked`, `Prepared::ok`).
+pub open spec fn made(e: Entry) -> bool {
+    exists|p: Prepared, launched: bool| #[trigger] p.ok(launched) && e == p.entry(launched)
 }
 
 /// VMCS shadow `new` keeps what an entry and an exit don't change of `old`: its region, its

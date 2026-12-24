@@ -24,11 +24,11 @@ use hv_intrinsics::vmx;
 use hv_spec::theorems::t8_vm_entry_validity;
 use vstd::prelude::*;
 
+use super::Prepared;
 use super::spec::{
-    Entry, control_writes, entered, entry, guest_read, guest_writes, host_writes, made, passes,
-    ran, read_back, read_guest, segment_writes, writes,
+    Entry, control_writes, entered, fields_written, guest_read, guest_writes, host_writes, made,
+    passes, read_back, read_guest, segment_writes, writes,
 };
-use super::{Exit, NotRun};
 use crate::vmcs::{Checked, ENCLS_EXITING, Vmcs, field};
 
 verus! {
@@ -274,17 +274,55 @@ pub proof fn lemma_encls_exits(prior: Map<u32, u64>, v: Vmcs, xss_exiting: u64, 
     lemma_encls_all_exit(entered(prior, v).controls, xss_exiting, eax);
 }
 
-/// T8, VM-entry validity, for hv (`hv_spec::theorems::t8_vm_entry_validity`): every VM entry
-/// that hv executes passes hv-hwspec's VM-entry checks, with those checks as `passes`
-/// (`spec::passes`) and `run`'s entries as `entered` (`spec::made`), as its postcondition
-/// describes them (`spec::ran`).
+/// An entry is prepared (`Prepared::ok`) once `write_fields` wrote its shadow over what the current
+/// VMCS held, `prior`, if the shadow's controls use only the fields that it writes, and the shadow
+/// passes the VM-entry checks.
+pub proof fn lemma_prepared(p: Prepared, prior: Map<u32, u64>)
+    requires
+        p.writes.fields() == writes(prior, p.vmcs),
+        fields_written(p.vmcs.checked.controls),
+        vm_entry_checks_pass(p.caps, p.vmcs.checked, p.vmcs.launched, p.vmcs.launched),
+    ensures
+        p.ok(p.vmcs.launched),
+{
+    reveal(Prepared::ok);
+}
+
+/// A prepared entry (`Prepared::ok`) passes the VM-entry checks, and finds in the current VMCS what
+/// its shadow holds in every field that they read, the EPT pointer among them (T4), but for a TSC
+/// multiplier that the controls don't use (`lemma_entered`).
+pub proof fn lemma_prepared_passes(p: Prepared, launched: bool)
+    requires
+        p.ok(launched),
+    ensures
+        passes(p.entry(launched)),
+        p.entry(launched).vmcs == (Checked {
+            controls: VmcsControls {
+                tsc_multiplier: p.entry(launched).vmcs.controls.tsc_multiplier,
+                ..p.vmcs.checked.controls
+            },
+            ..p.vmcs.checked
+        }),
+{
+    reveal(Prepared::ok);
+    let prior = choose|prior: Map<u32, u64>|
+        p.writes.fields() == #[trigger] writes(prior, p.vmcs);
+    lemma_entered(prior, p.vmcs);
+    lemma_entered_passes(p.caps, prior, p.vmcs, launched, launched);
+}
+
+/// T8, VM-entry validity, for hv (`hv_spec::theorems::t8_vm_entry_validity`): every VM entry that
+/// hv makes passes hv-hwspec's VM-entry checks, with those checks as `passes` (`spec::passes`), and
+/// as `entered` the entries with what the step that enters requires (`spec::made`).
 ///
-/// hv executes VMLAUNCH and VMRESUME only in `run`: hv-intrinsics' wrappers for them are unsafe,
-/// and `run` alone calls them, which review checks, as it checks that `put` makes `write_fields`'
-/// only VMWRITEs and that `field`'s encodings are SDM Vol. 3D Appendix B's. Every VMCS reaches the
-/// processor through `run`, so this covers the root's VMCSs, the children's, and the APs' after
-/// INIT and SIPI alike, whoever builds them. The rest of T8 rests on hv-hwspec's model of the
-/// checks being sound in one direction (owner-approved) and on the trusted wrappers and
+/// hv executes VMLAUNCH and VMRESUME only in that step, `CpuRegFile`'s `enter_checked`, and VMWRITE
+/// only in `put`, which alone adds to the record that the step requires, but for the trampoline's
+/// write of the host RSP, which no check reads. The trust report checks which files use
+/// hv-intrinsics' wrappers for them (docs/TRUSTED.md, "Restricted names"). Review checks that
+/// nothing else in `run`'s module does, and that `field`'s encodings are SDM Vol. 3D Appendix B's.
+/// Every VMCS reaches the processor through `run`, so this covers the root's VMCSs, the children's,
+/// and the APs' after INIT and SIPI alike, whoever builds them. The rest of T8 rests on hv-hwspec's
+/// model of the checks being sound in one direction (owner-approved) and on the trusted wrappers and
 /// trampolines in docs/TRUSTED.md. hv-spec's own part of T8 is that DispatchVp enters a VP only
 /// when hv can enter its state (`hv_spec::hypercall::vp::state_valid`).
 pub proof fn lemma_t8()
@@ -292,19 +330,9 @@ pub proof fn lemma_t8()
         t8_vm_entry_validity(|e: Entry| made(e), |e: Entry| passes(e)),
 {
     assert forall|e: Entry| made(e) implies passes(e) by {
-        let (caps, v, r, prior) = choose|
-            caps: VmxCaps,
-            v: Vmcs,
-            r: Result<Exit, NotRun>,
-            prior: Map<u32, u64>,
-        |
-            #![trigger ran(caps, v, r), entry(caps, v, prior)]
-            {
-                &&& ran(caps, v, r)
-                &&& !(r matches Err(NotRun::Invalid))
-                &&& e == entry(caps, v, prior)
-            };
-        assert(passes(entry(caps, v, prior)));
+        let (p, launched) = choose|p: Prepared, launched: bool| #[trigger]
+            p.ok(launched) && e == p.entry(launched);
+        lemma_prepared_passes(p, launched);
     }
 }
 

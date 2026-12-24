@@ -19,6 +19,7 @@ use hv_hwspec::regs::Reg;
 use hv_intrinsics::vmx::{Entry, Gprs, Switch, VmFail};
 use vstd::prelude::*;
 
+use super::Prepared;
 use crate::vmcs::{
     SOFT_ALL, SOFT_CR2, SOFT_DR0, SOFT_DR1, SOFT_DR2, SOFT_DR3, SOFT_DR6, Soft, Vmcs,
 };
@@ -81,12 +82,14 @@ pub trait RegFile {
         no_unwind
     ;
 
-    /// Enters the guest of the current VMCS, whose shadow `run` has checked (T8), with VMRESUME if
-    /// `launched` and VMLAUNCH otherwise, as `vmx::vmlaunch` does. If it ran, it found what the processor held in each soft register that
-    /// no VM entry loads, and the processor holds what it left in each that no VM exit overwrites,
-    /// which hv-hwspec's model of the transitions says (`spec::unswitched`). An entry that the
-    /// processor refuses comes back as an exit (SDM Vol. 3C §29.8), so it counts as the run of a
-    /// guest that did nothing. A gated entry, and one whose VMX instruction fails, make no
+    /// Enters the guest of the current VMCS, with VMRESUME if `launched` and VMLAUNCH otherwise, as
+    /// `vmx::vmlaunch` does. Each entry uses up what hv prepared for it (`Prepared::ok`, T8): the
+    /// VMCS holds the shadow that `run` checked and wrote, and the trampoline does what `prepared`
+    /// says around the run. If the guest ran, it found what the processor held in each soft register
+    /// that no VM entry loads, and the processor holds what it left in each that no VM exit
+    /// overwrites, which hv-hwspec's model of the transitions says (`spec::unswitched`). An entry
+    /// that the processor refuses comes back as an exit (SDM Vol. 3C §29.8), so it counts as the run
+    /// of a guest that did nothing. A gated entry, and one whose VMX instruction fails, make no
     /// transition.
     ///
     /// # Safety
@@ -98,7 +101,11 @@ pub trait RegFile {
         gprs: &mut Gprs,
         gate: Option<&AtomicU32>,
         switch: &mut Switch,
+        Tracked(prepared): Tracked<Prepared>,
     ) -> (e: Result<Entry, VmFail>)
+        requires
+            prepared.ok(launched),
+            prepared.switch == *old(switch),
         ensures
             if e matches Ok(Entry::Exited) {
                 let run = final(self).runs().last();
@@ -270,7 +277,8 @@ impl<R: RegFile> SoftSwitch<R> {
 
     /// Enters the guest of `vmcs`, the current VMCS's shadow, a child's if `child`, with its
     /// general and soft registers in the processor, and takes both back after it ran. An entry that
-    /// didn't happen leaves them in `vmcs` as they were.
+    /// didn't happen leaves them in `vmcs` as they were. `prepared` is what hv prepared for this
+    /// entry, of this shadow.
     ///
     /// # Safety
     ///
@@ -281,7 +289,12 @@ impl<R: RegFile> SoftSwitch<R> {
         child: bool,
         gate: Option<&AtomicU32>,
         switch: &mut Switch,
+        Tracked(prepared): Tracked<Prepared>,
     ) -> (e: Result<Entry, VmFail>)
+        requires
+            prepared.ok(old(vmcs).launched),
+            prepared.vmcs == *old(vmcs) && prepared.child == child,
+            prepared.switch == *old(switch),
         ensures
             *final(vmcs) == if e matches Ok(Entry::Exited) {
                 Vmcs { gprs: final(vmcs).gprs, soft: final(vmcs).soft, soft_set: 0, ..*old(vmcs) }
@@ -293,7 +306,9 @@ impl<R: RegFile> SoftSwitch<R> {
         let live = self.live.take();
         let mut gprs = Gprs { regs: vmcs.gprs };
         // SAFETY: as the caller guarantees.
-        let e = unsafe { self.regs.enter_checked(vmcs.launched, &mut gprs, gate, switch) };
+        let e = unsafe {
+            self.regs.enter_checked(vmcs.launched, &mut gprs, gate, switch, Tracked(prepared))
+        };
         if matches!(e, Ok(Entry::Exited)) {
             vmcs.gprs = gprs.regs;
             self.save(vmcs, child);

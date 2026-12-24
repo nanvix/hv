@@ -540,8 +540,15 @@ pub fn vmread(field: u32) -> (r: Result<u64, VmFail>)
     status(cf, zf).map(|()| value)
 }
 
+/// Whether a VMWRITE wrote `value` to the field with encoding `field`. Only `vmwrite` shows it, so a
+/// caller that promises it has made that write. It says nothing about what the VMCS holds. True, and
+/// closed, like `gave`: `vmwrite` assumes nothing about the VMCS, and a proof can't use this.
+pub closed spec fn wrote(field: u32, value: u64) -> bool {
+    true
+}
+
 /// Writes `value` to the field with encoding `field` of the current VMCS (§33.3 VMWRITE,
-/// Appendix B).
+/// Appendix B), and shows that it did (`wrote`).
 ///
 /// # Safety
 ///
@@ -549,7 +556,9 @@ pub fn vmread(field: u32) -> (r: Result<u64, VmFail>)
 /// guest-state fields keep every guest within what it may use: memory (EPT), ports and MSRs (the
 /// bitmaps), and events.
 #[verifier::external_body]
-pub unsafe fn vmwrite(field: u32, value: u64) -> Result<(), VmFail>
+pub unsafe fn vmwrite(field: u32, value: u64) -> (r: Result<(), VmFail>)
+    ensures
+        r is Ok ==> wrote(field, value),
     opens_invariants none
     no_unwind
 {
