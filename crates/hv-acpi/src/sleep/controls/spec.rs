@@ -43,9 +43,11 @@ pub open spec fn names(
 
 /// The root's port policy, given the sleep controls `c`, polices the FADT's sleep control register
 /// `reg` (SLEEP_CONTROL_REG, ACPI 6.5 §4.8.3.7), if the FADT names one (its address isn't 0): it's
-/// the first or second byte of one of the PM1 control registers.
+/// the first or second byte of PM1a's control register. The policy lets S5's sleep type for PM1a
+/// through there, \_S5_'s first value, which is the sleep control register's, too. PM1b has a value
+/// of its own (§7.4.2, Table 7.11).
 pub open spec fn polices(c: Controls, reg: Option<GenericAddress>) -> bool {
-    reg matches Some(reg) ==> reg.address != 0 ==> holds(c.pm1a, reg) || holds(c.pm1b, reg)
+    reg matches Some(reg) ==> reg.address != 0 ==> holds(c.pm1a, reg)
 }
 
 /// `reg` is the first or second byte of `pm1`: 8 bits wide, from bit 0 of that I/O port.

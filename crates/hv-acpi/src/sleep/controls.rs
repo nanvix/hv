@@ -8,7 +8,7 @@
 //! refuses a FADT that names a sleep register that the policy can't police: a PM1 control register
 //! outside I/O space, past its first port's bit 0, or shorter than ACPI allows; a PM1 control
 //! register or SMI command port past port FFFFh, which names no I/O port; or a sleep control
-//! register, unless it's the first or second byte of a PM1 control register, where the policy
+//! register, unless it's the first or second byte of PM1a's control register, where the policy
 //! polices it too.
 #[cfg(verus_keep_ghost)]
 pub mod spec;
@@ -67,7 +67,7 @@ pub enum Block {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     /// SLEEP_CONTROL_REG names a register, at `address` in address space `space`, on a
-    /// hardware-reduced platform, or elsewhere than in the first two bytes of a PM1 control
+    /// hardware-reduced platform, or elsewhere than in the first two bytes of PM1a's control
     /// register.
     SleepControl { address: u64, space: u8 },
     /// The block's X_PM1x_CNT_BLK names a register outside I/O space.
@@ -104,7 +104,8 @@ const ABSENT: GenericAddress = GenericAddress {
 /// ACPI has only hardware-reduced platforms use the sleep control register (§4.8.3.7), but many
 /// others' FADTs name one, in PM1a's own ports: of 662 machines' in linuxhw/ACPI, a public
 /// collection, 142 do, 111 in PM1a's first byte and 31 in its second. The policy polices either
-/// byte as a sleep control register, too (`spec::polices`).
+/// byte as a sleep control register, too, with PM1a's sleep type for S5, which is also the sleep
+/// control register's (`spec::polices`).
 ///
 /// It leaves out only what ACPI has OSPM ignore (ACPI 6.5 §5.2.9), which a root needn't (#3046): a
 /// PM1 control block's legacy field where the extended one names a register, and, on a
@@ -143,7 +144,7 @@ pub fn find<M: AcpiMemory>(mem: &M, fadt: &Fadt) -> (r: Result<Controls, Refusal
     if (pm1a.is_some() || pm1b.is_some()) && fadt.pm1_cnt_len < 2 {
         return Err(Refusal::Length(fadt.pm1_cnt_len));
     }
-    if control.address != 0 && !holds(pm1a, control) && !holds(pm1b, control) {
+    if control.address != 0 && !holds(pm1a, control) {
         return Err(unpoliced);
     }
     if fadt.smi_cmd > 0xffff {

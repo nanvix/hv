@@ -251,8 +251,9 @@ pub open spec fn refused(i: RootIntercepts, port: nat, size: nat, value: u32) ->
 /// sleep state other than its S5: it writes the register's first or second byte, with SLP_EN
 /// (bit 5) set and another sleep type (SLP_TYP, bits 4:2). A PM1 control register has them in its
 /// second byte (ACPI 6.5 §4.8.3.2.1). A sleep control register, which is one byte, has them at the
-/// same bits (§4.8.3.7), and a FADT may name either of these two bytes as one. In the PM1 control
-/// register's own first byte, bit 5 is reserved and reads as 0 (§4.6.1).
+/// same bits (§4.8.3.7), with PM1a's sleep types (§7.4.2), and a FADT may name either of PM1a's two
+/// bytes as one. In the PM1 control register's own first byte, bit 5 is reserved and reads as 0
+/// (§4.6.1).
 pub open spec fn sleeps(r: Pm1, port: nat, size: nat, value: u32) -> bool {
     &&& r.len >= 2
     &&& asks(r.port, r.s5, port, size, value) || asks(r.port + 1, r.s5, port, size, value)
