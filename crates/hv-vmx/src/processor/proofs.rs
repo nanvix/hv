@@ -47,6 +47,8 @@ use crate::run::soft_spec::{own, switched};
 use crate::view::spec as view;
 use crate::vmcs::spec::adopted;
 
+pub mod exits;
+
 verus! {
 
 /// A processor stays what `cpu_ok` says once hv narrows its IA32_DEBUGCTL bits to those in

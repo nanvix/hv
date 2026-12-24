@@ -777,7 +777,9 @@ which reads the exit and the guest state back.
 - Obligations of the wiring:
   - the VMCS is current on this CPU (`load`), and only this CPU uses it;
   - its host state is this CPU's (`cpu::host_state`): hv's page tables, the exit path, and this CPU's stack;
-  - its EPT and bitmaps give the guest only what it may use;
+  - its EPT and its filter give the guest only what it may use, and physical memory holds the filter's bitmaps at the
+    filter's addresses, so that each MSR and port access exits where the filter says, by hv-hwspec's model of the
+    processor's lookups (hv-vmx's `processor::proofs::exits::lemma_filter_exits`, #3024);
   - every block has NMI exiting on, and an NMI exit reaches hv's NMI handler with NMIs still blocked;
   - while hv switches IA32_SPEC_CTRL, hv's NMI entry, in assembly, loads hv's value before any return or indirect
     branch on each CPU that armed it (`protect_spec_ctrl`), fences, and puts the interrupted value back last (#668,

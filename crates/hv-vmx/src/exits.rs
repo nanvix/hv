@@ -41,7 +41,9 @@ verus! {
 /// The exit interrupted an event delivery exactly when the IDT-vectoring information is valid
 /// (bit 31), and then `interrupted` is that event. A valid entry that the decoder can't decode
 /// makes the exit `Exit::Unsupported`, so the event is never lost. Every report `m` of the exit
-/// (`run::spec::reported`) describes the exit as hv-spec's step reads it (`Exit::described`).
+/// (`run::spec::reported`) describes the exit as hv-spec's step reads it (`Exit::described`). A
+/// nested fault is never `reserved`, which VMX doesn't report, and has a linear address exactly
+/// when its qualification's bit 7 says it's valid (Table 30-7).
 pub fn decode(raw: &run::Exit, block: &Block) -> (info: ExitInfo)
     ensures
         info.wf(),
@@ -55,6 +57,8 @@ pub fn decode(raw: &run::Exit, block: &Block) -> (info: ExitInfo)
         forall|m: model::ExitInfo| #[trigger] run::spec::reported(*raw, m) ==> info.reports(m),
         forall|m: model::ExitInfo| #[trigger]
             run::spec::reported(*raw, m) ==> info.exit.described(m),
+        info.exit matches Exit::NestedFault { linear, reserved, .. } ==> !reserved && (
+        linear is Some == (raw.qualification & 0x80 != 0)),
 {
     let length = raw.instruction_length;
     let interrupted = event(raw.idt_vectoring_info, raw.idt_vectoring_error_code, length);
@@ -226,13 +230,15 @@ fn event(info: u32, error_code: u32, length: u32) -> (r: Option<Injection>)
 }
 
 /// The exit that `raw` reports, if `block`'s controls enable it, which `raw`'s report describes
-/// (`Exit::described`).
+/// (`Exit::described`), with a nested fault's `reserved` and linear address as `decode` says.
 fn exit(raw: &run::Exit, block: &Block) -> (e: Exit)
     ensures
         e.wf(),
         block.guest().allows_exit(e),
         e.entered(),
         e.described(run::spec::report(*raw)),
+        e matches Exit::NestedFault { linear, reserved, .. } ==> !reserved && (linear is Some == (
+        raw.qualification & 0x80 != 0)),
 {
     let unsupported = Exit::Unsupported { reason: raw.reason };
     proof {
@@ -266,6 +272,11 @@ fn exit(raw: &run::Exit, block: &Block) -> (e: Exit)
         40 => when(c.proc1 & 0x4000_0000 != 0, Exit::Pause, unsupported),
         48 => {
             let q = raw.qualification;
+            proof {
+                hv_virt::exit::proofs::lemma_ept_violation(q);
+                proofs::lemma_qualification(q);
+                assert(q & 0x80 != 0 ==> (q & 0x100 != 0) == (q & 0x180 == 0x180)) by (bit_vector);
+            }
             let access = Rights { read: q & 1 != 0, write: q & 2 != 0, execute: q & 4 != 0 };
             // Bit 7: the guest-linear address is valid. Bit 8, defined only with it: the access
             // was to that address's translation, not to a paging-structure entry (Table 30-7).
@@ -380,6 +391,8 @@ fn exception(raw: &run::Exit, block: &Block) -> (e: Exit)
 /// An exit for a control-register access, by its exit qualification (Table 30-3), if hv owns
 /// bits of the register, or it's CR8 and both CR8 exits are on (`Intercepts::cr8`).
 fn cr_access(raw: &run::Exit, block: &Block) -> (e: Exit)
+    requires
+        raw.reason & 0xffff == 28,
     ensures
         e.wf(),
         block.guest().allows_exit(e),
@@ -411,13 +424,19 @@ fn cr_access(raw: &run::Exit, block: &Block) -> (e: Exit)
 /// An exit for port I/O, by its exit qualification (Table 30-5), if the block's filter
 /// intercepts it.
 fn port_io(raw: &run::Exit, block: &Block) -> (e: Exit)
+    requires
+        raw.reason & 0xffff == 30,
     ensures
         e.wf(),
         block.guest().allows_exit(e),
         e.entered(),
-        e is PortIo || e is Unsupported,
+        e.described(run::spec::report(*raw)),
 {
     let q = raw.qualification;
+    proof {
+        hv_virt::exit::proofs::lemma_io_access(q);
+        proofs::lemma_qualification(q);
+    }
     let size: u8 = match q & 7 {
         0 => 1,
         1 => 2,
@@ -454,6 +473,7 @@ fn msr(block: &Block, write: bool, unsupported: Exit) -> (e: Exit)
         e.wf(),
         block.guest().allows_exit(e),
         e.entered(),
+        e matches Exit::Msr { write: w, .. } ==> w == write,
         e is Msr || e is Unsupported,
 {
     let msr = block.vmcs.gprs[1] as u32;

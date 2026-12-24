@@ -798,8 +798,8 @@ impl ControlBlock for Block {
         self.bitmaps_ok(caps.phys_width)
     }
 
-    /// The state beyond the view follows from it (`spec::canonical_guest`,
-    /// `spec::canonical_controls`).
+    /// The state beyond the view follows from it, and the controls name the filter's bitmaps
+    /// (`Block::is_canonical`).
     open spec fn canonical(&self) -> bool {
         self.is_canonical()
     }

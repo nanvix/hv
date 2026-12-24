@@ -235,10 +235,6 @@ impl<B: ControlBlock> Blocks<B> for Image {
         stop::fatal(|| error!("child: the smoke's VPs read no TSC"))
     }
 
-    fn tsc_frequency() -> u64 {
-        stop::fatal(|| error!("child: the smoke's VPs read no TSC"))
-    }
-
     fn kick_runner(_: usize) {
         stop::fatal(|| error!("child: the smoke's partition has no APICs"))
     }
@@ -709,7 +705,7 @@ fn go_vp<K: SmokeBackend>(
     };
     // The child is partition 0, and `vp` one of its two VPs.
     let bus = ApicBus::new(directory, 0, vp as u8, binding.cpu, &smp::VpKicks);
-    let (outcome, shut) = dispatch(
+    let (outcome, shut, _) = dispatch(
         &mut counted,
         binding,
         &bus,
