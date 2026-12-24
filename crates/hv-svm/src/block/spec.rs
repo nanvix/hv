@@ -8,7 +8,7 @@ use hv_hwspec::addr::PhysMem;
 use hv_hwspec::init::cet_msr;
 use hv_hwspec::regs::{IA32_DEBUGCTL, Reg as HwReg};
 use hv_hwspec::svm::regs::{vmexit_overwrites, vmload_loads, vmrun_loads};
-use hv_virt::block::spec::{IA32_SPEC_CTRL, Placement};
+use hv_virt::block::spec::{CET_S, CET_U, IA32_SPEC_CTRL, Placement};
 use hv_virt::guest::spec::{Guest, regs};
 use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
@@ -257,12 +257,14 @@ pub open spec fn vmrun_switches(r: HwReg) -> bool {
     forall|vintr_masking: bool, spec_ctrl: bool| #[trigger] vmrun_loads(vintr_masking, spec_ctrl, r)
 }
 
-/// Register `r` is one of CET's: the shadow-stack pointer, or a CET MSR. The VMCB holds some of
-/// them, and VMRUN and #VMEXIT canonicalize some (APM Vol. 2 §15.5.1), but the APM doesn't say
-/// whether they load and save them, so hv-hwspec's model leaves them out (`svm::regs`).
+/// Register `r` is one of CET's: the shadow-stack pointer, a CET MSR, or an XSAVE component that
+/// holds some of those. The VMCB holds some of them, and VMRUN and #VMEXIT canonicalize some (APM
+/// Vol. 2 §15.5.1), but the APM doesn't say whether they load and save them, so hv-hwspec's model
+/// leaves them out (`svm::regs`).
 pub open spec fn cet(r: HwReg) -> bool {
     match r {
         HwReg::Ssp => true,
+        HwReg::Xstate(i) => i == CET_U || i == CET_S,
         HwReg::Msr(index) => cet_msr(index),
         _ => false,
     }

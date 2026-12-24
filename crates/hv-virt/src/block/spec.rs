@@ -41,6 +41,12 @@ pub spec const IA32_KERNEL_GS_BASE: u32 = 0xc000_0102;
 
 pub spec const IA32_TSC_AUX: u32 = 0xc000_0103;
 
+/// The XSAVE component of CET's user state: IA32_U_CET and IA32_PL3_SSP.
+pub spec const CET_U: u8 = 11;
+
+/// The XSAVE component of CET's supervisor state: IA32_PL0_SSP to IA32_PL2_SSP.
+pub spec const CET_S: u8 = 12;
+
 /// The registers that every backend switches (`ControlBlock::switches`), where `spec_ctrl` says
 /// whether hv switches IA32_SPEC_CTRL: the general registers, RIP, RFLAGS, CR0 but its CD and NW,
 /// CR2, CR3, CR4, DR0 to DR3, DR6, DR7, the segment and descriptor-table registers, the SYSENTER
@@ -60,10 +66,12 @@ pub open spec fn backend_switched(r: HwReg, spec_ctrl: bool) -> bool {
 }
 
 /// The registers that every backend leaves alone (`ControlBlock::untouched`), so that hv can switch
-/// them around a child's runs: XCR0, the XSAVE components, IA32_TSC_AUX, and IA32_XSS.
+/// them around a child's runs: XCR0, the XSAVE components but CET's, which children don't have,
+/// IA32_TSC_AUX, and IA32_XSS.
 pub open spec fn backend_untouched(r: HwReg) -> bool {
     match r {
-        HwReg::Xcr0 | HwReg::Xstate(_) => true,
+        HwReg::Xcr0 => true,
+        HwReg::Xstate(i) => i != CET_U && i != CET_S,
         HwReg::Msr(index) => index == IA32_TSC_AUX || index == IA32_XSS,
         _ => false,
     }
