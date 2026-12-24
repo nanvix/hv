@@ -399,7 +399,7 @@ pub open spec fn fields_of(inputs: Inputs) -> Regs {
 }
 
 /// `fields_of(inputs)` has the registers of the fields.
-proof fn lemma_fields_of(inputs: Inputs)
+pub(crate) proof fn lemma_fields_of(inputs: Inputs)
     ensures
         forall|n: RegId| #[trigger]
             fields_of(inputs).contains_key(n) <==> exists|k: int|

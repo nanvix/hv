@@ -19,7 +19,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use hv_intrinsics::cpu::cpuid;
 use hv_intrinsics::msr;
-use hv_intrinsics::vmx::Switch;
+use hv_intrinsics::vmx::{Switch, vmclear, vmptrld};
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Intercepts;
 use hv_virt::exit::Exit as VirtExit;
@@ -414,8 +414,8 @@ fn run_vmcs(index: u32, vmx: &Cpu) {
     };
     let mut vmcs = Vmcs::new(pa, checked, unchecked);
     // SAFETY: the CPU is in VMX root operation, and the VMCS region is its own and starts with
-    // the revision identifier.
-    if let Err(failed) = unsafe { run::load(&mut vmcs) } {
+    // the revision identifier. VMCLEAR leaves it clear, as the new shadow is (SDM Vol. 3C §27.11.3).
+    if let Err(failed) = unsafe { vmclear(vmcs.region).and_then(|()| vmptrld(vmcs.region)) } {
         stop::fatal(|| error!("vmx: CPU {index}: VMCLEAR or VMPTRLD failed: {failed:?}"));
     }
     let exit = enter(index, vmx, &mut vmcs, EXIT_CPUID);
