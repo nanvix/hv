@@ -838,7 +838,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 | A VP that shut down stays parked shut until a call holds or deletes it | hv-partition `ports::vps::parked_shut`, `from_child`; hv-vp `Slot::park_shut`, `hold_shut`, `LocalHistory::sealed_clean` |
 | TranslateGva's result is the model's, for some memory | hv-guest `memo::walk`; hv-vp `vps::translate`; hv-partition `Partitions::translate_gva`; hv-spec `translate::vp_gva` |
 | The bytes of a VP's register page and of its state | hv-vp `vps::page::encode`, `vps::xsave::write`; hv-partition `got_pages` |
-| Every parked VP's record is one that hv can check and the CPUs can load, and a run keeps it so | hv-vp `Record::parkable`, which `Slot::park` and `Host::enter` require; `child::run`; `dispatch::finish_run` |
+| Every parked VP's record is one that hv can check and the CPUs can load, and a dispatch leaves it so | hv-vp `Record::parkable`, which `Slot::park` requires; `child::run` keeps it checkable, and `dispatch::finish_run` makes it parkable again |
 | DispatchVp's checks of a VP's registers fail exactly where the model's `state_valid` does | hv-vp `lemma_refused`; stage B: `switch::stage_b::valid::lemma_refused_b`, `lemma_expire_valid`; hv-partition `spec::represents` |
 | What a refused dispatch leaves of the VP, and what a run starts from | hv-vp `inputs::lemma_restored_view`, `lemma_taken_view`; `Refused::ok`, which `Host::unchanged` requires |
 | Which CPUs run children in the model: those on which hv's checks pass | hv-vp `dispatch::cpus::proofs::lemma_child_cpus`, `lemma_unavailable` |
@@ -904,7 +904,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   SetMsrPolicy, with its forwarders fitted to the VP calls (#675, #676), and of SetVpCpuid and
   GetSupportedCpuid (#683), hypercall-core. hv-vp's run-owner protocol for the children's VPs, their slots, and their
   directory (#593, #595, #596), and its run of a child's VP until hv returns the CPU to the root (#620), which keeps the
-  VP's record one that hv can check and park, and its hold, run, and park of a child's VP for DispatchVp (#632), with
+  VP's record one that hv can check, and its hold, run, and park of a child's VP for DispatchVp (#632), with
   the list of the registers that it switches between partitions (#636), each CPU's mitigations (#638), the directory's
   CPUs bounded (#682), and a shut-down VP parked behind a token that only its holder redeems (#1196), world-switch. The
   run's code also opens the windows that the VMM asks for, runs the VP again after a nested fault that the partition's
@@ -914,24 +914,23 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     TranslateGva (#700), GetVpRegisters and SetVpRegisters (#709, #715), and GetVpState and SetVpState (#791, #792);
     a VP's register page and XSAVE state under its hold (#707, #787 to #790); `VpCalls` for the partition table
     (#793); and the register page rewritten after every call that changes a VP's state, by the calls' code (#1085). The
-    dispatcher's GET_VP_STATE states the bytes that it hands to the glue's `Blocks::write_root` for the root pages that
-    the input lists, from the start of the first: hv-spec's `abi::encode::state_pages` for the call that the inputs
-    decode to, the XSAVE state (`Vps::write_state`, `xsave_state`) or a stage B VP's `APIC` state
-    (`dwords(state_of(..))`), and nothing when the call fails (`got_pages`, #2219). That the other root pages keep their
-    bytes isn't proven, since the model leaves memory contents out: it rests on the table's GET_VP_STATE writing root
-    memory once, through the VP port's `write_state` or `write_root`, at the first page that the call lists, by its
-    code, which is reviewed. hv-hypercall's `VpCalls::vp_call` doesn't carry the bytes, so `vmcall::handle`'s contract
-    doesn't state them. The shut-down VPs' clause: hv-partition's port contract for them (#1028), with the model's
-    clause (#883, spec-model), whose stage B form lets IPIs change a shut-down VP's vLAPIC registers and add pending
-    events, or drop a latched SIPI as an INIT latches, and keeps its other registers (#2159). hv-vp's VP port shows the
-    events' bound through a dirty bit on the VP's APIC side, which every write but a delivery sets and the port's
-    holds clear as they mark the side, and hv-partition's stage B calls show it from the port's contract (#2185).
-    The clause gives such a VP no new PIC event, as an IPI adds none, and hv-partition shows it from the port's
-    views, whose events come from the VMM or the partition's VPs (`from_child`, #2278).
-    A shut-down VP's side stays as the port's hold marked it, by the seal of its history (`LocalHistory::sealed_clean`,
-    `vps::spec::entry_wf`, #2293): a dispatch writes another VP's side only to deliver
-    its VP's IPIs, which leave the side as clean as it was, and its other writes are all of the side of the slot that
-    it holds, the one that its APIC bus names (#2195), which its `HeldBus` keeps them to (#2302).
+    dispatcher's GET_VP_STATE states the bytes for the root pages that the input lists, from the start of the first:
+    hv-spec's `abi::encode::state_pages` for the call that the inputs decode to, the XSAVE state (`Vps::write_state`,
+    `xsave_state`) or a stage B VP's `APIC` state (`dwords(state_of(..))`), and nothing when the call fails
+    (`got_pages`, #2219). That it writes them, and that the other root pages keep their bytes, isn't proven, since the
+    model leaves memory contents out: it rests on the table's GET_VP_STATE writing root memory once, through the VP
+    port's `write_state` or `write_root`, at the first page that the call lists, by its code, which is reviewed.
+    hv-hypercall's `VpCalls::vp_call` doesn't carry the bytes, so `vmcall::handle`'s contract doesn't state them. The
+    shut-down VPs' clause: hv-partition's port contract for them (#1028), with the model's clause (#883, spec-model),
+    whose stage B form lets IPIs change a shut-down VP's vLAPIC registers and add pending events, or drop a latched SIPI
+    as an INIT latches, and keeps its other registers (#2159). hv-vp's VP port shows the events' bound through a dirty
+    bit on the VP's APIC side, which every write but a delivery sets and the port's holds clear as they mark the side,
+    and hv-partition's stage B calls show it from the port's contract (#2185). The clause gives such a VP no new PIC
+    event, as an IPI adds none, and hv-partition shows it from the port's views, whose events come from the VMM or the
+    partition's VPs (`from_child`, #2278). A shut-down VP's side stays as the port's hold marked it, by the seal of its
+    history (`LocalHistory::sealed_clean`, `vps::spec::entry_wf`, #2293): a dispatch writes another VP's side only to
+    deliver its VP's IPIs, which leave the side as clean as it was, and its other writes are all of the side of the slot
+    that it holds, the one that its APIC bus names (#2195), which its `HeldBus` keeps them to (#2302).
     TranslateGva's result in the model: hv-hwspec's linear translation in the VP's paging mode, through the words
     that the child can read; a present PDPTE with a reserved bit, which MOV to CR3 refuses, fails it; and hv-partition's
     TranslateGva and the dispatcher proving their output against it, for some memory (below), through the VP's register
@@ -1456,8 +1455,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     INVALID_PARTITION_ID before it reaches that refusal, which stays as defense in depth.
 - **Not proved.**
   - **That a child's run is the sequence of its steps (#3034).** `child::run`'s own contract names no step: it says that
-    the VP's record stays one that hv can enter, park and load, and that the VP keeps its areas, its tag, its intercepts
-    and its limits. The run's code states each step by a call of a function that only requires, such as `child::exited`,
+    the VP's record stays well formed and checkable, and that the VP keeps its areas, its tag, its intercepts and its
+    limits. The run's code states each step by a call of a function that only requires, such as `child::exited`,
     and nothing asks for the call. So it's code that every return has a statement, that each statement starts from the
     record that the last one left, and that the run returns its last step's stop, and that the run is their sequence is
     argued in [composition](composition.md#transitions-and-the-abstraction).

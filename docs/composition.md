@@ -441,17 +441,17 @@ that stays unproven; see each path's "Nothing checks".
   that hv handles itself, `switch::effected` proves that premise from what the run's code states
   (`lemma_effected_regs`), for hv-spec's exit as hv-virt's `model_exit` gives it, given that the backend's report
   gives its exit reason and qualification as hv-spec reads them, which `Processor::enter` ensures and the run states
-  (`child::handled_itself`, #2787). For the steps of their own,
-  `switch::answered` proves that premise from what the run's code states, under narrower premises that it names: that
-  hv's exit and what hv read of the host are the model's (`answered_as`): to answer a synthetic MSR, and a call's input
-  and XMMs, which are the ones that `Host::leave` saves (`child::HostRead`, `switch::answered::saved`); and that a stage
-  B flush's caller's registers, at the call and at the wait's end, are the ones that the exit left the record with but
-  for its APIC side, which the receipts below may change (#2938). hv-spec proves that the steps in between keep the
-  flush's reps and a stage A caller's registers (`system::keeps_wait`). From what hv read, it proves that an RDMSR reads
-  the model's value, that hv refuses exactly the WRMSRs that the model refuses, and that the call that hv decodes is
-  hv-spec's `child_call` of the VP's registers (`lemma_decoded`); that what hv read is the model's rests on the word of
-  hv's DispatchVp glue (docs/TRUSTED.md), whose host's page MSRs, TSC offset, input pages and XMMs are the partition's
-  and the VP's. Of
+  (`child::handled_itself`, #2787), and given two facts that every parked record has, and that the run keeps by argument
+  (`features_hosted`, `limits_ok`, #3036). For the steps of their own, `switch::answered` proves that premise from what
+  the run's code states, under narrower premises that it names: that hv's exit and what hv read of the host are the
+  model's (`answered_as`): to answer a synthetic MSR, and a call's input and XMMs, which are the ones that `Host::leave`
+  saves (`child::HostRead`, `switch::answered::saved`); and that a stage B flush's caller's registers, at the call and
+  at the wait's end, are the ones that the exit left the record with but for its APIC side, which the receipts below may
+  change (#2938). hv-spec proves that the steps in between keep the flush's reps and a stage A caller's registers
+  (`system::keeps_wait`). From what hv read, it proves that an RDMSR reads the model's value, that hv refuses exactly
+  the WRMSRs that the model refuses, and that the call that hv decodes is hv-spec's `child_call` of the VP's registers
+  (`lemma_decoded`); that what hv read is the model's rests on the word of hv's DispatchVp glue (docs/TRUSTED.md), whose
+  host's page MSRs, TSC offset, input pages and XMMs are the partition's and the VP's. Of
   #2938's premises, only that word and the stage B flush's end (#2820) stay open. The run states that a child's
   IA32_DEBUGCTL is 0 and hv owns no CR0.PE at each such exit (`record::spec::child_guest`, `child::handled_itself`),
   since it runs only DispatchVp's checkable records and keeps them so. After a flush, it's also given that the wait
@@ -868,11 +868,11 @@ and the pending event's delivery, #881), the records' state (#1298), the exits t
 (#1296, #1304), and the rest of DispatchVp's chain (#929, #943, #959, #976, #980, #1025, #1083, #1224, #1249, #1283),
 all on main, and so are its refinement's third stage's first steps (#1233, #1510, #1529, #1557, #1659), with the
 switched MSRs' check and the XSAVE header's check after each run in verified code (#1694, #1707), and the records'
-invariant that keeps every parked VP's XCR0 and XSAVE area loadable (#1728, #1741); that stage's next step, each hold,
-exit and return of the run as the model's step and the per-CPU refusal set, is on main too (T7, #2231), given the
-premises under "Nothing checks" below. Children run under SVM too, since svm-children (#1923, #1932, #1958, #1972),
-through the backend's `Backend` trait, whose SVM instance switches a child's SYSCALL MSRs through its VMCB and gives
-hv-svm's fetch the child's memory.
+invariant that keeps every parked VP's XCR0 and XSAVE area loadable (#1728, #1741); that stage's next step is on main
+too (T7, #2231), given the premises under "Nothing checks" below: the holds, exits and returns of the run whose steps
+its code states, as the model's, and the per-CPU refusal set. Children run under SVM too, since svm-children (#1923,
+#1932, #1958, #1972), through the backend's `Backend` trait, whose SVM instance switches a child's SYSCALL MSRs through
+its VMCB and gives hv-svm's fetch the child's memory.
 
 - **Boot, on the bootstrap processor, inside `hypercall::start`.** All three steps use the same partition cap:
   1. the shootdown generations (#701);
