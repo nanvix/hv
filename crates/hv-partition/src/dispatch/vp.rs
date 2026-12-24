@@ -884,6 +884,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             control: Seq::empty(),
             registers: Seq::empty(),
             guest: Map::empty(),
+            tsc: 0,
         };
         proof {
             proofs::lemma_vp_codes(pre@, w);
@@ -941,6 +942,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             control: Seq::empty(),
             registers: Seq::empty(),
             guest: Map::empty(),
+            tsc: 0,
         };
         proof {
             proofs::lemma_vp_codes(pre@, w);
@@ -1003,6 +1005,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             control: Seq::empty(),
             registers: Seq::empty(),
             guest: Map::empty(),
+            tsc: 0,
         };
         proof {
             // The class 2 codes left are the state calls'.
@@ -1052,6 +1055,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             control: Seq::empty(),
             registers: Seq::empty(),
             guest: Map::empty(),
+            tsc: 0,
         };
         proof {
             proofs::lemma_vp_codes(pre@, w);
@@ -1100,6 +1104,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             control: Seq::empty(),
             registers: Seq::empty(),
             guest: Map::empty(),
+            tsc: 0,
         };
         proof {
             proofs::lemma_vp_codes(pre@, w);
@@ -1186,6 +1191,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             control: Seq::empty(),
             registers: Seq::empty(),
             guest: Map::empty(),
+            tsc: 0,
         };
         proof {
             proofs::lemma_vp_codes(pre@, w);

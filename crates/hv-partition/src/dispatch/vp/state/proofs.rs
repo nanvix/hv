@@ -655,7 +655,7 @@ pub(super) proof fn lemma_apic_got_read(
         r.4@ == lin,
         r.5@ == lin,
         r.6@ == page,
-        r.7@ == dwords(state_of(lin.vp(header_vp(input)))),
+        r.7@ == dwords(state_of(lin.vp(header_vp(input)), r.8@)),
     ensures
         got(input, out_page, r),
         got_pages(input, r),
@@ -670,7 +670,7 @@ pub(super) proof fn lemma_apic_got_read(
         &&& simple_ran(r.4@, r.5@, #[trigger] decode::vp::decode(r.4@, i), r.0, r.3@)
         &&& simple_wrote(r.4@, i, decode::vp::decode(r.4@, i), r.0, r.3@, out_page, r.1 as nat)
         &&& decode::vp::decode(r.4@, i) is Simple
-        &&& r.7@ == state_pages(r.4@, i, decode::vp::decode(r.4@, i)->call, r.3@)
+        &&& i.tsc == r.8@ ==> r.7@ == state_pages(r.4@, i, decode::vp::decode(r.4@, i)->call, r.3@)
     } by {
         assert(decode::vp::decode(lin, i) == simple(call));
     }

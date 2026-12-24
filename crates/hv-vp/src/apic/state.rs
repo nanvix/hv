@@ -4,8 +4,9 @@
 //! A stage B VP's `APIC` state, as GetVpState and SetVpState read and write it (docs/abi.md, "The
 //! `APIC` state type"): TLFS `HV_X64_INTERRUPT_CONTROLLER_STATE`, 44 dwords, each of the vLAPIC's
 //! registers as its mode reads them, with IRR bit 2 for the VP's pending NMI (hv-vlapic's
-//! `Vlapic::state` and `Vlapic::set_state`). GetVpState reads the vLAPIC and the pending NMI from
-//! the same side: the claimed record's in setup, or the slot's in one lock hold after finalization.
+//! `Vlapic::state` and `Vlapic::set_state`), and the timer's as its count reads at the root's TSC.
+//! GetVpState reads the vLAPIC, the count and the pending NMI from the same side: the claimed
+//! record's in setup, or the slot's in one lock hold after finalization.
 //!
 //! SetVpState takes a state that the vLAPIC can hold in its mode, or, while IA32_APIC_BASE's EN is
 //! clear, the state that the VP reports then, with IRR bit 2 either way, and changes nothing
@@ -35,8 +36,15 @@ use vstd::rwlock::RwLock;
 
 #[cfg(verus_only)]
 use hv_hwspec::msr::apic_mode;
+#[cfg(verus_only)]
+use hv_spec::abi::apic::nmi_pending;
+#[cfg(verus_only)]
+use hv_spec::abi::apic::state::{TimerWords, timer_words, with_timer};
 use hv_vlapic::count::Counter;
 use hv_vlapic::registers::state::STATE_DWORDS;
+#[cfg(verus_keep_ghost)]
+use hv_vlapic::registers::state::spec::state_allows;
+use hv_vlapic::regs::Reg;
 
 use super::history::LocalHistory;
 #[cfg(verus_only)]
@@ -47,6 +55,8 @@ use super::regs::Cached;
 #[cfg(verus_only)]
 use super::regs::spec::cached;
 use super::send::Entries;
+#[cfg(verus_only)]
+use super::timer::spec::{clock_of, clock_view};
 use super::{Local, LocalCell, LocalPred};
 #[cfg(verus_only)]
 use super::{sourced, tied, view_of};
@@ -59,15 +69,57 @@ use spec::{nmi_of, reported, set as set_spec, state_events};
 verus! {
 
 impl Local {
-    /// The side's `APIC` state, as GetVpState reads it (`spec::reported`): the vLAPIC's registers,
-    /// with IRR bit 2 for the pending NMI.
-    pub fn state(&self) -> (s: [u32; STATE_DWORDS])
+    /// What the timer's registers read with the timer's clock at `now` (`Local::clock`): the
+    /// initial count, the current count, and the divide configuration (hv-spec's
+    /// `abi::apic::state::timer_words`), all 0 without a clock.
+    fn timer(&self, now: Option<u64>) -> (t: (u32, u32, u32))
         requires
             tied(*self),
         ensures
-            reported(view_of(Some(*self))->Some_0, s@),
+            ({
+                let v = view_of(Some(*self))->Some_0;
+                timer_words(v.apic, v.count, clock_view(now)) == (TimerWords {
+                    initial: t.0,
+                    current: t.1,
+                    divide: t.2,
+                })
+            }),
     {
-        self.vlapic.state(self.nmi)
+        proof {
+            super::proofs::lemma_counted(self.count, self.vlapic@.1, self.rate);
+        }
+        let regs = self.vlapic.registers();
+        match now {
+            Some(now) => (
+                self.count.read(regs, Reg::InitialCount, now),
+                self.count.read(regs, Reg::CurrentCount, now),
+                self.count.read(regs, Reg::Dcr, now),
+            ),
+            None => (0, 0, 0),
+        }
+    }
+
+    /// The side's `APIC` state when the root's TSC reads `tsc`, as GetVpState reads it
+    /// (`spec::reported`): the vLAPIC's registers, with IRR bit 2 for the pending NMI, and the
+    /// timer's (`timer`).
+    pub fn state(&self, tsc: u64) -> (s: [u32; STATE_DWORDS])
+        requires
+            tied(*self),
+        ensures
+            reported(view_of(Some(*self))->Some_0, s@, tsc),
+    {
+        let (initial, current, divide) = self.timer(self.clock(tsc));
+        let mut s = self.vlapic.state(self.nmi);
+        let ghost w = s@;
+        s[40] = initial;
+        s[41] = current;
+        s[42] = divide;
+        proof {
+            let v = view_of(Some(*self))->Some_0;
+            assert(state_allows(v.apic, apic_mode(v.base) is X2Apic, nmi_pending(v.events), w));
+            assert(s@ == with_timer(w, timer_words(v.apic, v.count, clock_of(v.rate, tsc))));
+        }
+        s
     }
 
     /// Takes `APIC` state `s`, as SetVpState sets it (`spec::set`): it returns whether the side
@@ -169,19 +221,21 @@ impl Local {
 /// keeps them (`regs::Cached`), and whether the side was dirty (`Local::dirty`).
 pub type StateRead = ([u32; STATE_DWORDS], Cached, bool);
 
-/// Reads the `APIC` state of the stage B VP's APIC side that `lock` holds, with history
-/// `instance`, in one hold (`Local::state`), with IA32_TSC_DEADLINE as the vLAPIC keeps it:
-/// `None` for a slot that holds no APIC side. It returns the history's entry for the side that it
-/// read, whose activity is never a shutdown, whose events are tied to its vLAPIC, whose registers
-/// are as hv-vlapic's always are (`model::vlapic_wf`), and whose events come from sources that
-/// hv-spec permits at the VP, and whether the side was dirty (`Local::dirty`). The deadline comes
-/// with CR8, the TPR's class, as the VP port keeps both (`regs::Cached`). As `regs::read` does,
-/// the hold marks the side with the VP port's `mark`, and is a write hold for it, and seals it with
-/// the port's `seal` of it: a side that the hold found sealed kept the mark.
+/// Reads the `APIC` state of the stage B VP's APIC side that `lock` holds, with history `instance`,
+/// in one hold, with the timer's registers as they read at root TSC `tsc` (`Local::state`), and
+/// with IA32_TSC_DEADLINE as the vLAPIC keeps it: `None` for a slot that holds no APIC side. It
+/// returns the history's entry for the side that it read, whose activity is never a shutdown, whose
+/// events are tied to its vLAPIC, whose registers are as hv-vlapic's always are
+/// (`model::vlapic_wf`), and whose events come from sources that hv-spec permits at the VP, and
+/// whether the side was dirty (`Local::dirty`). The deadline comes with CR8, the TPR's class, as
+/// the VP port keeps both (`regs::Cached`). As `regs::read` does, the hold marks the side with the
+/// VP port's `mark`, and is a write hold for it, and seals it with the port's `seal` of it: a side
+/// that the hold found sealed kept the mark.
 // Only ghost code reads `instance`, `mark` and `seal`, and plain builds erase ghost code.
 #[allow(unused_variables)]
 pub fn read(
     lock: &RwLock<LocalCell, LocalPred>,
+    tsc: u64,
     instance: Tracked<&LocalHistory::Instance>,
     Tracked(mark): Tracked<&mut LocalHistory::mark>,
     Tracked(seal): Tracked<&mut LocalHistory::sealed>,
@@ -196,7 +250,7 @@ pub fn read(
         final(seal).instance_id() == instance@.id(),
         r.0 is None <==> r.1@.value() is None,
         r.0 matches Some((s, d, dirty)) ==> {
-            &&& reported(r.1@.value()->Some_0, s@)
+            &&& reported(r.1@.value()->Some_0, s@, tsc)
             &&& d == cached(r.1@.value()->Some_0)
             &&& !dirty || old(seal).value() ==> keeps(old(mark).value(), r.1@.value()->Some_0)
             &&& final(seal).value()
@@ -219,7 +273,7 @@ pub fn read(
             return (None, Tracked(found));
         },
     };
-    let s = l.state();
+    let s = l.state(tsc);
     let d = l.cached();
     let dirty = l.dirty;
     proof {

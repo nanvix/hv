@@ -334,11 +334,11 @@ fn show_record<B: ControlBlock, H: Host<B>>(
 /// record as `pre`. The run and the host's switch kept the limits, and an XCR0 that XSETBV loads
 /// for them (`child::run`, `Host::leave`). The area that the run's XSAVEC wrote is the one that the
 /// VP's next run loads, so hv checks that XRSTORS takes its header and MXCSR for the VP's
-/// components, and returns whether it does. No processor writes one that it doesn't. If one did, hv
-/// gives the area its initial configuration but for the XMM registers, which keep the values that
-/// the host's register page published as it left, so that no parked VP holds an area that hv can't
-/// load. Its own function, since what it says of the area's bytes is dear in a query with more than
-/// that.
+/// components, and returns whether it does, and so kept it. No processor writes one that it
+/// doesn't. If one did, hv gives the area its initial configuration but for the XMM registers,
+/// which keep the values that the host's register page published as it left, so that no parked VP
+/// holds an area that hv can't load. Its own function, since what it says of the area's bytes is
+/// dear in a query with more than that.
 fn settle_area<B: ControlBlock, M: Records<Record<B>>>(
     rec: &mut Record<B>,
     Ghost(pre): Ghost<Record<B>>,
@@ -352,6 +352,7 @@ fn settle_area<B: ControlBlock, M: Records<Record<B>>>(
         final(rec).areas::<M>(),
         xstate_ok(*final(rec)),
         *final(rec) == (Record { xsave_perm: final(rec).xsave_perm, ..*old(rec) }),
+        kept ==> *final(rec) == *old(rec),
 {
     let e = rec.limits.features;
     let area: &XsaveArea = ptr_ref(

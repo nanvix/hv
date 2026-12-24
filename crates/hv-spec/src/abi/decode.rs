@@ -64,6 +64,9 @@ pub struct Inputs {
     /// that it read, by guest-physical address. The model doesn't track memory contents, so, like
     /// the pages above, this is an input; the walk's result is a function of it (`translate`).
     pub guest: Map<nat, nat>,
+    /// For the calls on a VP's `APIC` state, the host's TSC as hv read it, which the timer's clock
+    /// follows (`apic::timer_clock`). The model leaves out the host's TSC, so it may be any value.
+    pub tsc: u64,
 }
 
 /// The shape of a call's encoding.

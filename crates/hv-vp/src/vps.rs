@@ -479,9 +479,9 @@ fn side_write<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'st
 }
 
 /// The `APIC` state of stage B VP `i` of partition `p`'s APIC side, whose slot is `s`, as
-/// GetVpState reads it, in one hold (`apic::state::read`), with IA32_TSC_DEADLINE as the vLAPIC
-/// keeps it, and the side, as `side` gives it: its activity is never a shutdown, its events are
-/// tied and come from sources that hv-spec permits at the VP, and its registers are as
+/// GetVpState reads it at root TSC `tsc`, in one hold (`apic::state::read`), with IA32_TSC_DEADLINE
+/// as the vLAPIC keeps it, and the side, as `side` gives it: its activity is never a shutdown, its
+/// events are tied and come from sources that hv-spec permits at the VP, and its registers are as
 /// hv-vlapic's always are. As in `side_values`, a slot that holds no side contradicts the port,
 /// the deadline comes with CR8, the hold marks the side with the VP's `mark` and seals it with the
 /// VP's `seal`, and a side that the port sealed kept the mark.
@@ -489,6 +489,7 @@ fn side_state<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'st
     s: &'static Slot<Record<B>, M>,
     Ghost(p): Ghost<nat>,
     Ghost(i): Ghost<nat>,
+    tsc: u64,
     Tracked(mark): Tracked<&mut LocalHistory::mark>,
     seal: &mut Tracked<Option<LocalHistory::sealed>>,
 ) -> (r: ([u32; APIC_STATE_DWORDS], Cached, Ghost<LocalView>))
@@ -498,7 +499,7 @@ fn side_state<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'st
         old(mark).instance_id() == s.apic_id(),
         old(seal)@ matches Some(t) && t.instance_id() == s.apic_id(),
     ensures
-        reported(r.2@, r.0@),
+        reported(r.2@, r.0@, tsc),
         r.1 == cached(r.2@),
         !(r.2@.activity is Shutdown),
         crate::apic::plan::spec::tied_view(r.2@),
@@ -517,6 +518,7 @@ fn side_state<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'st
     let tracked mut t = seal.borrow_mut().tracked_take();
     let (read, Tracked(found)) = crate::apic::state::read(
         lock,
+        tsc,
         history,
         Tracked(mark),
         Tracked(&mut t),
@@ -2734,18 +2736,24 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             assert(before.held_wf());
             proofs::lemma_key_range(p as nat, i as nat, before.phases@.len());
         }
+        let tsc = M::tsc();
         if matches!(self.phases[p as usize], directory::Phase::Setup) {
             proof {
                 reveal(side_wf);
                 reveal(side_view);
             }
             let l = self.record(p, i).side.as_ref().unwrap();
-            let state = l.state();
+            let state = l.state(tsc);
             proof {
                 l.vlapic.lemma_wf();
                 l.vlapic.lemma_ids();
                 crate::apic::proofs::lemma_tied_view(*l);
-                crate::apic::state::model::lemma_state_of(vp, view_of(Some(*l))->Some_0, state@);
+                crate::apic::state::model::lemma_state_of(
+                    vp,
+                    view_of(Some(*l))->Some_0,
+                    state@,
+                    tsc,
+                );
                 Self::lemma_same_view(before, p as nat, i as nat);
                 proofs::lemma_from_child(vp.events, p as nat);
             }
@@ -2762,6 +2770,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 e.slot,
                 Ghost(p as nat),
                 Ghost(i as nat),
+                tsc,
                 Tracked(e.mark.borrow_mut()),
                 &mut e.seal,
             ),
@@ -2779,7 +2788,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             lemma_agrees(vp2, features, rec);
             crate::apic::regs::fold::lemma_side_regs(side_base(vp, features, rec), l);
             crate::apic::state::model::lemma_holds_reads(vp2.regs, l);
-            crate::apic::state::model::lemma_state_of(vp2, l, state@);
+            crate::apic::state::model::lemma_state_of(vp2, l, state@, tsc);
             Self::lemma_held_frame(before, *self);
             assert(self.entry_wf(p as nat, i as nat));
             Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
