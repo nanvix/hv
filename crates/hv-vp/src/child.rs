@@ -4117,8 +4117,8 @@ proof fn lemma_effected_pic<B: ControlBlock>(
 /// as `concluded` says, with `held` the delivery that the entry held back, and `carried` the PIC's
 /// vector of a stage B VP's delivery, which a displaced event never goes back to (`reassert`,
 /// with `last` its side's last entry): a completion takes the delivery to redo that `keep` gives,
-/// after a flush of the VP's linear translations where it changed paging, and a fault sets
-/// RFLAGS.RF and becomes the delivery to redo. Its own function, so that `handle_exit`'s query
+/// after a flush of the VP's linear translations where it changed paging, so that the CPU holds none
+/// of them (`Processor::linear`, T6), and a fault sets RFLAGS.RF and becomes the delivery to redo. Its own function, so that `handle_exit`'s query
 /// sees only these ensures (#2774).
 #[allow(clippy::too_many_arguments, reason = "`handle_exit`'s, with the exit's handling")]
 fn settle_exit<P: Processor, H: Host<P::Block>>(
@@ -4151,6 +4151,7 @@ fn settle_exit<P: Processor, H: Host<P::Block>>(
         ready(old(rec).block, old(cpu).caps()) ==> ready(final(rec).block, old(cpu).caps()),
         bus.of_side(final(last)@),
         concluded(*old(rec), *final(rec), info, held, h),
+        h is Paging ==> !final(cpu).linear().contains(final(rec).block.guest().vp_tag),
 {
     let ghost caps = cpu.caps();
     match h {
