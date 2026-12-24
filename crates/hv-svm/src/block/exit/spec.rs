@@ -188,14 +188,16 @@ pub open spec fn read(
     }
 }
 
-/// Result `h` of an intercepted instruction whose exit has code `code` gives the report `info`:
-/// an exit is `h`'s own, with `code` as its reason, and an exception that the instruction raises is
-/// the interface's exception exit at it, with the exception's exit code as its reason.
-pub open spec fn gave(h: Handled, code: u64, info: ExitInfo) -> bool {
+/// Result `h` of an intercepted instruction of `len` bytes whose exit has code `code` gives the
+/// report `info`: an exit is `h`'s own, of the instruction's length, with `code` as its reason,
+/// and an exception that the instruction raises is the interface's exception exit at it, of no
+/// length, with the exception's exit code as its reason.
+pub open spec fn gave(h: Handled, code: u64, len: u8, info: ExitInfo) -> bool {
     match h {
-        Handled::Exit(e) => info.exit == e && info.reason == code as u32,
+        Handled::Exit(e) => info.exit == e && info.insn_len == len && info.reason == code as u32,
         Handled::Raise { vector, error_code } => {
             &&& info.exit == (Exit::Exception { vector, error_code, payload: 0, software: false })
+            &&& info.insn_len == 0
             &&& info.reason == (VMEXIT_EXCP0 + vector as u64) as u32
         },
         _ => false,
@@ -204,25 +206,27 @@ pub open spec fn gave(h: Handled, code: u64, info: ExitInfo) -> bool {
 
 /// The exit that report `info` gives is the one that the processor took, as `t` records it
 /// (`Routed`), which `exits::decode` decodes, or which completing its instruction gives
-/// (`exits::insn`): by the instruction's step (`exits::insn::spec::step`), the backend's own
-/// result, the access to a control register that exits (`cr::spec::access`), the MSR exit for the
-/// MSR that ECX names, or #GP(0) where its hook raises that, or VMMCALL's hypercall.
+/// (`exits::insn`), of the instruction's length (`gave`): by the instruction's step
+/// (`exits::insn::spec::step`), the backend's own result, the access to a control register that
+/// exits (`cr::spec::access`), the MSR exit for the MSR that ECX names, or #GP(0) where its hook
+/// raises that, or VMMCALL's hypercall.
 pub open spec fn found(t: Routed, info: ExitInfo) -> bool {
     match decode(t.code, t.info1, t.info2, t.dr6) {
         Decoded::Exit(e) => info.exit == e && info.reason == t.code as u32,
         Decoded::Instruction => match t.step {
-            Step::Done(h, _) => gave(h, t.code, info),
-            Step::Cr { .. } => t.access matches Access::Exit(e) && gave(
+            Step::Done(h, len) => gave(h, t.code, len, info),
+            Step::Cr { len, .. } => t.access matches Access::Exit(e) && gave(
                 Handled::Exit(e),
                 t.code,
+                len,
                 info,
             ),
-            Step::Msr { write, .. } => if t.raised {
-                gave(Handled::Raise { vector: 13, error_code: Some(0) }, t.code, info)
+            Step::Msr { write, len } => if t.raised {
+                gave(Handled::Raise { vector: 13, error_code: Some(0) }, t.code, len, info)
             } else {
-                gave(Handled::Exit(Exit::Msr { msr: t.ecx, write }), t.code, info)
+                gave(Handled::Exit(Exit::Msr { msr: t.ecx, write }), t.code, len, info)
             },
-            Step::Vmmcall { .. } => gave(Handled::Exit(Exit::Hypercall), t.code, info),
+            Step::Vmmcall { len } => gave(Handled::Exit(Exit::Hypercall), t.code, len, info),
         },
         Decoded::Again => false,
     }

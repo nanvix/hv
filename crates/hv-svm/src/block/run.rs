@@ -44,7 +44,7 @@ use super::{Block, Controls, RFLAGS_HELD, SVME, page_mut};
 use crate::asid::Slot;
 use crate::asid::{Assigned, Tag};
 use crate::bits::bit;
-use crate::cpu::Cpu;
+use crate::cpu::{Cpu, Permit, Vmrun};
 use crate::view;
 #[cfg(verus_keep_ghost)]
 use crate::vmcb::Vmcb;
@@ -79,6 +79,15 @@ pub struct Snapshot {
     controls: Controls,
 }
 
+/// One VMRUN as hv prepared it (`Runner::prepare_entry`), which the VMRUN uses up: its permit, which
+/// the processor's steps before it filled in; the block as hv composed the VMRUN from it, `taken`;
+/// and whether a step is armed. What a VMRUN asks of them is `Prepared::of`.
+pub tracked struct Prepared {
+    pub permit: Permit,
+    pub ghost taken: Block,
+    pub ghost armed: bool,
+}
+
 impl Block {
     /// Runs the block's guest on this processor until its next #VMEXIT (§15.5, §15.6), through
     /// hv-intrinsics' trampoline (`svm::vmrun`), unless `gate` holds a value other than 0, with the
@@ -86,6 +95,12 @@ impl Block {
     /// then holds what `spec::run_frame` allows, and the block the guest's general registers but RAX
     /// and RSP, which the VMCB holds, and DR0 to DR3; the rest of the block stays as it was. A gated
     /// entry changes nothing.
+    ///
+    /// It's hv's only VMRUN of a block, and each uses up what hv prepared for it on this processor,
+    /// `cpu` (`Prepared::of`): the VMCB is the one that hv composed, and its ASID and TLB_CONTROL
+    /// are the ones that the processor's pool gives for its nested root, after the processor's check
+    /// and its take of its flush request. `cpu` is there for that alone. The VMRUN gives back a
+    /// record of itself, for the processor's ASIDs (`Cpu::exited`), and a gated entry gives none.
     ///
     /// No VM transition switches DR0 to DR3, so this does in software: the block's go into the
     /// processor before the run, each where it holds another value, and the processor's come back
@@ -99,13 +114,18 @@ impl Block {
     /// As `vmrun`'s, for the block's VMCB at its physical address, with `host` this processor's
     /// host VMCB.
     #[verifier::external_body]
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
     unsafe fn run_raw(
         &mut self,
         host: u64,
         gate: Option<&AtomicU32>,
         switch: &mut Switch,
         kick: Option<&Kick<'_>>,
-    ) -> (e: Entry)
+        cpu: &Cpu,
+        Tracked(prepared): Tracked<Prepared>,
+    ) -> (r: (Entry, Tracked<Option<Vmrun>>))
+        requires
+            prepared.of(*cpu, *old(self), *old(switch)),
         ensures
             *final(self) == (Block {
                 perm: final(self).perm,
@@ -115,10 +135,14 @@ impl Block {
             }),
             final(self).perm@.ptr() == old(self).perm@.ptr(),
             final(self).perm@.is_init(),
-            e is Gated ==> final(self).page() == old(self).page() && final(self).gprs == old(
+            r.0 is Gated ==> final(self).page() == old(self).page() && final(self).gprs == old(
                 self,
             ).gprs && final(self).dr == old(self).dr,
-            e is Exited ==> spec::run_frame(old(self).page(), final(self).page()),
+            r.0 is Exited ==> spec::run_frame(old(self).page(), final(self).page()),
+            r.0 is Exited ==> (r.1@ matches Some(v) && v.cpu() == prepared.permit.cpu()
+                && prepared.permit.given() == Some(v.with()) && v.code()
+                == final(self).page().control.exit_code),
+            r.0 is Gated ==> r.1@ is None,
     {
         for n in 0..4u8 {
             let value = self.dr[n as usize];
@@ -131,7 +155,7 @@ impl Block {
         let e = unsafe { vmrun(&mut gprs, self.pa, host, gate, switch, kick) };
         self.gprs = gprs.regs;
         self.dr = [dr::read_dr(0), dr::read_dr(1), dr::read_dr(2), dr::read_dr(3)];
-        e
+        (e, Tracked::assume_new())
     }
 
     /// Runs the block's guest on this processor until its next #VMEXIT, as `run_raw` describes:
@@ -150,7 +174,11 @@ impl Block {
         gate: Option<&AtomicU32>,
         switch: &mut Switch,
         kick: Option<&Kick<'_>>,
-    ) -> (e: Entry)
+        cpu: &Cpu,
+        Tracked(prepared): Tracked<Prepared>,
+    ) -> (r: (Entry, Tracked<Option<Vmrun>>))
+        requires
+            prepared.of(*cpu, *old(self), *old(switch)),
         ensures
             final(self).spec_routed() == old(self).spec_routed(),
             final(self).guest() == (Guest { regs: final(self).guest().regs, ..old(self).guest() }),
@@ -164,15 +192,19 @@ impl Block {
             final(self).spec_ctrl_bits() == old(self).spec_ctrl_bits(),
             final(self).virtualizes_spec_ctrl() == old(self).virtualizes_spec_ctrl(),
             final(self).asid_flush_requested() == old(self).asid_flush_requested(),
-            e is Gated ==> final(self).page() == old(self).page() && final(self).guest() == old(
+            r.0 is Gated ==> final(self).page() == old(self).page() && final(self).guest() == old(
                 self,
             ).guest(),
-            e is Exited ==> spec::run_frame(old(self).page(), final(self).page()),
-            old(self).canonical() && !(e is Exited && final(self).page().control.exit_code
+            r.0 is Exited ==> spec::run_frame(old(self).page(), final(self).page()),
+            r.0 is Exited ==> (r.1@ matches Some(v) && v.cpu() == prepared.permit.cpu()
+                && prepared.permit.given() == Some(v.with()) && v.code()
+                == final(self).page().control.exit_code),
+            r.0 is Gated ==> r.1@ is None,
+            old(self).canonical() && !(r.0 is Exited && final(self).page().control.exit_code
                 == VMEXIT_SHUTDOWN) ==> final(self).exited(),
     {
         // SAFETY: the caller's.
-        let e = unsafe { self.run_raw(host, gate, switch, kick) };
+        let (e, ran) = unsafe { self.run_raw(host, gate, switch, kick, cpu, Tracked(prepared)) };
         proof {
             proofs::lemma_reg(*self, Reg::DebugCtl);
             proofs::lemma_reg(*old(self), Reg::DebugCtl);
@@ -191,7 +223,7 @@ impl Block {
                 assert(self.guest().regs =~= old(self).guest().regs);
             }
         }
-        e
+        (e, ran)
     }
 
     /// What the run path puts back of the block (`spec::holds`), taken once it has composed an
@@ -358,9 +390,14 @@ impl Block {
     /// and VP tag (`cpu::Cpu::assign`). Where the block asked for a fresh ASID
     /// (`flush_asid_on_entry`), it gives up its own first, so that it takes one, which holds no
     /// translation of the guest's, and the request is spent. The VMRUN must use what this gives,
-    /// and hv must report it to the processor once it ran (`cpu::Cpu::entered`). Nothing else that
-    /// hv-virt, the entry checks, or the run path read changes.
-    pub fn assign_asid(&mut self, cpu: &mut Cpu) -> (r: Assigned)
+    /// and hv must report it to the processor once it ran (`cpu::Cpu::exited`). Nothing else that
+    /// hv-virt, the entry checks, or the run path read changes. `permit` is the VMRUN's, which keeps
+    /// what this gives.
+    pub fn assign_asid(&mut self, cpu: &mut Cpu, Tracked(permit): Tracked<&mut Permit>) -> (r:
+        Assigned)
+        requires
+            old(permit).taken(),
+            old(permit).cpu() == old(cpu).spec_asids().spec_cpu(),
         ensures
             final(self).spec_routed() == old(self).spec_routed(),
             final(self).guest() == old(self).guest(),
@@ -386,7 +423,8 @@ impl Block {
             final(cpu).spec_asids().spec_last() == old(cpu).spec_asids().spec_last(),
             final(cpu).spec_asids().kept(old(cpu).spec_asids()),
             old(cpu).spec_asids().owed() ==> final(cpu).spec_asids().owed(),
-            1 <= r.asid <= final(cpu).spec_asids().spec_last(),
+            1 <= r.asid < final(cpu).spec_asids().spec_next(),
+            r.asid < final(cpu).spec_caps()@.nasid,
             final(cpu).spec_asids().slot(r.asid) == (Slot {
                 root: old(self).guest().nested_root,
                 vp: old(self).guest().vp_tag,
@@ -394,11 +432,14 @@ impl Block {
             }),
             r.tlb_control == final(cpu).spec_asids().spec_tlb_control(),
             r.generation == final(cpu).spec_asids().spec_generation(),
+            final(permit).given() == Some(r),
+            final(permit).check() == old(permit).check(),
+            final(permit).cpu() == old(permit).cpu(),
     {
         if self.asid_flush() {
             self.forget_asid();
         }
-        let r = self.take_asid(cpu);
+        let r = self.take_asid(cpu, Tracked(permit));
         proof {
             assert(self.guest().regs =~= old(self).guest().regs);
             assert forall|c: SvmCaps| #[trigger] entered(c, *self) == entered(c, *old(self)) by {}
@@ -444,7 +485,10 @@ impl Block {
     }
 
     /// `cpu::Cpu::assign` for the block's ASID, nested root, and VP tag (`assign_asid`).
-    fn take_asid(&mut self, cpu: &mut Cpu) -> (r: Assigned)
+    fn take_asid(&mut self, cpu: &mut Cpu, Tracked(permit): Tracked<&mut Permit>) -> (r: Assigned)
+        requires
+            old(permit).taken(),
+            old(permit).cpu() == old(cpu).spec_asids().spec_cpu(),
         ensures
             *final(self) == (Block { asid: final(self).asid, ..*old(self) }),
             final(cpu).spec_caps() == old(cpu).spec_caps(),
@@ -454,7 +498,8 @@ impl Block {
             final(cpu).spec_asids().spec_last() == old(cpu).spec_asids().spec_last(),
             final(cpu).spec_asids().kept(old(cpu).spec_asids()),
             old(cpu).spec_asids().owed() ==> final(cpu).spec_asids().owed(),
-            1 <= r.asid <= final(cpu).spec_asids().spec_last(),
+            1 <= r.asid < final(cpu).spec_asids().spec_next(),
+            r.asid < final(cpu).spec_caps()@.nasid,
             final(cpu).spec_asids().slot(r.asid) == (Slot {
                 root: old(self).guest().nested_root,
                 vp: old(self).guest().vp_tag,
@@ -462,6 +507,9 @@ impl Block {
             }),
             r.tlb_control == final(cpu).spec_asids().spec_tlb_control(),
             r.generation == final(cpu).spec_asids().spec_generation(),
+            final(permit).given() == Some(r),
+            final(permit).check() == old(permit).check(),
+            final(permit).cpu() == old(permit).cpu(),
         no_unwind
     {
         proof {
@@ -469,7 +517,7 @@ impl Block {
         }
         let root = ptr_ref(self.vmcb, Tracked(self.perm.borrow())).control.nested_cr3;
         let vp = self.controls.vp_tag;
-        cpu.assign(&mut self.asid, root, vp)
+        cpu.assign(&mut self.asid, root, vp, Tracked(permit))
     }
 
     /// Writes the VMCB's control area `control` and state-save area `save`, leaving the rest of the
