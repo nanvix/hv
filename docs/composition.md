@@ -770,10 +770,11 @@ which reads the exit and the guest state back.
   the root's run loop and vmx-smoke load each of their VMCSs on one CPU only. Option A (#1393, #1400, #1418, #1429,
   #1437), which threaded the same model through `run`'s VMREADs too, under the same obligation, was closed on
   2026-12-05, after it failed its gate on an Intel host.
-- Under SVM (M8), hv-svm's runner takes `run`'s place (`Runner::enter_once`, #1786, #1788 to #1791): it enters only
-  a block whose VMCB passes hv-hwspec's VMRUN checks (`block::entry::spec::valid`, T8), through the VMRUN trampoline
-  and VMSAVE in hv-intrinsics (#1398), and TRUSTED.md's rows for hv's SVM bring-up, processors, wiring, and root state
-  what it takes of the wiring.
+- Under SVM (M8), hv-svm's runner takes `run`'s place (`Runner::enter_once`, #1786, #1788 to #1791): each of its VMRUNs
+  finds the VMCB that hv composed from a block that passes hv-hwspec's VMRUN checks, and so passes them too
+  (`Block::run_raw`'s precondition, `Prepared::of`; T8, `hv_svm::block::run::proofs::lemma_t8`, #3021). It reaches the
+  processor through the VMRUN trampoline and VMSAVE in hv-intrinsics (#1398), and TRUSTED.md's rows for hv's SVM
+  bring-up, processors, wiring, and root state what it takes of the wiring.
 - Obligations of the wiring:
   - the VMCS is current on this CPU (`load`), and only this CPU uses it;
   - its host state is this CPU's (`cpu::host_state`): hv's page tables, the exit path, and this CPU's stack;
