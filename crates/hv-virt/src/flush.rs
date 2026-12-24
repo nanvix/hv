@@ -20,7 +20,8 @@
 //! where it isn't. The check gives a token (`Refreshed`), which the entry uses up
 //! (`Processor::enter`), so that no guest is entered twice on one check: hv-svm asks for one more
 //! before each VMRUN that it makes again by itself. Until then, the check borrows the CPU's slot for
-//! its checks (`CheckSlot`), so that the CPU can't check another partition in between.
+//! its checks (`CheckSlot`), so that the CPU can't check another partition in between. hv-svm's own
+//! checks borrow the slot on from the caller's (`Loan`).
 
 use core::marker::PhantomData;
 
@@ -106,6 +107,73 @@ impl<'a> Refreshed<'a> {
     /// The CPU that checked them.
     pub closed spec fn cpu(self) -> nat {
         self.cpu
+    }
+}
+
+/// What a processor that enters the guest again by itself makes of the check that `enter`'s caller
+/// made (`Refreshed`): that check, until its first entry takes it (`first`), and the CPU's slot,
+/// which the check borrowed, and which each of the processor's own checks borrows in turn until its
+/// entry (hv-svm's `Reentry::reenter`). So none of those outlives `enter`, and there's never one
+/// beside another. hv's glue has no use for a loan: the check that `first` gives is the CPU's latest
+/// by its precondition alone, which nothing checks there.
+pub struct Loan<'a> {
+    // Only ghost code reads them, and plain builds erase ghost code.
+    #[allow(dead_code)]
+    root: Ghost<u64>,
+    #[allow(dead_code)]
+    cpu: Ghost<nat>,
+    #[allow(dead_code)]
+    fresh: Ghost<bool>,
+    #[allow(dead_code)]
+    slot: PhantomData<&'a mut CheckSlot>,
+}
+
+impl<'a> Loan<'a> {
+    /// The nested root that the caller checked.
+    pub closed spec fn root(&self) -> u64 {
+        self.root@
+    }
+
+    /// The CPU whose slot it is.
+    pub closed spec fn cpu(&self) -> nat {
+        self.cpu@
+    }
+
+    /// No entry took the caller's check, and no other check came since.
+    pub closed spec fn fresh(&self) -> bool {
+        self.fresh@
+    }
+
+    /// The loan of the slot that `check` borrowed, with `check` in it.
+    // Only ghost code reads `check`, and plain builds erase ghost code.
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+    pub fn of(check: Tracked<Refreshed<'a>>) -> (loan: Self)
+        ensures
+            loan.root() == check@.root(),
+            loan.cpu() == check@.cpu(),
+            loan.fresh(),
+    {
+        Loan {
+            root: Ghost(check@.root),
+            cpu: Ghost(check@.cpu),
+            fresh: Ghost(true),
+            slot: PhantomData,
+        }
+    }
+
+    /// The caller's check, for the processor's first entry.
+    pub fn first<'b>(&'b mut self) -> (check: Tracked<Refreshed<'b>>)
+        requires
+            old(self).fresh(),
+        ensures
+            check@.root() == old(self).root(),
+            check@.cpu() == old(self).cpu(),
+            final(self).root() == old(self).root(),
+            final(self).cpu() == old(self).cpu(),
+            !final(self).fresh(),
+    {
+        self.fresh = Ghost(false);
+        Tracked(Refreshed { root: self.root@, cpu: self.cpu@, slot: PhantomData })
     }
 }
 

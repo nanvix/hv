@@ -44,7 +44,7 @@ use hv_virt::caps as virt;
 use hv_virt::exit::{Exit, ExitInfo};
 #[cfg(verus_only)]
 use hv_virt::flush::spec::{flushed, linear_flushed};
-use hv_virt::flush::{Flush, Refreshed};
+use hv_virt::flush::{Flush, Loan, Refreshed};
 #[cfg(verus_only)]
 use hv_virt::guest::Reg;
 #[cfg(verus_only)]
@@ -114,17 +114,16 @@ pub struct Runner<H> {
 /// And where the run ends unsupported after an exit that its pipeline took, what it knows of the
 /// exit (`refused`).
 pub trait Reentry {
-    /// Before a VMRUN that the run makes again by itself on its processor, `cpu`, of a block with
-    /// nested root `root`, the one that the run entered with: the processor's check that what it
-    /// caches under `root` is current, which that VMRUN uses up, or none where the guest may not run
-    /// again. The run's caller has lent it the CPU's slot (hv-virt's `CheckSlot`) until `enter`
-    /// returns, with the token of its own check, so this one needs none: the CPU checks no other
-    /// partition meanwhile.
-    fn reenter(&mut self, root: Ghost<u64>, cpu: Ghost<nat>) -> (check: Option<
-        Tracked<Refreshed<'static>>,
-    >)
+    /// Before a VMRUN that the run makes again by itself, of a block with the nested root that the
+    /// run entered with: the processor's check that what it caches under that root is current, which
+    /// that VMRUN uses up, or none where the guest may not run again. The check borrows the CPU's
+    /// slot (hv-virt's `CheckSlot`) until then, by `loan`, which the run has of its caller's check,
+    /// as are the root and the CPU.
+    fn reenter<'b>(&mut self, loan: &'b mut Loan<'_>) -> (check: Option<Tracked<Refreshed<'b>>>)
         ensures
-            check matches Some(c) ==> c@.root() == root@ && c@.cpu() == cpu@,
+            final(loan).root() == old(loan).root(),
+            final(loan).cpu() == old(loan).cpu(),
+            check matches Some(c) ==> c@.root() == old(loan).root() && c@.cpu() == old(loan).cpu(),
     ;
 
     /// Hears of an exit with which the run ends unsupported, `r`: one that it gives up on, right

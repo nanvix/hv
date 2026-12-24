@@ -38,7 +38,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use hv_intrinsics::vmx::{InveptType, invept};
 use hv_shootdown::cpu::{Dispatcher, Tlb};
 use hv_shootdown::partition::{Kick, Purge};
-use hv_virt::flush::{CheckSlot, Refreshed};
+use hv_virt::flush::{CheckSlot, Loan, Refreshed};
 use hv_vp::shootdown::{self as protocol, Cpus, Shared, Table};
 use vstd::prelude::Tracked;
 
@@ -162,9 +162,9 @@ pub fn enter<'a>(p: u16, root: u64, _checks: &'a mut CheckSlot) -> Option<Tracke
 }
 
 /// `enter`, before a VMRUN that SVM's processor makes again by itself, of the block whose root the
-/// run's `enter` handed the dispatcher, which keeps it. The token is for that root. That `enter`'s
-/// caller lends the processor the CPU's slot until the run ends, with its own token.
-pub fn reenter(p: u16) -> Option<Tracked<Refreshed<'static>>> {
+/// run's `enter` handed the dispatcher, which keeps it. The token is for that root, and borrows the
+/// CPU's slot on from the one that `enter` gave (`_loan`).
+pub fn reenter<'b>(p: u16, _loan: &'b mut Loan<'_>) -> Option<Tracked<Refreshed<'b>>> {
     enter_with(p, None)
 }
 
