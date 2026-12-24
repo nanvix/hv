@@ -6,6 +6,7 @@
 
 use vstd::prelude::*;
 
+use hv_abi_verus::hypercall::PAGE_SIZE;
 use hv_abi_verus::register::register_name;
 use hv_spec::abi;
 use hv_spec::abi::encode::{failure_output_page, output_page, rep_element};
@@ -22,6 +23,7 @@ use hv_spec::state::{Cpu, State, TlbEntry};
 
 use super::{Return, VmcallRegs};
 use crate::control::{Decoded, Form};
+use crate::handler::{Model, RootCopy, RootPages};
 
 verus! {
 
@@ -270,6 +272,79 @@ pub open spec fn dispatch(pre: State, rcx: u64, rdx: u64, r8: u64) -> bool {
             pre,
             i,
         ) is None
+}
+
+/// hv's log of copies to the root's pages went from `before` to `after`: by one copy of bytes of
+/// hv's output buffer `out_page`, at the same offset of frame `frame`, if `copies`, and by none
+/// otherwise.
+pub open spec fn copied_out(
+    before: Seq<RootCopy>,
+    after: Seq<RootCopy>,
+    frame: u64,
+    out_page: Seq<u8>,
+    copies: bool,
+) -> bool {
+    if copies {
+        let last = after.last();
+        &&& after == before.push(last)
+        &&& last.frame == frame
+        &&& last.at + last.bytes.len() <= PAGE_SIZE
+        &&& last.bytes == out_page.subrange(last.at as int, (last.at + last.bytes.len()) as int)
+    } else {
+        after == before
+    }
+}
+
+/// The root's VMCALL with registers `regs` from CPL 0 isn't DispatchVp, passes the generic checks
+/// in state `pre`, and passes its inputs in pages, so that hv copies its input page in.
+pub open spec fn paged(pre: State, regs: VmcallRegs, page: Seq<u8>) -> bool {
+    &&& (regs.ss_attributes >> 5u16) & 3 == 0
+    &&& abi::code(regs.rcx as nat) != hv_abi_verus::vp::call_code::DISPATCH_VP.0
+    &&& !abi::fast(regs.rcx as nat)
+    &&& abi::decode::generic_failure(pre, inputs(regs, page)) is None
+}
+
+/// The root's VMCALL with registers `regs`, which passes its inputs in pages (`paged`) from `pre`
+/// and leaves `post`, writes the output page that R8 names: it's a simple call that has an output
+/// page, or a rep call that has one and whose header hv-spec takes, and the frame is still root
+/// RAM in `post`.
+pub open spec fn writes_out(pre: State, post: State, regs: VmcallRegs, page: Seq<u8>) -> bool {
+    &&& paged(pre, regs, page)
+    &&& match abi::decode::form(abi::code(regs.rcx as nat)) {
+        Some(abi::decode::Form::Simple { output }) => output,
+        Some(abi::decode::Form::Rep { output, .. }) => output && abi::decode::decode(
+            pre,
+            inputs(regs, page),
+        ) is Rep,
+        _ => false,
+    }
+    &&& abi::decode::root_ram(post, regs.r8 as nat / 4096)
+}
+
+/// The dispatcher's copies for the root's VMCALL with registers `regs`, which found the
+/// components in `start`, refining `pre`, and left them in `end`, refining `post`, with `page` as
+/// hv's copy of the input page and `out_page` as its output buffer: if the call passes its inputs
+/// in pages (`paged`), `page` is what hv read of the frame that RDX names, in `start`
+/// (`RootPages::read`); and hv's log of copies to the root's pages (`Model::copies`) grew by one
+/// copy of `out_page`, to the frame that R8 names, if the call writes an output page there
+/// (`writes_out`), and by none otherwise.
+pub open spec fn copied<H: RootPages>(
+    pre: State,
+    post: State,
+    regs: VmcallRegs,
+    start: H,
+    end: H,
+    page: Seq<u8>,
+    out_page: Seq<u8>,
+) -> bool {
+    &&& paged(pre, regs, page) ==> start.read(regs.rdx / PAGE_SIZE as u64, page)
+    &&& copied_out(
+        start.copies(),
+        end.copies(),
+        regs.r8 / PAGE_SIZE as u64,
+        out_page,
+        writes_out(pre, post, regs, page),
+    )
 }
 
 /// The root exit loop's registers once it applies `ret` to the VMCALL of `len` bytes: RAX and RIP
