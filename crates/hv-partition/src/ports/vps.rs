@@ -19,8 +19,6 @@
 use hv_abi_verus::diag::VpStats;
 #[cfg(verus_only)]
 use hv_abi_verus::hypercall::PAGE_SIZE;
-#[cfg(verus_only)]
-use hv_abi_verus::tlfs::reference_tsc_page::SEQUENCE_INVALID;
 use hv_hypercall::page::Page;
 use hv_mm::frames::Frames;
 #[cfg(verus_only)]
@@ -68,7 +66,7 @@ use super::spec::{
 #[cfg(verus_only)]
 use super::spec::{
     cpuid_of, hypercall_frame, keeps_page_of, keeps_tsc_page_of, msr_set, pool_of, retabled,
-    root_page, tsc_frame,
+    root_page, tsc_frame, tsc_stored,
 };
 use super::{AddressSpace, NoMemory, Stores};
 #[cfg(verus_only)]
@@ -1248,15 +1246,16 @@ pub trait Vps: Sized {
     /// page over root page `tsc_page`, by page number, if any, which is the root's RAM and the frame
     /// that the child whose address space is `aspace` maps with write access at the guest page that
     /// `reference_tsc` names (`spec::tsc_frame`): the partition's next sequence number, the scale
-    /// for the TSC's frequency, and an offset of 0 (hv-abi's `tlfs::ReferenceTscPage`). It returns
-    /// the evidence of the 8-byte stores that it made there, in order (hv-spec's `pages::tsc_stores`):
-    /// the invalid sequence number first and the new one, which is valid, last, which leave the page
-    /// holding them, whatever it held before (`pages::proofs::lemma_tsc_stores`). Then one write,
-    /// which the dispatches see whole, stores the MSRs and the offset. The guest may overwrite the
-    /// page later, so the model's state doesn't hold it.
+    /// for a TSC of `tsc_hz` Hz (hv-spec's `time::scale`), the platform's, which the caller passes,
+    /// and an offset of 0 (hv-abi's `tlfs::ReferenceTscPage`). It returns the evidence of the
+    /// 8-byte stores that it made there, in order (hv-spec's `pages::tsc_stores`): the invalid
+    /// sequence number first and the new one, which is valid, last, which leave the page holding
+    /// them, whatever it held before (`pages::proofs::lemma_tsc_stores`). Then one write, which the
+    /// dispatches see whole, stores the MSRs and the offset. The guest may overwrite the page
+    /// later, so the model's state doesn't hold it.
     #[allow(
         clippy::too_many_arguments,
-        reason = "the MSRs, the TSC page and offset, and the address space that maps the page"
+        reason = "the MSRs, the TSC page, its frequency and offset, and the address space that maps the page"
     )]
     fn set_page_msrs(
         &mut self,
@@ -1266,6 +1265,7 @@ pub trait Vps: Sized {
         reference_tsc: u64,
         tsc_page: Option<u64>,
         offset: Option<u64>,
+        tsc_hz: u64,
         aspace: Ghost<Map<Gfn, Mapping>>,
     ) -> (r: Option<Stores>)
         requires
@@ -1275,11 +1275,7 @@ pub trait Vps: Sized {
             tsc_frame(aspace@, reference_tsc as nat, tsc_page),
         ensures
             tsc_page is None <==> r is None,
-            r matches Some(s) ==> tsc_page == Some(s.page()) && exists|sequence: u32, scale: u64|
-                sequence != SEQUENCE_INVALID && s.log() == #[trigger] pages::tsc_stores(
-                    sequence,
-                    scale,
-                ),
+            r matches Some(s) ==> tsc_page == Some(s.page()) && tsc_stored(s, tsc_hz as nat),
             final(self).cpus() == old(self).cpus(),
             final(self).enterable() == old(self).enterable(),
             final(self).wf(),
