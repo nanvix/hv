@@ -16,6 +16,7 @@ use super::xsave::spec::table_ok;
 use super::*;
 use crate::apic::regs::spec::{reads_side, tpr_class};
 use crate::apic::{activity_view, from_child, sourced, tied, view_of};
+use crate::directory::count::Writer;
 use crate::directory::protocol::Status;
 use crate::directory::slot::MAX_CPUS;
 use crate::directory::spec::key;
@@ -347,10 +348,30 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
 
     /// The port holds the right to write each partition slot's words in the directory, with no
     /// write open (`Directory::set_words`).
-    pub(super) open spec fn writers_wf(&self) -> bool {
+    pub(super) open spec fn writers_held(&self) -> bool {
         forall|p: nat|
             p < self.phases@.len() ==> #[trigger] self.writers@.contains_key(p)
                 && self.directory.writes(p, self.writers@[p])
+    }
+
+    /// Partition slot `p`'s words, as the port keeps them: its TSC offset and its synthetic MSRs.
+    pub(super) open spec fn words(&self, p: nat) -> Writer {
+        Writer {
+            open: false,
+            tsc_offset: self.offsets@[p as int],
+            guest_os_id: self.pages@[p as int].guest_os_id,
+            hypercall_msr: self.pages@[p as int].hypercall,
+            reference_tsc: self.pages@[p as int].reference_tsc,
+        }
+    }
+
+    /// The port holds the right to write each partition slot's words in the directory, and the
+    /// words there are the port's own (`Directory::set_words`): the directory's whenever the
+    /// table's lock is free.
+    pub(super) open spec fn writers_wf(&self) -> bool {
+        &&& self.writers_held()
+        &&& forall|p: nat|
+            p < self.phases@.len() ==> #[trigger] self.writers@[p].value() == self.words(p)
     }
 
     /// The port's invariant.

@@ -336,6 +336,27 @@ pub open spec fn found<M: AcpiMemory>(mem: &M, rsdp: Rsdp, signature: Seq<u8>) -
     }
 }
 
+/// Every one of the tables at `addresses` is valid, and none has `signature`.
+pub open spec fn none_in<M: AcpiMemory>(mem: &M, addresses: Seq<u64>, signature: Seq<u8>) -> bool
+    decreases addresses.len(),
+{
+    addresses.len() == 0 || (table(mem, addresses[0]) matches Some(t) && t.subrange(0, 4)
+        != signature && none_in(mem, addresses.drop_first(), signature))
+}
+
+/// The firmware lists no table with `signature`: the RSDP's primary root table is valid, and so is
+/// every table that it lists, and none has `signature`; or the RSDP gives no root table.
+pub open spec fn unlisted<M: AcpiMemory>(mem: &M, rsdp: Rsdp, signature: Seq<u8>) -> bool {
+    match primary(rsdp) {
+        Some((root, wide)) => root_table(mem, root, wide) matches Some(t) && none_in(
+            mem,
+            listed(t, HEADER_LEN as int, wide),
+            signature,
+        ),
+        None => true,
+    }
+}
+
 /// The size of the table `t`, or 0 for none.
 pub open spec fn size(t: Option<Seq<u8>>) -> int {
     match t {

@@ -45,9 +45,11 @@ use super::events::insn_matches;
 #[cfg(verus_keep_ghost)]
 use super::events::proofs::lemma_exit_vectoring;
 #[cfg(verus_keep_ghost)]
-use super::events::spec::{exit_vectoring, rewinds};
+use super::events::spec::{exit_vectoring, rewinds, window_open};
 use crate::decode::decode;
+use crate::exits::cr::Access;
 use crate::exits::decode::{Decoded, decode as decode_exit};
+use crate::exits::insn::Step;
 use crate::exits::{Handled, insn};
 use crate::processor::refused::{Refusal, Refused};
 use crate::step::{self, Armed, Finished};
@@ -80,6 +82,29 @@ pub enum Route {
     /// The run path puts back the state from before the entry, calls the entry's step off, and
     /// reports an unsupported exit.
     PutBack,
+}
+
+/// What `Block::route` read of the last exit that it routed, which the block keeps for the run's
+/// end (`Block::spec_routed`), and where it routed it, for which exit it reports (`spec::source`):
+/// the VMCB's EXITCODE, EXITINFO1, and EXITINFO2, the guest's DR6 as the exit left it, whether the
+/// entry kicked its own CPU for an NMI window, and whether that window is open
+/// (`events::spec::window_open`); and, from the guest and the bytes at its RIP,
+/// what the backend makes of an intercepted instruction (`exits::insn::spec::step`), what hv does
+/// with an access to a control register (`exits::cr::spec::access`), ECX, which names an MSR, and
+/// whether the MSR's hook raises #GP(0) for the access (`exits::msr::spec::raises`). `route` alone
+/// writes it.
+pub ghost struct Routed {
+    pub code: u64,
+    pub info1: u64,
+    pub info2: u64,
+    pub dr6: u64,
+    pub kicked: bool,
+    pub window: bool,
+    pub step: Step,
+    pub access: Access,
+    pub ecx: u32,
+    pub raised: bool,
+    pub route: Route,
 }
 
 impl Block {
@@ -130,7 +155,12 @@ impl Block {
     /// that stepped the guest if `armed` (`spec::routed`): every route but `PutBack` leaves the view
     /// as a run of the guest could (hv-virt's `ran`), but for what the plan injects next, and an
     /// exit that it reports is well formed, one that the block allows, and leaves no injection
-    /// planned.
+    /// planned. The block keeps what it read of the exit, and the route (`spec_routed`), from which
+    /// the exit that it reports comes (`spec::source`). It read the guest that the exit left, with RIP
+    /// back where the exit cut a delivery short, and as the end of the entry's step leaves it
+    /// (`spec::exited`), which keeps the registers but for RIP, TF and DR6.BS (`spec::left`), with
+    /// the block's own bits of IA32_EFER (`Block::efer_bits`). An exit that it reports ends the
+    /// entry's step, and isn't the step's own (`spec::stepped`).
     pub fn route(&mut self, caps: &SvmCaps, armed: Option<Armed>, bytes: &[u8]) -> (r: Route)
         requires
             save_defined(old(self).page().control.exit_code),
@@ -154,6 +184,103 @@ impl Block {
                     info.insn_len,
                 ),
             ),
+            r is Report ==> exists|b: Block|
+                #![trigger ran(old(self).guest(), b.guest())]
+                {
+                    &&& ran(old(self).guest(), b.guest())
+                    &&& spec::left(old(self).guest(), b.guest())
+                    &&& b.efer_bits() == old(self).efer_bits()
+                    &&& b.guest() == spec::exited(*old(self), armed)
+                    &&& final(self).spec_routed() == spec::read(
+                        b,
+                        (
+                            old(self).page().control.exit_code,
+                            old(self).page().control.exit_info1,
+                            old(self).page().control.exit_info2,
+                        ),
+                        bytes@,
+                        *caps,
+                        old(self).spec_kicked(),
+                        r,
+                    )
+                },
+            r is Report ==> spec::stepped(*old(self), armed),
+            r is Report ==> final(self).spec_routed().ecx == old(self).guest().reg(
+                Reg::Gpr(1),
+            ) as u32,
+            final(self).spec_routed().route == r,
+            r matches Route::Report(info) ==> spec::source(final(self).spec_routed(), info),
+    {
+        let ghost b0 = *self;
+        let (r, Ghost(b1)) = self.follow(caps, armed, bytes);
+        let ghost c = b0.page().control;
+        let ghost t = spec::read(
+            b1,
+            (c.exit_code, c.exit_info1, c.exit_info2),
+            bytes@,
+            *caps,
+            b0.spec_kicked(),
+            r,
+        );
+        self.set_routed(Ghost(t));
+        proof {
+            if r is Report {
+                assert(ran(b0.guest(), b1.guest()));
+                assert(b1.guest().reg(Reg::Gpr(1)) == b0.guest().reg(Reg::Gpr(1)));
+            }
+        }
+        r
+    }
+
+    /// `route`'s pipeline. It returns the route, and the block as `exits::decode` and `exits::insn`
+    /// read it, after the exit's events and the step, from which the exit that it reports comes
+    /// (`spec::source`).
+    fn follow(&mut self, caps: &SvmCaps, armed: Option<Armed>, bytes: &[u8]) -> (r: (
+        Route,
+        Ghost<Block>,
+    ))
+        requires
+            save_defined(old(self).page().control.exit_code),
+            bytes.len() <= 15,
+        ensures
+            spec::kept(*old(self), *final(self)),
+            spec::routed(old(self).guest(), *final(self), r.0),
+            !(armed matches Some(a) && a.iret) ==> spec::holds_nmi(
+                spec::nmi_owed(old(self).guest()),
+                *final(self),
+                r.0,
+            ),
+            r.0 matches Route::Report(info) ==> final(self).exit_report() == info.exit.encoded(
+                spec::report(
+                    exit_vectoring(
+                        old(self).guest(),
+                        old(self).entry_rip(),
+                        old(self).page().save.rip,
+                        old(self).page().control.exit_int_info,
+                    ),
+                    info.insn_len,
+                ),
+            ),
+            r.0 is Report ==> ran(old(self).guest(), r.1@.guest()),
+            r.0 is Report ==> spec::left(old(self).guest(), r.1@.guest()),
+            r.0 is Report ==> r.1@.efer_bits() == old(self).efer_bits(),
+            r.0 is Report ==> r.1@.guest() == spec::exited(*old(self), armed),
+            r.0 is Report ==> spec::stepped(*old(self), armed),
+            r.0 matches Route::Report(info) ==> spec::source(
+                spec::read(
+                    r.1@,
+                    (
+                        old(self).page().control.exit_code,
+                        old(self).page().control.exit_info1,
+                        old(self).page().control.exit_info2,
+                    ),
+                    bytes@,
+                    *caps,
+                    old(self).spec_kicked(),
+                    r.0,
+                ),
+                info,
+            ),
     {
         let ghost b0 = *self;
         proof {
@@ -167,12 +294,12 @@ impl Block {
             c.exit_int_info,
         );
         if code == DOUBLE_FAULT {
-            return Route::PutBack;
+            return (Route::PutBack, Ghost(b0));
         }
         let kicked = self.kicked();
         let i = match self.take_events(code, events, bytes) {
             Some(i) => i,
-            None => return Route::PutBack,
+            None => return (Route::PutBack, Ghost(b0)),
         };
         let ghost v = exit_vectoring(b0.guest(), b0.entry_rip(), b0.page().save.rip, events);
         if let Some(a) = armed {
@@ -180,20 +307,25 @@ impl Block {
             let f = step::finish(self, a, code, info1, info2);
             proof {
                 proofs::lemma_ran_trans(b0.guest(), g1, self.guest());
+                if f is Exit {
+                    proofs::lemma_finished_left(g1, a, code, info1, info2);
+                    proofs::lemma_left_trans(b0.guest(), g1, self.guest());
+                }
             }
             match f {
-                Finished::Again => return self.again(Ghost(b0), i, true),
+                Finished::Again => return (self.again(Ghost(b0), i, true), Ghost(b0)),
                 Finished::Deliver(e) => return match i {
-                    None => self.again(Ghost(b0), Some(e), true),
-                    Some(_) => Route::PutBack,
+                    None => (self.again(Ghost(b0), Some(e), true), Ghost(b0)),
+                    Some(_) => (Route::PutBack, Ghost(b0)),
                 },
                 Finished::Exit => {},
             }
         }
+        let ghost b1 = *self;
         if let Some(r) = self.own(Ghost(b0), Ghost(v), i, code, kicked, bytes) {
-            return r;
+            return (r, Ghost(b1));
         }
-        self.decoded(Ghost(b0), Ghost(v), caps, i, (code, info1, info2), bytes)
+        (self.decoded(Ghost(b0), Ghost(v), caps, i, (code, info1, info2), bytes), Ghost(b1))
     }
 
     /// Takes in what the exit with code `code` and EXITINTINFO `events` left of the guest's events
@@ -210,6 +342,9 @@ impl Block {
         ensures
             spec::kept(*old(self), *final(self)),
             i is Some ==> ran(old(self).guest(), final(self).guest()),
+            i is Some ==> spec::left(old(self).guest(), final(self).guest()),
+            i is Some ==> final(self).guest() == spec::noted(*old(self), events),
+            final(self).efer_bits() == old(self).efer_bits(),
             i matches Some(x) ==> spec::vectors(
                 exit_vectoring(
                     old(self).guest(),
@@ -276,6 +411,12 @@ impl Block {
             r matches Some(Route::Report(info)) ==> final(self).exit_report() == info.exit.encoded(
                 spec::report(v, info.insn_len),
             ),
+            r matches Some(Route::Report(info)) ==> {
+                &&& code == VMEXIT_NMI && kicked
+                &&& window_open(old(self).guest())
+                &&& info.exit is NmiWindow
+                &&& info.reason == code as u32
+            },
             r is None ==> *final(self) == *old(self),
     {
         if code == VMEXIT_NMI && kicked {
@@ -333,6 +474,10 @@ impl Block {
             ),
             r matches Route::Report(info) ==> final(self).exit_report() == info.exit.encoded(
                 spec::report(v, info.insn_len),
+            ),
+            r matches Route::Report(info) ==> spec::found(
+                spec::read(*old(self), exit, bytes@, *caps, false, r),
+                info,
             ),
     {
         let (code, info1, info2) = exit;
@@ -410,7 +555,8 @@ impl Block {
 
     /// Reports exit `e`, of an instruction of `len` bytes, which interrupted the delivery of `i`,
     /// with exit code `code`, where the block allows it (`allows`), and asks for the state from
-    /// before the entry back otherwise. Where `i` is a software event, `len` is its
+    /// before the entry back otherwise. An NMI window is reported only where it's open. Where `i` is a
+    /// software event, `len` is its
     /// (`event::spec::cut_len`), as hv-spec's report of the exit gives it. Where `i` is an NMI,
     /// NMIs are unblocked, since its handler doesn't run yet. The block keeps hv-spec's report of
     /// the exit, with the IDT-vectoring information and error code `v`, which report `i`
@@ -433,6 +579,7 @@ impl Block {
             len <= 15,
             i matches Some(Injection::Software { .. }) ==> len == cut_len_spec(i),
             spec::vectors(v, i),
+            e is NmiWindow ==> window_open(old(self).guest()),
         ensures
             r is Report || r is PutBack,
             r matches Route::Report(info) ==> info.interrupted == i && (i != Some(Injection::Nmi)
@@ -442,6 +589,8 @@ impl Block {
             r matches Route::Report(info) ==> final(self).exit_report() == info.exit.encoded(
                 spec::report(v, info.insn_len),
             ),
+            r matches Route::Report(info) ==> info.exit == e && info.insn_len == len && info.reason
+                == code as u32,
     {
         proof {
             proofs::lemma_ran_allows(b0.guest(), self.guest());
