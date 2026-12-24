@@ -63,7 +63,7 @@ pub enum Block {
 }
 
 /// Why hv refuses to start: the FADT names a sleep register that the root's port policy can't
-/// police.
+/// police, or two for one PM1 control block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     /// SLEEP_CONTROL_REG names a register, at `address` in address space `space`.
