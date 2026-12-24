@@ -138,14 +138,16 @@ impl Block {
         ensures
             spec::kept(*old(self), *final(self)),
             spec::routed(old(self).guest(), *final(self), r),
-            r matches Route::Report(info) ==> final(self).exit_report() == spec::report(
-                exit_vectoring(
-                    old(self).guest(),
-                    old(self).entry_rip(),
-                    old(self).page().save.rip,
-                    old(self).page().control.exit_int_info,
+            r matches Route::Report(info) ==> final(self).exit_report() == info.exit.encoded(
+                spec::report(
+                    exit_vectoring(
+                        old(self).guest(),
+                        old(self).entry_rip(),
+                        old(self).page().save.rip,
+                        old(self).page().control.exit_int_info,
+                    ),
+                    info.insn_len,
                 ),
-                info.insn_len,
             ),
     {
         let ghost b0 = *self;
@@ -259,9 +261,8 @@ impl Block {
         ensures
             spec::kept(*old(self), *final(self)),
             r matches Some(x) ==> spec::routed(b0.guest(), *final(self), x),
-            r matches Some(Route::Report(info)) ==> final(self).exit_report() == spec::report(
-                v,
-                info.insn_len,
+            r matches Some(Route::Report(info)) ==> final(self).exit_report() == info.exit.encoded(
+                spec::report(v, info.insn_len),
             ),
             r is None ==> *final(self) == *old(self),
     {
@@ -313,9 +314,8 @@ impl Block {
         ensures
             spec::kept(*old(self), *final(self)),
             spec::routed(b0.guest(), *final(self), r),
-            r matches Route::Report(info) ==> final(self).exit_report() == spec::report(
-                v,
-                info.insn_len,
+            r matches Route::Report(info) ==> final(self).exit_report() == info.exit.encoded(
+                spec::report(v, info.insn_len),
             ),
     {
         let (code, info1, info2) = exit;
@@ -396,7 +396,8 @@ impl Block {
     /// (`event::spec::cut_len`), as hv-spec's report of the exit gives it. Where `i` is an NMI,
     /// NMIs are unblocked, since its handler doesn't run yet. The block keeps hv-spec's report of
     /// the exit, with the IDT-vectoring information and error code `v`, which report `i`
-    /// (`spec::vectors`).
+    /// (`spec::vectors`), and the exit's own fields in VMX's form (hv-virt's `Exit::encoded`),
+    /// which describe it (`Exit::described`, #2232).
     #[allow(clippy::too_many_arguments, reason = "the exit, its length, its delivery, and ghosts")]
     fn report(
         &mut self,
@@ -418,9 +419,8 @@ impl Block {
             r is Report || r is PutBack,
             spec::kept(*old(self), *final(self)),
             spec::routed(b0.guest(), *final(self), r),
-            r matches Route::Report(info) ==> final(self).exit_report() == spec::report(
-                v,
-                info.insn_len,
+            r matches Route::Report(info) ==> final(self).exit_report() == info.exit.encoded(
+                spec::report(v, info.insn_len),
             ),
     {
         proof {
@@ -432,7 +432,10 @@ impl Block {
         if let Some(Injection::Nmi) = i {
             self.unblock_nmis();
         }
-        self.set_exit_report(Ghost(spec::report(v, len)));
+        proof {
+            hv_virt::exit::proofs::lemma_encoded(e, spec::report(v, len));
+        }
+        self.set_exit_report(Ghost(e.encoded(spec::report(v, len))));
         Route::Report(ExitInfo { exit: e, insn_len: len, interrupted: i, reason: code as u32 })
     }
 

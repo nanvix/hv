@@ -5,7 +5,7 @@
 //! `Exit::Exception`) gives the registers that hv-spec's `exit::handled::reflect::reflected` gives
 //! (#2232), over the registers that the VP's record holds (`vps::regs::spec::held`), and over its
 //! stage B model (`Record::view_b`), where the exit's report decodes as the exception that hv
-//! reflects (`reported`):
+//! reflects (hv-virt's `Exit::described`):
 //! - `lemma_first`: the delivery that an exit cut short, as the backend reports it (hv-virt's
 //!   `exit::spec::ExitInfo::reports`), is an exception exactly where hv-spec's `reflect::first`
 //!   decodes one, with its vector;
@@ -17,12 +17,11 @@
 //!   otherwise.
 
 use vstd::arithmetic::div_mod::lemma_fundamental_div_mod_converse;
-use vstd::arithmetic::power2::{lemma2_to64, pow2};
+use vstd::arithmetic::power2::lemma2_to64;
 use vstd::prelude::*;
 
 use hv_abi_verus::register::pending_interruption as kind;
 use hv_abi_verus::register::register_name as name;
-use hv_hwspec::vmx::exit_info::EXIT_EXCEPTION_OR_NMI;
 use hv_spec::abi::apic::{apic_names, vlapic_names};
 use hv_spec::abi::registers::pending_external;
 use hv_spec::abi::{field, reg, reg_value};
@@ -48,28 +47,6 @@ use crate::vps::regs::proofs::lemma_loc;
 use crate::vps::regs::spec::{held, names};
 
 verus! {
-
-/// Report `m` decodes as exception exit `info`, as hv-spec reads an exception exit (basic reason
-/// 0): the exception's vector and kind in its interruption information, its error code, if it has
-/// one, a hardware #DB's conditions, and a hardware #PF's address, in its qualification. hv-vmx
-/// decodes the exit from the same fields (`exits::event`), which hv-virt's `ExitInfo::reports`
-/// doesn't state yet, so the proofs take it as their premise (#2787).
-pub open spec fn reported(info: ExitInfo, m: Report) -> bool {
-    match info.exit {
-        Exit::Exception { vector, error_code, payload, software } => {
-            let q = field(m.qualification, 0, pow2(64));
-            &&& m.reason == EXIT_EXCEPTION_OR_NMI as nat
-            &&& model::vector(m) == vector as nat
-            &&& model::software(m) == software
-            &&& (field(m.interruption_info, 11, 2) == 1) == (error_code is Some)
-            &&& error_code matches Some(code) ==> field(m.interruption_error_code, 0, 0x1_0000_0000)
-                == code as nat
-            &&& vector == 1 && !software ==> q as u64 & model::DEBUG_CONDITIONS == payload
-            &&& vector == 14 && !software ==> q == payload as nat
-        },
-        _ => false,
-    }
-}
 
 /// A pending-interruption value made of `low` in bits 3:0, `mid` in bits 15:4, the vector `x` in
 /// bits 23:16, and `high` above them: bits 3:0, which hold the valid bit and the type, are `low`,
@@ -197,7 +174,7 @@ pub proof fn lemma_first(info: ExitInfo, m: Report)
 }
 
 /// Where hv shuts the VP down from record `ran` to `rec` for exception exit `info`
-/// (`child::reflected_off`), which report `m` reports (`ExitInfo::reports` and `reported`),
+/// (`child::reflected_off`), which report `m` reports (`ExitInfo::reports` and `Exit::described`),
 /// hv-spec's reflection shuts the VP down too (`reflect::shutdown`), and the record holds the
 /// registers that it gives (`reflect::reflected`), which are `ran`'s with no pending interruption
 /// and no PIC origin: of the registers that the records hold, and of their stage B models with any
@@ -213,7 +190,7 @@ pub proof fn lemma_shutdown_regs<B: ControlBlock>(
     requires
         reflected_off(ran, rec, info),
         info.reports(m),
-        reported(info, m),
+        info.exit.described(m),
     ensures
         shutdown(m),
         held(rec, rec.limits.features) == reflected(m, held(ran, ran.limits.features)),
@@ -324,7 +301,8 @@ proof fn lemma_software(vector: u8, insn_len: u8)
 proof fn lemma_injected(info: ExitInfo, m: Report, before: Recorded, regs: Regs)
     requires
         info.reports(m),
-        reported(info, m),
+        info.exit is Exception,
+        info.exit.described(m),
         records(regs, before),
         reflection(info, before, false) is Inject,
     ensures
@@ -390,7 +368,7 @@ proof fn lemma_injected(info: ExitInfo, m: Report, before: Recorded, regs: Regs)
 }
 
 /// Where hv injects the exception of exit `info` from record `ran` to `rec`
-/// (`child::reflected_on`), which report `m` reports (`ExitInfo::reports` and `reported`),
+/// (`child::reflected_on`), which report `m` reports (`ExitInfo::reports` and `Exit::described`),
 /// hv-spec's reflection doesn't shut the VP down, and the record holds the registers that it gives
 /// (`reflect::reflected`): of the registers that the records hold, and of their stage B models with
 /// any APIC side `l` and the PIC's vector `pic`.
@@ -405,7 +383,7 @@ pub proof fn lemma_injected_regs<B: ControlBlock>(
     requires
         reflected_on(ran, rec, info),
         info.reports(m),
-        reported(info, m),
+        info.exit.described(m),
     ensures
         !shutdown(m),
         held(rec, rec.limits.features) == reflected(m, held(ran, ran.limits.features)),

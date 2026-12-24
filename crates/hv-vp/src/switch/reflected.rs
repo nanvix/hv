@@ -10,7 +10,7 @@
 //! the record's view holds besides the VP's registers and activity (`child::Exited::reflected`).
 //! `handled` changes only the VP's registers, by `exit::handled_effect`, which for a child's
 //! exception exit is hv-spec's `reflect::reflected`: where the exit's report decodes as the
-//! exception (`reflect_exit::reported`, the premise that the backend's decode leaves, #2787),
+//! exception (hv-virt's `Exit::described`, which `Processor::enter` ensures of its report),
 //! those are the record's registers, with no pending interruption and no PIC origin
 //! (`reflect_exit::lemma_shutdown_regs`). So the record holds the VP as the two steps leave it,
 //! shut down: its view in
@@ -35,7 +35,7 @@ use vstd::arithmetic::power2::{lemma_pow2_pos, pow2};
 
 use crate::apic::history::LocalView;
 use crate::child::Exited;
-use crate::switch::reflect_exit::{lemma_injected_regs, lemma_shutdown_regs, reported};
+use crate::switch::reflect_exit::{lemma_injected_regs, lemma_shutdown_regs};
 use crate::switch::stage_b::side::models;
 
 verus! {
@@ -66,7 +66,7 @@ pub proof fn lemma_uncut(x: Exit, regs: hv_spec::prim::Regs, m: Report)
 
 /// A stage A VP's run where an exception that hv reflects shuts the VP down, as `exited` says
 /// (`child::Exited::reflected`), where the backend reports the exit as `m` (`ExitInfo::reports` and
-/// `reflect_exit::reported`), from a state `s` whose VP on CPU `cpu` the model holds as the view of
+/// `Exit::described`), from a state `s` whose VP on CPU `cpu` the model holds as the view of
 /// the record that the VP ran with, whatever its run state and window request: the exception's
 /// `exit::handled`, for hv-spec's `Exit::Local`, and then the triple fault's `exit::to_root` with a
 /// report that cuts nothing short (`uncut`), leave the VP as the view of the record that the exit
@@ -75,7 +75,7 @@ pub proof fn lemma_reflected_a<B: ControlBlock>(s: State, cpu: CpuId, exited: Ex
     requires
         exited.reflected(),
         exited.info.reports(m),
-        reported(exited.info, m),
+        exited.info.exit.described(m),
         s.cpus.contains_key(cpu),
         s.running(cpu).partition != ROOT,
         ({
@@ -96,9 +96,9 @@ pub proof fn lemma_reflected_a<B: ControlBlock>(s: State, cpu: CpuId, exited: Ex
     let n = uncut(m);
     reveal(Exited::reflected);
     lemma_shutdown_regs(exited.ran, exited.rec, exited.info, m, arbitrary(), None);
+    reveal(crate::child::reflected_off);
     reveal(handled_effect);
     assert(u.vp(v).regs == exited.rec.view(s.vp(v).events).regs);
-    reveal(crate::child::reflected_off);
     lemma_uncut(Exit::TripleFault, u.vp(v).regs, m);
     assert(u.running(cpu) == v);
     assert(exited.rec.view(s.vp(v).events).activity == Activity::Shutdown);
@@ -113,7 +113,7 @@ pub proof fn lemma_reflected_a<B: ControlBlock>(s: State, cpu: CpuId, exited: Ex
 
 /// A stage B VP's run where an exception that hv reflects shuts the VP down, as `exited` says
 /// (`child::Exited::reflected`), where the backend reports the exit as `m` (`ExitInfo::reports` and
-/// `reflect_exit::reported`), from a state `s` whose VP on CPU `cpu` the model holds as the record
+/// `Exit::described`), from a state `s` whose VP on CPU `cpu` the model holds as the record
 /// that the VP ran with has it, with APIC side `l` and the PIC's vector `pic` in its run page
 /// (`stage_b::side::models`): the exception's `exit::handled`, for hv-spec's `Exit::Local`, and
 /// then the triple fault's `exit::to_root` with a report that cuts nothing short (`uncut`), leave
@@ -131,7 +131,7 @@ pub proof fn lemma_reflected_b<B: ControlBlock>(
     requires
         exited.reflected(),
         exited.info.reports(m),
-        reported(exited.info, m),
+        exited.info.exit.described(m),
         s.cpus.contains_key(cpu),
         s.running(cpu).partition != ROOT,
         models(s.vp(s.running(cpu)), exited.ran, l, pic),
@@ -152,9 +152,9 @@ pub proof fn lemma_reflected_b<B: ControlBlock>(
     let n = uncut(m);
     reveal(Exited::reflected);
     lemma_shutdown_regs(exited.ran, exited.rec, exited.info, m, l, pic);
+    reveal(crate::child::reflected_off);
     reveal(handled_effect);
     assert(u.vp(v).regs == exited.rec.view_b(l, pic).regs);
-    reveal(crate::child::reflected_off);
     lemma_uncut(Exit::TripleFault, u.vp(v).regs, m);
     assert(u.running(cpu) == v);
     let w = to_root(u, cpu, Exit::TripleFault, n);
@@ -168,7 +168,7 @@ pub proof fn lemma_reflected_b<B: ControlBlock>(
 
 /// A stage A VP's run where hv injects an exception that it reflects, as `exited` says
 /// (`child::Exited::injected`), where the backend reports the exit as `m` (`ExitInfo::reports` and
-/// `reflect_exit::reported`), from a state `s` whose VP on CPU `cpu` has the registers of the view
+/// `Exit::described`), from a state `s` whose VP on CPU `cpu` has the registers of the view
 /// of the record that the VP ran with: the exception's `exit::handled`, for hv-spec's
 /// `Exit::Local`, gives the registers of the view of the record that the exit left, which is
 /// `served::lemma_served_a`'s premise.
@@ -176,7 +176,7 @@ pub proof fn lemma_injected_a<B: ControlBlock>(s: State, cpu: CpuId, exited: Exi
     requires
         exited.injected(),
         exited.info.reports(m),
-        reported(exited.info, m),
+        exited.info.exit.described(m),
         s.cpus.contains_key(cpu),
         s.running(cpu).partition != ROOT,
         ({
@@ -190,13 +190,14 @@ pub proof fn lemma_injected_a<B: ControlBlock>(s: State, cpu: CpuId, exited: Exi
         }),
 {
     reveal(Exited::injected);
+    reveal(crate::child::reflected_on);
     lemma_injected_regs(exited.ran, exited.rec, exited.info, m, arbitrary(), None);
     reveal(handled_effect);
 }
 
 /// A stage B VP's run where hv injects an exception that it reflects, as `exited` says
 /// (`child::Exited::injected`), where the backend reports the exit as `m` (`ExitInfo::reports` and
-/// `reflect_exit::reported`), from a state `s` whose VP on CPU `cpu` has the registers of the model
+/// `Exit::described`), from a state `s` whose VP on CPU `cpu` has the registers of the model
 /// of the record that the VP ran with, with APIC side `l` and the PIC's vector `pic`: the
 /// exception's `exit::handled`, for hv-spec's `Exit::Local`, gives the registers of the model of
 /// the record that the exit left with that side and vector, which is `served::lemma_served_b`'s
@@ -212,7 +213,7 @@ pub proof fn lemma_injected_b<B: ControlBlock>(
     requires
         exited.injected(),
         exited.info.reports(m),
-        reported(exited.info, m),
+        exited.info.exit.described(m),
         s.cpus.contains_key(cpu),
         s.running(cpu).partition != ROOT,
         s.vp(s.running(cpu)).regs == exited.ran.view_b(l, pic).regs,
@@ -223,6 +224,7 @@ pub proof fn lemma_injected_b<B: ControlBlock>(
         }),
 {
     reveal(Exited::injected);
+    reveal(crate::child::reflected_on);
     lemma_injected_regs(exited.ran, exited.rec, exited.info, m, l, pic);
     reveal(handled_effect);
 }

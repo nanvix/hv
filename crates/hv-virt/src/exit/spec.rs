@@ -92,6 +92,60 @@ impl Exit {
             _ => true,
         }
     }
+
+    /// Report `r` with this exit's own fields in VMX's form, as `described` reads them (#2232):
+    /// the basic exit reason of the exits that hv-spec has as `Local`, a control register access's
+    /// `qualification`, and an exception's basic reason 0, its interruption information, valid
+    /// (bit 31), with its vector, its type, 3 for a hardware exception and 6 for a software one,
+    /// and its error-code bit, its error code, and its payload as the qualification. It keeps
+    /// the rest of `r`, as for every other exit (`proofs::lemma_encoded`).
+    pub open spec fn encoded(self, r: model::ExitInfo) -> model::ExitInfo {
+        match self {
+            Exit::CrAccess { cr, op } => model::ExitInfo {
+                qualification: qualification(cr, op) as nat,
+                ..r
+            },
+            Exit::Rdpmc => model::ExitInfo { reason: EXIT_RDPMC as nat, ..r },
+            Exit::Mwait => model::ExitInfo { reason: EXIT_MWAIT as nat, ..r },
+            Exit::Monitor => model::ExitInfo { reason: EXIT_MONITOR as nat, ..r },
+            Exit::Getsec => model::ExitInfo { reason: EXIT_GETSEC as nat, ..r },
+            Exit::Invd => model::ExitInfo { reason: EXIT_INVD as nat, ..r },
+            Exit::Wbinvd => model::ExitInfo { reason: EXIT_WBINVD as nat, ..r },
+            Exit::Pause => model::ExitInfo { reason: EXIT_PAUSE as nat, ..r },
+            Exit::Exception { vector, error_code, payload, software } => model::ExitInfo {
+                reason: EXIT_EXCEPTION_OR_NMI as nat,
+                qualification: payload as nat,
+                interruption_info: 0x8000_0000nat + vector as nat + 0x100 * (if software {
+                    6nat
+                } else {
+                    3
+                }) + (if error_code is Some {
+                    0x800nat
+                } else {
+                    0
+                }),
+                interruption_error_code: match error_code {
+                    Some(code) => code as nat,
+                    None => 0,
+                },
+                ..r
+            },
+            _ => r,
+        }
+    }
+}
+
+/// The qualification of an access `op` to control register `cr`, as `cr_reported` decodes it:
+/// the register in bits 3:0, the kind of access in bits 5:4, and a MOV's general register in
+/// bits 11:8 (SDM Vol. 3C Table 30-3).
+pub open spec fn qualification(cr: u8, op: CrOp) -> u64 {
+    let (kind, gpr) = match op {
+        CrOp::Write { gpr } => (0u64, gpr),
+        CrOp::Read { gpr } => (1u64, gpr),
+        CrOp::Clts => (2u64, 0u8),
+        CrOp::Lmsw { .. } => (3u64, 0u8),
+    };
+    (cr as u64) | (kind << 4u64) | ((gpr as u64) << 8u64)
 }
 
 /// Report `m`'s qualification reports access `op` to control register `cr`, as hv-spec decodes it
@@ -136,22 +190,25 @@ impl ExitInfo {
 
     /// hv-spec's report of the exit as the backend states it, where no exit reached the processor
     /// or hv puts back the state from before the entry: the delivery that the exit cut short, in
-    /// VMX's IDT-vectoring format (`event::spec::encoded`), and the exit's instruction length. It
-    /// reports the exit (`reports`) if the exit is `reportable` (`proofs::lemma_report`).
+    /// VMX's IDT-vectoring format (`event::spec::encoded`), the exit's instruction length, and the
+    /// exit's own fields in VMX's form (`Exit::encoded`). It reports the exit (`reports`) if the
+    /// exit is `reportable` (`proofs::lemma_report`).
     pub open spec fn report(self) -> model::ExitInfo {
         let (vectoring, code) = crate::event::spec::encoded(self.interrupted);
-        model::ExitInfo {
-            reason: 0,
-            qualification: 0,
-            instruction_length: self.insn_len as nat,
-            instruction_info: 0,
-            interruption_info: 0,
-            interruption_error_code: 0,
-            idt_vectoring_info: vectoring as nat,
-            idt_vectoring_error_code: code as nat,
-            guest_physical_address: 0,
-            guest_linear_address: 0,
-        }
+        self.exit.encoded(
+            model::ExitInfo {
+                reason: 0,
+                qualification: 0,
+                instruction_length: self.insn_len as nat,
+                instruction_info: 0,
+                interruption_info: 0,
+                interruption_error_code: 0,
+                idt_vectoring_info: vectoring as nat,
+                idt_vectoring_error_code: code as nat,
+                guest_physical_address: 0,
+                guest_linear_address: 0,
+            },
+        )
     }
 }
 
@@ -180,7 +237,9 @@ pub open spec fn apic_access(e: Exit) -> Option<model::ApicAccess> {
 /// elsewhere. For a stage B child (`vlapic`), `result` is the outcome of an
 /// access to its vLAPIC; it is unused for other exits. `tsc` is the host's TSC as
 /// hv handles an access to an MSR or to the vLAPIC, for the reference counter
-/// and the vLAPIC's timer. A child's gated entry returns the CPU to the root as hv's own
+/// and the vLAPIC's timer. `observed` is what the CPU answered while hv handled one of the root's
+/// intercepts (`model::Observed`), which `model::Exit::RootIntercept` carries; it is unused for a
+/// child's exits. A child's gated entry returns the CPU to the root as hv's own
 /// `Exit::Yield`. The root's machine check, which hv injects as #MC, is a local step, as an
 /// exception that hv reflects is. A child's HLT is stage A's `Exit::Hlt`, which hv forwards, or,
 /// with hv's decision, stage B's `Exit::StageBHlt`, where hv keeps the child's halts. The other
@@ -199,6 +258,7 @@ pub open spec fn model_exit(
     halt: Option<model::Halt>,
     result: model::ApicResult,
     tsc: nat,
+    observed: model::Observed,
 ) -> Option<model::Exit> {
     let access = apic_access(e);
     match e {
@@ -237,7 +297,7 @@ pub open spec fn model_exit(
             if covered {
                 model::Exit::Msr { msr: msr as nat, write, tsc }
             } else if root {
-                model::Exit::RootIntercept
+                model::Exit::RootIntercept { observed }
             } else {
                 model::Exit::UnknownMsr { msr: msr as nat }
             },
@@ -250,14 +310,14 @@ pub open spec fn model_exit(
         | Exit::Rdpmc
         | Exit::Getsec => Some(
             if root {
-                model::Exit::RootIntercept
+                model::Exit::RootIntercept { observed }
             } else {
                 model::Exit::Local
             },
         ),
         Exit::Hlt => Some(
             if root {
-                model::Exit::RootIntercept
+                model::Exit::RootIntercept { observed }
             } else {
                 match halt {
                     Some(decision) => model::Exit::StageBHlt { decision },
@@ -267,7 +327,7 @@ pub open spec fn model_exit(
         ),
         Exit::PortIo { string, .. } => Some(
             if root {
-                model::Exit::RootIntercept
+                model::Exit::RootIntercept { observed }
             } else {
                 model::Exit::PortIo {
                     insn: if string {
@@ -280,7 +340,7 @@ pub open spec fn model_exit(
         ),
         Exit::NestedFault { gpa, access, reserved, .. } => Some(
             if root {
-                model::Exit::RootIntercept
+                model::Exit::RootIntercept { observed }
             } else {
                 model::Exit::Mmio {
                     gfn: (gpa / 4096) as nat,
