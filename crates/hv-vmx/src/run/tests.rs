@@ -1,10 +1,14 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use super::soft::{merge, stale};
 use super::*;
 use crate::caps::discover;
 use crate::fixtures::{NESTED, host, root_choice};
-use crate::vmcs::{Checked, Unchecked, controls, real_mode_guest};
+use crate::vmcs::{
+    Checked, SOFT_ALL, SOFT_CR2, SOFT_DR0, SOFT_DR1, SOFT_DR2, SOFT_DR3, SOFT_DR6, Soft, Unchecked,
+    controls, real_mode_guest,
+};
 
 #[test]
 fn an_exit_leaves_the_cr_bits_that_hv_owns() {
