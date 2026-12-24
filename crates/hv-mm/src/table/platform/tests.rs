@@ -154,6 +154,50 @@ fn hv_refuses_a_platform_that_breaks_the_tables_rules() {
 }
 
 #[test]
+fn a_table_needs_no_range_past_its_end_but_memory() {
+    let limit = frame_limit(ADDRESS_SIZES);
+    let needs = |more: &[(u64, u64, Kind)]| {
+        let mut map = regions().to_vec();
+        map.extend(
+            more.iter()
+                .map(|&(start, pages, kind)| region(start, pages, kind)),
+        );
+        let n = needed(&map, limit);
+        let table = FrameTable::from_platform(&map[..n], &layout(), ADDRESS_SIZES, &[], &[], None);
+        (n, table.err())
+    };
+    let reserved = Kind::Firmware(FirmwareKind::Reserved);
+    let mmio = Kind::Firmware(FirmwareKind::Mmio);
+    assert_eq!(
+        needs(&[(limit, 1, reserved), (limit + 1, 8, mmio)]),
+        (3, None)
+    );
+    // A range that ends where the table does is the table's, and one that crosses its end isn't.
+    assert_eq!(
+        needs(&[(limit - 1, 1, reserved), (limit, 1, mmio)]),
+        (4, None)
+    );
+    assert_eq!(
+        needs(&[(limit - 1, 2, mmio), (limit + 1, 1, reserved)]),
+        (3, None)
+    );
+    // hv refuses memory past the end, wherever it lies among the ranges there.
+    for kind in [Kind::Ram, Kind::Firmware(FirmwareKind::Persistent)] {
+        let map = [
+            (limit, 1, reserved),
+            (limit + 1, 1, kind),
+            (limit + 2, 1, mmio),
+        ];
+        assert_eq!(needs(&map), (5, Some(Refusal::Map)), "{kind:?}");
+        assert_eq!(
+            needs(&[(limit - 1, 2, kind)]),
+            (4, Some(Refusal::Map)),
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
 fn the_frame_of_all_ones_is_a_reserved_frame_of_the_boot_pool() {
     let boot = |units: &[Unit], ones| {
         FrameTable::from_platform(&regions(), &layout(), ADDRESS_SIZES, &[], units, Some(ones))
