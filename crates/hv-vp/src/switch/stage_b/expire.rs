@@ -16,7 +16,7 @@ use vstd::prelude::*;
 use hv_abi_verus::register::register_name as name;
 use hv_hwspec::lapic::access::Apic;
 use hv_hwspec::lapic::local::error_allows;
-use hv_hwspec::lapic::timer::{count_expire_allows, due, expire_allows};
+use hv_hwspec::lapic::timer::{Count, count_expire_allows, due, expire_allows};
 use hv_spec::abi::apic::{apic_names, apic_of, count, deadline, irr, timer_clock, vlapic_events};
 use hv_spec::abi::reg;
 use hv_spec::exit::{expire, expired, timer_expires, written_events};
@@ -89,6 +89,30 @@ proof fn lemma_expired_b<B: ControlBlock>(
     assert(y.events =~= m.events);
 }
 
+/// The timer of `x` may expire (hv-spec's `exit::timer_expires`) as its deadline passed by TSC `tsc`.
+proof fn lemma_deadline_expires(x: Vp, mid: Apic, after: u64, left: Count, tsc: u64)
+    requires
+        due(apic_of(x), deadline(x.regs), tsc),
+        expire_allows(apic_of(x), deadline(x.regs), mid, after),
+        left == count(x.regs),
+    ensures
+        timer_expires(x, mid, after, left),
+{
+    let (a, d) = (apic_of(x), deadline(x.regs));
+    assert(due(a, d, tsc));
+    assert(exists|tsc: u64| #[trigger] due(a, d, tsc));
+}
+
+/// The timer of `x` may expire (hv-spec's `exit::timer_expires`) as its count ended by TSC `tsc`.
+proof fn lemma_count_expires(x: Vp, mid: Apic, after: u64, left: Count, tsc: u64)
+    requires
+        count_expire_allows(apic_of(x), count(x.regs), timer_clock(x.regs, tsc as nat), mid, left),
+        after == deadline(x.regs),
+    ensures
+        timer_expires(x, mid, after, left),
+{
+}
+
 /// Where a stage B VP's hold found its APIC side `start` with the timer due at `now`, and the
 /// expiry left the side `after` (`expires`), hv-spec's `Step::Expire` of VP `v` with `after`'s
 /// vLAPIC, deadline and count takes any state `s` whose VP `v` the model holds with `start`
@@ -135,13 +159,10 @@ pub proof fn lemma_expire_b<B: ControlBlock>(
         mid,
         after.deadline,
     ) && after.count == start.count {
-        assert(due(apic_of(x), deadline(x.regs), now.guest()));
+        lemma_deadline_expires(x, mid, after.deadline, after.count, now.guest());
     } else {
-        let t = clock_of(start.rate, now.tsc);
-        assert(timer_clock(x.regs, now.tsc as nat) == t);
-        assert(count_expire_allows(apic_of(x), count(x.regs), t, mid, after.count));
+        lemma_count_expires(x, mid, after.deadline, after.count, now.tsc);
     }
-    assert(timer_expires(x, mid, after.deadline, after.count));
     lemma_expired_b(x, v, rec, start, after, pic, now);
 }
 

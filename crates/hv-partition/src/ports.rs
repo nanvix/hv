@@ -31,6 +31,7 @@ use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 pub mod fold;
 pub mod interrupt;
+pub mod nested_root;
 pub mod ram;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
@@ -38,6 +39,7 @@ pub mod stores;
 pub mod vps;
 
 pub use hv_hwspec::iommu::IommuModel;
+pub use nested_root::{CurrentRoot, NestedRoot};
 pub use ram::HostRam;
 pub use stores::Stores;
 pub use vps::Vps;

@@ -44,6 +44,7 @@ use hv_abi_verus::vp::WakeSet;
 use hv_guest::memo::RawReader;
 use hv_guest::regs::Features;
 use hv_hwspec::cr::CrState;
+use hv_partition::ports::NestedRoot;
 use hv_shootdown::partition::Kick;
 #[cfg(verus_keep_ghost)]
 use hv_spec::exit::ExitInfo as Report;
@@ -95,7 +96,11 @@ use crate::directory::events::spec::{after, quiet, shows, standing};
 use crate::directory::ipi::Trace;
 #[cfg(verus_only)]
 use crate::directory::ipi::spec::bits;
+#[cfg(verus_keep_ghost)]
+use crate::directory::proofs::lemma_partition_of;
 use crate::directory::slot::Slot;
+#[cfg(verus_keep_ghost)]
+use crate::directory::spec::partition_of;
 use crate::directory::{Directory, Records, VP_WORDS};
 #[cfg(verus_keep_ghost)]
 use crate::dispatch::latch::spec::expiry;
@@ -1550,11 +1555,15 @@ impl<'a, R, M: Records<R>, K: Kick> ApicBus<'a, R, M, K> {
         ensures
             r.0.key() == r.1,
             r.1 == self.key(),
+            partition_of(r.1 as nat) == self.partition(),
             r.0.cpus() == self.directory().cpus(),
             r.0.apic_id() == self.directory().history_id(self.partition() as nat, self.vp() as nat),
             r.0.instance_id() == self.directory().run_id(self.partition() as nat, self.vp() as nat),
             r.0.tag() == self.directory().tag(self.partition() as nat, self.vp() as nat),
     {
+        proof {
+            lemma_partition_of(self.partition as nat, self.vp as nat);
+        }
         (
             self.directory.slot(self.partition, self.vp as u64),
             self.directory.key(self.partition, self.vp as u64),
@@ -1749,15 +1758,23 @@ pub trait Host<B: ControlBlock>: RawReader {
     fn assert(&mut self, e: Injection);
 
     /// Before an entry of `block`, the VP's control block, whose nested root is `root`, on `cpu`, the
-    /// CPU that the run is on: makes the CPU's cached translations of the VP's partition current, as
-    /// the shootdown protocol requires. The CPU takes `root` as the partition's, the root whose
-    /// translations its flushes of the partition drop. Returns the token of that check, which the
-    /// entry uses up (`Processor::enter`), or none if the partition is closing.
-    fn refresh(&mut self, root: u64, block: Ghost<B>, cpu: Ghost<nat>) -> (check: Option<
-        Tracked<Refreshed>,
-    >)
+    /// CPU that the run is on: makes the CPU's cached translations of the VP's partition, `p`,
+    /// current, as the shootdown protocol requires. The CPU takes `root` as the partition's, the root
+    /// whose translations its flushes of the partition drop, and it is the root of `p`'s own tables,
+    /// as `own` says (T1, T4). Returns the token of that check, which the entry uses up
+    /// (`Processor::enter`), or none if the partition is closing.
+    fn refresh(
+        &mut self,
+        root: u64,
+        block: Ghost<B>,
+        cpu: Ghost<nat>,
+        p: Ghost<nat>,
+        own: Tracked<&NestedRoot>,
+    ) -> (check: Option<Tracked<Refreshed>>)
         requires
             root == block@.guest().nested_root,
+            own@.partition() == p@,
+            own@.root() == root,
         ensures
             check matches Some(c) ==> c@.root() == root && c@.cpu() == cpu@,
     ;
@@ -2259,6 +2276,7 @@ fn record<B: ControlBlock>(block: &mut B, r: Recorded)
         final(block).guest().filter == old(block).guest().filter,
         final(block).guest().activity == old(block).guest().activity,
         final(block).guest().vp_tag == old(block).guest().vp_tag,
+        final(block).guest().nested_root == old(block).guest().nested_root,
         forall|caps: Caps| ready(*old(block), caps) ==> #[trigger] ready(*final(block), caps),
 {
     let ghost before = *block;
@@ -2860,7 +2878,7 @@ fn vlapic_access<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
         final(rec).block.placement() == old(rec).block.placement(),
         old(rec).wf() ==> final(rec).wf(),
         final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
-        final(rec).block.guest().vp_tag == old(rec).block.guest().vp_tag,
+        final(rec).runs_as(*old(rec)),
         final(rec).block.guest() == spec::vlapic_access(
             old(rec).block.guest(),
             access,
@@ -4117,8 +4135,8 @@ proof fn lemma_effected_pic<B: ControlBlock>(
 /// as `concluded` says, with `held` the delivery that the entry held back, and `carried` the PIC's
 /// vector of a stage B VP's delivery, which a displaced event never goes back to (`reassert`,
 /// with `last` its side's last entry): a completion takes the delivery to redo that `keep` gives,
-/// after a flush of the VP's linear translations where it changed paging, and a fault sets
-/// RFLAGS.RF and becomes the delivery to redo. Its own function, so that `handle_exit`'s query
+/// after a flush of the VP's linear translations where it changed paging, so that the CPU holds none
+/// of them (`Processor::linear`, T6), and a fault sets RFLAGS.RF and becomes the delivery to redo. Its own function, so that `handle_exit`'s query
 /// sees only these ensures (#2774).
 #[allow(clippy::too_many_arguments, reason = "`handle_exit`'s, with the exit's handling")]
 fn settle_exit<P: Processor, H: Host<P::Block>>(
@@ -4151,6 +4169,7 @@ fn settle_exit<P: Processor, H: Host<P::Block>>(
         ready(old(rec).block, old(cpu).caps()) ==> ready(final(rec).block, old(cpu).caps()),
         bus.of_side(final(last)@),
         concluded(*old(rec), *final(rec), info, held, h),
+        h is Paging ==> !final(cpu).linear().contains(final(rec).block.guest().vp_tag),
 {
     let ghost caps = cpu.caps();
     match h {
@@ -4793,6 +4812,7 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
         final(block).guest().cr4_owned == old(block).guest().cr4_owned,
         final(block).guest().filter == old(block).guest().filter,
         final(block).guest().vp_tag == tag,
+        final(block).guest().nested_root == root,
         old(block).guest().activity != Activity::WaitForSipi ==> final(block).guest().activity
             != Activity::WaitForSipi,
         ok ==> ready(*final(block), caps),
@@ -4924,6 +4944,7 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
         final(rec).block.placement().cpu == old(rec).block.placement().cpu,
         final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
         final(rec).block.guest().vp_tag == tag,
+        final(rec).block.guest().nested_root == root,
         ok ==> ready(final(rec).block, caps),
         r matches Ok(info) ==> {
             &&& info.wf()
@@ -5035,6 +5056,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         checkable(*old(rec), old(cpu).caps()),
         features_hosted(*old(rec)),
         limits_ok(old(rec).table(), old(rec).limits),
+        old(rec).rooted(bus@.partition() as nat),
     ensures
         r.4 is Some ==> r.0 is Interrupted && r.1 > 0 && r.2,
         r.4 matches Some(w) ==> bits(w).contains(true),
@@ -5067,6 +5089,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             handled < HANDLED_LIMIT,
             rec.wf(),
             rec.keeps_areas(*old(rec)),
+            rec.rooted(bus@.partition() as nat),
             rec.areas::<H::Memory>(),
             cpu.cpu() == old(cpu).cpu(),
             cpu.caps() == old(cpu).caps(),
@@ -5100,7 +5123,13 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         let ghost start = *rec;
         let ghost left = pic.left;
         let root = rec.block.nested_root();
-        let Some(Tracked(check)) = host.refresh(root, Ghost(rec.block), Ghost(cpu.cpu())) else {
+        let Some(Tracked(check)) = host.refresh(
+            root,
+            Ghost(rec.block),
+            Ghost(cpu.cpu()),
+            Ghost(bus@.partition() as nat),
+            Tracked(rec.root.borrow()),
+        ) else {
             proof {
                 unplanned(start, *rec, left, pic.left);
             }

@@ -484,6 +484,7 @@ fn a_vps_paging_registers_come_from_its_record_or_the_dirty_fields() {
     }
     let rec = Record::new(
         block,
+        Tracked::assume_new(),
         [0; 2],
         0,
         Tracked::assume_new(),
