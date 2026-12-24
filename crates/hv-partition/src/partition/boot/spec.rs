@@ -17,7 +17,7 @@ use vstd::prelude::*;
 use super::Boot;
 use crate::partition::fast_paths_at;
 use crate::partition::spec::{boot_params, frame_of, ones_ok};
-use crate::root::proofs::{backend, hidden, intercepts};
+use crate::root::proofs::{backend, hidden, intercepts, polices};
 
 verus! {
 
@@ -95,6 +95,7 @@ impl Boot {
             backend: backend(self.msrs.vendor),
             root_intercepts: intercepts(
                 self.io,
+                self.pm1s,
                 true,
                 self.smi_cmd,
                 self.s4bios_req,
@@ -179,8 +180,9 @@ impl Boot {
     ///   off, then the others, each once, with SMT on or off: hv-smp's `topology::list`;
     /// - the CPUs that run guests run root vCPUs by hv-smp's role rule, with SMT as the record says
     ///   (`topology::spec::runs_root_smt`): hv's CPU roles and `sipi::root_cpus`;
-    /// - the root's port policy has PM1 control registers with SLP_EN's byte, polices the FADT's
-    ///   SMI command port against its S4BIOS request, and hides the IOMMUs that are PCI functions:
+    /// - the root's port policy has every PM1 control register that hv takes from the FADT
+    ///   (`pm1s`), each with SLP_EN's byte, polices the FADT's SMI command port against its S4BIOS
+    ///   request, and hides the IOMMUs that are PCI functions: hv-acpi's `sleep::controls::find`,
     ///   `root::io_policy` and the IOMMUs' discovery.
     pub open spec fn checked(self) -> bool {
         &&& booting(self.frames)
@@ -198,6 +200,7 @@ impl Boot {
             )
         &&& self.io.pm1a matches Some(b) ==> b.len >= 2
         &&& self.io.pm1b matches Some(b) ==> b.len >= 2
+        &&& polices(self.io, self.pm1s)
         &&& self.smi_cmd != 0 ==> (self.io.smi matches Some(s) && s.port as nat == self.smi_cmd
             && s.s4bios as nat == self.s4bios_req)
         &&& forall|k: int|
