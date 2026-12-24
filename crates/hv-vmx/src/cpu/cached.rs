@@ -14,6 +14,9 @@ use hv_virt::flush::Flush;
 use hv_virt::flush::spec::{flushed, linear_flushed};
 use vstd::prelude::*;
 
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
+
 verus! {
 
 /// The tags under which a processor may cache translations: an upper bound, since an INVEPT or an
@@ -48,22 +51,31 @@ impl Cached {
     }
 }
 
-/// hv executed an instruction that drops every translation that flush `f` names: INVEPT or INVVPID
-/// single-context for its tag, or all-context. INVVPID all-context spares VPID 0000H, which no entry
-/// uses: hv's controls enable VPIDs.
-pub open spec fn executed(f: Flush) -> bool {
+/// `invept` or `invvpid` holds of an instruction that drops every translation that flush `f` names:
+/// INVEPT or INVVPID single-context for its tag, or all-context. INVVPID all-context spares VPID
+/// 0000H, which no entry uses: hv's controls enable VPIDs. hv-hwspec's model of the two instructions
+/// says that they do (`proofs::lemma_flush_within`).
+pub open spec fn covered(
+    f: Flush,
+    invept: spec_fn(InveptType, u64) -> bool,
+    invvpid: spec_fn(InvvpidType, u16, u64) -> bool,
+) -> bool {
     match f {
-        Flush::Partition(tag) => tag & 0xfff == 0 && vmx::invept_ran(
-            InveptType::SingleContext,
-            tag | 0x1e,
-        ) || vmx::invept_ran(InveptType::AllContext, 0),
-        Flush::Vp(tag) => tag <= 0xffff && vmx::invvpid_ran(
-            InvvpidType::SingleContext,
-            tag as u16,
-            0,
-        ) || vmx::invvpid_ran(InvvpidType::AllContext, 0, 0),
-        Flush::All => vmx::invept_ran(InveptType::AllContext, 0),
+        Flush::Partition(tag) => tag & 0xfff == 0 && invept(InveptType::SingleContext, tag | 0x1e)
+            || invept(InveptType::AllContext, 0),
+        Flush::Vp(tag) => tag <= 0xffff && invvpid(InvvpidType::SingleContext, tag as u16, 0)
+            || invvpid(InvvpidType::AllContext, 0, 0),
+        Flush::All => invept(InveptType::AllContext, 0),
     }
+}
+
+/// hv executed an instruction that drops every translation that flush `f` names (`covered`).
+pub open spec fn executed(f: Flush) -> bool {
+    covered(
+        f,
+        |kind: InveptType, eptp: u64| vmx::invept_ran(kind, eptp),
+        |kind: InvvpidType, vpid: u16, addr: u64| vmx::invvpid_ran(kind, vpid, addr),
+    )
 }
 
 /// Drops every translation that the processor caches from EPT, under every EPT root and VPID (INVEPT
