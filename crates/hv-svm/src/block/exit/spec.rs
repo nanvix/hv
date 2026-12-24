@@ -18,6 +18,7 @@ use vstd::prelude::*;
 use super::{Route, Routed};
 use crate::block::Block;
 use crate::block::complete::mode;
+use crate::block::events::spec::window_open;
 use crate::exits::Handled;
 use crate::exits::cr::Access;
 use crate::exits::cr::spec::{access, operand, regs};
@@ -100,7 +101,8 @@ pub open spec fn left(g0: Guest, g: Guest) -> bool {
 
 /// What `Block::route` reads of the exit with code, EXITINFO1, and EXITINFO2 `exit` that left
 /// block `b`, with the bytes `bytes` at RIP, on a processor with capabilities `caps`, after an
-/// entry that kicked its own CPU if `kicked`, which it routes `r` (`Routed`): the guest's DR6, which
+/// entry that kicked its own CPU if `kicked`, which it routes `r` (`Routed`): whether the NMI window is
+/// open (`events::spec::window_open`), the guest's DR6, which
 /// `exits::decode` reads, where `exits::insn` takes an intercepted instruction, what hv makes of
 /// the access to a control register that it takes to `exits::cr` (`cr::spec::cr_handled`'s), and
 /// ECX, which names the MSR that `exits::msr` takes, and whether its hook raises #GP(0) for it
@@ -122,6 +124,7 @@ pub open spec fn read(
         info2,
         dr6: g.reg(Reg::Dr6),
         kicked,
+        window: window_open(g),
         step: s,
         access: match s {
             Step::Cr { insn, size, .. } => access(
@@ -186,10 +189,13 @@ pub open spec fn found(t: Routed, info: ExitInfo) -> bool {
 
 /// The exit that report `info` gives comes from the exit that the processor took, as `t` records
 /// it (`Routed`): the one that it decodes to (`found`), or the run path's own NMI window, where
-/// the exit is the NMI after an entry that kicked its own CPU for one.
+/// the exit is the NMI after an entry that kicked its own CPU for one, and the window is open.
 pub open spec fn source(t: Routed, info: ExitInfo) -> bool {
     ||| found(t, info)
-    ||| t.code == VMEXIT_NMI && t.kicked && info.exit is NmiWindow && info.reason == t.code as u32
+    ||| {
+        &&& t.code == VMEXIT_NMI && t.kicked && t.window
+        &&& info.exit is NmiWindow && info.reason == t.code as u32
+    }
 }
 
 } // verus!
