@@ -141,14 +141,15 @@ that stays unproven; see each path's "Nothing checks".
   own (`Yield`).
 - **A stage B VP's timer expiry** is a step of its own (`Expire`), which names the VP: before an entry while the VP
   runs, at a stage B VP's dispatch right before the DispatchVp step, and at its HLT right before the HLT's step
-  (`StageBHlt`), so that a halt decision sees the timer's vector. It linearizes at hv-vlapic's `expire`, under the
-  VP's lock, as one write of the VP's APIC history (hv-vp's `apic::history`). The model has no TSC, so the step may
-  come whenever the timer is armed. hv-vp proves the write's mapping, for the plan's, the halt decision's and the
-  dispatch's latch holds alike: from a state whose VP the model holds with the APIC side that the hold found
-  (`switch::stage_b::side::models`, over the record's `view_b`), the expiry is `Expire`, and the model then holds the
-  side that the expiry wrote (`switch::stage_b::expire::lemma_expire_b`, #2647, #2654). At a dispatch, hv checks the
-  VP's state before its hold expires the timer, and hv-spec's DispatchVp checks it after the expiry, but the expiry
-  can't change the outcome: DispatchVp's checks read none of the vLAPIC's registers
+  (`StageBHlt`), so that a halt decision sees the timer's vector. It linearizes at hv-vlapic's `expire`, or for a count
+  of the one-shot and periodic modes at its `expire_count`, under the VP's lock, as one write of the VP's APIC history
+  (hv-vp's `apic::history`). The model leaves out the host's TSC, so the step may come whenever the timer is armed, or
+  whenever its count has ended by some value of that TSC. hv-vp proves the write's mapping, for the plan's, the halt
+  decision's and the dispatch's latch holds alike: from a state whose VP the model holds with the APIC side that the
+  hold found (`switch::stage_b::side::models`, over the record's `view_b`), the expiry is `Expire`, and the model then
+  holds the side that the expiry wrote (`switch::stage_b::expire::lemma_expire_b`, #2647, #2654). At a dispatch, hv
+  checks the VP's state before its hold expires the timer, and hv-spec's DispatchVp checks it after the expiry, but the
+  expiry can't change the outcome: DispatchVp's checks read none of the vLAPIC's registers
   (`switch::stage_b::valid::lemma_expire_valid`), and hv's checks of a stage B record decide the same for the VP's
   model in the same activity (`lemma_view_b_enterable`, #2672).
 - **An event that an exit's handling displaces** pends again in a step of its own (`Untake`), before the
@@ -386,11 +387,13 @@ that stays unproven; see each path's "Nothing checks".
   4. the exit that returns the CPU to the root, with the exit message.
 
   Its T7 refinement is on main (#2231): every return of the run is the model's step, a stage A VP's after an entry
-  that ran nothing included (#2783), given four premises, each with its issue under #2033, which the paragraph below
-  names where it takes them: the registers of the exits that hv serves itself (#2232), the narrower premises under
-  which `switch::answered` proves the registers of the exits that take steps of their own (#2938), the cross-CPU
-  part of a flush wait's end and of a stage B VP's events during it
-  (#2820), and the registers that a stage B VP's vLAPIC access completes (#2784). #912, on main, maps a parked VP's
+  that ran nothing included (#2783), given four premises, which the paragraph below names where it takes them. Three
+  have an issue under #2033: the registers of the exits that hv serves itself, which `switch::effected` proves given
+  that the backend's report describes the exit (#2787), the cross-CPU part of a flush wait's end and of a stage B
+  VP's events during it (#2820), and the registers that a stage B VP's vLAPIC access
+  completes (#2784). The fourth, under which `switch::answered` proves the registers of the exits that take steps of
+  their own, rests on the word of hv's DispatchVp glue since #2938, but for a stage B flush's part, which is #2820's.
+  #912, on main, maps a parked VP's
   record to hv-spec's model of the VP, which it needs. For a
   stage B VP, hv-vp maps each of its holds to hv-spec's steps on the VP's model
   (`Record::view_b`, `switch::stage_b`), as the steps above say, and the refinement ties those maps to the run (#2231).
@@ -436,8 +439,11 @@ that stays unproven; see each path's "Nothing checks".
   (`child::Exited::served`), and the VP's slot keeps its pending events, so the record holds the VP as those steps
   leave it (`switch::served::lemma_served_a`, `lemma_served_b`, `switch::own::lemma_answered_a`, `lemma_answered_b`),
   given that its registers are the ones that the step gives, which hv-spec defines for the fast calls, CPUID, the own
-  steps' MSRs and a child's exits but its CR accesses, and leaves opaque for the rest (`exit::handled_effect`,
-  #2232). For the steps of their own, `switch::answered` proves that premise from what `child::run` ensures, under
+  steps' MSRs and a child's exits, and leaves opaque for the rest (`exit::handled_effect`, #2788). For a child's exits
+  that hv handles itself, `switch::effected` proves that premise from what `child::run` ensures
+  (`lemma_effected_regs`), for hv-spec's exit as hv-virt's `model_exit` gives it, given that the backend's report
+  gives its exit reason and qualification as hv-spec reads them (#2787). For the steps of their own,
+  `switch::answered` proves that premise from what `child::run` ensures, under
   narrower premises that it names: that hv's exit and what hv read of the host are the model's (`answered_as`): to
   answer a synthetic MSR, and a call's input and XMMs, which are the ones that `Host::leave` saves
   (`child::HostRead`, `switch::answered::saved`); and that a stage B flush's caller's registers, at the call and at the
@@ -459,15 +465,22 @@ that stays unproven; see each path's "Nothing checks".
   `to_root` for `Exit::TripleFault` with a report that cuts nothing short, so the triple fault keeps the registers
   that `handled` left. The run clears the record's delivery to redo and sets the guest's activity to a shutdown
   (`child::Exited::reflected`), so the record holds the VP shut down, as those steps leave it
-  (`switch::reflected::lemma_reflected_a`, `lemma_reflected_b`), given the same premise about its registers, here with
-  no pending interruption, which hv-spec's reflection gives such an exception (`exit::handled::reflect::reflected`,
-  `reflect::proofs::lemma_shutdown`; #2232). No such exit, one that `route` has hv serve itself
-  (`child::serves_itself`), ends the run for the VMM (`Handled::Vmm`): the record's invariant keeps the exits that
-  `route` has hv handle to those that hv handles (`record::spec::child_exits`), so `handle_exit` returns no
-  `Stop::Exit` for them (`child::handles`, `child::vmm`), given the glue's `Host::covered` and `Host::handle`, whose
-  `ensures` keep the host's MSRs to those that a policy can hold, and its own exits from the VMM, and its
-  `Blocks::fresh`, whose `ensures` gives every child's block the children's filter. The exits that `route` forwards,
-  such as port I/O, still go to the VMM. `switch::handled` proves three register results that hv's handlers for
+  (`switch::reflected::lemma_reflected_a`, `lemma_reflected_b`): hv-spec's reflection gives such an exception the
+  record's registers, with no pending interruption (`exit::handled::reflect::reflected`,
+  `switch::reflect_exit::lemma_shutdown_regs`), given that the backend's report decodes as the exception
+  (`reflect_exit::reported`; #2787). A reflected exception that hv injects (`Reflection::Inject`) records the
+  delivery's state in the guest and makes the injection the delivery to redo (`child::Exited::injected`), which are
+  the registers that hv-spec's `reflected` gives, a double fault's or the delivery's
+  (`switch::reflect_exit::lemma_injected_regs`), and so `served`'s premise for the exit
+  (`switch::reflected::lemma_injected_a`, `lemma_injected_b`), under the same premise. No such exit, one that
+  `route` has hv serve itself (`child::serves_itself`), ends the run for the VMM (`Handled::Vmm`): the record's
+  invariant keeps the exits that `route` has hv handle to those that hv handles (`record::spec::child_exits`), so
+  `handle_exit` returns no `Stop::Exit` for them (`child::handles`, `child::vmm`), given the glue's `Host::covered`,
+  whose `ensures` keeps the host's MSRs to those that a policy can hold, hv-vp's `child::own::handle`, which keeps
+  its own exits from the VMM, and the glue's `Blocks::fresh`, whose `ensures` gives every child's block the
+  children's filter. The exits that
+  `route` forwards, such as port I/O, still go to the VMM. `switch::handled` proves three register results that hv's
+  handlers for
   the exits that it serves itself share, each as one of hv-spec's helpers for `handled_effect` under its own
   premises, over the record's registers and its stage B model: `redo` leaves unchanged registers that already hold
   the delivery that the exit cut short (`lemma_redo`), hv's completion of the instruction is `completed`
@@ -478,13 +491,21 @@ that stays unproven; see each path's "Nothing checks".
   `fast_return`, given the call's status and reps, and `switch::cpuid` proves hv's answer to CPUID hv-spec's
   `cpuid_return` of `cpuid_result`, given the VP's CPUID table. `switch::msr_exit` composes them with hv's handlers
   for the WRMSRs to IA32_DEBUGCTL and the MTRRs that hv completes, which are `msr_written` (`lemma_debugctl`,
-  `lemma_mtrr_written`), as is the glue's answer to a WRMSR of 0 or 1 to IA32_PRED_CMD where the children's
+  `lemma_mtrr_written`), as is hv's answer to a WRMSR of 0 or 1 to IA32_PRED_CMD where the children's
   CPUID announces IBPB (`lemma_pred_cmd`), for the RDMSRs of the MTRRs, IA32_MTRRCAP and SYSCFG that hv answers, which are
   `msr_read` (`lemma_mtrr_read`, given the record with EDX:EAX loaded that `msr_answered` goes through, which
   `child::mtrr::read`'s ensures don't state yet), and for the accesses that hv refuses with #GP(0), which are `msr_refused`
-  (`lemma_refused`), and `switch::xsave_exit` with the glue's answers to XSETBV, which are `xsetbv_effect`
+  (`lemma_refused`), and `switch::xsave_exit` with `child::own::handle`'s answers to XSETBV, which are `xsetbv_effect`
   (`lemma_xsetbv`, `lemma_xsetbv_refused`), and to an RDMSR of IA32_XSS and a WRMSR of 0 to it (`lemma_xss_read`,
-  `lemma_xss_written`). The proofs of the other exits' handlers are still to come (#2232).
+  `lemma_xss_written`). `switch::cr_exit` proves hv's handler of the accesses to the control registers that exit
+  hv-spec's `cr_effect`: a MOV from CR8 and one to it of a value below 16 complete with the task priority read or set
+  (`lemma_cr8_read`, `lemma_cr8_written`), a MOV to CR0 where the processor doesn't fault completes and sets CR0 and
+  IA32_EFER (`lemma_cr0_written`), the accesses that hv refuses with #GP(0) are `raised` (`lemma_cr_refused`), and
+  those that hv leaves to the VMM are `redo` (`lemma_cr_vmm`), given the records that the handler goes through.
+  `switch::effected` composes these lemmas with what the run ensures of each exit that hv handles itself
+  (`child::Exited::effected`) into the registers that `handled_effect` gives (`lemma_effected_regs`), for hv-spec's
+  exit as hv-virt's `model_exit` gives it, given that the backend's report gives its exit reason and qualification
+  as hv-spec reads them (#2787).
 - **Kicks** aren't transitions of their own. The mailbox requests that a kick serves, such as a shootdown's flush,
   belong to the transition of the call that posted them.
 
@@ -890,7 +911,7 @@ the child's memory.
 | `Host::covered` is the partition's MSR policy's membership of each MSR whose accesses exit: the glue asks the filter that the children's bitmaps were filled from (hv-vp's verified `ChildFilter::any_exits`), which, of the MSRs that a policy can hold, names IA32_XSS, IA32_PRED_CMD, IA32_DEBUGCTL, for its writes, IA32_SPEC_CTRL where hv doesn't switch it, and the fast paths' MSRs, the synthetic ones and the MTRRs (`switch::proofs::lemma_policy_exits`), and it covers only an MSR that a policy can hold (`child::spec::handleable`). A child reaches the others natively. The run also counts the APIC's MSRs as covered in stage B, as hv-spec's `exit::covers` and hv-virt's `lemma_route` require | Review; hv-vp's `lemma_policy_exits`; hv-vp's run tests, with a mock policy |
 | A child's VMCALL is one that hv refuses itself (hv-vp's run's `refused`, which `route` sends to hv) exactly when hv-spec's `keeps_page` and `refused` hold of the VP's partition and registers, and while hv keeps the page, the call isn't in the partition's hypercall policy, as hv-virt's `lemma_route` assumes: `keeps_page` is the policy's cover of both of the page's MSRs (`Host::covered`, the row above); `vmcall_refused` reads CR0.PE and the CPL from the VP's block, which the record's view gives the model, and the hypercall MSR from the VP directory's mirror, which equals the partition's whenever the table's lock is free (the DispatchVp glue's row); and a call that the policy lists, only fast path 1's four flush calls (`fast_path::hypercall_policy_valid`), is hv-vp's `fast::served`'s, hv-spec's `Exit::FastCall`, outside `lemma_route` | Review; hv-vp's run tests of refused VMCALLs (#1902) |
 | A child's nested fault that goes to its VMM is an access that the child's space doesn't allow, or one at an address that the processor refuses (`reserved`), as hv-virt's `lemma_route` assumes. For a fault without the reserved bit, the run asks `Host::spurious`, and runs the VP again where the tables allow the access by now. For one with it, it asks `Host::malformed`, and hv stops where one of its own entries explains the bit. The glue answers both from a walk of the partition's nested tables, `spurious` with hv-ept's `child::fault_in`, and `malformed` with hv-paging's verified `npt::fault::malformed_in` | Review; hv-vp's run tests, with mock tables; TRUSTED: the DispatchVp glue |
-| `Host::handle` changes only the VP's general registers, and its XCR0, to a value that XSETBV loads for the VP's components, and IA32_XSS in its record, and completes the instruction where it returns `Done` (`child::spec::handled`, #1741), and leaves none of the exits that it handles itself to the VMM (`child::spec::host_handles`). `Host::leave` changes only the switched MSRs and the XSAVE area's content (#1741). hv-vp's run handles the control-register accesses and IA32_DEBUGCTL's writes itself, and the MTRRs, IA32_MTRRCAP, and SYSCFG where the policy covers them (`child::mtrr`), with `Host::syscfg`, whether the CPUs have SYSCFG, which the glue gives by the root backend's vendor | Review; TRUSTED: the DispatchVp glue |
+| hv-vp's verified `child::own::handle` handles the exits that hv handles beside the run's own (`child::spec::host_handles`) as `child::own::spec::effect` says (#2232), through the glue's `Host::xsetbv`, `clear_xss`, and `ibpb`, which load into the CPU the XCR0 and IA32_XSS that it set and issue the IBPB that it takes, and `has_ibpb`, which says whether the CPU has IBPB. `Host::leave` changes only the switched MSRs and the XSAVE area's content (#1741). hv-vp's run handles the control-register accesses and IA32_DEBUGCTL's writes itself, and the MTRRs, IA32_MTRRCAP, and SYSCFG where the policy covers them (`child::mtrr`), with `Host::syscfg`, whether the CPUs have SYSCFG, which the glue gives by the root backend's vendor | Review; TRUSTED: the DispatchVp glue |
 | DispatchVp runs a VP only on a CPU that passes both checks, the model's `child_cpus` where boot's record takes those CPUs (`Boot::runs_children`): `mitigation::runs_children` reads the answer that hv-vp's verified `Enumerated::runs_children` gave against the bootstrap processor's record, `world::xsave_same` compares the CPU's enumeration of the state that hv switches with the bootstrap processor's, and hv-vp's `dispatch::cpus` proves that the model's set and its refusal (`hypercall::unavailable`) are exactly those of the CPUs that pass both (#2231) | Review; TRUSTED: the DispatchVp glue, the speculation-mitigation glue |
 | The root's block is loaded again after a run, which leaves no block current | Review; vmx-root-payloads' `world` case |
 | The run page stays root RAM while the VP exists, and its inputs are read once each | CreateVp's verified frame checks; review. hv-vp's verified `page::rewrite` writes the register page (#774) |
@@ -914,10 +935,11 @@ Nothing checks:
   NMI handler that its `nmi` hook runs, which #774's glue makes, with the child loop's `Stop::MachineCheck` sending
   #MC to the fatal path (#1035) and the exits counted: review only;
 - the premises of the T7 refinement from the dispatch's run to hv-spec's DispatchVp step, which is on main and builds
-  on #912's mapping too (#2231): the registers of the exits that hv serves itself (#2232), the narrower premises
-  under which `switch::answered` proves the registers of the exits that take steps of their own (#2938), the
-  cross-CPU part of a flush wait's end and of a stage B VP's events during it (#2820), and the registers that a
-  stage B VP's vLAPIC access completes (#2784).
+  on #912's mapping too (#2231): the registers of the exits that hv serves itself, which `switch::effected` proves
+  given that the backend's report describes the exit (#2787), that what hv reads of the
+  host for the exits that take steps of their own is the model's, which hv's DispatchVp glue promises (#2938), the
+  cross-CPU part of a flush wait's end and of a stage B VP's events and registers during it (#2820), and the registers
+  that a stage B VP's vLAPIC access completes (#2784).
 
 ## Hypercall entry
 

@@ -10,7 +10,7 @@ use hv_hwspec::lapic::regs::{x2apic_reg, xapic_reg};
 
 use super::flush::*;
 use super::*;
-use crate::abi::apic::{VERSION, apic_of, base, deadline, irr, pending, vlapic_events};
+use crate::abi::apic::{VERSION, apic_of, base, count, deadline, irr, pending, vlapic_events};
 use crate::invariant::*;
 use crate::state::proofs::*;
 
@@ -303,6 +303,7 @@ pub proof fn lemma_written_irr(events: Set<Event>, a: Apic, v: VpRef)
 pub proof fn lemma_eoi_events(
     vp: Vp,
     v: VpRef,
+    now: nat,
     maxphyaddr: nat,
     access: ApicAccess,
     operand: u64,
@@ -313,6 +314,8 @@ pub proof fn lemma_eoi_events(
             apic_of(vp),
             base(vp.regs),
             deadline(vp.regs),
+            count(vp.regs),
+            now,
             maxphyaddr,
             access,
             operand,
@@ -635,7 +638,7 @@ pub proof fn lemma_exit(pre: State, post: State, cpu: CpuId, e: Exit, info: Exit
         Exit::StageBHlt { decision } => {
             lemma_stage_b_hlt(pre, cpu, decision, info);
         },
-        Exit::Apic { op: access, result } => {
+        Exit::Apic { op: access, result, .. } => {
             lemma_apic(pre, cpu, e, access, result, info);
         },
         Exit::Vmcall => {
@@ -734,14 +737,14 @@ pub proof fn lemma_outranks_above_cr8(regs: Regs, f: Event, e: Event)
 
 /// A stage B VP's timer expiry preserves the invariant: only the VP changes, and the events that it
 /// adds come from the VP itself.
-pub proof fn lemma_expire(pre: State, post: State, vp: VpRef, apic: Apic, after: u64)
+pub proof fn lemma_expire(pre: State, post: State, vp: VpRef, apic: Apic, after: u64, left: Count)
     requires
         inv(pre),
-        expire(pre, post, vp, apic, after),
+        expire(pre, post, vp, apic, after, left),
     ensures
         inv(post),
 {
-    let (x, y) = (pre.vp(vp), expired(pre.vp(vp), vp, apic, after));
+    let (x, y) = (pre.vp(vp), expired(pre.vp(vp), vp, apic, after, left));
     assert forall|ev: Event| #[trigger] y.events.contains(ev) implies pre.permitted_source(
         vp,
         ev.source,

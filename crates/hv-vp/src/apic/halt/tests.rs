@@ -7,6 +7,7 @@ use vstd::rwlock::RwLock;
 use hv_virt::event::{Injection, Interruptibility};
 
 use super::{Halt, Waiting, hold};
+use crate::apic::timer::Now;
 use crate::apic::{Activity, Local, LocalCell, LocalPred};
 
 /// What blocks nothing: RFLAGS.IF set, no interrupt shadow, and NMIs unblocked.
@@ -118,7 +119,11 @@ fn at(
         halting,
         w,
         pic,
-        tsc,
+        Now {
+            tsc,
+            offset: 0,
+            floor: 0,
+        },
     );
     r
 }
@@ -221,6 +226,16 @@ fn the_timer_expires_and_the_vmms_nmi_pends_before_the_decision() {
     let due = at(&timer, false, false, open, None, 1000);
     assert_eq!(due, Some(Some(Halt::Wake)));
     read(&timer, |l| assert_eq!(l.vlapic.armed_deadline(), None));
+    // One-shot mode, whose count ends at 40 on a clock of half the TSC's frequency.
+    let mut l = side(Activity::Halted, false);
+    l.rate = 1 << 63;
+    assert!(l.vlapic.wrmsr(0x832, 0x60).is_some());
+    l.start_count();
+    let count = lock(Some(l));
+    let early = at(&count, false, false, open, None, 39);
+    assert_eq!(early, Some(Some(Halt::Sleep)));
+    let ended = at(&count, false, false, open, None, 40);
+    assert_eq!(ended, Some(Some(Halt::Wake)));
     let nmi = lock(Some(side(Activity::Halted, false)));
     let woken = at(&nmi, true, false, regs(CLI, false), None, 0);
     assert_eq!(woken, Some(Some(Halt::Wake)));

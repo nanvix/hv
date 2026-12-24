@@ -11,7 +11,7 @@ use hv_hwspec::lapic::receive_fixed;
 use hv_hwspec::lapic::regs::Lvt;
 use hv_hwspec::msr::apic_mode;
 use hv_spec::abi::apic::{
-    apic_of, base, deadline, irr, nmi_pending, pending, vlapic_events, written_regs,
+    apic_of, base, count, deadline, irr, nmi_pending, pending, vlapic_events, written_regs,
 };
 use hv_spec::env::{fixed_receipt, latch, received};
 use hv_spec::exit::proofs::lemma_written_irr;
@@ -112,6 +112,7 @@ pub(super) proof fn lemma_fixed_kept(
         sourced(b.events@, vp.partition),
         from_child(Event { source, vector: vector as nat }, vp.partition),
         fixed_allows(b.vlapic@.0, b.vlapic@.1, vector, level, a.vlapic@.1),
+        a.count@ == b.count@ && a.rate == b.rate,
         a.events@ == written_events(
             arrival(b.events@, source, vector, takes_fixed(view_of(Some(b))->Some_0)),
             a.vlapic@.1,
@@ -162,7 +163,7 @@ pub proof fn lemma_owned_fixed(
         vector >= 16,
         owned_fixed(b, a, vp, Sender::Vmm, vector, level, took),
         apic_of(x) == b.apic,
-        base(x.regs) == b.base && deadline(x.regs) == b.deadline,
+        base(x.regs) == b.base && deadline(x.regs) == b.deadline && count(x.regs) == b.count,
         vlapic_events(x.events) == b.events,
         x.activity == b.activity,
     ensures
@@ -177,7 +178,7 @@ pub proof fn lemma_owned_fixed(
             &&& fixed_receipt(x, vector, level, t)
             &&& received(x, vp, e, t) == if took is Some {
                 Vp {
-                    regs: written_regs(x.regs, a.apic, a.base, a.deadline),
+                    regs: written_regs(x.regs, a.apic, a.base, a.deadline, a.count),
                     events: a.events.union(x.events.filter(|f: Event| f.source is Pic)),
                     activity: a.activity,
                     ..x
@@ -275,6 +276,7 @@ pub proof fn lemma_init_latched(before: Local, after: Local, source: IrqSource, 
         sourced(before.events@, p),
         from_child(Event { source, vector: INIT_SIGNAL }, p),
         after.vlapic@ == before.vlapic@,
+        after.count@ == before.count@ && after.rate == before.rate,
         after.nmi == before.nmi,
         after.init,
         after.sipi is None,
@@ -314,6 +316,7 @@ pub proof fn lemma_sipi_latched(before: Local, after: Local, source: IrqSource, 
         sourced(before.events@, p),
         from_child(Event { source, vector: SIPI_SIGNAL + vector as nat }, p),
         after.vlapic@ == before.vlapic@,
+        after.count@ == before.count@ && after.rate == before.rate,
         after.nmi == before.nmi,
         after.init == before.init,
         after.sipi == if before.sipi is Some {

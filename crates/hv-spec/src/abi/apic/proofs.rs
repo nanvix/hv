@@ -9,7 +9,7 @@ use vstd::prelude::*;
 use hv_hwspec::lapic::Lapic;
 use hv_hwspec::lapic::access::{Apic, LVT_MASK};
 use hv_hwspec::lapic::mode::{init, power_up};
-use hv_hwspec::lapic::timer::deadline_after;
+use hv_hwspec::lapic::timer::{count_transition_allows, deadline_after};
 use hv_hwspec::msr::apic_mode;
 
 use super::*;
@@ -196,11 +196,25 @@ proof fn lemma_other(vp: Vp, id: RegId, value: int)
     assert(a.ints == b.ints);
 }
 
+/// The names of the timer's count (`with_count`) don't change the VP's APIC (`lemma_other`).
+proof fn lemma_with_count(vp: Vp, c: Count)
+    ensures
+        apic_of(Vp { regs: with_count(vp.regs, c), ..vp }) == apic_of(vp),
+{
+    let initial = vp.regs.insert(APIC_INIT_COUNT, c.initial as int);
+    let both = initial.insert(APIC_DIVIDE, c.dcr as int);
+    let end = with_count(vp.regs, c)[APIC_COUNT_END];
+    lemma_other(vp, APIC_INIT_COUNT, c.initial as int);
+    lemma_other(Vp { regs: initial, ..vp }, APIC_DIVIDE, c.dcr as int);
+    lemma_other(Vp { regs: both, ..vp }, APIC_COUNT_END, end);
+}
+
 /// A write of IA32_APIC_BASE changes the APIC as hv-vlapic's `Vlapic::set_apic_base` does: not at
 /// all within a mode; from xAPIC to x2APIC mode, as `to_x2apic`; and to or from the disabled
 /// state, to the registers that INIT leaves, but for the IRR, which the VP's events hold. The
 /// deadline is hv-hwspec's `deadline_after`, as in `set_apic_base`'s ensures: 0 where the timer's
-/// mode changed, and the old one otherwise.
+/// mode changed, and the old one otherwise. The timer's count stops where INIT's registers come,
+/// and stays otherwise, as hv-hwspec's `count_transition_allows` has it.
 pub proof fn lemma_base_effect(vp: Vp, value: u64)
     ensures
         ({
@@ -218,6 +232,7 @@ pub proof fn lemma_base_effect(vp: Vp, value: u64)
                 ..init(a)
             })
             &&& deadline(regs) == deadline_after(a, after, deadline(vp.regs))
+            &&& count_transition_allows(count(vp.regs), from, to, count(regs))
         }),
 {
     broadcast use vstd::set_lib::range_set_properties;
@@ -245,11 +260,13 @@ pub proof fn lemma_base_effect(vp: Vp, value: u64)
         let plain = vp.regs.union_prefer_right(regs_of(init(a), nmi));
         assert(fits(vp, init(a)));
         lemma_regs_of(vp, init(a), nmi);
+        let stopped = with_count(plain, count_power_up());
+        lemma_with_count(Vp { regs: plain, ..vp }, count_power_up());
         if timer_mode(a) != timer_mode(init(a)) {
-            assert(mid =~= plain.insert(tsc, 0));
-            lemma_other(Vp { regs: plain, ..vp }, tsc, 0);
+            assert(mid =~= stopped.insert(tsc, 0));
+            lemma_other(Vp { regs: stopped, ..vp }, tsc, 0);
         } else {
-            assert(mid =~= plain);
+            assert(mid =~= stopped);
         }
     }
 }

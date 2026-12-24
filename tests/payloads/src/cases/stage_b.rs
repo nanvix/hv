@@ -30,11 +30,14 @@
 //! - a VP that runs on another CPU, or halted there, takes another VP's INIT at its next dispatch,
 //!   and the SIPI then starts it there; and an INIT and a SIPI that wait for a VP's next dispatch
 //!   come back once a VMM saved and restored the VP (`init`);
+//! - a VP's timer counts in its one-shot and periodic modes at the partition's `APIC_FREQUENCY`
+//!   (`counts`);
 //! - the root's own NMI, SIPI, and INIT reach the root on a CPU that runs a VP (`root`), and so do its
 //!   interrupts, its NMI, and its INIT while another VP kicks that VP without end (`storm`).
 //!
 //! It skips while hv's discovery leaf 4000_0002h doesn't report stage B.
 
+mod counts;
 mod guest;
 mod init;
 mod kicks;
@@ -158,6 +161,7 @@ pub fn run(h: &mut Harness) {
         asserts(h, child);
         kicks::run(h, child);
         init::run(h, child);
+        counts::run(h, child);
         // A check of `root`'s that fails may leave its AP anywhere.
         if root::run(h, child) {
             storm::run(h, child);
@@ -170,11 +174,11 @@ pub fn run(h: &mut Harness) {
     }
 }
 
-/// Builds the child: deposits [`POOL`], creates a stage B child with the TSC offset [`OFFSET`],
-/// has hv serve its remote TLB flushes, creates VP 0 in 64-bit mode at its code, and VP 1 waiting
-/// for a SIPI, with a CPUID table that reports TSC-deadline mode and [`SIGNATURE`], writes and maps
-/// the child's pages, and finalizes it. Returns the child, if it exists, and whether every step but
-/// VP 1's CPUID succeeded.
+/// Builds the child: deposits [`POOL`], creates a stage B child with the TSC offset [`OFFSET`] and
+/// the APIC timers' frequency [`counts::RATE`], has hv serve its remote TLB flushes, creates VP 0 in
+/// 64-bit mode at its code, and VP 1 waiting for a SIPI, with a CPUID table that reports
+/// TSC-deadline mode and [`SIGNATURE`], writes and maps the child's pages, and finalizes it. Returns
+/// the child, if it exists, and whether every step but VP 1's CPUID succeeded.
 fn setup(h: &mut Harness) -> (Option<u64>, bool) {
     let frames: [u64; 32] = core::array::from_fn(|i| POOL.frame(i));
     // SAFETY: the payload never touches POOL's pages.
@@ -187,11 +191,8 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool) {
     let Ok(child) = child else {
         return (None, false);
     };
-    let input = [child, u64::from(Property::TSC_OFFSET.0), OFFSET];
-    // SAFETY: SetPartitionProperty writes none of the root's memory.
-    let offset = status(unsafe {
-        hypercall::paged(Control::simple(CallCode::SET_PARTITION_PROPERTY), input)
-    });
+    let properties = set_property(child, Property::TSC_OFFSET, OFFSET) == Status::SUCCESS
+        && set_property(child, Property::APIC_FREQUENCY, counts::RATE) == Status::SUCCESS;
     let flushes = serve_flushes(child);
     h.check(
         "SetMsrPolicy and SetHypercallPolicy have hv keep a stage B child's hypercall page and \
@@ -224,9 +225,9 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool) {
     ];
     let vp1 = set_vp_registers(child, 1, &sipi) == Status::SUCCESS;
     h.check(
-        "the child gets its TSC offset, and two VPs: VP 0 in 64-bit mode, and VP 1 waiting for a \
-         SIPI",
-        offset == Status::SUCCESS && created && vp0 && vp1,
+        "the child gets its TSC offset, its APIC timers' frequency, and two VPs: VP 0 in 64-bit \
+         mode, and VP 1 waiting for a SIPI",
+        properties && created && vp0 && vp1,
     );
     let written = write_pages();
     let all = Access::READ.0 | Access::WRITE.0 | Access::EXECUTE.0;
@@ -237,7 +238,7 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool) {
         written && mapped && finalized == Status::SUCCESS,
     );
     let built = deposited == Status::SUCCESS
-        && offset == Status::SUCCESS
+        && properties
         && flushes
         && created
         && vp0
@@ -246,6 +247,13 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool) {
         && mapped
         && finalized == Status::SUCCESS;
     (Some(child), built)
+}
+
+/// SetPartitionProperty of the child's `property`, with `value`.
+fn set_property(child: u64, property: Property, value: u64) -> Status {
+    let input = [child, u64::from(property.0), value];
+    // SAFETY: SetPartitionProperty writes none of the root's memory.
+    status(unsafe { hypercall::paged(Control::simple(CallCode::SET_PARTITION_PROPERTY), input) })
 }
 
 /// Gives the child an MSR policy of the hypercall page's two MSRs, fast path 0's, and a hypercall

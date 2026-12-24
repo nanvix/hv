@@ -588,10 +588,10 @@ question 8, where he took (c) (#2405).
    as OpenVMM's MSR reads it, from CR8. *Recommended: (a).* The TLFS makes the MSR the TPR, and the vLAPIC keeps
    the sub-class ([vLAPIC](vlapic.md)), so the two views agree.
 4. **`APIC_FREQUENCY`.** (a) Leave it to the VMM, outside fast path 6, as fast path 3 took `TSC_FREQUENCY` but not
-   this MSR. (b) Answer OpenVMM's 200 MHz. (c) Answer a frequency that the VMM sets per partition, as the
-   [vLAPIC's open points](vlapic.md#open-points) plan for the timer's one-shot and periodic modes.
-   *Recommended: (a).* A guest reads it once per VP, so hv gains nothing, and its value belongs to the timer modes'
-   design, which (c) can then join. The issue lists the MSR, so this is the owner's call.
+   this MSR. (b) Answer OpenVMM's 200 MHz. (c) Answer a frequency that the VMM sets per partition, as it sets
+   `APIC_FREQUENCY` for the timer's one-shot and periodic modes ([vLAPIC](vlapic.md#the-timer)). *Recommended: (a).* A
+   guest reads it once per VP, so hv gains nothing, and its value belongs to the timer modes' design, which (c) can then
+   join. The issue lists the MSR, so this is the owner's call.
 5. **`EOI`'s value.** (a) Ignore it, as OpenVMM does. (b) Raise #GP for any value but 0, as the x2APIC EOI
    register does. *Recommended: (a).*
 6. **The register's home.** (a) A VP register, `HvRegisterVpAssistPage`, as `virt_mshv` reaches it in the

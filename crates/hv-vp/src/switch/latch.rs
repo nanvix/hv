@@ -16,8 +16,10 @@ use vstd::prelude::*;
 
 use hv_abi_verus::register::register_name as name;
 use hv_hwspec::lapic::mode::init;
-use hv_hwspec::lapic::timer::deadline_after;
-use hv_spec::abi::apic::{APIC_IRR0, apic_names, apic_of, init_regs, regs_of};
+use hv_hwspec::lapic::timer::{count_power_up, deadline_after};
+use hv_spec::abi::apic::{
+    APIC_CLOCK_RATE, APIC_IRR0, apic_names, apic_of, init_regs, regs_of, with_count,
+};
 use hv_spec::abi::reg;
 use hv_spec::abi::xsave::table_result;
 use hv_spec::exit::{
@@ -51,16 +53,19 @@ pub open spec fn above(x: Regs) -> bool {
 }
 
 /// The registers that a stage B VP's model writes from APIC side `apic` over its record's view's
-/// (`Record::view_b`, hv-spec's `abi::apic::written_regs`): the vLAPIC's, but the IRR's words,
-/// which the events hold; IA32_APIC_BASE; IA32_TSC_DEADLINE; and the x2APIC ID as
+/// (`Record::view_b`, `side_regs`): the vLAPIC's, but the IRR's words, which the events hold;
+/// IA32_APIC_BASE; IA32_TSC_DEADLINE; the timer's count, and its clock's rate; and the x2APIC ID as
 /// `InitialApicId`.
 pub open spec fn side_written(apic: LocalView) -> Regs {
-    regs_of(apic.apic, false).remove_keys(Set::<nat>::range(APIC_IRR0, APIC_IRR0 + 8)).insert(
-        reg(name::APIC_BASE),
-        apic.base as int,
-    ).insert(reg(name::TSC_DEADLINE), apic.deadline as int).insert(
-        reg(name::INITIAL_APIC_ID),
-        apic.apic.x2apic_id as int,
+    with_count(
+        regs_of(apic.apic, false).remove_keys(Set::<nat>::range(APIC_IRR0, APIC_IRR0 + 8)).insert(
+            reg(name::APIC_BASE),
+            apic.base as int,
+        ).insert(reg(name::TSC_DEADLINE), apic.deadline as int),
+        apic.count,
+    ).insert(reg(name::INITIAL_APIC_ID), apic.apic.x2apic_id as int).insert(
+        APIC_CLOCK_RATE,
+        apic.rate as int,
     )
 }
 
@@ -129,8 +134,8 @@ proof fn lemma_sipi_over(r: Regs, x: Regs, vector: nat, cs: nat)
 
 /// The vLAPIC's registers that INIT gives a stage B VP's model `vp` (`abi::apic::init_regs`),
 /// whose APIC is side `apic`'s, written over the side's, are those of the side that INIT leaves
-/// (`latch::spec::init_side`): INIT's vLAPIC and timer deadline, with the side's IA32_APIC_BASE
-/// and ID.
+/// (`latch::spec::init_side`): INIT's vLAPIC and timer deadline and a stopped count, with the side's
+/// IA32_APIC_BASE and ID.
 proof fn lemma_init_written(vp: Vp, apic: LocalView)
     requires
         apic_of(vp) == apic.apic,
@@ -139,6 +144,7 @@ proof fn lemma_init_written(vp: Vp, apic: LocalView)
             LocalView {
                 apic: init(apic.apic),
                 deadline: deadline_after(apic.apic, init(apic.apic), apic.deadline),
+                count: count_power_up(),
                 ..apic
             },
         ),
@@ -148,6 +154,7 @@ proof fn lemma_init_written(vp: Vp, apic: LocalView)
     let after = LocalView {
         apic: init(apic.apic),
         deadline: deadline_after(apic.apic, init(apic.apic), apic.deadline),
+        count: count_power_up(),
         ..apic
     };
     assert(!apic_names().contains(reg(name::APIC_BASE)));

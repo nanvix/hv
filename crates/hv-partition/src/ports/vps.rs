@@ -478,9 +478,10 @@ pub trait Vps: Sized {
     /// `run_page`, and with `nested_root`, the physical address of the root of `p`'s nested tables
     /// (VMX: its EPT; SVM: its NPT), 4-KByte aligned and below `nested_bound`, which its
     /// dispatches load without the lock. In a stage B child (`apic`), its APIC holds its power-up
-    /// state too, with the base and ID that hv-spec's CreateVp gives it (`abi::apic::defaults`).
-    /// Its records come from the pool: its control block, its registers, and its XSAVE area. When
-    /// it fails, nothing changes, and the frames are as they were.
+    /// state too, with the base, the ID, and the timer's clock that hv-spec's CreateVp gives it
+    /// (`abi::apic::defaults`), whose rate is `apic`'s. Its records come from the pool: its control
+    /// block, its registers, and its XSAVE area. When it fails, nothing changes, and the frames are
+    /// as they were.
     fn create(
         &mut self,
         frames: &mut Frames,
@@ -488,7 +489,7 @@ pub trait Vps: Sized {
         i: u32,
         nested_root: u64,
         run_page: [u64; 2],
-        apic: bool,
+        apic: Option<u64>,
     ) -> (r: Result<(), NoMemory>)
         requires
             old(self).wf(),
@@ -523,10 +524,9 @@ pub trait Vps: Sized {
                         Vp {
                             run: RunState::Idle,
                             activity: Activity::Active,
-                            regs: if apic {
-                                abi::apic::defaults(i as nat)
-                            } else {
-                                Map::empty()
+                            regs: match apic {
+                                Some(rate) => abi::apic::defaults(i as nat, rate as nat),
+                                None => Map::empty(),
                             },
                             events: Set::empty(),
                             cpuid: Map::empty(),
@@ -921,11 +921,12 @@ pub trait Vps: Sized {
     ;
 
     /// GetVpState's `APIC` state of stage B VP `i` of child `p` (hv-spec's
-    /// `abi::apic::state::state_of`). In setup the port reads the side in the claimed record; the
-    /// view already holds its registers and pending events and stays unchanged. For a held VP the
-    /// read refreshes the view from the slot's side in one lock hold, as `get_apic` does. A
-    /// shut-down VP stays shut down and keeps every register but its vLAPIC's, and its pending
-    /// events but a latched SIPI that an INIT drops.
+    /// `abi::apic::state::state_of`), at the value of the host's TSC that the port reads for it. In
+    /// setup the port reads the side in the claimed record; the view already holds its registers
+    /// and pending events and stays unchanged. For a held VP the read refreshes the view from the
+    /// slot's side in one lock hold, as `get_apic` does. A shut-down VP stays shut down and keeps
+    /// every register but its vLAPIC's, and its pending events but a latched SIPI that an INIT
+    /// drops.
     fn get_apic_state(&mut self, p: u16, i: u32) -> (r: [u32; APIC_STATE_DWORDS])
         requires
             old(self).wf(),
@@ -969,7 +970,7 @@ pub trait Vps: Sized {
                     } else {
                         Self::reset_value(n)
                     })
-                &&& r@ == apic_state_of(vp)
+                &&& exists|tsc: u64| r@ == #[trigger] apic_state_of(vp, tsc)
             }),
             forall|q: nat| q != p ==> #[trigger] final(self).vps(q) == old(self).vps(q),
             forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
@@ -993,10 +994,12 @@ pub trait Vps: Sized {
     /// `spec::apic_written`): the IRR's vectors pend as the VMM's, IRR bit 2 is the pending NMI,
     /// and the latched INIT and SIPI are dropped. If `take` is clear, the call only checks the
     /// state, and the VP stays as the hold found it: SetVpState checks the state before the
-    /// register page's fields, but it writes nothing until both pass.
+    /// register page's fields, but it writes nothing until both pass. The last result is the value
+    /// of the host's TSC that the port read, by which the timer's count goes on.
     fn set_apic_state(&mut self, p: u16, i: u32, s: &[u32; APIC_STATE_DWORDS], take: bool) -> (r: (
         bool,
         Ghost<Vp>,
+        Ghost<u64>,
     ))
         requires
             old(self).wf(),
@@ -1039,11 +1042,11 @@ pub trait Vps: Sized {
                     } else {
                         Self::reset_value(n)
                     })
-                &&& r.0 == apic_state_valid(found, s@)
+                &&& r.0 == apic_state_valid(found, s@, r.2@)
                 &&& after == before.insert(
                     i as nat,
                     if r.0 && take {
-                        apic_written(found, apic_state_regs(found, s@), found.activity)
+                        apic_written(found, apic_state_regs(found, s@, r.2@), found.activity)
                     } else {
                         found
                     },

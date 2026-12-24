@@ -1,7 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use hv_spec::abi::apic::{apic_of, base, deadline, vlapic_events, written_regs};
+use hv_spec::abi::apic::{apic_of, base, count, deadline, vlapic_events, written_regs};
 use hv_spec::env::{fixed_receipt, received};
 use hv_spec::prim::VpRef;
 use hv_spec::state::{Event, IrqSource, Receipt, Vp};
@@ -16,6 +16,7 @@ verus! {
 /// A parked-shut VP still receives through its APIC side, which does not encode `Shutdown`.
 pub open spec fn agrees(x: Vp, b: LocalView) -> bool {
     &&& apic_of(x) == b.apic && base(x.regs) == b.base && deadline(x.regs) == b.deadline
+    &&& count(x.regs) == b.count
     &&& vlapic_events(x.events) == b.events
 }
 
@@ -56,7 +57,7 @@ pub open spec fn step(x: Vp, vp: VpRef, vector: u8, a: LocalView, t: Receipt) ->
         x
     } else {
         Vp {
-            regs: written_regs(x.regs, a.apic, a.base, a.deadline),
+            regs: written_regs(x.regs, a.apic, a.base, a.deadline, a.count),
             events: a.events.union(x.events.filter(|f: Event| f.source is Pic)),
             ..x
         }

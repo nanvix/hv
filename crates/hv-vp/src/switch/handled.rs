@@ -177,7 +177,7 @@ proof fn lemma_pe(owned: Owned, actual: u64)
 /// hv-virt encodes it (`event::spec::interruption`), is hv-spec's `raised`'s: valid, of type 3,
 /// with the vector in bits 23:16, and the error code, if any, in bits 63:32 with bit 4 set. It
 /// isn't an external interrupt, so it has no PIC origin.
-proof fn lemma_exception(vector: u8, error_code: Option<u32>)
+pub(crate) proof fn lemma_exception(vector: u8, error_code: Option<u32>)
     ensures
         ({
             let v = interruption(Some(Injection::Exception { vector, error_code }));

@@ -115,12 +115,15 @@ pub(super) fn page_exit<B: ControlBlock, H: Host<B>>(
         return None;
     }
     let (lock, instance) = bus.local();
+    // Only whether the vLAPIC claims the page counts here, not what the register reads, so the
+    // timer's clock doesn't either.
     let (probe, Tracked(entries)) = apply(
         lock,
         instance,
         bus.seal(),
         Ghost(lock.pred().vp),
         Access::PageRead(gpa),
+        0,
         0,
         0,
     );
@@ -182,6 +185,7 @@ pub(super) fn page_exit<B: ControlBlock, H: Host<B>>(
         gpr,
         found.len,
         store,
+        host.tsc(),
         last,
     );
     rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last);

@@ -3,9 +3,10 @@
 # Licensed under the MIT License.
 
 # The child scenarios' driver (tests/scenarios/child-linux.toml, child-linux-smp.toml,
-# child-linux-hv1.toml, child-linux-concurrent.toml, children-4x.toml, children-smt-on.toml,
-# child-azurelinux.toml, child-azurelinux-xapic.toml, windows-server.toml, and the stage A scenarios
-# child-linux-smp-stagea.toml, child-linux-hv1-stagea.toml and child-azurelinux-stagea.toml;
+# child-linux-hv1.toml, child-linux-apic-timer.toml, child-linux-concurrent.toml, children-4x.toml,
+# children-smt-on.toml, child-azurelinux.toml, child-azurelinux-xapic.toml, windows-server.toml, and
+# the stage A scenarios child-linux-smp-stagea.toml, child-linux-hv1-stagea.toml and
+# child-azurelinux-stagea.toml;
 # docs/PLAN.md section 9.4, `linux-child`, `child-tests`, `perf-hardening`, `windows-child`, and
 # `vlapic-hv`).
 # The root's command line starts it from hv's ESP, which it mounts at /run/hv-esp, as a unit of its
@@ -19,8 +20,9 @@
 # says what failed.
 #
 # Usage: driver.sh <scenario>, where <scenario> is child-linux, child-linux-smp, child-linux-hv1,
-# child-linux-concurrent, children-4x, children-smt-on, child-azurelinux, child-azurelinux-xapic,
-# windows-server, child-linux-smp-stagea, child-linux-hv1-stagea, or child-azurelinux-stagea
+# child-linux-apic-timer, child-linux-concurrent, children-4x, children-smt-on, child-azurelinux,
+# child-azurelinux-xapic, windows-server, child-linux-smp-stagea, child-linux-hv1-stagea, or
+# child-azurelinux-stagea
 set -uo pipefail
 
 scenario=${1-}
@@ -55,16 +57,18 @@ fi
 # B, and any run passes only once OpenVMM says that each child runs in its stage. Any run fails at
 # once if a child's AP runs before its SIPI. Children that tick on their local APICs' timer also sleep
 # `hold` seconds on it before their checks (their manifests' `hv_minimal.hold`), which the root's
-# clock must confirm. Children whose `tsa` the driver checks run a Linux that logs its mitigation of
-# AMD's Transient Scheduler Attacks, which must agree with the root's. The kernels of `xapic`
-# children must keep their APICs in xAPIC mode.
+# clock must confirm. `timers` gives the mode in which each child ticks on that timer, where that's
+# not TSC-deadline mode: `oneshot` or `periodic` (their manifests' `hv_minimal.timer`). Children whose
+# `tsa` the driver checks run a Linux that logs its mitigation of AMD's Transient Scheduler Attacks,
+# which must agree with the root's. The kernels of `xapic` children must keep their APICs in xAPIC
+# mode.
 shared= fatal= at_once= cookies=
-stages=() hold= tsa= xapic=
+stages=() hold= timers=() tsa= xapic=
 # What OpenVMM logs where it drops an access to the xAPIC page of a stage B child, which goes on with
 # a wrong value then, or without its write. hv leaves OpenVMM the accesses that aren't aligned 4-byte
 # MOVs, and OpenVMM answers a read within a register from hv's APIC (nanvix/openvmm#208). It's `fatal`
-# for `child-azurelinux-xapic`, and for `child-linux` and `child-linux-smp`, which stand for the other
-# minimal children that use the page.
+# for `child-azurelinux-xapic`, and for `child-linux`, `child-linux-smp` and `child-linux-apic-timer`,
+# which stand for the other minimal children that use the page.
 dropped="dropped an access to hv's xAPIC page"
 case $scenario in
 child-linux)
@@ -77,6 +81,10 @@ child-linux-smp)
     ;;
 child-linux-hv1)
     children=(minimal-hv1) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1 timeout=300
+    ;;
+child-linux-apic-timer)
+    children=(minimal-oneshot minimal-periodic) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL
+    powers_off=1 timeout=300 hold=5 timers=(oneshot periodic) fatal=$dropped
     ;;
 child-linux-concurrent)
     children=(minimal-1 minimal-2 minimal-3) shared=concurrent stages=(a b b)
@@ -119,7 +127,7 @@ windows-server)
     powers_off= timeout=1800 stages=(a)
     ;;
 *)
-    fail "usage: driver.sh child-linux|child-linux-smp|child-linux-hv1|child-linux-concurrent|children-4x|children-smt-on|child-azurelinux|child-azurelinux-xapic|windows-server|child-linux-smp-stagea|child-linux-hv1-stagea|child-azurelinux-stagea"
+    fail "usage: driver.sh child-linux|child-linux-smp|child-linux-hv1|child-linux-apic-timer|child-linux-concurrent|children-4x|children-smt-on|child-azurelinux|child-azurelinux-xapic|windows-server|child-linux-smp-stagea|child-linux-hv1-stagea|child-azurelinux-stagea"
     ;;
 esac
 for i in "${!children[@]}"; do
@@ -295,6 +303,19 @@ snapshot() {
     done
 }
 
+# fail_child <words>: `fail`, for a child that OpenVMM stopped, that ended, or that says that it
+# failed, after a line with hv's exits by reason, as in `snapshot`: hv keeps its counts when a
+# partition goes, so they have the child's even then. It's one line because a failed run prints only
+# the last 20 of the root's log, where the child's own last lines must stay. The failure's line comes
+# in any case, so hvctl gets only 10 s to answer.
+fail_child() {
+    local exits
+    exits=$(timeout 10 hvctl stats --exits 2>&1 | tr -s ' ' | paste -s -d '|')
+    (($? != 124)) || exits="hvctl didn't answer in 10 s"
+    say "exits at the failure: $exits"
+    fail "$@"
+}
+
 # The relay, and the checks below, take each child's line whole, even one that reached the journal in
 # pieces, with the VMM's own lines between them, as Azure Linux's VMBus line once did under load,
 # and keep apart the child's lines that came whole (`rejoin`). The records are as `journal` writes
@@ -362,7 +383,7 @@ while :; do
             ;;
         esac
         why=$(halted "$name" "$out")
-        [[ -z $why ]] || fail "$name: OpenVMM stopped the child ($now): $why"
+        [[ -z $why ]] || fail_child "$name: OpenVMM stopped the child ($now): $why"
         if [[ -n $fatal && $out == *"$fatal"* ]]; then
             fail "$name failed: $(grep -o -e "$fatal.*" <<<"$out" | head -n 1)"
         fi
@@ -378,18 +399,18 @@ while :; do
             if [[ -n $powers_off ]]; then
                 [[ $now == stopped ]] && continue
                 [[ $now == failed* ]] &&
-                    fail "$name: OpenVMM failed after the child was up ($now): $(last "$name")"
+                    fail_child "$name: OpenVMM failed after the child was up ($now): $(last "$name")"
             else
                 # A child that runs until `hvctl stop` must still run, so that the stop ends it.
                 [[ $now == running* ]] && continue
-                fail "$name ended by itself after it was up ($now): $(last "$name")"
+                fail_child "$name ended by itself after it was up ($now): $(last "$name")"
             fi
         elif [[ $out == *"$failed"* ]]; then
-            fail "$name failed: $(grep -o -e "$failed.*" -e 'failed unit: .*' <<<"$out" | paste -s -d '|')"
+            fail_child "$name failed: $(grep -o -e "$failed.*" -e 'failed unit: .*' <<<"$out" | paste -s -d '|')"
         else
             case $now in
             failed* | stopped)
-                fail "$name: OpenVMM ended before the child was up ($now): $(last "$name")"
+                fail_child "$name: OpenVMM ended before the child was up ($now): $(last "$name")"
                 ;;
             esac
         fi
@@ -463,6 +484,17 @@ for i in "${!children[@]}"; do
         ((to - from <= (hold + 5) * 1000000)) ||
             fail "$name slept $hold s in as long as $(secs $((to - from))) s of the root's time"
         say "$name slept $hold s in $(secs $((to - from))) s of the root's time"
+    fi
+    # The child's init fails if a CPU doesn't tick on its APIC's timer in the mode that the child's
+    # manifest names, but only a manifest that names one has it check that (docs/linux-images.md).
+    if [[ -n ${timers[i]-} ]]; then
+        out=$(joined "$name" | tr -d '\r')
+        ticks=$(grep -o 'timer interrupts in .*' <<<"$out" | head -n 1)
+        cpus=$(grep -o "clockevent[0-9]* lapic ${timers[i]}" <<<"$out" | sort -u | wc -l)
+        back=$(grep -c 'hotplug: cpu[0-9]* is back online' <<<"$out")
+        ((cpus > 0)) && [[ -n $ticks ]] ||
+            fail "$name's init didn't check that it ticks in ${timers[i]} mode"
+        say "$name ticks in ${timers[i]} mode (CPUs: $cpus, back online: $back): $ticks"
     fi
     # On AMD's processors that TSA affects, the child's Linux clears what TSA reads, on its way to a
     # program, if and only if the root's does: OpenVMM passes on what the root knows
@@ -553,9 +585,9 @@ fi
 if [[ -z $powers_off ]]; then
     for name in "${children[@]}"; do
         now=$(status "$name")
-        [[ $now == running* ]] || fail "$name ended by itself after it was up ($now)"
+        [[ $now == running* ]] || fail_child "$name ended by itself after it was up ($now)"
         why=$(halted "$name")
-        [[ -z $why ]] || fail "$name: OpenVMM stopped the child ($now): $why"
+        [[ -z $why ]] || fail_child "$name: OpenVMM stopped the child ($now): $why"
     done
     ((${#children[@]} == 1)) || say "${#children[@]} children run at once"
     for name in "${children[@]}"; do
@@ -563,12 +595,12 @@ if [[ -z $powers_off ]]; then
         # leaves it stopped too. OpenVMM mustn't have stopped it while the ones before it stopped,
         # which leaves its VMM, and so its service, running.
         now=$(status "$name")
-        [[ $now == running* ]] || fail "$name ended by itself before hvctl stop ($now)"
+        [[ $now == running* ]] || fail_child "$name ended by itself before hvctl stop ($now)"
         [[ $now != *restart* ]] || fail "$name restarted before hvctl stop ($now)"
         [[ -z $fatal || $(joined "$name") != *"$fatal"* ]] ||
             fail "$name failed before hvctl stop: its output has $fatal"
         why=$(halted "$name")
-        [[ -z $why ]] || fail "$name: OpenVMM stopped the child before hvctl stop ($now): $why"
+        [[ -z $why ]] || fail_child "$name: OpenVMM stopped the child before hvctl stop ($now): $why"
         hvctl stop "$name" || fail "hvctl stop $name failed"
         now=$(status "$name")
         [[ $now == stopped ]] || fail "hvctl stop left $name $now"

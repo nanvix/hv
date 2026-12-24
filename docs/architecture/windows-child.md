@@ -92,11 +92,10 @@ leaves both out for now.
 - **x2APIC:** a UEFI child's APIC starts in x2APIC mode ([hvctl](../hvctl.md#the-vmms-command-lines)), which
   Windows supports. Stage B serves x2APIC mode, and in xAPIC mode only the aligned 4-byte MOVs to the xAPIC page,
   whose other accesses go to the VMM ([the assists](vlapic.md#the-assists-in-order)).
-- **The APIC timer:** stage A's has no TSC-deadline mode, and stage B's has only that mode, until its one-shot and
-  periodic modes come ([#2803](https://github.com/nanvix/hv/issues/2803)): in either, a stage B child gets no timer
-  interrupts. Which timer Windows takes, the synthetic timers or the APIC's, decides whether stage B needs them. Until
-  someone has run it there, `windows-server`'s manifest asks for stage A (`--hypervisor hv:stage=a`,
-  [#2052](https://github.com/nanvix/hv/issues/2052)).
+- **The APIC timer:** stage A's has no TSC-deadline mode. Stage B's has all three modes
+  ([#2803](https://github.com/nanvix/hv/issues/2803)), so it can serve Windows whichever timer Windows takes, the
+  synthetic timers or the APIC's. Until someone has run it there, `windows-server`'s manifest asks for stage A
+  (`--hypervisor hv:stage=a`, [#2052](https://github.com/nanvix/hv/issues/2052)).
 - **Halts:** in stage A, each halt of an idle VP is a round trip to the VMM ([performance](../perf.md#known-costs));
   in stage B, the VP waits in `hvdrv`.
 
@@ -118,7 +117,7 @@ disk's default loader, which Setup installs too.
 | Hyper-V's interface | Step 1: forwarded to `hv1` | None to boot; step 2's fast paths, for speed. Fast path 0, the hypercall page, needs the fork's fix of issue #1915 before a child opts in, since Windows writes the hypercall MSR at boot | `hyperv-enlightenments` |
 | MSRs outside the policy | #GP, unless the VMM handles them | Unknown: the inventory's list | `windows-child`, with `openvmm-virt-hv` for the VMM's answers |
 | CR8 | An exit to hv per access | A TPR shadow or virtual TPR | `vlapic-hv` |
-| The APIC timer | Stage B: TSC-deadline mode only | One-shot and periodic modes, if Windows uses the APIC timer | `vlapic-hv` |
+| The APIC timer | Stage B: TSC-deadline, one-shot and periodic modes | None known; Windows in stage B to try | `windows-child` |
 | Reboots | The partition's service fails | `hvctl` restarts the partition, where its manifest says `on_reset = "restart"`, up to 5 times an hour (decided 2026-12-06) | `hvdrv-module` (#1952) |
 | Children under SVM | After the root's run under SVM, in `svm-backend`'s order | A child's VP over SVM | `svm-backend` |
 
@@ -233,7 +232,7 @@ Steps 1 to 5 are v2 work, since the owner deferred the install and, with it, the
   ([OpenVMM on hv](openvmm.md#open-points); the owner, then `openvmm-virt-hv`).
 - The MSRs that Windows needs beyond a child's policy, in the VMM or in the policy (`windows-child`, with
   `openvmm-virt-hv` for the VMM's answers).
-- A virtual TPR for CR8, and the APIC timer's one-shot and periodic modes if Windows uses them (`vlapic-hv`).
+- A virtual TPR for CR8 (`vlapic-hv`).
 - The TLFS's guest crash MSRs: `virt_hv` neither offers nor handles them, so Windows doesn't write them, and a
   bugcheck's code shows only on EMS. Offering them, as OpenVMM's WHP and KVM backends do, would put it in the VMM's
   log (`openvmm-virt-hv`).

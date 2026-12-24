@@ -18,6 +18,7 @@ use vstd::prelude::*;
 
 use hv_abi_verus::register::register_name as name;
 use hv_hwspec::lapic::access::Apic;
+use hv_hwspec::lapic::timer::Count;
 use hv_spec::abi::apic::{APIC_TPR, vlapic_names};
 use hv_spec::abi::{reg, reg_value};
 use hv_spec::exit::{expire, expired};
@@ -165,13 +166,13 @@ proof fn lemma_dirty_apart(r1: Regs, r2: Regs, dirty: Regs)
 /// hv-spec's expiry of a stage B VP's timer (`exit::expired`) changes only the vLAPIC's names of
 /// the VP's registers, which it writes as a write of the vLAPIC leaves them
 /// (`abi::apic::written_regs`), and keeps the VP's activity and its CPUID table.
-pub proof fn lemma_expired_apart(x: Vp, v: VpRef, apic: Apic, after: u64)
+pub proof fn lemma_expired_apart(x: Vp, v: VpRef, apic: Apic, after: u64, left: Count)
     ensures
-        apart(expired(x, v, apic, after).regs, x.regs),
-        expired(x, v, apic, after).activity == x.activity,
-        expired(x, v, apic, after).cpuid == x.cpuid,
+        apart(expired(x, v, apic, after, left).regs, x.regs),
+        expired(x, v, apic, after, left).activity == x.activity,
+        expired(x, v, apic, after, left).cpuid == x.cpuid,
 {
-    assert(expired(x, v, apic, after).regs.remove_keys(vlapic_names()) =~= x.regs.remove_keys(
+    assert(expired(x, v, apic, after, left).regs.remove_keys(vlapic_names()) =~= x.regs.remove_keys(
         vlapic_names(),
     ));
 }
@@ -194,12 +195,13 @@ pub proof fn lemma_expire_valid<P: Processor>(
     v: VpRef,
     apic: Apic,
     after: u64,
+    left: Count,
     dirty: Regs,
     caps: P::EntryCaps,
     rules: MsrRules,
 )
     requires
-        expire(s, t, v, apic, after),
+        expire(s, t, v, apic, after, left),
         s.platform.enterable == enterable::<P>(caps, rules),
     ensures
         state_valid(
@@ -214,8 +216,8 @@ pub proof fn lemma_expire_valid<P: Processor>(
         values_valid(t.vp(v), dirty) == values_valid(s.vp(v), dirty),
 {
     let (x, y) = (s.vp(v), t.vp(v));
-    lemma_expired_apart(x, v, apic, after);
-    assert(y == expired(x, v, apic, after));
+    lemma_expired_apart(x, v, apic, after, left);
+    assert(y == expired(x, v, apic, after, left));
     lemma_dirty_apart(y.regs, x.regs, dirty);
     lemma_enterable_apart::<P>(
         caps,

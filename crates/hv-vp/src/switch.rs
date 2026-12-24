@@ -28,6 +28,10 @@ pub mod answered;
 #[cfg(verus_keep_ghost)]
 pub mod cpuid;
 #[cfg(verus_keep_ghost)]
+pub mod cr_exit;
+#[cfg(verus_keep_ghost)]
+pub mod effected;
+#[cfg(verus_keep_ghost)]
 pub mod exited;
 #[cfg(verus_keep_ghost)]
 pub mod fast;
@@ -48,6 +52,8 @@ pub mod msrs;
 pub mod own;
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
+#[cfg(verus_keep_ghost)]
+pub mod reflect_exit;
 #[cfg(verus_keep_ghost)]
 pub mod reflected;
 #[cfg(verus_keep_ghost)]

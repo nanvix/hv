@@ -1,0 +1,22 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The other of the child-linux-apic-timer scenarios' two partitions, beside minimal-oneshot.toml's:
+# minimal.toml's child, on one VP in stage B, whose kernel keeps its tick periodic (`nohz=off
+# highres=off`) and leaves the APIC timer's TSC-deadline mode alone. So its CPU ticks on its APIC's
+# timer in periodic mode, 100 times a second, idle or not (#2803). Its init checks that
+# (`hv_minimal.timer=periodic`). It has one VP, since each tick of an idle VP costs the root exits,
+# which are slow under nested virtualization. The driver writes its copy with hv's TSC rate in kHz in
+# place of @TSC_KHZ@.
+name = "minimal-periodic"
+vmm = "openvmm"
+vcpus = 1
+memory_mib = 256
+
+[boot]
+mode = "direct"
+kernel = "/run/hv-esp/child/vmlinuz"
+initrd = "/run/hv-esp/child/initramfs.img"
+# As in minimal.toml, with the words above. Linux logs its measure of the timer's
+# rate (`apic=verbose`), which init checks.
+cmdline = "loglevel=6 console=ttyS0 earlycon=uart8250,io,0x3f8 panic=-1 lapic=notscdeadline apic=verbose nohz=off highres=off hv_minimal.timer=periodic hv_minimal.cpus=1 hv_minimal.stageb hv_minimal.hold=5 hv_minimal.poweroff no_timer_check tsc_early_khz=@TSC_KHZ@ tsc=reliable"

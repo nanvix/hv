@@ -65,6 +65,8 @@ pub struct Directory {
     /// The stage B VPs' latched INIT and SIPI, as their register holds them, 0 unless set
     /// (`get_apic`).
     pub latches: BTreeMap<(u16, u32), u64>,
+    /// The rates of the clocks that the stage B VPs' timers count on.
+    pub clock_rates: BTreeMap<(u16, u32), u64>,
     /// The task priority that a stage B VP's APIC side holds, 0 unless set, whose class its CR8
     /// reads (`get_apic`), and its register page shows (`rewrite_page`), as hv-spec derives CR8
     /// from the TPR: a write of CR8 to the record (`set`) doesn't reach it.
@@ -283,7 +285,7 @@ impl Vps for Directory {
         i: u32,
         nested_root: u64,
         run_page: [u64; 2],
-        apic: bool,
+        apic: Option<u64>,
     ) -> Result<(), NoMemory> {
         assert_eq!(self.phases.get(&p), Some(&Phase::Setup));
         assert!(i < MAX_VPS && !self.exists(p, i) && run_page[0] != run_page[1]);
@@ -300,7 +302,8 @@ impl Vps for Directory {
             }
         }
         self.run_pages.insert((p, i), run_page);
-        if apic {
+        if let Some(rate) = apic {
+            self.clock_rates.insert((p, i), rate);
             let base = if i == 0 { 0xfee0_0900 } else { 0xfee0_0800 };
             let regs = [
                 (name::APIC_BASE.0, base),
@@ -586,13 +589,13 @@ impl Vps for Directory {
         i: u32,
         s: &[u32; APIC_STATE_DWORDS],
         take: bool,
-    ) -> (bool, Ghost<Vp>) {
+    ) -> (bool, Ghost<Vp>, Ghost<u64>) {
         let reported = self.get_apic_state(p, i);
         if s[..2] != reported[..2] {
-            return (false, Ghost::assume_new());
+            return (false, Ghost::assume_new(), Ghost::assume_new());
         }
         if !take {
-            return (true, Ghost::assume_new());
+            return (true, Ghost::assume_new(), Ghost::assume_new());
         }
         let mode = |timer: u32| (timer >> 17) & 3;
         if mode(s[32]) != mode(reported[32]) {
@@ -608,7 +611,7 @@ impl Vps for Directory {
         self.events.insert((p, i), events);
         self.latches.remove(&(p, i));
         self.apic_states.insert((p, i), *s);
-        (true, Ghost::assume_new())
+        (true, Ghost::assume_new(), Ghost::assume_new())
     }
 
     fn state_size(&self, p: u16, i: u32) -> u64 {

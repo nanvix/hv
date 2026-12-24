@@ -320,6 +320,47 @@ fn a_child_tsc_offset_is_0_until_set_and_fixed_once_finalized() {
 }
 
 #[test]
+fn the_apic_frequency_is_a_stage_b_childs_until_its_first_vp() {
+    let mut t = stage_b(4, 16);
+    t.tsc_hz = 2_500_000_000;
+    assert_eq!((create(&mut t), create_b(&mut t)), (Ok(1), Ok(2)));
+    for p in 0..3 {
+        assert_eq!(t.get_property(p, APIC_FREQUENCY), Ok(0));
+    }
+    // It has to be below the TSC's, and a refused value changes nothing.
+    assert_eq!(set(&mut t, 2, APIC_FREQUENCY, 2_499_999_999), Ok(()));
+    for value in [2_500_000_000, u64::MAX] {
+        assert_eq!(
+            set(&mut t, 2, APIC_FREQUENCY, value),
+            Err(Error::Invalid(Reason::Value))
+        );
+    }
+    assert_eq!(t.get_property(2, APIC_FREQUENCY), Ok(2_499_999_999));
+    assert_eq!(
+        set(&mut t, 1, APIC_FREQUENCY, 200_000_000),
+        Err(Error::Invalid(Reason::Feature))
+    );
+    assert_eq!(set(&mut t, 2, APIC_FREQUENCY, 200_000_000), Ok(()));
+    let vp = t.create_vp(2, 0, [0x30, 0x31], Ghost::assume_new());
+    assert_eq!(vp.0, Ok(()));
+    // The VP's timer counts at it: 0.08 ticks for each of the TSC's, in 64 bits after the point.
+    assert_eq!(t.vps.clock_rates[&(2, 0)], 0x147a_e147_ae14_7ae1);
+    assert_eq!(
+        set(&mut t, 2, APIC_FREQUENCY, 0),
+        Err(Error::Invalid(Reason::InUse))
+    );
+    // Neither property touches the other.
+    assert_eq!(set(&mut t, 2, TSC_OFFSET, 5), Ok(()));
+    assert_eq!(finalize(&mut t, 2), Ok(()));
+    assert_eq!(t.get_property(2, APIC_FREQUENCY), Ok(200_000_000));
+    assert_eq!(t.get_property(2, TSC_OFFSET), Ok(5));
+    // A child without a frequency has none for its VPs' timers.
+    assert_eq!(create_b(&mut t), Ok(3));
+    let vp = t.create_vp(3, 0, [0x32, 0x33], Ghost::assume_new());
+    assert_eq!((vp.0, t.vps.clock_rates[&(3, 0)]), (Ok(()), 0));
+}
+
+#[test]
 fn partitions_have_no_other_property() {
     let mut t = table(4, 1);
     assert_eq!(create(&mut t), Ok(1));

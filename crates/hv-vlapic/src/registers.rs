@@ -459,8 +459,8 @@ impl Registers {
 
     /// What reading `r` returns, in x2APIC mode (if `x2apic`) or in xAPIC mode. An x2APIC ICR read
     /// returns the last write, and an xAPIC one reports the IPI delivered. The write-only
-    /// registers, which only xAPIC mode lets software read, read 0, and so do the timer
-    /// registers until the vLAPIC has its timer.
+    /// registers, which only xAPIC mode lets software read, read 0, and so do the timer's, which
+    /// its count holds (`count::Counter`).
     pub fn read(&self, r: Reg, x2apic: bool) -> (value: u64)
         requires
             word_in_range(Some(r)),

@@ -4,10 +4,10 @@
 //! A stage B VP's latched INIT and SIPI, applied to its APIC side (docs/architecture/vlapic.md,
 //! "INIT and SIPI"; hv-spec's `hypercall::vp::init_applied` and `sipi_applied`). The VP's dispatch
 //! applies them, INIT first. INIT resets the vLAPIC as an INIT does (hv-vlapic's `Vlapic::init`),
-//! which keeps IA32_APIC_BASE and the APIC ID, drops the pending NMI and the vLAPIC's interrupts but
-//! a SIPI that came after it, and leaves the VP waiting for a SIPI. A SIPI then starts a VP that
-//! waits for one, and goes either way. What they do to the VP's registers, `signal::child` does to
-//! its record.
+//! which keeps IA32_APIC_BASE and the APIC ID, stops the timer's count, drops the pending NMI and the
+//! vLAPIC's interrupts but a SIPI that came after it, and leaves the VP waiting for a SIPI. A SIPI
+//! then starts a VP that waits for one, and goes either way. What they do to the VP's registers,
+//! `signal::child` does to its record.
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
@@ -22,6 +22,8 @@ use vstd::prelude::*;
 use hv_spec::exit::is_sipi;
 #[cfg(verus_only)]
 use hv_spec::state::Event;
+
+use hv_vlapic::count::Counter;
 
 use super::{Activity, Local};
 #[cfg(verus_only)]
@@ -53,6 +55,7 @@ impl Local {
         if init {
             let ghost before = *self;
             self.vlapic.init();
+            self.count = Counter::power_up();
             self.events = Ghost(self.events@.filter(|e: Event| is_sipi(e)));
             self.nmi = false;
             self.init = false;

@@ -69,8 +69,8 @@ proof fn lemma_left(v: Vp, p: nat, i: nat, q: PortRequest, h: Held)
     assert(y.events =~= z.events);
     if let Some(t) = take(q, h) {
         if t.1 is Fixed {
-            // The receipt writes the APIC's names but the IRR's, IA32_APIC_BASE and
-            // IA32_TSC_DEADLINE, all of them the vLAPIC's.
+            // The receipt writes the APIC's names but the IRR's, IA32_APIC_BASE,
+            // IA32_TSC_DEADLINE, and the timer's count, all of them the vLAPIC's.
             let w = regs_of(a.apic, false).remove_keys(Set::<nat>::range(APIC_IRR0, APIC_IRR0 + 8));
             assert forall|n: nat| #[trigger] w.contains_key(n) implies vlapic_names().contains(
                 n,

@@ -49,6 +49,8 @@ pub const COUNT: usize = 0x40;
 /// the ones that it sends in [`COUNT`].
 pub const TOOK: usize = 0x48;
 pub const SENT: usize = 0x50;
+/// The BSP's list of MSR accesses for VP 1 (`stage_b_list`), from here on, each 16 bytes.
+pub const LIST: usize = 0x100;
 /// How far ahead VP 1 sets its deadline before it counts (`stage_b_arm`), in its TSC's high
 /// doubleword: 2^40 cycles, minutes at any TSC's rate.
 pub const FAR: u32 = 0x100;
@@ -101,6 +103,29 @@ stage_b_timer:
 2:  sti
     hlt
     jmp 2b
+
+    /* VP 1's MSR accesses that the BSP lists in the data page (`counts`): for each, the MSR, whether
+       to read it, and the value, which it writes, or reads into the list. MSR 0 ends the list, and
+       VP 1 halts, as above. Until then its interrupts are off, since its handlers keep none of its
+       registers. */
+    .global stage_b_list
+stage_b_list:
+    cli
+    mov si, {list}
+16: mov ecx, dword ptr [si]
+    test ecx, ecx
+    jz 2b
+    cmp dword ptr [si + 4], 0
+    jne 17f
+    mov eax, dword ptr [si + 8]
+    mov edx, dword ptr [si + 12]
+    wrmsr
+    jmp 18f
+17: rdmsr
+    mov dword ptr [si + 8], eax
+    mov dword ptr [si + 12], edx
+18: add si, 16
+    jmp 16b
 
     /* VP 1 on an AP: it sets its deadline far ahead first (stage_b_arm), or not (stage_b_spin),
        then counts, with interrupts on and without an exit. It gives up in the end, with an exit
@@ -335,6 +360,7 @@ stage_b_guest_end:
     count = const at(COUNT),
     took = const at(TOOK),
     sent = const at(SENT),
+    list = const at(LIST),
     data_end = const at(PAGE_SIZE),
     hypercall = const HYPERCALL_PAGE << 12,
 );
@@ -342,6 +368,7 @@ stage_b_guest_end:
 unsafe extern "C" {
     static stage_b_guest: u8;
     static stage_b_timer: u8;
+    static stage_b_list: u8;
     static stage_b_arm: u8;
     static stage_b_spin: u8;
     static stage_b_target: u8;
@@ -367,6 +394,11 @@ pub fn code() -> &'static [u8] {
 /// code segment.
 pub fn timer() -> usize {
     offset(&raw const stage_b_timer)
+}
+
+/// The offset of VP 1's code that makes the MSR accesses of the BSP's list, then halts.
+pub fn list() -> usize {
+    offset(&raw const stage_b_list)
 }
 
 /// The offsets of VP 1's entries for an AP in the code page: the one that sets its deadline far

@@ -7,8 +7,9 @@
 use vstd::prelude::*;
 
 use hv_hwspec::insn::mov::{Gpr, Mov};
-use hv_hwspec::lapic::access::Apic;
+use hv_hwspec::lapic::access::{Apic, Effect};
 use hv_hwspec::lapic::mode::page_interface;
+use hv_hwspec::lapic::timer::Count;
 use hv_hwspec::msr::apic_mode;
 use hv_spec::exit::{ApicAccess, ApicResult, apic_allows, apic_events};
 use hv_spec::prim::VpRef;
@@ -16,6 +17,7 @@ use hv_spec::prim::VpRef;
 use super::{Access, Outcome};
 use crate::apic::history::LocalView;
 use crate::apic::plan::spec::{tied_view, vlapic_regs_wf};
+use crate::apic::timer::spec::clock_of;
 
 verus! {
 
@@ -78,27 +80,58 @@ pub open spec fn access_view(access: Access) -> ApicAccess {
 }
 
 /// hv-spec's result for outcome `o`, where the vLAPIC is left with IA32_APIC_BASE `base`, the
-/// registers `apic`, and IA32_TSC_DEADLINE `deadline`: a write's result is the vLAPIC that it
-/// leaves.
-pub open spec fn result_of(o: Outcome, base: u64, apic: Apic, deadline: u64) -> ApicResult {
+/// registers `apic`, IA32_TSC_DEADLINE `deadline`, and the timer's count `count`: a write's result
+/// is the vLAPIC that it leaves.
+pub open spec fn result_of(
+    o: Outcome,
+    base: u64,
+    apic: Apic,
+    deadline: u64,
+    count: Count,
+) -> ApicResult {
     match o {
         Outcome::Read(value) => ApicResult::Read { value },
-        Outcome::Written(effect) => ApicResult::Written { apic, base, deadline, effect: effect@ },
+        Outcome::Written(effect) => ApicResult::Written {
+            apic,
+            base,
+            deadline,
+            count,
+            effect: effect@,
+        },
         _ => ApicResult::Fault,
     }
 }
 
+/// hv-spec's result for outcome `o` of an access that left APIC side `l` (`result_of`).
+pub open spec fn side_result(o: Outcome, l: LocalView) -> ApicResult {
+    result_of(o, l.base, l.apic, l.deadline, l.count)
+}
+
+/// A write with effect `e`, which leaves the timer's count as `count`, leaves its floor as `after`
+/// of `held` (hv-vlapic's `Counter::held`): a count that runs on keeps the floor, and one that the
+/// write of the initial count starts has none. So a guest gets an interrupt before the floor only
+/// if it starts a new count, which costs it that write. It's opaque, since `serve` only passes it
+/// on.
+#[verifier::opaque]
+pub open spec fn floor_kept(count: Count, e: Effect, held: nat, after: nat) -> bool {
+    count.end is Some ==> after == if e matches Effect::Timer(r, _) && r is InitialCount {
+        0
+    } else {
+        held
+    }
+}
+
 /// Access `access` of stage B VP `vp`, with `operand`, on a VP whose physical-address width is
-/// `width`, found the VP's APIC side `found` and left it `after`, both tied, with outcome `o`, as
-/// hv-spec's `Exit::Apic` has it: the vLAPIC allows the result (`exit::apic_allows`); a write
-/// leaves the vLAPIC as its result says, and the events that a write leaves (`exit::apic_events`);
-/// and a read or a fault leaves the side as it was. An access to the xAPIC page that the vLAPIC
-/// doesn't claim (`unclaimed`) isn't the vLAPIC's (`Outcome::Unclaimed`), and leaves the side as
-/// it was too. The found side's
-/// vLAPIC is as hv-vlapic's always is (`vlapic_regs_wf`), so that hv-spec's model of the VP reads
-/// it (`switch::stage_b::side::lemma_apic_of_b`). It's opaque, so that the run's access
-/// (`child::vlapic_access`), which hands it on, doesn't unfold the vLAPIC's model: `super::apply`
-/// and `switch::stage_b::access` reveal it.
+/// `width`, when the root's TSC is `tsc`, found the VP's APIC side `found` and left it `after`,
+/// both tied, with outcome `o`, as hv-spec's `Exit::Apic` has it: the vLAPIC allows the result
+/// (`exit::apic_allows`), with the timer's clock where the TSC puts it (`clock_of`); a write leaves
+/// the vLAPIC as its result says, and the events that a write leaves (`exit::apic_events`); and a
+/// read or a fault leaves the side as it was. An access to the xAPIC page that the vLAPIC doesn't
+/// claim (`unclaimed`) isn't the vLAPIC's (`Outcome::Unclaimed`), and leaves the side as it was
+/// too. The found side's vLAPIC is as hv-vlapic's always is (`vlapic_regs_wf`), so that hv-spec's
+/// model of the VP reads it (`switch::stage_b::side::lemma_apic_of_b`). It's opaque, so that the
+/// run's access (`child::vlapic_access`), which hands it on, doesn't unfold the vLAPIC's model:
+/// `super::apply` and `switch::stage_b::access` reveal it.
 #[verifier::opaque]
 pub open spec fn applies(
     found: LocalView,
@@ -107,9 +140,10 @@ pub open spec fn applies(
     access: Access,
     operand: u64,
     width: u64,
+    tsc: u64,
     o: Outcome,
 ) -> bool {
-    let result = result_of(o, after.base, after.apic, after.deadline);
+    let result = side_result(o, after);
     &&& tied_view(found)
     &&& vlapic_regs_wf(found)
     &&& tied_view(after)
@@ -119,6 +153,8 @@ pub open spec fn applies(
         found.apic,
         found.base,
         found.deadline,
+        found.count,
+        clock_of(found.rate, tsc),
         width as nat,
         access_view(access),
         operand,
@@ -128,9 +164,11 @@ pub open spec fn applies(
         apic: after.apic,
         base: after.base,
         deadline: after.deadline,
+        count: after.count,
+        held: after.held,
         events: apic_events(found.events, result, vp),
         ..found
-    }
+    } && floor_kept(after.count, result->effect, found.held, after.held)
     &&& !(o is Written) ==> after == found
 }
 

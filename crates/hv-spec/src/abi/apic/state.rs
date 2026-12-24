@@ -4,8 +4,11 @@
 //! The `APIC` state type of `GET_VP_STATE` and `SET_VP_STATE` in a stage B partition (docs/abi.md,
 //! "Stage B"): TLFS `HV_X64_INTERRUPT_CONTROLLER_STATE`, 44 dwords, each register as it reads in
 //! the VP's APIC mode. `words` is what `GET_VP_STATE` reports of an APIC, dword for dword as
-//! hv-vlapic's `registers::state::spec::state_allows` says. `state_valid` is what `SET_VP_STATE`
-//! takes, with the checks of hv-vlapic's `set_state`, and `state_regs` what it writes.
+//! hv-vlapic's `registers::state::spec::state_allows` says, and `timer_words` what it reports of
+//! the timer's count, which the APIC's registers don't hold. `state_valid` is what `SET_VP_STATE`
+//! takes, with the checks of hv-vlapic's `set_state`, and `state_regs` what it writes: the count
+//! goes on with what the state's had left (`restored`), so it stands still from one call to the
+//! other.
 
 use vstd::prelude::*;
 
@@ -13,6 +16,7 @@ use hv_hwspec::apic::logical_id;
 use hv_hwspec::bits::bits;
 use hv_hwspec::lapic::access::{Apic, LVT_MASK, read_allows};
 use hv_hwspec::lapic::regs::{Lvt, Reg, reserved_bits};
+use hv_hwspec::lapic::timer::{counts_left, divide_value, settled};
 
 use super::*;
 use crate::prim::*;
@@ -33,7 +37,8 @@ pub spec const DWORDS: nat = 44;
 /// - 32 to 38: the LVT's timer, thermal, performance-counter, LINT0, LINT1, and error entries,
 ///   then 0 for the CMCI entry, which the vLAPIC doesn't have;
 /// - 39: the errors detected since the last ESR write;
-/// - 40 to 43: 0 for the timer's counts and divide configuration, and the remote-read register.
+/// - 40 to 43: 0, for the timer's counts and divide configuration, which `with_timer` puts there,
+///   and for the remote-read register.
 pub open spec fn word_of(a: Apic, x2apic: bool, nmi: bool, j: int) -> u32 {
     if j == 0 {
         if x2apic {
@@ -93,10 +98,73 @@ pub open spec fn words(a: Apic, x2apic: bool, nmi: bool) -> Seq<u32> {
     Seq::new(DWORDS, |j: int| word_of(a, x2apic, nmi, j))
 }
 
-/// VP `vp`'s `APIC` state, which `GET_VP_STATE` writes: its APIC (`apic_of`) as its mode reads
-/// it, a globally disabled APIC's as xAPIC mode does, with IRR bit 2 for its pending NMI.
-pub open spec fn state_of(vp: Vp) -> Seq<u32> {
-    words(apic_of(vp), x2apic(vp.regs), nmi_pending(vp.events))
+/// The timer's registers in an `APIC` state, its dwords 40 to 42.
+pub struct TimerWords {
+    /// The initial count.
+    pub initial: u32,
+    /// The current count.
+    pub current: u32,
+    /// The divide configuration.
+    pub divide: u32,
+}
+
+/// `APIC` state `s` with the timer's registers `t` in place of its own.
+pub open spec fn with_timer(s: Seq<u32>, t: TimerWords) -> Seq<u32> {
+    s.update(40, t.initial).update(41, t.current).update(42, t.divide)
+}
+
+/// What the timer's registers read with count `c` on APIC `a` and the timer's clock at `now`
+/// (`timer_clock`), as `exit::count_reads` has a guest's reads of them: in the one-shot and
+/// periodic modes, the initial count and what's left of the running one, and in the others, which
+/// run none, 0 for both.
+pub open spec fn timer_words(a: Apic, c: Count, now: nat) -> TimerWords {
+    if timer_mode(a) < 2 {
+        TimerWords {
+            initial: c.initial,
+            current: counts_left(settled(a, c, now), now) as u32,
+            divide: c.dcr,
+        }
+    } else {
+        TimerWords { initial: 0, current: 0, divide: c.dcr }
+    }
+}
+
+/// The timer's registers in `APIC` state `s`.
+pub open spec fn timer_of(s: Seq<u32>) -> TimerWords {
+    TimerWords { initial: s[40], current: s[41], divide: s[42] }
+}
+
+/// `SET_VP_STATE` takes the timer's registers `t` beside LVT timer entry `lvt`: a current count of
+/// at most the initial count, both 0 unless the entry selects the one-shot or the periodic mode,
+/// and no reserved bit in the divide configuration.
+pub open spec fn timer_valid(t: TimerWords, lvt: u32) -> bool {
+    &&& t.current <= t.initial
+    &&& t.initial == 0 || bits(lvt as u64, 18, 17) < 2
+    &&& t.divide as u64 & reserved_bits(Reg::Dcr, VERSION) == 0
+}
+
+/// The count that the timer's registers `t` give, with the timer's clock at `now`: it goes on with
+/// the current count that they hold, from a whole step on, and is stopped for a current count of 0.
+pub open spec fn restored(t: TimerWords, now: nat) -> Count {
+    Count {
+        initial: t.initial,
+        dcr: t.divide,
+        end: if t.current != 0 {
+            Some((now + t.current * divide_value(t.divide)) as nat)
+        } else {
+            None
+        },
+    }
+}
+
+/// VP `vp`'s `APIC` state when the host's TSC reads `tsc`, which `GET_VP_STATE` writes: its APIC
+/// (`apic_of`) as its mode reads it, a globally disabled APIC's as xAPIC mode does, with IRR bit 2
+/// for its pending NMI, and the timer's registers as they read then (`timer_words`).
+pub open spec fn state_of(vp: Vp, tsc: u64) -> Seq<u32> {
+    with_timer(
+        words(apic_of(vp), x2apic(vp.regs), nmi_pending(vp.events)),
+        timer_words(apic_of(vp), count(vp.regs), timer_clock(vp.regs, tsc as nat)),
+    )
 }
 
 /// The registers that `GET_VP_STATE` reads for the `APIC` state: IA32_APIC_BASE, for the mode,
@@ -122,8 +190,8 @@ pub open spec fn lvt_valid(v: u32, e: Lvt, enabled: bool) -> bool {
 /// 2, a pending NMI; its ESR and errors use bits 7:0 alone, as the SDM's ESR does; in x2APIC mode,
 /// its LDR is the one that the ID derives, and its DFR 0; in xAPIC mode, its DFR's bits 27:0 are
 /// set, as they read, and its ICR's delivery status is clear; its LVT entries are masked while its
-/// SVR doesn't enable the APIC (`lvt_valid`); and it holds 0 for the CMCI entry, the counts, the
-/// divide configuration, and the remote-read register.
+/// SVR doesn't enable the APIC (`lvt_valid`); and it holds 0 for the CMCI entry and the remote-read
+/// register. The timer's registers are the count's (`timer_valid`), which hv-vlapic has apart.
 pub open spec fn holds(a: Apic, x2apic: bool, s: Seq<u32>) -> bool {
     let enabled = s[4] & 0x100 != 0;
     &&& s.len() == DWORDS
@@ -142,19 +210,24 @@ pub open spec fn holds(a: Apic, x2apic: bool, s: Seq<u32>) -> bool {
     &&& lvt_valid(s[32], Lvt::Timer, enabled) && lvt_valid(s[33], Lvt::Thermal, enabled)
     &&& lvt_valid(s[34], Lvt::Perf, enabled) && lvt_valid(s[35], Lvt::Lint0, enabled)
     &&& lvt_valid(s[36], Lvt::Lint1, enabled) && lvt_valid(s[37], Lvt::Error, enabled)
-    &&& s[38] == 0 && s[40] == 0 && s[41] == 0 && s[42] == 0 && s[43] == 0
+    &&& s[38] == 0 && s[43] == 0
 }
 
 /// `s` is an `APIC` state that VP `vp` takes, which `SET_VP_STATE` sets (docs/abi.md, "The `APIC`
-/// state type"), as hv-vlapic's `Vlapic::set_state` takes it: one that its APIC can hold in its
-/// mode (`holds`), or, with IA32_APIC_BASE's EN clear, the state that the VP reports then, which
+/// state type"), as hv-vlapic's `Vlapic::set_state` and `Counter::restore` take it: one that its
+/// APIC can hold in its mode (`holds`), and its timer (`timer_valid`), or, with IA32_APIC_BASE's
+/// EN clear, the state that the VP reports then, when the host's TSC reads `tsc`, which
 /// INIT left, but for IRR bit 2, since a VP keeps its pending NMI while its APIC is globally
 /// disabled.
-pub open spec fn state_valid(vp: Vp, s: Seq<u32>) -> bool {
+pub open spec fn state_valid(vp: Vp, s: Seq<u32>, tsc: u64) -> bool {
+    let now = timer_clock(vp.regs, tsc as nat);
     if enabled(vp.regs) {
-        holds(apic_of(vp), x2apic(vp.regs), s)
+        holds(apic_of(vp), x2apic(vp.regs), s) && timer_valid(timer_of(s), s[32])
     } else {
-        s == words(apic_of(vp), false, bit(s[21], 2))
+        s == with_timer(
+            words(apic_of(vp), false, bit(s[21], 2)),
+            timer_words(apic_of(vp), count(vp.regs), now),
+        )
     }
 }
 
@@ -185,18 +258,19 @@ pub open spec fn state_value(s: Seq<u32>, id: RegId) -> int {
     }
 }
 
-/// The registers that `SET_VP_STATE` writes for `APIC` state `s`, which VP `vp` takes
-/// (`state_valid`), as hv-vlapic's `Vlapic::set_state` does:
+/// The registers that `SET_VP_STATE` writes for `APIC` state `s`, which VP `vp` takes when the
+/// host's TSC reads `tsc` (`state_valid`), as hv-vlapic's `Vlapic::set_state` does:
 /// - always the IRR's words, which stand for the VP's events (`set_irr`), its pending NMI among
 ///   them, and the latched INIT and SIPI, as 0, which clears them (`latched::write`);
 /// - with the APIC enabled, also the SVR, the ISR, the TMR, the ESR, the ICR, the LVT entries, and
 ///   the errors, and in xAPIC mode the LDR and the DFR's model field; x2APIC mode keeps them, as
 ///   it keeps the IDs and the TPR, which the state leaves out, since it's CR8;
-/// - IA32_TSC_DEADLINE as 0 if the timer's mode changes, which disarms the timer (hv-hwspec's
-///   `lapic::timer::deadline_after`).
+/// - with the APIC enabled, the timer's count, which goes on with what the state's had left
+///   (`restored`), and IA32_TSC_DEADLINE as 0 if the timer's mode changes, which disarms the timer
+///   (hv-hwspec's `lapic::timer::deadline_after`).
 ///
 /// With EN clear, the VP keeps every register: the state is the one that it reports.
-pub open spec fn state_regs(vp: Vp, s: Seq<u32>) -> Regs {
+pub open spec fn state_regs(vp: Vp, s: Seq<u32>, tsc: u64) -> Regs {
     let latched = reg(name::LATCHED_INIT_SIPI);
     let irr = Set::<nat>::range(APIC_IRR0, APIC_IRR0 + 8).insert(latched);
     let names = if !enabled(vp.regs) {
@@ -213,10 +287,13 @@ pub open spec fn state_regs(vp: Vp, s: Seq<u32>) -> Regs {
     let regs = Map::new(names, |id: RegId| state_value(s, id));
     // The LVT timer entry's mode, bits 18:17, as hv-hwspec's `lapic::timer::timer_mode` reads it.
     let (from, to) = (bits(lvt_entry(vp.regs, 1) as u64, 18, 17), bits(s[32] as u64, 18, 17));
-    if enabled(vp.regs) && from != to {
-        regs.insert(reg(name::TSC_DEADLINE), 0)
-    } else {
+    let count = restored(timer_of(s), timer_clock(vp.regs, tsc as nat));
+    if !enabled(vp.regs) {
         regs
+    } else if from != to {
+        with_count(regs, count).insert(reg(name::TSC_DEADLINE), 0)
+    } else {
+        with_count(regs, count)
     }
 }
 

@@ -4,7 +4,8 @@
 //! Lemmas about the local APIC timer: its TSC-deadline mode, and the count of its one-shot and
 //! periodic modes, which starts at the value written, steps down by one per divide value, stops in
 //! one-shot mode, and is loaded again in periodic mode, as the manuals say in words. They also show
-//! that an unmask brings no interrupt back, and that a masked count may be settled at any time.
+//! what every count keeps from power-up on, that an unmask brings no interrupt back, and that a
+//! masked count may be settled at any time.
 
 use vstd::arithmetic::div_mod::{
     lemma_fundamental_div_mod, lemma_fundamental_div_mod_converse, lemma_mod_adds, lemma_mod_bound,
@@ -315,6 +316,98 @@ pub proof fn lemma_expiries_collapse(
     assert(receive_fixed(pre.ints, post.ints, vector, false));
     lemma_next_end(pre, c, first);
     lemma_ends_twice(pre, c, first, second);
+}
+
+/// What every count that the model gives keeps at clock value `now`, from power-up on and as long
+/// as the clock doesn't go back: it runs only in the one-shot and periodic modes, from an initial
+/// count above 0, and has at most that many counts to go.
+pub open spec fn count_ok(a: Apic, c: Count, now: nat) -> bool {
+    c.end matches Some(end) ==> {
+        &&& timer_mode(a) < 2
+        &&& c.initial != 0
+        &&& end <= now + c.initial * divide_value(c.dcr)
+    }
+}
+
+/// So a read of the current count in the one-shot and periodic modes returns `current_count`: only
+/// a clock that went back meets the bound of `counts_left`.
+pub proof fn lemma_ok_reads(a: Apic, c: Count, now: nat, later: nat)
+    requires
+        count_ok(a, c, now),
+        now <= later,
+    ensures
+        count_ok(a, settled(a, c, later), later),
+        counts_left(settled(a, c, later), later) == current_count(settled(a, c, later), later),
+{
+    let s = settled(a, c, later);
+    if c.end is Some {
+        lemma_period(c);
+        if timer_mode(a) == 1 && c.end->0 <= later {
+            lemma_next_end(a, c, later);
+        }
+    }
+    if s.end is Some && later < s.end->0 {
+        let (ticks, divide) = (s.end->0 - later, divide_value(c.dcr) as int);
+        let q = (ticks + divide - 1) / divide;
+        lemma_steps(ticks, divide, q);
+        assert(q <= c.initial) by (nonlinear_arith)
+            requires
+                0 < divide,
+                (q - 1) * divide < ticks,
+                ticks <= c.initial * divide,
+        ;
+    }
+}
+
+/// A write to one of the timer's registers keeps `count_ok`.
+pub proof fn lemma_ok_write(a: Apic, pre: Count, r: Reg, now: nat, value: u32, post: Count)
+    requires
+        count_ok(a, pre, now),
+        count_write_allows(a, pre, r, now, value, post),
+    ensures
+        count_ok(a, post, now),
+{
+    let s = settled(a, pre, now);
+    let n = counts_left(s, now);
+    lemma_ok_reads(a, pre, now, now);
+    lemma_zero_is_stopped(s, now);
+    lemma_zero_is_stopped(post, now);
+    if post.end is Some {
+        if r == Reg::InitialCount && timer_mode(a) < 2 {
+            lemma_counts_from(post, now, value as nat);
+        }
+        if r == Reg::Dcr {
+            lemma_period(post);
+            if !count_due(a, s, now) {
+                lemma_counts_from(post, now, n);
+                assert(n * divide_value(value) <= s.initial * divide_value(value))
+                    by (nonlinear_arith)
+                    requires
+                        n <= s.initial,
+                ;
+            }
+        }
+    }
+}
+
+/// So does a write to any other register, and an expiry.
+pub proof fn lemma_ok_after(pre: Apic, post: Apic, c: Count, now: nat, after: Count)
+    requires
+        count_ok(pre, c, now),
+        count_after_allows(pre, post, c, now, after) || count_expire_allows(
+            pre,
+            c,
+            now,
+            post,
+            after,
+        ),
+    ensures
+        count_ok(post, after, now),
+{
+    lemma_ok_reads(pre, c, now, now);
+    if timer_mode(pre) == 1 && count_due(pre, c, now) {
+        lemma_next_end(pre, c, now);
+    }
 }
 
 } // verus!

@@ -94,9 +94,9 @@ pub open spec fn sourced_entries(entries: Entries, p: nat) -> bool {
 }
 
 /// Every VP that the APIC side at the start of `entries`, if any, overlays (`addressed::spec::at`)
-/// reads the side back: its vLAPIC, IA32_APIC_BASE, IA32_TSC_DEADLINE and vLAPIC events are the
-/// side's (`agrees`), as they are for a side tied to its events, with a well-formed vLAPIC, which
-/// the lock's invariant keeps.
+/// reads the side back: its vLAPIC, IA32_APIC_BASE, IA32_TSC_DEADLINE, timer's count and vLAPIC
+/// events are the side's (`agrees`), as they are for a side tied to its events, with a well-formed
+/// vLAPIC, which the lock's invariant keeps.
 pub open spec fn formed(entries: Entries) -> bool {
     entries.0.value() matches Some(b) ==> forall|v: Vp| #[trigger] agrees(at(v, b), b)
 }

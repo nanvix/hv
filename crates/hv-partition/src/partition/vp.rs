@@ -7,6 +7,8 @@
 
 use hv_mm::table::Owner;
 
+#[cfg(verus_only)]
+use super::spec::abi_properties;
 use super::*;
 #[cfg(verus_only)]
 use crate::ports::spec::{apic_held, apic_read, stage_b};
@@ -30,7 +32,7 @@ use hv_spec::env::runs_settle;
 #[cfg(verus_only)]
 use hv_spec::exit::keeps_page;
 #[cfg(verus_only)]
-use hv_spec::exit::time::keeps_tsc_page;
+use hv_spec::exit::time::{keeps_tsc_page, rate as spec_rate};
 use hv_spec::hypercall::Output;
 #[cfg(verus_only)]
 use hv_spec::hypercall::partition::tsc_offset_property;
@@ -83,6 +85,19 @@ pub type TranslateRan = (
     Ghost<Map<nat, nat>>,
 );
 
+/// The rate of a clock of `frequency` Hz that follows a TSC of `hz` Hz, as hv-spec has it
+/// (`exit::time::rate`): a 64.64 fixed-point number.
+fn rate(frequency: u64, hz: u64) -> (r: u64)
+    ensures
+        r as nat == spec_rate(frequency as nat, hz as nat),
+{
+    if hz == 0 {
+        return 0;
+    }
+    const TWO_64: u128 = 0x1_0000_0000_0000_0000;
+    (frequency as u128 * TWO_64 / hz as u128 % TWO_64) as u64
+}
+
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
     /// CreateVp: VP `index` of child `p`, which is in setup and has no such VP, with the run page
     /// of root frames `run_page`, which are the root's RAM, not shared, and no VP's run page. The
@@ -93,7 +108,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// decoding refuses a run page whose two frames are one. The new VP's register page shows its
     /// reset state, with no field dirty: the page is valid from CreateVp on. A stage B child's VP
     /// starts with its APIC in its power-up state, with the base and ID that hv-spec's CreateVp
-    /// gives it.
+    /// gives it, and with a timer that counts at the child's frequency for it.
     pub fn create_vp(&mut self, p: u64, index: u32, run_page: [u64; 2], pre: Ghost<State>) -> (r: (
         Result<(), Error>,
         Ghost<State>,
@@ -102,6 +117,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             old(self).refines(pre@),
             inv(pre@),
             max_vps() == MAX_VPS as nat,
+            abi_properties(),
             run_page[0] != run_page[1],
         ensures
             final(self).refines(r.1@),
@@ -192,7 +208,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             assert((table * 4096) % 4096 == 0) by (nonlinear_arith);
         }
         let ghost before = *self;
-        let apic = self.child_at(i).apic;
+        let apic = if self.child_at(i).apic {
+            Some(rate(self.child_at(i).apic_frequency, self.tsc_hz))
+        } else {
+            None
+        };
         match self.vps.create(&mut self.frames, i as u16, index, nested_root, run_page, apic) {
             Ok(()) => {
                 self.vps.rewrite_page(i as u16, index);

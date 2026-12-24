@@ -12,7 +12,7 @@ use hv_spec::exit::{is_init, is_sipi};
 use hv_spec::state::{Event, IrqSource};
 use hv_vlapic::registers::state::spec::{loaded, state_valid, vector_set};
 
-use super::spec::state_events;
+use super::spec::{state_events, untimed};
 use crate::apic::regs::spec::unlatched;
 
 verus! {
@@ -37,6 +37,20 @@ pub proof fn lemma_loaded_irr(a: Apic, x2apic: bool, s: Seq<u32>)
             assert(vector_set(s, 21)[v] == (w as u64 & (1u64 << k) != 0));
         }
     }
+}
+
+/// The registers that a vLAPIC holding `a` loads from an `APIC` state (`loaded`) don't depend on
+/// the timer's (`untimed`).
+pub proof fn lemma_loaded_untimed(a: Apic, x2apic: bool, s: Seq<u32>)
+    requires
+        s.len() == 44,
+    ensures
+        loaded(a, x2apic, untimed(s)) == loaded(a, x2apic, s),
+{
+    let u = untimed(s);
+    assert(vector_set(u, 5) =~= vector_set(s, 5));
+    assert(vector_set(u, 13) =~= vector_set(s, 13));
+    assert(vector_set(u, 21) =~= vector_set(s, 21));
 }
 
 /// The events that an `APIC` state leaves (`state_events`) are tied to the vLAPIC that took it,

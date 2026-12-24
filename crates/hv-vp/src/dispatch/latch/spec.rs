@@ -7,7 +7,6 @@
 use vstd::prelude::*;
 
 use hv_hwspec::lapic::mode::apic_wf;
-use hv_hwspec::lapic::timer::due;
 use hv_spec::abi::xsave::table_result;
 use hv_spec::exit::{CHILD_CODE_ATTRIBUTES, child_init_state, sipi_state};
 use hv_spec::prim::VpRef;
@@ -19,12 +18,14 @@ use crate::apic::halt::{Halt, Waiting};
 use crate::apic::history::LocalView;
 use crate::apic::latch::spec::applied;
 use crate::apic::plan::spec::{expires, tied_view, vlapic_regs_wf};
+use crate::apic::timer::Now;
+use crate::apic::timer::spec::due_at;
 use crate::record::Record;
 
 verus! {
 
 /// A hold of stage B VP `vp`'s lock found APIC side `start`, and `before` once the timer expired:
-/// the same side (`same`), unless the timer was due at the VP's TSC `tsc` and expired, pending its
+/// the same side (`same`), unless the timer was due at the time `now` and expired, pending its
 /// events from `vp`, as hv-spec's `Step::Expire` does (`plan::spec::expires`), with `start` tied
 /// and its vLAPIC as hv-vlapic's always is (`plan::spec::vlapic_regs_wf`), so that hv-spec's model
 /// of the VP reads it (`switch::stage_b::expire`), on the refusal's path too, whose T5 hook carries
@@ -36,20 +37,20 @@ pub open spec fn expiry(
     before: LocalView,
     same: bool,
     vp: VpRef,
-    tsc: u64,
+    now: Now,
 ) -> bool {
     &&& tied_view(start)
     &&& vlapic_regs_wf(start)
-    &&& same == !due(start.apic, start.deadline, tsc)
+    &&& same == !due_at(start, now)
     &&& same ==> before == start
-    &&& !same ==> expires(start, vp, tsc, before)
+    &&& !same ==> expires(start, vp, now, before)
 }
 
 /// A dispatch's hold of a stage B VP's lock found APIC side `start`, decided from `before` once
 /// the VMM's NMI pended if `nmi` (`apic::halt::spec::pended`) and the latches applied
 /// (`apic::latch::spec::applied`), and left `after`, with decision `d`, with `w` and the PIC's
-/// vector `pic` in the VP's run page, and the VP's TSC `tsc`: `before` is `start` (`same`), unless
-/// the timer was due at `tsc` and expired, pending its events from VP `vp` (`expiry`); `d` is none
+/// vector `pic` in the VP's run page, and the time `now`: `before` is `start` (`same`), unless the
+/// timer was due at `now` and expired, pending its events from VP `vp` (`expiry`); `d` is none
 /// for a VP that the latches leave active, and otherwise `decision` in the activity that they
 /// leave; and `after` is the side that they leave, active if the VP wakes. The three are tied,
 /// and `before`'s registers are well formed. It's opaque, so that a caller that reads none of it
@@ -64,7 +65,7 @@ pub open spec fn latch_holds(
     nmi: bool,
     w: Waiting,
     pic: Option<u8>,
-    tsc: u64,
+    now: Now,
     d: Option<Halt>,
 ) -> bool {
     let read = applied(pended(before, nmi));
@@ -72,7 +73,7 @@ pub open spec fn latch_holds(
     &&& tied_view(before)
     &&& tied_view(after)
     &&& apic_wf(before.apic)
-    &&& expiry(start, before, same, vp, tsc)
+    &&& expiry(start, before, same, vp, now)
     &&& d == if read.activity is Active {
         None
     } else {

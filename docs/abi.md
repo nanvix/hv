@@ -43,7 +43,7 @@ zero.
 |---|---|
 | `4000_0000h` | EAX: the highest leaf, `4000_0005h`. EBX, ECX, EDX: the signature `"Nanvix hv"`, padded with NULs |
 | `4000_0001h` | EAX: the ABI version, 0 |
-| `4000_0002h` | EAX: features, `0Bh`. Bit 0: hv's own APIC for children ([stage B](#stage-b-hvs-apic-for-children)). Bit 1: the registers of [the events that hv holds](#registers) for a stage A VP. Bit 3: the register of a stage B VP's latched INIT and SIPI ([stage B](#stage-b-hvs-apic-for-children)) |
+| `4000_0002h` | EAX: features, `0Fh`. Bit 0: hv's own APIC for children ([stage B](#stage-b-hvs-apic-for-children)). Bit 1: the registers of [the events that hv holds](#registers) for a stage A VP. Bit 2: that APIC's timer has its one-shot and periodic modes, at the partition's `APIC_FREQUENCY`. Bit 3: the register of a stage B VP's latched INIT and SIPI ([stage B](#stage-b-hvs-apic-for-children)) |
 | `4000_0003h` | EAX: the call classes this partition may use, bit `n` for class `n`: `3Fh` for the root |
 | `4000_0004h` | EAX: the most VPs a partition can have (256 in v0). EBX: the width of a child's guest-physical addresses, in bits (48 in v0). ECX: the most partitions hv hosts, the root's included (256 unless `hv.toml` sets it, or 1 where children can't run on the platform), so at most ECX − 1 children |
 | `4000_0005h` | EAX, EBX: the low and high halves of the TSC frequency, in Hz |
@@ -179,7 +179,8 @@ empty. So every call does bounded work, and hv has no "deleting" state: hvdrv te
 and then `WithdrawMemory` for the pool frames that the child's metadata freed. A child's ID isn't reused while a CPU
 may still hold translations tagged with it. v0 has one property, `TSC_OFFSET` (1): the child's TSC reads as the
 host's plus the offset; it defaults to 0, and the root's is always 0. Writing any of a child's VPs' TSC register sets
-the offset too, at any time, as in Hyper-V: all the child's VPs share it, and `GetPartitionProperty` reads it.
+the offset too, at any time, as in Hyper-V: all the child's VPs share it, and `GetPartitionProperty` reads it. Stage B
+adds one, `APIC_FREQUENCY` ([the timer's modes](#stage-b-hvs-apic-for-children)).
 
 **Memory.** Deposit moves root RAM that no child shares and no VP uses as its run page into hv's pool, out of the
 root's reach (and its devices'); withdraw returns free pool frames of hv's choosing, and every page that it returns
@@ -465,7 +466,7 @@ call that takes it starts, and checks its own copy; it writes its outputs when t
 | 266 | NMI window | VMM | hv | The same for an NMI |
 | 267 | Interrupt priority | VMM | hv | The waiting interrupt's class, its vector's high 4 bits (TLFS `InterruptPriority`): the window opens once RFLAGS.IF is set, no shadow or pending event blocks it, and CR8 is below the class; 0 skips the CR8 check. An interrupt that hv holds back for CR8 doesn't block it. [Stage B](#stage-b-hvs-apic-for-children) takes only 0 |
 | 268 | Reserved (4 bytes) | | | Zero; hv doesn't read it |
-| 272 | Deadline (8 bytes) | hv | hvdrv | [Stage B](#stage-b-hvs-apic-for-children): the vLAPIC's armed TSC deadline, in the root's TSC, which hv doesn't offset: the root's TSC at the return plus the guest's TSC cycles left until the deadline, saturating at FFFF_FFFF_FFFF_FFFFh, or 1 for a deadline that has passed; 0 when the timer isn't armed. Written whenever a `DispatchVp` succeeds, and left as it was when one fails; zero in stage A |
+| 272 | Deadline (8 bytes) | hv | hvdrv | [Stage B](#stage-b-hvs-apic-for-children): when the vLAPIC's timer is due next, in the root's TSC, which hv doesn't offset: at its armed TSC deadline, or at the end of its count. It's the root's TSC at the return plus the cycles left until then, saturating at FFFF_FFFF_FFFF_FFFFh, or 1 if that has passed; 0 when the timer isn't armed, and for a count whose LVT entry is masked. It's 0 too for a count whose clock stands still (provisional). Written whenever a `DispatchVp` succeeds, and left as it was when one fails; zero in stage A |
 | 280 | Armed (8 bytes) | hvdrv | hv | Stage B: the root's TSC value at which `hvdrv`'s timer for the VP is armed, or 0 for none; all ones for a saturated deadline, for which `hvdrv` arms no timer: that deadline isn't below it, so the check doesn't loop; 0 for a deadline that has passed, as hv reported it (1) or since, for which `hvdrv` arms no timer either: hv's next `DispatchVp` expires the timer before it would enter the VP, and returns first if the guest sets a deadline again, so a timer that fired at once would only cost an entry and an exit. hv reads it once per `DispatchVp` |
 | 288 | Wake set (32 bytes) | hv | hvdrv | Stage B: bit i % 8 of byte i / 8 set when VP i of the partition got an event while halted or waiting for a SIPI, and clear for an index without a VP. Written whenever `DispatchVp` succeeds; zero except on `interrupted` or a superseding `UNRECOVERABLE_EXCEPTION` exit. A failed dispatch leaves it untouched and `hvdrv` ignores it |
 | 320 | Reserved | | | Zero; hv doesn't read it |
@@ -565,10 +566,11 @@ no kick call.
 
 ## Stage B: hv's APIC for children
 
-> **Status: ratified by the owner on 2026-12-21 and 2026-12-22, as this section states it
-> ([#2099](https://github.com/nanvix/hv/issues/2099)); hv-abi defines its encodings, and hv runs stage B partitions,
-> as leaf `4000_0002h` reports. ABI: v0, additive.** In a partition that its VMM creates in stage B, hv's verified
-> vLAPIC keeps every VP's APIC ([vLAPIC](architecture/vlapic.md)). A VMM that never asks for stage B sees v0
+> **Status: ratified by the owner on 2026-12-21, 2026-12-22, and 2026-12-23, as this section states it
+> ([#2099](https://github.com/nanvix/hv/issues/2099), [#2803](https://github.com/nanvix/hv/issues/2803)), but for one
+> provisional sentence, on `APIC_FREQUENCY` after `FinalizePartition`; hv-abi defines its encodings, and hv runs stage B
+> partitions, as leaf `4000_0002h` reports. ABI: v0, additive.** In a partition that its VMM creates in stage B, hv's
+> verified vLAPIC keeps every VP's APIC ([vLAPIC](architecture/vlapic.md)). A VMM that never asks for stage B sees v0
 > unchanged.
 
 - **Discovery and creation.** Leaf `4000_0002h`'s EAX bit 0 is set when hv runs stage B partitions. Then
@@ -606,10 +608,22 @@ no kick call.
   each of them once: hv the armed value, and `hvdrv` the deadline and the wake set, which it bounds-checks against the
   partition's VPs and converts with saturation. A guest write to `IA32_TSC` exits to the VMM, as in stage A; it adds
   no VPs to the dispatch's wake set. When the VMM sets a VP's TSC through `SetVpRegisters`, hv kicks the partition's
-  running VPs only if the committed offset changes. After the call succeeds, `hvdrv` wakes the partition's halted
-  VPs so that they also recompute their deadlines. The vLAPIC has
-  no one-shot or periodic mode yet: its initial count, current count, and divide configuration read 0, and writes to
-  them are ignored, but an x2APIC `WRMSR` to the read-only current count raises #GP, as on a processor.
+  running VPs only if the committed offset changes. After the call succeeds, `hvdrv` wakes the partition's halted VPs so
+  that they also recompute their deadlines.
+- **The timer's one-shot and periodic modes.** In these, the timer counts down from its initial count at the partition's
+  `APIC_FREQUENCY`, divided as its divide configuration says. The end of a count works as a deadline does above. An
+  x2APIC `WRMSR` to the read-only current count raises #GP, as on a processor.
+  - **`APIC_FREQUENCY`** (`0003_0004h`, the TLFS's `HvPartitionPropertyApicFrequency`) is a property, in hertz. The VMM
+    sets it during setup, before it creates the partition's first VP; afterwards, `SetPartitionProperty` fails with
+    `OBJECT_IN_USE`. Once `FinalizePartition` has ended setup, it fails with `INVALID_PARTITION_STATE` instead, as for
+    every property. It fails with `PROPERTY_VALUE_OUT_OF_RANGE` for a value that isn't below the TSC's frequency, and
+    with `FEATURE_UNAVAILABLE` outside stage B. Leaf `4000_0002h`'s EAX bit 2 is set when hv has the property.
+  - **0, the default, is a clock that stands still:** the initial count and the divide configuration read as last
+    written, the current count stays where the initial count put it, and the timer raises no interrupt.
+  - **The clock follows the root's TSC,** so a new TSC offset doesn't move the end of a count.
+  - **A periodic count's interrupts come at least 0.2 ms apart,** and one stands for every end of the count since the
+    last. From an end until its interrupt, the current count reads 1. Where hv itself runs under another hypervisor,
+    and only there, the interrupts come at least 5 ms apart.
 - **IPIs, INIT, and SIPI.** The vLAPIC resolves a child's IPIs among its partition's VPs.
   - A receiver that runs on another CPU takes an interrupt in the dispatch that it's in, once it can, or in a later
     one if that dispatch ends first. An INIT or a SIPI ends that dispatch as `interrupted`, unless something else ends
@@ -767,8 +781,10 @@ no kick call.
     DFR of 0, since the mode has none; in xAPIC mode, the DFR's bits 27:0 set, as they read;
   - every LVT entry but the CMCI entry masked while the spurious-interrupt vector register's enable is clear, as the
     processor forces;
-  - zero in the CMCI entry, which the vLAPIC doesn't have, the counts, the divide configuration, and the remote-read
-    register;
+  - zero in the CMCI entry, which the vLAPIC doesn't have, and the remote-read register;
+  - a current count of at most the initial count, and both 0 while the timer entry selects TSC-deadline mode or the
+    reserved one. `GetVpState` reports what a running count has left, and `SetVpState` starts it again with that much to
+    go, so it stands still in between. A current count of 0 is a stopped timer;
   - with `ApicBase`'s EN clear, the state that INIT leaves, which `GetVpState` then reports, but for IRR bit 2: a VP
     keeps its pending NMI while its APIC is globally disabled. A globally disabled vLAPIC takes no interrupt from an
     IPI or from the VMM, as a processor's doesn't, so nothing else changes its state until EN is set.

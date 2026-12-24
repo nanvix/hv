@@ -9,8 +9,8 @@
 //! the state that hv switches in software, XCR0, the XSAVE components that a child may use, and
 //! `switch::SWITCHED_MSRS`, from the root's to the child's and back, with IBPB both ways. The run's
 //! host serves the VP's asserted events from its slot, the windows from the run page, the EPT
-//! invalidation protocol, and hv's NMI handler, and completes the exits that hv handles in place
-//! with hv-vp's decisions. When the run ends, the glue rewrites the register page from the VP's
+//! invalidation protocol, and hv's NMI handler, and loads into the CPU what hv-vp's handling of
+//! the VP's exits sets. When the run ends, the glue rewrites the register page from the VP's
 //! record, writes the exit message, and returns the call's result.
 
 use core::cell::UnsafeCell;
@@ -42,15 +42,14 @@ use hv_virt::exit::{Exit, ExitInfo};
 use hv_virt::guest::{Activity, Reg};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
-use hv_vp::child::{ApicBus, Events, Handled, Host, Stop, Windows};
+use hv_vp::child::{ApicBus, Events, Host, Stop, Windows};
 use hv_vp::directory::events::Entry;
 use hv_vp::directory::slot::{Claim, Observed, Slot};
 use hv_vp::directory::{MAX_VPS, Phase};
 use hv_vp::dispatch::{Binding, Refusal, dispatch};
-use hv_vp::exits::{self, IA32_PRED_CMD, PredCmd};
+use hv_vp::exits;
 use hv_vp::inputs::{Inputs, MAX_FIELDS};
 use hv_vp::record::Record;
-use hv_vp::root::complete;
 use hv_vp::switch::msrs::{self, CSTAR_SLOT, LSTAR_SLOT, Msrs, XSS_SLOT};
 use hv_vp::switch::{
     CHILD_XSTATE, ChildFilter, IA32_CSTAR, IA32_FMASK, IA32_KERNEL_GS_BASE, IA32_LSTAR, IA32_STAR,
@@ -805,7 +804,8 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         // block, the record takes them from there. hv switches the rest back, writing LSTAR and
         // CSTAR always and the others only where their values differ, and takes the VP's IA32_XSS
         // from the record rather than the CPU, which holds the same value: `enter` loaded it, and
-        // the VP's accesses to it exit to `handle`, which writes both (`switch::msrs::leave`).
+        // the VP's accesses to it exit to hv-vp's `child::own::handle`, which writes the record's
+        // and has `clear_xss` write the CPU's (`switch::msrs::leave`).
         let first = if K::SYSCALL_IN_BLOCK {
             rec.msrs[..5].copy_from_slice(&K::syscall_msrs(&rec.block));
             5
@@ -891,6 +891,11 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         // The frequency that boot calibrated, which never changes afterwards, and which discovery's
         // leaf 4000_0005h reports (`root::Facts::tsc_hz`).
         tsc::hz()
+    }
+
+    fn nested(&self) -> bool {
+        // CPUID.01H:ECX[31], as boot read it before the root ran.
+        hypercall::nested()
     }
 
     fn armed(&self) -> u64 {
@@ -1081,79 +1086,25 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         *Paging::new::<K::Block, Frames<K>>().features()
     }
 
-    fn handle(&mut self, rec: &mut Record<K::Block>, info: ExitInfo) -> Handled {
-        let len = info.insn_len;
-        let gp = Handled::Raise {
-            vector: 13,
-            error_code: Some(0),
-        };
-        let ud = Handled::Raise {
-            vector: 6,
-            error_code: None,
-        };
-        let reg = |rec: &Record<K::Block>, n: u8| rec.block.reg(Reg::Gpr(n));
-        let pair = |rec: &Record<K::Block>| (reg(rec, 2) << 32) | (reg(rec, 0) & 0xffff_ffff);
-        let done = |rec: &mut Record<K::Block>| {
-            complete(&mut rec.block, len);
-            Handled::Done
-        };
-        match info.exit {
-            Exit::Xsetbv => {
-                match exits::xsetbv(reg(rec, 1) as u32, pair(rec), self.enabled, self.xsave.host) {
-                    Some(xcr0) => {
-                        rec.xcr0 = xcr0;
-                        // SAFETY: the CPU supports the value, which XSETBV takes, and the VP's
-                        // area holds every component that it enables.
-                        unsafe { cpu::xsetbv(xcr0) };
-                        done(rec)
-                    }
-                    None => gp,
-                }
-            }
-            Exit::Msr {
-                msr: IA32_XSS,
-                write: false,
-            } => {
-                let xss = rec.msrs[6];
-                rec.block.set_reg(Reg::Gpr(0), xss & 0xffff_ffff);
-                rec.block.set_reg(Reg::Gpr(2), xss >> 32);
-                done(rec)
-            }
-            Exit::Msr {
-                msr: IA32_XSS,
-                write: true,
-            } => {
-                let value = pair(rec);
-                if !exits::write_xss(value) {
-                    return gp;
-                }
-                rec.msrs[6] = value;
-                // SAFETY: the CPU takes 0, the VP's IA32_XSS while it runs.
-                unsafe { msr::write(IA32_XSS, value) };
-                done(rec)
-            }
-            Exit::Msr {
-                msr: IA32_PRED_CMD,
-                write,
-            } => match exits::pred_cmd(
-                write,
-                pair(rec),
-                mitigation::has_ibpb() && exits::ibpb_announced::<K::Block, Frames<K>>(),
-            ) {
-                PredCmd::Ibpb => {
-                    mitigation::ibpb();
-                    done(rec)
-                }
-                PredCmd::Nothing => done(rec),
-                PredCmd::Gp => gp,
-            },
-            Exit::Rdpmc => gp,
-            Exit::Mwait | Exit::Monitor | Exit::Getsec | Exit::VirtInstruction => ud,
-            // The VP's memory is write-back and coherent, so the caches hold nothing to write
-            // back or drop for it: INVD and WBINVD complete as no-ops, as PAUSE does.
-            Exit::Invd | Exit::Wbinvd | Exit::Pause => done(rec),
-            _ => Handled::Vmm,
-        }
+    fn xsetbv(&mut self, xcr0: u64) {
+        // SAFETY: XSETBV takes the value, which enables x87 and only the components that a child
+        // may use and that the CPU supports: CPUID.(0Dh, 0):EAX, which every CPU that runs children
+        // shares (`world::xsave_same`) and which `world::xsave_areas` checked enables x87 and SSE.
+        // The VP's area holds every component that it enables.
+        unsafe { cpu::xsetbv(xcr0) };
+    }
+
+    fn clear_xss(&mut self) {
+        // SAFETY: the CPU takes 0 in IA32_XSS, the VP's while it runs.
+        unsafe { msr::write(IA32_XSS, 0) };
+    }
+
+    fn has_ibpb(&self) -> bool {
+        mitigation::has_ibpb()
+    }
+
+    fn ibpb(&mut self) {
+        mitigation::ibpb();
     }
 }
 

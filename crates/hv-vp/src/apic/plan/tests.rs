@@ -7,6 +7,7 @@ use vstd::rwlock::RwLock;
 use hv_virt::event::{Injection, Interruptibility, Plan};
 
 use super::{Taken, plan_take};
+use crate::apic::timer::Now;
 use crate::apic::{Activity, Local, LocalCell, LocalPred};
 
 /// What blocks nothing: RFLAGS.IF set, no interrupt shadow, and NMIs unblocked.
@@ -36,7 +37,7 @@ fn x2apic() -> Local {
 }
 
 /// Plans and takes for the APIC side in `lock`, with delivery to redo `redo`, blocking `state`,
-/// no debug exception, the PIC's vector `pic`, and the VP's TSC `tsc`.
+/// no debug exception, the PIC's vector `pic`, and the VP's TSC `tsc`, which is the root's.
 fn take(
     lock: &RwLock<LocalCell, LocalPred>,
     redo: Option<Injection>,
@@ -53,7 +54,11 @@ fn take(
         state,
         false,
         pic,
-        tsc,
+        tsc.map(|tsc| Now {
+            tsc,
+            offset: 0,
+            floor: 0,
+        }),
     )
     .0
 }
@@ -244,11 +249,11 @@ fn a_due_timer_expires_before_the_plan() {
     l.vlapic.set_tsc_deadline(1000);
     let lock = lock(Some(l));
     let t = take(&lock, None, OPEN, None, Some(999)).unwrap();
-    assert_eq!((t.plan.inject, t.deadline), (None, Some(1000)));
+    assert_eq!((t.plan.inject, t.deadline), (None, 1000));
     let t = take(&lock, None, OPEN, None, Some(1000)).unwrap();
     assert_eq!(
         (t.plan.inject, t.deadline),
-        (Some(Injection::Interrupt { vector: 0x60 }), None)
+        (Some(Injection::Interrupt { vector: 0x60 }), 0)
     );
 }
 

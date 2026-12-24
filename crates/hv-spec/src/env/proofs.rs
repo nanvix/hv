@@ -651,7 +651,8 @@ pub proof fn lemma_ipi_shut_run(
         }
     }
     if let Receipt::Fixed { apic } = receipt {
-        // The receipt writes the APIC's names but the IRR's, IA32_APIC_BASE and IA32_TSC_DEADLINE.
+        // The receipt writes the APIC's names but the IRR's, IA32_APIC_BASE, IA32_TSC_DEADLINE, and
+        // the timer's count.
         let w = crate::abi::apic::regs_of(apic, false).remove_keys(
             Set::<nat>::range(crate::abi::apic::APIC_IRR0, crate::abi::apic::APIC_IRR0 + 8),
         );

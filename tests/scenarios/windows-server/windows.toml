@@ -10,8 +10,7 @@
 # (docs/hvctl.md, "Restarts"). The child runs until `hvctl stop`.
 #
 # It asks for stage A, OpenVMM's local APICs, even where hv offers stage B (`hv:stage=a`): nobody
-# has run Windows in stage B, and if it takes the APIC timer in one-shot or periodic mode, that
-# timer never fires there (#2803; docs/architecture/windows-child.md, "The APIC and timers").
+# has run Windows in stage B (docs/architecture/windows-child.md, "The APIC and timers").
 name = "windows"
 vmm = "openvmm"
 vcpus = 2

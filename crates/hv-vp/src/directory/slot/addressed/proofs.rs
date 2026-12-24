@@ -27,6 +27,7 @@ pub(super) proof fn lemma_applied(vp: VpRef, vector: u8, b: LocalView, a: LocalV
         tied_view(b),
         vlapic_wf(b.apic),
         a.apic.x2apic_id == b.apic.x2apic_id,
+        a.rate == b.rate,
         t is Dropped ==> a == b,
         if vector == 2 {
             t is Pend && nmi(vp, b, a)
@@ -53,7 +54,10 @@ pub(super) proof fn lemma_applied(vp: VpRef, vector: u8, b: LocalView, a: LocalV
         if vector != 2 && !(t is Dropped) {
             assert(step(x, vp, vector, a, t));
             assert(!apic_names().contains(reg(name::INITIAL_APIC_ID)));
-            assert(written_regs(x.regs, a.apic, a.base, a.deadline) =~= side_regs(v.regs, a));
+            assert(written_regs(x.regs, a.apic, a.base, a.deadline, a.count) =~= side_regs(
+                v.regs,
+                a,
+            ));
         }
     }
 }

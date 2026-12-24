@@ -51,7 +51,7 @@ use hv_virt::processor::Processor;
 use hv_vmx::block::Block;
 use hv_vmx::cpu::{Cpu, Region};
 use hv_vmx::filter::{Bitmaps, Filter};
-use hv_vp::child::{ApicBus, Events, Handled, Host, Stop, Windows};
+use hv_vp::child::{ApicBus, Events, Host, Stop, Windows};
 use hv_vp::directory::events::Entry;
 use hv_vp::directory::rearm::RearmCpus;
 use hv_vp::directory::{Directory, Records};
@@ -425,6 +425,11 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
         0
     }
 
+    // Nor do they have an APIC timer of hv's, whose interrupts this would space out.
+    fn nested(&self) -> bool {
+        false
+    }
+
     fn armed(&self) -> u64 {
         0
     }
@@ -458,9 +463,8 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
         false
     }
 
-    // The smoke test's partition covers no MSR, so its run never asks.
     fn syscfg(&self) -> bool {
-        false
+        stop::fatal(|| error!("child: the smoke's VPs access no SYSCFG"))
     }
 
     // The smoke test's partition covers no MSR, so its run never calls these.
@@ -502,13 +506,20 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
         }
     }
 
-    fn handle(&mut self, _: &mut Record<K::Block>, _: ExitInfo) -> Handled {
-        // The child makes no exit that the host handles: any raises #UD, as hv's own handling does
-        // for the instructions that it doesn't emulate.
-        Handled::Raise {
-            vector: 6,
-            error_code: None,
-        }
+    fn xsetbv(&mut self, _: u64) {
+        stop::fatal(|| error!("child: the smoke's VPs set no XCR0"))
+    }
+
+    fn clear_xss(&mut self) {
+        stop::fatal(|| error!("child: the smoke's VPs write no IA32_XSS"))
+    }
+
+    fn has_ibpb(&self) -> bool {
+        stop::fatal(|| error!("child: the smoke's VPs access no IA32_PRED_CMD"))
+    }
+
+    fn ibpb(&mut self) {
+        stop::fatal(|| error!("child: the smoke's VPs write no IA32_PRED_CMD"))
     }
 }
 

@@ -56,6 +56,18 @@ as a processor without SGX1 does, or ran past its #UD checks without an exit. hv
 with SGX1, the case must pass, and a skip there is a regression. A processor that offers the
 control without SGX1 raises #UD before the exit, and the case skips with the first reason: hv hides
 SGX from the root's CPUID, so the case can't check SGX1 itself.
+The `world` case runs a child's VP through DispatchVp. Part of it, `world/own_exits.rs`, has the VP
+run the instructions that hv answers itself, and reads from Stats' exits scope whether each one
+exited to hv, so that a check of hv can be told from a check of the processor; its table says who
+answers each. RDPMC, MONITOR, MWAIT, INVD, and VMXON on Intel's processors or VMRUN on AMD's exit
+once, and the VP gets hv's answer: #GP for RDPMC, #UD for the others, and nothing for INVD, which
+completes. WHPX's nested VMX forces MONITOR's and MWAIT's exits, so there the two checks show hv's
+answer, but not that hv asked for the exits, and their lines say so. WBINVD and PAUSE complete, in
+hv or below it, as the platform decides, and the check's line says which. MONITORX and MWAITX, on
+AMD's processors, raise #UD, from hv, which counts no exit for them, or from a processor without
+them. GETSEC's #UD is the processor's own, without an exit. MONITOR's and MWAIT's checks skip where
+the two raise #UD without an exit and the root's CPUID doesn't list MONITOR, as on a processor that
+lacks them or whose firmware turned them off.
 The `zeroing` case fills pages with a pattern, deposits them into an empty pool, has a child take
 some of them for its tables and give them back, and checks that every page it withdraws reads
 back as zeros, whether it held a table or hv never used it.
@@ -115,6 +127,16 @@ returns HALTED, and VP 0's SIPI then starts VP 1 on the AP, at the page that it 
 Then the case saves and restores an active VP 1 while an INIT and a SIPI wait for its next dispatch:
 it reads both from their register (#2806), clears them with a write of VP 1's activity, writes the
 register back, and VP 1 must start at the SIPI's page. A SIPI alone must start nothing there.
+Then VP 1's timer counts in its one-shot and periodic modes, at the `APIC_FREQUENCY` that the case
+gave the child in setup (#2803): VP 1 makes the accesses to its timer's registers that the BSP lists
+for it, and halts. A one-shot count must interrupt it once, at the deadline that the run page has. A
+periodic one must interrupt it again and again, a whole number of periods apart, and no faster than
+hv's floor, which the case skips where each dispatch takes longer than that. No interrupt may come
+before it's due, while a late one only makes the case take longer. The current count must go down,
+as VP 1 and GetVpState read it. Once SetVpState writes the same state back 1 ms later, the count
+must go on from what it had left, and a new TSC offset must leave its end where it is in the root's
+TSC. A switch between the two modes must keep the count; an initial count of 0, a switch to
+TSC-deadline mode, and an INIT must stop it.
 At the end, the BSP sends that AP three events of the root's own while VP 1 counts on it, which hv
 owes the AP's root vCPU: an NMI, which must end the run and which the AP takes once; a SIPI, which
 must end the run too, and which the AP ignores, since it waits for none; and an INIT, which must stop

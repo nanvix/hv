@@ -31,7 +31,7 @@ use vstd::prelude::*;
 use hv_abi_verus::hypercall::status;
 use hv_abi_verus::register::register_name as name;
 use hv_partition::ports::vps::TSC;
-use hv_spec::abi::apic::{apic_names, vlapic_names, written_regs};
+use hv_spec::abi::apic::{apic_names, vlapic_names};
 use hv_spec::abi::decode::vp::{known_register, xmm};
 use hv_spec::abi::{reg, reg_value};
 use hv_spec::prim::Regs;
@@ -56,6 +56,7 @@ use hv_virt::exit::Exit as HvExit;
 use hv_virt::guest::Reg;
 
 use crate::apic::history::LocalView;
+use crate::apic::regs::spec::side_regs;
 use crate::child::call::CallRegs;
 use crate::child::call::flush::Call;
 use crate::child::call::proofs::{lemma_call_agrees, lemma_model};
@@ -471,13 +472,7 @@ proof fn lemma_held_view<B: ControlBlock>(rec: Record<B>, l: LocalView, pic: Opt
 /// the vLAPIC's.
 proof fn lemma_efer_view(regs: Regs, l: LocalView)
     ensures
-        reg_value(
-            written_regs(regs, l.apic, l.base, l.deadline).insert(
-                reg(name::INITIAL_APIC_ID),
-                l.apic.x2apic_id as int,
-            ),
-            reg(name::EFER),
-        ) == reg_value(regs, reg(name::EFER)),
+        reg_value(side_regs(regs, l), reg(name::EFER)) == reg_value(regs, reg(name::EFER)),
 {
     broadcast use vstd::set_lib::range_set_properties;
 

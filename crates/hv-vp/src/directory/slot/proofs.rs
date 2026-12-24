@@ -3,7 +3,7 @@
 
 use vstd::prelude::*;
 
-use hv_spec::abi::apic::{apic_of, base, deadline, vlapic_events, written_regs};
+use hv_spec::abi::apic::{apic_of, base, count, deadline, vlapic_events, written_regs};
 use hv_spec::env::{fixed_receipt, received};
 use hv_spec::prim::VpRef;
 use hv_spec::state::{Event, IrqSource, Vp};
@@ -43,6 +43,7 @@ pub proof fn lemma_fixed_receipt(
         entries.0.value() matches Some(b) && {
             &&& apic_of(x) == b.apic
             &&& base(x.regs) == b.base && deadline(x.regs) == b.deadline
+            &&& count(x.regs) == b.count
             &&& vlapic_events(x.events) == b.events
             &&& x.activity == b.activity
         },
@@ -60,7 +61,7 @@ pub proof fn lemma_fixed_receipt(
                 &&& fixed_receipt(x, vector, level, t)
                 &&& received(x, vp, e, t) == if r is Taken {
                     Vp {
-                        regs: written_regs(x.regs, a.apic, a.base, a.deadline),
+                        regs: written_regs(x.regs, a.apic, a.base, a.deadline, a.count),
                         events: a.events.union(x.events.filter(|f: Event| f.source is Pic)),
                         activity: a.activity,
                         ..x

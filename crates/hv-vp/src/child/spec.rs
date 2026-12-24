@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 //! What a child's run does with the control-register accesses that it handles itself, and what
-//! the host's handlers may do to the VP (`Host::handle`).
+//! hv's own handlers of its other exits may do to the VP (`own::handle`).
 
 use vstd::prelude::*;
 
@@ -252,7 +252,7 @@ pub open spec fn with_cpuid(g: Guest, r: (nat, nat, nat, nat)) -> Guest {
     ).with_reg(Reg::Gpr(2), r.3 as u64)
 }
 
-/// What `Host::handle` may do to the child's VP of record `before`, which it leaves as `after`:
+/// What `own::handle` may do to the child's VP of record `before`, which it leaves as `after`:
 /// set general registers, and the VP's XCR0, only to one that XSETBV loads for its XSAVE
 /// components (`vps::xsave::spec::xcr0_ok`, as `exits::xsetbv` returns it), and IA32_XSS (the last
 /// of `switch::SWITCHED_MSRS`) in its record, then, if it completed the instruction of `len` bytes
@@ -300,6 +300,28 @@ pub open spec fn msr_answered<B: ControlBlock>(
 ) -> bool {
     &&& mid.guest() == with_edx_eax(before.guest(), v)
     &&& after.guest() == completed(mid.guest(), len)
+}
+
+/// Block `after` is `before` once hv wrote `v` to general register `gpr`, which left it as `mid`,
+/// and then completed the instruction, `len` bytes long: a MOV from CR8 (`child::cr_access`).
+/// `mid` lets the proofs name the record between the two steps (`switch::cr_exit`).
+pub open spec fn gpr_answered<B: ControlBlock>(
+    before: B,
+    mid: B,
+    after: B,
+    gpr: u8,
+    v: u64,
+    len: u8,
+) -> bool {
+    &&& mid.guest() == before.guest().with_reg(Reg::Gpr(gpr), v)
+    &&& after.guest() == completed(mid.guest(), len)
+}
+
+/// Block `mid` is `before` once hv completed the instruction, `len` bytes long: the first step of
+/// a MOV to CR0 that hv takes (`child::write_cr0`), which lets the proofs name the record between
+/// its steps (`switch::cr_exit`).
+pub open spec fn completed_to<B: ControlBlock>(before: B, mid: B, len: u8) -> bool {
+    mid.guest() == completed(before.guest(), len)
 }
 
 /// Block `after` is `before` once hv answered the CPUID, `len` bytes long, that the VP exited on
@@ -361,7 +383,7 @@ pub open spec fn synthetic_msr(msr: u32) -> bool {
     ||| msr == MSR_VP_INDEX || msr == MSR_TSC_FREQUENCY || msr == MSR_TIME_REF_COUNT
 }
 
-/// The exits that the host handles itself, never leaving them to the VMM (`Host::handle`): XSETBV,
+/// The exits that hv handles itself, never leaving them to the VMM (`own::handle`): XSETBV,
 /// RDPMC, MWAIT, MONITOR, GETSEC, the virtualization instructions, INVD, WBINVD, PAUSE, and the
 /// accesses to IA32_XSS and IA32_PRED_CMD. They are every exit that hv handles but the ones that
 /// the run handles itself (`child::handle_exit`), CPUID among them (`child::cpuid_exit`).

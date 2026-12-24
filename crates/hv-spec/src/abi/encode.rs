@@ -156,15 +156,15 @@ pub open spec fn failure_output_page(s: State, i: Inputs, failure: nat) -> Seq<u
 
 /// The bytes that `GET_VP_STATE`, decoded from inputs `i`, writes into the pages that its input
 /// lists, from the start of the first, for output `out`: the XSAVE state, or the `APIC` state of
-/// the VP as the call found it (`abi::apic::state::state_of`). `GET_VP_REGISTERS` decodes to the
-/// same call, but it lists no pages and writes none.
+/// the VP as the call found it, when the host's TSC read `i.tsc` (`abi::apic::state::state_of`).
+/// `GET_VP_REGISTERS` decodes to the same call, but it lists no pages and writes none.
 pub open spec fn state_pages(s: State, i: Inputs, call: Call, out: Output) -> Seq<u8> {
     match call {
         Call::GetVpState { vp, ids: _, dirty: _ } => match out {
             Output::State { regs } => if code(i.rcx) != value(GET_VP_STATE) {
                 Seq::empty()
             } else if le_u32(i.page, 12) == state_type::APIC.0 {
-                dwords(super::apic::state::state_of(s.vp(vp)))
+                dwords(super::apic::state::state_of(s.vp(vp), i.tsc))
             } else {
                 xsave_state(s.vp(vp), regs)
             },

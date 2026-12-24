@@ -65,7 +65,7 @@ pub(super) const AWAY_US: u64 = 10_000_000;
 const DISPATCHES: usize = 16;
 /// How much the BSP adds to the child's TSC offset: 2^36 cycles, which moves VP 1's deadline,
 /// 2^40 cycles ahead, earlier but not past.
-const SHIFT: u64 = 1 << 36;
+pub(super) const SHIFT: u64 = 1 << 36;
 
 pub(super) fn run(h: &mut Harness, child: u64) {
     let what = "a VP that runs on another CPU takes the events that hv sends it there";
@@ -305,7 +305,7 @@ pub(super) fn count() -> u32 {
 }
 
 /// The child's TSC offset, through GetPartitionProperty.
-fn tsc_offset(child: u64) -> Option<u64> {
+pub(super) fn tsc_offset(child: u64) -> Option<u64> {
     let input = [child, u64::from(Property::TSC_OFFSET.0)];
     let control = Control::simple(CallCode::GET_PARTITION_PROPERTY);
     // SAFETY: GetPartitionProperty writes only the output page.
