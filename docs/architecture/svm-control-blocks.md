@@ -243,14 +243,14 @@ sequenceDiagram
   hv-svm's proof fails where one of these steps is missing, comes out of order, or serves two VMRUNs (T3, T4, #3021):
   the check that what the CPU caches of the partition is current; CLGI (`Cpu::hold_events`); the take of the CPU's
   flush request; the pool's ASID and TLB_CONTROL for the block's nested root (`Cpu::assign`); and the VMCB, composed
-  from a block that passes the entry checks. The check before the first VMRUN of an `enter` is the caller's.
+  from a block that passes the entry checks. The check before the first VMRUN of an `enter` is the caller's. Before
+  each later one, the re-entry hook (below) makes it, and returns its token (hv-virt's `Refreshed`).
 - An entry that the run path makes again within one `enter`, after an exit that the interface doesn't see (an SMI, a
   step, or an instruction that the backend completes), first calls hv's re-entry hook (`Reentry::reenter`), which
-  does the work that `enter`'s caller does before the first entry and gives the check's token (hv-virt's
-  `Refreshed`), and passes the gate check again. If either holds it back, `enter` returns hv's NMI (`Exit::Nmi`,
-  reason 0), with the event that the run path planned as the interrupted one, so hv does its work as after any NMI
-  exit: it serves its mailbox and enters the root again, or returns a child's CPU to the root, which dispatches the
-  VP again.
+  does the work that `enter`'s caller does before the first entry, and passes the gate check again. If either holds
+  it back, `enter` returns hv's NMI (`Exit::Nmi`, reason 0), with the event that the run path planned as the
+  interrupted one, so hv does its work as after any NMI exit: it serves its mailbox and enters the root again, or
+  returns a child's CPU to the root, which dispatches the VP again.
 - Where the run gives up on an exit that the pipeline took, and puts back the state from before the entry, which
   leaves nothing of the exit, it first hands hv's wiring what it knew of the exit (`Reentry::refused`): why, the
   exit's code and words, the guest's RIP at the exit and its registers as the pipeline left them, and the bytes that
