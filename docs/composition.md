@@ -437,7 +437,8 @@ that stays unproven; see each path's "Nothing checks".
   given that its registers are the ones that the step gives, which hv-spec defines for the fast calls, CPUID, the own
   steps' MSRs and a child's exits, and leaves opaque for the rest (`exit::handled_effect`, #2788). For a child's exits
   that hv handles itself, `switch::effected` proves that premise from what `child::run` ensures
-  (`lemma_effected_regs`), given that hv-spec's exit and report describe hv's (#2787). For the steps of their own,
+  (`lemma_effected_regs`), for hv-spec's exit as hv-virt's `model_exit` gives it, given that the backend's report
+  gives its exit reason and qualification as hv-spec reads them (#2787). For the steps of their own,
   `switch::answered` proves that premise from what `child::run` ensures, under
   narrower premises that it names: that hv's exit and what hv read of the host are the model's (`answered_as`): to
   answer a synthetic MSR, and a call's input and XMMs, which are the ones that `Host::leave` saves
@@ -498,8 +499,9 @@ that stays unproven; see each path's "Nothing checks".
   IA32_EFER (`lemma_cr0_written`), the accesses that hv refuses with #GP(0) are `raised` (`lemma_cr_refused`), and
   those that hv leaves to the VMM are `redo` (`lemma_cr_vmm`), given the records that the handler goes through.
   `switch::effected` composes these lemmas with what the run ensures of each exit that hv handles itself
-  (`child::Exited::effected`) into the registers that `handled_effect` gives (`lemma_effected_regs`), given that
-  hv-spec's exit and report describe hv's (#2787).
+  (`child::Exited::effected`) into the registers that `handled_effect` gives (`lemma_effected_regs`), for hv-spec's
+  exit as hv-virt's `model_exit` gives it, given that the backend's report gives its exit reason and qualification
+  as hv-spec reads them (#2787).
 - **Kicks** aren't transitions of their own. The mailbox requests that a kick serves, such as a shootdown's flush,
   belong to the transition of the call that posted them.
 

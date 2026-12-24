@@ -108,7 +108,7 @@ use crate::record::Record;
 #[cfg(verus_keep_ghost)]
 use crate::record::proofs::lemma_child_guest;
 #[cfg(verus_keep_ghost)]
-use crate::record::spec::{checkable, child_guest, ready, settled};
+use crate::record::spec::{checkable, child_exits, child_guest, determined, ready, settled};
 #[cfg(verus_keep_ghost)]
 use crate::root::spec::{completed, edx_eax as edx_eax_of, with_edx_eax};
 use crate::root::{complete, edx_eax};
@@ -1260,10 +1260,11 @@ proof fn lemma_answered_pic<B: ControlBlock>(
 /// host for a synthetic MSR, `read` (`Exited::answered`), which is the exit's own step
 /// (`switch::answered`), where the backend reported the exit as `Exited::report`. The VP ran to
 /// the exit with the guest that hv keeps a ready block's (`record::spec::child_guest`), which
-/// `switch::answered` and `switch::msr_exit` read. An exception that the run served it injected
-/// (`Exited::injected`), which `switch::reflected` proves hv-spec's `reflect::reflected`, and any
-/// other exit it handled as its handler does, on CPUs that have SYSCFG if `syscfg`, as the host's
-/// backend has it (`Exited::effected`). Like `exited`, it only requires, and it does nothing.
+/// `switch::answered` and `switch::msr_exit` read, and that `record::spec::determined` and
+/// `child_exits` say. An exception that the run served it injected (`Exited::injected`), which
+/// `switch::reflected` proves hv-spec's `reflect::reflected`, and any other exit it handled as its
+/// handler does, on CPUs that have SYSCFG if `syscfg`, as the host's backend has it
+/// (`Exited::effected`). Like `exited`, it only requires, and it does nothing.
 pub proof fn handled_itself<B: ControlBlock>(
     exited: Exited<B>,
     served: Option<CallRegs>,
@@ -1277,6 +1278,8 @@ pub proof fn handled_itself<B: ControlBlock>(
         !(exited.info.exit is Exception) ==> exited.effected(served, read, syscfg),
         exited.info.exit is Exception ==> exited.injected(),
         child_guest(exited.ran),
+        determined(exited.ran.block.guest(), B::spec_fixed()),
+        child_exits(exited.ran.block.guest()),
 {
 }
 

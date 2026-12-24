@@ -378,6 +378,7 @@ pub proof fn lemma_child_guest<B: ControlBlock>(rec: Record<B>, caps: Caps)
         ready(rec.block, caps),
     ensures
         child_guest(rec),
+        determined(rec.block.guest(), B::spec_fixed()),
 {
     reveal(ready);
     assert(OWNED_CR0 & 1 == 0) by (compute_only);

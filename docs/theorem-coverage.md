@@ -752,9 +752,13 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   the lemmas of `switch::msr_exit`, `xsave_exit`, `cr_exit` and `handled` below; `switch::reflect_exit` proves the
   reflected exceptions' (below), and `switch::answered` the exits that take steps of their own.
 - **Open.**
-  - The premise of hv's handled exits' proof: that hv-spec's exit and the backend's report describe the exit that hv
-    handles (`switch::effected::describes`, `reflect_exit::reported`, #2787). The root's exits are one opaque
-    function (`root_effect`, #2788).
+  - The premise of hv's handled exits' proof: that the backend's report gives the exit's basic exit reason and a CR
+    access's qualification as hv-spec reads them (`switch::effected::reasoned`, `reflect_exit::reported`, #2787);
+    hv-spec's exit itself is hv-virt's `model_exit`'s (`switch::effected::modeled`). Of the record's facts that
+    the proof takes, the run states `child_guest`, `determined` and `child_exits` (`child::handled_itself`); the
+    XSAVE components that the child may enable (`features_hosted`) are DispatchVp's premise of the run, and the
+    CPUID table's limits (`limits_ok`) the refinement's, which T7's composition supplies (#2231). The root's exits
+    are one opaque function (`root_effect`, #2788).
   - Resource channels: the pool, the identifier table, the frame table, and the frames of VPs' run pages carry the
     root's decisions, never register state, and lie outside T6, like timing. In the model, a call may fail with
     InsufficientMemory only if it's valid and `needs_memory` (a rep: `rep_valid` and `rep_needs_memory`), and
@@ -1294,9 +1298,11 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     lemmas hold over the record's registers alone. `switch::effected` composes these lemmas with what the run
     ensures of each exit that hv handles itself (`child::Exited::effected`): the record that the handler leaves
     (`child::serves`), lifted to the one that the exit left, gives the registers that `handled_effect` gives, over
-    the record and over its stage B model but for a stage B VP's CR8 access (`lemma_effected_regs`), given that
-    hv-spec's exit and report describe hv's (`describes`, #2787), and the record's facts that the run's other
-    lemmas take (`child_guest`, `determined`, `child_exits`, `features_hosted`, `limits_ok`).
+    the record and over its stage B model but for a stage B VP's CR8 access (`lemma_effected_regs`), for hv-spec's
+    exit as hv-virt's `model_exit` gives it, with the arguments for which `route` has hv handle it (`modeled`), given
+    that the backend's report gives its exit reason and qualification (`reasoned`, #2787), and the record's facts
+    that the run's other lemmas take: `child_guest`, `determined` and `child_exits`, which the run states
+    (`child::handled_itself`), and `features_hosted` and `limits_ok`, which T7's composition supplies.
   - The exits that hv serves itself and that hv-spec gives steps of their own take those steps: CPUID
     (`exit::cpuid_return`), an access to the hypercall page's MSRs (`exit::page_access`) or to the VP index's and
     reference time's (`exit::time::time_access`), a fast call that hv refuses (`exit::flush::fast_call`), and a
@@ -1378,7 +1384,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     issue under #2033, are:
     - the registers that hv-spec's `exit::handled_effect` gives the exits that it handles, which the model defines
       for a child's exits and leaves opaque for the rest (#2788), and which `switch::effected` proves for a child's
-      exits that hv handles itself, given that hv-spec's exit and the backend's report describe hv's (#2787);
+      exits that hv handles itself, given that the backend's report gives their exit reason and qualification as
+      hv-spec reads them (#2787);
     - the narrower premises under which `switch::answered` proves the registers of the exits that take steps of
       their own (above), which rest on the word of hv's DispatchVp glue since #2938, but for a stage B flush's, which
       is #2820's;
@@ -1401,8 +1408,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     meets no child: the table holds the root's slot alone there (#1435, on main), so DispatchVp answers
     INVALID_PARTITION_ID before it reaches that refusal, which stays as defense in depth.
 - **Open.**
-  - The premises of DispatchVp's run as the model's step (above), each under #2033: that hv-spec's exit and the
-    backend's report describe the exit that hv handles itself (#2787); the
+  - The premises of DispatchVp's run as the model's step (above), each under #2033: that the backend's report
+    gives the exit reason and qualification of the exits that hv handles itself as hv-spec reads them (#2787); the
     cross-CPU part of a flush wait's end and of a stage B VP's events and registers during it (#2820); and the
     registers that a stage B VP's vLAPIC access completes, with a MOV to CR8's operand (#2784).
   - The boundary: the calling CPU is a model CPU in root mode at CPL 0. CPL is proved; the rest comes from the

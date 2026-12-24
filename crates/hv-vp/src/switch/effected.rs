@@ -12,10 +12,12 @@
 //! control registers, and `switch::handled` for the exits that complete or raise a fault.
 //! `switch::served` takes the registers that this module gives as its premise.
 //!
-//! The exit is the one that hv-spec's exit and report describe (`describes`), which is #2787's
-//! premise, as `reports` is. CPUID, the synthetic MSRs, and the calls that hv serves are the
-//! exits that hv answers (`switch::answered`), and the exceptions are reflected
-//! (`switch::reflected`), so `describes` leaves them out.
+//! hv-virt's `model_exit` gives hv-spec's exit, with the arguments for which `route` has hv handle
+//! it itself (`modeled`), and the report gives its basic exit reason and a control register
+//! access's qualification (`reasoned`), which is #2787's premise, as `reports` is. CPUID, the
+//! synthetic MSRs, and the calls that hv serves are the exits that hv answers
+//! (`switch::answered`), and the exceptions are reflected (`switch::reflected`), so `modeled`
+//! leaves them out.
 
 use vstd::prelude::*;
 
@@ -23,14 +25,17 @@ use hv_hwspec::vmx::exit_info::{
     EXIT_GETSEC, EXIT_INVD, EXIT_MONITOR, EXIT_MWAIT, EXIT_PAUSE, EXIT_RDPMC, EXIT_WBINVD,
 };
 use hv_spec::exit::handled::child_effect;
-use hv_spec::exit::{Exit, ExitInfo as Report, cpuid_view, handled, handled_effect};
+use hv_spec::exit::{
+    ApicResult, Exit, ExitInfo as Report, Halt, cpuid_view, handled, handled_effect,
+};
 use hv_spec::prim::{ROOT, Regs, VpRef};
 use hv_spec::state::{Backend, State};
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
-use hv_virt::exit::spec::apic_access;
-use hv_virt::exit::{CrOp, Exit as HvExit, ExitInfo};
+use hv_virt::exit::spec::{apic_access, model_exit};
+use hv_virt::exit::{CrOp, Exit as HvExit, ExitInfo, route};
 use hv_virt::guest::Reg;
+use hv_virt::guest::spec::Guest;
 use hv_virt::reflect::RFLAGS_RF;
 
 use crate::apic::history::LocalView;
@@ -38,7 +43,7 @@ use crate::child::call::CallRegs;
 use crate::child::mtrr::spec::{access, answered, read};
 use crate::child::own::spec::{effect as own_effect, hosted};
 use crate::child::spec::{gp, synthetic_msr};
-use crate::child::{Exited, Handled, HostRead, concluded, serves, spec_keep};
+use crate::child::{Exited, Handled, HostRead, concluded, serves, serves_itself, spec_keep};
 use crate::exits::{IA32_DEBUGCTL, IA32_PRED_CMD, debugctl_ok};
 use crate::record::Record;
 use crate::record::spec::{child_exits, child_guest, determined};
@@ -67,11 +72,86 @@ pub open spec fn effect(s: State, v: VpRef, x: Exit, m: Report, regs: Regs) -> R
     child_effect(x, m, regs, cpuid_view(s, v), s.partitions[v.partition].policy, s.platform.backend)
 }
 
+/// hv-virt's `model_exit` gives hv-spec's exit `x` for exit `e` of a child's VP whose record says
+/// whether it's a stage B VP's (`apic`), with arguments for which `route` has hv handle the exit
+/// itself (`child::serves_itself`), as the run routes it: the MSR's coverage `covered`, with which
+/// `route` sends an MSR that the partition's policy doesn't cover to the VMM, and hv's refusal of
+/// a VMCALL `refused`.
+#[allow(clippy::too_many_arguments, reason = "`model_exit`'s")]
+pub open spec fn routed(
+    e: HvExit,
+    apic: bool,
+    x: Exit,
+    g: Guest,
+    covered: bool,
+    vmm_window: bool,
+    insn: Seq<u8>,
+    refused: bool,
+    halt: Option<Halt>,
+    result: ApicResult,
+    tsc: nat,
+) -> bool {
+    &&& serves_itself(apic, route(e, false, covered, vmm_window, refused, apic), e)
+    &&& model_exit(e, g, false, covered, vmm_window, apic, insn, refused, halt, result, tsc) == Some(
+        x,
+    )
+}
+
+/// hv-virt's `model_exit` gives hv-spec's exit `x` for exit `info` that hv handles itself, as
+/// `routed` says, whatever its other arguments. The exit is none that hv answers with an hv-spec
+/// step of its own (`switch::answered`), CPUID, a synthetic MSR, or a call that hv serves
+/// (`served`), and no exception, which hv reflects (`switch::reflected`).
+pub open spec fn modeled(info: ExitInfo, served: Option<CallRegs>, apic: bool, x: Exit) -> bool {
+    &&& served is None
+    &&& !(info.exit is Cpuid || info.exit is Exception)
+    &&& info.exit matches HvExit::Msr { msr, .. } ==> !synthetic_msr(msr)
+    &&& exists|
+        g: Guest,
+        covered: bool,
+        vmm_window: bool,
+        insn: Seq<u8>,
+        refused: bool,
+        halt: Option<Halt>,
+        result: ApicResult,
+        tsc: nat,
+    |
+        #[trigger] routed(
+            info.exit,
+            apic,
+            x,
+            g,
+            covered,
+            vmm_window,
+            insn,
+            refused,
+            halt,
+            result,
+            tsc,
+        )
+}
+
+/// Report `m` reports exit `info` as far as hv-spec's step reads it: the basic exit reason of the
+/// instructions that hv-spec has as `Local`, and a control register access's qualification
+/// (`switch::cr_exit::reported`). That the backend's report is hv-spec's is #2787's premise.
+pub open spec fn reasoned(info: ExitInfo, m: Report) -> bool {
+    match info.exit {
+        HvExit::CrAccess { cr, op } => reported(m, cr, op),
+        HvExit::Rdpmc => m.reason == EXIT_RDPMC as nat,
+        HvExit::Mwait => m.reason == EXIT_MWAIT as nat,
+        HvExit::Monitor => m.reason == EXIT_MONITOR as nat,
+        HvExit::Getsec => m.reason == EXIT_GETSEC as nat,
+        HvExit::Invd => m.reason == EXIT_INVD as nat,
+        HvExit::Wbinvd => m.reason == EXIT_WBINVD as nat,
+        HvExit::Pause => m.reason == EXIT_PAUSE as nat,
+        _ => true,
+    }
+}
+
 /// hv-spec's exit `x` and report `m` describe hv's exit `info`, one that hv handles itself and
-/// doesn't answer, with the call registers `served`: an access to an MSR other than a synthetic
-/// one, XSETBV, a MOV to or from a control register that `m` reports, a VMCALL that hv refuses,
-/// and the exits that `child::own::spec::effect` handles, by `m`'s basic exit reason where hv-spec
-/// has them `Local`. That the backend's report is hv-spec's is #2787's premise.
+/// doesn't answer, with the call registers `served`, as `modeled` and `reasoned` give
+/// (`lemma_described`): an access to an MSR other than a synthetic one, XSETBV, a MOV to or from
+/// a control register that `m` reports, a VMCALL that hv refuses, and the exits that
+/// `child::own::spec::effect` handles, by `m`'s basic exit reason where hv-spec has them `Local`.
 pub open spec fn describes(info: ExitInfo, served: Option<CallRegs>, x: Exit, m: Report) -> bool {
     match info.exit {
         HvExit::Msr { msr, write } => !synthetic_msr(msr) && match x {
@@ -79,11 +159,7 @@ pub open spec fn describes(info: ExitInfo, served: Option<CallRegs>, x: Exit, m:
             _ => false,
         },
         HvExit::Xsetbv => x is Xsetbv,
-        HvExit::CrAccess { cr, op } => x == (Exit::CrAccess { cr: cr as nat }) && reported(
-            m,
-            cr,
-            op,
-        ),
+        HvExit::CrAccess { cr, op } => x is CrAccess && reported(m, cr, op),
         HvExit::Hypercall => served is None && x is VmcallRefused,
         HvExit::Rdpmc => x is Local && m.reason == EXIT_RDPMC as nat,
         HvExit::Mwait => x is Local && m.reason == EXIT_MWAIT as nat,
@@ -185,13 +261,14 @@ pub open spec fn premised<B: ControlBlock>(
 
 /// A VP's run that handled child VP `v`'s exit itself, as `exited` says
 /// (`child::Exited::effected`), on CPUs that have SYSCFG if `syscfg`, as the host's backend has
-/// it, where hv-spec's exit `x` and report `m` describe the exit (`describes`, `reports`), from
-/// state `s` whose VP holds the registers that the record holds as the exit left it
-/// (`Exited::at`): the record then holds the registers that hv-spec's `exit::handled` gives, its
-/// view's in stage A, and its model's in stage B with any APIC side `l` and the PIC's vector
-/// `pic`, but for CR8's, which are the vLAPIC's there. The VP ran with the guest that hv keeps a
-/// child's (`record::spec::determined`, `child_exits`), with the XSAVE components that a child may
-/// enable (`vps::xsave::spec::features_hosted`) and the limits of its CPUID table
+/// it, where hv-virt's `model_exit` gives hv-spec's exit `x` (`modeled`) and report `m` reports
+/// the exit (`reasoned`, `reports`), from state `s` whose VP holds the registers that the record
+/// holds as the exit left it (`Exited::at`): the record then holds the registers that hv-spec's
+/// `exit::handled` gives, its view's in stage A, and its model's in stage B with any APIC side `l`
+/// and the PIC's vector `pic`, but for CR8's, which are the vLAPIC's there. The VP ran with the
+/// guest that hv keeps a child's (`record::spec::determined`, `child_exits`), as the run states
+/// (`child::handled_itself`), with the XSAVE components that a child may enable
+/// (`vps::xsave::spec::features_hosted`) and the limits of its CPUID table
 /// (`vps::policy::spec::limits_ok`).
 pub proof fn lemma_effected_regs<B: ControlBlock>(
     s: State,
@@ -209,7 +286,8 @@ pub proof fn lemma_effected_regs<B: ControlBlock>(
         v.partition != ROOT,
         syscfg == (s.platform.backend == Backend::Svm),
         exited.effected(served, read, syscfg),
-        describes(exited.info, served, x, m),
+        modeled(exited.info, served, exited.ran.apic, x),
+        reasoned(exited.info, m),
         reports(exited.info, m),
         exited.info.wf(),
         child_guest(exited.ran),
@@ -245,8 +323,45 @@ pub proof fn lemma_effected_regs<B: ControlBlock>(
             h,
         );
     lemma_held_saved(at, info, kept, m);
+    lemma_described(info, served, ran.apic, x, m);
     lemma_effected(s, v, x, m, ran, mid, rec, at, info, kept, served, read, syscfg, h, l, pic);
     reveal(handled_effect);
+}
+
+/// The exit that hv-virt's `model_exit` gives (`modeled`), which report `m` reports
+/// (`reasoned`), is one that `x` and `m` describe (`describes`): `route` has hv handle an MSR
+/// access only where the policy covers the MSR, which `model_exit` gives as `Exit::Msr`, and a
+/// VMCALL only where hv refuses it, which it gives as `Exit::VmcallRefused`.
+proof fn lemma_described(info: ExitInfo, served: Option<CallRegs>, apic: bool, x: Exit, m: Report)
+    requires
+        modeled(info, served, apic, x),
+        reasoned(info, m),
+    ensures
+        describes(info, served, x, m),
+{
+    let (g, covered, vmm_window, insn, refused, halt, result, tsc) = choose|
+        g: Guest,
+        covered: bool,
+        vmm_window: bool,
+        insn: Seq<u8>,
+        refused: bool,
+        halt: Option<Halt>,
+        result: ApicResult,
+        tsc: nat,
+    |
+        #[trigger] routed(
+            info.exit,
+            apic,
+            x,
+            g,
+            covered,
+            vmm_window,
+            insn,
+            refused,
+            halt,
+            result,
+            tsc,
+        );
 }
 
 /// `lemma_effected_regs` from the records that `child::serves` and `child::concluded` name: `ran`,

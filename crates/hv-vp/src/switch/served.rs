@@ -6,7 +6,8 @@
 //! the CPU to the root, `exit::to_root` for `Exit::Yield` (hv-virt's `exit::spec::yielded`) (T7).
 //! `handled` changes only the VP's registers, by `exit::handled_effect`, which hv-spec leaves
 //! opaque: this file takes as its premise that the record's registers are the ones that it gives,
-//! which `switch::effected` proves where hv-spec's exit and report describe hv's (#2787). The run
+//! which `switch::effected` proves for hv-spec's exit as hv-virt's `model_exit` gives it, where the
+//! backend's report gives its exit reason and qualification as hv-spec reads them (#2787). The run
 //! keeps what the record's view holds besides the registers
 //! (`child::Exited::served`), so the record holds the VP as `handled` leaves it, running, and as
 //! `to_root` leaves it after the yield, which keeps the registers: its view in stage A
