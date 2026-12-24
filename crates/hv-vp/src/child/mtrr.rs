@@ -27,6 +27,8 @@ use hv_virt::guest::Reg;
 use super::Handled;
 #[cfg(verus_keep_ghost)]
 use super::proofs::lemma_kept;
+#[cfg(verus_keep_ghost)]
+use super::spec::msr_answered;
 use crate::record::Record;
 #[cfg(verus_keep_ghost)]
 use crate::record::spec::ready;
@@ -110,10 +112,12 @@ pub fn answered(msr: u32) -> (r: bool)
     msr == MTRRCAP || msr == SYSCFG || slot(msr).is_some()
 }
 
-/// Completes the RDMSR of `len` bytes that reads `v`, in EDX:EAX.
+/// Completes the RDMSR of `len` bytes that reads `v`, in EDX:EAX, through a block with EDX:EAX
+/// loaded (`msr_answered`).
 fn read<B: ControlBlock>(block: &mut B, v: u64, len: u8)
     ensures
         final(block).guest() == completed(with_edx_eax(old(block).guest(), v), len),
+        exists|mid: B| #[trigger] msr_answered(*old(block), mid, *final(block), v, len),
         final(block).placement() == old(block).placement(),
         old(block).canonical() ==> final(block).canonical(),
         forall|c: Caps| #[trigger] final(block).filter_ok(c) == old(block).filter_ok(c),
@@ -124,7 +128,11 @@ fn read<B: ControlBlock>(block: &mut B, v: u64, len: u8)
     proof {
         assert(block.guest() == with_edx_eax(before.guest(), v));
     }
+    let ghost mid = *block;
     complete(block, len);
+    proof {
+        assert(msr_answered(before, mid, *block, v, len));
+    }
 }
 
 /// Handles the child's RDMSR, or its WRMSR if `write`, of MSR `msr`, of `len` bytes, on CPUs that
@@ -157,6 +165,15 @@ pub fn access<B: ControlBlock>(
         final(rec).keeps_areas(*old(rec)),
         forall|caps: Caps| ready(old(rec).block, caps) ==> #[trigger] ready(final(rec).block, caps),
         spec::answered(msr) ==> !(h is Vmm),
+        !(write && h is Done) ==> final(rec).mtrrs == old(rec).mtrrs,
+        !write && h is Done ==> exists|mid: B| #[trigger]
+            msr_answered(
+                old(rec).block,
+                mid,
+                final(rec).block,
+                spec::read(old(rec).mtrrs@, msr),
+                len,
+            ),
 {
     proof {
         reveal(spec::access);
@@ -175,12 +192,18 @@ pub fn access<B: ControlBlock>(
                 0
             };
             read(&mut rec.block, v, len);
+            proof {
+                assert(v == spec::read(before.mtrrs@, msr));
+            }
             Handled::Done
         }
     } else if let Some(k) = slot(msr) {
         if !write {
             let v = rec.mtrrs[k];
             read(&mut rec.block, v, len);
+            proof {
+                assert(v == spec::read(before.mtrrs@, msr));
+            }
             Handled::Done
         } else {
             let v = edx_eax(&rec.block);
