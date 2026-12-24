@@ -16,6 +16,9 @@
 #                        before the marker, init checks that its CPUs have the
 #                        TSC-deadline timer and, without hv1, tick on it, and
 #                        its APICs' mode (stageb below)
+#   hv_minimal.timer=M   with stageb, the kernel doesn't use TSC-deadline mode
+#                        (`lapic=notscdeadline`): its CPUs must tick on their
+#                        APICs' timers in mode M instead, oneshot or periodic
 #   hv_minimal.hold=S    wait S seconds before the marker, or the failure, so
 #                        that children started together all run at once, with a
 #                        line right before the wait and one right after
@@ -32,6 +35,7 @@ cpus=
 hotplug=
 hv1=
 stageb=
+timer=
 hold=
 poweroff=
 for word in $(cat /proc/cmdline); do
@@ -40,6 +44,7 @@ for word in $(cat /proc/cmdline); do
     hv_minimal.hotplug) hotplug=1 ;;
     hv_minimal.hv1) hv1=1 ;;
     hv_minimal.stageb) stageb=1 ;;
+    hv_minimal.timer=*) timer=${word#*=} ;;
     hv_minimal.hold=*) hold=${word#*=} ;;
     hv_minimal.poweroff) poweroff=1 ;;
     esac
@@ -209,12 +214,73 @@ hv1() {
     echo "hv-minimal: hv1: no unstable or skewed clock"
 }
 
+# tick_mode <cpu>: how the CPU's tick device runs, by /proc/timer_list, which
+# gives each device's mode on the line before its CPU's.
+tick_mode() {
+    case $(sed -n -e '/^Tick Device: mode:/{s/.*: *//;h;}' \
+        -e "/^Per CPU device: $1\$/{x;p;}" /proc/timer_list) in
+    0) echo periodic ;;
+    1) echo oneshot ;;
+    *) echo unknown ;;
+    esac
+}
+
+# locs: each online CPU's count of its local timer's interrupts, LOC in
+# /proc/interrupts.
+locs() {
+    sed -n 's/^ *LOC:\([ 0-9]*\).*/\1/p' /proc/interrupts
+}
+
+# ticking: that each CPU's own timer gives it its tick, 100 times a second
+# (kernel.config). With a timer that never fires, Linux finds that out as it boots
+# and ticks on the PIT, whose ticks one CPU passes on to the others, while each
+# CPU's clockevent device can still be called lapic. So while every CPU is busy
+# for 2 s, its LOC must count one interrupt for each hundredth of a second. It may
+# count a tenth more, for the kernel's other timers, and as few as a quarter, since
+# a slow host merges ticks. A timer at a wrong rate gives several times as many, or
+# a fraction. And no CPU may take the PIT's ticks, by /proc/timer_list's broadcast
+# mask.
+ticking() {
+    start=$(hundredths)
+    before=$(locs)
+    for dir in /sys/devices/system/cpu/cpu[0-9]*; do
+        until [ "$(hundredths)" -ge $((start + 200)) ]; do :; done &
+    done
+    wait
+    after=$(locs)
+    spent=$(($(hundredths) - start))
+    ticks=
+    wrong=
+    # shellcheck disable=SC2086 # One word for each CPU.
+    set -- $after
+    for old in $before; do
+        n=$((${1:-0} - old))
+        [ $# = 0 ] || shift
+        ticks="$ticks $n"
+        { [ "$n" -ge $((spent / 4)) ] && [ "$n" -le $((spent * 11 / 10 + 2)) ]; } ||
+            wrong="a CPU's timer gave $n interrupts in $spent hundredths of a second"
+    done
+    broadcast=$(sed -n 's/^tick_broadcast_mask: *//p' /proc/timer_list)
+    echo "hv-minimal: stageb: timer interrupts in $spent hundredths of a second:$ticks," \
+        "CPUs on the PIT's ticks: ${broadcast:-unknown}"
+    [ -n "$ticks" ] ||
+        { echo "HV_MINIMAL_FAIL: stageb: /proc/interrupts has no LOC"; return 1; }
+    [ -z "$wrong" ] ||
+        { echo "HV_MINIMAL_FAIL: stageb: $wrong"; return 1; }
+    case $broadcast in
+    "" | *[!0,]*) echo "HV_MINIMAL_FAIL: stageb: a CPU takes the PIT's ticks"; return 1 ;;
+    esac
+}
+
 # stageb: that the child runs in stage B, where hv keeps its CPUs' local APICs.
-# OpenVMM's CPUID reports the TSC-deadline timer only to a stage B partition,
-# and TSC-deadline mode is the only timer mode of hv's local APICs, so each CPU
-# must have the timer, and its clockevent device must be the local APIC's in
-# that mode, lapic-deadline. With the HV#1 interface, Linux ticks on its
-# synthetic timers instead (hv1 above), so then only the CPUID flag tells.
+# OpenVMM's CPUID reports the TSC-deadline timer only to a stage B partition, so
+# each CPU must have the timer, and its clockevent device must be the local
+# APIC's in that mode, lapic-deadline. With the HV#1 interface, Linux ticks on
+# its synthetic timers instead (hv1 above), so then only the CPUID flag tells.
+# With hv_minimal.timer, the kernel hides the flag and leaves that mode alone:
+# no CPU may have the flag, and each clockevent device must be the local APIC's
+# in its other modes, lapic, tick in the mode that the word names, and give the
+# CPU its ticks (ticking above).
 # Each APIC must also be in the mode that Linux picks: x2APIC with the HV#1
 # interface, which vouches for it without interrupt remapping, and xAPIC without
 # it. hv serves the first through MSRs and the second through the APIC's page, so
@@ -231,14 +297,21 @@ stageb() {
     other=
     expected=xAPIC
     [ -z "$hv1" ] || expected=x2APIC
+    flags=$count
+    wanted=lapic-deadline
+    if [ -n "$timer" ]; then
+        flags=0
+        wanted="lapic $timer"
+    fi
     for dir in /sys/devices/system/cpu/cpu[0-9]*; do
         # The boot CPU may have no online file: it's online.
         [ "$(cat "$dir/online" 2>/dev/null)" = 0 ] && continue
         cpu=${dir##*cpu}
         if [ -z "$hv1" ]; then
             device=$(cat "/sys/devices/system/clockevents/clockevent$cpu/current_device")
+            [ -z "$timer" ] || device="$device $(tick_mode "$cpu")"
             devices="$devices clockevent$cpu $device"
-            [ "$device" = lapic-deadline ] || wrong="clockevent$cpu's device is $device"
+            [ "$device" = "$wanted" ] || wrong="clockevent$cpu's device is $device"
         fi
         base=$(msr "$cpu" $APIC_BASE)
         case ${base:+$((base >> 10 & 3))} in
@@ -256,12 +329,13 @@ stageb() {
     dmesg | grep -i -e 'tsc.deadline' | grep -v -i -e hz -e frequency -e cycles |
         sed 's/^/hv-minimal: stageb: kernel: /'
     echo "hv-minimal: stageb: APIC modes:$modes"
-    [ "$deadline" = "$count" ] ||
+    [ "$deadline" = "$flags" ] ||
         { echo "HV_MINIMAL_FAIL: stageb: $deadline of $count CPUs have the TSC-deadline timer"; return 1; }
     [ -z "$wrong" ] ||
-        { echo "HV_MINIMAL_FAIL: stageb: $wrong, not lapic-deadline"; return 1; }
+        { echo "HV_MINIMAL_FAIL: stageb: $wrong, not $wanted"; return 1; }
     [ -z "$other" ] ||
         { echo "HV_MINIMAL_FAIL: stageb: $other, not $expected"; return 1; }
+    [ -z "$timer" ] || ticking
 }
 
 if [ -n "$hold" ]; then

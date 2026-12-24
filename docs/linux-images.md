@@ -99,7 +99,7 @@ is logged in automatically. Once the boot has finished, a unit of the image,
 The minimal child has no disk: a VMM boots its `vmlinuz` and `initramfs.img` directly, with
 `console=ttyS0 earlycon=uart8250,io,0x3f8` on the command line. Its init prints
 `hv-minimal: kernel <release>, cpus <online CPUs>` on the console, then `HV_MINIMAL_SHELL_READY`,
-and then starts a shell. Six words on the command line change that:
+and then starts a shell. Seven words on the command line change that:
 
 - `hv_minimal.cpus=N`: the marker needs N CPUs online. Otherwise init prints
   `HV_MINIMAL_FAIL: <reason>` instead, on one line.
@@ -138,9 +138,9 @@ and then starts a shell. Six words on the command line change that:
   - each CPU has the TSC-deadline timer (`tsc_deadline_timer` in `/proc/cpuinfo`), which
     OpenVMM's CPUID reports only to a stage B partition;
   - each online CPU's clockevent device is the local APIC's in TSC-deadline mode
-    (`lapic-deadline`), the only timer mode of hv's local APICs ([vLAPIC](architecture/vlapic.md)).
-    With `hv_minimal.hv1`, Linux ticks on the HV#1 interface's synthetic timers instead, so init
-    checks only the CPUID flag;
+    (`lapic-deadline`), which Linux prefers to the timer's other modes
+    ([vLAPIC](architecture/vlapic.md)). With `hv_minimal.hv1`, Linux ticks on the HV#1 interface's
+    synthetic timers instead, so init checks only the CPUID flag;
   - and each CPU's APIC is in the mode that Linux picks, which init reads from `IA32_APIC_BASE`
     through the msr driver: x2APIC mode with `hv_minimal.hv1`, since the HV#1 interface vouches for
     it without interrupt remapping, and xAPIC mode without it. hv serves the first through the
@@ -150,6 +150,16 @@ and then starts a shell. Six words on the command line change that:
   It reports what it found, with the kernel's lines about the TSC-deadline timer, on
   `hv-minimal: stageb:` lines, and prints `HV_MINIMAL_FAIL: stageb: <reason>` in place of the
   marker if a check fails.
+- `hv_minimal.timer=oneshot` or `hv_minimal.timer=periodic`, beside `hv_minimal.stageb`, for a
+  child whose kernel leaves TSC-deadline mode alone (`lapic=notscdeadline`), and so hides its flag
+  from `/proc/cpuinfo`: no CPU may have the flag, and each online CPU's clockevent device must be
+  the local APIC's in its other modes (`lapic`) and tick in the mode that the word names, by
+  `/proc/timer_list`. Linux ticks in one-shot mode, or, with `nohz=off highres=off`, in periodic
+  mode (`child-linux-apic-timer`). Init then keeps every CPU busy for 2 s, and each one's timer must
+  give it its 100 interrupts a second, by `LOC` in `/proc/interrupts`: at most a tenth more, and at
+  least a quarter of them, since a slow host merges ticks. No CPU may take the PIT's ticks instead:
+  with a dead APIC timer, Linux still comes up on those, and its clockevent devices can still be
+  called `lapic`.
 - `hv_minimal.hold=S`: init waits S seconds before the marker, or the failure, and prints
   `hv-minimal: hold: sleeping S s` right before the wait and `hv-minimal: hold: slept` right after
   it. So children started one after another all run at once, however fast they boot

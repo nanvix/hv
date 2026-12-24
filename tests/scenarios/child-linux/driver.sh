@@ -3,9 +3,10 @@
 # Licensed under the MIT License.
 
 # The child scenarios' driver (tests/scenarios/child-linux.toml, child-linux-smp.toml,
-# child-linux-hv1.toml, child-linux-concurrent.toml, children-4x.toml, children-smt-on.toml,
-# child-azurelinux.toml, child-azurelinux-xapic.toml, windows-server.toml, and the stage A scenarios
-# child-linux-smp-stagea.toml, child-linux-hv1-stagea.toml and child-azurelinux-stagea.toml;
+# child-linux-hv1.toml, child-linux-apic-timer.toml, child-linux-concurrent.toml, children-4x.toml,
+# children-smt-on.toml, child-azurelinux.toml, child-azurelinux-xapic.toml, windows-server.toml, and
+# the stage A scenarios child-linux-smp-stagea.toml, child-linux-hv1-stagea.toml and
+# child-azurelinux-stagea.toml;
 # docs/PLAN.md section 9.4, `linux-child`, `child-tests`, `perf-hardening`, `windows-child`, and
 # `vlapic-hv`).
 # The root's command line starts it from hv's ESP, which it mounts at /run/hv-esp, as a unit of its
@@ -19,8 +20,9 @@
 # says what failed.
 #
 # Usage: driver.sh <scenario>, where <scenario> is child-linux, child-linux-smp, child-linux-hv1,
-# child-linux-concurrent, children-4x, children-smt-on, child-azurelinux, child-azurelinux-xapic,
-# windows-server, child-linux-smp-stagea, child-linux-hv1-stagea, or child-azurelinux-stagea
+# child-linux-apic-timer, child-linux-concurrent, children-4x, children-smt-on, child-azurelinux,
+# child-azurelinux-xapic, windows-server, child-linux-smp-stagea, child-linux-hv1-stagea, or
+# child-azurelinux-stagea
 set -uo pipefail
 
 scenario=${1-}
@@ -55,16 +57,18 @@ fi
 # B, and any run passes only once OpenVMM says that each child runs in its stage. Any run fails at
 # once if a child's AP runs before its SIPI. Children that tick on their local APICs' timer also sleep
 # `hold` seconds on it before their checks (their manifests' `hv_minimal.hold`), which the root's
-# clock must confirm. Children whose `tsa` the driver checks run a Linux that logs its mitigation of
-# AMD's Transient Scheduler Attacks, which must agree with the root's. The kernels of `xapic`
-# children must keep their APICs in xAPIC mode.
+# clock must confirm. `timers` gives the mode in which each child ticks on that timer, where that's
+# not TSC-deadline mode: `oneshot` or `periodic` (their manifests' `hv_minimal.timer`). Children whose
+# `tsa` the driver checks run a Linux that logs its mitigation of AMD's Transient Scheduler Attacks,
+# which must agree with the root's. The kernels of `xapic` children must keep their APICs in xAPIC
+# mode.
 shared= fatal= at_once= cookies=
-stages=() hold= tsa= xapic=
+stages=() hold= timers=() tsa= xapic=
 # What OpenVMM logs where it drops an access to the xAPIC page of a stage B child, which goes on with
 # a wrong value then, or without its write. hv leaves OpenVMM the accesses that aren't aligned 4-byte
 # MOVs, and OpenVMM answers a read within a register from hv's APIC (nanvix/openvmm#208). It's `fatal`
-# for `child-azurelinux-xapic`, and for `child-linux` and `child-linux-smp`, which stand for the other
-# minimal children that use the page.
+# for `child-azurelinux-xapic`, and for `child-linux`, `child-linux-smp` and `child-linux-apic-timer`,
+# which stand for the other minimal children that use the page.
 dropped="dropped an access to hv's xAPIC page"
 case $scenario in
 child-linux)
@@ -77,6 +81,10 @@ child-linux-smp)
     ;;
 child-linux-hv1)
     children=(minimal-hv1) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1 timeout=300
+    ;;
+child-linux-apic-timer)
+    children=(minimal-oneshot minimal-periodic) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL
+    powers_off=1 timeout=300 hold=5 timers=(oneshot periodic) fatal=$dropped
     ;;
 child-linux-concurrent)
     children=(minimal-1 minimal-2 minimal-3) shared=concurrent stages=(a b b)
@@ -119,7 +127,7 @@ windows-server)
     powers_off= timeout=1800 stages=(a)
     ;;
 *)
-    fail "usage: driver.sh child-linux|child-linux-smp|child-linux-hv1|child-linux-concurrent|children-4x|children-smt-on|child-azurelinux|child-azurelinux-xapic|windows-server|child-linux-smp-stagea|child-linux-hv1-stagea|child-azurelinux-stagea"
+    fail "usage: driver.sh child-linux|child-linux-smp|child-linux-hv1|child-linux-apic-timer|child-linux-concurrent|children-4x|children-smt-on|child-azurelinux|child-azurelinux-xapic|windows-server|child-linux-smp-stagea|child-linux-hv1-stagea|child-azurelinux-stagea"
     ;;
 esac
 for i in "${!children[@]}"; do
@@ -476,6 +484,15 @@ for i in "${!children[@]}"; do
         ((to - from <= (hold + 5) * 1000000)) ||
             fail "$name slept $hold s in as long as $(secs $((to - from))) s of the root's time"
         say "$name slept $hold s in $(secs $((to - from))) s of the root's time"
+    fi
+    # The child's init fails if a CPU doesn't tick on its APIC's timer in the mode that the child's
+    # manifest names, but only a manifest that names one has it check that (docs/linux-images.md).
+    if [[ -n ${timers[i]-} ]]; then
+        out=$(joined "$name" | tr -d '\r')
+        ticks=$(grep -o 'timer interrupts in .*' <<<"$out" | head -n 1)
+        [[ $out == *"clockevents: clockevent0 lapic ${timers[i]}"* && -n $ticks ]] ||
+            fail "$name's init didn't check that it ticks in ${timers[i]} mode"
+        say "$name ticks in ${timers[i]} mode: $ticks"
     fi
     # On AMD's processors that TSA affects, the child's Linux clears what TSA reads, on its way to a
     # program, if and only if the root's does: OpenVMM passes on what the root knows
