@@ -61,9 +61,9 @@ policy, and the [verification architecture](architecture/verification.md) shows 
   hv-intrinsics' wrappers of the same names (`vmwrite`, `vmlaunch`, `vmresume`), the entry trampoline, `vm_enter`,
   and hv-vmx's `enter_checked`, through which that path enters. T6's, that while hv runs guests, only the switch
   between them writes CR2, DR0 to DR3, and DR6, restricts hv-intrinsics' `write_cr2`, `write_dr`, and `write_dr6`, and
-  those registers' names in assembly alone, where `db0` is another name of `dr0`. Only the files that the
-  [restricted names](#restricted-names) table lists may use them. The trust
-  report checks the code of hv's and hvloader's binaries: the files that hv, hvloader, and the workspace packages
+  those registers' names in assembly alone, with the other names that they can go by: `db0` for `dr0`, and `dr4` for
+  `dr6` (SDM Vol. 3B §20.2.2). Only the files that the [restricted names](#restricted-names) table lists may use them.
+  The trust report checks the code of hv's and hvloader's binaries: the files that hv, hvloader, and the workspace packages
   that they build on, with all their features, compile outside `#[cfg(test)]` modules and items (an attribute in
   another macro's input, or in an attribute's own tokens, exempts nothing; outside the verified crates, where
   nothing keeps the name Verus's, `verus!` is another macro, and the item under an attribute that may be a macro's,
@@ -77,8 +77,9 @@ policy, and the [verification architecture](architecture/verification.md) shows 
   comes from a source that the report doesn't read: `include!` (the identifier `include`, raw or not), a module
   declared outside a module's items, such as in a function or a macro, an assembly macro renamed with `as`, and in
   an assembly macro's arguments, a template that isn't a string literal (what `concat!`, `include_str!`, or a
-  metavariable gives), or a directive that includes a file (`.include`, `#include`, `.incbin`), which also counts
-  in an assembly file. Listing a file is a trusted-base change, which needs the orchestrator's approval. A listed
+  metavariable gives), a control or debug register whose number the template is given (`dr{n}`), or a directive that
+  includes a file (`.include`, `#include`, `.incbin`), of which the last two also count in an assembly file.
+  Listing a file is a trusted-base change, which needs the orchestrator's approval. A listed
   file mustn't open another way in, such as a public `write_field` that executes VMWRITE: a function there that
   executes or calls a restricted name, directly or through the file's other functions, is restricted itself, so
   its name joins the report's list (`RESTRICTED` in `xtask/src/trust/restricted.rs`) and its callers' files join

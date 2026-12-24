@@ -34,17 +34,23 @@ const RESTRICTED: [(&str, &str); 8] = [
 
 /// The names that are restricted in assembly alone, since Rust code may give them to its own values:
 /// the registers that T6's wrappers write, the debug ones under both names that the assembler takes.
-const REGISTERS: [(&str, &str); 11] = [
+/// While CR4.DE is clear, DR4 and DR5 are other names of DR6 and DR7 (SDM Vol. 3B §20.2.2): hv needs
+/// neither.
+const REGISTERS: [(&str, &str); 15] = [
     ("cr2", "T6"),
     ("db0", "T6"),
     ("db1", "T6"),
     ("db2", "T6"),
     ("db3", "T6"),
+    ("db4", "T6"),
+    ("db5", "T6"),
     ("db6", "T6"),
     ("dr0", "T6"),
     ("dr1", "T6"),
     ("dr2", "T6"),
     ("dr3", "T6"),
+    ("dr4", "T6"),
+    ("dr5", "T6"),
     ("dr6", "T6"),
 ];
 
@@ -156,9 +162,10 @@ pub fn theorem(name: &str) -> &'static str {
 ///   through which `include!` reads a file; the keyword `mod` anywhere but among a module's items,
 ///   such as in a function or a macro, where the trust report's walk doesn't follow a declaration
 ///   to its file; an assembly macro renamed with `as`; and in an assembly macro's arguments, a
-///   template that isn't a string literal ([`templates`]), and a directive that includes a file
-///   ([`INCLUDES`]). A module's items are a file's, an inline module's among them, and an
-///   outermost Verus `verus!`'s among them, as in `blind_spots`.
+///   template that isn't a string literal ([`templates`]), a control or debug register whose number
+///   the template is given ([`numbered`]), and a directive that includes a file ([`INCLUDES`]). A
+///   module's items are a file's, an inline module's among them, and an outermost Verus `verus!`'s
+///   among them, as in `blind_spots`.
 ///
 /// Tests are the modules and blocks whose inner attributes hold `#![cfg(test)]`, and the items
 /// under `#[cfg(test)]` ([`marked_item`]), outside another macro's input ([`Place::opaque`]).
@@ -195,9 +202,11 @@ pub fn assembly(source: &str) -> Found {
             name,
             assembly: true,
         }));
-        found
-            .unread
-            .extend(includes(line).map(|directive| (index + 1, directive)));
+        found.unread.extend(
+            includes(line)
+                .chain(numbered(line))
+                .map(|what| (index + 1, what)),
+        );
     }
     found
 }
@@ -331,9 +340,11 @@ fn walk(tokens: TokenStream, place: Place, found: &mut Found) {
                     name,
                     assembly: true,
                 }));
-                found
-                    .unread
-                    .extend(includes(&text).map(|directive| (line, directive)));
+                found.unread.extend(
+                    includes(&text)
+                        .chain(numbered(&text))
+                        .map(|what| (line, what)),
+                );
             }
             _ => {}
         }
@@ -537,6 +548,18 @@ fn includes(text: &str) -> impl Iterator<Item = String> + '_ {
     (INCLUDES.into_iter())
         .filter(move |directive| text.contains(directive))
         .map(str::to_owned)
+}
+
+/// The control and debug registers in `text`, assembly, whose number comes from elsewhere, so that
+/// [`words`] can't tell which they are: `cr`, `dr`, or `db`, in any case, right before a placeholder,
+/// as in `dr{n}`, or before an assembler macro's argument, as in `dr\n`.
+fn numbered(text: &str) -> impl Iterator<Item = String> + '_ {
+    (text.match_indices(['{', '\\'])).filter_map(|(at, mark)| {
+        let word =
+            (text[..at].rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))).next()?;
+        let register = ["cr", "db", "dr"].contains(&word.to_ascii_lowercase().as_str());
+        register.then(|| format!("{word}{mark}"))
+    })
 }
 
 /// The text of `literal`, a literal as written, if it's a string: plain, raw, byte, or C, with its

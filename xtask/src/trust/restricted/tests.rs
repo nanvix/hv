@@ -74,6 +74,8 @@ fn switch(cr2: u64, dr6: u64) {
     asm!("mov cr2, {}", in(reg) cr2);
     asm!("movq {}, %DB3", in(reg) dr0, options(att_syntax));
     asm!("mov {dr6}, dr6", dr6 = out(reg) _);
+    asm!("mov DR4, {}", in(reg) dr6);
+    asm!("mov db5, {}", in(reg) 0x400);
     asm!("mov dr7, {}", in(reg) 0x400);
 }
 "#;
@@ -87,8 +89,25 @@ fn switch(cr2: u64, dr6: u64) {
             (8, "db3", true),
             (9, "dr6", true),
             (9, "dr6", true),
+            (10, "dr4", true),
+            (11, "db5", true),
         ]
     );
+}
+
+#[test]
+fn a_register_whose_number_a_template_is_given_is_unread() {
+    let source = r#"
+fn switch(value: u64) {
+    asm!("mov dr{n}, {}", in(reg) value, n = const 0);
+    asm!("mov {}, %CR{}", out(reg) _, const 2, options(att_syntax));
+    global_asm!(".macro put n", "mov db\\n, rax", ".endm");
+    asm!("mov {dr}, {cr}", dr = out(reg) _, cr = in(reg) value);
+}
+"#;
+    let found: Vec<_> = unread(source);
+    let expected = [(3, "dr{"), (4, "CR{"), (5, "db\\")];
+    assert_eq!(found, expected.map(|(line, what)| (line, what.to_owned())));
 }
 
 #[test]
