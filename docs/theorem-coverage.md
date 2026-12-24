@@ -203,7 +203,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 | A VMCB's intercept vectors are the ones that hv-virt's intercepts ask for, NMIs by their own bit alone, with those that every VMCB sets, by hv-svm's own list of their bits (#3024) | hv-svm `intercepts::Vectors::of` |
 | hv-svm's decoder finds an instruction exactly where the bytes start with one that hv-hwspec's model covers | hv-svm `decode::decode` |
 | Each exit leaves the root's VP as `root::spec::step` says | hv-vp `root::handle` |
-| hv makes an MSR or port access for the root only where the root's policies pass it, given that hv's glue makes no other than the one that the dispatcher hands it, which is trusted | hv-vp `root::handle`, by what each operation of `root::Platform` requires; the compiler keeps the dispatcher to those (`forbid(unsafe_code)`) |
+| hv makes an MSR or port access for the root only where the root's policies pass it, given that hv's glue does no more than what the dispatcher hands it: the access itself, or at the configuration ports what `root::io::config` says (trusted) | hv-vp `root::handle`, by what each operation of `root::Platform` requires; the compiler keeps the dispatcher to those (`forbid(unsafe_code)`) |
 | The port policy passes no write that the description refuses: a sleep request but S5's, or the S4BIOS request at the SMI command port | hv-partition `root::proofs::lemma_refused` |
 | The root's ICR sends no physical INIT or SIPI, and its IPIs reach only the CPUs that it's given | hv-vp `icr::write`, `icr::proofs::lemma_confined` |
 | The root's MTRR writes change its tables' memory types, and AMD's TOP_MEM2 default is in them | hv-partition `Partitions::retype_root`; hv-ept `mtrr::run_at`, `mtrr_type_at` |

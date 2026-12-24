@@ -830,7 +830,8 @@ and hv-svm's runner enters the block, as TRUSTED.md's rows for hv's SVM root and
   - hv-ept: `root`.
   - What the wiring meets: a VMCS region of the CPU's own, with the revision identifier; the block loaded before
     the first entry; an entry only after `check` returned true (T8); and, for `root::handle`, the root's policies on
-    this CPU, which are the ones that `root::Platform::policy` names.
+    this CPU: the ones that `root::Platform::policy` names, with XCR0 states that the CPU supports, since they come
+    from the root's view of CPUID leaf 0DH, which only masks the CPU's.
   - The INIT and SIPI states meet the premises of hv-vmx's `block::proofs::lemma_view_passes` (#965): each block
     comes from `Block::new` and changes only through the setters, so it's canonical, and INIT writes the pending
     debug exceptions as 0 with DR7 at 400H, which a SIPI keeps, so their bit 12 is clear. The entry check that the
