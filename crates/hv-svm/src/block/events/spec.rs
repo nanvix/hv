@@ -37,15 +37,28 @@ pub open spec fn soft(info: u64) -> bool {
 /// entered at RIP `entry_rip` and exited at RIP `rip`: EXITINTINFO reports it (`delivery::reports`)
 /// and either the block intercepts every event of its kind before its delivery (every NMI, and with
 /// the INTR intercept, a child's, every interrupt, since VINTR comes with V_IRQ), which makes it a
-/// fact (hv-hwspec's `delivery::proofs::lemma_untaken_injection`), or the guest is still where the
-/// entry left it, KVM's premise: a delivery that the guest took would have moved it to its handler,
-/// unless the handler raised the same event at the same RIP before the exit.
+/// fact (hv-hwspec's `delivery::proofs::lemma_untaken_injection`, as
+/// `proofs::lemma_untaken_intercepted` applies it), or the guest is still where the entry left it,
+/// KVM's test (`kvm_premise`, `proofs::lemma_untaken_sound`): a delivery that the guest took would
+/// have moved it to its handler, unless the handler raised the same event at the same RIP before
+/// the exit.
 pub open spec fn untaken(g: Guest, entry_rip: u64, rip: u64, info: u64) -> bool {
     let intercepted = event_type(info) == EVENT_NMI || (event_type(info) == EVENT_INTR
         && g.intercepts.external_interrupt);
     &&& g.injection is Some
     &&& reports(info, eventinj(g.injection))
     &&& intercepted || rip == entry_rip
+}
+
+/// KVM's premise, the one that `untaken` rests on beyond hv-hwspec's model of event delivery
+/// (`proofs::lemma_untaken_sound`), at the first exit after a VMRUN that loaded RIP `entry_rip`
+/// and injected EVENTINJ `inj`, saving RIP `rip` and EXITINTINFO `info`, where `taken` is whether
+/// the guest took the injection: if the exit reports the injected event at the RIP that VMRUN
+/// loaded, the guest didn't take it. That is, it didn't take it and then raise the same event at
+/// the same RIP within the run, which the model leaves open for the events that no intercept stops
+/// before their delivery.
+pub open spec fn kvm_premise(inj: u64, info: u64, taken: bool, entry_rip: u64, rip: u64) -> bool {
+    reports(info, inj) && rip == entry_rip ==> !taken
 }
 
 /// The exit with EXITINTINFO `info` interrupted the delivery of a software event of guest `g`'s

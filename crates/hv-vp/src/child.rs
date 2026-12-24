@@ -99,10 +99,12 @@ use crate::directory::slot::Slot;
 use crate::directory::{Directory, Records, VP_WORDS};
 #[cfg(verus_keep_ghost)]
 use crate::dispatch::latch::spec::expiry;
+#[cfg(verus_keep_ghost)]
+use crate::dispatch::spec::msrs_take;
 use crate::dispatch::{Refusal, pae_paging};
 #[cfg(verus_keep_ghost)]
 use crate::exits::debugctl_ok;
-use crate::exits::{self, Cr0Write, IA32_DEBUGCTL, OWNED_CR0, OWNED_CR4};
+use crate::exits::{self, Cr0Write, IA32_DEBUGCTL, MsrRules, OWNED_CR0, OWNED_CR4};
 use crate::inputs::Inputs;
 use crate::record::Record;
 #[cfg(verus_keep_ghost)]
@@ -1652,14 +1654,18 @@ pub trait Host<B: ControlBlock>: RawReader {
     /// Switches the CPU to the state of the VP of record `rec` that hv switches in software,
     /// saving the root's, before the VP's first entry of the dispatch. The record's XSAVE state is
     /// one that the CPUs load (`vps::xsave::spec::xstate_ok`), for components that they support
-    /// (`features_hosted`), as every parked record's is (`Record::parkable`). Where the backend's
-    /// world switch loads some of `switch::SWITCHED_MSRS` from the VP's control block (SVM's
-    /// VMLOAD: the SYSCALL MSRs and KernelGsBase), it writes the record's values there, which
-    /// changes nothing that hv-virt's view of the block shows, nor the rest of the record.
-    fn enter(&mut self, rec: &mut Record<B>)
+    /// (`features_hosted`), as every parked record's is (`Record::parkable`), and its values of
+    /// `switch::SWITCHED_MSRS`, which the host loads with WRMSR, are ones that the CPUs, with
+    /// rules `rules`, take (`dispatch::spec::msrs_take`), as DispatchVp's checks found them
+    /// (`dispatch::invalid`). Where the backend's world switch loads some of
+    /// `switch::SWITCHED_MSRS` from the VP's control block (SVM's VMLOAD: the SYSCALL MSRs and
+    /// KernelGsBase), it writes the record's values there, which changes nothing that hv-virt's
+    /// view of the block shows, nor the rest of the record.
+    fn enter(&mut self, rec: &mut Record<B>, rules: Ghost<MsrRules>)
         requires
             xstate_ok(*old(rec)),
             features_hosted(*old(rec)),
+            msrs_take(*old(rec), rules@),
         ensures
             *final(rec) == (Record { block: final(rec).block, ..*old(rec) }),
             final(rec).block.guest() == old(rec).block.guest(),
