@@ -797,6 +797,12 @@ impl Processor for Cpu {
         self.spec_linear()
     }
 
+    /// Always: a VMX guest runs IRET natively, and the processor tracks NMI blocking itself, which
+    /// hv reads from the VMCS's interruptibility state at each exit.
+    open spec fn iret_ran(&self) -> bool {
+        true
+    }
+
     open spec fn valid(&self, block: &Block) -> bool {
         self.spec_valid(block)
     }
