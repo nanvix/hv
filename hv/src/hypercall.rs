@@ -652,7 +652,7 @@ impl<T: Table> DiagCalls for Components<T> {
         log::with_ring(|ring| ring.read(position, out, at))
     }
 
-    fn hv_stats(&self) -> HvStats {
+    fn hv_stats(&self, _pre: Ghost<State>) -> HvStats {
         let (partitions, pool_frames, pool_free) = self.table().counts();
         HvStats {
             partitions,
@@ -666,7 +666,7 @@ impl<T: Table> DiagCalls for Components<T> {
         stats::exits()
     }
 
-    fn frame_stats(&self) -> FrameStats {
+    fn frame_stats(&self, _pre: Ghost<State>) -> FrameStats {
         let census = self.table().census();
         FrameStats {
             frames: census.frames,

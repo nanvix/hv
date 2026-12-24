@@ -1014,8 +1014,8 @@ state has each CPU in the partition that the protocol has it in, which is the op
     its own, so isolation doesn't rest on it.
   - A premise of the lemmas above. That hv owns its bits of CR0 and CR4 follows from the record's invariant, but no
     lemma says so (`hv_owned`, #3026).
-  - Stats' other numbers, of a child's VPs and its interrupts, which have no contract (#3036), and which the model
-    leaves open.
+  - Stats' count of a child's interrupts that named no VP, which has no contract, and which the model leaves open: no
+    theorem speaks of it, and its tests cover it.
 - **Trusted.** The DispatchVp glue's switch of XCR0, the XSAVE components, and the software-switched MSRs, with IBPB
   both ways (approved); the general registers and the mitigations across VM entries and exits, IA32_SPEC_CTRL's switch
   among them, in both backends' entry and exit stubs, with every path out of hv-vmx's fenced (#665, #1309); DR0 to DR3
@@ -1080,6 +1080,7 @@ state has each CPU in the partition that the protocol has it in, which is the op
 | A completed call but DispatchVp is one step of the model, over hv's copy of the input page, or, for a finalized child's AssertVirtualInterrupt, the sequence of its holds | hv-hypercall `vmcall::handle` (`vmcall::spec::handled`, `ran`, `scan_ran`), `vmcall::proofs::lemma_t7` |
 | Each call but DispatchVp is decoded as the model decodes it, its status is one that the model explains, and hv's copy of its output page holds the model's encoding, but for Stats and LogRead, whose bytes the model leaves open | hv-hypercall `vmcall::spec::handled`, `wrote`, and `encodes` for RAX and RCX; hv-spec `abi::explain::proofs::lemma_explains`, `lemma_rep_explains` |
 | A rep call that stops at its time bound took a step, and continues with another | hv-hypercall `rep::run` (`clocked`) |
+| Stats' bytes for hv, for a child, and for the frame table are the counts of the model's state: its children, the pool's frames and its free ones; the child's VPs, mapped pages, and pool frames; and the frames of each class. Under SVM, each exit is counted at the VMX reason of its kind | hv-hypercall `call::diag::run` (`call::spec::stats_output`), `DiagCalls::hv_stats`, `frame_stats`, `partition_stats` (`handler::spec::hv_counted`, `frames_counted`, `partition_counted`); hv-partition `Partitions::counts`, `census`, `partition_counts`; hv-vp `stats::svm_reason` (`stats::spec::vmx_reason`) |
 | The partition, memory, VP, register, state, CPUID and policy calls change hv's table as the model's calls change its state, and fail as they do | the contracts of hv-partition's `Partitions`, and of its forwarders in `dispatch`, by hv-hypercall's `handler::spec::simple_ok`, `simple_failed`, `rep_ok`, `rep_failed`, `vp_single`, `vp_scanned` |
 | hv takes for a child only the CPUID tables, MSR policies and register values that the model allows, and it can handle every child's MSR policy | hv-vp `vps::policy::check`, `handles`, `default`, `vps::policy::cpuid::supported`, `allowed`; hv-spec `lemma_handleable_msrs`, `lemma_supported_allowed`, `invariant::inv` |
 | One CPU at a time runs a VP, and the VP port refines the model's VPs | hv-vp `directory::slot` (`RunProtocol`), `impl Vps for Children` (`vps::spec::inv`) |
@@ -1156,7 +1157,8 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
   needs. The diagnostics calls' statuses and the lengths of their outputs, proved one call per function, so that the
   dispatcher's proof stays within its budget as hv-spec's state grows (#1113), hypercall-core. Stats' scopes, its exits
   scope and frame census among them, in the model (#949 and #1063, hv-abi-v0, which #1108 carried) and served by the
-  dispatcher (#1108), with the sum of the table's census for the glue (#1123), hypercall-core. The counters' values are
+  dispatcher (#1108), with the sum of the table's census for the glue (#1123), hypercall-core. The values of the
+  hv-wide counts, of a child's VPs, and of the census are the model's state's (#3036); the other counters' values are
   code and tests (#674, #686, #942; below). The table's drain of the root domain's DMA faults changes nothing else of
   the table (#775), nor of the units (#778, vtd-iommu). The dispatcher's decoding of CreateVp, AssertInterrupt, and
   SetMsrPolicy, with its forwarders fitted to the VP calls (#675, #676), and of SetVpCpuid and
@@ -1771,15 +1773,18 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
   - **What T6 leaves open holds here too:** the rows on a child's run are about hv's record of the VP. That the
     processor runs the VP with that record's registers and controls (#3026, #3021), and that the exit that hv handles is
     the one that the processor took (#3027), is [T6](#t6-cpu-state-isolation)'s.
-  - **Smaller gaps (#3036).** The values that Stats returns, of which the table's own functions state only a child's
-    mapped pages and pool frames, and the census's sum; which DMA fault the drain returns, and which record it clears;
-    and that a run opens the windows that the VMM asks for, and tells its host of each entry and exit.
+  - **Stats' diagnostic counters.** A child's interrupts that named no VP, which the directory keeps in an atomic
+    counter that no proof reads, the VPs' own counters, the exits scope, and the log's bytes: no theorem speaks of them,
+    the model leaves their values open, and their tests cover them.
+  - **Smaller gaps (#3036).** Which DMA fault the drain returns, and which record it clears; and that a run opens the
+    windows that the VMM asks for, and tells its host of each entry and exit.
 - **Trusted.** The calling CPU is a model CPU in root mode, by the root run loop's glue (root-vmx); that it's at CPL 0
   is proved. hv's hypercall glue (approved): it holds the lock from the table's first use to the VMCALL's end, copies
   root frames only after the table says the root reaches them, reads each input once, copies to the frames that its
   ghost values name (`RootPages::read`, `Model::copies`), applies the result as the verified return says, starts the
-  table once, and takes the table's refined state as the ghost pre-state; and after LogRead and Stats, it logs up to 64
-  recorded DMA faults through the table's verified fault drain. hv's DispatchVp glue: what hv
+  table once, takes the table's refined state as the ghost pre-state, and passes Stats the table's verified counts and
+  census, each number in the field of its name; and after LogRead and Stats, it logs up to 64 recorded DMA faults
+  through the table's verified fault drain. hv's DispatchVp glue: what hv
   reads of the host for a child's exits, and T5's links between a slot's events and the model's. hv's VP directory and
   blocks glue, and its EPT invalidation glue, as [TRUSTED.md](TRUSTED.md) has them.
 - **Open.**
