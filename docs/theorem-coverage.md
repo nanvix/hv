@@ -1572,7 +1572,9 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
     (`msrs_take`). `dispatch::dispatch` says, for the proofs, what it saw of the VP (`dispatch::Seen`): it refuses the
     VP exactly as `dispatch::spec::refusal` says, in the order that it checks, from the record with the VMM's inputs
     taken (`dispatch::spec::made`), and a VP that it runs starts from the record with its latches applied and its
-    pending event taken (`dispatch::spec::started`). It's code and review that the run checks for 32-bit PAE paging
+    pending event taken (`dispatch::spec::started`). That `Seen` holds the VP's own records, and the host's answer,
+    rests on the code that threads them, as `dispatch`'s ghost code takes them; and `started` doesn't say yet that the
+    delivery to redo is the event taken (#3030). It's code and review that the run checks for 32-bit PAE paging
     again before each entry, and that the glue returns a status that hv-spec explains. The processor's own entry checks
     are proved to come before each entry: `Processor::enter` requires what `Processor::check` found. For a stage A VP,
     `dispatch::model::lemma_dispatch_a` names the dispatch's call as hv-spec's DispatchVp: `dispatch::spec::refusal`

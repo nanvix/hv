@@ -210,7 +210,11 @@ pub type Dispatched<B, M> = (
 /// with them taken (`taken`, `inputs::take`), a stage B VP's record with its latches applied
 /// (`latched`, `latch::latch_hold`), whether hv then decided that the VP sleeps (`sleeps`), and
 /// the record that the run starts from (`start`). `spec::refusal` says why the dispatch refuses
-/// the VP, and `spec::made` what it made of the record.
+/// the VP, and `spec::made` what it made of the record. That these are the VP's own records, and
+/// the host's answer, rests on the code that threads them, as `dispatch`'s ghost code takes them:
+/// `found` right after `Slot::hold`, `inputs` from `Host::inputs`' answer, and `start` right
+/// before `Slot::run`, ahead of the block's load, the tag's flush, and the software state's switch,
+/// which keep the record but for what the block holds beyond its view.
 pub struct Seen<B> {
     pub found: Record<B>,
     pub inputs: Option<Inputs>,

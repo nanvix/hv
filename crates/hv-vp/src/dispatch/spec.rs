@@ -105,7 +105,9 @@ pub open spec fn made<B: ControlBlock>(s: Seen<B>) -> bool {
 /// The record that the run of the VP that a dispatch saw as `s` starts from is the record with its
 /// latches applied, but for the CPU whose translations are current for the VP, which a latched
 /// INIT drops (`Record::last_cpu`); and, unless the VP sleeps, with its pending exception event
-/// taken into the delivery that its entry makes first (`child::take_event`).
+/// taken into the delivery that its entry makes first (`child::take_event`). It says that no event
+/// pends any more, but not yet that the delivery to redo is that event, since `take_event`'s
+/// contract doesn't say it (#3030's first step).
 pub open spec fn started<B: ControlBlock>(s: Seen<B>) -> bool {
     let l = Record { last_cpu: s.start.last_cpu, ..s.latched };
     if s.sleeps {
