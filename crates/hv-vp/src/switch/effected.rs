@@ -24,8 +24,7 @@
 use vstd::prelude::*;
 
 use hv_hwspec::vmx::exit_info::{
-    EXIT_GETSEC, EXIT_INVD, EXIT_MONITOR, EXIT_MWAIT, EXIT_PAUSE,
-    EXIT_RDPMC, EXIT_WBINVD,
+    EXIT_GETSEC, EXIT_INVD, EXIT_MONITOR, EXIT_MWAIT, EXIT_PAUSE, EXIT_RDPMC, EXIT_WBINVD,
 };
 use hv_spec::exit::handled::child_effect;
 use hv_spec::exit::{
@@ -51,7 +50,9 @@ use crate::exits::{IA32_DEBUGCTL, IA32_PRED_CMD, debugctl_ok};
 use crate::record::Record;
 use crate::record::spec::{child_exits, child_guest, determined};
 use crate::root::spec::edx_eax;
-use crate::switch::cr_exit::{lemma_cr_refused, lemma_cr0_written, lemma_cr8_read, lemma_cr8_written};
+use crate::switch::cr_exit::{
+    lemma_cr_refused, lemma_cr0_written, lemma_cr8_read, lemma_cr8_written,
+};
 use crate::switch::exited::{cut_held, lemma_held_saved, reports};
 use crate::switch::handled::{lemma_completed, lemma_raised};
 use crate::switch::msr_exit::{
