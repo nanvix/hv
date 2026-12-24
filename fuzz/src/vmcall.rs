@@ -469,7 +469,7 @@ impl DiagCalls for Hv {
         ((first + length) as u64, 0, length)
     }
 
-    fn hv_stats(&self) -> HvStats {
+    fn hv_stats(&self, _pre: Ghost<State>) -> HvStats {
         HvStats::default()
     }
 
@@ -477,7 +477,7 @@ impl DiagCalls for Hv {
         ExitStats::default()
     }
 
-    fn frame_stats(&self) -> FrameStats {
+    fn frame_stats(&self, _pre: Ghost<State>) -> FrameStats {
         FrameStats::default()
     }
 

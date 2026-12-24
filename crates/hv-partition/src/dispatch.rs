@@ -10,7 +10,7 @@ use hv_abi_verus::memory::{Access, access};
 #[cfg(verus_only)]
 use hv_hypercall::handler::RootCopy;
 #[cfg(verus_only)]
-use hv_hypercall::handler::spec::{perms, simple_failed};
+use hv_hypercall::handler::spec::{partition_counted, perms, simple_failed};
 use hv_hypercall::handler::{MemoryCalls, Model, PartitionCalls};
 #[cfg(verus_only)]
 use hv_shootdown::protocol::ShootdownProtocol;
@@ -450,8 +450,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> MemoryCalls fo
 }
 
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
-    /// The counters of child `partition`, for the Stats call, or the status that says why it has
-    /// none: it isn't a child.
+    /// The counters of child `partition`, for the Stats call, which count it in `pre`
+    /// (`partition_counted`), or the status that says why it has none: it isn't a child.
     pub fn partition_stats(&self, Ghost(pre): Ghost<State>, partition: u64) -> (r: Result<
         PartitionStats,
         Status,
@@ -465,7 +465,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     scope: StatsScope::Partition { partition: partition as nat },
                 };
                 match r {
-                    Ok(_) => valid(pre, call),
+                    Ok(stats) => valid(pre, call) && partition_counted(
+                        pre,
+                        partition as nat,
+                        stats,
+                    ),
                     Err(status) => simple_failed(pre, pre, call, status),
                 }
             }),

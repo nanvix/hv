@@ -19,7 +19,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use hv_intrinsics::cpu::cpuid;
 use hv_intrinsics::msr;
-use hv_intrinsics::vmx::Switch;
+use hv_intrinsics::vmx::{Switch, vmclear, vmptrld};
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Intercepts;
 use hv_virt::exit::Exit as VirtExit;
@@ -295,7 +295,18 @@ fn soft_switch() -> SoftSwitch<CpuRegFile> {
 fn spec_entry(index: u32, vmx: &Cpu, vmcs: &mut Vmcs, switch: &mut Switch) {
     // SAFETY: as for `enter`'s entries. The guest's code also reads and writes IA32_SPEC_CTRL,
     // with values that the CPU accepts: hv's with one of the controls that the CPU has flipped.
-    match unsafe { run::run(vmx.caps(), vmcs, None, switch, &mut soft_switch(), false) } {
+    // No CPU changes the test's tables, so its entries need no check of them.
+    match unsafe {
+        run::run(
+            vmx.caps(),
+            vmcs,
+            None,
+            switch,
+            &mut soft_switch(),
+            false,
+            Tracked::assume_new(),
+        )
+    } {
         Ok(exit) if exit.reason == EXIT_VMCALL => {
             // SAFETY: hv's mitigations name IA32_SPEC_CTRL, which reads without side effects.
             let now = unsafe { msr::read(IA32_SPEC_CTRL) };
@@ -403,8 +414,8 @@ fn run_vmcs(index: u32, vmx: &Cpu) {
     };
     let mut vmcs = Vmcs::new(pa, checked, unchecked);
     // SAFETY: the CPU is in VMX root operation, and the VMCS region is its own and starts with
-    // the revision identifier.
-    if let Err(failed) = unsafe { run::load(&mut vmcs) } {
+    // the revision identifier. VMCLEAR leaves it clear, as the new shadow is (SDM Vol. 3C §27.11.3).
+    if let Err(failed) = unsafe { vmclear(vmcs.region).and_then(|()| vmptrld(vmcs.region)) } {
         stop::fatal(|| error!("vmx: CPU {index}: VMCLEAR or VMPTRLD failed: {failed:?}"));
     }
     let exit = enter(index, vmx, &mut vmcs, EXIT_CPUID);
@@ -437,6 +448,7 @@ fn enter(index: u32, vmx: &Cpu, vmcs: &mut Vmcs, reason: u32) -> Exit {
             &mut switch,
             &mut soft_switch(),
             false,
+            Tracked::assume_new(),
         )
     } {
         Ok(exit) if exit.reason == reason => {

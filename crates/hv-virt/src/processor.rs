@@ -13,6 +13,8 @@ use crate::block::spec::{Placement, controls_wf};
 use crate::caps::Caps;
 #[cfg(verus_only)]
 use crate::event::Injection;
+#[cfg(verus_only)]
+use crate::event::spec::len_fits;
 use crate::exit::ExitInfo;
 #[cfg(verus_only)]
 use crate::flush::spec::{flushed, linear_flushed};
@@ -258,9 +260,12 @@ pub trait Processor {
     /// other accesses itself. An access to CR8 exits only as a MOV, since LMSW and CLTS write only
     /// CR0, which VMX's backend checks too. The entry uses up `check`, the CPU's check that what it
     /// caches under the block's nested root is current (T4), so the next one needs a check of its own.
+    /// The block is in canonical form, before the entry and after it, so its control structure names
+    /// the permission maps of its own filter (T3).
     fn enter(&mut self, block: &mut Self::Block, check: Tracked<Refreshed>) -> (info: ExitInfo)
         requires
             check@.root() == old(block).guest().nested_root,
+            old(block).canonical(),
             check@.cpu() == old(self).cpu(),
             old(self).current() == Some(old(block).placement().id),
             old(block).placement().cpu == Some(old(self).cpu()),
@@ -286,6 +291,11 @@ pub trait Processor {
                 &&& final(block).guest() == (Guest { injection: None, ..old(block).guest() })
                 &&& info.interrupted == old(block).guest().injection
             },
+            // The backend hands back no software event whose length doesn't fit its 4 bits:
+            // VMX's decoder takes the length of at most 15 bytes (`exits::event`), and SVM's run
+            // plans only such events, from EXITINTINFO with the decoded instruction's length
+            // (`block::events::interrupted`), or the injection that went in.
+            len_fits(old(block).guest().injection) ==> len_fits(info.interrupted),
             info.exit.entered() && info.interrupted == Some(Injection::Nmi)
                 ==> !final(block).guest().nmi_blocked,
             (old(block).guest().nmi_blocked || old(block).guest().injection == Some(Injection::Nmi))
@@ -300,7 +310,7 @@ pub trait Processor {
                 ==> final(block).guest().activity != Activity::WaitForSipi,
             final(self).valid(final(block)),
             final(self).controls_ok(final(block)) == old(self).controls_ok(old(block)),
-            old(block).canonical() ==> final(block).canonical(),
+            final(block).canonical(),
             forall|c: Caps| #[trigger] final(block).filter_ok(c) == old(block).filter_ok(c),
             forall|b: Self::Block| #[trigger] final(self).valid(&b) == old(self).valid(&b),
             forall|b: Self::Block| #[trigger]

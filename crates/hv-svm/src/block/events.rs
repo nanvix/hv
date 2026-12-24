@@ -268,6 +268,7 @@ impl Block {
     /// changes.
     pub fn note_entry(&mut self, kicked: bool)
         ensures
+            final(self).spec_routed() == old(self).spec_routed(),
             final(self).page() == old(self).page(),
             final(self).guest() == old(self).guest(),
             final(self).placement() == old(self).placement(),
@@ -326,6 +327,7 @@ impl Block {
     /// next RIP for an injected INT n, #BP, or #OF, next RIP is that same RIP for any injection.
     pub fn advance_for_injection(&mut self, caps: &SvmCaps)
         ensures
+            final(self).spec_routed() == old(self).spec_routed(),
             final(self).page() == (Vmcb {
                 save: Save { rip: entered(*caps, *old(self)).save.rip, ..old(self).page().save },
                 control: Control {
@@ -371,6 +373,7 @@ impl Block {
     /// rewinds (`advance_for_injection`).
     fn set_rewind_rip(&mut self, rip: u64)
         ensures
+            final(self).spec_routed() == old(self).spec_routed(),
             final(self).guest() == old(self).guest(),
             final(self).page() == old(self).page(),
             final(self).placement() == old(self).placement(),
@@ -393,6 +396,7 @@ impl Block {
     /// Sets the VMCB's RIP, and so the view's, to `rip` (`advance_for_injection`, `rewind`).
     fn set_rip(&mut self, rip: u64)
         ensures
+            final(self).spec_routed() == old(self).spec_routed(),
             final(self).page() == (Vmcb {
                 save: Save { rip, ..old(self).page().save },
                 ..old(self).page()
@@ -414,6 +418,7 @@ impl Block {
     /// Sets the VMCB's next RIP (0C8h), which holds no register of the view.
     fn set_next_rip(&mut self, v: u64)
         ensures
+            final(self).spec_routed() == old(self).spec_routed(),
             final(self).page() == (Vmcb {
                 control: Control { next_rip: v, ..old(self).page().control },
                 ..old(self).page()
@@ -724,6 +729,7 @@ impl Block {
     /// follows only an entry with nothing planned, and by then this has planned any pending #DB.
     pub fn take_debug(&mut self) -> (d: OwnDebug)
         ensures
+            final(self).spec_routed() == old(self).spec_routed(),
             d == spec::own_debug(old(self).guest()),
             final(self).guest() == spec::debug_taken(old(self).guest()),
             d is Nothing || d is Refused ==> *final(self) == *old(self),
@@ -742,13 +748,13 @@ impl Block {
                     return OwnDebug::Refused;
                 }
                 let dr6 = self.reg(Reg::Dr6);
-                self.set_reg(Reg::Dr6, debug_payload(dr6, pending, dr7));
-                self.set_reg(Reg::PendingDebug, 0);
+                self.put_reg(Reg::Dr6, debug_payload(dr6, pending, dr7));
+                self.put_reg(Reg::PendingDebug, 0);
                 if self.controls.intercepts.exceptions & 2 != 0 {
                     return OwnDebug::Intercepted;
                 }
                 let inject = Some(Injection::Exception { vector: 1, error_code: None });
-                self.set_plan(Plan { inject, ..plan });
+                self.put_plan(Plan { inject, ..plan });
                 OwnDebug::Injected
             },
             Some(i) => {
@@ -758,12 +764,48 @@ impl Block {
                 ) {
                     OwnDebug::Refused
                 } else if pending != 0 {
-                    self.set_reg(Reg::PendingDebug, 0);
+                    self.put_reg(Reg::PendingDebug, 0);
                     OwnDebug::Discarded
                 } else {
                     OwnDebug::Nothing
                 }
             },
+        }
+    }
+
+    /// `ControlBlock::set_reg`, which keeps the exit pipeline's record too (`take_debug`).
+    fn put_reg(&mut self, r: Reg, v: u64)
+        requires
+            r.wf(),
+            r.fits(v),
+        ensures
+            final(self).guest() == old(self).guest().with_reg(r, v),
+            final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
+            forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+            final(self).spec_routed() == old(self).spec_routed(),
+    {
+        self.write(r, v);
+        proof {
+            super::proofs::lemma_written(*old(self), *self, r, v);
+        }
+    }
+
+    /// `ControlBlock::set_plan`, which keeps the exit pipeline's record too (`take_debug`).
+    fn put_plan(&mut self, p: Plan)
+        ensures
+            final(self).guest() == old(self).guest().with_plan(p),
+            final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
+            forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+            final(self).spec_routed() == old(self).spec_routed(),
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.controls.plan = p;
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
         }
     }
 
@@ -782,6 +824,7 @@ impl Block {
     /// where it reports the injection as the interrupted event. Nothing else changes.
     pub fn take_injection(&mut self) -> (i: Option<Injection>)
         ensures
+            final(self).spec_routed() == old(self).spec_routed(),
             i == old(self).guest().injection,
             final(self).guest() == (Guest { injection: None, ..old(self).guest() }),
             final(self).page() == old(self).page(),
@@ -804,6 +847,7 @@ impl Block {
     /// delivery as interrupted: its handler doesn't run yet. Nothing else changes.
     pub fn unblock_nmis(&mut self)
         ensures
+            final(self).spec_routed() == old(self).spec_routed(),
             final(self).guest() == (Guest { nmi_blocked: false, ..old(self).guest() }),
             final(self).page() == old(self).page(),
             final(self).placement() == old(self).placement(),
@@ -833,6 +877,7 @@ impl Block {
     /// changes.
     pub fn start_iret_step(&mut self)
         ensures
+            final(self).spec_routed() == old(self).spec_routed(),
             final(self).guest() == old(self).guest(),
             final(self).page() == old(self).page(),
             final(self).placement() == old(self).placement(),
@@ -862,6 +907,7 @@ impl Block {
     /// too (svm-events-and-paging.md, "Events without virtual NMIs").
     pub fn end_iret_step(&mut self, completed: bool)
         ensures
+            final(self).spec_routed() == old(self).spec_routed(),
             final(self).guest() == (Guest {
                 nmi_blocked: old(self).guest().nmi_blocked && !completed,
                 ..old(self).guest()
