@@ -4370,6 +4370,54 @@ fn reflect_on<B: ControlBlock>(
     }
 }
 
+/// hv's handling of a child's MOV to or from a control register, from record `ran` to `mid` with
+/// result `h` (`serves`), and then to `rec` as `settle_exit` ends it (`concluded`), leaves the CPU,
+/// which may cache guest-linear translations under the VP tags `linear`, none of the VP's if the
+/// MOV turned paging on or off (`spec::paging_flushed`): `settle_exit` flushes where `h` asks for
+/// it, and `h` does there.
+proof fn lemma_paging<B: ControlBlock>(
+    ran: Record<B>,
+    mid: Record<B>,
+    rec: Record<B>,
+    info: ExitInfo,
+    held: Option<Injection>,
+    served: Option<CallRegs>,
+    read: HostRead,
+    syscfg: bool,
+    h: Handled,
+    linear: Set<u64>,
+)
+    requires
+        serves(ran, mid, info, served, read, syscfg, h),
+        concluded(mid, rec, info, held, h),
+        info.exit is CrAccess,
+        h is Paging ==> !linear.contains(rec.block.guest().vp_tag),
+    ensures
+        spec::paging_flushed(ran.block.guest(), rec.block.guest(), linear),
+{
+    reveal(serves);
+    reveal(concluded);
+    reveal(spec::paging_flushed);
+    B::lemma_fixed();
+    let (g, f0) = (ran.block.guest(), B::spec_fixed().cr0);
+    if let Exit::CrAccess { op: CrOp::Write { gpr }, .. } = info.exit {
+        let (value, cr0) = (spec::source(g, gpr), g.reg(Reg::Cr0));
+        let after = hv_hwspec::cr::cr0_after_mov(value);
+        assert(CHILD_CR0 == 0x6000_0000) by (compute_only);
+        assert(after & 0x8000_0000 == value & 0x8000_0000) by (bit_vector)
+            requires
+                after == (value & 0xe005_003fu64) | 0x10,
+        ;
+        assert(((after & !0x6000_0000u64) | f0) & 0x8000_0000 == after & 0x8000_0000)
+            by (bit_vector)
+            requires
+                f0 & !0x20u64 == 0,
+        ;
+        assert((value & (1u64 << 31u64) != 0) == (cr0 & (1u64 << 31u64) != 0) ==> value
+            & 0x8000_0000 == cr0 & 0x8000_0000) by (bit_vector);
+    }
+}
+
 /// Handles exit `info` of an entry that ran the child's VP of record `rec` on `cpu`, which `route`
 /// sends to `disposition`, with `held` the delivery that the entry held back, `carried` the PIC's
 /// vector of a stage B VP's delivery (`Pic::carried`), which the handling never gives to the
@@ -4453,6 +4501,12 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
             served,
             final(read)@,
             <H::Memory as Blocks<P::Block>>::backend() == Backend::Svm,
+        ),
+        serves_itself(old(rec).apic, disposition, info.exit) && info.exit is CrAccess
+            ==> spec::paging_flushed(
+            old(rec).block.guest(),
+            final(rec).block.guest(),
+            final(cpu).linear(),
         ),
 {
     reveal(redone);
@@ -4541,6 +4595,20 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
                 }
                 if apic is None {
                     lemma_effect(*old(rec), mid, *rec, info, held, served, read@, syscfg, h);
+                    if info.exit is CrAccess {
+                        lemma_paging(
+                            *old(rec),
+                            mid,
+                            *rec,
+                            info,
+                            held,
+                            served,
+                            read@,
+                            syscfg,
+                            h,
+                            cpu.linear(),
+                        );
+                    }
                 }
             }
         }
