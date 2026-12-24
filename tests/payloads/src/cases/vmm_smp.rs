@@ -37,23 +37,17 @@ const PRINT_US: u64 = 100_000;
 pub fn resets(h: &mut Harness) {
     let Some(ap) = Ap::find(h) else { return };
     let (mut resets, mut stale) = (0, 0);
-    while resets < RESETS && ap.restart() {
-        // The AP has its interrupts off since the INIT.
+    let mut listens = ap.restart() && ap.listen();
+    while listens && resets < RESETS && ap.spin() {
         let before = ap.taken();
-        smp::park(Ap::INDEX);
-        if !smp::listen(Ap::INDEX, ap.id, STEP_US) {
-            break;
-        }
-        let _ = time::delay(STALE_US);
-        stale += ap.taken() - before;
-        if !ap.spin() {
-            break;
-        }
         for vector in [irq::VECTOR, irq::LEVEL] {
             // SAFETY: the interrupt would only run irq's handler, which counts it.
             let _ = unsafe { apic::send(ap.id, vector as u32) };
         }
-        resets += 1;
+        listens = ap.restart() && ap.listen();
+        let _ = time::delay(STALE_US);
+        stale += ap.taken() - before;
+        resets += u32::from(listens);
     }
     h.check(
         format_args!("an INIT and a SIPI restart the AP, {RESETS} times"),
@@ -234,6 +228,12 @@ impl Ap {
             ptr::copy_nonoverlapping(start, page as *mut u8, count + size_of::<u32>());
             AtomicU32::from_ptr((page as *mut u8).add(count).cast())
         }
+    }
+
+    /// Has the AP, which is online, halt with its interrupts on, and returns whether it does.
+    fn listen(&self) -> bool {
+        smp::park(Self::INDEX);
+        smp::listen(Self::INDEX, self.id, STEP_US)
     }
 
     /// Has the AP, which listens, spin with its interrupts off, and returns whether it does.
