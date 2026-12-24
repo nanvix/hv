@@ -310,11 +310,11 @@ proof fn lemma_take_b<B: ControlBlock>(
 ///
 /// It takes what `lemma_dispatch_a` takes, but with the model of a stage B VP, of a stage B
 /// partition: the found record's, with APIC side `l` and the PIC's vector `before`
-/// (`Record::view_b`); that the record is well formed, and its latched one has a delivery to redo
-/// that reads back from its pending interruption; that the VP's record shut down exactly where its
-/// side did; and that a dispatch that applied the latches (`super::spec::latches`) applied them to
-/// the side `l`, which the glue vouches for, as it does for the model of the VP that the dispatch
-/// holds.
+/// (`Record::view_b`), but shut down where its record is, as a stage B VP's side never is; that
+/// the record is well formed, and its latched one has a delivery to redo that reads back from its
+/// pending interruption; and that a dispatch that applied the latches (`super::spec::latches`)
+/// applied them to the side `l`, which the glue vouches for, as it does for the model of the VP
+/// that the dispatch holds.
 pub proof fn lemma_dispatch_b<P: Processor>(
     cpu: &P,
     rules: MsrRules,
@@ -336,12 +336,20 @@ pub proof fn lemma_dispatch_b<P: Processor>(
         redo_wf(seen.taken.redo),
         redo_wf(seen.latched.redo),
         seen.found.apic,
-        (seen.found.block.guest().activity is Shutdown) == (l.activity is Shutdown),
+        !(l.activity is Shutdown),
         s.is_child(v.partition),
         s.has_vp(v),
         s.partitions[v.partition].phase is Finalized,
         s.partitions[v.partition].apic,
-        s.vp(v) == (Vp { window: s.vp(v).window, ..seen.found.view_b(l, before) }),
+        s.vp(v) == (Vp {
+            window: s.vp(v).window,
+            activity: if seen.found.block.guest().activity is Shutdown {
+                Activity::Shutdown
+            } else {
+                l.activity
+            },
+            ..seen.found.view_b(l, before)
+        }),
         s.platform.enterable == enterable::<P>(cpu.entry_caps(), rules),
         reads(seen) ==> read_as(seen.inputs, s.vp(v), dirty, event, inputs_wf),
         spares_deliveries(dirty),
