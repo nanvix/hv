@@ -49,7 +49,7 @@ pub use self::dispatch::dispatch_vp;
 pub(crate) use self::dispatch::{page_msr, park_shut};
 use crate::backend::{Backend, Svm, Vmx};
 use crate::log::error;
-use crate::{memory, mitigation, percpu, stop, tsc, vmx};
+use crate::{memory, mitigation, percpu, stop, vmx};
 
 /// The directory of the children's VPs, with backend `K`'s control blocks.
 pub type Vps<K> = Directory<Record<<K as Backend>::Block>, Frames<K>>;
@@ -150,12 +150,6 @@ impl<K: Backend> Blocks<K::Block> for Frames<K> {
 
     fn tsc() -> u64 {
         read_tsc()
-    }
-
-    fn tsc_frequency() -> u64 {
-        // The frequency that boot calibrated, which never changes afterwards, and which discovery's
-        // leaf 4000_0005h reports (`root::Facts::tsc_hz`).
-        tsc::hz()
     }
 
     fn kick_runner(cpu: usize) {
