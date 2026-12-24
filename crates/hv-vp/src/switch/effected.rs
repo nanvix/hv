@@ -92,9 +92,8 @@ pub open spec fn routed(
     tsc: nat,
 ) -> bool {
     &&& serves_itself(apic, route(e, false, covered, vmm_window, refused, apic), e)
-    &&& model_exit(e, g, false, covered, vmm_window, apic, insn, refused, halt, result, tsc) == Some(
-        x,
-    )
+    &&& model_exit(e, g, false, covered, vmm_window, apic, insn, refused, halt, result, tsc)
+        == Some(x)
 }
 
 /// hv-virt's `model_exit` gives hv-spec's exit `x` for exit `info` that hv handles itself, as
@@ -114,20 +113,8 @@ pub open spec fn modeled(info: ExitInfo, served: Option<CallRegs>, apic: bool, x
         halt: Option<Halt>,
         result: ApicResult,
         tsc: nat,
-    |
-        #[trigger] routed(
-            info.exit,
-            apic,
-            x,
-            g,
-            covered,
-            vmm_window,
-            insn,
-            refused,
-            halt,
-            result,
-            tsc,
-        )
+    | #[trigger]
+        routed(info.exit, apic, x, g, covered, vmm_window, insn, refused, halt, result, tsc)
 }
 
 /// Report `m` reports exit `info` as far as hv-spec's step reads it: the basic exit reason of the
@@ -348,20 +335,8 @@ proof fn lemma_described(info: ExitInfo, served: Option<CallRegs>, apic: bool, x
         halt: Option<Halt>,
         result: ApicResult,
         tsc: nat,
-    |
-        #[trigger] routed(
-            info.exit,
-            apic,
-            x,
-            g,
-            covered,
-            vmm_window,
-            insn,
-            refused,
-            halt,
-            result,
-            tsc,
-        );
+    | #[trigger]
+        routed(info.exit, apic, x, g, covered, vmm_window, insn, refused, halt, result, tsc);
 }
 
 /// `lemma_effected_regs` from the records that `child::serves` and `child::concluded` name: `ran`,
