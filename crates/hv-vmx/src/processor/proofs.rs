@@ -826,10 +826,11 @@ pub(crate) proof fn lemma_child_kept(pre: Block, post: Block)
     lemma_regs(Reg::DebugCtl);
 }
 
-/// What an entry did with the soft registers (`soft_switched`), from processor `p` and block `b` to
-/// processor `q` and block `c`: what its run did, with outcome `outcome`, from the block that
-/// `enter` prepared (`pre`) to the one that the run left (`after`), and what `Cpu::conclude` then
-/// handed back (`c`'s shadow) with exit `concluded`, which `enter` reports as `exit`.
+/// What an entry did with the registers that hv-vmx's code switches (`soft_switched`), from
+/// processor `p` and block `b` to processor `q` and block `c`: what its run did, with outcome
+/// `outcome`, from the block that `enter` prepared (`pre`) to the one that the run left (`after`),
+/// and what `Cpu::conclude` then handed back (`c`'s shadow) with exit `concluded`, which `enter`
+/// reports as `exit`.
 pub(crate) proof fn lemma_soft_switched(
     p: Cpu,
     b: Block,

@@ -40,7 +40,7 @@ use hv_virt::event::{Injection, cut_len};
 #[cfg(verus_only)]
 use hv_virt::exit::proofs::lemma_report;
 use hv_virt::exit::{Exit, ExitInfo};
-use hv_virt::flush::Refreshed;
+use hv_virt::flush::{Loan, Refreshed};
 #[cfg(verus_only)]
 use hv_virt::guest::spec::{Guest, ran};
 use hv_virt::guest::{Activity, Reg};
@@ -729,7 +729,7 @@ impl<H: Port + Reentry> Runner<H> {
         again: bool,
         start: &Start,
         first: &Snapshot,
-        Tracked(check): Tracked<Refreshed>,
+        Tracked(check): Tracked<Refreshed<'_>>,
         Ghost(r0): Ghost<Runner<H>>,
         Ghost(b0): Ghost<Block>,
     ) -> (n: Next)
@@ -785,15 +785,15 @@ impl<H: Port + Reentry> Runner<H> {
     /// Runs `block`'s guest until an exit that hv-virt's interface sees (`spec::ran_on`), as
     /// `Processor::enter` asks, but for the processor's tags, to which the caller adds the block's
     /// nested root. Its first VMRUN uses up `check`, `enter`'s, and each other one of its own, from
-    /// hv's wiring (`Reentry::reenter`).
+    /// hv's wiring (`Reentry::reenter`), which borrows the CPU's slot on from `check`'s (`Loan`).
     #[verifier::exec_allows_no_decreases_clause]
     #[verifier::spinoff_prover]
-    pub(super) fn run(&mut self, block: &mut Block, Tracked(check): Tracked<Refreshed>) -> (info:
+    pub(super) fn run(&mut self, block: &mut Block, check: Tracked<Refreshed<'_>>) -> (info:
         ExitInfo)
         requires
-            check.root() == old(block).guest().nested_root,
+            check@.root() == old(block).guest().nested_root,
             old(block).canonical(),
-            check.cpu() == old(self).id(),
+            check@.cpu() == old(self).id(),
             old(self).spec_valid(old(block)),
             old(block).guest().intercepts.nmi,
         ensures
@@ -808,7 +808,7 @@ impl<H: Port + Reentry> Runner<H> {
         let mut armed: Option<Armed> = None;
         let mut may_kick = true;
         let mut again = false;
-        let tracked mut check = Some(check);
+        let mut loan = Loan::of(check);
         proof {
             let d = b0.guest().reg(Reg::DebugCtl);
             assert(d & !d == 0) by (bit_vector);
@@ -833,19 +833,21 @@ impl<H: Port + Reentry> Runner<H> {
                 again ==> reentered(*block),
                 !again ==> !reentered(*block),
                 !again ==> armed is None,
-                !again ==> (check matches Some(c) && c.root() == b0.guest().nested_root && c.cpu()
-                    == self.id()),
+                loan.root() == b0.guest().nested_root,
+                loan.cpu() == self.id(),
+                !again ==> loan.fresh(),
         {
-            if again {
-                let (root, cpu) = (Ghost(b0.guest().nested_root), Ghost(self.id()));
-                let Some(Tracked(own)) = self.wiring.reenter(root, cpu) else {
-                    block.set_end(Ghost(block.spec_routed().route), Ghost(End::Held));
-                    return self.held(block, armed, Exit::Nmi, 0, Ghost(r0), Ghost(b0));
-                };
-                proof {
-                    check = Some(own);
+            let check = if again {
+                match self.wiring.reenter(&mut loan) {
+                    Some(own) => own,
+                    None => {
+                        block.set_end(Ghost(block.spec_routed().route), Ghost(End::Held));
+                        return self.held(block, armed, Exit::Nmi, 0, Ghost(r0), Ghost(b0));
+                    },
                 }
-            }
+            } else {
+                loan.first()
+            };
             let mut kick = false;
             if armed.is_none() {
                 match block.window_at_entry() {
@@ -879,7 +881,6 @@ impl<H: Port + Reentry> Runner<H> {
                     Window::Wait => {},
                 }
             }
-            let tracked used = check.tracked_take();
             match self.enter_route(
                 block,
                 armed,
@@ -887,7 +888,7 @@ impl<H: Port + Reentry> Runner<H> {
                 again,
                 &start,
                 &first,
-                Tracked(used),
+                check,
                 Ghost(r0),
                 Ghost(b0),
             ) {

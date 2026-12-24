@@ -280,7 +280,7 @@ pub trait Processor {
     /// caches under the block's nested root is current (T4), so the next one needs a check of its own.
     /// The block is in canonical form, before the entry and after it, so its control structure names
     /// the permission maps of its own filter (T3).
-    fn enter(&mut self, block: &mut Self::Block, check: Tracked<Refreshed>) -> (info: ExitInfo)
+    fn enter(&mut self, block: &mut Self::Block, check: Tracked<Refreshed<'_>>) -> (info: ExitInfo)
         requires
             check@.root() == old(block).guest().nested_root,
             old(block).canonical(),

@@ -26,9 +26,9 @@ use vstd::prelude::*;
 use super::Block;
 use super::spec::*;
 use crate::caps::spec::fixed_ok;
-use crate::run::soft_spec::{due, own, soft};
+use crate::run::soft_spec::{covered, due, general, own};
 use crate::run::spec::{entered, writes};
-use crate::run::{CpuRegFile, SoftSwitch};
+use crate::run::{CpuRegFile, SoftSwitch, lemma_loaded};
 use crate::view::spec as view;
 use crate::vmcs::field;
 use crate::vmcs::proofs::{
@@ -44,8 +44,9 @@ pub open spec fn vmx_fixed() -> Fixed {
     Fixed { cr0: 0x20, cr4: 0x2000, efer: 0 }
 }
 
-/// A soft register that hv sets in a block is due to its guest next (`soft_assigned`): the shadow
-/// holds its value, and `Vmcs::soft_set` names it, so that even the root gets it.
+/// A register that hv sets in a block is due to its guest next, if hv-vmx's code switches it
+/// (`soft_assigned`): the shadow holds its value, and `Vmcs::soft_set` names it if it's a soft one,
+/// so that even the root gets it.
 pub(crate) proof fn lemma_soft_assigned(old: Block, new: Block, r: Reg, v: u64)
     requires
         r.wf(),
@@ -54,16 +55,18 @@ pub(crate) proof fn lemma_soft_assigned(old: Block, new: Block, r: Reg, v: u64)
         soft_assigned(old, new, r, v),
 {
     reveal(assigned);
-    assert forall|s: SoftSwitch<CpuRegFile>, q: HwReg| soft(q) implies #[trigger] due(
+    assert forall|s: SoftSwitch<CpuRegFile>, q: HwReg| covered(q) implies #[trigger] due(
         s,
         own(new.vmcs, new.child),
         q,
-    ) == if soft_name(r) == Some(q) {
+    ) == if switched_name(r) == Some(q) {
         s.loaded(q, v) as int
     } else {
         due(s, own(old.vmcs, old.child), q)
     } by {
+        lemma_loaded(s, q, v);
         let k = match q {
+            HwReg::Gpr(n) => Reg::Gpr(n),
             HwReg::Dr(n) => if n == 6 {
                 Reg::Dr6
             } else {

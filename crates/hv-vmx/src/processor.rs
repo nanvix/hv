@@ -345,7 +345,7 @@ impl Cpu {
     /// unknown, so the processor stops there. `check` is the CPU's check of the tables that the guest
     /// runs on, which this uses up (T4). Of `run::run`'s contract, this one passes on only what
     /// `enter` needs, which keeps `enter`'s proof apart from the rest.
-    fn run(&mut self, block: &mut Block, check: Tracked<Refreshed>) -> (outcome: Result<
+    fn run(&mut self, block: &mut Block, check: Tracked<Refreshed<'_>>) -> (outcome: Result<
         run::Exit,
         run::NotRun,
     >)
@@ -1100,7 +1100,7 @@ impl Processor for Cpu {
     }
 
     #[verifier::spinoff_prover]
-    fn enter(&mut self, block: &mut Block, check: Tracked<Refreshed>) -> (info: ExitInfo)
+    fn enter(&mut self, block: &mut Block, check: Tracked<Refreshed<'_>>) -> (info: ExitInfo)
         ensures
             final(self).spec_mitigations() == old(self).spec_mitigations(),
             spec::soft_switched(*old(self), *old(block), *final(self), *final(block), info.exit),

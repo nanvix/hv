@@ -803,6 +803,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         &&& self.caches_safe()
     }
 
+    /// A drain of the IOMMUs is pending, which `end_reps` makes before the call returns.
+    pub open(super) spec fn drain_pending(&self) -> bool {
+        self.root.drain
+    }
+
     /// No invalidation or drain is pending.
     pub open(super) spec fn quiet(&self) -> bool {
         self.pending is None && !self.root.drain

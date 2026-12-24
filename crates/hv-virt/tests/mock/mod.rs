@@ -388,7 +388,7 @@ impl Processor for Cpu {
         }
     }
 
-    fn enter(&mut self, block: &mut Block, _: Tracked<Refreshed>) -> ExitInfo {
+    fn enter(&mut self, block: &mut Block, _: Tracked<Refreshed<'_>>) -> ExitInfo {
         assert_eq!(
             self.current,
             Some(block.id),
