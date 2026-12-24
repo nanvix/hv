@@ -70,6 +70,8 @@ use super::spec::{
 };
 use super::{AddressSpace, NoMemory, Stores};
 #[cfg(verus_only)]
+use crate::guest::read_through;
+#[cfg(verus_only)]
 use crate::partition::vp::page::shows;
 #[cfg(verus_only)]
 use crate::partition::vp::spec::regs_of;
@@ -258,6 +260,11 @@ pub trait Vps: Sized {
     /// The backend of hv's processors, whose hypercall instruction the hypercall page holds
     /// (`write_hypercall_page`).
     spec fn backend() -> Backend;
+
+    /// Whether a load of the word at host-physical address `addr` gave `value`: `HostRam::gave`
+    /// of the host RAM through which `translate` reads a child's memory, which only its loads make
+    /// true.
+    spec fn gave(addr: u64, value: u64) -> bool;
 
     /// Whether hv accepts `result` for `key` in a child VP's CPUID table (hv-abi's
     /// `cpuid_allowed`), whatever the child's stage: any results in the hypervisor leaves,
@@ -1178,7 +1185,9 @@ pub trait Vps: Sized {
     /// the VP's own: the walk's result code (hv-abi's `TranslateResult`) and, if it succeeds, the
     /// guest-physical page. The walk reads the VP's guest page tables through `space`, the child's
     /// address space, and changes nothing, not even their accessed and dirty bits. The result is
-    /// hv-spec's `translate::vp_gva` through the words that the walk read.
+    /// hv-spec's `translate::vp_gva` through the words that the walk read, each a value that a load
+    /// (`gave`) gave at the host address that `space` maps it to (`read_through`), and among them
+    /// each word that the walk needed and the child can read (`translate::vp_read_all`).
     fn translate<A: AddressSpace>(
         &self,
         space: &A,
@@ -1205,7 +1214,17 @@ pub trait Vps: Sized {
                     flags as nat,
                     regs_of(dirty@),
                     memory,
-                ) == (r.0 as nat, r.1 as nat),
+                ) == (r.0 as nat, r.1 as nat) && read_through(
+                    space.view(),
+                    memory,
+                    |a: u64, v: u64| Self::gave(a, v),
+                ) && translate::vp_read_all(
+                    space.view(),
+                    self.vps(p as nat)[i as nat],
+                    gva_page as nat,
+                    regs_of(dirty@),
+                    memory,
+                ),
     ;
 
     /// Sets the TSC offset of child `p`, which its VPs' dispatches load from then on.

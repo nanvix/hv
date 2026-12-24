@@ -31,6 +31,8 @@ use hv_mm::frames::Frames;
 use hv_mm::table::PARTITIONS;
 use hv_partition::guest::SpaceMemory;
 #[cfg(verus_only)]
+use hv_partition::ports::HostRam;
+#[cfg(verus_only)]
 use hv_partition::ports::spec::{
     apic_fold, apic_held, apic_read, apic_written, cpuid_of, held_regs, keeps_page_of,
     keeps_tsc_page_of, marked, msr_set, pool_of, retabled, set_regs, stage_b, tsc_stored,
@@ -1332,6 +1334,10 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
 
     open spec fn backend() -> Backend {
         M::backend()
+    }
+
+    open spec fn gave(addr: u64, value: u64) -> bool {
+        exists|ram: M::Ram| #[trigger] ram.gave(addr, value)
     }
 
     open spec fn cpuid_allowed(key: CpuidKey, result: (nat, nat, nat, nat)) -> bool {
@@ -3059,6 +3065,13 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 flags,
                 r,
             );
+            assert forall|a: u64, v: u64| mem.ram().gave(a, v) implies #[trigger] Self::gave(
+                a,
+                v,
+            ) by {
+                assert(mem.ram().gave(a, v));
+            }
+            translate::proofs::lemma_read_through(&mem, |a: u64, v: u64| Self::gave(a, v));
         }
         r
     }

@@ -1085,7 +1085,7 @@ state has each CPU in the partition that the protocol has it in, which is the op
 | One CPU at a time runs a VP, and the VP port refines the model's VPs | hv-vp `directory::slot` (`RunProtocol`), `impl Vps for Children` (`vps::spec::inv`) |
 | The VP directory holds each partition's TSC offset and synthetic MSRs as the table's last write left them, the values that it gave and the others as they were, so they're the VP port's own whenever the table's lock is free | hv-vp `Directory::set_words` (`directory::written`), `directory::count` (`CountProtocol::words`), `vps::spec::writers_wf` |
 | A VP that shut down stays parked shut until a call holds or deletes it | hv-partition `ports::vps::parked_shut`, `from_child`; hv-vp `Slot::park_shut`, `hold_shut`, `LocalHistory::sealed_clean` |
-| TranslateGva's result is the model's, for some memory (below) | hv-guest `memo::walk`; hv-vp `vps::translate::translate_gva`; hv-partition `Partitions::translate_gva`; hv-spec `translate::vp_gva` |
+| TranslateGva's result is the model's, for the memory that its walk read: each word a value that a load gave at the host address where the child's address space maps it, read through the walk's memo (below) | hv-guest `memo::walk`, `memo::read_by`, `memo::proofs::lemma_read_by`; hv-partition `guest::read_through`, `SpaceMemory::gave`, `Partitions::translate_gva`; hv-vp `vps::translate::translate_gva`, `vps::translate::proofs::lemma_read_through`; hv-spec `translate::vp_gva` |
 | The bytes that hv makes of a VP's registers for its register page show them in that page's layout, which hv-partition defines after docs/abi.md, and those of its state for GetVpState are the model's encoding | hv-vp `vps::page::encode`, by hv-partition's `partition::vp::page::shows`; hv-vp `vps::xsave::write`; hv-partition `got_pages` |
 | Every parked VP's record is one that hv can check and the CPUs can load, and a dispatch leaves it so | hv-vp `Record::parkable`, which `Slot::park` requires; `child::run` keeps it checkable, and `dispatch::finish_run` makes it parkable again |
 | DispatchVp's checks of a VP's registers fail exactly where the model's `state_valid` does, for a record whose invariant holds (`Record::wf`, which has its event to redo well formed, `redo_wf`) | hv-vp `lemma_refused`; stage B: `switch::stage_b::valid::lemma_refused_b`, `lemma_expire_valid`; hv-partition `spec::represents` |
@@ -1192,8 +1192,9 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
     and its other writes are all of the side of the slot that it holds, the one that its APIC bus names (#2195), which
     its `HeldBus` keeps them to (#2302). TranslateGva's result in the model: hv-hwspec's linear translation in the VP's
     paging mode, through the words that the child can read; a present PDPTE with a reserved bit, which MOV to CR3
-    refuses, fails it; and hv-partition's TranslateGva and the dispatcher proving their output against it, for some
-    memory (below), through the VP's register page (#707), where a reserved dirty bit fails the call (#1111, vp-regs).
+    refuses, fails it; and hv-partition's TranslateGva and the dispatcher proving their output against it, for the
+    memory that the walk read (below, #3033), through the VP's register page (#707), where a reserved dirty bit fails
+    the call (#1111, vp-regs).
   - The enlightenments' fast paths (M7 step 2, designed in #1117; docs/abi.md, "Enlightenment fast paths"): hv-abi's
     fast-path leaf, the fast paths' calls and MSRs, the hypercall MSR's layout, and SetHypercallPolicy (#1136), the
     hypercall page's registers (#1138), and the remote flushes' inputs, failures (#1154), and TLFS encoding (#1184),
@@ -1248,9 +1249,10 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
     port's TranslateGva, vp-regs: a child's memory as the walk reads it, only where the child can read
     (`guest::SpaceMemory`, #1290), at the host address that its space gives (T1's table); the VP's paging registers,
     with the register page's dirty fields in place of its own, and the paging features of hv's CPUs (#1294); the walk's
-    steps (#1297); and the walk, whose result is the model's `translate::vp_gva` for some memory, which by the code is
-    the words that it read (#1300), which hv-partition's TranslateGva calls the port for (#1111), with tests of the walk
-    in 4-level, 32-bit, 5-level, PAE, and unpaged modes, and of the registers that it reads from a VP's record (#1301).
+    steps (#1297); and the walk, whose result is the model's `translate::vp_gva` for the words that it read (#1300),
+    each a value that a load gave at the host address where the child's space maps it (#3033), which hv-partition's
+    TranslateGva calls the port for (#1111), with tests of the walk in 4-level, 32-bit, 5-level, PAE, and unpaged
+    modes, and of the registers that it reads from a VP's record (#1301).
     The VP port's register page, whose bytes, from a VP's record, are verified to show the VP's view (`vps::page`,
     #1310), the port's state over hv's VP directory, with its invariant (`Children`, `vps::spec::inv`, #1311), its frame
     helpers, which take a VP's four pool frames and give them back, passing over a frame 0 that the root deposited
@@ -1760,10 +1762,10 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
     is well formed (`redo_wf`, #3036). No statement says it yet for a stage B VP, whose latches the dispatch applies
     in its hold.
   - **What hv reads and writes of the root's and the children's pages (#3033).** A call's step is proved for hv's copies
-    of the root's pages. It's code that the dispatcher copies them in and out (`RootPages::copy_in`, `copy_out`), that a
-    call that changes a VP's state rewrites its register page, and that turning a fast path's page on writes it. And
-    TranslateGva's result is the model's for some memory. That the memory is what hv read is code. T1's table says at
-    which host addresses hv reads for it.
+    of the root's pages, and so is that the dispatcher copies them in and out (`RootPages::copy_in`, `copy_out`), on the
+    hypercall glue's word that its copies read and reach those frames, that turning a fast path's page on writes it,
+    and that TranslateGva's result is the model's for the words that its walk read, at the host addresses that the
+    child's space gives (T1's table). It's code that a call that changes a VP's state rewrites its register page.
   - **A child's flush (#2820).** `Directory::flush` says why its wait for each target ended. It's code that it marks the
     targets stale before it waits, that a target's next dispatch finds the mark, and that the run calls it for each
     flush call that it answers. What the ends of the wait mean for the model is argued. T7 also says nothing of a call
