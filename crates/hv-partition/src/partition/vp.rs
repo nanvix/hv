@@ -11,6 +11,8 @@ use hv_mm::table::Owner;
 use super::spec::abi_properties;
 use super::*;
 #[cfg(verus_only)]
+use crate::guest::read_through;
+#[cfg(verus_only)]
 use crate::ports::spec::{apic_held, apic_read, stage_b};
 #[cfg(verus_only)]
 use crate::ports::vps::from_child;
@@ -1488,11 +1490,14 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// fields that the VMM changed there, which the call reads from its copy of the page, `page`,
     /// replace the VP's own. A page that sets a reserved dirty bit fails the call. The result is
     /// the walk's, hv-abi's `TranslateResult`, and the guest-physical page if it succeeds, through
-    /// the child's memory as the walk read it, `r.3`. The walk reads the VP's guest page tables and
-    /// changes nothing, so a failed walk is still a successful call. The call holds a finalized
-    /// child's VP while it walks; it takes effect in `r.2`, where the VP is as the hold found it,
-    /// which is also the view after, `r.1`. If a dispatch runs the VP, on a CPU other than `me`,
-    /// the caller's, the call fails in a state `r.2` where the VP runs, and the view stays `pre`.
+    /// the child's memory as the walk read it, `r.3`: each of its words a value that a load gave at
+    /// the host address that the child's address space maps it to (`read_through`), and among them
+    /// each word that the walk needed and the child can read (`translate::vp_read_all`). The walk
+    /// reads the VP's guest page tables and changes nothing, so a failed walk is still a successful
+    /// call. The call holds a finalized child's VP while it walks; it takes effect in `r.2`, where
+    /// the VP is as the hold found it, which is also the view after, `r.1`. If a dispatch runs the
+    /// VP, on a CPU other than `me`, the caller's, the call fails in a state `r.2` where the VP
+    /// runs, and the view stays `pre`.
     /// The decoding refuses the reserved flags, the accessed and dirty update's among them (an
     /// owner decision).
     #[allow(clippy::too_many_arguments, reason = "the call's inputs, its page, its CPU, and its ghost state")]
@@ -1535,6 +1540,18 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                             r.1@,
                             call,
                             Output::Translation { result: t.0 as nat, page: t.1 as nat },
+                        )
+                        &&& read_through(
+                            r.1@.partitions[p as nat].aspace,
+                            r.3@,
+                            |a: u64, w: u64| V::gave(a, w),
+                        )
+                        &&& translate::vp_read_all(
+                            r.1@.partitions[p as nat].aspace,
+                            r.1@.vp(v),
+                            gva_page as nat,
+                            dirty(final(page)@),
+                            r.3@,
                         )
                     },
                     Err(Error::Invalid(Reason::Parameter)) => {
@@ -1650,6 +1667,12 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             translate::vp_gva(aspace, vp, gva_page as nat, flags as nat, regs_of(changed@), m) == (
                 result.0 as nat,
                 result.1 as nat,
+            ) && read_through(aspace, m, |a: u64, w: u64| V::gave(a, w)) && translate::vp_read_all(
+                aspace,
+                vp,
+                gva_page as nat,
+                regs_of(changed@),
+                m,
             );
         if held {
             self.vps.release();

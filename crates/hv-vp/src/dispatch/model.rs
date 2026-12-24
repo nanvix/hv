@@ -43,7 +43,6 @@ use crate::inputs::{
 use crate::record::Record;
 use crate::record::proofs::{lemma_child_guest, lemma_deliverable, lemma_refused};
 use crate::record::spec::{checkable, deliverable, enterable};
-use crate::switch::alike::redo_wf;
 use crate::switch::halt::lemma_pending_type;
 use crate::switch::stage_b::valid::{
     apart, lemma_dirty_apart, lemma_enterable_apart, lemma_refused_b, lemma_same,
@@ -124,11 +123,10 @@ pub proof fn lemma_page_spares(p: Seq<u8>, vp: Vp)
 /// interrupt window that they ask for: a stage A VP latches nothing, and never sleeps (`sleeps`).
 ///
 /// It takes what the dispatch says of the record that it made (`super::spec::made`); that the
-/// record that it found is checkable, with an XSAVE area that holds its components; that the
-/// record with the inputs taken has a delivery to redo that reads back from its pending
-/// interruption (`switch::alike::redo_wf`); that the model has the found record's VP, which is
-/// idle, of a finalized child that isn't in stage B, and the platform's enterable set for the CPU
-/// and the rules (`record::spec::enterable`); that the glue read the inputs as hv-spec's decode
+/// record that it found is checkable and well formed (`Record::wf`, as every parked record is,
+/// `Record::idle`), with an XSAVE area that holds its components; that the model has the found
+/// record's VP, which is idle, of a finalized child that isn't in stage B, and the platform's
+/// enterable set for the CPU and the rules (`record::spec::enterable`); that the glue read the inputs as hv-spec's decode
 /// does where the dispatch reads them (`super::spec::reads`, `super::spec::read_as`), the call's
 /// `dirty`, `event`, `window`, and `inputs_wf`; and that `dirty` holds none of the registers that
 /// the check of the deliveries reads, as hv-spec's decode's never does
@@ -150,7 +148,7 @@ pub proof fn lemma_dispatch_a<P: Processor>(
         made(seen),
         checkable(seen.found, cpu.caps()),
         area_size(seen.found.limits.features) <= area(seen.found).len(),
-        redo_wf(seen.taken.redo),
+        seen.found.wf(),
         !seen.found.apic,
         s.is_child(v.partition),
         s.has_vp(v),

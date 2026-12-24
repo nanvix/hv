@@ -36,7 +36,6 @@ use crate::exits::{MsrRules, msr_values_ok};
 use crate::record::Record;
 use crate::record::proofs::lemma_refused;
 use crate::record::spec::{checkable, deliverable, enterable, msrs_ok, reg_of, state_of};
-use crate::switch::alike::redo_wf;
 use crate::vps::regs::Loc;
 use crate::vps::regs::spec::{name_of, plain, segment_index};
 
@@ -273,7 +272,6 @@ pub proof fn lemma_refused_b<P: Processor>(
 )
     requires
         checkable(rec, cpu.caps()),
-        redo_wf(rec.redo),
         rec.wf(),
         rec.apic,
         part.apic,

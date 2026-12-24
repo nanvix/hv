@@ -28,6 +28,7 @@ use hv_virt::block::ControlBlock;
 use hv_virt::block::spec::controls_wf;
 use hv_virt::caps::Caps as Shared;
 use hv_virt::event::Injection;
+use hv_virt::exit::Exit;
 use hv_virt::guest::proofs::lemma_regs;
 use hv_virt::guest::spec::{GuestState, cr0_switch};
 use hv_virt::guest::{Activity, Reg, Segment};
@@ -35,11 +36,14 @@ use vstd::prelude::*;
 
 use super::spec::{
     accepts, access_rights, apic_unvirtualized, child_kept, controls, controls_pass, cpu_ok, guest,
-    plain, unblocked,
+    plain, soft_concluded, soft_switched, unblocked,
 };
 use crate::block::Block;
 use crate::block::spec::{canonical_controls, canonical_guest, canonical_rights};
 use crate::caps::spec::{narrowed, requirements_met};
+use crate::cpu::Cpu;
+use crate::run;
+use crate::run::soft_spec::{own, switched};
 use crate::view::spec as view;
 use crate::vmcs::spec::adopted;
 
@@ -818,6 +822,46 @@ pub(crate) proof fn lemma_child_kept(pre: Block, post: Block)
             != Activity::WaitForSipi,
 {
     lemma_regs(Reg::DebugCtl);
+}
+
+/// What an entry did with the soft registers (`soft_switched`), from processor `p` and block `b` to
+/// processor `q` and block `c`: what its run did, with outcome `outcome`, from the block that
+/// `enter` prepared (`pre`) to the one that the run left (`after`), and what `Cpu::conclude` then
+/// handed back (`c`'s shadow) with exit `concluded`, which `enter` reports as `exit`.
+pub(crate) proof fn lemma_soft_switched(
+    p: Cpu,
+    b: Block,
+    q: Cpu,
+    c: Block,
+    pre: Block,
+    after: Block,
+    outcome: Result<run::Exit, run::NotRun>,
+    concluded: Exit,
+    exit: Exit,
+)
+    requires
+        own(pre.vmcs, pre.child) == own(b.vmcs, b.child),
+        c.child == b.child,
+        !(outcome matches Err(run::NotRun::Failed(_))),
+        switched(outcome, p.soft, own(pre.vmcs, pre.child), q.soft, own(after.vmcs, pre.child)),
+        soft_concluded(
+            own(pre.vmcs, pre.child),
+            own(after.vmcs, pre.child),
+            outcome,
+            own(c.vmcs, pre.child),
+            concluded,
+        ),
+        exit == concluded || exit is Unsupported && concluded.entered(),
+    ensures
+        soft_switched(p, b, q, c, exit),
+{
+    reveal(switched);
+    reveal(soft_concluded);
+    reveal(soft_switched);
+    let (g, a, h) = (own(pre.vmcs, pre.child), own(after.vmcs, pre.child), own(c.vmcs, pre.child));
+    if h != a {
+        run::lemma_put_back(p.soft, g, q.soft, a, h);
+    }
 }
 
 /// Unblocking NMIs in guest state `g` where `planned` is an NMI's injection (`spec::unblocked`)

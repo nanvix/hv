@@ -10,7 +10,7 @@ use hv_spec::exit as model;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps;
 use hv_virt::event::Injection;
-use hv_virt::event::spec::{cut_len, interruption};
+use hv_virt::event::spec::{cut_len, interruption, len_fits};
 use hv_virt::exit::{Exit, ExitInfo};
 use hv_virt::guest::Reg;
 use hv_virt::guest::spec::{Guest, ran};
@@ -76,7 +76,9 @@ pub open spec fn kept(old: Block, new: Block) -> bool {
 /// handler runs yet. An NMI window that it reports is open (`events::spec::window_open`), as hv-vp
 /// needs before it injects the NMI. Its instruction length is one that hv-spec's report of it can give
 /// (`ExitInfo::reportable`), and the block keeps a report of it (`ControlBlock::exit_report`),
-/// which describes it in VMX's form (`Exit::described`).
+/// which describes it in VMX's form (`Exit::described`). Where the injection that `g` planned
+/// fits its length (hv-virt's `len_fits`), so does the event that a report hands back as
+/// interrupted, and the one that the plan injects at the next entry.
 pub open spec fn routed(g: Guest, new: Block, r: Route) -> bool {
     &&& !(r is PutBack) ==> ran(g, Guest { injection: None, ..new.guest() })
     &&& r matches Route::Report(info) ==> {
@@ -91,6 +93,10 @@ pub open spec fn routed(g: Guest, new: Block, r: Route) -> bool {
         &&& info.exit is NmiWindow ==> window_open(new.guest())
     }
     &&& r is Step ==> new.guest().injection is None
+    &&& len_fits(g.injection) ==> {
+        &&& r matches Route::Report(info) ==> len_fits(info.interrupted)
+        &&& r is Again ==> len_fits(new.guest().injection)
+    }
 }
 
 /// Guest `g` owes an IRET for an NMI: NMIs are blocked, or the plan delivers an NMI, whose

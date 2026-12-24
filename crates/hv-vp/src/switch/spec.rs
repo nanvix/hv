@@ -4,9 +4,9 @@
 use vstd::prelude::*;
 
 use hv_hwspec::regs::*;
-use hv_hwspec::vmx::controls::VmcsControls;
 use hv_spec::abi::decode::{le_u32, le_u64};
 use hv_spec::abi::xsave::xcomp_bv;
+use hv_virt::block::ControlBlock;
 
 use super::*;
 
@@ -28,19 +28,25 @@ pub open spec fn child_xstate(i: u8) -> bool {
 }
 
 /// Whether a child's instructions use MSR `index` without an exit, where `spec_ctrl` says whether
-/// hv switches IA32_SPEC_CTRL. Its filter lets it read and write the MSRs that VM transitions
-/// switch (the SYSENTER MSRs, the FS and GS bases, and, with hv's child controls, IA32_PAT and
-/// IA32_EFER), IA32_SPEC_CTRL where hv switches it, and `SWITCHED_MSRS` other than IA32_XSS, and
-/// read IA32_DEBUGCTL, whose writes exit. XSAVES and XRSTORS use IA32_XSS. Every other MSR access
-/// exits.
+/// hv switches IA32_SPEC_CTRL. Its filter lets it read and write the SYSENTER MSRs, the FS and GS
+/// bases, IA32_PAT, IA32_EFER, IA32_SPEC_CTRL where hv switches it, the SYSCALL MSRs,
+/// IA32_KERNEL_GS_BASE, and IA32_TSC_AUX, and read IA32_DEBUGCTL, whose writes exit. XSAVES and
+/// XRSTORS use IA32_XSS. Every other MSR access exits. The list names each MSR rather than refer to
+/// what hv switches, so that one that hv no longer switched would fail `proofs::lemma_switched`.
+///
+/// It leaves out three that instructions use without an access. The TSC, which RDTSC reads, is the
+/// CPU's clock: hv offsets it, and never switches it. In IA32_PASID, which ENQCMD uses, and in the
+/// address masks of AMD's breakpoints, no partition can leave a value: the root's MSR policy
+/// refuses them, and its IA32_XSS can't enable PASID.
 pub open spec fn reachable_msr(index: u32, spec_ctrl: bool) -> bool {
     ||| always_loaded_msr(index)
     ||| index == IA32_PAT || index == IA32_EFER || index == IA32_DEBUGCTL
     ||| index == IA32_SPEC_CTRL && spec_ctrl
-    ||| software_msr(index)
+    ||| index == IA32_STAR || index == IA32_LSTAR || index == IA32_CSTAR || index == IA32_FMASK
+    ||| index == IA32_KERNEL_GS_BASE || index == IA32_TSC_AUX || index == IA32_XSS
 }
 
-/// Whether hv switches MSR `index` in software (`SWITCHED_MSRS`).
+/// Whether MSR `index` is one of `SWITCHED_MSRS` (`proofs::lemma_switched_msrs`).
 pub open spec fn software_msr(index: u32) -> bool {
     ||| index == IA32_STAR || index == IA32_LSTAR || index == IA32_CSTAR || index == IA32_FMASK
     ||| index == IA32_KERNEL_GS_BASE || index == IA32_TSC_AUX || index == IA32_XSS
@@ -53,24 +59,11 @@ pub open spec fn apic_msr(index: u32) -> bool {
     ||| hv_hwspec::lapic::mode::apic_msr(index)
 }
 
-/// Whether the backend switches register `r` at every entry and exit, beside the VM transitions:
-/// IA32_SPEC_CTRL, in hv-vmx's entry and exit stub, where hv switches it (`spec_ctrl`: wherever
-/// the CPUs have it), and CR2, DR0 to DR3, and DR6, which no VM transition switches, in hv-vmx's
-/// `run`: it loads a child's into the processor before each of the child's entries and saves them
-/// after the exit, and the root gets its own back at its next entry (`run::SoftSwitch`).
-pub open spec fn backend_switched(r: Reg, spec_ctrl: bool) -> bool {
-    match r {
-        Reg::Msr(index) => index == IA32_SPEC_CTRL && spec_ctrl,
-        Reg::Cr2 => true,
-        Reg::Dr(n) => n < 4 || n == 6,
-        _ => false,
-    }
-}
-
 /// Whether a child's instructions use register `r` without an exit, where `spec_ctrl` says whether
 /// hv switches IA32_SPEC_CTRL. Accesses to CR8 exit, hv owns CR0.CD and CR0.NW, so the child reads
 /// them from its CR0 shadow, and the shadow-stack pointer belongs to CET, which children don't
-/// have.
+/// have. This is a definition: the children's filter ties it down for the MSRs that it lets through
+/// (`proofs::lemma_filter_switched`), and no proof does for the other registers.
 pub open spec fn reachable(r: Reg, spec_ctrl: bool) -> bool {
     match r {
         Reg::Gpr(n) => n < 16,
@@ -82,39 +75,37 @@ pub open spec fn reachable(r: Reg, spec_ctrl: bool) -> bool {
     }
 }
 
-/// Whether hv switches register `r` in software, saving it at the end of a run and loading the
-/// next partition's before its entry: the general registers other than RSP, XCR0, a child's XSAVE
-/// components, and `SWITCHED_MSRS`.
-pub open spec fn software_switched(r: Reg) -> bool {
+/// The first place in `SWITCHED_MSRS` that hv-vp has to switch around the runs of a child of
+/// backend `B`: 0, or the place after the SYSCALL MSRs and IA32_KERNEL_GS_BASE where the backend
+/// switches those (`ControlBlock::switches_syscall`). `msrs::enter` and `msrs::leave` start where
+/// hv's DispatchVp glue tells them to, and nothing ties that place to this one yet (#3026).
+pub open spec fn first_msr<B: ControlBlock>() -> int {
+    if B::switches_syscall() {
+        5
+    } else {
+        0
+    }
+}
+
+/// Whether hv-vp switches register `r` around the runs of a child of backend `B`, loading the
+/// child's value before the first and saving it after the last: XCR0, a child's XSAVE components,
+/// and `SWITCHED_MSRS` from `first_msr` on.
+pub open spec fn software_switched<B: ControlBlock>(r: Reg) -> bool {
     match r {
-        Reg::Gpr(n) => n < 16 && n != 4,
         Reg::Xcr0 => true,
         Reg::Xstate(i) => child_xstate(i),
-        Reg::Msr(index) => software_msr(index),
+        Reg::Msr(index) => exists|slot: int|
+            first_msr::<B>() <= slot < 7 && #[trigger] SWITCHED_MSRS@[slot] == index,
         _ => false,
     }
 }
 
-/// Whether VM transitions with controls `c` switch register `r` by themselves: a VM entry loads
-/// the child's value from the guest-state area, and a VM exit saves it there and then overwrites
-/// it with the host's.
-pub open spec fn transitions_switch(c: VmcsControls, r: Reg) -> bool {
-    entry_loads(c, r) && exit_saves(c, r) && exit_overwrites(c, r)
-}
-
-/// hv's child controls load and save the debug controls, IA32_PAT, and IA32_EFER, on VM entry and
-/// on VM exit alike.
-pub open spec fn child_controls(c: VmcsControls) -> bool {
-    &&& c.load_debug_controls() && c.save_debug_controls()
-    &&& c.entry_load_pat() && c.save_pat() && c.exit_load_pat()
-    &&& c.entry_load_efer() && c.save_efer() && c.exit_load_efer()
-}
-
-/// T6's obligation on a world switch, for register `r`, where `spec_ctrl` says whether hv switches
-/// IA32_SPEC_CTRL: the VM transitions, the backend, or hv's software switch it, so that neither a
-/// child's value reaches another partition nor another partition's value reaches the child.
-pub open spec fn switched(c: VmcsControls, r: Reg, spec_ctrl: bool) -> bool {
-    transitions_switch(c, r) || backend_switched(r, spec_ctrl) || software_switched(r)
+/// T6's obligation on a world switch of backend `B`, for register `r`, where `spec_ctrl` says
+/// whether hv switches IA32_SPEC_CTRL: the backend or hv-vp switches it, so that neither a child's
+/// value reaches another partition nor another partition's value reaches the child. It names who
+/// does, and doesn't say that they do (`ControlBlock::switches`).
+pub open spec fn switched<B: ControlBlock>(r: Reg, spec_ctrl: bool) -> bool {
+    B::switches(r, spec_ctrl) || software_switched::<B>(r)
 }
 
 } // verus!
