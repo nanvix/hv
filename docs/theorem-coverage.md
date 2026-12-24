@@ -200,8 +200,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 | The intercepts that the policies describe confine the root, on each backend, given that they name each of the platform's sleep registers and IOMMUs (#3023) | hv-partition `root::proofs::lemma_confines`, `lemma_policed`, `lemma_answers`, `lemma_config_hidden`; hv-spec `intercepts::spec::confines` |
 | hv answers each MSR access of the root's that exits as that description says, given that the IA32_XSS states which hv's glue passes in are ones that the root's CPUID shows | hv-partition `root::proofs::lemma_handled` |
 | A run keeps the intercepts, the filters, and the bits of CR0 and CR4 that hv owns, in hv's block | hv-virt `Processor::enter` (`guest::spec::ran`) |
-| Under SVM, by hv-hwspec's model of the permission maps' lookups, a guest's MSR and port accesses exit exactly where its block's filter says, and its accesses to IA32_EFER and writes to IA32_DEBUGCTL exit always, under the VMCB with which VMRUN enters a canonical block, given that physical memory holds the filter's maps (trusted) | hv-svm `block::entry::proofs::exits::lemma_filter_exits`; the maps are the policy's by `filter::Maps::fill` |
-| Under that VMCB, by hv-hwspec's model of what a VMCB's intercepts catch, a guest exits by exactly its block's intercepts, by those that every VMCB sets, and at each access to CR0 and CR4 that hv's ownership of their bits needs; during a step, by physical interrupts and every exception too | hv-svm `intercepts::proofs::exits::lemma_vmrun`; the vectors are `intercepts::Vectors::of`'s |
+| Under SVM, by hv-hwspec's model of what a VMCB's intercepts catch, the VMCB with which VMRUN enters a block makes the guest exit by exactly the block's intercepts, by those that every VMCB sets, and at each access to CR0 and CR4 that hv's ownership of their bits needs; during a step, by physical interrupts and every exception too | hv-svm `intercepts::proofs::exits::lemma_vmrun`, over `intercepts::Vectors::of` and `view::cr_intercepts` |
 | hv-svm's decoder finds an instruction exactly where the bytes start with one that hv-hwspec's model covers | hv-svm `decode::decode` |
 | Each exit leaves the root's VP as `root::spec::step` says | hv-vp `root::handle` |
 | The root's ICR sends no physical INIT or SIPI, and its IPIs reach only the CPUs that it's given | hv-vp `icr::write`, `icr::proofs::lemma_confined` |
@@ -2159,7 +2158,7 @@ What M8 proves of SVM and AMD-Vi is in the theorems' own tables.
     on main. So are a VMCB's intercept vectors, built from hv-virt's intercepts, with the intercepts that every VMCB
     sets (SMIs, INIT, CPUID, the SVM instructions, RDPRU, and others), verified to intercept exactly what hv-virt's
     intercepts say (#1372), with INVLPGB's on the CPUs that have it (#1407). Both are proved against hv-hwspec's model
-    of what a VMCB's intercepts catch, the permission maps' lookups included (#1406, #1469, hwspec; #3024). The root's
+    of what a VMCB's intercepts catch, the permission maps' lookups included (#1406, #1469, hwspec; #3058). The root's
     CPUID view hides SVM and SKINIT, the instructions that no control block lets a guest run (MONITORX, INVLPGB,
     TLBSYNC, and RDPRU), memory encryption, AMD's features that work only through MSRs that the root's policy denies,
     and CET where the backend doesn't switch it (#1459, root-vmx), and counts only the root's processors in AMD's
