@@ -21,7 +21,8 @@ verus! {
 
 /// That hv sent every processor but the bootstrap processor an INIT, which ends the firmware's
 /// loop. Only [`init_others`] gives one. hv starts no AP without it (`Icr::startup`), and no root
-/// ([`check`]), so it goes out even where hv has no AP to start.
+/// ([`check`]), so it goes out even where hv has no AP to start. Nor do hv's IOMMUs come up without
+/// it.
 #[derive(Clone, Copy)]
 pub struct InitSent(());
 

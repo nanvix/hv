@@ -104,7 +104,9 @@ flowchart LR
   to run code as Enabled, and every one that the platform can turn on later as Online Capable. hv refuses to start
   unless each Enabled one runs hv, and where any is Online Capable alone
   ([boot](architecture/boot.md#every-processor-runs-hv)). Any other gets an INIT, which ends the firmware's loop, but a
-  device's start-up message could still start it.
+  device's start-up message could still start it. One whose local APIC the firmware turned off takes no INIT, and stays
+  in the loop, which the root can write: the SDM has firmware do that with x2APIC IDs from 255 where it hands over in
+  xAPIC mode (Vol. 3A §13.12.8.1) (#3146).
 - No device sends a start-up message while hv boots, before every processor runs hv: hv remaps no interrupts, so the
   message would start one outside hv. The root doesn't run yet, so only a device that something before hv set up could.
 - No malicious DMA happens between the loader's start and the moment hv enables VT-d, unless firmware's pre-boot

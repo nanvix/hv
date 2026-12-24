@@ -232,7 +232,8 @@ extern "C" fn main(boot_info: u64) -> ! {
         frames::ones();
     }
     // From the next step on, devices can't reach hv's memory. They can still write the root's, where
-    // the firmware keeps the other processors in a loop, so these leave it first (`ap::init_others`).
+    // the firmware keeps the other processors in a loop, so these leave it first (`ap::init_others`),
+    // and the IOMMUs' start takes the `InitSent` that says so.
     if let Err(refusal) = apic::enable() {
         stop::fatal(|| error!("{refusal}"));
     }
@@ -245,8 +246,9 @@ extern "C" fn main(boot_info: u64) -> ! {
     // their registers on the entry identity map (docs/architecture/boot.md, "VT-d first" and
     // "AMD-Vi first"): hv's page tables come after them.
     let mut drivers = match &iommus {
-        Iommus::Vtd(dmar) => Drivers::Vtd(vtd::start(dmar, &table, &regions, layout.pool)),
+        Iommus::Vtd(dmar) => Drivers::Vtd(vtd::start(sent, dmar, &table, &regions, layout.pool)),
         Iommus::AmdVi(found) => Drivers::AmdVi(amdvi::start(
+            sent,
             found,
             &table,
             boot.unsafe_settings,
@@ -255,7 +257,7 @@ extern "C" fn main(boot_info: u64) -> ! {
     };
     #[cfg(feature = "test-takeover")]
     if let (Iommus::Vtd(dmar), Drivers::Vtd(vtd)) = (&iommus, &mut drivers) {
-        hooks::takeover::retake(vtd, dmar, &table, &regions, layout.pool);
+        hooks::takeover::retake(vtd, sent, dmar, &table, &regions, layout.pool);
     }
     // The root's identity tables, in the format of the root's backend, which the bootstrap
     // processor's vendor picks for every CPU (`backend::pick`): its NPT under SVM, its EPT under

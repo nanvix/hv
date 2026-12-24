@@ -47,8 +47,9 @@ const ONLINE_TIMEOUT_US: u64 = 10_000_000;
 
 /// Sends every other processor an INIT, listed or not, and gives it the time to take it (SDM Vol.
 /// 3A §11.4.4.1): it leaves the firmware's loop, and waits for a start-up IPI. The loop is in the
-/// root's memory, which devices can write once the IOMMUs translate, so this comes before that.
-/// The bootstrap processor calls it once, with its x2APIC enabled and the TSC calibrated.
+/// root's memory, which a device could still write once the IOMMUs keep it out of hv's, so they
+/// come up only afterwards. The bootstrap processor calls this once, with its x2APIC enabled and
+/// the TSC calibrated.
 pub fn init_others() -> InitSent {
     let sent = startup::init_others(apic::send);
     tsc::delay(INIT_DELAY_US);

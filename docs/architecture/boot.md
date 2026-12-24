@@ -531,16 +531,20 @@ reaches the ACPI tables and the HPET's registers.
 
 Before the IOMMUs come up, hv sends every other processor an INIT, whether it's listed or not (hv-smp's verified
 `startup::init_others`; SDM Vol. 3A §11.4.4.1). The firmware leaves the processors that it started in a loop, which
-EDK2 keeps in reserved memory. That's the root's memory, so devices can write it once the IOMMUs translate, and the root
-can later, and a processor in the loop would run what they write there, outside hv. After the INIT, it waits for a
-start-up IPI. Linux sends its CPUs an INIT before a kexec for a like reason: the new kernel may write over the loop in
-which the old one left them (its commit 45e34c8af58f).
+EDK2 keeps in reserved memory, and that's the root's. The threat model has no malicious DMA until the IOMMUs translate,
+but from then on, a device could write there, and later the root, and a processor in the loop would run what they wrote,
+outside hv. After the INIT, it waits for a start-up IPI. Linux sends its CPUs an INIT before a kexec for a like reason:
+the new kernel may write over the loop in which the old one left them (its commit 45e34c8af58f).
 
-The INIT has a price. A processor that waits for a start-up IPI takes no SMI: the SMI stays pending, and comes before
-the processor's first instruction (SDM Vol. 3C §34.2). EDK2's SMI handler waits up to two seconds for a processor that
-doesn't come (`SmmWaitForApArrival`, with the defaults of its two timeouts), unless the platform's code says which ones
-are blocked. So an SMI between the INIT and the last AP's start may hold hv for two seconds, and then each AP that
-starts. That's why an AP gets ten seconds to come online (below).
+The INIT has its price, which lasts until each AP's start, and for good on a processor that the MADT doesn't mark as
+enabled:
+- **An SMI takes longer.** A processor that waits for a start-up IPI takes no SMI: the SMI stays pending, and comes
+  before the processor's first instruction (SDM Vol. 3C §34.2). EDK2's SMI handler waits up to two seconds for a
+  processor that doesn't come (`SmmWaitForApArrival`, with the defaults of its two timeouts), unless the platform's code
+  says which ones are blocked. So an SMI may hold hv for two seconds, and then each AP that starts. That's why an AP
+  gets ten seconds to come online (below).
+- **A broadcast machine check shuts the machine down.** The INIT clears CR4.MCE (SDM Vol. 3A Table 12-1), and hv sets it
+  again only as an AP starts. Linux's commit accepts the same for its CPUs.
 
 Later, on its own page tables, hv starts each AP in turn with the rest of the SDM's sequence: a start-up IPI, 200 µs,
 and a second one. The start-up IPI points at the page below 1 MiB that hvloader reserved for the trampoline. hv copies
@@ -602,9 +606,9 @@ first, so an AP whose SMRR differs is refused for that.
 That the MADT marks every processor that can run code, now or later, is the firmware's word
 ([threat model](../threat-model.md#assumptions)). If the firmware started one without marking it, hv's INIT leaves the
 root one way to it, a device's SIPI. An SMI doesn't run there either, though its handler would start in the root's
-memory, at 38000H, if firmware never moved that processor's SMBASE (SDM Vol. 3C §34.4). The INIT reaches no processor
-whose local APIC firmware turned off, as it has to with x2APIC IDs from 255 where it hands over in xAPIC mode
-(Vol. 3A §13.12.8.1).
+memory, at 38000H, if firmware never moved that processor's SMBASE (SDM Vol. 3C §34.4). The INIT doesn't reach a
+processor whose local APIC firmware turned off, as it has to with x2APIC IDs from 255 where it hands over in xAPIC mode
+(Vol. 3A §13.12.8.1). That one stays in the firmware's loop, which the root can write (#3146).
 
 ## Root construction
 
