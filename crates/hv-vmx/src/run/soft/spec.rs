@@ -104,9 +104,16 @@ pub open spec fn due<R: RegFile>(s: SoftSwitch<R>, g: Own, r: Reg) -> int {
     }
 }
 
+/// From switch `s` to switch `t`, an entry of guest `g` left what's due to every other guest as it
+/// was: to each child, and, if `g` is a child, to the root.
+pub open spec fn others_keep<R: RegFile>(s: SoftSwitch<R>, g: Own, t: SoftSwitch<R>) -> bool {
+    forall|o: Own, r: Reg|
+        soft(r) && (o.child || g.child) ==> #[trigger] due(t, o, r) == due(s, o, r)
+}
+
 /// From switch `s` and guest `g` to switch `t` and guest `h`, the guest ran once: it found what was
-/// due to it in each soft register, and what it left there is due to it next. A child's shadow
-/// holds that, and the root's own are as they were.
+/// due to it in each soft register, and what it left there, which a child's shadow holds then, is
+/// due to it next. Every other guest keeps its own.
 #[verifier::opaque]
 pub open spec fn ran<R: RegFile>(s: SoftSwitch<R>, g: Own, t: SoftSwitch<R>, h: Own) -> bool {
     let run = t.runs().last();
@@ -114,20 +121,18 @@ pub open spec fn ran<R: RegFile>(s: SoftSwitch<R>, g: Own, t: SoftSwitch<R>, h: 
     &&& h.child == g.child && h.set == 0
     &&& forall|r: Reg| soft(r) ==> #[trigger] (run.found)(r) == due(s, g, r)
     &&& forall|r: Reg| soft(r) ==> due(t, h, r) == #[trigger] (run.left)(r)
-    &&& g.child ==> {
-        &&& forall|r: Reg| soft(r) ==> at(h.soft, r) == #[trigger] (run.left)(r)
-        &&& forall|r: Reg| soft(r) ==> #[trigger] t.roots(r) == s.roots(r)
-    }
+    &&& g.child ==> forall|r: Reg| soft(r) ==> at(h.soft, r) == #[trigger] (run.left)(r)
+    &&& others_keep(s, g, t)
 }
 
 /// From switch `s` and guest `g` to switch `t` and guest `h`, the guest didn't run: what was due to
-/// it still is, and, if it's a child, the root's own are as they were.
+/// it still is, and every other guest keeps its own.
 #[verifier::opaque]
 pub open spec fn waits<R: RegFile>(s: SoftSwitch<R>, g: Own, t: SoftSwitch<R>, h: Own) -> bool {
     &&& t.runs() == s.runs()
     &&& h.child == g.child && h.soft == g.soft
     &&& forall|r: Reg| soft(r) ==> #[trigger] due(t, h, r) == due(s, g, r)
-    &&& g.child ==> forall|r: Reg| soft(r) ==> #[trigger] t.roots(r) == s.roots(r)
+    &&& others_keep(s, g, t)
 }
 
 /// What `run` does with the soft registers when it returns `r`, from switch `s` and guest `g` to
