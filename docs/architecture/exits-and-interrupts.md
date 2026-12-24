@@ -22,7 +22,7 @@ flowchart TD
     K -- "port I/O, MMIO to an unmapped GPA, an access that<br/>a page's rights deny, an MSR that neither the policy<br/>nor a stage B vLAPIC covers, any other VMCALL, HLT,<br/>a window the VMM asked for" --> FW["exit message in the run page"]
     K -- "triple fault" --> TF["reported to the VMM"]
     K -- "EPT misconfiguration, or a nested page fault on<br/>a reserved bit that hv's own NPT sets" --> RS["platform reset: hv's own tables are wrong,<br/>which the proofs rule out"]
-    H --> RES["re-enter the child, or return to the root<br/>after 64 exits in a row that hv handled"]
+    H --> RES["re-enter the child, or return to the root<br/>after 64 exits in a row that hv handled,<br/>or at a second kick's in a row"]
     UD --> RES
     RF --> IV{"Did its exit interrupt<br/>another event's delivery?"}
     IV -- "yes, a double fault's:<br/>a triple fault" --> TF

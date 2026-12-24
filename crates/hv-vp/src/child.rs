@@ -9,9 +9,10 @@
 //! intercepts, until an exit needs the VMM or hv returns the CPU to the root on its own: at a
 //! physical interrupt, when a kick came for something that the run can't serve (below), when its
 //! entry gate held the entry back, after it reflects an exception whose exit interrupted another
-//! delivery, and after `HANDLED_LIMIT` exits in a row that it handled itself, a kick's NMI among
-//! them. So a run ends within `HANDLED_LIMIT` entries, whatever the child does and whoever kicks
-//! its CPU. A machine check stops hv instead (`Stop::MachineCheck`).
+//! delivery, after `HANDLED_LIMIT` exits in a row that it handled itself, a kick's NMI among them,
+//! and at a second kick's NMI in a row (`second_kick`). So a run ends within `HANDLED_LIMIT`
+//! entries, whatever the child does and whoever kicks its CPU, and a storm of kicks can't make the
+//! root's interrupts wait for that long. A machine check stops hv instead (`Stop::MachineCheck`).
 //!
 //! A kick doesn't end a run by itself. hv's NMI handler does the work of a shootdown's kick and of
 //! the watchdog's (`Host::nmi`). Anything else that a kick comes for, such as an interrupt for the
@@ -910,12 +911,12 @@ pub proof fn yielded_a<B: ControlBlock>(late: Late<B>)
 {
 }
 
-/// Right before a VP's run returns the CPU to the root before it planned an entry, or at the limit
-/// of handled exits (`HANDLED_LIMIT`), for the proofs (T7): the record `rec` and the run page's PIC
-/// vector `pic` are the ones that the run's iteration started with, or would have (`start`,
-/// `left`), as the run's start or the last exit's handling left them, PIC mark included, which is
-/// hv-spec's `Exit::Yield` from there (`switch::unplanned`). Like `yielded`, it only requires, and
-/// it does nothing.
+/// Right before a VP's run returns the CPU to the root before it planned an entry, or at one of its
+/// bounds (`at_bound`), for the proofs (T7): the record `rec` and the run page's PIC vector `pic`
+/// are the ones that the run's iteration started with, or would have (`start`, `left`), as the
+/// run's start or the last exit's handling left them, PIC mark included, which is hv-spec's
+/// `Exit::Yield` from there (`switch::unplanned`). Like `yielded`, it only requires, and it does
+/// nothing.
 pub proof fn unplanned<B>(start: Record<B>, rec: Record<B>, left: Option<u8>, pic: Option<u8>)
     requires
         rec == start,
@@ -5002,6 +5003,39 @@ fn covers<B: ControlBlock, H: Host<B>>(host: &H, apic: bool, exit: Exit) -> (r: 
     }
 }
 
+/// The last two of `exits` are kicks' exits: the second one came with no other exit in between.
+pub open spec fn second_kick(exits: Seq<Exit>) -> bool {
+    exits.len() > 1 && exits[exits.len() - 2] is Nmi && exits.last() is Nmi
+}
+
+/// Counts a run's exit `exit`, which hv handled itself, and returns whether the run ends there, at
+/// one of its two bounds: `HANDLED_LIMIT` such exits, or a second kick's exit in a row
+/// (`second_kick`). `before` are the run's exits before it, `handled` is how many they are, and
+/// `kicked` tells whether a kick's was the last. An NMI goes before an interrupt, so one of the
+/// root's interrupts may still wait after a kick's exit. The next entry lets it in, unless another
+/// kick comes by then. That one's exit ends the run, so the interrupt waits through two in a row
+/// at most.
+fn at_bound(
+    exit: Exit,
+    handled: &mut u32,
+    kicked: &mut bool,
+    Ghost(before): Ghost<Seq<Exit>>,
+) -> (r: bool)
+    requires
+        *old(handled) == before.len(),
+        before.len() < HANDLED_LIMIT,
+        *old(kicked) == (before.len() > 0 && before.last() is Nmi),
+    ensures
+        *final(handled) == before.push(exit).len(),
+        *final(kicked) == before.push(exit).last() is Nmi,
+        r == (before.push(exit).len() == HANDLED_LIMIT || second_kick(before.push(exit))),
+{
+    let again = *kicked && matches!(exit, Exit::Nmi);
+    *kicked = matches!(exit, Exit::Nmi);
+    *handled += 1;
+    *handled == HANDLED_LIMIT || again
+}
+
 /// Runs the child's VP of record `rec` on `cpu`, where its control block is current, until hv
 /// returns the CPU to the root, and says why, how many exits hv handled itself meanwhile, whether
 /// an entry ran the VP at all, which something that hv owes the root on this CPU, the mark of
@@ -5011,17 +5045,18 @@ fn covers<B: ControlBlock, H: Host<B>>(host: &H, apic: bool, exit: Exit) -> (r: 
 /// vectors its run page holds as the run ends. `pic` is the one that the run page holds as the run
 /// starts, which the run injects once the vLAPIC accepts the PIC's interrupts and the VP can take
 /// it, and which an exit's handling that displaces it gives back. It enters the VP at most
-/// `HANDLED_LIMIT` times, each time after the block passes the entry checks (T8) and only outside
-/// 32-bit PAE paging mode, whose page-directory pointers v0 doesn't load. It runs a checkable
-/// record, as DispatchVp's are, and keeps it checkable (T7, `record::spec::checkable`), so it
-/// plans no injection in a block that it leaves without entering it, and each exit's record has
-/// the guest that hv keeps a ready block's (`record::spec::child_guest`). A completed ICR that
-/// reaches a sleeping receiver ends the run interrupted, with its exact receipt bitmap;
-/// active-only delivery lets it continue. A stage B VP's APIC side, and the bus on which its ICR
-/// sends, are `bus`'s, the dispatch's, which hands the run only its held slot's side and its sends,
-/// never the `ApicBus` itself (`HeldBus`). The run leaves in `last` the last entry of the side's
-/// history that its holds of the side found or wrote, which its dispatch's read of the TPR's class
-/// then comes at or after (`Host::shown`), or `last` as it was if it holds the side in none.
+/// `HANDLED_LIMIT` times, and never after a second kick's exit in a row (`second_kick`), each time
+/// after the block passes the entry checks (T8) and only outside 32-bit PAE paging mode, whose
+/// page-directory pointers v0 doesn't load. It runs a checkable record, as DispatchVp's are, and
+/// keeps it checkable (T7, `record::spec::checkable`), so it plans no injection in a block that it
+/// leaves without entering it, and each exit's record has the guest that hv keeps a ready block's
+/// (`record::spec::child_guest`). A completed ICR that reaches a sleeping receiver ends the run
+/// interrupted, with its exact receipt bitmap; active-only delivery lets it continue. A stage B
+/// VP's APIC side, and the bus on which its ICR sends, are `bus`'s, the dispatch's, which hands the
+/// run only its held slot's side and its sends, never the `ApicBus` itself (`HeldBus`). The run
+/// leaves in `last` the last entry of the side's history that its holds of the side found or wrote,
+/// which its dispatch's read of the TPR's class then comes at or after (`Host::shown`), or `last`
+/// as it was if it holds the side in none.
 #[verifier::spinoff_prover]
 pub fn run<P: Processor, H: Host<P::Block>>(
     cpu: &mut P,
@@ -5064,12 +5099,18 @@ pub fn run<P: Processor, H: Host<P::Block>>(
     let ghost intercepts = rec.block.guest().intercepts;
     let ghost caps = cpu.caps();
     let ghost ok = ready(rec.block, caps);
+    // The run's exits so far, all of which hv handled itself.
+    let ghost mut exits: Seq<Exit> = Seq::empty();
     let mut handled: u32 = 0;
+    let mut kicked = false;
     let mut entered = false;
     let mut pic = Pic { left: pic, carried: pic_of(rec.redo, rec.redo_pic) };
     loop
         invariant
             handled < HANDLED_LIMIT,
+            !second_kick(exits),
+            handled == exits.len(),
+            kicked == (exits.len() > 0 && exits.last() is Nmi),
             rec.wf(),
             rec.keeps_areas(*old(rec)),
             rec.areas::<H::Memory>(),
@@ -5269,12 +5310,14 @@ pub fn run<P: Processor, H: Host<P::Block>>(
                 wake,
             );
         }
-        handled += 1;
-        if handled == HANDLED_LIMIT {
+        if at_bound(info.exit, &mut handled, &mut kicked, Ghost(exits)) {
             proof {
                 unplanned(*rec, *rec, pic.left, pic.left);
             }
             return (Stop::Interrupted, handled, true, pic.left, None);
+        }
+        proof {
+            exits = exits.push(info.exit);
         }
     }
 }

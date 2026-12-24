@@ -465,7 +465,8 @@ pub open spec fn after_handled(
 /// The state once hv has handled exit `x` of the child that `cpu` runs and then returned the CPU
 /// to the root on its own: hv-spec's `Exit::Yield`, with the same `info`. hv does so after it
 /// reflects an exception whose exit interrupted a delivery (`reflect::reflection`'s `to_root`),
-/// and after `HANDLED_LIMIT` exits in a row that it handled itself.
+/// after `HANDLED_LIMIT` exits in a row that it handled itself, and at a second NMI's exit in a
+/// row.
 pub open spec fn yielded(
     s: State,
     cpu: CpuId,

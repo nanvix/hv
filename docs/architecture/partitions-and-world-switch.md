@@ -106,7 +106,8 @@ hv looks for the first two before it plans each entry, once it has opened the CP
 finds the other two as it plans. Whoever has something for the VP or for the root there closes that gate before the
 kick ([kicks](vlapic.md#ipis-and-kicks)). If that happens between the plan and the entry, the closed gate holds the
 entry back, and hv returns without having run the child again. An unmap's kick closes no gate, since hv's NMI handler
-does its work. hv also returns in two more cases, so that a child can never keep a physical CPU in hv:
+does its work. hv also returns in three more cases, so that neither a child nor whoever kicks its CPU can keep a
+physical CPU in hv:
 - **After it reflects an exception whose exit interrupted the delivery of another event**, as the exit's
   IDT-vectoring information reports. hv combines the two as the processor would
   ([exits](exits-and-interrupts.md#exit-routing)), leaves the result pending, and returns instead of re-entering the
@@ -115,8 +116,14 @@ does its work. hv also returns in two more cases, so that a child can never keep
   the root at every turn, where Linux takes its pending interrupts and can reschedule.
 - **After 64 exits in a row that it handled itself**, whatever they were, as defense in depth. A kick's NMI is one of
   them, so kicks without end can't keep a CPU in hv either.
+- **At a second kick's exit in a row**, with no other exit of the child's in between. An NMI goes before an interrupt:
+  if a kick and one of the root's interrupts wait for the same entry, the kick's exit comes first, and the interrupt
+  waits for the next entry. While another VP sends the child's VP IPIs without a pause, kick may follow kick. So the
+  interrupt waits through two of their exits at most, rather than 64, which matters where an exit is slow, as under
+  another hypervisor. A VP that takes an interrupt for each kick makes another exit in between, for its EOI. So this
+  return costs it something only where kicks come faster than it ends their interrupts.
 
-Either way, hv returns with the child's state exactly as it would have re-entered it, so any event that hv was
+In each case, hv returns with the child's state exactly as it would have re-entered it, so any event that hv was
 about to inject, such as a reflected exception, stays pending, and the next dispatch continues from there. The same
 holds for the returns above. `DispatchVp` reports all of these returns as `interrupted`, as after a physical
 interrupt, since they carry nothing for the VMM ([ABI](../abi.md#the-run-loop)). So `hvdrv`'s run loop

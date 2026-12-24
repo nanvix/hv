@@ -422,9 +422,10 @@ that stays unproven; see each path's "Nothing checks".
   (`child::page`): hv completes the MOV, or has the VP make it again. If the run then returns, for a receiver that the
   access woke, or an EOI that the vLAPIC broadcast, it states no `child::Exited`. Nor does it after a nested fault that
   the tables no longer cause, which is no step of the model's, as an NMI's exit isn't: the run goes on from both with
-  the VP as the exit left it, and states that (`child::went_on`). A run that ends at the limit of handled exits returns
-  as hv's own (`Yield`), as one that ends before a plan does (`child::unplanned`). For a stage B VP, the `Untake` steps
-  of the deliveries that the exit's handling displaced come first (`switch::stage_b::untake`).
+  the VP as the exit left it, and states that (`child::went_on`). A run that ends at one of its two bounds, the limit of
+  handled exits or a second kick's exit in a row (`child::at_bound`), returns as hv's own (`Yield`), as one that ends
+  before a plan does (`child::unplanned`). For a stage B VP, the `Untake` steps of the deliveries that the exit's
+  handling displaced come first (`switch::stage_b::untake`).
   The return after a triple fault, or an exit that hv doesn't support, is the model's `to_root` for `Exit::TripleFault`
   the same way: the run also sets the guest's activity to a shutdown (`child::Exited::shut`), so the record holds the VP
   shut down, as `to_root` leaves it (`switch::shut::lemma_shut_a`, `lemma_shut_b`). An exit that hv serves itself

@@ -162,9 +162,10 @@ pub enum Disposition {
     /// child's CPU to the root (`HANDLED_LIMIT`).
     Deliver,
     /// hv serves its mailbox and pends an NMI that no request explains for the root, then
-    /// re-enters, unless it returns a child's CPU to the root (`HANDLED_LIMIT`, or for what hv then
-    /// finds, hv-vp's `child::run`). At the root, an entry that the gate held back (`Exit::Gated`)
-    /// is a kick that came before the entry: hv serves its mailbox and enters again.
+    /// re-enters, unless it returns a child's CPU to the root (`HANDLED_LIMIT`, at a second NMI's
+    /// exit in a row, or for what hv then finds, hv-vp's `child::run`). At the root, an entry that
+    /// the gate held back (`Exit::Gated`) is a kick that came before the entry: hv serves its
+    /// mailbox and enters again.
     Nmi,
     /// The CPU returns to the root: to take a physical interrupt or, as the child's VMM, to handle
     /// the exit, or to inject the event for which it asked for a window. After an entry that the

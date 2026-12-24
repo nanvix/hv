@@ -1185,7 +1185,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     (`Host::reopen`), another VP's TLB flush (`HeldBus::is_stale`), a partition that's closing (`Host::refresh`), a VP
     that the CPU can't enter, or a stage B VP whose plan finds no APIC side, a VP that isn't active, or a latched INIT
     or SIPI (`apic::plan::plan_take`), leaves the record and the run page's PIC vector as its iteration found them. So
-    does one that returns at the limit of handled exits. The run states it at those returns (`child::unplanned`), from
+    does one that returns at one of its two bounds, the limit of handled exits or a second kick's exit in a row
+    (`child::at_bound`, `child::second_kick`). The run states it at those returns (`child::unplanned`), from
     `plan_entry`'s and `plan_b`'s ensures. `switch::unplanned` proves that this is hv-spec's `Exit::Yield`: the record
     holds the VP as `to_root` leaves it, its view in stage A (`lemma_unplanned_a`), and in stage B its model with that
     APIC side and vector, PIC mark included (`lemma_unplanned_b`, #2231).

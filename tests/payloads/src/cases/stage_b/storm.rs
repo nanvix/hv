@@ -14,7 +14,7 @@
 //! - at last, the root's INIT resets VP 1's AP, which a SIPI then starts again.
 //!
 //! Whatever ends VP 1's run lets the root's NMI and INIT through: hv's look for what it owes the
-//! root, which `root` tests by itself, its bound on a run, or an entry that a kick holds back. So
+//! root, which `root` tests by itself, its bounds on a run, or an entry that a kick holds back. So
 //! the case shows that they get through, not by which way. As a control, the IPIs go on after that
 //! ([`Runner::ipis`]). The checks say what the VPs did.
 

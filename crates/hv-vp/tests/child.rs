@@ -815,11 +815,59 @@ fn a_delivery_that_a_kick_cuts_short_is_made_again_in_the_same_run() {
 }
 
 #[test]
+fn a_second_kick_in_a_row_returns_to_the_root_and_the_next_run_takes_its_interrupt() {
+    for apic in [true, false] {
+        let kicks = (0..3).map(|_| Run::exit(Exit::Nmi, 0));
+        let (mut cpu, mut rec) = child(kicks.chain([Run::exit(IO, 1)]));
+        let mut hv = Hv {
+            sends: Some((2, 0x51)),
+            ..Hv::default()
+        };
+        if apic {
+            stage_b(&mut rec, &hv, Some(x2apic(&[])));
+        }
+        let first = run(&mut cpu, &mut rec, &mut hv);
+        assert_eq!(first, (Stop::Interrupted, 2, true), "stage B: {apic}");
+        assert_eq!((hv.nmis, rec.block.injected.len()), (2, 0));
+        // The next run counts its kicks from the start again.
+        let next = run(&mut cpu, &mut rec, &mut hv);
+        assert_eq!(next, (exit(IO, 1), 1, true), "stage B: {apic}");
+        let interrupt = Injection::Interrupt { vector: 0x51 };
+        assert_eq!(rec.block.injected.as_slice(), [interrupt]);
+    }
+}
+
+#[test]
+fn a_vp_that_ends_each_kicks_interrupt_takes_the_next_one_in_the_same_run() {
+    // The first kick finds the VP in its handler of 51H, whose EOI exits before the second kick
+    // brings 52H.
+    let (mut cpu, mut rec) = child([
+        Run::exit(Exit::Nmi, 0),
+        with_edx_eax(0, msr_exit(0x80b, true), 2),
+        Run::exit(Exit::Nmi, 0),
+        Run::exit(IO, 1),
+    ]);
+    let mut hv = Hv {
+        sends: Some((2, 0x52)),
+        ..Hv::default()
+    };
+    stage_b(&mut rec, &hv, Some(x2apic(&[0x51])));
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv), (exit(IO, 1), 3, true));
+    let took = [0x51, 0x52].map(|vector| Injection::Interrupt { vector });
+    assert_eq!(rec.block.injected.as_slice(), took);
+}
+
+#[test]
 fn kicks_cant_keep_the_cpu_from_the_root() {
+    // The VP makes another exit after each kick's, so no two are in a row.
+    let (mut cpu, mut rec) = child((0..=HANDLED_LIMIT).map(|n| match n % 2 {
+        0 => Run::exit(Exit::Nmi, 0),
+        _ => Run::exit(Exit::Cpuid, 2),
+    }));
     let mut hv = Hv::default();
-    let (ran, _) = kicked(HANDLED_LIMIT + 1, false, &mut hv);
+    let ran = run(&mut cpu, &mut rec, &mut hv);
     assert_eq!(ran, (Stop::Interrupted, HANDLED_LIMIT, true));
-    assert_eq!(hv.nmis, HANDLED_LIMIT);
+    assert_eq!(hv.nmis, HANDLED_LIMIT / 2);
 }
 
 #[test]
