@@ -111,11 +111,9 @@ value is known to be enough. The cause is the firmware's timer path (#2108, #237
 [OpenVMM on hv](architecture/openvmm.md)).
 
 The backend's `stage=` picks who keeps the guest's local APICs: hv in stage B, `stage=b`, the default, and OpenVMM in
-stage A, `stage=a`. **If a guest hangs, try `args = ["--hypervisor", "hv:stage=a"]`.** In stage B, a guest that uses its
-APIC timer in one-shot or periodic mode gets no timer interrupts, until OpenVMM sets a frequency for those modes
-([#2803](https://github.com/nanvix/hv/issues/2803)). Linux uses the timer's TSC-deadline mode, which the guest's CPUID
-reports. [OpenVMM on hv](architecture/openvmm.md#what-stage-b-lacks) lists what else stage B lacks. A snapshot restores
-only in the stage that saved it: in the other one, OpenVMM refuses it, with an error that names the option to pass.
+stage A, `stage=a`. **If a guest hangs, try `args = ["--hypervisor", "hv:stage=a"]`.**
+[OpenVMM on hv](architecture/openvmm.md#what-stage-b-lacks) lists what stage B lacks. A snapshot restores only in the
+stage that saved it: in the other one, OpenVMM refuses it, with an error that names the option to pass.
 
 Where hv doesn't offer stage B, the guest runs stage A all the same. The line "the partition runs in <stage>", which
 OpenVMM writes to the partition's journal once it has created the partition, says which stage it runs in, and why it's

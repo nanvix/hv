@@ -193,9 +193,9 @@ the VP and the vector. The VMM's IOAPIC takes it as OpenVMM's MSHV backend does.
 - **TSC-deadline mode** (CPUID.01H:ECX[24]). It's the vLAPIC's own, so it's offered on every host, AMD hosts that lack
   it natively included, but only to a stage B partition: `SetVpCpuid` refuses it in stage A. The vLAPIC's one-shot and
   periodic modes need no bit of CPUID ([the timer](#the-timer)). Linux uses TSC-deadline mode whenever CPUID reports it,
-  except that on some Intel processors, from Haswell to Kaby Lake, it gives the mode up if the microcode is too old, and
-  OpenVMM tells a guest revision 0. The hypervisor bit spares the timer that check, but OpenVMM sets it only with `--hv`
-  ([#2803](https://github.com/nanvix/hv/issues/2803)).
+  except that on some Intel processors, from Haswell to Kaby Lake, it gives the mode up for the other two if the
+  microcode is too old, and OpenVMM tells a guest revision 0. The hypervisor bit spares the timer that check, but
+  OpenVMM sets it only with `--hv` ([#2803](https://github.com/nanvix/hv/issues/2803)).
 - **x2APIC,** as in stage A, but **no extended APIC space** on AMD hosts (CPUID.8000_0001H:ECX[3] clear). The vLAPIC
   is an Intel-style local APIC on every host, as KVM's is, so AMD's extended registers (840H to 857H) raise #GP,
   like every unlisted x2APIC MSR.
@@ -478,7 +478,8 @@ decides before the switch and rewrites the register page from the VP's record.
   clock of the timer's own, which follows the root's TSC at a fixed rate. So the end of a count is a value of that
   clock: a new TSC offset doesn't move it, and nothing drifts. `CreateVp` makes the rate of the partition's frequency
   for its timers (`APIC_FREQUENCY`) and the TSC's. In a partition without one, the clock stands still: the registers
-  keep what the guest wrote, the current count stays at the initial one, and the timer raises no interrupt.
+  keep what the guest wrote, the current count stays at the initial one, and the timer raises no interrupt. OpenVMM's
+  backend sets 200 MHz, its own APIC's rate, which it tells the guest ([OpenVMM on hv](openvmm.md#setting-up-a-child)).
 - **The end of a count.** The holds that expire a passed deadline expire an ended count too, unless the timer's LVT
   entry is masked: such an end raises nothing, and an unmask doesn't bring it back, while a periodic count keeps its
   pace. The vLAPIC takes the timer's vector, once for all the ends since the last interrupt, and a periodic count goes
@@ -779,10 +780,6 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
   ([#2067](https://github.com/nanvix/hv/issues/2067)), the glue that emulates it, with the device in the root's
   ACPI view ([#2068](https://github.com/nanvix/hv/issues/2068)), and `hvdrv`'s driver
   ([#2613](https://github.com/nanvix/hv/issues/2613)), are on `main`.
-- The one-shot and periodic timer modes ([#2803](https://github.com/nanvix/hv/issues/2803)): hv has them, at the
-  partition's frequency (`APIC_FREQUENCY`, [abi.md](../abi.md)). But OpenVMM's backend doesn't set that property yet.
-  Once it does, its answer to the APIC timer's frequency (`HV_X64_MSR_APIC_FREQUENCY`) has to be the property's
-  (`vlapic-hv`).
 
 Related: [exits and interrupts](exits-and-interrupts.md), [OpenVMM on hv](openvmm.md), [hv-ctl](hv-ctl.md),
 [verification](verification.md), [virtualization interface](virtualization-interface.md),
