@@ -1120,7 +1120,11 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     the MSRs that hv switches in software that the CPUs wouldn't load, while XCR0 and the XSAVE state stay loadable
     (`Platform::enterable`), as hv-vp's record invariant proves (#1741). hv-vp's enterable states, which the
     refinement gives as the model's, leave out the first two as well (#1529), and the MSRs' values too, which hv-vp's
-    dispatch now checks itself (`exits::msrs_loadable`, `msrs_ok`, #1694), world-switch.
+    dispatch now checks itself (`exits::msrs_loadable`, `msrs_ok`, #1694), world-switch. That the dispatch makes
+    these checks is in its contracts: `dispatch::invalid` refuses exactly where one of them fails
+    (`dispatch::spec::checks_fail`), a stage B VP's latch hold hands the run only a record that passes them, and
+    `Host::enter`, which loads the switched MSRs with WRMSR, requires values that the CPUs take (`msrs_take`), so
+    dropping a check fails verification (#3032).
   - DispatchVp's refinement, its third stage's first steps, world-switch: for a record that hv can check
     (`checkable`), whose delivery to redo reads back from its pending interruption (`redo_wf`), DispatchVp's refusals
     for 32-bit PAE paging, at the entry checks, of both-pending events, and of a first delivery that VM entry can't
