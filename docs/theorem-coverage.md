@@ -587,8 +587,7 @@ state has each CPU in the partition that the protocol has it in, which is the op
     CPU's latest. hv-vp's `child::run`, hv-svm's `Runner::run`, and the root's loop each ask for one right before the
     entry, but a token stays good after the CPU has checked another partition, and then no unmap in the first one waits
     for the CPU. And under SVM, that `Cpu::hold_events` executes CLGI, and that `Cpu::take_flush_request` clears the
-    CPU's request. And under VMX, that `run` makes no other VMCS current between its writes and the entry
-    ([T8](#t8-vm-entry-validity)), since the guest would run on that one's EPT pointer.
+    CPU's request.
   - **That a flush in hv's record of the CPUs' tags is one that the processor made, under SVM (#3035).**
     `Processor::cached` and `linear` are hv's own ghost record. That hv-svm's `Runner::retire` has the ASID pool drop
     the tag that the record drops is code and review.
@@ -1806,9 +1805,9 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
 | The states that the model lets DispatchVp enter are the set that hv-vp defines from the backend's entry checks, given the children's shared capabilities. T7's table says where hv-vp's checks fail | hv-partition `spec::represents`; hv-vp `vps::Children::new`, `record::spec::enterable` |
 | DispatchVp's check refuses a VP exactly where it's in 32-bit PAE paging mode, fails the entry checks, would start with a delivery that VM entry can't make, or has switched MSRs that the CPUs wouldn't take | hv-vp `dispatch::invalid`, `dispatch::spec::checks_fail` |
 
-- **On main.** hv-vmx decides hv-hwspec's VM-entry checks exactly, keeps the VMCS as a typed shadow checked as a
-  whole, and enters through one verified path, which rechecks the shadow and writes every field the checks read, with
-  the shadow's values (#894), though no contract ties the entry to those writes (below). hv-vmx states the model's T8
+- **On main.** hv-vmx decides hv-hwspec's VM-entry checks exactly, keeps the VMCS as a typed shadow checked as a whole,
+  and enters through one verified path, which rechecks the shadow and writes every field the checks read, with the
+  shadow's values (#894), though no contract ties the entry to those writes (below). hv-vmx states the model's T8
   predicate for the entries that `run`'s contract describes, for the root's, the children's, and the APs' VMCSs alike
   (#899). hv-virt's control-block and processor contracts (#194), and hv-vmx's capabilities for them (#332). Under VMX,
   real-mode states, such as RESET's, the one after INIT and a SIPI, and CreateVp's, pass the checks at the shadow, given
@@ -1832,9 +1831,9 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
   #3045). The root's INIT and SIPI delivered through the latches, and a proof, on a model of the gated entry window,
   that it applies every acknowledged request, a model that hv's stubs and NMI handler are trusted to follow (#398,
   #575), root-vmx. The trust report checks that only hv-intrinsics' VMX wrappers and hv-vmx's `run` name VMWRITE,
-  VMLAUNCH, VMRESUME, or the entry trampoline, as identifiers or in assembly, TRUSTED.md's restricted names, and that
-  the code that it checks comes from no source that it doesn't read (#1102, with
-  #1180's fix for a guarded match arm's binding, and #1198, which reads an item under an attribute that may be a
+  VMLAUNCH, VMRESUME, or the entry trampoline, that `run` doesn't name VMPTRLD (as identifiers or in assembly,
+  TRUSTED.md's restricted names), and that the code that it checks comes from no source that it doesn't read (#1102,
+  with #1180's fix for a guarded match arm's binding, and #1198, which reads an item under an attribute that may be a
   macro's, and every attribute's own tokens, as the macro's input), xtask-build-test. SVM's VMRUN isn't among those
   names (#3035). A test checks each VMCS field encoding in `vmcs::field` against a second transcription of the SDM's
   (#1110), xtask-build-test. hv-vmx's adoption of the entry split, vmx-enable: a run keeps hv's CR0 and CR4 bits and
@@ -1850,8 +1849,8 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
   VMX operation, whose `accepts` is #1158's spec (#423), with the payloads that reflecting an exception needs (#514),
   and children's CR8 and RDPMC exits and TSC offsetting (#585); a filter's I/O and MSR bitmaps apart (#601), the HLT
   activity state offered only without a hypervisor below (#614), children kept from user waits and supervisor state
-  (#651), CR2, DR0 to DR3, and DR6 switched between guests in software (#816; #3017, in T6); and the per-CPU line:
-  the check behind it is proved, that a CPU's entry capabilities are the bootstrap processor's (`Caps::same_entry_caps`,
+  (#651), CR2, DR0 to DR3, and DR6 switched between guests in software (#816; #3017, in T6); and the per-CPU line: the
+  check behind it is proved, that a CPU's entry capabilities are the bootstrap processor's (`Caps::same_entry_caps`,
   once each has narrowed its IA32_DEBUGCTL bits to the ones that all of them take, #2927), and that only CPUs which pass
   it run guests is trusted glue; and an entry that a machine check fails handed back (#508), with vmx-smoke's guest run
   through hv-virt on every CPU (#1244, a scenario), that children's large pages are single 2 MiB leaves only if every
@@ -1869,42 +1868,41 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
   GiB where the switch leaves IA-32e mode (#2563). What an entry of a child keeps (#1282), vmx-enable: hv-virt's
   `Processor::enter` now promises that a child's IA32_DEBUGCTL gains no bit, and that a child whose control block wasn't
   halted isn't halted there after the entry, and (#2231) that one that wasn't waiting for a SIPI isn't waiting after it.
-  hv-vmx and hv-svm check all three at every exit, in the state that the exit saved; should a check fail,
-  it puts back the state from before the entry and reports an unsupported exit. `ControlBlock::lemma_absent` adds
-  that a register that isn't well-formed reads 0, which hv-vmx proves of its view. A new VP's control block, as
-  CreateVp builds it, is in real mode at hv-virt's view, which is #965's premise for a new VP (#931), vp-regs. A child
-  VP's control block, which hv-vp builds and verifies on two trusted primitives (#821, with #810's constructor), over
-  hv's blocks glue, which builds it on hv-vmx's verified `Block::new` (#1358), hypercall-core.
-  The children's entry checks on the VMM's inputs: DispatchVp's hooks take the register page's inputs into the
-  block, then run the exact entry checks on that block, so the block that it checks is the one that it enters, and
-  hv-vp's dispatch refuses it where a check fails (`dispatch::invalid`, whose contract names each one, #3043), which the
-  glue returns as INVALID_REGISTER_VALUE (#748, which landed with #774; #769's exits landed as #1296), world-switch.
-  DispatchVp's acceptance, in the same contract: it runs the backend's check on the state with the register page's
-  fields taken (#943), and refuses 32-bit PAE paging mode in v0 (#976), world-switch. For a record that hv can check
-  (`checkable`), whose delivery to redo reads back from its pending interruption (`redo_wf`), the conditions of those
-  refusals, with those of both-pending events and of a first delivery that VM entry can't make, hold exactly where its
-  view leaves hv-vp's enterable states (#1233, #1529), and a child's run keeps such a record checkable (#1510),
-  world-switch. The model's enterable states are hv-vp's: the partition table's refinement pins them to the VP port's
-  set, which hv-vp defines from the backend's processor, the children's entry capabilities, and the switched MSRs' rules
-  (#1770,
-  #1810, world-switch), over #1017's split, #1014's `block_reg`, the shadow's canonical form, and the registers' VMCS
-  mapping (#1017, #400 to #402), with the model's set possibly infinite (#1228). That the capabilities are the
-  children's shared ones, equal on every CPU, which boot checks (vmx-enable), stays a premise of the hypercall glue.
+  hv-vmx and hv-svm check all three at every exit, in the state that the exit saved; should a check fail, it puts back
+  the state from before the entry and reports an unsupported exit. `ControlBlock::lemma_absent` adds that a register
+  that isn't well-formed reads 0, which hv-vmx proves of its view. A new VP's control block, as CreateVp builds it, is
+  in real mode at hv-virt's view, which is #965's premise for a new VP (#931), vp-regs. A child VP's control block,
+  which hv-vp builds and verifies on two trusted primitives (#821, with #810's constructor), over hv's blocks glue,
+  which builds it on hv-vmx's verified `Block::new` (#1358), hypercall-core. The children's entry checks on the VMM's
+  inputs: DispatchVp's hooks take the register page's inputs into the block, then run the exact entry checks on that
+  block, so the block that it checks is the one that it enters, and hv-vp's dispatch refuses it where a check fails
+  (`dispatch::invalid`, whose contract names each one, #3043), which the glue returns as INVALID_REGISTER_VALUE (#748,
+  which landed with #774; #769's exits landed as #1296), world-switch. DispatchVp's acceptance, in the same contract: it
+  runs the backend's check on the state with the register page's fields taken (#943), and refuses 32-bit PAE paging mode
+  in v0 (#976), world-switch. For a record that hv can check (`checkable`), whose delivery to redo reads back from its
+  pending interruption (`redo_wf`), the conditions of those refusals, with those of both-pending events and of a first
+  delivery that VM entry can't make, hold exactly where its view leaves hv-vp's enterable states (#1233, #1529), and a
+  child's run keeps such a record checkable (#1510), world-switch. The model's enterable states are hv-vp's: the
+  partition table's refinement pins them to the VP port's set, which hv-vp defines from the backend's processor, the
+  children's entry capabilities, and the switched MSRs' rules (#1770, #1810, world-switch), over #1017's split, #1014's
+  `block_reg`, the shadow's canonical form, and the registers' VMCS mapping (#1017, #400 to #402), with the model's set
+  possibly infinite (#1228). That the capabilities are the children's shared ones, equal on every CPU, which boot checks
+  (vmx-enable), stays a premise of the hypercall glue.
 - **Not proved.**
   - **That under VMX, hv enters with its block's own shadow (#3025):** that `Processor::enter` gives `run` that one, of
     which only the EPT pointer is proved to be the block's ([T4](#t4-unmap-and-tlb-safety)), and says rightly whether
     the block is a child's. It's also code that the shadow's launch state is the VMCS's, which `Processor::load` keeps
-    after its VMCLEAR. And that between its writes and the entry, `run` makes no other VMCS current, is review of that
-    one function.
+    after its VMCLEAR.
   - **That DispatchVp refuses a VP exactly where its state fails the checks (#3032).** `dispatch::invalid` decides each
     check, and what comes next takes only a VP that passed: a stage B VP's latch hold all of them, and `Host::enter` the
     switched MSRs'. But `dispatch`'s own contract doesn't say when it refuses a VP, and it's code that the run checks
     for 32-bit PAE paging again before each entry. hv enters no block that fails the processor's own checks either way.
   - That the exit that hv handles is the one that the processor took, for every exit (#3027), and which mitigations
     run around a child (#3025): [T6](#t6-cpu-state-isolation) has both.
-  - What a tool or a test checks: that only hv-vmx's path names VMX's entry instructions, by the trust report, which
-    doesn't restrict SVM's VMRUN (#3035); the VMCS's field encodings, by a second transcription; and a test guest
-    through VMRUN, by svm-smoke.
+  - What a tool or a test checks: that only hv-vmx's path names VMWRITE and VMX's entry instructions, and that it makes
+    no other VMCS current in between, which would be the one that the guest runs on, by the trust report, which doesn't
+    restrict SVM's VMRUN (#3035); the VMCS's field encodings, by a second transcription; and a test guest through
+    VMRUN, by svm-smoke.
 - **Trusted.** The root's run loop, which builds the root's VMCSs or VMCBs, and checks each entry. hv-vmx's `run` checks
   it again, but hv-svm's `Runner` only requires that it passed, so the root's entries under SVM rest on the loop. hv's
   bring-up of VMX and SVM on each CPU, which lets only the CPUs that pass the check of their capabilities run guests.
