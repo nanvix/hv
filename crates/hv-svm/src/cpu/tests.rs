@@ -1,6 +1,8 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_hwspec::svm::exit::VMEXIT_HLT;
+
 use super::*;
 use crate::caps::discover;
 use crate::fixtures::NPT;
@@ -46,9 +48,9 @@ fn cpu(m: Mitigations) -> Cpu {
 /// block's ASID, and reports the VMRUN. Returns whether there was a request, and the VMRUN's
 /// ASID and TLB_CONTROL.
 fn run(cpu: &mut Cpu, tag: &mut Tag) -> (bool, u32, u8) {
-    let requested = cpu.take_flush_request();
-    let r = cpu.assign(tag, ROOT, VP);
-    cpu.entered(r);
+    let requested = cpu.take_flush_request(Tracked::assume_new());
+    let r = cpu.assign(tag, ROOT, VP, Tracked::assume_new());
+    cpu.exited(r, VMEXIT_HLT, Tracked::assume_new());
     (requested, r.asid, r.tlb_control)
 }
 
@@ -75,11 +77,12 @@ fn without_a_flush_request_the_asids_stay() {
     let mut tag = Tag::stale();
     assert_eq!(run(&mut cpu, &mut tag), (false, 1, 1));
     let mut other = Tag::stale();
-    let r = cpu.assign(&mut other, ROOT + 0x1000, VP);
-    cpu.entered(r);
+    let r = cpu.assign(&mut other, ROOT + 0x1000, VP, Tracked::assume_new());
+    cpu.exited(r, VMEXIT_HLT, Tracked::assume_new());
     // Neither block loses its ASID, and nothing is flushed.
     assert_eq!(run(&mut cpu, &mut tag), (false, 1, 0));
-    assert_eq!(cpu.assign(&mut other, ROOT + 0x1000, VP).asid, 2);
+    let again = cpu.assign(&mut other, ROOT + 0x1000, VP, Tracked::assume_new());
+    assert_eq!(again.asid, 2);
 }
 
 #[test]

@@ -69,7 +69,7 @@ impl ChildPort {
             // guarantees, and it ends, with the load, within `withheld`, before the CPU refreshes
             // its shootdown generation (`space::direct_load`'s contract).
             let load = unsafe { space::direct_load() };
-            let (pa, attrs) = lookup_in::<N, _>(&load, root, gpa)?;
+            let (pa, attrs) = lookup_in::<N, _>(&load, root, gpa).0?;
             let write_back = matches!(N::memtype_of(attrs), Some(MemType::WriteBack));
             if !write_back || frame_kind(pa / PAGE_SIZE) != Some(Kind::Ram) {
                 return None;
