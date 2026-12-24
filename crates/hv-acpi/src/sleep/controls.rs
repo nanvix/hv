@@ -9,6 +9,8 @@
 //! register (hardware-reduced ACPI), whose layout it doesn't know; a PM1 control register outside
 //! I/O space, past its first port's bit 0, or shorter than ACPI allows; or a PM1 control register
 //! or SMI command port past port FFFFh, which names no I/O port.
+#[cfg(verus_keep_ghost)]
+pub mod spec;
 #[cfg(test)]
 mod tests;
 
@@ -89,22 +91,32 @@ const ABSENT: GenericAddress = GenericAddress {
     address: 0,
 };
 
-/// The sleep controls that `fadt` names, with \_S5_'s sleep types from its DSDT in `mem`. A
-/// hardware-reduced FADT names none, since ACPI has OSPM ignore its PM1 control blocks and SMI_CMD
-/// there (ACPI 6.5 §5.2.9), but it must name no sleep control register either. Refuses the first
-/// register that the root's port policy can't police, in this order: the sleep control register,
-/// PM1a's, PM1b's, PM1_CNT_LEN, and SMI_CMD. What it accepts is what hv-partition's proof that the
-/// root's intercepts confine it (T3) takes of the platform.
+/// The sleep controls that `fadt` names, with \_S5_'s sleep types from its DSDT in `mem`. Refuses
+/// the first register that the root's port policy can't police, in this order: the sleep control
+/// register, PM1a's, PM1b's, PM1_CNT_LEN, and SMI_CMD. What it accepts is what hv-partition's proof
+/// that the root's intercepts confine it (T3) takes of the platform.
+///
+/// It leaves out only what ACPI has OSPM ignore (ACPI 6.5 §5.2.9), which a root needn't (#3046): a
+/// PM1 control block's legacy field where the extended one names a register, and, on a
+/// hardware-reduced platform, every PM1 control block and SMI_CMD.
 pub fn find<M: AcpiMemory>(mem: &M, fadt: &Fadt) -> (r: Result<Controls, Refusal>)
     ensures
         r matches Ok(c) ==> {
             &&& fadt.sleep_control_reg matches Some(g) ==> g.address == 0
-            &&& c.pm1a matches Some(b) ==> b.len >= 2
-            &&& c.pm1b matches Some(b) ==> b.len >= 2
-            &&& fadt.flags & HW_REDUCED_ACPI == 0 ==> fadt.smi_cmd <= 0xffff
-            &&& fadt.flags & HW_REDUCED_ACPI == 0 ==> (c.smi is Some <==> fadt.smi_cmd != 0)
-            &&& c.smi matches Some(s) ==> s.port as u32 == fadt.smi_cmd && s.s4bios
-                == fadt.s4bios_req
+            &&& if fadt.flags & HW_REDUCED_ACPI != 0 {
+                c == (Controls { pm1a: None, pm1b: None, smi: None, s5: None })
+            } else {
+                &&& spec::names(fadt.pm1a_cnt_blk, fadt.x_pm1a_cnt_blk, fadt.pm1_cnt_len, c.pm1a)
+                &&& spec::names(fadt.pm1b_cnt_blk, fadt.x_pm1b_cnt_blk, fadt.pm1_cnt_len, c.pm1b)
+                &&& c.pm1a is Some || c.pm1b is Some ==> fadt.pm1_cnt_len >= 2
+                &&& fadt.smi_cmd <= 0xffff
+                &&& c.smi == if fadt.smi_cmd != 0 {
+                    Some(Smi { port: fadt.smi_cmd as u16, s4bios: fadt.s4bios_req })
+                } else {
+                    None
+                }
+                &&& c.s5 == spec::soft_off(mem, *fadt)
+            }
         },
 {
     let control = fadt.sleep_control_reg.unwrap_or(ABSENT);
@@ -138,7 +150,7 @@ fn pm1(block: Block, legacy: u32, extended: Option<GenericAddress>, len: u8) -> 
     Refusal,
 >)
     ensures
-        r matches Ok(Some(b)) ==> b.len == len,
+        r matches Ok(pm1) ==> spec::names(legacy, extended, len, pm1),
 {
     let reg = extended.unwrap_or(ABSENT);
     let (port, wide) = if reg.address != 0 {
@@ -165,7 +177,10 @@ fn pm1(block: Block, legacy: u32, extended: Option<GenericAddress>, len: u8) -> 
 /// X_DSDT if it's nonzero, as OSPM prefers it, and at DSDT otherwise. `None` if no valid DSDT lies
 /// there, or its \_S5_ isn't one that `s5` decodes: then the root's port policy drops every sleep
 /// request.
-pub fn soft_off<M: AcpiMemory>(mem: &M, fadt: &Fadt) -> Option<(u8, u8)> {
+pub fn soft_off<M: AcpiMemory>(mem: &M, fadt: &Fadt) -> (r: Option<(u8, u8)>)
+    ensures
+        r == spec::soft_off(mem, *fadt),
+{
     let x_dsdt = fadt.x_dsdt.unwrap_or(0);
     let address = if x_dsdt != 0 {
         x_dsdt

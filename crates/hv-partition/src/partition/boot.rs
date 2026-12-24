@@ -12,6 +12,7 @@
 //! (`spec::Boot::topology`), with the parameters that `Partitions::new`'s refinement and
 //! `o1`'s `lemma_system_base` take.
 
+use hv_spec::intercepts::Pm1;
 use hv_spec::prim::{CpuId, DeviceId, Frame, Regs};
 use hv_spec::state::{Activity, FrameState};
 use vstd::prelude::*;
@@ -64,6 +65,9 @@ pub struct Boot {
     pub enterable: ISet<(Regs, Activity)>,
     /// The root's port policy, as `root::io_policy` built it from the FADT.
     pub io: io::Config,
+    /// The PM1 control registers that the FADT names, each with the sleep type that the DSDT gives
+    /// S5 there, as hv-acpi's `sleep::controls::find` finds them.
+    pub pm1s: Seq<Pm1>,
     /// The FADT's SMI command port and S4BIOS request.
     pub smi_cmd: nat,
     pub s4bios_req: nat,

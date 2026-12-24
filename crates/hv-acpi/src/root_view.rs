@@ -66,12 +66,13 @@ pub trait AcpiMemory {
     ;
 }
 
-/// The table at `address`, if one ACPI region holds all of it and it sums to zero.
+/// The table at `address`, if one ACPI region holds all of it and it sums to zero. It never fails
+/// with `Missing`, which says that no table is listed.
 pub fn table<M: AcpiMemory>(mem: &M, address: u64) -> (r: Result<&[u8], Error>)
     ensures
         match r {
             Ok(t) => spec::table(mem, address) == Some(t@),
-            Err(_) => spec::table(mem, address) is None,
+            Err(error) => spec::table(mem, address) is None && error != Error::Missing,
         },
         r matches Ok(t) ==> table_at(t@) == Some(t@),
 {
@@ -365,7 +366,8 @@ pub struct Presented {
 
 /// The first table with `signature` that the RSDP's root table lists: the XSDT if the RSDP gives
 /// one, as OSPM does, and the RSDT otherwise. Fails if the root table or a table before the one
-/// with `signature` isn't valid, or if no table has `signature`.
+/// with `signature` isn't valid, or if no table has `signature`: with `Missing` only if each table
+/// that the root table lists is valid.
 pub fn find<'m, M: AcpiMemory>(mem: &'m M, rsdp: &Rsdp, signature: &[u8; 4]) -> (r: Result<
     &'m [u8],
     Error,
@@ -376,6 +378,7 @@ pub fn find<'m, M: AcpiMemory>(mem: &'m M, rsdp: &Rsdp, signature: &[u8; 4]) -> 
             Err(_) => spec::found(mem, *rsdp, signature@) is None,
         },
         r matches Ok(t) ==> table_at(t@) == Some(t@),
+        r matches Err(error) ==> error == Error::Missing ==> spec::unlisted(mem, *rsdp, signature@),
 {
     let xsdt = rsdp.xsdt_address.unwrap_or(0);
     let (root, wide) = if xsdt != 0 {
@@ -407,6 +410,11 @@ pub fn find<'m, M: AcpiMemory>(mem: &'m M, rsdp: &Rsdp, signature: &[u8; 4]) -> 
             HEADER_LEN <= pos <= t.len(),
             width == spec::width(wide),
             spec::found(mem, *rsdp, signature@) == spec::find_in(
+                mem,
+                spec::listed(t@, pos as int, wide),
+                signature@,
+            ),
+            spec::unlisted(mem, *rsdp, signature@) == spec::none_in(
                 mem,
                 spec::listed(t@, pos as int, wide),
                 signature@,
