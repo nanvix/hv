@@ -18,6 +18,7 @@ com1 = [
     "hv: persistent log: boot 0, with no log from a previous boot",
     "hv: warning: hv.toml's unsafe_unlocked_platform is set",
     "hv: platform locks: host bridge 8086:29c0 unknown, so not checked",
+    "hv: warning: platform locks: the firmware doesn't vouch for its SMI handlers: it lists no WSMT",
     "hv: warning: hv.toml's unsafe_vtd_without_catch_all is set",
     "hv: VT-d: identity domain on every unit",
     "hv: deposit pool: up to ",

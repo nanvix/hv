@@ -56,9 +56,10 @@
 //! host bridge has none of the lock bits that firmware sets on real platforms. It weakens hv's
 //! protections: hv then starts even if it can't tell that firmware locked the registers that
 //! place memory and closed SMRAM, so the root may remap memory around hv, or write SMM code, which
-//! runs above hv. hv also takes an AMD IOMMU whose capability block doesn't lock, as QEMU's
-//! doesn't. hv logs a warning on every boot with it, whatever `log` says. Never set it on a
-//! machine whose root isn't trusted.
+//! runs above hv. hv also starts where the firmware doesn't vouch for its SMI handlers, through
+//! which the root may then reach hv's memory, and takes an AMD IOMMU whose capability block doesn't
+//! lock, as QEMU's doesn't. hv logs a warning on every boot with it, whatever `log` says. Never set
+//! it on a machine whose root isn't trusted.
 //!
 //! `unsafe_missing_microcode = true` is for test setups only, such as CI's hosted runners, whose
 //! outer hypervisor hides the CPU's fixes against speculation vulnerabilities, most of which only
