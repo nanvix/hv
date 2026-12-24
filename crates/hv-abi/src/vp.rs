@@ -105,8 +105,9 @@ pub struct DispatchOutcome(pub u64);
 impl DispatchOutcome {
     /// The run ended with nothing for the VMM: a physical interrupt arrived, or hv reached one of
     /// the bounds that keep a child from holding a CPU in hv. It reflected an exception whose exit
-    /// interrupted another event's delivery, which stays pending for the next dispatch, or it
-    /// handled 64 exits in a row itself. hvdrv takes any pending interrupt, and dispatches again
+    /// interrupted another event's delivery, which stays pending for the next dispatch, it handled
+    /// 64 exits in a row itself, or it came to a second kick's exit in a row, a kick being hv's NMI
+    /// from another CPU (provisional). hvdrv takes any pending interrupt, and dispatches again
     /// unless it has reasons to return to the VMM. In a stage B partition, the run page's wake
     /// set names the VPs that hvdrv wakes first. There a run also ends this way as soon as the
     /// VP's IPI gives a halted VP an event, so that hvdrv wakes that VP, and whenever the VP's
