@@ -100,6 +100,11 @@ fn packages(root: &Path, workspace: &[Package], files: &[String]) -> Option<BTre
     if files.iter().any(|file| file.starts_with("fuzz/")) {
         affected.insert(fuzz::PACKAGE.to_owned());
     }
+    // The scenarios' manifests are in no package's directory, but xtask's tests load them.
+    let manifest = |file: &String| file.starts_with("tests/scenarios/") && file.ends_with(".toml");
+    if files.iter().any(manifest) {
+        affected.insert(env!("CARGO_PKG_NAME").to_owned());
+    }
     loop {
         let dependents: Vec<_> = (workspace.iter())
             .filter(|package| !affected.contains(&package.name))
