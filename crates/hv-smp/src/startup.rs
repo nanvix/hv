@@ -67,7 +67,7 @@ pub enum Outside {
 }
 
 /// That every processor that the firmware lists runs hv, guarded, that none comes later
-/// (`spec::all_in_hv`), and that any other got an INIT. Only [`check`] gives one. What the root's
+/// (`spec::all_in_hv`), and that hv sent any other an INIT. Only [`check`] gives one. What the root's
 /// vCPUs share holds one, so hv runs no root without it. It stays true: a CPU that came online
 /// leaves neither hv nor VMX operation, and keeps SVM on and VM_CR.R_INIT set.
 #[derive(Clone, Copy)]

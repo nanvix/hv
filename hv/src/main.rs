@@ -673,8 +673,7 @@ fn start_aps(boot: &BootInfo, sent: InitSent) {
 /// can be turned on `later` (hv-smp's verified `startup::check`): the root could run code of its
 /// own on a processor outside hv. Returns what says so, which the root's start needs
 /// (`root::share`), or `None` where the bootstrap processor has neither, so that hv runs no root.
-/// So every CPU with the root role runs `root::run`. Any other processor got the INIT that hv
-/// `sent`.
+/// So every CPU with the root role runs `root::run`. hv `sent` every other processor an INIT.
 fn check_cpus(sent: InitSent, processors: &[u32], later: bool) -> Option<AllInHv> {
     let cpus = percpu::cpus();
     let found: Vec<startup::Cpu> = cpus

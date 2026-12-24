@@ -562,7 +562,11 @@ Before the IOMMUs come up, hv sends every other processor an INIT, whether it's 
 EDK2 keeps in reserved memory, and that's the root's. The threat model has no malicious DMA until the IOMMUs translate,
 but from then on, a device could write there, and later the root, and a processor in the loop would run what they wrote,
 outside hv. After the INIT, it waits for a start-up IPI. Linux sends its CPUs an INIT before a kexec for a like reason:
-the new kernel may write over the loop in which the old one left them (its commit 45e34c8af58f).
+the new kernel may write over the loop in which the old one left them (its commit 45e34c8af58f). The bootstrap
+processor sends the INIT in x2APIC mode, while the others' local APICs may still be in xAPIC mode. We know of nothing in
+the SDM on a broadcast across the two. In one test on hardware, for QEMU, one to FFFFFFFFH arrived there
+([its list](https://lists.gnu.org/archive/html/qemu-devel/2023-04/msg01226.html)). If the INIT didn't arrive, the APs
+would take no start-up IPI, and hv would refuse to start.
 
 The INIT has its price, which lasts until each AP's start, and for good on a processor that the MADT doesn't mark as
 enabled:

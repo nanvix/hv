@@ -25,6 +25,7 @@ use hv_smp::x2apic::Icr;
 use crate::backend::{self, Svm, Vmx};
 #[cfg(feature = "test-child")]
 use crate::child_smoke;
+use crate::log::error;
 use crate::percpu::{self, PerCpu, Role};
 #[cfg(feature = "test-shootdown")]
 use crate::shootdown_smoke;
@@ -77,6 +78,10 @@ pub unsafe fn start(trampoline: &Trampoline, sent: InitSent) {
             tsc::delay(STARTUP_DELAY_US);
         }
         if !tsc::wait(ONLINE_TIMEOUT_US, || cpu.online.load(Ordering::Acquire)) {
+            error!(
+                "CPU {} (x2APIC ID {}) didn't come online in time, so hv starts no other",
+                cpu.index, cpu.apic_id
+            );
             return;
         }
     }
