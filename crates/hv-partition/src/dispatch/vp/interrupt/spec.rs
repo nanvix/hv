@@ -11,9 +11,9 @@ use hv_hypercall::handler::{Hold, Holds, VpCallResult};
 use hv_hypercall::vmcall::spec::{scan_ran, simple_outcome};
 use hv_spec::abi::decode::Inputs;
 use hv_spec::abi::decode::event::virtual_interrupt;
-use hv_spec::env::runs_lag;
 use hv_spec::hypercall::Hypercall;
 use hv_spec::prim::VpIndex;
+use hv_spec::system::lock::runs_lag;
 use vstd::prelude::*;
 
 use crate::ports::interrupt::finalized;
