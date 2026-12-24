@@ -45,7 +45,8 @@ verus! {
 /// RIP and the next RIP that it enters with, which left `b` (`Block::advance_for_injection`).
 pub proof fn lemma_prepared(p: Prepared, cpu: Cpu, r: Assigned, before: Block, b: Block, s: Switch)
     requires
-        valid(cpu.spec_caps()@, p.taken) && p.taken.canonical(),
+        valid(cpu.spec_caps()@, p.taken),
+        b.canonical(),
         entered(cpu.spec_caps()@, p.taken) == entered(cpu.spec_caps()@, before),
         p.taken.page()@ == composed(
             cpu.spec_caps()@,

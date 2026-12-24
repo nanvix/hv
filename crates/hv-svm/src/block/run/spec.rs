@@ -37,12 +37,14 @@ pub spec const INT_DATA: int = 0x90;
 impl Prepared {
     /// What a VMRUN of block `b` on processor `cpu`, with the trampoline's switch `s`, asks of what hv
     /// prepared:
-    /// - `b` is the block that hv composed the VMRUN from, which passes the entry checks and is in
-    ///   canonical form, with RIP past a software injection's instruction, and its VMCB is the one
-    ///   that hv composed (`at_vmrun`): with the block's intercepts, hv's CR0 and CR4 bits among
-    ///   them, and INVLPGB's where this processor has it, the maps of the block's own filter
-    ///   (`Block::is_canonical`), and the event that it injects (T3, T8). So the VMRUN passes the
-    ///   checks (`proofs::lemma_prepared_passes`);
+    /// - `b` is the block that hv composed the VMRUN from, which passes the entry checks, with RIP
+    ///   past a software injection's instruction, and its VMCB is the one that hv composed
+    ///   (`at_vmrun`): with the block's intercepts, hv's CR0 and CR4 bits among them, and
+    ///   INVLPGB's where this processor has it, and the event that it injects (T3, T8). So the VMRUN
+    ///   passes the checks (`proofs::lemma_prepared_passes`);
+    /// - `b` itself is in canonical form, so its VMCB names the maps of its own filter
+    ///   (`Block::is_canonical`, T3). `taken` can't stand for it there: the two agree in hv-virt's
+    ///   view, which leaves out where a filter's maps are;
     /// - the VMCB's ASID and TLB_CONTROL are what this processor's pool gave for this VMRUN, after a
     ///   take of this processor's flush request, as the pool stands now (T4): the ASID stands for the
     ///   VMCB's nested root and the block's VP tag, no flush has retired it, and TLB_CONTROL flushes
@@ -57,7 +59,8 @@ impl Prepared {
         let (caps, pool) = (cpu.spec_caps(), cpu.spec_asids());
         let (v, invlpgb, step) = (b.page()@, caps.spec_invlpgb(), vectors(self.armed));
         self.permit.given() matches Some(r) && {
-            &&& valid(caps@, self.taken) && self.taken.canonical()
+            &&& valid(caps@, self.taken)
+            &&& b.canonical()
             &&& v == at_vmrun(caps@, self.taken, invlpgb, step, r.asid, r.tlb_control)
             &&& b.guest() == self.taken.guest().with_reg(Reg::Rip, v.save.rip)
             &&& self.permit.cpu() == pool.spec_cpu()
