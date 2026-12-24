@@ -386,14 +386,14 @@ that stays unproven; see each path's "Nothing checks".
   4. the exit that returns the CPU to the root, with the exit message.
 
   The T7 refinement of its steps is on main (#2231): each hold, exit and return of the run is the model's step for the
-  VP where the run's code states it, which leaves out a stage A VP's HLT (#3031), given four premises, which the
-  paragraph below names where it takes them. That the run is the sequence of these steps is argued here, and no contract
-  says it (#3034). Two of the premises have an issue under #2033: the cross-CPU part of a flush wait's end and of a
-  stage B VP's events during it (#2820), and the registers that a stage B VP's vLAPIC access completes (#2784). The
-  third, the registers of the exits that hv serves itself, `switch::effected` proves from the backends' report of the
-  exit, which `Processor::enter` ensures and the run states (#2787). The fourth, under which `switch::answered` proves
-  the registers of the exits that take steps of their own, rests on the word of hv's DispatchVp glue since #2938, but
-  for a stage B flush's part, which is #2820's.
+  VP where the run's code states it, which leaves out some returns, such as a stage A VP's HLT (#3031), given four
+  premises, which the paragraph below names where it takes them. That the run is the sequence of these steps is argued
+  here, and no contract says it (#3034). Two of the premises have an issue under #2033: the cross-CPU part of a flush
+  wait's end and of a stage B VP's events during it (#2820), and the registers that a stage B VP's vLAPIC access
+  completes (#2784). The third, the registers of the exits that hv serves itself, `switch::effected` proves from the
+  backends' report of the exit, which `Processor::enter` ensures and the run states (#2787). The fourth, under which
+  `switch::answered` proves the registers of the exits that take steps of their own, rests on the word of hv's
+  DispatchVp glue since #2938, but for a stage B flush's part, which is #2820's.
   #912, on main, maps a parked VP's
   record to hv-spec's model of the VP, which it needs. For a
   stage B VP, hv-vp maps each of its holds to hv-spec's steps on the VP's model
