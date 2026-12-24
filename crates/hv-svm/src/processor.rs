@@ -90,7 +90,7 @@ verus! {
 
 /// A processor with SVM enabled, as the backend runs guests on it: the processor, hv's wiring for
 /// its runs, the block that hv loaded last, the nested roots under which the processor may cache
-/// translations, and what its VMRUNs take of hv (`svm::vmrun`).
+/// translations, and what its VMRUNs take of hv (`svm::vmrun_guest`).
 pub struct Runner<H> {
     pub(crate) cpu: Cpu,
     /// What hv's wiring gives the processor's runs, which hv may change between them.
@@ -233,7 +233,7 @@ impl<H> Runner<H> {
     /// Processor `cpu`, with hv's wiring `wiring`, and no block loaded, whose runs return to hv's
     /// state in its host VMCB at physical address `host`, enter a guest only while its gate `gate`
     /// holds 0, if it has one, and kick it with `kick` for an NMI window, if hv gives one
-    /// (`svm::vmrun`). Its next VMRUN flushes every ASID (`Pool::flushed`), so that it caches
+    /// (`svm::vmrun_guest`). Its next VMRUN flushes every ASID (`Pool::flushed`), so that it caches
     /// nothing yet under any nested root, as hv-virt sees it.
     ///
     /// # Safety
@@ -509,7 +509,7 @@ impl<H> Runner<H> {
         let ghost taken = *block;
         let mut switch = self.cpu.switch(block.child(), block.spec_ctrl());
         block.prepare_switch(caps, armed, &mut switch);
-        // `vmrun` says nothing of the switch's flags after the run, so the exit takes back
+        // `vmrun_guest` says nothing of the switch's flags after the run, so the exit takes back
         // IA32_DEBUGCTL only where this run switched it (`Block::conclude_switch`).
         let debugctl = switch.debugctl;
         block.advance_for_injection(caps);
