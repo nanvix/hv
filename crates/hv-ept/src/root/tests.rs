@@ -223,7 +223,7 @@ fn lookup_in_finds_what_the_roots_leaves_map<F: Observe>() {
     let table = arena.build::<F>(&root(), CAPS).unwrap();
     // SAFETY: the memory adopts no frame, and the test walks only the tables built in the arena.
     let loads = unsafe { arena.mem().loads() };
-    let lookup = |gpa| crate::child::lookup_in::<F, DirectLoad>(&loads, table.root(), gpa);
+    let lookup = |gpa| crate::child::lookup_in::<F, DirectLoad>(&loads, table.root(), gpa).0;
     assert_eq!(translate(&table, 0x5abc_d123), Some((0x5abc_d123, WB, 3)));
     for gpa in [
         0x1234,
