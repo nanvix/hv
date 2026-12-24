@@ -126,7 +126,7 @@ impl<'a, A: AddressSpace, R: HostRam> RawReader for SpaceMemory<'a, A, R> {
             proofs::lemma_word(frame, gpa);
         }
         let addr = (frame << 12) | (gpa & 0xfff);
-        let value = self.ram.load(addr, Ghost(self.space.view()), Ghost(gpa));
+        let value = self.ram.load_ram(addr, Ghost(self.space.view()), Ghost(gpa));
         assert(self.ram().gave(addr, value));
         Some(value)
     }
