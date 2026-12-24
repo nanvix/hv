@@ -1090,7 +1090,12 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
   one hypercall step, for hv's copy of the input page, and for some values of what the handlers read elsewhere (a VP's
   XSAVE state, a child's memory, the TSC), up to the pool frames that the handlers take and return and to what other
   CPUs do meanwhile, whose runs go from the root's return from the model's state after the call to its return from the
-  state that the components hold after it, as T7's last step has them (`lemma_t7`). Where a VP call finds its VP
+  state that the components hold after it, as T7's last step has them (`lemma_t7`). The step is the one for the call
+  that hv-spec decodes from the root's registers and hv's copy of its input page, which is what hv read of the frame
+  that RDX names, and hv copies the call's output alone to the root, to the frame that R8 names, if the call has an
+  output page: `vmcall::handle` ensures `vmcall::spec::copied`, over hv's ghost log of its copies to the root's pages,
+  on the hypercall glue's word that its copies read and reach those frames ([TRUSTED](TRUSTED.md), "hv's hypercall
+  glue"), and `lemma_t7` keeps the call (#3033). Where a VP call finds its VP
   running, the components' view lags behind the model's state only in the VPs that other CPUs run, and keeps the
   invariant, so hv-spec reverses the runs from it (`env::runs_lag`, #2629). T7 instead
   requires a sequence for a successful finalized 0303h: one `InterruptVisit` at each visited VP's hold, then
@@ -1726,9 +1731,10 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
     `lemma_access_b`, and an IA32_DEBUGCTL of 0 of `lemma_halted_b`.
 - **Trusted.** The calling CPU is a model CPU in root mode, by the root run loop's glue (root-vmx); that it's at CPL 0
   is proved. hv's hypercall glue (approved): it holds the lock from the table's first use to the VMCALL's end, copies
-  root frames only after the table says the root reaches them, reads each input once, applies the result as the verified
-  return says, starts the table once, and takes the table's refined state as the ghost pre-state; and after LogRead and
-  Stats, it logs up to 64 recorded DMA faults through the table's verified fault drain. hv's DispatchVp glue: what hv
+  root frames only after the table says the root reaches them, reads each input once, copies to the frames that its
+  ghost values name (`RootPages::read`, `Model::copies`), applies the result as the verified return says, starts the
+  table once, and takes the table's refined state as the ghost pre-state; and after LogRead and Stats, it logs up to 64
+  recorded DMA faults through the table's verified fault drain. hv's DispatchVp glue: what hv
   reads of the host for a child's exits, and T5's links between a slot's events and the model's. hv's VP directory and
   blocks glue, and its EPT invalidation glue, as [TRUSTED.md](TRUSTED.md) has them.
 - **Open.**
