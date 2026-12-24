@@ -9,10 +9,12 @@ use hv_virt::block::ControlBlock;
 use hv_virt::guest::Reg;
 use hv_virt::processor::Processor;
 
-use super::spec_pae_paging;
-use crate::child::spec_delivery_ok;
+use super::{Refusal, Seen, spec_pae_paging};
+use crate::child::{both_pending, spec_delivery_ok};
 use crate::exits::{MsrRules, msr_values_ok};
+use crate::inputs::{Inputs, spec_event_ok, took};
 use crate::record::Record;
+use crate::vps::regs::spec::kept;
 
 verus! {
 
@@ -46,6 +48,75 @@ pub open spec fn checks_fail<P: Processor>(
     ||| !cpu.valid(&rec.block)
     ||| !spec_delivery_ok(rec.block.guest().reg(Reg::Cr0), rec.redo, rec.event0)
     ||| !msrs_take(rec, rules)
+}
+
+/// The VMM's inputs `inputs` for a dispatch are valid: there are some, they ask for an event that a
+/// run page's injection may (`inputs::spec_event_ok`), and they're the register page's fields
+/// (`inputs::Inputs::wf`).
+pub open spec fn inputs_ok(inputs: Option<Inputs>) -> bool {
+    inputs matches Some(i) && spec_event_ok(i.event) && i.wf()
+}
+
+/// Why a dispatch on `cpu`, with MSR rules `rules`, refuses the VP that it saw as `s`, if it does
+/// (`super::dispatch`), in the order that it checks: the VP shut down; it has both a pending
+/// exception event and a delivery to redo (`child::both_pending`); the VMM's inputs are invalid
+/// (`inputs_ok`); the record with them taken fails the checks
+/// (`checks_fail`), or has both events; or a stage B VP's record with its latches applied fails
+/// the checks (`super::latch::latch_hold`).
+pub open spec fn refusal<P: Processor>(cpu: &P, s: Seen<P::Block>, rules: MsrRules) -> Option<
+    Refusal,
+> {
+    if s.found.block.guest().activity is Shutdown {
+        Some(Refusal::Shutdown)
+    } else if both_pending(s.found) {
+        Some(Refusal::Events)
+    } else if !inputs_ok(s.inputs) {
+        Some(Refusal::Inputs)
+    } else if checks_fail(cpu, s.taken, rules) {
+        Some(Refusal::Invalid)
+    } else if both_pending(s.taken) {
+        Some(Refusal::Events)
+    } else if s.taken.apic && checks_fail(cpu, s.latched, rules) {
+        Some(Refusal::Invalid)
+    } else {
+        None
+    }
+}
+
+/// What a dispatch made of the record of the VP that it saw as `s`: the record with the VMM's
+/// inputs taken is the one that it found with their fields taken (`inputs::took`), and only them,
+/// if they're valid, and otherwise the one that it found; and a stage A VP has no latches.
+pub open spec fn made<B: ControlBlock>(s: Seen<B>) -> bool {
+    &&& if inputs_ok(s.inputs) {
+        took(s.found, s.taken, s.inputs->Some_0) && kept(s.found, s.taken)
+    } else {
+        s.taken == s.found
+    }
+    &&& !s.taken.apic ==> s.latched == s.taken
+}
+
+/// The record that the run of the VP that a dispatch saw as `s` starts from is the record with its
+/// latches applied, but for the CPU whose translations are current for the VP, which a latched
+/// INIT drops (`Record::last_cpu`); and, unless the VP sleeps, with its pending exception event
+/// taken into the delivery that its entry makes first (`child::take_event`).
+pub open spec fn started<B: ControlBlock>(s: Seen<B>) -> bool {
+    let l = Record { last_cpu: s.start.last_cpu, ..s.latched };
+    if s.sleeps {
+        s.start == l
+    } else {
+        &&& s.start.keeps_areas(l)
+        &&& s.start.block.placement() == l.block.placement()
+        &&& s.start.block.guest().intercepts == l.block.guest().intercepts
+        &&& s.start.block.guest().activity == l.block.guest().activity
+        &&& !both_pending(l) ==> s.start.event0 & 1 == 0
+        &&& s.start == Record {
+            block: s.start.block,
+            redo: s.start.redo,
+            redo_pic: s.start.redo_pic,
+            event0: s.start.event0,
+            ..l
+        }
+    }
 }
 
 } // verus!

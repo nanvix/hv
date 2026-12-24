@@ -457,7 +457,7 @@ pub fn take<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, inputs:
         old(rec).areas::<M>(),
     ensures
         final(rec).areas::<M>(),
-        u is None ==> *final(rec) == *old(rec),
+        u is None ==> *final(rec) == *old(rec) && !inputs.wf(),
         final(rec).redo_pic == old(rec).redo_pic,
         u matches Some(u) ==> {
             &&& inputs.wf()

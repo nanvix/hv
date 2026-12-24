@@ -709,7 +709,7 @@ fn go_vp<K: SmokeBackend>(
     };
     // The child is partition 0, and `vp` one of its two VPs.
     let bus = ApicBus::new(directory, 0, vp as u8, binding.cpu, &smp::VpKicks);
-    let (outcome, shut) = dispatch(
+    let (outcome, shut, _) = dispatch(
         &mut counted,
         binding,
         &bus,
