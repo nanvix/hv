@@ -23,8 +23,12 @@ pub open spec fn holds(pm: PhysMem, pa: PhysAddr, words: Seq<u64>) -> bool {
 
 impl Filter {
     /// Physical memory `pm`, as the processor reads it, holds the filter's bitmaps at their
-    /// addresses, as `Filter::new`'s and `Filter::split`'s callers vouch: each address is its
-    /// bitmaps' own, their frames are physically contiguous, and nothing changes them any more.
+    /// addresses:
+    /// - `Filter::new`'s and `Filter::split`'s callers vouch that each address is its bitmaps' own,
+    ///   and that their frames are physically contiguous;
+    /// - `Filter::new` puts the MSR bitmap 2000h after I/O bitmap A, by the layout of `Bitmaps`,
+    ///   which a unit test checks (`the_bits_sit_where_the_processor_reads_them`);
+    /// - the filter's references to the bitmaps are `'static`, so nothing changes them any more.
     pub open(crate) spec fn in_memory(&self, pm: PhysMem) -> bool {
         holds(pm, self.io_pa(), self.io@) && holds(pm, self.msr_pa(), self.msr@)
     }

@@ -4,7 +4,8 @@
 //! What a guest exits by under the controls with which its block enters (`Cpu::entry_controls`), by
 //! hv-hwspec's model of what makes a guest exit (`vmx::exits`, SDM Vol. 3C §28.1): its accesses to
 //! MSRs and ports exactly where the block's filter says (`lemma_filter_exits`), and instructions
-//! exactly where hv-virt's intercepts say (`lemma_intercepts_exit`).
+//! exactly where hv-virt's intercepts say (`lemma_intercepts_exit`), the others that a control could
+//! make exit never (`lemma_no_other_exits`).
 
 use hv_hwspec::addr::PhysMem;
 use hv_hwspec::vmx::controls::VmcsControls;
@@ -71,20 +72,23 @@ pub proof fn lemma_filter_exits(cpu: Cpu, b: Block, pm: PhysMem)
     lemma_filter(pm, cpu.entry_controls(&b), b.filter);
 }
 
+/// Instruction `i` exits in a guest with controls `c` if `on`, and never if not, by hv-hwspec's
+/// model, whatever the XSS-exiting and ENCLS-exiting bitmaps hold.
+pub open spec fn exits_if(c: VmcsControls, i: Instruction, on: bool) -> bool {
+    forall|xss: u64, encls: u64| #[trigger] instruction_exits(c, xss, encls, i) == on
+}
+
 /// Of hv-virt's intercepts, a guest with controls `c` exits by exactly those of `x`, by hv-hwspec's
-/// model, which leaves out the control of external interrupts and the exception bitmap.
+/// model, which has no name for the control of external-interrupt exiting, and leaves out the
+/// exception bitmap.
 pub open spec fn exits_by(c: VmcsControls, x: Intercepts) -> bool {
     &&& c.nmi_exiting() == x.nmi
-    &&& forall|xss: u64, encls: u64|
-        #![trigger instruction_exits(c, xss, encls, Instruction::Hlt)]
-        {
-            &&& instruction_exits(c, xss, encls, Instruction::Hlt) == x.hlt
-            &&& instruction_exits(c, xss, encls, Instruction::Mwait) == x.mwait
-            &&& instruction_exits(c, xss, encls, Instruction::Monitor) == x.monitor
-            &&& instruction_exits(c, xss, encls, Instruction::Pause) == x.pause
-            &&& instruction_exits(c, xss, encls, Instruction::Wbinvd) == x.wbinvd
-            &&& instruction_exits(c, xss, encls, Instruction::Rdpmc) == x.rdpmc
-        }
+    &&& exits_if(c, Instruction::Hlt, x.hlt)
+    &&& exits_if(c, Instruction::Mwait, x.mwait)
+    &&& exits_if(c, Instruction::Monitor, x.monitor)
+    &&& exits_if(c, Instruction::Pause, x.pause)
+    &&& exits_if(c, Instruction::Wbinvd, x.wbinvd)
+    &&& exits_if(c, Instruction::Rdpmc, x.rdpmc)
     &&& mov_to_cr8_exits(c) == x.cr8 && mov_from_cr8_exits(c) == x.cr8
 }
 
@@ -138,6 +142,59 @@ pub proof fn lemma_intercepts_exit(cpu: Cpu, b: Block)
         &&& (p2 & (1u64 << 6u64) != 0) == (proc2 & 0x40 != 0)
     }) by (bit_vector);
     assert(view::intercepts(pin, proc1, proc2, u.exception_bitmap) == b.guest().intercepts);
+}
+
+/// A guest with controls `c` runs the other instructions that have an exiting control of their own
+/// in hv-hwspec's model natively: INVLPG and INVPCID, RDTSC and RDTSCP, RDRAND, RDSEED, the accesses
+/// to debug registers and to descriptor tables, and MOV to and from CR3. Nor does a loop of PAUSEs
+/// exit. XSAVES, XRSTORS, and ENCLS exit by bitmaps of their own.
+pub open spec fn no_other_exits(c: VmcsControls) -> bool {
+    &&& exits_if(c, Instruction::Invlpg, false) && exits_if(c, Instruction::Invpcid, false)
+    &&& exits_if(c, Instruction::Rdtsc, false) && exits_if(c, Instruction::Rdtscp, false)
+    &&& exits_if(c, Instruction::Rdrand, false) && exits_if(c, Instruction::Rdseed, false)
+    &&& exits_if(c, Instruction::MovDr, false) && exits_if(c, Instruction::DescriptorTable, false)
+    &&& !c.cr3_load_exiting() && !c.cr3_store_exiting() && !c.pause_loop_exiting()
+}
+
+/// No entry of hv's turns on a control that would make one of the other instructions exit
+/// (`no_other_exits`), whatever the block, and no processor of hv's forces one on.
+pub proof fn lemma_no_other_exits(cpu: Cpu, b: Block)
+    requires
+        cpu.inv(),
+    ensures
+        no_other_exits(cpu.entry_controls(&b)),
+{
+    let (f1, f2) = (cpu.caps@.procbased, cpu.caps@.procbased2);
+    let (chosen1, chosen2) = (b.vmcs.checked.controls.proc1, b.vmcs.checked.controls.proc2);
+    let (proc1, proc2) = (cpu.entry_controls(&b).proc1, cpu.entry_controls(&b).proc2);
+    let n = crate::vmcs::spec::optional(!b.child);
+    assert({
+        let p1 = proc1 as u64;
+        &&& p1 & (1u64 << 9u64) == 0 && p1 & (1u64 << 12u64) == 0 && p1 & (1u64 << 15u64) == 0
+        &&& p1 & (1u64 << 16u64) == 0 && p1 & (1u64 << 23u64) == 0
+    }) by (bit_vector)
+        requires
+            proc1 == ((f1 & 0xffff_ffff) | 0x9200_0008 | (chosen1 as u64 & 0x6040_0c84) | (
+            if chosen1 & 0x18_0000 == 0x18_0000 {
+                0x18_0000u64
+            } else {
+                0
+            })) as u32,
+            f1 & 0xffff_ffff & !0xf600_65f2u64 == 0,
+    ;
+    assert({
+        let p2 = proc2 as u64;
+        &&& p2 & (1u64 << 2u64) == 0 && p2 & (1u64 << 10u64) == 0 && p2 & (1u64 << 11u64) == 0
+        &&& p2 & (1u64 << 16u64) == 0
+    }) by (bit_vector)
+        requires
+            proc2 == ((f2 & 0xffff_ffff) | 0xa2 | (n & (f2 >> 32)) | (chosen2 as u64
+                & 0x40)) as u32,
+            n == 0x0410_1008u64 | 0x8000u64 || n == 0x0410_1008u64 & !0x0400_0000u64,
+            f2 & 0xffff_ffff & !0xa2u64 == 0,
+    ;
+    assert(0u64 & (1u64 << 2u64) == 0 && 0u64 & (1u64 << 10u64) == 0 && 0u64 & (1u64 << 11u64) == 0
+        && 0u64 & (1u64 << 16u64) == 0) by (bit_vector);
 }
 
 } // verus!
