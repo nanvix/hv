@@ -105,10 +105,10 @@ policy, and the [verification architecture](architecture/verification.md) shows 
   test-db hook, which runs before any guest. A function that only reads these registers isn't restricted. T1 has one
   more: hv-partition's `SpaceMemory::read`, which finds the host address in the address space that it's given, as its
   contract says. T4's are hv's run loop, `root::run`, which each CPU runs, the smoke tests' functions, which run before
-  it, and hv-svm's `Runner::run`, which keeps its loan to itself. Reviewing a change to a listed file includes checking
-  this. The report reads tokens, so an instruction that assembly encodes as raw bytes (`.byte 0x0f, 0x01, 0xc2`), a name
-  that an assembler macro joins (`vm\op`), and an assembly macro that a metavariable names (`$asm!("vmlaunch")`) escape
-  it: review still covers those.
+  it, and hv-svm's `Runner::run`, which hands its loan to `Reentry::reenter` alone, whose glue makes its checks' tokens
+  itself. Reviewing a change to a listed file includes checking this. The report reads tokens, so an instruction that
+  assembly encodes as raw bytes (`.byte 0x0f, 0x01, 0xc2`), a name that an assembler macro joins (`vm\op`), and an
+  assembly macro that a metavariable names (`$asm!("vmlaunch")`) escape it: review still covers those.
 - The trusted base doesn't grow without review. A PR that adds an entry, or widens what an entry trusts, lists the
   change under "Trusted base" in its description and needs explicit approval. The owner delegated routine
   approvals on 2026-12-02:
