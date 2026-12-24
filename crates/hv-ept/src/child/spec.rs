@@ -159,6 +159,25 @@ pub open spec fn given<L: Load>(mem: &L, gpa: u64, loads: Seq<(u64, u64)>) -> bo
         )
 }
 
+/// Entry `entry` of a table at `level` references the table at `table`.
+pub open spec fn references<F: Nested>(entry: u64, level: nat, table: u64) -> bool {
+    F::interp(entry, level) == (Entry::<F::Attrs>::Table { addr: table })
+}
+
+/// The record `loads` starts in the root table at `root`, and goes on in the table that each entry
+/// references. Two levels may select the same index, so without this, the record could hold two
+/// loads of one entry as two levels' entries. With it, that takes a table that references itself,
+/// and hv's tables, which each have one level, never do.
+pub open spec fn chained<F: Nested>(root: u64, loads: Seq<(u64, u64)>) -> bool {
+    &&& loads.len() > 0 ==> loads[0].0 == root
+    &&& forall|k: int|
+        0 <= k && k + 1 < loads.len() ==> references::<F>(
+            #[trigger] loads[k].1,
+            (4 - k) as nat,
+            loads[k + 1].0,
+        )
+}
+
 /// Tables `m` hold each entry that a walk of `gpa` loaded, where it loaded it ([`given`]).
 pub open spec fn holds(m: Map<u64, Seq<u64>>, gpa: u64, loads: Seq<(u64, u64)>) -> bool {
     forall|k: int|

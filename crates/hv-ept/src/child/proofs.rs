@@ -235,6 +235,45 @@ pub proof fn lemma_walked<F: Nested>(
     lemma_frame_in_page(leaf.addr, leaf.level, gpa);
 }
 
+/// Memory `m` translates `gpa`'s guest frame to nothing if the walk of `gpa` from `root` finds no
+/// page.
+proof fn lemma_unwalked<F: Nested>(m: Map<u64, Seq<u64>>, root: u64, gpa: u64)
+    requires
+        walk::<F>(m, root, 4, gpa) is None,
+        gpa < GPA_END,
+    ensures
+        !translations::<F>(m, root).contains_key(spec::gfn(gpa)),
+{
+    broadcast use vstd::set_lib::range_set_properties;
+
+    let g = spec::gfn(gpa);
+    lemma_same_gfn(gpa, g as u64);
+    lemma_walk_same::<F>(m, root, 4, gpa, (g * 0x1000) as u64);
+}
+
+/// The address at `gpa`'s offset in a page of 4 KiB or 2 MiB at `addr` has `gpa`'s offset in its
+/// frame.
+proof fn lemma_offset_kept(addr: u64, level: u64, gpa: u64)
+    requires
+        level == 1 || level == 2,
+        addr as nat % page_size(level as nat) == 0,
+        addr + page_size(level as nat) <= u64::MAX,
+    ensures
+        (addr + gpa as nat % page_size(level as nat)) % 0x1000 == gpa % 0x1000,
+{
+    if level == 1 {
+        assert(add(addr, gpa % 0x1000) % 0x1000 == gpa % 0x1000) by (bit_vector)
+            requires
+                addr % 0x1000 == 0,
+        ;
+    } else {
+        assert(add(addr, gpa % 0x20_0000) % 0x1000 == gpa % 0x1000) by (bit_vector)
+            requires
+                addr % 0x20_0000 == 0,
+        ;
+    }
+}
+
 /// The frame that holds the address at `gpa`'s offset in the page at `addr`, of `level`, is the
 /// page's frame at the offset of `gpa`'s guest frame in the page.
 proof fn lemma_frame_in_page(addr: u64, level: u64, gpa: u64)
@@ -306,6 +345,35 @@ pub(super) proof fn lemma_given_push<L: Load>(
             (4 - k) as nat,
         ) as int] == #[trigger] loads[k].1 by {
             assert(all[k] == loads[k]);
+        }
+    }
+}
+
+/// A walk that goes on in the table at `table`, which is the root table if it has loaded nothing
+/// yet, and otherwise the one that its last entry references, still has a chain for its record
+/// ([`chained`]) once it loads an entry there.
+pub(super) proof fn lemma_chained_push<F: Nested>(
+    root: u64,
+    loads: Seq<(u64, u64)>,
+    table: u64,
+    entry: u64,
+)
+    requires
+        chained::<F>(root, loads),
+        loads.len() == 0 ==> table == root,
+        loads.len() > 0 ==> references::<F>(loads.last().1, (5 - loads.len()) as nat, table),
+    ensures
+        chained::<F>(root, loads.push((table, entry))),
+{
+    let all = loads.push((table, entry));
+    assert forall|k: int| 0 <= k && k + 1 < all.len() implies references::<F>(
+        #[trigger] all[k].1,
+        (4 - k) as nat,
+        all[k + 1].0,
+    ) by {
+        assert(all[k] == loads[k]);
+        if k + 1 < loads.len() {
+            assert(all[k + 1] == loads[k + 1]);
         }
     }
 }
@@ -632,7 +700,8 @@ impl<F: Nested, M: TableMem> Child<F, M> {
                 None => !self.view().contains_key(spec::gfn(gpa)),
             },
     {
-        broadcast use vstd::set_lib::range_set_properties;
+        hide(walk);
+        hide(spec::translations);
 
         let (m, root) = (self.table.contents(), self.spec_root());
         self.table.lemma_walk_wf(gpa);
@@ -641,18 +710,46 @@ impl<F: Nested, M: TableMem> Child<F, M> {
         assert(self.view() == translations::<F>(m, root));
         match r {
             Some((pa, _)) => {
-                lemma_walked::<F>(m, root, gpa, pa as int, 2, self.spec_max_phys());
                 let leaf = walk::<F>(m, root, 4, gpa)->0;
-                assert(leaf.level == 1 || leaf.level == 2);
-                assert(leaf.addr % 0x20_0000 == 0 ==> (leaf.addr + gpa % 0x20_0000) % 0x1000 == gpa
-                    % 0x1000);
+                lemma_walked::<F>(m, root, gpa, pa as int, 2, self.spec_max_phys());
+                lemma_offset_kept(leaf.addr, leaf.level, gpa);
             },
-            None => {
-                let g = spec::gfn(gpa);
-                lemma_same_gfn(gpa, g as u64);
-                lemma_walk_same::<F>(m, root, 4, gpa, (g * 0x1000) as u64);
-            },
+            None => lemma_unwalked::<F>(m, root, gpa),
         }
+    }
+
+    /// Where the child's current tables hold what [`fault_in`] loaded for `gpa` from their root,
+    /// its answer is what the address space makes of the access: whether it translates `gpa`'s
+    /// guest frame, and with every right in `access`.
+    pub proof fn lemma_fault_in(&self, gpa: u64, access: Rights)
+        requires
+            self.wf(),
+            gpa < GPA_END,
+        ensures
+            ({
+                let g = spec::gfn(gpa);
+                let rights = self.view()[g].rights;
+                spec::fault::<F>(page_at::<F>(self.history().last(), self.spec_root(), gpa), access)
+                    == if !self.view().contains_key(g) {
+                    Fault::Unmapped
+                } else if (access.read ==> rights.read) && (access.write ==> rights.write) && (
+                access.execute ==> rights.execute) {
+                    Fault::Allowed
+                } else {
+                    Fault::Denied
+                }
+            }),
+    {
+        let (m, root) = (self.table.contents(), self.spec_root());
+        self.table.lemma_walk_wf(gpa);
+        lemma_walk_leaf::<F>(m, root, 4, gpa, 2, self.spec_max_phys());
+        let r = match page_at::<F>(m, root, gpa) {
+            Some(leaf) => Some(
+                ((leaf.addr + gpa as nat % page_size(leaf.level as nat)) as u64, leaf.attrs),
+            ),
+            None => None,
+        };
+        self.lemma_lookup_in(gpa, r);
     }
 
     /// Each memory of the history has its translations in `memories()`, and the walks of the
