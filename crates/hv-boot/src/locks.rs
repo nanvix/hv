@@ -21,6 +21,7 @@ use core::fmt;
 
 use vstd::prelude::*;
 
+pub mod chipset;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 pub mod table;
