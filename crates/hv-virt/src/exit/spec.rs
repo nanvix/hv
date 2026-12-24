@@ -1,10 +1,17 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use vstd::arithmetic::power2::pow2;
 use vstd::prelude::*;
 
+use hv_hwspec::vmx::exit_info::{
+    EXIT_EXCEPTION_OR_NMI, EXIT_GETSEC, EXIT_INVD, EXIT_MONITOR, EXIT_MWAIT, EXIT_PAUSE,
+    EXIT_RDPMC, EXIT_WBINVD, cr_access,
+};
 use hv_spec::abi::apic::apic_msr;
+use hv_spec::abi::field;
 use hv_spec::exit as model;
+use hv_spec::exit::handled::reflect;
 use hv_spec::prim::CpuId;
 use hv_spec::state::{State, Vp};
 
@@ -49,6 +56,55 @@ impl Exit {
             Exit::MachineCheck { entry } => !entry,
             _ => true,
         }
+    }
+
+    /// hv-spec's report `m` describes the exit in VMX's form, as far as hv-spec's effect of an
+    /// exit that hv handles itself reads it (`model::handled_effect`, #2232): the basic exit reason
+    /// of the exits that hv-spec has as `Local`, a control register access's qualification
+    /// (`cr_reported`), and an exception's basic reason 0, with its vector, its type, a hardware
+    /// (3) or a software (5 or 6) exception's, and its error code, if it has one, in its
+    /// interruption information, and a hardware #DB's conditions or #PF's address in its
+    /// qualification. It says nothing of the other exits.
+    pub open spec fn described(self, m: model::ExitInfo) -> bool {
+        match self {
+            Exit::CrAccess { cr, op } => cr_reported(m, cr, op),
+            Exit::Rdpmc => m.reason == EXIT_RDPMC as nat,
+            Exit::Mwait => m.reason == EXIT_MWAIT as nat,
+            Exit::Monitor => m.reason == EXIT_MONITOR as nat,
+            Exit::Getsec => m.reason == EXIT_GETSEC as nat,
+            Exit::Invd => m.reason == EXIT_INVD as nat,
+            Exit::Wbinvd => m.reason == EXIT_WBINVD as nat,
+            Exit::Pause => m.reason == EXIT_PAUSE as nat,
+            Exit::Exception { vector, error_code, payload, software } => {
+                let q = field(m.qualification, 0, pow2(64));
+                &&& m.reason == EXIT_EXCEPTION_OR_NMI as nat
+                &&& reflect::vector(m) == vector as nat
+                &&& reflect::software(m) == software
+                &&& (field(m.interruption_info, 11, 2) == 1) == (error_code is Some)
+                &&& error_code matches Some(code) ==> field(
+                    m.interruption_error_code,
+                    0,
+                    0x1_0000_0000,
+                ) == code as nat
+                &&& vector == 1 && !software ==> q as u64 & reflect::DEBUG_CONDITIONS == payload
+                &&& vector == 14 && !software ==> q == payload as nat
+            },
+            _ => true,
+        }
+    }
+}
+
+/// Report `m`'s qualification reports access `op` to control register `cr`, as hv-spec decodes it
+/// (hv-hwspec's `vmx::exit_info::cr_access`): the register, the kind of access, and a MOV's general
+/// register.
+pub open spec fn cr_reported(m: model::ExitInfo, cr: u8, op: CrOp) -> bool {
+    let q = cr_access(field(m.qualification, 0, pow2(64)) as u64);
+    &&& q.cr == cr as u64
+    &&& match op {
+        CrOp::Write { gpr } => q.kind is MovTo && q.gpr == gpr,
+        CrOp::Read { gpr } => q.kind is MovFrom && q.gpr == gpr,
+        CrOp::Clts => q.kind is Clts,
+        CrOp::Lmsw { .. } => q.kind is Lmsw,
     }
 }
 

@@ -27,6 +27,8 @@ use vstd::prelude::*;
 use crate::block::Block;
 use crate::run;
 
+#[cfg(verus_keep_ghost)]
+mod proofs;
 #[cfg(test)]
 mod tests;
 
@@ -38,7 +40,8 @@ verus! {
 ///
 /// The exit interrupted an event delivery exactly when the IDT-vectoring information is valid
 /// (bit 31), and then `interrupted` is that event. A valid entry that the decoder can't decode
-/// makes the exit `Exit::Unsupported`, so the event is never lost.
+/// makes the exit `Exit::Unsupported`, so the event is never lost. Every report `m` of the exit
+/// (`run::spec::reported`) describes the exit as hv-spec's step reads it (`Exit::described`).
 pub fn decode(raw: &run::Exit, block: &Block) -> (info: ExitInfo)
     ensures
         info.wf(),
@@ -50,6 +53,8 @@ pub fn decode(raw: &run::Exit, block: &Block) -> (info: ExitInfo)
             || info.exit is Unsupported,
         info.interrupted == Some(Injection::Nmi) ==> run::nmi_cut_short(raw.idt_vectoring_info),
         forall|m: model::ExitInfo| #[trigger] run::spec::reported(*raw, m) ==> info.reports(m),
+        forall|m: model::ExitInfo| #[trigger]
+            run::spec::reported(*raw, m) ==> info.exit.described(m),
 {
     let length = raw.instruction_length;
     let interrupted = event(raw.idt_vectoring_info, raw.idt_vectoring_error_code, length);
@@ -66,12 +71,16 @@ pub fn decode(raw: &run::Exit, block: &Block) -> (info: ExitInfo)
             );
         }
     }
+    let e = if raw.idt_vectoring_info & 0x8000_0000 != 0 && interrupted.is_none() {
+        Exit::Unsupported { reason: raw.reason }
+    } else {
+        exit(raw, block)
+    };
+    proof {
+        proofs::lemma_reported(*raw, e);
+    }
     ExitInfo {
-        exit: if raw.idt_vectoring_info & 0x8000_0000 != 0 && interrupted.is_none() {
-            Exit::Unsupported { reason: raw.reason }
-        } else {
-            exit(raw, block)
-        },
+        exit: e,
         insn_len: if length <= 15 {
             length as u8
         } else {
@@ -216,14 +225,19 @@ fn event(info: u32, error_code: u32, length: u32) -> (r: Option<Injection>)
     }
 }
 
-/// The exit that `raw` reports, if `block`'s controls enable it.
+/// The exit that `raw` reports, if `block`'s controls enable it, which `raw`'s report describes
+/// (`Exit::described`).
 fn exit(raw: &run::Exit, block: &Block) -> (e: Exit)
     ensures
         e.wf(),
         block.guest().allows_exit(e),
         e.entered(),
+        e.described(run::spec::report(*raw)),
 {
     let unsupported = Exit::Unsupported { reason: raw.reason };
+    proof {
+        proofs::lemma_reasons();
+    }
     // A failed VM entry (bit 31) runs no guest.
     if raw.reason & 0x8000_0000 != 0 {
         return unsupported;
@@ -303,10 +317,13 @@ fn when(on: bool, e: Exit, otherwise: Exit) -> (r: Exit)
 /// a #PF the faulting address, which CR2 lacks. A software exception, INT1 (type 5) or INT3 and
 /// INTO (type 6), exits on the instruction itself, with neither an error code nor a payload.
 fn exception(raw: &run::Exit, block: &Block) -> (e: Exit)
+    requires
+        raw.reason & 0xffff == 0,
     ensures
         e.wf(),
         block.guest().allows_exit(e),
         e.entered(),
+        e.described(run::spec::report(*raw)),
 {
     let info = raw.interruption_info;
     let unsupported = Exit::Unsupported { reason: raw.reason };
@@ -317,6 +334,10 @@ fn exception(raw: &run::Exit, block: &Block) -> (e: Exit)
     } else {
         None
     };
+    proof {
+        proofs::lemma_interruption(info, raw.interruption_error_code);
+        proofs::lemma_qualification(raw.qualification);
+    }
     if info & 0x8000_0000 == 0 {
         unsupported
     } else if kind == 2 {
@@ -363,12 +384,14 @@ fn cr_access(raw: &run::Exit, block: &Block) -> (e: Exit)
         e.wf(),
         block.guest().allows_exit(e),
         e.entered(),
+        e.described(run::spec::report(*raw)),
 {
     let q = raw.qualification;
     let cr = (q & 0xf) as u8;
     let gpr = ((q >> 8) & 0xf) as u8;
     proof {
-        assert((q >> 8) & 0xf < 16) by (bit_vector);
+        assert((q >> 8) & 0xf < 16 && q & 0xf < 16) by (bit_vector);
+        proofs::lemma_qualification(q);
     }
     let op = match (q >> 4) & 3 {
         0 => CrOp::Write { gpr },
@@ -392,6 +415,7 @@ fn port_io(raw: &run::Exit, block: &Block) -> (e: Exit)
         e.wf(),
         block.guest().allows_exit(e),
         e.entered(),
+        e is PortIo || e is Unsupported,
 {
     let q = raw.qualification;
     let size: u8 = match q & 7 {
@@ -430,6 +454,7 @@ fn msr(block: &Block, write: bool, unsupported: Exit) -> (e: Exit)
         e.wf(),
         block.guest().allows_exit(e),
         e.entered(),
+        e is Msr || e is Unsupported,
 {
     let msr = block.vmcs.gprs[1] as u32;
     if block.filter.msr_exits(msr, write) {
