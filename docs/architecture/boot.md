@@ -186,8 +186,14 @@ VT-d units that don't snoop ([above](#vt-d-first)) is Intel's, so on any other v
 units are emulated, as QEMU's are, and read its tables coherently, through the host's caches.
 
 hv parses ACPI with the IVRS first, as it does with the DMAR. It marks `Reserved` every range that an IVMD block lists,
-unity and exclusion ranges alike (§5.2.2.2), before it allocates anything. hv refuses to start in these cases:
+unity and exclusion ranges alike (§5.2.2.2), before it allocates anything. It reads blocks of types 50h and 51h as it
+reads those of types 20h and 21h, IVMDs for every device and for one. AMD's specification doesn't define them, but AMD's
+firmware code writes them after a type 40h IVHD (AGESA's `IvrsIvmdrBlock` and `IvrsIvmdrBlockSingle`, in coreboot 4.12),
+and six known notebooks' tables have type 51h, as a copy of their type 21h block (#3047). hv refuses to start in these
+cases:
 - an IVRS without IOMMUs;
+- a block of any other type (§5.2), since it could describe an IOMMU, which hv would leave undriven. The specification
+  doesn't say what software does with a type that it doesn't define;
 - an IOMMU outside PCI segment 0;
 - an IOMMU that hv would leave undriven, and its devices' DMA untranslated, because only IVHDs that hv doesn't read
   describe it. The IVRS may describe an IOMMU in IVHDs of several types (§5.2), and hv reads those of one type: the
