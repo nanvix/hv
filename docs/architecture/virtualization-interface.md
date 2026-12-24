@@ -158,6 +158,14 @@ stateDiagram-v2
   posted interrupts, and IPI virtualization; SVM's AVIC and x2AVIC), so a child's APIC is only what hv makes of it
   through exits (`Processor::apic_unvirtualized`).
 
+**Which registers a backend switches.** A backend says of each of the processor's registers whether it keeps each
+guest's own value of it from run to run (`ControlBlock::switches`), or leaves it alone (`untouched`). Every backend
+switches those that hv leaves to it, and leaves alone XCR0, the XSAVE components, `TSC_AUX`, and `IA32_XSS`, so that
+hv-vp can switch them around a child's runs. SVM's switches the SYSCALL MSRs and `KERNEL_GS_BASE` too, and VMX's
+leaves them alone. What the processor's transitions switch is derived from hv-hwspec's model of them, and what the
+backend's own code switches is a list, so this says who is responsible for a register, and not that the switch happens
+([state-switch obligations](partitions-and-world-switch.md#state-switch-obligations)).
+
 ## Exits and routing
 
 A backend decodes every exit into a normalized exit: the reason, its operands, the instruction length, and any event
