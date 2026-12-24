@@ -64,11 +64,13 @@ that stays unproven; see each path's "Nothing checks".
     (`intercepts::confines`, T3). That needs hv-partition's description of the policies and its proof, hv-vp's proof
     that its ICR emulation meets `ipi_confined` (#1104, #1135), and boot's sleep facts (#608, #1268), which hv-acpi's
     verified `sleep::controls::find` decides, with a contract that states what `lemma_confines` takes of them: hv
-    refuses to start where a sleep register isn't a PM1 control register in I/O space, or where the FADT's SMI_CMD isn't
-    an I/O port, and `find` gives the port policy every PM1 control register that the FADT names, but for those that
-    ACPI has OSPM ignore (#3046), with the sleep type that the DSDT gives S5 there, and the FADT's SMI command port, if
-    it names one, with its S4BIOS request. On a hardware-reduced platform, where OSPM ignores all of them, it gives
-    none, so the platform's `root_intercepts` record none there, even where the FADT names some. CR0.NW stays clear while
+    refuses to start where the firmware lists no FADT, or two (`lookup::tables`, #3046), where a sleep register isn't a
+    PM1 control register in I/O space, or where the FADT's SMI_CMD isn't
+    an I/O port, and `find` gives the port policy every PM1 control register that the FADT names, with the sleep type
+    that the DSDT gives S5 there, and the FADT's SMI command port, if it names one, with its S4BIOS request. It takes
+    those that ACPI has OSPM ignore, too, since a root needn't: the ones on a hardware-reduced platform, whose DSDT
+    gives S5 no sleep type there, and the older field of a PM1 control block, which has to name the newer one's
+    register (#3046). CR0.NW stays clear while
     the root runs (`cr0_clear`, #1287): hv never sets it for the root (#1277), and VM entries and exits leave CR0's CD
     and NW as they are (SDM Vol. 3C §27.3.2.1 for VM entries and §28.5.1 for VM exits), so the processor keeps hv's own,
     which boot clears. The bootstrap processor clears CD and NW, after a WBINVD where either was set, before the APs
@@ -759,8 +761,10 @@ which reads the exit and the guest state back.
   - `Processor::enter` rechecks the state that an exit saved, and when a machine check fails the entry, hands the
     block back unchanged but for its injection, which it clears and returns as the interrupted event
     (`info.interrupted`), for the run loop to keep and plan again (#508);
-  - it switches CR2, DR0 to DR3 and DR6 (#816), keeps the CR bits that hv owns, and drops the NMI blocking of an
-    interrupted NMI delivery (#785, which superseded #802);
+  - it switches CR2, DR0 to DR3 and DR6, and says so: a guest finds there what it left, or what hv has set since
+    (#816, #3017);
+  - it keeps the CR bits that hv owns, and drops the NMI blocking of an interrupted NMI delivery (#785, which
+    superseded #802);
   - the run loops' entry gate (#572) and the speculative-execution mitigations (#665; vmx-smoke checks them, from
     the guest's side too, #1251) come with it.
 - Deferred to v2 (owner, 2026-12-21, #2084), VMCS option B, which the owner approved on 2026-12-04: hv-intrinsics'
@@ -930,7 +934,7 @@ its VMCB and gives hv-svm's fetch the child's memory.
 | DispatchVp runs a VP only on a CPU that passes both checks, the model's `child_cpus` where boot's record takes those CPUs (`Boot::runs_children`): `mitigation::runs_children` reads the answer that hv-vp's verified `Enumerated::runs_children` gave against the bootstrap processor's record, `world::xsave_same` compares the CPU's enumeration of the state that hv switches with the bootstrap processor's, and hv-vp's `dispatch::cpus` proves that the model's set and its refusal (`hypercall::unavailable`) are exactly those of the CPUs that pass both (#2231) | Review; TRUSTED: the DispatchVp glue, the speculation-mitigation glue |
 | The root's block is loaded again after a run, which leaves no block current | Review; vmx-root-payloads' `world` case |
 | The run page stays root RAM while the VP exists, and its inputs are read once each | CreateVp's verified frame checks; review. hv-vp's verified `page::rewrite` writes the register page (#774) |
-| The switch carries XCR0, the children's XSAVE state, the switched MSRs, CR2, DR0 to DR3 and DR6, with IBPB both ways. Which state must switch is verified (`lemma_filter_switched`, T6's `lemma_disjoint`) | TRUSTED: the DispatchVp glue; the `world` case |
+| The switch carries XCR0, the children's XSAVE state, the switched MSRs, CR2, DR0 to DR3 and DR6, with IBPB both ways. Which state must switch is verified (`lemma_filter_switched`, T6's `lemma_disjoint`), and so is hv-vmx's switch of CR2, DR0 to DR3 and DR6 (its `Processor::enter`, #3017) | TRUSTED: the DispatchVp glue; the `world` case |
 | The switched MSRs' values that an entry loads are ones that the CPUs take; a run leaves an XSAVE area that XRSTORS takes, or ends as a shutdown; and every parked VP's XCR0 and XSAVE area are ones that the CPUs load, as `Host::enter` requires | Verified: hv-vp's dispatch checks the first two (`exits::msrs_loadable`, #1694; the header's check after each run, #1707), under the rules that the glue passes: 5-level paging as the bootstrap processor reports it, and STAR's bits 31:0 reserved under VMX (TRUSTED: the DispatchVp glue); and it keeps the third as the records' invariant (`Record::parkable`, #1741), which the VP port's writers keep too (#1728) |
 | The shootdown's `enter` runs before every entry, with the nested root of the block that the run then enters | The protocol is verified (#691); each entry uses up the token of a check, by its CPU, of its block's nested root (hv-virt's `Processor::enter`, #3021), which hv's glue makes only where that check passed (TRUSTED: hv's EPT invalidation glue). For a child's entries, hv-vp's run proves that the root that it hands `Host::refresh` is its block's (#2375). For the root's, its run loop hands its own block's root, by review; shootdown-smoke |
 | An NMI exit reaches hv's handler before anything unblocks NMIs: under VMX, the backend's `take_nmi` raises vector 2 (#1713); under SVM, #VMEXIT leaves the NMI pending and STGI delivers it, so `take_nmi` does nothing | Review |
@@ -939,7 +943,9 @@ its VMCB and gives hv-svm's fetch the child's memory.
 | The dispatching CPU clears a slot's event bits only in `take`, never while it reads them, creation clears only an empty slot, and the VP port replaces only the events of a VP that it holds; a slot's events are the model VP's pending events | TRUSTED: the DispatchVp glue's row, on main (#774), with the premise on clearing the event bits (#1202, on main), and the link to the model VP's events, which the snapshot's call site in `child::run` uses: before each entry, the run proves that it planned the entry from the snapshot of the slot's events, whose words stand for the slot's ghost events and show them if no write cleared bits meanwhile, with blocking that agrees with hv-spec's of the record's view with those events, and that its injection is `plan`'s choice from them, but for an interrupt that the record's CR8 holds back (#2701) (`Host::planned`, `Planned::ok`): `lemma_plan_injects_first`'s premises at the VP's level. With the row's link, a fresh injection is the model's injection of the VP's first pending event that it can take, and there's none while the entry delivers the record's pending debug exception first (world-switch); review |
 
 Nothing checks:
-- that the switch happens at all: the glue's `enter` has no postcondition, and only the `world` case tests it.
+- that the switch happens at all: the glue's `enter` has no postcondition, and only the `world` case tests it. Under
+  VMX, CR2, DR0 to DR3 and DR6 are the backend's, whose entry says that they switch (#3017), but hv-virt's
+  `Processor::enter` doesn't pass that on (#3026).
   #1013 (on main, over #912's map from a parked VP's record to hv-spec's model of the VP) states what the switch
   must load, `loaded`, and proves that it is the model's VP for every register that a child reaches and the model
   holds, given hv's ownership of CR0's and CR4's bits. IA32_SPEC_CTRL and IA32_DEBUGCTL, which the model doesn't

@@ -180,6 +180,7 @@ impl Block {
         requires
             prepared.of(*cpu, *old(self), *old(switch)),
         ensures
+            final(self).spec_routed() == old(self).spec_routed(),
             final(self).guest() == (Guest { regs: final(self).guest().regs, ..old(self).guest() }),
             final(self).guest().reg(Reg::DebugCtl) == old(self).guest().reg(Reg::DebugCtl),
             final(self).placement() == old(self).placement(),
@@ -260,6 +261,7 @@ impl Block {
             spec::holds(*s, taken),
             old(self).placement() == taken.placement(),
         ensures
+            final(self).spec_routed() == old(self).spec_routed(),
             spec::alike(*final(self), taken),
             final(self).page().reserved_6e8 == old(self).page().reserved_6e8,
             old(self).canonical() && taken.canonical() ==> final(self).canonical(),
@@ -397,6 +399,7 @@ impl Block {
             old(permit).taken(),
             old(permit).cpu() == old(cpu).spec_asids().spec_cpu(),
         ensures
+            final(self).spec_routed() == old(self).spec_routed(),
             final(self).guest() == old(self).guest(),
             final(self).page() == old(self).page(),
             final(self).placement() == old(self).placement(),
@@ -466,6 +469,7 @@ impl Block {
     /// ASID, of state that the put-back discards. The block holds the same state otherwise.
     pub fn give_up_asid(&mut self)
         ensures
+            final(self).spec_routed() == old(self).spec_routed(),
             forall|b: Block| #[trigger] spec::same(*final(self), b) == spec::same(*old(self), b),
             final(self).placement() == old(self).placement(),
             final(self).canonical() == old(self).canonical(),

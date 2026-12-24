@@ -66,11 +66,7 @@ static HZ: AtomicU64 = AtomicU64::new(0);
 /// registers must lie on the entry identity map, which ends at `identity_end`. A measurement that
 /// doesn't agree with CPUID's nominal frequency, if it gives one, doesn't count, and that frequency
 /// is the last resort. [`wait`] and [`delay`] use the frequency from then on.
-pub fn calibrate(
-    fadt: Option<&Fadt>,
-    hpet: Option<&Hpet>,
-    identity_end: u64,
-) -> Option<(u64, Source)> {
+pub fn calibrate(fadt: &Fadt, hpet: Option<&Hpet>, identity_end: u64) -> Option<(u64, Source)> {
     let (exact, nominal) = match cpuid() {
         Reported::Exact(hz) => (Some(hz), None),
         Reported::Nominal(hz) => (None, Some(hz)),
@@ -80,7 +76,7 @@ pub fn calibrate(
     let (hz, source) = exact
         .map(|hz| (hz, Source::Cpuid))
         .or_else(|| {
-            let hz = measure_pm_timer(fadt?.pm_timer()?).filter(counts)?;
+            let hz = measure_pm_timer(fadt.pm_timer()?).filter(counts)?;
             Some((hz, Source::PmTimer))
         })
         .or_else(|| {

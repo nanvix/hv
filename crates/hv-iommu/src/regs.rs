@@ -136,6 +136,15 @@ pub struct Hw {
     pub completed: nat,
 }
 
+/// The faults that hv has read from a unit's fault-recording registers (§7.2.1, §11.4.7.6).
+pub struct Faults {
+    /// The records that hv has read with F set and not cleared, by offset, with their low and
+    /// high halves: the unit leaves a record alone while F is set.
+    pub held: Map<u64, (u64, u64)>,
+    /// The records that hv has cleared, in order: each one's offset and the halves that it held.
+    pub taken: Seq<(u64, u64, u64)>,
+}
+
 /// The registers of a unit, and the unit's state.
 pub struct Regs<B: Bus> {
     bus: B,
@@ -145,11 +154,17 @@ pub struct Regs<B: Bus> {
     // Only ghost code reads the model, and plain builds erase it.
     #[allow(dead_code)]
     hw: Ghost<Hw>,
+    #[allow(dead_code)]
+    faults: Ghost<Faults>,
 }
 
 impl<B: Bus> Regs<B> {
     pub closed spec fn hw(&self) -> Hw {
         self.hw@
+    }
+
+    pub closed spec fn faults(&self) -> Faults {
+        self.faults@
     }
 
     /// Takes over the unit whose registers `bus` reaches, on a platform whose host address width
@@ -164,9 +179,11 @@ impl<B: Bus> Regs<B> {
             regs.hw().haw == haw,
             regs.hw().submitted.len() == 0,
             regs.hw().completed == 0,
+            regs.faults().held == Map::<u64, (u64, u64)>::empty(),
+            regs.faults().taken.len() == 0,
     {
         let enables = bus.read32(GSTS) & ENABLES;
-        Regs { bus, enables, hw: Ghost::assume_new() }
+        Regs { bus, enables, hw: Ghost::assume_new(), faults: Ghost::assume_new() }
     }
 
     #[verifier::external_body]
@@ -252,12 +269,20 @@ impl<B: Bus> Regs<B> {
     /// Reads the 128-bit fault-recording register at `offset`: its low and high halves
     /// (§11.4.7.6). It reads the high half, which holds F, first: the unit sets F once it has
     /// filled the record, and leaves a record alone while F is set, so the low half that follows
-    /// a set F is the same fault's.
+    /// a set F is the same fault's. A record that holds a fault joins the ones that hv holds.
     #[verifier::external_body]
-    pub fn fault_record(&self, offset: u64) -> (u64, u64)
+    pub fn fault_record(&mut self, offset: u64) -> (r: (u64, u64))
         requires
-            crate::fault::spec::record(self.hw().cap, offset),
+            crate::fault::spec::record(old(self).hw().cap, offset),
             offset + 16 <= WINDOW,
+        ensures
+            final(self).hw() == old(self).hw(),
+            old(self).faults().held.contains_key(offset) ==> r == old(self).faults().held[offset],
+            final(self).faults() == if r.1 & (1u64 << 63u64) != 0 {
+                Faults { held: old(self).faults().held.insert(offset, r), ..old(self).faults() }
+            } else {
+                old(self).faults()
+            },
     {
         let offset = offset as usize;
         let hi = self.bus.read64(offset + 8);
@@ -265,14 +290,22 @@ impl<B: Bus> Regs<B> {
     }
 
     /// Clears the fault in the fault-recording register at `offset`: writes 1 to its F bit
-    /// (bit 127), which frees the register for the unit's next fault.
+    /// (bit 127), which frees the register for the unit's next fault. hv clears only a record
+    /// that it read with F set, and has then taken that record's fault.
     #[verifier::external_body]
     pub fn clear_fault(&mut self, offset: u64)
         requires
             crate::fault::spec::record(old(self).hw().cap, offset),
             offset + 16 <= WINDOW,
+            old(self).faults().held.contains_key(offset),
         ensures
             final(self).hw() == old(self).hw(),
+            final(self).faults() == (Faults {
+                held: old(self).faults().held.remove(offset),
+                taken: old(self).faults().taken.push(
+                    (offset, old(self).faults().held[offset].0, old(self).faults().held[offset].1),
+                ),
+            }),
     {
         self.bus.write32(offset as usize + 12, 1 << 31)
     }
@@ -282,6 +315,7 @@ impl<B: Bus> Regs<B> {
     pub fn clear_overflow(&mut self)
         ensures
             final(self).hw() == old(self).hw(),
+            final(self).faults() == old(self).faults(),
     {
         self.bus.write32(FSTS, PFO)
     }

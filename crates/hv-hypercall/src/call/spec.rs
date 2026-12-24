@@ -5,13 +5,16 @@
 
 use vstd::prelude::*;
 
+use hv_abi_verus::diag::stats_scope;
 use hv_abi_verus::hypercall::{Status, status};
-use hv_spec::abi::decode::Inputs;
+use hv_spec::abi::decode::{Inputs, le_u32, le_u64};
 use hv_spec::abi::encode::{failure_output_page, output_page};
 use hv_spec::hypercall::{Hypercall, Output};
-use hv_spec::state::State;
+use hv_spec::state::{FrameState, State};
 
-use crate::handler::spec::{log_read, simple_failed, simple_ok};
+use crate::handler::spec::{
+    children, log_read, owned, pool, shared, simple_failed, simple_ok, used,
+};
 use crate::page::spec::le_bytes;
 
 verus! {
@@ -86,6 +89,33 @@ pub open spec fn log_output(
             &&& after == le_bytes(r.0) + le_bytes(r.1) + le_bytes(r.2 as u64) + read.skip(24)
             &&& length == 24 + r.2
         }
+}
+
+/// Stats' output `out`, for input page `input` in state `s`: the counts that the components take
+/// from `s` (`handler::spec::hv_counted`, `partition_counted`, and `frames_counted`), at the start
+/// of the scope's layout. hv-spec leaves Stats' outputs open, and so does this for the log's byte
+/// count, the interrupts that named no VP, the VPs' counters, and the VM exits, which no ghost
+/// state counts.
+pub open spec fn stats_output(s: State, input: Seq<u8>, out: Seq<u8>) -> bool {
+    let (partition, index, scope) = (le_u64(input, 0), le_u32(input, 8), le_u32(input, 12));
+    let p = partition as nat;
+    if scope == stats_scope::HV.0 && partition == 0 && index == 0 {
+        out.take(24) == le_bytes(children(s).len() as u64) + le_bytes(pool(s).len() as u64)
+            + le_bytes(owned(s, FrameState::HvPool { user: None }).len() as u64)
+    } else if scope == stats_scope::PARTITION.0 && index == 0 {
+        out.take(24) == le_bytes(s.partitions[p].vps.len() as u64) + le_bytes(
+            s.aspace(p).len() as u64,
+        ) + le_bytes(owned(s, FrameState::HvPool { user: Some(p) }).len() as u64)
+    } else if scope == stats_scope::FRAMES.0 && partition == 0 && index == 0 {
+        out.take(56) == le_bytes(s.frames.dom().len() as u64) + le_bytes(
+            owned(s, FrameState::Hv).len() as u64,
+        ) + le_bytes(owned(s, FrameState::Root).len() as u64) + le_bytes(shared(s).len() as u64)
+            + le_bytes(owned(s, FrameState::HvPool { user: None }).len() as u64) + le_bytes(
+            used(s).len() as u64,
+        ) + le_bytes(owned(s, FrameState::Reserved).len() as u64)
+    } else {
+        true
+    }
 }
 
 /// The value that a call with output `out` writes at the start of the output page: a new

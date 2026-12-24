@@ -49,6 +49,8 @@ mod tests;
 use record::{Written, write_fields};
 use soft::RegFile;
 #[cfg(verus_keep_ghost)]
+pub(crate) use soft::proofs::lemma_put_back;
+#[cfg(verus_keep_ghost)]
 pub use soft::spec as soft_spec;
 pub use soft::{Run, SoftSwitch};
 

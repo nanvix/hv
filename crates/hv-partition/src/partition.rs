@@ -698,13 +698,20 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         Some(self.child_at(i).space.root())
     }
 
+    /// The root's identity domain.
+    pub closed spec fn root_iommu(&self) -> I {
+        self.root.iommu
+    }
+
     /// Takes one DMA fault that the root's IOMMUs recorded, if any, and clears its record, for
-    /// the diagnostic calls to log. Nothing that hv-spec sees changes, so the table still refines
-    /// the states that it refined, between calls or between the reps of a VMCALL execution.
+    /// the diagnostic calls to log (`Iommu::took`). Nothing that hv-spec sees changes, so the
+    /// table still refines the states that it refined, between calls or between the reps of a
+    /// VMCALL execution.
     pub fn next_fault(&mut self) -> (fault: Option<I::Fault>)
         requires
             old(self).wf(),
         ensures
+            old(self).root_iommu().took(&final(self).root_iommu(), fault),
             final(self).wf(),
             o1::call::kept(*final(self), *old(self)),
             forall|s: State|

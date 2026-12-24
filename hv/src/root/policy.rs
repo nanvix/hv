@@ -82,18 +82,17 @@ pub struct Facts {
 /// 0, as hv's log drives it, the sleep controls that hv-acpi's verified `controls::find` finds in
 /// the FADT `fadt`, whose DSDT `memory` holds, and the PCI functions that hv hides, `hidden`: the
 /// IOMMUs' on AMD-Vi (`amdvi::Iommus::hiding`), none on VT-d. Stops hv where `find` refuses a
-/// register that requests a sleep state, which the policy couldn't police, and logs the refusal's
-/// line.
+/// register that requests a sleep state, which the policy couldn't police, or two for one PM1
+/// control block, and logs the refusal's line.
 pub fn io(
     serial_port: u16,
-    fadt: Option<&Fadt>,
+    fadt: &Fadt,
     memory: &impl AcpiMemory,
     hidden: &'static [u16],
 ) -> io::Config {
-    let found = match fadt.map(|fadt| controls::find(memory, fadt)) {
-        Some(Ok(found)) => Some(found),
-        Some(Err(refusal)) => stop::fatal(|| error!("{refusal}")),
-        None => None,
+    let found = match controls::find(memory, fadt) {
+        Ok(found) => found,
+        Err(refusal) => stop::fatal(|| error!("{refusal}")),
     };
     let pm1 = |pm1: Option<controls::Pm1>| {
         pm1.map(|pm1| Pm1 {
@@ -103,10 +102,10 @@ pub fn io(
     };
     io::Config {
         console: (serial_port != 0).then_some(serial_port),
-        pm1a: found.and_then(|found| pm1(found.pm1a)),
-        pm1b: found.and_then(|found| pm1(found.pm1b)),
-        s5: found.and_then(|found| found.s5),
-        smi: found.and_then(|found| found.smi).map(|smi| io::Smi {
+        pm1a: pm1(found.pm1a),
+        pm1b: pm1(found.pm1b),
+        s5: found.s5,
+        smi: found.smi.map(|smi| io::Smi {
             port: smi.port,
             s4bios: smi.s4bios,
         }),

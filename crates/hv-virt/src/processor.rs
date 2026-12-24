@@ -13,6 +13,8 @@ use crate::block::spec::{Placement, controls_wf};
 use crate::caps::Caps;
 #[cfg(verus_only)]
 use crate::event::Injection;
+#[cfg(verus_only)]
+use crate::event::spec::len_fits;
 use crate::exit::ExitInfo;
 #[cfg(verus_only)]
 use crate::flush::spec::{flushed, linear_flushed};
@@ -286,6 +288,11 @@ pub trait Processor {
                 &&& final(block).guest() == (Guest { injection: None, ..old(block).guest() })
                 &&& info.interrupted == old(block).guest().injection
             },
+            // The backend hands back no software event whose length doesn't fit its 4 bits:
+            // VMX's decoder takes the length of at most 15 bytes (`exits::event`), and SVM's run
+            // plans only such events, from EXITINTINFO with the decoded instruction's length
+            // (`block::events::interrupted`), or the injection that went in.
+            len_fits(old(block).guest().injection) ==> len_fits(info.interrupted),
             info.exit.entered() && info.interrupted == Some(Injection::Nmi)
                 ==> !final(block).guest().nmi_blocked,
             (old(block).guest().nmi_blocked || old(block).guest().injection == Some(Injection::Nmi))

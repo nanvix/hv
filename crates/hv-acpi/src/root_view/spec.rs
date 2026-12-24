@@ -336,6 +336,43 @@ pub open spec fn found<M: AcpiMemory>(mem: &M, rsdp: Rsdp, signature: Seq<u8>) -
     }
 }
 
+/// The one of the tables at `addresses` that has `signature`, if each of them is valid and only one
+/// has it.
+pub open spec fn single_in<M: AcpiMemory>(
+    mem: &M,
+    addresses: Seq<u64>,
+    signature: Seq<u8>,
+) -> Option<Seq<u8>>
+    decreases addresses.len(),
+{
+    if addresses.len() == 0 {
+        None
+    } else {
+        let rest = addresses.drop_first();
+        match table(mem, addresses[0]) {
+            Some(t) if t.subrange(0, 4) == signature => if none_in(mem, rest, signature) {
+                Some(t)
+            } else {
+                None
+            },
+            Some(_) => single_in(mem, rest, signature),
+            None => None,
+        }
+    }
+}
+
+/// The table with `signature` that the RSDP's primary root table lists, if it lists only one, and
+/// each table that it lists is valid.
+pub open spec fn single<M: AcpiMemory>(mem: &M, rsdp: Rsdp, signature: Seq<u8>) -> Option<Seq<u8>> {
+    match primary(rsdp) {
+        Some((root, wide)) => match root_table(mem, root, wide) {
+            Some(t) => single_in(mem, listed(t, HEADER_LEN as int, wide), signature),
+            None => None,
+        },
+        None => None,
+    }
+}
+
 /// Every one of the tables at `addresses` is valid, and none has `signature`.
 pub open spec fn none_in<M: AcpiMemory>(mem: &M, addresses: Seq<u64>, signature: Seq<u8>) -> bool
     decreases addresses.len(),
