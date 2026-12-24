@@ -1055,6 +1055,40 @@ impl Block {
             assert(self.guest().regs =~= old(self).guest().regs);
         }
     }
+
+    /// Records how far the run got (`exit::Routed::end`), with route `route`, which changes
+    /// nothing else: the run's start clears the route (`Route::PutBack`), and its end keeps it.
+    pub(crate) fn set_end(&mut self, Ghost(route): Ghost<exit::Route>, Ghost(e): Ghost<exit::End>)
+        ensures
+            final(self).spec_routed() == (exit::Routed {
+                route,
+                end: e,
+                ..old(self).spec_routed()
+            }),
+            final(self).exit_report() == old(self).exit_report(),
+            final(self).placement() == old(self).placement(),
+            final(self).guest() == old(self).guest(),
+            final(self).canonical() == old(self).canonical(),
+            final(self).page() == old(self).page(),
+            final(self).spec_iret_step() == old(self).spec_iret_step(),
+            final(self).asid_given_up() == old(self).asid_given_up(),
+            forall|c: virt::Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+            forall|c: SvmCaps| #[trigger]
+                entry::spec::valid(c, *final(self)) == entry::spec::valid(c, *old(self)),
+            forall|c: SvmCaps| #[trigger]
+                entry::spec::controls_ok(c, *final(self)) == entry::spec::controls_ok(
+                    c,
+                    *old(self),
+                ),
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.routed = Ghost(exit::Routed { route, end: e, ..self.routed@ });
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
+        }
+    }
 }
 
 impl ControlBlock for Block {

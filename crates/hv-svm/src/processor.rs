@@ -60,6 +60,8 @@ use crate::block::Block;
 #[cfg(verus_only)]
 use crate::block::entry::spec::{accepts, apic_unvirtualized, controls_ok, entered, valid};
 #[cfg(verus_only)]
+use crate::block::exit::{End, Routed};
+#[cfg(verus_only)]
 use crate::block::run::proofs::{lemma_prepared, lemma_same_of};
 #[cfg(verus_only)]
 use crate::block::run::spec::{holds, owned_kept, same};
@@ -565,7 +567,16 @@ impl<H> Runner<H> {
                 block,
             ).guest().reg(Reg::DebugCtl),
             r.0 matches Ran::Broken(e) ==> e is TripleFault || e is Unsupported,
-            r.0 is Gated ==> final(block).spec_routed() == old(block).spec_routed(),
+            r.0 is Gated ==> final(block).spec_routed() == (Routed {
+                end: End::Held,
+                ..old(block).spec_routed()
+            }),
+            r.0 matches Ran::Broken(e) ==> {
+                &&& (final(block).spec_routed().end matches End::Broken(c) && (c == VMEXIT_SHUTDOWN
+                    ==> e is TripleFault) && (c != VMEXIT_SHUTDOWN ==> e == Exit::Unsupported {
+                    reason: c as u32,
+                }))
+            },
             r.0 is Broken ==> final(block).asid_given_up(),
     {
         let kicked = kick && self.kick.is_some();
@@ -591,10 +602,7 @@ impl<H> Runner<H> {
             block.run(self.host, self.gate, &mut switch, kick, &self.cpu, prepared)
         };
         if let Entry::Gated = e {
-            block.put_back(&snapshot, Ghost(taken));
-            proof {
-                lemma_same_of(*block, taken);
-            }
+            put_back_at(block, &snapshot, Ghost(taken), Ghost(End::Held));
             return (Ran::Gated, snapshot, Ghost(taken));
         }
         let code = block.exit_code();
@@ -612,10 +620,7 @@ impl<H> Runner<H> {
         };
         match broken {
             Some(exit) => {
-                block.put_back(&snapshot, Ghost(taken));
-                proof {
-                    lemma_same_of(*block, taken);
-                }
+                put_back_at(block, &snapshot, Ghost(taken), Ghost(End::Broken(code)));
                 // The run may have cached translations, under the ASID that it used, of state that
                 // the put-back discards, such as a CR3 that the guest loaded: the block's next
                 // entry takes a fresh ASID, which holds none of them.
@@ -624,6 +629,24 @@ impl<H> Runner<H> {
             },
             None => (Ran::Exited, snapshot, Ghost(taken)),
         }
+    }
+}
+
+/// Puts back the block as snapshot `s` holds it, `taken`, where the run ended (`Ran`), and
+/// records that end, `e` (`exit::End`).
+fn put_back_at(block: &mut Block, s: &Snapshot, Ghost(taken): Ghost<Block>, Ghost(e): Ghost<End>)
+    requires
+        holds(*s, taken),
+        old(block).placement() == taken.placement(),
+        old(block).page().reserved_6e8 == taken.page().reserved_6e8,
+    ensures
+        same(*final(block), taken),
+        final(block).spec_routed() == (Routed { end: e, ..old(block).spec_routed() }),
+{
+    block.set_end(Ghost(block.spec_routed().route), Ghost(e));
+    block.put_back(s, Ghost(taken));
+    proof {
+        lemma_same_of(*block, taken);
     }
 }
 
