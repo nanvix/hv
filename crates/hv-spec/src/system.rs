@@ -15,6 +15,8 @@ use crate::state::*;
 use crate::{env, exit, hypercall, invariant::inv_platform};
 
 #[cfg(verus_keep_ghost)]
+pub mod lock;
+#[cfg(verus_keep_ghost)]
 pub mod proofs;
 
 verus! {
