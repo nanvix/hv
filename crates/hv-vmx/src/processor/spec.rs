@@ -25,6 +25,7 @@ use crate::block::Block;
 use crate::block::spec::canonical_guest;
 use crate::caps::spec::requirements_met;
 use crate::offer::spec::offer;
+use crate::run;
 use crate::vmcs::spec::adopted;
 
 verus! {
@@ -269,6 +270,26 @@ pub open(crate) spec fn concluded(prepared: Block, block: Block, info: ExitInfo)
     &&& block.filter == prepared.filter
     &&& info.wf()
     &&& prepared.guest().allows_exit(info.exit)
+}
+
+/// What a run with outcome `outcome` keeps of the block that `enter` prepared (`b`), which it
+/// leaves as `c` (`Cpu::run`): all but the shadow and the guest's IA32_SPEC_CTRL; of the shadow,
+/// what `run::run` keeps; and, where the guest ran, the bits of CR0 and CR4 that hv owns, and no
+/// blocking by an NMI whose delivery the exit cut short.
+pub open(crate) spec fn run_kept(
+    b: Block,
+    c: Block,
+    outcome: Result<run::Exit, run::NotRun>,
+) -> bool {
+    let (v, w) = (b.vmcs, c.vmcs);
+    &&& c == (Block { vmcs: w, spec_ctrl: c.spec_ctrl, ..b })
+    &&& run::spec::kept(v, w)
+    &&& outcome matches Ok(exit) ==> {
+        &&& w.checked.guest.cr0 & v.unchecked.cr0_mask == v.checked.guest.cr0 & v.unchecked.cr0_mask
+        &&& w.checked.guest.cr4 & v.unchecked.cr4_mask == v.checked.guest.cr4 & v.unchecked.cr4_mask
+        &&& run::nmi_cut_short(exit.idt_vectoring_info) ==> w.checked.guest.interruptibility & 8
+            == 0
+    }
 }
 
 } // verus!
