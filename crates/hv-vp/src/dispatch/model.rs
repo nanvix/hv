@@ -104,11 +104,10 @@ pub proof fn lemma_page_spares(p: Seq<u8>, vp: Vp)
 /// interrupt window that they ask for: a stage A VP latches nothing, and never sleeps (`sleeps`).
 ///
 /// It takes what the dispatch says of the record that it made (`super::spec::made`); that the
-/// record that it found is checkable, with an XSAVE area that holds its components, and keeps its
-/// invariant (`Record::wf`), by which its delivery to redo reads back from its pending
-/// interruption; that the model has the found record's VP, which is
-/// idle, of a finalized child that isn't in stage B, and the platform's enterable set for the CPU
-/// and the rules (`record::spec::enterable`); that the glue read the inputs as hv-spec's decode
+/// record that it found is checkable and well formed (`Record::wf`, as every parked record is,
+/// `Record::idle`), with an XSAVE area that holds its components; that the model has the found
+/// record's VP, which is idle, of a finalized child that isn't in stage B, and the platform's
+/// enterable set for the CPU and the rules (`record::spec::enterable`); that the glue read the inputs as hv-spec's decode
 /// does where the dispatch reads them (`super::spec::reads`, `super::spec::read_as`), the call's
 /// `dirty`, `event`, `window`, and `inputs_wf`; and that `dirty` holds none of the registers that
 /// the check of the deliveries reads, as hv-spec's decode's never does
