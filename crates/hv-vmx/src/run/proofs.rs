@@ -305,8 +305,7 @@ pub proof fn lemma_prepared_passes(p: Prepared, launched: bool)
         }),
 {
     reveal(Prepared::ok);
-    let prior = choose|prior: Map<u32, u64>|
-        p.writes.fields() == #[trigger] writes(prior, p.vmcs);
+    let prior = choose|prior: Map<u32, u64>| p.writes.fields() == #[trigger] writes(prior, p.vmcs);
     lemma_entered(prior, p.vmcs);
     lemma_entered_passes(p.caps, prior, p.vmcs, launched, launched);
 }

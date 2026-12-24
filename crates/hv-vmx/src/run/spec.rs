@@ -292,8 +292,7 @@ impl Prepared {
     /// writes and the checks.
     #[verifier::opaque]
     pub open spec fn ok(self, launched: bool) -> bool {
-        &&& exists|prior: Map<u32, u64>|
-            self.writes.fields() == #[trigger] writes(prior, self.vmcs)
+        &&& exists|prior: Map<u32, u64>| self.writes.fields() == #[trigger] writes(prior, self.vmcs)
         &&& fields_written(self.vmcs.checked.controls)
         &&& vm_entry_checks_pass(self.caps, self.vmcs.checked, launched, launched)
         &&& launched == self.vmcs.launched

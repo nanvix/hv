@@ -227,6 +227,7 @@ mod record {
         unsafe { vmx::vmwrite(encoding, value)? };
         Ok(Tracked(Writes { fields: w.fields.insert(encoding, value) }))
     }
+
 }
 
 use record::{Writes, put};
