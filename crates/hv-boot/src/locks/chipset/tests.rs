@@ -26,25 +26,25 @@ enum Step {
 }
 
 /// A chipset: the doublewords of its functions' configuration spaces, by function and offset, DMI's
-/// DMIC, and what hv did to them. P2SB's registers are those that the datasheet of the 500 series
-/// lists (631120, §3.1), with their values after a reset, but for what firmware sets up.
+/// ACPIBA, and what hv did to them. P2SB's registers are those that the datasheet of the
+/// 500 series lists (631120, §3.1), with their values after a reset, but for what firmware sets up.
 struct Model {
     config: BTreeMap<(u16, u16), u32>,
-    dmic: u32,
+    acpiba: u32,
     steps: Vec<Step>,
 }
 
 impl Model {
     /// The chipset whose bridge is `bridge`, with P2SB's memory range at `base`, as Intel's
     /// reference firmware and coreboot leave it: both functions hidden, the fabric's ports and the
-    /// broadcasts masked, the masks locked, and DMI locked.
+    /// broadcasts masked, the masks locked, and DMI's own range for the PM1 ports off.
     fn new(bridge: u16, base: u64) -> Self {
         let id = |device: u16| u32::from(device) << 16 | u32::from(INTEL);
         // The PMC is hidden in the fabric, so nothing answers there.
         let config = [
             ((BRIDGE, ID), id(bridge)),
             ((P2SB, ID), id(0xa0a0)),
-            ((P2SB, 0x04), 0x0000_0006),
+            ((P2SB, COMMAND), 0x0000_0006),
             ((P2SB, 0x08), 0x0580_0020),
             ((P2SB, BASE_LOW), base as u32 | 0x4),
             ((P2SB, BASE_HIGH), (base >> 32) as u32),
@@ -54,7 +54,7 @@ impl Model {
         ];
         Self {
             config: config.into(),
-            dmic: SRL,
+            acpiba: 0,
             steps: Vec::new(),
         }
     }
@@ -107,8 +107,8 @@ impl Access for Model {
 
     fn read_memory(&mut self, address: u64) -> u32 {
         self.steps.push(Step::Memory(address));
-        if address == self.base() + 0x88_2234 {
-            self.dmic
+        if address == self.base() + 0x88_27b4 {
+            self.acpiba
         } else if address & !0xfff == PAGE {
             self.read(P2SB, (address & 0xfff) as u16)
         } else {
@@ -125,6 +125,7 @@ fn unhides_p2sb_for_its_reads_with_a_byte() {
     use Step::{Byte, Memory, Ports};
     let reads = [
         Ports(P2SB, 0x00),
+        Ports(P2SB, 0x04),
         Ports(P2SB, 0x10),
         Ports(P2SB, 0x14),
         Ports(P2SB, 0xe0),
@@ -133,7 +134,7 @@ fn unhides_p2sb_for_its_reads_with_a_byte() {
         Memory(PAGE + 0x23c),
     ];
     let first = [Ports(BRIDGE, 0), Ports(PMC, 0), Ports(P2SB, 0)];
-    let dmic = Memory(0xfd88_2234);
+    let acpiba = Memory(0xfd88_27b4);
 
     let mut hidden = Model::new(0xa082, 0xfd00_0000);
     *hidden.at(P2SB, CONTROL) = u32::from(HIDE) << 8;
@@ -142,7 +143,7 @@ fn unhides_p2sb_for_its_reads_with_a_byte() {
     let mut steps = first.to_vec();
     steps.push(Byte(P2SB, 0xe1, 0));
     steps.extend(reads);
-    steps.extend([Byte(P2SB, 0xe1, 1), dmic]);
+    steps.extend([Byte(P2SB, 0xe1, 1), acpiba]);
     assert_eq!(hidden.steps, steps);
     assert_eq!(hidden.config, before);
 
@@ -151,7 +152,7 @@ fn unhides_p2sb_for_its_reads_with_a_byte() {
     open.find().unwrap();
     let mut steps = first.to_vec();
     steps.extend(reads);
-    steps.push(dmic);
+    steps.push(acpiba);
     assert_eq!(open.steps, steps);
 }
 
@@ -235,6 +236,13 @@ fn refuses_what_it_cant_keep_from_the_root() {
          its ECAM page",
     );
     refused(
+        // P2SB leaves its range to whatever else answers there.
+        &|m| *m.at(P2SB, COMMAND) = 0x4,
+        Refusal::Off { command: 0x4 },
+        "P2SB (00:1f.1) is off: its command register reads 0x00000004, with Memory Space Enable \
+         clear",
+    );
+    refused(
         &|m| *m.at(P2SB, BASE_LOW) = 0x4,
         Refusal::Range { low: 0x4, high: 0 },
         "P2SB's base register, 0x00000000 and 0x00000004, gives no memory range that hv can read",
@@ -249,14 +257,18 @@ fn refuses_what_it_cant_keep_from_the_root() {
         "P2SB's base register, 0x00000001 and 0xfd000004, gives no memory range that hv can read",
     );
     refused(
-        &|m| m.dmic = 0x18,
-        Refusal::Dmi { dmic: 0x18 },
-        "firmware left ACPIBA open: DMIC reads 0x00000018, with SRL clear",
+        // As coreboot sets it on Skylake, for 256 ports from 1800h.
+        &|m| m.acpiba = 0x00fc_1801,
+        Refusal::SecondRange {
+            acpiba: 0x00fc_1801,
+        },
+        "DMI gives the PM1 ports a second range: ACPIBA reads 0x00fc1801, with its enable bit set",
     );
     refused(
-        &|m| m.dmic = NOTHING,
-        Refusal::Dmi { dmic: NOTHING },
-        "DMI's registers can't be read, so ACPIBA may be open (DMIC.SRL)",
+        // Nothing answers at DMI's port.
+        &|m| m.acpiba = NOTHING,
+        Refusal::SecondRange { acpiba: NOTHING },
+        "DMI gives the PM1 ports a second range: ACPIBA reads 0xffffffff, with its enable bit set",
     );
 
     let no_page = find(&mut Model::new(0xa082, 0xfd00_0000), None, END);
@@ -278,11 +290,15 @@ fn refuses_what_it_cant_keep_from_the_root() {
     }
 }
 
-/// An ECAM page that shows another function than the ports isn't P2SB's.
+/// An ECAM page that shows another function than the ports isn't P2SB's, so hv reads nothing there
+/// but the IDs.
 #[test]
 fn refuses_a_page_that_isnt_p2sbs() {
     let mut model = Model::new(0xa082, 0xfd00_0000);
     let elsewhere = find(&mut model, Some(PAGE + 0x10_0000), END);
+    let memory = |step: &&Step| matches!(step, Step::Memory(_));
+    let read: Vec<_> = model.steps.iter().filter(memory).collect();
+    assert_eq!(read, [&Step::Memory(PAGE + 0x10_0000)]);
     let refusal = Refusal::Unreadable {
         ports: 0xa0a0_8086,
         page: 0,
@@ -290,26 +306,29 @@ fn refuses_a_page_that_isnt_p2sbs() {
     assert_eq!(elsewhere, Err(refusal));
 }
 
-/// The root keeps every port's registers but the fabric's four and the two that broadcast, the GPIO
-/// controllers' among them. Past the first 16 MiB, it keeps nothing.
+/// The root keeps every port's registers but the fabric's, DMI's, and the two that broadcast: those
+/// of the GPIO controllers among them, and of the ports that the AML of real machines with these
+/// chipsets names (linuxhw/ACPI). Past the first 16 MiB, it keeps nothing.
 #[test]
 fn keeps_the_fabric_and_leaves_the_other_ports_to_the_root() {
-    for (bridge, base, windows) in [(0xa082, 0xfd00_0000, 3), (0x7a04, 0xe000_0000, 7)] {
+    for (bridge, base, windows) in [(0xa082, 0xfd00_0000, 7), (0x7a04, 0xe000_0000, 11)] {
         let found = Model::new(bridge, base).find().unwrap();
         let kept: Vec<_> = (found.windows().iter())
             .map(|w| w.base..w.base + (0x1000 << w.order))
             .collect();
         assert_eq!(kept.len(), windows);
+        assert!(kept.is_sorted_by_key(|w| w.start));
         let holds = |a: u64| kept.iter().any(|w| w.contains(&a));
         for port in 0..=0xff_u64 {
-            let fabric = matches!(port, 0xba..=0xbd | 0xfe | 0xff);
+            let hvs = matches!(port, 0x7d..=0x7f | 0x88 | 0x8f | 0xba..=0xbd | 0xfe | 0xff);
             for offset in [0, 0x5000, 0xffff] {
                 let at = base + (port << 16) + offset;
-                assert_eq!(holds(at), fabric, "port {port:x}");
+                assert_eq!(holds(at), hvs, "port {port:x}");
             }
         }
-        // The GPIO controllers' ports.
-        assert!((0x69..=0x6e).all(|port| !holds(base + (port << 16))));
+        let gpio = 0x69..=0x6e;
+        let named = [0x50, 0x7b, 0x89, 0xa1, 0xad, 0xce, 0xef];
+        assert!(gpio.chain(named).all(|port| !holds(base + (port << 16))));
         let past = base + NARROW;
         assert_eq!(holds(past), found.size == WIDE);
         assert_eq!(holds(base + WIDE - 1), found.size == WIDE);

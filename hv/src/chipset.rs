@@ -100,12 +100,17 @@ fn log(found: &Found, windows: &[chipset::Window]) {
         "chipset {:04x}: hv hides 00:1f.1 (P2SB) and 00:1f.2 (PMC) from the root",
         found.bridge
     );
+    // A line for windows that meet.
+    let mut runs: Vec<(u64, u64)> = Vec::new();
     for window in windows {
-        info!(
-            "chipset: hv keeps {:#x}..{:#x} of P2SB's range from the root",
-            window.base,
-            window.base + (PAGE_SIZE << window.order)
-        );
+        let end = window.base + (PAGE_SIZE << window.order);
+        match runs.last_mut() {
+            Some(last) if last.1 == window.base => last.1 = end,
+            _ => runs.push((window.base, end)),
+        }
+    }
+    for (start, end) in runs {
+        info!("chipset: hv keeps {start:#x}..{end:#x} of P2SB's range from the root");
     }
     let Firmware {
         hid_p2sb,
@@ -151,8 +156,8 @@ impl Registers {
 impl Access for Registers {
     fn read_ports(&mut self, function: u16, offset: u16) -> u32 {
         Self::select(function, offset);
-        // SAFETY: as in `select`. A read of these registers, IDs, base registers, and P2SBC,
-        // changes nothing.
+        // SAFETY: as in `select`. A read of these registers, IDs, the command register, base
+        // registers, and P2SBC, changes nothing.
         unsafe { port::read_u32(CONFIG_DATA) }
     }
 
@@ -166,8 +171,8 @@ impl Access for Registers {
 
     fn read_memory(&mut self, address: u64) -> u32 {
         // SAFETY: `chipset::find` reads doublewords below the entry identity map's end, by its
-        // precondition: P2SB's masks at its ECAM page, and DMIC in its memory range, which the
-        // MTRRs make uncached. A read of them changes nothing.
+        // precondition: P2SB's IDs and masks at its ECAM page, and DMI's ACPIBA in its memory range,
+        // which the MTRRs make uncached. A read of them changes nothing.
         unsafe { core::ptr::read_volatile(address as *const u32) }
     }
 }

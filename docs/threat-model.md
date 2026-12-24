@@ -101,11 +101,18 @@ flowchart LR
   access column is read as all software outside SMM once IA_UNTRUSTED is set (owner decision, 2026-12-04). hv
   doesn't police the root's PCI configuration accesses beyond that, but for the functions that it hides: AMD's IOMMUs,
   and the two functions of Intel's chipsets in the next point.
-- On the chipsets that hv accepts, the root could move the ports of the PM1 control registers, which hv polices, only
-  through what hv keeps from it: the configuration spaces of the power-management controller and of P2SB, and the parts
-  of P2SB's memory range that belong to the chipset's fabric. Firmware must have locked the range that DMI has for these
-  ports. This follows Intel's datasheets, which name no other way. But the fabric's place in P2SB's range comes from
-  coreboot's code, since the datasheets don't give it ([boot](architecture/boot.md#the-pm1-ports-base), #3085).
+- On Intel's chipsets that hv accepts, the root can move the ports of the PM1 control registers, which hv polices, only
+  through what hv keeps from it: the configuration spaces of the power-management controller (PMC) and of P2SB, and the
+  parts of P2SB's memory range that belong to the chipset's fabric and to DMI
+  ([boot](architecture/boot.md#the-pm1-ports-base), #3085). Intel's datasheets name no other way, but for the PMC's
+  mailbox, below. Where they're silent, hv goes by published firmware code, first for the fabric's place in P2SB's range.
+  [TRUSTED.md](TRUSTED.md) has each claim's source. Two things rest on nobody's word but the firmware's:
+  - The PMC's firmware doesn't move these ports because the root asks it to. It takes commands from software, one of them
+    a write to an address, and no datasheet says what it lets such a write reach.
+  - With VT-d on, a request of a device's gets to VT-d before anything in the chipset decodes its address. VT-d's
+    specification demands that (§3.17). For the devices inside the chipset, it's up to how firmware set up the fabric.
+
+  Firmware can give that word by a flag in its WSMT table, SYSTEM_RESOURCE_PROTECTION, which #3121 is to have hv require.
 - The MADT that hv reads, the first where the firmware lists two, marks every processor that the firmware leaves able
   to run code as Enabled, and every one that the platform can turn on later as Online Capable. hv refuses to start
   unless each Enabled one runs hv, and where any is Online Capable alone

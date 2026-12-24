@@ -278,10 +278,10 @@ The refusals that real firmware may trip:
   ([boot](architecture/boot.md#the-pm1-ports-base)). It knows the chipsets of the lines above by the device ID of their
   bridge at 00:1f.0: A080 to A09F, 5180 to 519F, 7A80 to 7A9F, and 7A00 to 7A1F. The symptom is `hv refuses to start: hv
   doesn't know the chipset whose bridge is VVVV:DDDD, …` for any other bridge; `hv refuses to start: P2SB (00:1f.1)
-  can't be read: …` or `hv refuses to start: P2SB's base register, …, gives no memory range that hv can read`, where hv
-  can't find the registers that it has to keep; or `hv refuses to start: firmware left ACPIBA open: …`, where firmware
-  left open the range that DMI has for these ports. hv starts anyway under `unsafe_unlocked_platform`, which is for
-  QEMU, as above.
+  can't be read: …`, `hv refuses to start: P2SB (00:1f.1) is off: …`, or `hv refuses to start: P2SB's base register, …,
+  gives no memory range that hv can read`, where hv can't find the registers that it has to keep; or `hv refuses to
+  start: DMI gives the PM1 ports a second range: …`, where firmware left that range on, which hv doesn't police. hv
+  starts anyway under `unsafe_unlocked_platform`, which is for QEMU, as above.
 
   **On a chipset that it knows, hv takes these parts away from the root, and its log lists them:** `chipset DDDD: hv
   hides 00:1f.1 (P2SB) and 00:1f.2 (PMC) from the root`, a line `chipset: hv keeps 0x…..0x… of P2SB's range from the
@@ -860,7 +860,7 @@ The checks, in hv's order:
 | `dmar-units` | At least one unit, each on PCI segment 0, with a nonzero, 4-KByte-aligned register base that no other unit shares, and one unit with INCLUDE_PCI_ALL |
 | `dmar-unit-count` | At most 1024 units, the status words that one frame holds |
 | `dmar-unit-window` | Each unit's registers end inside the entry identity map |
-| `locks-chipset` | hv knows the chipset by its bridge (00:1f.0), can read P2SB (00:1f.1), after it took it out of hiding, and P2SB's memory range, and DMI's range for the PM1 ports is locked (DMIC.SRL). The probe only reads, so it can't take P2SB out of hiding: it predicts a refusal for a chipset that hv doesn't know, and `unknown` otherwise, where `detail` says which of the two functions that hv hides Linux sees. Where the firmware lists an IVRS alone, hv doesn't check the chipset, and it passes |
+| `locks-chipset` | hv knows the chipset by its bridge (00:1f.0), can read P2SB (00:1f.1), after it took it out of hiding, and P2SB's memory range, and DMI has no range of its own for the PM1 ports (ACPIBA). The probe only reads, so it can't take P2SB out of hiding: it predicts a refusal for a chipset that hv doesn't know, and `unknown` otherwise, where `detail` says which of the two functions that hv hides Linux sees. Where the firmware lists an IVRS alone, hv doesn't check the chipset, and it passes |
 | `acpi-sleep` | hv can police every sleep control that the FADT names: it names no sleep control register; its PM1 control blocks are I/O ports below 64 KiB, at bit offset 0, and at least 2 bytes long, and each block's older and newer field, where both name one, give the same port; and its SMI command port is below 64 KiB. Whether `\_S5_` is usable is no refusal, and goes in `detail` |
 | `frame-table` | hv's frame table over the memory map, hv's ranges from BootInfo, the RMRRs, the units' registers, and what hv keeps of the chipset, below the physical-address limit that CPUID gives, capped at the root EPT's width |
 | `vtd-pool-reach` | The DMAR's host address width is at least 12 bits and covers the boot pool |

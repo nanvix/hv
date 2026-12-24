@@ -42,20 +42,27 @@ pub ghost enum Reading {
 }
 
 /// What hv read of the chipset where it finds P2SB's memory range: the bridge's IDs, which are
-/// `chipset`'s; P2SB's IDs; the halves of P2SB's base register; and DMIC.
+/// `chipset`'s; P2SB's IDs, its command register, and the halves of its base register; and ACPIBA.
 pub ghost struct Values {
     pub chipset: Chipset,
     pub bridge: u32,
     pub ids: u32,
+    pub command: u32,
     pub low: u32,
     pub high: u32,
-    pub dmic: u32,
+    pub acpiba: u32,
+}
+
+/// hv's writes, which were `before`, are `after` now: it wrote nothing since, or took P2SB out of
+/// hiding and then hid it again.
+pub open spec fn hidden_again(before: Seq<u8>, after: Seq<u8>) -> bool {
+    after == before || after == before.push(0).push(HIDE)
 }
 
 /// `readings` have `v`, which allows hv to start with `found`: hv knows the chipset; P2SB's IDs read
-/// the same through the configuration ports and at `page`, and they're Intel's; P2SB's base register
-/// gives `found`'s range, below `end`; and DMIC, in that range, has SRL set, and isn't all ones, as
-/// it reads where nothing answers.
+/// the same through the configuration ports and at `page`, and they're Intel's; P2SB answers in its
+/// memory range, which its base register gives, `found`'s, below `end`; and in that range, ACPIBA's
+/// enable bit is clear.
 pub open spec fn allowed(
     v: Values,
     readings: Seq<Reading>,
@@ -73,21 +80,29 @@ pub open spec fn allowed(
     &&& ports(P2SB, ID, v.ids)
     &&& memory(page + ID, v.ids)
     &&& v.ids as u16 == INTEL
+    &&& ports(P2SB, COMMAND, v.command)
+    &&& v.command & MEMORY_SPACE != 0
     &&& ports(P2SB, BASE_LOW, v.low)
     &&& ports(P2SB, BASE_HIGH, v.high)
     &&& range(v.chipset, v.low, v.high, end) == Some((found.base, found.size))
-    &&& memory(found.base + DMIC, v.dmic)
-    &&& v.dmic & SRL != 0
-    &&& v.dmic != NOTHING
+    &&& memory(found.base + ACPIBA, v.acpiba)
+    &&& v.acpiba & ACPIBA_ENABLE == 0
+}
+
+/// Port `port` of the sideband is one of the fabric's segments'.
+pub open spec fn fabric(port: int) -> bool {
+    ||| FABRIC_FIRST <= port <= FABRIC_LAST
+    ||| FURTHER_FIRST <= port <= FURTHER_LAST
+    ||| port == CSME
 }
 
 /// Byte `a` belongs to what hv keeps from the root of P2SB's memory range, `size` bytes from `base`
-/// on: the registers of the fabric's ports, those of the two ports that broadcast, and everything
-/// past the first 16 MiB, which hold every port's registers.
+/// on: the registers of the fabric's ports, of DMI's, and of the two that broadcast, and everything
+/// past the first 16 MiB, which are all the ports' registers from 64 KiB on.
 pub open spec fn kept(base: int, size: int, a: int) -> bool {
     let port = (a - base) / (PORT_BYTES as int);
     &&& base <= a < base + size
-    &&& FABRIC_FIRST <= port <= FABRIC_LAST || BROADCASTS <= port
+    &&& fabric(port) || port == DMI || BROADCASTS <= port
 }
 
 /// Byte `a` is in one of `windows`.

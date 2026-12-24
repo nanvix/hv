@@ -440,30 +440,39 @@ hardware model of them, and gives the sources.
 - **The power-management controller (PMC), 00:1f.2,** has the ports' base in its configuration space, at 20h. hv hides
   the function from the root as it hides an AMD IOMMU's ([above](#amd-vi-first)): through the configuration ports and
   ECAM alike, reads return all ones, and no write reaches it.
-- **P2SB, 00:1f.1,** is the bridge to the registers of the chipset's fabric (PSF1 to PSF4). The fabric keeps a copy of
-  the PMC's base, by which it sends the PMC the accesses to the ports. Some of P2SB's own configuration registers, D0h to
-  DFh, send a message to any port of the fabric's sideband, so hv hides P2SB, too.
-- **P2SB's memory range,** of 16 MiB, has 64 KiB for each port of the sideband. hv keeps the fabric's four ports from
-  the root, and the two that broadcast. The desktop chipsets' range may have 256 MiB, and no source says what lies past
-  the first 16, so hv keeps all of that. The frame table makes these windows hv's, like the IOMMUs' registers: neither
-  the root's EPT nor the identity domain maps them. The rest of the range stays the root's, whose drivers use some of
-  it, such as the GPIO controllers' registers.
-- **ACPIBA,** in DMI's registers, is another range for the same ports, which firmware leaves off on these chipsets. hv
-  leaves DMI's registers to the root, since a machine's AML may read them, as it does on some older ones. So it requires
-  DMIC.SRL, which makes ACPIBA read-only until reset.
+- **P2SB, 00:1f.1,** is the bridge to the registers of the chipset's fabric and of DMI, its link to the processor. The
+  fabric keeps a copy of the PMC's base, by which it sends the PMC the accesses to the ports. DMI can send it a second
+  range of ports. Some of P2SB's own configuration registers, D0h to DFh, send a message to any port of the chipset's
+  sideband, so hv hides P2SB, too.
+- **P2SB's memory range,** of 16 MiB, has 64 KiB for each port of the sideband. hv keeps these ports from the root: those
+  of the fabric's segments, DMI's, and the two that broadcast. The desktop chipsets' range may have 256 MiB. Past the
+  first 16 come the same ports' registers from 64 KiB on, so hv keeps all of that. The frame table makes these windows
+  hv's, like the IOMMUs' registers: neither the root's EPT nor the identity domain maps them. The rest of the range stays
+  the root's, whose drivers use some of it, such as the GPIO controllers' registers.
+
+So hv needs no lock of firmware's for any of this. DMI has one for its own registers, but on the desktop chipsets, no
+source says which bit it is. A search of the AML of the 94 machines with these chipsets in
+[linuxhw/ACPI](https://github.com/linuxhw/ACPI), a public collection, found none of the ports that hv keeps.
 
 hv finds all of this once, right after it has taken the DMAR's units. Where firmware hid P2SB, hv takes it out of hiding
 to read its base register, and hides it again. It writes a single byte for that, since the same doubleword has two locks
-that software can write only once. P2SB's IDs must read the same through the configuration ports and at
-the ECAM page that the firmware's MCFG gives it, as an AMD IOMMU's must. hv refuses to start where it doesn't know the
-chipset, where it can't read P2SB, where P2SB's base register gives no range, and where SRL is clear, unless
-`unsafe_unlocked_platform` lets it. Then it keeps nothing of the chipset, and warns that the root can move the ports.
+that software can write only once. P2SB's IDs must read the same through the configuration ports and at the ECAM page
+that the firmware's MCFG gives it, as an AMD IOMMU's must. hv refuses to start where it doesn't know the chipset, where
+it can't read P2SB, where P2SB has no memory range or doesn't answer in it, and where firmware left DMI's second range
+(ACPIBA) on, since hv polices only the FADT's. `unsafe_unlocked_platform` lets it start anyway. Then it keeps nothing of
+the chipset, and warns that the root can move the ports.
 
-**What firmware did about these ways doesn't matter, then.** As a rule, it hides both functions, and Intel's reference
-code has P2SB mask the fabric's ports, too. But that a function reads as all ones doesn't show that writes don't reach
-it: P2SB's own hiding lets them through. hv only logs what it found. On these chipsets, no driver of Linux 6.18 uses what
-hv keeps. As it boots, Linux takes a hidden P2SB out of hiding to note its range for the drivers of other chipsets, and
-finds none under hv.
+**hv doesn't rely on what firmware hides or masks.** As a rule, it hides both functions, and Intel's reference code has
+P2SB mask the fabric's ports, too. But that a function reads as all ones doesn't show that writes don't reach it: P2SB's
+own hiding lets them through. hv only logs what it found. On these chipsets, no driver of Linux 6.18 uses what hv keeps.
+As it boots, Linux takes a hidden P2SB out of hiding to note its range for the drivers of other chipsets, and finds none
+under hv.
+
+**Two ways stay on trust,** since hv can't close them ([threat model](../threat-model.md#assumptions)). The PMC takes
+commands from software through a mailbox, which Linux needs for USB-C, and one of them is a write to an address. And
+VT-d keeps the root's devices out of hv's windows only where a request gets to it before the chipset decodes the
+address. Firmware can give its word that no software moves these ports, by a flag in its WSMT table, which #3121 is to
+have hv require.
 
 AMD's chipsets place the PM1 ports by a register of theirs, too. Whether anything locks it is open (#2867).
 
