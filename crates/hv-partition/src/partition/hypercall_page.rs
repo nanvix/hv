@@ -10,8 +10,9 @@
 //! so it writes only bytes that the child could write itself.
 
 #[cfg(verus_only)]
-use super::spec::mapped_writable;
+use super::spec::{mapped_writable, page_placed, page_stored, places};
 use super::*;
+use crate::ports::Stores;
 #[cfg(verus_only)]
 use crate::ports::spec::{
     hypercall_frame, lemma_hypercall_frame, lemma_tsc_frame, root_page, tsc_frame,
@@ -71,6 +72,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 _pre@.partitions[p as nat],
                 msr as nat,
             )),
+            r is Ok ==> (r matches Ok(Some(_)) <==> places(old as nat, msr as nat)),
     {
         proof {
             let part = _pre@.partitions[p as nat];
@@ -129,6 +131,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 tsc_page_gfn(msr as nat),
                 page as nat,
             ),
+            r is Ok ==> (r matches Ok(Some(_)) <==> places(old as nat, msr as nat)),
     {
         proof {
             proofs::lemma_tsc_target(_pre@.partitions[p as nat], old as nat, msr as nat);
@@ -146,11 +149,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// while it isn't locked, and whose page, if it enables the page or moves it, the child maps
     /// with write access, where hv writes the page's code (`page_write_valid`). The reference TSC
     /// MSR takes one likewise, which has no lock bit (`time::tsc_page_write_valid`). It returns
-    /// whether the child takes `value`, and the state after the write, where only the page
-    /// changed. The VP's completion, or its #GP, is the run's.
+    /// whether the child takes `value`, the state after the write, where only the page changed,
+    /// and, where the write places the page anew (`spec::page_placed`), the evidence of the page's
+    /// stores into the frame that the child maps there (`spec::page_stored`): the hypercall page's
+    /// code, or a reference TSC page with the scale for the platform's TSC. The VP's completion, or
+    /// its #GP, is the run's.
     pub fn write_page_msr(&mut self, p: u64, msr: u32, value: u64, pre: Ghost<State>) -> (r: (
         bool,
         Ghost<State>,
+        Option<Stores>,
     ))
         requires
             old(self).refines(pre@),
@@ -160,6 +167,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         ensures
             final(self).refines(r.1@),
             o1::call::kept(*final(self), *old(self)),
+            r.2 is Some == (r.0 && page_placed(pre@.partitions[p as nat], msr, value as nat)),
+            r.2 matches Some(s) ==> page_stored(
+                pre@.partitions[p as nat],
+                msr,
+                value as nat,
+                pre@.platform.tsc_frequency,
+                V::backend(),
+                s,
+            ),
             ({
                 let part = pre@.partitions[p as nat];
                 let page = part.hypercall_page;
@@ -191,7 +207,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     {
         let i = match self.slot(p) {
             Some(i) => i,
-            None => return (false, pre),
+            None => return (false, pre, None),
         };
         let slot = i as u16;
         proof {
@@ -201,9 +217,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             return self.write_tsc_msr(p, slot, value, pre);
         }
         let (guest_os_id, old) = self.vps.page_msrs(slot);
+        let mut stores = None;
         if msr == MSR_HYPERCALL {
             if value & RESERVED != 0 || old & LOCKED != 0 {
-                return (false, pre);
+                return (false, pre, None);
             }
             match self.page_target(p, old, value, pre) {
                 Ok(Some(frame)) => {
@@ -211,15 +228,18 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     assert(hypercall_frame(aspace, value as nat, frame as nat)) by {
                         lemma_hypercall_frame(aspace, value as nat, frame as nat);
                     }
-                    self.vps.write_hypercall_page(
-                        &self.frames,
-                        frame,
-                        Ghost(aspace),
-                        Ghost(value as nat),
+                    stores =
+                    Some(
+                        self.vps.write_hypercall_page(
+                            &self.frames,
+                            frame,
+                            Ghost(aspace),
+                            Ghost(value as nat),
+                        ),
                     );
                 },
                 Ok(None) => {},
-                Err(()) => return (false, pre),
+                Err(()) => return (false, pre, None),
             }
         }
         let reference_tsc = self.vps.tsc_page_msr(slot);
@@ -235,6 +255,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 reference_tsc,
                 None,
                 None,
+                self.tsc_hz,
                 Ghost(pre@.partitions[p as nat].aspace),
             );
         } else {
@@ -245,6 +266,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 reference_tsc,
                 None,
                 None,
+                self.tsc_hz,
                 Ghost(pre@.partitions[p as nat].aspace),
             );
         }
@@ -260,16 +282,19 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     Partition { hypercall_page: page, ..pre@.partitions[p as nat] },
                 ),
             ),
+            stores,
         )
     }
 
     /// `write_page_msr`'s WRMSR of the reference TSC MSR with `value`, by a VP of child `p`, in
     /// slot `slot`: the child takes `value` if it sets no reserved bit, and if its page, when it
     /// enables the page or moves it, is one that the child maps with write access, where hv writes
-    /// the reference TSC page first (`time::tsc_page_write_valid`).
+    /// the reference TSC page first (`time::tsc_page_write_valid`), with the scale for the
+    /// platform's TSC, whose stores' evidence it returns.
     fn write_tsc_msr(&mut self, p: u64, slot: u16, value: u64, pre: Ghost<State>) -> (r: (
         bool,
         Ghost<State>,
+        Option<Stores>,
     ))
         requires
             old(self).refines(pre@),
@@ -281,6 +306,19 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         ensures
             final(self).refines(r.1@),
             o1::call::kept(*final(self), *old(self)),
+            r.2 is Some == (r.0 && page_placed(
+                pre@.partitions[p as nat],
+                MSR_REFERENCE_TSC,
+                value as nat,
+            )),
+            r.2 matches Some(s) ==> page_stored(
+                pre@.partitions[p as nat],
+                MSR_REFERENCE_TSC,
+                value as nat,
+                pre@.platform.tsc_frequency,
+                V::backend(),
+                s,
+            ),
             ({
                 let part = pre@.partitions[p as nat];
                 &&& r.0 == tsc_page_write_valid(part, value as nat)
@@ -302,11 +340,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     {
         let old = self.vps.tsc_page_msr(slot);
         if value & reference_tsc_msr::RESERVED != 0 {
-            return (false, pre);
+            return (false, pre, None);
         }
         let page = match self.tsc_target(p, old, value, pre) {
             Ok(page) => page,
-            Err(()) => return (false, pre),
+            Err(()) => return (false, pre, None),
         };
         let msrs = self.vps.page_msrs(slot);
         let ghost before = *self;
@@ -314,7 +352,16 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         assert(tsc_frame(aspace, value as nat, page)) by {
             lemma_tsc_frame(aspace, value as nat, page);
         }
-        self.vps.set_page_msrs(&self.frames, slot, msrs, value, page, None, Ghost(aspace));
+        let stores = self.vps.set_page_msrs(
+            &self.frames,
+            slot,
+            msrs,
+            value,
+            page,
+            None,
+            self.tsc_hz,
+            Ghost(aspace),
+        );
         let ghost page = self.vps.hypercall_page(p as nat);
         proof {
             proofs::lemma_page_set(before, *self, pre@, p as nat, page);
@@ -327,6 +374,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     Partition { hypercall_page: page, ..pre@.partitions[p as nat] },
                 ),
             ),
+            stores,
         )
     }
 
