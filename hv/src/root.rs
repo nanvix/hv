@@ -442,6 +442,10 @@ pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Start<'_, K::Block>) {
     let signature = hv_intrinsics::cpu::cpuid(1, 0).eax;
     let bsp = start.is_some();
     let mut local = Local { index, nmi: false };
+    // The CPU's slot for its checks before each entry (hv-virt's `CheckSlot`), the only one that hv
+    // makes for this CPU: only this loop runs guests on it, and it lends the slot to each check of
+    // its own, and to DispatchVp's.
+    let mut checks = hv_virt::flush::check_slot(Ghost::assume_new());
     let init = Pending {
         init: true,
         sipi: None,
@@ -551,7 +555,9 @@ pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Start<'_, K::Block>) {
         // The CPU publishes the root before it checks the root's EPT generation, which an unmap
         // bumps before it reads the CPUs' words (`shootdown`), and hands its dispatcher the nested
         // root of this block, the one that the entry below runs.
-        let Some(check) = shootdown::enter(hv_vp::shootdown::ROOT, block.nested_root()) else {
+        let Some(check) =
+            shootdown::enter(hv_vp::shootdown::ROOT, block.nested_root(), &mut checks)
+        else {
             reset(index, "the root's partition identifier is closed");
         };
         if !processor.check(&block) {
@@ -593,7 +599,7 @@ pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Start<'_, K::Block>) {
             Next::Flush => processor.flush(Flush::Vp(VPID)),
             Next::Hypercall => {
                 if let Some(fault) =
-                    hypercall::vmcall::<K>(cpu, processor, &mut block, info.insn_len)
+                    hypercall::vmcall::<K>(cpu, processor, &mut block, info.insn_len, &mut checks)
                 {
                     first(&mut interrupted, fault, &mut local, &mut held);
                 }

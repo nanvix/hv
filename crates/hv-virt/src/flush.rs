@@ -19,7 +19,11 @@
 //! Before each entry, the CPU checks that what it caches of the partition is current, and drops it
 //! where it isn't. The check gives a token (`Refreshed`), which the entry uses up
 //! (`Processor::enter`), so that no guest is entered twice on one check: hv-svm asks for one more
-//! before each VMRUN that it makes again by itself.
+//! before each VMRUN that it makes again by itself. Until then, the check borrows the CPU's slot for
+//! its checks (`CheckSlot`), so that the CPU can't check another partition in between. hv-svm's own
+//! checks borrow the slot on from the caller's (`Loan`).
+
+use core::marker::PhantomData;
 
 use vstd::prelude::*;
 
@@ -47,21 +51,54 @@ pub enum Flush {
     All,
 }
 
+/// The slot of CPU `cpu` for its checks (`Refreshed`), of which each CPU has one (T4). While a CPU
+/// checks and enters one partition, no unmap in another waits for it, so a check is only good until
+/// the CPU makes its next one. A check borrows the slot, and its token keeps the borrow. So a CPU's
+/// token is always of its latest check, and an older one doesn't compile, not even in hv's glue.
+/// Only `check_slot` makes a slot, for that glue, once for each CPU. The slot isn't a `Tracked` value,
+/// which plain Rust can make out of nothing (`Tracked::assume_new`): its field is private, so the
+/// glue has no other way to make one.
+pub struct CheckSlot {
+    // Only ghost code reads it, and plain builds erase ghost code.
+    #[allow(dead_code)]
+    cpu: Ghost<nat>,
+}
+
+impl CheckSlot {
+    /// The CPU whose checks take it.
+    pub closed spec fn cpu(&self) -> nat {
+        self.cpu@
+    }
+}
+
+/// Makes the slot of CPU `cpu` for its checks. It can't tell whether the CPU has one already, so its
+/// name is restricted (docs/TRUSTED.md, "Restricted names"): only hv's run loop calls it, once for
+/// its own CPU, before the CPU's first check, and the smoke tests do, before that loop starts.
+pub fn check_slot(cpu: Ghost<nat>) -> (slot: CheckSlot)
+    ensures
+        slot.cpu() == cpu@,
+{
+    CheckSlot { cpu }
+}
+
 /// The check of CPU `cpu`, right before it enters a guest once, that what it caches under nested
 /// root `root` is current: nothing there is from before a flush that hv has waited for (hv's
 /// shootdown protocol, hv-shootdown's `Dispatcher::refresh`), and the partition isn't closing. One
-/// check buys one entry. Only hv's trusted glue makes one, where the check passed, or where nothing
-/// can be out of date, as before the protocol starts, and in the smoke tests, whose tables no CPU
-/// changes. Verified code can't make one, since its fields are private.
-pub tracked struct Refreshed {
+/// check buys one entry, and borrows the CPU's slot (`CheckSlot`) until then. Only hv's trusted glue
+/// makes one, where the check passed, or where nothing can be out of date, as before the protocol
+/// starts, and in the smoke tests, whose tables no CPU changes. Verified code can't make one, since
+/// its fields are private.
+pub tracked struct Refreshed<'a> {
     // Only ghost code reads them, and plain builds erase ghost code.
     #[allow(dead_code)]
     ghost root: u64,
     #[allow(dead_code)]
     ghost cpu: nat,
+    #[allow(dead_code)]
+    ghost slot: PhantomData<&'a mut CheckSlot>,
 }
 
-impl Refreshed {
+impl<'a> Refreshed<'a> {
     /// The nested root whose translations the CPU checked.
     pub closed spec fn root(self) -> u64 {
         self.root
@@ -70,6 +107,73 @@ impl Refreshed {
     /// The CPU that checked them.
     pub closed spec fn cpu(self) -> nat {
         self.cpu
+    }
+}
+
+/// What a processor that enters the guest again by itself makes of the check that `enter`'s caller
+/// made (`Refreshed`): that check, until its first entry takes it (`first`), and the CPU's slot,
+/// which the check borrowed, and which each of the processor's own checks borrows in turn until its
+/// entry (hv-svm's `Reentry::reenter`). So none of those outlives `enter`, and there's never one
+/// beside another. hv's glue has no use for a loan: the check that `first` gives is the CPU's latest
+/// by its precondition alone, which nothing checks there.
+pub struct Loan<'a> {
+    // Only ghost code reads them, and plain builds erase ghost code.
+    #[allow(dead_code)]
+    root: Ghost<u64>,
+    #[allow(dead_code)]
+    cpu: Ghost<nat>,
+    #[allow(dead_code)]
+    fresh: Ghost<bool>,
+    #[allow(dead_code)]
+    slot: PhantomData<&'a mut CheckSlot>,
+}
+
+impl<'a> Loan<'a> {
+    /// The nested root that the caller checked.
+    pub closed spec fn root(&self) -> u64 {
+        self.root@
+    }
+
+    /// The CPU whose slot it is.
+    pub closed spec fn cpu(&self) -> nat {
+        self.cpu@
+    }
+
+    /// No entry took the caller's check, and no other check came since.
+    pub closed spec fn fresh(&self) -> bool {
+        self.fresh@
+    }
+
+    /// The loan of the slot that `check` borrowed, with `check` in it.
+    // Only ghost code reads `check`, and plain builds erase ghost code.
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+    pub fn of(check: Tracked<Refreshed<'a>>) -> (loan: Self)
+        ensures
+            loan.root() == check@.root(),
+            loan.cpu() == check@.cpu(),
+            loan.fresh(),
+    {
+        Loan {
+            root: Ghost(check@.root),
+            cpu: Ghost(check@.cpu),
+            fresh: Ghost(true),
+            slot: PhantomData,
+        }
+    }
+
+    /// The caller's check, for the processor's first entry.
+    pub fn first<'b>(&'b mut self) -> (check: Tracked<Refreshed<'b>>)
+        requires
+            old(self).fresh(),
+        ensures
+            check@.root() == old(self).root(),
+            check@.cpu() == old(self).cpu(),
+            final(self).root() == old(self).root(),
+            final(self).cpu() == old(self).cpu(),
+            !final(self).fresh(),
+    {
+        self.fresh = Ghost(false);
+        Tracked(Refreshed { root: self.root@, cpu: self.cpu@, slot: PhantomData })
     }
 }
 

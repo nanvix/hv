@@ -28,8 +28,8 @@ use hv_svm::cpu::Paging;
 use hv_svm::fetch::{Partition, Port};
 use hv_svm::processor::Reentry;
 use hv_svm::processor::refused::{Cause, Refusal, Refused};
-use hv_virt::flush::Refreshed;
-use vstd::prelude::{Ghost, Tracked, nat};
+use hv_virt::flush::{Loan, Refreshed};
+use vstd::prelude::Tracked;
 
 use crate::exception::Bytes;
 use crate::log::error;
@@ -484,11 +484,11 @@ impl Reentry for Wiring {
     /// partition is closing, so that `enter` returns hv's NMI and the loop handles the closed
     /// partition as it does before its own entries. The fetch port's reads before it were for
     /// earlier exits or entries.
-    fn reenter(&mut self, _: Ghost<u64>, _: Ghost<nat>) -> Option<Tracked<Refreshed>> {
+    fn reenter<'b>(&mut self, loan: &'b mut Loan<'_>) -> Option<Tracked<Refreshed<'b>>> {
         self.unread.set(None);
         watchdog::enter();
         watchdog::check();
-        let check = shootdown::reenter(self.partition)?;
+        let check = shootdown::reenter(self.partition, loan)?;
         stop::park_if_stopping();
         watchdog::leave();
         Some(check)

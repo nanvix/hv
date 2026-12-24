@@ -22,7 +22,7 @@ use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Caps, Intercepts, Native, TimeBound};
 use hv_virt::event::Injection;
 use hv_virt::exit::{CrOp, Exit, ExitInfo, HANDLED_LIMIT};
-use hv_virt::flush::{Flush, Refreshed};
+use hv_virt::flush::{CheckSlot, Flush, Refreshed, check_slot};
 use hv_virt::guest::{Activity, Reg, Segment};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
@@ -43,7 +43,7 @@ use hv_vp::tags::child_vp_tag;
 use hv_vp::vps::blocks::Blocks;
 use hv_vp::vps::policy::{Limits, RESET_LIMITS};
 use hv_vp::vps::xsave::{RESET_FEATURES, reset_area};
-use vstd::prelude::{Ghost, Map, Tracked, nat};
+use vstd::prelude::{Ghost, Map, Tracked};
 use vstd::raw_ptr::PointsTo;
 
 use mock::{Block, Cpu, IF, Run};
@@ -148,8 +148,8 @@ struct Hv<'a> {
     /// The NMI exits served.
     nmis: u32,
     closing: bool,
-    /// The nested roots that the run handed the shootdown protocol before its entries.
-    roots: Vec<u64>,
+    /// The partitions and nested roots that the run handed the shootdown protocol before its entries.
+    roots: Vec<(u64, u64)>,
     /// The nested tables now allow what faulted.
     widened: bool,
     /// An entry of the nested tables sets a reserved bit.
@@ -392,15 +392,15 @@ impl Host<Block> for Hv<'_> {
         }
     }
 
-    fn refresh(
+    fn refresh<'a>(
         &mut self,
+        p: u64,
         root: u64,
         _: Ghost<Block>,
-        _: Ghost<nat>,
-        _: Ghost<nat>,
         _: Tracked<&NestedRoot>,
-    ) -> Option<Tracked<Refreshed>> {
-        self.roots.push(root);
+        _: &'a mut CheckSlot,
+    ) -> Option<Tracked<Refreshed<'a>>> {
+        self.roots.push((p, root));
         (!self.closing).then(Tracked::assume_new)
     }
 
@@ -562,6 +562,7 @@ fn run(cpu: &mut Cpu, rec: &mut Record<Block>, hv: &mut Hv) -> (Stop, u32, bool)
         &HeldBus::new(&bus, Ghost::assume_new(), Tracked::assume_new()),
         None,
         &mut Tracked::assume_new(),
+        &mut check_slot(Ghost::assume_new()),
     );
     assert_eq!(pic, None);
     assert_eq!(wake, None);
@@ -666,7 +667,7 @@ fn each_entry_hands_the_shootdown_protocol_the_root_that_it_runs_the_vp_under() 
     rec.block.set_translation(0x7000, CHILD_VP_TAG);
     let mut hv = Hv::default();
     assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
-    assert_eq!(hv.roots, [0x7000, 0x7000]);
+    assert_eq!(hv.roots, [(0, 0x7000), (0, 0x7000)]);
     assert_eq!(cpu.cached, [0x7000]);
 }
 
@@ -956,6 +957,7 @@ fn run_b(
         &HeldBus::new(&bus, Ghost::assume_new(), Tracked::assume_new()),
         pic,
         &mut Tracked::assume_new(),
+        &mut check_slot(Ghost::assume_new()),
     );
     (stop, left)
 }
@@ -2717,7 +2719,15 @@ fn dispatch_in<'a>(
 ) -> Dispatched<Block, Heap> {
     hv.bus = Some(dir);
     let bus = hv.apic_bus(binding.cpu);
-    dispatch(cpu, binding, &bus, hv, RULES, Ghost::assume_new())
+    dispatch(
+        cpu,
+        binding,
+        &bus,
+        hv,
+        RULES,
+        Ghost::assume_new(),
+        &mut check_slot(Ghost::assume_new()),
+    )
 }
 
 /// What `look` sees in VP 0's record of `dir`, which it holds meanwhile.

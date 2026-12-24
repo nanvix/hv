@@ -119,7 +119,7 @@ impl RegFile for CpuRegFile {
         gate: Option<&AtomicU32>,
         switch: &mut Switch,
         _caps: &Caps,
-        Tracked(_prepared): Tracked<Prepared>,
+        Tracked(_prepared): Tracked<Prepared<'_>>,
     ) -> Result<Entry, VmFail> {
         // SAFETY: as the caller guarantees.
         unsafe {
@@ -181,8 +181,8 @@ pub fn instruction_info() -> Result<u64, VmFail> {
 /// current VMCS, with the CPU's check of the tables that the guest runs on; the processor's
 /// capabilities; the VMCS's shadow; whether its guest is a child's; and what the trampoline does
 /// around the guest's run. What an entry asks of them is `Prepared::ok`.
-pub tracked struct Prepared {
-    pub writes: Written,
+pub tracked struct Prepared<'a> {
+    pub writes: Written<'a>,
     pub ghost caps: VmxCaps,
     pub ghost vmcs: Vmcs,
     pub ghost child: bool,
@@ -389,7 +389,7 @@ pub unsafe fn run(
     switch: &mut Switch,
     soft: &mut SoftSwitch<CpuRegFile>,
     child: bool,
-    Tracked(check): Tracked<Refreshed>,
+    Tracked(check): Tracked<Refreshed<'_>>,
 ) -> (r: Result<Exit, NotRun>)
     requires
         old(vmcs).checked.controls.eptp == ept_pointer(check.root()),

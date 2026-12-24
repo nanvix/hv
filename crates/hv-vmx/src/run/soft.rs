@@ -107,7 +107,7 @@ pub trait RegFile {
         gate: Option<&AtomicU32>,
         switch: &mut Switch,
         caps: &Caps,
-        Tracked(prepared): Tracked<Prepared>,
+        Tracked(prepared): Tracked<Prepared<'_>>,
     ) -> (e: Result<Entry, VmFail>)
         requires
             prepared.ok(launched),
@@ -408,7 +408,7 @@ impl<R: RegFile> SoftSwitch<R> {
         gate: Option<&AtomicU32>,
         switch: &mut Switch,
         caps: &Caps,
-        Tracked(prepared): Tracked<Prepared>,
+        Tracked(prepared): Tracked<Prepared<'_>>,
     ) -> (e: Result<Entry, VmFail>)
         requires
             prepared.ok(old(vmcs).launched),
