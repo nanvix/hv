@@ -50,6 +50,9 @@ unsafe impl Sync for Boot {}
 
 static BOOT: Boot = Boot(UnsafeCell::new(MaybeUninit::uninit()));
 
+/// How long a child waits before it powers off, in microseconds, so that its last line gets out.
+const LAST_LINE_US: u64 = 200_000;
+
 /// The payload's Rust entry point, which the entry code calls on the boot stack with the boot
 /// protocol and the address of its boot information.
 extern "C" fn start(protocol: u32, info: usize) -> ! {
@@ -89,6 +92,10 @@ extern "C" fn start(protocol: u32, info: usize) -> ! {
     let passed = harness.summary().report();
     println!("payloads: {}", if passed { "passed" } else { "failed" });
     if options.child.is_some() {
+        // OpenVMM copies the console from a socket to its output in a process that exits once the
+        // child has powered off, and loses what it hasn't read by then (#3052). The UART can't say
+        // when it has: its transmitter is empty as soon as the bytes are in the socket.
+        let _ = time::delay(LAST_LINE_US);
         cases::power_off(boot);
     }
     exit::exit(passed)
