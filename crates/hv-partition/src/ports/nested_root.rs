@@ -83,7 +83,8 @@ impl<'a> CurrentRoot<'a> {
 
     /// The physical address of the root table of `space`, and the token for VP `i` of child `p` that
     /// says that it's `p`'s: `frames` has the table's frame as `p`'s metadata. That `space` is the
-    /// child's own, the one that the partition table keeps, is up to the caller (`create_vp`).
+    /// child's own, the one that the partition table keeps, is up to the caller (`create_vp`), and so
+    /// is that it takes just one token for each VP that it makes.
     // Only ghost code reads `frames`, `p`, and `i`, and plain builds erase ghost code.
     #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
     pub fn of<A: AddressSpace>(space: &'a A, frames: &Frames, p: u16, i: u32) -> (r: (
