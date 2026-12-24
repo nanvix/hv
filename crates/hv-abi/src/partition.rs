@@ -69,8 +69,8 @@ impl Property {
     /// The frequency, in Hz, of the clock on which the APIC timers of a stage B child's VPs count
     /// in their one-shot and periodic modes: the TLFS's `HvPartitionPropertyApicFrequency`. The
     /// default is 0. Only a stage B child's can be written, with `SET_PARTITION_PROPERTY` before
-    /// the child's first `CREATE_VP`, and only below the TSC's frequency. No VP's timer uses it yet
-    /// (#2803).
+    /// the child's first `CREATE_VP`, and only below the TSC's frequency. With 0, the timers don't
+    /// count.
     pub const APIC_FREQUENCY: Self = Self(0x0003_0004);
 }
 

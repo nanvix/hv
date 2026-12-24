@@ -51,14 +51,13 @@ pub open spec fn reset_vp(run_page: [u64; 2]) -> Vp {
 }
 
 /// The view of a new VP, VP `index` of its partition, with run page `run_page`: `reset_vp`'s, and
-/// in a stage B partition (`apic`), the defaults of its APIC's base and ID too, as hv-spec's
-/// CreateVp gives them (`abi::apic::defaults`).
-pub open spec fn new_vp(run_page: [u64; 2], apic: bool, index: nat) -> Vp {
+/// in a stage B partition (`apic`, the rate of its timer's clock), the defaults of its APIC's base
+/// and ID and that clock too, as hv-spec's CreateVp gives them (`abi::apic::defaults`).
+pub open spec fn new_vp(run_page: [u64; 2], apic: Option<u64>, index: nat) -> Vp {
     Vp {
-        regs: if apic {
-            hv_spec::abi::apic::defaults(index)
-        } else {
-            Map::empty()
+        regs: match apic {
+            Some(rate) => hv_spec::abi::apic::defaults(index, rate as nat),
+            None => Map::empty(),
         },
         ..reset_vp(run_page)
     }
@@ -856,11 +855,11 @@ pub proof fn lemma_refreshed_side<B: ControlBlock>(
     }
 }
 
-/// A new VP's view agrees with a record whenever `reset_vp`'s does: the APIC's base and ID that a
-/// stage B one holds besides are none of the registers that a record holds (`holds`).
+/// A new VP's view agrees with a record whenever `reset_vp`'s does: the APIC's names that a stage B
+/// one holds besides are none of the registers that a record holds (`holds`).
 pub proof fn lemma_agrees_new_vp<B: ControlBlock>(
     run_page: [u64; 2],
-    apic: bool,
+    apic: Option<u64>,
     index: nat,
     features: u64,
     rec: Record<B>,

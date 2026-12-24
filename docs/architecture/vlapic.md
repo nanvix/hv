@@ -217,11 +217,11 @@ the VP and the vector. The VMM's IOAPIC takes it as OpenVMM's MSHV backend does.
 
   The timer's initial count, current count, and divide configuration are as a guest's reads of them would find them at
   the call, so the current count is what a running count has left. `SetVpState` starts the count again with that much to
-  go, so it stands still from a save to the restore, and an interrupt that was due comes right after it. They read 0 in
-  every VP so far, and take only 0, since none has the timer's clock yet ([open points](#open-points)). Before
-  finalization, `GetVpState` reads the APIC registers and the pending NMI from the claimed VP record. `SetVpState`
-  restores that same side only if both the APIC state and the register page are valid. Finalization moves the restored
-  side to the slot; subsequent reads and restores use its lock.
+  go, so it stands still from a save to the restore, and an interrupt that was due comes one count after it. For a timer
+  without a clock ([the timer](#the-timer)), they read 0 and take only 0. Before finalization, `GetVpState` reads the
+  APIC registers and the pending NMI from the claimed VP record. `SetVpState` restores that same side only if both the
+  APIC state and the register page are valid. Finalization moves the restored side to the slot; subsequent reads and
+  restores use its lock.
 - **The TLFS register names:**
   - `ApicBase`: IA32_APIC_BASE;
   - `InitialApicId`: the VP's APIC ID, set during setup and unique within the partition; the VP index by default;
@@ -244,7 +244,7 @@ Each VP's vLAPIC holds the registers of a local APIC: the x2APIC and xAPIC IDs, 
 TMR, the TPR, the spurious-interrupt vector register with its software enable, the error status and the errors
 detected since its last write, the LDR, the DFR, the ICR, and the local vector table. It also holds the mode that
 IA32_APIC_BASE selects (disabled, xAPIC, or x2APIC), the timer's TSC deadline, and the count of the timer's other two
-modes, whose clock no VP has yet ([the timer](#the-timer)).
+modes, with the rate of its clock ([the timer](#the-timer)).
 
 ```mermaid
 flowchart LR
@@ -477,8 +477,9 @@ decides before the switch and rewrites the register page from the VP's record.
   through an MSR or the xAPIC page, reads or writes the count in the hold that serves it. A change of the timer's mode
   to or from TSC-deadline mode stops the count there, while one between the two modes keeps it. The count runs on a
   clock of the timer's own, which follows the root's TSC at a fixed rate. So the end of a count is a value of that
-  clock: a new TSC offset doesn't move it, and nothing drifts. No VP has the clock yet ([open points](#open-points)).
-  Without it, the three registers read 0 and ignore writes.
+  clock: a new TSC offset doesn't move it, and nothing drifts. `CreateVp` makes the rate of the partition's frequency
+  for its timers (`APIC_FREQUENCY`) and the TSC's. In a partition without one, the timer has no clock, and the three
+  registers read 0 and ignore writes.
 - **The end of a count.** The holds that expire a passed deadline expire an ended count too. The vLAPIC takes the
   timer's vector, once for all the ends since the last interrupt, and a periodic count goes on to its next end. The next
   interrupt then comes 0.2 ms later at the earliest, KVM's least period, or 5 ms where hv itself runs under another
@@ -776,10 +777,11 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
   ACPI view ([#2068](https://github.com/nanvix/hv/issues/2068)), and `hvdrv`'s driver
   ([#2613](https://github.com/nanvix/hv/issues/2613)), are on `main`.
 - The one-shot and periodic timer modes ([#2803](https://github.com/nanvix/hv/issues/2803)): their model is on `main`,
-  and so is a VP's count for them, which the guest's accesses and the timer's expiry reach. But a partition still needs
-  a timer frequency, which the VMM sets before it creates the first VP, for the count's clock. The owner approved the
-  model and the ABI's text on 2026-12-23 (`vlapic-hv`). With them, the VMM's answer to the APIC timer's frequency
-  (`HV_X64_MSR_APIC_FREQUENCY`) becomes that frequency; until then the vLAPIC doesn't use it.
+  and so is a VP's count for them, at the partition's frequency (`APIC_FREQUENCY`), which the VMM sets before it creates
+  the first VP. But hv doesn't announce that property yet, no VMM sets it, and [abi.md](../abi.md) doesn't have it. The
+  owner approved the model and the ABI's text on 2026-12-23 (`vlapic-hv`). With them, a partition without a frequency
+  gets a clock that stands still, and the VMM's answer to the APIC timer's frequency (`HV_X64_MSR_APIC_FREQUENCY`)
+  becomes the property's.
 
 Related: [exits and interrupts](exits-and-interrupts.md), [OpenVMM on hv](openvmm.md), [hv-ctl](hv-ctl.md),
 [verification](verification.md), [virtualization interface](virtualization-interface.md),

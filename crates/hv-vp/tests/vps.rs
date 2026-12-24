@@ -61,6 +61,8 @@ const CPU: u64 = 2;
 /// The child's EPT root and the VP's run page, which the port only records.
 const EPT: u64 = 0x10_0000;
 const RUN_PAGE: [u64; 2] = [0x80, 0x81];
+/// The APIC of a stage B VP whose timer has no clock, for `create`.
+const APIC: Option<u64> = Some(0);
 /// The RAM frames of the tests' physical memory, from frame 0.
 const FRAMES: u64 = 0x20;
 /// The TSC's frequency, 1 GHz, at which the reference TSC page's scale is 100 ns a tick.
@@ -73,6 +75,8 @@ const REST: u64 = 3 << 9;
 thread_local! {
     /// Where this thread's test keeps its physical memory: physical address `a` is at this plus `a`.
     static RAM: Cell<u64> = const { Cell::new(0) };
+    /// The host's TSC.
+    static TSC: Cell<u64> = const { Cell::new(0) };
     /// The bytes that this thread allocated, which hv's heap, which never frees, would hand out.
     static ALLOCATED: Cell<usize> = const { Cell::new(0) };
     /// The CPUs for which the port requested a timer rearm during this call.
@@ -192,7 +196,7 @@ impl Blocks<Block> for Host {
     }
 
     fn tsc() -> u64 {
-        0
+        TSC.get()
     }
 
     fn tsc_frequency() -> u64 {
@@ -298,7 +302,7 @@ fn zeroed(f: u64) -> bool {
 /// hv's glue parks it shut. Returns what `port` gives.
 fn shut_down(deposits: impl IntoIterator<Item = u64>) -> (Port, &'static VpDirectory, Frames) {
     let (mut port, directory, mut frames) = port(deposits);
-    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, false), Ok(()));
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, None), Ok(()));
     port.finalize(P);
     let slot = directory.slot(P.into(), 0);
     let mut claim = slot.run(slot.hold(CPU).unwrap(), CPU);
@@ -312,7 +316,7 @@ fn shut_down(deposits: impl IntoIterator<Item = u64>) -> (Port, &'static VpDirec
 #[test]
 fn create_takes_a_vps_frames_and_delete_gives_them_back_zeroed() {
     let (mut port, directory, mut frames) = port(1..=6);
-    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, false), Ok(()));
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, None), Ok(()));
     // The VP's four frames come from the pool.
     let own = pool_of(&frames, P);
     assert_eq!(own.len(), 4);
@@ -343,7 +347,7 @@ fn create_gives_each_vp_a_vp_tag_of_its_own() {
     let (mut port, directory, mut frames) = port(1..=8);
     for (i, page) in [(0, 0x80), (1, 0x82)] {
         assert_eq!(
-            port.create(&mut frames, P, i, EPT, [page, page + 1], false),
+            port.create(&mut frames, P, i, EPT, [page, page + 1], None),
             Ok(())
         );
     }
@@ -463,7 +467,7 @@ fn a_stage_b_vps_slot_holds_its_apic_side_from_finalize_to_delete() {
         (3, 0x86, true),
     ] {
         assert_eq!(
-            port.create(&mut frames, P, i, EPT, [page, page + 1], apic),
+            port.create(&mut frames, P, i, EPT, [page, page + 1], apic.then_some(0)),
             Ok(())
         );
     }
@@ -498,7 +502,7 @@ fn a_changed_offset_rearms_only_this_partitions_running_stage_b_vps() {
         (P, 6, true, 0x8a),
     ] {
         assert_eq!(
-            port.create(&mut frames, p, i, EPT, [page, page + 1], apic),
+            port.create(&mut frames, p, i, EPT, [page, page + 1], apic.then_some(0)),
             Ok(())
         );
     }
@@ -560,18 +564,18 @@ fn a_changed_offset_rearms_only_this_partitions_running_stage_b_vps() {
 fn create_takes_nothing_from_a_pool_without_a_vps_frames() {
     let (mut port, _, mut frames) = port(1..=3);
     assert_eq!(
-        port.create(&mut frames, P, 0, EPT, RUN_PAGE, false),
+        port.create(&mut frames, P, 0, EPT, RUN_PAGE, None),
         Err(NoMemory)
     );
     assert!(pool_of(&frames, P).is_empty() && !port.exists(P, 0));
     assert_eq!(frames.deposit(4), Ok(()));
-    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, false), Ok(()));
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, None), Ok(()));
 }
 
 #[test]
 fn a_dispatch_runs_the_record_that_finalize_parks() {
     let (mut port, directory, mut frames) = port(1..=4);
-    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, false), Ok(()));
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, None), Ok(()));
     port.set(P, 0, name::RAX.0, 0x1234);
     port.finalize(P);
     assert_eq!(directory.phase(P.into()), Phase::Finalized);
@@ -755,9 +759,9 @@ fn arm(directory: &VpDirectory, i: u64, deadline: u64) {
 #[test]
 fn a_hold_reads_a_stage_b_vps_deadline_from_its_apic_side() {
     let (mut port, directory, mut frames) = port(1..=8);
-    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, APIC), Ok(()));
     assert_eq!(
-        port.create(&mut frames, P, 1, EPT, [0x82, 0x83], false),
+        port.create(&mut frames, P, 1, EPT, [0x82, 0x83], None),
         Ok(())
     );
     // A new VP's view has no deadline yet: IA32_TSC_DEADLINE reads its reset value.
@@ -785,7 +789,7 @@ fn a_hold_reads_a_stage_b_vps_deadline_from_its_apic_side() {
 #[test]
 fn a_shut_down_stage_b_vp_shows_the_deadline_that_its_last_run_left() {
     let (mut port, directory, mut frames) = port(1..=4);
-    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, APIC), Ok(()));
     port.finalize(P);
     let slot = directory.slot(P.into(), 0);
     let mut claim = slot.run(slot.hold(CPU).unwrap(), CPU);
@@ -826,9 +830,9 @@ fn apic_regs(
 #[test]
 fn a_stage_b_vp_in_setup_reads_its_records_apic_side() {
     let (mut port, _, mut frames) = port(1..=8);
-    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, APIC), Ok(()));
     assert_eq!(
-        port.create(&mut frames, P, 1, EPT, [0x82, 0x83], true),
+        port.create(&mut frames, P, 1, EPT, [0x82, 0x83], APIC),
         Ok(())
     );
     // At power-up: xAPIC mode, VP 0 the bootstrap processor, the index as the ID, and active.
@@ -839,9 +843,9 @@ fn a_stage_b_vp_in_setup_reads_its_records_apic_side() {
 #[test]
 fn a_setup_nmi_follows_the_addressed_vps_side_through_finalize() {
     let (mut port, directory, mut frames) = port(1..=8);
-    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, APIC), Ok(()));
     assert_eq!(
-        port.create(&mut frames, P, 1, EPT, [0x82, 0x83], true),
+        port.create(&mut frames, P, 1, EPT, [0x82, 0x83], APIC),
         Ok(())
     );
     // A VP-addressed NMI bypasses even the globally disabled APIC. Re-enabling it resets
@@ -869,7 +873,7 @@ fn held(vectors: &[u32]) -> (u128, u128) {
 #[test]
 fn a_stage_a_vps_held_events_read_and_write_in_its_slot() {
     let (mut port, directory, mut frames) = port(1..=8);
-    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, false), Ok(()));
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, None), Ok(()));
     let slot = directory.slot(P.into(), 0);
     assert_eq!(port.held_events(P, 0), (0, 0));
     // The first and last bits that each of the slot's words has for an interrupt, and the NMI's.
@@ -905,7 +909,7 @@ fn a_stage_a_vps_held_events_read_and_write_in_its_slot() {
 #[test]
 fn finalized_addressed_interrupts_use_the_side_and_kick_only_an_accepted_remote_runner() {
     let (mut port, directory, mut frames) = port(1..=4);
-    assert_eq!(port.create(&mut frames, P, 1, EPT, RUN_PAGE, true), Ok(()));
+    assert_eq!(port.create(&mut frames, P, 1, EPT, RUN_PAGE, APIC), Ok(()));
     assert!(port.set_apic(P, 1, &[(name::APIC_BASE.0, 0xfee0_0000)]).0);
     port.finalize(P);
     let slot = directory.slot(P.into(), 1);
@@ -957,7 +961,7 @@ fn setup_interrupt(port: &mut impl SetupInterrupts, q: Request) -> Option<Outcom
 #[test]
 fn invalid_finalized_requests_neither_touch_a_side_nor_count_a_miss() {
     let (mut port, directory, mut frames) = port(1..=4);
-    assert_eq!(port.create(&mut frames, P, 1, EPT, RUN_PAGE, true), Ok(()));
+    assert_eq!(port.create(&mut frames, P, 1, EPT, RUN_PAGE, APIC), Ok(()));
     assert!(port.set_apic(P, 1, &[(name::APIC_BASE.0, 0xfee0_0c00)]).0);
     let mut state = port.get_apic_state(P, 1);
     state[4] |= 0x100;
@@ -1013,7 +1017,7 @@ fn finalized_port_routes_bus_requests_and_physical_pins_to_their_own_scans() {
     let (mut port, directory, mut frames) = port(1..=12);
     for (i, start) in [(7, 0x80), (8, 0x82), (9, 0x84)] {
         assert_eq!(
-            port.create(&mut frames, P, i, EPT, [start, start + 1], true),
+            port.create(&mut frames, P, i, EPT, [start, start + 1], APIC),
             Ok(())
         );
         let base = if i == 9 { 0xfee0_0000 } else { 0xfee0_0c00 };
@@ -1085,7 +1089,7 @@ fn halted_side(id: u32) -> Local {
 #[test]
 fn a_finalized_scan_holds_only_the_ports_vps_and_kicks_only_a_remote_runner() {
     let (mut port, directory, mut frames) = port(1..=4);
-    assert_eq!(port.create(&mut frames, P, 1, EPT, RUN_PAGE, true), Ok(()));
+    assert_eq!(port.create(&mut frames, P, 1, EPT, RUN_PAGE, APIC), Ok(()));
     port.finalize(P);
     on_side(directory, 1, |l| *l = halted_side(1));
     // Slot 0 holds a side, but the port has no VP 0. The scan reaches index 0, below the child's
@@ -1129,7 +1133,7 @@ fn a_finalized_scan_holds_only_the_ports_vps_and_kicks_only_a_remote_runner() {
 #[should_panic(expected = "hv stops")]
 fn a_finalized_scan_stops_hv_at_a_vp_whose_slot_holds_no_side() {
     let (mut port, directory, mut frames) = port(1..=4);
-    assert_eq!(port.create(&mut frames, P, 1, EPT, RUN_PAGE, true), Ok(()));
+    assert_eq!(port.create(&mut frames, P, 1, EPT, RUN_PAGE, APIC), Ok(()));
     port.finalize(P);
     let (lock, history) = directory.slot(P.into(), 1).local();
     store(lock, history, None, Tracked::assume_new());
@@ -1146,7 +1150,7 @@ fn a_finalized_scan_stops_hv_at_a_vp_whose_slot_holds_no_side() {
 #[test]
 fn invalid_setup_requests_neither_deliver_nor_count_a_miss() {
     let (mut port, _, mut frames) = port(1..=4);
-    assert_eq!(port.create(&mut frames, P, 1, EPT, RUN_PAGE, true), Ok(()));
+    assert_eq!(port.create(&mut frames, P, 1, EPT, RUN_PAGE, APIC), Ok(()));
     let mut before = port.get_apic_state(P, 1);
     before[4] |= 0x100;
     assert!(port.set_apic_state(P, 1, &before, true).0);
@@ -1209,7 +1213,7 @@ fn setup_bus_nmis_match_claimed_records_before_their_slots_have_sides() {
     port.open(2);
     for (p, i, start) in [(P, 7, 0x80), (P, 8, 0x82), (P, 255, 0x84), (2, 7, 0x86)] {
         assert_eq!(
-            port.create(&mut frames, p, i, EPT, [start, start + 1], true),
+            port.create(&mut frames, p, i, EPT, [start, start + 1], APIC),
             Ok(())
         );
     }
@@ -1263,7 +1267,7 @@ fn setup_bus_nmis_match_claimed_records_before_their_slots_have_sides() {
 #[test]
 fn a_setup_fixed_interrupt_never_reaches_the_stage_a_slot() {
     let (mut port, directory, mut frames) = port(1..=4);
-    assert_eq!(port.create(&mut frames, P, 1, EPT, RUN_PAGE, true), Ok(()));
+    assert_eq!(port.create(&mut frames, P, 1, EPT, RUN_PAGE, APIC), Ok(()));
     port.assert(P, 1, 2, ME);
     let before = port.get_apic_state(P, 1);
     assert_eq!((before[4], before[21]), (0xff, 4));
@@ -1285,7 +1289,7 @@ fn setup_fixed_delivery_distinguishes_named_drops_and_keeps_the_trigger_mode() {
     let (mut port, directory, mut frames) = port(1..=12);
     for (i, start) in [(3, 0x80), (6, 0x82), (9, 0x84)] {
         assert_eq!(
-            port.create(&mut frames, P, i, EPT, [start, start + 1], true),
+            port.create(&mut frames, P, i, EPT, [start, start + 1], APIC),
             Ok(())
         );
         assert!(port.set_apic(P, i, &[(name::APIC_BASE.0, 0xfee0_0c00)]).0);
@@ -1345,7 +1349,7 @@ fn setup_lowest_delivers_to_one_enabled_match_or_drops_at_the_disabled_fallback(
     let (mut port, directory, mut frames) = port(1..=12);
     for (i, start) in [(9, 0x80), (6, 0x82), (3, 0x84)] {
         assert_eq!(
-            port.create(&mut frames, P, i, EPT, [start, start + 1], true),
+            port.create(&mut frames, P, i, EPT, [start, start + 1], APIC),
             Ok(())
         );
         let activity = if i == 6 { 0 } else { 2 };
@@ -1413,7 +1417,7 @@ fn setup_lowest_delivers_to_one_enabled_match_or_drops_at_the_disabled_fallback(
 #[test]
 fn a_held_stage_b_vp_reads_its_slots_apic_side_as_the_hold_finds_it() {
     let (mut port, directory, mut frames) = port(1..=4);
-    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, APIC), Ok(()));
     port.finalize(P);
     // A run leaves the timer armed, the TPR at class 3, and the VP halted.
     arm(directory, 0, 1000);
@@ -1429,7 +1433,7 @@ fn a_held_stage_b_vp_reads_its_slots_apic_side_as_the_hold_finds_it() {
 #[test]
 fn a_shut_down_stage_b_vp_reads_its_internal_activity_state_as_0() {
     let (mut port, directory, mut frames) = port(1..=4);
-    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, APIC), Ok(()));
     port.finalize(P);
     let slot = directory.slot(P.into(), 0);
     let mut claim = slot.run(slot.hold(CPU).unwrap(), CPU);
@@ -1445,7 +1449,7 @@ fn a_shut_down_stage_b_vp_reads_its_internal_activity_state_as_0() {
 #[test]
 fn the_ports_refresh_of_a_shut_down_stage_b_vp_leaves_its_side_not_halted() {
     let (mut port, directory, mut frames) = port(1..=4);
-    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, APIC), Ok(()));
     assert!(port.set_apic(P, 0, &[(name::APIC_BASE.0, 0xfee0_0c00)]).0);
     let mut state = port.get_apic_state(P, 0);
     state[4] |= 0x100;
@@ -1490,7 +1494,7 @@ fn the_ports_refresh_of_a_shut_down_stage_b_vp_leaves_its_side_not_halted() {
 #[test]
 fn a_stage_b_vp_that_its_run_shut_down_refreshes_and_keeps_its_events() {
     let (mut port, directory, mut frames) = port(1..=4);
-    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, APIC), Ok(()));
     // The vLAPIC is software-enabled, so that fixed IPIs pend.
     let mut s = port.get_apic_state(P, 0);
     s[4] = 0x1ff;
@@ -1554,7 +1558,7 @@ fn a_stage_b_vp_that_its_run_shut_down_refreshes_and_keeps_its_events() {
     assert_eq!(port.delete(&mut frames, P, 0, ME), Ok(()));
     port.close(P);
     port.open(P);
-    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, APIC), Ok(()));
     port.finalize(P);
     let mut claim = slot.run(slot.hold(CPU).unwrap(), CPU);
     claim.get_mut().block.set_activity(Activity::Shutdown);
@@ -1573,7 +1577,7 @@ fn a_stage_b_vp_that_its_run_shut_down_refreshes_and_keeps_its_events() {
 #[test]
 fn a_vp_that_the_port_parked_shut_keeps_a_clean_side() {
     let (mut port, directory, mut frames) = port(1..=4);
-    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, APIC), Ok(()));
     port.finalize(P);
     let slot = directory.slot(P.into(), 0);
     let mut claim = slot.run(slot.hold(CPU).unwrap(), CPU);
@@ -1595,7 +1599,7 @@ fn a_vp_that_the_port_parked_shut_keeps_a_clean_side() {
 #[test]
 fn a_stage_b_vp_in_setup_writes_its_records_apic_side_all_or_none() {
     let (mut port, directory, mut frames) = port(1..=4);
-    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, APIC), Ok(()));
     let (cr8, activity, id) = (
         name::CR8.0,
         name::INTERNAL_ACTIVITY_STATE.0,
@@ -1617,7 +1621,7 @@ fn a_stage_b_vp_in_setup_writes_its_records_apic_side_all_or_none() {
 #[test]
 fn a_held_stage_b_vp_writes_its_slots_side_and_only_an_activity_write_drops_the_latches() {
     let (mut port, directory, mut frames) = port(1..=4);
-    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, APIC), Ok(()));
     port.finalize(P);
     // An INIT and a SIPI are latched at the side.
     on_side(directory, 0, |l| (l.init, l.sipi) = (true, Some(0x9a)));
@@ -1648,9 +1652,9 @@ fn page_cr8(port: &Port, i: u32) -> u64 {
 #[test]
 fn a_stage_b_vps_register_page_shows_its_tprs_class_as_cr8() {
     let (mut port, directory, mut frames) = port(1..=8);
-    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, APIC), Ok(()));
     assert_eq!(
-        port.create(&mut frames, P, 1, EPT, [0x82, 0x83], false),
+        port.create(&mut frames, P, 1, EPT, [0x82, 0x83], None),
         Ok(())
     );
     // A stage A VP's page shows its record's CR8.
@@ -1675,7 +1679,7 @@ fn a_stage_b_vps_register_page_shows_its_tprs_class_as_cr8() {
 #[test]
 fn a_write_of_the_internal_activity_state_revives_a_shut_down_stage_b_vp() {
     let (mut port, directory, mut frames) = port(1..=4);
-    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, APIC), Ok(()));
     port.finalize(P);
     let slot = directory.slot(P.into(), 0);
     let activity = name::INTERNAL_ACTIVITY_STATE.0;
@@ -1707,7 +1711,7 @@ fn a_write_of_the_internal_activity_state_revives_a_shut_down_stage_b_vp() {
 #[test]
 fn a_vmm_sets_no_star_bits_31_0_where_the_directorys_cpus_reserve_them() {
     let (mut port, _, mut frames) = port(1..=4);
-    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, false), Ok(()));
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, None), Ok(()));
     assert!(!port.check(P, 0, name::STAR.0, 0x0023_0010_0003_0004));
     assert!(port.check(P, 0, name::STAR.0, 0x0023_0010_0000_0000));
 }
@@ -1715,7 +1719,7 @@ fn a_vmm_sets_no_star_bits_31_0_where_the_directorys_cpus_reserve_them() {
 #[test]
 fn a_stage_b_vps_pic_origin_marks_only_an_external_interrupt_until_its_pending_one_is_written() {
     let (mut port, directory, mut frames) = port(1..=4);
-    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, APIC), Ok(()));
     let (pending, origin) = (
         name::PENDING_INTERRUPTION.0,
         name::PENDING_INTERRUPTION_ORIGIN.0,
@@ -1763,7 +1767,7 @@ fn a_stage_b_vps_pic_origin_marks_only_an_external_interrupt_until_its_pending_o
 fn a_saved_delivery_keeps_its_pic_origin_through_a_restore_that_writes_it_last() {
     let (mut port, directory, mut frames) = port(1..=12);
     for (i, page) in [(0, RUN_PAGE), (1, [0x82, 0x83]), (2, [0x84, 0x85])] {
-        assert_eq!(port.create(&mut frames, P, i, EPT, page, true), Ok(()));
+        assert_eq!(port.create(&mut frames, P, i, EPT, page, APIC), Ok(()));
     }
     port.finalize(P);
     let (pending, origin) = (
@@ -1811,9 +1815,9 @@ fn a_saved_delivery_keeps_its_pic_origin_through_a_restore_that_writes_it_last()
 #[test]
 fn a_setup_apic_restore_updates_only_the_claimed_side_and_its_cached_registers() {
     let (mut port, _, mut frames) = port(1..=8);
-    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, APIC), Ok(()));
     assert_eq!(
-        port.create(&mut frames, P, 1, EPT, [0x82, 0x83], true),
+        port.create(&mut frames, P, 1, EPT, [0x82, 0x83], APIC),
         Ok(())
     );
     let other = port.get_apic_state(P, 0);
@@ -1858,7 +1862,7 @@ fn setup_lint_matches_the_full_pin_id_even_off_the_apic_bus() {
     port.open(2);
     for (p, i, start, activity) in [(P, 7, 0x80, 1), (P, 10, 0x82, 2), (2, 7, 0x84, 2)] {
         assert_eq!(
-            port.create(&mut frames, p, i, EPT, [start, start + 1], true),
+            port.create(&mut frames, p, i, EPT, [start, start + 1], APIC),
             Ok(())
         );
         assert!(
@@ -1919,7 +1923,7 @@ fn setup_lint_uses_each_receivers_lvt_and_preserves_a_latched_init_through_final
     // Both pins match ID 3. LINT0 delivers different fixed vectors; LINT1 is INIT or masked.
     for (i, start, lint0, lint1) in [(3, 0x80, 0x8041, 0x500), (4, 0x82, 0x52, 0x10000)] {
         assert_eq!(
-            port.create(&mut frames, P, i, EPT, [start, start + 1], true),
+            port.create(&mut frames, P, i, EPT, [start, start + 1], APIC),
             Ok(())
         );
         assert!(
@@ -1981,7 +1985,7 @@ fn setup_lint_uses_each_receivers_lvt_and_preserves_a_latched_init_through_final
 #[test]
 fn a_held_stage_b_vp_reads_and_writes_its_apic_state() {
     let (mut port, directory, mut frames) = port(1..=4);
-    assert_eq!(port.create(&mut frames, P, 1, EPT, RUN_PAGE, true), Ok(()));
+    assert_eq!(port.create(&mut frames, P, 1, EPT, RUN_PAGE, APIC), Ok(()));
     port.finalize(P);
     // An INIT and a SIPI are latched at the side.
     on_side(directory, 1, |l| (l.init, l.sipi) = (true, Some(0x9a)));
@@ -2014,9 +2018,42 @@ fn a_held_stage_b_vp_reads_and_writes_its_apic_state() {
 }
 
 #[test]
+fn a_stage_b_vp_counts_only_with_the_clock_that_its_creation_gives() {
+    let (mut port, _, mut frames) = port(1..=8);
+    // VP 1's timer counts once every two cycles of the TSC, and VP 2's has no clock.
+    let clock = Some(1 << 63);
+    assert_eq!(port.create(&mut frames, P, 1, EPT, RUN_PAGE, clock), Ok(()));
+    let page = [0x82, 0x83];
+    assert_eq!(port.create(&mut frames, P, 2, EPT, page, APIC), Ok(()));
+    for finalized in [false, true] {
+        if finalized {
+            port.finalize(P);
+        }
+        for (i, takes) in [(1, true), (2, false)] {
+            if finalized {
+                assert_eq!(port.hold(P, i, ME), Ok(()));
+            }
+            // In periodic mode, from 10, with 4 left.
+            TSC.set(1000);
+            let mut s = port.get_apic_state(P, i);
+            (s[4], s[32], s[40], s[41]) = (0x1ff, 0x2_0060, 10, 4);
+            assert_eq!(port.set_apic_state(P, i, &s, true).0, takes);
+            assert_eq!(port.get_apic_state(P, i) == s, takes);
+            // Eight cycles are four ticks of the clock, and two counts.
+            TSC.set(1008);
+            s[41] = 2;
+            assert_eq!(port.get_apic_state(P, i) == s, takes);
+            if finalized {
+                port.release();
+            }
+        }
+    }
+}
+
+#[test]
 fn an_apic_state_that_changes_the_timers_mode_disarms_its_deadline() {
     let (mut port, directory, mut frames) = port(1..=4);
-    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, APIC), Ok(()));
     port.finalize(P);
     arm(directory, 0, 1000);
     assert_eq!(port.hold(P, 0, ME), Ok(()));
