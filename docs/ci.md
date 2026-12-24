@@ -310,9 +310,9 @@ need no Linux image, seven of them VT-x ones, passed on the Intel runners. The r
   CPU's fixes against speculation so on every kind of runner that the lane has met but the Xeon 6975P-C. So hv sets
   IA32_SPEC_CTRL (401H there, IBRS and BHI_DIS_S) and uses IBPB on that model alone, and a green run that drew none
   says nothing about the two. Local runs under WHPX on an Intel host test the two where their virtual CPU lists the
-  fixes; hv's `mitigations:` lines say what it uses. The rest differs on the lane too: hv picks VERW there and on AMD's
-  models, but not on the lane's other Intel models, the 8370C, the 8573C, and the 6973P-C, where it clears the branch
-  history with a loop instead of BHI_DIS_S. `vmx-smoke` takes VERW and a loop on all of Intel's;
+  fixes; hv's `mitigations:` lines say what it uses. The rest differs on the lane too: hv picks VERW on the
+  6975P-C and on AMD's models, but not on the lane's other Intel models, the 8370C, the 8573C, and the 6973P-C, where
+  it clears the branch history with a loop instead of BHI_DIS_S. `vmx-smoke` takes VERW and a loop on all of Intel's;
 - a scenario's `kvm-cpu-flags` change the CPU that hv sees (`-cpu host,<flags>`), as
   `vmx-root-payloads-no-spec-ctrl`'s hide IA32_SPEC_CTRL and `svm-root-smoke-wide`'s give it 52-bit physical
   addresses, and the other accelerators refuse such a scenario;

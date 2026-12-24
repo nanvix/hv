@@ -483,11 +483,11 @@ that stays unproven; see each path's "Nothing checks".
   `fast_return`, given the call's status and reps, and `switch::cpuid` proves hv's answer to CPUID hv-spec's
   `cpuid_return` of `cpuid_result`, given the VP's CPUID table. `switch::msr_exit` composes them with hv's handlers
   for the WRMSRs to IA32_DEBUGCTL and the MTRRs that hv completes, which are `msr_written` (`lemma_debugctl`,
-  `lemma_mtrr_written`), as is the glue's answer to a WRMSR of 0 or 1 to IA32_PRED_CMD where the children's
+  `lemma_mtrr_written`), as is hv's answer to a WRMSR of 0 or 1 to IA32_PRED_CMD where the children's
   CPUID announces IBPB (`lemma_pred_cmd`), for the RDMSRs of the MTRRs, IA32_MTRRCAP and SYSCFG that hv answers, which are
   `msr_read` (`lemma_mtrr_read`, given the record with EDX:EAX loaded that `msr_answered` goes through, which
   `child::mtrr::read`'s ensures don't state yet), and for the accesses that hv refuses with #GP(0), which are `msr_refused`
-  (`lemma_refused`), and `switch::xsave_exit` with the glue's answers to XSETBV, which are `xsetbv_effect`
+  (`lemma_refused`), and `switch::xsave_exit` with `child::own::handle`'s answers to XSETBV, which are `xsetbv_effect`
   (`lemma_xsetbv`, `lemma_xsetbv_refused`), and to an RDMSR of IA32_XSS and a WRMSR of 0 to it (`lemma_xss_read`,
   `lemma_xss_written`). `switch::cr_exit` proves hv's handler of the accesses to the control registers that exit
   hv-spec's `cr_effect`: a MOV from CR8 and one to it of a value below 16 complete with the task priority read or set
