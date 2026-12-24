@@ -53,9 +53,9 @@ in_stage() {
 }
 
 # printed <partition> <lines>: waits until the partition's child has printed that many of its rounds,
-# and leaves their numbers in `rounds`.
+# and leaves their numbers in `rounds`, and the partition's output in `out`.
 printed() {
-    local deadline=$((SECONDS + timeout)) now out
+    local deadline=$((SECONDS + timeout)) now
     while :; do
         # The state first: the output read after it holds all that the child printed until then.
         now=$(status "$1")
@@ -123,13 +123,16 @@ for stage in "${stages[@]}"; do
         # A moment of the 300 ms or so in which the child goes through many rounds.
         sleep "0.$((RANDOM % 3))$((RANDOM % 10))"
         save "$name" "$dir/$name.snapshot"
-        [[ $(joined "$name") != *"$waited"* ]] || count=$((count + 1))
+        # What waited at the save that went through, not at a try that OpenVMM refused.
+        out=$(joined "$name")
+        [[ ${out##*save-snapshot failed} != *"$waited"* ]] || count=$((count + 1))
         gone "$name"
         run rounds "$stage" "$name-restored" --restore-snapshot "$dir/$name.snapshot"
         printed "$name-restored" "$after"
-        # A child that started again would count from the first round.
-        ((rounds[0] > from)) ||
-            fail "$name printed round ${rounds[0]} after its restore, and round $from before its save"
+        # A child that booted again would say so in its first line, and count from the first round.
+        if [[ $out == *"booted through "* ]] || ((rounds[0] <= from)); then
+            fail "$name booted again, up to round ${rounds[0]}, instead of going on after round $from"
+        fi
         gone "$name-restored"
         rm -rf "$dir/$name.mem" "$dir/$name.snapshot"
     done
