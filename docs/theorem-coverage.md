@@ -126,6 +126,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 | The root's EPT or NPT is the identity over the runs that it's given, and a hidden frame leaves it | hv-ept `root::Root::new`, `root::spec::identity`, `Root::hide` |
 | Deposits and withdrawals are steps of the model | hv-partition `Partitions::deposit_memory`, `withdraw_memory` |
 | hv starts the root only once every enabled processor in the MADT is online in hv, and in VMX operation or with SVM on, and only if none can be turned on later, by what trusted glue reads of the MADT and of each CPU; otherwise it refuses to start | hv-smp `startup::check` (`spec::all_in_hv`); hv-acpi `MadtEntry::enabled_processor`, `comes_later` |
+| Before hv starts an AP or the root, it has sent one INIT to every processor but the bootstrap processor, listed or not | hv-smp `startup::init_others` (`Icr::is_init_to_others`), whose token `Icr::startup` and `startup::check` take |
 | With nothing cached, and given that memory holds the tables as hv wrote them (H1's analog for the IOMMUs, T4), the root's DMA through VT-d's or AMD-Vi's tables reaches only frames that the domain maps, each at its own address, and a request with a PASID none | hv-iommu `dma::lemma_outcome`, `amdvi::platform::proofs::lemma_outcome`; hv-hwspec `vtd::proofs::lemma_pasid_blocked`, `amdvi::proofs::lemma_pasid_blocked` |
 | A hide takes a frame out of the domain, and a drain has every IOMMU drop what it cached | hv-iommu `Iommu::hide`, `drain`; `AmdVi::hide`, `drain` |
 | hv takes every unit and every RMRR that the DMAR lists, or every IOMMU and every IVMD that the IVRS lists, or it refuses to start, as it does for an IVRS block of a type that it doesn't know. It reads types 50h and 51h, which AMD's specification doesn't define, as IVMDs, as AMD's own firmware code writes them (#3047) | hv-iommu `dmar::take`, `amdvi::ivrs::take` (`spec::taken`, of each) |
@@ -185,9 +186,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     and that the takeover turns off the protected memory regions that firmware left on (#3035). If the first went wrong,
     hv would stop, and a region left on would only block DMA.
   - **That no processor runs but those that the MADT marks as enabled (#3107).** hv starts the root only once each of
-    these runs hv (above), and never touches any others. If the firmware started one without marking it, it waits in a
-    loop of the firmware's, in memory that the root may write, so the root could have it run its own code outside hv.
-    The model and these proofs know only the CPUs on hv's list.
+    these runs hv, and sends any others an INIT alone (above). If the firmware started one without marking it, it then
+    waits for a start-up IPI, which a device of the root's may send, so the root could have it run its own code outside
+    hv. The model and these proofs know only the CPUs on hv's list.
   - **That the firmware's SMI handlers write nothing of hv's for the root (#3121).** The threat model trusts SMM, but
     a handler that takes an address from the root, and doesn't check it, would write there. Firmware can promise that
     its handlers check (the ACPI table WSMT), and hv doesn't look at that yet.

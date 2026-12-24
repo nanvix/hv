@@ -1,13 +1,16 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! That every processor runs hv before the root starts (docs/architecture/boot.md, "Starting hv's
-//! CPUs"). The root could run code of its own on a processor outside hv, with all of memory in
-//! reach (T2): the firmware left the processor in a loop in memory that the root can write, and
-//! after an INIT, it waits for a start-up IPI, which a device of the root's may send. So hv starts
-//! the root only with an [`AllInHv`], which only [`check`] gives.
+//! What keeps the root and its devices from running code of their own on a processor outside hv,
+//! with all of memory in reach (T2, docs/architecture/boot.md, "Starting hv's CPUs"). The firmware
+//! leaves the processors that it started in a loop, in memory that they can write, so hv sends
+//! every other processor an INIT first ([`init_others`]). A processor then waits for a start-up
+//! IPI, which a device of the root's may send, so hv starts the root only once every processor
+//! runs hv: with an [`AllInHv`], which only [`check`] gives.
 
 use vstd::prelude::*;
+
+use crate::x2apic::Icr;
 
 #[cfg(verus_keep_ghost)]
 pub mod spec;
@@ -15,6 +18,25 @@ pub mod spec;
 mod tests;
 
 verus! {
+
+/// That hv sent every processor but the bootstrap processor an INIT, which ends the firmware's
+/// loop. Only [`init_others`] gives one. hv starts no AP without it (`Icr::startup`), and no root
+/// ([`check`]), so it goes out even where hv has no AP to start.
+#[derive(Clone, Copy)]
+pub struct InitSent(());
+
+/// Sends every processor but this one, the bootstrap processor, an INIT, listed or not, with
+/// `send`, which writes the ICR (SDM Vol. 3A §11.4.4.1). hv does so once, before any AP runs hv,
+/// which a later INIT would reach, too.
+pub fn init_others<S: FnOnce(Icr)>(send: S) -> (sent: InitSent)
+    requires
+        forall|icr: Icr| #[trigger] icr.is_init_to_others() ==> call_requires(send, (icr,)),
+    ensures
+        exists|icr: Icr| #[trigger] icr.is_init_to_others() && call_ensures(send, (icr,), ()),
+{
+    send(Icr::init_others());
+    InitSent(())
+}
 
 /// A CPU on hv's list, as the bootstrap processor finds it once it has started the APs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,35 +65,27 @@ pub enum Outside {
     Unguarded(usize),
 }
 
-/// That every processor that the firmware lists runs hv, guarded, and that none comes later
-/// (`spec::all_in_hv`). What the root's vCPUs share holds one, so hv runs no root without it. It
-/// stays true: a CPU that came online leaves neither hv nor VMX operation, and keeps SVM on and
-/// VM_CR.R_INIT set.
+/// That every processor that the firmware lists runs hv, guarded, that none comes later
+/// (`spec::all_in_hv`), and that any other got an INIT. Only [`check`] gives one. What the root's
+/// vCPUs share holds one, so hv runs no root without it. It stays true: a CPU that came online
+/// leaves neither hv nor VMX operation, and keeps SVM on and VM_CR.R_INIT set.
 #[derive(Clone, Copy)]
 pub struct AllInHv {
-    // Only ghost code reads them, and plain builds erase ghost code.
+    // Nothing reads it: it's here so that there's no `AllInHv` without it.
     #[allow(dead_code)]
-    processors: Ghost<Seq<u32>>,
-    #[allow(dead_code)]
-    later: Ghost<bool>,
-    #[allow(dead_code)]
-    cpus: Ghost<Seq<Cpu>>,
+    sent: InitSent,
 }
 
-impl AllInHv {
-    #[verifier::type_invariant]
-    closed spec fn inv(&self) -> bool {
-        spec::all_in_hv(self.processors@, self.later@, self.cpus@)
-    }
-}
-
-/// Checks that hv may start the root: that each of `processors`, the x2APIC IDs of the processors
-/// that the MADT lists as enabled, is one of `cpus`, hv's CPUs by index with the bootstrap
-/// processor first, that all of these are online and guarded, and that the MADT lists none that
-/// the firmware can turn on later (`later`). The SMT siblings that hv parks count, too. If the
-/// bootstrap processor isn't guarded, it runs no guest, so hv runs no root: then the others
-/// needn't be, and there's no `AllInHv`.
-pub fn check(processors: &[u32], later: bool, cpus: &[Cpu]) -> (r: Result<Option<AllInHv>, Outside>)
+/// Checks that hv, which `sent` every other processor its INIT, may start the root: that each of
+/// `processors`, the x2APIC IDs of the processors that the MADT lists as enabled, is one of `cpus`,
+/// hv's CPUs by index with the bootstrap processor first, that all of these are online and guarded,
+/// and that the MADT lists none that the firmware can turn on later (`later`). The SMT siblings
+/// that hv parks count, too. If the bootstrap processor isn't guarded, it runs no guest, so hv
+/// runs no root: then the others needn't be, and there's no `AllInHv`.
+pub fn check(sent: InitSent, processors: &[u32], later: bool, cpus: &[Cpu]) -> (r: Result<
+    Option<AllInHv>,
+    Outside,
+>)
     ensures
         r is Ok ==> spec::all_online(processors@, later, cpus@),
         match r {
@@ -121,11 +135,7 @@ pub fn check(processors: &[u32], later: bool, cpus: &[Cpu]) -> (r: Result<Option
         p += 1;
     }
     if root {
-        Ok(
-            Some(
-                AllInHv { processors: Ghost(processors@), later: Ghost(later), cpus: Ghost(cpus@) },
-            ),
-        )
+        Ok(Some(AllInHv { sent }))
     } else {
         Ok(None)
     }

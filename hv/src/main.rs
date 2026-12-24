@@ -80,7 +80,7 @@ use hv_mm::frames::Frames;
 use hv_mm::table::FrameTable;
 use hv_mm::table::iommu::Unit;
 use hv_partition::root::msr::Vendor;
-use hv_smp::startup::{self, AllInHv, Outside};
+use hv_smp::startup::{self, AllInHv, InitSent, Outside};
 use hv_smp::topology::More;
 use hv_smp::tsc::Uncalibrated;
 
@@ -109,13 +109,14 @@ const CR0_NW: u64 = 1 << 29;
 /// over the processor from the firmware, starts the log on the serial console, validates the
 /// BootInfo, starts the GOP console on the framebuffer that validation accepted, adopts the
 /// persistent log region, hands the boot pool to the heap, lists the CPUs and calibrates the TSC
-/// from the ACPI tables, builds its frame table, brings the IOMMUs up (VT-d's or AMD-Vi's), picks
-/// the root's backend by the processor's vendor and builds the root's identity tables in its
-/// format (its EPT, or its NPT under SVM), loads the root kernel into the root's RAM, starts the
-/// pool that the root deposits frames into, moves to its own page tables, logs a summary of the
-/// BootInfo, starts the other CPUs, checks that NMI kicks reach every CPU, logs the DMA faults
-/// that VT-d recorded, starts the partition table, and shares what the root's vCPUs need. Then it
-/// runs the root's bootstrap vCPU from the kernel's entry point, or stops if hv runs no root.
+/// from the ACPI tables, builds its frame table, takes the other processors out of the firmware's
+/// loop, brings the IOMMUs up (VT-d's or AMD-Vi's), picks the root's backend by the processor's
+/// vendor and builds the root's identity tables in its format (its EPT, or its NPT under SVM),
+/// loads the root kernel into the root's RAM, starts the pool that the root deposits frames into,
+/// moves to its own page tables, logs a summary of the BootInfo, starts the other CPUs, checks that
+/// NMI kicks reach every CPU, logs the DMA faults that VT-d recorded, starts the partition table,
+/// and shares what the root's vCPUs need. Then it runs the root's bootstrap vCPU from the kernel's
+/// entry point, or stops if hv runs no root.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory, at the start of
     // a page, so the read is aligned.
@@ -229,6 +230,12 @@ extern "C" fn main(boot_info: u64) -> ! {
     if hiding.ones.is_some() {
         frames::ones();
     }
+    // From the next step on, devices can't reach hv's memory. They can still write the root's, where
+    // the firmware keeps the other processors in a loop, so these leave it first (`ap::init_others`).
+    if let Err(refusal) = apic::enable() {
+        stop::fatal(|| error!("{refusal}"));
+    }
+    let sent = ap::init_others();
     // The IOMMUs keep devices out of hv's memory before hv builds what it relies on, and hv reaches
     // their registers on the entry identity map (docs/architecture/boot.md, "VT-d first" and
     // "AMD-Vi first"): hv's page tables come after them.
@@ -298,9 +305,6 @@ extern "C" fn main(boot_info: u64) -> ! {
     // or on hv's.
     #[cfg(feature = "test-pf")]
     hooks::raise_page_fault(boot.entry.identity_end);
-    if let Err(refusal) = apic::enable() {
-        stop::fatal(|| error!("{refusal}"));
-    }
     sipi::check_ldr(cpu);
     // Every CPU's VMXON region needs this.
     vmx::locate(&boot);
@@ -345,9 +349,9 @@ extern "C" fn main(boot_info: u64) -> ! {
         svm_guest::run(cpu)
     };
     cpu.online.store(true, Ordering::Release);
-    start_aps(&boot);
+    start_aps(&boot, sent);
     locks::check_cpus(boot.unsafe_settings);
-    let all = check_cpus(&processors, later);
+    let all = check_cpus(sent, &processors, later);
     mitigation::share(boot.unsafe_settings);
     // SAFETY: the APs are online, and wait for what the root's vCPUs share (`root::share`), which
     // comes after this: none holds its VMX state yet.
@@ -632,8 +636,9 @@ fn survey(tables: &Tables, identity_end: u64, smt: bool) -> (Vec<u32>, bool) {
     (enabled, later)
 }
 
-/// Starts the APs through the trampoline, and logs which ones came online.
-fn start_aps(boot: &BootInfo) {
+/// Starts the APs through the trampoline, once `ap::init_others` has `sent` its INIT, and logs how
+/// many CPUs are online.
+fn start_aps(boot: &BootInfo, sent: InitSent) {
     let Some(tables) = memory::alloc_frames(trampoline::TABLE_FRAMES) else {
         stop::fatal(|| error!("the boot pool can't spare the AP trampoline's page tables"));
     };
@@ -646,19 +651,11 @@ fn start_aps(boot: &BootInfo) {
             Err(error) => stop::fatal(|| error!("the AP trampoline: {error}")),
         };
     // SAFETY: the CPUs are listed, this processor is set up, and the startup tables stay in place.
-    unsafe { ap::start(&trampoline) };
+    unsafe { ap::start(&trampoline, sent) };
     let cpus = percpu::cpus();
-    let mut online = 0;
-    for cpu in cpus {
-        if cpu.online.load(Ordering::Acquire) {
-            online += 1;
-        } else {
-            error!(
-                "CPU {} (x2APIC ID {}) didn't come online",
-                cpu.index, cpu.apic_id
-            );
-        }
-    }
+    let online = (cpus.iter())
+        .filter(|cpu| cpu.online.load(Ordering::Acquire))
+        .count();
     info!("{online} of {} CPUs online", cpus.len());
 }
 
@@ -668,8 +665,9 @@ fn start_aps(boot: &BootInfo) {
 /// can be turned on `later` (hv-smp's verified `startup::check`): the root could run code of its
 /// own on a processor outside hv. Returns what says so, which the root's start needs
 /// (`root::share`), or `None` where the bootstrap processor has neither, so that hv runs no root.
-/// So every CPU with the root role runs `root::run`.
-fn check_cpus(processors: &[u32], later: bool) -> Option<AllInHv> {
+/// So every CPU with the root role runs `root::run`. Any other processor got the INIT that hv
+/// `sent`.
+fn check_cpus(sent: InitSent, processors: &[u32], later: bool) -> Option<AllInHv> {
     let cpus = percpu::cpus();
     let found: Vec<startup::Cpu> = cpus
         .iter()
@@ -685,7 +683,7 @@ fn check_cpus(processors: &[u32], later: bool) -> Option<AllInHv> {
             }
         })
         .collect();
-    let outside = match startup::check(processors, later, &found) {
+    let outside = match startup::check(sent, processors, later, &found) {
         Ok(all) => return all,
         Err(outside) => outside,
     };
