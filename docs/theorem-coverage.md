@@ -202,7 +202,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 | The intercepts that the policies describe confine the root, on each backend, given that they name each of the platform's sleep registers and IOMMUs (#3023) | hv-partition `root::proofs::lemma_confines`, `lemma_policed`, `lemma_answers`, `lemma_config_hidden`; hv-spec `intercepts::spec::confines` |
 | hv answers each MSR access of the root's that exits as that description says, given that the IA32_XSS states which hv's glue passes in are ones that the root's CPUID shows | hv-partition `root::proofs::lemma_handled` |
 | A run keeps the intercepts, the filters, and the bits of CR0 and CR4 that hv owns, in hv's block | hv-virt `Processor::enter` (`guest::spec::ran`) |
-| A VMCB's intercept vectors are the ones that hv-virt's intercepts ask for, NMIs by their own bit alone, with those that every VMCB sets, by hv-svm's own list of their bits (#3024) | hv-svm `intercepts::Vectors::of` |
+| Under SVM, by hv-hwspec's model of what a VMCB's intercepts catch, the VMCB that an entry of a block has to have (`block::entry::spec::at_vmrun`; that VMRUN gets it is #3021's) makes the guest exit by the block's intercepts and no other of hv-virt's, by those that every VMCB sets, at IRET where hv waits for the end of NMI blocking, and at each access to CR0 and CR4 that hv's ownership of their bits needs, so that no write of the guest's changes a bit that hv owns; during a step, by physical interrupts and every exception too | hv-svm `intercepts::proofs::exits::lemma_vmrun`, `lemma_owned_kept` |
 | hv-svm's decoder finds an instruction exactly where the bytes start with one that hv-hwspec's model covers | hv-svm `decode::decode` |
 | Under SVM, each VMRUN of a block, the root's or a child's, finds the VMCB that hv composed from that block, which passed the entry checks: the block's intercepts and nested root, hv's intercepts for its own bits of CR0 and CR4, and INVLPGB's where the CPU has it. Where the block is in canonical form, it also names the maps of the block's own filter | hv-svm `Block::run_raw`'s precondition (`block::run::spec::Prepared::of`, `block::entry::spec::at_vmrun`), `Block::is_canonical` |
 | Each exit leaves the root's VP as `root::spec::step` says | hv-vp `root::handle` |
@@ -1067,6 +1067,7 @@ has it in, which is the open rest of the run loop's induction (#3054, below).
 | The partition, memory, VP, register, state, CPUID and policy calls change hv's table as the model's calls change its state, and fail as they do | the contracts of hv-partition's `Partitions`, and of its forwarders in `dispatch`, by hv-hypercall's `handler::spec::simple_ok`, `simple_failed`, `rep_ok`, `rep_failed`, `vp_single`, `vp_scanned` |
 | hv takes for a child only the CPUID tables, MSR policies and register values that the model allows, and it can handle every child's MSR policy | hv-vp `vps::policy::check`, `handles`, `default`, `vps::policy::cpuid::supported`, `allowed`; hv-spec `lemma_handleable_msrs`, `lemma_supported_allowed`, `invariant::inv` |
 | One CPU at a time runs a VP, and the VP port refines the model's VPs | hv-vp `directory::slot` (`RunProtocol`), `impl Vps for Children` (`vps::spec::inv`) |
+| The VP directory holds each partition's TSC offset and synthetic MSRs as the table's last write left them, the values that it gave and the others as they were, so they're the VP port's own whenever the table's lock is free | hv-vp `Directory::set_words` (`directory::written`), `directory::count` (`CountProtocol::words`), `vps::spec::writers_wf` |
 | A VP that shut down stays parked shut until a call holds or deletes it | hv-partition `ports::vps::parked_shut`, `from_child`; hv-vp `Slot::park_shut`, `hold_shut`, `LocalHistory::sealed_clean` |
 | TranslateGva's result is the model's, for some memory (below) | hv-guest `memo::walk`; hv-vp `vps::translate::translate_gva`; hv-partition `Partitions::translate_gva`; hv-spec `translate::vp_gva` |
 | The bytes that hv makes of a VP's registers for its register page show them in that page's layout, which hv-partition defines after docs/abi.md, and those of its state for GetVpState are the model's encoding | hv-vp `vps::page::encode`, by hv-partition's `partition::vp::page::shows`; hv-vp `vps::xsave::write`; hv-partition `got_pages` |
@@ -1201,7 +1202,7 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
     10 MHz (`inv_platform`, `exit::time::proofs`, #2348), spec-model. hv has both since #2363, fast path 4 where the
     TSC runs faster than 10 MHz: SetMsrPolicy takes each one's MSRs whole, and only where hv has it (#2362), the table
     writes the TSC offset and the synthetic MSRs in one window of the VP directory's count (#2357, #2359; that it stores
-    each value is its code), and the root payloads' `reference_time` case runs a child with both under hv (#2364),
+    each value: #3036), and the root payloads' `reference_time` case runs a child with both under hv (#2364),
     hyperv-enlightenments. The MTRRs, fast path 5 (#2457): hv-abi's 30 MSRs, `IA32_MTRRCAP`, the MTRRs, and `SYSCFG`,
     which no new child's policy holds, and the fast path's bit; in the model, the fast path's MSRs, which SetMsrPolicy
     takes whole, and only where hv has the fast path (`fast_path::fast_msrs`, `lemma_msr_policy_valid`),
@@ -1754,10 +1755,9 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
     the one that the processor took (#3027), is [T6](#t6-cpu-state-isolation)'s.
   - **Smaller gaps (#3036).** The values that Stats returns, of which the table's own functions state only a child's
     mapped pages and pool frames, and the census's sum; which DMA fault the drain returns, and which record it clears;
-    that the directory stores the values that it's given (`Directory::set_words`); that a run opens the windows that the
-    VMM asks for, and tells its host of each entry and exit; and a few premises that nothing supplies: `redo_wf` of
-    `lemma_refused`, and while a VP runs, `features_hosted` and `limits_ok` of `lemma_effected_regs`, `limits_ok` of
-    `lemma_access_b`, and an IA32_DEBUGCTL of 0 of `lemma_halted_b`.
+    that a run opens the windows that the VMM asks for, and tells its host of each entry and exit; and a few premises
+    that nothing supplies: `redo_wf` of `lemma_refused`, and while a VP runs, `features_hosted` and `limits_ok` of
+    `lemma_effected_regs`, `limits_ok` of `lemma_access_b`, and an IA32_DEBUGCTL of 0 of `lemma_halted_b`.
 - **Trusted.** The calling CPU is a model CPU in root mode, by the root run loop's glue (root-vmx); that it's at CPL 0
   is proved. hv's hypercall glue (approved): it holds the lock from the table's first use to the VMCALL's end, copies
   root frames only after the table says the root reaches them, reads each input once, copies to the frames that its
@@ -2195,12 +2195,11 @@ What M8 proves of SVM and AMD-Vi is in the theorems' own tables.
     undefined, stays outside the model, an assumption of AMD-Vi's DMA isolation, hwspec.
   - T3: the root's intercept filter on SVM, as permission maps that verified code fills from a filter policy: the I/O
     map (#1346), the MSR map, which intercepts the range of SVM's and AMD's system MSRs, and EFER, whatever the policy
-    says (#1347), and the filter that control blocks point at, proved to be the one that hv-virt asks for, by hv-svm's
-    own reading of the maps' layout (#1348; #3024), all on main. So are a VMCB's intercept vectors, built from hv-virt's
-    intercepts, with the intercepts that every VMCB sets (SMIs, INIT, CPUID, the SVM instructions, RDPRU, and others),
-    verified to intercept exactly what hv-virt's intercepts say, by hv-svm's list of the vectors' bits (#1372), with
-    INVLPGB's on the CPUs that have it (#1407); hv-hwspec's model of what a VMCB's intercepts catch, the permission
-    maps' lookups included, is on main (#1406, #1469, hwspec), and no proof of hv's uses it yet (#3024). The root's
+    says (#1347), and the filter that control blocks point at, proved to be the one that hv-virt asks for (#1348), all
+    on main. So are a VMCB's intercept vectors, built from hv-virt's intercepts, with the intercepts that every VMCB
+    sets (SMIs, INIT, CPUID, the SVM instructions, RDPRU, and others), verified to intercept exactly what hv-virt's
+    intercepts say (#1372), with INVLPGB's on the CPUs that have it (#1407). Both are proved against hv-hwspec's model
+    of what a VMCB's intercepts catch, the permission maps' lookups included (#1406, #1469, hwspec; #3058). The root's
     CPUID view hides SVM and SKINIT, the instructions that no control block lets a guest run (MONITORX, INVLPGB,
     TLBSYNC, and RDPRU), memory encryption, AMD's features that work only through MSRs that the root's policy denies,
     and CET where the backend doesn't switch it (#1459, root-vmx), and counts only the root's processors in AMD's
