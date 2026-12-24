@@ -246,11 +246,13 @@ four AMD jobs.
   skipping the INVVPIDs saves against v0's shared VPID.
 
 **Stage A and stage B, nested under QEMU/WHPX (2026-12-23).** What a child gains where hv keeps its local APICs, in
-stage B, rather than OpenVMM, in stage A, for OpenVMM's new default (#2052). The host was an Intel server-class one,
-nested under QEMU/WHPX, with hv's release build at 96d128e0b (main) and a root on four vCPUs. The root's RPMs came from
-#2857's `linux-artifacts` run 51233245919, hvdrv with its change among them, but for OpenVMM: nanvix/openvmm@7f93c86a3
-with the new default (nanvix/openvmm#207) and two local probes. Local scenarios, which aren't in the tree, started the
-children in stage A and in stage B by turns.
+stage B, rather than OpenVMM, in stage A, for OpenVMM's new default (#2052). The host was an Intel client-class one,
+with fast and slow cores, nested under QEMU/WHPX, with hv's release build at 96d128e0b (main) and a root on four vCPUs.
+By the roots' own boot times, every run had the slow cores, so these times compare only with each other: a later run on
+the fast ones measured round trips about 2.5 times as fast (#2838). The root's RPMs came from #2857's `linux-artifacts`
+run 51233245919, hvdrv with its change among them, but for OpenVMM: nanvix/openvmm@7f93c86a3 with the new default
+(nanvix/openvmm#207) and two local probes. Local scenarios, which aren't in the tree, started the children in stage A
+and in stage B by turns.
 
 Minimal Linux children, on two VPs. Without the HV#1 interface (`--hv`), Linux ticks on its APIC's timer and uses the
 xAPIC page; with it, Linux ticks on a synthetic timer and uses the x2APIC's MSRs. Each child timed 2,000 IPIs, 600 round
