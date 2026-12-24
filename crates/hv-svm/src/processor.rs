@@ -556,12 +556,7 @@ impl<H> Runner<H> {
     ///    software injection's instruction, and records the entry;
     /// 4. runs the guest (`Block::run`), and reports the VMRUN to the processor's ASIDs if it ran
     ///    past VMRUN's checks;
-    /// 5. puts the snapshot back where the run left nothing to keep (`Ran`), and then gives up the
-    ///    block's ASID, since the run may have cached translations, under it, of state that the
-    ///    put-back discards; otherwise it takes back the VP's IA32_SPEC_CTRL, and, where step 3
-    ///    switched IA32_DEBUGCTL, the clear of BTF that a #DB made there, and settles the save
-    ///    area. A step's run switches nothing (`Block::prepare_switch`), so its exit leaves the
-    ///    VP's IA32_DEBUGCTL as it was.
+    /// 5. puts the snapshot back after a gated entry, and ends any other run (`conclude_run`).
     ///
     /// It returns the snapshot from before the VMRUN, which the run path puts back where the exit's
     /// routing asks, and the block that it holds: as the caller left it, but for where the VP's
@@ -661,6 +656,67 @@ impl<H> Runner<H> {
         // (hv-hwspec's `svm::tlb::vmrun_tlb`), so the processor's ASIDs hear only of one that
         // passed them, and still owe a flush that they owed (`Cpu::exited`).
         self.cpu.exited(a, code, Tracked(ran.tracked_unwrap()));
+        let ended = Self::conclude_run(block, code, &switch, debugctl, &snapshot, Ghost(taken));
+        (ended, snapshot, Ghost(taken))
+    }
+
+    /// Step 5 of `enter_once` after a run of `block` that wasn't gated, which exited with code
+    /// `code`. The run came from block `taken`, which `snapshot` holds, with the trampoline's switch
+    /// `switch`, which took IA32_DEBUGCTL if `debugctl`. It puts the snapshot back where the run left
+    /// nothing to keep (`Ran`), and then gives up the block's ASID, since the run may have cached
+    /// translations, under it, of state that the put-back discards; otherwise it takes back the VP's
+    /// IA32_SPEC_CTRL, and, where step 3 switched IA32_DEBUGCTL, the clear of BTF that a #DB made
+    /// there, and settles the save area. A step's run switches nothing (`Block::prepare_switch`), so
+    /// its exit leaves the VP's IA32_DEBUGCTL as it was.
+    ///
+    /// Its contract says only what `enter_once` ensures of the block, so that `enter_once`'s query
+    /// doesn't carry the terms of these steps.
+    fn conclude_run(
+        block: &mut Block,
+        code: u64,
+        switch: &Switch,
+        debugctl: bool,
+        snapshot: &Snapshot,
+        Ghost(taken): Ghost<Block>,
+    ) -> (r: Ran)
+        requires
+            code == old(block).page().control.exit_code,
+            code != VMEXIT_SHUTDOWN ==> old(block).exited(),
+            holds(*snapshot, taken),
+            old(block).guest() == (Guest { regs: old(block).guest().regs, ..taken.guest() }),
+            old(block).placement() == taken.placement(),
+            forall|c: virt::Caps| #[trigger] old(block).filter_ok(c) == taken.filter_ok(c),
+            old(block).page().reserved_6e8 == taken.page().reserved_6e8,
+            old(block).spec_iret_step() == taken.spec_iret_step(),
+        ensures
+            !(r is Gated),
+            r is Exited ==> {
+                &&& save_defined(final(block).page().control.exit_code)
+                &&& final(block).canonical()
+                &&& final(block).guest() == (Guest {
+                    regs: final(block).guest().regs,
+                    ..taken.guest()
+                })
+                &&& owned_kept(final(block).guest(), taken.guest())
+                &&& !debugctl ==> final(block).guest().reg(Reg::DebugCtl) == old(block).guest().reg(
+                    Reg::DebugCtl,
+                )
+                &&& final(block).placement() == taken.placement()
+                &&& forall|c: virt::Caps| #[trigger] final(block).filter_ok(c) == taken.filter_ok(c)
+                &&& final(block).page().reserved_6e8 == taken.page().reserved_6e8
+                &&& final(block).spec_iret_step() == taken.spec_iret_step()
+            },
+            r matches Ran::Broken(e) ==> {
+                &&& e is TripleFault || e is Unsupported
+                &&& same(*final(block), taken)
+                &&& final(block).asid_given_up()
+                &&& (final(block).spec_routed().end matches End::Broken(c, why) && spec::broke(
+                    c,
+                    why,
+                ) && (c == VMEXIT_SHUTDOWN ==> e is TripleFault) && (c != VMEXIT_SHUTDOWN ==> e
+                    == Exit::Unsupported { reason: c as u32 }))
+            },
+    {
         // What the run found of a VMRUN that broke (`spec::broke`).
         let ghost mut why = Broke::Code;
         let broken = if code == VMEXIT_SHUTDOWN {
@@ -669,16 +725,16 @@ impl<H> Runner<H> {
             Some(Exit::Unsupported { reason: code as u32 })
         } else {
             let ghost exited = *block;
-            if !block.conclude_switch(&switch, debugctl) {
+            if !block.conclude_switch(switch, debugctl) {
                 proof {
                     why =
                     Broke::SpecCtrl {
-                        taken: crate::block::run_msrs::spec::taken(exited, switch),
+                        taken: crate::block::run_msrs::spec::taken(exited, *switch),
                         bits: exited.spec_ctrl_bits(),
                     };
                 }
                 Some(Exit::Unsupported { reason: code as u32 })
-            } else if !block.settle(&snapshot, Ghost(taken)) {
+            } else if !block.settle(snapshot, Ghost(taken)) {
                 proof {
                     let (g, h) = (block.guest(), taken.guest());
                     why =
@@ -698,14 +754,14 @@ impl<H> Runner<H> {
         };
         match broken {
             Some(exit) => {
-                put_back_at(block, &snapshot, Ghost(taken), Ghost(End::Broken(code, why)));
+                put_back_at(block, snapshot, Ghost(taken), Ghost(End::Broken(code, why)));
                 // The run may have cached translations, under the ASID that it used, of state that
                 // the put-back discards, such as a CR3 that the guest loaded: the block's next
                 // entry takes a fresh ASID, which holds none of them.
                 block.give_up_asid();
-                (Ran::Broken(exit), snapshot, Ghost(taken))
+                Ran::Broken(exit)
             },
-            None => (Ran::Exited, snapshot, Ghost(taken)),
+            None => Ran::Exited,
         }
     }
 }
