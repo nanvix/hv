@@ -237,6 +237,7 @@ pub fn raise_gp<B: ControlBlock>(block: &mut B) -> (i: Injection)
     ensures
         final(block).guest() == spec::faulted(old(block).guest()),
         final(block).placement() == old(block).placement(),
+        old(block).canonical() ==> final(block).canonical(),
         i == spec::gp_injection(old(block).guest()),
 {
     let i = gp_injection(block);
@@ -249,6 +250,7 @@ pub fn raise_ud<B: ControlBlock>(block: &mut B) -> (i: Injection)
     ensures
         final(block).guest() == spec::faulted(old(block).guest()),
         final(block).placement() == old(block).placement(),
+        old(block).canonical() ==> final(block).canonical(),
         i == spec::ud_injection(),
 {
     set_rf(block);
@@ -259,6 +261,7 @@ fn set_rf<B: ControlBlock>(block: &mut B)
     ensures
         final(block).guest() == spec::faulted(old(block).guest()),
         final(block).placement() == old(block).placement(),
+        old(block).canonical() ==> final(block).canonical(),
 {
     let rflags = block.reg(Reg::Rflags);
     block.set_reg(Reg::Rflags, rflags | RFLAGS_RF);
@@ -268,6 +271,7 @@ fn gp<B: ControlBlock>(block: &mut B) -> (n: Next)
     ensures
         final(block).guest() == spec::faulted(old(block).guest()),
         final(block).placement() == old(block).placement(),
+        old(block).canonical() ==> final(block).canonical(),
         n == spec::gp(old(block).guest()),
 {
     Next::Enter { raise: Some(raise_gp(block)) }
@@ -277,6 +281,7 @@ fn ud<B: ControlBlock>(block: &mut B) -> (n: Next)
     ensures
         final(block).guest() == spec::faulted(old(block).guest()),
         final(block).placement() == old(block).placement(),
+        old(block).canonical() ==> final(block).canonical(),
         n == spec::ud(),
 {
     Next::Enter { raise: Some(raise_ud(block)) }
@@ -330,6 +335,7 @@ pub fn handle<B: ControlBlock, P: Platform>(
     ensures
         (final(block).guest(), r.0) == spec::step(old(block).guest(), info, *policy, r.1@),
         final(block).placement() == old(block).placement(),
+        old(block).canonical() ==> final(block).canonical(),
 {
     let len = info.insn_len;
     let none = Ghost(
@@ -441,6 +447,7 @@ fn mov_to_cr0<B: ControlBlock>(block: &mut B, len: u8, gpr: u8) -> (n: Next)
     ensures
         (final(block).guest(), n) == spec::mov_to_cr0(old(block).guest(), len, gpr),
         final(block).placement() == old(block).placement(),
+        old(block).canonical() ==> final(block).canonical(),
 {
     let efer = block.reg(Reg::Efer);
     let cs = block.reg(Reg::Attributes(Segment::Cs));
@@ -484,6 +491,7 @@ fn lmsw<B: ControlBlock>(block: &mut B, len: u8, source: u16) -> (n: Next)
     ensures
         (final(block).guest(), n) == spec::lmsw(old(block).guest(), len, source),
         final(block).placement() == old(block).placement(),
+        old(block).canonical() ==> final(block).canonical(),
 {
     let cr0 = cr::cr0_lmsw(block.reg(Reg::Cr0), source);
     complete(block, len);
@@ -505,6 +513,7 @@ fn decided<B: ControlBlock, P: Platform>(
     ensures
         (final(block).guest(), r.0) == spec::decided(old(block).guest(), len, e, halt_state),
         final(block).placement() == old(block).placement(),
+        old(block).canonical() ==> final(block).canonical(),
 {
     let none = Ghost(
         Observed {
@@ -557,6 +566,7 @@ fn handle_msr<B: ControlBlock, P: Platform>(
             r.1@,
         ),
         final(block).placement() == old(block).placement(),
+        old(block).canonical() ==> final(block).canonical(),
 {
     let none = Ghost(
         Observed {
@@ -642,6 +652,7 @@ fn handle_io<B: ControlBlock, P: Platform>(
             r.1@,
         ),
         final(block).placement() == old(block).placement(),
+        old(block).canonical() ==> final(block).canonical(),
 {
     let none = Ghost(
         Observed {
