@@ -66,8 +66,8 @@ answer, but not that hv asked for the exits, and their lines say so. WBINVD and 
 hv or below it, as the platform decides, and the check's line says which. MONITORX and MWAITX, on
 AMD's processors, raise #UD, from hv, which counts no exit for them, or from a processor without
 them. GETSEC's #UD is the processor's own, without an exit. MONITOR's and MWAIT's checks skip where
-the two raise #UD without an exit, as on a processor that lacks them or whose firmware turned them
-off.
+the two raise #UD without an exit and the root's CPUID doesn't list MONITOR, as on a processor that
+lacks them or whose firmware turned them off.
 The `zeroing` case fills pages with a pattern, deposits them into an empty pool, has a child take
 some of them for its tables and give them back, and checks that every page it withdraws reads
 back as zeros, whether it held a table or hv never used it.

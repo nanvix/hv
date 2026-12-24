@@ -21,9 +21,10 @@
 //! The fault alone wouldn't show the exit: without it, KVM raises the same #GP for RDPMC where the
 //! CPU has no performance counter. VMXON and VMRUN run in protected mode, since outside it the
 //! processor raises #UD itself, before any exit. It does so for MONITOR and MWAIT too where it
-//! lacks them or its firmware turned them off, and their checks then skip. The word shows that the
-//! VP lost no write to INVD. hv completes INVD without running it, KVM would too, and AMD's
-//! processors run it as WBINVD by default, so only an INVD that ran on Intel's could lose one.
+//! lacks them or its firmware turned them off, and their checks then skip, unless the root's CPUID
+//! lists MONITOR. The word shows that the VP lost no write to INVD. hv completes INVD without
+//! running it, KVM would too, and AMD's processors run it as WBINVD by default, so only an INVD
+//! that ran on Intel's could lose one.
 
 use hv_abi::diag::{EXIT_OTHER, StatsScope};
 use hv_abi::hypercall::{CallCode, Control, Status};
@@ -40,9 +41,11 @@ const UD_HANDLER: (usize, [u8; 6]) = (0x760, [0xb0, 0x06, 0xe6, 0xe9, 0xeb, 0xfe
 const UD_BYTE: u64 = 0x06;
 const UD_ENTRY: (usize, [u8; 4]) = (0x18, [0x60, 0x07, 0x00, 0x00]);
 /// Protected mode's tables: a GDT's second entry, a 16-bit code segment of base 0 and limit FFFFh,
-/// and an IDT's entry 6, a 16-bit interrupt gate to the #UD handler in that segment.
+/// and an IDT's entries 6 and 13, 16-bit interrupt gates to the #UD and #GP handlers in that
+/// segment. Without #GP's, a wrong #GP would shut the VP down, and fail the checks after it too.
 const GDT_CODE: (usize, [u8; 8]) = (0x7a8, 0x0000_9b00_0000_ffff_u64.to_le_bytes());
 const IDT_UD: (usize, [u8; 8]) = (0x7e0, 0x0000_8600_0008_0760_u64.to_le_bytes());
+const IDT_GP: (usize, [u8; 8]) = (0x818, 0x0000_8600_0008_0700_u64.to_le_bytes());
 /// The code that runs an instruction ([`code`]), the word that it writes, and the word's address.
 const CODE: usize = 0x780;
 const WORD: u64 = 0x5aa5;
@@ -88,6 +91,7 @@ pub(super) fn run(h: &mut Harness, child: u64) {
     SHARED.write(LOW, UD_ENTRY);
     SHARED.write(LOW, GDT_CODE);
     SHARED.write(LOW, IDT_UD);
+    SHARED.write(LOW, IDT_GP);
     let (own, others, why) = if x86::vmmcall() {
         (&AMD[..], &INTEL[..], "Intel's processors alone have it")
     } else {
@@ -131,7 +135,8 @@ fn check(h: &mut Harness, child: u64, &(what, bytes, reason, out, exits): &Own, 
         (_, Some(n)) if answered && n == exits.unwrap_or(n.min(1)) => {
             h.check(format_args!("a VP's {what}{note}"), true);
         }
-        (Some(1), Some(0)) if answered && idle => h.skip(
+        // CPUID.01H:ECX[3], MONITOR.
+        (Some(1), Some(0)) if answered && idle && x86::cpuid(1, 0).ecx & (1 << 3) == 0 => h.skip(
             format_args!("a VP's {what}"),
             "no exit, and #UD, as from a processor that lacks it or whose firmware turned it off",
         ),
@@ -149,7 +154,7 @@ fn check(h: &mut Harness, child: u64, &(what, bytes, reason, out, exits): &Own, 
 fn enter(child: u64, protected: bool) -> bool {
     let (cr0, selector, gdt, idt) = if protected {
         let (gdt, idt) = (GDT_CODE.0 as u64 - 8, IDT_UD.0 as u64 - 6 * 8);
-        (UNPAGED_CR0, 8, (gdt, 0xf), (idt, 0x37))
+        (UNPAGED_CR0, 8, (gdt, 0xf), (idt, 0x6f))
     } else {
         (RESET_CR0, 0, (0, 0xffff), (0, 0xffff))
     };
