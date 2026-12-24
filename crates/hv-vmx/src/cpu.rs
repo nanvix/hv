@@ -437,6 +437,7 @@ impl Cpu {
     pub fn rehost(&mut self, tables: &HostTables)
         ensures
             final(self).spec_mitigations() == old(self).spec_mitigations(),
+            crate::processor::spec::soft_held(*old(self), *final(self)),
     {
         proof {
             use_type_invariant(&*self);
@@ -462,6 +463,7 @@ impl Cpu {
                 debugctl,
             ),
             final(self).spec_mitigations() == old(self).spec_mitigations(),
+            crate::processor::spec::soft_held(*old(self), *final(self)),
     {
         proof {
             use_type_invariant(&*self);
@@ -495,6 +497,7 @@ impl Cpu {
     pub fn set_gate(&mut self, gate: &'static AtomicU32)
         ensures
             final(self).spec_mitigations() == old(self).spec_mitigations(),
+            crate::processor::spec::soft_held(*old(self), *final(self)),
     {
         proof {
             use_type_invariant(&*self);
@@ -527,6 +530,7 @@ impl Cpu {
         ensures
             final(self).spec_mitigations() == m,
             final(self).spec_host() == old(self).spec_host(),
+            crate::processor::spec::soft_held(*old(self), *final(self)),
     {
         proof {
             use_type_invariant(&*self);

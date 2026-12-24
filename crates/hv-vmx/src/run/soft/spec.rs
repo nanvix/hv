@@ -147,6 +147,12 @@ pub open spec fn waits<R: RegFile>(s: SoftSwitch<R>, g: Own, t: SoftSwitch<R>, h
     &&& others_keep(s, g, t)
 }
 
+/// From switch `s` and guest `g` to switch `t` and guest `h`, the guest had one entry, however it
+/// ended.
+pub open spec fn one_entry<R: RegFile>(s: SoftSwitch<R>, g: Own, t: SoftSwitch<R>, h: Own) -> bool {
+    waits(s, g, t, h) || ran(s, g, t, h) || put_back(s, g, t, h)
+}
+
 /// What `run` does with the soft registers when it returns `r`, from switch `s` and guest `g` to
 /// switch `t` and guest `h` (T6): the guest of an exit ran, and one that `run` refused, or that the
 /// gate held back, waits. A VMX instruction that fails may come before the run or after it.

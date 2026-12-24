@@ -94,6 +94,12 @@ pub open spec fn soft_name(r: Reg) -> Option<HwReg> {
     }
 }
 
+/// From block `old` to `new`, hv set no soft register, so what's due to the guest in each of them
+/// is as it was (`run::soft_spec::due`, T6), as after each of the block's setters but `set_reg`.
+pub open(crate) spec fn soft_same(old: Block, new: Block) -> bool {
+    own(new.vmcs, new.child) == own(old.vmcs, old.child)
+}
+
 /// After hv set register `r` of block `old` to `v`, which gave `new`: `v` is due to the guest in
 /// `r` at its next entry, if `r` is a soft register, and in every other one, what was due before
 /// (`run::soft_spec::due`, T6). That holds on whatever processor the guest enters next (`s`).

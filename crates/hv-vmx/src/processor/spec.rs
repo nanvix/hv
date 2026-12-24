@@ -22,12 +22,12 @@ use hv_virt::guest::{Activity, Reg, Segment};
 use vstd::prelude::*;
 
 use crate::block::Block;
-use crate::block::spec::canonical_guest;
+use crate::block::spec::{canonical_guest, soft_same};
 use crate::caps::spec::requirements_met;
 use crate::cpu::Cpu;
 use crate::offer::spec::offer;
 use crate::run;
-use crate::run::soft_spec::{Own, own, put_back, ran as soft_ran, waits};
+use crate::run::soft_spec::{Own, one_entry, own, ran as soft_ran, waits};
 use crate::vmcs::spec::adopted;
 
 verus! {
@@ -330,7 +330,7 @@ pub open(crate) spec fn soft_switched(p: Cpu, b: Block, q: Cpu, c: Block, exit: 
     } else if exit.entered() && !(exit is Unsupported) {
         soft_ran(s, g, t, h)
     } else {
-        waits(s, g, t, h) || soft_ran(s, g, t, h) || put_back(s, g, t, h)
+        one_entry(s, g, t, h)
     }
 }
 
@@ -341,7 +341,7 @@ pub open(crate) spec fn soft_held(p: Cpu, q: Cpu) -> bool {
 
 /// As `soft_held`, and the same soft registers are due to block `c`'s guest as to `b`'s.
 pub open(crate) spec fn soft_kept(p: Cpu, b: Block, q: Cpu, c: Block) -> bool {
-    soft_held(p, q) && own(c.vmcs, c.child) == own(b.vmcs, b.child)
+    soft_held(p, q) && soft_same(b, c)
 }
 
 } // verus!
