@@ -35,8 +35,6 @@ use hv_spec::abi::{U64_RANGE, reset_value};
 #[cfg(verus_only)]
 use hv_spec::env::proofs::lemma_runs_settle_refl;
 #[cfg(verus_only)]
-use hv_spec::env::{runs_lag, runs_settle};
-#[cfg(verus_only)]
 use hv_spec::exit::keeps_page;
 #[cfg(verus_only)]
 use hv_spec::exit::time::keeps_tsc_page;
@@ -52,6 +50,8 @@ use hv_spec::prim::Regs;
 use hv_spec::state::State;
 #[cfg(verus_only)]
 use hv_spec::state::Vp;
+#[cfg(verus_only)]
+use hv_spec::system::lock::{runs_lag, runs_settle};
 use vstd::prelude::*;
 
 #[cfg(verus_only)]

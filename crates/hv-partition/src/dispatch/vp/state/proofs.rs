@@ -25,12 +25,13 @@ use hv_spec::abi::decode::{
 use hv_spec::abi::encode::{dwords, state_pages, xsave_state};
 use hv_spec::abi::reset_value;
 use hv_spec::env::proofs::lemma_pool_moves_refl;
-use hv_spec::env::{runs_settle, vps_run};
+use hv_spec::env::vps_run;
 use hv_spec::hypercall::vp::{idle_child_vp, set_state, values_valid};
 use hv_spec::hypercall::{Call, Hypercall, Output, output, valid};
 use hv_spec::invariant::inv;
 use hv_spec::prim::{CpuId, RegId, Regs};
 use hv_spec::state::{State, Vp};
+use hv_spec::system::lock::runs_settle;
 use vstd::prelude::*;
 
 use super::super::proofs as vp_proofs;

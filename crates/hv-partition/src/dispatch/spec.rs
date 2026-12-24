@@ -9,7 +9,6 @@ use hv_spec::abi::decode::policy::{cpuid_entry_result, cpuid_key};
 use hv_spec::abi::decode::{Inputs, decode, generic_failure, le_u32, le_u128};
 use hv_spec::abi::encode::le_bytes;
 use hv_spec::abi::explain::in_use;
-use hv_spec::env::{runs_lag, runs_settle};
 use hv_spec::hypercall::fast_path::{hypercall_policy_valid, msr_policy_valid};
 use hv_spec::hypercall::memory::in_large;
 use hv_spec::hypercall::partition::{handleable_msrs, has_room, in_setup};
@@ -19,6 +18,7 @@ use hv_spec::hypercall::vp::{
 use hv_spec::hypercall::{Call, Output, Rep, StatsScope};
 use hv_spec::prim::{Frame, LARGE_PAGE_FRAMES, VpRef};
 use hv_spec::state::{CpuidKey, State};
+use hv_spec::system::lock::{runs_lag, runs_settle};
 use vstd::prelude::*;
 
 use crate::partition::spec::{map_refused, root_ram};

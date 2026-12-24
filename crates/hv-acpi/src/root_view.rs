@@ -482,7 +482,10 @@ pub fn single<'m, M: AcpiMemory>(mem: &'m M, rsdp: &Rsdp, signature: &[u8; 4], s
 /// The root table that the RSDP leads to, and whether it's the XSDT, with entries of 8 bytes: the
 /// XSDT if the RSDP gives one, as OSPM does, and the RSDT otherwise. Fails if it isn't valid, and
 /// with `Missing` if the RSDP gives neither.
-fn primary<'m, M: AcpiMemory>(mem: &'m M, rsdp: &Rsdp) -> (r: Result<(&'m [u8], bool), Error>)
+pub(crate) fn primary<'m, M: AcpiMemory>(mem: &'m M, rsdp: &Rsdp) -> (r: Result<
+    (&'m [u8], bool),
+    Error,
+>)
     ensures
         match (r, spec::primary(*rsdp)) {
             (Ok((t, wide)), Some((root, w))) => wide == w && spec::root_table(mem, root, wide)
