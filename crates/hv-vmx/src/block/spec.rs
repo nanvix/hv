@@ -14,7 +14,7 @@ use hv_virt::guest::{Owned, Reg, Segment};
 use vstd::prelude::*;
 
 use super::{Block, Part};
-use crate::run::soft_spec::{bit, due, own, soft};
+use crate::run::soft_spec::{bit, covered, due, own};
 use crate::run::{CpuRegFile, SoftSwitch};
 use crate::view::spec as view;
 
@@ -95,22 +95,47 @@ pub open spec fn soft_name(r: Reg) -> Option<HwReg> {
     }
 }
 
-/// From block `old` to `new`, hv set no soft register, so what's due to the guest in each of them
-/// is as it was (`run::soft_spec::due`, T6), as after each of the block's setters but `set_reg`.
+/// hv-hwspec's name of register `r`, if hv-vmx's code switches it: a soft one, or a general one
+/// but RSP (`run::soft_spec::covered`).
+pub open spec fn switched_name(r: Reg) -> Option<HwReg> {
+    match r {
+        Reg::Gpr(n) => if n != 4 {
+            Some(HwReg::Gpr(n))
+        } else {
+            None
+        },
+        _ => soft_name(r),
+    }
+}
+
+/// From block `old` to `new`, hv set none of the registers that hv-vmx's code switches, so what's
+/// due to the guest in each of them is as it was (`run::soft_spec::due`, T6), as after each of the
+/// block's setters but `set_reg`.
 pub open(crate) spec fn soft_same(old: Block, new: Block) -> bool {
     own(new.vmcs, new.child) == own(old.vmcs, old.child)
 }
 
 /// After hv set register `r` of block `old` to `v`, which gave `new`: `v` is due to the guest in
-/// `r` at its next entry, if `r` is a soft register, and in every other one, what was due before
-/// (`run::soft_spec::due`, T6). That holds on whatever processor the guest enters next (`s`).
+/// `r` at its next entry, if hv-vmx's code switches `r`, and in every other such register, what was
+/// due before (`run::soft_spec::due`, T6). That holds on whatever processor the guest enters next
+/// (`s`).
 pub open(crate) spec fn soft_assigned(old: Block, new: Block, r: Reg, v: u64) -> bool {
     forall|s: SoftSwitch<CpuRegFile>, q: HwReg|
-        soft(q) ==> #[trigger] due(s, own(new.vmcs, new.child), q) == if soft_name(r) == Some(q) {
+        covered(q) ==> #[trigger] due(s, own(new.vmcs, new.child), q) == if switched_name(r)
+            == Some(q) {
             s.loaded(q, v) as int
         } else {
             due(s, own(old.vmcs, old.child), q)
         }
+}
+
+impl Block {
+    /// hv has set none of the block's soft registers since its guest last ran, as in a new block.
+    /// So the root finds what it left there, and not the new block's zeros (`run::soft_spec::due`,
+    /// T6).
+    pub open(crate) spec fn nothing_set(&self) -> bool {
+        self.vmcs.soft_set == 0
+    }
 }
 
 /// Interruptibility states `old` and `new` block alike what hv-virt sees, the shadow and NMIs, and

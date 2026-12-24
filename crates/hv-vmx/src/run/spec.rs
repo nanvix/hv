@@ -306,7 +306,7 @@ pub open spec fn fields_written(c: VmcsControls) -> bool {
     c.pin & 0x40 == 0 && c.cr3_target_count == 0 && c.proc2 & 0x400 == 0
 }
 
-impl Prepared {
+impl Prepared<'_> {
     /// What an entry asks of what hv prepared for it, with VMRESUME if `launched` and VMLAUNCH
     /// otherwise (T4, T8):
     /// - the current VMCS holds the shadow (`holds`), whose controls use no field that hv doesn't

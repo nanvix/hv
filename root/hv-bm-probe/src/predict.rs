@@ -41,7 +41,7 @@ const CHECKS: [(&str, bool, &str); 28] = [
     ("acpi-tables", true, LATER),
     ("acpi-wsmt", true, LATER),
     ("survey-smt", false, LATER),
-    ("survey-cpus", false, LATER),
+    ("survey-cpus", true, LATER),
     ("survey-tsc", true, LATER),
     ("acpi-sleep", true, LATER),
     ("dmar-present", true, REPLAY),

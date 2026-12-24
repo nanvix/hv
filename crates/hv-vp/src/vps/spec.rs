@@ -114,7 +114,8 @@ pub open spec fn keeps_of(msrs: Option<Set<nat>>) -> (bool, bool) {
 /// `proofs::lemma_parked`, and not into every query of the module (#2487).
 #[verifier::opaque]
 pub open spec fn parks_parkable<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>() -> bool {
-    forall|t: nat, r: Record<B>| #[trigger] M::parked(t, r) == r.parked_under::<M>(M::caps(), t)
+    forall|k: nat, t: nat, r: Record<B>| #[trigger]
+        M::parked(k, t, r) == r.parked_under::<M>(M::caps(), k, t)
 }
 
 /// Entry `o` without its claim.
@@ -232,7 +233,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             } else {
                 Status::Held
             }
-            &&& M::parked(e.slot.tag(), c.record())
+            &&& M::parked(e.slot.key(), e.slot.tag(), c.record())
             &&& agrees(vp, e.limits.features, c.record())
             &&& c.record().limits == e.limits
             &&& phase == directory::Phase::Setup ==> table_ok(vp.cpuid, c.record())
@@ -265,7 +266,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         &&& e.shut ==> phase == directory::Phase::Finalized && !self.holds_vp(p, i)
         &&& (e.token@ matches Some(t) ==> {
             &&& e.slot.redeems(t)
-            &&& M::parked(e.slot.tag(), t.value().1)
+            &&& M::parked(e.slot.key(), e.slot.tag(), t.value().1)
             &&& !e.stale ==> agrees(vp, e.limits.features, t.value().1)
             &&& !e.stale && t.value().1.apic ==> reg_value(vp.regs, name::TSC_DEADLINE.0 as nat)
                 == e.deadline as int

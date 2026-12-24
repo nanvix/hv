@@ -96,6 +96,29 @@ fn switch(cr2: u64, dr6: u64) {
 }
 
 #[test]
+fn vmrun_is_restricted_in_assembly_alone() {
+    let source = r#"
+use hv_hwspec::svm::vmrun::{self, vmcb_modeled};
+fn enter(vmrun: Vmrun, gprs: &mut Gprs) {
+    unsafe { svm_enter(gprs, vmcb) };
+    unsafe { svm::vmrun_guest(gprs, vmcb, host, None, switch, None) };
+    asm!("VMRUN rax", in("rax") vmcb);
+    naked_asm!("clgi\nvmrun", "vmsave");
+    global_asm!("rep vmrun");
+}
+"#;
+    assert_eq!(
+        uses(source),
+        [
+            (4, "svm_enter", false),
+            (5, "vmrun_guest", false),
+            (6, "vmrun", true),
+            (7, "vmrun", true),
+            (8, "vmrun", true),
+        ]
+    );
+}
+#[test]
 fn a_register_whose_number_a_template_is_given_is_unread() {
     let source = r#"
 fn switch(value: u64) {
