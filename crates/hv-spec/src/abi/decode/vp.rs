@@ -721,7 +721,7 @@ pub open spec fn apic_words(state: Seq<u8>) -> Seq<u32> {
 /// does the XSAVE state's: its size is fixed (`apic_state_size`), `GET_VP_STATE` reads the APIC's
 /// registers (`apic::state::state_ids`), and `SET_VP_STATE` takes a state that the VP's APIC can
 /// hold in its current mode, or fails with `INVALID_PARAMETER` and changes nothing
-/// (`apic::state::state_valid`).
+/// (`apic::state::state_valid`). The timer's count starts by the host's TSC, `i.tsc`.
 pub open spec fn apic_state_call(s: State, i: Inputs) -> Hypercall {
     let p = i.page;
     let v = header_vp(p);

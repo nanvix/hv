@@ -11,13 +11,13 @@
 //! SetVpState takes a state that the vLAPIC can hold in its mode, or, while IA32_APIC_BASE's EN is
 //! clear, the state that the VP reports then, with IRR bit 2 either way, and changes nothing
 //! otherwise. The claimed setup side is restored directly; a finalized restore writes the side's
-//! history once in one lock hold. In either case the vLAPIC loads the state,
-//! IRR bit 2 assigns the pending NMI, so that a state without it drops the one pending, and the
-//! IRR's vectors pend as the VMM's events, as hv-spec's `abi::apic::set_irr` takes the IRR's words.
-//! The write also drops the VP's latched INIT and SIPI, as hv-spec's `hypercall::vp::set_state`
-//! drops them for the `APIC` state (`abi::latched::write`). SetVpState can also check a state
-//! without taking it, in the same kind of hold, so that it refuses a call whose other inputs fail
-//! before it changes anything.
+//! history once in one lock hold. In either case the vLAPIC loads the state, the timer's count goes
+//! on with what the state's had left (hv-vlapic's `Counter::restore`), IRR bit 2 assigns the
+//! pending NMI, so that a state without it drops the one pending, and the IRR's vectors pend as the
+//! VMM's events, as hv-spec's `abi::apic::set_irr` takes the IRR's words. The write also drops the
+//! VP's latched INIT and SIPI, as hv-spec's `hypercall::vp::set_state` drops them for the `APIC`
+//! state (`abi::latched::write`). SetVpState can also check a state without taking it, in the same
+//! kind of hold, so that it refuses a call whose other inputs fail before it changes anything.
 //!
 //! `model` states the read in hv-spec's terms: the state that the side reports is the one that
 //! hv-spec's GetVpState writes for a VP whose registers and events are the side's.
@@ -35,11 +35,17 @@ use vstd::prelude::*;
 use vstd::rwlock::RwLock;
 
 #[cfg(verus_only)]
+use hv_hwspec::lapic::access::{Apic, lvt_index};
+#[cfg(verus_only)]
+use hv_hwspec::lapic::regs::Lvt;
+#[cfg(verus_only)]
 use hv_hwspec::msr::apic_mode;
 #[cfg(verus_only)]
 use hv_spec::abi::apic::nmi_pending;
 #[cfg(verus_only)]
-use hv_spec::abi::apic::state::{TimerWords, timer_words, with_timer};
+use hv_spec::abi::apic::state::{
+    TimerWords, restored, timer_of, timer_valid, timer_words, with_timer,
+};
 use hv_vlapic::count::Counter;
 use hv_vlapic::registers::state::STATE_DWORDS;
 #[cfg(verus_keep_ghost)]
@@ -67,6 +73,18 @@ use model::vlapic_wf;
 use spec::{nmi_of, reported, set as set_spec, state_events};
 
 verus! {
+
+/// `APIC` state `s` with 0 for the timer's registers (`spec::untimed`), as the vLAPIC takes it.
+fn untimed(s: &[u32; STATE_DWORDS]) -> (r: [u32; STATE_DWORDS])
+    ensures
+        r@ == spec::untimed(s@),
+{
+    let mut r = *s;
+    r[40] = 0;
+    r[41] = 0;
+    r[42] = 0;
+    r
+}
 
 impl Local {
     /// What the timer's registers read with the timer's clock at `now` (`Local::clock`): the
@@ -122,35 +140,87 @@ impl Local {
         s
     }
 
-    /// Takes `APIC` state `s`, as SetVpState sets it (`spec::set`): it returns whether the side
-    /// takes it, and changes nothing if it doesn't. A state that it takes also assigns the pending
-    /// NMI, from IRR bit 2, and drops the latched INIT and SIPI. One that the vLAPIC loads, with the
-    /// APIC enabled, stops the timer's count, whose registers the state holds as 0.
-    pub fn set_state(&mut self, s: &[u32; STATE_DWORDS]) -> (ok: bool)
+    /// The timer's count that the side has once it takes `APIC` state `s` with the timer's clock at
+    /// `now` (`Local::clock`), as `spec::set` says: it goes on with what the state's had left, and
+    /// a globally disabled vLAPIC, which takes only what its timer reads, keeps its own. `None` if
+    /// the side doesn't take the state's timer registers.
+    fn next_count(&self, s: &[u32; STATE_DWORDS], now: Option<u64>) -> (r: Option<Counter>)
+        requires
+            tied(*self),
+        ensures
+            ({
+                let v = view_of(Some(*self))->Some_0;
+                let (mode, t, clock) = (apic_mode(v.base), timer_of(s@), clock_view(now));
+                if mode is XApic || mode is X2Apic {
+                    &&& r is Some == timer_valid(t, s@[32], clock is Some)
+                    &&& r matches Some(c) ==> {
+                        &&& c@ == restored(t, clock)
+                        &&& c.held() == 0
+                        &&& forall|a: Apic|
+                            a.lvt[lvt_index(Lvt::Timer)] == s@[32] ==> #[trigger] c.wf(a)
+                    }
+                } else {
+                    &&& r is Some == (t == timer_words(v.apic, v.count, clock))
+                    &&& r matches Some(c) ==> c == self.count
+                }
+            }),
+    {
+        if !self.vlapic.on_bus() {
+            let (initial, current, divide) = self.timer(now);
+            return if s[40] == initial && s[41] == current && s[42] == divide {
+                Some(self.count)
+            } else {
+                None
+            };
+        }
+        match now {
+            Some(now) => Counter::restore(s[40], s[41], s[42], s[32], now),
+            None => if s[40] == 0 && s[41] == 0 && s[42] == 0 {
+                Some(Counter::power_up())
+            } else {
+                None
+            },
+        }
+    }
+
+    /// Takes `APIC` state `s` when the root's TSC reads `tsc`, as SetVpState sets it (`spec::set`):
+    /// it returns whether the side takes it, and changes nothing if it doesn't. A state that it
+    /// takes also assigns the pending NMI, from IRR bit 2, and drops the latched INIT and SIPI.
+    pub fn set_state(&mut self, s: &[u32; STATE_DWORDS], tsc: u64) -> (ok: bool)
         requires
             tied(*old(self)),
         ensures
             tied(*final(self)),
-            ok == set_spec(view_of(Some(*old(self)))->Some_0, s@) is Some,
+            ok == set_spec(view_of(Some(*old(self)))->Some_0, s@, tsc) is Some,
             !ok ==> view_of(Some(*final(self))) == view_of(Some(*old(self))),
             !ok ==> *final(self) == (Local { vlapic: final(self).vlapic, ..*old(self) }),
-            ok ==> view_of(Some(*final(self))) == set_spec(view_of(Some(*old(self)))->Some_0, s@),
+            ok ==> view_of(Some(*final(self))) == set_spec(
+                view_of(Some(*old(self)))->Some_0,
+                s@,
+                tsc,
+            ),
             ok ==> !final(self).init && final(self).sipi is None,
     {
         let ghost from = self.vlapic@;
-        if self.vlapic.set_state(s).is_none() {
+        let count = match self.next_count(s, self.clock(tsc)) {
+            Some(count) => count,
+            None => return false,
+        };
+        let plain = untimed(s);
+        if self.vlapic.set_state(&plain).is_none() {
             return false;
         }
-        if self.vlapic.on_bus() {
-            self.count = Counter::power_up();
-            proof {
-                super::proofs::lemma_stopped(self.vlapic@.1.lvt, self.rate);
-            }
+        proof {
+            super::proofs::lemma_counted(self.count, from.1, self.rate);
         }
+        self.count = count;
         let nmi = s[21] & 4 != 0;
         proof {
-            if apic_mode(from.0) is XApic || apic_mode(from.0) is X2Apic {
-                proofs::lemma_loaded_irr(from.1, apic_mode(from.0) is X2Apic, s@);
+            let x2apic = apic_mode(from.0) is X2Apic;
+            proofs::lemma_loaded_untimed(from.1, x2apic, s@);
+            super::proofs::lemma_counted(self.count, self.vlapic@.1, self.rate);
+            if apic_mode(from.0) is XApic || x2apic {
+                proofs::lemma_loaded_irr(from.1, x2apic, plain@);
             }
             proofs::lemma_state_events(self.events@, self.vlapic@.1, nmi);
         }
@@ -161,14 +231,15 @@ impl Local {
         true
     }
 
-    /// Whether the side takes `APIC` state `s` (`set_state`), checked without changing anything.
-    pub fn takes_state(&self, s: &[u32; STATE_DWORDS]) -> (ok: bool)
+    /// Whether the side takes `APIC` state `s` when the root's TSC reads `tsc` (`set_state`),
+    /// checked without changing anything.
+    pub fn takes_state(&self, s: &[u32; STATE_DWORDS], tsc: u64) -> (ok: bool)
         requires
             tied(*self),
         ensures
-            ok == set_spec(view_of(Some(*self))->Some_0, s@) is Some,
+            ok == set_spec(view_of(Some(*self))->Some_0, s@, tsc) is Some,
     {
-        self.vlapic.takes_state(s)
+        self.next_count(s, self.clock(tsc)).is_some() && self.vlapic.takes_state(&untimed(s))
     }
 
     /// Validate without writing when the register page was rejected. Both ownership paths apply
@@ -177,6 +248,7 @@ impl Local {
         &mut self,
         s: &[u32; STATE_DWORDS],
         take: bool,
+        tsc: u64,
         Ghost(p): Ghost<nat>,
     ) -> (ok: bool)
         requires
@@ -189,9 +261,9 @@ impl Local {
                 let b = view_of(Some(*old(self)))->Some_0;
                 &&& tied_view(b)
                 &&& vlapic_wf(b.apic)
-                &&& ok == set_spec(b, s@) is Some
+                &&& ok == set_spec(b, s@, tsc) is Some
                 &&& view_of(Some(*final(self))) == if take && ok {
-                    set_spec(b, s@)
+                    set_spec(b, s@, tsc)
                 } else {
                     Some(b)
                 }
@@ -204,9 +276,9 @@ impl Local {
             super::proofs::lemma_tied_view(*self);
         }
         if !take {
-            return self.takes_state(s);
+            return self.takes_state(s, tsc);
         }
-        let ok = self.set_state(s);
+        let ok = self.set_state(s, tsc);
         proof {
             if ok {
                 proofs::lemma_state_sources(start, self.vlapic@.1, nmi_of(s@));
@@ -294,23 +366,24 @@ pub fn read(
 }
 
 /// Writes `APIC` state `s` to the stage B VP's APIC side that `lock` holds, with history
-/// `instance`, in one write hold, as `Local::set_state` takes it, if `take`; otherwise it only
-/// checks whether the side takes the state (`Local::takes_state`), and writes nothing. It returns
-/// `None` for a slot that holds no APIC side, which it leaves as it is, and otherwise whether the
-/// side takes the state, with IA32_TSC_DEADLINE as the vLAPIC keeps it after the hold, and the
-/// history's entries for the side that the hold found, whose activity is never a shutdown, whose
-/// events are tied to its vLAPIC and come from sources that hv-spec permits at the VP, and whose
-/// registers are as hv-vlapic's always are (`model::vlapic_wf`), and for the one that it left: one
-/// write if the side took it, and none if it didn't. The history's view holds the latched INIT
-/// and SIPI as events, which a state that the side takes drops with its `init` and `sipi` fields.
-/// The deadline comes with CR8, the TPR's class, as the VP port keeps both (`regs::Cached`). As
-/// `regs::write` does, it also returns whether the side was dirty as the hold found it, and marks
-/// the side that it leaves with the VP port's `mark`, and writes it with the port's `seal` of it,
-/// which it unseals first and seals again once it marks the side.
+/// `instance`, in one write hold, as `Local::set_state` takes it at root TSC `tsc`, if `take`;
+/// otherwise it only checks whether the side takes the state (`Local::takes_state`), and writes
+/// nothing. It returns `None` for a slot that holds no APIC side, which it leaves as it is, and
+/// otherwise whether the side takes the state, with IA32_TSC_DEADLINE as the vLAPIC keeps it after
+/// the hold, and the history's entries for the side that the hold found, whose activity is never a
+/// shutdown, whose events are tied to its vLAPIC and come from sources that hv-spec permits at the
+/// VP, and whose registers are as hv-vlapic's always are (`model::vlapic_wf`), and for the one that
+/// it left: one write if the side took it, and none if it didn't. The history's view holds the
+/// latched INIT and SIPI as events, which a state that the side takes drops with its `init` and
+/// `sipi` fields. The deadline comes with CR8, the TPR's class, as the VP port keeps both
+/// (`regs::Cached`). As `regs::write` does, it also returns whether the side was dirty as the hold
+/// found it, and marks the side that it leaves with the VP port's `mark`, and writes it with the
+/// port's `seal` of it, which it unseals first and seals again once it marks the side.
 // Only ghost code reads `instance`, `mark` and `seal`, and plain builds erase ghost code.
 #[allow(unused_variables)]
 pub fn write(
     lock: &RwLock<LocalCell, LocalPred>,
+    tsc: u64,
     instance: Tracked<&LocalHistory::Instance>,
     s: &[u32; STATE_DWORDS],
     take: bool,
@@ -341,8 +414,8 @@ pub fn write(
             &&& final(mark).value() == marks(after)
         },
         r.1@.0.value() matches Some(found) ==> {
-            &&& r.0->Some_0.0 == (set_spec(found, s@) is Some)
-            &&& take && r.0->Some_0.0 ==> r.1@.1.value() == set_spec(found, s@)
+            &&& r.0->Some_0.0 == (set_spec(found, s@, tsc) is Some)
+            &&& take && r.0->Some_0.0 ==> r.1@.1.value() == set_spec(found, s@, tsc)
             &&& !(found.activity is Shutdown)
             &&& tied_view(found)
             &&& vlapic_wf(found.apic)
@@ -368,7 +441,7 @@ pub fn write(
             instance.borrow().kept(&clock, &*mark);
         }
     }
-    let ok = l.restore_state(s, take, Ghost(lock.pred().vp.partition));
+    let ok = l.restore_state(s, take, tsc, Ghost(lock.pred().vp.partition));
     let d = l.cached();
     let tracked after = if take && ok {
         instance.borrow().unseal(&mut *seal);

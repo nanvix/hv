@@ -10,6 +10,7 @@ use vstd::rwlock::RwLock;
 use super::{Cached, StateRead};
 use crate::apic::history::LocalHistory;
 use crate::apic::send::Entries;
+use crate::apic::timer::Now;
 use crate::apic::{Local, LocalCell, LocalPred};
 
 /// VP `index`'s APIC side at power-up, with an INIT and a SIPI latched.
@@ -46,7 +47,7 @@ fn a_state_that_the_vlapic_takes_reads_back() {
     s[23] = 1;
     s[29] = 0x40;
     s[32] = 0x30;
-    assert!(l.set_state(&s));
+    assert!(l.set_state(&s, 0));
     assert_eq!(l.state(0), s);
 }
 
@@ -58,10 +59,10 @@ fn irr_bit_2_assigns_the_pending_nmi() {
     assert_eq!(s[21], 4);
     // A state without the NMI drops the one pending, rather than keep it.
     s[21] = 0;
-    assert!(l.set_state(&s));
+    assert!(l.set_state(&s, 0));
     assert!(!l.nmi);
     s[21] = 4;
-    assert!(l.set_state(&s));
+    assert!(l.set_state(&s, 0));
     assert!(l.nmi);
 }
 
@@ -73,7 +74,7 @@ fn a_state_that_the_vlapic_cant_hold_changes_nothing() {
     for (j, value) in [(1, VERSION + 1), (5, 1), (38, 0x1_0000)] {
         let mut s = before;
         s[j] = value;
-        assert!(!l.set_state(&s));
+        assert!(!l.set_state(&s, 0));
     }
     assert_eq!(l.state(0), before);
     assert_eq!((l.init, l.sipi), (true, Some(0x9a)));
@@ -84,7 +85,7 @@ fn a_state_that_the_vlapic_takes_drops_the_latches() {
     // Even the state that the VP reports already.
     let mut l = latched(1);
     let s = l.state(0);
-    assert!(l.set_state(&s));
+    assert!(l.set_state(&s, 0));
     assert_eq!((l.init, l.sipi), (false, None));
 }
 
@@ -113,16 +114,56 @@ fn a_state_has_the_timers_registers_as_they_read_at_its_tsc() {
 }
 
 #[test]
-fn a_state_that_the_vlapic_takes_stops_the_count() {
+fn a_count_goes_on_from_the_state_with_what_it_had_left() {
+    // From 10, two ticks a step, on a clock that ticks once every two cycles, in periodic mode with
+    // vector 60H. The count ends at a TSC of 40, and 4 counts are left at 25.
+    let mut l = Local::power_up(0);
+    assert_eq!(l.vlapic.xapic_write(0xf, 0x1ff), Some(Effect::None));
+    assert_eq!(l.vlapic.xapic_write(0x32, 0x2_0060), Some(Effect::None));
+    l.start_count();
+    l.rate = 1 << 63;
+    let s = l.state(25);
+    assert_eq!(s[40..43], [10, 4, 0]);
+    // Much later, on another CPU, the VP reports the same, and its interrupt comes 4 counts on.
+    let mut other = Local::power_up(0);
+    other.rate = 1 << 63;
+    assert!(other.takes_state(&s, 1000));
+    assert_eq!(other.state(1000)[40..43], [0; 3]);
+    assert!(other.set_state(&s, 1000));
+    assert_eq!(other.state(1000), s);
+    let expires = |l: &mut Local, tsc: u64| {
+        let now = Now {
+            tsc,
+            offset: 0,
+            floor: 0,
+        };
+        l.expire(now, Ghost::assume_new())
+    };
+    assert!(!expires(&mut other, 1015));
+    assert!(expires(&mut other, 1016));
+    // It takes no more left than the count started from, no reserved bit of the divide
+    // configuration, and no count in TSC-deadline mode, and changes nothing then.
+    let before = other.state(1016);
+    for (j, value) in [(41, 11), (42, 4), (32, 0x4_0060)] {
+        let mut refused = s;
+        refused[j] = value;
+        assert!(!other.takes_state(&refused, 1016) && !other.set_state(&refused, 1016));
+        assert_eq!(other.state(1016), before);
+    }
+}
+
+#[test]
+fn a_timer_without_a_clock_takes_only_0_and_stops() {
     let mut l = Local::power_up(0);
     let s = l.state(0);
     l.start_count();
-    // The state holds the counts and the divide configuration as 0, and nothing else.
-    let mut refused = s;
-    refused[40] = 10;
-    assert!(!l.set_state(&refused));
+    for j in 40..43 {
+        let mut refused = s;
+        refused[j] = 1;
+        assert!(!l.set_state(&refused, 0));
+    }
     assert_eq!(l.counts(), [10, 10]);
-    assert!(l.set_state(&s));
+    assert!(l.set_state(&s, 0));
     assert_eq!(l.counts(), [0, 0]);
 }
 
@@ -134,12 +175,12 @@ fn a_disabled_vlapic_takes_only_the_state_that_it_reports() {
     // Any other state changes nothing, the latches included.
     let mut s = reported;
     s[4] = 0x1ff;
-    assert!(!l.set_state(&s));
+    assert!(!l.set_state(&s, 0));
     assert_eq!((l.nmi, l.init, l.sipi), (false, true, Some(0x9a)));
     // The pending NMI is the one thing that the state may change.
     let mut s = reported;
     s[21] = 4;
-    assert!(l.set_state(&s));
+    assert!(l.set_state(&s, 0));
     assert_eq!((l.nmi, l.init, l.sipi), (true, false, None));
 }
 
@@ -152,10 +193,10 @@ fn a_change_of_the_timers_mode_disarms_it() {
     // TSC-deadline mode, with another vector, keeps the deadline; one-shot mode drops it.
     let mut s = l.state(0);
     s[32] = 0x4_0041;
-    assert!(l.set_state(&s));
+    assert!(l.set_state(&s, 0));
     assert_eq!(l.vlapic.armed_deadline(), Some(1000));
     s[32] = 0x41;
-    assert!(l.set_state(&s));
+    assert!(l.set_state(&s, 0));
     assert_eq!(l.vlapic.armed_deadline(), None);
 }
 
@@ -194,6 +235,7 @@ fn write(
 ) -> (Option<(bool, Cached, bool)>, Tracked<Entries>) {
     super::write(
         lock,
+        0,
         instance,
         s,
         take,

@@ -995,7 +995,7 @@ pub trait Vps: Sized {
     /// and the latched INIT and SIPI are dropped. If `take` is clear, the call only checks the
     /// state, and the VP stays as the hold found it: SetVpState checks the state before the
     /// register page's fields, but it writes nothing until both pass. The last result is the value
-    /// of the host's TSC at which the state takes effect.
+    /// of the host's TSC that the port read, by which the timer's count goes on.
     fn set_apic_state(&mut self, p: u16, i: u32, s: &[u32; APIC_STATE_DWORDS], take: bool) -> (r: (
         bool,
         Ghost<Vp>,
