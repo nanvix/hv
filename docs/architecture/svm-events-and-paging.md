@@ -88,7 +88,9 @@ instructions as on VMX.
     that untaken injection: every block intercepts NMIs, and such a block sets V_IRQ only with the VINTR intercept,
     so its guest receives no other. Elsewhere the guest must also still be at the RIP that its entry loaded, KVM's
     test, whose premise is that the guest didn't take the injection and then raise the same event at the same RIP
-    within the run. Where it fails, the outcome stays within the guest;
+    within the run. hv-svm proves the first from hv-hwspec's model of event delivery (`svm::delivery`), and the
+    second from it given that premise, which the model leaves open, and nothing else. Where it fails, the outcome
+    stays within the guest;
   - otherwise, the event that EXITINTINFO reports. A software event of the guest's own, INT n or INT3's and INTO's
     exceptions, needs its instruction's length, which EXITINTINFO lacks. A fault during its delivery leaves RIP at
     the instruction, as hv-hwspec's exit model reads §15.7 (`first_exit_rip_ok`, which the owner reviews with the
@@ -97,7 +99,7 @@ instructions as on VMX.
     unsupported. ICEBP always exits on its own intercept ([exits](svm-control-blocks.md#exits)), so a #DB there
     that isn't the backend's own injection is a hardware one, and needs no fetch.
 - **Interrupt window:** a virtual interrupt request (V_IRQ, with TPR ignored) and the VINTR intercept exit as soon as
-  the guest can take an interrupt (the probe's check 14).
+  the guest can take an interrupt (the probe's check 14), as hv-hwspec's model of virtual interrupts says.
 - **NMI blocking and the NMI window:** without vNMI, the CPU doesn't track a guest's NMI blocking across exits, so hv
   does, and reports it as the view's blocking:
   - set when an injected NMI's delivery completes;
@@ -205,7 +207,8 @@ instructions as on VMX.
     interrupt, #BP, or #OF, whatever hv uses. So on those CPUs the backend sets next-RIP to the RIP that it enters
     with at every entry that injects, as KVM learned to: past the instruction for an event injected past one, and
     where the guest is for any other, which covers a VMM's #BP or #OF injected as a hardware exception. The backend
-    never reads the field.
+    never reads the field. Either way, an injection pushes the RIP that its entry loaded, as hv-hwspec's model of the
+    return address says.
   - **A v0 deviation:** such a #BP or #OF still gets INT3's or INTO's privilege check, which VMX's hardware
     exceptions skip, since SVM can't inject either without it. A guest whose #BP and #OF gates allow CPL 3, as
     Linux's do, can't tell.
