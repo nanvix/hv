@@ -116,7 +116,7 @@ pub struct Regs<B: Bus> {
     #[allow(dead_code)]
     hw: Ghost<Hw>,
     #[allow(dead_code)]
-    evt_head: Ghost<u64>,
+    evt_heads: Ghost<Seq<u64>>,
 }
 
 /// A tail pointer that hv read from an IOMMU's event log tail register (`Regs::evt_tail`), which
@@ -151,9 +151,9 @@ impl<B: Bus> Regs<B> {
         self.hw@
     }
 
-    /// The head that hv last wrote to the event log's head pointer register (`set_evt_head`).
-    pub closed spec fn evt_head(&self) -> u64 {
-        self.evt_head@
+    /// The heads that hv wrote to the event log's head pointer register, in order (`set_evt_head`).
+    pub closed spec fn evt_heads(&self) -> Seq<u64> {
+        self.evt_heads@
     }
 
     /// Takes over the IOMMU whose registers `bus` reaches, where `efr_sup` says whether its
@@ -171,7 +171,7 @@ impl<B: Bus> Regs<B> {
             regs.hw().submitted.len() == 0,
             regs.hw().finished == Set::<int>::empty(),
     {
-        Regs { bus, efr_sup, hw: Ghost::assume_new(), evt_head: Ghost::assume_new() }
+        Regs { bus, efr_sup, hw: Ghost::assume_new(), evt_heads: Ghost::assume_new() }
     }
 
     /// Reads what the Extended Feature Registers report, or 0 for both where the IOMMU has none:
@@ -226,8 +226,8 @@ impl<B: Bus> Regs<B> {
     /// head, and `Log::new`'s caller vouches that nothing else writes the register. The write,
     /// uncached, doesn't pass hv's earlier reads of the entry (APM Vol. 2 §7.4.2, Table 7-4's rule
     /// c). Only software writes the register; the IOMMU keeps it, but for a write of the base
-    /// register, which clears it. The model's state doesn't change, and the head that hv wrote last
-    /// is the log's.
+    /// register, which clears it. The model's state doesn't change, and the heads that hv wrote gain
+    /// the log's.
     #[verifier::external_body]
     pub(super) fn set_evt_head(&mut self, log: &Log)
         requires
@@ -237,7 +237,7 @@ impl<B: Bus> Regs<B> {
                 && super::regs::spec::log_base_of(r) == log.spec_addr(),
         ensures
             final(self).hw() == old(self).hw(),
-            final(self).evt_head() == log.spec_head(),
+            final(self).evt_heads() == old(self).evt_heads().push(log.spec_head()),
     {
         self.bus.write64(EVT_HEAD, pointer(log.head()))
     }
@@ -254,7 +254,7 @@ impl<B: Bus> Regs<B> {
     /// control register ends as hv wrote it, CmdBufEn set, which also restarts a command buffer
     /// that halted (a write of 1 has no effect only while CmdBufRun is set): the IOMMU may then go
     /// on with the commands that hv handed it, which the model's progress already allows. The
-    /// model's state doesn't change, nor does the head that hv wrote last.
+    /// model's state doesn't change, nor do the heads that hv wrote.
     #[verifier::external_body]
     pub(super) fn restart_events(&mut self)
         requires
@@ -262,7 +262,7 @@ impl<B: Bus> Regs<B> {
             old(self).hw().control & EVENT_LOG_EN != 0,
         ensures
             final(self).hw() == old(self).hw(),
-            final(self).evt_head() == old(self).evt_head(),
+            final(self).evt_heads() == old(self).evt_heads(),
     {
         let control = self.bus.read64(CONTROL);
         self.bus.write64(CONTROL, control & !EVENT_LOG_EN);

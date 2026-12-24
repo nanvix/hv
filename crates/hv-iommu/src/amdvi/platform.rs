@@ -300,8 +300,8 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
 
     /// `new` is this AMD-Vi after `next_fault` returned `r`: if IOMMU `iommu` logged an event, it's
     /// the one in the entry at the head of that IOMMU's log, which joins the entries that hv took,
-    /// and past which hv moved the head (`Log::took`), and hv wrote that head to the IOMMU's head
-    /// pointer register, which hands it the entry back; the other IOMMUs' logs and head pointer
+    /// and past which hv moved the head (`Log::took`), and hv wrote that head, once, to the IOMMU's
+    /// head pointer register, which hands it the entry back; the other IOMMUs' logs and head pointer
     /// registers, and every IOMMU's if hv took no event, are as they were.
     pub open spec fn took(&self, new: &Self, r: Option<Fault>) -> bool {
         &&& new.units().len() == self.units().len()
@@ -309,18 +309,20 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
             Some(Fault { iommu, report: Report::Logged(e) }) => {
                 &&& iommu < self.units().len()
                 &&& self.units()[iommu as int].log.took(new.units()[iommu as int].log, Some(e))
-                &&& new.units()[iommu as int].regs.evt_head()
-                    == new.units()[iommu as int].log.spec_head()
+                &&& new.units()[iommu as int].regs.evt_heads()
+                    == self.units()[iommu as int].regs.evt_heads().push(
+                    new.units()[iommu as int].log.spec_head(),
+                )
                 &&& forall|j: int|
                     0 <= j < self.units().len() && j != iommu ==> {
                         &&& #[trigger] new.units()[j].log == self.units()[j].log
-                        &&& new.units()[j].regs.evt_head() == self.units()[j].regs.evt_head()
+                        &&& new.units()[j].regs.evt_heads() == self.units()[j].regs.evt_heads()
                     }
             },
             _ => forall|j: int|
                 0 <= j < self.units().len() ==> {
                     &&& #[trigger] new.units()[j].log == self.units()[j].log
-                    &&& new.units()[j].regs.evt_head() == self.units()[j].regs.evt_head()
+                    &&& new.units()[j].regs.evt_heads() == self.units()[j].regs.evt_heads()
                 },
         }
     }

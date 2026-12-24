@@ -13,6 +13,7 @@ use core::fmt;
 
 use vstd::prelude::*;
 
+use self::frame::Frame;
 use super::mmio::Bus;
 use super::regs::EVENT_OVERFLOW;
 use super::unit::{Regs, SLOTS, Tail};
@@ -30,6 +31,7 @@ use super::unit::SLOTS_LOG;
 #[cfg(verus_only)]
 use hv_hwspec::amdvi::event::{amdvi_access, amdvi_event};
 
+mod frame;
 #[cfg(verus_keep_ghost)]
 mod proofs;
 #[cfg(verus_keep_ghost)]
@@ -78,12 +80,12 @@ pub enum Report {
 }
 
 /// An IOMMU's event log, as hv reads it: the frame at physical address `addr`, which hv reaches at
-/// `va`, holding `SLOTS` entries of 16 bytes that the IOMMU writes (§2.5), and the entry that hv
-/// reads next, which the head pointer register points at, and which only hv moves (MMIO 2010h):
-/// only `take` moves the head, past an entry that it read, and `Regs::set_evt_head` writes the
-/// register with the head that a log tracks.
+/// `frame`'s address, which only `new` sets, holding `SLOTS` entries of 16 bytes that the IOMMU
+/// writes (§2.5), and the entry that hv reads next, which the head pointer register points at, and
+/// which only hv moves (MMIO 2010h): only `take` moves the head, past an entry that it read, and
+/// `Regs::set_evt_head` writes the register with the head that a log tracks.
 pub struct Log {
-    va: usize,
+    frame: Frame,
     addr: u64,
     head: u64,
     /// The entry that `take` read last, and the tail that it had read before it, once it has read
@@ -177,7 +179,16 @@ impl Log {
             log.spec_addr() == addr,
             log.wf(),
     {
-        Log { va, addr, head: 0, last: Ghost(None), held: Ghost(None), taken: Ghost(Seq::empty()) }
+        // SAFETY: this function's caller vouches that `va` maps the log's frame.
+        let frame = unsafe { Frame::new(va) };
+        Log {
+            frame,
+            addr,
+            head: 0,
+            last: Ghost(None),
+            held: Ghost(None),
+            taken: Ghost(Seq::empty()),
+        }
     }
 
     pub fn addr(&self) -> (addr: u64)
@@ -214,9 +225,9 @@ impl Log {
             *final(self) == (Log { held: Ghost(Some((old(self).head, r.0, r.1))), ..*old(self) }),
     {
         debug_assert_ne!(self.head, tail.index());
-        let at = (self.va + 16 * self.head as usize) as *const u64;
-        // SAFETY: `new`'s caller vouches that `va` maps the log's 4 KBytes, which hold `SLOTS`
-        // entries of 16 bytes.
+        let at = (self.frame.va() + 16 * self.head as usize) as *const u64;
+        // SAFETY: `new`'s caller vouches that the address that it gave, `frame`'s, maps the log's 4
+        // KBytes, which hold `SLOTS` entries of 16 bytes.
         unsafe { (at.read_volatile(), at.add(1).read_volatile()) }
     }
 }
@@ -320,10 +331,10 @@ pub fn take<B: Bus>(regs: &mut Regs<B>, log: &mut Log) -> (r: Option<Report>)
                 _ => None,
             },
         ),
-        final(regs).evt_head() == if r matches Some(Report::Logged(_)) {
-            final(log).spec_head()
+        final(regs).evt_heads() == if r matches Some(Report::Logged(_)) {
+            old(regs).evt_heads().push(final(log).spec_head())
         } else {
-            old(regs).evt_head()
+            old(regs).evt_heads()
         },
 {
     let overflowed = regs.status() & EVENT_OVERFLOW != 0;
