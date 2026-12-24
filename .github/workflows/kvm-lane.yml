@@ -65,7 +65,7 @@ env:
   # The lists. boot-smoke and smp-smoke are the firmware's and the boot's baselines. The root
   # payloads take `nested=kvm` under KVM, where MONITOR's leaf passes through (#1753).
   # svm-root-dma-isolation needs the AMD jobs' own QEMU (below).
-  VMX: ${{ inputs.vmx || 'boot-smoke smp-smoke smp-smoke-smt-on smp-smoke-smt-no-level too-many-cpus vmx-smoke child-smoke root-smoke shootdown-smoke vmx-root-payloads vmx-root-payloads-smt vmx-root-payloads-smt-on root-dma-isolation exception-ud' }}
+  VMX: ${{ inputs.vmx || 'boot-smoke smp-smoke smp-smoke-smt-on smp-smoke-smt-no-level vmx-smoke child-smoke root-smoke shootdown-smoke vmx-root-payloads vmx-root-payloads-smt vmx-root-payloads-smt-on root-dma-isolation exception-ud' }}
   SVM: ${{ inputs.svm || 'svm-probe svm-smoke svm-guest svm-root-smoke svm-root-smoke-wide svm-child-smoke svm-root-payloads svm-root-payloads-smt-on svm-root-dma-isolation exception-ud' }}
   # The scenarios whose failures the summary shows without failing the job. One that's new to the lane
   # is here until its first clean day on main (docs/ci.md records the date), and these stay for a
@@ -79,7 +79,7 @@ env:
   #   with it (#3013);
   # - child-snapshots and svm-child-snapshots: they look for their children's last lines, which can get
   #   lost when a child powers off (#3052).
-  NONBLOCKING: child-linux-hv1 svm-child-azurelinux svm-child-azurelinux-xapic child-linux-smp-stagea svm-child-azurelinux-stagea child-linux-apic-timer svm-child-linux-apic-timer child-snapshots svm-child-snapshots too-many-cpus
+  NONBLOCKING: child-linux-hv1 svm-child-azurelinux svm-child-azurelinux-xapic child-linux-smp-stagea svm-child-azurelinux-stagea child-linux-apic-timer svm-child-linux-apic-timer child-snapshots svm-child-snapshots
   # child-linux, child-linux-smp, child-linux-hv1, child-linux-concurrent, children-4x, and
   # children-smt-on boot minimal Linux children, whose driver waits longer under KVM
   # (child-linux/timeouts-kvm*.sh).

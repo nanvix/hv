@@ -25,7 +25,8 @@ mod gdt;
     feature = "test-hang",
     feature = "test-mce",
     feature = "test-dma",
-    feature = "test-takeover"
+    feature = "test-takeover",
+    feature = "test-firmware-loop"
 ))]
 mod hooks;
 #[cfg(not(feature = "test-root"))]
@@ -235,7 +236,11 @@ extern "C" fn main(boot_info: u64) -> ! {
     if let Err(refusal) = apic::enable() {
         stop::fatal(|| error!("{refusal}"));
     }
+    #[cfg(feature = "test-firmware-loop")]
+    let planted = hooks::firmware_loop::plant(&regions);
     let sent = ap::init_others();
+    #[cfg(feature = "test-firmware-loop")]
+    planted.check_stopped();
     // The IOMMUs keep devices out of hv's memory before hv builds what it relies on, and hv reaches
     // their registers on the entry identity map (docs/architecture/boot.md, "VT-d first" and
     // "AMD-Vi first"): hv's page tables come after them.
