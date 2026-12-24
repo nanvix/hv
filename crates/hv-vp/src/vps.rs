@@ -78,6 +78,8 @@ use crate::apic::state::spec::{reported, set as side_set};
 #[cfg(verus_only)]
 use crate::apic::{from_child, view_of};
 use crate::directory::count::CountProtocol;
+#[cfg(verus_only)]
+use crate::directory::count::unwritten;
 use crate::directory::events::protocol::EventProtocol;
 #[cfg(verus_only)]
 use crate::directory::slot::MAX_CPUS;
@@ -853,8 +855,11 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
                 forall|q: int| 0 <= q < p ==> #[trigger] phases@[q] == directory::Phase::None,
                 forall|q: int| 0 <= q < p ==> #[trigger] keeps@[q] == (false, false),
                 forall|q: int| 0 <= q < p ==> #[trigger] tops@[q] == 0,
+                forall|q: int| 0 <= q < p ==> #[trigger] offsets@[q] == 0,
+                forall|q: int| 0 <= q < p ==> #[trigger] pages@[q] == NO_PAGE_MSRS,
                 forall|q: nat|
-                    q < p ==> #[trigger] writers.contains_key(q) && directory.writes(q, writers[q]),
+                    q < p ==> #[trigger] writers.contains_key(q) && directory.writes(q, writers[q])
+                        && writers[q].value() == unwritten(),
             decreases n - p,
         {
             let writer = directory.writer(p as u64);
@@ -931,6 +936,11 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             proofs::lemma_default_keeps_no_tsc_page();
             assert forall|q: int| 0 <= q < c.keeps@.len() implies #[trigger] c.keeps@[q]
                 == keeps_of(c.policy_of(q as nat)) by {}
+            assert forall|q: nat| q < c.phases@.len() implies #[trigger] c.writers@[q].value()
+                == c.words(q) by {
+                assert(c.writers@.contains_key(q));
+                assert(c.offsets@[q as int] == 0 && c.pages@[q as int] == NO_PAGE_MSRS);
+            }
         }
         c
     }
@@ -965,11 +975,21 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         reference_tsc: Option<u64>,
     )
         requires
-            old(self).writers_wf(),
+            old(self).writers_held(),
             p < old(self).phases@.len() <= old(self).directory.len(),
         ensures
             *final(self) == (Self { writers: final(self).writers, ..*old(self) }),
-            final(self).writers_wf(),
+            final(self).writers_held(),
+            final(self).writers@[p as nat].value() == directory::written(
+                old(self).writers@[p as nat].value(),
+                offset,
+                page,
+                reference_tsc,
+            ),
+            forall|q: nat|
+                q != p && q < old(self).phases@.len() ==> #[trigger] final(self).writers@[q] == old(
+                    self,
+                ).writers@[q],
             old(self).inv() ==> final(self).inv(),
             old(self).keeps_wf() ==> final(self).keeps_wf(),
     {
@@ -1394,6 +1414,9 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             Self::lemma_writers_kept(before, *self);
         }
         self.set_words(p, Some(0), Some((0, 0)), Some(0));
+        proof {
+            Self::lemma_words_written(before, *self, p as nat);
+        }
         self.directory.set_msrs(p as u64, policy::default());
         self.directory.set_phase(p as u64, directory::Phase::Setup);
         proof {
@@ -3023,10 +3046,15 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         }
         let ghost before = *self;
         self.set_words(p, Some(offset), None, None);
-        self.rearm_tsc(p);
         self.offsets.set(p as usize, offset);
         proof {
             Self::lemma_unchanged(before, *self);
+            Self::lemma_words_written(before, *self, p as nat);
+        }
+        self.rearm_tsc(p);
+        proof {
+            Self::lemma_unchanged(before, *self);
+            Self::lemma_words_written(before, *self, p as nat);
         }
     }
 
@@ -3067,19 +3095,27 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             stores = Some(written);
         }
         self.set_words(p, offset, Some(page), Some(reference_tsc));
-        match offset {
+        let rearm = match offset {
             Some(offset) if self.offsets[p as usize] != offset => {
-                self.rearm_tsc(p);
                 self.offsets.set(p as usize, offset);
+                true
             },
-            _ => {},
-        }
+            _ => false,
+        };
         msrs.guest_os_id = page.0;
         msrs.hypercall = page.1;
         msrs.reference_tsc = reference_tsc;
         self.pages.set(p as usize, msrs);
         proof {
             Self::lemma_unchanged(before, *self);
+            Self::lemma_words_written(before, *self, p as nat);
+        }
+        if rearm {
+            self.rearm_tsc(p);
+            proof {
+                Self::lemma_unchanged(before, *self);
+                Self::lemma_words_written(before, *self, p as nat);
+            }
         }
         stores
     }
