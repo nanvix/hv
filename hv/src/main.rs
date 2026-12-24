@@ -307,6 +307,10 @@ extern "C" fn main(boot_info: u64) -> ! {
     vmx_smoke::build();
     #[cfg(feature = "test-svm")]
     svm_guest::build();
+    // A MOV of a debug register raises a general-detect #DB while DR7.GD is set. The hook writes DR0,
+    // so it runs before the processor runs any guest (`hv_vmx::run::CpuRegFile`).
+    #[cfg(feature = "test-db")]
+    hooks::recover_general_detect();
     // The bootstrap processor enters VMX operation on hv's page tables, which it keeps, as each AP
     // does once it has moved onto them, so that its host state holds their CR3. Where it picked SVM,
     // no CPU tries VMX, which AMD's processors don't have, so none logs it as unusable; SVM's start
@@ -333,9 +337,6 @@ extern "C" fn main(boot_info: u64) -> ! {
     // The x2APIC ID register's WRMSR raises #GP once the x2APIC is in x2APIC mode.
     #[cfg(feature = "test-gp")]
     hooks::recover_general_protection();
-    // A MOV of a debug register raises a general-detect #DB while DR7.GD is set.
-    #[cfg(feature = "test-db")]
-    hooks::recover_general_detect();
     mitigation::settle(cpu);
     #[cfg(feature = "test-svm")]
     // SAFETY: this is the bootstrap processor's data, after `svm::start`, and it isn't online yet.
