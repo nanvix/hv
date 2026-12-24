@@ -6,6 +6,7 @@
 use hv_hwspec::addr::PhysMem;
 use hv_hwspec::regs::Reg as HwReg;
 use hv_hwspec::vmx::controls::VmcsControls;
+use hv_hwspec::vmx::exits::ExceptionControls;
 use hv_hwspec::vmx::guest::{Segment as Descriptor, VmcsGuest};
 use hv_virt::block::spec::Placement;
 use hv_virt::guest::spec::{Guest, regs};
@@ -289,6 +290,17 @@ impl Block {
     /// Physical memory `pm` holds the bitmaps of the block's filter (`filter::Filter::in_memory`).
     pub open(crate) spec fn filter_in_memory(&self, pm: PhysMem) -> bool {
         self.filter.in_memory(pm)
+    }
+
+    /// The fields that decide which of the guest's exceptions exit, as `run` writes them
+    /// (hv-hwspec's `exception_exits`).
+    pub open(crate) spec fn exception_controls(&self) -> ExceptionControls {
+        let u = self.vmcs.unchecked;
+        ExceptionControls {
+            bitmap: u.exception_bitmap,
+            pf_error_code_mask: u.pf_error_code_mask,
+            pf_error_code_match: u.pf_error_code_match,
+        }
     }
 
     /// The bitmaps that the controls name lie below 2^`width` (`ControlBlock::filter_ok`).
