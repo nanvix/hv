@@ -15,15 +15,15 @@ use super::spec::{
     last, lists, only_vps, pairs_valid, recorded, regs_of, settable, still, targets_mapped,
     targets_rooted, valid_all, written,
 };
-use crate::ports::Vps;
 #[cfg(verus_only)]
 use crate::ports::spec::{
-    held_regs, hypercall_frame, lemma_hypercall_frame, lemma_tsc_frame, origin_kept, set_regs,
-    stage_b, tsc_frame,
+    held_regs, hypercall_frame, hypercall_stored, lemma_hypercall_frame, lemma_tsc_frame,
+    origin_kept, set_regs, stage_b, tsc_frame, tsc_stored,
 };
 use crate::ports::vps::{
     GUEST_OS_ID, HELD_EVENTS0, HELD_EVENTS1, HYPERCALL, INTERRUPT_STATE, REFERENCE_TSC, TSC,
 };
+use crate::ports::{Stores, Vps};
 #[cfg(verus_only)]
 use hv_abi_verus::register::register_name as name;
 use hv_mm::frames::Frames;
@@ -560,10 +560,13 @@ pub fn write_held<V: Vps>(vps: &mut V, p: u16, i: u32, pairs: &[(u32, u128)], w:
 /// (`Ok(Some(_))`), first: each the frame that the child, `part`, maps with write access at the
 /// guest page that `regs` names in the page's MSR (`targets_mapped`), which this hands to the
 /// port's writer unchanged, as the writer requires (`ports::spec::hypercall_frame`,
-/// `ports::spec::tsc_frame`). The TSC offset goes to `offset`, if the call sets the TSC, in the same
-/// write as the MSRs, which the child's dispatches see whole. A call that sets none of them keeps
-/// them. Both stages' writers call it, so that the pages' cases are a query of their own (#2354).
-#[allow(clippy::too_many_arguments, reason = "the pairs' MSRs, both pages' targets and the child that maps them, and the TSC offset")]
+/// `ports::spec::tsc_frame`). It returns the evidence of each page's stores, which it makes exactly
+/// where its target is `Ok(Some(_))`: the hypercall page's code, and a reference TSC page with the
+/// scale for a TSC of `tsc_hz` Hz, the platform's. The TSC offset goes to `offset`, if the call
+/// sets the TSC, in the same write as the MSRs, which the child's dispatches see whole. A call that
+/// sets none of them keeps them. Both stages' writers call it, so that the pages' cases are a query
+/// of their own (#2354).
+#[allow(clippy::too_many_arguments, reason = "the pairs' MSRs, both pages' targets and the child that maps them, the TSC's frequency, and the TSC offset")]
 pub fn write_page_regs<V: Vps>(
     vps: &mut V,
     frames: &Frames,
@@ -572,9 +575,10 @@ pub fn write_page_regs<V: Vps>(
     target: Result<Option<u64>, ()>,
     tsc_target: Result<Option<u64>, ()>,
     offset: Option<u64>,
+    tsc_hz: u64,
     Ghost(regs): Ghost<Regs>,
     Ghost(part): Ghost<Partition>,
-)
+) -> (r: (Option<Stores>, Option<Stores>))
     requires
         old(vps).wf(),
         old(vps).phase(p as nat) is Some,
@@ -590,6 +594,16 @@ pub fn write_page_regs<V: Vps>(
         targets_rooted(frames@, target, tsc_target),
         targets_mapped(part, regs, target, tsc_target),
     ensures
+        r.0 is Some == target matches Ok(Some(_)),
+        r.0 matches Some(s) ==> target == Ok::<Option<u64>, ()>(Some(s.page())) && hypercall_stored(
+            s,
+            V::backend(),
+        ),
+        r.1 is Some == tsc_target matches Ok(Some(_)),
+        r.1 matches Some(s) ==> tsc_target == Ok::<Option<u64>, ()>(Some(s.page())) && tsc_stored(
+            s,
+            tsc_hz as nat,
+        ),
         final(vps).wf(),
         final(vps).cpus() == old(vps).cpus(),
         final(vps).enterable() == old(vps).enterable(),
@@ -611,23 +625,27 @@ pub fn write_page_regs<V: Vps>(
     proof {
         reveal(targets_rooted);
     }
+    let mut hypercall = None;
     if let Ok(Some(frame)) = target {
         let ghost msr = regs[HYPERCALL as nat] as nat;
         assert(hypercall_frame(part.aspace, msr, frame as nat)) by {
             reveal(targets_mapped);
             lemma_hypercall_frame(part.aspace, msr, frame as nat);
         }
-        vps.write_hypercall_page(frames, frame, Ghost(part.aspace), Ghost(msr));
+        hypercall = Some(vps.write_hypercall_page(frames, frame, Ghost(part.aspace), Ghost(msr)));
     }
     let tsc_page = match tsc_target {
         Ok(Some(page)) => Some(page),
         _ => None,
     };
     if set.0.is_none() && set.1.is_none() && set.2.is_none() {
+        assert(tsc_page is None) by {
+            reveal(targets_mapped);
+        }
         if let Some(o) = offset {
             vps.set_tsc_offset(p, o);
         }
-        return;
+        return (hypercall, None);
     }
     let (id, msr) = vps.page_msrs(p);
     let id = match set.1 {
@@ -646,7 +664,17 @@ pub fn write_page_regs<V: Vps>(
         reveal(targets_mapped);
         lemma_tsc_frame(part.aspace, reference_tsc as nat, tsc_page);
     }
-    vps.set_page_msrs(frames, p, (id, msr), reference_tsc, tsc_page, offset, Ghost(part.aspace));
+    let tsc = vps.set_page_msrs(
+        frames,
+        p,
+        (id, msr),
+        reference_tsc,
+        tsc_page,
+        offset,
+        tsc_hz,
+        Ghost(part.aspace),
+    );
+    (hypercall, tsc)
 }
 
 } // verus!

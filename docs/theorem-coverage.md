@@ -948,7 +948,7 @@ has it in, which is the open rest of the run loop's induction (#3054, below).
     into the report. What ties EXITCODE to hv's exit there, against hv-hwspec's `svm::exit`, is `exits::decode`'s
     contract, and `insn::complete`'s (`insn::spec::step`, whose `kind` ties each exit code to the instruction at RIP).
     `Block::route` passes them on: the block keeps what it read of the exit (`block::exit::Routed`), from the registers
-    that the exit left (`block::exit::spec::left`), from which the exit that it reports comes
+    that the exit left (`block::exit::spec::exited`), from which the exit that it reports comes
     (`block::exit::spec::source`). `Runner::run` passes that on, with the exits that hv-svm makes itself
     (`processor::spec::took`, `made`): the NMI window at an entry, the #DB that the entry would raise, hv's NMI after
     a route that enters again, the gate's hold, and the exits where the run gives up (`processor::spec::gave_up`). But
@@ -1343,17 +1343,26 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
     them no other frame (#2370); that those arguments are the call's child's address space and MSR value is
     review's, in the glue's trusted row. What hv stores in each page is proved too (#2388): hv-vp's
     writers in `vps::pages` store the hypercall page, hv-abi's `tlfs::hypercall_code` (hv-abi-verus's verified copy)
-    with the CPU's hypercall instruction and then INT3s to the page's end, and the reference TSC page, its sequence, a
-    scale (the platform's, by the code) and an offset of 0 (`tlfs::ReferenceTscPage`), the invalid sequence first and
-    the new one last, word by word through the glue's one trusted 8-byte store, `Blocks::write_root_word`. Each store
-    adds to the writer's evidence, hv-partition's `ports::Stores`, which nothing else adds to, so a writer that dropped
-    or reordered a store, or added one through its evidence, wouldn't verify. That each writer stores through one
-    evidence only, and that nothing else writes the page meanwhile (another `Stores` for it, or `Blocks::write_root`),
-    is review's, in the glue's trusted row: the model has no history of the root's memory. hv-spec's `abi::pages` names
-    the stores (`hypercall_stores`, `tsc_stores`) and proves the page that they leave, whatever it held before
-    (`pages::proofs`), and the VP port's `write_hypercall_page` and `set_page_msrs` ensure them. The model's state
-    doesn't hold the pages, since the child maps each writable and may overwrite it. The instruction rests on the
-    glue's `hypercall_instruction`, and the scale on its `tsc_frequency`, in the glue's trusted row. It answers a
+    with the CPU's hypercall instruction and then INT3s to the page's end, and the reference TSC page, its sequence,
+    its scale and an offset of 0 (`tlfs::ReferenceTscPage`), the invalid sequence first and the new one last, word
+    by word through the glue's one trusted 8-byte store, `Blocks::write_root_word`. Each store adds to the writer's
+    evidence, hv-partition's `ports::Stores`, which nothing else adds to, so a writer that dropped or reordered a
+    store, or added one through its evidence, wouldn't verify. That each writer stores through one evidence only, and
+    that nothing else writes the page meanwhile (another `Stores` for it, or `Blocks::write_root`), is review's, in
+    the glue's trusted row: the model has no history of the root's memory. hv-spec's `abi::pages` names the stores
+    (`hypercall_stores`, `tsc_stores`) and proves the page that they leave, whatever it held before
+    (`pages::proofs`), and the VP port's `write_hypercall_page` and `set_page_msrs` ensure them. Their callers return
+    that evidence: hv-partition's `write_page_msr` ensures that it returns a `Stores` exactly where the WRMSR places
+    a page anew (`spec::page_placed`), with the hypercall page's stores, or the reference TSC page's at the scale for
+    the platform's TSC frequency, into the frame that the child maps there (`spec::page_stored`), and
+    `regs::write_page_regs` ensures the same of each page that SetVpRegisters places, so a WRMSR or SetVpRegisters
+    that places a page and stores nothing, or a reference TSC page with another scale (the scale of 0, say), wouldn't
+    verify (#3033). These stores go through the VP port's `Stores`, into a frame of the root's RAM that the child
+    maps, and not through the root's pages that the dispatcher copies a VMCALL's input and output through
+    (`RootPages`), so the dispatcher's log of its copies (#3033) holds none of them. The model's state doesn't hold
+    the pages, since the child maps each writable and may overwrite it. The instruction rests on the glue's
+    `hypercall_instruction`, in the glue's trusted row, and the scale on the partition table's `tsc_hz`, which
+    `Partitions`' refinement makes the platform's `tsc_frequency`. It answers a
     child's RDMSR and WRMSR of its MTRRs, IA32_MTRRCAP, and SYSCFG where its MSR policy holds them, in verified code
     (`child::mtrr::access`): an MTRR reads the VP's register of its TLFS name (`vps::regs::proofs::lemma_mtrr_name`),
     which GetVpRegisters reads, and a write takes the values that SetVpRegisters takes, hv-spec's

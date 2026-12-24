@@ -156,9 +156,10 @@ impl Block {
     /// as a run of the guest could (hv-virt's `ran`), but for what the plan injects next, and an
     /// exit that it reports is well formed, one that the block allows, and leaves no injection
     /// planned. The block keeps what it read of the exit, and the route (`spec_routed`), from which
-    /// the exit that it reports comes (`spec::source`). It read the registers that the exit left,
-    /// but for RIP, where the exit cut a delivery short, and the TF and DR6.BS that the entry's step
-    /// takes back (`spec::left`), with the block's own bits of IA32_EFER (`Block::efer_bits`).
+    /// the exit that it reports comes (`spec::source`). It read the guest that the exit left, with RIP
+    /// back where the exit cut a delivery short, and as the end of the entry's step leaves it
+    /// (`spec::exited`), which keeps the registers but for RIP, TF and DR6.BS (`spec::left`), with
+    /// the block's own bits of IA32_EFER (`Block::efer_bits`).
     pub fn route(&mut self, caps: &SvmCaps, armed: Option<Armed>, bytes: &[u8]) -> (r: Route)
         requires
             save_defined(old(self).page().control.exit_code),
@@ -183,6 +184,7 @@ impl Block {
                     &&& ran(old(self).guest(), b.guest())
                     &&& spec::left(old(self).guest(), b.guest())
                     &&& b.efer_bits() == old(self).efer_bits()
+                    &&& b.guest() == spec::exited(*old(self), armed)
                     &&& final(self).spec_routed() == spec::read(
                         b,
                         (
@@ -250,6 +252,7 @@ impl Block {
             r.0 is Report ==> ran(old(self).guest(), r.1@.guest()),
             r.0 is Report ==> spec::left(old(self).guest(), r.1@.guest()),
             r.0 is Report ==> r.1@.efer_bits() == old(self).efer_bits(),
+            r.0 is Report ==> r.1@.guest() == spec::exited(*old(self), armed),
             r.0 matches Route::Report(info) ==> spec::source(
                 spec::read(
                     r.1@,
@@ -327,6 +330,7 @@ impl Block {
             spec::kept(*old(self), *final(self)),
             i is Some ==> ran(old(self).guest(), final(self).guest()),
             i is Some ==> spec::left(old(self).guest(), final(self).guest()),
+            i is Some ==> final(self).guest() == spec::noted(*old(self), events),
             final(self).efer_bits() == old(self).efer_bits(),
             i matches Some(x) ==> spec::vectors(
                 exit_vectoring(
@@ -525,7 +529,8 @@ impl Block {
 
     /// Reports exit `e`, of an instruction of `len` bytes, which interrupted the delivery of `i`,
     /// with exit code `code`, where the block allows it (`allows`), and asks for the state from
-    /// before the entry back otherwise. Where `i` is a software event, `len` is its
+    /// before the entry back otherwise. An NMI window is reported only where it's open. Where `i` is a
+    /// software event, `len` is its
     /// (`event::spec::cut_len`), as hv-spec's report of the exit gives it. Where `i` is an NMI,
     /// NMIs are unblocked, since its handler doesn't run yet. The block keeps hv-spec's report of
     /// the exit, with the IDT-vectoring information and error code `v`, which report `i`
@@ -548,6 +553,7 @@ impl Block {
             len <= 15,
             i matches Some(Injection::Software { .. }) ==> len == cut_len_spec(i),
             spec::vectors(v, i),
+            e is NmiWindow ==> window_open(old(self).guest()),
         ensures
             r is Report || r is PutBack,
             spec::kept(*old(self), *final(self)),
