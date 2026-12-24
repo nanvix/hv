@@ -17,6 +17,8 @@ use hv_hwspec::insn::Mode;
 use hv_hwspec::insn::mov::Mov;
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
+#[cfg(verus_keep_ghost)]
+use hv_virt::event::spec::len_fits;
 use hv_virt::exit::ExitInfo;
 use hv_virt::guest::{Reg, Segment};
 use hv_virt::nested::Rights;
@@ -35,6 +37,8 @@ use crate::record::Record;
 #[cfg(verus_keep_ghost)]
 use crate::record::spec::ready;
 use crate::root::hvctl::store_value;
+#[cfg(verus_keep_ghost)]
+use crate::vps::policy::spec::limits_ok;
 #[cfg(verus_keep_ghost)]
 use hv_virt::caps::Caps;
 
@@ -93,8 +97,11 @@ pub(super) fn page_exit<B: ControlBlock, H: Host<B>>(
     requires
         old(rec).wf(),
         info.wf(),
+        len_fits(info.interrupted),
+        len_fits(held),
         *old(wake) == None,
         bus.of_side(old(last)@),
+        limits_ok(old(rec).table(), old(rec).limits),
     ensures
         r is None ==> *final(rec) == *old(rec) && *final(wake) == None,
         *final(wake) != None ==> r == Some(Some((Stop::Interrupted, true))),

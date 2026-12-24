@@ -1,9 +1,10 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! T6's refinement of the register split (`spec::switched`): while a child's VP runs, each
-//! register that it reaches holds the value that hv-spec's model of the VP (`Record::view`) gives
-//! it, so the VP runs on its own registers.
+//! T6's refinement of the register split (`spec::switched`): what the world switch must load into
+//! each register that a child reaches is the value that hv-spec's model of the VP (`Record::view`)
+//! gives it. That the processor then holds it, so that the VP runs on its own registers, is for
+//! the switch's own contracts to say.
 //!
 //! The world switch loads each such register from the VP's record (`loaded`):
 //! - a VM entry, from the control block's guest state;
@@ -312,11 +313,12 @@ pub proof fn lemma_segment_name(s: Segment)
     }
 }
 
-/// While a child's VP runs, each register that it reaches and the model holds has the value that
-/// the VP's registers in its view give it (T6): the world switch loads it from the VP's record,
-/// and the view reads it there. CR0 and CR4 read as the child reads them, and hv's ownership
-/// fixes the bits that it doesn't read. The model doesn't hold IA32_SPEC_CTRL, so whether hv
-/// switches it doesn't matter here: `reachable` takes the case where it does, which reaches the most.
+/// What the world switch must load into each register that a child reaches and the model holds is
+/// the value that the VP's registers in its view give it (T6): the switch loads it from the VP's
+/// record, and the view reads it there. CR0 and CR4 read as the child reads them, and hv's
+/// ownership fixes the bits that it doesn't read. The model doesn't hold IA32_SPEC_CTRL, so whether
+/// hv switches it doesn't matter here: `reachable` takes the case where it does, which reaches the
+/// most.
 pub proof fn lemma_loaded<B: ControlBlock>(rec: Record<B>, events: Set<Event>, r: HwReg)
     requires
         hv_owned(rec),
