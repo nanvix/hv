@@ -228,15 +228,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     assert(hypercall_frame(aspace, value as nat, frame as nat)) by {
                         lemma_hypercall_frame(aspace, value as nat, frame as nat);
                     }
-                    stores =
-                    Some(
-                        self.vps.write_hypercall_page(
-                            &self.frames,
-                            frame,
-                            Ghost(aspace),
-                            Ghost(value as nat),
-                        ),
+                    let written = self.vps.write_hypercall_page(
+                        &self.frames,
+                        frame,
+                        Ghost(aspace),
+                        Ghost(value as nat),
                     );
+                    stores = Some(written);
                 },
                 Ok(None) => {},
                 Err(()) => return (false, pre, None),
