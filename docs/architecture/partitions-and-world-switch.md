@@ -118,10 +118,12 @@ physical CPU in hv:
   them, so kicks without end can't keep a CPU in hv either.
 - **At a second kick's exit in a row**, with no other exit of the child's in between. An NMI goes before an interrupt:
   if a kick and one of the root's interrupts wait for the same entry, the kick's exit comes first, and the interrupt
-  waits for the next entry. While another VP sends the child's VP IPIs without a pause, kick may follow kick. So the
-  interrupt waits through two of their exits at most, rather than 64, which matters where an exit is slow, as under
-  another hypervisor. A VP that takes an interrupt for each kick makes another exit in between, for its EOI. So this
-  return costs it something only where kicks come faster than it ends their interrupts.
+  waits for the next entry. While another VP sends the child's VP IPIs without a pause, kick may follow kick. With this
+  return, the interrupt usually waits through two of their exits at most, not 64, which matters where an exit is slow,
+  as under another hypervisor. But the entry itself can make another exit in between, before the VP runs any code: a
+  nested fault as hv injects an event, or hv's own interrupt window. Then the row starts again, and the bound of 64
+  holds. A VP that takes an interrupt for each kick makes another exit in between, for its EOI. So this return costs it
+  something only where kicks come faster than it ends their interrupts, or bring none, as an unmap's do.
 
 In each case, hv returns with the child's state exactly as it would have re-entered it, so any event that hv was
 about to inject, such as a reflected exception, stays pending, and the next dispatch continues from there. The same

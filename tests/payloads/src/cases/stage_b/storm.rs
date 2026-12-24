@@ -207,8 +207,8 @@ impl Runner {
             (0, _) => counted,
             // VP 1's own ICR writes end its runs too, after enough of them, so the returns don't count.
             (_, true) => took,
-            // VP 1 takes VP 0's IPI, or the kick for it holds back VP 1's entry and ends the run. On
-            // a slow nested host, it's mostly the second.
+            // VP 1 takes VP 0's IPI, or the kick for it ends the run: it holds back VP 1's entry, or
+            // it's the second in a row. On a slow nested host, the run mostly ends.
             (_, false) => took.wrapping_add(returns),
         }
     }

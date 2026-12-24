@@ -185,9 +185,10 @@ Two rules bound how long a child can keep a CPU in hv, with its interrupts off (
 reflects an exception whose exit interrupted another event's delivery, as every exit of an exception-delivery loop does
 (CVE-2015-5307, CVE-2015-8104), it returns the CPU to the root instead of entering the child again, and injects the
 exception at the next dispatch. And after 64 exits of a child in a row that it handled itself, a kick's NMI among them,
-it returns the CPU to the root as well. It also returns at a second kick's exit in a row, so that kicks can't make one
-of the root's interrupts wait through those 64 ([ending a dispatch](partitions-and-world-switch.md#ending-a-dispatch)).
-Each time, DispatchVp returns as it does for a physical interrupt, and the root dispatches the VP again.
+it returns the CPU to the root as well. It also returns at a second kick's exit in a row, so that one of the root's
+interrupts usually waits through two of them at most, not 64 ([ending a
+dispatch](partitions-and-world-switch.md#ending-a-dispatch)). Each time, DispatchVp returns as it does for a physical
+interrupt, and the root dispatches the VP again.
 
 ```mermaid
 flowchart LR

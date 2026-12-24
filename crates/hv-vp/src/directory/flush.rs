@@ -10,8 +10,8 @@
 //! - A flush marks a target before it reads the target's runner, and a dispatch publishes its run
 //!   before it takes the VP's mark (`Directory::mark_stale`), so a run that the flush doesn't see
 //!   takes the mark, and drops the VP's translations before the VP runs.
-//! - A kick alone ends no run. A flush marks a target before it closes the entry gate of the CPU
-//!   that runs it, and a run opens a gate that's closed before it looks for its VP's mark
+//! - A first kick alone ends no run. A flush marks a target before it closes the entry gate of the
+//!   CPU that runs it, and a run opens a gate that's closed before it looks for its VP's mark
 //!   (`Directory::is_stale`). So the kicked run finds the mark, or the closed gate holds its next
 //!   entry back, and either ends it. It leaves the mark to the VP's next dispatch.
 //! - A target that no longer runs where the flush saw it, or whose mark a take cleared, drops its

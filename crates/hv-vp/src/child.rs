@@ -11,10 +11,11 @@
 //! entry gate held the entry back, after it reflects an exception whose exit interrupted another
 //! delivery, after `HANDLED_LIMIT` exits in a row that it handled itself, a kick's NMI among them,
 //! and at a second kick's NMI in a row (`second_kick`). So a run ends within `HANDLED_LIMIT`
-//! entries, whatever the child does and whoever kicks its CPU, and a storm of kicks can't make the
-//! root's interrupts wait for that long. A machine check stops hv instead (`Stop::MachineCheck`).
+//! entries, whatever the child does and whoever kicks its CPU, and one of the root's interrupts
+//! usually waits through two kicks' exits at most (`at_bound`). A machine check stops hv instead
+//! (`Stop::MachineCheck`).
 //!
-//! A kick doesn't end a run by itself. hv's NMI handler does the work of a shootdown's kick and of
+//! A first kick doesn't end a run by itself. hv's NMI handler does the work of a shootdown's kick and of
 //! the watchdog's (`Host::nmi`). Anything else that a kick comes for, such as an interrupt for the
 //! VP, waits for the run, and its sender closes the CPU's entry gate before it kicks. So before
 //! each plan, the run opens the gate if it's closed, and only then looks for what ends it: an NMI,
@@ -5013,8 +5014,10 @@ pub open spec fn second_kick(exits: Seq<Exit>) -> bool {
 /// (`second_kick`). `before` are the run's exits before it, `handled` is how many they are, and
 /// `kicked` tells whether a kick's was the last. An NMI goes before an interrupt, so one of the
 /// root's interrupts may still wait after a kick's exit. The next entry lets it in, unless another
-/// kick comes by then. That one's exit ends the run, so the interrupt waits through two in a row
-/// at most.
+/// kick comes by then. That one's exit ends the run, so the interrupt usually waits through two at
+/// most. But the entry itself can make another exit in between, before the VP runs any code: a
+/// nested fault as hv injects an event, or hv's own interrupt window. That starts the row again, and
+/// `HANDLED_LIMIT` bounds the wait.
 fn at_bound(
     exit: Exit,
     handled: &mut u32,
@@ -5296,6 +5299,8 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             &mut wake,
             last,
         );
+        // What the exit's handling left, which the return at a bound must keep (`unplanned`).
+        let ghost (settled, settled_left) = (*rec, settled_pic.left);
         pic = settled_pic;
         if let Some((stop, counted)) = r {
             return (
@@ -5312,7 +5317,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         }
         if at_bound(info.exit, &mut handled, &mut kicked, Ghost(exits)) {
             proof {
-                unplanned(*rec, *rec, pic.left, pic.left);
+                unplanned(settled, *rec, settled_left, pic.left);
             }
             return (Stop::Interrupted, handled, true, pic.left, None);
         }

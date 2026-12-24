@@ -854,23 +854,58 @@ fn a_second_kick_in_a_row_returns_to_the_root_and_the_next_run_takes_its_interru
 }
 
 #[test]
-fn a_vp_that_ends_each_kicks_interrupt_takes_the_next_one_in_the_same_run() {
-    // The first kick finds the VP in its handler of 51H, whose EOI exits before the second kick
-    // brings 52H.
-    let (mut cpu, mut rec) = child([
-        Run::exit(Exit::Nmi, 0),
-        with_edx_eax(0, msr_exit(0x80b, true), 2),
-        Run::exit(Exit::Nmi, 0),
-        Run::exit(IO, 1),
-    ]);
+fn a_second_kick_in_a_row_leaves_its_cut_delivery_and_the_pics_vector_to_the_next_run() {
+    // LINT0 is masked, so the PIC's 30H stays in the run page. The second kick cuts 51H short.
+    let interrupt = Injection::Interrupt { vector: 0x51 };
+    let mut cut = Run::exit(Exit::Nmi, 0);
+    cut.exit.interrupted = Some(interrupt);
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Nmi, 0), cut, Run::exit(IO, 1)]);
     let mut hv = Hv {
-        sends: Some((2, 0x52)),
+        sends: Some((1, 0x51)),
         ..Hv::default()
     };
-    stage_b(&mut rec, &hv, Some(x2apic(&[0x51])));
-    assert_eq!(run(&mut cpu, &mut rec, &mut hv), (exit(IO, 1), 3, true));
-    let took = [0x51, 0x52].map(|vector| Injection::Interrupt { vector });
-    assert_eq!(rec.block.injected.as_slice(), took);
+    stage_b(&mut rec, &hv, Some(x2apic(&[])));
+    for stop in [Stop::Interrupted, exit(IO, 1)] {
+        let ran = run_b(&mut cpu, &mut rec, &mut hv, Some(0x30));
+        assert_eq!(ran, (stop, Some(0x30)));
+        assert!(!rec.redo_pic, "51H isn't the PIC's");
+    }
+    assert_eq!(rec.block.injected.as_slice(), [interrupt, interrupt]);
+}
+
+#[test]
+fn a_vp_that_ends_each_kicks_interrupt_takes_the_next_one_in_the_same_run() {
+    // The first kick finds the VP in its handler of 51H, which writes its EOI before the second kick
+    // brings 52H: to the x2APIC's MSR, or to the xAPIC's page with MOV [FEE000B0H], EBX.
+    for page in [false, true] {
+        let eoi = if page {
+            Run::exit(page_fault(0xfee0_00b0, true), 0)
+        } else {
+            with_edx_eax(0, msr_exit(0x80b, true), 2)
+        };
+        let script = [
+            Run::exit(Exit::Nmi, 0),
+            eoi,
+            Run::exit(Exit::Nmi, 0),
+            Run::exit(IO, 1),
+        ];
+        let (mut cpu, mut rec, mut hv) = if page {
+            let mut local = xapic();
+            local.vlapic.assert_fixed(0x51, false);
+            xapic_child(&[0x89, 0x1d, 0xb0, 0x00, 0xe0, 0xfe], script, local)
+        } else {
+            let (cpu, mut rec) = child(script);
+            let hv = Hv::default();
+            stage_b(&mut rec, &hv, Some(x2apic(&[0x51])));
+            (cpu, rec, hv)
+        };
+        rec.block.set_reg(Reg::Rflags, IF | 2);
+        hv.sends = Some((2, 0x52));
+        let ran = run(&mut cpu, &mut rec, &mut hv);
+        assert_eq!(ran, (exit(IO, 1), 3, true), "the xAPIC page: {page}");
+        let took = [0x51, 0x52].map(|vector| Injection::Interrupt { vector });
+        assert_eq!(rec.block.injected.as_slice(), took);
+    }
 }
 
 #[test]
