@@ -87,7 +87,10 @@ impl Records {
 
 /// The fault in a fault-recording register, from its low and high halves: FI (bits 63:12), SID
 /// (bits 79:64), FR (bits 103:96), and T1 (bit 126).
-fn decode(lo: u64, hi: u64) -> Fault {
+fn decode(lo: u64, hi: u64) -> (f: Fault)
+    ensures
+        f == spec::fault_of(lo, hi),
+{
     Fault {
         source_id: (hi & 0xffff) as u16,
         page: lo & !0xfffu64,
@@ -110,6 +113,7 @@ pub fn take_fault<B: Bus>(regs: &mut Regs<B>, records: &Records) -> (fault: Opti
         records.of(old(regs).hw().cap),
     ensures
         final(regs).hw() == old(regs).hw(),
+        spec::took(old(regs).faults(), final(regs).faults(), fault),
 {
     let status = regs.fault_status();
     if status & PPF == 0 {
@@ -128,6 +132,7 @@ pub fn take_fault<B: Bus>(regs: &mut Regs<B>, records: &Records) -> (fault: Opti
             records.of(regs.hw().cap),
             first < records.count,
             regs.hw() == old(regs).hw(),
+            regs.faults() == old(regs).faults(),
         decreases records.count - i,
     {
         let index = if first + i < records.count {
@@ -142,6 +147,12 @@ pub fn take_fault<B: Bus>(regs: &mut Regs<B>, records: &Records) -> (fault: Opti
         let (lo, hi) = regs.fault_record(offset);
         if hi & (1u64 << 63u64) != 0 {
             regs.clear_fault(offset);
+            proof {
+                assert(regs.faults().taken.last() == (offset, lo, hi));
+                assert(old(regs).faults().held.insert(offset, (lo, hi)).remove(offset) =~= old(
+                    regs,
+                ).faults().held.remove(offset));
+            }
             return Some(decode(lo, hi));
         }
         i += 1;
@@ -154,6 +165,7 @@ pub fn take_fault<B: Bus>(regs: &mut Regs<B>, records: &Records) -> (fault: Opti
 pub fn take_overflow<B: Bus>(regs: &mut Regs<B>) -> (lost: bool)
     ensures
         final(regs).hw() == old(regs).hw(),
+        final(regs).faults() == old(regs).faults(),
 {
     if regs.fault_status() & PFO != 0 {
         regs.clear_overflow();

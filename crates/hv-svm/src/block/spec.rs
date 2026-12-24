@@ -5,7 +5,10 @@
 //! in.
 
 use hv_hwspec::addr::PhysMem;
-use hv_virt::block::spec::Placement;
+use hv_hwspec::init::cet_msr;
+use hv_hwspec::regs::{IA32_DEBUGCTL, Reg as HwReg};
+use hv_hwspec::svm::regs::{vmexit_overwrites, vmload_loads, vmrun_loads};
+use hv_virt::block::spec::{CET_S, CET_U, IA32_SPEC_CTRL, Placement};
 use hv_virt::guest::spec::{Guest, regs};
 use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
@@ -247,6 +250,51 @@ impl Block {
     }
 }
 
+/// VMRUN loads register `r` from the VMCB, and #VMEXIT saves it there, whether or not the block
+/// sets V_INTR_MASKING, and whether or not the processor virtualizes SPEC_CTRL. #VMEXIT leaves some
+/// of the guest's values in the processor (CR2, DR6, and DR7), and the next VMRUN overwrites them.
+pub open spec fn vmrun_switches(r: HwReg) -> bool {
+    forall|vintr_masking: bool, spec_ctrl: bool| #[trigger] vmrun_loads(vintr_masking, spec_ctrl, r)
+}
+
+/// Register `r` is one of CET's: the shadow-stack pointer, a CET MSR, or an XSAVE component that
+/// holds some of those. The VMCB holds some of them, and VMRUN and #VMEXIT canonicalize some (APM
+/// Vol. 2 §15.5.1), but the APM doesn't say whether they load and save them, so hv-hwspec's model
+/// leaves them out (`svm::regs`).
+pub open spec fn cet(r: HwReg) -> bool {
+    match r {
+        HwReg::Ssp => true,
+        HwReg::Xstate(i) => i == CET_U || i == CET_S,
+        HwReg::Msr(index) => cet_msr(index),
+        _ => false,
+    }
+}
+
+/// VMRUN, #VMEXIT, VMLOAD, and VMSAVE leave register `r` alone, whatever the block and the
+/// processor. It's false of CET's registers (`cet`), of which the model says nothing.
+pub open spec fn transitions_spare(r: HwReg) -> bool {
+    &&& forall|vintr_masking: bool, spec_ctrl: bool|
+        !#[trigger] vmrun_loads(vintr_masking, spec_ctrl, r) && !vmexit_overwrites(
+            vintr_masking,
+            spec_ctrl,
+            r,
+        )
+    &&& !vmload_loads(r) && !cet(r)
+}
+
+/// The registers that hv-svm's own code switches around SVM's transitions, where `spec_ctrl` says
+/// whether hv switches IA32_SPEC_CTRL: in the trampoline (`hv_intrinsics::svm`'s `svm_enter`), the
+/// general registers but RAX and RSP, IA32_DEBUGCTL, and IA32_SPEC_CTRL, but where the processor
+/// virtualizes it, and VMRUN switches it; and in `Block::run_raw`, DR0 to DR3.
+pub open spec fn code_switches(r: HwReg, spec_ctrl: bool) -> bool {
+    match r {
+        HwReg::Gpr(n) => n < 16 && n != 0 && n != 4,
+        HwReg::Dr(n) => n < 4,
+        HwReg::Msr(index) => index == IA32_DEBUGCTL || index == IA32_SPEC_CTRL && spec_ctrl,
+        _ => false,
+    }
+}
+
 /// SYSENTER_CS from its bits 31:16, `high`, and the VMCB's field, `low`, whose bits 15:0 the
 /// processor holds.
 pub open spec fn cs_joined(high: u64, low: u64) -> u64 {
@@ -405,6 +453,7 @@ pub open(super) spec fn assigned(old: Block, new: Block, r: Reg, v: u64) -> bool
     &&& unheld(new.page().save) == unheld(old.page().save)
     &&& canonical_save(old.page().save) ==> canonical_save(new.page().save)
     &&& new.controls == old.controls
+    &&& new.routed == old.routed
 }
 
 /// Physical address `a` starts a 4-KByte frame below 2^`width`.

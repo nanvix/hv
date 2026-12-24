@@ -308,4 +308,13 @@ pub open spec fn cut_len(i: Option<Injection>) -> u8 {
     }
 }
 
+/// A software event's instruction length fits the 4 bits that its pending interruption gives it
+/// (`event_bits`), as an instruction's length does (at most 15 bytes). Every other event fits.
+pub open spec fn len_fits(i: Option<Injection>) -> bool {
+    match i {
+        Some(Injection::Software { insn_len, .. }) => insn_len < 16,
+        _ => true,
+    }
+}
+
 } // verus!

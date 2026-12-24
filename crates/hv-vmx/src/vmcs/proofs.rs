@@ -3,21 +3,26 @@
 
 //! VM entry accepts the real-mode guest states (`spec::real_mode`) under unrestricted guest. Also
 //! what an entry's controls, which it takes from the processor that runs it (`spec::adopted`),
-//! show hv-virt of a block (`lemma_adopted_view`), and that a root VP's set ENCLS exiting wherever
-//! the processor allows it (`lemma_encls`).
+//! show hv-virt of a block (`lemma_adopted_view`), that a root VP's set ENCLS exiting wherever the
+//! processor allows it (`lemma_encls`), and that they switch every register that hv leaves to a
+//! backend, but for those that hv-vmx's own code does (`lemma_switches`).
 
 use hv_hwspec::bits::{bit, bits, mask};
 use hv_hwspec::memtype::pat_memory_type;
+use hv_hwspec::regs::Reg;
 use hv_hwspec::vmx::caps::{
     VmxCaps, canonical, cr0_fixed_ok, cr3_ok, cr4_fixed_ok, efer_ok, pat_ok,
 };
 use hv_hwspec::vmx::controls::VmcsControls;
 use hv_hwspec::vmx::guest::*;
 use hv_hwspec::vmx::host::CR0_NW_CD;
+use hv_virt::block::spec::{backend_switched, backend_untouched, syscall_msr};
 use vstd::prelude::*;
 
 use super::spec::*;
+use crate::block::Block;
 use crate::caps::spec::{fixed_ok, requirements_met};
+use crate::cpu::Cpu;
 use crate::offer::spec::forced;
 use crate::view::spec as view;
 
@@ -356,6 +361,69 @@ pub proof fn lemma_encls(
             a2 == ((f2 & 0xffff_ffff) | 0xa2 | (n & (f2 >> 32)) | (proc2 as u64 & 0x40)) as u32,
             f2 & 0xffff_ffff & !0xa2u64 == 0,
     ;
+}
+
+/// The controls with which processor `cpu` enters `block` are among those that `entered` names, so
+/// what `lemma_switches` says of VMX's transitions holds of each entry of hv's.
+pub proof fn lemma_entry_controls(cpu: &Cpu, block: &Block)
+    ensures
+        entered(cpu.entry_controls(block)),
+{
+}
+
+/// The controls that hv enters with load and save the debug controls, IA32_PAT, and IA32_EFER, on
+/// VM entry and on VM exit alike.
+pub proof fn lemma_entered(e: VmcsControls)
+    requires
+        entered(e),
+    ensures
+        e.load_debug_controls() && e.save_debug_controls(),
+        e.entry_load_pat() && e.save_pat() && e.exit_load_pat(),
+        e.entry_load_efer() && e.save_efer() && e.exit_load_efer(),
+{
+    let (caps, c, root, tag, root_vp, efer) = choose|
+        caps: VmxCaps,
+        c: VmcsControls,
+        root: u64,
+        tag: u64,
+        root_vp: bool,
+        efer: u64,
+    |
+        e == #[trigger] view::in_mode(adopted(caps, c, root, tag, root_vp), efer);
+    let (fx, fe, x, m) = (caps.exit, caps.entry, e.exit, e.entry);
+    assert((x as u64) & (1u64 << 2u64) != 0 && (x as u64) & (1u64 << 18u64) != 0 && (x as u64) & (
+    1u64 << 19u64) != 0 && (x as u64) & (1u64 << 20u64) != 0 && (x as u64) & (1u64 << 21u64) != 0)
+        by (bit_vector)
+        requires
+            x == ((fx & 0xffff_ffff) | 0x3c_0204) as u32,
+    ;
+    assert((m as u64) & (1u64 << 2u64) != 0 && (m as u64) & (1u64 << 14u64) != 0 && (m as u64) & (
+    1u64 << 15u64) != 0) by (bit_vector)
+        requires
+            m == ((fe & 0xffff_ffff) | 0xc004) as u32 | 0x200 || m == ((fe & 0xffff_ffff)
+                | 0xc004) as u32 & !0x200,
+    ;
+}
+
+/// hv-vmx switches every register that hv leaves to a backend, and leaves alone the ones that hv
+/// switches around a child's runs, the SYSCALL MSRs and IA32_KERNEL_GS_BASE among them
+/// (`ControlBlock::lemma_switches`). Its own code switches only registers that VMX's transitions
+/// leave alone, so neither undoes what the other does.
+pub proof fn lemma_switches(r: Reg, spec_ctrl: bool)
+    ensures
+        backend_switched(r, spec_ctrl) ==> transitions_switch(r) || code_switches(r, spec_ctrl),
+        backend_untouched(r) || syscall_msr(r) ==> transitions_spare(r) && !code_switches(r, true),
+        code_switches(r, spec_ctrl) ==> transitions_spare(r),
+        !(transitions_spare(r) && transitions_switch(r)),
+{
+    assert forall|e: VmcsControls| #[trigger] entered(e) implies e.load_debug_controls()
+        && e.save_debug_controls() && e.entry_load_pat() && e.save_pat() && e.exit_load_pat()
+        && e.entry_load_efer() && e.save_efer() && e.exit_load_efer() by {
+        lemma_entered(e);
+    }
+    // Some entry has controls, so the transitions can't both switch and spare a register.
+    let e = view::in_mode(adopted(arbitrary(), arbitrary(), 0, 0, true), 0);
+    assert(entered(e));
 }
 
 } // verus!

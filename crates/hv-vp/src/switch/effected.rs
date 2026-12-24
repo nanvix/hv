@@ -31,7 +31,7 @@ use hv_spec::exit::{
     ApicResult, Exit, ExitInfo as Report, Halt, cpuid_view, handled, handled_effect,
 };
 use hv_spec::prim::{ROOT, Regs, VpRef};
-use hv_spec::state::{Backend, State};
+use hv_spec::state::{Backend, Event, State};
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
 use hv_virt::exit::spec::{apic_access, cr_reported, model_exit};
@@ -242,8 +242,9 @@ pub open spec fn premised<B: ControlBlock>(
 /// and the PIC's vector `pic`, but for CR8's, which are the vLAPIC's there. The VP ran with the
 /// guest that hv keeps a child's (`record::spec::determined`, `child_exits`), as the run states
 /// (`child::handled_itself`), with the XSAVE components that a child may enable
-/// (`vps::xsave::spec::features_hosted`) and the limits of its CPUID table
-/// (`vps::policy::spec::limits_ok`).
+/// (`vps::xsave::spec::features_hosted`) and the limits of its record's CPUID table
+/// (`vps::policy::spec::limits_ok`), which the run states too, and which is the VP's in `s`, as the
+/// run's refinement relates them (as `switch::answered::lemma_own_regs` takes it).
 pub proof fn lemma_effected_regs<B: ControlBlock>(
     s: State,
     v: VpRef,
@@ -268,7 +269,8 @@ pub proof fn lemma_effected_regs<B: ControlBlock>(
         determined(exited.ran.block.guest(), B::spec_fixed()),
         child_exits(exited.ran.block.guest()),
         features_hosted(exited.ran),
-        limits_ok(s.vp(v).cpuid, exited.ran.limits),
+        limits_ok(exited.ran.table(), exited.ran.limits),
+        s.vp(v).cpuid == exited.ran.view(Set::<Event>::empty()).cpuid,
     ensures
         ({
             let (at, rec, t) = (exited.at(), exited.rec, handled(s, v, x, m));

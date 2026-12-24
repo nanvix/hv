@@ -41,7 +41,11 @@
 //! processor reads instead of SS's DPL (§15.5.1).
 
 #[cfg(verus_only)]
+use hv_hwspec::regs::Reg as HwReg;
+#[cfg(verus_only)]
 use hv_hwspec::svm::caps::SvmCaps;
+#[cfg(verus_only)]
+use hv_hwspec::svm::regs::vmload_loads;
 use hv_virt::block::ControlBlock;
 #[cfg(verus_only)]
 use hv_virt::block::spec::Placement;
@@ -593,6 +597,7 @@ impl Block {
             _ => s.dr7 = v,
         }
         proof {
+            assert(self.routed == old(self).routed);
             proofs::lemma_same_segments(old(self).page().save, self.page().save);
             reveal(spec::assigned);
         }
@@ -986,6 +991,7 @@ impl Block {
     /// `Processor::enter` does after every exit but one that ran nothing. Nothing else changes.
     pub(crate) fn set_launched(&mut self)
         ensures
+            final(self).spec_routed() == old(self).spec_routed(),
             final(self).placement() == (Placement { launched: true, ..old(self).placement() }),
             final(self).guest() == old(self).guest(),
             final(self).exit_report() == old(self).exit_report(),
@@ -1012,6 +1018,7 @@ impl Block {
     /// changes nothing else.
     pub(crate) fn set_exit_report(&mut self, Ghost(m): Ghost<hv_spec::exit::ExitInfo>)
         ensures
+            final(self).spec_routed() == old(self).spec_routed(),
             final(self).exit_report() == m,
             final(self).placement() == old(self).placement(),
             final(self).guest() == old(self).guest(),
@@ -1085,6 +1092,24 @@ impl ControlBlock for Block {
 
     fn fixed() -> (f: Fixed) {
         Fixed { cr0: 0, cr4: 0, efer: 0 }
+    }
+
+    /// VMRUN and #VMEXIT do, or the trampoline's VMLOAD and VMSAVE, or hv-svm's own code.
+    open spec fn switches(r: HwReg, spec_ctrl: bool) -> bool {
+        spec::vmrun_switches(r) || vmload_loads(r) || spec::code_switches(r, spec_ctrl)
+    }
+
+    open spec fn untouched(r: HwReg) -> bool {
+        spec::transitions_spare(r) && !spec::code_switches(r, true)
+    }
+
+    /// The VMCB holds them (`syscall_view`), for VMLOAD to load and VMSAVE to save.
+    open spec fn switches_syscall() -> bool {
+        true
+    }
+
+    proof fn lemma_switches(r: HwReg, spec_ctrl: bool) {
+        proofs::lemma_switches(r, spec_ctrl);
     }
 
     /// The IOPM's three frames from `Filter::io_pa` and the MSRPM's two from `Filter::msr_pa` lie

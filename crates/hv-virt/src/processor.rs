@@ -13,6 +13,8 @@ use crate::block::spec::{Placement, controls_wf};
 use crate::caps::Caps;
 #[cfg(verus_only)]
 use crate::event::Injection;
+#[cfg(verus_only)]
+use crate::event::spec::len_fits;
 use crate::exit::ExitInfo;
 #[cfg(verus_only)]
 use crate::flush::spec::{flushed, linear_flushed};
@@ -56,6 +58,12 @@ pub trait Processor {
     /// operation updates them exactly, as for `cached`: an entry adds the block's, and a flush
     /// removes what it names (`flush::spec::linear_flushed`).
     spec fn linear(&self) -> Set<u64>;
+
+    /// The CPU's last entry may have run an IRET of the guest's, which ends the blocking of NMIs
+    /// that an NMI's delivery set (`enter`). VMX: always, since its guests run IRET natively and
+    /// the processor tracks NMI blocking itself, which hv reads from the VMCS; SVM: the entry
+    /// stepped the guest over an IRET, which hv intercepts while it tracks a blocked NMI.
+    spec fn iret_ran(&self) -> bool;
 
     /// An entry of `block` on this CPU passes the backend's entry checks (T8; VMX: hv-hwspec's
     /// `vm_entry_checks_pass` for the CPU's capabilities, with VMLAUNCH or VMRESUME as the block's
@@ -234,7 +242,10 @@ pub trait Processor {
     /// the state that the exit saved and, should a check fail, puts back the guest state from
     /// before the entry and reports an unsupported exit. An exit that interrupts an NMI's delivery
     /// leaves NMIs unblocked, since no handler runs yet: the backend drops the blocking that the
-    /// processor set for that delivery (VMX), so that hv can deliver the NMI again. A child's run
+    /// processor set for that delivery (VMX), so that hv can deliver the NMI again. The other way
+    /// round, an NMI that the guest took, or one whose handler runs at the entry, keeps NMIs
+    /// blocked until an IRET of the guest's may have ended the blocking (`iret_ran`), so that no
+    /// NMI's handler runs nested in another's, as on bare metal. A child's run
     /// sets no bit of its IA32_DEBUGCTL, doesn't halt it unless it was halted, and doesn't leave it
     /// waiting for a SIPI unless it was waiting: an INIT exits from a VMX guest (SDM Vol. 3C
     /// §28.2), and an SVM guest has no such state. The backend checks all three in the state that
@@ -280,8 +291,16 @@ pub trait Processor {
                 &&& final(block).guest() == (Guest { injection: None, ..old(block).guest() })
                 &&& info.interrupted == old(block).guest().injection
             },
+            // The backend hands back no software event whose length doesn't fit its 4 bits:
+            // VMX's decoder takes the length of at most 15 bytes (`exits::event`), and SVM's run
+            // plans only such events, from EXITINTINFO with the decoded instruction's length
+            // (`block::events::interrupted`), or the injection that went in.
+            len_fits(old(block).guest().injection) ==> len_fits(info.interrupted),
             info.exit.entered() && info.interrupted == Some(Injection::Nmi)
                 ==> !final(block).guest().nmi_blocked,
+            (old(block).guest().nmi_blocked || old(block).guest().injection == Some(Injection::Nmi))
+                && info.interrupted != Some(Injection::Nmi) ==> final(block).guest().nmi_blocked
+                || final(self).iret_ran(),
             old(block).placement().child ==> final(block).guest().reg(Reg::DebugCtl) & !old(
                 block,
             ).guest().reg(Reg::DebugCtl) == 0,

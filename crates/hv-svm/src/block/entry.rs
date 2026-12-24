@@ -254,6 +254,7 @@ impl Block {
         requires
             old(self).virtualizes_spec_ctrl() == spec_ctrl_virt(*caps),
         ensures
+            final(self).spec_routed() == old(self).spec_routed(),
             final(self).page()@ == spec::composed(*caps, *old(self), invlpgb, step, asid, tlb),
             spec::entered(*caps, *final(self)) == spec::entered(*caps, *old(self)),
             spec::valid(*caps, *final(self)) == spec::valid(*caps, *old(self)),
@@ -313,6 +314,7 @@ impl Block {
         requires
             old(self).virtualizes_spec_ctrl() ==> w.spec_ctrl == old(self).spec_ctrl_view(),
         ensures
+            final(self).spec_routed() == old(self).spec_routed(),
             final(self).page()@ == (hv_hwspec::svm::vmcb::Vmcb {
                 control: hv_hwspec::svm::vmcb::Control {
                     intercept_cr: x.cr,

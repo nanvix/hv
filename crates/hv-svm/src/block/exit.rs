@@ -32,6 +32,8 @@ use hv_hwspec::svm::exit::{rip_defined, save_defined};
 use hv_virt::block::ControlBlock;
 #[cfg(verus_keep_ghost)]
 use hv_virt::event::spec::cut_len as cut_len_spec;
+#[cfg(verus_keep_ghost)]
+use hv_virt::event::spec::len_fits;
 use hv_virt::event::{Injection, cut_len};
 use hv_virt::exit::{Exit, ExitInfo};
 #[cfg(verus_keep_ghost)]
@@ -168,6 +170,11 @@ impl Block {
         ensures
             spec::kept(*old(self), *final(self)),
             spec::routed(old(self).guest(), *final(self), r),
+            !(armed matches Some(a) && a.iret) ==> spec::holds_nmi(
+                spec::nmi_owed(old(self).guest()),
+                *final(self),
+                r,
+            ),
             r matches Route::Report(info) ==> final(self).exit_report() == info.exit.encoded(
                 spec::report(
                     exit_vectoring(
@@ -240,6 +247,11 @@ impl Block {
         ensures
             spec::kept(*old(self), *final(self)),
             spec::routed(old(self).guest(), *final(self), r.0),
+            !(armed matches Some(a) && a.iret) ==> spec::holds_nmi(
+                spec::nmi_owed(old(self).guest()),
+                *final(self),
+                r.0,
+            ),
             r.0 matches Route::Report(info) ==> final(self).exit_report() == info.exit.encoded(
                 spec::report(
                     exit_vectoring(
@@ -344,6 +356,9 @@ impl Block {
                 ),
                 x,
             ),
+            i matches Some(x) ==> (spec::nmi_owed(old(self).guest())
+                ==> final(self).guest().nmi_blocked || x == Some(Injection::Nmi)),
+            i matches Some(x) ==> (len_fits(old(self).guest().injection) ==> len_fits(x)),
             final(self).spec_kicked() == old(self).spec_kicked(),
     {
         let insn = if self.needs_insn(events) {
@@ -388,9 +403,15 @@ impl Block {
             ran(b0.guest(), old(self).guest()),
             bytes.len() <= 15,
             spec::vectors(v, i),
+            len_fits(b0.guest().injection) ==> len_fits(i),
         ensures
             spec::kept(*old(self), *final(self)),
             r matches Some(x) ==> spec::routed(b0.guest(), *final(self), x),
+            r matches Some(x) ==> spec::holds_nmi(
+                old(self).guest().nmi_blocked || i == Some(Injection::Nmi),
+                *final(self),
+                x,
+            ),
             r matches Some(Route::Report(info)) ==> final(self).exit_report() == info.exit.encoded(
                 spec::report(v, info.insn_len),
             ),
@@ -447,9 +468,15 @@ impl Block {
             ran(b0.guest(), old(self).guest()),
             bytes.len() <= 15,
             spec::vectors(v, i),
+            len_fits(b0.guest().injection) ==> len_fits(i),
         ensures
             spec::kept(*old(self), *final(self)),
             spec::routed(b0.guest(), *final(self), r),
+            spec::holds_nmi(
+                old(self).guest().nmi_blocked || i == Some(Injection::Nmi),
+                *final(self),
+                r,
+            ),
             r matches Route::Report(info) ==> final(self).exit_report() == info.exit.encoded(
                 spec::report(v, info.insn_len),
             ),
@@ -514,8 +541,10 @@ impl Block {
     fn again(&mut self, Ghost(b0): Ghost<Block>, i: Option<Injection>, kick: bool) -> (r: Route)
         requires
             ran(b0.guest(), old(self).guest()),
+            len_fits(b0.guest().injection) ==> len_fits(i),
         ensures
             r == (Route::Again { kick }),
+            final(self).guest() == (Guest { injection: i, ..old(self).guest() }),
             spec::kept(*old(self), *final(self)),
             spec::routed(b0.guest(), *final(self), r),
     {
@@ -557,8 +586,11 @@ impl Block {
             i matches Some(Injection::Software { .. }) ==> len == cut_len_spec(i),
             spec::vectors(v, i),
             e is NmiWindow ==> window_open(old(self).guest()),
+            len_fits(b0.guest().injection) ==> len_fits(i),
         ensures
             r is Report || r is PutBack,
+            r matches Route::Report(info) ==> info.interrupted == i && (i != Some(Injection::Nmi)
+                ==> final(self).guest().nmi_blocked == old(self).guest().nmi_blocked),
             spec::kept(*old(self), *final(self)),
             spec::routed(b0.guest(), *final(self), r),
             r matches Route::Report(info) ==> final(self).exit_report() == info.exit.encoded(

@@ -131,4 +131,21 @@ pub proof fn lemma_words(m: Memo)
     lemma_words_from(m, 0);
 }
 
+/// A memo that agrees with `raw` read each of its words through it.
+pub proof fn lemma_read_by<R: RawReader>(m: Memo, raw: &R)
+    requires
+        m.agrees(raw),
+    ensures
+        read_by(raw, m.words()),
+{
+    lemma_words(m);
+    assert forall|gpa: u64| #[trigger] m.words().contains_key(gpa as nat) implies {
+        &&& m.words()[gpa as nat] < 0x1_0000_0000_0000_0000
+        &&& raw.word(gpa, m.words()[gpa as nat] as u64)
+    } by {
+        assert(m.read_spec(gpa) is Some);
+        assert(m.entry(gpa) matches Some(Some(_)));
+    }
+}
+
 } // verus!
