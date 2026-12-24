@@ -232,9 +232,11 @@ pub fn run(workspace: &Workspace) -> Result<()> {
         misplaced == 0 && unused.is_empty() && repeated_sites.is_empty() && unread.is_empty(),
         "only the files that docs/TRUSTED.md's \"Restricted names\" table lists may use a \
          restricted name. T8 rests on its review fact that only hv-vmx's checked path executes \
-         VMWRITE, VMLAUNCH, and VMRESUME: write the VMCS and enter guests through hv_vmx::run \
-         instead of each UNLISTED use, or list its file in the table, a trusted-base change that \
-         needs the orchestrator's approval; fix or remove each STALE site, and each DUPLICATE \
+         VMWRITE, VMLAUNCH, and VMRESUME, and T6 on the one that only the switch between guests \
+         writes CR2, DR0 to DR3, and DR6 while hv runs them: write the VMCS and enter guests \
+         through hv_vmx::run, and leave these registers alone, instead of each UNLISTED use, or \
+         list its file in the table, a trusted-base change that needs the orchestrator's \
+         approval; fix or remove each STALE site, and each DUPLICATE \
          one; and keep hv's binaries' code where the report reads it: replace each UNREAD \
          include! with a module, declare each UNREAD module among a module's items, use each \
          UNREAD assembly macro under its own name, and write out as string literals the assembly \

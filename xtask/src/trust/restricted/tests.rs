@@ -64,6 +64,34 @@ fn log() {
 }
 
 #[test]
+fn a_register_is_restricted_in_assembly_alone() {
+    let source = r#"
+fn switch(cr2: u64, dr6: u64) {
+    cr::write_cr2(cr2);
+    dr::write_dr(0, 0);
+    dr::write_dr6(dr6);
+    let dr0 = dr::read_dr(0);
+    asm!("mov cr2, {}", in(reg) cr2);
+    asm!("movq {}, %DB3", in(reg) dr0, options(att_syntax));
+    asm!("mov {dr6}, dr6", dr6 = out(reg) _);
+    asm!("mov dr7, {}", in(reg) 0x400);
+}
+"#;
+    assert_eq!(
+        uses(source),
+        [
+            (3, "write_cr2", false),
+            (4, "write_dr", false),
+            (5, "write_dr6", false),
+            (7, "cr2", true),
+            (8, "db3", true),
+            (9, "dr6", true),
+            (9, "dr6", true),
+        ]
+    );
+}
+
+#[test]
 fn tests_are_not_uses() {
     let source = r#"
 #[cfg(test)]
