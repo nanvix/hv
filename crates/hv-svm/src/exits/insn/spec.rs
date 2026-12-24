@@ -6,7 +6,7 @@
 //! what SVM's exits report (`svm::exit`).
 
 use hv_hwspec::bits::bit;
-use hv_hwspec::insn::{Insn, Mode, lock_allowed, prefix_len, prefixes_ok};
+use hv_hwspec::insn::{Insn, Mode, lock_allowed, operand_size, prefix_len, prefixes_ok};
 use hv_hwspec::svm::exit::{
     VMEXIT_CPUID, VMEXIT_CR0_READ, VMEXIT_CR0_SEL_WRITE, VMEXIT_CR0_WRITE, VMEXIT_CR4_READ,
     VMEXIT_CR4_WRITE, VMEXIT_CR8_READ, VMEXIT_CR8_WRITE, VMEXIT_EXCP0, VMEXIT_HLT, VMEXIT_ICEBP,
@@ -180,11 +180,11 @@ pub open spec fn port_io(g: Guest, mode: Mode, info1: u64, info2: u64, bytes: Se
 }
 
 /// Where an intercepted instruction goes (`step`): to one of the hooks, which gets the instruction
-/// and its length, with SMSW's operand size for `cr::complete`, ECX's MSR and EXITINFO1's write for
+/// and its length, with its operand size (SMSW's) for `cr::complete`, and whether it's WRMSR for
 /// `msr::complete`; or to the backend's own result. Each has the instruction's length.
 pub enum Step {
-    Cr { len: u8 },
-    Msr { len: u8 },
+    Cr { insn: Insn, len: u8, size: u8 },
+    Msr { write: bool, len: u8 },
     Vmmcall { len: u8 },
     Done(Handled, u8),
 }
@@ -215,8 +215,12 @@ pub open spec fn step(g: Guest, code: u64, info1: u64, info2: u64, bytes: Seq<u8
                         | Insn::MovToCr { .. }
                         | Insn::Clts
                         | Insn::Lmsw { .. }
-                        | Insn::Smsw { .. } => Step::Cr { len: l },
-                        Insn::Rdmsr | Insn::Wrmsr => Step::Msr { len: l },
+                        | Insn::Smsw { .. } => Step::Cr {
+                            insn,
+                            len: l,
+                            size: operand_size(mode, bytes) as u8,
+                        },
+                        Insn::Rdmsr | Insn::Wrmsr => Step::Msr { write: insn is Wrmsr, len: l },
                         Insn::Vmmcall => Step::Vmmcall { len: l },
                         _ => Step::Done(local(g, insn, l), l),
                     }

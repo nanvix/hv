@@ -273,12 +273,12 @@ through QEMU's debug-exit port with success and the log lines that its layer's o
      in the compacted format that the ABI's VP state uses, and switches IA32_XSS (orchestrator, 2026-12-05,
      provisionally). The KVM lane's AMD jobs run `svm-root-payloads`, which boots no Linux, in their default list
      (#2152), blocking since 2026-12-21 (#2706), and `svm-child-azurelinux` in their image list, non-blocking because
-     with hv's dev build, its firmware's DXE stack overflows on some runners of one model (#2108).
+     with hv's dev build, its firmware's DXE stack overflows where the firmware runs too slowly (#2108).
      Its VMX twin, `child-azurelinux`, stays off the Intel jobs' list, since its firmware fails in DXE there
      ([CI](../ci.md#the-kvm-lane)). `svm-child-linux`, `svm-child-linux-smp`, and `svm-child-linux-hv1` (#2912),
-     `svm-child-azurelinux-xapic` (#2918), and `svm-child-linux-apic-timer` (#2803) are in the AMD jobs' image list too,
-     non-blocking as scenarios new to the lane are. `svm-child-payload` hasn't run there yet, though its Linux root gets
-     its timer there since #2144.
+     `svm-child-azurelinux-xapic` (#2918), and `svm-child-linux-apic-timer` (#2803) are in the AMD jobs' image list too.
+     The first three have blocked since 2026-12-24 (#2734), and the other two stay non-blocking, for #2108 and #3013.
+     `svm-child-payload` hasn't run there yet, though its Linux root gets its timer there since #2144.
 - **TLB behavior:** TCG flushes its TLB at every VMRUN, so CI can't catch a missing flush: a remap's deferred flush
   shows only where translations stay cached across VMRUNs, and under TCG the NPT stage checks the mapping alone. The
   WHPX run on the AMD development host checks the flush first; a bare-metal AMD run follows
