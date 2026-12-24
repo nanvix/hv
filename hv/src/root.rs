@@ -551,15 +551,15 @@ pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Start<'_, K::Block>) {
         // The CPU publishes the root before it checks the root's EPT generation, which an unmap
         // bumps before it reads the CPUs' words (`shootdown`), and hands its dispatcher the nested
         // root of this block, the one that the entry below runs.
-        if !shootdown::enter(hv_vp::shootdown::ROOT, block.nested_root()) {
+        let Some(check) = shootdown::enter(hv_vp::shootdown::ROOT, block.nested_root()) else {
             reset(index, "the root's partition identifier is closed");
-        }
+        };
         if !processor.check(&block) {
             reset(index, "its state fails the VM-entry checks");
         }
         stop::park_if_stopping();
         watchdog::leave();
-        let info = processor.enter(&mut block);
+        let info = processor.enter(&mut block, check);
         // Back in hv, even when the gate held the entry back: the watchdog times the work that
         // the gate left to the loop too, and this CPU checks the others.
         watchdog::enter();
