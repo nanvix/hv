@@ -105,9 +105,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   them (M8, [across the theorems](#across-the-theorems)). It does: hv's adapter for the children's address spaces
   takes both formats (`Space<F: ChildFormat>`, #1606, with NPT's instance in #1859), and under SVM the partition
   table holds the children's NPTs (#1916) and children (#1972), so the calls above carry the same proofs there.
-- **Open.** Stale translations are T4's. Each entry of a child's VP runs on its own child's tables
-  ([T4](#t4-unmap-and-tlb-safety)'s table). A call's input, and the instructions that hv fetches, hv reads at the
-  address that `lookup_in` finds (above), which trusted rows vouch for. T1 and T10 quantify
+  Each entry of a child's VP runs on its own child's tables ([T4](#t4-unmap-and-tlb-safety)'s table).
+- **Open.** Stale translations are T4's. A call's input, and the instructions that hv fetches, hv reads at the address
+  that `lookup_in` finds (above), which trusted rows vouch for. T1 and T10 quantify
   over children only, and a partition's DMA reaches only through domains that it owns, so their DMA sides concern
   children's devices, which v0 doesn't give: in v0 they hold vacuously. The root's devices may reach child RAM by design
   (owner decision); T2 keeps them from hv's frames, and T3 within what the root may reach. The adapters from
@@ -407,7 +407,7 @@ state has each CPU in the partition that the protocol has it in, which is the op
 | From boot's takeover to the run loop's start, the IOMMUs' caches come within these bounds | hv-partition `partition::o1::takeover::lemma_units_start`, `lemma_memory_start` |
 | SVM's ASID pool gives a VMRUN an ASID and a flush under which no stale translation is used | hv-svm `asid::Pool`, `asid::proofs` |
 | Each entry of a partition, the root's or a child's, uses up a check, by the CPU that enters, that what it caches under the block's nested root is current, given that hv's trusted glue gives the check's token only where the check passed, or before the protocol starts, and that the root's loop, which is glue too, hands `enter` the token of its own check, of its block's root. Each VMLAUNCH, VMRESUME, and VMRUN uses up one of its own, those that a run makes again by itself included, and runs on the nested root that the check was of | hv-virt `Processor::enter`, `flush::Refreshed`; hv-vp `child::Host::refresh`; hv-vmx `run::Prepared::ok`, which `run::soft::RegFile::enter_checked` requires; hv-svm `processor::Reentry::reenter`, and `Block::run_raw`'s precondition |
-| At each entry of a child's VP, the block's nested root is the root of the VP's own child's tables: CreateVp takes a token of that root from the child's address space, the VP's record keeps it for the VP's life, and the CPU's check before the entry asks for it, with the partition that the dispatch runs a VP of; given that CreateVp takes it from the address space that the partition table keeps for the child, as its code does, and that the child keeps its root table while it has a VP, as each call's contract (`kept`) and `Vps::close` say, piece by piece | hv-partition `ports::NestedRoot`, `Vps::create`; hv-vp `Record::rooted`, `Record::parked_under`, `child::Host::refresh` |
+| At each entry of a child's VP, the block's nested root is the root of the VP's own child's tables: CreateVp takes a token of that root from the child's address space, the VP's record keeps it for the VP's life, and the CPU's check before the entry asks for it, with the partition that the dispatch runs a VP of; given that CreateVp takes it from the address space that the partition table keeps for the child, as its code does, that the child keeps its root table while it has a VP, as each call's contract (`kept`) and `Vps::close` say, piece by piece, and that hv enters no VP after its DeleteVp, which is code (below) | hv-partition `ports::NestedRoot`, `Vps::create`; hv-vp `Record::rooted`, `Record::parked_under`, `child::Host::refresh` |
 | Under SVM, each VMRUN has an ASID that the CPU's pool gave for the VMCB's nested root, and the pool's TLB_CONTROL, as the pool stands then, by a permit of its own that `Cpu::hold_events` (CLGI), `Cpu::take_flush_request`, and `Cpu::assign` filled in, in this order. And `Cpu::exited` tells the pool of a flush of every ASID only by the record of a VMRUN that ran with TLB_CONTROL 1 and passed VMRUN's checks | hv-svm `Block::run_raw`'s precondition (`block::run::spec::Prepared::of`), `cpu::Permit`; `Cpu::exited`, `cpu::Vmrun` |
 | In hv's record of the tags, `flush_stale` drops a VP's tag wherever the flush rule finds the VP stale, and a VP with a stale mark or a latched INIT enters with its tag dropped | hv-vp `dispatch::flush_stale`, `Binding::stale`, and the assertions of `dispatch::run_held`; the setters `vps::regs::set`, `activate`, `vps::xsave::set_state` |
 | Each VP keeps its own VPID for its life, and no two VP indices of a partition share one, under VMX | hv-vp `vps::regs::build`, `tags::proofs::lemma_own_apart`, `lemma_child_apart`, `Record::parked_under` |
@@ -426,7 +426,7 @@ state has each CPU in the partition that the protocol has it in, which is the op
   with, which under VMX is INVEPT of that root's context alone, by trusted glue, and the flush drops every translation
   that the processor caches of the partition, as the dispatcher's flush step requires (`Dispatcher::covers`,
   `Dispatcher::flush`); hv-vp's child run proves that this root is its VP's block's (`Host::refresh`, #2375,
-  perf-hardening). That each entry comes after that check, and on its own partition's tables, isn't proved (below).
+  perf-hardening), and its own child's (above). What isn't proved of the entries is below (#3021).
   hv-partition takes the generations from the protocol (#496). hv-paging says what each change to a
   page table keeps for hardware that walks it (#887, #889, #902), relates hardware's walks to any memory of hv's EPT
   tables, and says what a processor may cache of an EPT while hv changes it, which fills and hv's changes keep
@@ -587,6 +587,10 @@ state has each CPU in the partition that the protocol has it in, which is the op
     hv-vp's `child::run`, hv-svm's `Runner::run`, and the root's loop each ask for one right before the entry, but a
     token stays good after the CPU has checked another partition, and then no unmap in the first one waits for the CPU.
     And under SVM, that `Cpu::hold_events` executes CLGI, and that `Cpu::take_flush_request` clears the CPU's request.
+  - **That hv enters no VP after its DeleteVp (#3021).** hv-vp's `Vps::delete` takes the VP's record, so that no dispatch
+    has it, and empties the VP's slot before it frees the frames. No contract says so, only that the port's view no
+    longer has the VP. Host tests watch both. A VP that outlived its deletion would run out of freed frames, on tables
+    that DeletePartition may have freed (T1, T2).
   - **That a flush in hv's record of the CPUs' tags is one that the processor made, under SVM (#3035).**
     `Processor::cached` and `linear` are hv's own ghost record. That hv-svm's `Runner::retire` has the ASID pool drop
     the tag that the record drops is code and review.
