@@ -28,7 +28,8 @@
 //! root checks decide there. The replay takes BootInfo's word for hv's link address and image
 //! size, and the record's DMAR for the one that hv's ACPI lookup finds, and it leaves out the
 //! checks that it can't replay yet: the other ACPI tables', and the chipset's, `locks-chipset`. So
-//! its frame table has what hv keeps of the chipset as reserved.
+//! its frame table and census, and VT-d's tables, leave out what hv keeps of the chipset from the
+//! root, and a note says so.
 
 mod vtd;
 
@@ -175,6 +176,10 @@ pub fn replay(record: &Record<'_>) -> Replay {
         return replay;
     }
     replay.note("not replayed: the ACPI tables other than the DMAR");
+    replay.note(
+        "not in the record: the chipset. What hv keeps of it from the root, and the page of all \
+         ones, are missing from the frame table and its census here, and from VT-d's tables",
+    );
     let dmar = replay.dmar(record, info.as_ref());
     if replay.stopped() {
         return replay;

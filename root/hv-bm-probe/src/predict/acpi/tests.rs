@@ -4,10 +4,10 @@
 use std::fs;
 use std::path::Path;
 
-use super::{STOPPED, checks};
+use super::{BRIDGE, STOPPED, checks};
 use crate::Ctx;
 use crate::acpi::tests::{
-    BRIDGE, NVS_REGION, TABLES_REGION, firmware, fixtures, machine, poke, rsdp_to, sdt,
+    NVS_REGION, TABLES_REGION, firmware, fixtures, machine, poke, rsdp_to, sdt,
 };
 use crate::predict::{MAX_PROCESSORS, Prediction, Verdict};
 use crate::sys;
@@ -285,22 +285,30 @@ fn predicts_a_measurement_that_the_base_frequency_backs() {
     fs::remove_dir_all(dir).unwrap();
 }
 
-/// On a chipset that hv knows, the probe says which of the functions that hv hides Linux sees, and
-/// leaves the rest to hv's boot. One that hv doesn't know, as q35's own, gives hv's line, and the
-/// area predicts no check after it, unless the firmware lists an IVRS alone.
+/// With a DMAR alone, the probe says of a chipset that hv knows which of the functions that hv hides
+/// Linux sees, and leaves the rest to hv's boot. One that hv doesn't know, as q35's own, gives hv's
+/// line, and the area predicts no check after it. Without the bridge's IDs, the probe can't tell.
 #[test]
 fn tells_a_chipset_that_hv_doesnt_know() {
     let dir = scratch("predict-acpi-chipset");
-    q35(&dir);
+    let tables = (0x7fb7_3000, TABLES_REGION.1, TABLES_REGION.2);
+    machine(&dir, "q35-iommu");
+    firmware(&dir, "q35-iommu", &[tables, NVS_REGION]);
     let root = dir.join("root");
+    let predicted = || checks(&ctx(&dir)).unwrap().split_off(4);
+    let none = format!("Linux gives no IDs at {BRIDGE}");
+    assert_eq!(
+        predicted()[0],
+        Prediction::unknown("locks-chipset", none.clone())
+    );
+    file(&root, BRIDGE, [0x86, 0x80, 0x18]);
+    assert_eq!(predicted()[0], Prediction::unknown("locks-chipset", none));
+    file(&root, BRIDGE, 0xa080_8086u32.to_le_bytes());
     let pmc = "/sys/bus/pci/devices/0000:00:1f.2/config";
     file(&root, pmc, 0xa0a1_8086u32.to_le_bytes());
     let known = "hv knows chipset a080, but only its boot reads the rest; to Linux, 00:1f.1 (P2SB) \
                  is hidden, and 00:1f.2 (PMC) shows";
-    assert_eq!(
-        checks(&ctx(&dir)).unwrap()[4],
-        Prediction::unknown("locks-chipset", known)
-    );
+    assert_eq!(predicted()[0], Prediction::unknown("locks-chipset", known));
     file(&root, BRIDGE, 0x2918_8086u32.to_le_bytes());
     let line = "hv refuses to start: hv doesn't know the chipset whose bridge is 8086:2918, so it \
                 can't keep the root from moving the PM1 ports";
@@ -309,7 +317,19 @@ fn tells_a_chipset_that_hv_doesnt_know() {
         Prediction::unknown("acpi-sleep", STOPPED),
         Prediction::unknown("acpi-root-view", STOPPED),
     ];
-    assert_eq!(checks(&ctx(&dir)).unwrap()[4..], refused);
+    assert_eq!(predicted(), refused);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// hv checks no chipset with AMD-Vi, and gets to no such check without an IOMMU's table: the area
+/// refuses no chipset there, even one that hv doesn't know.
+#[test]
+fn leaves_the_chipset_alone_without_vtd() {
+    let dir = scratch("predict-acpi-no-vtd");
+    q35(&dir);
+    file(&dir.join("root"), BRIDGE, 0x2918_8086u32.to_le_bytes());
+    let predicted = || checks(&ctx(&dir)).unwrap().swap_remove(4);
+    assert_eq!(predicted(), Prediction::unknown("locks-chipset", STOPPED));
     // An IVRS in place of the last table that q35's XSDT lists.
     let ivrs = fs::read(fixtures("q35-amd-iommu").join("IVRS.dat")).unwrap();
     poke(&dir, 0x7fb7_a800, &ivrs);
@@ -318,10 +338,8 @@ fn tells_a_chipset_that_hv_doesnt_know() {
         x[last..].copy_from_slice(&0x7fb7_a800u64.to_le_bytes());
     });
     poke(&dir, 0x7fb7_d0e8, &xsdt);
-    assert_eq!(
-        checks(&ctx(&dir)).unwrap()[4],
-        Prediction::pass("locks-chipset", "hv checks no chipset with AMD-Vi")
-    );
+    let amd = "hv checks no chipset with AMD-Vi";
+    assert_eq!(predicted(), Prediction::pass("locks-chipset", amd));
     fs::remove_dir_all(dir).unwrap();
 }
 

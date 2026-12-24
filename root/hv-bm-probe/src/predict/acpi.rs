@@ -80,7 +80,7 @@ pub fn checks(ctx: &Ctx) -> Result<Vec<Prediction>> {
         processors(&cpus, roots.as_deref()),
         calibration(ctx, &tables)?,
     ];
-    let platform = [chipset(ctx, &tables)?, sleep(&regions, &tables)];
+    let platform = [chipset(ctx, &tables), sleep(&regions, &tables)];
     for prediction in survey.into_iter().chain(platform) {
         let stops = prediction.stops_hv();
         predictions.push(prediction);
@@ -214,35 +214,41 @@ fn calibration(ctx: &Ctx, tables: &Tables) -> Result<Prediction> {
 }
 
 /// `locks-chipset`: hv knows the chipset, and can keep the root from moving the ports of the FADT's
-/// sleep registers there. Only hv's boot reads P2SB, which it takes out of hiding, and DMI's lock in
-/// P2SB's memory range, so the probe decides only a chipset that hv doesn't know, and says which of
-/// the two functions that hv hides Linux sees.
-fn chipset(ctx: &Ctx, tables: &Tables) -> Result<Prediction> {
-    if tables.dmar.is_none() && tables.ivrs.is_some() {
-        return Ok(Prediction::pass(IDS[4], "hv checks no chipset with AMD-Vi"));
+/// sleep registers there. Only hv's boot reads P2SB, which it takes out of hiding, and DMI's
+/// registers in P2SB's memory range, so the probe decides only a chipset that hv doesn't know, and
+/// says which of the two functions that hv hides Linux sees. Where Linux gives no IDs of the bridge,
+/// it can't tell. hv refuses firmware that lists both a DMAR and an IVRS, or neither, before it gets
+/// here.
+fn chipset(ctx: &Ctx, tables: &Tables) -> Prediction {
+    match (&tables.dmar, &tables.ivrs) {
+        (Some(_), None) => {}
+        (None, Some(_)) => return Prediction::pass(IDS[4], "hv checks no chipset with AMD-Vi"),
+        _ => return Prediction::unknown(IDS[4], STOPPED),
     }
-    // hv reads ones where there's no such function.
-    let config = sys::read(&ctx.root, BRIDGE)?.unwrap_or_default();
-    let ids = match config.first_chunk() {
-        Some(&ids) => u32::from_le_bytes(ids),
-        None => chipset::NOTHING,
+    let config = match sys::read(&ctx.root, BRIDGE) {
+        Ok(config) => config.unwrap_or_default(),
+        Err(error) => return Prediction::unknown(IDS[4], format!("{error:#}")),
     };
+    let Some(&ids) = config.first_chunk() else {
+        return Prediction::unknown(IDS[4], format!("Linux gives no IDs at {BRIDGE}"));
+    };
+    let ids = u32::from_le_bytes(ids);
     if let Err(refusal) = chipset::known(ids) {
-        let message = format!("hv refuses to start: {refusal}");
-        return Ok(Prediction::refuse(IDS[4], message));
+        return Prediction::refuse(IDS[4], format!("hv refuses to start: {refusal}"));
     }
-    let shown = |function| -> Result<&str> {
-        let shown = sys::exists(&ctx.root, function)?;
-        Ok(if shown { "shows" } else { "is hidden" })
+    let shown = |function| match sys::exists(&ctx.root, function) {
+        Ok(true) => "shows",
+        Ok(false) => "is hidden",
+        Err(_) => "can't be looked up",
     };
-    let (bridge, p2sb, pmc) = (ids >> 16, shown(P2SB)?, shown(PMC)?);
-    Ok(Prediction::unknown(
+    let (bridge, p2sb, pmc) = (ids >> 16, shown(P2SB), shown(PMC));
+    Prediction::unknown(
         IDS[4],
         format!(
             "hv knows chipset {bridge:04x}, but only its boot reads the rest; to Linux, 00:1f.1 \
              (P2SB) {p2sb}, and 00:1f.2 (PMC) {pmc}"
         ),
-    ))
+    )
 }
 
 /// `acpi-sleep`: hv can police every sleep register that the FADT names.
