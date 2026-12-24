@@ -5,9 +5,9 @@
 # child-linux-apic-timer.toml; docs/hvctl.md): minimal-smp.toml's child, on two VPs in stage B, whose
 # kernel leaves the APIC timer's TSC-deadline mode alone (`lapic=notscdeadline`). So each CPU ticks
 # on its APIC's timer in one-shot mode, for which hv counts at the frequency that OpenVMM gives the
-# partition (#2803). Its init checks that (`hv_minimal.timer=oneshot`), before and after it took the
-# second CPU offline and online again. The driver writes its copy with hv's TSC rate in kHz in place
-# of @TSC_KHZ@.
+# partition (#2803). Its init takes the second CPU offline and online again, and then checks that
+# (`hv_minimal.timer=oneshot`). The driver writes its copy with hv's TSC rate in kHz in place of
+# @TSC_KHZ@.
 name = "minimal-oneshot"
 vmm = "openvmm"
 vcpus = 2

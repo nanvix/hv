@@ -156,10 +156,12 @@ and then starts a shell. Seven words on the command line change that:
   the local APIC's in its other modes (`lapic`) and tick in the mode that the word names, by
   `/proc/timer_list`. Linux ticks in one-shot mode, or, with `nohz=off highres=off`, in periodic
   mode (`child-linux-apic-timer`). Init then keeps every CPU busy for 2 s, and each one's timer must
-  give it its 100 interrupts a second, by `LOC` in `/proc/interrupts`: at most a tenth more, and at
-  least a quarter of them, since a slow host merges ticks. No CPU may take the PIT's ticks instead:
-  with a dead APIC timer, Linux still comes up on those, and its clockevent devices can still be
-  called `lapic`.
+  give it its 100 interrupts a second, by `LOC` in `/proc/interrupts`: at least a quarter of them,
+  since a slow host merges ticks, and at most half as many again, since Linux's measure of the
+  timer's rate can be that far off there. In one-shot mode, it may be three times as many, since a
+  tick that such an error makes early costs a second interrupt. No CPU may take the PIT's ticks
+  instead: with a dead APIC timer, Linux still comes up on those, and its clockevent devices can
+  still be called `lapic`.
 - `hv_minimal.hold=S`: init waits S seconds before the marker, or the failure, and prints
   `hv-minimal: hold: sleeping S s` right before the wait and `hv-minimal: hold: slept` right after
   it. So children started one after another all run at once, however fast they boot

@@ -490,9 +490,11 @@ for i in "${!children[@]}"; do
     if [[ -n ${timers[i]-} ]]; then
         out=$(joined "$name" | tr -d '\r')
         ticks=$(grep -o 'timer interrupts in .*' <<<"$out" | head -n 1)
-        [[ $out == *"clockevents: clockevent0 lapic ${timers[i]}"* && -n $ticks ]] ||
+        cpus=$(grep -o "clockevent[0-9]* lapic ${timers[i]}" <<<"$out" | sort -u | wc -l)
+        back=$(grep -c 'hotplug: cpu[0-9]* is back online' <<<"$out")
+        ((cpus > 0)) && [[ -n $ticks ]] ||
             fail "$name's init didn't check that it ticks in ${timers[i]} mode"
-        say "$name ticks in ${timers[i]} mode: $ticks"
+        say "$name ticks in ${timers[i]} mode (CPUs: $cpus, back online: $back): $ticks"
     fi
     # On AMD's processors that TSA affects, the child's Linux clears what TSA reads, on its way to a
     # program, if and only if the root's does: OpenVMM passes on what the root knows

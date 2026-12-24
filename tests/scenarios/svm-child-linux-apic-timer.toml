@@ -46,11 +46,11 @@ com2 = [
     "hv-test: child-linux-apic-timer: started minimal-periodic",
     "hv-test: child-linux-apic-timer: minimal-oneshot runs in stage B",
     "hv-test: child-linux-apic-timer: minimal-oneshot slept 5 s in ",
-    "hv-test: child-linux-apic-timer: minimal-oneshot ticks in oneshot mode",
+    "hv-test: child-linux-apic-timer: minimal-oneshot ticks in oneshot mode (CPUs: 2, back online: 1): ",
     "hv-test: child-linux-apic-timer: minimal-oneshot is up, and powered off",
     "hv-test: child-linux-apic-timer: minimal-periodic runs in stage B",
     "hv-test: child-linux-apic-timer: minimal-periodic slept 5 s in ",
-    "hv-test: child-linux-apic-timer: minimal-periodic ticks in periodic mode",
+    "hv-test: child-linux-apic-timer: minimal-periodic ticks in periodic mode (CPUs: 1, back online: 0): ",
     "hv-test: child-linux-apic-timer: minimal-periodic is up, and powered off",
     "hv-test: child-linux-apic-timer: passed",
 ]

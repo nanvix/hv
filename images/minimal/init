@@ -231,24 +231,36 @@ locs() {
     sed -n 's/^ *LOC:\([ 0-9]*\).*/\1/p' /proc/interrupts
 }
 
+# spin <hundredths>: keeps a CPU busy until the uptime gets there. It reads the
+# uptime itself: a command substitution forks, and the CPU can go idle meanwhile.
+spin() {
+    while read -r up _ </proc/uptime && [ $((${up%.*} * 100 + 1${up#*.} - 100)) -lt "$1" ]; do :; done
+}
+
 # ticking: that each CPU's own timer gives it its tick, 100 times a second
 # (kernel.config). With a timer that never fires, Linux finds that out as it boots
 # and ticks on the PIT, whose ticks one CPU passes on to the others, while each
 # CPU's clockevent device can still be called lapic. So while every CPU is busy
-# for 2 s, its LOC must count one interrupt for each hundredth of a second. It may
-# count a tenth more, for the kernel's other timers, and as few as a quarter, since
-# a slow host merges ticks. A timer at a wrong rate gives several times as many, or
-# a fraction. And no CPU may take the PIT's ticks, by /proc/timer_list's broadcast
-# mask.
+# for 2 s, its LOC must count one interrupt for each hundredth of a second:
+# - as few as a quarter, since a slow host merges ticks;
+# - at most half as many again, since Linux's measure of the timer's rate can be
+#   that far off on a slow host;
+# - and three times as many in one-shot mode, where a tick that comes early by
+#   such an error costs a second interrupt for the rest.
+# A timer at the rate of a 38.4 MHz crystal, where the child expects 200 MHz,
+# gives less, and one that's as much too fast gives more. And no CPU may take the
+# PIT's ticks, by /proc/timer_list's broadcast mask.
 ticking() {
     start=$(hundredths)
     before=$(locs)
     for dir in /sys/devices/system/cpu/cpu[0-9]*; do
-        until [ "$(hundredths)" -ge $((start + 200)) ]; do :; done &
+        spin $((start + 200)) &
     done
     wait
     after=$(locs)
     spent=$(($(hundredths) - start))
+    most=$((spent * 3 / 2))
+    [ "$timer" = periodic ] || most=$((spent * 3))
     ticks=
     wrong=
     # shellcheck disable=SC2086 # One word for each CPU.
@@ -257,7 +269,7 @@ ticking() {
         n=$((${1:-0} - old))
         [ $# = 0 ] || shift
         ticks="$ticks $n"
-        { [ "$n" -ge $((spent / 4)) ] && [ "$n" -le $((spent * 11 / 10 + 2)) ]; } ||
+        { [ "$n" -ge $((spent / 4)) ] && [ "$n" -le "$most" ]; } ||
             wrong="a CPU's timer gave $n interrupts in $spent hundredths of a second"
     done
     broadcast=$(sed -n 's/^tick_broadcast_mask: *//p' /proc/timer_list)
@@ -309,7 +321,11 @@ stageb() {
         cpu=${dir##*cpu}
         if [ -z "$hv1" ]; then
             device=$(cat "/sys/devices/system/clockevents/clockevent$cpu/current_device")
-            [ -z "$timer" ] || device="$device $(tick_mode "$cpu")"
+            if [ -n "$timer" ]; then
+                # A CPU that just came back online ticks in periodic mode at first.
+                [ "$(tick_mode "$cpu")" = "$timer" ] || sleep 1
+                device="$device $(tick_mode "$cpu")"
+            fi
             devices="$devices clockevent$cpu $device"
             [ "$device" = "$wanted" ] || wrong="clockevent$cpu's device is $device"
         fi
