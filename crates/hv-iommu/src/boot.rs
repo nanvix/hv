@@ -79,6 +79,11 @@ pub open spec fn sorted(keep: Seq<Frames>, bound: u64) -> bool {
         0 <= j < k < keep.len() ==> keep[j].end <= keep[k].start
 }
 
+/// Whether frame `f` is `ones`, the root's page of all ones.
+pub open spec fn is_ones(ones: Option<u64>, f: nat) -> bool {
+    ones matches Some(o) && o as nat == f
+}
+
 /// The frame table's runs of hv's frames below `bound` (`FrameTable::runs`), as the ranges that
 /// the identity domain leaves out: they hold every frame of hv's below `bound`, and no other.
 pub fn hv_runs(table: &FrameTable, bound: u64) -> (keep: Vec<Frames>)
@@ -113,10 +118,53 @@ pub fn hv_runs(table: &FrameTable, bound: u64) -> (keep: Vec<Frames>)
     keep
 }
 
+/// Inserts the range `x`, nonempty and below `bound`, into the ranges `keep`, which are nonempty,
+/// sorted, disjoint, and below `bound`, if none of them overlaps it; returns whether it did,
+/// leaving `keep` as it was if not.
+#[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+pub(crate) fn insert(keep: &mut Vec<Frames>, x: Frames, bound: u64) -> (ok: bool)
+    requires
+        sorted(old(keep)@, bound),
+        x.start < x.end <= bound,
+    ensures
+        ok ==> sorted(final(keep)@, bound),
+        ok ==> forall|f: nat| #[trigger]
+            kept(final(keep)@, f) == (kept(old(keep)@, f) || x.start <= f < x.end),
+        !ok ==> final(keep)@ == old(keep)@,
+{
+    let mut p: usize = 0;
+    while p < keep.len() && keep[p].end <= x.start
+        invariant
+            p <= keep.len(),
+            forall|j: int| #![trigger keep@[j]] 0 <= j < p ==> keep@[j].end <= x.start,
+        decreases keep.len() - p,
+    {
+        p += 1;
+    }
+    if p < keep.len() && keep[p].start < x.end {
+        return false;
+    }
+    let ghost pre = keep@;
+    proof {
+        assert forall|j: int| #![trigger pre[j]] p <= j < pre.len() implies x.end
+            <= pre[j].start by {
+            if j > p {
+                assert(pre[p as int].end <= pre[j].start);
+            }
+        }
+    }
+    keep.insert(p, x);
+    proof {
+        proofs::lemma_inserted(pre, keep@, p as int, x, bound);
+    }
+    true
+}
+
 /// Brings VT-d up on the units that `units` reach, on a platform whose DMAR reports
 /// `haw_field`, the host address width minus one. hv maps, in the empty `domain`, every frame
-/// below `bound` but hv's, those that the frame table `table` gives hv (`hv_runs`), each to
-/// itself (`map_identity`), and the `Iommu` keeps `bound`. The domain should use the largest
+/// below `bound` but hv's, those that the frame table `table` gives hv (`hv_runs`), and the page of
+/// all ones `ones`, if any, which the root's devices mustn't rewrite, each to itself
+/// (`map_identity`), and the `Iommu` keeps `bound`. The domain should use the largest
 /// pages that every unit supports (`largest_pages`). It builds the root and context tables in
 /// `tables_mem`, with frames from the domain's allocator. Then it takes every unit over, so that
 /// each translates with them. It checks every unit first (`check`), so that it takes none over if
@@ -138,6 +186,7 @@ pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc>(
     domain: Domain<SecondStage, M, A>,
     tables_mem: M,
     table: &FrameTable,
+    ones: Option<u64>,
     bound: u64,
 ) -> (r: Result<Iommu<B, M, A>, Error>)
     requires
@@ -161,7 +210,10 @@ pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc>(
             &&& iommu.stale() == Set::<nat>::empty()
             &&& iommu.spec_bound() == bound
             &&& forall|f: nat| #[trigger]
-                iommu.mapped().contains(f) <==> f < bound && table@[f] != Owner::Hv@
+                iommu.mapped().contains(f) <==> f < bound && table@[f] != Owner::Hv@ && !is_ones(
+                    ones,
+                    f,
+                )
         },
 {
     let mut units = units;
@@ -173,7 +225,13 @@ pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc>(
     if bound > table.frames() {
         return Err(Error::Ranges);
     }
-    let keep = hv_runs(table, bound);
+    let mut keep = hv_runs(table, bound);
+    if let Some(o) = ones {
+        let below = o < bound;
+        if below && !insert(&mut keep, Frames { start: o, end: o + 1 }, bound) {
+            return Err(Error::Ranges);
+        }
+    }
     let mut domain = domain;
     map_identity(&mut domain, keep.as_slice(), bound)?;
     let tables = match domain.context_tables(tables_mem, limit) {

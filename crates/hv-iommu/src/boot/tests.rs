@@ -85,6 +85,18 @@ fn boot<'a>(
     hv: &FrameTable,
     bound: u64,
 ) -> Result<Iommu<&'a Sim, VtdMem, HostFrames>, Error> {
+    boot_but(sims, words, queues, hv, None, bound)
+}
+
+/// Brings VT-d up as `boot` does, with the page of all ones `ones`.
+fn boot_but<'a>(
+    sims: &'a [Sim],
+    words: &[Word],
+    queues: &mut HostFrames,
+    hv: &FrameTable,
+    ones: Option<u64>,
+    bound: u64,
+) -> Result<Iommu<&'a Sim, VtdMem, HostFrames>, Error> {
     let mut units = Vec::new();
     for (sim, word) in sims.iter().zip(words) {
         units.push(Resources {
@@ -99,7 +111,7 @@ fn boot<'a>(
     // SAFETY: each test gives every unit a fresh word of its own and builds no waits of its own,
     // and its memories, `VtdMem`s, free nothing when dropped; the simulated units read them
     // through the CPU's caches, flushed or not. The simulated units walk no translation tables.
-    unsafe { start(units, QEMU_HAW_FIELD, domain, host_mem(), hv, bound) }
+    unsafe { start(units, QEMU_HAW_FIELD, domain, host_mem(), hv, ones, bound) }
 }
 
 #[test]
@@ -174,6 +186,33 @@ fn starts_every_unit_with_the_identity_domain() {
     assert_eq!(translate(root, 0xf_f000), Some(1));
     assert_eq!(translate(root, 0x10_0000), None);
     assert_eq!(translate(root, 0x8000_0000), Some(3));
+}
+
+/// No device may rewrite the page of all ones, which the root reads at the PCI functions that hv
+/// hides. It isn't hv's in the frame table, but reserved: here, the last page of hv's pool.
+#[test]
+fn leaves_out_the_page_of_all_ones() {
+    let sims = [Sim::default()];
+    let start = |hv: FrameTable, ones| {
+        let mut queues = HostFrames::new(1);
+        let iommu = boot_but(
+            &sims,
+            &[Word::alloc()],
+            &mut queues,
+            &hv,
+            Some(ones),
+            1 << 20,
+        )?;
+        Ok(iommu.root())
+    };
+    let root = start(table(0x100, 0x7f), 0x17f).unwrap();
+    assert_eq!(translate(root, 0x17_e000), None);
+    assert_eq!(translate(root, 0x17_f000), None);
+    assert_eq!(translate(root, 0x18_0000), Some(1));
+    // Past the bound, the domain maps nothing anyway.
+    assert!(start(table(0x100, 0x7f), 1 << 20).is_ok());
+    // A page that the table gives hv can't be it.
+    assert_eq!(start(table(0x100, 0x80), 0x17f), Err(Error::Ranges));
 }
 
 #[test]
@@ -263,6 +302,7 @@ fn takes_no_unit_over_if_one_lacks_the_domains_pages() {
             domain(),
             host_mem(),
             &table(0, 0),
+            None,
             1 << 36,
         )
     };

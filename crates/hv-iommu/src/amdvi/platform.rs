@@ -794,7 +794,7 @@ pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc>(
                     &&& f < bound
                     &&& table@[f] != Owner::Hv@
                     &&& !identity::spec::ht(f)
-                    &&& !identity::spec::is_ones(ones, f)
+                    &&& !boot::is_ones(ones, f)
                 }
             &&& forall|i: int|
                 #![trigger amdvi.hw()[i]]
@@ -885,7 +885,7 @@ pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc>(
                 &&& f < bound
                 &&& table@[f] != Owner::Hv@
                 &&& !identity::spec::ht(f)
-                &&& !identity::spec::is_ones(ones, f)
+                &&& !boot::is_ones(ones, f)
             } by {
             assert(amdvi.domain.mapped().contains(f) <==> f < bound && !kept(keep@, f));
         }
@@ -907,7 +907,7 @@ pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc>(
                     &&& f < bound
                     &&& table@[f] != Owner::Hv@
                     &&& !identity::spec::ht(f)
-                    &&& !identity::spec::is_ones(ones, f)
+                    &&& !boot::is_ones(ones, f)
                 },
             page_base(dev_base),
             n == all.len(),

@@ -14,9 +14,4 @@ pub open spec fn ht(f: nat) -> bool {
     HT_START <= f < HT_END
 }
 
-/// Whether frame `f` is `ones`.
-pub open spec fn is_ones(ones: Option<u64>, f: nat) -> bool {
-    ones matches Some(o) && o as nat == f
-}
-
 } // verus!

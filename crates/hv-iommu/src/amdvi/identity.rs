@@ -7,15 +7,13 @@
 //! page tables, with HTRangeIgnore clear, would decide access to the configuration, extended
 //! configuration, and IACK ranges (§2.1.2, Table 3), even below the end of the platform's memory.
 
-use crate::boot::{Frames, check_ranges};
+use crate::boot::{Frames, check_ranges, insert};
 use alloc::vec::Vec;
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
-use crate::boot::{kept, sorted};
+use crate::boot::{is_ones, kept, sorted};
 
-#[cfg(verus_keep_ghost)]
-mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -40,10 +38,7 @@ pub fn keep(hv: &[Frames], ones: Option<u64>, bound: u64) -> (r: Option<Vec<Fram
         r matches Some(k) ==> {
             &&& sorted(k@, bound)
             &&& forall|f: nat| #[trigger]
-                kept(k@, f) == (kept(hv@, f) || f < bound && (spec::ht(f) || spec::is_ones(
-                    ones,
-                    f,
-                )))
+                kept(k@, f) == (kept(hv@, f) || f < bound && (spec::ht(f) || is_ones(ones, f)))
         },
 {
     if !check_ranges(hv, bound) {
@@ -71,7 +66,7 @@ pub fn keep(hv: &[Frames], ones: Option<u64>, bound: u64) -> (r: Option<Vec<Fram
             }
             proof {
                 assert forall|f: nat| #[trigger]
-                    kept(k@, f) == (kept(hv@, f) || f < bound && spec::is_ones(ones, f)) by {
+                    kept(k@, f) == (kept(hv@, f) || f < bound && is_ones(ones, f)) by {
                     assert(kept(k@, f) == (kept(pre, f) || o <= f < o + 1));
                 }
             }
@@ -96,48 +91,6 @@ pub fn keep(hv: &[Frames], ones: Option<u64>, bound: u64) -> (r: Option<Vec<Fram
         }
     }
     Some(k)
-}
-
-/// Inserts the range `x`, nonempty and below `bound`, into the ranges `keep`, which are nonempty,
-/// sorted, disjoint, and below `bound`, if none of them overlaps it; returns whether it did,
-/// leaving `keep` as it was if not.
-#[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
-fn insert(keep: &mut Vec<Frames>, x: Frames, bound: u64) -> (ok: bool)
-    requires
-        sorted(old(keep)@, bound),
-        x.start < x.end <= bound,
-    ensures
-        ok ==> sorted(final(keep)@, bound),
-        ok ==> forall|f: nat| #[trigger]
-            kept(final(keep)@, f) == (kept(old(keep)@, f) || x.start <= f < x.end),
-        !ok ==> final(keep)@ == old(keep)@,
-{
-    let mut p: usize = 0;
-    while p < keep.len() && keep[p].end <= x.start
-        invariant
-            p <= keep.len(),
-            forall|j: int| #![trigger keep@[j]] 0 <= j < p ==> keep@[j].end <= x.start,
-        decreases keep.len() - p,
-    {
-        p += 1;
-    }
-    if p < keep.len() && keep[p].start < x.end {
-        return false;
-    }
-    let ghost pre = keep@;
-    proof {
-        assert forall|j: int| #![trigger pre[j]] p <= j < pre.len() implies x.end
-            <= pre[j].start by {
-            if j > p {
-                assert(pre[p as int].end <= pre[j].start);
-            }
-        }
-    }
-    keep.insert(p, x);
-    proof {
-        proofs::lemma_inserted(pre, keep@, p as int, x, bound);
-    }
-    true
 }
 
 } // verus!
