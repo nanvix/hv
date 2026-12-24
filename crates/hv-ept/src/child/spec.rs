@@ -146,39 +146,8 @@ pub open spec fn translations<F: Nested>(m: Map<u64, Seq<u64>>, root: u64) -> Ma
     )
 }
 
-/// `mem` gave each entry of `loads`, the record of a walk of `gpa` that takes no lock: one entry
-/// per level, from level 4 down, each with the table that holds it. `loads[k]` has the entry that
-/// `gpa` selects at level `4 - k`, so the record can't hold two loads of one level's entry, which
-/// another processor may have changed in between.
-pub open spec fn given<L: Load>(mem: &L, gpa: u64, loads: Seq<(u64, u64)>) -> bool {
-    &&& loads.len() <= 4
-    &&& forall|k: int|
-        0 <= k < loads.len() ==> mem.gave(
-            (loads[k].0 + 8 * table_index(gpa, (4 - k) as nat)) as u64,
-            #[trigger] loads[k].1,
-        )
-}
-
-/// Entry `entry` of a table at `level` references the table at `table`.
-pub open spec fn references<F: Nested>(entry: u64, level: nat, table: u64) -> bool {
-    F::interp(entry, level) == (Entry::<F::Attrs>::Table { addr: table })
-}
-
-/// The record `loads` starts in the root table at `root`, and goes on in the table that each entry
-/// references. Two levels may select the same index, so without this, the record could hold two
-/// loads of one entry as two levels' entries. With it, that takes a table that references itself,
-/// and hv's tables, which each have one level, never do.
-pub open spec fn chained<F: Nested>(root: u64, loads: Seq<(u64, u64)>) -> bool {
-    &&& loads.len() > 0 ==> loads[0].0 == root
-    &&& forall|k: int|
-        0 <= k && k + 1 < loads.len() ==> references::<F>(
-            #[trigger] loads[k].1,
-            (4 - k) as nat,
-            loads[k + 1].0,
-        )
-}
-
-/// Tables `m` hold each entry that a walk of `gpa` loaded, where it loaded it ([`given`]).
+/// Tables `m` hold each entry that a walk of `gpa` loaded, where it loaded it
+/// (`hv_paging::table::loads::given`).
 pub open spec fn holds(m: Map<u64, Seq<u64>>, gpa: u64, loads: Seq<(u64, u64)>) -> bool {
     forall|k: int|
         0 <= k < loads.len() ==> m[loads[k].0][table_index(gpa, (4 - k) as nat) as int]

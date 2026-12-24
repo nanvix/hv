@@ -85,6 +85,7 @@ pub fn complete(block: &mut Block, caps: &SvmCaps, insn: Insn, len: u8, size: u8
     let mode = block.mode();
     let ghost g = block.guest();
     proof {
+        assert(r == spec::regs(g) && n == spec::operand(insn));
         proofs::lemma_writes_keep_owned(*caps, r, owned, mode, insn, gpr, size);
     }
     match access(caps, &r, owned, mode, insn, gpr, size) {

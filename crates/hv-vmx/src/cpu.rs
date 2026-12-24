@@ -24,8 +24,11 @@ use crate::run::{CpuRegFile, SoftSwitch};
 use crate::vmcs::{self, Choice};
 use crate::vmxon::{Blocked, FeatureControl, control_registers, feature_control};
 
+pub mod cached;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
+
+use cached::Cached;
 
 verus! {
 
@@ -363,11 +366,11 @@ pub struct Cpu {
     pub(crate) shared: virt::Caps,
     /// The physical address of the current VMCS.
     pub(crate) current: Option<u64>,
-    /// The EPT roots under which the processor may cache translations (`Processor::cached`).
-    pub(crate) tags: Ghost<Set<u64>>,
-    /// The VPIDs under which the processor may cache combined translations
-    /// (`Processor::linear`).
-    pub(crate) vp_tags: Ghost<Set<u64>>,
+    /// The EPT roots and the VPIDs under which the processor may cache translations
+    /// (`Processor::cached`, `Processor::linear`).
+    // Only ghost code reads it, and plain builds erase ghost code.
+    #[allow(dead_code)]
+    pub(crate) cached: Tracked<Cached>,
     /// The processor's gate (`set_gate`), if it has one.
     pub(crate) gate: Option<&'static AtomicU32>,
     /// The mitigations around the processor's guest runs (`set_mitigations`).
@@ -636,11 +639,14 @@ pub unsafe fn enter(region: &mut Region, pa: u64, index: u32, tables: &HostTable
     unsafe { enable(pa)? };
     // VMXON keeps what the processor cached from EPT paging structures in an earlier spell of VMX
     // operation, which the SDM's guidelines for INVEPT say to drop right after VMXON.
-    if let Err(failed) = vmx::invept(vmx::InveptType::AllContext, 0) {
-        // SAFETY: the processor is in VMX root operation, and no VMCS is current yet.
-        let _ = unsafe { vmx::vmxoff() };
-        return Err(Unusable::Invept(failed));
-    }
+    let cached = match cached::drop_all() {
+        Ok(cached) => cached,
+        Err(failed) => {
+            // SAFETY: the processor is in VMX root operation, and no VMCS is current yet.
+            let _ = unsafe { vmx::vmxoff() };
+            return Err(Unusable::Invept(failed));
+        },
+    };
     let shared = caps.offer();
     let host = host_state(tables);
     if !host_ok(&caps, &host) {
@@ -660,8 +666,7 @@ pub unsafe fn enter(region: &mut Region, pa: u64, index: u32, tables: &HostTable
             host_sysenter_cs: host_sysenter_cs(),
             shared,
             current: None,
-            tags: Ghost(Set::empty()),
-            vp_tags: Ghost(Set::empty()),
+            cached,
             gate: None,
             mitigations: Mitigations {
                 spec_ctrl: None,

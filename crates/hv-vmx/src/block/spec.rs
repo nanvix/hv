@@ -270,16 +270,19 @@ impl Block {
     }
 
     /// The block's state beyond hv-virt's view follows from the view (`canonical_guest`,
-    /// `canonical_controls`), its XSS-exiting bitmap from whether the VP is a child's
-    /// (`xss_exiting`), and its controls name its filter's bitmaps (`Filter::named_by`), so that the
-    /// processor finds there what the view's filter says
-    /// (`processor::proofs::exits::lemma_filter_exits`). `new` makes a block so, and every setter and
-    /// entry keeps it so. hv-vp needs it of every child's block, so no child runs with another
-    /// XSS-exiting bitmap.
+    /// `canonical_controls`), and its XSS-exiting bitmap from whether the VP is a child's
+    /// (`xss_exiting`). Its page-fault error-code mask and match are 0, so a page fault exits by its
+    /// bit of the exception bitmap alone, as every other exception does (SDM Vol. 3C §28.2). Its
+    /// controls name its filter's bitmaps (`Filter::named_by`), so the processor finds there what
+    /// the view's filter says (`processor::proofs::exits::lemma_filter_exits`). `new` makes a block
+    /// so, and every setter and entry keeps it so. hv-vp needs it of every child's block, so no
+    /// child runs with another XSS-exiting bitmap.
     pub open(crate) spec fn is_canonical(&self) -> bool {
         &&& canonical_guest(self.vmcs.checked.guest)
         &&& canonical_controls(self.vmcs.checked.controls)
         &&& self.vmcs.unchecked.xss_exiting == xss_exiting(self.child)
+        &&& self.vmcs.unchecked.pf_error_code_mask == 0
+        &&& self.vmcs.unchecked.pf_error_code_match == 0
         &&& self.filter.named_by(self.vmcs.checked.controls)
     }
 

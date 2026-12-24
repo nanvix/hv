@@ -8,23 +8,17 @@
 use hv_hwspec::bits::bit;
 use hv_hwspec::svm::caps::SvmCaps;
 use hv_intrinsics::svm::Switch;
+use hv_virt::flush::Refreshed;
 use vstd::prelude::*;
 
-use super::{Check, Mitigations, Permit, Vmrun};
+use super::{Mitigations, Permit, Vmrun};
 use crate::asid::Assigned;
 
 verus! {
 
-impl Check {
-    /// A check of the run's own is of what the processor caches under nested root `root`.
-    pub open spec fn of(self, root: u64) -> bool {
-        self matches Check::Own(c) ==> c.root() == root
-    }
-}
-
 impl Permit {
     /// The check that came first.
-    pub open(super) spec fn check(self) -> Check {
+    pub open(super) spec fn check(self) -> Refreshed {
         self.check
     }
 

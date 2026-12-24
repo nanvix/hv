@@ -17,9 +17,9 @@
 //! dropped where it must.
 //!
 //! Before each entry, the CPU checks that what it caches of the partition is current, and drops it
-//! where it isn't. The check can give a token (`Refreshed`), which the entry then uses up, so that
-//! verified code that asks for one can't enter twice on one check: hv-svm asks for one before each
-//! VMRUN that it makes again by itself.
+//! where it isn't. The check gives a token (`Refreshed`), which the entry uses up
+//! (`Processor::enter`), so that no guest is entered twice on one check: hv-svm asks for one more
+//! before each VMRUN that it makes again by itself.
 
 use vstd::prelude::*;
 
@@ -47,22 +47,29 @@ pub enum Flush {
     All,
 }
 
-/// The CPU's check, right before it enters a guest once, that what it caches under nested root
-/// `root` is current: nothing there is from before a flush that hv has waited for (hv's shootdown
-/// protocol, hv-shootdown's `Dispatcher::refresh`), and the partition isn't closing. One check buys
-/// one entry. Only hv's trusted glue makes one, where the check passed, or where nothing can be out
-/// of date, as before the protocol starts, and in the child smoke test, whose tables no CPU changes.
-/// Verified code can't make one, since `root` is private.
+/// The check of CPU `cpu`, right before it enters a guest once, that what it caches under nested
+/// root `root` is current: nothing there is from before a flush that hv has waited for (hv's
+/// shootdown protocol, hv-shootdown's `Dispatcher::refresh`), and the partition isn't closing. One
+/// check buys one entry. Only hv's trusted glue makes one, where the check passed, or where nothing
+/// can be out of date, as before the protocol starts, and in the smoke tests, whose tables no CPU
+/// changes. Verified code can't make one, since its fields are private.
 pub tracked struct Refreshed {
-    // Only ghost code reads it, and plain builds erase ghost code.
+    // Only ghost code reads them, and plain builds erase ghost code.
     #[allow(dead_code)]
     ghost root: u64,
+    #[allow(dead_code)]
+    ghost cpu: nat,
 }
 
 impl Refreshed {
     /// The nested root whose translations the CPU checked.
     pub closed spec fn root(self) -> u64 {
         self.root
+    }
+
+    /// The CPU that checked them.
+    pub closed spec fn cpu(self) -> nat {
+        self.cpu
     }
 }
 
