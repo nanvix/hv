@@ -2801,6 +2801,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
     fn set_apic_state(&mut self, p: u16, i: u32, s: &[u32; APIC_STATE_DWORDS], take: bool) -> (r: (
         bool,
         Ghost<Vp>,
+        Ghost<u64>,
     )) {
         let ghost before = *self;
         let ghost vp = self.vps_of(p as nat)[i as nat];
@@ -2835,7 +2836,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 _ => unreached(),
             };
             let ghost vp2 = if ok && take {
-                apic_written(vp, apic_state_regs(vp, s@), vp.activity)
+                apic_written(vp, apic_state_regs(vp, s@, 0), vp.activity)
             } else {
                 vp
             };
@@ -2843,7 +2844,12 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 self.vps@.insert(p as nat, self.vps_of(p as nat).insert(i as nat, vp2)),
             );
             proof {
-                crate::apic::state::model::lemma_setup_state_set(vp, view_of(rec.side)->Some_0, s@);
+                crate::apic::state::model::lemma_setup_state_set(
+                    vp,
+                    view_of(rec.side)->Some_0,
+                    s@,
+                    0,
+                );
                 if ok && take {
                     crate::apic::lemma_sourced_events(end.events, p as nat);
                     regs::spec::lemma_agrees_names(vp, vp2, features, rec);
@@ -2855,7 +2861,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 proofs::lemma_from_child(vp.events, p as nat);
                 Self::lemma_keeps_writers_kept(before, *self);
             }
-            return (ok, Ghost(vp));
+            return (ok, Ghost(vp), Ghost(0));
         }
         // The write, or the check alone, takes effect in one write hold of the side's lock, on the
         // view refreshed from the side as the hold found it, as `set_apic`'s. The side drops its
@@ -2889,6 +2895,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 side_base(vp, features, rec),
                 found,
                 s@,
+                0,
             );
         }
         self.vps = Ghost(self.vps@.insert(p as nat, self.vps_of(p as nat).insert(i as nat, vp2)));
@@ -2902,7 +2909,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             Self::lemma_keeps_writers_kept(before, *self);
             proofs::lemma_from_child(found_view.events, p as nat);
         }
-        (ok, Ghost(found_view))
+        (ok, Ghost(found_view), Ghost(0))
     }
 
     fn tsc(&self) -> u64 {

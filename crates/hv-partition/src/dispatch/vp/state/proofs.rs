@@ -544,11 +544,11 @@ pub open spec fn apic_call(s: State, i: Inputs) -> Hypercall {
         simple(Call::GetVpState { vp: v, ids: state_ids(), dirty: vp_dirty(s, i, v) })
     } else if !idle_child_vp(s, v) {
         simple(Call::SetVpState { vp: v, regs: vp_taken(s, i, v), activity: s.vp(v).activity })
-    } else if state_valid(s.vp(v), words) {
+    } else if state_valid(s.vp(v), words, i.tsc) {
         simple(
             Call::SetVpState {
                 vp: v,
-                regs: merged(s.vp(v), vp_taken(s, i, v), state_regs(s.vp(v), words)),
+                regs: merged(s.vp(v), vp_taken(s, i, v), state_regs(s.vp(v), words, i.tsc)),
                 activity: s.vp(v).activity,
             },
         )
@@ -805,11 +805,11 @@ pub(super) proof fn lemma_apic_set_ok<V: Vps>(input: Seq<u8>, r: StateRan)
             let vp = lin.vp(v);
             let low = taken::<V>(dirty(r.6@), vp);
             let words = apic_words(r.7@);
-            let regs = low.union_prefer_right(state_regs(vp, words));
+            let regs = low.union_prefer_right(state_regs(vp, words, r.8@));
             let call = Call::SetVpState { vp: v, regs, activity: vp.activity };
             &&& dirty_wf(r.6@)
             &&& le_u32(input, 16) * PAGE_SIZE >= apic_state_size()
-            &&& state_valid(vp, words)
+            &&& state_valid(vp, words, r.8@)
             &&& valid_all::<V>(vp.cpuid, low)
             &&& valid(lin, call)
             &&& output(lin, call, Output::None)
@@ -824,7 +824,7 @@ pub(super) proof fn lemma_apic_set_ok<V: Vps>(input: Seq<u8>, r: StateRan)
     let vp = r.4@.vp(v);
     let low = decode::vp::taken(r.6@, vp);
     assert(low == taken::<V>(dirty(r.6@), vp));
-    decode::vp::lemma_merged(vp, low, state_regs(vp, apic_words(r.7@)));
+    decode::vp::lemma_merged(vp, low, state_regs(vp, apic_words(r.7@), r.8@));
     lemma_pool_moves_refl(r.5@);
 }
 
@@ -850,7 +850,7 @@ pub(super) proof fn lemma_apic_set_value<V: Vps>(input: Seq<u8>, r: StateRan)
             &&& idle_child_vp(r.4@, v)
             &&& r.4@.partitions[v.partition].apic
             &&& le_u32(input, 16) * PAGE_SIZE >= apic_state_size()
-            &&& state_valid(vp, apic_words(r.7@))
+            &&& state_valid(vp, apic_words(r.7@), r.8@)
             &&& !valid_all::<V>(vp.cpuid, taken::<V>(dirty(r.6@), vp))
         }),
         r.0 == status::INVALID_REGISTER_VALUE,
@@ -863,10 +863,10 @@ pub(super) proof fn lemma_apic_set_value<V: Vps>(input: Seq<u8>, r: StateRan)
     let v = header_vp(input);
     let vp = lin.vp(v);
     let low = decode::vp::taken(r.6@, vp);
-    let w = state_regs(vp, apic_words(r.7@));
+    let w = state_regs(vp, apic_words(r.7@), r.8@);
     assert(low == taken::<V>(dirty(r.6@), vp));
     vp_proofs::lemma_page_unfolded(r.6@, vp);
-    lemma_state_folded(vp, apic_words(r.7@));
+    lemma_state_folded(vp, apic_words(r.7@), r.8@);
     let regs = merged(vp, low, w);
     assert(checked(true, regs) =~= low);
     let call = Call::SetVpState { vp: v, regs, activity: vp.activity };
@@ -884,7 +884,7 @@ pub(super) proof fn lemma_apic_set_malformed(input: Seq<u8>, r: StateRan)
             ) == apic_call(r.4@, i),
         idle_child_vp(r.4@, header_vp(input)),
         le_u32(input, 16) * PAGE_SIZE >= apic_state_size(),
-        !dirty_wf(r.6@) || !state_valid(r.4@.vp(header_vp(input)), apic_words(r.7@)),
+        !dirty_wf(r.6@) || !state_valid(r.4@.vp(header_vp(input)), apic_words(r.7@), r.8@),
         r.0 == status::INVALID_PARAMETER,
         r.5@ == r.4@,
     ensures

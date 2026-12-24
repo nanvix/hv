@@ -361,11 +361,13 @@ pub proof fn lemma_origin_after(v: Vp, entries: Seq<(u32, u128)>, k: nat)
 /// The registers that SetVpState writes for `APIC` state `s` of VP `vp` (hv-spec's
 /// `abi::apic::state::state_regs`) are names that stage B's decoding folds
 /// (`abi::apic::folded_name`): it checks them itself, against the VP's APIC.
-pub proof fn lemma_state_folded(vp: Vp, s: Seq<u32>)
+pub proof fn lemma_state_folded(vp: Vp, s: Seq<u32>, tsc: u64)
     ensures
-        forall|n: RegId| #[trigger] state_regs(vp, s).contains_key(n) ==> folded_name(n),
+        forall|n: RegId| #[trigger] state_regs(vp, s, tsc).contains_key(n) ==> folded_name(n),
 {
-    assert forall|n: RegId| #[trigger] state_regs(vp, s).contains_key(n) implies folded_name(n) by {
+    assert forall|n: RegId| #[trigger] state_regs(vp, s, tsc).contains_key(n) implies folded_name(
+        n,
+    ) by {
         if APIC_IRR0 <= n < APIC_IRR0 + 8 {
             assert(irr_word(n));
         }

@@ -736,14 +736,14 @@ pub open spec fn apic_state_call(s: State, i: Inputs) -> Hypercall {
         simple(Call::GetVpState { vp: v, ids: apic::state::state_ids(), dirty: vp_dirty(s, i, v) })
     } else if !idle_child_vp(s, v) {
         simple(Call::SetVpState { vp: v, regs: vp_taken(s, i, v), activity: s.vp(v).activity })
-    } else if apic::state::state_valid(s.vp(v), apic_words(i.state)) {
+    } else if apic::state::state_valid(s.vp(v), apic_words(i.state), i.tsc) {
         simple(
             Call::SetVpState {
                 vp: v,
                 regs: merged(
                     s.vp(v),
                     vp_taken(s, i, v),
-                    apic::state::state_regs(s.vp(v), apic_words(i.state)),
+                    apic::state::state_regs(s.vp(v), apic_words(i.state), i.tsc),
                 ),
                 activity: s.vp(v).activity,
             },

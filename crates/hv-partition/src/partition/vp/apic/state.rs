@@ -246,7 +246,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// finalized child it holds the VP and checks and writes through `Vps::set_apic_state` in one
     /// hold of the side's lock: it takes effect where that hold found the VP, `r.2`, or, if a
     /// check fails before it, where the call's hold found it. If another CPU runs the VP, the
-    /// call fails in a state `r.2` where the VP runs, and the view stays `pre`.
+    /// call fails in a state `r.2` where the VP runs, and the view stays `pre`. `r.3` is the value
+    /// of the host's TSC that the VP port read for the state, by which the timer's count goes on.
     #[allow(clippy::too_many_arguments, reason = "the call's inputs, its CPU, and its ghost state")]
     #[verifier::spinoff_prover]
     pub fn set_vp_apic_state(
@@ -259,7 +260,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         state: &mut Page,
         me: u32,
         pre: Ghost<State>,
-    ) -> (r: (Result<(), Error>, Ghost<State>, Ghost<State>))
+    ) -> (r: (Result<(), Error>, Ghost<State>, Ghost<State>, Ghost<u64>))
         requires
             old(self).refines(pre@),
             inv(pre@),
@@ -282,7 +283,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 let vp = lin.vp(v);
                 let words = apic_words(final(state)@);
                 let t = taken::<V>(dirty(final(page)@), vp);
-                let regs = t.union_prefer_right(state_regs(vp, words));
+                let regs = t.union_prefer_right(state_regs(vp, words, r.3@));
                 let call = Call::SetVpState { vp: v, regs, activity: vp.activity };
                 match r.0 {
                     Ok(()) => {
@@ -290,7 +291,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         &&& refreshed(pre@, lin, v)
                         &&& inv(lin)
                         &&& count * PAGE_SIZE >= apic_state_size()
-                        &&& state_valid(vp, words)
+                        &&& state_valid(vp, words, r.3@)
                         &&& valid_all::<V>(vp.cpuid, t)
                         &&& valid(lin, call)
                         &&& output(lin, call, Output::None)
@@ -302,7 +303,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         &&& inv(lin)
                         &&& idle_child_vp(lin, v)
                         &&& count * PAGE_SIZE >= apic_state_size()
-                        &&& state_valid(vp, words)
+                        &&& state_valid(vp, words, r.3@)
                         &&& !valid_all::<V>(vp.cpuid, t)
                         &&& post == lin
                     },
@@ -311,7 +312,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         &&& inv(lin)
                         &&& idle_child_vp(lin, v)
                         &&& count * PAGE_SIZE >= apic_state_size()
-                        &&& !dirty_wf(final(page)@) || !state_valid(vp, words)
+                        &&& !dirty_wf(final(page)@) || !state_valid(vp, words, r.3@)
                         &&& post == lin
                     },
                     Err(Error::Invalid(Reason::Buffer)) => {
@@ -337,7 +338,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let ghost v = VpRef { partition: p as nat, index: index as nat };
         let (i, held, _, Ghost(before), Ghost(lin)) = match self.set_hold(p, index, &[], me, pre) {
             Ok(found) => found,
-            Err((e, at)) => return (Err(e), pre, at),
+            Err((e, at)) => return (Err(e), pre, at, Ghost(0)),
         };
         let slot = i as u16;
         proof {
@@ -356,7 +357,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         // The state fits a page.
         if count == 0 {
             self.release_held(Ghost(p), Ghost(index), held, pre, Ghost(before), Ghost(lin));
-            return (Err(Error::Invalid(Reason::Buffer)), Ghost(lin), Ghost(lin));
+            return (Err(Error::Invalid(Reason::Buffer)), Ghost(lin), Ghost(lin), Ghost(0));
         }
         self.vps.copy_registers(slot, index, page);
         let mut fields: [(u32, u128); DIRTY_MAX] = blank();
@@ -364,11 +365,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             Some(n) => n,
             None => {
                 self.release_held(Ghost(p), Ghost(index), held, pre, Ghost(before), Ghost(lin));
-                return (Err(Error::Invalid(Reason::Parameter)), Ghost(lin), Ghost(lin));
+                return (Err(Error::Invalid(Reason::Parameter)), Ghost(lin), Ghost(lin), Ghost(0));
             },
         };
         let changed = fields_prefix(&fields, n, Ghost(page@));
-        let (result, Ghost(found)) = self.write_apic_state(
+        let (result, Ghost(found), tsc) = self.write_apic_state(
             slot,
             index,
             first,
@@ -396,15 +397,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 ));
                 super::super::proofs::lemma_refreshed(before, *self, pre@, v);
             }
-            return (Err(e), Ghost(lin), Ghost(lin));
+            return (Err(e), Ghost(lin), Ghost(lin), tsc);
         }
         if held {
             self.vps.release();
         }
         let ghost t = taken::<V>(dirty(page@), found);
-        let ghost regs = t.union_prefer_right(state_regs(found, apic_words(state@)));
+        let ghost regs = t.union_prefer_right(state_regs(found, apic_words(state@), tsc@));
         proof {
-            proofs::lemma_state_set(lin, v, apic_words(state@), t);
+            proofs::lemma_state_set(lin, v, apic_words(state@), tsc@, t);
             assert(self.children@ =~= before.children@.update(p as int, self.children@[p as int]));
             assert(self.vps.vps(p as nat) =~= before.vps.vps(p as nat).insert(
                 index as nat,
@@ -422,7 +423,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 0,
             );
         }
-        (Ok(()), Ghost(model::set_state(lin, v, regs, found.activity, 0)), Ghost(lin))
+        (Ok(()), Ghost(model::set_state(lin, v, regs, found.activity, 0)), Ghost(lin), tsc)
     }
 
     /// The checks and writes of `set_vp_apic_state` for still stage B VP `index` of child `slot`,
@@ -431,9 +432,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// `first` into `state` and checks it through the VP's APIC side (`Vps::set_apic_state`),
     /// which writes it only if the registers that the call takes from the page passed their checks
     /// too, and then writes those into the VP's record and rewrites the VP's register page. The
-    /// side's hold finds the VP as `r.1`, where the call takes effect. The caller releases the VP
-    /// and proves the refinement. Taking them out of `set_vp_apic_state` gives the VP directory's
-    /// checks and writes a query of their own, without hv-spec's state (#2367).
+    /// side's hold finds the VP as `r.1`, where the call takes effect, at host TSC `r.2`, which the
+    /// port read. The caller releases the VP and proves the refinement. Taking them out of
+    /// `set_vp_apic_state` gives the VP directory's checks and writes a query of their own, without
+    /// hv-spec's state (#2367).
     #[verifier::spinoff_prover]
     fn write_apic_state(
         &mut self,
@@ -443,7 +445,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         changed: &[(u32, u128)],
         state: &mut Page,
         Ghost(page): Ghost<Seq<u8>>,
-    ) -> (r: (Result<(), Error>, Ghost<hv_spec::state::Vp>))
+    ) -> (r: (Result<(), Error>, Ghost<hv_spec::state::Vp>, Ghost<u64>))
         requires
             old(self).vps.wf(),
             old(self).vps.vps(slot as nat).contains_key(index as nat),
@@ -470,7 +472,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 let (vp, found) = (old(self).vps.vps(slot as nat)[index as nat], r.1@);
                 let words = apic_words(final(state)@);
                 let t = taken::<V>(dirty(page), found);
-                let regs = t.union_prefer_right(state_regs(found, words));
+                let regs = t.union_prefer_right(state_regs(found, words, r.2@));
                 &&& found == (Vp {
                     regs: found.regs,
                     activity: found.activity,
@@ -491,7 +493,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 &&& page_taken(t)
                 &&& match r.0 {
                     Ok(()) => {
-                        &&& state_valid(found, words)
+                        &&& state_valid(found, words, r.2@)
                         &&& valid_all::<V>(found.cpuid, t)
                         &&& final(self).vps.vps(slot as nat) == old(self).vps.vps(
                             slot as nat,
@@ -513,14 +515,14 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         )
                     },
                     Err(Error::Invalid(Reason::RegisterValue)) => {
-                        &&& state_valid(found, words)
+                        &&& state_valid(found, words, r.2@)
                         &&& !valid_all::<V>(found.cpuid, t)
                         &&& final(self).vps.vps(slot as nat) == old(self).vps.vps(
                             slot as nat,
                         ).insert(index as nat, found)
                     },
                     Err(Error::Invalid(Reason::Parameter)) => {
-                        &&& !state_valid(found, words)
+                        &&& !state_valid(found, words, r.2@)
                         &&& final(self).vps.vps(slot as nat) == old(self).vps.vps(
                             slot as nat,
                         ).insert(index as nat, found)
@@ -538,7 +540,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let shadow = taken_state(&self.vps, slot, index, changed, Ghost(slot as nat));
         let values_ok = regs::taken_ok(&self.vps, slot, index, changed, shadow);
         // The port writes the state only if the page's registers passed their checks too.
-        let (ok, Ghost(found)) = self.vps.set_apic_state(slot, index, &words, values_ok);
+        let (ok, Ghost(found), tsc) = self.vps.set_apic_state(slot, index, &words, values_ok);
         let ghost t = written(regs_of(changed@), shadow, Map::empty());
         proof {
             super::super::proofs::lemma_taken_written::<V>(
@@ -554,7 +556,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             } else {
                 Reason::RegisterValue
             };
-            return (Err(Error::Invalid(reason)), Ghost(found));
+            return (Err(Error::Invalid(reason)), Ghost(found), tsc);
         }
         let none: &[(u32, u128)] = &[];
         proof {
@@ -563,13 +565,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         regs::write(&mut self.vps, slot, index, none, changed, shadow);
         self.vps.rewrite_page(slot, index);
         proof {
-            proofs::lemma_state_written(found, words@, t);
+            proofs::lemma_state_written(found, words@, tsc@, t);
             assert(self.vps.vps(slot as nat) =~= vps.insert(
                 index as nat,
                 self.vps.vps(slot as nat)[index as nat],
             ));
         }
-        (Ok(()), Ghost(found))
+        (Ok(()), Ghost(found), tsc)
     }
 }
 

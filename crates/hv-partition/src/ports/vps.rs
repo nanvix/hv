@@ -994,10 +994,12 @@ pub trait Vps: Sized {
     /// `spec::apic_written`): the IRR's vectors pend as the VMM's, IRR bit 2 is the pending NMI,
     /// and the latched INIT and SIPI are dropped. If `take` is clear, the call only checks the
     /// state, and the VP stays as the hold found it: SetVpState checks the state before the
-    /// register page's fields, but it writes nothing until both pass.
+    /// register page's fields, but it writes nothing until both pass. The last result is the value
+    /// of the host's TSC at which the state takes effect.
     fn set_apic_state(&mut self, p: u16, i: u32, s: &[u32; APIC_STATE_DWORDS], take: bool) -> (r: (
         bool,
         Ghost<Vp>,
+        Ghost<u64>,
     ))
         requires
             old(self).wf(),
@@ -1040,11 +1042,11 @@ pub trait Vps: Sized {
                     } else {
                         Self::reset_value(n)
                     })
-                &&& r.0 == apic_state_valid(found, s@)
+                &&& r.0 == apic_state_valid(found, s@, r.2@)
                 &&& after == before.insert(
                     i as nat,
                     if r.0 && take {
-                        apic_written(found, apic_state_regs(found, s@), found.activity)
+                        apic_written(found, apic_state_regs(found, s@, r.2@), found.activity)
                     } else {
                         found
                     },

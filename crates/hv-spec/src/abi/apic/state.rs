@@ -187,11 +187,11 @@ pub open spec fn holds(a: Apic, x2apic: bool, s: Seq<u32>) -> bool {
 }
 
 /// `s` is an `APIC` state that VP `vp` takes, which `SET_VP_STATE` sets (docs/abi.md, "The `APIC`
-/// state type"), as hv-vlapic's `Vlapic::set_state` takes it: one that its APIC can hold in its
-/// mode (`holds`), or, with IA32_APIC_BASE's EN clear, the state that the VP reports then, which
-/// INIT left, but for IRR bit 2, since a VP keeps its pending NMI while its APIC is globally
-/// disabled.
-pub open spec fn state_valid(vp: Vp, s: Seq<u32>) -> bool {
+/// state type"), when the host's TSC reads `_tsc`, which it doesn't depend on yet (#2803), as
+/// hv-vlapic's `Vlapic::set_state` takes it: one that its APIC can hold in its mode (`holds`), or,
+/// with IA32_APIC_BASE's EN clear, the state that the VP reports then, which INIT left, but for IRR
+/// bit 2, since a VP keeps its pending NMI while its APIC is globally disabled.
+pub open spec fn state_valid(vp: Vp, s: Seq<u32>, _tsc: u64) -> bool {
     if enabled(vp.regs) {
         holds(apic_of(vp), x2apic(vp.regs), s)
     } else {
@@ -227,7 +227,8 @@ pub open spec fn state_value(s: Seq<u32>, id: RegId) -> int {
 }
 
 /// The registers that `SET_VP_STATE` writes for `APIC` state `s`, which VP `vp` takes
-/// (`state_valid`), as hv-vlapic's `Vlapic::set_state` does:
+/// (`state_valid`), when the host's TSC reads `_tsc`, which they don't depend on yet (#2803), as
+/// hv-vlapic's `Vlapic::set_state` does:
 /// - always the IRR's words, which stand for the VP's events (`set_irr`), its pending NMI among
 ///   them, and the latched INIT and SIPI, as 0, which clears them (`latched::write`);
 /// - with the APIC enabled, also the SVR, the ISR, the TMR, the ESR, the ICR, the LVT entries, and
@@ -239,7 +240,7 @@ pub open spec fn state_value(s: Seq<u32>, id: RegId) -> int {
 ///   (`lapic::timer::deadline_after`).
 ///
 /// With EN clear, the VP keeps every register: the state is the one that it reports.
-pub open spec fn state_regs(vp: Vp, s: Seq<u32>) -> Regs {
+pub open spec fn state_regs(vp: Vp, s: Seq<u32>, _tsc: u64) -> Regs {
     let latched = reg(name::LATCHED_INIT_SIPI);
     let irr = Set::<nat>::range(APIC_IRR0, APIC_IRR0 + 8).insert(latched);
     let names = if !enabled(vp.regs) {

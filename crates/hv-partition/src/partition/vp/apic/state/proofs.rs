@@ -89,12 +89,12 @@ pub(super) proof fn lemma_state_lists<V: Vps>(changed: Seq<(u32, u128)>)
     }
 }
 
-/// A stage B SetVpState, on idle VP `v` in `lin`, of `APIC` state `s`'s registers over the
-/// registers `t` that it takes from the register page (`spec::page_taken`), which the VP may hold:
-/// the call is valid, with no output, since its validity checks `t` alone, the state's registers
-/// being names that the decoding folds (`abi::apic::checked`). Its registers hold no TSC, and none
-/// of the hypercall page's, which it keeps.
-pub(super) proof fn lemma_state_set(lin: State, v: VpRef, s: Seq<u32>, t: Regs)
+/// A stage B SetVpState, on idle VP `v` in `lin`, of `APIC` state `s`'s registers, at host TSC
+/// `tsc`, over the registers `t` that it takes from the register page (`spec::page_taken`), which
+/// the VP may hold: the call is valid, with no output, since its validity checks `t` alone, the
+/// state's registers being names that the decoding folds (`abi::apic::checked`). Its registers hold
+/// no TSC, and none of the hypercall page's, which it keeps.
+pub(super) proof fn lemma_state_set(lin: State, v: VpRef, s: Seq<u32>, tsc: u64, t: Regs)
     requires
         idle_child_vp(lin, v),
         lin.partitions[v.partition].apic,
@@ -102,7 +102,7 @@ pub(super) proof fn lemma_state_set(lin: State, v: VpRef, s: Seq<u32>, t: Regs)
         values_valid(lin.vp(v), t),
     ensures
         ({
-            let (vp, w) = (lin.vp(v), state_regs(lin.vp(v), s));
+            let (vp, w) = (lin.vp(v), state_regs(lin.vp(v), s, tsc));
             let regs = t.union_prefer_right(w);
             let call = Call::SetVpState { vp: v, regs, activity: vp.activity };
             &&& valid(lin, call)
@@ -112,9 +112,9 @@ pub(super) proof fn lemma_state_set(lin: State, v: VpRef, s: Seq<u32>, t: Regs)
         }),
 {
     reveal(tsc_register);
-    let (vp, w) = (lin.vp(v), state_regs(lin.vp(v), s));
+    let (vp, w) = (lin.vp(v), state_regs(lin.vp(v), s, tsc));
     let regs = t.union_prefer_right(w);
-    lemma_state_folded(vp, s);
+    lemma_state_folded(vp, s, tsc);
     assert(checked(true, regs) =~= t);
     // Neither the TSC nor the synthetic MSRs' registers are names that the decoding folds.
     assert(!folded_name(TSC as nat));
@@ -127,12 +127,12 @@ pub(super) proof fn lemma_state_set(lin: State, v: VpRef, s: Seq<u32>, t: Regs)
 /// (`ports::spec::apic_written`) and then the record's write of the registers `t` that the call
 /// takes from the register page (`spec::page_taken`) leave is hv-spec's SetVpState of them
 /// (`ports::fold::lemma_set_state`).
-pub(super) proof fn lemma_state_written(vp: Vp, s: Seq<u32>, t: Regs)
+pub(super) proof fn lemma_state_written(vp: Vp, s: Seq<u32>, tsc: u64, t: Regs)
     requires
         page_taken(t),
     ensures
         ({
-            let w = state_regs(vp, s);
+            let w = state_regs(vp, s, tsc);
             let regs = t.union_prefer_right(w);
             let y = apic_written(vp, w, vp.activity);
             Vp {
@@ -147,8 +147,8 @@ pub(super) proof fn lemma_state_written(vp: Vp, s: Seq<u32>, t: Regs)
         }),
 {
     reveal(tsc_register);
-    let w = state_regs(vp, s);
-    lemma_state_folded(vp, s);
+    let w = state_regs(vp, s, tsc);
+    lemma_state_folded(vp, s, tsc);
     lemma_set_state(vp, w, vp.activity, t, Map::empty());
     assert(w.union_prefer_right(Map::empty()) =~= w);
     assert(t.union_prefer_right(Map::empty()) =~= t);
