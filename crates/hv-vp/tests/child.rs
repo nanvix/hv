@@ -17,6 +17,7 @@ use hv_hypercall::page::Page;
 use hv_partition::ports::vps::CpuidEntry;
 use hv_partition::ports::{HostRam, Stores};
 use hv_shootdown::partition::Kick;
+use hv_spec::prim::{Gfn, Mapping};
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Caps, Intercepts, Native, TimeBound};
 use hv_virt::event::Injection;
@@ -42,7 +43,7 @@ use hv_vp::tags::child_vp_tag;
 use hv_vp::vps::blocks::Blocks;
 use hv_vp::vps::policy::{Limits, RESET_LIMITS};
 use hv_vp::vps::xsave::{RESET_FEATURES, reset_area};
-use vstd::prelude::{Ghost, Tracked, nat};
+use vstd::prelude::{Ghost, Map, Tracked, nat};
 use vstd::raw_ptr::PointsTo;
 
 use mock::{Block, Cpu, IF, Run};
@@ -2614,7 +2615,7 @@ impl Blocks<Block> for Heap {
 struct NoRam;
 
 impl HostRam for NoRam {
-    fn load(&self, _: u64) -> u64 {
+    fn load(&self, _: u64, _: Ghost<Map<Gfn, Mapping>>, _: Ghost<u64>) -> u64 {
         unreachable!()
     }
 }

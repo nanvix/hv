@@ -585,10 +585,10 @@ has it in, which is the open rest of the run loop's induction (#3054, below).
     invalidation glue, hv's caches through a hold, hv's root partition, and hv's DispatchVp glue. Host tests watch the
     root that `create_vp` hands over. The rest, `vps::regs::build` and hv-vmx's entries included, has only review and the
     scenarios. Under SVM, each VMRUN runs on its block's nested root, with the flush that the CPU owed (above). What no
-    contract says is review's. The check that an entry uses up is the CPU's latest: hv-vp's `child::run`, hv-svm's
-    `Runner::run`, and the root's loop each ask for one right before the entry. But a token stays good after the CPU has
-    checked another partition, and then no unmap in the first one waits for the CPU. And under SVM, `Cpu::hold_events`
-    executes CLGI, and `Cpu::take_flush_request` clears the CPU's request.
+    contract says is review's: that the check that an entry uses up is the CPU's latest. hv-vp's `child::run`, hv-svm's
+    `Runner::run`, and the root's loop each ask for one right before the entry, but a token stays good after the CPU has
+    checked another partition, and then no unmap in the first one waits for the CPU. And under SVM, that
+    `Cpu::hold_events` executes CLGI, and that `Cpu::take_flush_request` clears the CPU's request.
   - **That a flush in hv's record of the CPUs' tags is one that the processor made (#3035).** `Processor::cached` and
     `linear` are hv's own ghost record. That hv-vmx executes the INVEPT or INVVPID for which the record drops a tag, and
     that hv-svm's `Runner::retire` has the ASID pool drop one, is code and review. So is the INVEPT right after VMXON
@@ -1068,6 +1068,7 @@ has it in, which is the open rest of the run loop's induction (#3054, below).
 | The partition, memory, VP, register, state, CPUID and policy calls change hv's table as the model's calls change its state, and fail as they do | the contracts of hv-partition's `Partitions`, and of its forwarders in `dispatch`, by hv-hypercall's `handler::spec::simple_ok`, `simple_failed`, `rep_ok`, `rep_failed`, `vp_single`, `vp_scanned` |
 | hv takes for a child only the CPUID tables, MSR policies and register values that the model allows, and it can handle every child's MSR policy | hv-vp `vps::policy::check`, `handles`, `default`, `vps::policy::cpuid::supported`, `allowed`; hv-spec `lemma_handleable_msrs`, `lemma_supported_allowed`, `invariant::inv` |
 | One CPU at a time runs a VP, and the VP port refines the model's VPs | hv-vp `directory::slot` (`RunProtocol`), `impl Vps for Children` (`vps::spec::inv`) |
+| The VP directory holds each partition's TSC offset and synthetic MSRs as the table's last write left them, the values that it gave and the others as they were, so they're the VP port's own whenever the table's lock is free | hv-vp `Directory::set_words` (`directory::written`), `directory::count` (`CountProtocol::words`), `vps::spec::writers_wf` |
 | A VP that shut down stays parked shut until a call holds or deletes it | hv-partition `ports::vps::parked_shut`, `from_child`; hv-vp `Slot::park_shut`, `hold_shut`, `LocalHistory::sealed_clean` |
 | TranslateGva's result is the model's, for some memory (below) | hv-guest `memo::walk`; hv-vp `vps::translate::translate_gva`; hv-partition `Partitions::translate_gva`; hv-spec `translate::vp_gva` |
 | The bytes that hv makes of a VP's registers for its register page show them in that page's layout, which hv-partition defines after docs/abi.md, and those of its state for GetVpState are the model's encoding | hv-vp `vps::page::encode`, by hv-partition's `partition::vp::page::shows`; hv-vp `vps::xsave::write`; hv-partition `got_pages` |
@@ -1201,7 +1202,7 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
     10 MHz (`inv_platform`, `exit::time::proofs`, #2348), spec-model. hv has both since #2363, fast path 4 where the
     TSC runs faster than 10 MHz: SetMsrPolicy takes each one's MSRs whole, and only where hv has it (#2362), the table
     writes the TSC offset and the synthetic MSRs in one window of the VP directory's count (#2357, #2359; that it stores
-    each value is its code), and the root payloads' `reference_time` case runs a child with both under hv (#2364),
+    each value: #3036), and the root payloads' `reference_time` case runs a child with both under hv (#2364),
     hyperv-enlightenments. The MTRRs, fast path 5 (#2457): hv-abi's 30 MSRs, `IA32_MTRRCAP`, the MTRRs, and `SYSCFG`,
     which no new child's policy holds, and the fast path's bit; in the model, the fast path's MSRs, which SetMsrPolicy
     takes whole, and only where hv has the fast path (`fast_path::fast_msrs`, `lemma_msr_policy_valid`),
@@ -1748,10 +1749,9 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
     the one that the processor took (#3027), is [T6](#t6-cpu-state-isolation)'s.
   - **Smaller gaps (#3036).** The values that Stats returns, of which the table's own functions state only a child's
     mapped pages and pool frames, and the census's sum; which DMA fault the drain returns, and which record it clears;
-    that the directory stores the values that it's given (`Directory::set_words`); that a run opens the windows that the
-    VMM asks for, and tells its host of each entry and exit; and a few premises that nothing supplies: `redo_wf` of
-    `lemma_refused`, and while a VP runs, `features_hosted` and `limits_ok` of `lemma_effected_regs`, `limits_ok` of
-    `lemma_access_b`, and an IA32_DEBUGCTL of 0 of `lemma_halted_b`.
+    that a run opens the windows that the VMM asks for, and tells its host of each entry and exit; and a few premises
+    that nothing supplies: `redo_wf` of `lemma_refused`, and while a VP runs, `features_hosted` and `limits_ok` of
+    `lemma_effected_regs`, `limits_ok` of `lemma_access_b`, and an IA32_DEBUGCTL of 0 of `lemma_halted_b`.
 - **Trusted.** The calling CPU is a model CPU in root mode, by the root run loop's glue (root-vmx); that it's at CPL 0
   is proved. hv's hypercall glue (approved): it holds the lock from the table's first use to the VMCALL's end, copies
   root frames only after the table says the root reaches them, reads each input once, copies to the frames that its

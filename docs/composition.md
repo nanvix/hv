@@ -372,7 +372,9 @@ that stays unproven; see each path's "Nothing checks".
      mirror's odd count, after the page's code and both MSRs, as is every locked write of the words that the count
      covers, the page's MSRs, the reference TSC MSR and the partition's TSC offset, SetVpRegisters' included, which
      stores the offset in the same write as the MSRs that it sets. hv-vp's count protocol (`directory::count`) checks
-     that store order: only a write that its odd count opened stores a word, and its even count closes it; hv-vp's and
+     that store order: only a write that its odd count opened stores a word, and its even count closes it. The writer's
+     token holds the words' values, so a write leaves the values that it's given (`Directory::set_words`), and the VP
+     port's own copy is the directory's whenever the lock is free (`vps::spec::writers_wf`). hv-vp's and
      hv-partition's tests check that hv writes each page before that write. A lock-free read of any of them retries
      while the count is odd or changes, so it sees no write half done, and the VP's completion stays pending,
      unobservable, until the run applies it. Other CPUs' runs may then see the page change between a view and the

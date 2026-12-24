@@ -14,12 +14,14 @@ extern crate std;
 use hv_mm::frames::Frames;
 use hv_paging::mem::DirectMem;
 use hv_partition::ports::*;
+use hv_spec::prim::{Gfn, Mapping};
 use std::alloc::{Layout, alloc_zeroed};
 use std::cell::{Cell, RefCell};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::vec::Vec;
+use vstd::prelude::{Ghost, Map};
 
 /// Memory that a pool zeroes the frames it frees or hands back through: a buffer that holds RAM
 /// frames 0..0x100, the only ones that the tests deposit, at their address plus its base. The
@@ -39,7 +41,7 @@ pub fn ram() -> DirectMem {
 pub struct Words(pub BTreeMap<u64, u64>);
 
 impl HostRam for Words {
-    fn load(&self, addr: u64) -> u64 {
+    fn load(&self, addr: u64, _: Ghost<Map<Gfn, Mapping>>, _: Ghost<u64>) -> u64 {
         assert!(addr.is_multiple_of(8) && addr < 1 << 52);
         self.0.get(&addr).copied().unwrap_or(0)
     }
