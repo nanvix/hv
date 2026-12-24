@@ -865,7 +865,9 @@ warns about the locks' checks and an AMD IOMMU's capability block that doesn't l
 `unsafe_vtd_without_catch_all`, it needs no catch-all unit; and with `unsafe_missing_microcode`, it only warns of what
 the CPUs lack. hv's other stops depend on hv.toml and on what its boot pool has left, rather than on the machine, and
 have no id: the deposit pool's and the partition table's refusals, and the boot pool's running out for VT-d, hv's page
-tables, the CPUs' stacks, or the APs' trampoline.
+tables, the CPUs' stacks, or the APs' trampoline. Nor has the refusal of a processor that would stay outside hv
+([boot](architecture/boot.md#every-processor-runs-hv)): only hv's boot shows whether each CPU comes online, in VMX
+operation or with SVM on.
 
 The probe predicts which CPUs run root vCPUs with SMT off, as on every stick that xtask builds: it reads no `hv.toml`,
 and none there sets `smt`. `survey-cpus`' count of root vCPUs, in its `detail`, and `acpi-root-view` go by that. An

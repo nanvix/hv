@@ -100,8 +100,9 @@ flowchart LR
   MSR_BIOS_DONE's IA_UNTRUSTED, which keeps every host-bridge register read-only outside SMM. The datasheets' "OS"
   access column is read as all software outside SMM once IA_UNTRUSTED is set (owner decision, 2026-12-04). hv
   doesn't police the root's PCI configuration accesses beyond that.
-- The MADT lists every processor that the firmware leaves able to run code, or can turn on later. hv refuses to start
-  unless each of the first runs hv, and where it lists any of the second
+- The MADT that hv reads, the first where the firmware lists two, marks every processor that the firmware leaves able
+  to run code as Enabled, and every one that the platform can turn on later as Online Capable. hv refuses to start
+  unless each Enabled one runs hv, and where any is Online Capable alone
   ([boot](architecture/boot.md#every-processor-runs-hv)).
 - No malicious DMA happens between the loader's start and the moment hv enables VT-d, unless firmware's pre-boot
   DMA protection covers that window and hv takes it over. If hv can't take firmware's VT-d over, as when firmware's

@@ -192,8 +192,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   every unit or IOMMU, and gives the frame table every RMRR or IVMD (docs/TRUSTED.md, "hv's VT-d bring-up", "hv's AMD-Vi
   bring-up", and "hv's frame-table glue"). hv-hwspec's models of VT-d and AMD-Vi, and hv-iommu's
   wrappers of the units' registers, are trusted too. Every theorem takes it that no processor runs code but the model's
-  CPUs, which are those on hv's list. hv checks that at boot for the processors that the MADT lists (`startup::check`,
-  #3107), and takes the firmware's word that it lists them all ([threat model](threat-model.md#assumptions)).
+  CPUs, which are those on hv's list. hv checks that at boot for the processors that the MADT marks as enabled
+  (`startup::check`, #3107), and takes the firmware's word that no other one can run code, now or later
+  ([threat model](threat-model.md#assumptions)).
   hv checks the chipset's lock bits at boot, which keep the root from
   changing how memory decodes, and refuses a host bridge that its table doesn't list (T3).
 

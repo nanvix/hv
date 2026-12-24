@@ -571,9 +571,10 @@ could run code of its own, with all of memory in reach, hv's included (T2):
 So once hv has started the APs, it refuses to go on unless:
 - every enabled processor in the MADT is online in hv, the SMT siblings that hv parks among them. It refuses more than
   64 as soon as it has read the MADT;
-- each of them is in VMX operation or has SVM on, parked or not. In VMX operation, an INIT is blocked, or causes a VM
-  exit, which hv drops, and a SIPI is discarded (SDM Vol. 3C §26.8, §28.2). With SVM on, VM_CR.R_INIT turns an INIT
-  into #SX, which stops hv (APM Vol. 2 §15.28). hv can't use a CPU on which that bit doesn't stick, unless a
+- each of them is in VMX operation or has SVM on, parked or not. In VMX operation, an INIT is blocked while hv runs,
+  and causes a VM exit while a guest does, which hv drops, and there a SIPI is discarded (SDM Vol. 3C §26.8, §28.2).
+  What's blocked waits for VMXOFF, which hv never executes on a CPU that's online. With SVM on, VM_CR.R_INIT turns an
+  INIT into #SX, which stops hv (APM Vol. 2 §15.28). hv can't use a CPU on which that bit doesn't stick, unless a
   hypervisor runs hv, which may not model it ([SVM backend](svm-backend.md#open-points)). Outside both, a device could
   send the CPU an INIT, and then a SIPI. Where the bootstrap processor has neither, hv runs no root, so the others
   needn't have them, either;
@@ -584,8 +585,8 @@ So once hv has started the APs, it refuses to go on unless:
 
 hv-smp's verified `startup::check` decides it, from what the bootstrap processor finds in the CPUs' data, and gives an
 `AllInHv`. What the root's vCPUs share holds one (`root::share`), so there's no root without it. The SMRR check comes
-first, so an AP whose SMRR differs is refused for that. That the MADT lists every processor is the firmware's word
-([threat model](../threat-model.md#assumptions)).
+first, so an AP whose SMRR differs is refused for that. That the MADT marks every processor that can run code, now or
+later, is the firmware's word ([threat model](../threat-model.md#assumptions)).
 
 ## Root construction
 
