@@ -969,8 +969,20 @@ state has each CPU in the partition that the protocol has it in, which is the op
     (`block::exit::spec::source`), and which ends the entry's step rather than being the step's own
     (`block::exit::spec::stepped`). `Runner::run` passes that on, with the exits that hv-svm makes itself
     (`processor::spec::took`, `made`): the NMI window at an entry, the #DB that the entry would raise, hv's NMI after
-    a route that enters again, the gate's hold, and the exits where the run gives up (`processor::spec::gave_up`). But
-    `Processor::enter` doesn't, so that hv handles the exit that EXITCODE names is code and tests (#3027).
+    a route that enters again, the gate's hold, and the exits where the run gives up (`processor::spec::gave_up`). The
+    run clears the route at its start, and records how far it got in the block (`block::exit::End`), each reason
+    only with its evidence: an exit that it gives up on has the code of the exit that `route` routed last, which
+    `route` put back (`Refusal::Route`), or which the run refused for the state that the route left, which fails
+    the entry checks (`Checks`) or loses what a child's guest keeps (`Kept`), or as a reported exit that didn't
+    enter (`NotEntered`), with that evidence on `Runner::give_up`'s contract, since the put-back discards that
+    state; a broken VMRUN's has the code in the VMCB and what broke it (`End::Broken`, `processor::spec::broke`):
+    the code, the VP's IA32_SPEC_CTRL that it left, or the bits of CR0 and CR4 that hv owns; a refused #DB's reason
+    is `own_debug`'s refusal or the failed checks (`End::Debug`); and hv's NMI and the gate's hold need the run to
+    have been held (`End::Held`), which only the gate's `Ran::Gated` and hv's wiring's `Reentry::reenter` record,
+    from control flow, since the gate isn't modeled, and the gate's hold needs no route back into the guest
+    (`reentered`), so that a hold at a reentry reports hv's NMI rather than discarding what the guest ran. `route`'s own `PutBack` has no finer reason: it is the safe side, where the
+    exit pipeline doesn't take the exit. But `Processor::enter` doesn't pass this on, so that hv handles the exit
+    that EXITCODE names is code and tests (#3027).
 
   hv-spec's exit itself is hv-virt's `model_exit`'s (`switch::effected::modeled`). Of the record's facts that the
   proof takes, the run states `child_guest`, `determined` and `child_exits` (`child::handled_itself`); the two others,
