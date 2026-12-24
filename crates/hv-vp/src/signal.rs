@@ -183,6 +183,7 @@ pub fn apply<B: ControlBlock, L: Local>(
             applied(old(block).guest(), p, signature, Init { cr4: B::spec_fixed().cr4, cs })
         },
         final(block).placement() == old(block).placement(),
+        old(block).canonical() ==> final(block).canonical(),
         final(local).inits() == old(local).inits() + if p.init && !bsp {
             1nat
         } else {
@@ -215,6 +216,7 @@ fn reset<B: ControlBlock>(block: &mut B, signature: u32, i: Init)
     ensures
         final(block).guest() == after_init(old(block).guest(), signature, i),
         final(block).placement() == old(block).placement(),
+        old(block).canonical() ==> final(block).canonical(),
 {
     reset_gprs(block, signature);
     reset_control(block, i);
@@ -228,6 +230,7 @@ fn reset_gprs<B: ControlBlock>(block: &mut B, signature: u32)
     ensures
         final(block).guest() == init_gprs(old(block).guest(), signature),
         final(block).placement() == old(block).placement(),
+        old(block).canonical() ==> final(block).canonical(),
 {
     block.set_reg(Reg::Gpr(0), 0);
     block.set_reg(Reg::Gpr(1), 0);
@@ -251,6 +254,7 @@ fn reset_control<B: ControlBlock>(block: &mut B, i: Init)
     ensures
         final(block).guest() == init_control(old(block).guest(), i),
         final(block).placement() == old(block).placement(),
+        old(block).canonical() ==> final(block).canonical(),
 {
     let cr0 = block.reg(Reg::Cr0);
     block.set_reg(Reg::Rip, 0xfff0);
@@ -275,6 +279,7 @@ fn reset_segments<B: ControlBlock>(block: &mut B, i: Init)
     ensures
         final(block).guest() == init_segments(old(block).guest(), i),
         final(block).placement() == old(block).placement(),
+        old(block).canonical() ==> final(block).canonical(),
 {
     set_segment(block, Segment::Cs, 0xf000, 0xffff_0000, 0xffff, i.cs);
     set_segment(block, Segment::Ss, 0, 0, 0xffff, SEGMENT_ATTRIBUTES);
@@ -299,6 +304,7 @@ fn start<B: ControlBlock>(block: &mut B, vector: u8, i: Init)
     ensures
         final(block).guest() == after_sipi(old(block).guest(), vector, i),
         final(block).placement() == old(block).placement(),
+        old(block).canonical() ==> final(block).canonical(),
 {
     if let Activity::WaitForSipi = block.activity() {
         let page = vector as u64;
@@ -336,6 +342,7 @@ fn set_segment<B: ControlBlock>(
             attributes,
         ),
         final(block).placement() == old(block).placement(),
+        old(block).canonical() ==> final(block).canonical(),
 {
     block.set_reg(Reg::Selector(s), selector);
     block.set_reg(Reg::Base(s), base);
