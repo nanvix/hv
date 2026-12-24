@@ -1031,7 +1031,7 @@ pub proof fn exited<B: ControlBlock>(exited: Exited<B>)
 }
 
 /// Right before the run goes on after an exit that changed nothing of the VP's state but its
-/// delivery to redo, for the proofs (T7): hv only served the exit (`passed`), or it was a nested
+/// delivery to redo, for the proofs (T7): hv passed over the exit (`passed`), or it was a nested
 /// fault that the tables no longer cause. The run left the VP as `exited` says (`Exited::ok`), so
 /// the record holds the VP as the exit left it. Like `exited`, it only requires, and it does
 /// nothing.
@@ -1041,7 +1041,7 @@ pub proof fn went_on<B>(exited: Exited<B>)
 {
 }
 
-/// `handle_exit` forwarded an exit (`forwarded`), or only served it (`passed`): it changed only the
+/// `handle_exit` forwarded an exit (`forwarded`), or passed over it (`passed`): it changed only the
 /// record's delivery to redo, from `ran` to `rec` (`spec_keep`). Opaque, so that `finish_exit`'s
 /// query doesn't reason about records' fields (#2602).
 #[verifier::opaque]
@@ -1054,8 +1054,8 @@ pub open spec fn redone<B>(
     rec == Record { redo: spec_keep(info.interrupted, held), ..ran }
 }
 
-/// A record that `handle_exit` forwarded or served an exit with (`redone`), and that the run then
-/// gave only a new PIC mark, is the one that `exited` and `went_on` require.
+/// A record that `handle_exit` forwarded or passed over an exit with (`redone`), and that the run
+/// then gave only a new PIC mark, is the one that `exited` and `went_on` require.
 proof fn lemma_redone<B>(
     ran: Record<B>,
     handled_rec: Record<B>,
@@ -4621,7 +4621,7 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
 /// entry's plan left them (`pic_from`, which `entry` witnesses), which it returns: a vector that
 /// the handling displaced goes back to the run page (`Pic::handled`), and the record's PIC mark
 /// follows. If the run then returns the CPU to the root after an exit that it forwards, or goes on
-/// after one that it only served, it states what the run left of the VP, for the proofs (`exited`,
+/// after one that it passed over, it states what the run left of the VP, for the proofs (`exited`,
 /// `went_on`). Its own function, so that `run`'s loop, whose proof it made too costly, doesn't see
 /// what such an exit leaves of the record (`redone`).
 #[allow(clippy::too_many_arguments, reason = "`handle_exit`'s, with the run's PIC vectors")]
