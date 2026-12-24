@@ -160,20 +160,21 @@ fn refuses_what_hv_cant_drive_with_its_line() {
             },
             "the IOMMU at DeviceID 0x0002 lies on PCI segment 0x0001, not 0",
         ),
-        // A second IOMMU that only a type-10h block describes, where hv reads type 11h.
+        // A second IOMMU that only a type-10h block describes, where hv reads type 11h, and that
+        // only its DeviceID tells from the first.
         (
             Some(ivrs(&[
                 ivhd(IVHD_10H, 2, 0, 0xfeb8_0000),
                 iommu.clone(),
-                ivhd(IVHD_10H, 0x40, 0, 0xfd00_0000),
+                ivhd(IVHD_10H, 0x40, 0, 0xfeb8_0000),
             ])),
             Refusal::Unread {
                 device_id: 0x40,
                 offset: 0x40,
-                base: 0xfd00_0000,
+                base: 0xfeb8_0000,
             },
             "the IVRS describes the IOMMU at DeviceID 0x0040, with its capability block at 0x40 \
-             and its registers at 0xfd000000, only in IVHD types that hv doesn't read",
+             and its registers at 0xfeb80000, only in IVHD types that hv doesn't read",
         ),
         (
             Some(ivrs(&[iommu.clone(), ivhd(IVHD_11H, 2, 0, 0xfd00_0000)])),

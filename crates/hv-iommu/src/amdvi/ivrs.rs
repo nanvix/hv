@@ -8,7 +8,7 @@
 //! that, and makes the refusals that need only the table; the bring-up makes those that need the
 //! IOMMUs' registers. `Refusal` says why.
 //!
-//! An IOMMU may appear in IVHD blocks of several types (§5.2.2.1). hv reads the blocks of one type,
+//! An IOMMU may appear in IVHD blocks of several types (§5.2). hv reads the blocks of one type,
 //! as Linux does: the highest of those at the first block's DeviceID. It refuses an IVRS that
 //! describes an IOMMU only in blocks of other types, which hv would leave undriven, and its devices'
 //! DMA untranslated. One PCI function may hold several IOMMUs, each with a capability block of its
