@@ -59,6 +59,7 @@ impl<'a, A: AddressSpace, R: HostRam> SpaceMemory<'a, A, R> {
             space.wf(),
         ensures
             m.space() == space,
+            m.ram() == ram,
     {
         SpaceMemory { space, ram }
     }

@@ -19,7 +19,8 @@ verus! {
 /// hv-guest's `Memo` loads each word at most once per call, so that a walk sees one memory.
 pub trait HostRam {
     /// Whether a load at `addr` gave `value`. Only `load` shows it, so a reader that promises it
-    /// can't make the value up. It says nothing about what the RAM holds.
+    /// can't make the value up. It says nothing about what the RAM holds, or when the load was: a
+    /// value that a reader kept from an earlier call would do, but hv's keep none.
     spec fn gave(&self, addr: u64, value: u64) -> bool;
 
     /// Loads the 8 bytes at `addr`, an 8-byte-aligned host-physical address, which is where a
@@ -35,9 +36,8 @@ pub trait HostRam {
 }
 
 impl HostRam for DirectRam {
-    /// True, and closed: `load` assumes nothing about the value, and a proof can't use this.
-    closed spec fn gave(&self, addr: u64, value: u64) -> bool {
-        true
+    open spec fn gave(&self, addr: u64, value: u64) -> bool {
+        DirectRam::gave(self, addr, value)
     }
 
     fn load(&self, addr: u64, _aspace: Ghost<Map<Gfn, Mapping>>, _gpa: Ghost<u64>) -> (value: u64) {
