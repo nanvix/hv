@@ -51,6 +51,7 @@ verus! {
 /// `len` bytes and operand size `size` (SMSW's), on a processor with capabilities `caps`, as
 /// `access` decides it from the block (`spec::cr_handled`, which says what it wrote). A LOCK that
 /// the instruction can't take never reaches it: the exit layer raises the #UD first.
+#[verifier::spinoff_prover]
 pub fn complete(block: &mut Block, caps: &SvmCaps, insn: Insn, len: u8, size: u8) -> (h: Handled)
     requires
         old(block).guest().injection is None,
@@ -109,6 +110,10 @@ pub fn complete(block: &mut Block, caps: &SvmCaps, insn: Insn, len: u8, size: u8
         // that leaves long mode changes the width that `complete_insn` wraps RIP at.
         Access::Read { gpr: d, value } => {
             block.complete_insn(len);
+            proof {
+                // NMIs stay as blocked as they were (`handled`), said before the registers change.
+                assert(block.guest().nmi_blocked == g.nmi_blocked);
+            }
             block.set_reg(Reg::Gpr(d), value);
             proof {
                 lemma_completed_runs(g, len);
@@ -118,6 +123,9 @@ pub fn complete(block: &mut Block, caps: &SvmCaps, insn: Insn, len: u8, size: u8
         },
         Access::Write { cr0: c0, cr4: c4, efer, flush } => {
             block.complete_insn(len);
+            proof {
+                assert(block.guest().nmi_blocked == g.nmi_blocked);
+            }
             block.set_reg(Reg::Cr0, c0);
             block.set_reg(Reg::Cr4, c4);
             block.set_reg(Reg::Efer, efer);
