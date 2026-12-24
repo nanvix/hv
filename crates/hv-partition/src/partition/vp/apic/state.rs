@@ -166,6 +166,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 }
             }),
     {
+        // The proof only hands the state's words on, whatever they are.
+        hide(state_of);
         let ghost v = VpRef { partition: p as nat, index: index as nat };
         let (i, held, _, Ghost(before), Ghost(lin)) = match self.set_hold(p, index, &[], me, pre) {
             Ok(found) => found,
