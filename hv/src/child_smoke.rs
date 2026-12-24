@@ -235,10 +235,6 @@ impl<B: ControlBlock> Blocks<B> for Image {
         stop::fatal(|| error!("child: the smoke's VPs read no TSC"))
     }
 
-    fn tsc_frequency() -> u64 {
-        stop::fatal(|| error!("child: the smoke's VPs read no TSC"))
-    }
-
     fn kick_runner(_: usize) {
         stop::fatal(|| error!("child: the smoke's partition has no APICs"))
     }
