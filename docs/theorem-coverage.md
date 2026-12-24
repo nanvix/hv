@@ -122,6 +122,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 | In the boot frame table, hv's ranges and the IOMMUs' register windows are hv's, as boot names them, but for the page of all ones, which boot takes out of hv's pool (T3). That page and the RMRRs are reserved | hv-mm `FrameTable::from_platform`, `boot_iommu` |
 | The root's EPT or NPT is the identity over the runs that it's given, and a hidden frame leaves it | hv-ept `root::Root::new`, `root::spec::identity`, `Root::hide` |
 | Deposits and withdrawals are steps of the model | hv-partition `Partitions::deposit_memory`, `withdraw_memory` |
+| hv starts the root only once every enabled processor in the MADT is online in hv, and in VMX operation or with SVM on, by what trusted glue reads of each CPU, or it refuses to start | hv-smp `startup::check` (`spec::all_in_hv`) |
 | With nothing cached, and given that memory holds the tables as hv wrote them (H1's analog for the IOMMUs, T4), the root's DMA through VT-d's or AMD-Vi's tables reaches only frames that the domain maps, each at its own address, and a request with a PASID none | hv-iommu `dma::lemma_outcome`, `amdvi::platform::proofs::lemma_outcome`; hv-hwspec `vtd::proofs::lemma_pasid_blocked`, `amdvi::proofs::lemma_pasid_blocked` |
 | A hide takes a frame out of the domain, and a drain has every IOMMU drop what it cached | hv-iommu `Iommu::hide`, `drain`; `AmdVi::hide`, `drain` |
 | hv takes every unit and every RMRR that the DMAR lists, or every IOMMU and every IVMD that the IVRS lists, or it refuses to start, as it does for an IVRS block of a type that it doesn't know. It reads types 50h and 51h, which AMD's specification doesn't define, as IVMDs, as AMD's own firmware code writes them (#3047) | hv-iommu `dmar::take`, `amdvi::ivrs::take` (`spec::taken`, of each) |
@@ -190,7 +191,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   (#680) or NPT (#2953) by the glue, plus the glue's call. hv's glue also hands over what `take` returned: it brings up
   every unit or IOMMU, and gives the frame table every RMRR or IVMD (docs/TRUSTED.md, "hv's VT-d bring-up", "hv's AMD-Vi
   bring-up", and "hv's frame-table glue"). hv-hwspec's models of VT-d and AMD-Vi, and hv-iommu's
-  wrappers of the units' registers, are trusted too. hv checks the chipset's lock bits at boot, which keep the root from
+  wrappers of the units' registers, are trusted too. Every theorem takes it that no processor runs code but the model's
+  CPUs, which are those on hv's list. hv checks that at boot for the processors that the MADT lists (`startup::check`,
+  #3107), and takes the firmware's word that it lists them all ([threat model](threat-model.md#assumptions)).
+  hv checks the chipset's lock bits at boot, which keep the root from
   changing how memory decodes, and refuses a host bridge that its table doesn't list (T3).
 
 ## T3: root confinement

@@ -404,6 +404,7 @@ jobs (#2335). `exception-ud`, whose report gives the bytes at RIP, read twice, j
 non-blocking (#2570), before any lane run of it; `ci.yml` runs `exception-pf`, whose report gives them too, under TCG.
 `svm-root-smoke-wide`, `svm-root-smoke` on a CPU with 52-bit physical addresses, joined the SVM list non-blocking
 (#2901).
+`too-many-cpus`, on 65 CPUs, one more than hv runs on, joined the VMX list non-blocking (#3107).
 The scenarios with `hv.toml`'s `smt` set (#2399) joined non-blocking with it: `smp-smoke-smt-on`,
 `smp-smoke-smt-no-level`, and `vmx-root-payloads-smt-on` the VMX list, `svm-root-payloads-smt-on` the SVM list,
 `children-smt-on` the image list, and `svm-children-smt-on` the AMD jobs' image list, which `svm-smt-split` joined

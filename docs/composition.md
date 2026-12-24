@@ -29,19 +29,20 @@ that stays unproven; see each path's "Nothing checks".
 - **The start** is the state in which boot has handed every root CPU that runs guests to its root VP (#607, #608,
   and #610, on main):
   - the bootstrap processor is about to enter the root;
-  - each AP with the root role (`Role::Root`) came online and entered its root VP's loop (`root::run`): hv refuses to
-    start where one isn't online once the APs are started (`check_root_cpus`, with hv-boot's verified
-    `cpus::offline_root`, #2540), so no CPU that the root's MADT lists stays offline;
+  - each AP came online, and one with the root role (`Role::Root`) entered its root VP's loop (`root::run`): hv refuses
+    to start unless every enabled processor in the firmware's MADT is online once the APs are started, and in VMX
+    operation or with SVM on (`check_cpus`, with hv-smp's verified `startup::check`, #2540, #3107). So no CPU that the
+    root's MADT lists stays offline, and no processor that the firmware's lists runs code outside the model's CPUs;
   - each AP with the root role that runs guests (the backend's `runs_guests`: `vmx::runs_guests`, or
     `svm::runs_guests` under SVM), as `sipi::root_cpus` counts them, runs its root VP, parked in wait-for-SIPI, and
-    any other AP, such as an SMT sibling, online or not, halts in `ap::park`;
+    any other AP, such as an SMT sibling, halts in `ap::park`;
   - nothing is cached yet: no TLB or IOTLB entries, and no flushed generations.
 
   That state abstracts to `init`: one running root VP per listed CPU, with no events and no run pages. The model's
   CPUs are the listed ones, which `Partitions::new` refines and the EPT invalidation protocol starts on. `init`
   leaves the activity open, so parked APs count. Only the protocol's members that run guests, the root CPUs above,
-  ever enter a guest, so only they make steps; every other listed CPU, a parked SMT sibling, one that wasn't online
-  when the protocol started (only a sibling can be, as above), or one that can't run guests, stays in `init`'s mode,
+  ever enter a guest, so only they make steps; every other listed CPU, a parked SMT sibling or one that can't run
+  guests, stays in `init`'s mode,
   in its root VP, and outside every partition in the protocol, for good (TRUSTED: hv's run loop through a hold, its
   clause (1)). `init`'s platform holds the boot facts that hv checked or set:
   - the lock bits are closed (`locked`). hv refuses to start while one is open, or while it doesn't know the host
@@ -680,6 +681,7 @@ sequenceDiagram
     A->>A: hv's page tables, own stacks, IDT, GS base
     A->>V: hv-vmx: VMXON (cpu::enter), or hv-svm: enable SVM (cpu::enable)
     A-->>B: online
+    B->>V: hv-smp: every processor of the MADT runs hv (startup::check)
     B->>V: hv-smp's mailbox: an NMI kick round trip with each CPU
     B->>B: root::share, then enter the root at its kernel's 64-bit entry (#742), or stop without a kernel
     A->>A: a root AP that runs guests: the root run loop, parked until the root's SIPI (#610)
@@ -700,6 +702,7 @@ sequenceDiagram
 | VMX bring-up | `hv_vmx::cpu::enter`: discovery against hv-hwspec's capabilities, IA32_FEATURE_CONTROL, the CR0 and CR4 fixed bits, VMXON | On hv's page tables, which each CPU keeps, so its host state holds their CR3; the bootstrap processor before the APs; each CPU's own VMXON region, set before the CPU comes online | TRUSTED: VMX bring-up; vmx-smoke |
 | SVM bring-up | `hv_svm::cpu::enable`: discovery against hv-hwspec's SVM capabilities, VM_CR.R_INIT, read back, EFER.SVME, and VM_HSAVE_PA; before it, `disable_a20_masking`, with VM_CR.DIS_A20M | In VMX's place, on each CPU whose CPUID enumerates SVM: the bootstrap processor before the APs, each with a host save area of its own; a CPU where R_INIT doesn't stick is unusable unless a hypervisor runs it, and hv warns if DIS_A20M doesn't stick | TRUSTED: SVM bring-up; svm-smoke, amdvi-boot |
 | APs | `hv_smp::x2apic` | INIT and two SIPIs at the SDM's delays; one AP at a time on the trampoline; `online` published with Release and read with Acquire | TRUSTED: AP startup; smp-smoke, and svm-smoke in CI, which boots four CPUs with AMD-V under TCG (#1345) |
+| Every processor in hv | `hv_smp::startup::check` | Takes the MADT's enabled processors, and of each CPU its x2APIC ID, whether it's online, and whether it holds hv-vmx's or hv-svm's `Cpu`; after the SMRR check, and before `vmx::share` and `svm::share`; refuses to start where the check does, and puts its `AllInHv` in what the root's vCPUs share (#3107) | TRUSTED: hv's boot sequence; too-many-cpus |
 | Cross-CPU check | `hv_smp::mailbox` | At most one kick in flight per CPU (its kick flag); the NMI handler never waits | TRUSTED: cross-CPU requests, NMI handler; smp-smoke, svm-smoke |
 
 Why the order:

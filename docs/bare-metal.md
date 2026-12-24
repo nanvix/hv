@@ -280,6 +280,15 @@ The refusals that real firmware may trip:
   what it lacks. Update the firmware (BIOS), which loads its own microcode before hvloader starts: hv loads none, and
   drops the root's loads, so a newer microcode package in the root changes nothing. The development-only
   `unsafe_missing_microcode` is for test setups whose outer hypervisor hides the fixes; never set it on a test machine.
+- **A processor outside hv.** Every enabled processor in the MADT must run hv, the SMT siblings that hv parks among
+  them, since the root could run code of its own on one that doesn't
+  ([boot](architecture/boot.md#every-processor-runs-hv)). hv runs on 64 at most. The symptom is `hv refuses to start:
+  the firmware lists N more processors than the 64 that hv runs on: switch SMT off in the firmware, or some cores`; or
+  `hv refuses to start: the root could run code outside hv on the processor with x2APIC ID N, which didn't come online`,
+  or `…, which has neither VMX nor SVM on, …`, as where firmware leaves VT-x off on one thread alone, and then an
+  earlier line of hv's says why (`vmx: CPU N: unusable: …`). Of the 662 machines in
+  [linuxhw/ACPI](https://github.com/linuxhw/ACPI), two list more than 64 processors: Intel servers, whose host bridges
+  hv refuses anyway (#3107).
 - **Other VT-d limits:** a DMAR without units, a unit outside PCI segment 0 (v0 drives
   segment 0 alone, which rules out multi-segment servers), or register bases that are 0, not 4-KByte-aligned, or
   shared by two units; a unit that can't drain reads and writes or that needs write-buffer flushing (RWBF); a unit
@@ -809,8 +818,8 @@ abridged here:
   it needs BootInfo, which only a boot of hv's record holds, as the frame table's does, or only the hardware decides
   it, as whether a unit turns firmware's invalidation queue off. `vtd-domain-pool` is also `unknown` where the
   identity domain's tables would take more than 256 MiB on the replay's host. `detail` says why.
-- `stops` says whether the check's refusal stops hv. Each one does but three: after `survey-smt`'s and
-  `survey-cpus`', hv runs on with fewer root vCPUs or CPUs, and after `acpi-root-view`'s, without a root.
+- `stops` says whether the check's refusal stops hv. Each one does but two: after `survey-smt`'s, hv runs on with
+  fewer root vCPUs, and after `acpi-root-view`'s, without a root.
 - `message` is the line that hv would log, after `hv: error: `, or null where it would log nothing or where the
   records can't say which line, as `detail` says.
 - `children_on_every_cpu` says whether every CPU enumerates the same IA32_SPEC_CTRL controls as the bootstrap
@@ -827,7 +836,7 @@ The checks, in hv's order:
 | `locks-smrr-tseg` | The bootstrap processor's SMRR is valid and covers TSEG (TSEGMB up to BGSM) |
 | `acpi-tables` | hv's boot lookup: the RSDP, the root table (the XSDT, else the RSDT), and each table that it lists lie whole in the ACPI regions and sum to zero; the firmware lists a MADT and a FADT, and no second FADT, DMAR, or IVRS, nor a second MCFG beside an IVRS; and the MADT, FADT, and HPET parse |
 | `survey-smt` | CPUID leaf 0BH gives the SMT level, with bits enough for the threads that it counts in a core, and leaves 1FH and 80000026H give the same or are empty. Otherwise, only the bootstrap processor runs a root vCPU, and hv's line says whether no leaf gives the level or CPUID contradicts itself on it |
-| `survey-cpus` | The MADT's enabled processors, each ID counted once, are at most as many as hv runs on. Past that, hv leaves the others out |
+| `survey-cpus` | The MADT's enabled processors, each ID counted once, are at most as many as hv runs on |
 | `survey-tsc` | CPUID, the FADT's PM timer, or the HPET gives the TSC's frequency |
 | `acpi-sleep` | hv can police every sleep control that the FADT names: it names no sleep control register; its PM1 control blocks are I/O ports below 64 KiB, at bit offset 0, and at least 2 bytes long, and each block's older and newer field, where both name one, give the same port; and its SMI command port is below 64 KiB. Whether `\_S5_` is usable is no refusal, and goes in `detail` |
 | `dmar-present` | The firmware lists a DMAR |
