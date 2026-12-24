@@ -68,7 +68,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 
 | Theorem | Proved on main | In review | Open, with no pull request yet |
 |---|---|---|---|
-| [T1, T10](#t1-and-t10-children-and-their-memory) | One owner per frame; children's EPTs, and their NPTs under SVM (M8), as the hardware walks them; the partition calls; map, unmap, and protect, with large pages; failed maps; where hv finds a child's memory, without the table's lock and with it | — | T4's gaps, first that each entry of a child's VP runs on its own child's tables (#3021) |
+| [T1, T10](#t1-and-t10-children-and-their-memory) | One owner per frame; children's EPTs, and their NPTs under SVM (M8), as the hardware walks them; the partition calls; map, unmap, and protect, with large pages; failed maps; where hv finds a child's memory, without the table's lock and with it | — | T4's gaps |
 | [T2](#t2-hv-integrity) | hv's frames never change after boot, and only root RAM is deposited or shared; the root's EPT or NPT, and the root's DMA through VT-d's or AMD-Vi's identity domain, reach none of them; deposits, withdrawals, hides, and the drain; the boot frame table, from what boot reads of the platform; that hv takes every IOMMU and every reserved region that the DMAR or the IVRS lists, and the IOMMUs' bring-up, on both vendors | — | That the root runs on its own tables, which is T4's gap (#3021); the boot inputs' raw reads are trusted |
 | [T3](#t3-root-confinement) | The root's EPT or NPT, with its memory types; the root policies for CPUID, MSRs, ports, control registers, and MTRRs, and that they confine the root in the model, on each backend; that hv takes every sleep register that the FADT names; what the root's VP sees of each exit, and that hv's dispatcher makes an MSR or port access for it only as the policies answer; the ICR's confinement; in hv's block, CR0.NW and CR0.NE kept hv's, with CR4.CET where the root's CPUID view hides CET, and EFER.SVME under SVM; the lock bits' check, which fails closed; the root's DMA, as in T2; hidden PCI functions, in the ports' decision and in their ECAM pages; the virtualized IOMMU's regions; where a guest's writes land, over provisionally approved hardware models and a trace of the CPUs' writes | — | That under VMX, the processor runs the root with the intercepts and the filters of hv's block (#3025); a platform whose chipset lets the root move the PM1 ports (#3085); the test machine (#2053); runs on AMD hardware (#2073); the root's ENCLS on a processor that offers ENCLS exiting (#2111) |
 | [T4](#t4-unmap-and-tlb-safety) | The shootdown protocol: an unmap returns once every CPU shows the new generation, or another partition; coverage, the quarantine, and the pool side; the assembly, and T4 next to T7; what a CPU may cache while hv changes a table (O1), and that a flush follows its generation (O2), for EPT and NPT; guests' and devices' writes; the IOMMUs' caches, drains, and DMA in flight, for VT-d and AMD-Vi; the machine's invariant (`system_ok`), from the start of the run loop and through each hold of the table's lock, over traces that trusted rows vouch for; SVM's ASID pool; the flush of a stale VP's tag, in hv's record, and each VP's own VPID | — | That each entry runs on its own partition's tables (#3021); that under SVM, a flush in hv's record of the CPUs' tags is one that the processor made (#3035); the rest of the run loop's induction, for a CPU inside a child at a hold's end (#3054); review of boot's order; that the flush rule is the right one for a VP's VPID, which stays argued by decision (#2602) |
@@ -105,9 +105,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   them (M8, [across the theorems](#across-the-theorems)). It does: hv's adapter for the children's address spaces
   takes both formats (`Space<F: ChildFormat>`, #1606, with NPT's instance in #1859), and under SVM the partition
   table holds the children's NPTs (#1916) and children (#1972), so the calls above carry the same proofs there.
-- **Open.** Stale translations are T4's, and so is that each entry of a child's VP runs on its own child's tables, which
-  trusted rows vouch for (#3021). A call's input, and the instructions that hv fetches, hv reads at the address
-  that `lookup_in` finds (above), which trusted rows vouch for. T1 and T10 quantify
+- **Open.** Stale translations are T4's. Each entry of a child's VP runs on its own child's tables
+  ([T4](#t4-unmap-and-tlb-safety)'s table). A call's input, and the instructions that hv fetches, hv reads at the
+  address that `lookup_in` finds (above), which trusted rows vouch for. T1 and T10 quantify
   over children only, and a partition's DMA reaches only through domains that it owns, so their DMA sides concern
   children's devices, which v0 doesn't give: in v0 they hold vacuously. The root's devices may reach child RAM by design
   (owner decision); T2 keeps them from hv's frames, and T3 within what the root may reach. The adapters from
@@ -407,6 +407,7 @@ state has each CPU in the partition that the protocol has it in, which is the op
 | From boot's takeover to the run loop's start, the IOMMUs' caches come within these bounds | hv-partition `partition::o1::takeover::lemma_units_start`, `lemma_memory_start` |
 | SVM's ASID pool gives a VMRUN an ASID and a flush under which no stale translation is used | hv-svm `asid::Pool`, `asid::proofs` |
 | Each entry of a partition, the root's or a child's, uses up a check, by the CPU that enters, that what it caches under the block's nested root is current, given that hv's trusted glue gives the check's token only where the check passed, or before the protocol starts, and that the root's loop, which is glue too, hands `enter` the token of its own check, of its block's root. Each VMLAUNCH, VMRESUME, and VMRUN uses up one of its own, those that a run makes again by itself included, and runs on the nested root that the check was of | hv-virt `Processor::enter`, `flush::Refreshed`; hv-vp `child::Host::refresh`; hv-vmx `run::Prepared::ok`, which `run::soft::RegFile::enter_checked` requires; hv-svm `processor::Reentry::reenter`, and `Block::run_raw`'s precondition |
+| At each entry of a child's VP, the block's nested root is the root of the VP's own child's tables: CreateVp takes a token of that root from the child's address space, the VP's record keeps it for the VP's life, and the CPU's check before the entry asks for it, with the partition that the dispatch runs a VP of | hv-partition `ports::NestedRoot`, `Vps::create`; hv-vp `Record::rooted`, `Record::parked_under`, `child::Host::refresh` |
 | Under SVM, each VMRUN has an ASID that the CPU's pool gave for the VMCB's nested root, and the pool's TLB_CONTROL, as the pool stands then, by a permit of its own that `Cpu::hold_events` (CLGI), `Cpu::take_flush_request`, and `Cpu::assign` filled in, in this order. And `Cpu::exited` tells the pool of a flush of every ASID only by the record of a VMRUN that ran with TLB_CONTROL 1 and passed VMRUN's checks | hv-svm `Block::run_raw`'s precondition (`block::run::spec::Prepared::of`), `cpu::Permit`; `Cpu::exited`, `cpu::Vmrun` |
 | In hv's record of the tags, `flush_stale` drops a VP's tag wherever the flush rule finds the VP stale, and a VP with a stale mark or a latched INIT enters with its tag dropped | hv-vp `dispatch::flush_stale`, `Binding::stale`, and the assertions of `dispatch::run_held`; the setters `vps::regs::set`, `activate`, `vps::xsave::set_state` |
 | Each VP keeps its own VPID for its life, and no two VP indices of a partition share one, under VMX | hv-vp `vps::regs::build`, `tags::proofs::lemma_own_apart`, `lemma_child_apart`, `Record::parked_under` |
@@ -574,20 +575,18 @@ state has each CPU in the partition that the protocol has it in, which is the op
     write's two `Invalidate` steps of the root, which keep hv-spec's invariant (hv-partition's `lemma_retyped_run`), and
     an MTRR read's none. The rows of the root partition and of the DispatchVp glue link the block that a CPU enters to
     its partition's EPT root: the root's run loop enters the CPU's own root vCPU, whose nested root is the root EPT's,
-    and DispatchVp's `refresh` enters the dispatched VP of the child that it names, whose nested root CreateVp set to
-    that child's EPT root, which the child keeps while it lives (#3021).
+    and DispatchVp's `refresh` enters the dispatched VP of the child that it names, whose nested root is that child's
+    EPT root (above), which the child keeps while it lives.
 - **Not proved.**
   - **That each entry runs on its own partition's tables (#3021).** Each entry uses up a check of its block's nested
-    root, and runs on that root (above), but no contract says that it's the one of the partition that the check was for.
-    That a CPU is inside a partition is the protocol's ghost state. For the root, the nested root is trusted glue. For a
-    child, it's code that `create_vp` and `vps::regs::build` put the root of the child's own tables into the VP's block.
-    Trusted rows vouch for all of it: hv's EPT invalidation glue, hv's caches through a hold, hv's root partition, and
-    hv's DispatchVp glue. Host tests watch the root that `create_vp` hands over. The rest, `vps::regs::build` included,
-    has only review and the scenarios. What no contract says is review's: that the check that an entry uses up is the
-    CPU's latest. hv-vp's `child::run`, hv-svm's `Runner::run`, and the root's loop each ask for one right before the
-    entry, but a token stays good after the CPU has checked another partition, and then no unmap in the first one waits
-    for the CPU. And under SVM, that `Cpu::hold_events` executes CLGI, and that `Cpu::take_flush_request` clears the
-    CPU's request. And under VMX, that `run` makes no other VMCS current between its writes and the entry
+    root, and runs on that root (above). For a child, it's the root of its own tables (above). For the root, that's
+    trusted glue. For both, that the check was of that same partition is glue, too, since the protocol's ghost state has
+    the partition that a CPU is inside. Trusted rows vouch for this: hv's EPT invalidation glue, hv's caches through a
+    hold, hv's root partition, and hv's DispatchVp glue. What no contract says is review's: that the check that an entry
+    uses up is the CPU's latest. hv-vp's `child::run`, hv-svm's `Runner::run`, and the root's loop each ask for one right
+    before the entry, but a token stays good after the CPU has checked another partition, and then no unmap in the first
+    one waits for the CPU. And under SVM, that `Cpu::hold_events` executes CLGI, and that `Cpu::take_flush_request`
+    clears the CPU's request. And under VMX, that `run` makes no other VMCS current between its writes and the entry
     ([T8](#t8-vm-entry-validity)), since the guest would run on that one's EPT pointer.
   - **That a flush in hv's record of the CPUs' tags is one that the processor made, under SVM (#3035).**
     `Processor::cached` and `linear` are hv's own ghost record. That hv-svm's `Runner::retire` has the ASID pool drop
