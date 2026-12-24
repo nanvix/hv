@@ -75,6 +75,8 @@ mod tests;
 pub mod cpus;
 pub mod latch;
 #[cfg(verus_keep_ghost)]
+pub mod model;
+#[cfg(verus_keep_ghost)]
 pub mod spec;
 
 #[cfg(verus_keep_ghost)]

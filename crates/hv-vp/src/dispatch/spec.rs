@@ -5,14 +5,18 @@
 
 use vstd::prelude::*;
 
+use hv_spec::hypercall::vp::values_valid;
+use hv_spec::prim::Regs;
+use hv_spec::state::Vp;
 use hv_virt::block::ControlBlock;
+use hv_virt::event::Injection;
 use hv_virt::guest::Reg;
 use hv_virt::processor::Processor;
 
 use super::{Refusal, Seen, spec_pae_paging};
 use crate::child::{both_pending, spec_delivery_ok};
 use crate::exits::{MsrRules, msr_values_ok};
-use crate::inputs::{Inputs, spec_event_ok, took};
+use crate::inputs::{Inputs, dirty_of, spec_event_ok, took};
 use crate::record::Record;
 use crate::vps::regs::spec::kept;
 
@@ -85,10 +89,13 @@ pub open spec fn refusal<P: Processor>(cpu: &P, s: Seen<P::Block>, rules: MsrRul
 
 /// What a dispatch made of the record of the VP that it saw as `s`: the record with the VMM's
 /// inputs taken is the one that it found with their fields taken (`inputs::took`), and only them,
-/// if they're valid, and otherwise the one that it found; and a stage A VP has no latches.
+/// with its mark of the PIC's delivery, if they're valid, and otherwise the one that it found; and
+/// a stage A VP has no latches.
 pub open spec fn made<B: ControlBlock>(s: Seen<B>) -> bool {
     &&& if inputs_ok(s.inputs) {
-        took(s.found, s.taken, s.inputs->Some_0) && kept(s.found, s.taken)
+        &&& took(s.found, s.taken, s.inputs->Some_0)
+        &&& kept(s.found, s.taken)
+        &&& s.taken.redo_pic == s.found.redo_pic
     } else {
         s.taken == s.found
     }
@@ -117,6 +124,39 @@ pub open spec fn started<B: ControlBlock>(s: Seen<B>) -> bool {
             ..l
         }
     }
+}
+
+/// The event that hv-spec's DispatchVp takes from a run page's injection that asks for `e`
+/// (`hypercall::vp::input_events`): an NMI's vector, 2, or an external interrupt's.
+pub open spec fn event_of(e: Option<Injection>) -> Option<nat> {
+    match e {
+        Some(Injection::Nmi) => Some(2),
+        Some(Injection::Interrupt { vector }) => Some(vector as nat),
+        _ => None,
+    }
+}
+
+/// The host read the VMM's inputs `inputs` for a dispatch of a VP that hv-spec's model has as `vp`
+/// from its run page, as hv-spec's decode of DispatchVp reads the registers `dirty`, the event
+/// `event`, and whether they're well formed, `inputs_wf` (`abi::decode::vp::dispatch`): the inputs
+/// are valid (`inputs_ok`) exactly where they're well formed, their values are ones that the VP can
+/// hold, and their event is one that DispatchVp takes, as the host's checks of the run page and
+/// `policy::check` decide (`child::Host::inputs`); and valid inputs are `dirty` and `event`
+/// (`inputs::dirty_of`, `event_of`). The glue vouches for it.
+pub open spec fn read_as(
+    inputs: Option<Inputs>,
+    vp: Vp,
+    dirty: Regs,
+    event: Option<nat>,
+    inputs_wf: bool,
+) -> bool {
+    &&& inputs_ok(inputs) == (inputs_wf && values_valid(vp, dirty) && match event {
+        Some(vector) => vector == 2 || 16 <= vector <= 255,
+        None => true,
+    })
+    &&& inputs_ok(inputs) ==> dirty == dirty_of(inputs->Some_0, vp.regs) && event == event_of(
+        inputs->Some_0.event,
+    )
 }
 
 } // verus!
