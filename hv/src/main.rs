@@ -12,6 +12,7 @@ mod apic;
 mod backend;
 #[cfg(feature = "test-child")]
 mod child_smoke;
+mod chipset;
 mod entry;
 mod exception;
 mod frames;
@@ -208,11 +209,11 @@ extern "C" fn main(boot_info: u64) -> ! {
             (None, ivrs @ Some(_)) => {
                 Iommus::AmdVi(amdvi::parse(ivrs, tables.mcfg, boot.entry.identity_end))
             }
-            (dmar, None) => Iommus::Vtd(vtd::parse(
-                dmar,
-                boot.entry.identity_end,
-                boot.unsafe_settings,
-            )),
+            (dmar, None) => {
+                let (end, settings) = (boot.entry.identity_end, boot.unsafe_settings);
+                let dmar = vtd::parse(dmar, end, settings);
+                Iommus::Vtd(dmar, chipset::find(tables.mcfg, end, settings))
+            }
         };
         let hiding = iommus.hiding();
         let io = root::io_policy(
@@ -233,7 +234,9 @@ extern "C" fn main(boot_info: u64) -> ! {
     // their registers on the entry identity map (docs/architecture/boot.md, "VT-d first" and
     // "AMD-Vi first"): hv's page tables come after them.
     let mut drivers = match &iommus {
-        Iommus::Vtd(dmar) => Drivers::Vtd(vtd::start(dmar, &table, &regions, layout.pool)),
+        Iommus::Vtd(dmar, _) => {
+            Drivers::Vtd(vtd::start(dmar, &table, &regions, layout.pool, hiding.ones))
+        }
         Iommus::AmdVi(found) => Drivers::AmdVi(amdvi::start(
             found,
             &table,
@@ -242,8 +245,8 @@ extern "C" fn main(boot_info: u64) -> ! {
         )),
     };
     #[cfg(feature = "test-takeover")]
-    if let (Iommus::Vtd(dmar), Drivers::Vtd(vtd)) = (&iommus, &mut drivers) {
-        hooks::takeover::retake(vtd, dmar, &table, &regions, layout.pool);
+    if let (Iommus::Vtd(dmar, _), Drivers::Vtd(vtd)) = (&iommus, &mut drivers) {
+        hooks::takeover::retake(vtd, dmar, &table, &regions, layout.pool, hiding.ones);
     }
     // The root's identity tables, in the format of the root's backend, which the bootstrap
     // processor's vendor picks for every CPU (`backend::pick`): its NPT under SVM, its EPT under
@@ -444,18 +447,20 @@ fn run_kernel<K: RootBackend>(
 }
 
 /// The platform's IOMMUs, which hv picks from the ACPI tables (docs/architecture/boot.md, "AMD-Vi
-/// first"): VT-d's units, which a DMAR lists, or AMD-Vi's IOMMUs, which an IVRS without a DMAR lists.
+/// first"): VT-d's units, which a DMAR lists, with what hv keeps of the chipset from the root, or
+/// AMD-Vi's IOMMUs, which an IVRS without a DMAR lists.
 enum Iommus {
-    Vtd(vtd::Dmar),
+    Vtd(vtd::Dmar, Option<chipset::Kept>),
     AmdVi(amdvi::Iommus),
 }
 
 impl Iommus {
     /// What hv hides from the root of the platform's PCI functions: the IOMMUs' on AMD-Vi, whose
-    /// IOMMUs are PCI functions, and none on VT-d.
+    /// IOMMUs are PCI functions, and the chipset's on VT-d, if hv keeps any (`chipset`).
     fn hiding(&self) -> root::Hiding {
         match self {
-            Iommus::Vtd(_) => root::Hiding {
+            Iommus::Vtd(_, Some(kept)) => kept.hiding(),
+            Iommus::Vtd(_, None) => root::Hiding {
                 hidden: &[],
                 ecam: None,
                 ones: None,
@@ -465,11 +470,15 @@ impl Iommus {
     }
 
     /// hv's frame table (`frames::table`), from the memory map's `regions` and validation's
-    /// `layout`, with the memory that the IOMMUs' tables reserve, the MMIO that hv keeps for them,
-    /// and the frame of all ones `ones`, if any, reserved.
+    /// `layout`, with the memory that the IOMMUs' tables reserve, the MMIO that hv keeps for them
+    /// and of the chipset, and the frame of all ones `ones`, if any, reserved.
     fn table(&self, regions: &[Region], layout: &Layout, ones: Option<u64>) -> FrameTable {
         match self {
-            Iommus::Vtd(dmar) => frames::table(regions, layout, &dmar.rmrrs, &dmar.windows, ones),
+            Iommus::Vtd(dmar, kept) => {
+                let kept = kept.iter().flat_map(chipset::Kept::units);
+                let units: Vec<Unit> = dmar.windows.iter().chain(kept).copied().collect();
+                frames::table(regions, layout, &dmar.rmrrs, &units, ones)
+            }
             Iommus::AmdVi(iommus) => {
                 frames::table(regions, layout, iommus.reserved(), &iommus.units(), ones)
             }
@@ -479,7 +488,7 @@ impl Iommus {
     /// The IOMMUs' register windows, which hv's page tables map uncached (`vtd::segments`).
     fn windows(&self) -> &[Unit] {
         match self {
-            Iommus::Vtd(dmar) => &dmar.windows,
+            Iommus::Vtd(dmar, _) => &dmar.windows,
             Iommus::AmdVi(iommus) => iommus.windows(),
         }
     }

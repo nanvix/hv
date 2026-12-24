@@ -5,8 +5,8 @@
 //! exits need: CPUID with the root's XCR0 and IA32_XSS in place, the reads and writes of the MSRs
 //! that the root's MSR policy passes on, XSETBV, WBINVD, and the port I/O that its port policy
 //! forwards. hv says on its console when a forwarded write powers the platform off. Where the
-//! port policy hides PCI functions, the IOMMUs' on AMD platforms, hv also holds the root's
-//! CONFIG_ADDRESS and completes its accesses to the configuration ports (`Native::config_access`).
+//! port policy hides PCI functions, hv also holds the root's CONFIG_ADDRESS and completes its
+//! accesses to the configuration ports (`Native::config_access`).
 
 use hv_intrinsics::{cpu, msr, port};
 use hv_partition::root::cpuid::Regs;

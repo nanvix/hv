@@ -95,7 +95,8 @@ pub fn bound(dmar: &Dmar, table: &FrameTable) -> u64 {
 }
 
 /// Brings up every unit that `dmar` describes, translating with the root identity domain over
-/// the frames below the domain's bound (`bound`) that `table`, hv's frame table, doesn't give hv.
+/// the frames below the domain's bound (`bound`) that `table`, hv's frame table, doesn't give hv,
+/// but the frame of all ones, `ones`, if any.
 /// The units' tables and queues come from the boot pool, the frames `pool`, which the units must
 /// reach. `regions`, the memory map's, tell hv where it may read firmware's queue if it refuses.
 pub fn start(
@@ -103,6 +104,7 @@ pub fn start(
     table: &FrameTable,
     regions: &[Region],
     pool: hv_boot::info::Frames,
+    ones: Option<u64>,
 ) -> Vtd {
     if let Err(refusal) = refusal::check_pool_reach(dmar.haw, pool.end) {
         stop::fatal(|| error!("{refusal}"));
@@ -150,8 +152,10 @@ pub fn start(
     // tables that the units walk take their frames from the domain's `PoolFrames`, which hands
     // each frame out once and never takes one back, so they keep them even if VT-d doesn't come
     // up or the `Iommu` is dropped.
-    let started =
-        unsafe { boot::start(units, dmar.haw, domain, VtdMem::new(0, true), table, bound) };
+    let started = unsafe {
+        let tables = VtdMem::new(0, true);
+        boot::start(units, dmar.haw, domain, tables, table, ones, bound)
+    };
     match started {
         Ok(iommu) => {
             info!(

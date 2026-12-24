@@ -307,10 +307,11 @@ pub fn ept_width() -> Option<u32> {
 }
 
 /// What hv hides from the root of the platform's PCI functions (docs/architecture/boot.md,
-/// "AMD-Vi first"): the functions, by DeviceID on segment 0, as the root's port policy hides their
-/// configuration spaces (`io::Config::hidden`); segment 0's ECAM frame for bus 0, from the MCFG;
-/// and the frame of all ones that the root reads at their ECAM pages (`frames::ones`), which the
-/// frame table reserves. hv-partition's `boot_platform` of the three is the root's platform.
+/// "AMD-Vi first" and "The PM1 ports' base"): the functions, by DeviceID on segment 0, as the
+/// root's port policy hides their configuration spaces (`io::Config::hidden`); segment 0's ECAM
+/// frame for bus 0, from the MCFG; and the frame of all ones that the root reads at their ECAM
+/// pages (`frames::ones`), which the frame table reserves. hv-partition's `boot_platform` of the
+/// three is the root's platform.
 #[derive(Clone, Copy)]
 pub struct Hiding {
     pub hidden: &'static [u16],

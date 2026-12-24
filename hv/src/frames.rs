@@ -3,8 +3,9 @@
 
 //! hv's frame table at boot (docs/architecture/memory.md): the memory map's regions, with hv's
 //! memory carved out of the root's RAM, the memory that devices keep using for DMA reserved, and
-//! the IOMMUs' registers made hv's. hv-mm's verified `platform::needed` and
-//! `FrameTable::from_platform` decide all of it: the glue only hands them what boot read.
+//! the MMIO that hv keeps, such as the IOMMUs' registers, made hv's. hv-mm's verified
+//! `platform::needed` and `FrameTable::from_platform` decide all of it: the glue only hands them
+//! what boot read.
 //!
 //! Once the boot steps that read the table are done with it, it moves into run time's frames,
 //! with the pool that the root deposits frames into for hv's metadata, which the partition table
@@ -62,9 +63,9 @@ pub fn ones() {
 
 /// Builds hv's frame table from the memory map's `regions`, with the ranges that validation found
 /// in `layout`, the memory that the IOMMUs' tables reserve, `reserved` (the DMAR's RMRRs, or the
-/// IVRS's IVMD ranges), the MMIO that hv keeps, `units` (the IOMMUs' registers, and with AMD-Vi the
-/// hidden functions' ECAM pages), and with the frame of all ones `ones`, if any, reserved, or stops
-/// hv with the range or the record at fault.
+/// IVRS's IVMD ranges), the MMIO that hv keeps, `units` (the IOMMUs' registers, the chipset's
+/// windows, and the hidden functions' ECAM pages), and with the frame of all ones `ones`, if any,
+/// reserved, or stops hv with the range or the record at fault.
 pub fn table(
     regions: &[Region],
     layout: &Layout,

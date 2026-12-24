@@ -32,8 +32,8 @@ pub struct Reserved {
     pub last: u64,
 }
 
-/// MMIO that hv keeps from the root for the IOMMU, such as a unit's registers: its first byte, and
-/// a size field whose bits 3:0 say that it takes 2^n pages of 4 KiB, as a DRHD's does.
+/// MMIO that hv keeps from the root, such as an IOMMU's registers: its first byte, and a size field
+/// whose bits 3:0 say that it takes 2^n pages of 4 KiB, as a DRHD's does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Unit {
     pub base: u64,

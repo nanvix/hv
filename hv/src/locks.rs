@@ -126,7 +126,7 @@ pub fn check_cpus(unsafe_settings: UnsafeSettings) {
 }
 
 /// Whether `unsafe_settings` let hv start on a platform whose locks are open.
-fn unlocked(unsafe_settings: UnsafeSettings) -> bool {
+pub fn unlocked(unsafe_settings: UnsafeSettings) -> bool {
     unsafe_settings.flags & UnsafeSettings::UNLOCKED_PLATFORM != 0
 }
 

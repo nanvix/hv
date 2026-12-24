@@ -10,10 +10,11 @@
 //!   Suspend (S3) and hibernation (S4) would resume the platform without hv.
 //! - The SMI command port: hv drops the root's S4BIOS requests, with which the firmware would
 //!   hibernate the platform itself, to resume it without hv; every other SMI command passes.
-//! - The configuration ports, where hv hides PCI functions, the IOMMUs' on AMD platforms
-//!   (docs/architecture/boot.md, "AMD-Vi first"): hv holds CONFIG_ADDRESS itself, and its glue
-//!   completes every access under one lock, as `config` decides, so the hidden functions' configuration
-//!   space reads all ones and drops writes.
+//! - The configuration ports, where hv hides PCI functions: the IOMMUs' on AMD platforms, and the
+//!   chipset's PMC and P2SB on Intel's (docs/architecture/boot.md, "AMD-Vi first" and "The PM1
+//!   ports' base"). hv holds CONFIG_ADDRESS itself, and its glue completes every access under one
+//!   lock, as `config` decides, so the hidden functions' configuration space reads all ones and
+//!   drops writes.
 
 use vstd::prelude::*;
 

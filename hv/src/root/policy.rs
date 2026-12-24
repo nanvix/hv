@@ -81,9 +81,10 @@ pub struct Facts {
 /// The root's port policy, for hv's serial console on the UART at base port `serial_port`, none if
 /// 0, as hv's log drives it, the sleep controls that hv-acpi's verified `controls::find` finds in
 /// the FADT `fadt`, whose DSDT `memory` holds, and the PCI functions that hv hides, `hidden`: the
-/// IOMMUs' on AMD-Vi (`amdvi::Iommus::hiding`), none on VT-d. Stops hv where `find` refuses a
-/// register that requests a sleep state, which the policy couldn't police, or two for one PM1
-/// control block, and logs the refusal's line.
+/// IOMMUs' on AMD-Vi (`amdvi::Iommus::hiding`), and on VT-d those of the chipset that could move
+/// the sleep controls (`chipset::Kept::hiding`). Stops hv where `find` refuses a register that
+/// requests a sleep state, which the policy couldn't police, or two for one PM1 control block, and
+/// logs the refusal's line.
 pub fn io(
     serial_port: u16,
     fadt: &Fadt,

@@ -19,8 +19,15 @@ use crate::vtd::{self, Dmar, Vtd};
 
 /// Logs whether each unit that `dmar` describes translates and runs a queue, and then takes the
 /// units over from `vtd` with new tables and queues, through the path that takes them over from
-/// firmware, with the memory map's `regions`.
-pub fn retake(vtd: &mut Vtd, dmar: &Dmar, table: &FrameTable, regions: &[Region], pool: Frames) {
+/// firmware, with the memory map's `regions` and the frame of all ones, `ones`, if any.
+pub fn retake(
+    vtd: &mut Vtd,
+    dmar: &Dmar,
+    table: &FrameTable,
+    regions: &[Region],
+    pool: Frames,
+    ones: Option<u64>,
+) {
     for window in &dmar.windows {
         let base = window.base;
         // SAFETY: test hook: the unit's registers are on the entry identity map, and reading
@@ -34,7 +41,7 @@ pub fn retake(vtd: &mut Vtd, dmar: &Dmar, table: &FrameTable, regions: &[Region]
         #[cfg(feature = "test-queue-stays-on")]
         end_without_a_wait(base);
     }
-    *vtd = vtd::start(dmar, table, regions, pool);
+    *vtd = vtd::start(dmar, table, regions, pool, ones);
 }
 
 /// Submits a global IOTLB invalidation with no wait after it to the queue of the unit whose
