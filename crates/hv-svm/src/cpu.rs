@@ -118,6 +118,7 @@ pub struct Cpu {
 /// partition is current (hv-virt's `Refreshed`).
 pub tracked enum Check {
     /// Before a run's first VMRUN: the check of whoever called `Processor::enter`, by its word.
+    /// Nothing proves it, so `Runner::run` alone makes one, once.
     Caller,
     /// Before each VMRUN that the run makes again by itself: hv's wiring's (`Reentry::reenter`).
     Own(Refreshed),

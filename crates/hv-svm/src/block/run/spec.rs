@@ -46,6 +46,9 @@ impl Prepared {
     /// - the trampoline's switch `s` loads an IA32_DEBUGCTL that every processor takes, with no bit
     ///   but BTF, and none while a step is armed.
     ///
+    /// It doesn't say that the VMCB names the maps of the block's own filter: that's the canonical
+    /// form's (`Block::is_canonical`), which `Processor::enter` doesn't require yet.
+    ///
     /// It's opaque, so that the run path hands it on without the composed VMCB's terms.
     #[verifier::opaque]
     pub open(super) spec fn of(self, cpu: Cpu, b: Block, s: Switch) -> bool {
