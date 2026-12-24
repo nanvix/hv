@@ -20,6 +20,7 @@ use hv_spec::invariant::inv;
 use hv_spec::prim::{CpuId, PartitionId, ROOT, VpIndex, VpRef};
 use hv_spec::state::proofs::lemma_vp_update;
 use hv_spec::state::{Event, Partition, Receipt, State, Vp};
+use hv_spec::system::lock::guarded_alike;
 use hv_spec::system::proofs::lemma_next;
 use hv_spec::system::{Step, next};
 use vstd::prelude::*;
@@ -556,10 +557,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: FinalizedInterrupts
 /// T7 for the table's finalized call: the table `before`, which refined `pre`, scanned child `p`
 /// for request `q` with outcome `out` (`Partitions::scanned_interrupt`), leaving `after`, which only
 /// refreshed the child's views (`Partitions::refreshed_interrupt`). `after` refines the state that
-/// hv holds after the call (`scanned_post`), and the outcome's wake bitmap is the scan's wake set.
-/// If CPU `cpu` runs the root at CPL 0 in `pre`, then for a VMCALL of any length, the scan is
-/// hv-spec's execution of the call from `pre` with the scan's holds, to the root's return from
-/// `scan_end`, from where other CPUs' runs reach the root's return from the state that hv holds.
+/// hv holds after the call (`scanned_post`), which is alike `pre` in what the table's lock guards,
+/// and the outcome's wake bitmap is the scan's wake set. If CPU `cpu` runs the root at CPL 0 in
+/// `pre`, then for a VMCALL of any length, the scan is hv-spec's execution of the call from `pre`
+/// with the scan's holds, to the root's return from `scan_end`, from where other CPUs' runs reach
+/// the root's return from the state that hv holds.
 pub(crate) proof fn lemma_finalized<
     A: AddressSpace,
     S: Shootdown,
@@ -586,6 +588,7 @@ pub(crate) proof fn lemma_finalized<
         after.refreshed_interrupt(before, pre, p as u16, s),
     ensures
         after.refines(after.scanned_post(pre, p)),
+        guarded_alike(pre, after.scanned_post(pre, p)),
         bits(out.wake) == flags(wakes(model(s.holds), s.took), MAX_VPS as nat),
         root_caller(pre, cpu) ==> forall|len: nat|
             #![trigger returned(scan_end(pre, cpu, p, q, s), cpu, q@.outcome(model(s.holds), s.took), len)]
@@ -610,6 +613,7 @@ pub(crate) proof fn lemma_finalized<
         assert(before.vps.vps(p)[i].run is Idle);
     }
     let views = after.vps.vps(p);
+    assert(after.scanned_post(pre, p).partitions.dom() =~= pre.partitions.dom());
     if root_caller(pre, cpu) {
         let outcome = q@.outcome(model(s.holds), s.took);
         assert forall|len: nat|

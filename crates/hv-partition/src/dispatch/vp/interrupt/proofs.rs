@@ -21,6 +21,7 @@ use hv_spec::hypercall::{
 };
 use hv_spec::prim::{CpuId, PartitionId, VpIndex};
 use hv_spec::state::State;
+use hv_spec::system::lock::guarded_alike;
 use vstd::prelude::*;
 
 use super::spec::{asserted, asserted_ran, call_holds};
@@ -248,7 +249,8 @@ pub(super) proof fn lemma_setup(
 /// (`Partitions::scanned_interrupt`): if `cpu` runs the root at CPL 0 in `pre`, for a VMCALL of any
 /// length, hv-spec's execution of the call from `pre` with the scan's holds, to the root's return
 /// from `end`, from where other CPUs' runs reach the root's return from `post`, the state that hv
-/// holds after it (`walk::lemma_finalized`). It wrote the scan's wake set to the start of `output`.
+/// holds after it, which is alike `pre` in what the table's lock guards (`walk::lemma_finalized`).
+/// It wrote the scan's wake set to the start of `output`.
 /// So it ran as hv-spec's finalized call, with the scan's holds (`asserted_ran`).
 pub(super) proof fn lemma_scanned(
     pre: State,
@@ -263,6 +265,7 @@ pub(super) proof fn lemma_scanned(
 )
     requires
         virtual_interrupt(input) == Some((p, q@)),
+        guarded_alike(pre, post),
         root_caller(pre, cpu) ==> forall|len: nat|
             #![trigger returned(end, cpu, q@.outcome(finalized::model(s.holds), s.took), len)]
             {
