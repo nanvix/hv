@@ -8,6 +8,8 @@ use hv_abi_verus::diag::{PartitionStats, VpStats};
 use hv_abi_verus::hypercall::{Status, status as code};
 use hv_abi_verus::memory::{Access, access};
 #[cfg(verus_only)]
+use hv_hypercall::handler::RootCopy;
+#[cfg(verus_only)]
 use hv_hypercall::handler::spec::{perms, simple_failed};
 use hv_hypercall::handler::{MemoryCalls, Model, PartitionCalls};
 #[cfg(verus_only)]
@@ -125,6 +127,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Model for Part
     I,
     V,
 > {
+    /// The table copies nothing to the root's pages: hv's glue keeps that log.
+    open spec fn copies(&self) -> Seq<RootCopy> {
+        Seq::empty()
+    }
+
     open spec fn refines(&self, s: State) -> bool {
         Partitions::refines(self, s)
     }

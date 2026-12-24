@@ -45,6 +45,7 @@ pub fn run<H: PartitionCalls>(
     ensures
         final(h).refines(r.2@),
         final(h).kept(old(h)),
+        final(h).copies() == old(h).copies(),
         forall|i: Inputs|
             i.rcx == rcx && i.rdx == rdx && i.page == input@ ==> {
                 &&& crate::call::spec::simple_ran(
@@ -93,6 +94,7 @@ fn create<H: PartitionCalls>(
     ensures
         final(h).refines(r.2@),
         final(h).kept(old(h)),
+        final(h).copies() == old(h).copies(),
         forall|i: Inputs|
             i.rcx == rcx && i.rdx == rdx && i.page == input@ ==> {
                 &&& crate::call::spec::simple_ran(
@@ -156,6 +158,7 @@ fn lifecycle<H: PartitionCalls>(
     ensures
         final(h).refines(r.2@),
         final(h).kept(old(h)),
+        final(h).copies() == old(h).copies(),
         forall|i: Inputs|
             i.rcx == rcx && i.rdx == rdx && i.page == input ==> {
                 &&& crate::call::spec::simple_ran(
@@ -207,6 +210,7 @@ fn property<H: PartitionCalls>(
     ensures
         final(h).refines(r.2@),
         final(h).kept(old(h)),
+        final(h).copies() == old(h).copies(),
         forall|i: Inputs|
             i.rcx == rcx && i.rdx == rdx && i.page == input@ ==> {
                 &&& crate::call::spec::simple_ran(

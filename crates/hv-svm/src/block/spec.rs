@@ -4,6 +4,7 @@
 //! hv-virt's view of the SVM control block, and the forms that its setters keep the VMCB's fields
 //! in.
 
+use hv_hwspec::addr::PhysMem;
 use hv_virt::block::spec::Placement;
 use hv_virt::guest::spec::{Guest, regs};
 use hv_virt::guest::{Reg, Segment as Name};
@@ -113,6 +114,11 @@ impl Block {
         &&& v.control.vmcb_clean == 0
         &&& v.control.iopm_base_pa == self.controls.filter.io_pa()
         &&& v.control.msrpm_base_pa == self.controls.filter.msr_pa()
+    }
+
+    /// Physical memory `pm` holds the maps of the block's filter (`filter::Filter::in_memory`).
+    pub open(super) spec fn filter_in_memory(&self, pm: PhysMem) -> bool {
+        self.controls.filter.in_memory(pm)
     }
 
     /// The maps that the VMCB names lie below 2^`width` (`ControlBlock::filter_ok`).

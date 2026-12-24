@@ -11,6 +11,8 @@ use vstd::prelude::*;
 use super::Kept;
 use super::spec::*;
 
+pub mod lookup;
+
 verus! {
 
 /// No bit of 0 is set.
