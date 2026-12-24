@@ -115,7 +115,8 @@ flowchart LR
   accepts say so for every address: "The processor will route all addresses within this range to the DRAM", but for
   TSEG, the ISA hole, and the graphics' stolen memory (volume 2, §2.5). Above 4 GB, they say it only of the host
   bridge's own ranges: "In the case of overlapping ranges with memory, the memory decode will be given priority"
-  (§2.3).
+  (§2.3). The firmware promises the same, for RAM and for the IOMMUs' registers, with the WSMT's flag
+  SYSTEM_RESOURCE_PROTECTION, which hv asks for at boot ([boot](architecture/boot.md#vt-d-first)).
 - Where the root moves a BAR over a VT-d unit's registers, hv fails closed. Such an overlap "may produce indeterminate
   results" (§2.3), and the IOMMUs' are the only memory-mapped device registers that hv uses once the root runs. After
   each invalidation, hv waits for a new value that only the IOMMU writes, into hv's own memory, and stops if it doesn't
