@@ -137,8 +137,8 @@ pub proof fn lemma_expire_b<B: ControlBlock>(
     ) && after.count == start.count {
         assert(due(apic_of(x), deadline(x.regs), now.guest()));
     } else {
-        let t = clock_of(start.rate, now.tsc)->0;
-        assert(timer_clock(x.regs, now.tsc as nat) == Some(t));
+        let t = clock_of(start.rate, now.tsc);
+        assert(timer_clock(x.regs, now.tsc as nat) == t);
         assert(count_expire_allows(apic_of(x), count(x.regs), t, mid, after.count));
     }
     assert(timer_expires(x, mid, after.deadline, after.count));

@@ -327,11 +327,12 @@ B, or `hvdrv` refused stage B's flag. For a stage B partition:
 hv's APIC does less than OpenVMM's. **If a guest hangs in stage B, try stage A,** with `--hypervisor hv:stage=a`
 ([hvctl](../hvctl.md#the-vmms-command-lines)). It's for guests that need one of these:
 - **The APIC timer's one-shot and periodic modes.** In stage B, a guest that uses its APIC timer in either mode gets no
-  timer interrupts, until hv's APIC has those modes ([#2803](https://github.com/nanvix/hv/issues/2803)): the timer's
-  counts read 0 and ignore writes. The timer has only TSC-deadline mode, which CPUID reports to every stage B guest.
-  Linux uses that mode, or the synthetic timers where it has the HV#1 interface. Without the interface, it gives the
-  mode up on some older Intel processors ([vLAPIC](vlapic.md#the-contract-with-the-vmm)). mu_msvm uses the synthetic
-  timers. Which timer Windows uses isn't known ([Windows children](windows-child.md)).
+  timer interrupts, until the backend sets the partition's frequency for them, `APIC_FREQUENCY`
+  ([#2803](https://github.com/nanvix/hv/issues/2803)): without one, the timer's clock stands still. CPUID reports the
+  timer's third mode, TSC-deadline mode, to every stage B guest. Linux uses that mode, or the synthetic timers where it
+  has the HV#1 interface. Without the interface, it gives the mode up on some older Intel processors
+  ([vLAPIC](vlapic.md#the-contract-with-the-vmm)). mu_msvm uses the synthetic timers. Which timer Windows uses isn't
+  known ([Windows children](windows-child.md)).
 - **Writes to the xAPIC page other than aligned 4-byte MOVs, and reads that go past a register's 4 bytes.** The
   backend's emulator drops them, with zeros for a read, and logs a rate-limited warning. Other reads that hv leaves to
   the VMM get hv's values (nanvix/openvmm#208, [#2883](https://github.com/nanvix/hv/issues/2883)), such as mu_msvm's

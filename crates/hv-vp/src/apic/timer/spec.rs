@@ -17,22 +17,9 @@ use crate::time::spec_scaled_up;
 verus! {
 
 /// The value of a timer's clock of rate `rate` (`apic::Local::rate`) when the root's TSC is `tsc`,
-/// or `None` for a rate of 0, a timer without that clock, as hv-spec's `abi::apic::timer_clock` has
-/// it.
-pub open spec fn clock_of(rate: u64, tsc: u64) -> Option<nat> {
-    if rate == 0 {
-        None
-    } else {
-        Some(scaled(tsc as nat, rate as nat))
-    }
-}
-
-/// hv-spec's value for the clock's value `now`, if any.
-pub open spec fn clock_view(now: Option<u64>) -> Option<nat> {
-    match now {
-        Some(now) => Some(now as nat),
-        None => None,
-    }
+/// as hv-spec's `abi::apic::timer_clock` has it. At a rate of 0, it stands still at 0.
+pub open spec fn clock_of(rate: u64, tsc: u64) -> nat {
+    scaled(tsc as nat, rate as nat)
 }
 
 /// The guest's TSC when the root's is `tsc` and the partition's TSC offset is `offset`: their sum,
@@ -57,7 +44,7 @@ pub open spec fn due_at(v: LocalView, now: Now) -> bool {
 /// The timer of APIC side `v` is due when the root's TSC is `tsc`, in its one-shot or periodic mode
 /// (`due_at`): the partition's TSC offset plays no part there.
 pub open spec fn count_due_at(v: LocalView, tsc: u64) -> bool {
-    clock_of(v.rate, tsc) matches Some(t) && count_due(v.apic, v.count, t) && v.held <= t
+    count_due(v.apic, v.count, clock_of(v.rate, tsc)) && v.held <= clock_of(v.rate, tsc)
 }
 
 /// The floor between two interrupts of a periodic count (docs/architecture/vlapic.md, "The timer"),
@@ -94,8 +81,11 @@ pub open spec fn floor_exact(after: LocalView, now: Now) -> bool {
     &&& forall|tsc: u64| #[trigger] count_due_at(after, tsc) ==> floor_end(now) <= tsc
     &&& forall|tsc: u64|
         #![trigger clock_of(after.rate, tsc)]
-        clock_of(after.rate, tsc) matches Some(t) && clock_of(after.rate, floor_end(now))->0 < t
-            && count_due(after.apic, after.count, t) ==> count_due_at(after, tsc)
+        clock_of(after.rate, floor_end(now)) < clock_of(after.rate, tsc) && count_due(
+            after.apic,
+            after.count,
+            clock_of(after.rate, tsc),
+        ) ==> count_due_at(after, tsc)
 }
 
 /// The expiry of APIC side `v`'s timer at `now` may take its vLAPIC to `mid`, before any error
@@ -104,6 +94,7 @@ pub open spec fn floor_exact(after: LocalView, now: Now) -> bool {
 /// or its `timer::count_expire_allows` of the count. The floor's end is rounded up to a time of the
 /// timer's clock, so that no interrupt comes before it (`floor_exact`).
 pub open spec fn ends(v: LocalView, now: Now, mid: Apic, after: LocalView) -> bool {
+    let t = clock_of(v.rate, now.tsc);
     ||| {
         &&& due(v.apic, v.deadline, now.guest())
         &&& expire_allows(v.apic, v.deadline, mid, after.deadline)
@@ -111,11 +102,9 @@ pub open spec fn ends(v: LocalView, now: Now, mid: Apic, after: LocalView) -> bo
         &&& after.held == v.held
     }
     ||| {
-        &&& clock_of(v.rate, now.tsc) matches Some(t) && {
-            &&& v.held <= t
-            &&& count_expire_allows(v.apic, v.count, t, mid, after.count)
-            &&& after.held == spec_scaled_up(floor_end(now) as nat, v.rate as nat)
-        }
+        &&& v.held <= t
+        &&& count_expire_allows(v.apic, v.count, t, mid, after.count)
+        &&& after.held == spec_scaled_up(floor_end(now) as nat, v.rate as nat)
         &&& after.deadline == v.deadline
     }
 }
@@ -144,11 +133,11 @@ pub open spec fn reported(armed: Option<u64>, tsc: u64, offset: u64) -> u64 {
 /// The run page's deadline (docs/abi.md) for APIC side `v`'s timer at `now` may be `r`, when the
 /// timer is due next, in the root's TSC:
 /// - For an armed TSC deadline, it's `reported`.
-/// - For a running count that isn't masked, and has a clock, it's 1 if the timer is due, and
-///   otherwise the first value of the root's TSC at which it is (`count_due_at`), or `u64::MAX` if
-///   it's at no value below that.
-/// - For any other timer, it's 0: one that's disarmed or stopped, and one whose count is masked or
-///   has no clock, so that it's never due, and hvdrv needs no timer for it.
+/// - For a running count that isn't masked, it's 1 if the timer is due, and otherwise the first
+///   value of the root's TSC at which it is (`count_due_at`), or `u64::MAX` if it's at no value
+///   below that.
+/// - For any other timer, it's 0: one that's disarmed or stopped, and one that's never due, since
+///   its count is masked or its clock stands still, so that hvdrv needs no timer for it.
 pub open spec fn reports(v: LocalView, now: Now, r: u64) -> bool {
     if timer_mode(v.apic) == 2 && v.deadline != 0 {
         r == reported(Some(v.deadline), now.tsc, now.offset)

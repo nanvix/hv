@@ -378,7 +378,7 @@ fn from(n: u32, Ghost(initial): Ghost<u32>, dcr: u32, now: u64) -> (r: Option<u1
     ensures
         counts_from(Counter { initial, dcr, end: r, hold: 0 }@, now as nat, n as nat),
         r is Some <==> n != 0,
-        r matches Some(end) ==> end == now + n * divide_value(dcr) && end <= TICKS_MAX,
+        r matches Some(end) ==> end == now + n * divide_value(dcr) && 0 < end <= TICKS_MAX,
 {
     if n == 0 {
         return None;
@@ -386,6 +386,11 @@ fn from(n: u32, Ghost(initial): Ghost<u32>, dcr: u32, now: u64) -> (r: Option<u1
     let divide = divisor(dcr);
     proof {
         lemma_period_fits(n, divide);
+        assert(0 < n * divide) by (nonlinear_arith)
+            requires
+                0 < n,
+                1 <= divide,
+        ;
     }
     let end = Some(now as u128 + (n as u64 * divide) as u128);
     proof {
