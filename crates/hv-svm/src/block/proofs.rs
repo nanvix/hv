@@ -73,6 +73,7 @@ pub proof fn lemma_written(old: Block, new: Block, r: Reg, v: u64)
         new.spec_ctrl_view() == old.spec_ctrl_view(),
         new.spec_ctrl_bits() == old.spec_ctrl_bits(),
         new.virtualizes_spec_ctrl() == old.virtualizes_spec_ctrl(),
+        new.efer_bits() == old.efer_bits(),
 {
     reveal(assigned);
     lemma_regs(r);

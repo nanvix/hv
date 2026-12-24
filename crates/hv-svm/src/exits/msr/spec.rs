@@ -56,6 +56,18 @@ pub open spec fn debugctl_written(g: Guest, len: u8) -> Guest {
     completed(g, len).with_reg(Reg::DebugCtl, edx_eax(g))
 }
 
+/// Whether the completion of an access to `msr` in block `b`, a write if `write`, raises #GP(0)
+/// (`msr_handled`): a WRMSR of IA32_DEBUGCTL with a bit but BTF, or of IA32_EFER that faults.
+pub open spec fn raises(b: Block, msr: u32, write: bool) -> bool {
+    let g = b.guest();
+    &&& completes(b, msr, write)
+    &&& if msr == DEBUGCTL {
+        edx_eax(g) & !DEBUGCTL_BTF != 0
+    } else {
+        write && faults(g, b.efer_bits())
+    }
+}
+
 /// What the completion of an intercepted access to `msr`, a write if `write`, of `len` bytes,
 /// does to block `old`, giving `new`, by its result `h`: the interface's MSR exit, but for an
 /// access that the backend completes (`completes`).

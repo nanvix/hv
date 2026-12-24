@@ -172,6 +172,11 @@ impl Block {
         self.controls.entry_rip
     }
 
+    /// What `exit::route` read of the last exit that it routed, and the route (`exit::Routed`).
+    pub open(super) spec fn spec_routed(&self) -> super::exit::Routed {
+        self.routed@
+    }
+
     /// The block's last entry kicked its own CPU for an NMI window (`Block::note_entry`).
     pub open(super) spec fn spec_kicked(&self) -> bool {
         self.controls.kicked
