@@ -25,9 +25,10 @@ thread per core. Each partition's slot costs boot-time memory and shootdown stat
 of being ignored. Three more settings are for development platforms only and weaken hv's protections:
 `unsafe_vtd_without_catch_all = true` lets hv start when no VT-d unit is the catch-all ([VT-d first](#vt-d-first)),
 as on QEMU; `unsafe_unlocked_platform = true` lets it start when it can't tell that firmware closed the
-platform's lock bits, as on QEMU's q35, which has none, or when an AMD IOMMU's capability block doesn't lock, as
-QEMU's doesn't ([AMD-Vi first](#amd-vi-first)); and `unsafe_missing_microcode = true` lets it start on a CPU that's
-known to lack a fix against a speculation vulnerability, as where an outer hypervisor hides the CPU's fixes
+platform's lock bits, as on QEMU's q35, which has none, when the firmware doesn't vouch for its SMI handlers, as
+QEMU's doesn't ([VT-d first](#vt-d-first)), or when an AMD IOMMU's capability block doesn't lock, as QEMU's doesn't
+([AMD-Vi first](#amd-vi-first)); and `unsafe_missing_microcode = true` lets it start on a CPU that's known to lack a
+fix against a speculation vulnerability, as where an outer hypervisor hides the CPU's fixes
 ([below](#starting-hvs-cpus)). They're off by default, and hv logs a warning on every boot with each, whatever the log
 level.
 
@@ -47,7 +48,7 @@ sequenceDiagram
     L->>FW: ExitBootServices
     L->>B: jump to hv with BootInfo
     Note over B: own stack, GDT, TSS, and IDT<br/>consoles and log ring
-    Note over B: validate BootInfo<br/>refuse to start if a lock bit is open<br/>parse ACPI (DMAR first), build the frame table with the RMRR and ACPI regions reserved
+    Note over B: validate BootInfo<br/>refuse to start if a lock bit is open<br/>find the ACPI tables, and refuse to start if the firmware doesn't vouch for its SMI handlers<br/>parse ACPI (DMAR first), build the frame table with the RMRR and ACPI regions reserved
     B->>IO: root identity domain on every DRHD (or take over firmware's VT-d)
     Note over B,IO: from here on, hv's memory is DMA-protected
     Note over B: the root's backend, by the CPU's vendor (VMX on Intel's, SVM on AMD's)<br/>the root's EPT, or its NPT under SVM<br/>the root kernel's boot setup, on the entry identity map
@@ -89,6 +90,26 @@ processor doesn't have counts as open; each AP compares its SMRR with the bootst
 online, and one whose SMRR differs stays offline. hv refuses to start if a lock is open, if SMRR doesn't cover TSEG
 on every CPU, or if it doesn't know the host bridge, as on other Intel lines, servers, and AMD platforms, unless the
 development-only `unsafe_unlocked_platform` says otherwise.
+
+Next, hv finds the firmware's ACPI tables, and asks for the firmware's word on its SMI handlers (#3121). They run above
+hv, with all of memory in reach, and the root calls them, through the SMI command port. One that takes an address from
+the root, and doesn't check it, would read or write hv's memory for the root. Microsoft had the same problem with its
+own hypervisor, and defined an ACPI table for it, the WSMT
+([documentation](https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/oem-uefi-wsmt)). In it,
+the firmware promises up to three things, each with a flag:
+
+- **FIXED_COMM_BUFFERS:** a handler checks that its caller's buffers lie in fixed memory. The firmware set that aside
+  before it started hvloader, which takes hv's memory from what was free then, so none of it is hv's.
+- **COMM_BUFFER_NESTED_PTR_PROTECTION:** it checks the pointers in those buffers in the same way.
+- **SYSTEM_RESOURCE_PROTECTION:** once an OS runs, no software can move RAM, the IOMMUs, PCI's configuration space, or
+  the registers that ACPI's fixed tables name, and an address of RAM reaches RAM even if a device's BAR has it, too.
+
+hv refuses to start unless the firmware promises all three (`hv_acpi::wsmt`). Where the firmware lists two WSMTs, as
+some of HP's does, hv takes only what both promise. It can't check that the firmware keeps its word, but without it,
+nothing says that the root can't reach hv's memory through a handler. `unsafe_unlocked_platform` turns this refusal
+into a warning, too. QEMU needs that: the firmware that hv's scenarios run has no WSMT, and a recent OVMF lists one only
+if it was built with SMM, and without the third flag. hv makes no exception where it runs under another hypervisor,
+whose virtual firmware may have no WSMT either.
 
 hv then parses ACPI with DMAR first and marks every RMRR and ACPI region `Reserved` before it allocates anything. It
 refuses a second DMAR, whose units it would leave undriven (#3046), a DMAR without units, a unit outside PCI segment 0,
@@ -134,6 +155,8 @@ Why this order:
   start at all. On the lines that hv knows, IA_UNTRUSTED also keeps the IOMMU's register windows, MCHBAR, and
   PCIEXBAR read-only outside SMM. Older families, where only a root policy over the host bridge's registers could
   keep them in place, are refused.
+- An SMI handler that doesn't check the addresses that the root gives it would reach hv's memory for the root, so hv
+  starts only where the firmware says that its handlers check them.
 - Without draining, a DMA write translated before an unmap could still land after it, in the frame's next owner, so
   hv doesn't start on such VT-d hardware either.
 - Without a catch-all unit, a device that no unit lists would bypass VT-d altogether, so hv doesn't start without

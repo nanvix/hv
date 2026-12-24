@@ -73,7 +73,11 @@ flowchart LR
 ## Assumptions
 
 - The CPU, chipset, and IOMMU behave as Intel and AMD specify and as `hv-hwspec` models them. Firmware, SMM, and
-  microcode are trustworthy.
+  microcode are trustworthy. For SMM, good faith isn't enough: the root calls the firmware's SMI handlers, which run
+  above hv with all of memory in reach, so a handler that takes an address from the root and doesn't check it reads or
+  writes hv's memory for the root. hv assumes that no handler does. For its caller, a handler reaches only memory that
+  the firmware set aside before hvloader started, none of which is hv's. hv can't check that, but the firmware can
+  promise it, in the ACPI table WSMT, and hv refuses to start where it doesn't (#3121).
 - VT-d units on a processor that isn't Intel's are emulated, as QEMU's are, and read hv's tables coherently, through
   the host's caches: the order of CLFLUSH that hv relies on for units that don't snoop is Intel's
   ([boot](architecture/boot.md#amd-vi-first)). hv starts on such a processor only with the development-only
@@ -118,7 +122,8 @@ flowchart LR
 ## Out of scope
 
 - Physical attacks (bus probing, cold boot, tampering) and fault injection, including rowhammer-style attacks.
-- Compromised firmware, SMM, platform management engines, or microcode.
+- Compromised firmware, SMM, platform management engines, or microcode, and firmware whose WSMT promises what its SMI
+  handlers don't keep.
 - Protecting children from the root and its devices; confidential partitions.
 - Denial of service by the root.
 - Side channels beyond the mitigations below, such as cache timing across cores.
@@ -136,6 +141,7 @@ flowchart LR
 | The root reaches hv's memory at a second physical address of the same frame, where firmware turned on memory encryption with several keys (Intel's TME-MK, AMD's SME-MK): the address's top bits choose the key, and every key reaches the same memory | hv's physical-address width leaves those bits out, so the root's identity tables map no address that has one set. On AMD's processors, hv runs no root with memory encryption on. The root can't turn the encryption on, or change it, while hv runs: its writes of `IA32_TME_ACTIVATE` raise #GP, and those of `SYSCFG` are dropped. A CPU whose key-ID bits aren't the bootstrap processor's runs no guests ([memory](architecture/memory.md#the-roots-ept)) | Verified discovery, from the MSR's fields as the manuals define them. Not run on a machine that has it on: the hypervisors under hv's tests hide it |
 | The root points the CPU at hv's memory, or a child's, through an MSR that takes an address, such as Processor Trace's output, the debug store, or the hardware-feedback table | Default-deny MSR policy: an MSR outside the table that hv reviewed gets #GP, and the root's CPUID hides the features that need one | T3's share for the root's intercepts, which the root's MSR and port policies are proven to meet on every platform that hv starts on ([root partition](architecture/root-partition.md#intercepts)); verified exit handlers |
 | The root reprograms the chipset to remap memory or move the IOMMU | hv refuses to start unless firmware closed the host bridge's registers, which it checks on the Intel Core lines that its table of host bridges lists ([boot](architecture/boot.md#vt-d-first)): MSR_BIOS_DONE's IA_UNTRUSTED on every thread, which keeps every host-bridge register read-only outside SMM, the IOMMU's register windows, MCHBAR, and PCIEXBAR included; SMRR valid over a range that covers TSEG, the same on every CPU; and the lock bits that those lines still have. It refuses every other host bridge ([residual risks](#residual-risks-and-known-limitations)). On AMD platforms, which hv starts on only with `unsafe_unlocked_platform`, AMD-Vi's design (M8, in progress) hides each IOMMU's PCI function from the root, through the configuration ports and ECAM, and locks the function's capability block, so that the root can't move or reprogram an IOMMU through its configuration space ([boot](architecture/boot.md#amd-vi-first)) | Boot check; verified port policy |
+| The root has the firmware read or write hv's memory for it: it calls an SMI handler, which runs above hv, with an address that the handler doesn't check (a confused deputy) | hv refuses to start unless the firmware lists the ACPI table WSMT, and each one that it lists sets all three flags: the handlers check that their callers' buffers lie in memory that the firmware set aside for them (FIXED_COMM_BUFFERS), and so do the pointers in these (COMM_BUFFER_NESTED_PTR_PROTECTION), and no software can move RAM, the IOMMUs, PCI's configuration space, or the registers that ACPI's fixed tables name (SYSTEM_RESOURCE_PROTECTION) ([boot](architecture/boot.md#vt-d-first)) | Boot check of the firmware's word, which hv-acpi's verified code reads. That the handlers keep it is an assumption |
 | A stale translation is used after an unmap returns | EPT generations, acknowledged NMI kicks, INVEPT before re-entry, IOTLB drain; EPT tags reused only after every CPU has invalidated them, so a VPID's old translations under a reused EPT root are gone from every CPU first, and a VP that is created again in a slot invalidates the slot's VPID on each CPU before it runs there; each partition's cached translations carry its EPT root, so a VPID that two partitions' VPs share never mixes them | T4 |
 | An interrupt reaches the wrong VP | Only a VP's own VMM, or its partition's vLAPIC, injects into it | T5 |
 | Register state leaks across a world switch | Switch obligations from the allowlist; features masked until fully switched | T6, stated over what each child observes ([verification](architecture/verification.md#the-abstract-model)) |

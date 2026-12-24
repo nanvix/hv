@@ -9,6 +9,7 @@ use crate::hpet::spec::spec_hpet;
 use crate::root_view::AcpiMemory;
 use crate::root_view::spec::{found, single, unlisted};
 use crate::rsdp::Rsdp;
+use crate::wsmt::spec::promises;
 use crate::{dmar, fadt, hpet, ivrs, madt, mcfg};
 use vstd::prelude::*;
 
@@ -43,8 +44,8 @@ pub open spec fn only<M: AcpiMemory>(
 }
 
 /// `tables` are the firmware's, which the RSDP `rsdp` leads to in `mem`: the MADT, the FADT, and
-/// the HPET as their parsers read them, and the others' bytes. The FADT, the DMAR, and the IVRS are
-/// the only ones of theirs, and so is the MCFG beside an IVRS.
+/// the HPET as their parsers read them, what all the WSMTs promise together, and the others' bytes.
+/// The FADT, the DMAR, and the IVRS are the only ones of theirs, and so is the MCFG beside an IVRS.
 pub open spec fn all<M: AcpiMemory>(mem: &M, rsdp: Rsdp, tables: Tables) -> bool {
     &&& firmwares(mem, rsdp, madt::SIGNATURE@, Some(tables.madt.spec_table()))
     &&& single(mem, rsdp, fadt::SIGNATURE@) matches Some(t) && tables.fadt == spec_fadt(t)
@@ -59,6 +60,7 @@ pub open spec fn all<M: AcpiMemory>(mem: &M, rsdp: Rsdp, tables: Tables) -> bool
     } else {
         firmwares(mem, rsdp, mcfg::SIGNATURE@, tables.mcfg)
     }
+    &&& tables.wsmt == promises(mem, rsdp)
 }
 
 } // verus!
