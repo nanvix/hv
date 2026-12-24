@@ -186,7 +186,7 @@ fn run<K: RootBackend>(
     // SAFETY: the child's partition, for this dispatch of one of its VPs on this CPU, until the
     // root's goes back right after `dispatch` returns.
     unsafe { K::wire(processor, host.partition) };
-    let (outcome, shut) = dispatch(
+    let (outcome, shut, _) = dispatch(
         processor,
         binding,
         &bus,
@@ -982,7 +982,7 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
             // rights the walk reads as that format has them: NPT's NX bit and U/S bit aren't EPT's
             // execute bit. One walk decides both whether the fault is spurious and whether the
             // page is mapped, so that the message says what the tables held at one moment.
-            ept::fault_in::<K::Nested, _>(&load, root, gpa, access)
+            ept::fault_in::<K::Nested, _>(&load, root, gpa, access).0
         });
         match fault {
             ept::Fault::Allowed => true,
@@ -1062,7 +1062,7 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
             // ends, with the copy, within `withheld`, before the CPU refreshes its shootdown
             // generation.
             let load = unsafe { space::direct_load() };
-            let Some((pa, attrs)) = ept::lookup_in::<K::Nested, _>(&load, root, gpa) else {
+            let Some((pa, attrs)) = ept::lookup_in::<K::Nested, _>(&load, root, gpa).0 else {
                 return false;
             };
             let write_back = matches!(K::Nested::memtype_of(attrs), Some(MemType::WriteBack));
