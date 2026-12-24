@@ -89,8 +89,12 @@ pub mod vp;
 
 verus! {
 
-/// The TSC offset property (hv-abi's `Property::TSC_OFFSET`), v0's only property.
+/// The TSC offset property (hv-abi's `Property::TSC_OFFSET`).
 pub const TSC_OFFSET: u32 = 1;
+
+/// The property of the frequency on which a stage B child's APIC timers count (hv-abi's
+/// `Property::APIC_FREQUENCY`).
+pub const APIC_FREQUENCY: u32 = 0x3_0004;
 
 /// The enlightenments' fast paths that hv has on a platform whose TSC runs at `hz` Hz, by bit
 /// (hv-abi's `discovery::FastPaths`, and hv-spec's `Platform::fast_paths`): fast path 0, the
@@ -130,12 +134,17 @@ pub enum Reason {
     State,
     /// The partition has no such property, or the call can't set it.
     Property,
+    /// The property's value is out of its range: an APIC timer's frequency that isn't below the
+    /// TSC's.
+    Value,
+    /// The property needs hv's APIC for the partition's VPs (stage B), which it doesn't have.
+    Feature,
     /// An input doesn't fit the state: rights without read, a guest frame beyond the child's
     /// address width, or an unmapped guest frame to protect.
     Parameter,
     /// What the call would use is in use: the guest frame is mapped, the frame is shared or a
-    /// VP's run page, the child to delete still maps guest frames or has VPs, or the VP to create
-    /// exists.
+    /// VP's run page, the child to delete still maps guest frames or has VPs, the VP to create
+    /// exists, or the child whose APIC timers' frequency the call sets has a VP.
     InUse,
     /// The frame isn't the root's RAM.
     Access,
@@ -182,6 +191,9 @@ pub struct Child<A> {
     space: A,
     /// The TSC offset that the VMM set, if any; it's 0 until then.
     tsc_offset: Option<u64>,
+    /// The frequency of its VPs' APIC timers, in Hz, which only a stage B child's VMM can set,
+    /// before the first VP; it's 0 until then.
+    apic_frequency: u64,
     /// The guest pages that the space maps, and the pool frames that its tables hold: GetStats'
     /// counts, which nothing else reads.
     mapped: u64,
@@ -231,8 +243,8 @@ pub struct Partitions<A, S, E, I, V> {
     from: Ghost<spec_fn(PartitionId, nat) -> nat>,
     /// The children's phases and VPs, as DispatchVp finds them without the table's lock.
     vps: V,
-    /// The TSC's frequency in Hz, which hv calibrated at boot: hv has the enlightenments' fast paths
-    /// that it allows (`fast_paths`).
+    /// The TSC's frequency in Hz, which hv calibrated at boot: hv has the enlightenments' fast
+    /// paths that it allows (`fast_paths`), and an APIC timer's frequency is below it.
     tsc_hz: u64,
     /// Whether the platform runs stage B partitions (hv-spec's `Platform::apic`), which hv fixes
     /// at boot, as its discovery leaf reports: CreatePartition takes the stage B flag only then.
@@ -847,6 +859,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 phase: Phase::Setup,
                 space,
                 tsc_offset: None,
+                apic_frequency: 0,
                 mapped: 0,
                 tables: 1,
                 apic,
@@ -896,8 +909,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         (Ok(id as u64), Ghost(post))
     }
 
-    /// GetPartitionProperty: the value of property `prop` of partition `p`. The root's TSC offset
-    /// is always 0.
+    /// GetPartitionProperty: the value of property `prop` of partition `p`. The root's properties
+    /// are always 0.
     pub fn get_property(&self, p: u64, prop: u32) -> (r: Result<u64, Error>)
         requires
             self.wf(),
@@ -927,14 +940,20 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     }
                 },
     {
-        let tsc_offset = if p == 0 {
-            None
+        let (tsc_offset, apic_frequency) = if p == 0 {
+            (None, 0)
         } else {
             match self.slot(p) {
-                Some(i) => self.child_at(i).tsc_offset,
+                Some(i) => {
+                    let child = self.child_at(i);
+                    (child.tsc_offset, child.apic_frequency)
+                },
                 None => return Err(Error::Invalid(Reason::Partition)),
             }
         };
+        if prop == APIC_FREQUENCY {
+            return Ok(apic_frequency);
+        }
         if prop != TSC_OFFSET {
             return Err(Error::Invalid(Reason::Property));
         }
@@ -945,7 +964,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// SetPartitionProperty: property `prop` of child `p`, which is in setup, becomes `value`.
-    /// Every 64-bit value is a valid TSC offset.
+    /// Every 64-bit value is a valid TSC offset. The frequency of the APIC timers is a stage B
+    /// child's, below the TSC's, and only while the child has no VP.
     pub fn set_property(&mut self, p: u64, prop: u32, value: u64, pre: Ghost<State>) -> (r: (
         Result<(), Error>,
         Ghost<State>,
@@ -976,7 +996,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                             Error::Invalid(Reason::State) => pre@.is_child(p as nat)
                                 && pre@.partitions[p as nat].phase is Finalized,
                             Error::Invalid(Reason::Property) => in_setup(pre@, p as nat) && prop
-                                != TSC_OFFSET,
+                                != TSC_OFFSET && prop != APIC_FREQUENCY,
+                            Error::Invalid(Reason::Feature) => in_setup(pre@, p as nat) && prop
+                                == APIC_FREQUENCY && !pre@.partitions[p as nat].apic,
+                            Error::Invalid(Reason::InUse) => in_setup(pre@, p as nat) && prop
+                                == APIC_FREQUENCY && !pre@.partitions[p as nat].vps.is_empty(),
+                            Error::Invalid(Reason::Value) => in_setup(pre@, p as nat) && prop
+                                == APIC_FREQUENCY && value >= pre@.platform.tsc_frequency,
                             _ => false,
                         }
                     },
@@ -991,13 +1017,31 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             Phase::Setup => {},
             Phase::Finalized => return (Err(Error::Invalid(Reason::State)), pre),
         }
-        if prop != TSC_OFFSET {
+        if prop == APIC_FREQUENCY {
+            if !self.child_at(i).apic {
+                return (Err(Error::Invalid(Reason::Feature)), pre);
+            }
+            if !self.vps.is_empty(i as u16) {
+                return (Err(Error::Invalid(Reason::InUse)), pre);
+            }
+            if value >= self.tsc_hz {
+                return (Err(Error::Invalid(Reason::Value)), pre);
+            }
+        } else if prop != TSC_OFFSET {
             return (Err(Error::Invalid(Reason::Property)), pre);
         }
         let ghost before = *self;
         let child = self.children[i].take().unwrap();
-        self.children[i] = Some(Child { tsc_offset: Some(value), ..child });
-        self.vps.set_tsc_offset(i as u16, value);
+        self.children[i] = Some(
+            if prop == APIC_FREQUENCY {
+                Child { apic_frequency: value, ..child }
+            } else {
+                Child { tsc_offset: Some(value), ..child }
+            },
+        );
+        if prop == TSC_OFFSET {
+            self.vps.set_tsc_offset(i as u16, value);
+        }
         proof {
             assert(self.children@ =~= before.children@.update(i as int, self.children@[i as int]));
             stats::proofs::lemma_counted_slot(before, p as nat);
@@ -1008,7 +1052,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 self.children@[i as int],
             );
             proofs::lemma_caches_kept(before, *self);
-            proofs::lemma_set_property(before, *self, pre@, p as nat, value as int);
+            proofs::lemma_set_property(before, *self, pre@, p as nat, prop, value as int);
             o1::call::lemma_kept_root(before, *self);
         }
         (Ok(()), Ghost(set_property(pre@, p as nat, prop as nat, value as int)))
