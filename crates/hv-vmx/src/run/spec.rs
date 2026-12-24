@@ -21,6 +21,7 @@ use hv_spec::exit as model;
 use vstd::prelude::*;
 
 use super::{Exit, Prepared};
+use crate::vmcs::spec::ept_pointer;
 use crate::vmcs::{Checked, ENCLS_EXITING, Vmcs, field};
 
 verus! {
@@ -273,6 +274,12 @@ pub open spec fn passes(e: Entry) -> bool {
     vm_entry_checks_pass(e.caps, e.vmcs, e.launched, e.resume)
 }
 
+/// A current VMCS that holds `w` holds shadow `v`: hv wrote every field of it (`writes`), over
+/// whatever the VMCS held before.
+pub open spec fn holds(w: Map<u32, u64>, v: Vmcs) -> bool {
+    exists|prior: Map<u32, u64>| w == #[trigger] writes(prior, v)
+}
+
 /// A current VMCS that holds `w` has shadow `v`'s values in the fields that hv writes and no VM-entry
 /// check reads (`Unchecked`): hv's bits of CR0 and CR4 and what the guest reads there, and the
 /// exceptions that exit, among them (T3, T6).
@@ -299,22 +306,24 @@ pub open spec fn fields_written(c: VmcsControls) -> bool {
     c.pin & 0x40 == 0 && c.cr3_target_count == 0 && c.proc2 & 0x400 == 0
 }
 
-impl Prepared {
+impl Prepared<'_> {
     /// What an entry asks of what hv prepared for it, with VMRESUME if `launched` and VMLAUNCH
-    /// otherwise (T8):
-    /// - the current VMCS holds the shadow: hv wrote every field of it (`writes`), over whatever
-    ///   the VMCS held before (`prior`), and the shadow's controls use no other (`fields_written`);
+    /// otherwise (T4, T8):
+    /// - the current VMCS holds the shadow (`holds`), whose controls use no field that hv doesn't
+    ///   write (`fields_written`);
     /// - the shadow passes the VM-entry checks;
-    /// - the entry is VMRESUME if the shadow is launched, and VMLAUNCH if it's clear.
+    /// - the entry is VMRESUME if the shadow is launched, and VMLAUNCH if it's clear;
+    /// - the CPU's check, which the entry uses up, is of the root that the shadow's EPT pointer names.
     ///
     /// It's opaque, so that the switch of the soft registers hands it on without the terms of the
     /// writes and the checks.
     #[verifier::opaque]
     pub open spec fn ok(self, launched: bool) -> bool {
-        &&& exists|prior: Map<u32, u64>| self.writes.fields() == #[trigger] writes(prior, self.vmcs)
+        &&& holds(self.writes.fields(), self.vmcs)
         &&& fields_written(self.vmcs.checked.controls)
         &&& vm_entry_checks_pass(self.caps, self.vmcs.checked, launched, launched)
         &&& launched == self.vmcs.launched
+        &&& self.vmcs.checked.controls.eptp == ept_pointer(self.writes.check().root())
     }
 
     /// The VM entry that hv makes with this, VMRESUME if `launched` and VMLAUNCH otherwise: the

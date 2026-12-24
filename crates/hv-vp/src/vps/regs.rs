@@ -12,6 +12,7 @@ use hv_abi_verus::register::pending_interruption as pending;
 use hv_abi_verus::register::{interrupt_state, register_name as name};
 use hv_hypercall::page::{read_u64, write_u64};
 use hv_partition::partition::vp::page::read_u128;
+use hv_partition::ports::NestedRoot;
 #[cfg(verus_only)]
 use hv_partition::ports::spec::{marked, set_regs, stage_b};
 use hv_partition::ports::vps::CpuidEntry;
@@ -57,6 +58,8 @@ use crate::exits::{OWNED_CR0, OWNED_CR4};
 #[cfg(verus_only)]
 use crate::inputs::lemma_kept_idle;
 use crate::record::{CPUID_ENTRIES, CpuidTable, Record, XsaveArea};
+#[cfg(verus_only)]
+use crate::switch::alike::redo_wf;
 use crate::tags::child_vp_tag;
 #[cfg(verus_only)]
 use crate::tags::proofs::lemma_child_apart;
@@ -264,11 +267,16 @@ fn pending_value(redo: Option<Injection>) -> (v: u64)
     }
 }
 
-/// The delivery that TLFS pending-interruption value `v` asks for (`spec::delivery`).
+/// The delivery that TLFS pending-interruption value `v` asks for (`spec::delivery`), which reads
+/// back from it (`switch::alike::redo_wf`): its 4 bits hold a software event's length.
 fn pending_of(v: u64) -> (r: Option<Injection>)
     ensures
         r == delivery(v),
+        redo_wf(r),
 {
+    proof {
+        assert(((v >> 5u64) & 0xf) < 16) by (bit_vector);
+    }
     let kind = (v >> 1u64) & 7;
     let vector = (v >> 16u64) as u8;
     if v & 1 == 0 {
@@ -830,7 +838,8 @@ pub fn reset<B: ControlBlock>(b: &mut B)
 }
 
 /// The record of VP `i` of partition `p`, a new VP, whose nested tables' root is at physical
-/// address `nested_root`, which hv's CPUs can load, with the VP tag that CreateVp gives the VP
+/// address `nested_root`, which hv's CPUs can load, by its token, which the record keeps, with
+/// the VP tag that CreateVp gives the VP
 /// (`tags::child_vp_tag`): its own if hv's processors give each child VP one (`own`), which no other
 /// VP of the partition takes as its own (`tags::proofs::lemma_child_apart`), and the children's
 /// shared one otherwise; its control block in the frame at physical address `region`, from
@@ -847,7 +856,7 @@ pub fn reset<B: ControlBlock>(b: &mut B)
 #[allow(clippy::too_many_arguments, reason = "each record's frame and permission, and the stage")]
 pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     region: u64,
-    nested_root: u64,
+    nested_root: (u64, Tracked<NestedRoot>),
     own: bool,
     p: u16,
     i: u32,
@@ -859,8 +868,10 @@ pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     side: Option<Local>,
 ) -> (r: Record<B>)
     requires
-        nested_root % 4096 == 0,
-        nested_root >> M::caps().phys_width == 0,
+        nested_root.0 % 4096 == 0,
+        nested_root.0 >> M::caps().phys_width == 0,
+        nested_root.1@.partition() == p,
+        nested_root.1@.root() == nested_root.0,
         i < MAX_VPS,
         xsave_perm@.ptr() == M::page::<XsaveArea>(xsave as nat),
         xsave_perm@.is_uninit(),
@@ -870,6 +881,7 @@ pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         r.idle(M::caps()),
         r.areas::<M>(),
         r.block.guest().vp_tag == spec_child_vp_tag(own, p as nat, i as nat),
+        r.rooted(p as nat),
         forall|j: nat| j != i ==> #[trigger] spec_own_vp_tag(p as nat, j) != r.block.guest().vp_tag,
         r.last_cpu is None,
         r.run_page == run_page,
@@ -896,7 +908,7 @@ pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         [none;CPUID_ENTRIES],
     );
     // SAFETY: the caller took `region` from hv's pool for the block.
-    let mut block = unsafe { child_block::<B, M>(region, nested_root, child_vp_tag(own, p, i)) };
+    let mut block = unsafe { child_block::<B, M>(region, nested_root.0, child_vp_tag(own, p, i)) };
     let ghost made = block;
     reset(&mut block);
     // CreateVp resets IA32_DEBUGCTL too, which INIT keeps (hv-virt's `real_mode`): a child's runs
@@ -905,6 +917,7 @@ pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     let apic = side.is_some();
     let mut r = Record::new(
         block,
+        nested_root.1,
         run_page,
         xsave,
         Tracked(xsave_perm),
@@ -1019,7 +1032,7 @@ pub fn set<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         final(rec).limits == old(rec).limits,
         final(rec).apic == old(rec).apic,
         final(rec).side == old(rec).side,
-        final(rec).block.guest().vp_tag == old(rec).block.guest().vp_tag,
+        final(rec).runs_as(*old(rec)),
         known_register(n as nat) ==> final(rec).last_cpu is None,
         agrees(
             Vp {
@@ -1034,6 +1047,7 @@ pub fn set<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
             *final(rec),
         ),
         table_ok(vp.cpuid, *old(rec)) ==> table_ok(vp.cpuid, *final(rec)),
+        final(rec).table() == old(rec).table(),
         xstate_ok(*old(rec)) && old(rec).limits.features == features ==> xstate_ok(*final(rec)),
 {
     let _ = features;
@@ -1100,10 +1114,11 @@ pub fn activate<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         final(rec).limits == old(rec).limits,
         final(rec).apic == old(rec).apic,
         final(rec).side == old(rec).side,
-        final(rec).block.guest().vp_tag == old(rec).block.guest().vp_tag,
+        final(rec).runs_as(*old(rec)),
         final(rec).last_cpu is None,
         agrees(Vp { activity: hv_spec::state::Activity::Active, ..vp }, features, *final(rec)),
         table_ok(vp.cpuid, *old(rec)) ==> table_ok(vp.cpuid, *final(rec)),
+        final(rec).table() == old(rec).table(),
         xstate_ok(*old(rec)) ==> xstate_ok(*final(rec)),
 {
     let _ = features;

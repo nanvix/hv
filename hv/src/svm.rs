@@ -37,8 +37,8 @@ pub use wiring::Wiring;
 static mut HOST_SAVE: [HostSave; MAX_CPUS] = [const { HostSave([0; 4096]) }; MAX_CPUS];
 
 /// A CPU's host VMCB: a frame of hv's image, which no guest maps, where VMSAVE stores hv's state
-/// that VMLOAD loads back after each #VMEXIT (`hv_intrinsics::svm::vmrun`). It's apart from the
-/// host save area, which VM_HSAVE_PA names and only the processor uses.
+/// that VMLOAD loads back after each #VMEXIT (`hv_intrinsics::svm::vmrun_guest`). It's apart from
+/// the host save area, which VM_HSAVE_PA names and only the processor uses.
 #[repr(C, align(4096))]
 struct HostVmcb([u8; 4096]);
 

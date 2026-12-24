@@ -8,16 +8,20 @@
 //! the processor that runs it (`adopted`).
 
 use hv_hwspec::bits::{bit, mask};
+use hv_hwspec::regs::{Reg, entry_loads, exit_overwrites, exit_saves};
 use hv_hwspec::vmx::caps::{
     VmxCaps, canonical, cr0_fixed_ok, cr3_ok, cr4_fixed_ok, efer_ok, pat_ok,
 };
 use hv_hwspec::vmx::controls::VmcsControls;
 use hv_hwspec::vmx::guest::{Segment, VmcsGuest};
 use hv_hwspec::vmx::host::CR0_NW_CD;
+use hv_virt::block::spec::IA32_SPEC_CTRL;
 use vstd::prelude::*;
 
 use super::PROC_CHOSEN;
 use crate::caps::{PROC2_ENCLS, PROC2_NATIVE, PROC2_USER_WAIT};
+use crate::run::soft_spec::{general, soft};
+use crate::view::spec::in_mode;
 
 verus! {
 
@@ -107,6 +111,16 @@ pub open spec fn optional(root_vp: bool) -> u64 {
     }
 }
 
+/// The EPT pointer with which hv enters under nested root `root`: that root, with write-back memory
+/// and a walk of four levels, or 0, which no VM entry takes, where the root isn't a page's address.
+pub open spec fn ept_pointer(root: u64) -> u64 {
+    if root & 0xfff == 0 {
+        root | 0x1e
+    } else {
+        0
+    }
+}
+
 /// The controls with which a block whose controls are `c`, with nested root `root` and VP tag
 /// `tag`, enters on a processor with capabilities `caps` (`vmcs::adopt`):
 /// - what the processor forces on and what hv always sets, with the optional secondary controls
@@ -144,17 +158,47 @@ pub open spec fn adopted(
         } else {
             0
         },
-        eptp: if root & 0xfff == 0 {
-            root | 0x1e
-        } else {
-            0
-        },
+        eptp: ept_pointer(root),
         tsc_multiplier: 0,
         exit_msr_store_count: 0,
         exit_msr_load_count: 0,
         entry_msr_load_count: 0,
         ..c
     }
+}
+
+/// Some entry of hv's may take controls `e`: `adopted`'s, with the IA-32e mode control that the
+/// guest's IA32_EFER sets. Every entry's are among them (`proofs::lemma_entry_controls`). hv enters
+/// only with those that hv-hwspec's models cover (`controls_modeled`): its entry checks refuse the
+/// others, such as the ones that load IA32_PERF_GLOBAL_CTRL.
+pub open spec fn entered(e: VmcsControls) -> bool {
+    exists|caps: VmxCaps, c: VmcsControls, root: u64, tag: u64, root_vp: bool, efer: u64|
+        e == #[trigger] in_mode(adopted(caps, c, root, tag, root_vp), efer)
+}
+
+/// VMX's transitions switch register `r` by themselves, with any controls that hv enters with: each
+/// VM entry loads the guest's value from the guest-state area, and each VM exit saves it there, and
+/// then overwrites it with hv's.
+pub open spec fn transitions_switch(r: Reg) -> bool {
+    forall|e: VmcsControls| #[trigger]
+        entered(e) ==> entry_loads(e, r) && exit_saves(e, r) && exit_overwrites(e, r)
+}
+
+/// VMX's transitions leave register `r` alone, with any controls that hv enters with.
+pub open spec fn transitions_spare(r: Reg) -> bool {
+    forall|e: VmcsControls| #[trigger]
+        entered(e) ==> !entry_loads(e, r) && !exit_saves(e, r) && !exit_overwrites(e, r)
+}
+
+/// The registers that hv-vmx's own code switches around VMX's transitions, where `spec_ctrl` says
+/// whether hv switches IA32_SPEC_CTRL: in the entry and exit stubs (`hv_intrinsics::vmx`'s
+/// `vm_enter` and `vm_exit`), the general registers but RSP, and IA32_SPEC_CTRL; and in `run`, the
+/// soft registers, CR2, DR0 to DR3, and DR6. That it does so, `run`'s contract says of all but
+/// IA32_SPEC_CTRL (`soft_spec::switched`).
+pub open spec fn code_switches(r: Reg, spec_ctrl: bool) -> bool {
+    ||| soft(r)
+    ||| general(r)
+    ||| r == Reg::Msr(IA32_SPEC_CTRL) && spec_ctrl
 }
 
 } // verus!

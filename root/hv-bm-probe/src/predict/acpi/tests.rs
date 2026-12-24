@@ -200,17 +200,21 @@ fn refuses_to_calibrate_the_tsc_without_a_timer() {
     }
 }
 
-/// A MADT that lists more processors than hv runs on gives hv's count of the others.
+/// A MADT that lists more processors than hv runs on stops hv, which counts the others.
 #[test]
-fn counts_the_processors_past_hvs_list() {
+fn refuses_more_processors_than_hv_runs_on() {
     let dir = scratch("predict-acpi-cpus");
     q35(&dir);
     madt_at(&dir, 0x7fb7_a800, 70);
     let predictions = checks(&ctx(&dir)).unwrap();
-    let line = "7 more processors than the 64 that hv runs on";
+    let line = "hv refuses to start: the firmware lists 7 more processors than the 64 that hv runs \
+                on: switch SMT off in the firmware, or some cores";
+    let refusal = Prediction::refuse("survey-cpus", line.to_owned());
+    let stopped = ["survey-tsc", "acpi-sleep", "acpi-root-view"];
+    let stopped = stopped.map(|id| Prediction::unknown(id, STOPPED));
     assert_eq!(
-        predictions[2],
-        Prediction::refuse("survey-cpus", line.to_owned())
+        (&predictions[2], &predictions[3..]),
+        (&refusal, &stopped[..])
     );
     fs::remove_dir_all(dir).unwrap();
 }

@@ -101,4 +101,23 @@ pub proof fn lemma_encls_all_exit(c: VmcsControls, xss_exiting: u64, eax: u32)
     assert(i < 64 ==> u64::MAX & (1u64 << i) != 0) by (bit_vector);
 }
 
+/// The SDM's two uses of the page-fault fields (§28.2): with mask and match 0, every exception exits
+/// by its bit alone, page faults among them; with mask 0 and match FFFFFFFFH, a set bit 14 makes no
+/// page fault exit.
+pub proof fn lemma_page_fault_fields(bitmap: u32, vector: u64, error_code: u32)
+    ensures
+        exception_exits(
+            ExceptionControls { bitmap, pf_error_code_mask: 0, pf_error_code_match: 0 },
+            vector,
+            error_code,
+        ) == bit(bitmap as u64, vector),
+        bit(bitmap as u64, 14) ==> !exception_exits(
+            ExceptionControls { bitmap, pf_error_code_mask: 0, pf_error_code_match: 0xffff_ffff },
+            14,
+            error_code,
+        ),
+{
+    assert(error_code & 0 == 0) by (bit_vector);
+}
+
 } // verus!

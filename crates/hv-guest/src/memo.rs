@@ -54,13 +54,31 @@ pub trait RawReader {
     /// child's address space: then a read succeeds exactly where the word is readable.
     spec fn stable(&self) -> bool;
 
+    /// Whether a read of the word at `gpa` may have returned `value`: what the reader says of the
+    /// memory that it reads values from. A reader that says nothing leaves it true.
+    open spec fn word(&self, gpa: u64, value: u64) -> bool {
+        true
+    }
+
     /// Reads the 8 bytes at `gpa`, which is 8-byte aligned.
     fn read(&self, gpa: u64) -> (value: Option<u64>)
         requires
             gpa & 7 == 0,
         ensures
             self.stable() ==> (value is Some <==> self.readable(gpa)),
+            value matches Some(v) ==> self.word(gpa, v),
     ;
+}
+
+/// Whether each word of `memory`, by guest-physical address, holds a value that a read through
+/// `raw` returned at it ([`RawReader::word`]): the memory that a walk through a memo over `raw`
+/// read, rather than some memory (`proofs::lemma_read_by`).
+pub open spec fn read_by<R: RawReader>(raw: &R, memory: Map<nat, nat>) -> bool {
+    forall|gpa: u64| #[trigger]
+        memory.contains_key(gpa as nat) ==> {
+            &&& memory[gpa as nat] < 0x1_0000_0000_0000_0000
+            &&& raw.word(gpa, memory[gpa as nat] as u64)
+        }
 }
 
 /// The most words that a memo holds: enough for the 4 PDPTEs and the 5 entries of a walk, or for
@@ -180,6 +198,12 @@ impl Memo {
                     if g != gpa {
                         assert(old_memo.entry(g) is Some);
                     }
+                }
+            }
+            assert forall|g: u64| #[trigger]
+                self.entry(g) matches Some(Some(v)) ==> raw.word(g, v) by {
+                if g != gpa && self.entry(g) is Some {
+                    assert(old_memo.entry(g) is Some);
                 }
             }
             assert forall|g: u64| g != gpa implies #[trigger] self.entry(g) == old_memo.entry(

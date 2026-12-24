@@ -23,7 +23,7 @@ use hv_mm::table::{FrameTable, Owner};
 use hv_paging::mem::DirectMem;
 use hv_partition::ports::interrupt::{Kind, Outcome, Request, SetupInterrupts};
 use hv_partition::ports::vps::{ApicRegs, Running};
-use hv_partition::ports::{HostRam, NoMemory, Stores, Vps};
+use hv_partition::ports::{CurrentRoot, HostRam, NoMemory, Stores, Vps};
 use hv_spec::prim::{Gfn, Mapping};
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Intercepts;
@@ -60,7 +60,7 @@ const RULES: MsrRules = MsrRules {
 const ME: u32 = 0;
 const CPU: u64 = 2;
 /// The child's EPT root and the VP's run page, which the port only records.
-const EPT: u64 = 0x10_0000;
+const EPT: (u64, Tracked<CurrentRoot<'static>>) = (0x10_0000, Tracked::assume_new());
 const RUN_PAGE: [u64; 2] = [0x80, 0x81];
 /// The APIC of a stage B VP whose timer's clock stands still, for `create`.
 const APIC: Option<u64> = Some(0);

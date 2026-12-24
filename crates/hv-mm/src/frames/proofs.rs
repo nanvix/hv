@@ -61,6 +61,15 @@ pub proof fn lemma_pool_conserved(frames: Frames)
     lemma_set_disjoint_lens(free(frames@), used(frames@));
 }
 
+/// A well-formed table covers no more frames than a `u64` counts, as its census does.
+pub proof fn lemma_frames_bound(frames: Frames)
+    requires
+        frames.wf(),
+    ensures
+        frames@.dom().len() <= u64::MAX,
+{
+}
+
 /// A table at boot has no pool frames.
 pub(super) proof fn lemma_no_pool(m: Map<Frame, FrameState>)
     requires

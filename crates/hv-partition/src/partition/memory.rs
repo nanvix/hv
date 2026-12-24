@@ -70,6 +70,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             r is Ok ==> forall|s: State|
                 #![trigger final(self).refines(s)]
                 old(self).refines_reps(s) ==> final(self).refines(s),
+            r is Ok ==> !final(self).drain_pending(),
+            r is Ok && old(self).drain_pending() ==> final(self).domain().drains() == old(
+                self,
+            ).domain().drains() + 1,
     {
         let ghost before = *self;
         self.finish_pending();
