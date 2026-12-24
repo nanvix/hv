@@ -2,7 +2,6 @@
 // Licensed under the MIT License.
 
 use super::*;
-use crate::fadt::HW_REDUCED_ACPI;
 use crate::gas::SYSTEM_MEMORY;
 use crate::testing::{Memory, table};
 
@@ -59,8 +58,8 @@ fn controls(pm1a: Option<u16>, pm1b: Option<u16>, smi: Option<Smi>) -> Controls 
 
 /// Each field that isn't 0 names a PM1 control register, and hv takes them and SMI_CMD on a
 /// hardware-reduced platform, too. Of such platforms' FADTs in linuxhw/ACPI, a public collection,
-/// all seven name SMI_CMD, and four PM1a_CNT_BLK. Without a PM1 control register, PM1_CNT_LEN may be
-/// 0.
+/// all seven name SMI_CMD, and four PM1a_CNT_BLK. Their \_S5_ has no sleep type for PM1. Without a PM1
+/// control register, PM1_CNT_LEN may be 0.
 #[test]
 fn finds_the_sleep_controls() {
     let qemu = controls(Some(0x604), None, None);
@@ -75,12 +74,16 @@ fn finds_the_sleep_controls() {
     let legacy = controls(Some(0x404), Some(0x408), Some(smi));
     assert_eq!(find(&memory(), &f), Ok(legacy));
     f.flags = HW_REDUCED_ACPI;
-    assert_eq!(find(&memory(), &f), Ok(legacy));
+    let reduced = |c: Controls| Controls { s5: None, ..c };
+    assert_eq!(find(&memory(), &f), Ok(reduced(legacy)));
     (f.pm1a_cnt_blk, f.pm1b_cnt_blk, f.pm1_cnt_len) = (0, 0, 0);
-    assert_eq!(find(&memory(), &f), Ok(controls(None, None, Some(smi))));
+    assert_eq!(
+        find(&memory(), &f),
+        Ok(reduced(controls(None, None, Some(smi))))
+    );
     let extended = reg(SYSTEM_IO, 0x404);
     (f.x_pm1a_cnt_blk, f.pm1_cnt_len, f.smi_cmd) = (extended, 2, 0);
-    let extended = controls(Some(0x404), None, None);
+    let extended = reduced(controls(Some(0x404), None, None));
     assert_eq!(find(&memory(), &f), Ok(extended));
 }
 

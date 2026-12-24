@@ -33,14 +33,20 @@ pub open spec fn is_at(pm1: Option<Pm1>, port: u64, len: u8) -> bool {
 }
 
 /// \_S5_'s sleep types for PM1a and PM1b, from the valid DSDT that `fadt` points at in `mem`, at
-/// X_DSDT if it isn't 0 and at DSDT otherwise, if there's one and `s5` decodes its \_S5_.
+/// X_DSDT if it isn't 0 and at DSDT otherwise, if there's one and `s5` decodes its \_S5_. There are
+/// none on a hardware-reduced platform: \_S5_'s first value is the sleep control register's there,
+/// and the second is nothing's (ACPI 6.5 §7.4.2, Table 7.11).
 pub open spec fn soft_off<M: AcpiMemory>(mem: &M, fadt: Fadt) -> Option<(u8, u8)> {
     let address = match fadt.x_dsdt {
         Some(x_dsdt) if x_dsdt != 0 => x_dsdt,
         _ => fadt.dsdt as u64,
     };
     match mem.spec_bytes_at(address) {
-        Some(bytes) if address != 0 && has_table(bytes, DSDT_SIGNATURE@, HEADER_LEN as int) => {
+        Some(bytes) if fadt.flags & HW_REDUCED_ACPI == 0 && address != 0 && has_table(
+            bytes,
+            DSDT_SIGNATURE@,
+            HEADER_LEN as int,
+        ) => {
             let table = table_at(bytes)->0;
             match s5(table.subrange(HEADER_LEN as int, table.len() as int)) {
                 S5::Types { a, b } => Some((a, b)),

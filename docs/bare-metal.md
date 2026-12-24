@@ -311,9 +311,9 @@ The refusals that real firmware may trip:
   partition](architecture/root-partition.md#intercepts)). It refuses a FADT with a sleep control register
   (`SLEEP_CONTROL_REG`, hardware-reduced ACPI) in any address space, a PM1 control block (`X_PM1a_CNT_BLK` or
   `X_PM1b_CNT_BLK`) outside I/O space or past its first port's bit 0, a PM1 control block or `SMI_CMD` past port
-  FFFFh, which names no I/O port, a PM1 control block for which the older field (`PM1a_CNT_BLK` or `PM1b_CNT_BLK`) and
-  the newer one name different registers (#3046), and a `PM1_CNT_LEN` below 2, and names the register in the log (owner
-  decision, 2026-12-03, to revisit on the test machine if it trips).
+  FFFFh, which names no I/O port, and a `PM1_CNT_LEN` below 2, and names the register in the log (owner decision,
+  2026-12-03, to revisit on the test machine if it trips). It also refuses a PM1 control block for which the older field
+  (`PM1a_CNT_BLK` or `PM1b_CNT_BLK`) and the newer one name different registers (#3046).
 - **No x2APIC**, and an invalid BootInfo (hvloader and hv out of step).
 - **Memory past the root's tables.** The root's EPT or NPT ends at 48 address bits at most, and lower where Intel's
   TME-MK takes some of the processor's. hv's frame table ends there too. If the memory map lists memory past that end,

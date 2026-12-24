@@ -18,7 +18,7 @@ mod tests;
 use core::fmt;
 
 use super::{S5, s5};
-use crate::fadt::Fadt;
+use crate::fadt::{Fadt, HW_REDUCED_ACPI};
 use crate::gas::{GenericAddress, SYSTEM_IO};
 use crate::root_view::AcpiMemory;
 use crate::root_view::fadt::DSDT_SIGNATURE;
@@ -105,6 +105,8 @@ const ABSENT: GenericAddress = GenericAddress {
 /// ignore some of the fields (ACPI 6.5 §5.2.9): a PM1 control block's legacy one where the extended
 /// one names a register, and, on a hardware-reduced platform, those of every PM1 control block and
 /// SMI_CMD, which such a platform isn't supposed to have (§4.1), but which real ones' FADTs name.
+/// The policy lets no sleep request through PM1 there, since \_S5_ has no sleep type for it
+/// (`soft_off`).
 /// Where a block's two fields name different registers, `find` refuses, since hv can't tell which
 /// one is right.
 pub fn find<M: AcpiMemory>(mem: &M, fadt: &Fadt) -> (r: Result<Controls, Refusal>)
@@ -179,12 +181,16 @@ fn pm1(block: Block, legacy: u32, extended: Option<GenericAddress>, len: u8) -> 
 
 /// \_S5_'s sleep types for PM1a and PM1b, from the DSDT that `fadt` points at in `mem`: at
 /// X_DSDT if it's nonzero, as OSPM prefers it, and at DSDT otherwise. `None` if no valid DSDT lies
-/// there, or its \_S5_ isn't one that `s5` decodes: then the root's port policy drops every sleep
-/// request.
+/// there, if its \_S5_ isn't one that `s5` decodes, or on a hardware-reduced platform, whose \_S5_
+/// has the sleep control register's type instead (ACPI 6.5 §7.4.2, Table 7.11): then the root's port
+/// policy drops every sleep request.
 pub fn soft_off<M: AcpiMemory>(mem: &M, fadt: &Fadt) -> (r: Option<(u8, u8)>)
     ensures
         r == spec::soft_off(mem, *fadt),
 {
+    if fadt.flags & HW_REDUCED_ACPI != 0 {
+        return None;
+    }
     let x_dsdt = fadt.x_dsdt.unwrap_or(0);
     let address = if x_dsdt != 0 {
         x_dsdt
