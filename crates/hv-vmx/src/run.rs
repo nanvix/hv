@@ -107,6 +107,7 @@ impl RegFile for CpuRegFile {
         gprs: &mut Gprs,
         gate: Option<&AtomicU32>,
         switch: &mut Switch,
+        _caps: &Caps,
         Tracked(_prepared): Tracked<Prepared>,
     ) -> Result<Entry, VmFail> {
         // SAFETY: as the caller guarantees.
@@ -636,7 +637,7 @@ pub unsafe fn run(
         proof {
             proofs::lemma_prepared(prepared, prior);
         }
-        soft.enter_checked(vmcs, child, gate, switch, Tracked(prepared))
+        soft.enter_checked(vmcs, child, gate, switch, caps, Tracked(prepared))
     };
     match entered {
         Ok(Entry::Exited) => {},

@@ -319,11 +319,13 @@ pub proof fn lemma_prepared_passes(p: Prepared, launched: bool)
 /// write of the host RSP, which no check reads. The trust report checks which files use
 /// hv-intrinsics' wrappers for them (docs/TRUSTED.md, "Restricted names"). Review checks that
 /// nothing else in `run`'s module does, and that `field`'s encodings are SDM Vol. 3D Appendix B's.
-/// Every VMCS reaches the processor through `run`, so this covers the root's VMCSs, the children's,
-/// and the APs' after INIT and SIPI alike, whoever builds them. The rest of T8 rests on hv-hwspec's
-/// model of the checks being sound in one direction (owner-approved) and on the trusted wrappers and
-/// trampolines in docs/TRUSTED.md. hv-spec's own part of T8 is that DispatchVp enters a VP only
-/// when hv can enter its state (`hv_spec::hypercall::vp::state_valid`).
+/// The checks' capabilities are those of the `Caps` that the step is given: a `Cpu`'s own, which
+/// `cpu::enter` read on that processor. Every VMCS reaches the processor through `run`, so this
+/// covers the root's VMCSs, the children's, and the APs' after INIT and SIPI alike, whoever builds
+/// them. The rest of T8 rests on hv-hwspec's model of the checks being sound in one direction
+/// (owner-approved) and on the trusted wrappers and trampolines in docs/TRUSTED.md. hv-spec's own
+/// part of T8 is that DispatchVp enters a VP only when hv can enter its state
+/// (`hv_spec::hypercall::vp::state_valid`).
 pub proof fn lemma_t8()
     ensures
         t8_vm_entry_validity(|e: Entry| made(e), |e: Entry| passes(e)),
