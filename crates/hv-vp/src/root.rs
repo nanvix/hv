@@ -44,11 +44,11 @@ mod tests;
 verus! {
 
 /// The CPU's own operations that the root's exits need, on the CPU that runs the root VP. Each one
-/// that reaches an MSR or a port requires that the root's policy passes the access, so hv makes
-/// none for the root that the policy refuses or drops. A precondition can't say that a call
-/// happens: that hv makes the accesses that the policy passes, and runs WBINVD for the root's INVD,
-/// isn't in `handle`'s contract. An exit makes at most one of these accesses, so no operation says
-/// that it keeps `policy`.
+/// that reaches an MSR or a port requires that the root's policy answers the access with that very
+/// operation, so `handle` makes none that the policy refuses or drops. A precondition can't say
+/// that a call happens: that hv makes the accesses that the policy passes, and runs WBINVD for the
+/// root's INVD, isn't in `handle`'s contract. An exit makes at most one of these accesses, so no
+/// operation says that it keeps `policy`.
 pub trait Platform {
     /// The root's policies on this CPU: the ones that `handle` is given.
     spec fn policy(&self) -> Policy;
