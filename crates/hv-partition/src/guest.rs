@@ -2,14 +2,18 @@
 // Licensed under the MIT License.
 
 //! A child's memory as hv's guest page-table walker (hv-guest) reads it: through the child's
-//! address space, so that hv reads only what the child can read itself, from host RAM. The reads
-//! promise nothing about values; hv-guest's `Memo` reads each word through them at most once per
+//! address space, so that hv reads only what the child can read itself, from host RAM. Each word
+//! that a read gives was loaded at the host address where that space maps it. The reads promise
+//! nothing else about values; hv-guest's `Memo` reads each word through them at most once per
 //! call, and the walker walks the memo.
 
 use hv_guest::memo::RawReader;
 use vstd::prelude::*;
 
 use crate::ports::{AddressSpace, HostRam};
+
+#[cfg(verus_only)]
+use crate::ports::spec::readable_at;
 
 #[cfg(verus_keep_ghost)]
 mod proofs;
@@ -35,6 +39,18 @@ impl<'a, A: AddressSpace, R: HostRam> SpaceMemory<'a, A, R> {
     /// The child's address space.
     pub closed spec fn space(self) -> &'a A {
         self.space
+    }
+
+    /// The host RAM that the child's memory is read from.
+    pub closed spec fn ram(self) -> R {
+        self.ram
+    }
+
+    /// Whether a load of the child's word at `gpa` gave `value`: one at the host address where its
+    /// address space maps `gpa` with read access.
+    pub open spec fn gave(self, gpa: u64, value: u64) -> bool {
+        exists|addr: u64|
+            readable_at(self.space().view(), gpa, addr) && #[trigger] self.ram().gave(addr, value)
     }
 
     /// The memory of the child whose address space is `space`, in `ram`.
@@ -74,7 +90,10 @@ impl<'a, A: AddressSpace, R: HostRam> RawReader for SpaceMemory<'a, A, R> {
     }
 
     /// The word at the host address that the space translates `gpa` to, where it can be read.
-    fn read(&self, gpa: u64) -> (value: Option<u64>) {
+    fn read(&self, gpa: u64) -> (value: Option<u64>)
+        ensures
+            value matches Some(v) ==> self.gave(gpa, v),
+    {
         proof {
             use_type_invariant(self);
         }
@@ -85,7 +104,10 @@ impl<'a, A: AddressSpace, R: HostRam> RawReader for SpaceMemory<'a, A, R> {
         proof {
             proofs::lemma_word(frame, gpa);
         }
-        Some(self.ram.load((frame << 12) | (gpa & 0xfff)))
+        let addr = (frame << 12) | (gpa & 0xfff);
+        let value = self.ram.load(addr, Ghost(self.space.view()), Ghost(gpa));
+        assert(self.ram().gave(addr, value));
+        Some(value)
     }
 }
 
