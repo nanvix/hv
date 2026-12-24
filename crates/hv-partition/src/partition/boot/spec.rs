@@ -180,9 +180,9 @@ impl Boot {
     ///   off, then the others, each once, with SMT on or off: hv-smp's `topology::list`;
     /// - the CPUs that run guests run root vCPUs by hv-smp's role rule, with SMT as the record says
     ///   (`topology::spec::runs_root_smt`): hv's CPU roles and `sipi::root_cpus`;
-    /// - the root's port policy has every PM1 control register that the FADT names, each with
-    ///   SLP_EN's byte, polices the FADT's SMI command port against its S4BIOS request, and hides
-    ///   the IOMMUs that are PCI functions: hv-acpi's `sleep::controls::find`,
+    /// - the root's port policy has every PM1 control register that hv takes from the FADT
+    ///   (`pm1s`), each with SLP_EN's byte, polices the FADT's SMI command port against its S4BIOS
+    ///   request, and hides the IOMMUs that are PCI functions: hv-acpi's `sleep::controls::find`,
     ///   `root::io_policy` and the IOMMUs' discovery.
     pub open spec fn checked(self) -> bool {
         &&& booting(self.frames)

@@ -15,7 +15,8 @@ use vstd::prelude::*;
 verus! {
 
 /// `table` is the firmware's table with `signature`: the first that the root table lists, or none,
-/// if it lists none and each table that it lists is valid. hv leaves out a second one (#3046).
+/// if it lists none and each table that it lists is valid. hv leaves out a second one, and one that
+/// only the RSDT lists where the RSDP gives an XSDT (#3046).
 pub open spec fn firmwares<M: AcpiMemory>(
     mem: &M,
     rsdp: Rsdp,

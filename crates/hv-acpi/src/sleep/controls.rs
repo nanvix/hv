@@ -93,12 +93,14 @@ const ABSENT: GenericAddress = GenericAddress {
 
 /// The sleep controls that `fadt` names, with \_S5_'s sleep types from its DSDT in `mem`. Refuses
 /// the first register that the root's port policy can't police, in this order: the sleep control
-/// register, PM1a's, PM1b's, PM1_CNT_LEN, and SMI_CMD. What it accepts is what hv-partition's proof
-/// that the root's intercepts confine it (T3) takes of the platform.
+/// register, PM1a's, PM1b's, a PM1 register of a PM1_CNT_LEN below 2, without the second byte that
+/// holds SLP_EN, and SMI_CMD. What it accepts is what hv-partition's proof that the root's
+/// intercepts confine it (T3) takes of the platform.
 ///
 /// It leaves out only what ACPI has OSPM ignore (ACPI 6.5 §5.2.9), which a root needn't (#3046): a
 /// PM1 control block's legacy field where the extended one names a register, and, on a
-/// hardware-reduced platform, every PM1 control block and SMI_CMD.
+/// hardware-reduced platform, every PM1 control block and SMI_CMD, which such a platform isn't
+/// supposed to have (§4.1).
 pub fn find<M: AcpiMemory>(mem: &M, fadt: &Fadt) -> (r: Result<Controls, Refusal>)
     ensures
         r matches Ok(c) ==> {

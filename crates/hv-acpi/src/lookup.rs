@@ -49,7 +49,7 @@ pub struct Tables<'a> {
 /// Finds the tables that hv uses through the RSDP at `rsdp` in `mem`, in this order: the MADT, the
 /// FADT, the HPET, the DMAR, the IVRS, and the MCFG. It parses the first three, and leaves the
 /// others to their users: the DMAR and the IVRS to the IOMMUs' drivers, and the MCFG to AMD-Vi's
-/// bring-up and the hv-ctl device. It leaves one out only if the firmware lists none
+/// bring-up and the hv-ctl device. It leaves one out only if the root table lists none
 /// (`spec::all`). Fails if the RSDP or the root table isn't valid, if a table that the root table
 /// lists up to one that it looks for isn't, if a table that it parses doesn't parse, or if the
 /// firmware lists no MADT.

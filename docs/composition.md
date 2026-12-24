@@ -65,10 +65,10 @@ that stays unproven; see each path's "Nothing checks".
     that its ICR emulation meets `ipi_confined` (#1104, #1135), and boot's sleep facts (#608, #1268), which hv-acpi's
     verified `sleep::controls::find` decides, with a contract that states what `lemma_confines` takes of them: hv
     refuses to start where a sleep register isn't a PM1 control register in I/O space, or where the FADT's SMI_CMD isn't
-    an I/O port, and `find` gives the port policy every PM1 control register that the FADT names, with the sleep type
-    that the DSDT gives S5 there, and the FADT's SMI command port, if it names one, with its S4BIOS request. On a
-    hardware-reduced platform, it gives none of them, since ACPI has OSPM ignore the FADT's fields for them, so the
-    platform's `root_intercepts` record none there, even where the FADT names some (#3046). CR0.NW stays clear while
+    an I/O port, and `find` gives the port policy every PM1 control register that the FADT names, but for those that
+    ACPI has OSPM ignore (#3046), with the sleep type that the DSDT gives S5 there, and the FADT's SMI command port, if
+    it names one, with its S4BIOS request. On a hardware-reduced platform, where OSPM ignores all of them, it gives
+    none, so the platform's `root_intercepts` record none there, even where the FADT names some. CR0.NW stays clear while
     the root runs (`cr0_clear`, #1287): hv never sets it for the root (#1277), and VM entries and exits leave CR0's CD
     and NW as they are (SDM Vol. 3C §27.3.2.1 for VM entries and §28.5.1 for VM exits), so the processor keeps hv's own,
     which boot clears. The bootstrap processor clears CD and NW, after a WBINVD where either was set, before the APs

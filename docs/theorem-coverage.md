@@ -199,7 +199,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 | The root policies decide as their specifications say | hv-partition `root::cpuid::view`, `root::msr::handle`, `root::io::handle`, `root::mtrr::Mtrrs`, `root::exits::decide`, and `root::cr` |
 | The intercepts that the policies describe confine the root, on each backend, given that the FADT's PM1 control registers are the platform's only sleep registers, that the port policy has each of them and the FADT's SMI command port, and that it hides each IOMMU that is a PCI function | hv-partition `root::proofs::lemma_confines`, `lemma_policed`, `lemma_answers`, `lemma_config_hidden`; hv-spec `intercepts::spec::confines` |
 | The PM1 control registers, the SMI command port, and S5's sleep types that hv takes are the ones that the FADT and its DSDT give, and hv refuses one that the port policy can't police. It takes a PM1 register's newer field over the older one, and no register on a hardware-reduced platform (#3046) | hv-acpi `sleep::controls::find` |
-| Each table that hv takes is the first with its signature that the firmware's root table lists, and hv does without one only if the root table lists none | hv-acpi `lookup::tables`, `root_view::find` |
+| Each table that hv takes is the first with its signature that the firmware's root table lists, the XSDT where the RSDP gives one, and hv does without one only if the root table lists none | hv-acpi `lookup::tables`, `root_view::find` |
 | hv answers each MSR access of the root's that exits as that description says, given that the IA32_XSS states which hv's glue passes in are ones that the root's CPUID shows | hv-partition `root::proofs::lemma_handled` |
 | A run keeps the intercepts, the filters, and the bits of CR0 and CR4 that hv owns, in hv's block | hv-virt `Processor::enter` (`guest::spec::ran`) |
 | A VMCB's intercept vectors are the ones that hv-virt's intercepts ask for, NMIs by their own bit alone, with those that every VMCB sets, by hv-svm's own list of their bits (#3024) | hv-svm `intercepts::Vectors::of` |
@@ -309,7 +309,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     but neither contract says so.
   - **That hv polices the sleep registers that ACPI has an operating system ignore (#3046).** Where the FADT names a PM1
     control register in an older field and in its newer one, hv takes the newer one's alone. On a hardware-reduced
-    platform, it takes none, and it starts without a FADT, too. A root could write to a register that hv leaves out.
+    platform, it takes none. Nor does it look at a second FADT, or at one that only the RSDT lists beside an XSDT, and
+    it starts without a FADT, too. A root could write to a register that hv leaves out.
   - **That the bitmaps make the processor exit where the filters say so (#3024).** hv-vmx and hv-svm each prove their
     maps by their own reading of the layout, and not by hv-hwspec's models of how the processor reads them.
   - That hv executes WBINVD for the root's INVD is code, too, which a unit test covers. Without it, the INVD would do
@@ -317,7 +318,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 - **Trusted.** hv's glue for the root: its run loop, which builds the root's control blocks and sends its MTRR writes to
   the retype; the reads of the host bridge's locks, of each AP's SMRR, and of SYSCFG and TOP_MEM2; the configuration
   ports; the ICR's table of root CPUs; the root EPT's runs at boot (#607), and the adapter from hv-partition's root port
-  to hv-ept (#680). And the models: hv-hwspec's, and hv-boot's table of the host bridges.
+  to hv-ept (#680); and the port policy, into which it copies what `sleep::controls::find` returns. And the models:
+  hv-hwspec's, and hv-boot's table of the host bridges.
 - **Open.**
   - v0's bare metal supports only the families with IA_UNTRUSTED (owner, 2026-12-04): no 6th to 10th generation, so
     the root policy that would deny the root's writes to their VT-d windows, MCHBAR, and PCIEXBAR isn't needed. The
