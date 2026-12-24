@@ -759,7 +759,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     the proof takes, the run states `child_guest`, `determined` and `child_exits` (`child::handled_itself`); the
     XSAVE components that the child may enable (`features_hosted`) are DispatchVp's premise of the run, and the
     CPUID table's limits (`limits_ok`) the refinement's, which T7's composition supplies (#2231). The root's exits
-    are one opaque function (`root_effect`, #2788).
+    are one opaque function (`root_effect`, #2788), though `Exit::RootIntercept` carries the CPU's answers that
+    hv-vp's `root::spec::step` reads (`exit::Observed`), as free inputs.
   - Resource channels: the pool, the identifier table, the frame table, and the frames of VPs' run pages carry the
     root's decisions, never register state, and lie outside T6, like timing. In the model, a call may fail with
     InsufficientMemory only if it's valid and `needs_memory` (a rep: `rep_valid` and `rep_needs_memory`), and

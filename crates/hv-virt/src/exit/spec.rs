@@ -180,7 +180,9 @@ pub open spec fn apic_access(e: Exit) -> Option<model::ApicAccess> {
 /// elsewhere. For a stage B child (`vlapic`), `result` is the outcome of an
 /// access to its vLAPIC; it is unused for other exits. `tsc` is the host's TSC as
 /// hv handles an access to an MSR or to the vLAPIC, for the reference counter
-/// and the vLAPIC's timer. A child's gated entry returns the CPU to the root as hv's own
+/// and the vLAPIC's timer. `observed` is what the CPU answered while hv handled one of the root's
+/// intercepts (`model::Observed`), which `model::Exit::RootIntercept` carries; it is unused for a
+/// child's exits. A child's gated entry returns the CPU to the root as hv's own
 /// `Exit::Yield`. The root's machine check, which hv injects as #MC, is a local step, as an
 /// exception that hv reflects is. A child's HLT is stage A's `Exit::Hlt`, which hv forwards, or,
 /// with hv's decision, stage B's `Exit::StageBHlt`, where hv keeps the child's halts. The other
@@ -199,6 +201,7 @@ pub open spec fn model_exit(
     halt: Option<model::Halt>,
     result: model::ApicResult,
     tsc: nat,
+    observed: model::Observed,
 ) -> Option<model::Exit> {
     let access = apic_access(e);
     match e {
@@ -237,7 +240,7 @@ pub open spec fn model_exit(
             if covered {
                 model::Exit::Msr { msr: msr as nat, write, tsc }
             } else if root {
-                model::Exit::RootIntercept
+                model::Exit::RootIntercept { observed }
             } else {
                 model::Exit::UnknownMsr { msr: msr as nat }
             },
@@ -250,14 +253,14 @@ pub open spec fn model_exit(
         | Exit::Rdpmc
         | Exit::Getsec => Some(
             if root {
-                model::Exit::RootIntercept
+                model::Exit::RootIntercept { observed }
             } else {
                 model::Exit::Local
             },
         ),
         Exit::Hlt => Some(
             if root {
-                model::Exit::RootIntercept
+                model::Exit::RootIntercept { observed }
             } else {
                 match halt {
                     Some(decision) => model::Exit::StageBHlt { decision },
@@ -267,7 +270,7 @@ pub open spec fn model_exit(
         ),
         Exit::PortIo { string, .. } => Some(
             if root {
-                model::Exit::RootIntercept
+                model::Exit::RootIntercept { observed }
             } else {
                 model::Exit::PortIo {
                     insn: if string {
@@ -280,7 +283,7 @@ pub open spec fn model_exit(
         ),
         Exit::NestedFault { gpa, access, reserved, .. } => Some(
             if root {
-                model::Exit::RootIntercept
+                model::Exit::RootIntercept { observed }
             } else {
                 model::Exit::Mmio {
                     gfn: (gpa / 4096) as nat,

@@ -30,7 +30,8 @@ verus! {
 /// (`halt_decision` of `hlt_vp`), and None elsewhere. The root has no vLAPIC (`inv_root`), and a
 /// stage B access carries the result that the VP's vLAPIC allows. A child's access to the hypercall
 /// page's MSRs that its policy covers is hv's (`served`), whether or not hv keeps the page, and so
-/// is its access to the VP index's or reference time's MSRs, at any host TSC `tsc`.
+/// is its access to the VP index's or reference time's MSRs, at any host TSC `tsc`, and the root's
+/// intercepts carry whatever the CPU answered (`observed`).
 pub proof fn lemma_route(
     s: State,
     cpu: CpuId,
@@ -44,6 +45,7 @@ pub proof fn lemma_route(
     halt: Option<model::Halt>,
     result: model::ApicResult,
     tsc: nat,
+    observed: model::Observed,
     info: ModelInfo,
 )
     requires
@@ -89,6 +91,7 @@ pub proof fn lemma_route(
                     halt,
                     result,
                     tsc,
+                    observed,
                 ),
                 info,
             )
