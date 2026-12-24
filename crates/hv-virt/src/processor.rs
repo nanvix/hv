@@ -249,9 +249,12 @@ pub trait Processor {
     /// other accesses itself. An access to CR8 exits only as a MOV, since LMSW and CLTS write only
     /// CR0, which VMX's backend checks too. The entry uses up `check`, the CPU's check that what it
     /// caches under the block's nested root is current (T4), so the next one needs a check of its own.
+    /// The block is in canonical form, so the control structure that the entry finds names the
+    /// permission maps of the block's own filter (T3).
     fn enter(&mut self, block: &mut Self::Block, check: Tracked<Refreshed>) -> (info: ExitInfo)
         requires
             check@.root() == old(block).guest().nested_root,
+            old(block).canonical(),
             check@.cpu() == old(self).cpu(),
             old(self).current() == Some(old(block).placement().id),
             old(block).placement().cpu == Some(old(self).cpu()),
