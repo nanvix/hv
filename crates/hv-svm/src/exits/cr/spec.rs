@@ -10,12 +10,16 @@ use hv_hwspec::svm::caps::SvmCaps;
 use hv_hwspec::svm::cr::{
     clts_cr0, flushes_all, mov_to_cr0_faults, mov_to_cr4_faults, vmm_must_flush,
 };
+use hv_virt::block::ControlBlock;
 use hv_virt::exit::{CrOp, Exit};
-use hv_virt::guest::Owned;
 use hv_virt::guest::spec::Guest;
+use hv_virt::guest::{Owned, Reg, Segment};
 use vstd::prelude::*;
 
 use super::{Access, Regs};
+use crate::block::Block;
+use crate::block::complete::{completed, mode};
+use crate::exits::Handled;
 
 verus! {
 
@@ -174,6 +178,81 @@ pub open spec fn access(
             value: smsw(size, cr0.visible(r.cr0), gpr),
         },
         _ => Access::Refused,
+    }
+}
+
+/// The VMCB's registers that `access` reads, in guest `g`: TR's type 1 or 3 is a 16-bit TSS.
+pub open spec fn regs(g: Guest) -> Regs {
+    let tr = g.reg(Reg::Attributes(Segment::Tr)) & 0xf;
+    Regs {
+        cr0: g.reg(Reg::Cr0),
+        cr3: g.reg(Reg::Cr3),
+        cr4: g.reg(Reg::Cr4),
+        efer: g.reg(Reg::Efer),
+        cs_l: g.reg(Reg::Attributes(Segment::Cs)) & 0x2000 != 0,
+        tr_16bit: tr == 1 || tr == 3,
+    }
+}
+
+/// The general register that access `insn` names: 0 for CLTS, which names none.
+pub open spec fn operand(insn: Insn) -> u8 {
+    match insn {
+        Insn::MovToCr { gpr, .. } => gpr,
+        Insn::MovFromCr { gpr, .. } => gpr,
+        Insn::Lmsw { gpr } => gpr,
+        Insn::Smsw { gpr } => gpr,
+        _ => 0,
+    }
+}
+
+/// What completing access `insn`, of `len` bytes and operand size `size`, on a processor with
+/// capabilities `caps`, does to block `old`, giving `new`, by its result `h`: as `access` decides
+/// it from the guest's registers. An exit is the access's, but one to CR0 outside CPL 0
+/// (`outside_cpl0`) and a refusal are unsupported, as is a general register that the decoder
+/// can't name. A read retires the instruction and writes the register; a write retires it, then
+/// writes CR0, CR4, and EFER, and asks for a fresh ASID where `access` says.
+pub open spec fn cr_handled(
+    caps: SvmCaps,
+    old: Block,
+    new: Block,
+    insn: Insn,
+    len: u8,
+    size: u8,
+    h: Handled,
+) -> bool {
+    let g = old.guest();
+    let n = operand(insn);
+    if n >= 16 {
+        h is Unsupported
+    } else {
+        match access(
+            caps,
+            regs(g),
+            (g.cr0_owned, g.cr4_owned),
+            mode(g),
+            insn,
+            g.reg(Reg::Gpr(n)),
+            size,
+        ) {
+            Access::Exit(e) => if outside_cpl0(g, e) {
+                h is Unsupported
+            } else {
+                h == Handled::Exit(e)
+            },
+            Access::Refused => h is Unsupported,
+            Access::Read { gpr, value } => {
+                &&& h is Completed
+                &&& new.guest() == completed(g, len).with_reg(Reg::Gpr(gpr), value)
+            },
+            Access::Write { cr0, cr4, efer, flush } => {
+                &&& h is Completed
+                &&& new.guest() == completed(g, len).with_reg(Reg::Cr0, cr0).with_reg(
+                    Reg::Cr4,
+                    cr4,
+                ).with_reg(Reg::Efer, efer)
+                &&& flush ==> new.asid_flush_requested()
+            },
+        }
     }
 }
 
