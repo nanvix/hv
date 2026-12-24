@@ -2689,7 +2689,7 @@ fn go_with<'a>(
     dir: &'a Directory<Record<Block>, Heap>,
     hv: &mut Hv<'a>,
 ) -> Result<Stop, Refusal> {
-    let (outcome, shut) = dispatch_in(cpu, binding, dir, hv);
+    let (outcome, shut, _) = dispatch_in(cpu, binding, dir, hv);
     if let Some(claim) = shut {
         let _token = dir
             .slot(0, u64::from(hv.vp))
@@ -2762,7 +2762,7 @@ fn a_vps_slot_counts_its_dispatches() {
         ..Hv::default()
     };
     let slot = dir.slot(0, 0);
-    let (ran, shut) = dispatch_in(&mut cpu, &mut binding, &dir, &mut closing);
+    let (ran, shut, _) = dispatch_in(&mut cpu, &mut binding, &dir, &mut closing);
     assert_eq!((ran, shut.is_none()), (Ok(Stop::Interrupted), true));
     cpu.script([Run::exit(Exit::Gated, 0)]);
     assert_eq!(go(&mut cpu, &mut binding, &dir), Ok(Stop::Interrupted));
@@ -2965,7 +2965,7 @@ fn a_stage_b_vp_starts_another_with_init_and_sipi() {
     let mut cpu = Cpu::new(1, caps());
     let mut binding = Binding { cpu: 1, last: None };
     cpu.script([Run::exit(IO, 1)]);
-    let (outcome, shut) = dispatch_in(&mut cpu, &mut binding, &dir, &mut receiver);
+    let (outcome, shut, _) = dispatch_in(&mut cpu, &mut binding, &dir, &mut receiver);
     assert_eq!((outcome, shut.is_none()), (Ok(exit(IO, 1)), true));
     assert_eq!(latches(), (false, None, Side::Active));
     let slot = dir.slot(0, 9);
@@ -3031,7 +3031,7 @@ fn a_sipi_wakes_a_stage_b_vp_that_its_init_left_waiting_for_one() {
     };
     let mut other = Cpu::new(1, caps());
     let mut other_binding = Binding { cpu: 1, last: None };
-    let (outcome, shut) = dispatch_in(&mut other, &mut other_binding, &dir, &mut receiver);
+    let (outcome, shut, _) = dispatch_in(&mut other, &mut other_binding, &dir, &mut receiver);
     assert_eq!((outcome, shut.is_none()), (Ok(Stop::Halted), true));
     assert_eq!(receiver.entries, 0);
     assert_eq!(latches(), (false, None, Side::WaitForSipi));
@@ -3045,7 +3045,7 @@ fn a_sipi_wakes_a_stage_b_vp_that_its_init_left_waiting_for_one() {
     assert_eq!(hv.wakes, [wake, wake]);
     // VP 9's next dispatch starts it at the SIPI's page, and runs it.
     other.script([Run::exit(IO, 1)]);
-    let (outcome, shut) = dispatch_in(&mut other, &mut other_binding, &dir, &mut receiver);
+    let (outcome, shut, _) = dispatch_in(&mut other, &mut other_binding, &dir, &mut receiver);
     assert_eq!((outcome, shut.is_none()), (Ok(exit(IO, 1)), true));
     assert_eq!(receiver.entries, 1);
     assert_eq!(latches(), (false, None, Side::Active));
@@ -4146,7 +4146,7 @@ fn a_dispatch_flushes_the_childrens_tag_unless_its_cpu_last_ran_the_vp_unchanged
             vp: vp as u8,
             ..Hv::default()
         };
-        let (outcome, shut) = dispatch_in(&mut cpus[c], &mut bindings[c], &dir, &mut hv);
+        let (outcome, shut, _) = dispatch_in(&mut cpus[c], &mut bindings[c], &dir, &mut hv);
         assert!(shut.is_none());
         assert_eq!(outcome, Ok(exit(Exit::Hlt, 1)));
         match cpus[c].flushes.as_slice() {
@@ -4196,7 +4196,7 @@ fn a_dispatch_flushes_a_vps_own_tag_only_where_its_translations_under_it_may_be_
             vp: vp as u8,
             ..Hv::default()
         };
-        let (outcome, shut) = dispatch_in(&mut cpus[c], &mut bindings[c], &dir, &mut hv);
+        let (outcome, shut, _) = dispatch_in(&mut cpus[c], &mut bindings[c], &dir, &mut hv);
         assert!(shut.is_none());
         assert_eq!(outcome, Ok(exit(Exit::Hlt, 1)));
         match cpus[c].flushes.as_slice() {
@@ -4234,7 +4234,7 @@ fn a_vp_that_shuts_down_comes_back_to_park_behind_its_token() {
     let mut cpu = Cpu::new(0, caps());
     let mut binding = Binding { cpu: 0, last: None };
     cpu.script([Run::exit(Exit::TripleFault, 0)]);
-    let (outcome, shut) = dispatch_in(&mut cpu, &mut binding, &dir, &mut Hv::default());
+    let (outcome, shut, _) = dispatch_in(&mut cpu, &mut binding, &dir, &mut Hv::default());
     assert_eq!(outcome, Ok(Stop::Shutdown));
     let claim = shut.expect("the dispatch hands the shut-down VP back");
     assert_eq!(
