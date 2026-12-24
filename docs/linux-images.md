@@ -156,14 +156,15 @@ and then starts a shell. Seven words on the command line change that:
   the local APIC's in its other modes (`lapic`) and tick in the mode that the word names, by
   `/proc/timer_list`. Linux ticks in one-shot mode, or, with `nohz=off highres=off`, in periodic
   mode (`child-linux-apic-timer`). Init then keeps every CPU busy for 2 s, and each one's timer must
-  give it its 100 interrupts a second, by `LOC` in `/proc/interrupts`: at least a quarter of them,
+  give it its 100 interrupts a second, by `LOC` in `/proc/interrupts`: at least a seventh of them,
   since a slow host merges ticks, and at most half as many again, since Linux's measure of the
   timer's rate can be that far off there. In one-shot mode, it may be three times as many, since a
-  tick that such an error makes early costs a second interrupt. No CPU may take the PIT's ticks
-  instead: with a dead APIC timer, Linux still comes up on those, and its clockevent devices can
-  still be called `lapic`. The timer's rate must be about the 200 MHz of OpenVMM's APICs, from half
-  to twice that, by what Linux measured as it booted. It logs that with `apic=verbose`, which this
-  word needs, and programs its ticks by it, so their number says nothing about the rate.
+  tick that such an error makes early costs a second interrupt. Every other CPU's timer must give at
+  least two thirds of what CPU 0's gives. No CPU may take the PIT's ticks instead: with a dead APIC
+  timer, Linux still comes up on those, and its clockevent devices can still be called `lapic`. The
+  timer's rate must be about the 200 MHz of OpenVMM's APICs, from two thirds of that to half as much
+  again, by what Linux measured as it booted. It logs that with `apic=verbose`, which this word
+  needs, and programs its ticks by it, so their number says nothing about the rate.
 - `hv_minimal.hold=S`: init waits S seconds before the marker, or the failure, and prints
   `hv-minimal: hold: sleeping S s` right before the wait and `hv-minimal: hold: slept` right after
   it. So children started one after another all run at once, however fast they boot

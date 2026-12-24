@@ -244,7 +244,10 @@ spin() {
 # can still be called lapic. So no CPU may take the PIT's ticks, by
 # /proc/timer_list's broadcast mask. And while every CPU is busy for 2 s, its LOC
 # must count one interrupt for each hundredth of a second:
-# - as few as a quarter, since a slow host merges ticks;
+# - as few as a seventh, since a slow host merges ticks. On the KVM lane's Intel
+#   runners, right timers gave 28% to 98% of them;
+# - at least two thirds of CPU 0's, for the others. That finds a wrong divide
+#   value on a CPU that came back from an INIT;
 # - at most half as many again, since Linux's measure of the timer's rate can be
 #   that far off on a slow host. This must stay below twice as many: where hv is
 #   nested, a periodic timer that's too fast gives 200 a second at most, by hv's
@@ -252,9 +255,13 @@ spin() {
 # - and three times as many in one-shot mode, where a tick that comes early by
 #   such an error costs a second interrupt for the rest.
 # Linux programs its ticks by its own measure, so their number can't show a wrong
-# rate. The measure does: the timer's counts in a tick, which apic=verbose has
-# Linux log. They're 2,000,000 at 200 MHz, or from half to twice as many, for the
-# same error.
+# rate. The measure does: the boot CPU's timer's counts in a tick, which
+# apic=verbose has Linux log. They're 2,000,000 at 200 MHz, from two thirds of
+# that to half as many again, for the same error.
+# What these checks don't find: a timer of another CPU that's twice too slow, or
+# up to 8 times on a slow host, since Linux then still gets most of its ticks in
+# one-shot mode; and interrupts that come late while the count is right, as long
+# as a seventh of the ticks still come.
 ticking() {
     start=$(hundredths)
     before=$(locs)
@@ -267,6 +274,7 @@ ticking() {
     most=$((spent * 3 / 2))
     [ "$timer" = periodic ] || most=$((spent * 3))
     ticks=
+    first=
     wrong=
     # shellcheck disable=SC2086 # One word for each CPU.
     set -- $after
@@ -274,8 +282,9 @@ ticking() {
         n=$((${1:-0} - old))
         [ $# = 0 ] || shift
         ticks="$ticks $n"
-        { [ "$n" -ge $((spent / 4)) ] && [ "$n" -le "$most" ]; } ||
-            wrong="a CPU's timer gave $n interrupts in $spent hundredths of a second"
+        first=${first:-$n}
+        { [ "$n" -ge $((spent / 7)) ] && [ "$n" -le "$most" ] && [ $((n * 3)) -ge $((first * 2)) ]; } ||
+            wrong="a CPU's timer gave $n interrupts in $spent hundredths of a second, and CPU 0's $first"
     done
     broadcast=$(sed -n 's/^tick_broadcast_mask: *//p' /proc/timer_list)
     counts=$(dmesg | sed -n 's/.*\.\.\.\.\. calibration result: \([0-9]*\).*/\1/p')
@@ -288,7 +297,7 @@ ticking() {
     case $broadcast in
     "" | *[!0,]*) echo "HV_MINIMAL_FAIL: stageb: a CPU takes the PIT's ticks"; return 1 ;;
     esac
-    { [ "${counts:-0}" -ge 1000000 ] && [ "$counts" -le 4000000 ]; } ||
+    { [ "${counts:-0}" -ge 1333333 ] && [ "$counts" -le 3000000 ]; } ||
         { echo "HV_MINIMAL_FAIL: stageb: ${counts:-no} counts in a tick, not about 2000000"; return 1; }
 }
 
