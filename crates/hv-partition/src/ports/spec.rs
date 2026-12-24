@@ -67,6 +67,25 @@ pub closed spec fn tsc_frame(aspace: Map<Gfn, Mapping>, msr: nat, page: Option<u
     page matches Some(f) ==> writable_at(aspace, tsc_page_gfn(msr), f as nat)
 }
 
+/// `s` is the evidence of the hypercall page's stores (hv-spec's `pages::hypercall_stores`), with
+/// the hypercall instruction of hv's processors, whose backend is `backend`.
+pub open spec fn hypercall_stored(s: Stores, backend: Backend) -> bool {
+    s.log() == hv_spec::abi::pages::hypercall_stores(
+        hv_spec::abi::pages::hypercall_instruction(backend),
+    )
+}
+
+/// `s` is the evidence of a reference TSC page's stores (hv-spec's `pages::tsc_stores`), with a
+/// valid sequence number and the scale for a TSC of `hz` Hz (hv-spec's `time::scale`).
+pub open spec fn tsc_stored(s: Stores, hz: nat) -> bool {
+    exists|sequence: u32|
+        sequence != hv_abi_verus::tlfs::reference_tsc_page::SEQUENCE_INVALID && s.log()
+            == #[trigger] hv_spec::abi::pages::tsc_stores(
+            sequence,
+            hv_spec::exit::time::scale(hz) as u64,
+        )
+}
+
 /// `aspace` maps guest page `gfn` to frame `f` with write access.
 pub open spec fn writable_at(aspace: Map<Gfn, Mapping>, gfn: Gfn, f: Frame) -> bool {
     &&& aspace.contains_key(gfn)

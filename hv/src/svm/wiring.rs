@@ -28,6 +28,8 @@ use hv_svm::cpu::Paging;
 use hv_svm::fetch::{Partition, Port};
 use hv_svm::processor::Reentry;
 use hv_svm::processor::refused::{Cause, Refusal, Refused};
+use hv_virt::flush::Refreshed;
+use vstd::prelude::{Ghost, Tracked};
 
 use crate::exception::Bytes;
 use crate::log::error;
@@ -477,20 +479,19 @@ impl Reentry for Wiring {
     /// The run loop's work before an entry, the root's or DispatchVp's for a child, but for what
     /// reaches the gate, which the trampoline then checks: hv is back in hv for the partition (the
     /// watchdog), which the CPU publishes before it checks what it caches of it
-    /// (`shootdown::reenter`, which keeps the nested root that the run's own entry handed), and hv
-    /// may be stopping. Returns false where the partition is closing, so that `enter` returns hv's
-    /// NMI and the loop handles the closed partition as it does before its own entries. The fetch
-    /// port's reads before it were for earlier exits or entries.
-    fn reenter(&mut self) -> bool {
+    /// (`shootdown::reenter`, which keeps the nested root that the run's own entry handed, the
+    /// block's, and gives the check's token), and hv may be stopping. Returns none where the
+    /// partition is closing, so that `enter` returns hv's NMI and the loop handles the closed
+    /// partition as it does before its own entries. The fetch port's reads before it were for
+    /// earlier exits or entries.
+    fn reenter(&mut self, _: Ghost<u64>) -> Option<Tracked<Refreshed>> {
         self.unread.set(None);
         watchdog::enter();
         watchdog::check();
-        if !shootdown::reenter(self.partition) {
-            return false;
-        }
+        let check = shootdown::reenter(self.partition)?;
         stop::park_if_stopping();
         watchdog::leave();
-        true
+        Some(check)
     }
 
     /// Keeps the root's `r` for `log_refused`, with the fetch port's last read, if the port refused

@@ -42,7 +42,7 @@ pub open spec fn child_kept(child: bool, debugctl: u64, activity: Activity, g: G
     }
 }
 
-/// Runner `r` holds what it held as `r0` that hv-virt reads, but the tags.
+/// Runner `r` holds what it held as `r0` that hv-virt reads, but the tags, and its mitigations.
 pub open spec fn same_runner<H>(r0: Runner<H>, r: Runner<H>) -> bool {
     &&& r.id() == r0.id()
     &&& r.spec_offer() == r0.spec_offer()
@@ -50,6 +50,7 @@ pub open spec fn same_runner<H>(r0: Runner<H>, r: Runner<H>) -> bool {
     &&& r.spec_current() == r0.spec_current()
     &&& r.spec_cached() == r0.spec_cached()
     &&& r.spec_linear() == r0.spec_linear()
+    &&& r.spec_mitigations() == r0.spec_mitigations()
     &&& forall|x: Block| #[trigger] r.spec_valid(&x) == r0.spec_valid(&x)
     &&& forall|x: Block| #[trigger] r.spec_controls_ok(&x) == r0.spec_controls_ok(&x)
 }
