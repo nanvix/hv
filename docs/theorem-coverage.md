@@ -753,7 +753,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   reflected exceptions' (below), and `switch::answered` the exits that take steps of their own.
 - **Open.**
   - The premise of hv's handled exits' proof: that the backend's report gives the exit's basic exit reason and a CR
-    access's qualification as hv-spec reads them (`switch::effected::reasoned`, `reflect_exit::reported`, #2787);
+    access's qualification as hv-spec reads them (`switch::effected::reasoned`, `reflect_exit::reported`, #2787),
+    which every reportable exit has a report for (`switch::effected::lemma_witness`), so it isn't vacuous;
     hv-spec's exit itself is hv-virt's `model_exit`'s (`switch::effected::modeled`). Of the record's facts that
     the proof takes, the run states `child_guest`, `determined` and `child_exits` (`child::handled_itself`); the
     XSAVE components that the child may enable (`features_hosted`) are DispatchVp's premise of the run, and the
