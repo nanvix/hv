@@ -525,7 +525,8 @@ impl Block {
 
     /// Reports exit `e`, of an instruction of `len` bytes, which interrupted the delivery of `i`,
     /// with exit code `code`, where the block allows it (`allows`), and asks for the state from
-    /// before the entry back otherwise. Where `i` is a software event, `len` is its
+    /// before the entry back otherwise. An NMI window is reported only where it's open. Where `i` is a
+    /// software event, `len` is its
     /// (`event::spec::cut_len`), as hv-spec's report of the exit gives it. Where `i` is an NMI,
     /// NMIs are unblocked, since its handler doesn't run yet. The block keeps hv-spec's report of
     /// the exit, with the IDT-vectoring information and error code `v`, which report `i`
@@ -548,6 +549,7 @@ impl Block {
             len <= 15,
             i matches Some(Injection::Software { .. }) ==> len == cut_len_spec(i),
             spec::vectors(v, i),
+            e is NmiWindow ==> window_open(old(self).guest()),
         ensures
             r is Report || r is PutBack,
             spec::kept(*old(self), *final(self)),

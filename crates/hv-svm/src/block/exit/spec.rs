@@ -71,7 +71,8 @@ pub open spec fn kept(old: Block, new: Block) -> bool {
 /// injection, and an exit that it reports is well formed, one that `g` allows, an access to CR0 or
 /// CR4 only as the interface says (`Guest::cr_exit_ok`), and leaves no injection planned, as is the
 /// case for a step's entry, and NMIs unblocked where it cut an NMI's delivery short, since no
-/// handler runs yet. Its instruction length is one that hv-spec's report of it can give
+/// handler runs yet. An NMI window that it reports is open (`events::spec::window_open`), as hv-vp
+/// needs before it injects the NMI. Its instruction length is one that hv-spec's report of it can give
 /// (`ExitInfo::reportable`), and the block keeps a report of it (`ControlBlock::exit_report`),
 /// which describes it in VMX's form (`Exit::described`).
 pub open spec fn routed(g: Guest, new: Block, r: Route) -> bool {
@@ -85,6 +86,7 @@ pub open spec fn routed(g: Guest, new: Block, r: Route) -> bool {
         &&& new.guest().cr_exit_ok(info.exit)
         &&& new.guest().injection is None
         &&& info.interrupted == Some(Injection::Nmi) ==> !new.guest().nmi_blocked
+        &&& info.exit is NmiWindow ==> window_open(new.guest())
     }
     &&& r is Step ==> new.guest().injection is None
 }
