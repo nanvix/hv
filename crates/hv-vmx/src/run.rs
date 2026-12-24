@@ -41,6 +41,8 @@ pub mod spec;
 mod tests;
 
 use soft::RegFile;
+#[cfg(verus_keep_ghost)]
+pub use soft::spec as soft_spec;
 pub use soft::{Run, SoftSwitch};
 
 verus! {
@@ -451,7 +453,7 @@ fn read_segment(index: u32) -> (r: Result<Segment, VmFail>)
 fn read_guest(v: &mut Vmcs) -> (r: Result<(), VmFail>)
     ensures
         spec::kept(*old(v), *final(v)),
-        final(v).gprs == old(v).gprs && final(v).launched == old(v).launched,
+        *final(v) == (Vmcs { checked: final(v).checked, unchecked: final(v).unchecked, ..*old(v) }),
         r is Ok ==> spec::read_guest(*final(v)),
 {
     proof {
@@ -601,6 +603,15 @@ pub unsafe fn run(
             old(vmcs).launched,
         ),
         r matches Err(NotRun::Gated) ==> *final(vmcs) == (Vmcs { soft_set: 0, ..*old(vmcs) }),
+        // T6 for the soft registers: a guest that ran found its own, and what it left is due to it
+        // next (`soft_spec::due`), and to one that didn't run, the same is still due.
+        soft_spec::switched(
+            r,
+            *old(soft),
+            soft_spec::own(*old(vmcs), child),
+            *final(soft),
+            soft_spec::own(*final(vmcs), child),
+        ),
         // The guest leaves the CR0 and CR4 bits that hv owns.
         r is Ok ==> final(vmcs).checked.guest.cr0 & old(vmcs).unchecked.cr0_mask == old(
             vmcs,
@@ -613,6 +624,10 @@ pub unsafe fn run(
         // The exit and the guest state are what VMREAD gave, each from its own field.
         r matches Ok(exit) ==> spec::read(exit) && spec::read_back(*final(vmcs)),
 {
+    proof {
+        reveal(soft_spec::switched);
+        soft::proofs::lemma_waits(*soft, soft_spec::own(*vmcs, child));
+    }
     if !vmcs.check(caps) || !fields_written(&vmcs.checked.controls) {
         return Err(NotRun::Invalid);
     }

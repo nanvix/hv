@@ -2,7 +2,8 @@
 // Licensed under the MIT License.
 
 //! The switch of the soft registers (`vmcs::Soft`: CR2, DR0 to DR3, and DR6) around a guest's run,
-//! which no VM transition does (hv-hwspec's `regs`).
+//! which no VM transition does (hv-hwspec's `regs`). At each of its entries, each guest finds its
+//! own values in them: what it left there, or what hv has set for it since (T6, `spec`).
 //!
 //! The root's stay in the processor while it runs, and a child's go in before each of its entries
 //! and come out after it ran: the root's are saved at the first child entry after the root ran,
@@ -26,9 +27,11 @@ use crate::vmcs::{
 };
 
 #[cfg(verus_keep_ghost)]
-mod proofs;
+pub mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
+#[cfg(test)]
+mod tests;
 
 verus! {
 
@@ -144,10 +147,18 @@ pub struct SoftSwitch<R: RegFile> {
 /// The processor's soft registers.
 fn read<R: RegFile>(regs: &mut R) -> (s: Soft)
     ensures
-        s.dr6 >> 32 == 0,
+        forall|r: Reg| spec::soft(r) ==> #[trigger] spec::at(s, r) == old(regs).held(r),
+        forall|r: Reg|
+            spec::soft(r) ==> spec::loaded(*old(regs), r, #[trigger] spec::at(s, r)) == spec::at(
+                s,
+                r,
+            ),
+        forall|r: Reg| spec::soft(r) ==> #[trigger] final(regs).held(r) == old(regs).held(r),
+        spec::same_dr6(*old(regs), *final(regs)),
+        final(regs).runs() == old(regs).runs(),
     no_unwind
 {
-    Soft {
+    let s = Soft {
         cr2: regs.read(Reg::Cr2),
         dr: [
             regs.read(Reg::Dr(0)),
@@ -156,11 +167,26 @@ fn read<R: RegFile>(regs: &mut R) -> (s: Soft)
             regs.read(Reg::Dr(3)),
         ],
         dr6: regs.read(Reg::Dr(6)),
+    };
+    proof {
+        let v = s.dr6;
+        assert(v & 0xffff_ffff == v) by (bit_vector)
+            requires
+                v >> 32u64 == 0,
+        ;
     }
+    s
 }
 
 /// `from` where `mask` has `bit`, and `keep` otherwise.
-fn pick(mask: u8, bit: u8, keep: u64, from: u64) -> u64 {
+fn pick(mask: u8, bit: u8, keep: u64, from: u64) -> (v: u64)
+    ensures
+        v == if mask & bit != 0 {
+            from
+        } else {
+            keep
+        },
+{
     if mask & bit != 0 {
         from
     } else {
@@ -169,7 +195,15 @@ fn pick(mask: u8, bit: u8, keep: u64, from: u64) -> u64 {
 }
 
 /// `s` with the soft registers in `mask` (`vmcs::SOFT_*` bits) taken from `from`.
-pub(super) fn merge(s: Soft, from: &Soft, mask: u8) -> Soft {
+pub(super) fn merge(s: Soft, from: &Soft, mask: u8) -> (m: Soft)
+    ensures
+        forall|r: Reg|
+            spec::soft(r) ==> #[trigger] spec::at(m, r) == if mask & spec::bit(r) != 0 {
+                spec::at(*from, r)
+            } else {
+                spec::at(s, r)
+            },
+{
     Soft {
         cr2: pick(mask, SOFT_CR2, s.cr2, from.cr2),
         dr: [
@@ -184,7 +218,9 @@ pub(super) fn merge(s: Soft, from: &Soft, mask: u8) -> Soft {
 
 /// Whether to write a soft register whose bit is `bit` to `want`: `mask` has the bit, and the
 /// processor holds something else (`now`), or hv doesn't know what it holds (`!known`).
-pub(super) fn stale(mask: u8, bit: u8, known: bool, now: u64, want: u64) -> bool
+pub(super) fn stale(mask: u8, bit: u8, known: bool, now: u64, want: u64) -> (w: bool)
+    ensures
+        w == (mask & bit != 0 && (!known || now != want)),
     no_unwind
 {
     mask & bit != 0 && (!known || now != want)
@@ -193,6 +229,22 @@ pub(super) fn stale(mask: u8, bit: u8, known: bool, now: u64, want: u64) -> bool
 /// Writes the soft registers in `mask` from `s` to the processor, where they differ from `live`'s
 /// or `live` is unknown. DR6's bits 63:32 are reserved, so it writes its low 32.
 fn write<R: RegFile>(regs: &mut R, s: &Soft, live: Option<Soft>, mask: u8)
+    requires
+        live matches Some(l) ==> forall|r: Reg|
+            spec::soft(r) ==> #[trigger] old(regs).held(r) == spec::loaded(
+                *old(regs),
+                r,
+                spec::at(l, r),
+            ),
+    ensures
+        forall|r: Reg|
+            spec::soft(r) ==> #[trigger] final(regs).held(r) == if mask & spec::bit(r) != 0 {
+                spec::loaded(*old(regs), r, spec::at(*s, r)) as int
+            } else {
+                old(regs).held(r)
+            },
+        spec::same_dr6(*old(regs), *final(regs)),
+        final(regs).runs() == old(regs).runs(),
     no_unwind
 {
     let known = live.is_some();
@@ -225,6 +277,35 @@ fn write<R: RegFile>(regs: &mut R, s: &Soft, live: Option<Soft>, mask: u8)
 }
 
 impl<R: RegFile> SoftSwitch<R> {
+    /// What hv keeps is right: the processor holds `live`, if hv knows it, and held `root` once, so
+    /// it holds exactly that again when hv loads it.
+    #[verifier::type_invariant]
+    spec fn inv(&self) -> bool {
+        &&& self.live matches Some(l) ==> forall|r: Reg|
+            spec::soft(r) ==> #[trigger] self.regs.held(r) == self.loaded(r, spec::at(l, r))
+        &&& self.root matches Some(x) ==> forall|r: Reg|
+            spec::soft(r) ==> self.loaded(r, #[trigger] spec::at(x, r)) == spec::at(x, r)
+    }
+
+    /// The root's own soft register `r`, as the root left it when it last ran on this processor:
+    /// the processor's, or the one that hv saved while a child's is there.
+    pub closed spec fn roots(&self, r: Reg) -> int {
+        match self.root {
+            Some(root) => spec::at(root, r) as int,
+            None => self.regs.held(r),
+        }
+    }
+
+    /// What the processor holds in soft register `r` once hv has loaded `v` into it.
+    pub closed spec fn loaded(&self, r: Reg, v: u64) -> u64 {
+        spec::loaded(self.regs, r, v)
+    }
+
+    /// The guests' runs on the processor so far (`RegFile::runs`).
+    pub closed spec fn runs(&self) -> Seq<Run> {
+        self.regs.runs()
+    }
+
     /// The switch of a processor that holds the root's soft registers, whatever they are.
     pub const fn new(regs: R) -> Self {
         SoftSwitch { regs, root: None, live: None }
@@ -236,7 +317,22 @@ impl<R: RegFile> SoftSwitch<R> {
     fn load(&mut self, vmcs: &mut Vmcs, child: bool)
         ensures
             *final(vmcs) == (Vmcs { soft_set: 0, ..*old(vmcs) }),
+            forall|r: Reg|
+                spec::soft(r) ==> #[trigger] final(self).regs.held(r) == spec::due(
+                    *old(self),
+                    spec::own(*old(vmcs), child),
+                    r,
+                ),
+            final(self).root is Some == child,
+            child ==> forall|r: Reg|
+                spec::soft(r) ==> final(self).roots(r) == #[trigger] old(self).roots(r),
+            spec::same_dr6(old(self).regs, final(self).regs),
+            final(self).runs() == old(self).runs(),
     {
+        proof {
+            use_type_invariant(&*self);
+            proofs::lemma_masks();
+        }
         if child {
             if self.root.is_none() {
                 let root = read(&mut self.regs);
@@ -271,7 +367,26 @@ impl<R: RegFile> SoftSwitch<R> {
     fn save(&mut self, vmcs: &mut Vmcs, child: bool)
         ensures
             *final(vmcs) == (Vmcs { soft: final(vmcs).soft, ..*old(vmcs) }),
+            if child {
+                &&& forall|r: Reg|
+                    spec::soft(r) ==> #[trigger] spec::at(final(vmcs).soft, r) == old(
+                        self,
+                    ).regs.held(r)
+                &&& forall|r: Reg|
+                    spec::soft(r) ==> old(self).loaded(r, #[trigger] spec::at(final(vmcs).soft, r))
+                        == spec::at(final(vmcs).soft, r)
+            } else {
+                final(vmcs).soft == old(vmcs).soft
+            },
+            forall|r: Reg|
+                spec::soft(r) ==> #[trigger] final(self).regs.held(r) == old(self).regs.held(r),
+            spec::same_dr6(old(self).regs, final(self).regs),
+            final(self).root == old(self).root,
+            final(self).runs() == old(self).runs(),
     {
+        proof {
+            use_type_invariant(&*self);
+        }
         if child {
             vmcs.soft = read(&mut self.regs);
             self.live = Some(vmcs.soft);
@@ -300,13 +415,33 @@ impl<R: RegFile> SoftSwitch<R> {
             prepared.vmcs == *old(vmcs) && prepared.child == child,
             prepared.switch == *old(switch) && prepared.caps == caps@,
         ensures
-            *final(vmcs) == if e matches Ok(Entry::Exited) {
-                Vmcs { gprs: final(vmcs).gprs, soft: final(vmcs).soft, soft_set: 0, ..*old(vmcs) }
+            if e matches Ok(Entry::Exited) {
+                &&& spec::ran(
+                    *old(self),
+                    spec::own(*old(vmcs), child),
+                    *final(self),
+                    spec::own(*final(vmcs), child),
+                )
+                &&& *final(vmcs) == (Vmcs {
+                    gprs: final(vmcs).gprs,
+                    soft: final(vmcs).soft,
+                    soft_set: 0,
+                    ..*old(vmcs)
+                })
             } else {
-                Vmcs { soft_set: 0, ..*old(vmcs) }
+                &&& spec::waits(
+                    *old(self),
+                    spec::own(*old(vmcs), child),
+                    *final(self),
+                    spec::own(*final(vmcs), child),
+                )
+                &&& *final(vmcs) == (Vmcs { soft_set: 0, ..*old(vmcs) })
             },
     {
         self.load(vmcs, child);
+        proof {
+            use_type_invariant(&*self);
+        }
         let live = self.live.take();
         let mut gprs = Gprs { regs: vmcs.gprs };
         // SAFETY: as the caller guarantees.
@@ -318,6 +453,12 @@ impl<R: RegFile> SoftSwitch<R> {
             self.save(vmcs, child);
         } else {
             self.live = live;
+        }
+        proof {
+            reveal(spec::ran);
+            reveal(spec::waits);
+            proofs::lemma_unswitched();
+            proofs::lemma_masks();
         }
         e
     }
