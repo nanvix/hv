@@ -11,10 +11,11 @@
 #
 # The root's command line starts child-linux/driver.sh from hv's ESP, as in child-linux. Each child
 # sleeps 5 s on its timer, which the driver times on the root's clock. Its init then checks that the
-# timer is each CPU's clockevent device, in the mode that the child is there for, and that it gives
-# each busy CPU its ticks, rather than the PIT (`hv_minimal.timer`, docs/linux-images.md), prints its
-# marker, and powers off. The first child's init takes its second CPU offline and online again before
-# that, so that CPU's timer starts again after an INIT.
+# timer is each CPU's clockevent device, in the mode that the child is there for, that it gives each
+# busy CPU its ticks, rather than the PIT, and that Linux measured its rate as about that frequency
+# (`hv_minimal.timer`, docs/linux-images.md). Then it prints its marker and powers off. The first
+# child's init takes its second CPU offline and online again before that, so that CPU's timer starts
+# again after an INIT.
 timeout-secs = 600
 # As in child-linux.
 kvm-timeout-secs = 900

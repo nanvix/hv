@@ -17,5 +17,6 @@ memory_mib = 256
 mode = "direct"
 kernel = "/run/hv-esp/child/vmlinuz"
 initrd = "/run/hv-esp/child/initramfs.img"
-# As in minimal.toml, with the words above.
-cmdline = "loglevel=6 console=ttyS0 earlycon=uart8250,io,0x3f8 panic=-1 lapic=notscdeadline nohz=off highres=off hv_minimal.timer=periodic hv_minimal.cpus=1 hv_minimal.stageb hv_minimal.hold=5 hv_minimal.poweroff no_timer_check tsc_early_khz=@TSC_KHZ@ tsc=reliable"
+# As in minimal.toml, with the words above. Linux logs its measure of the timer's
+# rate (`apic=verbose`), which init checks.
+cmdline = "loglevel=6 console=ttyS0 earlycon=uart8250,io,0x3f8 panic=-1 lapic=notscdeadline apic=verbose nohz=off highres=off hv_minimal.timer=periodic hv_minimal.cpus=1 hv_minimal.stageb hv_minimal.hold=5 hv_minimal.poweroff no_timer_check tsc_early_khz=@TSC_KHZ@ tsc=reliable"

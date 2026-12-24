@@ -238,18 +238,23 @@ spin() {
 }
 
 # ticking: that each CPU's own timer gives it its tick, 100 times a second
-# (kernel.config). With a timer that never fires, Linux finds that out as it boots
-# and ticks on the PIT, whose ticks one CPU passes on to the others, while each
-# CPU's clockevent device can still be called lapic. So while every CPU is busy
-# for 2 s, its LOC must count one interrupt for each hundredth of a second:
+# (kernel.config), and that it counts at 200 MHz, as the VMM's APICs do. With a
+# timer that never fires, Linux finds that out as it boots and ticks on the PIT,
+# whose ticks one CPU passes on to the others, while each CPU's clockevent device
+# can still be called lapic. So no CPU may take the PIT's ticks, by
+# /proc/timer_list's broadcast mask. And while every CPU is busy for 2 s, its LOC
+# must count one interrupt for each hundredth of a second:
 # - as few as a quarter, since a slow host merges ticks;
 # - at most half as many again, since Linux's measure of the timer's rate can be
-#   that far off on a slow host;
+#   that far off on a slow host. This must stay below twice as many: where hv is
+#   nested, a periodic timer that's too fast gives 200 a second at most, by hv's
+#   floor of 5 ms;
 # - and three times as many in one-shot mode, where a tick that comes early by
 #   such an error costs a second interrupt for the rest.
-# A timer at the rate of a 38.4 MHz crystal, where the child expects 200 MHz,
-# gives less, and one that's as much too fast gives more. And no CPU may take the
-# PIT's ticks, by /proc/timer_list's broadcast mask.
+# Linux programs its ticks by its own measure, so their number can't show a wrong
+# rate. The measure does: the timer's counts in a tick, which apic=verbose has
+# Linux log. They're 2,000,000 at 200 MHz, or from half to twice as many, for the
+# same error.
 ticking() {
     start=$(hundredths)
     before=$(locs)
@@ -273,8 +278,9 @@ ticking() {
             wrong="a CPU's timer gave $n interrupts in $spent hundredths of a second"
     done
     broadcast=$(sed -n 's/^tick_broadcast_mask: *//p' /proc/timer_list)
+    counts=$(dmesg | sed -n 's/.*\.\.\.\.\. calibration result: \([0-9]*\).*/\1/p')
     echo "hv-minimal: stageb: timer interrupts in $spent hundredths of a second:$ticks," \
-        "CPUs on the PIT's ticks: ${broadcast:-unknown}"
+        "counts in a tick: ${counts:-unknown}, CPUs on the PIT's ticks: ${broadcast:-unknown}"
     [ -n "$ticks" ] ||
         { echo "HV_MINIMAL_FAIL: stageb: /proc/interrupts has no LOC"; return 1; }
     [ -z "$wrong" ] ||
@@ -282,6 +288,8 @@ ticking() {
     case $broadcast in
     "" | *[!0,]*) echo "HV_MINIMAL_FAIL: stageb: a CPU takes the PIT's ticks"; return 1 ;;
     esac
+    { [ "${counts:-0}" -ge 1000000 ] && [ "$counts" -le 4000000 ]; } ||
+        { echo "HV_MINIMAL_FAIL: stageb: ${counts:-no} counts in a tick, not about 2000000"; return 1; }
 }
 
 # stageb: that the child runs in stage B, where hv keeps its CPUs' local APICs.
@@ -292,7 +300,7 @@ ticking() {
 # With hv_minimal.timer, the kernel hides the flag and leaves that mode alone:
 # no CPU may have the flag, and each clockevent device must be the local APIC's
 # in its other modes, lapic, tick in the mode that the word names, and give the
-# CPU its ticks (ticking above).
+# CPU its ticks at the right rate (ticking above).
 # Each APIC must also be in the mode that Linux picks: x2APIC with the HV#1
 # interface, which vouches for it without interrupt remapping, and xAPIC without
 # it. hv serves the first through MSRs and the second through the APIC's page, so

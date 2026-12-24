@@ -4,7 +4,7 @@
 # child-linux-apic-timer under SVM (#2803; docs/architecture/svm-backend.md): two minimal Linux
 # children tick on their APIC timers' one-shot and periodic modes at once, as in
 # child-linux-apic-timer, with the Azure Linux root under SVM in hv's default build, as in
-# svm-child-linux. AMD's processors have no CPUID leaf 15h, so there Linux always measures the timer.
+# svm-child-linux.
 #
 # It runs under WHPX on an AMD host, and in the KVM lane's AMD jobs' image list, non-blocking.
 timeout-secs = 600
