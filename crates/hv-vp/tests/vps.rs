@@ -12,6 +12,7 @@ mod mock;
 
 use std::alloc::{GlobalAlloc, Layout, System, alloc_zeroed};
 use std::cell::{Cell, RefCell};
+use std::ops::{Deref, DerefMut};
 
 use hv_abi_verus::boot::PARTITION_BYTES;
 use hv_abi_verus::register::register_name as name;
@@ -241,7 +242,42 @@ impl HostRam for NoRam {
     }
 }
 
-type Port = Children<Block, Host>;
+/// The port, whose calls leave out the VPs' tokens that they give back.
+struct Port(Children<Block, Host>);
+
+impl Deref for Port {
+    type Target = Children<Block, Host>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl DerefMut for Port {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl Port {
+    fn create(
+        &mut self,
+        frames: &mut Frames,
+        p: u16,
+        i: u32,
+        nested_root: (u64, Tracked<CurrentRoot<'_>>),
+        run_page: [u64; 2],
+        apic: Option<u64>,
+    ) -> Result<(), NoMemory> {
+        let made = self.0.create(frames, p, i, nested_root, run_page, apic);
+        made.map_err(|(e, _)| e)
+    }
+
+    fn delete(&mut self, frames: &mut Frames, p: u16, i: u32, me: u32) -> Result<(), Running> {
+        self.0.delete(frames, p, i, me).map(|_| ())
+    }
+}
+
 type VpDirectory = Directory<Record<Block>, Host>;
 
 /// The port, with child `P` in setup, over a directory, and hv-mm's pool over this thread's
@@ -274,7 +310,11 @@ fn port_on(
     let directory: &'static VpDirectory =
         Box::leak(Box::new(Directory::new(IDS.into(), cpus, RULES, true)));
     DIRECTORY.set(Some(directory));
-    let mut port = Children::new::<mock::Cpu>(directory, IDS, Ghost::assume_new());
+    let mut port = Port(Children::new::<mock::Cpu>(
+        directory,
+        IDS,
+        Ghost::assume_new(),
+    ));
     port.open(P);
     (port, directory, frames)
 }
@@ -416,17 +456,8 @@ fn each_reference_tsc_page_takes_the_partitions_next_sequence() {
     // A write of the hypercall page's MSRs passes the reference TSC MSR that the port holds and no
     // page, as the partition table's callers do: the MSR and its mirror stay, no page is written,
     // and the next page takes the next sequence number.
-    let page = (0x8100_0000_0000_0000, 0x1001);
-    port.set_page_msrs(
-        &frames,
-        P,
-        page,
-        port.tsc_page_msr(P),
-        None,
-        None,
-        GHZ,
-        Ghost::assume_new(),
-    );
+    let (page, tsc) = ((0x8100_0000_0000_0000, 0x1001), port.tsc_page_msr(P));
+    port.set_page_msrs(&frames, P, page, tsc, None, None, GHZ, Ghost::assume_new());
     assert!(TSC_PAGES.take().is_empty());
     assert_eq!(
         (
@@ -743,7 +774,11 @@ fn boot_bytes(ids: u16) -> u64 {
     let before = ALLOCATED.with(Cell::get);
     let directory: &'static VpDirectory =
         Box::leak(Box::new(Directory::new(ids.into(), CPUS, RULES, true)));
-    drop(Port::new::<mock::Cpu>(directory, ids, Ghost::assume_new()));
+    drop(Children::<Block, Host>::new::<mock::Cpu>(
+        directory,
+        ids,
+        Ghost::assume_new(),
+    ));
     (ALLOCATED.with(Cell::get) - before) as u64
 }
 
@@ -975,7 +1010,7 @@ fn finalized_addressed_interrupts_use_the_side_and_kick_only_an_accepted_remote_
     assert!(!words.nmi && words.interrupt.is_none());
 }
 
-fn setup_interrupt(port: &mut impl SetupInterrupts, q: Request) -> Option<Outcome> {
+fn setup_interrupt(port: &mut Children<Block, Host>, q: Request) -> Option<Outcome> {
     port.deliver_setup_interrupt(P, q, Ghost::assume_new())
         .map(|(out, _)| out)
 }

@@ -49,6 +49,8 @@ use hv_shootdown::partition::Kick;
 #[cfg(verus_keep_ghost)]
 use hv_spec::exit::ExitInfo as Report;
 #[cfg(verus_keep_ghost)]
+use hv_spec::prim::VpRef;
+#[cfg(verus_keep_ghost)]
 use hv_spec::state::Backend;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps;
@@ -99,10 +101,10 @@ use crate::directory::ipi::Trace;
 #[cfg(verus_only)]
 use crate::directory::ipi::spec::bits;
 #[cfg(verus_keep_ghost)]
-use crate::directory::proofs::lemma_partition_of;
+use crate::directory::proofs::lemma_vp_of;
 use crate::directory::slot::Slot;
 #[cfg(verus_keep_ghost)]
-use crate::directory::spec::partition_of;
+use crate::directory::spec::vp_of;
 use crate::directory::{Directory, Records, VP_WORDS};
 #[cfg(verus_keep_ghost)]
 use crate::dispatch::latch::spec::expiry;
@@ -1565,6 +1567,11 @@ impl<'a, R, M: Records<R>, K: Kick> ApicBus<'a, R, M, K> {
         self.vp
     }
 
+    /// The sender, the VP that the dispatch runs.
+    pub open spec fn sender(&self) -> VpRef {
+        VpRef { partition: self.partition() as nat, index: self.vp() as nat }
+    }
+
     /// The CPU that runs the dispatch.
     pub closed spec fn cpu(&self) -> u64 {
         self.cpu
@@ -1595,14 +1602,14 @@ impl<'a, R, M: Records<R>, K: Kick> ApicBus<'a, R, M, K> {
         ensures
             r.0.key() == r.1,
             r.1 == self.key(),
-            partition_of(r.1 as nat) == self.partition(),
+            vp_of(r.1 as nat) == self.sender(),
             r.0.cpus() == self.directory().cpus(),
             r.0.apic_id() == self.directory().history_id(self.partition() as nat, self.vp() as nat),
             r.0.instance_id() == self.directory().run_id(self.partition() as nat, self.vp() as nat),
             r.0.tag() == self.directory().tag(self.partition() as nat, self.vp() as nat),
     {
         proof {
-            lemma_partition_of(self.partition as nat, self.vp as nat);
+            lemma_vp_of(self.partition as nat, self.vp as nat);
         }
         (
             self.directory.slot(self.partition, self.vp as u64),
@@ -5178,7 +5185,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         checkable(*old(rec), old(cpu).caps()),
         features_hosted(*old(rec)),
         limits_ok(old(rec).table(), old(rec).limits),
-        old(rec).rooted(bus@.partition() as nat),
+        old(rec).rooted(bus@.sender()),
     ensures
         r.4 is Some ==> r.0 is Interrupted && r.1 > 0 && r.2,
         r.4 matches Some(w) ==> bits(w).contains(true),
@@ -5210,7 +5217,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             handled < HANDLED_LIMIT,
             rec.wf(),
             rec.keeps_areas(*old(rec)),
-            rec.rooted(bus@.partition() as nat),
+            rec.rooted(bus@.sender()),
             checks.cpu() == old(cpu).cpu(),
             rec.areas::<H::Memory>(),
             cpu.cpu() == old(cpu).cpu(),
@@ -5247,7 +5254,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             bus.partition(),
             root,
             Ghost(rec.block),
-            Tracked(rec.root.borrow()),
+            Tracked(rec.root.borrow().tracked_borrow()),
             checks,
         ) else {
             proof {
