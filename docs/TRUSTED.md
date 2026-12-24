@@ -72,7 +72,8 @@ policy, and the [verification architecture](architecture/verification.md) shows 
   registers' names in assembly alone, with the other names that they can go by: `db0` for `dr0`, and `dr4` for `dr6`
   (SDM Vol. 3B §20.2.2). T4's, that each CPU has one slot for its checks before an entry (hv-virt's `CheckSlot`), so
   that a check's token is always of the CPU's latest one, restricts `check_slot`, the only way to make a slot, for
-  hv's glue too.
+  hv's glue too, and `lend_slot`, the only way to lend one on (`Loan`), which hv-svm's run alone may do: with a loan,
+  hv's glue could enter on an older check.
   Only the files that the [restricted names](#restricted-names) table lists may use them.
   The trust report checks the code of hv's and hvloader's binaries: the files that hv, hvloader, and the workspace
   packages that they build on, with all their features, compile outside `#[cfg(test)]` modules and items (an attribute
@@ -103,10 +104,11 @@ policy, and the [verification architecture](architecture/verification.md) shows 
   own DR0 to DR3 and enters it; hv-vmx's `CpuRegFile::write`, which nothing outside `hv_vmx::run` can call; and the
   test-db hook, which runs before any guest. A function that only reads these registers isn't restricted. T1 has one
   more: hv-partition's `SpaceMemory::read`, which finds the host address in the address space that it's given, as its
-  contract says. T4's are hv's run loop, `root::run`, which each CPU runs, and the smoke tests' functions, which run
-  before it. Reviewing a change to a listed file includes checking this. The report reads tokens, so an instruction that
-  assembly encodes as raw bytes (`.byte 0x0f, 0x01, 0xc2`), a name that an assembler macro joins (`vm\op`), and an
-  assembly macro that a metavariable names (`$asm!("vmlaunch")`) escape it: review still covers those.
+  contract says. T4's are hv's run loop, `root::run`, which each CPU runs, the smoke tests' functions, which run before
+  it, and hv-svm's `Runner::run`, which keeps its loan to itself. Reviewing a change to a listed file includes checking
+  this. The report reads tokens, so an instruction that assembly encodes as raw bytes (`.byte 0x0f, 0x01, 0xc2`), a name
+  that an assembler macro joins (`vm\op`), and an assembly macro that a metavariable names (`$asm!("vmlaunch")`) escape
+  it: review still covers those.
 - The trusted base doesn't grow without review. A PR that adds an entry, or widens what an entry trusts, lists the
   change under "Trusted base" in its description and needs explicit approval. The owner delegated routine
   approvals on 2026-12-02:
@@ -150,7 +152,8 @@ The trust report fails if a file stops using a name that its row lists.
 | `crates/hv-partition/src/guest.rs` | `load_ram` | The walk's reads (T1): `SpaceMemory::read` loads a word of a child's page tables where the address space that it's given maps it, with read access |
 | `crates/hv-partition/src/ports/ram.rs` | `load_ram` | The port between the two (T1): `HostRam::load_ram` requires that the word is where a child's address space maps the guest address that hv reads, with read access |
 | `crates/hv-svm/src/block/run.rs` | `vmrun_guest`, `write_dr` | hv's only VMRUN of a block (T8): `run_raw`'s contract asks for what hv prepared for it (`Prepared::of`). And SVM's switch (T6): `run_raw` loads a block's DR0 to DR3 just before the block runs. VMRUN loads its CR2 and DR6 |
-| `crates/hv-virt/src/flush.rs` | `check_slot` | The maker itself (T4): `check_slot` gives a CPU's slot for its checks, which holds ghost state alone |
+| `crates/hv-svm/src/processor/enter.rs` | `lend_slot` | SVM's later entries (T4): `Runner::run` lends the slot on from its caller's check, for the check that it makes before each VMRUN after its first |
+| `crates/hv-virt/src/flush.rs` | `check_slot`, `lend_slot` | The makers themselves (T4): `check_slot` gives a CPU's slot for its checks, and `lend_slot` a loan of it. Both hold ghost state alone |
 | `crates/hv-vmx/src/processor.rs` | `vmptrld` | Loading a block (T8): `Cpu`'s `Processor::load` makes the block's VMCS current, before the block's runs. `run` has no `Cpu`, so it can't call this between its writes and the entry |
 | `crates/hv-vmx/src/run.rs` | `enter_checked`, `vmlaunch`, `vmresume`, `write_cr2`, `write_dr`, `write_dr6`, `write_fields` | The checked path (T8): `run` writes the VMCS, through `write_fields`, and enters the guest, through `enter_checked`, only after the shadow passes the VM-entry checks. And VMX's switch (T6): `CpuRegFile`'s `write`, which only `run` reaches, just before that entry |
 | `crates/hv-vmx/src/run/record.rs` | `vmwrite`, `write_fields` | The checked path's writes (T8): `write_fields`, which nothing outside `hv_vmx::run` can call, writes every field of a shadow, for the one entry that the CPU's check buys, and returns the record of its writes, which `enter_checked` requires |

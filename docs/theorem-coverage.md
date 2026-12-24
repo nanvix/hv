@@ -599,8 +599,8 @@ state has each CPU in the partition that the protocol has it in, which is the op
     EPT root (above), which the child keeps while it lives.
 - **Not proved.**
   - What no contract says of an entry is review's: that hv's glue makes no second slot for a CPU's checks, of which the
-    trust report shows every maker (`check_slot`, in [TRUSTED.md](TRUSTED.md#restricted-names)), and no loan of one
-    (`Loan`), which only hv-svm's run needs; and under SVM, that `Cpu::hold_events` executes CLGI, and that
+    trust report shows every maker (`check_slot`, in [TRUSTED.md](TRUSTED.md#restricted-names)), as it shows that only
+    hv-svm's run lends one on (`lend_slot`); and under SVM, that `Cpu::hold_events` executes CLGI, and that
     `Cpu::take_flush_request` clears the CPU's request.
   - That a stale mark is the one that the target's next dispatch takes: `Directory::mark_stale` and `take_stale` have no
     contract (#2820). At worst, a VP would use its own old translations.

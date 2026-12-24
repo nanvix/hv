@@ -237,15 +237,15 @@ pub fn run(workspace: &Workspace) -> Result<()> {
          only the switch between them writes a register that hv must switch in software, T1 on the \
          one that TranslateGva's walk loads a word of RAM only where the child's address space maps \
          it, and T4 on the one that hv's run loop makes each CPU's only slot for its checks before \
-         an entry: write the VMCS and enter guests through hv_vmx::run or hv-svm's Runner, leave \
-         CR2 and the debug registers alone, read a child's page tables through hv-partition's \
-         SpaceMemory, and borrow the run loop's slot, instead of each UNLISTED use, or list its \
-         file in the table, a trusted-base change that needs the orchestrator's approval; fix or \
-         remove each STALE site, and each DUPLICATE one; and keep hv's binaries' code where the \
-         report reads it: replace each UNREAD include! with a module, declare each UNREAD module \
-         among a module's items, use each UNREAD assembly macro under its own name, write out the \
-         number of each UNREAD register, and write out as string literals the assembly that each \
-         other UNREAD template or directive brings in"
+         an entry, which hv-svm's run alone lends on: write the VMCS and enter guests through \
+         hv_vmx::run or hv-svm's Runner, leave CR2 and the debug registers alone, read a child's \
+         page tables through hv-partition's SpaceMemory, and borrow the run loop's slot, instead of \
+         each UNLISTED use, or list its file in the table, a trusted-base change that needs the \
+         orchestrator's approval; fix or remove each STALE site, and each DUPLICATE one; and keep \
+         hv's binaries' code where the report reads it: replace each UNREAD include! with a module, \
+         declare each UNREAD module among a module's items, use each UNREAD assembly macro under its \
+         own name, write out the number of each UNREAD register, and write out as string literals \
+         the assembly that each other UNREAD template or directive brings in"
     );
     Ok(())
 }

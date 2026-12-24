@@ -40,7 +40,7 @@ use hv_virt::event::{Injection, cut_len};
 #[cfg(verus_only)]
 use hv_virt::exit::proofs::lemma_report;
 use hv_virt::exit::{Exit, ExitInfo};
-use hv_virt::flush::{Loan, Refreshed};
+use hv_virt::flush::{Refreshed, lend_slot};
 #[cfg(verus_only)]
 use hv_virt::guest::spec::{Guest, ran};
 use hv_virt::guest::{Activity, Reg};
@@ -785,7 +785,8 @@ impl<H: Port + Reentry> Runner<H> {
     /// Runs `block`'s guest until an exit that hv-virt's interface sees (`spec::ran_on`), as
     /// `Processor::enter` asks, but for the processor's tags, to which the caller adds the block's
     /// nested root. Its first VMRUN uses up `check`, `enter`'s, and each other one of its own, from
-    /// hv's wiring (`Reentry::reenter`), which borrows the CPU's slot on from `check`'s (`Loan`).
+    /// hv's wiring (`Reentry::reenter`), which borrows the CPU's slot on from `check`'s
+    /// (`lend_slot`).
     #[verifier::exec_allows_no_decreases_clause]
     #[verifier::spinoff_prover]
     pub(super) fn run(&mut self, block: &mut Block, check: Tracked<Refreshed<'_>>) -> (info:
@@ -808,7 +809,7 @@ impl<H: Port + Reentry> Runner<H> {
         let mut armed: Option<Armed> = None;
         let mut may_kick = true;
         let mut again = false;
-        let mut loan = Loan::of(check);
+        let mut loan = lend_slot(check);
         proof {
             let d = b0.guest().reg(Reg::DebugCtl);
             assert(d & !d == 0) by (bit_vector);
