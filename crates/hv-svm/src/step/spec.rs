@@ -145,7 +145,7 @@ pub open spec fn exception(vector: u64, info1: u64) -> Injection {
 ///   (`insn::step_skip`), and so is the NMI's vector, which the step doesn't intercept
 ///   (`vectors`); #TS, which a far CALL through a call gate can still raise in 64-bit code, is
 ///   `exits::decode`'s unsupported exit, since its exit leaves the error code undefined
-///   (§15.12.11). Vector 9 is unreachable for the same reason as the NMI's;
+///   (§15.12.11);
 /// - a physical interrupt that only the step intercepts, at the root, ends the step before its
 ///   instruction, so that the root takes it when the guest runs again;
 /// - any other exit, of an instruction that exits by itself among them, ends the step with that
