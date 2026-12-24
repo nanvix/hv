@@ -9,6 +9,7 @@ use hv_abi_verus::policy::{
 };
 use hv_hwspec::regs::*;
 use hv_virt::block::ControlBlock;
+use hv_virt::block::spec::{CET_S, CET_U};
 use hv_virt::filter::FilterPolicy;
 
 use super::spec::*;
@@ -55,8 +56,8 @@ pub proof fn lemma_policy_exits(f: ChildFilter, i: int)
     }
 }
 
-/// The list of `software_msr` and the array that hv's switch goes through, `SWITCHED_MSRS`, name the
-/// same MSRs, and a record keeps each one's value at its place in the array (`view::msr_slot`).
+/// The list of `software_msr` and the array that hv's switch goes through, `SWITCHED_MSRS`, name
+/// the same MSRs, and a record keeps each one's value at its place in the array (`view::msr_slot`).
 pub proof fn lemma_switched_msrs()
     ensures
         forall|index: u32| #[trigger]
@@ -95,6 +96,7 @@ pub proof fn lemma_disjoint<B: ControlBlock>(r: Reg, spec_ctrl: bool)
 {
     B::lemma_switches(r, spec_ctrl);
     lemma_switched_msrs();
+    assert(!child_xstate(CET_U) && !child_xstate(CET_S)) by (compute);
 }
 
 /// Every MSR that a children's filter `f` lets a child access without an exit is one that the

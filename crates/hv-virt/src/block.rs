@@ -109,11 +109,9 @@ pub trait ControlBlock {
     /// Whether the backend's entries and exits leave the processor's register `r` alone: the guest
     /// finds in it what the processor held when hv called `Processor::enter`, and after the exit
     /// the processor holds what the guest left. So hv can switch `r` around the runs of a block,
-    /// as hv-vp does for a child's. This is the backend's claim, with the same two halves.
-    ///
-    /// hv-hwspec's models leave some registers out, such as SSP and S_CET under SVM, and
-    /// IA32_PERF_GLOBAL_CTRL under VMX, which hv's controls never load. Of those, this says
-    /// nothing, though it may be true.
+    /// as hv-vp does for a child's. This is the backend's claim, with the same two halves. Where
+    /// the manual doesn't say what the transitions do with a register, as the APM doesn't of CET's,
+    /// the backend claims neither this nor `switches`.
     spec fn untouched(r: HwReg) -> bool;
 
     /// Whether the backend switches the SYSCALL MSRs and IA32_KERNEL_GS_BASE (`spec::syscall_msr`),
