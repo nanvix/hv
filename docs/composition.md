@@ -832,11 +832,15 @@ and hv-svm's runner enters the block, as TRUSTED.md's rows for hv's SVM root and
   - hv-ept: `root`.
   - What the wiring meets: a VMCS region of the CPU's own, with the revision identifier; the block loaded before
     the first entry; an entry only after `check` returned true (T8).
-  - The INIT and SIPI states meet the premises of hv-vmx's `block::proofs::lemma_view_passes` (#965): each block
-    comes from `Block::new` and changes only through the setters, so it's canonical, and INIT writes the pending
-    debug exceptions as 0 with DR7 at 400H, which a SIPI keeps, so their bit 12 is clear. The entry check that the
-    loop runs before every entry then passes on them. That's liveness: T8 itself rests on `check` before every
-    entry.
+  - Each block stays canonical (hv-virt's `ControlBlock::canonical`): it comes from `Block::new`, and the loop changes
+    it through nothing but hv-virt's setters, the processor's `load` and `enter`, and hv-vp's `root::handle`,
+    `complete`, `raise_gp`, `raise_ud`, and `hvctl::access`, `signal::apply`, and `latch::park`, whose contracts all
+    keep it so. The backends' `lemma_filter_exits` take that: the processor then exits where the root's filter says
+    (T3, #3024).
+  - The INIT and SIPI states meet the premises of hv-vmx's `block::proofs::lemma_view_passes` (#965): the block is
+    canonical, and INIT writes the pending debug exceptions as 0 with DR7 at 400H, which a SIPI keeps, so their bit 12
+    is clear. The entry check that the loop runs before every entry then passes on them. That's liveness: T8 itself
+    rests on `check` before every entry.
   - A MOV to CR0 or an LMSW that hv-vp's `root::handle` applies, at CPL 0 as the backend checks, leaves a state that
     the entry checks accept where the completed instruction's state is one (`root::proofs::lemma_cr0_accepted`,
     #2389), with CR3 below 4 GiB under SVM where the switch leaves IA-32e mode (#2563). The block, canonical and

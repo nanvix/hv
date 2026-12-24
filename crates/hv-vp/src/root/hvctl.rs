@@ -154,6 +154,7 @@ pub fn access<B: ControlBlock, D: Delivery>(
         bytes.len() <= 15,
     ensures
         final(block).placement() == old(block).placement(),
+        old(block).canonical() ==> final(block).canonical(),
         spec::served(old(block).guest(), old(device)@, gpa, write, bytes@) is None ==> {
             &&& final(block).guest() == super::spec::faulted(old(block).guest())
             &&& n == super::spec::gp(old(block).guest())

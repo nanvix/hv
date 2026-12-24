@@ -88,7 +88,9 @@ pub trait ControlBlock {
     /// the view (VMX: the interrupt shadow's kind from RFLAGS.IF, the bits of the pending debug
     /// exceptions that `Reg::PendingDebug` leaves out from it and DR7, the link pointer, the
     /// reserved bits of the access rights and the descriptor-table limits, and the XSS-exiting
-    /// bitmap from whether the VP is a child's). Every operation keeps it, so the entry checks on a
+    /// bitmap from whether the VP is a child's). And the controls name the maps of the block's own
+    /// filter (VMX: its I/O and MSR bitmaps; SVM: its two permission maps), so that the processor
+    /// exits where the filter says. Every operation keeps all of it, so the entry checks on a
     /// canonical block's guest read only its view (`Processor::lemma_valid_splits`).
     spec fn canonical(&self) -> bool;
 
