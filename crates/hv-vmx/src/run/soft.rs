@@ -10,8 +10,8 @@
 //! holds are written, since a write to CR2 or a debug register serializes, and a root's entries
 //! and exits touch none while no child runs.
 //!
-//! `run` alone reaches the entry here, which its glue makes with VMLAUNCH or VMRESUME
-//! (`run::CpuRegFile`), after it has checked the shadow and written it to the VMCS (T8).
+//! `run` alone reaches the entry here (`enter_checked`), which its glue makes with VMLAUNCH or
+//! VMRESUME (`run::CpuRegFile`), after it has checked the shadow and written it to the VMCS (T8).
 
 use core::sync::atomic::AtomicU32;
 
@@ -81,8 +81,8 @@ pub trait RegFile {
         no_unwind
     ;
 
-    /// Enters the guest of the current VMCS, with VMRESUME if `launched` and VMLAUNCH otherwise, as
-    /// `vmx::vmlaunch` does. If it ran, it found what the processor held in each soft register that
+    /// Enters the guest of the current VMCS, whose shadow `run` has checked (T8), with VMRESUME if
+    /// `launched` and VMLAUNCH otherwise, as `vmx::vmlaunch` does. If it ran, it found what the processor held in each soft register that
     /// no VM entry loads, and the processor holds what it left in each that no VM exit overwrites,
     /// which hv-hwspec's model of the transitions says (`spec::unswitched`). An entry that the
     /// processor refuses comes back as an exit (SDM Vol. 3C §29.8), so it counts as the run of a
@@ -92,7 +92,7 @@ pub trait RegFile {
     /// # Safety
     ///
     /// As for `vmx::vmlaunch`.
-    unsafe fn enter(
+    unsafe fn enter_checked(
         &mut self,
         launched: bool,
         gprs: &mut Gprs,
@@ -275,7 +275,7 @@ impl<R: RegFile> SoftSwitch<R> {
     /// # Safety
     ///
     /// As for `vmx::vmlaunch`.
-    pub(super) unsafe fn enter(
+    pub(super) unsafe fn enter_checked(
         &mut self,
         vmcs: &mut Vmcs,
         child: bool,
@@ -293,7 +293,7 @@ impl<R: RegFile> SoftSwitch<R> {
         let live = self.live.take();
         let mut gprs = Gprs { regs: vmcs.gprs };
         // SAFETY: as the caller guarantees.
-        let e = unsafe { self.regs.enter(vmcs.launched, &mut gprs, gate, switch) };
+        let e = unsafe { self.regs.enter_checked(vmcs.launched, &mut gprs, gate, switch) };
         if matches!(e, Ok(Entry::Exited)) {
             vmcs.gprs = gprs.regs;
             self.save(vmcs, child);

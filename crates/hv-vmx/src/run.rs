@@ -99,7 +99,7 @@ impl RegFile for CpuRegFile {
     }
 
     #[verifier::external_body]
-    unsafe fn enter(
+    unsafe fn enter_checked(
         &mut self,
         launched: bool,
         gprs: &mut Gprs,
@@ -544,7 +544,7 @@ pub unsafe fn run(
             Ok(_) => {},
             Err(failed) => return Err(NotRun::Failed(failed)),
         }
-        soft.enter(vmcs, child, gate, switch)
+        soft.enter_checked(vmcs, child, gate, switch)
     };
     match entered {
         Ok(Entry::Exited) => {},
