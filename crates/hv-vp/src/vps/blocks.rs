@@ -156,10 +156,6 @@ pub trait Blocks<B: ControlBlock> {
     /// The host's TSC, now.
     fn tsc() -> u64;
 
-    /// The TSC's frequency in Hz, which hv calibrated at boot and its discovery leaf 4000_0005h
-    /// reports (hv-spec's `Platform::tsc_frequency`).
-    fn tsc_frequency() -> u64;
-
     /// Interrupts directory CPU `cpu`, a remote runner observed after an accepted addressed
     /// delivery released the side. It only signals `cpu` and returns without waiting for it: the
     /// partition table may still be locked, and `cpu` may need that lock to leave its run.

@@ -1327,6 +1327,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             target,
             tsc_target,
             offset,
+            self.tsc_hz,
             Ghost(call->regs),
             Ghost(pre.partitions[p as nat]),
         );
