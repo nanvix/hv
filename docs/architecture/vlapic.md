@@ -464,7 +464,9 @@ decides before the switch and rewrites the register page from the VP's record.
   `hvdrv` re-arms: before it enters the VP, which catches a deadline that a VMM's call set while the VP was idle,
   such as a restore's, and as soon as a running VP moves its deadline. hv checks before each entry, against the
   deadline that the plan's hold leaves, once it expired a due timer; what the hold took then waits in the record as
-  the delivery to redo. A later deadline needs no return: the timer fires early and finds nothing due.
+  the delivery to redo. A later deadline needs no return: the timer fires early and finds nothing due. Expiring a
+  periodic count's timer sets its next deadline, so that dispatch returns too, before the entry with the interrupt,
+  unless `hvdrv` has armed its hrtimer for that deadline by then, as it does for a VP that ticks at a steady pace.
 - **A new TSC offset** moves every deadline of the partition in the root's TSC. A guest write to `IA32_TSC` exits
   to the VMM; it does not produce a dispatch wake set. If the VMM's `SetVpRegisters(TSC)` changes the offset, hv
   publishes it first. For each slot in that partition, hv reads the run-owner word and, if it names a CPU, reads
