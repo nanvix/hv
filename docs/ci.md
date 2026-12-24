@@ -358,9 +358,10 @@ as any other.
 On a Xeon 6973P-C runner, `vmx-root-payloads` failed one or both of two checks of its `world` case in 3 of 36 boots
 (lane run 51565638186), once with `main`'s hv and twice with a branch's: "the VP reads its own CR2, DR0 to DR3, and
 DR6, not the root's" and "the root gets its own CR2, DR0 to DR3, and DR6 back". By a review and a model of how hv
-switches these registers, that comes from below hv too, though no test without hv has shown it yet (#2193). So rerun
-a job on a 6973P-C or an 8573C runner that fails nothing but these two checks, in `vmx-root-payloads`,
-`vmx-root-payloads-smt`, or `vmx-root-payloads-smt-on`, which run the same case.
+switches these registers, that comes from below hv too, though no test without hv has shown it yet (#2193). So when a
+job on a 6973P-C runner fails nothing but these two checks, in `vmx-root-payloads`, `vmx-root-payloads-smt`, or
+`vmx-root-payloads-smt-on`, which run the same case, rerun it, and note the run on #2193. The checks stay strict: on any
+other runner, or beside any other failure, it's a new failure, to be investigated as any other.
 The lane runs one run at a time, three jobs at once, so that it doesn't starve `ci.yml` of the
 organization's job slots, and not on pull requests. The runs that wait for it queue in order (`queue: max`), where
 by default each new run would cancel the one that waits, whoever dispatched it; GitHub cancels a run that finds 100
@@ -562,7 +563,8 @@ scenarios have taken over those children and their checks. What the lane showed 
     on all four EPYC 7763 runners that it had in these runs. It has overflowed on EPYC 9V74 runners since (lane runs
     51428443096 and 51455439101). The 180 boots that #2108 has times for show the edge: from its "set gpa for
     diagnostics" to its first `IoMmuLibInit` line, the firmware took less than 3.68 s in 129, none of which overflowed,
-    and more than 3.79 s in 39, all of which did.
+    and more than 3.79 s in 39, all of which did, as did 9 of the 12 between. So an overflow under 3.68 s would be a new
+    fault.
 - **The Azure Linux child under VT-x,** now `child-azurelinux`'s: with hv's release build, its firmware was still in DXE
   on two Xeon 6975P-C runners when OpenVMM's watchdog fired, at 121.6 s (lane run 50718447254), as stage A's is.
 - **The rehearsal of the new default,** lane run 51261001543: the plain children asked for stage B by name, and all of
