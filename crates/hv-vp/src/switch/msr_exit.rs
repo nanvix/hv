@@ -44,8 +44,8 @@ use hv_virt::guest::Reg;
 use crate::apic::history::LocalView;
 use crate::apic::regs::spec::side_regs;
 use crate::child::Handled;
+use crate::child::mtrr::SYSCFG;
 use crate::child::mtrr::spec::{access, answered, slot, tlfs_name};
-use crate::child::mtrr::{MTRR_CAP, SYSCFG};
 use crate::child::spec::{gp, msr_answered};
 use crate::exits::{IA32_DEBUGCTL, IA32_PRED_CMD, debugctl_ok};
 use crate::record::Record;
@@ -408,15 +408,9 @@ pub proof fn lemma_mtrr_written<B: ControlBlock>(
 
 /// What hv answers in EDX:EAX to an RDMSR of `msr`, one that it answers itself
 /// (`child::mtrr::spec::answered`), from record `rec`: `MTRR_CAP` for IA32_MTRRCAP, 0 for SYSCFG,
-/// and an MTRR's value in the record.
+/// and an MTRR's value in the record (`child::mtrr::spec::read`).
 pub open spec fn mtrr_read<B: ControlBlock>(rec: Record<B>, msr: u32) -> u64 {
-    if msr == MTRRCAP {
-        MTRR_CAP
-    } else if msr == SYSCFG {
-        0
-    } else {
-        rec.mtrrs@[slot(msr)->Some_0 as int]
-    }
+    crate::child::mtrr::spec::read(rec.mtrrs@, msr)
 }
 
 /// hv's answer to an RDMSR of IA32_MTRRCAP, SYSCFG, or an MTRR that it keeps, `msr`, of `len`

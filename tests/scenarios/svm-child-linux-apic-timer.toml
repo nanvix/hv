@@ -1,0 +1,56 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# child-linux-apic-timer under SVM (#2803; docs/architecture/svm-backend.md): two minimal Linux
+# children tick on their APIC timers' one-shot and periodic modes at once, as in
+# child-linux-apic-timer, with the Azure Linux root under SVM in hv's default build, as in
+# svm-child-linux.
+#
+# It runs under WHPX on an AMD host, and in the KVM lane's AMD jobs' image list, non-blocking.
+timeout-secs = 600
+# As in child-linux.
+kvm-timeout-secs = 900
+debug-exit = 0x72
+svm = true
+smp = 4
+memory-mib = 4096
+# A NIC, so that the root's boot doesn't wait for systemd-networkd-wait-online to time out.
+qemu-args = ["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"]
+
+[esp.files]
+'hv-test/driver.sh' = "tests/scenarios/child-linux/driver.sh"
+'hv-test/lib/hv-test.sh' = "tests/scenarios/lib/hv-test.sh"
+'hv-test/timeouts.sh' = "tests/scenarios/child-linux/timeouts.sh"
+'hv-test/minimal-oneshot.toml' = "tests/scenarios/child-linux/minimal-oneshot.toml"
+'hv-test/minimal-periodic.toml' = "tests/scenarios/child-linux/minimal-periodic.toml"
+'child/vmlinuz' = "target/images/minimal/vmlinuz"
+'child/initramfs.img' = "target/images/minimal/initramfs.img"
+
+[esp.kvm-files]
+'hv-test/timeouts.sh' = "tests/scenarios/child-linux/timeouts-kvm-short.sh"
+
+[root]
+disk = "target/images/root.raw"
+boot = "target/images/root-boot"
+# As in child-linux.
+cmdline = "printk.devkmsg=on systemd.unit=multi-user.target systemd.wants=kernel-command-line.service systemd.run_success_action=none systemd.run=\"/usr/bin/systemd-run --no-block --unit=hv-test /usr/bin/sh -c 'mkdir -p /run/hv-esp && mount -o ro /dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_hvesp /run/hv-esp && exec bash /run/hv-esp/hv-test/driver.sh child-linux-apic-timer'\""
+
+[serial]
+com1 = ["hv: root kernel at ", "hv: SVM enabled on 4 of 4 CPUs", "hv: starting the root"]
+# As in child-linux-apic-timer.
+com2 = [
+    "hv-test: child-linux-apic-timer: the root booted",
+    "hv-test: child-linux-apic-timer: /dev/hv is there",
+    "hv-test: child-linux-apic-timer: hv reports stage B",
+    "hv-test: child-linux-apic-timer: started minimal-oneshot",
+    "hv-test: child-linux-apic-timer: started minimal-periodic",
+    "hv-test: child-linux-apic-timer: minimal-oneshot runs in stage B",
+    "hv-test: child-linux-apic-timer: minimal-oneshot slept 5 s in ",
+    "hv-test: child-linux-apic-timer: minimal-oneshot ticks in oneshot mode (CPUs: 2, back online: 1): ",
+    "hv-test: child-linux-apic-timer: minimal-oneshot is up, and powered off",
+    "hv-test: child-linux-apic-timer: minimal-periodic runs in stage B",
+    "hv-test: child-linux-apic-timer: minimal-periodic slept 5 s in ",
+    "hv-test: child-linux-apic-timer: minimal-periodic ticks in periodic mode (CPUs: 1, back online: 0): ",
+    "hv-test: child-linux-apic-timer: minimal-periodic is up, and powered off",
+    "hv-test: child-linux-apic-timer: passed",
+]

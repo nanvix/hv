@@ -458,9 +458,8 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
         false
     }
 
-    // The smoke test's partition covers no MSR, so its run never asks.
     fn syscfg(&self) -> bool {
-        false
+        stop::fatal(|| error!("child: the smoke's VPs access no SYSCFG"))
     }
 
     // The smoke test's partition covers no MSR, so its run never calls these.
@@ -511,8 +510,7 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
     }
 
     fn has_ibpb(&self) -> bool {
-        // The smoke's VPs access no IA32_PRED_CMD, so nothing asks.
-        false
+        stop::fatal(|| error!("child: the smoke's VPs access no IA32_PRED_CMD"))
     }
 
     fn ibpb(&mut self) {

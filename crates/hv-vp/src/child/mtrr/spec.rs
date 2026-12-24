@@ -70,6 +70,19 @@ pub open spec fn answered(msr: u32) -> bool {
     msr == MTRRCAP || msr == SYSCFG || slot(msr) is Some
 }
 
+/// The value that hv's answer to a child's RDMSR of MSR `msr`, one that it answers (`answered`),
+/// loads, where the VP has MTRRs `mtrrs` and `access` takes the read: `MTRR_CAP` for
+/// IA32_MTRRCAP, 0 for SYSCFG, and the MTRR's value in `mtrrs` for an MTRR that hv keeps.
+pub open spec fn read(mtrrs: Seq<u64>, msr: u32) -> u64 {
+    if msr == MTRRCAP {
+        MTRR_CAP
+    } else if msr == SYSCFG {
+        0
+    } else {
+        mtrrs[slot(msr)->Some_0 as int]
+    }
+}
+
 /// Guest `g`, whose VP has MTRRs `mtrrs` and the limits `limits` that its CPUID table sets, once
 /// hv answers its RDMSR, or its WRMSR if `write`, of MSR `msr`, of `len` bytes, on CPUs that have
 /// SYSCFG if `syscfg`; the VP's MTRRs then; and what hv did:

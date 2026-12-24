@@ -4,6 +4,26 @@ use hv_bm::state::{End, Outcome};
 
 use super::{Bus, DiskFormat, Exit, Scenario};
 
+/// A manifest that `cargo xtask qemu` refuses fails here, and not only on the KVM lane.
+#[test]
+fn the_repositorys_scenarios_load() {
+    let scenarios = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/scenarios");
+    let mut loaded = 0;
+    for entry in std::fs::read_dir(scenarios).unwrap() {
+        let path = entry.unwrap().path();
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "toml")
+        {
+            if let Err(error) = Scenario::load(&path) {
+                panic!("{error:#}");
+            }
+            loaded += 1;
+        }
+    }
+    assert_ne!(loaded, 0);
+}
+
 #[test]
 fn a_scenario_passes_through_debug_exit_or_shutdown() {
     let parse = |exit: &str, serial: &str| {
