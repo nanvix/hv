@@ -105,10 +105,11 @@ that stays unproven; see each path's "Nothing checks".
     capabilities, and the switched MSRs' rules that the VP directory keeps (`Partitions::represents`,
     `Directory::rules`, #1770, #1810). That those capabilities are the children's shared ones is the DispatchVp
     section's premise;
-  - the frame of all ones and segment 0's ECAM window (`ones`, `ecam`), which hide the AMD IOMMUs' PCI functions (T3):
-    on AMD-Vi, they're what hv passes to `new` (`Hiding`), with the hidden functions those of `io::Config.hidden`;
-    on VT-d, hv hides no function and has neither, so the table refines only states without them
-    (`Partitions::new`, #1798). The root's QueryGpa reads the root's EPT (#1831).
+  - the frame of all ones and segment 0's ECAM window (`ones`, `ecam`), which hide PCI functions (T3): AMD's IOMMUs on
+    AMD-Vi, and the PMC and P2SB of Intel's chipsets on VT-d (#3085). They're what hv passes to `new` (`Hiding`), with
+    the hidden functions those of `io::Config.hidden`. Where hv hides none, as on a chipset that it accepts only under
+    the development-only override, it has neither, so the table refines only states without them (`Partitions::new`,
+    #1798). The root's QueryGpa reads the root's EPT (#1831).
 
   Boot's record ties hv's whole state at boot to one `init` state (hv-partition's `partition::boot::Boot`, #2390). Its
   fields are what boot found and set up: the frame table; the listed CPUs' x2APIC IDs, in `topology::list`'s order,
