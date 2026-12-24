@@ -28,6 +28,8 @@ use crate::view::spec::{attributes, cr_intercepts, vmcb_attributes};
 
 use super::spec::*;
 
+pub mod exits;
+
 verus! {
 
 /// What the view of a canonical block `b` reads of its VMCB's state-save area: the registers that
