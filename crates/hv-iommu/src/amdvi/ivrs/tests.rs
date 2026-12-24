@@ -6,7 +6,7 @@ use hv_acpi::ivrs::devices::{
     ACPI_HID, ALIAS_SELECT, ALIAS_START_OF_RANGE, ALL, END_OF_RANGE, EXTENDED_SELECT,
     EXTENDED_START_OF_RANGE, SELECT, SPECIAL, START_OF_RANGE,
 };
-use hv_acpi::ivrs::{IVHD_10H, IVHD_11H, IVHD_40H, IVMD_RANGE};
+use hv_acpi::ivrs::{IVHD_10H, IVHD_11H, IVHD_40H, IVMD_RANGE, IVMD_SELECT, IVMD_SELECT_51H};
 
 /// The end of an entry identity map that covers the first 4 GiB.
 const IDENTITY_END: u64 = 1 << 32;
@@ -57,8 +57,13 @@ fn ivhd(kind: u8, device_id: u16, segment: u16, base: u64) -> Vec<u8> {
 
 /// An IVMD for DeviceIDs 0 to 0xff of `length` bytes from `start`.
 fn ivmd(start: u64, length: u64) -> Vec<u8> {
+    ivmd_of(IVMD_RANGE, start, length)
+}
+
+/// `ivmd`'s block, as type `kind`.
+fn ivmd_of(kind: u8, start: u64, length: u64) -> Vec<u8> {
     [
-        &[IVMD_RANGE, 1, 32, 0, 0, 0, 0xff, 0][..],
+        &[kind, 1, 32, 0, 0, 0, 0xff, 0][..],
         &[0; 8],
         &start.to_le_bytes(),
         &length.to_le_bytes(),
@@ -89,6 +94,27 @@ fn takes_the_iommus_of_the_highest_type_and_the_ivmds() {
             last: 0x7c0f_ffff
         }]
     );
+}
+
+/// A table like six known notebooks': the type 40h IVHD has an IVMD of its own after it, which
+/// repeats the one after the type 11h IVHD, as type 51h.
+#[test]
+fn takes_the_ivmd_that_repeats_another_as_type_51h() {
+    let (base, start, length) = (0xfe00_0000, 0x7132_f000, 0x26_0000);
+    let table = ivrs(&[
+        ivhd(IVHD_10H, 2, 0, base),
+        ivhd(IVHD_11H, 2, 0, base),
+        ivmd_of(IVMD_SELECT, start, length),
+        ivhd(IVHD_40H, 2, 0, base),
+        ivmd_of(IVMD_SELECT_51H, start, length),
+    ]);
+    let taken = take(Some(&table), IDENTITY_END).unwrap();
+    assert_eq!((taken.kind, taken.iommus.len()), (IVHD_40H, 1));
+    let memory = Reserved {
+        base: start,
+        last: start + length - 1,
+    };
+    assert_eq!(taken.ivmds, [memory; 2]);
 }
 
 /// `ivhd`'s block with IOMMU Feature Reporting `features` and, in types 11h and 40h, EFR image
@@ -210,6 +236,12 @@ fn refuses_what_hv_cant_drive_with_its_line() {
             Some(ivrs(&[iommu.clone(), ivmd(u64::MAX, 2)])),
             Refusal::Ivmd { start: u64::MAX },
             "the IVMD range at 0xffffffffffffffff runs past the end of the address space",
+        ),
+        // A type that would be the twin of 20h, as 51h is of 21h.
+        (
+            Some(ivrs(&[iommu.clone(), ivmd_of(0x50, 0x1000, 0x1000)])),
+            Refusal::Unknown { kind: 0x50 },
+            "the IVRS has a block of type 0x50, which hv doesn't know",
         ),
         (
             Some(ivrs(&[ivhd_entries(

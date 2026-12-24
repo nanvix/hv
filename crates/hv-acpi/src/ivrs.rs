@@ -4,7 +4,8 @@
 //! The I/O Virtualization Reporting Structure (AMD I/O Virtualization Technology (IOMMU)
 //! Specification 48882 rev 3.11, §5.2): the IOMMUs, in IVHD blocks, and the memory that devices
 //! use and that firmware asks the OS to treat specially, in IVMD blocks. The parser keeps the
-//! fields raw: picking each IOMMU's block and refusing what hv can't drive is its caller's.
+//! fields raw: picking each IOMMU's block and refusing what hv can't drive or doesn't know is its
+//! caller's.
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -47,6 +48,19 @@ pub const IVMD_ALL: u8 = 0x20;
 pub const IVMD_SELECT: u8 = 0x21;
 
 pub const IVMD_RANGE: u8 = 0x22;
+
+/// An IVMD for one device, like `IVMD_SELECT`, that the specification doesn't define. Some
+/// notebooks' tables have it right after the type 40h IVHD, as a copy of the type 21h block that
+/// follows the type 11h one, in every byte but the type (#3047).
+pub const IVMD_SELECT_51H: u8 = 0x51;
+
+/// Whether a block of type `kind` is an IVMD.
+pub fn is_ivmd(kind: u8) -> (r: bool)
+    ensures
+        r == spec::is_ivmd(kind),
+{
+    kind == IVMD_ALL || kind == IVMD_SELECT || kind == IVMD_RANGE || kind == IVMD_SELECT_51H
+}
 
 /// A validated IVRS table: each IVHD and IVMD holds its type's fields.
 #[derive(Clone, Copy, Debug)]
@@ -144,16 +158,16 @@ pub struct Ivhd<'a> {
 /// asks the OS to map one to one, to keep from devices, or to exclude from translation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ivmd {
-    /// `IVMD_ALL`, `IVMD_SELECT`, or `IVMD_RANGE`.
+    /// `IVMD_ALL`, `IVMD_SELECT`, `IVMD_RANGE`, or `IVMD_SELECT_51H`.
     pub kind: u8,
     /// `Flags` (Table 113): Unity (bit 0), IR (1), IW (2), and ExclusionRange (3), which makes the
     /// others moot.
     pub flags: u8,
-    /// `IVMD_SELECT`'s device, or the first DeviceID of `IVMD_RANGE`'s range.
+    /// `IVMD_SELECT`'s or `IVMD_SELECT_51H`'s device, or the first DeviceID of `IVMD_RANGE`'s range.
     pub device_id: u16,
     /// The last DeviceID of `IVMD_RANGE`'s range, inclusive.
     pub last_device_id: u16,
-    /// The PCI segment of `IVMD_SELECT`'s and `IVMD_RANGE`'s DeviceIDs.
+    /// The PCI segment of the DeviceIDs, of every type but `IVMD_ALL`.
     pub segment: u16,
     pub start_address: u64,
     /// The range's size in bytes, which the OS may round up to 4 KiB.
@@ -188,7 +202,7 @@ impl<'a> EntryKind<'a> for BlockKind {
                 40
             };
             end - start >= fixed && devices::validate(t, start + fixed, end)
-        } else if kind == IVMD_ALL || kind == IVMD_SELECT || kind == IVMD_RANGE {
+        } else if is_ivmd(kind) {
             end - start >= 32
         } else {
             true
@@ -222,7 +236,7 @@ impl<'a> EntryKind<'a> for BlockKind {
                     entries: DeviceEntries::new(t, start + fixed, end),
                 },
             )
-        } else if kind == IVMD_ALL || kind == IVMD_SELECT || kind == IVMD_RANGE {
+        } else if is_ivmd(kind) {
             Block::Ivmd(
                 Ivmd {
                     kind,

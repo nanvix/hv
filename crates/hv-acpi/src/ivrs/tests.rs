@@ -63,8 +63,8 @@ fn ivhds_of_each_format() {
 
 #[test]
 fn ivmds_and_other_blocks() {
-    // An exclusion range for every device, then IR, IW, and Unity for one device, and IR for a
-    // range of DeviceIDs in segment 1.
+    // An exclusion range for every device, then IR, IW, and Unity for one device, IR for a range of
+    // DeviceIDs in segment 1, and the one device's block again as type 51h.
     let all = Ivmd {
         kind: IVMD_ALL,
         flags: 1 << 3,
@@ -87,7 +87,11 @@ fn ivmds_and_other_blocks() {
         segment: 1,
         ..select
     };
-    let ivmds = [all, select, range];
+    let select_51h = Ivmd {
+        kind: IVMD_SELECT_51H,
+        ..select
+    };
+    let ivmds = [all, select, range, select_51h];
     let ivmd = |m: &Ivmd| {
         let ids = [m.device_id, m.last_device_id, m.segment].map(u16::to_le_bytes);
         let (start, length) = (m.start_address.to_le_bytes(), m.length.to_le_bytes());
@@ -104,7 +108,8 @@ fn ivmds_and_other_blocks() {
             _ => panic!("expected an IVMD, got {block:?}"),
         })
         .collect();
-    assert_eq!(parsed, [Ok(all), Ok(select), Ok(range), Err(0x50)]);
+    let expected = ivmds.map(Ok).into_iter().chain([Err(0x50)]);
+    assert!(parsed.into_iter().eq(expected));
 }
 
 #[test]
