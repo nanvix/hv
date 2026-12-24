@@ -572,9 +572,10 @@ state has each CPU in the partition that the protocol has it in, which is the op
     hv-shootdown's `start_state` with `lemma_start_state` (`protocol_ok`), hv-vp's `Table::new` giving the port
     `start_state`'s view (`agrees`), `new`'s `mem_ok` on the EPT side, and `lemma_system_base`, `system_ok` at the
     start. The composition accounts for the base's premises from boot's state, in `main`'s order (#1533),
-    world-switch; review of that order stays open, and H1 and its IOMMU analog at the start stay hypotheses. The cache
-    of a listed CPU that never runs a guest is empty, too, as each one enters VMX operation or enables SVM
-    (`startup::check`, #3107). The running clause's hv-spec side at a hold's end: the run
+    world-switch; review of that order stays open, and H1 and its IOMMU analog at the start stay hypotheses. A listed
+    CPU that never runs a guest uses nothing that it cached before hv, either. Each one enters VMX operation, which
+    drops all of it, or enables SVM (`startup::check`, #3107), under which only a VMRUN could use it, and a CPU's first
+    one flushes every ASID. The running clause's hv-spec side at a hold's end: the run
     loop may take each CPU inside the partition that it runs to be the protocol's (`settle`), and the table runs that
     state, which keeps hv-spec's invariant (`lemma_settle`, over hv-shootdown's per-CPU `cpu_tlbs_ok`, #1544),
     world-switch. hv-spec's state there is the table's view, which keeps every child VP `Idle` and as the lock holder
