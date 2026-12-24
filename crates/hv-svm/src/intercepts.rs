@@ -31,7 +31,7 @@ use hv_virt::caps::Intercepts;
 use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
-mod proofs;
+pub mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -48,8 +48,10 @@ pub const CR8_WRITE: u32 = 1 << 24;
 /// Vector 2 (008h), bit 1: #DB.
 pub const DB: u32 = 1 << 1;
 
-/// Vector 2, bit 2: the NMI's vector, which isn't an exception's.
-pub const NMI_VECTOR: u32 = 1 << 2;
+/// Vector 2, bits 2 and 9: the NMI's vector, which isn't an exception's, and that of an exception
+/// that processors no longer raise. Neither intercept is implemented, and setting its bit has an
+/// undefined effect (APM Vol. 2 §15.12.3, §15.12.10), so hv keeps both clear.
+pub const RESERVED_VECTORS: u32 = (1 << 2) | (1 << 9);
 
 /// Vector 3 (00Ch), bit 0: physical interrupts (INTR).
 pub const INTR: u32 = 1 << 0;
@@ -113,13 +115,16 @@ pub struct Vectors {
 impl Vectors {
     /// The vectors that intercept what `x` does, and what every VMCB intercepts on a CPU that has
     /// INVLPGB if `invlpgb` (Fn8000_0008_EBX[3]) and on one that doesn't if not (`spec::vectors`):
-    /// - each of hv-virt's intercepts by its own bits (`spec::intercepts`), but exception vector 2,
-    ///   since NMIs exit by `x.nmi` alone;
+    /// - each of hv-virt's intercepts by its own bits (`spec::intercepts`), but exception vectors 2
+    ///   and 9 (`RESERVED_VECTORS`), since NMIs exit by `x.nmi` alone, and nothing raises 9;
     /// - no DR access, and of vector 5 only INVLPGB, where the CPU has it.
     pub fn of(x: Intercepts, invlpgb: bool) -> (v: Vectors)
         ensures
             v == spec::vectors(x, invlpgb),
-            spec::intercepts(v) == (Intercepts { exceptions: x.exceptions & !NMI_VECTOR, ..x }),
+            spec::intercepts(v) == (Intercepts {
+                exceptions: x.exceptions & !RESERVED_VECTORS,
+                ..x
+            }),
             spec::always(v, invlpgb),
     {
         proof {
@@ -131,7 +136,7 @@ impl Vectors {
         Vectors {
             cr: when(x.cr8, CR8_READ | CR8_WRITE),
             dr: 0,
-            exceptions: x.exceptions & !NMI_VECTOR,
+            exceptions: x.exceptions & !RESERVED_VECTORS,
             misc1: ALWAYS3 | interrupts | instructions,
             misc2: ALWAYS4 | when(x.wbinvd, WBINVD) | idle,
             misc3: when(invlpgb, INVLPGB),

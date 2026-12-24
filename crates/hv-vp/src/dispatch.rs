@@ -53,7 +53,7 @@ use crate::child::{LatchRefused, Refused, Shown, Unhalted};
 use crate::directory::Records;
 use crate::directory::slot::{Claim, Observed};
 use crate::exits::{MsrRules, msrs_loadable};
-use crate::inputs::{event_ok, restore, take};
+use crate::inputs::{Inputs, event_ok, restore, take};
 #[cfg(verus_only)]
 use crate::inputs::{lemma_kept_idle, lemma_kept_trans, lemma_undoes_same};
 #[cfg(verus_only)]
@@ -74,6 +74,8 @@ mod tests;
 #[cfg(verus_keep_ghost)]
 pub mod cpus;
 pub mod latch;
+#[cfg(verus_keep_ghost)]
+pub mod model;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 
@@ -194,9 +196,33 @@ fn invalid<P: Processor>(cpu: &P, rec: &Record<P::Block>, rules: MsrRules) -> (r
     ) || !msrs_loadable(&rec.msrs, rules)
 }
 
-/// What a dispatch returns: its outcome, and the claim on a VP that shut down, which the caller
-/// hands to the VP port, which parks it shut (`Slot::park_shut`).
-pub type Dispatched<B, M> = (Result<Stop, Refusal>, Option<Claim<Record<B>, M>>);
+/// What a dispatch returns: its outcome, the claim on a VP that shut down, which the caller
+/// hands to the VP port, which parks it shut (`Slot::park_shut`), and, for the proofs, what the
+/// dispatch saw of a VP that it held (`Seen`).
+pub type Dispatched<B, M> = (
+    Result<Stop, Refusal>,
+    Option<Claim<Record<B>, M>>,
+    Ghost<Option<Seen<B>>>,
+);
+
+/// What a dispatch that held the VP saw of it, for the proofs: the VP's record as the dispatch
+/// found it (`found`), the VMM's inputs if it read them (`inputs`, `Host::inputs`), the record
+/// with them taken (`taken`, `inputs::take`), a stage B VP's record with its latches applied
+/// (`latched`, `latch::latch_hold`), whether hv then decided that the VP sleeps (`sleeps`), and
+/// the record that the run starts from (`start`). `spec::refusal` says why the dispatch refuses
+/// the VP, and `spec::made` what it made of the record. That these are the VP's own records, and
+/// the host's answer, rests on the code that threads them, as `dispatch`'s ghost code takes them:
+/// `found` right after `Slot::hold`, `inputs` from `Host::inputs`' answer, and `start` right
+/// before `Slot::run`, ahead of the block's load, the tag's flush, and the software state's switch,
+/// which keep the record but for what the block holds beyond its view.
+pub struct Seen<B> {
+    pub found: Record<B>,
+    pub inputs: Option<Inputs>,
+    pub taken: Record<B>,
+    pub latched: Record<B>,
+    pub sleeps: bool,
+    pub start: Record<B>,
+}
 
 /// Takes `event`, which the VP's run page asks hv to inject, for a dispatch that runs the VP, as
 /// DispatchVp does (docs/abi.md, the run page's injection): for a stage A VP, the host asserts it,
@@ -547,7 +573,10 @@ fn flush_stale<P: Processor>(
 /// an XSAVE state that the CPUs load (`Record::parkable`), which the host's switch then loads
 /// unchecked. Since the slot's key names its VP in the directory, `binding`, the CPU's only one,
 /// keeps telling apart the VPs that ran on the CPU. A refusal once it holds the VP, but a shut-down
-/// VP's, tells the proofs that it changed nothing of the VP (`Host::unchanged`).
+/// VP's, tells the proofs that it changed nothing of the VP (`Host::unchanged`). It also returns,
+/// for the proofs, what it saw of a VP that it held (`Seen`): it refuses the VP exactly as
+/// `spec::refusal` says, from what it made of the VP's record (`spec::made`), and a VP that it runs
+/// starts from the record that `spec::started` says.
 // Only ghost code reads the flush's `stale`, and plain builds erase ghost code.
 #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
 pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Block>>>(
@@ -579,15 +608,23 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
             bus.directory().tag(bus.partition() as nat, bus.vp() as nat),
             c.record(),
         ) && c.sealed() is Some,
+        r.2@ is None ==> (r.0 matches Err(Refusal::Slot(_))) || (r.0 matches Err(
+            Refusal::Shutdown,
+        )),
+        r.2@ matches Some(s) ==> {
+            &&& spec::made(s)
+            &&& r.0 matches Err(f) ==> spec::refusal(old(cpu), s, rules) == Some(f)
+            &&& r.0 is Ok ==> spec::refusal(old(cpu), s, rules) is None && spec::started(s)
+        },
 {
     let (slot, key) = bus.slot();
     let mut claim = match slot.hold(binding.cpu) {
         Ok(c) => c,
         Err(Observed::Shutdown) => {
-            return (Err(Refusal::Shutdown), None);
+            return (Err(Refusal::Shutdown), None, Ghost(None));
         },
         Err(o) => {
-            return (Err(Refusal::Slot(o)), None);
+            return (Err(Refusal::Slot(o)), None, Ghost(None));
         },
     };
     // The dispatch writes the VP's APIC side with the claim's seal, which it unseals, and gives
@@ -608,6 +645,11 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
     // Whether the dispatch had the host take the VMM's inputs (`took_inputs`).
     let mut called = Ghost(false);
     let ghost mut latched: Option<LatchRefused> = None;
+    // What the dispatch saw of the VP (`Seen`): the VMM's inputs, and the record with them taken
+    // and then with a stage B VP's latches applied, which are the one that it found until then.
+    let ghost mut seen_inputs: Option<Inputs> = None;
+    let ghost mut taken_seen = found;
+    let ghost mut latched_seen = found;
     // The last entry of the VP's APIC history that the dispatch's holds of the side found or wrote,
     // which the run's holds then replace, and which the dispatch's read of the TPR's class comes at
     // or after (`Host::shown`).
@@ -622,8 +664,14 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
             match host.inputs(rec) {
                 None => Some(Refusal::Inputs),
                 Some(inputs) => if !event_ok(inputs.event) {
+                    proof {
+                        seen_inputs = Some(inputs);
+                    }
                     Some(Refusal::Inputs)
                 } else {
+                    proof {
+                        seen_inputs = Some(inputs);
+                    }
                     let ghost before = *rec;
                     match take::<P::Block, M>(rec, &inputs) {
                         None => Some(Refusal::Inputs),
@@ -632,6 +680,10 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
                                 lemma_kept_idle(before, *rec, caps);
                             }
                             let ghost taken = *rec;
+                            proof {
+                                taken_seen = taken;
+                                latched_seen = taken;
+                            }
                             let refused = if invalid(cpu, rec, rules) {
                                 Some(Refusal::Invalid)
                             } else if rec.event0 & 1 == 1 && rec.redo.is_some() {
@@ -665,6 +717,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
                                 }
                                 proof {
                                     inited = hold.1;
+                                    latched_seen = hold.3@;
                                 }
                                 match hold.0 {
                                     Some(d) => {
@@ -721,10 +774,25 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
             }
         }
     };
+    let ghost seen = Some(
+        Seen {
+            found,
+            inputs: seen_inputs,
+            taken: taken_seen,
+            latched: latched_seen,
+            sleeps: asleep.is_some(),
+            start: claim.record(),
+        },
+    );
+    proof {
+        assert(spec::made(seen->Some_0));
+        assert(spec::refusal(&*cpu, seen->Some_0, rules) == refusal);
+        assert(refusal is None ==> spec::started(seen->Some_0));
+    }
     if let Some(refused) = refusal {
         claim.put_seal(Tracked(seal));
         if let Refusal::Shutdown = refused {
-            return (Err(refused), Some(slot.run(claim, binding.cpu)));
+            return (Err(refused), Some(slot.run(claim, binding.cpu)), Ghost(seen));
         }
         proof {
             host.unchanged(
@@ -733,7 +801,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
         }
         host.refused();
         slot.park(claim);
-        return (Err(refused), None);
+        return (Err(refused), None, Ghost(seen));
     }
     let mut claim = slot.run(claim, binding.cpu);
     let (stop, deadline, wake) = {
@@ -796,10 +864,10 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
     // A shutdown may supersede the interrupted stop, but not a receiver's completed delivery.
     host.ended(stop, pic, deadline, wake.unwrap_or(WakeSet([0;32])));
     if let Stop::Shutdown = stop {
-        return (Ok(stop), Some(claim));
+        return (Ok(stop), Some(claim), Ghost(seen));
     }
     slot.park(claim);
-    (Ok(stop), None)
+    (Ok(stop), None, Ghost(seen))
 }
 
 } // verus!

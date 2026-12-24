@@ -40,7 +40,7 @@ use hv_spec::abi::reg_value;
 #[cfg(verus_only)]
 use hv_spec::abi::xsave::{XSAVE_REST, area_size, mxcsr_byte};
 #[cfg(verus_only)]
-use hv_spec::prim::RegId;
+use hv_spec::prim::{RegId, Regs};
 #[cfg(verus_only)]
 use hv_spec::state::Event;
 
@@ -193,7 +193,8 @@ proof fn lemma_interrupt_loc()
 }
 
 /// Distinct register-page fields have distinct places, each one where a register is, and none is
-/// the interrupt state's, XCR0's or the pending interruption's.
+/// nowhere, nor the interrupt state's, XCR0's, the pending interruption's, or pending event 0's;
+/// and no field is the rest of the XSAVE state.
 proof fn lemma_field_places(n1: u32, n2: u32)
     requires
         page_register(n1),
@@ -201,9 +202,12 @@ proof fn lemma_field_places(n1: u32, n2: u32)
     ensures
         n1 != n2 ==> loc(n1 as nat) != loc(n2 as nat),
         placed(loc(n1 as nat)),
+        !(loc(n1 as nat) is Zero),
         loc(n1 as nat) != Loc::Interrupt,
         loc(n1 as nat) != Loc::Xcr0,
         loc(n1 as nat) != Loc::Pending,
+        loc(n1 as nat) != Loc::Event,
+        n1 as nat != XSAVE_REST,
 {
 }
 
@@ -371,6 +375,135 @@ pub proof fn lemma_taken_view<B: ControlBlock>(
     }
 }
 
+/// The registers that the fields of `inputs` set, by name, with the fields' values: hv-spec's
+/// `dirty` of the register page from which the host read them.
+pub open spec fn fields_of(inputs: Inputs) -> Regs {
+    Map::new(
+        Seq::new(inputs.len as nat, |k: int| inputs.fields@[k].0 as nat).to_set(),
+        |n: RegId|
+            inputs.fields@[choose|k: int|
+                0 <= k < inputs.len && #[trigger] inputs.fields@[k].0 as nat == n].1 as int,
+    )
+}
+
+/// `fields_of(inputs)` has the registers of the fields.
+proof fn lemma_fields_of(inputs: Inputs)
+    ensures
+        forall|n: RegId| #[trigger]
+            fields_of(inputs).contains_key(n) <==> exists|k: int|
+                0 <= k < inputs.len && #[trigger] inputs.fields@[k].0 as nat == n,
+{
+    let names = Seq::new(inputs.len as nat, |k: int| inputs.fields@[k].0 as nat);
+    names.to_set_ensures();
+    assert forall|n: RegId| #[trigger]
+        fields_of(inputs).contains_key(n) <==> exists|k: int|
+            0 <= k < inputs.len && #[trigger] inputs.fields@[k].0 as nat == n by {
+        if exists|k: int| 0 <= k < inputs.len && #[trigger] inputs.fields@[k].0 as nat == n {
+            let k = choose|k: int|
+                0 <= k < inputs.len && #[trigger] inputs.fields@[k].0 as nat == n;
+            assert(names[k] == n);
+        }
+    }
+}
+
+/// The registers that DispatchVp takes from the fields of `inputs` into a VP whose registers are
+/// `regs`, as hv-spec's decode of its register page takes them (`abi::decode::vp::taken`): the
+/// fields, and with RIP among them the interrupt state without its shadow.
+pub open spec fn dirty_of(inputs: Inputs, regs: Regs) -> Regs {
+    let state = name::INTERRUPT_STATE.0 as nat;
+    if inputs.rip() {
+        fields_of(inputs).insert(state, without_shadow(reg_value(regs, state)))
+    } else {
+        fields_of(inputs)
+    }
+}
+
+/// A record that `take` made from `before` has the registers of `before`'s view with the fields'
+/// registers taken over them, as hv-spec's `take_inputs` takes them (`dirty_of`, T7), and keeps
+/// `before`'s delivery to redo, as its pending interruption, and its pending event 0.
+pub proof fn lemma_taken_regs<B: ControlBlock>(
+    before: Record<B>,
+    after: Record<B>,
+    inputs: Inputs,
+    events: Set<Event>,
+)
+    requires
+        inputs.wf(),
+        kept(before, after),
+        after.redo_pic == before.redo_pic,
+        took(before, after, inputs),
+        area_size(before.limits.features) <= area(before).len(),
+    ensures
+        after.view(events).regs == before.view(events).regs.union_prefer_right(
+            dirty_of(inputs, before.view(events).regs),
+        ),
+        at(after, Loc::Pending) == at(before, Loc::Pending),
+        after.event0 == before.event0,
+{
+    lemma_taken_view(before, after, inputs, events);
+    lemma_fields_of(inputs);
+    let (v, w) = (before.view(events).regs, after.view(events).regs);
+    let state = name::INTERRUPT_STATE.0 as nat;
+    let d = dirty_of(inputs, v);
+    let u = v.union_prefer_right(d);
+    lemma_interrupt_loc();
+    assert(names().contains(state));
+    assert forall|j: int| 0 <= j < inputs.len implies {
+        &&& Loc::Pending != loc(#[trigger] inputs.names()[j] as nat)
+        &&& Loc::Event != loc(inputs.names()[j] as nat)
+    } by {
+        assert(field(inputs.fields@[j].0, inputs.fields@[j].1));
+        lemma_field_places(inputs.fields@[j].0, inputs.fields@[j].0);
+    }
+    assert(at(after, Loc::Pending) == at(before, Loc::Pending));
+    assert(at(after, Loc::Event) == at(before, Loc::Event));
+    assert forall|n: RegId| #[trigger] d.contains_key(n) implies names().contains(n) by {
+        if n != state {
+            let k = choose|k: int|
+                0 <= k < inputs.len && #[trigger] inputs.fields@[k].0 as nat == n;
+            assert(names().contains(inputs.fields@[k].0 as nat));
+        }
+    }
+    assert forall|n: RegId| #[trigger] names().contains(n) implies w[n] == u[n] by {
+        if exists|k: int| 0 <= k < inputs.len && #[trigger] inputs.fields@[k].0 as nat == n {
+            let k = choose|k: int|
+                0 <= k < inputs.len && #[trigger] inputs.fields@[k].0 as nat == n;
+            let j = choose|j: int|
+                0 <= j < inputs.len && #[trigger] inputs.fields@[j].0 as nat == n;
+            assert(j == k) by {
+                if j < k {
+                    assert(inputs.fields@[j].0 < inputs.fields@[k].0);
+                } else if k < j {
+                    assert(inputs.fields@[k].0 < inputs.fields@[j].0);
+                }
+            }
+            assert(field(inputs.fields@[k].0, inputs.fields@[k].1));
+            lemma_field_places(inputs.fields@[k].0, inputs.fields@[k].0);
+            assert(n != state);
+            assert(reg_value(w, inputs.fields@[k].0 as nat) == inputs.fields@[k].1 as int);
+        } else if inputs.rip() && n == state {
+        } else if n == XSAVE_REST {
+        } else {
+            assert(!d.contains_key(n));
+            assert forall|j: int| 0 <= j < inputs.len implies loc(n) != loc(
+                #[trigger] inputs.names()[j] as nat,
+            ) by {
+                let m = inputs.fields@[j].0;
+                assert(field(m, inputs.fields@[j].1));
+                lemma_field_places(m, m);
+                if loc(n) == loc(m as nat) {
+                    lemma_loc_injective(n, m as nat);
+                }
+            }
+            if loc(n) == Loc::Interrupt {
+                lemma_loc_injective(n, state);
+            }
+            assert(inputs.spares(n));
+        }
+    }
+    assert(w =~= u);
+}
+
 /// Place `m` is none of the places of the names in `names[from..to]`.
 pub open spec fn none_of(m: Loc, names: Seq<u32>, from: int, to: int) -> bool {
     forall|j: int| from <= j < to ==> m != loc(#[trigger] names[j] as nat)
@@ -457,7 +590,7 @@ pub fn take<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, inputs:
         old(rec).areas::<M>(),
     ensures
         final(rec).areas::<M>(),
-        u is None ==> *final(rec) == *old(rec),
+        u is None ==> *final(rec) == *old(rec) && !inputs.wf(),
         final(rec).redo_pic == old(rec).redo_pic,
         u matches Some(u) ==> {
             &&& inputs.wf()

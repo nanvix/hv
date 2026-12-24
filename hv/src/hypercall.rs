@@ -693,6 +693,8 @@ impl<T: Table> RootPages for Components<T> {
         self.table().root_ram(frame)
     }
 
+    // The copy is what `RootPages::read` says hv read of `frame`, each word once (docs/TRUSTED.md,
+    // "hv's hypercall glue").
     fn copy_in(&self, _pre: Ghost<State>, frame: u64, page: &mut Page) -> bool {
         if !self.table().root_ram(frame) {
             return false;
@@ -709,6 +711,8 @@ impl<T: Table> RootPages for Components<T> {
         true
     }
 
+    // The bytes that this writes are the copy that the contract adds to `Model::copies`: the same
+    // frame, offset and bytes (docs/TRUSTED.md, "hv's hypercall glue").
     fn copy_out(
         &mut self,
         _pre: Ghost<State>,

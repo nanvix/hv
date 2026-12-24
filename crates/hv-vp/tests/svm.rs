@@ -26,6 +26,7 @@ use hv_mm::region::{Region, RegionKind};
 use hv_mm::table::FrameTable;
 use hv_paging::mem::DirectMem;
 use hv_partition::ports::{HostRam, Stores, Vps};
+use hv_spec::prim::{Gfn, Mapping};
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Intercepts;
 use hv_virt::event::{Interruptibility, Plan};
@@ -36,7 +37,7 @@ use hv_vp::record::Record;
 use hv_vp::switch::ChildFilter;
 use hv_vp::vps::Children;
 use hv_vp::vps::blocks::Blocks;
-use vstd::prelude::{Ghost, Tracked};
+use vstd::prelude::{Ghost, Map, Tracked};
 use vstd::raw_ptr::PointsTo;
 
 /// The child that the tests give VPs, the partition identifiers that the port has, its CPUs, and
@@ -203,10 +204,6 @@ impl Blocks<SvmBlock> for Host {
         0
     }
 
-    fn tsc_frequency() -> u64 {
-        unreachable!()
-    }
-
     fn kick_runner(_: usize) {
         unreachable!()
     }
@@ -230,7 +227,7 @@ impl Blocks<SvmBlock> for Host {
 struct NoRam;
 
 impl HostRam for NoRam {
-    fn load(&self, _: u64) -> u64 {
+    fn load_ram(&self, _: u64, _: Ghost<Map<Gfn, Mapping>>, _: Ghost<u64>) -> u64 {
         unreachable!()
     }
 }

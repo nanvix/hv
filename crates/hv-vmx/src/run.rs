@@ -7,23 +7,22 @@
 //!
 //! T8 holds at the hardware: `run` enters only with a shadow that passes
 //! `vm_entry_checks_pass`, and first writes every field that the check reads to the current VMCS.
-//! `write_fields` records its writes as it makes them (`put`), and `spec::entered` gives the
-//! fields that VM-entry checks read as the current VMCS then holds them, whatever it held before in
-//! the fields that `run` doesn't write. `run` ensures that they pass the checks too (`proofs`).
+//! `write_fields` records its writes as it makes them (`put`), and the step that enters requires
+//! that record and uses it up (`Prepared`). So every entry of hv's passes the checks on what the
+//! VMCS then holds, whatever it held before in the fields that `run` doesn't write
+//! (`proofs::lemma_t8`).
 //! After the exit it reads the guest state back, so the shadow's guest state stays the one that
 //! the processor holds, and the next entry checks it again, but for the CR0 and CR4 bits that hv
 //! owns, which it puts back (`keep_owned`). The shadow's controls stay the caller's: they say how
 //! the next entry goes (`run`).
 //!
 //! No VM transition switches CR2, DR0 to DR3, or DR6 (`vmcs::Soft`), so `run` does, in software,
-//! through the processor's `SoftSwitch`. The root's stay in the processor while it runs, and a
-//! child's go in before each of its entries and come out after it ran: the root's are saved at the
-//! first child entry after the root ran, and come back at the root's next entry. Only the
-//! registers that differ from what the processor holds are written, since a write to CR2 or a
-//! debug register serializes, and a root's entries and exits touch none while no child runs.
+//! through the processor's `SoftSwitch`, which enters the guest (`soft`).
 
 use core::sync::atomic::AtomicU32;
 
+use hv_hwspec::regs::Reg;
+use hv_hwspec::vmx::caps::VmxCaps;
 use hv_hwspec::vmx::controls::VmcsControls;
 use hv_hwspec::vmx::guest::Segment;
 use hv_intrinsics::vmx::{self, Entry, Gprs, Switch, VmFail};
@@ -31,162 +30,96 @@ use hv_intrinsics::{cr, dr};
 use vstd::prelude::*;
 
 use crate::caps::Caps;
-use crate::vmcs::{
-    ENCLS_EXITING, SOFT_ALL, SOFT_CR2, SOFT_DR0, SOFT_DR1, SOFT_DR2, SOFT_DR3, SOFT_DR6, Soft,
-    Vmcs, field,
-};
+use crate::vmcs::{ENCLS_EXITING, Vmcs, field};
 
 #[cfg(verus_keep_ghost)]
 mod proofs;
+mod soft;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
 mod tests;
 
+use soft::RegFile;
+#[cfg(verus_keep_ghost)]
+pub use soft::spec as soft_spec;
+pub use soft::{Run, SoftSwitch};
+
 verus! {
 
-/// Whose soft registers (`Soft`) a processor holds, so that `run` switches them only between the
-/// root and a child, or between children.
-pub struct SoftSwitch {
-    /// The root's, saved while a child's are in the processor; `None` while the root's are.
-    pub root: Option<Soft>,
-    /// What the processor holds, while hv knows it: what `run` last loaded or saved. A root's run
-    /// may change them, so `run` forgets them then.
-    pub live: Option<Soft>,
+/// The soft registers of the processor that runs this code, and its VM entries, through
+/// hv-intrinsics. Trusted (docs/TRUSTED.md): its ghost state says what the processor holds, and what
+/// each guest found there and left.
+pub struct CpuRegFile {
+    #[allow(dead_code)]
+    held: Ghost<spec_fn(Reg) -> int>,
+    #[allow(dead_code)]
+    dr6: Ghost<spec_fn(u64) -> u64>,
+    #[allow(dead_code)]
+    runs: Ghost<Seq<Run>>,
 }
 
-impl SoftSwitch {
-    /// A processor that holds the root's soft registers, whatever they are.
-    pub const fn new() -> Self {
-        SoftSwitch { root: None, live: None }
-    }
-}
-
-impl Default for SoftSwitch {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// The processor's soft registers.
-fn read_soft() -> (s: Soft)
-    ensures
-        s.dr6 >> 32 == 0,
-{
-    Soft {
-        cr2: cr::read_cr2(),
-        dr: [dr::read_dr(0), dr::read_dr(1), dr::read_dr(2), dr::read_dr(3)],
-        dr6: dr::read_dr6(),
+impl CpuRegFile {
+    /// The soft registers of this processor, whatever it holds in them.
+    ///
+    /// # Safety
+    ///
+    /// From its first use to its last, hv uses this one on this processor alone, and nothing else of
+    /// hv's writes CR2, DR0 to DR3, or DR6 there, or enters a guest there.
+    pub const unsafe fn new() -> Self {
+        CpuRegFile { held: Ghost(arbitrary()), dr6: Ghost(arbitrary()), runs: Ghost(arbitrary()) }
     }
 }
 
-/// `from` where `mask` has `bit`, and `keep` otherwise.
-fn pick(mask: u8, bit: u8, keep: u64, from: u64) -> u64 {
-    if mask & bit != 0 {
-        from
-    } else {
-        keep
+impl RegFile for CpuRegFile {
+    closed spec fn held(&self, r: Reg) -> int {
+        (self.held@)(r)
     }
-}
 
-/// `s` with the soft registers in `mask` (`vmcs::SOFT_*` bits) taken from `from`.
-fn merge(s: Soft, from: &Soft, mask: u8) -> Soft {
-    Soft {
-        cr2: pick(mask, SOFT_CR2, s.cr2, from.cr2),
-        dr: [
-            pick(mask, SOFT_DR0, s.dr[0], from.dr[0]),
-            pick(mask, SOFT_DR1, s.dr[1], from.dr[1]),
-            pick(mask, SOFT_DR2, s.dr[2], from.dr[2]),
-            pick(mask, SOFT_DR3, s.dr[3], from.dr[3]),
-        ],
-        dr6: pick(mask, SOFT_DR6, s.dr6, from.dr6),
+    closed spec fn dr6(&self, v: u64) -> u64 {
+        (self.dr6@)(v)
     }
-}
 
-/// Whether to write a soft register whose bit is `bit` to `want`: `mask` has the bit, and the
-/// processor holds something else (`now`), or hv doesn't know what it holds (`!known`).
-fn stale(mask: u8, bit: u8, known: bool, now: u64, want: u64) -> bool {
-    mask & bit != 0 && (!known || now != want)
-}
+    closed spec fn runs(&self) -> Seq<Run> {
+        self.runs@
+    }
 
-/// Writes the soft registers in `mask` from `s` to the processor, where they differ from `live`'s
-/// or `live` is unknown. DR6's bits 63:32 are reserved, so it writes its low 32.
-fn write_soft(s: &Soft, live: Option<Soft>, mask: u8) {
-    let known = live.is_some();
-    let l = match live {
-        Some(l) => l,
-        None => *s,
-    };
-    if stale(mask, SOFT_CR2, known, l.cr2, s.cr2) {
-        cr::write_cr2(s.cr2);
-    }
-    if stale(mask, SOFT_DR0, known, l.dr[0], s.dr[0]) {
-        dr::write_dr(0, s.dr[0]);
-    }
-    if stale(mask, SOFT_DR1, known, l.dr[1], s.dr[1]) {
-        dr::write_dr(1, s.dr[1]);
-    }
-    if stale(mask, SOFT_DR2, known, l.dr[2], s.dr[2]) {
-        dr::write_dr(2, s.dr[2]);
-    }
-    if stale(mask, SOFT_DR3, known, l.dr[3], s.dr[3]) {
-        dr::write_dr(3, s.dr[3]);
-    }
-    if stale(mask, SOFT_DR6, known, l.dr6, s.dr6) {
-        let v = s.dr6;
-        proof {
-            assert((v & 0xffff_ffffu64) >> 32u64 == 0) by (bit_vector);
-        }
-        dr::write_dr6(v & 0xffff_ffff);
-    }
-}
-
-/// Puts the guest's soft registers in the processor before an entry: all of a child's, and of the
-/// root's, the ones that hv set since it last ran (`Vmcs::soft_set`), after the root's own come
-/// back from a child's.
-fn load_soft(vmcs: &mut Vmcs, switch: &mut SoftSwitch, child: bool)
-    ensures
-        *final(vmcs) == (Vmcs { soft_set: 0, ..*old(vmcs) }),
-{
-    if child {
-        if switch.root.is_none() {
-            let root = read_soft();
-            switch.root = Some(root);
-            switch.live = Some(root);
-        }
-        write_soft(&vmcs.soft, switch.live, SOFT_ALL);
-        switch.live = Some(vmcs.soft);
-    } else {
-        match switch.root {
-            Some(root) => {
-                let back = merge(root, &vmcs.soft, vmcs.soft_set);
-                write_soft(&back, switch.live, SOFT_ALL);
-                switch.root = None;
-                switch.live = Some(back);
-            },
-            None => {
-                write_soft(&vmcs.soft, switch.live, vmcs.soft_set);
-                switch.live = match switch.live {
-                    Some(l) => Some(merge(l, &vmcs.soft, vmcs.soft_set)),
-                    None => None,
-                };
-            },
+    #[verifier::external_body]
+    fn read(&mut self, r: Reg) -> u64 {
+        match r {
+            Reg::Dr(6) => dr::read_dr6(),
+            Reg::Dr(n) => dr::read_dr(n),
+            _ => cr::read_cr2(),
         }
     }
-    vmcs.soft_set = 0;
-}
 
-/// Takes the guest's soft registers back after it ran: a child's all; the root's stay in the
-/// processor, and hv no longer knows what they are.
-fn save_soft(vmcs: &mut Vmcs, switch: &mut SoftSwitch, child: bool)
-    ensures
-        *final(vmcs) == (Vmcs { soft: final(vmcs).soft, ..*old(vmcs) }),
-{
-    if child {
-        vmcs.soft = read_soft();
-        switch.live = Some(vmcs.soft);
-    } else {
-        switch.live = None;
+    #[verifier::external_body]
+    fn write(&mut self, r: Reg, v: u64) {
+        match r {
+            Reg::Dr(6) => dr::write_dr6(v),
+            Reg::Dr(n) => dr::write_dr(n, v),
+            _ => cr::write_cr2(v),
+        }
+    }
+
+    #[verifier::external_body]
+    unsafe fn enter_checked(
+        &mut self,
+        launched: bool,
+        gprs: &mut Gprs,
+        gate: Option<&AtomicU32>,
+        switch: &mut Switch,
+        _caps: &Caps,
+        Tracked(_prepared): Tracked<Prepared>,
+    ) -> Result<Entry, VmFail> {
+        // SAFETY: as the caller guarantees.
+        unsafe {
+            if launched {
+                vmx::vmresume(gprs, gate, switch)
+            } else {
+                vmx::vmlaunch(gprs, gate, switch)
+            }
+        }
     }
 }
 
@@ -255,22 +188,63 @@ pub fn instruction_info() -> Result<u64, VmFail> {
     vmx::vmread(field::EXIT_INSTRUCTION_INFO)
 }
 
-/// Writes `value` to the field of the current VMCS whose encoding is `encoding`, and returns the
-/// writes `w` before it with this one: `run`'s record of what it wrote to the VMCS.
-///
-/// # Safety
-///
-/// As for `run`.
-unsafe fn put(Ghost(w): Ghost<Map<u32, u64>>, encoding: u32, value: u64) -> (r: Result<
-    Ghost<Map<u32, u64>>,
-    VmFail,
->)
-    ensures
-        r matches Ok(n) ==> n@ == w.insert(encoding, value),
-{
-    // SAFETY: the caller guarantees that the value is sound.
-    unsafe { vmx::vmwrite(encoding, value)? };
-    Ok(Ghost(w.insert(encoding, value)))
+/// hv's record of its writes to the current VMCS, in a module of its own: only `put` adds a write
+/// to one, as it makes it, so nothing outside can make one up.
+mod record {
+    use super::*;
+
+    /// What the current VMCS holds, field by field: whatever it held at `begin`, and hv's writes
+    /// since (`put`). An entry uses it up (`Prepared`), since the run after it changes the VMCS.
+    pub tracked struct Writes {
+        #[allow(dead_code)]
+        ghost fields: Map<u32, u64>,
+    }
+
+    impl Writes {
+        /// The value of each field, by encoding.
+        pub closed spec fn fields(self) -> Map<u32, u64> {
+            self.fields
+        }
+
+        /// The record before hv's first write, of which hv knows nothing.
+        pub proof fn begin() -> (tracked w: Writes) {
+            Writes { fields: arbitrary() }
+        }
+    }
+
+    /// Writes `value` to the field of the current VMCS whose encoding is `encoding`, and adds the
+    /// write to its record, `w`.
+    ///
+    /// # Safety
+    ///
+    /// As for `run`.
+    pub unsafe fn put(Tracked(w): Tracked<Writes>, encoding: u32, value: u64) -> (r: Result<
+        Tracked<Writes>,
+        VmFail,
+    >)
+        ensures
+            r matches Ok(n) ==> n@.fields() == w.fields().insert(encoding, value),
+            r is Ok ==> vmx::wrote(encoding, value),
+    {
+        // SAFETY: the caller guarantees that the value is sound.
+        unsafe { vmx::vmwrite(encoding, value)? };
+        Ok(Tracked(Writes { fields: w.fields.insert(encoding, value) }))
+    }
+
+}
+
+use record::{Writes, put};
+
+/// One VM entry as hv prepared it (`run`), which the entry uses up: the record of hv's writes to the
+/// current VMCS; the processor's capabilities; the VMCS's shadow; whether its guest is a child's;
+/// and what the trampoline does around the guest's run. What an entry asks of them is
+/// `Prepared::ok`.
+pub tracked struct Prepared {
+    pub writes: Writes,
+    pub ghost caps: VmxCaps,
+    pub ghost vmcs: Vmcs,
+    pub ghost child: bool,
+    pub ghost switch: Switch,
 }
 
 /// Writes guest segment register `s`, at index `index` in `field`'s order, to the current VMCS,
@@ -279,14 +253,14 @@ unsafe fn put(Ghost(w): Ghost<Map<u32, u64>>, encoding: u32, value: u64) -> (r: 
 /// # Safety
 ///
 /// As for `run`.
-unsafe fn write_segment(w: Ghost<Map<u32, u64>>, index: u32, s: &Segment) -> (r: Result<
-    Ghost<Map<u32, u64>>,
+unsafe fn write_segment(w: Tracked<Writes>, index: u32, s: &Segment) -> (r: Result<
+    Tracked<Writes>,
     VmFail,
 >)
     requires
         index < 8,
     ensures
-        r matches Ok(n) ==> n@ == spec::segment_writes(w@, index, *s),
+        r matches Ok(n) ==> n@.fields() == spec::segment_writes(w@.fields(), index, *s),
 {
     proof {
         reveal(spec::segment_writes);
@@ -300,22 +274,22 @@ unsafe fn write_segment(w: Ghost<Map<u32, u64>>, index: u32, s: &Segment) -> (r:
     }
 }
 
-/// Whether controls `c` use only VMCS fields that `write_fields` writes. It doesn't write the
-/// VMX-preemption timer value (pin-based bit 6), the CR3-target values, or the PAUSE-loop exiting
-/// gap and window (secondary bit 10), which no VMCS of hv's uses.
-fn fields_written(c: &VmcsControls) -> bool {
+/// Whether controls `c` use only VMCS fields that `write_fields` writes (`spec::fields_written`).
+fn fields_written(c: &VmcsControls) -> (r: bool)
+    ensures
+        r == spec::fields_written(*c),
+{
     c.pin & 0x40 == 0 && c.cr3_target_count == 0 && c.proc2 & 0x400 == 0
 }
 
-/// Writes every field of `v` to the current VMCS, and returns its record of the writes, which are
-/// `spec::writes(Map::empty(), *v)`.
+/// Writes every field of `v` to the current VMCS, after the writes `w` (`spec::writes`).
 ///
 /// # Safety
 ///
 /// As for `run`.
-unsafe fn write_fields(v: &Vmcs) -> (r: Result<Ghost<Map<u32, u64>>, VmFail>)
+unsafe fn write_fields(w: Tracked<Writes>, v: &Vmcs) -> (r: Result<Tracked<Writes>, VmFail>)
     ensures
-        r matches Ok(w) ==> w@ == spec::writes(Map::empty(), *v),
+        r matches Ok(n) ==> n@.fields() == spec::writes(w@.fields(), *v),
 {
     proof {
         reveal(spec::control_writes);
@@ -323,7 +297,6 @@ unsafe fn write_fields(v: &Vmcs) -> (r: Result<Ghost<Map<u32, u64>>, VmFail>)
         reveal(spec::guest_writes);
     }
     let (c, h, g, u) = (&v.checked.controls, &v.checked.host, &v.checked.guest, &v.unchecked);
-    let w = Ghost(Map::empty());
     // SAFETY: the caller guarantees that the fields are sound.
     unsafe {
         let w = put(w, field::PIN_CONTROLS, c.pin as u64)?;
@@ -480,7 +453,7 @@ fn read_segment(index: u32) -> (r: Result<Segment, VmFail>)
 fn read_guest(v: &mut Vmcs) -> (r: Result<(), VmFail>)
     ensures
         spec::kept(*old(v), *final(v)),
-        final(v).gprs == old(v).gprs && final(v).launched == old(v).launched,
+        *final(v) == (Vmcs { checked: final(v).checked, unchecked: final(v).unchecked, ..*old(v) }),
         r is Ok ==> spec::read_guest(*final(v)),
 {
     proof {
@@ -618,7 +591,7 @@ pub unsafe fn run(
     vmcs: &mut Vmcs,
     gate: Option<&AtomicU32>,
     switch: &mut Switch,
-    soft: &mut SoftSwitch,
+    soft: &mut SoftSwitch<CpuRegFile>,
     child: bool,
 ) -> (r: Result<Exit, NotRun>)
     ensures
@@ -630,10 +603,15 @@ pub unsafe fn run(
             old(vmcs).launched,
         ),
         r matches Err(NotRun::Gated) ==> *final(vmcs) == (Vmcs { soft_set: 0, ..*old(vmcs) }),
-        // T8 at the hardware: unless `run` refused the shadow, and so executed no VMLAUNCH or
-        // VMRESUME, the VMCS that its entry finds, the shadow written over whatever the VMCS held
-        // before, passes the VM-entry checks (`spec::ran`, and `proofs::lemma_t8` for hv-spec's T8).
-        spec::ran(caps@, *old(vmcs), r),
+        // T6 for the soft registers: a guest that ran found its own, and what it left is due to it
+        // next (`soft_spec::due`), and to one that didn't run, the same is still due.
+        soft_spec::switched(
+            r,
+            *old(soft),
+            soft_spec::own(*old(vmcs), child),
+            *final(soft),
+            soft_spec::own(*final(vmcs), child),
+        ),
         // The guest leaves the CR0 and CR4 bits that hv owns.
         r is Ok ==> final(vmcs).checked.guest.cr0 & old(vmcs).unchecked.cr0_mask == old(
             vmcs,
@@ -645,40 +623,45 @@ pub unsafe fn run(
             ==> final(vmcs).checked.guest.interruptibility & 8 == 0,
         // The exit and the guest state are what VMREAD gave, each from its own field.
         r matches Ok(exit) ==> spec::read(exit) && spec::read_back(*final(vmcs)),
+        // VMLAUNCH makes the VMCS launched, unless the entry fails (§29.8).
+        r matches Ok(exit) ==> final(vmcs).launched == (old(vmcs).launched || exit.reason
+            & 0x8000_0000 == 0),
 {
+    proof {
+        reveal(soft_spec::switched);
+        soft::proofs::lemma_waits(*soft, soft_spec::own(*vmcs, child));
+    }
     if !vmcs.check(caps) || !fields_written(&vmcs.checked.controls) {
         return Err(NotRun::Invalid);
     }
-    proof {
-        assert forall|prior: Map<u32, u64>| #[trigger]
-            spec::passes(spec::entry(caps@, *vmcs, prior)) by {
-            proofs::lemma_entered_passes(caps@, prior, *vmcs, vmcs.launched, vmcs.launched);
-        }
-    }
-    load_soft(vmcs, soft, child);
-    let launched = vmcs.launched;
     let (cr0, cr4) = (vmcs.checked.guest.cr0, vmcs.checked.guest.cr4);
-    let mut gprs = Gprs { regs: vmcs.gprs };
+    let tracked begun = Writes::begin();
+    let ghost prior = begun.fields();
     // SAFETY: the caller guarantees that the VMCS is current, returns its exits to hv, and confines
     // the guest; the check above guarantees that the entry passes the modeled checks.
     let entered = unsafe {
-        match write_fields(vmcs) {
-            Ok(_) => {},
+        let written = match write_fields(Tracked(begun), vmcs) {
+            Ok(written) => written,
             Err(failed) => return Err(NotRun::Failed(failed)),
+        };
+        let Tracked(writes) = written;
+        let tracked prepared = Prepared {
+            writes,
+            caps: caps@,
+            vmcs: *vmcs,
+            child,
+            switch: *switch,
+        };
+        proof {
+            proofs::lemma_prepared(prepared, prior);
         }
-        if launched {
-            vmx::vmresume(&mut gprs, gate, switch)
-        } else {
-            vmx::vmlaunch(&mut gprs, gate, switch)
-        }
+        soft.enter_checked(vmcs, child, gate, switch, caps, Tracked(prepared))
     };
     match entered {
         Ok(Entry::Exited) => {},
         Ok(Entry::Gated) => return Err(NotRun::Gated),
         Err(failed) => return Err(NotRun::Failed(failed)),
     }
-    vmcs.gprs = gprs.regs;
-    save_soft(vmcs, soft, child);
     let exit = match read_exit() {
         Ok(exit) => exit,
         Err(failed) => return Err(NotRun::Failed(failed)),

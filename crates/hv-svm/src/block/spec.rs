@@ -4,6 +4,7 @@
 //! hv-virt's view of the SVM control block, and the forms that its setters keep the VMCB's fields
 //! in.
 
+use hv_hwspec::addr::PhysMem;
 use hv_virt::block::spec::Placement;
 use hv_virt::guest::spec::{Guest, regs};
 use hv_virt::guest::{Reg, Segment as Name};
@@ -115,6 +116,11 @@ impl Block {
         &&& v.control.msrpm_base_pa == self.controls.filter.msr_pa()
     }
 
+    /// Physical memory `pm` holds the maps of the block's filter (`filter::Filter::in_memory`).
+    pub open(super) spec fn filter_in_memory(&self, pm: PhysMem) -> bool {
+        self.controls.filter.in_memory(pm)
+    }
+
     /// The maps that the VMCB names lie below 2^`width` (`ControlBlock::filter_ok`).
     pub open(super) spec fn maps_named_ok(&self, width: u64) -> bool {
         maps_ok(self.page().control.iopm_base_pa, self.page().control.msrpm_base_pa, width)
@@ -164,6 +170,11 @@ impl Block {
     /// The guest's RIP as the block's last entry loaded it (`Block::note_entry`).
     pub open(super) spec fn entry_rip(&self) -> u64 {
         self.controls.entry_rip
+    }
+
+    /// What `exit::route` read of the last exit that it routed, and the route (`exit::Routed`).
+    pub open(super) spec fn spec_routed(&self) -> super::exit::Routed {
+        self.routed@
     }
 
     /// The block's last entry kicked its own CPU for an NMI window (`Block::note_entry`).

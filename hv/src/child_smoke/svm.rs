@@ -16,10 +16,11 @@ use hv_svm::processor::refused::Refused;
 use hv_svm::processor::{Reentry, Runner};
 use hv_svm::vmcb::Vmcb;
 use hv_virt::block::ControlBlock;
+use hv_virt::flush::Refreshed;
 use hv_virt::guest::{CHILD_CR0, Reg};
 use hv_vp::vps::blocks::RESET_CR0;
 use hv_vp::vps::regs::reset;
-use vstd::prelude::Tracked;
+use vstd::prelude::{Ghost, Tracked, nat};
 
 use super::{CODE, FILTER, PAGES, PML4, SmokeBackend, Vps, page};
 use crate::backend::Svm;
@@ -69,9 +70,9 @@ impl Port for SmokeWiring {
 impl Reentry for SmokeWiring {
     /// Nothing: no other CPU changes the child's tables, and the test's runs are short, and on a
     /// CPU that isn't the root's yet, so neither the shootdown protocol nor the watchdog follows
-    /// them.
-    fn reenter(&mut self) -> bool {
-        true
+    /// them. So what the CPU caches of the tables stays current, without a check.
+    fn reenter(&mut self, _: Ghost<u64>, _: Ghost<nat>) -> Option<Tracked<Refreshed>> {
+        Some(Tracked::assume_new())
     }
 
     /// Nothing: the test checks each run's exit itself.

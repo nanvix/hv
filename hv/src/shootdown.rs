@@ -38,7 +38,9 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use hv_intrinsics::vmx::{InveptType, invept};
 use hv_shootdown::cpu::{Dispatcher, Tlb};
 use hv_shootdown::partition::{Kick, Purge};
+use hv_virt::flush::Refreshed;
 use hv_vp::shootdown::{self as protocol, Cpus, Shared, Table};
+use vstd::prelude::Tracked;
 
 use crate::log::error;
 use crate::percpu::{self, MAX_CPUS, PerCpu};
@@ -151,22 +153,26 @@ pub fn admits(cpu: &PerCpu) -> bool {
 /// makes what it caches of `p` current, as the protocol requires before every entry. The CPU's
 /// dispatcher takes `root` as p's, the root whose translations its flushes of `p` drop
 /// (`Dispatcher::adopt`): the caller hands the nested root of the very block that it enters next.
-/// Returns false if `p` is closing, so the CPU must not enter it. Without the protocol, before the
-/// partition table starts it, there's nothing to do.
-pub fn enter(p: u16, root: u64) -> bool {
+/// Returns the token of that check, for `root`, which the entry uses up (hv-virt's
+/// `Processor::enter`), or none if `p` is closing, so the CPU must not enter it. Without the
+/// protocol, before the partition table starts it, there's nothing to do.
+pub fn enter(p: u16, root: u64) -> Option<Tracked<Refreshed>> {
     enter_with(p, Some(root))
 }
 
 /// `enter`, before a VMRUN that SVM's processor makes again by itself, of the block whose root the
-/// run's `enter` handed the dispatcher, which keeps it.
-pub fn reenter(p: u16) -> bool {
+/// run's `enter` handed the dispatcher, which keeps it. The token is for that root.
+pub fn reenter(p: u16) -> Option<Tracked<Refreshed>> {
     enter_with(p, None)
 }
 
-/// `enter`, with the dispatcher taking `root` as p's if there's one.
-fn enter_with(p: u16, root: Option<u64>) -> bool {
+/// `enter`, with the dispatcher taking `root` as p's if there's one. Returns the check's token, which
+/// verified code can't make (hv-virt's `Refreshed`): it's for the root that the dispatcher holds for
+/// `p`, and comes only once the dispatcher found `p` open and what the CPU caches of it current, or
+/// where the protocol hasn't started.
+fn enter_with(p: u16, root: Option<u64>) -> Option<Tracked<Refreshed>> {
     let Some(shared) = shared() else {
-        return true;
+        return Some(Tracked::assume_new());
     };
     let index = percpu::current().index as usize;
     let local = &LOCALS[index];
@@ -191,7 +197,7 @@ fn enter_with(p: u16, root: Option<u64>) -> bool {
         dispatcher.dispatch(words, p, generation, &mut OwnTlb)
     };
     settle(local, shared, index);
-    entered.is_ok()
+    entered.ok().map(|()| Tracked::assume_new())
 }
 
 /// Runs `walk`, a walk of the EPT of the partition that this CPU publishes that takes no lock,

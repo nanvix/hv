@@ -3,6 +3,7 @@
 
 //! The VMX control block's view: what hv-virt sees of the VMCS shadow and the state beside it.
 
+use hv_hwspec::addr::PhysMem;
 use hv_hwspec::vmx::controls::VmcsControls;
 use hv_hwspec::vmx::guest::{Segment as Descriptor, VmcsGuest};
 use hv_virt::block::spec::Placement;
@@ -122,6 +123,16 @@ pub open spec fn canonical_controls(c: VmcsControls) -> bool {
         & 0x8000_0000 == 0
 }
 
+/// The XSS-exiting bitmap of a block, a child's if `child` (`Unchecked::xss_exiting`): a child's
+/// names every state component, and the root's none.
+pub open spec fn xss_exiting(child: bool) -> u64 {
+    if child {
+        u64::MAX
+    } else {
+        0
+    }
+}
+
 /// Block `new`, which a setter made of `old`, is canonical if `old` was (`Block::is_canonical`).
 pub open(crate) spec fn keeps_canonical(old: Block, new: Block) -> bool {
     old.is_canonical() ==> new.is_canonical()
@@ -224,9 +235,25 @@ impl Block {
     }
 
     /// The block's state beyond hv-virt's view follows from the view (`canonical_guest`,
-    /// `canonical_controls`).
+    /// `canonical_controls`), and its XSS-exiting bitmap from whether the VP is a child's
+    /// (`xss_exiting`). Its page-fault error-code mask and match are 0, so a page fault exits by its
+    /// bit of the exception bitmap alone, as every other exception does (SDM Vol. 3C §28.2). Its
+    /// controls name its filter's bitmaps (`Filter::named_by`), so the processor finds there what
+    /// the view's filter says (`processor::proofs::exits::lemma_filter_exits`). `new` makes a block
+    /// so, and every setter and entry keeps it so. hv-vp needs it of every child's block, so no
+    /// child runs with another XSS-exiting bitmap.
     pub open(crate) spec fn is_canonical(&self) -> bool {
-        canonical_guest(self.vmcs.checked.guest) && canonical_controls(self.vmcs.checked.controls)
+        &&& canonical_guest(self.vmcs.checked.guest)
+        &&& canonical_controls(self.vmcs.checked.controls)
+        &&& self.vmcs.unchecked.xss_exiting == xss_exiting(self.child)
+        &&& self.vmcs.unchecked.pf_error_code_mask == 0
+        &&& self.vmcs.unchecked.pf_error_code_match == 0
+        &&& self.filter.named_by(self.vmcs.checked.controls)
+    }
+
+    /// Physical memory `pm` holds the bitmaps of the block's filter (`filter::Filter::in_memory`).
+    pub open(crate) spec fn filter_in_memory(&self, pm: PhysMem) -> bool {
+        self.filter.in_memory(pm)
     }
 
     /// The bitmaps that the controls name lie below 2^`width` (`ControlBlock::filter_ok`).

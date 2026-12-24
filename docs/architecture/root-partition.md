@@ -339,9 +339,12 @@ states what T3 needs of them, and hv-partition proves that the root's policies m
 policies answer as hv-spec's handlings say. It proves that for each backend, with its vendor's MSR table: under VMX on
 Intel's processors, and under SVM on AMD's, where hv also owns EFER.SVME. The SVM part rests on the backend's
 completion of the root's EFER accesses, which hv-svm proves to keep SVME set (`canonical_save`). The proof covers every
-platform that hv starts on: hv refuses to start where a sleep register isn't a PM1 control register in I/O space, and
+platform that hv starts on, but for sleep registers that hv leaves out, such as those that ACPI has an operating system
+ignore (#3046): hv refuses to start where a sleep register isn't a PM1 control register in I/O space, and
 it polices firmware's S4BIOS request at the SMI command port, which ACPI doesn't define on hardware-reduced platforms.
-hv-vp proves what T3 needs of the ICR's emulation: no physical INIT or SIPI, and IPIs only to root vCPUs.
+hv-vp proves what T3 needs of the ICR's emulation: no physical INIT or SIPI, and IPIs only to root vCPUs. It also
+proves that its dispatcher of the root's exits makes an MSR or port access only where those policies pass it, or hand
+it to hv's configuration lock (#3022).
 
 | Intercept | Why | Effect |
 |---|---|---|

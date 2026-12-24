@@ -3,27 +3,131 @@
 
 //! What two blocks that hold the same state share (`spec::same`): every view that hv-virt, the
 //! entry checks, and the events and exit layers read, so that a block put back (`Block::put_back`)
-//! reads as it did when its snapshot was taken; and the forms in which the run path keeps what a
-//! run left (`spec::settled`).
+//! reads as it did when its snapshot was taken; the forms in which the run path keeps what a
+//! run left (`spec::settled`); and what makes a VMRUN prepared (`Prepared::of`), which then passes
+//! VMRUN's checks (T8).
 
 use hv_hwspec::bits::bit;
 use hv_hwspec::svm::caps::SvmCaps;
 use hv_hwspec::svm::state::compared;
+use hv_hwspec::svm::vmrun::vmrun_checks_pass;
+use hv_intrinsics::svm::Switch;
+use hv_spec::theorems::t8_vm_entry_validity;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps;
 use hv_virt::guest::proofs::lemma_regs;
 use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
 
-use super::spec::{alike, same, settled, settled_rflags, settled_segment};
-use crate::block::Block;
-use crate::block::entry::spec::{controls_ok, entered, rflags_fixed, valid, vm_ok};
+use super::Prepared;
+use super::spec::{
+    Entry, alike, entry, made, passes, same, settled, settled_rflags, settled_segment,
+};
+use crate::asid::proofs::lemma_tlb_control;
+use crate::asid::{Assigned, Slot};
+use crate::block::entry::proofs::{lemma_apic_unvirtualized_at_vmrun, lemma_composed_checks};
+use crate::block::entry::spec::{
+    apic_unvirtualized, composed, controls_ok, entered, rflags_fixed, valid, vm_ok,
+};
 use crate::block::spec::canonical_save;
+use crate::block::{Block, DEBUGCTL_BTF};
+use crate::cpu::Cpu;
+use crate::step::spec::vectors;
 use crate::view::spec::{form, normalized, segment_reg};
-use crate::vmcb::Save;
 use crate::vmcb::spec::zero;
+use crate::vmcb::{Control, Save, Vmcb};
 
 verus! {
+
+/// A VMRUN of block `b` on processor `cpu` is prepared (`Prepared::of`) with `r`, which the
+/// processor's pool gave for it, once hv composed it from `before`, which left `p.taken`
+/// (`Block::compose`), filled the trampoline's switch `s` (`Block::prepare_switch`), and wrote the
+/// RIP and the next RIP that it enters with, which left `b` (`Block::advance_for_injection`).
+pub proof fn lemma_prepared(p: Prepared, cpu: Cpu, r: Assigned, before: Block, b: Block, s: Switch)
+    requires
+        valid(cpu.spec_caps()@, p.taken),
+        entered(cpu.spec_caps()@, p.taken) == entered(cpu.spec_caps()@, before),
+        p.taken.page()@ == composed(
+            cpu.spec_caps()@,
+            before,
+            cpu.spec_caps().spec_invlpgb(),
+            vectors(p.armed),
+            r.asid,
+            r.tlb_control,
+        ),
+        b.page() == (Vmcb {
+            save: Save { rip: entered(cpu.spec_caps()@, p.taken).save.rip, ..p.taken.page().save },
+            control: Control {
+                next_rip: entered(cpu.spec_caps()@, p.taken).control.next_rip,
+                ..p.taken.page().control
+            },
+            ..p.taken.page()
+        }),
+        b.guest() == p.taken.guest().with_reg(
+            Reg::Rip,
+            entered(cpu.spec_caps()@, p.taken).save.rip,
+        ),
+        p.permit.given() == Some(r),
+        p.permit.cpu() == cpu.spec_asids().spec_cpu(),
+        p.permit.check().root() == p.taken.guest().nested_root,
+        p.permit.check().cpu() == cpu.spec_asids().spec_cpu(),
+        1 <= r.asid < cpu.spec_asids().spec_next() && r.asid < cpu.spec_caps()@.nasid,
+        cpu.spec_asids().slot(r.asid) == (Slot {
+            root: p.taken.guest().nested_root,
+            vp: p.taken.guest().vp_tag,
+            retired: false,
+        }),
+        r.tlb_control == cpu.spec_asids().spec_tlb_control(),
+        r.generation == cpu.spec_asids().spec_generation(),
+        s.guest_debugctl & !DEBUGCTL_BTF == 0 && (p.armed ==> !s.debugctl),
+    ensures
+        p.of(cpu, b, s),
+{
+    reveal(Prepared::of);
+}
+
+/// T8 at the VMRUN: each that hv prepared (`Prepared::of`), as all of `Block::run_raw`'s are,
+/// passes VMRUN's checks as hv-hwspec models them, on the VMCB that it finds, and leaves every APIC
+/// feature off.
+pub proof fn lemma_prepared_passes(p: Prepared, cpu: Cpu, b: Block, s: Switch)
+    requires
+        p.of(cpu, b, s),
+    ensures
+        vmrun_checks_pass(cpu.spec_caps()@, b.page()@),
+        apic_unvirtualized(b.page()@),
+{
+    reveal(Prepared::of);
+    let (caps, r) = (cpu.spec_caps(), p.permit.given()->0);
+    let (i, step) = (caps.spec_invlpgb(), vectors(p.armed));
+    lemma_tlb_control(cpu.spec_asids());
+    lemma_composed_checks(caps@, p.taken, i, step, r.asid, r.tlb_control);
+    lemma_apic_unvirtualized_at_vmrun(caps@, p.taken, i, step, r.asid, r.tlb_control);
+}
+
+/// T8, VM-entry validity, for hv under SVM (`hv_spec::theorems::t8_vm_entry_validity`), as hv-vmx's
+/// `run::proofs::lemma_t8` is for its VM entries: every VMRUN that hv executes passes hv-hwspec's
+/// checks for VMRUN, with those checks as `passes` (`spec::passes`) and `Block::run_raw`'s VMRUNs as
+/// `entered` (`spec::made`), as its precondition describes them (`Prepared::of`).
+///
+/// hv executes VMRUN only in `run_raw`: hv-intrinsics' wrapper for it is unsafe, and `run_raw` alone
+/// calls it, which review checks, but for the guest of the SVM guest test (`test-svm`). Every block
+/// reaches the processor through `run_raw`, so this covers the root's and the children's alike,
+/// whoever builds them, and every VMRUN that a run makes again by itself. That a block passes the
+/// entry checks as a run starts is `Processor::enter`'s precondition: hv-vp proves it of a child's,
+/// and the root's run loop, trusted glue, checks its own. The rest of T8 rests on hv-hwspec's model
+/// of the checks being sound in one direction (provisionally approved), and on the trusted wrappers
+/// and trampoline in docs/TRUSTED.md. hv-spec's own part of T8 is that DispatchVp enters a VP only
+/// when hv can enter its state (`hv_spec::hypercall::vp::state_valid`).
+pub proof fn lemma_t8()
+    ensures
+        t8_vm_entry_validity(|e: Entry| made(e), |e: Entry| passes(e)),
+{
+    assert forall|e: Entry| made(e) implies passes(e) by {
+        let (p, cpu, b, s) = choose|p: Prepared, cpu: Cpu, b: Block, s: Switch| #[trigger]
+            p.of(cpu, b, s) && e == entry(cpu, b);
+        lemma_prepared_passes(p, cpu, b, s);
+    }
+}
 
 /// Blocks that hold the same state (`spec::same`) read the same in every view: hv-virt's view and
 /// placement, the form of the VMCB's fields, the filter, the entry checks, and what the events and

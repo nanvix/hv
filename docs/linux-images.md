@@ -157,21 +157,31 @@ and then starts a shell. Seven words on the command line change that:
   `/proc/timer_list`. Linux ticks in one-shot mode, or, with `nohz=off highres=off`, in periodic
   mode (`child-linux-apic-timer`). Init waits until the console has sent what it printed, since
   those bytes cost CPU 0 its ticks on a slow host. It then keeps every CPU busy for 2 s, and each
-  one's timer must give it its 100 interrupts a second, by `LOC` in `/proc/interrupts`: at least a
-  seventh of them, since a slow host merges ticks, and at most half as many again, since Linux's
-  measure of the timer's rate can be that far off there. In one-shot mode, it may be three times as
-  many, since a tick that such an error makes early costs a second interrupt. Every other CPU's
-  timer must give at least two thirds of what CPU 0's gives. No CPU may take the PIT's ticks
+  one's timer must give it the interrupts that Linux programmed for that time, by `LOC` in
+  `/proc/interrupts`: at least a seventh of them, since a slow host merges ticks, and at most half
+  as many again, for the error in Linux's measure of the timer's rate. In one-shot mode, it may be
+  three times as many, since a tick that such an error makes early costs a second interrupt. Every
+  other CPU's timer must give at least half of what CPU 0's gives. No CPU may take the PIT's ticks
   instead: with a dead APIC timer, Linux still comes up on those, and its clockevent devices can
   still be called `lapic`. The timer's rate must be about the 200 MHz of OpenVMM's APICs, from two
-  thirds of that to half as much again, by what Linux measured as it booted. It logs that with
-  `apic=verbose`, which this word needs, and programs its ticks by it, so their number says nothing
-  about the rate.
+  thirds of that to half as much again. Linux measures it as it boots, and programs its ticks by
+  that, so their number says nothing about the rate. With `apic=verbose`, it logs how far the timer
+  and the TSC counted in the same time, and init takes the rate from the two and from the TSC's own
+  (`tsc_early_khz`). So it's right even where Linux's measure isn't: on a very slow host, Linux
+  takes longer than the 4.7 s after which its PM timer wraps, and gets both numbers too high by the
+  same factor. Linux then programs fewer ticks by that factor, and init expects as many. This word
+  needs `apic=verbose` and `tsc_early_khz`. With `hv_minimal.hold`, init also judges that wait, in
+  which the CPUs are idle and only their timers wake them. In one-shot mode, it may take twice as
+  long as Linux programmed at most, by the child's own clock. In periodic mode, it may take any
+  time, since on a very slow host, a tick can cost more than its period, and leave the processes no
+  time for many seconds. But a quarter of the ticks must come meanwhile.
 - `hv_minimal.hold=S`: init waits S seconds before the marker, or the failure, and prints
-  `hv-minimal: hold: sleeping S s` right before the wait and `hv-minimal: hold: slept` right after
-  it. So children started one after another all run at once, however fast they boot
-  (`children-4x`), and a scenario can time the wait on the root's clock, since only the child's
-  clockevent ends it (`child-linux`).
+  `hv-minimal: hold: sleeping S s` right before the wait and `hv-minimal: hold: slept T s` right
+  after it, with T by the child's own clock. So children started one after another all run at once,
+  however fast they boot (`children-4x`), and a scenario can time the wait on the root's clock,
+  since only the child's clockevent ends it (`child-linux`). The first line comes once the console
+  has sent what init printed before, which would delay it on a slow host. With `hv_minimal.timer`,
+  the wait then starts once the console has sent that line too.
 - `hv_minimal.poweroff`: init powers the machine off (S5) after the marker or the failure,
   instead of starting a shell, so that the VMM exits. It closes the console first, which waits
   until the UART has sent everything: `poweroff -f` doesn't wait, and a fast child lost its marker

@@ -24,6 +24,7 @@ use hv_paging::mem::DirectMem;
 use hv_partition::ports::interrupt::{Kind, Outcome, Request, SetupInterrupts};
 use hv_partition::ports::vps::{ApicRegs, Running};
 use hv_partition::ports::{HostRam, NoMemory, Stores, Vps};
+use hv_spec::prim::{Gfn, Mapping};
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Intercepts;
 use hv_virt::event::Injection;
@@ -41,7 +42,7 @@ use hv_vp::switch::ChildFilter;
 use hv_vp::tags::own_vp_tag;
 use hv_vp::vps::Children;
 use hv_vp::vps::blocks::Blocks;
-use vstd::prelude::{Ghost, Tracked};
+use vstd::prelude::{Ghost, Map, Tracked};
 use vstd::raw_ptr::PointsTo;
 
 use mock::Block;
@@ -199,10 +200,6 @@ impl Blocks<Block> for Host {
         TSC.get()
     }
 
-    fn tsc_frequency() -> u64 {
-        GHZ
-    }
-
     fn kick_runner(cpu: usize) {
         RUNNER_KICKS.with_borrow_mut(|kicks| kicks.push(cpu));
         if let Some(i) = KICKED_VP.get() {
@@ -239,7 +236,7 @@ impl Blocks<Block> for Host {
 struct NoRam;
 
 impl HostRam for NoRam {
-    fn load(&self, _: u64) -> u64 {
+    fn load_ram(&self, _: u64, _: Ghost<Map<Gfn, Mapping>>, _: Ghost<u64>) -> u64 {
         unreachable!()
     }
 }
@@ -390,9 +387,19 @@ fn each_reference_tsc_page_takes_the_partitions_next_sequence() {
         0x5001,
         Some(5),
         None,
+        GHZ,
         Ghost::assume_new(),
     );
-    port.set_page_msrs(&frames, P, (0, 0), 0x5000, None, None, Ghost::assume_new());
+    port.set_page_msrs(
+        &frames,
+        P,
+        (0, 0),
+        0x5000,
+        None,
+        None,
+        GHZ,
+        Ghost::assume_new(),
+    );
     port.set_page_msrs(
         &frames,
         P,
@@ -400,6 +407,7 @@ fn each_reference_tsc_page_takes_the_partitions_next_sequence() {
         0x6001,
         Some(6),
         None,
+        GHZ,
         Ghost::assume_new(),
     );
     assert_eq!(TSC_PAGES.take(), [(5, 1, scale, 0), (6, 2, scale, 0x5000)]);
@@ -416,6 +424,7 @@ fn each_reference_tsc_page_takes_the_partitions_next_sequence() {
         port.tsc_page_msr(P),
         None,
         None,
+        GHZ,
         Ghost::assume_new(),
     );
     assert!(TSC_PAGES.take().is_empty());
@@ -427,7 +436,16 @@ fn each_reference_tsc_page_takes_the_partitions_next_sequence() {
         ),
         (page, 0x6001, 0x6001)
     );
-    port.set_page_msrs(&frames, P, page, 0x6001, Some(6), None, Ghost::assume_new());
+    port.set_page_msrs(
+        &frames,
+        P,
+        page,
+        0x6001,
+        Some(6),
+        None,
+        GHZ,
+        Ghost::assume_new(),
+    );
     assert_eq!(TSC_PAGES.take(), [(6, 3, scale, 0x6001)]);
     // A new child in the slot starts over.
     port.close(P);
@@ -443,6 +461,7 @@ fn each_reference_tsc_page_takes_the_partitions_next_sequence() {
         0x7001,
         Some(7),
         None,
+        GHZ,
         Ghost::assume_new(),
     );
     assert_eq!(TSC_PAGES.take(), [(7, 1, scale, 0)]);
@@ -541,6 +560,7 @@ fn a_changed_offset_rearms_only_this_partitions_running_stage_b_vps() {
         0,
         None,
         Some(300),
+        GHZ,
         Ghost::assume_new(),
     );
     assert_eq!(directory.tsc_offset(P.into()), 300);
@@ -552,6 +572,7 @@ fn a_changed_offset_rearms_only_this_partitions_running_stage_b_vps() {
         0,
         None,
         Some(300),
+        GHZ,
         Ghost::assume_new(),
     );
     assert_eq!(REARMS.take(), [0, 0]);
@@ -668,6 +689,7 @@ fn a_childs_hypercall_page_msrs_start_cleared_and_the_directory_mirrors_them() {
         0,
         None,
         None,
+        GHZ,
         Ghost::assume_new(),
     );
     assert_eq!(port.page_msrs(P), (0x8100_0000_0000_0000, 0x1001));

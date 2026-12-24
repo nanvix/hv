@@ -58,6 +58,9 @@ verus! {
 /// What the backend makes of the instruction that exited with SVM exit code `code`, EXITINFO1
 /// `info1`, and EXITINFO2 `info2`, whose bytes at the guest's RIP are `bytes`, on a processor with
 /// capabilities `caps` (`spec::step`), and the instruction's length, for the exit's `ExitInfo`.
+/// Where a hook takes the instruction, it says which access or call that was, by the hook's own
+/// contract: the access to a control register that the bytes decode to (`cr::spec::cr_handled`),
+/// RDMSR or WRMSR of ECX's MSR (`msr::spec::msr_handled`), or VMMCALL's hypercall.
 pub fn complete(
     block: &mut Block,
     caps: &SvmCaps,
@@ -75,9 +78,22 @@ pub fn complete(
         r.1 <= 15,
         match spec::step(old(block).guest(), code, info1, info2, bytes@) {
             spec::Step::Done(h, len) => r == (h, len),
-            spec::Step::Cr { len } => r.1 == len,
-            spec::Step::Msr { len } => r.1 == len,
-            spec::Step::Vmmcall { len } => r.1 == len,
+            spec::Step::Cr { insn, len, size } => {
+                &&& r.1 == len
+                &&& cr::spec::cr_handled(*caps, *old(block), *final(block), insn, len, size, r.0)
+            },
+            spec::Step::Msr { write, len } => {
+                &&& r.1 == len
+                &&& msr::spec::msr_handled(
+                    *old(block),
+                    *final(block),
+                    old(block).guest().reg(Reg::Gpr(1)) as u32,
+                    write,
+                    len,
+                    r.0,
+                )
+            },
+            spec::Step::Vmmcall { len } => r == (Handled::Exit(Exit::Hypercall), len),
         },
 {
     let mode = block.mode();
@@ -120,6 +136,18 @@ pub fn complete(
         Insn::Vmmcall => (vmmcall::complete(block, len), len),
         _ => (local(block, &d.insn, len), len),
     }
+}
+
+/// Where an intercepted instruction goes (`spec::step`): to one of the hooks, which gets the
+/// instruction and its length, with its operand size (SMSW's) for `cr::complete`, and whether it's
+/// WRMSR for `msr::complete`; or to the backend's own result. Each has the instruction's length.
+/// Only ghost code reads it; it's here, outside `spec`, so that the block's record of the exit that
+/// it routed can hold it (`block::exit::Routed`).
+pub ghost enum Step {
+    Cr { insn: Insn, len: u8, size: u8 },
+    Msr { write: bool, len: u8 },
+    Vmmcall { len: u8 },
+    Done(Handled, u8),
 }
 
 /// Whether instruction `insn` exits with code `code`, and RDMSR's and WRMSR's with EXITINFO1

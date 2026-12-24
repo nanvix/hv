@@ -44,7 +44,7 @@ use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Caps, Intercepts};
 use hv_virt::event::Injection;
 use hv_virt::exit::{Exit, ExitInfo, HANDLED_LIMIT};
-use hv_virt::flush::Flush;
+use hv_virt::flush::{Flush, Refreshed};
 use hv_virt::guest::{Owned, Reg, Segment};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
@@ -64,7 +64,7 @@ use hv_vp::switch::ChildFilter;
 use hv_vp::tags::child_vp_tag;
 use hv_vp::vps::Blocks;
 use hv_vp::vps::xsave::{RESET_FEATURES, reset_area};
-use vstd::prelude::{Ghost, Tracked};
+use vstd::prelude::{Ghost, Tracked, nat};
 use vstd::raw_ptr::PointsTo;
 
 use crate::backend::{Backend, Vmx};
@@ -232,10 +232,6 @@ impl<B: ControlBlock> Blocks<B> for Image {
     }
 
     fn tsc() -> u64 {
-        stop::fatal(|| error!("child: the smoke's VPs read no TSC"))
-    }
-
-    fn tsc_frequency() -> u64 {
         stop::fatal(|| error!("child: the smoke's VPs read no TSC"))
     }
 
@@ -407,8 +403,9 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
 
     fn assert(&mut self, _: Injection) {}
 
-    fn refresh(&mut self, _: u64, _: Ghost<K::Block>) -> bool {
-        true
+    /// No other CPU changes the child's tables, so what the CPU caches of them stays current.
+    fn refresh(&mut self, _: u64, _: Ghost<K::Block>, _: Ghost<nat>) -> Option<Tracked<Refreshed>> {
+        Some(Tracked::assume_new())
     }
 
     fn tsc_offset(&self) -> u64 {
@@ -685,8 +682,8 @@ impl<P: Processor> Processor for Counted<'_, P> {
         self.inner.clear(block);
     }
 
-    fn enter(&mut self, block: &mut P::Block) -> ExitInfo {
-        self.inner.enter(block)
+    fn enter(&mut self, block: &mut P::Block, check: Tracked<Refreshed>) -> ExitInfo {
+        self.inner.enter(block, check)
     }
 
     fn flush(&mut self, f: Flush) {
@@ -714,7 +711,7 @@ fn go_vp<K: SmokeBackend>(
     };
     // The child is partition 0, and `vp` one of its two VPs.
     let bus = ApicBus::new(directory, 0, vp as u8, binding.cpu, &smp::VpKicks);
-    let (outcome, shut) = dispatch(
+    let (outcome, shut, _) = dispatch(
         &mut counted,
         binding,
         &bus,

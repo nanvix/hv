@@ -29,8 +29,9 @@ use hv_virt::processor::Processor;
 use hv_vmx::block::Block;
 use hv_vmx::cpu::{BhbClear, Cpu, Mitigations, Region};
 use hv_vmx::filter::{Bitmaps, Filter};
-use hv_vmx::run::{self, Exit, NotRun, SoftSwitch};
+use hv_vmx::run::{self, CpuRegFile, Exit, NotRun, SoftSwitch};
 use hv_vmx::vmcs::{self, Checked, Choice, Unchecked, Vmcs};
+use vstd::prelude::Tracked;
 
 use crate::log::{error, info};
 use crate::nmi;
@@ -280,22 +281,21 @@ fn run_spec_ctrl(index: u32, vmx: &Cpu, vmcs: &mut Vmcs) {
     info!("vmx: CPU {index}: the guest reads its IA32_SPEC_CTRL and keeps the one that it sets");
 }
 
+/// A soft-register switch for one of this CPU's runs from a VMCS shadow, which come before those
+/// through the CPU's own (`Cpu`).
+fn soft_switch() -> SoftSwitch<CpuRegFile> {
+    // SAFETY: the runs come one after the other, each with its own, and nothing else of hv's writes
+    // the soft registers or enters a guest on this CPU meanwhile.
+    SoftSwitch::new(unsafe { CpuRegFile::new() })
+}
+
 /// Enters the guest of `vmcs` on the CPU with index `index`, `vmx`, with the guest's
 /// IA32_SPEC_CTRL in `switch`, checks that it exits for VMCALL with hv's IA32_SPEC_CTRL back, and
 /// moves it past the VMCALL.
 fn spec_entry(index: u32, vmx: &Cpu, vmcs: &mut Vmcs, switch: &mut Switch) {
     // SAFETY: as for `enter`'s entries. The guest's code also reads and writes IA32_SPEC_CTRL,
     // with values that the CPU accepts: hv's with one of the controls that the CPU has flipped.
-    match unsafe {
-        run::run(
-            vmx.caps(),
-            vmcs,
-            None,
-            switch,
-            &mut SoftSwitch::new(),
-            false,
-        )
-    } {
+    match unsafe { run::run(vmx.caps(), vmcs, None, switch, &mut soft_switch(), false) } {
         Ok(exit) if exit.reason == EXIT_VMCALL => {
             // SAFETY: hv's mitigations name IA32_SPEC_CTRL, which reads without side effects.
             let now = unsafe { msr::read(IA32_SPEC_CTRL) };
@@ -435,7 +435,7 @@ fn enter(index: u32, vmx: &Cpu, vmcs: &mut Vmcs, reason: u32) -> Exit {
             vmcs,
             None,
             &mut switch,
-            &mut SoftSwitch::new(),
+            &mut soft_switch(),
             false,
         )
     } {
@@ -503,7 +503,8 @@ fn run_virt(index: u32, vmx: &mut Cpu) {
         if !vmx.check(&block) {
             stop::fatal(|| error!("vmx: CPU {index}: the block fails the VM-entry checks"));
         }
-        let info = vmx.enter(&mut block);
+        // No CPU changes the test's tables, so its entries need no check of them.
+        let info = vmx.enter(&mut block, Tracked::assume_new());
         let rip = block.reg(Reg::Rip);
         block.set_reg(Reg::Rip, rip + u64::from(info.insn_len));
         *exit = info.exit;
@@ -598,7 +599,7 @@ fn read_dr0(index: u32, vmx: &mut Cpu, pa: u64, child: Option<(u64, u64)>) -> (u
     if !vmx.check(&block) {
         stop::fatal(|| error!("vmx: CPU {index}: the DR0 block fails the VM-entry checks"));
     }
-    let info = vmx.enter(&mut block);
+    let info = vmx.enter(&mut block, Tracked::assume_new());
     let read = (block.reg(Reg::Gpr(0)) & 0xffff_ffff, block.reg(Reg::Dr(0)));
     vmx.clear(&mut block);
     if info.exit != VirtExit::Hypercall {

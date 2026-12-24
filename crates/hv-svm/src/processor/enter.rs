@@ -6,7 +6,8 @@
 //! through as many VMRUNs as it takes (`Runner::enter_once`), until an exit that the interface sees.
 //!
 //! Before each VMRUN but the first, hv's wiring takes the work that it must do before the guest
-//! runs again (`Reentry`). The NMI window that the plan asks for is reported without a run where
+//! runs again (`Reentry`), and gives the check of the processor's tables that the VMRUN uses up. The
+//! NMI window that the plan asks for is reported without a run where
 //! it's open, opened by a step over the instruction in an interrupt shadow, or by a kick of the
 //! processor itself where an event other than an NMI is planned. After each exit, the exit pipeline
 //! routes it (`Block::route`), with the bytes at the guest's RIP where it asks for them, fetched
@@ -37,6 +38,7 @@ use hv_virt::event::{Injection, cut_len};
 #[cfg(verus_only)]
 use hv_virt::exit::proofs::lemma_report;
 use hv_virt::exit::{Exit, ExitInfo};
+use hv_virt::flush::Refreshed;
 #[cfg(verus_only)]
 use hv_virt::guest::spec::{Guest, ran};
 use hv_virt::guest::{Activity, Reg};
@@ -617,7 +619,8 @@ impl<H: Port + Reentry> Runner<H> {
     /// (`spec::looping`), and routes the exit (`after_exit`). Where the VMRUN left nothing to keep,
     /// the run ends: with the gate's hold before anything ran, which puts back `first`, at the
     /// run's first entry (not `again`), and otherwise as hv's NMI, a triple fault, or an
-    /// unsupported exit (`held`). It's a function of its own, apart from `run`'s loop, whose query
+    /// unsupported exit (`held`). The VMRUN uses up `check`. It's a function of its own, apart from
+    /// `run`'s loop, whose query
     /// took 85% of rlimit 10 with it (#2355).
     #[allow(clippy::too_many_arguments, reason = "the step, the kick, the start, and ghosts")]
     #[verifier::spinoff_prover]
@@ -629,6 +632,7 @@ impl<H: Port + Reentry> Runner<H> {
         again: bool,
         start: &Start,
         first: &Snapshot,
+        Tracked(check): Tracked<Refreshed>,
         Ghost(r0): Ghost<Runner<H>>,
         Ghost(b0): Ghost<Block>,
     ) -> (n: Next)
@@ -639,6 +643,8 @@ impl<H: Port + Reentry> Runner<H> {
             start.debugctl == b0.guest().reg(Reg::DebugCtl),
             start.activity == b0.guest().activity,
             holds(*first, b0),
+            check.root() == b0.guest().nested_root,
+            check.cpu() == old(self).id(),
         ensures
             n matches Next::Done(info) ==> ran_on(r0, *final(self), b0, *final(block), info),
             n matches Next::Again { armed: a, .. } ==> {
@@ -646,7 +652,7 @@ impl<H: Port + Reentry> Runner<H> {
                 &&& child_kept(start.child, start.debugctl, start.activity, final(block).guest())
             },
     {
-        let (outcome, s, taken) = self.enter_once(block, armed, kick);
+        let (outcome, s, taken) = self.enter_once(block, armed, kick, Tracked(check));
         proof {
             if !(outcome is Exited) {
                 lemma_same(*block, taken@);
@@ -675,11 +681,15 @@ impl<H: Port + Reentry> Runner<H> {
 
     /// Runs `block`'s guest until an exit that hv-virt's interface sees (`spec::ran_on`), as
     /// `Processor::enter` asks, but for the processor's tags, to which the caller adds the block's
-    /// nested root.
+    /// nested root. Its first VMRUN uses up `check`, `enter`'s, and each other one of its own, from
+    /// hv's wiring (`Reentry::reenter`).
     #[verifier::exec_allows_no_decreases_clause]
     #[verifier::spinoff_prover]
-    pub(super) fn run(&mut self, block: &mut Block) -> (info: ExitInfo)
+    pub(super) fn run(&mut self, block: &mut Block, Tracked(check): Tracked<Refreshed>) -> (info:
+        ExitInfo)
         requires
+            check.root() == old(block).guest().nested_root,
+            check.cpu() == old(self).id(),
             old(self).spec_valid(old(block)),
             old(block).guest().intercepts.nmi,
         ensures
@@ -691,6 +701,7 @@ impl<H: Port + Reentry> Runner<H> {
         let mut armed: Option<Armed> = None;
         let mut may_kick = true;
         let mut again = false;
+        let tracked mut check = Some(check);
         proof {
             let d = b0.guest().reg(Reg::DebugCtl);
             assert(d & !d == 0) by (bit_vector);
@@ -712,9 +723,17 @@ impl<H: Port + Reentry> Runner<H> {
                 start.activity == b0.guest().activity,
                 holds(first, b0),
                 !again ==> armed is None,
+                !again ==> (check matches Some(c) && c.root() == b0.guest().nested_root && c.cpu()
+                    == self.id()),
         {
-            if again && !self.wiring.reenter() {
-                return self.held(block, armed, Exit::Nmi, 0, Ghost(r0), Ghost(b0));
+            if again {
+                let (root, cpu) = (Ghost(b0.guest().nested_root), Ghost(self.id()));
+                let Some(Tracked(own)) = self.wiring.reenter(root, cpu) else {
+                    return self.held(block, armed, Exit::Nmi, 0, Ghost(r0), Ghost(b0));
+                };
+                proof {
+                    check = Some(own);
+                }
             }
             let mut kick = false;
             if armed.is_none() {
@@ -749,6 +768,7 @@ impl<H: Port + Reentry> Runner<H> {
                     Window::Wait => {},
                 }
             }
+            let tracked used = check.tracked_take();
             match self.enter_route(
                 block,
                 armed,
@@ -756,6 +776,7 @@ impl<H: Port + Reentry> Runner<H> {
                 again,
                 &start,
                 &first,
+                Tracked(used),
                 Ghost(r0),
                 Ghost(b0),
             ) {
