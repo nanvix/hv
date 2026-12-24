@@ -295,6 +295,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
         proof {
             proofs::lemma_max_vps();
+            super::proofs::lemma_abi_properties();
         }
         let (r, post) = self.create_vp(p, index, run_page, pre);
         proof {
@@ -884,6 +885,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             control: Seq::empty(),
             registers: Seq::empty(),
             guest: Map::empty(),
+            tsc: 0,
         };
         proof {
             proofs::lemma_vp_codes(pre@, w);
@@ -941,6 +943,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             control: Seq::empty(),
             registers: Seq::empty(),
             guest: Map::empty(),
+            tsc: 0,
         };
         proof {
             proofs::lemma_vp_codes(pre@, w);
@@ -1003,6 +1006,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             control: Seq::empty(),
             registers: Seq::empty(),
             guest: Map::empty(),
+            tsc: 0,
         };
         proof {
             // The class 2 codes left are the state calls'.
@@ -1052,6 +1056,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             control: Seq::empty(),
             registers: Seq::empty(),
             guest: Map::empty(),
+            tsc: 0,
         };
         proof {
             proofs::lemma_vp_codes(pre@, w);
@@ -1100,6 +1105,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             control: Seq::empty(),
             registers: Seq::empty(),
             guest: Map::empty(),
+            tsc: 0,
         };
         proof {
             proofs::lemma_vp_codes(pre@, w);
@@ -1186,6 +1192,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             control: Seq::empty(),
             registers: Seq::empty(),
             guest: Map::empty(),
+            tsc: 0,
         };
         proof {
             proofs::lemma_vp_codes(pre@, w);

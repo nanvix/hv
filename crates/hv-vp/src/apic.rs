@@ -150,11 +150,11 @@ pub open spec fn activity_view(a: Activity) -> hv_spec::state::Activity {
 pub struct Local {
     pub vlapic: Vlapic,
     /// The count of the vLAPIC's timer in its one-shot and periodic modes, which the guest's
-    /// accesses read and write (`access`). Without a clock (`rate`), it stays stopped.
+    /// accesses read and write (`access`).
     pub count: Counter,
     /// The rate of the clock that the count counts on: its ticks per tick of the root's TSC, as a
-    /// 64.64 fixed-point number (`time::scaled`), or 0 for no clock, as every VP has so far. It
-    /// never changes.
+    /// 64.64 fixed-point number (`time::scaled`), or 0 for a clock that stands still. CreateVp
+    /// gives it (`with_clock`), and it never changes.
     pub rate: u64,
     /// Whether the VP has an NMI pending.
     pub nmi: bool,
@@ -183,8 +183,8 @@ pub struct Local {
 impl Local {
     /// VP `index`'s APIC side as CreateVp makes it (docs/abi.md, "Stage B"): its vLAPIC at
     /// power-up, in xAPIC mode, with the index as its x2APIC ID and VP 0 as the bootstrap
-    /// processor, and the timer stopped, without a clock for its count; no event, NMI, INIT, or
-    /// SIPI pending; and active. Its clear IRR is its events'.
+    /// processor, and the timer stopped, on a clock that stands still; no event, NMI, INIT, or SIPI
+    /// pending; and active. Its clear IRR is its events'.
     pub fn power_up(index: u32) -> (r: Self)
         ensures
             r.vlapic@.0 == 0xfee0_0800 | if index == 0 {
@@ -206,7 +206,7 @@ impl Local {
     {
         proof {
             proofs::lemma_power_up_tied(index, VERSION);
-            proofs::lemma_stopped(power_up(index, VERSION).lvt, 0);
+            proofs::lemma_stopped(power_up(index, VERSION).lvt);
         }
         Local {
             vlapic: Vlapic::power_up(index, index == 0),
@@ -219,6 +219,17 @@ impl Local {
             events: Ghost(Set::empty()),
             dirty: true,
         }
+    }
+
+    /// A new side with the clock of rate `rate` for its timer's count (`Local::rate`).
+    pub fn with_clock(self, rate: u64) -> (r: Self)
+        requires
+            tied(self),
+        ensures
+            tied(r),
+            r == (Local { rate, ..self }),
+    {
+        Local { rate, ..self }
     }
 }
 
@@ -245,15 +256,13 @@ pub open spec fn same_latches(before: Set<Event>, after: Set<Event>) -> bool {
         e.vector >= 256 ==> (after.contains(e) == before.contains(e))
 }
 
-/// Count `c` is as hv-vlapic's `Counter` keeps it with a vLAPIC whose LVT is `lvt` (`Counter::wf`),
-/// and without a clock (`rate`, `Local::rate`) it's stopped, both its registers 0. It's opaque, and
-/// takes no more of the side than it reads, so a hold that leaves the three keeps it as it is, and
-/// only one that may change them needs a proof (`proofs::lemma_counted`).
+/// Count `c` is as hv-vlapic's `Counter` keeps it with a vLAPIC whose LVT is `lvt` (`Counter::wf`).
+/// It's opaque, and takes no more of the side than it reads, so a hold that leaves the two keeps it
+/// as it is, and only one that may change them needs a proof (`proofs::lemma_counted`).
 #[verifier::opaque]
-pub open spec fn counted(c: Count, lvt: Seq<u32>, rate: u64) -> bool {
+pub open spec fn counted(c: Count, lvt: Seq<u32>) -> bool {
     &&& c.initial != 0 ==> bits(lvt[lvt_index(Lvt::Timer)] as u64, 18, 17) < 2
-    &&& c.end matches Some(end) ==> c.initial != 0 && end <= TICKS_MAX
-    &&& rate == 0 ==> c == count_power_up()
+    &&& c.end matches Some(end) ==> c.initial != 0 && 0 < end <= TICKS_MAX
 }
 
 /// APIC side `l`'s vLAPIC holds the IRR and the pending NMI that its pending events give, as
@@ -272,7 +281,7 @@ pub open spec fn tied(l: Local) -> bool {
     &&& l.init ==> exists|e: Event| #[trigger] l.events@.contains(e) && is_init(e)
     &&& l.sipi matches Some(v) ==> exists|e: Event| #[trigger]
         l.events@.contains(e) && e.vector == SIPI_SIGNAL + v as nat
-    &&& counted(l.count@, l.vlapic@.1.lvt, l.rate)
+    &&& counted(l.count@, l.vlapic@.1.lvt)
 }
 
 /// What APIC side `local` is, as hv-spec's stage B VP takes it (`history::LocalView`), or `None`
@@ -285,6 +294,7 @@ pub open spec fn view_of(local: Option<Local>) -> Option<LocalView> {
                 base: l.vlapic@.0,
                 deadline: l.vlapic@.2,
                 count: l.count@,
+                held: l.count.held(),
                 rate: l.rate,
                 events: l.events@,
                 activity: activity_view(l.activity),

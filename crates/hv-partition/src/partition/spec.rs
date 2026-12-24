@@ -48,11 +48,17 @@ pub open spec fn staged(platform: Platform, apic: bool) -> bool {
     platform.apic == apic
 }
 
-/// A partition's properties, with TSC offset `tsc_offset` if it's set.
-pub open spec fn props(tsc_offset: Option<u64>) -> Map<nat, int> {
-    match tsc_offset {
+/// A partition's properties, with TSC offset `tsc_offset` if it's set, and APIC timer frequency
+/// `apic_frequency`, whose default is 0.
+pub open spec fn props(tsc_offset: Option<u64>, apic_frequency: u64) -> Map<nat, int> {
+    let with_offset = match tsc_offset {
         Some(value) => default_props().insert(TSC_OFFSET as nat, value as int),
         None => default_props(),
+    };
+    if apic_frequency == 0 {
+        with_offset
+    } else {
+        with_offset.insert(APIC_FREQUENCY as nat, apic_frequency as int)
     }
 }
 
@@ -67,14 +73,23 @@ pub open spec fn code_set(codes: Seq<u16>) -> Set<nat>
     }
 }
 
-/// What hv-abi fixes about the partitions' properties: v0 has one property, the TSC offset, which
-/// takes any 64-bit value and is 0 by default. hv-spec's ABI definitions imply it, so the calls
-/// that need it take it as a precondition, which their caller discharges.
+/// What hv-abi fixes about the partitions' properties, both 0 by default: the TSC offset, which
+/// takes any 64-bit value, and the frequency of the APIC timers, which a stage B partition without
+/// a VP takes, below the TSC's. hv-spec's ABI definitions imply it, so the calls that need it take
+/// it as a precondition, which their caller discharges.
 pub open spec fn abi_properties() -> bool {
-    &&& default_props() == Map::<nat, int>::empty().insert(TSC_OFFSET as nat, 0)
-    &&& forall|prop: nat, value: int| #[trigger]
-        property_valid(prop, value) == (prop == TSC_OFFSET as nat && 0 <= value
-            < 0x1_0000_0000_0000_0000)
+    &&& default_props() == Map::<nat, int>::empty().insert(TSC_OFFSET as nat, 0).insert(
+        APIC_FREQUENCY as nat,
+        0,
+    )
+    &&& forall|s: State, p: PartitionId, prop: nat, value: int| #[trigger]
+        property_valid(s, p, prop, value) == if prop == APIC_FREQUENCY as nat {
+            &&& s.partitions[p].apic
+            &&& s.partitions[p].vps.is_empty()
+            &&& 0 <= value < s.platform.tsc_frequency
+        } else {
+            prop == TSC_OFFSET as nat && 0 <= value < 0x1_0000_0000_0000_0000
+        }
 }
 
 /// The reps of the current VMCALL execution, which leave the invalidation in `pending` for its
@@ -129,10 +144,10 @@ pub open spec fn boot_platform(ones: Option<u64>, ecam: Option<u64>, hidden: Seq
 
 /// The parameters of hv-spec's state `s` that `Partitions::new`'s refinement takes, and boot's
 /// record states (`Boot::starts`): hv's frames `frames`, the partition cap `cap`, the port's last
-/// generation `last` and the root's `root_gen`, CPUs 0 to `cpus`, the enlightenments' fast paths
-/// for a TSC of `tsc_hz` Hz, whether the platform runs stage B partitions `apic`, the VP states
-/// that the CPUs can enter `enterable`, the frame of all ones `ones`, the ECAM frame `ecam`, and
-/// the hidden functions `hidden`.
+/// generation `last` and the root's `root_gen`, CPUs 0 to `cpus`, the TSC's frequency `tsc_hz`
+/// and the enlightenments' fast paths for it, whether the platform runs stage B partitions `apic`,
+/// the VP states that the CPUs can enter `enterable`, the frame of all ones `ones`, the ECAM frame
+/// `ecam`, and the hidden functions `hidden`.
 pub open spec fn boot_params(
     s: State,
     frames: Map<Frame, FrameState>,
@@ -153,6 +168,7 @@ pub open spec fn boot_params(
     &&& s.partitions[ROOT].ept_gen == root_gen
     &&& s.cpus.dom() == Set::<nat>::range(0, cpus)
     &&& s.platform.fast_paths == fast_paths_at(tsc_hz)
+    &&& s.platform.tsc_frequency == tsc_hz
     &&& s.platform.apic == apic
     &&& s.platform.enterable == enterable
     &&& s.platform.ones == frame_of(ones)
@@ -696,17 +712,17 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         self.root.iommu
     }
 
-    /// Child `p` as hv-spec sees it. Its properties are the defaults, with the TSC offset that the
-    /// VMM set, if any. Its MSR policy is the one that the VMM set in the VP directory, or the
-    /// default, and its hypercall page is the one that the VP directory keeps for it. Its hypercall
-    /// policy is the remote TLB flush's calls or none (`Child::flush`), and no remote flush marks or
-    /// waits yet (#2820). Its VPs are the VP directory's, as the lock holder sees them. Its
-    /// stage is the one that CreatePartition gave it.
+    /// Child `p` as hv-spec sees it. Its properties are the defaults, with the TSC offset and the
+    /// APIC timer frequency that the VMM set, if any. Its MSR policy is the one that the VMM set in
+    /// the VP directory, or the default, and its hypercall page is the one that the VP directory
+    /// keeps for it. Its hypercall policy is the remote TLB flush's calls or none (`Child::flush`),
+    /// and no remote flush marks or waits yet (#2820). Its VPs are the VP directory's, as the lock
+    /// holder sees them. Its stage is the one that CreatePartition gave it.
     pub open(super) spec fn child_view(&self, p: PartitionId) -> Partition {
         let c = self.child(p);
         Partition {
             phase: c.phase@,
-            props: props(c.tsc_offset),
+            props: props(c.tsc_offset, c.apic_frequency),
             policy: Policy {
                 msrs: match self.vps.msrs(p) {
                     Some(msrs) => msrs,
@@ -754,19 +770,21 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         self.pending is None && !self.root.drain
     }
 
-    /// The table's frames, children, and generations are `s`'s, as are the root's address space
-    /// and identity domain, and its capacity is the platform's partition cap; the platform has the
-    /// enlightenments' fast paths that hv has (`fast_paths`), and its enterable states are the VP
-    /// directory's, which hv's backend fixes at boot (`Vps::enterable`). The platform runs stage B
-    /// partitions exactly if the table's boot said so (`apic`, `staged`). The root has the default
-    /// properties, and `s` has v0's shape. The root's VPs are other components'. `s`'s CPUs are the
-    /// VP directory's, which a dispatch runs VPs on.
+    /// The table's frames, children, and generations are `s`'s, as are the root's address space and
+    /// identity domain, and its capacity is the platform's partition cap; the platform's TSC runs
+    /// at the frequency that boot calibrated, for which it has the enlightenments' fast paths that
+    /// hv has (`fast_paths`), and its enterable states are the VP directory's, which hv's backend
+    /// fixes at boot (`Vps::enterable`). The platform runs stage B partitions exactly if the
+    /// table's boot said so (`apic`, `staged`). The root has the default properties, and `s` has
+    /// v0's shape. The root's VPs are other components'. `s`'s CPUs are the VP directory's, which a
+    /// dispatch runs VPs on.
     pub open(super) spec fn represents(&self, s: State) -> bool {
         &&& s.frames == self.frames@
         &&& s.last_gen == self.cpus.last()
         &&& s.cpus.dom() == Set::<nat>::range(0, self.vps.cpus())
         &&& s.platform.partition_cap == self.children@.len()
         &&& s.platform.fast_paths == fast_paths_at(self.tsc_hz as nat)
+        &&& s.platform.tsc_frequency == self.tsc_hz as nat
         &&& staged(s.platform, self.apic)
         &&& s.platform.enterable == self.vps.enterable()
         &&& s.partitions.contains_key(ROOT)

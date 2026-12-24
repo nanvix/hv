@@ -425,6 +425,11 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
         0
     }
 
+    // Nor do they have an APIC timer of hv's, whose interrupts this would space out.
+    fn nested(&self) -> bool {
+        false
+    }
+
     fn armed(&self) -> u64 {
         0
     }

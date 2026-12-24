@@ -59,9 +59,10 @@ flowchart LR
 - **Where it lives:** `virt_hv` is a new crate on the public fork `nanvix/openvmm`, whose `hv/main` branch is
   upstream OpenVMM plus hv's commits, which land there through reviewed pull requests. Outside `virt_hv`, hv's work
   registers the backend, and changes some of OpenVMM's shared code: its user-mode APIC (`virt_support_apic`), the HV#1
-  interface's SynIC (`hv1_emulator`), and the saved state (`virt`), with a few lines in the other backends. Syncs with
-  upstream are merges, and may conflict there. hv pins the fork as a submodule. The fork takes `libhv`, and its
-  in-memory fake of `hvdrv` and hv, from hv's repository at a reviewed commit. The spike's skeleton stays on the fork's
+  interface's SynIC (`hv1_emulator`), the saved state (`virt`), and the partitions' memory map (`virt`, and `membacking`,
+  which uses it), with a few lines in the other backends. Syncs with upstream are merges, and may conflict there. hv
+  pins the fork as a submodule. The fork takes `libhv`, and its in-memory fake of `hvdrv` and hv, from hv's repository
+  at a reviewed commit. The spike's skeleton stays on the fork's
   `hv/virt-hv-spike` branch, as a reference.
 - **Selecting it:** OpenVMM picks the backend with `--hypervisor hv`, or finds it by opening `/dev/hv`. Its probe
   comes first among Linux's, since hv's root has `/dev/hv` but neither KVM's device nor MSHV's. A build feature
@@ -326,11 +327,12 @@ B, or `hvdrv` refused stage B's flag. For a stage B partition:
 hv's APIC does less than OpenVMM's. **If a guest hangs in stage B, try stage A,** with `--hypervisor hv:stage=a`
 ([hvctl](../hvctl.md#the-vmms-command-lines)). It's for guests that need one of these:
 - **The APIC timer's one-shot and periodic modes.** In stage B, a guest that uses its APIC timer in either mode gets no
-  timer interrupts, until hv's APIC has those modes ([#2803](https://github.com/nanvix/hv/issues/2803)): the timer's
-  counts read 0 and ignore writes. The timer has only TSC-deadline mode, which CPUID reports to every stage B guest.
-  Linux uses that mode, or the synthetic timers where it has the HV#1 interface. Without the interface, it gives the
-  mode up on some older Intel processors ([vLAPIC](vlapic.md#the-contract-with-the-vmm)). mu_msvm uses the synthetic
-  timers. Which timer Windows uses isn't known ([Windows children](windows-child.md)).
+  timer interrupts, until the backend sets the partition's frequency for them, `APIC_FREQUENCY`
+  ([#2803](https://github.com/nanvix/hv/issues/2803)): without one, the timer's clock stands still. CPUID reports the
+  timer's third mode, TSC-deadline mode, to every stage B guest. Linux uses that mode, or the synthetic timers where it
+  has the HV#1 interface. Without the interface, it gives the mode up on some older Intel processors
+  ([vLAPIC](vlapic.md#the-contract-with-the-vmm)). mu_msvm uses the synthetic timers. Which timer Windows uses isn't
+  known ([Windows children](windows-child.md)).
 - **Writes to the xAPIC page other than aligned 4-byte MOVs, and reads that go past a register's 4 bytes.** The
   backend's emulator drops them, with zeros for a read, and logs a rate-limited warning. Other reads that hv leaves to
   the VMM get hv's values (nanvix/openvmm#208, [#2883](https://github.com/nanvix/hv/issues/2883)), such as mu_msvm's

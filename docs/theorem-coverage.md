@@ -1020,8 +1020,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     model decodes it. The dispatcher's GET_VP_STATE and SET_VP_STATE hand them a stage B child's VP's `APIC` state,
     as hv-spec's `decode::vp::apic_state_call` decodes the calls, and fail with FEATURE_UNAVAILABLE for any other VP
     (#2159). In setup both calls act on the claimed record's side at the incoming state, without refreshing the
-    VP: GetVpState returns `state_of(pre.vp(v))`, and SetVpState validates against that VP and replaces its
-    APIC state and pending events only after the register page also passes (#2049).
+    VP: GetVpState returns `state_of(pre.vp(v), tsc)`, at the host's TSC that the VP port read, and SetVpState
+    validates against that VP at such a TSC and replaces its APIC state and pending events only after the register
+    page also passes (#2049).
   - Stage B AssertVirtualInterrupt (0303h): setup uses the exclusively held partition state (#2045).
     After finalization, `handles` supplies the actual receiver holds; `scan::spec::execution` pairs each with
     one system step in ascending index order. Other CPUs may run between holds. Lowest priority stops at the

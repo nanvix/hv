@@ -10,7 +10,6 @@ use hv_hwspec::lapic::access::{Apic, LVT_MASK, lvt_index};
 use hv_hwspec::lapic::local::error_allows;
 use hv_hwspec::lapic::proofs::lemma_highest;
 use hv_hwspec::lapic::regs::Lvt;
-use hv_hwspec::lapic::timer::expire_allows;
 use hv_hwspec::lapic::{Lapic, dispatch, highest, pending, receive_fixed};
 use hv_spec::abi::apic::{irr, nmi_pending, pending as pends, vlapic_events};
 use hv_spec::exit::proofs::lemma_written_irr;
@@ -21,6 +20,7 @@ use hv_spec::state::{Event, IrqSource};
 use super::spec::*;
 use crate::apic::history::LocalView;
 use crate::apic::timer::Now;
+use crate::apic::timer::spec::ends;
 
 verus! {
 
@@ -67,11 +67,7 @@ pub proof fn lemma_expiry_tied(v: LocalView, vp: VpRef, now: Now, after: LocalVi
 {
     let a = v.apic;
     let mid = choose|mid: Apic| #[trigger]
-        expire_allows(a, v.deadline, mid, after.deadline) && error_allows(
-            a.ints.errors,
-            mid,
-            after.apic,
-        );
+        ends(v, now, mid, after) && error_allows(a.ints.errors, mid, after.apic);
     lemma_low_clear(v);
     let entry = a.lvt[lvt_index(Lvt::Timer)];
     if entry & LVT_MASK == 0 {

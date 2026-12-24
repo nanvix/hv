@@ -28,7 +28,7 @@ use super::*;
 use crate::doubles::interrupt::{SCAN, Scan};
 use crate::doubles::ports::{Cpus, Domain, RootMap, Space, ram};
 use crate::doubles::vps::{Directory, HIDDEN_LEAF, INVALID, STATE_SIZE, reset_state};
-use crate::partition::TSC_OFFSET;
+use crate::partition::{APIC_FREQUENCY, TSC_OFFSET};
 use crate::ports::interrupt::{Kind, Outcome, Request};
 use crate::ports::vps::MAX_VPS;
 
@@ -1177,6 +1177,10 @@ fn refuses_partition_calls_with_the_status_of_their_reason() {
     assert_eq!(
         PartitionCalls::get_property(&t, pre(), 1, TSC_OFFSET + 1),
         Err(code::UNKNOWN_PROPERTY)
+    );
+    assert_eq!(
+        PartitionCalls::set_property(&mut t, pre(), 1, APIC_FREQUENCY, 1).0,
+        Err(code::FEATURE_UNAVAILABLE)
     );
     assert_eq!(
         PartitionCalls::finalize_partition(&mut t, pre(), 1).0,

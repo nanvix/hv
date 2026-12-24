@@ -5,7 +5,7 @@
 //! each write keeps it tied and its events from sources that hv-spec permits at the VP
 //! (`super::sourced`), and a write that changes only the vLAPIC's vectors and the NMI's keeps the
 //! events' latched INIT and SIPI (`super::same_latches`). The timer's count is part of it: it goes
-//! with the vLAPIC's LVT and the timer's clock (`super::counted`).
+//! with the vLAPIC's LVT (`super::counted`).
 
 use vstd::prelude::*;
 
@@ -41,7 +41,7 @@ pub proof fn lemma_tied_kept(before: Local, after: Local)
         after.init == before.init,
         after.sipi == before.sipi,
         same_latches(before.events@, after.events@),
-        counted(after.count@, after.vlapic@.1.lvt, after.rate),
+        counted(after.count@, after.vlapic@.1.lvt),
     ensures
         tied(after),
 {
@@ -62,20 +62,19 @@ pub proof fn lemma_tied_kept(before: Local, after: Local)
     }
 }
 
-/// What `super::counted` says of count `c`, a vLAPIC with registers `a`, and a clock of rate
-/// `rate`: hv-vlapic keeps the count for those registers (`Counter::wf`), and without a clock it's
-/// stopped.
-pub proof fn lemma_counted(c: Counter, a: Apic, rate: u64)
+/// What `super::counted` says of count `c` and a vLAPIC with registers `a`: hv-vlapic keeps the
+/// count for those registers (`Counter::wf`).
+pub proof fn lemma_counted(c: Counter, a: Apic)
     ensures
-        counted(c@, a.lvt, rate) == (c.wf(a) && (rate == 0 ==> c@ == count_power_up())),
+        counted(c@, a.lvt) == c.wf(a),
 {
     reveal(counted);
 }
 
-/// A stopped count, with both its registers 0, goes with any vLAPIC and clock (`super::counted`).
-pub proof fn lemma_stopped(lvt: Seq<u32>, rate: u64)
+/// A stopped count, with both its registers 0, goes with any vLAPIC (`super::counted`).
+pub proof fn lemma_stopped(lvt: Seq<u32>)
     ensures
-        counted(count_power_up(), lvt, rate),
+        counted(count_power_up(), lvt),
 {
     reveal(counted);
 }

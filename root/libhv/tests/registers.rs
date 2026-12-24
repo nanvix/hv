@@ -441,3 +441,36 @@ fn sets_and_gets_properties() {
     assert_eq!(error.request(), "SET_PARTITION_PROPERTY");
     assert_eq!(error.status(), Some(Status::INVALID_PARTITION_STATE));
 }
+
+#[test]
+fn sets_the_apic_timers_frequency_of_a_stage_b_partition_before_its_first_vp() {
+    let fake = FakeHv::new();
+    let info = |features| uapi::Info {
+        features,
+        max_vps: 256,
+        tsc_frequency: 1_000_000_000,
+        ..Default::default()
+    };
+    fake.set_info(info(Features::APIC.0 | Features::APIC_FREQUENCY.0));
+    let hv = Hv::with_device(fake.clone());
+    let apic = CreatePartitionInput::FLAG_APIC;
+    let (stage_a, stage_b) = (hv.create_partition(), hv.create_partition_with(apic));
+    let (stage_a, stage_b) = (stage_a.unwrap(), stage_b.unwrap());
+    let frequency = Property::APIC_FREQUENCY;
+    let refused = |result: libhv::Result<()>, status| {
+        assert_eq!(result.unwrap_err().status(), Some(status));
+    };
+    assert_eq!(stage_b.property(frequency).unwrap(), 0);
+    stage_b.set_property(frequency, 200_000_000).unwrap();
+    let range = Status::PROPERTY_VALUE_OUT_OF_RANGE;
+    refused(stage_b.set_property(frequency, 1_000_000_000), range);
+    let unavailable = Status::FEATURE_UNAVAILABLE;
+    refused(stage_a.set_property(frequency, 1), unavailable);
+    let _vp = stage_b.create_vp(0).unwrap();
+    refused(stage_b.set_property(frequency, 0), Status::OBJECT_IN_USE);
+    assert_eq!(stage_b.property(frequency).unwrap(), 200_000_000);
+    // An hv that doesn't report the property doesn't know it.
+    fake.set_info(info(Features::APIC.0));
+    let error = stage_b.property(frequency).unwrap_err();
+    assert_eq!(error.status(), Some(Status::UNKNOWN_PROPERTY));
+}

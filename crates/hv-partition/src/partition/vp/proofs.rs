@@ -5,10 +5,11 @@ use hv_abi_verus::register::register_name as name;
 use hv_spec::abi::apic::{derived, vlapic_names};
 use hv_spec::abi::{held, reg, register_value_valid, value_valid};
 use hv_spec::env::{runs_lag, runs_settle, shut_run, vps_run};
-use hv_spec::exit::time::tsc_page_mapped;
+use hv_spec::exit::time::{rate, tsc_page_mapped};
 use hv_spec::exit::{is_sipi, page_mapped};
 use hv_spec::hypercall::partition::tsc_offset_property;
 use hv_spec::hypercall::vp::proofs::lemma_dispatch;
+use hv_spec::hypercall::vp::timer_rate;
 use hv_spec::hypercall::vp::{
     create, delete, dispatch, idle_child_vp, own_regs, page_registers, page_regs, page_regs_valid,
     set_page, set_state, tsc_register, values_valid,
@@ -608,6 +609,7 @@ pub(super) proof fn lemma_created<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
     requires
         before.refines(pre),
         inv(pre),
+        abi_properties(),
         before.live(v.partition),
         v.index < MAX_VPS,
         after == (Partitions { frames: after.frames, vps: after.vps, ..before }),
@@ -629,7 +631,10 @@ pub(super) proof fn lemma_created<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
                 run: RunState::Idle,
                 activity: Activity::Active,
                 regs: if before.child(v.partition).apic {
-                    hv_spec::abi::apic::defaults(v.index)
+                    hv_spec::abi::apic::defaults(
+                        v.index,
+                        rate(before.child(v.partition).apic_frequency as nat, before.tsc_hz as nat),
+                    )
                 } else {
                     Map::empty()
                 },
@@ -661,6 +666,12 @@ pub(super) proof fn lemma_created<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
     let to = after.vps.metadata(p);
     assert(pool_of(before.frames@, p) == tables + from);
     assert(pre.partitions[p] == before.child_view(p));
+    assert(timer_rate(pre.partitions[p].props, pre.platform.tsc_frequency) == rate(
+        before.child(p).apic_frequency as nat,
+        before.tsc_hz as nat,
+    )) by {
+        reveal(timer_rate);
+    }
     lemma_retabled_hides(before, after, p, from, to);
     assert forall|f: Frame| #[trigger] to.contains(f) && !from.contains(f) implies !pool_of(
         before.frames@,
@@ -1468,7 +1479,10 @@ pub(super) proof fn lemma_written<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
             assert(post.partitions[q].vps =~= after.vps.vps(q));
             assert(post.partitions[q].hypercall_page == after.vps.hypercall_page(q));
             if offset is Some {
-                assert(post.partitions[q].props =~= props(after.child(q).tsc_offset));
+                assert(post.partitions[q].props =~= props(
+                    after.child(q).tsc_offset,
+                    after.child(q).apic_frequency,
+                ));
             }
         } else {
             assert(after.child(q) == before.child(q));

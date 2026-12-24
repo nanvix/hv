@@ -479,9 +479,9 @@ fn side_write<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'st
 }
 
 /// The `APIC` state of stage B VP `i` of partition `p`'s APIC side, whose slot is `s`, as
-/// GetVpState reads it, in one hold (`apic::state::read`), with IA32_TSC_DEADLINE as the vLAPIC
-/// keeps it, and the side, as `side` gives it: its activity is never a shutdown, its events are
-/// tied and come from sources that hv-spec permits at the VP, and its registers are as
+/// GetVpState reads it at root TSC `tsc`, in one hold (`apic::state::read`), with IA32_TSC_DEADLINE
+/// as the vLAPIC keeps it, and the side, as `side` gives it: its activity is never a shutdown, its
+/// events are tied and come from sources that hv-spec permits at the VP, and its registers are as
 /// hv-vlapic's always are. As in `side_values`, a slot that holds no side contradicts the port,
 /// the deadline comes with CR8, the hold marks the side with the VP's `mark` and seals it with the
 /// VP's `seal`, and a side that the port sealed kept the mark.
@@ -489,6 +489,7 @@ fn side_state<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'st
     s: &'static Slot<Record<B>, M>,
     Ghost(p): Ghost<nat>,
     Ghost(i): Ghost<nat>,
+    tsc: u64,
     Tracked(mark): Tracked<&mut LocalHistory::mark>,
     seal: &mut Tracked<Option<LocalHistory::sealed>>,
 ) -> (r: ([u32; APIC_STATE_DWORDS], Cached, Ghost<LocalView>))
@@ -498,7 +499,7 @@ fn side_state<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'st
         old(mark).instance_id() == s.apic_id(),
         old(seal)@ matches Some(t) && t.instance_id() == s.apic_id(),
     ensures
-        reported(r.2@, r.0@),
+        reported(r.2@, r.0@, tsc),
         r.1 == cached(r.2@),
         !(r.2@.activity is Shutdown),
         crate::apic::plan::spec::tied_view(r.2@),
@@ -517,6 +518,7 @@ fn side_state<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'st
     let tracked mut t = seal.borrow_mut().tracked_take();
     let (read, Tracked(found)) = crate::apic::state::read(
         lock,
+        tsc,
         history,
         Tracked(mark),
         Tracked(&mut t),
@@ -541,20 +543,21 @@ fn side_state<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'st
 }
 
 /// Writes `APIC` state `state` to stage B VP `i` of partition `p`'s APIC side, whose slot is `s`,
-/// in one write hold (`apic::state::write`), if `take`, or only checks it otherwise: whether the
-/// side takes it, IA32_TSC_DEADLINE as the vLAPIC keeps it after the hold, the side as the hold
-/// found it, and the side that the hold left, which is the found one's once it takes the state
-/// (`apic::state::spec::set`), or the found one if it doesn't or only checks it. Both sides'
-/// activities are never a shutdown, and their pending events come from sources that hv-spec
-/// permits at the VP; the found one's events are tied, and its registers are as hv-vlapic's always
-/// are. As in `side_write`, a slot that holds no side contradicts the port, the deadline comes with
-/// CR8, and the hold marks the side that it left with the VP's `mark`, and writes it with the VP's
-/// `seal` of it and seals it again, and a side that the port sealed kept the mark.
+/// at root TSC `tsc`, in one write hold (`apic::state::write`), if `take`, or only checks it
+/// otherwise: whether the side takes it, IA32_TSC_DEADLINE as the vLAPIC keeps it after the hold,
+/// the side as the hold found it, and the side that the hold left, which is the found one's once it
+/// takes the state (`apic::state::spec::set`), or the found one if it doesn't or only checks it.
+/// Both sides' activities are never a shutdown, and their pending events come from sources that
+/// hv-spec permits at the VP; the found one's events are tied, and its registers are as hv-vlapic's
+/// always are. As in `side_write`, a slot that holds no side contradicts the port, the deadline
+/// comes with CR8, and the hold marks the side that it left with the VP's `mark`, and writes it
+/// with the VP's `seal` of it and seals it again, and a side that the port sealed kept the mark.
 #[allow(clippy::too_many_arguments, reason = "the side's slot, the VP, the state, mark and seal")]
 fn side_set_state<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static>(
     s: &'static Slot<Record<B>, M>,
     Ghost(p): Ghost<nat>,
     Ghost(i): Ghost<nat>,
+    tsc: u64,
     state: &[u32; APIC_STATE_DWORDS],
     take: bool,
     Tracked(mark): Tracked<&mut LocalHistory::mark>,
@@ -566,9 +569,9 @@ fn side_set_state<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> +
         old(mark).instance_id() == s.apic_id(),
         old(seal)@ matches Some(t) && t.instance_id() == s.apic_id(),
     ensures
-        r.0 == (side_set(r.2@, state@) is Some),
+        r.0 == (side_set(r.2@, state@, tsc) is Some),
         r.3@ == if r.0 && take {
-            side_set(r.2@, state@)->Some_0
+            side_set(r.2@, state@, tsc)->Some_0
         } else {
             r.2@
         },
@@ -592,6 +595,7 @@ fn side_set_state<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> +
     let tracked mut t = seal.borrow_mut().tracked_take();
     let (wrote, Tracked(seen)) = crate::apic::state::write(
         lock,
+        tsc,
         history,
         state,
         take,
@@ -1852,6 +1856,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         false
     }
 
+    #[allow(clippy::manual_map, reason = "Verus doesn't prove what Option::map returns here")]
     fn create(
         &mut self,
         frames: &mut Frames,
@@ -1859,7 +1864,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         i: u32,
         nested_root: u64,
         run_page: [u64; 2],
-        apic: bool,
+        apic: Option<u64>,
     ) -> (r: Result<(), NoMemory>) {
         let ghost before = *self;
         let ghost fbefore = frames@;
@@ -1890,10 +1895,9 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         let xsave_perm = unsafe { M::take::<XsaveArea>(xsave_at) };
         // SAFETY: as above.
         let cpuid_perm = unsafe { M::take::<CpuidTable>(cpuid_at) };
-        let side = if apic {
-            Some(Local::power_up(i))
-        } else {
-            None
+        let side = match apic {
+            Some(rate) => Some(Local::power_up(i).with_clock(rate)),
+            None => None,
         };
         // SAFETY: as above, for the control block's region.
         let record = unsafe {
@@ -1932,7 +1936,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                             frames: t,
                             run_page,
                             limits: policy::RESET_LIMITS,
-                            apic,
+                            apic: apic.is_some(),
                             claim: Some(claim),
                             shut: false,
                             stale: false,
@@ -1979,7 +1983,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                             reveal(side_view);
                         }
                     }
-                    assert(stage_b(vp) == apic);
+                    assert(stage_b(vp) == apic is Some);
                     assert forall|m: int| 0 <= m < 4 implies !before.owners_of(q).contains_key(
                         #[trigger] t[m] as nat,
                     ) by {
@@ -2734,18 +2738,24 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             assert(before.held_wf());
             proofs::lemma_key_range(p as nat, i as nat, before.phases@.len());
         }
+        let tsc = M::tsc();
         if matches!(self.phases[p as usize], directory::Phase::Setup) {
             proof {
                 reveal(side_wf);
                 reveal(side_view);
             }
             let l = self.record(p, i).side.as_ref().unwrap();
-            let state = l.state();
+            let state = l.state(tsc);
             proof {
                 l.vlapic.lemma_wf();
                 l.vlapic.lemma_ids();
                 crate::apic::proofs::lemma_tied_view(*l);
-                crate::apic::state::model::lemma_state_of(vp, view_of(Some(*l))->Some_0, state@);
+                crate::apic::state::model::lemma_state_of(
+                    vp,
+                    view_of(Some(*l))->Some_0,
+                    state@,
+                    tsc,
+                );
                 Self::lemma_same_view(before, p as nat, i as nat);
                 proofs::lemma_from_child(vp.events, p as nat);
             }
@@ -2762,6 +2772,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 e.slot,
                 Ghost(p as nat),
                 Ghost(i as nat),
+                tsc,
                 Tracked(e.mark.borrow_mut()),
                 &mut e.seal,
             ),
@@ -2779,7 +2790,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             lemma_agrees(vp2, features, rec);
             crate::apic::regs::fold::lemma_side_regs(side_base(vp, features, rec), l);
             crate::apic::state::model::lemma_holds_reads(vp2.regs, l);
-            crate::apic::state::model::lemma_state_of(vp2, l, state@);
+            crate::apic::state::model::lemma_state_of(vp2, l, state@, tsc);
             Self::lemma_held_frame(before, *self);
             assert(self.entry_wf(p as nat, i as nat));
             Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
@@ -2792,6 +2803,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
     fn set_apic_state(&mut self, p: u16, i: u32, s: &[u32; APIC_STATE_DWORDS], take: bool) -> (r: (
         bool,
         Ghost<Vp>,
+        Ghost<u64>,
     )) {
         let ghost before = *self;
         let ghost vp = self.vps_of(p as nat)[i as nat];
@@ -2805,6 +2817,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         let ghost features = self.entry(p as nat, i as nat).limits.features;
         let ghost rec = self.entry(p as nat, i as nat).claim->Some_0.record();
         let k = key(p, i);
+        let tsc = M::tsc();
         if matches!(self.phases[p as usize], directory::Phase::Setup) {
             proof {
                 reveal(side_wf);
@@ -2813,7 +2826,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             let (ok, Ghost(end)) = match &mut self.entries[k] {
                 Some(Entry { claim: Some(c), deadline, cr8, .. }) => {
                     let l = c.get_mut().side.as_mut().unwrap();
-                    let ok = l.restore_state(s, take, Ghost(p as nat));
+                    let ok = l.restore_state(s, take, tsc, Ghost(p as nat));
                     let (d, class) = l.cached();
                     *deadline = d;
                     *cr8 = class;
@@ -2826,7 +2839,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 _ => unreached(),
             };
             let ghost vp2 = if ok && take {
-                apic_written(vp, apic_state_regs(vp, s@), vp.activity)
+                apic_written(vp, apic_state_regs(vp, s@, tsc), vp.activity)
             } else {
                 vp
             };
@@ -2834,7 +2847,12 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 self.vps@.insert(p as nat, self.vps_of(p as nat).insert(i as nat, vp2)),
             );
             proof {
-                crate::apic::state::model::lemma_setup_state_set(vp, view_of(rec.side)->Some_0, s@);
+                crate::apic::state::model::lemma_setup_state_set(
+                    vp,
+                    view_of(rec.side)->Some_0,
+                    s@,
+                    tsc,
+                );
                 if ok && take {
                     crate::apic::lemma_sourced_events(end.events, p as nat);
                     regs::spec::lemma_agrees_names(vp, vp2, features, rec);
@@ -2846,7 +2864,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 proofs::lemma_from_child(vp.events, p as nat);
                 Self::lemma_keeps_writers_kept(before, *self);
             }
-            return (ok, Ghost(vp));
+            return (ok, Ghost(vp), Ghost(tsc));
         }
         // The write, or the check alone, takes effect in one write hold of the side's lock, on the
         // view refreshed from the side as the hold found it, as `set_apic`'s. The side drops its
@@ -2858,6 +2876,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 e.slot,
                 Ghost(p as nat),
                 Ghost(i as nat),
+                tsc,
                 s,
                 take,
                 Tracked(e.mark.borrow_mut()),
@@ -2880,6 +2899,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 side_base(vp, features, rec),
                 found,
                 s@,
+                tsc,
             );
         }
         self.vps = Ghost(self.vps@.insert(p as nat, self.vps_of(p as nat).insert(i as nat, vp2)));
@@ -2893,7 +2913,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             Self::lemma_keeps_writers_kept(before, *self);
             proofs::lemma_from_child(found_view.events, p as nat);
         }
-        (ok, Ghost(found_view))
+        (ok, Ghost(found_view), Ghost(tsc))
     }
 
     fn tsc(&self) -> u64 {

@@ -721,7 +721,7 @@ pub open spec fn apic_words(state: Seq<u8>) -> Seq<u32> {
 /// does the XSAVE state's: its size is fixed (`apic_state_size`), `GET_VP_STATE` reads the APIC's
 /// registers (`apic::state::state_ids`), and `SET_VP_STATE` takes a state that the VP's APIC can
 /// hold in its current mode, or fails with `INVALID_PARAMETER` and changes nothing
-/// (`apic::state::state_valid`).
+/// (`apic::state::state_valid`). The timer's count starts by the host's TSC, `i.tsc`.
 pub open spec fn apic_state_call(s: State, i: Inputs) -> Hypercall {
     let p = i.page;
     let v = header_vp(p);
@@ -736,14 +736,14 @@ pub open spec fn apic_state_call(s: State, i: Inputs) -> Hypercall {
         simple(Call::GetVpState { vp: v, ids: apic::state::state_ids(), dirty: vp_dirty(s, i, v) })
     } else if !idle_child_vp(s, v) {
         simple(Call::SetVpState { vp: v, regs: vp_taken(s, i, v), activity: s.vp(v).activity })
-    } else if apic::state::state_valid(s.vp(v), apic_words(i.state)) {
+    } else if apic::state::state_valid(s.vp(v), apic_words(i.state), i.tsc) {
         simple(
             Call::SetVpState {
                 vp: v,
                 regs: merged(
                     s.vp(v),
                     vp_taken(s, i, v),
-                    apic::state::state_regs(s.vp(v), apic_words(i.state)),
+                    apic::state::state_regs(s.vp(v), apic_words(i.state), i.tsc),
                 ),
                 activity: s.vp(v).activity,
             },

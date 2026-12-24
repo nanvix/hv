@@ -89,7 +89,8 @@ pub proof fn lemma_reset_names(
 /// CreateVp's registers for stage B VP `index` (hv-spec's `abi::apic::defaults`) hold its APIC side
 /// at power-up (`apic::Local::power_up`): IA32_APIC_BASE at FEE0_0000h, in xAPIC mode, with the BSP
 /// flag for VP 0, the index as `InitialApicId`, and every other register, which they don't hold, at
-/// its power-up value, with the timer disarmed, its count stopped, and no clock.
+/// its power-up value, with the timer disarmed, its count stopped, and its clock at the side's
+/// rate.
 pub proof fn lemma_power_up(index: u32, l: LocalView)
     requires
         l.apic == power_up(index, VERSION),
@@ -100,11 +101,10 @@ pub proof fn lemma_power_up(index: u32, l: LocalView)
         },
         l.deadline == 0,
         l.count == count_power_up(),
-        l.rate == 0,
     ensures
-        reads_side(defaults(index as nat), l),
+        reads_side(defaults(index as nat, l.rate as nat), l),
 {
-    let regs = defaults(index as nat);
+    let regs = defaults(index as nat, l.rate as nat);
     let a = l.apic;
     assert forall|id: RegId| #[trigger] stored(id) implies value_or(regs, id, absent_value(id))
         == value_of(a, false, id) by {

@@ -27,7 +27,7 @@ use hv_hwspec::lapic::regs::{Reg, rdmsr_faults, wrmsr_faults, x2apic_reg, xapic_
 use hv_hwspec::lapic::timer::Count;
 #[cfg(verus_only)]
 use hv_hwspec::lapic::timer::{
-    count_after_allows, count_read_allows, count_write_allows, deadline_after,
+    count_after_allows, count_expire_allows, count_read_allows, count_write_allows, deadline_after,
     deadline_read_allows, deadline_write_allows, due, expire_allows,
 };
 #[cfg(verus_only)]
@@ -993,32 +993,27 @@ pub open spec fn vp_apic_allows(
 /// Whether a read of register `r` of APIC `a` may give `value` as far as the timer's count `c`
 /// goes, with the timer's clock at `now` (`abi::apic::timer_clock`): of the initial count, the
 /// current count, and the divide configuration register, what hv-hwspec's
-/// `timer::count_read_allows` says, and 0 for a timer without a clock. No other register reads the
-/// count.
-pub open spec fn count_reads(a: Apic, c: Count, now: Option<nat>, r: Reg, value: u64) -> bool {
-    r is InitialCount || r is CurrentCount || r is Dcr ==> match now {
-        Some(now) => count_read_allows(a, c, r, now, value),
-        None => value == 0,
-    }
+/// `timer::count_read_allows` says. No other register reads the count.
+pub open spec fn count_reads(a: Apic, c: Count, now: nat, r: Reg, value: u64) -> bool {
+    r is InitialCount || r is CurrentCount || r is Dcr ==> count_read_allows(a, c, r, now, value)
 }
 
 /// Whether a register write with effect `e`, which takes the APIC from `a` to `b`, may take the
 /// timer's count from `c` to `after`, with the timer's clock at `now` (`abi::apic::timer_clock`): a
 /// write of the initial count or the divide configuration register, which the effect carries, as
 /// hv-hwspec's `timer::count_write_allows` says, and any other as its `timer::count_after_allows`
-/// does. A timer without a clock keeps its count, whatever the write.
+/// does.
 pub open spec fn count_writes(
     a: Apic,
     b: Apic,
     c: Count,
-    now: Option<nat>,
+    now: nat,
     e: Effect,
     after: Count,
 ) -> bool {
-    match (now, e) {
-        (None, _) => after == c,
-        (Some(now), Effect::Timer(r, value)) => count_write_allows(a, c, r, now, value, after),
-        (Some(now), _) => count_after_allows(a, b, c, now, after),
+    match e {
+        Effect::Timer(r, value) => count_write_allows(a, c, r, now, value, after),
+        _ => count_after_allows(a, b, c, now, after),
     }
 }
 
@@ -1082,7 +1077,7 @@ pub open spec fn apic_allows(
     base: u64,
     deadline: u64,
     count: Count,
-    now: Option<nat>,
+    now: nat,
     maxphyaddr: nat,
     access: ApicAccess,
     operand: u64,
@@ -1311,34 +1306,60 @@ pub open spec fn apic_served(
     }
 }
 
-/// hv expires the timer of stage B VP `vp`, which leaves the VP's APIC as `apic` and its deadline
-/// as `after` (docs/architecture/vlapic.md, "The timer"). It does so before it enters the VP, and
-/// before it decides whether a halted VP wakes: at the VP's dispatch, and at a stage B HLT. The
-/// timer is armed in TSC-deadline mode (hv-hwspec's `timer::due`), and hv found its deadline passed
-/// in the guest's TSC, which the model leaves out, so the step may come whenever the timer is armed.
-/// The vLAPIC takes the LVT timer entry's vector unless the entry is masked, and an illegal vector's
-/// error raises the error interrupt (`timer::expire_allows`, `local::error_allows`), as
-/// hv-vlapic's `expire` ensures. A vector that becomes pending pends from the VP itself
-/// (`written_events`).
-pub open spec fn expire(pre: State, post: State, vp: VpRef, apic: Apic, after: u64) -> bool {
+/// hv expires the timer of stage B VP `vp`, which leaves the VP's APIC as `apic`, its deadline as
+/// `after`, and its timer's count as `left` (docs/architecture/vlapic.md, "The timer"). It does so
+/// before it enters the VP, and before it decides whether a halted VP wakes: at the VP's dispatch,
+/// and at a stage B HLT. The timer is due in the mode that it's in, and the vLAPIC takes the LVT
+/// timer entry's vector unless the entry is masked (`timer_expires`). An illegal vector's error
+/// raises the error interrupt (`local::error_allows`), as hv-vlapic's `expire` and `expire_count`
+/// ensure. A vector that becomes pending pends from the VP itself (`written_events`).
+pub open spec fn expire(
+    pre: State,
+    post: State,
+    vp: VpRef,
+    apic: Apic,
+    after: u64,
+    left: Count,
+) -> bool {
     let x = pre.vp(vp);
-    let a = apic_of(x);
-    let d = deadline(x.regs);
     &&& pre.has_vp(vp)
     &&& vp.partition != ROOT
     &&& pre.partitions[vp.partition].apic
-    &&& exists|tsc: u64| #[trigger] due(a, d, tsc)
     &&& exists|mid: Apic| #[trigger]
-        expire_allows(a, d, mid, after) && error_allows(a.ints.errors, mid, apic)
-    &&& post == pre.with_vp(vp, expired(x, vp, apic, after))
+        timer_expires(x, mid, after, left) && error_allows(apic_of(x).ints.errors, mid, apic)
+    &&& post == pre.with_vp(vp, expired(x, vp, apic, after, left))
 }
 
-/// VP `x`, VP `vp`, once its timer's expiry leaves its APIC as `apic` and its deadline as `after`
-/// (`expire`): its registers hold them as a write leaves them (`abi::apic::written_regs`), with no
-/// instruction to complete, and its events hold the IRR (`written_events`).
-pub open spec fn expired(x: Vp, vp: VpRef, apic: Apic, after: u64) -> Vp {
+/// The timer of stage B VP `x` may expire, which takes the VP's APIC to `mid`, before any error
+/// interrupt, its deadline to `after`, and its timer's count to `left`:
+/// - In TSC-deadline mode, where the timer is armed (hv-hwspec's `timer::due`): it disarms
+///   (`timer::expire_allows`). hv found the deadline passed in the guest's TSC, which the model
+///   leaves out, so the step may come whenever the timer is armed.
+/// - In the one-shot and periodic modes, where a count ended and its interrupt isn't masked
+///   (`timer::count_due`): the count goes on or stops (`timer::count_expire_allows`), as of the
+///   timer's clock at some value of the host's TSC (`abi::apic::timer_clock`), which the model
+///   leaves out too.
+pub open spec fn timer_expires(x: Vp, mid: Apic, after: u64, left: Count) -> bool {
+    let (a, d, c) = (apic_of(x), deadline(x.regs), count(x.regs));
+    ||| {
+        &&& exists|tsc: u64| #[trigger] due(a, d, tsc)
+        &&& expire_allows(a, d, mid, after)
+        &&& left == c
+    }
+    ||| {
+        &&& exists|tsc: u64|
+            count_expire_allows(a, c, #[trigger] timer_clock(x.regs, tsc as nat), mid, left)
+        &&& after == d
+    }
+}
+
+/// VP `x`, VP `vp`, once its timer's expiry leaves its APIC as `apic`, its deadline as `after`, and
+/// its timer's count as `left` (`expire`): its registers hold them as a write leaves them
+/// (`abi::apic::written_regs`), with no instruction to complete, and its events hold the IRR
+/// (`written_events`).
+pub open spec fn expired(x: Vp, vp: VpRef, apic: Apic, after: u64, left: Count) -> Vp {
     Vp {
-        regs: written_regs(x.regs, apic, base(x.regs), after, count(x.regs)),
+        regs: written_regs(x.regs, apic, base(x.regs), after, left),
         events: written_events(x.events, apic, vp),
         ..x
     }

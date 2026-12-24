@@ -27,7 +27,7 @@ use hv_spec::prim::VpRef;
 use hv_spec::state::{Event, IrqSource};
 
 use super::Access;
-use super::spec::{access_view, spec_page_index};
+use super::spec::{access_view, floor_kept, spec_page_index};
 use crate::apic::history::LocalView;
 use crate::apic::plan::proofs::{lemma_low_clear, lemma_receive_low};
 use crate::apic::plan::spec::tied_view;
@@ -81,6 +81,17 @@ pub proof fn lemma_written_mid(
         assert(sent.lvt == post.lvt);
     }
     assert(write_allows(pre, mid, x2apic_reg(VERSION, msr as nat as u32)->0, true, value, e));
+}
+
+/// A write that isn't to the timer's registers, and leaves its count stopped or with the floor that
+/// it had, keeps the floor (`floor_kept`).
+pub proof fn lemma_floor_kept(count: Count, held: nat, after: nat)
+    requires
+        count.end is None || after == held,
+    ensures
+        floor_kept(count, Effect::None, held, after),
+{
+    reveal(floor_kept);
 }
 
 /// `Vlapic::xapic_write` of a store's low 32 bits, followed only for an ICR by `Vlapic::send`,
@@ -163,10 +174,11 @@ pub proof fn lemma_page_written(
     }
 }
 
-/// A store of `operand` to the xAPIC page at guest-physical address `gpa`, with effect `e`, which takes
-/// the vLAPIC's registers from `pre` to `post` as `lemma_page_written` says, and the timer's count
-/// from `c` to `after` with the timer's clock at `now`, is one that hv-spec's `exit::apic_allows`
-/// allows. It has a query of its own, since `serve`'s holds every other access too.
+/// A store of `operand` to the xAPIC page at guest-physical address `gpa`, with effect `e`, which
+/// takes the vLAPIC's registers from `pre` to `post` as `lemma_page_written` says, and the timer's
+/// count from `c` to `after` with the timer's clock at `now`, is one that hv-spec's
+/// `exit::apic_allows` allows. It has a query of its own, since `serve`'s holds every other access
+/// too.
 pub proof fn lemma_page_served(
     pre: Apic,
     post: Apic,
@@ -174,7 +186,7 @@ pub proof fn lemma_page_served(
     deadline: u64,
     c: Count,
     after: Count,
-    now: Option<nat>,
+    now: nat,
     width: nat,
     gpa: u64,
     operand: u64,
@@ -274,7 +286,7 @@ pub proof fn lemma_written_low(
     base: u64,
     deadline: u64,
     count: Count,
-    now: Option<nat>,
+    now: nat,
     maxphyaddr: nat,
     access: ApicAccess,
     operand: u64,
@@ -360,7 +372,7 @@ pub proof fn lemma_eoi_irr(
     base: u64,
     deadline: u64,
     count: Count,
-    now: Option<nat>,
+    now: nat,
     maxphyaddr: nat,
     access: ApicAccess,
     operand: u64,
@@ -399,7 +411,7 @@ pub proof fn lemma_written_tied(
     found: LocalView,
     after: LocalView,
     vp: VpRef,
-    now: Option<nat>,
+    now: nat,
     width: nat,
     access: ApicAccess,
     operand: u64,

@@ -95,7 +95,7 @@ pub proof fn lemma_init_tied(before: Local, after: Local)
         tied(after),
 {
     let events = after.events@;
-    lemma_stopped(after.vlapic@.1.lvt, after.rate);
+    lemma_stopped(after.vlapic@.1.lvt);
     assert forall|v: int| 0 <= v < 256 implies #[trigger] irr(events)[v] == init(
         before.vlapic@.1,
     ).ints.irr[v] by {

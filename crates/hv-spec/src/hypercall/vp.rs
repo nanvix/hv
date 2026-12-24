@@ -5,6 +5,9 @@
 //! and asserted interrupts.
 use vstd::prelude::*;
 
+use hv_abi_verus::partition::property::APIC_FREQUENCY;
+
+use crate::exit::time::rate;
 use crate::exit::{
     CHILD_CODE_ATTRIBUTES, Halt, SIPI_SIGNAL, child_init_state, cpuid_result, is_init, is_sipi,
     sipi_state,
@@ -112,9 +115,19 @@ pub open spec fn run_page_valid(s: State, run_page: Set<Frame>) -> bool {
         )
 }
 
+/// The rate of the clock that the APIC timers of a stage B partition's VPs count on in their
+/// one-shot and periodic modes (`abi::apic::timer_clock`), on a host whose TSC runs at `hz` Hz: the
+/// frequency for them that the partition's properties `props` have, over the TSC's, so 0 if its VMM
+/// set none.
+#[verifier::opaque]
+pub open spec fn timer_rate(props: Map<nat, int>, hz: nat) -> nat {
+    rate(props[APIC_FREQUENCY.0 as nat] as nat, hz)
+}
+
 /// Creating VP `v` of a child, with run page `run_page`: idle, active, in its reset state, with
-/// an empty CPUID table, and with nothing pending. In a stage B partition, its APIC starts in
-/// xAPIC mode, with its index as its ID (`abi::apic::defaults`).
+/// an empty CPUID table, and with nothing pending. In a stage B partition, its APIC starts in xAPIC
+/// mode, with its index as its ID, and its timer counts at the partition's frequency for it
+/// (`abi::apic::defaults`, `timer_rate`).
 pub open spec fn create(s: State, v: VpRef, run_page: Set<Frame>) -> State {
     s.with_vp(
         v,
@@ -122,7 +135,10 @@ pub open spec fn create(s: State, v: VpRef, run_page: Set<Frame>) -> State {
             run: RunState::Idle,
             activity: Activity::Active,
             regs: if s.partitions[v.partition].apic {
-                crate::abi::apic::defaults(v.index)
+                crate::abi::apic::defaults(
+                    v.index,
+                    timer_rate(s.partitions[v.partition].props, s.platform.tsc_frequency),
+                )
             } else {
                 Map::empty()
             },

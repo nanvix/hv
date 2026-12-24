@@ -81,8 +81,9 @@ pub spec const APIC_DIVIDE: RegId = 0x0008_483e;
 pub spec const APIC_COUNT_END: RegId = 0x1_0000_0006;
 
 /// The rate of the clock that the timer counts on in its one-shot and periodic modes (model-only):
-/// its ticks per tick of the host's TSC, as a 64.64 fixed-point number (`exit::time::scaled`). It's
-/// 0 for a timer without that clock, as every VP's is so far (#2803).
+/// its ticks per tick of the host's TSC, as a 64.64 fixed-point number (`exit::time::scaled`).
+/// CreateVp makes it of the partition's frequency for the timer (`hypercall::vp::timer_rate`), and
+/// it never changes. It's 0 in a partition without a frequency, where the clock stands still.
 pub spec const APIC_CLOCK_RATE: RegId = 0x1_0000_0007;
 
 /// The DFR's model field, bits 31:28, in xAPIC mode, which the TLFS names no register for
@@ -142,15 +143,11 @@ pub open spec fn clock_rate(regs: Regs) -> nat {
     value_or(regs, APIC_CLOCK_RATE, 0) as nat
 }
 
-/// The value of the timer's clock when the host's TSC reads `tsc`, or `None` for a timer without
-/// that clock (`clock_rate`). It follows the host's TSC, not the guest's, so a new TSC offset
-/// doesn't move the end of a count.
-pub open spec fn timer_clock(regs: Regs, tsc: nat) -> Option<nat> {
-    if clock_rate(regs) == 0 {
-        None
-    } else {
-        Some(scaled(tsc, clock_rate(regs)))
-    }
+/// The value of the timer's clock when the host's TSC reads `tsc` (`clock_rate`). It follows the
+/// host's TSC, not the guest's, so a new TSC offset doesn't move the end of a count. At a rate of
+/// 0, it stands still at 0.
+pub open spec fn timer_clock(regs: Regs, tsc: nat) -> nat {
+    scaled(tsc, clock_rate(regs))
 }
 
 /// The name `id` is one of those that hold the timer's count (`with_count`).
@@ -567,10 +564,10 @@ pub open spec fn derived(vp: Vp) -> Regs {
 }
 
 /// A new stage B VP's registers, VP `index`'s: IA32_APIC_BASE at FEE0_0000h, in xAPIC mode, with
-/// the BSP flag for VP 0, `InitialApicId` the index (docs/abi.md, "Stage B"), and a timer without a
-/// clock (`APIC_CLOCK_RATE`). Every other APIC register has its power-up value
+/// the BSP flag for VP 0, `InitialApicId` the index (docs/abi.md, "Stage B"), and `rate` as the
+/// rate of the timer's clock (`APIC_CLOCK_RATE`). Every other APIC register has its power-up value
 /// (`proofs::lemma_power_up`).
-pub open spec fn defaults(index: nat) -> Regs {
+pub open spec fn defaults(index: nat, rate: nat) -> Regs {
     map![
         reg(name::APIC_BASE) => if index == 0 {
             0xfee0_0900
@@ -578,7 +575,7 @@ pub open spec fn defaults(index: nat) -> Regs {
             0xfee0_0800
         },
         reg(name::INITIAL_APIC_ID) => index as int,
-        APIC_CLOCK_RATE => 0
+        APIC_CLOCK_RATE => rate as int
     ]
 }
 

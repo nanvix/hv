@@ -30,16 +30,22 @@ pub mod proofs;
 
 verus! {
 
-/// The reference TSC page's scale for a TSC of `hz` Hz: the reference time's 100 ns units per TSC
-/// tick, a 64.64 fixed-point number, `(10^7 << 64) / hz` rounded down, and cut to 64 bits as
-/// OpenVMM's emulator cuts it. The cut changes it only for a TSC of 10 MHz or slower, where hv
-/// doesn't have fast path 4 (`invariant::inv_platform`). 0 for no frequency.
-pub open spec fn scale(hz: nat) -> nat {
+/// The rate of a clock of `frequency` Hz that follows a TSC of `hz` Hz: its ticks per TSC tick, a
+/// 64.64 fixed-point number, `(frequency << 64) / hz` rounded down, and cut to 64 bits. The cut
+/// changes it only for a clock that isn't slower than the TSC. 0 for a TSC of no frequency.
+pub open spec fn rate(frequency: nat, hz: nat) -> nat {
     if hz == 0 {
         0
     } else {
-        (REFERENCE_TIME_HZ as nat * U64_RANGE / hz) % U64_RANGE
+        (frequency * U64_RANGE / hz) % U64_RANGE
     }
+}
+
+/// The reference TSC page's scale for a TSC of `hz` Hz: the reference time's 100 ns units per TSC
+/// tick (`rate`), cut to 64 bits as OpenVMM's emulator cuts it. The cut changes it only for a TSC
+/// of 10 MHz or slower, where hv doesn't have fast path 4 (`invariant::inv_platform`).
+pub open spec fn scale(hz: nat) -> nat {
+    rate(REFERENCE_TIME_HZ as nat, hz)
 }
 
 /// Reference time at TSC `tsc`, with scale `scale`: `(tsc * scale) >> 64`.

@@ -353,10 +353,9 @@ pub proof fn lemma_view_created(index: u32, l: Local)
         l.vlapic@.1 == power_up(index, VERSION),
         l.vlapic@.2 == 0,
         l.count@ == count_power_up(),
-        l.rate == 0,
         l.activity is Active,
     ensures
-        side_view(defaults(index as nat), hv_spec::state::Activity::Active, Some(l)),
+        side_view(defaults(index as nat, l.rate as nat), hv_spec::state::Activity::Active, Some(l)),
 {
     reveal(side_view);
     setup::lemma_power_up(index, view_of(Some(l))->Some_0);

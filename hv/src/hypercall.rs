@@ -75,6 +75,10 @@ const HYPERVISOR: u32 = 1 << 31;
 /// root runs. A deadline of 0 ticks would still let each execution complete a rep.
 static REP_TICKS: AtomicU64 = AtomicU64::new(0);
 
+/// Whether another hypervisor runs hv, which `start` reads once, before the root runs: CPUID may
+/// exit to that hypervisor.
+static NESTED: AtomicBool = AtomicBool::new(false);
+
 /// Directory CPUs to kick at the end of the current table hold. Only the table lock holder adds
 /// bits and takes the mask, so one call cannot take another's kicks.
 static TSC_REARMS: AtomicU64 = AtomicU64::new(0);
@@ -347,8 +351,13 @@ pub fn start<K: RootBackend, D: VendorDomain>(
     cap
 }
 
+/// Whether another hypervisor runs hv ([`NESTED`]).
+pub fn nested() -> bool {
+    NESTED.load(Ordering::Relaxed)
+}
+
 /// Sets the time bound of one execution of a rep call: [`NESTED_REP_BOUND`] under another
-/// hypervisor, else [`REP_BOUND`].
+/// hypervisor, else [`REP_BOUND`]. It keeps whether there's one in [`NESTED`].
 #[cfg_attr(
     feature = "test-shootdown",
     allow(
@@ -357,11 +366,9 @@ pub fn start<K: RootBackend, D: VendorDomain>(
     )
 )]
 fn bound_reps() {
-    let microseconds = if cpu::cpuid(1, 0).ecx & HYPERVISOR != 0 {
-        NESTED_REP_BOUND
-    } else {
-        REP_BOUND
-    };
+    let nested = cpu::cpuid(1, 0).ecx & HYPERVISOR != 0;
+    NESTED.store(nested, Ordering::Relaxed);
+    let microseconds = if nested { NESTED_REP_BOUND } else { REP_BOUND };
     REP_TICKS.store(tsc::hz() / 1_000_000 * microseconds, Ordering::Relaxed);
 }
 

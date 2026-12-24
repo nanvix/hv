@@ -22,7 +22,7 @@ use hv_spec::state::{CpuidKey, State};
 use vstd::prelude::*;
 
 use crate::partition::spec::{map_refused, root_ram};
-use crate::partition::{Error, Reason, TSC_OFFSET};
+use crate::partition::{APIC_FREQUENCY, Error, Reason, TSC_OFFSET};
 
 verus! {
 
@@ -33,6 +33,8 @@ pub open spec fn status(e: Error) -> Status {
         Error::Invalid(Reason::Partition) => code::INVALID_PARTITION_ID,
         Error::Invalid(Reason::State) => code::INVALID_PARTITION_STATE,
         Error::Invalid(Reason::Property) => code::UNKNOWN_PROPERTY,
+        Error::Invalid(Reason::Value) => code::PROPERTY_VALUE_OUT_OF_RANGE,
+        Error::Invalid(Reason::Feature) => code::FEATURE_UNAVAILABLE,
         Error::Invalid(Reason::Parameter) => code::INVALID_PARAMETER,
         Error::Invalid(Reason::InUse) => code::OBJECT_IN_USE,
         Error::Invalid(Reason::Access) => code::ACCESS_DENIED,
@@ -112,10 +114,17 @@ pub open spec fn refused(s: State, call: Call, reason: Reason) -> bool {
             Reason::Property => s.partitions.contains_key(partition),
             _ => false,
         },
-        Call::SetProperty { partition, prop, value: _ } => match reason {
+        Call::SetProperty { partition, prop, value } => match reason {
             Reason::Partition => !s.is_child(partition),
             Reason::State => s.is_child(partition) && s.partitions[partition].phase is Finalized,
-            Reason::Property => in_setup(s, partition) && prop != TSC_OFFSET as nat,
+            Reason::Property => in_setup(s, partition) && prop != TSC_OFFSET as nat && prop
+                != APIC_FREQUENCY as nat,
+            Reason::Feature => in_setup(s, partition) && prop == APIC_FREQUENCY as nat
+                && !s.partitions[partition].apic,
+            Reason::InUse => in_setup(s, partition) && prop == APIC_FREQUENCY as nat
+                && !s.partitions[partition].vps.is_empty(),
+            Reason::Value => in_setup(s, partition) && prop == APIC_FREQUENCY as nat && value
+                >= s.platform.tsc_frequency,
             _ => false,
         },
         Call::FinalizePartition { partition } => match reason {

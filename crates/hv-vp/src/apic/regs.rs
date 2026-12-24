@@ -265,7 +265,7 @@ impl Local {
                 if Vlapic::base_write_resets(from, value as u64) {
                     self.count = Counter::power_up();
                     proof {
-                        super::proofs::lemma_stopped(self.vlapic@.1.lvt, self.rate);
+                        super::proofs::lemma_stopped(self.vlapic@.1.lvt);
                     }
                 }
                 self.events = Ghost(

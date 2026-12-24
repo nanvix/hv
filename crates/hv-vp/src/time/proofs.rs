@@ -51,6 +51,57 @@ proof fn lemma_at_least(dividend: int, divisor: int, n: int)
     }
 }
 
+/// `scaled_up`'s arithmetic doesn't overflow, and its time is at most one above the clock's at
+/// `tsc`, at least the clock's at every TSC up to `tsc`, and above the clock's at every one before.
+pub(super) proof fn lemma_scaled_up(tsc: u64, scale: u64)
+    ensures
+        tsc * scale + (TWO_64 - 1) <= u128::MAX,
+        ({
+            let t = spec_scaled_up(tsc as nat, scale as nat);
+            &&& t <= u64::MAX
+            &&& t <= spec_scaled(tsc as nat, scale as nat) + 1
+            &&& forall|u: u64| u <= tsc ==> #[trigger] spec_scaled(u as nat, scale as nat) <= t
+            &&& scale != 0 ==> forall|u: u64|
+                t <= #[trigger] spec_scaled(u as nat, scale as nat) ==> tsc <= u
+        }),
+{
+    let (r, product) = (TWO_64 as int, tsc * scale);
+    let t = (product + (r - 1)) / r;
+    assert(product + (r - 1) <= u128::MAX && product + (r - 1) < r * r) by (nonlinear_arith)
+        requires
+            product == tsc * scale,
+            tsc <= u64::MAX,
+            scale <= u64::MAX,
+            r == 0x1_0000_0000_0000_0000,
+    ;
+    lemma_at_least(product + (r - 1), r, 0);
+    lemma_at_least(product + (r - 1), r, r);
+    // So `t * r` is the product or more, and less than `r` above it.
+    lemma_at_least(product + (r - 1), r, t);
+    lemma_at_least(product + (r - 1), r, t + 1);
+    assert((t + 1) * r == t * r + r && (t - 1) * r == t * r - r) by (nonlinear_arith);
+    lemma_at_least(product, r, t - 1);
+    assert forall|u: u64| u <= tsc implies #[trigger] spec_scaled(u as nat, scale as nat) <= t by {
+        lemma_at_least(u * scale, r, t + 1);
+        assert(u * scale <= product) by (nonlinear_arith)
+            requires
+                product == tsc * scale,
+                u <= tsc,
+        ;
+    }
+    if scale != 0 {
+        assert forall|u: u64| t <= #[trigger] spec_scaled(u as nat, scale as nat) implies tsc
+            <= u by {
+            lemma_at_least(u * scale, r, t);
+            assert(tsc <= u) by (nonlinear_arith)
+                requires
+                    tsc * scale <= u * scale,
+                    0 < scale,
+            ;
+        }
+    }
+}
+
 /// For a time below the scale, `reached_at`'s arithmetic doesn't overflow, and gives the first TSC
 /// value at which the clock has reached it.
 pub(super) proof fn lemma_reached_at(time: u128, scale: u64)
