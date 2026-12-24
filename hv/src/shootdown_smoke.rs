@@ -16,7 +16,9 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use hv_intrinsics::cpu;
 use hv_partition::ports::Shootdown;
 use hv_smp::lock::{TicketLock, Unconstrained};
+use hv_virt::flush::check_slot;
 use hv_vp::shootdown::ROOT;
+use vstd::prelude::Ghost;
 
 use crate::log::{error, info};
 use crate::percpu::{self, PerCpu, Role};
@@ -46,7 +48,7 @@ pub fn ap(cpu: &PerCpu) {
     while !GO.load(Ordering::Acquire) {
         cpu::pause();
     }
-    if shootdown::enter(ROOT, TABLES).is_none() {
+    if shootdown::enter(ROOT, TABLES, &mut check_slot(Ghost::assume_new())).is_none() {
         stop::fatal(|| error!("shootdown: CPU {}: the root is closed", cpu.index));
     }
     if one_context() {
@@ -63,7 +65,7 @@ pub fn run() {
     };
     let guard = LOCK.lock();
     GO.store(true, Ordering::Release);
-    if shootdown::enter(ROOT, TABLES).is_none() {
+    if shootdown::enter(ROOT, TABLES, &mut check_slot(Ghost::assume_new())).is_none() {
         stop::fatal(|| error!("shootdown: the root is closed"));
     }
     let aps = percpu::cpus()

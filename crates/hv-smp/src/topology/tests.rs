@@ -220,12 +220,13 @@ fn cpuid_gives_the_x2apic_id() {
 
 /// The lines that hv logs about its list, which the bare-metal probe predicts.
 #[test]
-fn says_what_the_list_leaves_out() {
+fn says_what_is_wrong_with_the_list() {
     let smt = "CPUID doesn't give the SMT level: only the bootstrap processor runs a root vCPU";
     assert_eq!(NoSmtLevel.to_string(), smt);
     let smt =
         "CPUID contradicts itself on the SMT level: only the bootstrap processor runs a root vCPU";
     assert_eq!(Contradiction.to_string(), smt);
-    let more = "3 more processors than the 64 that hv runs on";
+    let more = "hv refuses to start: the firmware lists 3 more processors than the 64 that hv runs \
+                on: switch SMT off in the firmware, or some cores";
     assert_eq!(More { more: 3, max: 64 }.to_string(), more);
 }

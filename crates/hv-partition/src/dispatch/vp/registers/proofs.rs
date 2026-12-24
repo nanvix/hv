@@ -27,7 +27,7 @@ use hv_spec::abi::decode::{self, Inputs, header_vp, le_u32, malformed, value};
 use hv_spec::abi::encode::register_values;
 use hv_spec::abi::{held, register_value_valid, reset_value, value_valid as abi_value_valid};
 use hv_spec::env::proofs::lemma_pool_moves_refl;
-use hv_spec::env::{runs_settle, vps_run};
+use hv_spec::env::vps_run;
 use hv_spec::exit::keeps_page;
 use hv_spec::exit::time::keeps_tsc_page;
 use hv_spec::hypercall::partition::{in_setup, tsc_offset_property};
@@ -38,6 +38,7 @@ use hv_spec::hypercall::{Call, Output, output, valid};
 use hv_spec::invariant::inv;
 use hv_spec::prim::{CpuId, RegId, Regs};
 use hv_spec::state::{Activity, State, Vp};
+use hv_spec::system::lock::runs_settle;
 use vstd::prelude::*;
 
 use super::super::proofs::{

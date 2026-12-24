@@ -2,10 +2,12 @@
 // Licensed under the MIT License.
 
 //! Every step that doesn't need hv's partition-table lock keeps what the lock guards
-//! (`lemma_step_alike`), and so does every run of them (`lemma_runs_alike`).
+//! (`lemma_step_alike`), and so does every run of them (`lemma_runs_alike`). `calls` has the steps
+//! that need it.
 use vstd::prelude::*;
 
 use super::*;
+use crate::env;
 use crate::exit::proofs::{lemma_fast_call_shape, lemma_flush_done_shape};
 use crate::exit::{ExitInfo, exit, flush};
 use crate::hypercall::interrupt::delivered;
@@ -15,6 +17,9 @@ use crate::hypercall::{Outcome, Output, Rep, effect, valid};
 use crate::invariant::*;
 use crate::state::proofs::lemma_running;
 use crate::system::proofs::lemma_next;
+
+pub mod allowed;
+pub mod calls;
 
 verus! {
 
@@ -43,6 +48,16 @@ pub proof fn lemma_alike_trans(s: State, t: State, u: State)
             assert(vp_alike(s.partitions[p].vps[i], t.partitions[p].vps[i]));
         }
     }
+}
+
+/// Runs that lag reverse, as T7's do.
+pub proof fn lemma_runs_lag(view: State, actual: State, cpu: CpuId)
+    requires
+        runs_lag(view, actual, cpu),
+    ensures
+        runs_settle(actual, view, cpu),
+{
+    env::proofs::reverse::lemma_runs_lag(view, actual, cpu);
 }
 
 /// Changing VP `v` in what `vp_alike` leaves out keeps what the lock guards, unless `v`'s partition
@@ -152,6 +167,31 @@ proof fn lemma_queries(s: State, reps: Seq<Rep>, outs: Seq<Output>, from: nat, t
     }
 }
 
+/// A valid call that doesn't need the lock, other than DispatchVp, keeps what it guards: it only
+/// reads, or it asserts an interrupt at a finalized child's VPs.
+#[verifier::spinoff_prover]
+proof fn lemma_effect_alike(s: State, c: CpuId, call: Call, out: Output, len: nat)
+    requires
+        s.has_vp(VpRef { partition: ROOT, index: c }),
+        valid(s, call),
+        !call_needs_lock(s, call),
+        !(call is DispatchVp),
+    ensures
+        guarded_alike(s, effect(s, c, call, out, len)),
+        effect(s, c, call, out, len).has_vp(VpRef { partition: ROOT, index: c }),
+{
+    let t = effect(s, c, call, out, len);
+    match call {
+        Call::AssertInterrupt { vp, .. } => lemma_vp_alike(s, vp, t.vp(vp)),
+        Call::AssertVirtualInterrupt { partition: p, .. } => {
+            reveal(delivered);
+            assert(t.partitions.dom() =~= s.partitions.dom());
+            assert(t.partitions[p].vps.dom() =~= s.partitions[p].vps.dom());
+        },
+        _ => {},
+    }
+}
+
 /// A VMCALL that doesn't need the lock keeps what it guards: one that fails, that only reads or
 /// queries, or that asserts an interrupt at a finalized child, and DispatchVp.
 #[verifier::spinoff_prover]
@@ -172,33 +212,25 @@ proof fn lemma_hypercall_alike(
 {
     lemma_running(s, c);
     let r = VpRef { partition: ROOT, index: c };
-    match call {
+    // The state that hv returns to the root from.
+    let mid = match call {
         Hypercall::Simple { call } if outcome.status == Some(Status::Success) => {
-            let mid = effect(s, c, call, outcome.out[0], len);
-            match call {
-                Call::DispatchVp { .. } => lemma_dispatch_alike(s, c, call, outcome.out[0], len),
-                Call::AssertInterrupt { vp, .. } => {
-                    lemma_vp_alike(s, vp, mid.vp(vp));
-                    lemma_vp_alike(mid, r, t.vp(r));
-                    lemma_alike_trans(s, mid, t);
-                },
-                Call::AssertVirtualInterrupt { partition: p, .. } => {
-                    reveal(delivered);
-                    assert(mid.partitions.dom() =~= s.partitions.dom());
-                    assert(mid.partitions[p].vps.dom() =~= s.partitions[p].vps.dom());
-                    lemma_vp_alike(mid, r, t.vp(r));
-                    lemma_alike_trans(s, mid, t);
-                },
-                _ => {},
+            let out = outcome.out[0];
+            if call is DispatchVp {
+                lemma_dispatch_alike(s, c, call, out, len);
+                return;
             }
+            lemma_effect_alike(s, c, call, out, len);
+            effect(s, c, call, out, len)
         },
         Hypercall::Rep { reps, start } => {
             lemma_queries(s, reps, outcome.out, start, outcome.reps);
+            s
         },
-        _ => {},
-    }
-    assert(t.partitions.dom() =~= s.partitions.dom());
-    assert(t.partitions[ROOT].vps.dom() =~= s.partitions[ROOT].vps.dom());
+        _ => s,
+    };
+    lemma_vp_alike(mid, r, t.vp(r));
+    lemma_alike_trans(s, mid, t);
 }
 
 /// The step of a VP that a CPU runs keeps what the lock guards: it changes that VP alone, whose

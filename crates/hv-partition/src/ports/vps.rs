@@ -68,7 +68,7 @@ use super::spec::{
     cpuid_of, hypercall_frame, keeps_page_of, keeps_tsc_page_of, msr_set, pool_of, retabled,
     root_page, tsc_frame, tsc_stored,
 };
-use super::{AddressSpace, NoMemory, Stores};
+use super::{AddressSpace, CurrentRoot, NoMemory, Stores};
 #[cfg(verus_only)]
 use crate::guest::read_through;
 #[cfg(verus_only)]
@@ -484,7 +484,8 @@ pub trait Vps: Sized {
     /// state, with nothing pending and an empty CPUID table, with the run page of root frames
     /// `run_page`, and with `nested_root`, the physical address of the root of `p`'s nested tables
     /// (VMX: its EPT; SVM: its NPT), 4-KByte aligned and below `nested_bound`, which its
-    /// dispatches load without the lock. In a stage B child (`apic`), its APIC holds its power-up
+    /// dispatches load without the lock, and the token that says that it's `p`'s now, which the VP
+    /// keeps for its entries. In a stage B child (`apic`), its APIC holds its power-up
     /// state too, with the base, the ID, and the timer's clock that hv-spec's CreateVp gives it
     /// (`abi::apic::defaults`), whose rate is `apic`'s. Its records come from the pool: its control
     /// block, its registers, and its XSAVE area. When it fails, nothing changes, and the frames are
@@ -494,7 +495,7 @@ pub trait Vps: Sized {
         frames: &mut Frames,
         p: u16,
         i: u32,
-        nested_root: u64,
+        nested_root: (u64, Tracked<CurrentRoot<'_>>),
         run_page: [u64; 2],
         apic: Option<u64>,
     ) -> (r: Result<(), NoMemory>)
@@ -506,8 +507,10 @@ pub trait Vps: Sized {
             old(self).phase(p as nat) == Some(Phase::Setup),
             !old(self).vps(p as nat).contains_key(i as nat),
             run_page[0] != run_page[1],
-            nested_root % 4096 == 0,
-            nested_root < Self::nested_bound(),
+            nested_root.0 % 4096 == 0,
+            nested_root.0 < Self::nested_bound(),
+            nested_root.1@.partition() == p,
+            nested_root.1@.root() == nested_root.0,
             old(self).metadata(p as nat) <= pool_of(old(frames)@, p as nat),
         ensures
             final(self).cpus() == old(self).cpus(),

@@ -51,6 +51,8 @@ use soft::RegFile;
 #[cfg(verus_keep_ghost)]
 pub(crate) use soft::proofs::lemma_put_back;
 #[cfg(verus_keep_ghost)]
+pub use soft::proofs::{lemma_loaded, lemma_own_again, lemma_own_elsewhere};
+#[cfg(verus_keep_ghost)]
 pub use soft::spec as soft_spec;
 pub use soft::{Run, SoftSwitch};
 
@@ -58,7 +60,7 @@ verus! {
 
 /// The soft registers of the processor that runs this code, and its VM entries, through
 /// hv-intrinsics. Trusted (docs/TRUSTED.md): its ghost state says what the processor holds, and what
-/// each guest found there and left.
+/// each guest found in its registers and left there.
 pub struct CpuRegFile {
     #[allow(dead_code)]
     held: Ghost<spec_fn(Reg) -> int>,
@@ -119,7 +121,7 @@ impl RegFile for CpuRegFile {
         gate: Option<&AtomicU32>,
         switch: &mut Switch,
         _caps: &Caps,
-        Tracked(_prepared): Tracked<Prepared>,
+        Tracked(_prepared): Tracked<Prepared<'_>>,
     ) -> Result<Entry, VmFail> {
         // SAFETY: as the caller guarantees.
         unsafe {
@@ -181,8 +183,8 @@ pub fn instruction_info() -> Result<u64, VmFail> {
 /// current VMCS, with the CPU's check of the tables that the guest runs on; the processor's
 /// capabilities; the VMCS's shadow; whether its guest is a child's; and what the trampoline does
 /// around the guest's run. What an entry asks of them is `Prepared::ok`.
-pub tracked struct Prepared {
-    pub writes: Written,
+pub tracked struct Prepared<'a> {
+    pub writes: Written<'a>,
     pub ghost caps: VmxCaps,
     pub ghost vmcs: Vmcs,
     pub ghost child: bool,
@@ -389,7 +391,7 @@ pub unsafe fn run(
     switch: &mut Switch,
     soft: &mut SoftSwitch<CpuRegFile>,
     child: bool,
-    Tracked(check): Tracked<Refreshed>,
+    Tracked(check): Tracked<Refreshed<'_>>,
 ) -> (r: Result<Exit, NotRun>)
     requires
         old(vmcs).checked.controls.eptp == ept_pointer(check.root()),
@@ -408,8 +410,8 @@ pub unsafe fn run(
             old(vmcs).launched,
         ) && spec::fields_written(old(vmcs).checked.controls)),
         r matches Err(NotRun::Gated) ==> *final(vmcs) == (Vmcs { soft_set: 0, ..*old(vmcs) }),
-        // T6 for the soft registers: a guest that ran found its own, and what it left is due to it
-        // next (`soft_spec::due`), and to one that didn't run, the same is still due.
+        // T6 for the soft and general registers: a guest that ran found its own, and what it left
+        // is due to it next (`soft_spec::due`), and to one that didn't run, the same is still due.
         soft_spec::switched(
             r,
             *old(soft),

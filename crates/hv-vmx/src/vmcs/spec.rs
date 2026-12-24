@@ -20,7 +20,7 @@ use vstd::prelude::*;
 
 use super::PROC_CHOSEN;
 use crate::caps::{PROC2_ENCLS, PROC2_NATIVE, PROC2_USER_WAIT};
-use crate::run::soft_spec::soft;
+use crate::run::soft_spec::{general, soft};
 use crate::view::spec::in_mode;
 
 verus! {
@@ -193,14 +193,12 @@ pub open spec fn transitions_spare(r: Reg) -> bool {
 /// The registers that hv-vmx's own code switches around VMX's transitions, where `spec_ctrl` says
 /// whether hv switches IA32_SPEC_CTRL: in the entry and exit stubs (`hv_intrinsics::vmx`'s
 /// `vm_enter` and `vm_exit`), the general registers but RSP, and IA32_SPEC_CTRL; and in `run`, the
-/// soft registers, CR2, DR0 to DR3, and DR6, as its contract says (`soft_spec::switched`).
+/// soft registers, CR2, DR0 to DR3, and DR6. That it does so, `run`'s contract says of all but
+/// IA32_SPEC_CTRL (`soft_spec::switched`).
 pub open spec fn code_switches(r: Reg, spec_ctrl: bool) -> bool {
     ||| soft(r)
-    ||| match r {
-        Reg::Gpr(n) => n < 16 && n != 4,
-        Reg::Msr(index) => index == IA32_SPEC_CTRL && spec_ctrl,
-        _ => false,
-    }
+    ||| general(r)
+    ||| r == Reg::Msr(IA32_SPEC_CTRL) && spec_ctrl
 }
 
 } // verus!
