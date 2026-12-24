@@ -917,8 +917,9 @@ its VMCB and gives hv-svm's fetch the child's memory.
 - **Verified contracts.**
   - `hv_vp::dispatch::dispatch`, which requires that the binding is this CPU's and that the capabilities are the
     CPU's. It ensures that no block is current once it succeeds, and that a failure leaves the current block as it
-    was. It refuses a VP exactly as `dispatch::spec::refusal` says, by the records that it saw (`dispatch::Seen`,
-    #3055), and for a stage A VP, that makes it hv-spec's DispatchVp (`dispatch::model::lemma_dispatch_a`, #3088).
+    was. It refuses a VP that it holds exactly as `dispatch::spec::refusal` says, by the records that it saw
+    (`dispatch::Seen`, #3055). For a stage A VP, that makes it hv-spec's DispatchVp, given that the glue reads the run
+    page as hv-spec's decode does (`dispatch::model::lemma_dispatch_a`, #3088).
   - Inside it: the slot protocol (hold, run, park), `hv_vp::child::run` (the entry checks before every entry, T8),
     the exit loaders, the VP policy and register calls, the shootdown, and the mitigation choice.
   - The glue's `child::Host` keeps what the dispatcher's contract names across `handle` and `leave`. The
