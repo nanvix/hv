@@ -297,6 +297,11 @@ The refusals that real firmware may trip:
   address (MGAW); a processor without CLFLUSH; and units whose largest pages make the identity domain's tables
   outgrow the boot pool: with 4-KiB pages only, they take about 2 MiB per GiB of the memory that the platform
   describes ([boot](architecture/boot.md#vt-d-first)).
+- **A VT-d unit that doesn't finish a command.** hv polls a unit's status up to 1,000,000 times for each command, and
+  then refuses to start. The symptom is `hv refuses to start: VT-d: Unit(N, Timeout)`. The first such wait isn't for a
+  command of hv's: if firmware changed whether the unit's protected memory regions are enabled (PMEN_REG's EPM), and
+  the unit hasn't followed yet (PRS), hv waits until it has, since a unit takes one command at a time. The record of a
+  native boot shows PMEN_REG ([`bootinfo.bin`](#bootinfobin), "VT-d at hand-over").
 - **Firmware's invalidation queue stays on.** When firmware leaves VT-d's queued invalidation running, hv waits until
   each unit has fetched its descriptors and turns the queue off. QEMU's unit keeps the queue on unless the last
   descriptor it fetched was an invalidation wait, and real units may too. hv then refuses to start rather than add a
@@ -850,7 +855,7 @@ The checks, in hv's order:
 | `vtd-clflush` | The bootstrap processor has CLFLUSH |
 | `vtd-units` | Before hv touches a unit, each one fits the identity domain: a host address width of 12 to 52 bits that covers the domain's tables, 4-level tables, the domain's page sizes, and a guest address width (MGAW) that covers the frames below the domain's bound |
 | `vtd-domain-pool` | The identity domain's tables and the context tables fit in the boot pool |
-| `vtd-takeover` | hv takes over each unit, from the last to the first: the unit's queue, status word, and root table lie within its host address width; it needs no write-buffer flushing, isn't in caching mode, drains, and has queued invalidation, 4-level tables, and an MGAW of 30 bits or more; its fault-recording registers lie inside its page; firmware's invalidation queue, if it's on, is fully fetched and then turns off; and the unit finishes hv's commands in time. One id covers them all, since hv checks them unit by unit |
+| `vtd-takeover` | hv takes over each unit, from the last to the first: the unit's queue, status word, and root table lie within its host address width; it needs no write-buffer flushing, isn't in caching mode, drains, and has queued invalidation, 4-level tables, and an MGAW of 30 bits or more; its fault-recording registers lie inside its page; a change of its protected memory regions that firmware left pending completes; firmware's invalidation queue, if it's on, is fully fetched and then turns off; and the unit finishes hv's commands in time. One id covers them all, since hv checks them unit by unit |
 | `root-mtrrs` | The processor has at most 16 variable MTRRs (IA32_MTRRCAP.VCNT), as many as the root has. A processor without MTRRs passes |
 | `root-maxphyaddr` | The processor's MAXPHYADDR (CPUID.80000008H:EAX[7:0]) is 32 to 52 bits, as the root's MTRRs need |
 | `root-ept` | The root's EPT covers the frame table, and its tables fit in the boot pool |
