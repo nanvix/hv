@@ -698,9 +698,6 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 | Every child's control block has the children's filter | hv-vp `record::spec::child_exits`, in `Record::wf`; hv-vmx `Bitmaps::fill`, `Block::new`; hv-svm `Maps::fill` |
 | At an exit that reaches past a child's registers, hv takes only a value that the VP's CPUID and the CPU allow | hv-vp `child::own::handle` (`own::spec::effect`); `exits::xsetbv`, `mov_to_cr0`, `pred_cmd`, `loadable`, `msrs_loadable` |
 | hv chooses the mitigations that each CPU's enumeration calls for, and the CPUs that its checks let run children are the model's, given that boot's record takes them from the same enumerations (`Enumerations::of`) | hv-vp `mitigation`: `Enumerated::choose`, `SpecCtrl::shared`, `fits`, `covers`, `Enumerated::runs_children`; `dispatch::cpus::proofs::lemma_child_cpus`, `lemma_unavailable` |
-| The value that hv picks for its own IA32_SPEC_CTRL sets IBRS, and BHI_DIS_S, exactly where every CPU that has the MSR can hold it, by the enumerations that hv's glue passes in | hv-vp `mitigation`: `SpecCtrl::shared`, `value` |
-| For each run, a backend picks the switch of IA32_SPEC_CTRL between hv's value and the guest's, and, for a child only, the CPU's other mitigations. That its trampoline gets what it picks isn't part of it (below) | hv-vmx `Cpu::switch`; hv-svm `Cpu::switch`, `Block::prepare_switch`; in both, `cpu::spec::switch`, `Cpu::set_mitigations` |
-| Under VMX, a child's XSAVES and XRSTORS exit wherever they'd touch a state component that IA32_XSS enables, with a VMCS that hv-vmx's `run` wrote from the child's control block | hv-vmx `block::proofs::lemma_xsaves_exits`, of a canonical block (`Block::is_canonical`): `Block::new` makes one, and hv-vp's `child::run` requires and keeps it (`record::spec::checkable`) |
 | A child's record holds its VP's registers in the model, given hv's ownership of its bits of CR0 and CR4 (`hv_owned`, #3026), and records with the same view plan the same, given that an event to redo is well formed (`redo_wf`, #3036) | hv-vp `switch::view::lemma_loaded`; `switch::alike::lemma_same_view`, `lemma_same_plan`; stage B: `switch::stage_b::lemma_same_plan_b` |
 | hv owns a child's CR0.PG, and a MOV to CR0 that switches paging leaves the registers that hv-hwspec's model gives | hv-vp `child_exits`, `exits::mov_to_cr0`, `switch::cr_exit::lemma_cr0_written` |
 | A child's IA32_DEBUGCTL stays 0 | hv-vp `record::spec::determined`, which the run's loop keeps; `exits::write_debugctl`, `switch::msr_exit::lemma_debugctl`; hv-virt `Processor::enter` |
@@ -738,8 +735,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   say which instructions a child runs natively, and why they reach only its own state (#655): the user-wait
   instructions raise #UD, which turning user wait off in children's blocks gives (#651, vmx-enable), and XSAVES and
   XRSTORS run under the child's own IA32_XSS, which the world switch has to load (#636), with #651's all-ones
-  XSS-exiting bitmap as a backstop (#3025): a child's XSAVES and XRSTORS exit should IA32_XSS ever hold the root's.
-  hv-vp's split of every register that a child reaches without an exit, under VMX: the list of
+  XSS-exiting bitmap as a backstop, which a unit test checks (#3025): a child's XSAVES and XRSTORS exit should IA32_XSS
+  ever hold the root's. hv-vp's split of every register that a child reaches without an exit, under VMX: the list of
   which ones VM transitions switch, by hv-hwspec's register and VM-transition models, which the backend, and which hv's
   software (#636). That they do isn't part of it (below). Each CPU's choice of speculation mitigations (#638),
   world-switch. The children's intercept filter, which every child's control block shares: a child reaches natively only
@@ -752,8 +749,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   (`SpecCtrl::shared`, `SpecCtrl::fits`, #728), world-switch. The module reads AMD's enumeration too, CPUID
   80000008H:EBX's IBPB and IA32_SPEC_CTRL controls, which `choose`, `SpecCtrl`, and `same_controls` take with Intel's,
   and which Intel's processors leave clear (#1341), world-switch. On AMD, hv's choice of its own IA32_SPEC_CTRL value is
-  one that every CPU can hold (`SpecCtrl::shared`, #1391), vp-regs, and it sets IBRS wherever they all can (#3025). The
-  SVM glue that loads it, and AMD's other mitigations, are M8's
+  one that every CPU can hold (`SpecCtrl::shared`, #1391), vp-regs; that it sets IBRS wherever they all can is tested
+  (#3025). The SVM glue that loads it, and AMD's other mitigations, are M8's
   ([across the theorems](#across-the-theorems)). The map from a parked VP's record to hv-spec's model of the VP
   (`Record::view`, #912), a definition that the VP port's reads of the record agree with (`record::spec::lemma_view`),
   world-switch. A child's record holds its VP's value in the model for every register that the child reaches, but for
@@ -841,8 +838,11 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   - **That the processor enters a child with its control block (#3021):** its intercepts, its filter, and hv's bits of
     CR0 and CR4. hv-vmx's `run` writes the VMCS, and hv-svm's `prepare_entry` composes the VMCB, but neither contract
     says so.
-  - That a child's run gets the mitigations that its backend picked for it, and the values of IA32_SPEC_CTRL: no
-    contract says that the trampoline gets what `Cpu::switch` returned (#3025).
+  - Which mitigations a backend runs around a child, and with which values of IA32_SPEC_CTRL (#3025). hv-vmx's
+    `Cpu::switch` picks them without a contract. hv-svm's has one, but no contract says that the trampoline gets what it
+    picked. Nor does one say that a child's XSAVES and XRSTORS would exit if IA32_XSS ever held the root's value
+    (`Block::new`), or that hv's own IA32_SPEC_CTRL sets IBRS wherever every CPU can hold it (`SpecCtrl::shared`): unit
+    tests check both.
   - That the exit that hv handles is the one that the processor took (#3027): for every exit under SVM, and for most of
     them under VMX (above, with the backends' report).
   - That the processor exits where the children's MSR filter says so. Each backend proves its bitmaps by its own reading
