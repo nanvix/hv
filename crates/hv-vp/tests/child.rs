@@ -254,6 +254,9 @@ struct Hv<'a> {
     sends: Option<(u32, u8)>,
     marks: Option<u32>,
     owes: Option<u32>,
+    /// A vector for the VP that another CPU sends it before the kick that makes the VP exit for an
+    /// NMI this many times, so that it waits for the VP as hv handles that exit.
+    waits: Option<(u32, u8)>,
 }
 
 /// The notification of the tests' APIC buses: the CPU that it kicked, at most once.
@@ -286,6 +289,18 @@ impl<'a> Hv<'a> {
     fn apic_bus(&self, cpu: u64) -> ApicBus<'a, Record<Block>, Heap, Kicks> {
         let (directory, kicks) = self.parts();
         ApicBus::new(directory, 0, self.vp, cpu, kicks)
+    }
+
+    /// Sends the VP the interrupt `vector`, as another CPU does.
+    fn send(&mut self, vector: u8) {
+        let (mut cell, handle) = self.held_slot().local().0.acquire_write();
+        match cell.local.as_mut() {
+            Some(l) => {
+                l.vlapic.assert_fixed(vector, false);
+            }
+            None => self.vectors.push(vector),
+        }
+        handle.release_write(cell);
     }
 
     /// The slot of that VP, whose APIC side its dispatch serves.
@@ -454,18 +469,14 @@ impl Host<Block> for Hv<'_> {
 
     fn nmi(&mut self) {
         self.nmis += 1;
+        if let Some((_, vector)) = self.waits.take_if(|&mut (nmis, _)| nmis == self.nmis) {
+            self.send(vector);
+        }
     }
 
     fn reopen(&mut self) -> bool {
         if let Some((_, vector)) = self.sends.take_if(|&mut (nmis, _)| nmis == self.nmis) {
-            let (mut cell, handle) = self.held_slot().local().0.acquire_write();
-            match cell.local.as_mut() {
-                Some(l) => {
-                    l.vlapic.assert_fixed(vector, false);
-                }
-                None => self.vectors.push(vector),
-            }
-            handle.release_write(cell);
+            self.send(vector);
         }
         if self.marks == Some(self.nmis) {
             self.parts().0.mark_stale(0, u64::from(self.vp));
@@ -820,7 +831,7 @@ fn a_second_kick_in_a_row_returns_to_the_root_and_the_next_run_takes_its_interru
         let kicks = (0..3).map(|_| Run::exit(Exit::Nmi, 0));
         let (mut cpu, mut rec) = child(kicks.chain([Run::exit(IO, 1)]));
         let mut hv = Hv {
-            sends: Some((2, 0x51)),
+            waits: Some((2, 0x51)),
             ..Hv::default()
         };
         if apic {
@@ -829,6 +840,11 @@ fn a_second_kick_in_a_row_returns_to_the_root_and_the_next_run_takes_its_interru
         let first = run(&mut cpu, &mut rec, &mut hv);
         assert_eq!(first, (Stop::Interrupted, 2, true), "stage B: {apic}");
         assert_eq!((hv.nmis, rec.block.injected.len()), (2, 0));
+        if apic {
+            assert_eq!(read(&hv, |l| l.vlapic.pending()), Some(0x51));
+        } else {
+            assert_eq!(hv.vectors, [0x51]);
+        }
         // The next run counts its kicks from the start again.
         let next = run(&mut cpu, &mut rec, &mut hv);
         assert_eq!(next, (exit(IO, 1), 1, true), "stage B: {apic}");
