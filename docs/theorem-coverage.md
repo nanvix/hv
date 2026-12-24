@@ -1898,9 +1898,8 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
   - **That under VMX, hv enters with its block's own shadow (#3025):** that `Processor::enter` gives `run` that one, of
     which only the EPT pointer is checked ([T4](#t4-unmap-and-tlb-safety)), and says rightly whether the block is a
     child's. It's also code that the shadow's launch state is the VMCS's, which `Processor::load` keeps after its
-    VMCLEAR. And that between its writes and the entry, `run` doesn't write another shadow, and makes no other VMCS
-    current, is review of that one function: the writes have a file of their own, and no other in hv-vmx may name
-    VMWRITE.
+    VMCLEAR. And that between its writes and the entry, `run` makes no other VMCS current, is review of that one
+    function.
   - **That DispatchVp refuses a VP exactly where its state fails the checks (#3032).** `dispatch::invalid` decides each
     check, and what comes next takes only a VP that passed: a stage B VP's latch hold all of them, and `Host::enter` the
     switched MSRs'. But `dispatch`'s own contract doesn't say when it refuses a VP, and it's code that the run checks

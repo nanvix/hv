@@ -323,7 +323,7 @@ impl Prepared {
         &&& fields_written(self.vmcs.checked.controls)
         &&& vm_entry_checks_pass(self.caps, self.vmcs.checked, launched, launched)
         &&& launched == self.vmcs.launched
-        &&& self.vmcs.checked.controls.eptp == ept_pointer(self.check.root())
+        &&& self.vmcs.checked.controls.eptp == ept_pointer(self.writes.check().root())
     }
 
     /// The VM entry that hv makes with this, VMRESUME if `launched` and VMLAUNCH otherwise: the

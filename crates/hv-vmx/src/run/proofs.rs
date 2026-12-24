@@ -296,7 +296,7 @@ pub proof fn lemma_prepared(p: Prepared)
         holds(p.writes.fields(), p.vmcs),
         fields_written(p.vmcs.checked.controls),
         vm_entry_checks_pass(p.caps, p.vmcs.checked, p.vmcs.launched, p.vmcs.launched),
-        p.vmcs.checked.controls.eptp == ept_pointer(p.check.root()),
+        p.vmcs.checked.controls.eptp == ept_pointer(p.writes.check().root()),
     ensures
         p.ok(p.vmcs.launched),
 {
@@ -320,7 +320,7 @@ pub proof fn lemma_prepared_passes(p: Prepared, launched: bool)
             ..p.vmcs.checked
         }),
         unchecked_held(p.writes.fields(), p.vmcs),
-        p.entry(launched).vmcs.controls.eptp == ept_pointer(p.check.root()),
+        p.entry(launched).vmcs.controls.eptp == ept_pointer(p.writes.check().root()),
 {
     reveal(Prepared::ok);
     let prior = choose|prior: Map<u32, u64>| p.writes.fields() == #[trigger] writes(prior, p.vmcs);

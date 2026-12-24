@@ -10,8 +10,9 @@
 //! `write_fields` records its writes as it makes them (`record`), and the step that enters requires
 //! that record and uses it up (`Prepared`). So every entry of hv's passes the checks on what the
 //! VMCS then holds, whatever it held before in the fields that `run` doesn't write
-//! (`proofs::lemma_t8`). The entry also uses up the CPU's check of the root that the VMCS's EPT
-//! pointer names (`Refreshed`, T4).
+//! (`proofs::lemma_t8`). The record holds the CPU's check of the root that the VMCS's EPT pointer
+//! names (`Refreshed`, T4), which `write_fields` takes: so one check buys one write of the VMCS, and
+//! one entry.
 //! After the exit it reads the guest state back, so the shadow's guest state stays the one that
 //! the processor holds, and the next entry checks it again, but for the CR0 and CR4 bits that hv
 //! owns, which it puts back (`keep_owned`). The shadow's controls stay the caller's: they say how
@@ -45,7 +46,7 @@ pub mod spec;
 #[cfg(test)]
 mod tests;
 
-use record::{Writes, write_fields};
+use record::{Written, write_fields};
 use soft::RegFile;
 #[cfg(verus_keep_ghost)]
 pub use soft::spec as soft_spec;
@@ -195,12 +196,11 @@ pub fn instruction_info() -> Result<u64, VmFail> {
 }
 
 /// One VM entry as hv prepared it (`run`), which the entry uses up: the record of hv's writes to the
-/// current VMCS; the CPU's check of the tables that the guest runs on; the processor's capabilities;
-/// the VMCS's shadow; whether its guest is a child's; and what the trampoline does around the
-/// guest's run. What an entry asks of them is `Prepared::ok`.
+/// current VMCS, with the CPU's check of the tables that the guest runs on; the processor's
+/// capabilities; the VMCS's shadow; whether its guest is a child's; and what the trampoline does
+/// around the guest's run. What an entry asks of them is `Prepared::ok`.
 pub tracked struct Prepared {
-    pub writes: Writes,
-    pub check: Refreshed,
+    pub writes: Written,
     pub ghost caps: VmxCaps,
     pub ghost vmcs: Vmcs,
     pub ghost child: bool,
@@ -455,14 +455,13 @@ pub unsafe fn run(
     // SAFETY: the caller guarantees that the VMCS is current, returns its exits to hv, and confines
     // the guest; the check above guarantees that the entry passes the modeled checks.
     let entered = unsafe {
-        let written = match write_fields(vmcs) {
+        let written = match write_fields(vmcs, Tracked(check)) {
             Ok(written) => written,
             Err(failed) => return Err(NotRun::Failed(failed)),
         };
         let Tracked(writes) = written;
         let tracked prepared = Prepared {
             writes,
-            check,
             caps: caps@,
             vmcs: *vmcs,
             child,

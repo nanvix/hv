@@ -5,10 +5,12 @@
 //!
 //! Outside this file, `write_fields` is the only way to a record, and to a write: the rest is
 //! private, and the trust report lets no other file of hv-vmx name VMWRITE (docs/TRUSTED.md,
-//! "Restricted names"). It writes every field of a shadow, so no record leaves one out.
+//! "Restricted names"). It writes every field of a shadow, so no record leaves one out, and it takes
+//! the CPU's check, which buys one entry (T4), so hv writes the VMCS once for each entry.
 
 use hv_hwspec::vmx::guest::Segment;
 use hv_intrinsics::vmx::{self, VmFail};
+use hv_virt::flush::Refreshed;
 use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
@@ -18,18 +20,13 @@ use crate::vmcs::{ENCLS_EXITING, Vmcs, field};
 verus! {
 
 /// What the current VMCS holds, field by field: whatever it held before hv's first write, and hv's
-/// writes since. An entry uses it up (`Prepared`), since the run after it changes the VMCS.
-pub tracked struct Writes {
+/// writes since.
+tracked struct Writes {
     #[allow(dead_code)]
     ghost fields: Map<u32, u64>,
 }
 
 impl Writes {
-    /// The value of each field, by encoding.
-    pub closed spec fn fields(self) -> Map<u32, u64> {
-        self.fields
-    }
-
     /// The record before hv's first write, of which hv knows nothing.
     proof fn begin() -> (tracked w: Writes) {
         Writes { fields: arbitrary() }
@@ -47,7 +44,7 @@ unsafe fn put(Tracked(w): Tracked<Writes>, encoding: u32, value: u64) -> (r: Res
     VmFail,
 >)
     ensures
-        r matches Ok(n) ==> n@.fields() == w.fields().insert(encoding, value),
+        r matches Ok(n) ==> n@.fields == w.fields.insert(encoding, value),
         r is Ok ==> vmx::wrote(encoding, value),
 {
     // SAFETY: the caller guarantees that the value is sound.
@@ -68,7 +65,7 @@ unsafe fn write_segment(w: Tracked<Writes>, index: u32, s: &Segment) -> (r: Resu
     requires
         index < 8,
     ensures
-        r matches Ok(n) ==> n@.fields() == spec::segment_writes(w@.fields(), index, *s),
+        r matches Ok(n) ==> n@.fields == spec::segment_writes(w@.fields, index, *s),
 {
     proof {
         reveal(spec::segment_writes);
@@ -89,7 +86,7 @@ unsafe fn write_segment(w: Tracked<Writes>, index: u32, s: &Segment) -> (r: Resu
 /// As for `run`.
 unsafe fn write_from(w: Tracked<Writes>, v: &Vmcs) -> (r: Result<Tracked<Writes>, VmFail>)
     ensures
-        r matches Ok(n) ==> n@.fields() == spec::writes(w@.fields(), *v),
+        r matches Ok(n) ==> n@.fields == spec::writes(w@.fields, *v),
 {
     proof {
         reveal(spec::control_writes);
@@ -204,19 +201,45 @@ unsafe fn write_from(w: Tracked<Writes>, v: &Vmcs) -> (r: Result<Tracked<Writes>
     }
 }
 
-/// Writes every field of `v` to the current VMCS, and returns the record of what it holds then
-/// (`spec::holds`).
+/// The record of hv's writes of one shadow to the current VMCS (`Writes`), and the CPU's check for
+/// which hv made them. One check makes one of these, and an entry uses it up (`Prepared`), since the
+/// run after it changes the VMCS: so what an entry finds is what hv wrote last.
+pub tracked struct Written {
+    #[allow(dead_code)]
+    writes: Writes,
+    #[allow(dead_code)]
+    check: Refreshed,
+}
+
+impl Written {
+    /// The value of each field, by encoding.
+    pub closed spec fn fields(self) -> Map<u32, u64> {
+        self.writes.fields
+    }
+
+    /// The CPU's check of the tables that the guest runs on (T4).
+    pub closed spec fn check(self) -> Refreshed {
+        self.check
+    }
+}
+
+/// Writes every field of `v` to the current VMCS, for the one entry that `check` buys, and returns
+/// the record of what it holds then (`spec::holds`).
 ///
 /// # Safety
 ///
 /// As for `run`.
-pub unsafe fn write_fields(v: &Vmcs) -> (r: Result<Tracked<Writes>, VmFail>)
+pub unsafe fn write_fields(v: &Vmcs, Tracked(check): Tracked<Refreshed>) -> (r: Result<
+    Tracked<Written>,
+    VmFail,
+>)
     ensures
-        r matches Ok(n) ==> spec::holds(n@.fields(), *v),
+        r matches Ok(n) ==> spec::holds(n@.fields(), *v) && n@.check() == check,
 {
     let tracked begun = Writes::begin();
     // SAFETY: as the caller guarantees.
-    unsafe { write_from(Tracked(begun), v) }
+    let Tracked(writes) = unsafe { write_from(Tracked(begun), v)? };
+    Ok(Tracked(Written { writes, check }))
 }
 
 } // verus!
