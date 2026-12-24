@@ -978,28 +978,30 @@ state has each CPU in the partition that the protocol has it in, which is the op
     report (hv-virt's `exit::spec::unfit`), as a task switch's doesn't under VMX, since hv-virt has no exit for it,
     or the backend gave the run up for one of the reasons that it lists (`Processor::gave_up`, below).
 
-  hv-vp's run takes all three wherever it acts on the exit (hv-virt's `processor::returned`, against the block that
-  ran to it): the run's exits that hv handles, forwards, or shuts a VP down on (`child::finish_exit`, `handle_exit`),
-  and a forwarded exit and a shutdown, for the proofs (`child::exited`, `shut_down`), so that the run can't swap the
-  exit for another after the entry, an unsupported or a held-back one among them (#3027). It states `described` of the
-  report wherever else it acts on the exit: a stage B VP's HLT (`child::halting`), the exits that hv handles itself
+  hv-vp's run takes all three wherever it acts on the exit (hv-virt's `processor::returned`, against the block that ran
+  to it): the run's exits that hv handles, forwards, or shuts a VP down on (`child::finish_exit`, `handle_exit`), and a
+  forwarded exit and a shutdown, for the proofs (`child::exited`, `shut_down`), so that the run can't swap the exit for
+  another after the entry, an unsupported or a held-back one among them (#3027). It states `described` of the report
+  wherever else it acts on the exit: a stage B VP's HLT (`child::halting`), the exits that hv handles itself
   (`child::handled_itself`, `reflected_shut`, #2787), and a stage B VP's access to its vLAPIC, which also names its
-  exit: a nested fault at the page's address, an access to an APIC MSR, or a MOV of CR8 with its register
-  (`child::accessed`, `Accessed::named`). The backends' predicates:
+  exit: a nested fault at the page's address, in its direction, an access to an APIC MSR, or a MOV of CR8 with its
+  register (`child::accessed`, `Accessed::named`). The backends' predicates:
   - **VMX.** The report is the values that VMREADs of the VM-exit information fields gave, each from its own
     (`processor::spec::took`, from `run::spec::read`, on hv-intrinsics' `vmx::gave`, which only a VMREAD of that field
     ensures, #3045), and so is the guest state that the decoder reads (`run::spec::read_guest`, with hv-paging's
     `Load::gave` for a load). The decoder proves `described` from them for every exit that it decodes (`exits::exit`,
     `msr`, `port_io`, #3051), and `took` keeps what it proves that `described` leaves open: a nested fault is never
-    `reserved`, with a linear address exactly where the qualification's bit 7 says that one is valid, and an MSR exit's
-    MSR is the one that the saved ECX names (`exits::decode`); nor is a decoded exit a held-back one.
-    It calls an exit unsupported only where no exit that the block allows fits the report, or where it declines it,
-    as a failed entry, a delivery that it can't read, or ENCLS or the preemption timer with their controls off
-    (`exits::declined`, #3109). `enter` keeps the reason for every other unsupported exit, with its evidence
-    (`processor::Gave`, `processor::spec::gave`, #3116): an access to a control register that the block allows but hv
-    doesn't take; a shadow that fails the entry checks or uses a field that `run::run` doesn't write; a saved state
-    that isn't in hv-virt's form or fails the checks; or a child's run that set a bit of its IA32_DEBUGCTL or halted
-    it. A machine check during the entry keeps only its basic exit reason, since the entry left the guest as it was.
+    `reserved`, with a linear address exactly where the qualification's bit 7 says that one is valid, an MSR exit's MSR
+    is the one that the saved ECX names, and an LMSW's source is in the qualification's bits 31:16 (`exits::decode`); a
+    decoded exit is never a held-back one, and is unsupported where the IDT-vectoring information is valid but names no
+    event that the decoder reads. It calls an exit unsupported only where no exit that the block allows fits the report,
+    or where it declines it, as a failed entry, a delivery that it can't read, or ENCLS or the preemption timer with
+    their controls off (`exits::declined`, #3109). `enter` keeps the reason for every other unsupported exit, with its
+    evidence (`processor::Gave`, `processor::spec::gave`, #3116): an access to a control register that the block allows
+    but hv doesn't take; a shadow that fails the entry checks or uses a field that `run::run` doesn't write; a saved
+    state that isn't in hv-virt's form or fails the checks; or a child's run that set a bit of its IA32_DEBUGCTL or
+    halted it. A machine check during the entry keeps only its basic exit reason, since the entry left the guest as it
+    was.
   - **SVM.** The report is the exit that the VMCB's fields decode to, not the one that hv decoded
     (`processor::spec::took`, #3098): the exit that `Block::route` routed last in this run, from EXITCODE, EXITINFO1,
     EXITINFO2, and DR6 by `exits::decode`'s contract, against hv-hwspec's `svm::exit`, or from the instruction at RIP

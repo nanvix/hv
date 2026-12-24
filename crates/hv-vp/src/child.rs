@@ -609,12 +609,15 @@ impl<B: ControlBlock> Accessed<B> {
 
 /// Access `access` to a stage B VP's vLAPIC, which is hv-spec's `op`, with the MOV's general
 /// register `gpr`, is the one that exit `e` is: a nested fault at the address of an access to the
-/// xAPIC page, and otherwise the access to an APIC MSR or to CR8 that hv-virt's `apic_access`
-/// reads from `e`, with a MOV's register.
+/// xAPIC page, in the fault's direction, and otherwise the access to an APIC MSR or to CR8 that
+/// hv-virt's `apic_access` reads from `e`, with a MOV's register.
 pub open spec fn names(e: Exit, access: Access, op: hv_spec::exit::ApicAccess, gpr: u8) -> bool {
     if access is PageRead || access is PageWrite {
-        e matches Exit::NestedFault { gpa, .. } && (access == Access::PageRead(gpa) || access
-            == Access::PageWrite(gpa))
+        e matches Exit::NestedFault { gpa, access: a, .. } && access == if a.write {
+            Access::PageWrite(gpa)
+        } else {
+            Access::PageRead(gpa)
+        }
     } else {
         &&& hv_virt::exit::spec::apic_access(e) == Some(op)
         &&& e matches Exit::CrAccess { op: CrOp::Read { gpr: g }, .. } ==> g == gpr

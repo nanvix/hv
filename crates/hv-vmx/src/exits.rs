@@ -66,8 +66,9 @@ pub open(crate) spec fn declined(raw: run::Exit, block: Block) -> bool {
 /// (`run::spec::reported`) describes the exit as hv-spec's step reads it (`Exit::described`). A
 /// nested fault is never `reserved`, which VMX doesn't report, and has a linear address exactly
 /// when its qualification's bit 7 says it's valid (Table 30-7). An MSR exit's MSR is the one that
-/// `block`'s saved ECX names. An unsupported exit is one that no exit that `block` allows fits
-/// (`unfit`), or one that the decoder `declined`.
+/// `block`'s saved ECX names, and an LMSW's source is in the qualification's bits 31:16 (Table
+/// 30-3). An unsupported exit is one that no exit that `block` allows fits (`unfit`), or one that
+/// the decoder `declined`.
 pub fn decode(raw: &run::Exit, block: &Block) -> (info: ExitInfo)
     ensures
         info.wf(),
@@ -85,6 +86,8 @@ pub fn decode(raw: &run::Exit, block: &Block) -> (info: ExitInfo)
         info.exit matches Exit::NestedFault { linear, reserved, .. } ==> !reserved && (
         linear is Some == (raw.qualification & 0x80 != 0)),
         info.exit matches Exit::Msr { msr, .. } ==> msr == block.guest().reg(Reg::Gpr(1)) as u32,
+        info.exit matches Exit::CrAccess { op: CrOp::Lmsw { source }, .. } ==> source == ((
+        raw.qualification >> 16) & 0xffff) as u16,
         info.exit is Unsupported ==> unfit(block.guest(), run::spec::report(*raw)) || declined(
             *raw,
             *block,
@@ -274,6 +277,8 @@ fn exit(raw: &run::Exit, block: &Block) -> (e: Exit)
         e matches Exit::NestedFault { linear, reserved, .. } ==> !reserved && (linear is Some == (
         raw.qualification & 0x80 != 0)),
         e matches Exit::Msr { msr, .. } ==> msr == block.guest().reg(Reg::Gpr(1)) as u32,
+        e matches Exit::CrAccess { op: CrOp::Lmsw { source }, .. } ==> source == ((raw.qualification
+            >> 16) & 0xffff) as u16,
         e is Unsupported ==> unfit(block.guest(), run::spec::report(*raw)) || declined(
             *raw,
             *block,
@@ -441,6 +446,8 @@ fn cr_access(raw: &run::Exit, block: &Block) -> (e: Exit)
         block.guest().allows_exit(e),
         e.entered(),
         e.described(run::spec::report(*raw)),
+        e matches Exit::CrAccess { op: CrOp::Lmsw { source }, .. } ==> source == ((raw.qualification
+            >> 16) & 0xffff) as u16,
         e is Unsupported ==> unfit(block.guest(), run::spec::report(*raw)),
 {
     let q = raw.qualification;

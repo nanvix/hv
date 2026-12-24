@@ -20,7 +20,7 @@ use hv_virt::caps::{Caps as Shared, Intercepts};
 use hv_virt::event::Injection;
 use hv_virt::event::spec::len_fits;
 use hv_virt::exit::spec::{fits, unfit};
-use hv_virt::exit::{Exit, ExitInfo};
+use hv_virt::exit::{CrOp, Exit, ExitInfo};
 use hv_virt::guest::spec::{Guest, GuestState, ran};
 use hv_virt::guest::{Activity, Reg, Segment};
 use vstd::prelude::*;
@@ -325,10 +325,12 @@ pub open(crate) spec fn gave(cpu: Cpu, b: Block, m: model::ExitInfo, g: Gave) ->
 
 /// Exit `info`, with report `m`, is the one that the processor took, as `enter` recorded how the
 /// entry ended (`g`, `Block::gave`): VMREADs of the VM-exit information fields gave exit `raw`
-/// (`run::spec::read`), whose report `m` is, and which the decoder took `info` from, never a
-/// held-back one, and a nested fault as `exits::decode` takes it, never `reserved` and with a
-/// linear address exactly where the qualification's bit 7 says that it's valid, or which hv refused as an access to a control
-/// register, or which failed the entry on a machine check (basic reason 41 with bit 31), with that
+/// (`run::spec::read`), whose report `m` is, and which the decoder took `info` from, as
+/// `exits::decode` takes it: never a held-back one; unsupported where the IDT-vectoring information
+/// is valid but names no event that the decoder reads; a nested fault never `reserved`, with a
+/// linear address exactly where the qualification's bit 7 says that it's valid; and an LMSW with
+/// the source in the qualification's bits 31:16. Or hv refused it as an access to a control
+/// register, or it failed the entry on a machine check (basic reason 41 with bit 31), with that
 /// exit reason; the gate held the entry back; or `enter` put the block back, with an unsupported
 /// exit.
 pub open spec fn took(g: Gave, m: model::ExitInfo, info: ExitInfo) -> bool {
@@ -342,6 +344,10 @@ pub open spec fn took(g: Gave, m: model::ExitInfo, info: ExitInfo) -> bool {
             &&& !(info.exit is Gated)
             &&& info.exit matches Exit::NestedFault { linear, reserved, .. } ==> !reserved && (
             linear is Some == (raw.qualification & 0x80 != 0))
+            &&& info.exit matches Exit::CrAccess { op: CrOp::Lmsw { source }, .. } ==> source == ((
+            raw.qualification >> 16) & 0xffff) as u16
+            &&& raw.idt_vectoring_info & 0x8000_0000 != 0 ==> info.interrupted is Some
+                || info.exit is Unsupported
         },
         Gave::Refused(_, raw) => run::spec::read(raw) && m == run::spec::report(raw)
             && info.exit is Unsupported,

@@ -42,6 +42,8 @@ use hv_virt::caps::Caps as Shared;
 use hv_virt::event::spec::len_fits;
 use hv_virt::event::{Injection, cut_len};
 #[cfg(verus_only)]
+use hv_virt::exit::CrOp;
+#[cfg(verus_only)]
 use hv_virt::exit::proofs::lemma_report;
 #[cfg(verus_only)]
 use hv_virt::exit::spec::fits;
@@ -825,6 +827,10 @@ impl Cpu {
                 &&& info.exit.described(run::spec::report(*raw))
                 &&& info.exit matches Exit::NestedFault { linear, reserved, .. } ==> !reserved && (
                 linear is Some == (raw.qualification & 0x80 != 0))
+                &&& info.exit matches Exit::CrAccess { op: CrOp::Lmsw { source }, .. } ==> source
+                    == ((raw.qualification >> 16) & 0xffff) as u16
+                &&& raw.idt_vectoring_info & 0x8000_0000 != 0 ==> info.interrupted is Some
+                    || info.exit is Unsupported
                 &&& info.exit matches Exit::Msr { msr, .. } ==> msr == old(block).guest().reg(
                     Reg::Gpr(1),
                 ) as u32
