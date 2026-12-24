@@ -81,7 +81,8 @@ pub open spec fn exits(c: Control, i: Instruction) -> bool {
 
 /// Of hv-virt's intercepts, a guest with controls `c` exits by exactly those of `x`, by hv-hwspec's
 /// model (`svm::intercepts`, `svm::exit`). Exception vector 2 stands for no exception, and an NMI
-/// exits by `x.nmi`.
+/// exits by `x.nmi`. A PAUSE may exit exactly where `x.pause` says, and each one does then, unless
+/// the VMCB has a PAUSE filter count, which no code of hv's sets.
 pub open spec fn exits_by(c: Control, x: Intercepts) -> bool {
     &&& intercepted(c, VMEXIT_INTR) == x.external_interrupt
     &&& intercepted(c, VMEXIT_NMI) == x.nmi
