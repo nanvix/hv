@@ -402,6 +402,10 @@ impl Host<Block> for Hv<'_> {
         self.hz
     }
 
+    fn nested(&self) -> bool {
+        false
+    }
+
     fn armed(&self) -> u64 {
         self.armed
     }

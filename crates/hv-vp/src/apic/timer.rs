@@ -23,7 +23,7 @@ use super::plan::spec::expires;
 use super::{Local, LocalCell, LocalPred};
 #[cfg(verus_only)]
 use super::{sourced, tied, view_of};
-use crate::time::scaled;
+use crate::time::{scaled, scaled_up};
 
 #[cfg(verus_keep_ghost)]
 pub mod spec;
@@ -60,12 +60,31 @@ impl Now {
     }
 }
 
+/// The floor between two interrupts of a periodic count (`Now::floor`) on a root's TSC of `hz` Hz:
+/// 0.2 ms, or 5 ms if `nested`, where hv itself runs under another hypervisor (`spec::floor_of`).
+pub fn floor(hz: u64, nested: bool) -> (r: u64)
+    ensures
+        r == spec::floor_of(hz, nested),
+{
+    let (whole, rest) = if nested {
+        (hz / 200, hz % 200)
+    } else {
+        (hz / 5_000, hz % 5_000)
+    };
+    if rest == 0 {
+        whole
+    } else {
+        whole + 1
+    }
+}
+
 impl Local {
     /// Expires the timer of VP `vp`, whose APIC side this is, if it's due at `now`
     /// (`spec::due_at`), as hv-spec's `Step::Expire` does (`plan::spec::expires`): the vLAPIC takes
     /// the timer's vector, and what that adds to the IRR pends from the VP itself. It returns
-    /// whether the timer was due, and leaves the side as it was if it wasn't. An expiry is a write
-    /// of its own, so the caller then writes the history.
+    /// whether the timer was due, and leaves the side as it was if it wasn't. A count's next
+    /// interrupt then waits for the floor (`spec::floor_exact`). An expiry is a write of its own,
+    /// so the caller then writes the history.
     pub fn expire(&mut self, now: Now, Ghost(vp): Ghost<VpRef>) -> (expired: bool)
         requires
             tied(*old(self)),
@@ -81,6 +100,7 @@ impl Local {
                 now,
                 view_of(Some(*final(self)))->Some_0,
             ),
+            expired ==> spec::floor_exact(view_of(Some(*final(self)))->Some_0, now),
             *final(self) == (Local {
                 vlapic: final(self).vlapic,
                 count: final(self).count,
@@ -95,8 +115,8 @@ impl Local {
         let clock = self.clock(now.tsc);
         let expired = self.vlapic.expire(now.guest()) || match clock {
             Some(clock) => {
-                let floor = scaled(now.floor, self.rate);
-                self.vlapic.expire_count(&mut self.count, clock, floor)
+                let held = scaled_up(now.tsc.saturating_add(now.floor), self.rate);
+                self.vlapic.expire_count(&mut self.count, clock, held - clock)
             },
             None => false,
         };

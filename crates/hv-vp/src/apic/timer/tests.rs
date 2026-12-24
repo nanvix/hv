@@ -5,7 +5,7 @@ use hv_vlapic::regs::Reg;
 use vstd::prelude::{Ghost, Tracked};
 use vstd::rwlock::RwLock;
 
-use super::{Now, armed_deadline, rearms, reported};
+use super::{Now, armed_deadline, floor, rearms, reported};
 use crate::apic::{Local, LocalCell, LocalPred};
 
 /// A slot's lock that holds `local`.
@@ -111,6 +111,19 @@ fn a_periodic_count_expires_at_its_end_and_then_at_the_floor_at_the_earliest() {
 }
 
 #[test]
+fn a_floor_that_ends_between_two_ticks_of_the_clock_holds_until_the_next_one() {
+    // The first interrupt comes at 41, between the ticks at 40 and 42, so the floor ends at 141.
+    let mut l = counting(0x2_0060);
+    assert!(expires(&mut l, 41));
+    assert!(!expires(&mut l, 141));
+    assert!(expires(&mut l, 142));
+    // One that would end past the TSC's 64 bits ends at its last value.
+    let mut l = counting(0x2_0060);
+    assert!(expires(&mut l, u64::MAX - 50));
+    assert!(!expires(&mut l, u64::MAX - 1));
+}
+
+#[test]
 fn a_one_shot_count_expires_once() {
     let mut l = counting(0x60);
     assert!(!expires(&mut l, 39));
@@ -127,4 +140,11 @@ fn a_masked_count_and_one_without_a_clock_never_expire() {
     let mut l = counting(0x2_0060);
     l.rate = 0;
     assert!(!expires(&mut l, u64::MAX));
+}
+
+#[test]
+fn the_floor_is_a_fifth_of_a_millisecond_and_5_ms_under_another_hypervisor() {
+    assert_eq!(floor(2_500_000_000, false), 500_000);
+    assert_eq!(floor(2_499_999_999, false), 500_000);
+    assert_eq!(floor(2_500_000_000, true), 12_500_000);
 }

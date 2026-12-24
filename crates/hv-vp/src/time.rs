@@ -5,12 +5,14 @@
 //! fast paths"): the reference TSC page's scale for the TSC's frequency, and reference time at a
 //! TSC, as hv-spec's `exit::time` defines them and OpenVMM's emulator computes them, in 128 bits
 //! where a product needs them, so that the fast path and the forwarded one agree to the unit; the
-//! page's sequence numbers; and the way back, from a scaled clock's time to the TSC, for a timer
-//! that counts on one.
+//! page's sequence numbers; and for a timer that counts on a scaled clock, the way back, from the
+//! clock's time to the TSC, and the clock's time rounded up.
 
 use vstd::prelude::*;
 
 use hv_abi_verus::tlfs::REFERENCE_TIME_HZ;
+#[cfg(verus_only)]
+use hv_spec::abi::U64_RANGE;
 #[cfg(verus_only)]
 use hv_spec::exit::time::{scale as spec_scale, scaled as spec_scaled};
 
@@ -48,6 +50,29 @@ pub fn scaled(tsc: u64, scale: u64) -> (t: u64)
         proofs::lemma_product(tsc, scale);
     }
     (tsc as u128 * scale as u128 / TWO_64) as u64
+}
+
+/// The time of the clock of scale `scale` at TSC `tsc`, rounded up: `scaled` rounds it down.
+pub open spec fn spec_scaled_up(tsc: nat, scale: nat) -> nat {
+    (tsc * scale + (U64_RANGE - 1) as nat) / U64_RANGE
+}
+
+/// The time of the clock of scale `scale` at TSC `tsc`, rounded up (`spec_scaled_up`), which fits
+/// in 64 bits. The clock (`scaled`) reaches it at no TSC before `tsc`, and at the latest with its
+/// next tick after `tsc`.
+#[allow(clippy::manual_div_ceil, reason = "Verus has no specification for u128::div_ceil")]
+pub fn scaled_up(tsc: u64, scale: u64) -> (t: u64)
+    ensures
+        t as nat == spec_scaled_up(tsc as nat, scale as nat),
+        t <= spec_scaled(tsc as nat, scale as nat) + 1,
+        forall|u: u64| u <= tsc ==> #[trigger] spec_scaled(u as nat, scale as nat) <= t,
+        scale != 0 ==> forall|u: u64|
+            t <= #[trigger] spec_scaled(u as nat, scale as nat) ==> tsc <= u,
+{
+    proof {
+        proofs::lemma_scaled_up(tsc, scale);
+    }
+    ((tsc as u128 * scale as u128 + (TWO_64 - 1)) / TWO_64) as u64
 }
 
 /// The first TSC value at which the clock of scale `scale` (`scaled`) has reached `time`, or `None`
