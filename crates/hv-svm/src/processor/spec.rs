@@ -172,8 +172,9 @@ pub open spec fn gave_up(info: ExitInfo) -> bool {
 /// What the run keeps at each of its entries of block `b`, from the start of `enter` with runner
 /// `r0` and block `b0` (`enter::Runner::run`): the runner, the placement, a valid block that runs
 /// of the guest could have left, but for the plan's next injection, none planned under a step
-/// (`armed`), and one whose length fits where `b0`'s did (hv-virt's `len_fits`), an NMI that `b0` owed
-/// an IRET for still owed unless the run stepped over an IRET, and the canonical form and the filter.
+/// (`armed`), one whose length fits where `b0`'s did (hv-virt's `len_fits`), an NMI that `b0`
+/// owed an IRET for still owed unless the run stepped over an IRET, and the canonical form and the
+/// filter.
 pub open spec fn looping<H>(
     r0: Runner<H>,
     r: Runner<H>,
@@ -186,8 +187,8 @@ pub open spec fn looping<H>(
     &&& r.spec_valid(&b)
     &&& ran(b0.guest(), Guest { injection: None, ..b.guest() })
     &&& armed is Some ==> b.guest().injection is None
-    &&& nmi_owed(b0.guest()) ==> nmi_owed(b.guest()) || r.spec_iret()
     &&& len_fits(b0.guest().injection) ==> len_fits(b.guest().injection)
+    &&& nmi_owed(b0.guest()) ==> nmi_owed(b.guest()) || r.spec_iret()
     &&& b0.canonical() ==> b.canonical()
     &&& forall|c: Caps| #[trigger] b.filter_ok(c) == b0.filter_ok(c)
     &&& b0.guest().intercepts.nmi

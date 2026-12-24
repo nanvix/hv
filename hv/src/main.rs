@@ -216,7 +216,7 @@ extern "C" fn main(boot_info: u64) -> ! {
         let hiding = iommus.hiding();
         let io = root::io_policy(
             boot.console.serial_port,
-            tables.fadt.as_ref(),
+            &tables.fadt,
             &memory,
             hiding.hidden,
         );
@@ -568,7 +568,7 @@ fn survey(tables: &Tables, identity_end: u64, smt: bool) {
         })
         .count();
     // 0 stands for a table that the firmware doesn't list.
-    let pm_timer = tables.fadt.map_or(0, |fadt| fadt.pm_tmr_blk);
+    let pm_timer = tables.fadt.pm_tmr_blk;
     let hpet = tables.hpet.map_or(0, |hpet| hpet.base_address.address);
     let dmar = tables.dmar.map_or(0, <[u8]>::len);
     let ivrs = tables.ivrs.map_or(0, <[u8]>::len);
@@ -602,8 +602,7 @@ fn survey(tables: &Tables, identity_end: u64, smt: bool) {
     } else {
         info!("{} CPUs, {siblings} of them SMT siblings", cpus.len());
     }
-    let Some((tsc_hz, source)) =
-        tsc::calibrate(tables.fadt.as_ref(), tables.hpet.as_ref(), identity_end)
+    let Some((tsc_hz, source)) = tsc::calibrate(&tables.fadt, tables.hpet.as_ref(), identity_end)
     else {
         stop::fatal(|| error!("{Uncalibrated}"));
     };

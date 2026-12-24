@@ -339,8 +339,8 @@ impl<H: Port + Reentry> Runner<H> {
                 b0.guest().activity,
                 taken.guest(),
             ),
-            nmi_owed(b0.guest()) ==> nmi_owed(taken.guest()) || self.spec_iret(),
             len_fits(b0.guest().injection) ==> len_fits(taken.guest().injection),
+            nmi_owed(b0.guest()) ==> nmi_owed(taken.guest()) || self.spec_iret(),
         ensures
             ran_on(r0, *self, b0, *final(block), info),
     {
@@ -380,15 +380,15 @@ impl<H: Port + Reentry> Runner<H> {
             owned_kept(old(block).guest(), taken.guest()),
         ensures
             routed_from(b0, *final(block), rc.0),
+            len_fits(taken.guest().injection) ==> {
+                &&& rc.0 matches Route::Report(info) ==> len_fits(info.interrupted)
+                &&& rc.0 is Again ==> len_fits(final(block).guest().injection)
+            },
             !(armed matches Some(a) && a.iret) ==> holds_nmi(
                 nmi_owed(taken.guest()),
                 *final(block),
                 rc.0,
             ),
-            len_fits(taken.guest().injection) ==> {
-                &&& rc.0 matches Route::Report(info) ==> len_fits(info.interrupted)
-                &&& rc.0 is Again ==> len_fits(final(block).guest().injection)
-            },
             final(block).spec_routed().route == rc.0,
             rc.0 matches Route::Report(info) ==> source(final(block).spec_routed(), info),
             final(block).placement() == old(block).placement(),
