@@ -132,14 +132,15 @@ enum Next {
 /// What `Runner::route_exit` leaves of block `b` with route `r`, from the run's start `b0`: every
 /// route but `PutBack` leaves the view as runs from `b0` could (hv-virt's `ran`), but for the plan's
 /// next injection, and a report is of a well-formed exit that `b0` allows, which hv-spec's exit
-/// report can give (`ExitInfo::reportable`) and `b` keeps (`ControlBlock::exit_report`), as
-/// `exit::spec::routed` says of the exit's own view.
+/// report can give (`ExitInfo::reportable`) and `b` keeps (`ControlBlock::exit_report`), and which
+/// describes it (`Exit::described`), as `exit::spec::routed` says of the exit's own view.
 spec fn routed_from(b0: Block, b: Block, r: Route) -> bool {
     &&& !(r is PutBack) ==> ran(b0.guest(), Guest { injection: None, ..b.guest() })
     &&& r matches Route::Report(info) ==> {
         &&& info.wf()
         &&& info.reportable()
         &&& info.reports(b.exit_report())
+        &&& info.exit.described(b.exit_report())
         &&& b0.guest().allows_exit(info.exit)
         &&& b.guest().cr_exit_ok(info.exit)
         &&& b.guest().injection is None
