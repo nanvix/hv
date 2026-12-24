@@ -1208,6 +1208,14 @@ impl SpecCtrl {
             (exists|i: int| 0 <= i < cpus.len() && (#[trigger] cpus@[i]).has_spec_ctrl()) ==> s.msr,
             (forall|i: int| 0 <= i < cpus.len() ==> !(#[trigger] cpus@[i]).has_spec_ctrl())
                 ==> forall|i: int| 0 <= i < cpus.len() ==> s.fits(#[trigger] cpus@[i]),
+            // The value sets IBRS exactly where every CPU that has the MSR can hold it, and
+            // BHI_DIS_S exactly where each of them has BHI_CTRL.
+            s.msr ==> s.ibrs == forall|i: int|
+                0 <= i < cpus.len() && (#[trigger] cpus@[i]).has_spec_ctrl()
+                    ==> cpus@[i].ibrs_holds(),
+            s.msr ==> s.bhi_dis_s == forall|i: int|
+                0 <= i < cpus.len() && (#[trigger] cpus@[i]).has_spec_ctrl()
+                    ==> cpus@[i].leaf7_2_edx & BHI_CTRL != 0,
     {
         let mut any = false;
         let mut i: usize = 0;
@@ -1233,6 +1241,12 @@ impl SpecCtrl {
                     0 <= j < k && (!any || (#[trigger] cpus@[j]).has_spec_ctrl()) ==> s.admits(
                         cpus@[j],
                     ),
+                s.ibrs == forall|j: int|
+                    0 <= j < k && (!any || (#[trigger] cpus@[j]).has_spec_ctrl())
+                        ==> cpus@[j].ibrs_holds(),
+                s.bhi_dis_s == forall|j: int|
+                    0 <= j < k && (!any || (#[trigger] cpus@[j]).has_spec_ctrl())
+                        ==> cpus@[j].leaf7_2_edx & BHI_CTRL != 0,
             decreases cpus.len() - k,
         {
             let e = cpus[k];

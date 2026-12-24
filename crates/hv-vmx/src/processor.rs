@@ -313,6 +313,44 @@ impl Cpu {
         }
     }
 
+    /// Runs the guest of `block`, which `ready` prepared, until its next exit (`run::run`): behind
+    /// the processor's gate, with its mitigations, and with the guest's soft registers in it. A VMX
+    /// instruction that fails although the shadow passed the checks leaves the VMCS's launch state
+    /// unknown, so the processor stops there. Of `run::run`'s contract, this one passes on only what
+    /// `enter` needs, which keeps `enter`'s proof apart from the rest.
+    fn run(&mut self, block: &mut Block) -> (outcome: Result<run::Exit, run::NotRun>)
+        ensures
+            *final(self) == (Cpu { soft: final(self).soft, ..*old(self) }),
+            forall|b: Block| #[trigger] final(self).spec_valid(&b) == old(self).spec_valid(&b),
+            forall|b: Block| #[trigger]
+                final(self).spec_controls_ok(&b) == old(self).spec_controls_ok(&b),
+            !(outcome matches Err(run::NotRun::Failed(_))),
+            spec::run_kept(*old(block), *final(block), outcome),
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        let mut switch = self.switch(block.child, block.spec_ctrl);
+        // SAFETY: the block's VMCS is current here, its host state is this processor's, its
+        // controls confine the guest to what hv gave it, and the processor supports the
+        // mitigations that `set_mitigations` turned on.
+        let outcome = unsafe {
+            run::run(
+                &self.caps,
+                &mut block.vmcs,
+                self.gate,
+                &mut switch,
+                &mut self.soft,
+                block.child,
+            )
+        };
+        block.spec_ctrl = switch.guest_spec_ctrl;
+        if matches!(outcome, Err(run::NotRun::Failed(_))) {
+            stall();
+        }
+        outcome
+    }
+
     /// Hands back a block whose entry ran nothing, because the gate held it back or a machine check
     /// failed it: the state that `enter` prepared (`prepared`, whose guest state, general and soft
     /// registers, and IA32_SPEC_CTRL `saved` holds), but for the injection, which stays pending,
@@ -818,7 +856,10 @@ impl Processor for Cpu {
 
     /// A block that isn't active anywhere is cleared first, which a VMCS region needs before its
     /// first VMPTRLD (SDM Vol. 3C §27.11.3) and which leaves it clear, as hv-virt's placement says.
-    fn load(&mut self, block: &mut Block) {
+    fn load(&mut self, block: &mut Block)
+        ensures
+            final(self).spec_mitigations() == old(self).spec_mitigations(),
+    {
         proof {
             use_type_invariant(&*self);
         }
@@ -842,7 +883,10 @@ impl Processor for Cpu {
         }
     }
 
-    fn clear(&mut self, block: &mut Block) {
+    fn clear(&mut self, block: &mut Block)
+        ensures
+            final(self).spec_mitigations() == old(self).spec_mitigations(),
+    {
         proof {
             use_type_invariant(&*self);
         }
@@ -863,7 +907,10 @@ impl Processor for Cpu {
     }
 
     #[verifier::spinoff_prover]
-    fn enter(&mut self, block: &mut Block) -> (info: ExitInfo) {
+    fn enter(&mut self, block: &mut Block) -> (info: ExitInfo)
+        ensures
+            final(self).spec_mitigations() == old(self).spec_mitigations(),
+    {
         proof {
             use_type_invariant(&*self);
         }
@@ -879,33 +926,7 @@ impl Processor for Cpu {
             controls.event_error_code,
             controls.entry_instruction_length,
         );
-        let mut switch = self.switch(block.child, block.spec_ctrl);
-        // SAFETY: the block's VMCS is current here, its host state is this processor's, its
-        // controls confine the guest to what hv gave it, and the processor supports the
-        // mitigations that `set_mitigations` turned on.
-        let ran = unsafe {
-            run::run(
-                &self.caps,
-                &mut block.vmcs,
-                self.gate,
-                &mut switch,
-                &mut self.soft,
-                block.child,
-            )
-        };
-        block.spec_ctrl = switch.guest_spec_ctrl;
-        if matches!(ran, Err(run::NotRun::Failed(_))) {
-            // A VMX instruction failed although the shadow passed the checks, which leaves the
-            // VMCS's launch state unknown: the processor stops there.
-            stall();
-        }
-        proof {
-            // The processor's own state that `valid` and `controls_ok` read is as it was on every
-            // path: the entry changed only its tags and its soft registers' state.
-            assert forall|b: Block| #[trigger] self.spec_valid(&b) == old(self).spec_valid(&b) by {}
-            assert forall|b: Block| #[trigger]
-                self.spec_controls_ok(&b) == old(self).spec_controls_ok(&b) by {}
-        }
+        let ran = self.run(block);
         let (info, report) = self.conclude(block, ran, saved, planned, Ghost(prepared));
         proof {
             proofs::lemma_adopted_again(
@@ -934,7 +955,10 @@ impl Processor for Cpu {
     /// A fallback drops more than `f` names, while `cached` and `linear` keep the tags that `f`
     /// doesn't name, as hv-virt's exact update says: they remain upper bounds. INVVPID all-context
     /// spares VPID 0000H, which no entry uses: hv's controls enable VPIDs.
-    fn flush(&mut self, f: Flush) {
+    fn flush(&mut self, f: Flush)
+        ensures
+            final(self).spec_mitigations() == old(self).spec_mitigations(),
+    {
         proof {
             use_type_invariant(&*self);
         }
