@@ -146,7 +146,8 @@ Why this order:
   nothing: hv's root table is in legacy mode, which blocks every such request, wherever it goes (VT-d Table 30's
   RTA.2, `hv-hwspec`'s `vtd::proofs::lemma_pasid_blocked`).
 
-Each unit goes through the same steps:
+Each unit goes through the same steps, once a write of PMEN_REG that firmware may have left pending has completed, since
+a unit takes one command at a time (VT-d §6.9):
 
 1. Mask its fault events, and drop the faults it recorded before. hv polls the fault-recording registers instead of
    taking the fault interrupt, which firmware may have aimed anywhere: at boot, once its units run, and at run time
@@ -163,6 +164,7 @@ Each unit goes through the same steps:
    from firmware's tables to hv's without a window.
 6. Invalidate the context-cache and the IOTLB globally, with both drain hints, and wait for completion.
 7. Turn translation on, if it's off.
+8. Turn the protected memory regions off, if the unit has any, and wait until they are.
 
 Every unit uses the same tables: one root table, whose entries all reference one context table, whose entries all
 send their requester to the identity domain (domain ID 1, 4-level second-stage tables, translation type 00b, which

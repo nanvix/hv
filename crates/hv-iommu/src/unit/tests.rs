@@ -142,25 +142,41 @@ fn drops_the_faults_in_every_record_before_the_takeover() {
 
 #[test]
 fn turns_protected_memory_off_once_translating() {
-    // A unit with a protected low-memory region (CAP_REG.PLMR) that firmware enabled.
+    // A unit with a protected low-memory region (CAP_REG.PLMR) that firmware enabled, and a
+    // reserved bit of PMEN_REG that reads as 1, which stays.
     let sim = Sim {
-        pmen: Cell::new(EPM | PRS),
+        pmen: Cell::new(EPM | PRS | 1 << 4),
         extra_cap: Cell::new(1 << 5),
         ..Sim::default()
     };
     let word = Word::alloc();
     assert!(start(&sim, &word).unwrap().caps().plmr);
-    assert_eq!(sim.pmen.get(), 0);
+    assert_eq!(sim.pmen.get(), 1 << 4);
     assert_eq!(sim.gsts.get() & TE, TE);
 }
 
 #[test]
 fn waits_until_protected_memory_is_off() {
-    // The unit keeps enforcing the regions for 5 reads of PMEN_REG after EPM clears.
+    // The regions stay enabled for 5 reads of PMEN_REG after EPM clears.
     let sim = Sim {
         pmen: Cell::new(EPM | PRS),
         extra_cap: Cell::new(1 << 5),
         prs_reads: Cell::new(5),
+        ..Sim::default()
+    };
+    let word = Word::alloc();
+    start(&sim, &word).unwrap();
+    assert_eq!(sim.prs_reads.get(), 0);
+    assert_eq!(sim.pmen.get(), 0);
+}
+
+#[test]
+fn waits_for_a_change_of_protected_memory_that_firmware_left_pending() {
+    // Firmware turned the regions on, and handed the unit over before PRS showed it.
+    let sim = Sim {
+        pmen: Cell::new(EPM),
+        extra_cap: Cell::new(1 << 5),
+        prs_reads: Cell::new(3),
         ..Sim::default()
     };
     let word = Word::alloc();
@@ -179,7 +195,7 @@ fn stops_when_protected_memory_stays_on() {
     };
     let word = Word::alloc();
     assert!(matches!(start(&sim, &word), Err(Error::Timeout)));
-    // EPM is clear, the unit still enforces the regions, and translation stays on.
+    // EPM is clear, the regions are still enabled, and translation stays on.
     assert_eq!(sim.pmen.get(), PRS);
     assert_eq!(sim.gsts.get() & TE, TE);
 }

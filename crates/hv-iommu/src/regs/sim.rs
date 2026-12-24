@@ -75,8 +75,8 @@ pub struct Sim {
     pub pmen: Cell<u32>,
     pub extra_cap: Cell<u64>,
     pub missing_cap: Cell<u64>,
-    /// How many reads of PMEN_REG still see PRS set once EPM clears, before the unit stops
-    /// enforcing the protected memory regions: `u32::MAX` keeps PRS set for good.
+    /// How many reads of PMEN_REG still see PRS as it was once EPM changes, before the protected
+    /// memory regions are on or off as asked: `u32::MAX` keeps PRS as it is for good.
     pub prs_reads: Cell<u32>,
 }
 
@@ -106,6 +106,11 @@ impl Sim {
             self.fsts.set(self.fsts.get() & !FRI | fri | PPF);
         }
         self.next_frcd.set((next + 1) % records.len());
+    }
+
+    /// Whether PMEN_REG.PRS has yet to follow EPM.
+    fn pmen_pending(&self) -> bool {
+        self.pmen.get() >> 31 != self.pmen.get() & PRS
     }
 
     /// CAP_REG.
@@ -144,13 +149,13 @@ impl Bus for &Sim {
             FSTS => self.fsts.get(),
             PMEN => {
                 let value = self.pmen.get();
-                // EPM is clear and PRS still set: this read counts towards `prs_reads`.
-                if value == PRS {
+                // PRS hasn't followed EPM yet: this read counts towards `prs_reads`.
+                if self.pmen_pending() {
                     match self.prs_reads.get() {
                         u32::MAX => {}
                         0 | 1 => {
                             self.prs_reads.set(0);
-                            self.pmen.set(0);
+                            self.pmen.set(value & !PRS | value >> 31);
                         }
                         left => self.prs_reads.set(left - 1),
                     }
@@ -178,11 +183,20 @@ impl Bus for &Sim {
 
     fn write32(&self, offset: usize, value: u32) {
         match offset {
-            GCMD => self.command(value),
+            GCMD => {
+                // Software submits no other command until PRS has followed EPM (§6.9).
+                assert!(!self.pmen_pending(), "GCMD written while PRS follows EPM");
+                self.command(value)
+            }
             FSTS => self.fsts.set(self.fsts.get() & !(value & PFO)),
             FECTL => self.fectl.set(value & IM | self.fectl.get() & IP),
             PMEN => {
-                assert_eq!(value & !EPM, 0, "PMEN {value:#x}");
+                // Software writes the reserved bits 30:1 back as it reads them (§11.2), and can't
+                // write PRS. It writes EPM again only once PRS has followed it.
+                let held = self.pmen.get();
+                let reserved = !(EPM | PRS);
+                assert_eq!(value & reserved, held & reserved, "PMEN {value:#x}");
+                assert!(!self.pmen_pending(), "PMEN written while PRS follows EPM");
                 // hv turns the regions off only once translation is on (GSTS_REG.TES).
                 assert!(
                     value & EPM != 0 || self.gsts.get() & TE != 0,
@@ -192,7 +206,7 @@ impl Bus for &Sim {
                 // `prs_reads` reads.
                 if !self.stuck.get() {
                     let prs = (value >> 31) | u32::from(self.prs_reads.get() != 0);
-                    self.pmen.set(value | prs);
+                    self.pmen.set(value & !PRS | prs);
                 }
             }
             _ => match self.record_at(offset) {

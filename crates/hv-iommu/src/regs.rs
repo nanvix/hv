@@ -69,7 +69,8 @@ pub const IRE: u32 = 1 << 25;
 /// FECTL_REG.IM: the unit's fault events are masked.
 pub const IM: u32 = 1 << 31;
 
-/// PMEN_REG.EPM and PRS: the protected memory regions are enabled, and the unit enforces them.
+/// PMEN_REG.EPM, which enables the protected memory regions, and PRS, which tells whether they're
+/// enabled.
 pub const EPM: u32 = 1 << 31;
 
 pub const PRS: u32 = 1 << 0;
@@ -96,7 +97,7 @@ pub trait Bus: sealed::Sealed {
     fn write64(&self, offset: usize, value: u64);
 }
 
-/// The state of a unit that hv's proofs track (§11.4.1 to §11.4.5).
+/// The state of a unit that hv's proofs track (§11.4.1 to §11.4.5, §11.4.8.1).
 pub struct Hw {
     /// VER_REG, CAP_REG, and ECAP_REG, which never change.
     pub ver: u32,
@@ -125,6 +126,10 @@ pub struct Hw {
     /// GCMD_REG.IRE as last written, and GSTS_REG.IRES, which follows it. hv never sets IRE.
     pub ire: bool,
     pub ires: bool,
+    /// PMEN_REG.EPM as last written, and PMEN_REG.PRS, which follows it: whether the unit's
+    /// protected memory regions are enabled, if it has any.
+    pub epm: bool,
+    pub prs: bool,
     /// IQA_REG's base: the frame of the invalidation queue.
     pub iqa: u64,
     /// IQT_REG: the slot after the last descriptor submitted.
@@ -168,14 +173,15 @@ impl<B: Bus> Regs<B> {
     }
 
     /// Takes over the unit whose registers `bus` reaches, on a platform whose host address width
-    /// is `haw` bits. Firmware hands units over with no command in progress.
+    /// is `haw` bits. Firmware hands units over with no command of GCMD_REG in progress. It may
+    /// leave a write of PMEN_REG pending, which `pmr_status` shows.
     #[verifier::external_body]
     #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
     pub fn new(bus: B, haw: u64) -> (regs: Self)
         requires
             12 <= haw <= 52,
         ensures
-            spec::idle(regs.hw()),
+            spec::gcmd_idle(regs.hw()),
             regs.hw().haw == haw,
             regs.hw().submitted.len() == 0,
             regs.hw().completed == 0,
@@ -331,20 +337,29 @@ impl<B: Bus> Regs<B> {
     }
 
     /// Turns off the protected memory regions that firmware may have enabled (PMEN_REG.EPM):
-    /// once translation is on, hv's tables protect its memory. PMEN_REG.PRS follows.
+    /// once translation is on, hv's tables protect its memory. PMEN_REG.PRS follows. The write is a
+    /// command, so no other one may be in progress (§6.9), and it keeps the reserved bits as they
+    /// read (§11.2).
     #[verifier::external_body]
     pub fn disable_pmr(&mut self)
         requires
             old(self).hw().tes,
+            spec::idle(old(self).hw()),
         ensures
-            final(self).hw() == old(self).hw(),
+            final(self).hw() == (Hw { epm: false, ..old(self).hw() }),
     {
-        self.bus.write32(PMEN, 0)
+        let pmen = self.bus.read32(PMEN);
+        self.bus.write32(PMEN, pmen & !EPM)
     }
 
-    /// Reads PMEN_REG, which has no side effects.
+    /// Reads PMEN_REG, which has no side effects, while PRS may follow EPM.
     #[verifier::external_body]
-    pub fn pmr_status(&self) -> u32 {
+    pub fn pmr_status(&mut self) -> (pmen: u32)
+        ensures
+            spec::progress(old(self).hw(), final(self).hw()),
+            (pmen & EPM != 0) == final(self).hw().epm,
+            (pmen & PRS != 0) == final(self).hw().prs,
+    {
         self.bus.read32(PMEN)
     }
 
