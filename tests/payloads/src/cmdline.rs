@@ -12,7 +12,7 @@
 //!   alignment (`chain`), instead of running the cases. The payload that boots ignores `chain`.
 //! - `child`: the payload is the kernel of one of hv's children, under OpenVMM, so it runs a child's
 //!   cases in place of the root's, and then powers the machine off. `child=resets` and
-//!   `child=rounds` run a case for a child on two VPs instead, the second one without end.
+//!   `child=rounds` run a case for a child on two VPs or more instead, the second one without end.
 //! - `nested`: with `env=hv`, hv runs under another hypervisor that forces MWAIT and MONITOR exits,
 //!   as QEMU's WHPX does, so hv hides MONITOR and MWAIT from the root. `nested=kvm` instead: hv
 //!   runs under KVM, which forces neither, so hv leaves their leaf to the root. The cpuid case, and

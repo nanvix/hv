@@ -157,17 +157,18 @@ APIC in x2APIC mode and then in xAPIC mode. The button holds its line high until
 that reaches OpenVMM's IOAPIC brings the next interrupt, and nothing else does. The payload takes three from one press,
 releases the button before the last EOI, after which no other one may come, and then takes one from another press.
 
-With `child=resets` and `child=rounds`, the payload runs a case for a child on two VPs instead, for the
+With `child=resets` and `child=rounds`, the payload runs a case for a child on two VPs or more instead, for the
 `child-snapshots` scenario. In both, an event waits for a CPU that can't take it yet.
-- **`vmm_resets`:** the BSP has the AP spin with its interrupts off, sends it two interrupts, and restarts it with an
+- **`vmm_resets`:** the BSP has the first AP spin with its interrupts off, sends it two interrupts, and restarts it with an
   INIT and a SIPI in a row, 20 times. The INIT drops both: the AP must take neither once it turns its interrupts on.
-- **`vmm_rounds`:** in each round, an interrupt waits for the BSP, which has its interrupts off, while it restarts the
-  AP. The AP must start once, not before its SIPI, and the BSP must take its interrupt once, not before it turns
-  interrupts on. The first round that goes wrong ends the case. What comes again later fails a later round, but for an
-  INIT alone, which leaves no trace, and an INIT and a SIPI that the next round's INIT takes along. The rounds have no
-  end, so that the scenario can save the child at any moment, and the payload prints one at most every 100 ms. A round
-  makes few exits, so that something waits a good part of the time on a slow host, too: the AP runs a few instructions
-  that count its start, and then halts or spins, by turns.
+- **`vmm_rounds`:** in each round, an interrupt waits for the BSP, which has its interrupts off, while it restarts all
+  the APs at once, through the ICR's shorthand. Each AP must start once, not before its SIPI, and the BSP must take its
+  interrupt once, not before it turns interrupts on. The first round that goes wrong ends the case. What comes again
+  later fails a later round, but for an INIT alone, which leaves no trace, and an INIT and a SIPI that the next round's
+  INIT takes along. The rounds have no end, so that the scenario can save the child at any moment, and the payload
+  prints one at most every 100 ms. Something waits a good part of the time, on a slow host too: a round makes few
+  exits, as an AP only counts its start and halts, and with more APs than the host has CPUs, their INITs and SIPIs
+  queue.
 
 ## Command line
 
@@ -176,7 +177,7 @@ With `child=resets` and `child=rounds`, the payload runs a case for a child on t
 | `env=native` or `env=hv` | Where the payload runs, which sets what each check expects (default `native`) |
 | `console=ttyS<n>` | The console, COM1 to COM4 as Linux numbers them, optionally followed by `,` and the UART settings (default `ttyS1`, COM2: under hv, COM1 is hv's) |
 | `chain` | Booted through PVH, boot the PVH loader's first module, the payload's own flat image, through the Linux boot protocol, as hv's root loader would, but a page below 18 MiB, off its alignment, instead of running the cases. The payload that boots moves itself up, and runs them |
-| `child` | Run a child's cases in place of the root's, and then power off ([above](#as-a-childs-kernel)). `child=resets` or `child=rounds`: run that case for a child on two VPs |
+| `child` | Run a child's cases in place of the root's, and then power off ([above](#as-a-childs-kernel)). `child=resets` or `child=rounds`: run that case for a child on two VPs or more |
 | `nested` | With `env=hv`: hv runs under another hypervisor, as in QEMU, where it hides MONITOR and MWAIT from the root |
 | `partitions=<n>` | With `env=hv`: the partition cap, the root's included, that hv.toml gives hv, which hv's limits leaf reports (default 256, hv.toml's) |
 

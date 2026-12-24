@@ -88,7 +88,7 @@ pub const BSP: [&[Case]; 3] = [
 /// The cases of a child under OpenVMM, on its only VP, in place of the root's: what its VMM sends it
 /// (tests/scenarios/child-events.toml).
 pub const CHILD: &[Case] = &[("vmm_nmi", vmm_nmi::run), ("vmm_level", vmm_level::run)];
-/// The cases of a child on two VPs (tests/scenarios/child-snapshots.toml): one that resets the second
-/// VP, and one that goes on until its VMM stops it.
+/// The cases of a child on two VPs or more (tests/scenarios/child-snapshots.toml): one that resets the
+/// first AP, and one that restarts them all until its VMM stops it.
 pub const RESETS: &[Case] = &[("vmm_resets", vmm_smp::resets)];
 pub const ROUNDS: &[Case] = &[("vmm_rounds", vmm_smp::rounds)];
