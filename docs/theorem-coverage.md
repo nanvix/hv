@@ -580,8 +580,9 @@ state has each CPU in the partition that the protocol has it in, which is the op
     EPT root (above), which the child keeps while it lives.
 - **Not proved.**
   - What no contract says of an entry is review's: that hv's glue makes no second slot for a CPU's checks, of which the
-    trust report shows every maker (`check_slot`, in [TRUSTED.md](TRUSTED.md#restricted-names)); and under SVM, that
-    `Cpu::hold_events` executes CLGI, and that `Cpu::take_flush_request` clears the CPU's request.
+    trust report shows every maker (`check_slot`, in [TRUSTED.md](TRUSTED.md#restricted-names)), and no loan of one
+    (`Loan`), which only hv-svm's run needs; and under SVM, that `Cpu::hold_events` executes CLGI, and that
+    `Cpu::take_flush_request` clears the CPU's request.
   - **That hv enters no VP after its DeleteVp (#3021).** hv-vp's `Vps::delete` takes the VP's record, so that no dispatch
     has it, and empties the VP's slot before it frees the frames. No contract says so, only that the port's view no
     longer has the VP. Host tests watch both. A VP that outlived its deletion would run out of freed frames, on tables
