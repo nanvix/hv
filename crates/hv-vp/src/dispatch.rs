@@ -499,6 +499,56 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     }
 }
 
+/// Runs the VP of record `rec`, which entered with the state that hv switches in software switched
+/// in from `pre` if `switched` (`child::run`), unless it's a stage B VP that sleeps, whose dispatch
+/// ends with `asleep` without entering it, and ends the run (`finish_run`). Returns the stop that
+/// the dispatch reports, the exits that the run handled, whether it entered the VP, the PIC's
+/// vector that it didn't inject, `pic` if it never entered, and the VPs to wake, which it gives
+/// only with an interrupted stop or a shutdown that superseded it. Its own function, so that
+/// `dispatch`'s proof doesn't carry the run's steps.
+#[allow(clippy::too_many_arguments, reason = "the run's stop and switch, and its ghost facts")]
+fn run_and_finish<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Block>>>(
+    cpu: &mut P,
+    rec: &mut Record<P::Block>,
+    host: &mut H,
+    bus: &HeldBus<'_, '_, Record<P::Block>, M, H::Kicks>,
+    asleep: Option<Stop>,
+    pic: Option<u8>,
+    switched: bool,
+    Ghost(pre): Ghost<Record<P::Block>>,
+    last: Tracked<Option<LocalHistory::history>>,
+) -> (r: (Stop, u32, bool, Option<u8>, Option<WakeSet>))
+    requires
+        old(rec).wf(),
+        old(rec).areas::<M>(),
+        old(rec).block.placement().cpu == Some(old(cpu).cpu()),
+        old(cpu).current() == Some(old(rec).block.placement().id),
+        old(cpu).caps().allows(old(rec).block.guest().intercepts),
+        checkable(*old(rec), old(cpu).caps()),
+        pic matches Some(v) ==> 16 <= v,
+        xstate_ok(pre),
+        old(rec).limits == pre.limits,
+        xcr0_ok(old(rec).xcr0, old(rec).limits.features),
+        features_hosted(*old(rec)),
+        limits_ok(old(rec).table(), old(rec).limits),
+        bus.of_side(last@),
+    ensures
+        final(cpu).cpu() == old(cpu).cpu(),
+        final(cpu).caps() == old(cpu).caps(),
+        final(cpu).current() is None,
+        final(rec).parkable::<M>(old(cpu).caps()),
+        final(rec).block.guest().vp_tag == old(rec).block.guest().vp_tag,
+        r.4 is Some ==> r.0 is Interrupted || r.0 is Shutdown,
+{
+    let mut last = last;
+    let (stop, handled, entered, untaken, wake) = match asleep {
+        Some(stop) => (stop, 0, false, pic, None),
+        None => run(cpu, rec, host, bus, pic, &mut last),
+    };
+    let stop = finish_run::<P, H, M>(cpu, rec, host, bus, stop, switched, Ghost(pre), last);
+    (stop, handled, entered, untaken, wake)
+}
+
 /// Flushes the tag of the VP of record `rec`, of slot key `key`, on `cpu`, the CPU that `binding`
 /// describes, where the CPU's guest-linear translations under it may not be current for the VP
 /// (`Binding::stale`, with the VP's stale mark `marked`), and says whether it did: the VP then
@@ -582,6 +632,8 @@ fn flush_stale<P: Processor>(
 /// starts from the record that `spec::started` says.
 // Only ghost code reads the flush's `stale`, and plain builds erase ghost code.
 #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+// Its own prover, so that the module's other queries don't crowd its own (#3036).
+#[verifier::spinoff_prover]
 pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Block>>>(
     cpu: &mut P,
     binding: &mut Binding,
@@ -850,12 +902,18 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
             // (`Processor::linear`) unless the CPU ran it last and they're still current.
             assert(stale ==> !cpu.linear().contains(tag));
         }
-        let (stop, handled, entered, untaken, wake) = match asleep {
-            Some(stop) => (stop, 0, false, pic, None),
-            None => run(cpu, rec, host, &bus, pic, &mut last),
-        };
+        let (stop, handled, entered, untaken, wake) = run_and_finish::<P, H, M>(
+            cpu,
+            rec,
+            host,
+            &bus,
+            asleep,
+            pic,
+            switched,
+            Ghost(pre),
+            last,
+        );
         pic = untaken;
-        let stop = finish_run::<P, H, M>(cpu, rec, host, &bus, stop, switched, Ghost(pre), last);
         rec.last_cpu = Some(binding.cpu);
         if entered {
             slot.count(matches!(stop, Stop::Interrupted), handled);
