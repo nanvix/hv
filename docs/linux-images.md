@@ -170,11 +170,11 @@ and then starts a shell. Seven words on the command line change that:
   (`tsc_early_khz`). So it's right even where Linux's measure isn't: on a very slow host, Linux
   takes longer than the 4.7 s after which its PM timer wraps, and gets both numbers too high by the
   same factor. Linux then programs fewer ticks by that factor, and init expects as many. This word
-  needs both of the other two. With `hv_minimal.hold`, init also judges that wait, in which the CPUs
-  are idle and only their timers wake them. In one-shot mode, it may take twice as long at most, by
-  the child's own clock. In periodic mode, it may take any time, since on a very slow host, a tick
-  can cost more than its period, and leave the processes no time for many seconds. But a quarter of
-  the ticks must come meanwhile.
+  needs `apic=verbose` and `tsc_early_khz`. With `hv_minimal.hold`, init also judges that wait, in
+  which the CPUs are idle and only their timers wake them. In one-shot mode, it may take twice as
+  long as Linux programmed at most, by the child's own clock. In periodic mode, it may take any
+  time, since on a very slow host, a tick can cost more than its period, and leave the processes no
+  time for many seconds. But a quarter of the ticks must come meanwhile.
 - `hv_minimal.hold=S`: init waits S seconds before the marker, or the failure, and prints
   `hv-minimal: hold: sleeping S s` right before the wait and `hv-minimal: hold: slept` right after
   it. The wait starts once the console has sent the first line. So children started one after

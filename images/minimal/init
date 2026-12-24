@@ -287,10 +287,10 @@ sent() {
 #   such an error costs a second interrupt for the rest.
 #
 # With hv_minimal.hold, ticking also judges that sleep, in which the CPUs are idle
-# and only their timers wake them. In one-shot mode, it may take twice as long at
-# most, by the child's own clock. In periodic mode, it may take any time: on the
-# lane's slowest runners, a tick can cost more than its period, and leave the
-# processes no time for many seconds. But a quarter of the ticks must come
+# and only their timers wake them. In one-shot mode, it may take twice as long as
+# Linux programmed at most, by the child's own clock. In periodic mode, it may take
+# any time: on the lane's slowest runners, a tick can cost more than its period, and
+# leave the processes no time for many seconds. But a quarter of the ticks must come
 # meanwhile, where right timers gave at least half. So a timer that stops for 15 s
 # or more doesn't pass for a slow host.
 #
@@ -432,8 +432,8 @@ stageb() {
 if [ -n "$hold" ]; then
     # A scenario that times these two lines times the sleep, and so the clockevent
     # that ends it. So the sleep starts once the first line is out: on a slow host,
-    # that takes long enough to make the sleep look too short (#3013). ticking
-    # judges it too, by the child's own clock and its ticks.
+    # that takes long enough to make the sleep look too short (#3013). With
+    # hv_minimal.timer, ticking judges it too, by the child's own clock and ticks.
     echo "hv-minimal: hold: sleeping $hold s"
     sent
     idle_before=$(locs)
