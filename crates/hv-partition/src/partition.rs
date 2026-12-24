@@ -213,7 +213,8 @@ pub struct Child<A> {
 pub struct Root<E, I> {
     ept: E,
     iommu: I,
-    /// Whether the reps hid frames that the IOTLBs may still cache.
+    /// Whether the reps hid frames that the IOTLBs may still cache, or revealed ones, to which an
+    /// IOMMU may still hold a walk that faulted (`Root::reveal_to_devices`).
     drain: bool,
 }
 

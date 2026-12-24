@@ -116,6 +116,17 @@ pub open spec fn gp() -> Handled {
     Handled::Raise { vector: 13, error_code: Some(0) }
 }
 
+/// If paging went on or off from guest `before` to `after` (CR0.PG), a CPU that may cache
+/// guest-linear translations under the VP tags `linear` holds none of guest `after`'s: hv drops
+/// them, as it completes the MOV to CR0 that switched paging itself, at least where the MOV would
+/// have. It's opaque, so that `child::handle_exit`'s query only passes it on.
+#[verifier::opaque]
+pub open spec fn paging_flushed(before: Guest, after: Guest, linear: Set<u64>) -> bool {
+    before.reg(Reg::Cr0) & 0x8000_0000 != after.reg(Reg::Cr0) & 0x8000_0000 ==> !linear.contains(
+        after.vp_tag,
+    )
+}
+
 /// A child's MOV of `value` to CR0, of `len` bytes, in guest `g` on a backend that keeps the bits
 /// `fixed` set, which exited because it changes a bit that hv owns (`exits::mov_to_cr0`): #GP where
 /// the processor faults; else the instruction completed, with the child running with the bits that

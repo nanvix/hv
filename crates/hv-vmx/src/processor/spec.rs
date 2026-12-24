@@ -340,10 +340,10 @@ pub open(crate) spec fn run_kept(
     }
 }
 
-/// What `Cpu::conclude` hands back of the soft registers (`h`), after a run with outcome `outcome`
-/// that left `a` of the ones that `enter` prepared (`g`), with exit `exit`: the ones that the run
-/// left, or, only where the guest didn't run or the exit is unsupported, the ones that `enter`
-/// prepared.
+/// What `Cpu::conclude` hands back of the registers that hv-vmx's code switches (`h`), after a run
+/// with outcome `outcome` that left `a` of the ones that `enter` prepared (`g`), with exit `exit`:
+/// the ones that the run left, or, only where the guest didn't run or the exit is unsupported, the
+/// ones that `enter` prepared.
 #[verifier::opaque]
 pub open(crate) spec fn soft_concluded(
     g: Own,
@@ -354,17 +354,19 @@ pub open(crate) spec fn soft_concluded(
 ) -> bool {
     &&& exit is Gated ==> outcome == Err::<run::Exit, _>(run::NotRun::Gated)
     &&& exit.entered() && !(exit is Unsupported) ==> outcome is Ok && h == a
-    &&& h == a || h == (Own { soft: g.soft, ..a })
+    &&& h == a || h == (Own { soft: g.soft, gprs: g.gprs, ..a })
 }
 
-/// What an entry did with the soft registers, CR2, DR0 to DR3, and DR6 (T6), from processor `p` and
-/// block `b` to processor `q` and block `c`, with exit `exit`:
+/// What an entry did with the registers that hv-vmx's code switches, CR2, DR0 to DR3, DR6, and the
+/// general ones but RSP (`run::soft_spec::covered`, T6), from processor `p` and block `b` to
+/// processor `q` and block `c`, with exit `exit`:
 /// - the guest didn't run, and the same registers are still due to it (`waits`), as at each gated
 ///   entry;
 /// - or it ran, found the ones that were due to it, and what it left is due to it next (`ran`), as
 ///   at each exit of its own;
 /// - or it ran, found the ones that were due to it, and hv put its block back, so that the same
-///   ones are due to it again (`put_back`).
+///   ones are due to it again, but for the root's soft ones, which are as the root left them
+///   (`put_back`).
 ///
 /// On every path, what's due to every other guest is as it was (`run::soft_spec::others_keep`).
 #[verifier::opaque]
@@ -379,12 +381,13 @@ pub open(crate) spec fn soft_switched(p: Cpu, b: Block, q: Cpu, c: Block, exit: 
     }
 }
 
-/// Processor `q` holds what `p` does in the soft registers, and the root's own are the same.
+/// Processor `q` holds what `p` does in the soft registers, and the root's own are the same. So
+/// what's due to each guest is as it was, by its block (`run::soft_spec::due`).
 pub open(crate) spec fn soft_held(p: Cpu, q: Cpu) -> bool {
     q.soft == p.soft
 }
 
-/// As `soft_held`, and the same soft registers are due to block `c`'s guest as to `b`'s.
+/// As `soft_held`, and the same registers are due to block `c`'s guest as to `b`'s.
 pub open(crate) spec fn soft_kept(p: Cpu, b: Block, q: Cpu, c: Block) -> bool {
     soft_held(p, q) && soft_same(b, c)
 }

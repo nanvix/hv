@@ -44,7 +44,7 @@ use hv_virt::caps as virt;
 use hv_virt::exit::{Exit, ExitInfo};
 #[cfg(verus_only)]
 use hv_virt::flush::spec::{flushed, linear_flushed};
-use hv_virt::flush::{Flush, Refreshed};
+use hv_virt::flush::{Flush, Loan, Refreshed};
 #[cfg(verus_only)]
 use hv_virt::guest::Reg;
 #[cfg(verus_only)]
@@ -90,7 +90,7 @@ verus! {
 
 /// A processor with SVM enabled, as the backend runs guests on it: the processor, hv's wiring for
 /// its runs, the block that hv loaded last, the nested roots under which the processor may cache
-/// translations, and what its VMRUNs take of hv (`svm::vmrun`).
+/// translations, and what its VMRUNs take of hv (`svm::vmrun_guest`).
 pub struct Runner<H> {
     pub(crate) cpu: Cpu,
     /// What hv's wiring gives the processor's runs, which hv may change between them.
@@ -121,13 +121,16 @@ pub struct Runner<H> {
 /// And where the run ends unsupported after an exit that its pipeline took, what it knows of the
 /// exit (`refused`).
 pub trait Reentry {
-    /// Before a VMRUN that the run makes again by itself on its processor, `cpu`, of a block with
-    /// nested root `root`, the one that the run entered with: the processor's check that what it
-    /// caches under `root` is current, which that VMRUN uses up, or none where the guest may not run
-    /// again.
-    fn reenter(&mut self, root: Ghost<u64>, cpu: Ghost<nat>) -> (check: Option<Tracked<Refreshed>>)
+    /// Before a VMRUN that the run makes again by itself, of a block with the nested root that the
+    /// run entered with: the processor's check that what it caches under that root is current, which
+    /// that VMRUN uses up, or none where the guest may not run again. The check borrows the CPU's
+    /// slot (hv-virt's `CheckSlot`) until then, by `loan`, which the run has of its caller's check,
+    /// as are the root and the CPU.
+    fn reenter<'b>(&mut self, loan: &'b mut Loan<'_>) -> (check: Option<Tracked<Refreshed<'b>>>)
         ensures
-            check matches Some(c) ==> c@.root() == root@ && c@.cpu() == cpu@,
+            final(loan).root() == old(loan).root(),
+            final(loan).cpu() == old(loan).cpu(),
+            check matches Some(c) ==> c@.root() == old(loan).root() && c@.cpu() == old(loan).cpu(),
     ;
 
     /// Hears of an exit with which the run ends unsupported, `r`: one that it gives up on, right
@@ -233,7 +236,7 @@ impl<H> Runner<H> {
     /// Processor `cpu`, with hv's wiring `wiring`, and no block loaded, whose runs return to hv's
     /// state in its host VMCB at physical address `host`, enter a guest only while its gate `gate`
     /// holds 0, if it has one, and kick it with `kick` for an NMI window, if hv gives one
-    /// (`svm::vmrun`). Its next VMRUN flushes every ASID (`Pool::flushed`), so that it caches
+    /// (`svm::vmrun_guest`). Its next VMRUN flushes every ASID (`Pool::flushed`), so that it caches
     /// nothing yet under any nested root, as hv-virt sees it.
     ///
     /// # Safety
@@ -447,13 +450,13 @@ impl<H> Runner<H> {
     /// what the rest of `enter_once` reads of the entry, so that `enter_once`'s proof doesn't carry
     /// the composed VMCB's terms, which made its query costly.
     #[allow(clippy::type_complexity, reason = "what the rest of the entry reads of these steps")]
-    fn prepare_entry(
+    fn prepare_entry<'a>(
         &mut self,
         block: &mut Block,
         armed: bool,
         kicked: bool,
-        Tracked(check): Tracked<Refreshed>,
-    ) -> (r: (Assigned, Snapshot, Ghost<Block>, Switch, bool, Tracked<Prepared>))
+        Tracked(check): Tracked<Refreshed<'a>>,
+    ) -> (r: (Assigned, Snapshot, Ghost<Block>, Switch, bool, Tracked<Prepared<'a>>))
         requires
             old(self).spec_valid(old(block)),
             check.root() == old(block).guest().nested_root,
@@ -509,7 +512,7 @@ impl<H> Runner<H> {
         let ghost taken = *block;
         let mut switch = self.cpu.switch(block.child(), block.spec_ctrl());
         block.prepare_switch(caps, armed, &mut switch);
-        // `vmrun` says nothing of the switch's flags after the run, so the exit takes back
+        // `vmrun_guest` says nothing of the switch's flags after the run, so the exit takes back
         // IA32_DEBUGCTL only where this run switched it (`Block::conclude_switch`).
         let debugctl = switch.debugctl;
         block.advance_for_injection(caps);
@@ -547,7 +550,7 @@ impl<H> Runner<H> {
         block: &mut Block,
         armed: Option<Armed>,
         kick: bool,
-        Tracked(check): Tracked<Refreshed>,
+        Tracked(check): Tracked<Refreshed<'_>>,
     ) -> (r: (Ran, Snapshot, Ghost<Block>))
         requires
             old(self).spec_valid(old(block)),
@@ -799,7 +802,7 @@ impl<H: Port + Reentry> Processor for Runner<H> {
     /// block keeps hv-spec's report of the exit in VMX's form: for an exit that the run routed,
     /// the IDT-vectoring information that EXITINTINFO gives (`block::events::spec::exit_vectoring`),
     /// and the exit's instruction length, and for any other, the run's own (`ExitInfo::report`).
-    fn enter(&mut self, block: &mut Block, check: Tracked<Refreshed>) -> (info: ExitInfo) {
+    fn enter(&mut self, block: &mut Block, check: Tracked<Refreshed<'_>>) -> (info: ExitInfo) {
         self.tags = Ghost(self.tags@.insert(block.guest().nested_root));
         self.vp_tags = Ghost(self.vp_tags@.insert(block.guest().vp_tag));
         self.run(block, check)

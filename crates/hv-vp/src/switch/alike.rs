@@ -17,7 +17,7 @@
 //! So the event that hv injects is a function of the child's view too (`lemma_plan_inputs`).
 //!
 //! The control block's guest registers, which the backend's entry checks read, are a function of
-//! the view as well (`block_reg`, `lemma_block_regs`), as DispatchVp's acceptance needs (T7, T8).
+//! the view as well (`record::proofs::lemma_state_of`), as DispatchVp's acceptance needs (T7, T8).
 
 use vstd::prelude::*;
 
@@ -28,23 +28,15 @@ use hv_spec::abi::reg_value;
 use hv_spec::prim::Regs;
 use hv_spec::state::Event;
 use hv_virt::block::ControlBlock;
-use hv_virt::caps::Caps;
 use hv_virt::event::spec::{debug_pending, len_fits};
 use hv_virt::event::{Injection, Interruptibility};
-use hv_virt::guest::{Fixed, Reg};
+use hv_virt::guest::Reg;
 
 use super::spec::reachable;
-use super::view::{
-    cr0_run, cr4_run, lemma_held, lemma_hv_owned, lemma_loaded, loaded, modeled, segment_name,
-};
-use crate::exits::OWNED_CR4;
+use super::view::{lemma_held, lemma_loaded, loaded, modeled};
 use crate::record::Record;
-use crate::record::spec::settled;
-use crate::vps::regs::Loc;
-use crate::vps::regs::spec::{
-    delivery, event_bits, interrupt_bits, interruption, loc, name_of, pending_bits, plain,
-    segment_bits, table_bits,
-};
+use crate::record::spec::determined;
+use crate::vps::regs::spec::{delivery, event_bits, interrupt_bits, interruption, pending_bits};
 
 verus! {
 
@@ -57,20 +49,19 @@ pub proof fn lemma_same_view<B: ControlBlock>(
     events1: Set<Event>,
     rec2: Record<B>,
     events2: Set<Event>,
-    caps: Caps,
     r: HwReg,
 )
     requires
-        rec1.wf() && settled(rec1.block, caps),
-        rec2.wf() && settled(rec2.block, caps),
+        determined(rec1.block.guest(), B::spec_fixed()),
+        determined(rec2.block.guest(), B::spec_fixed()),
         rec1.view(events1).regs == rec2.view(events2).regs,
         reachable(r, true),
         modeled(r),
     ensures
         loaded(rec1, r) == loaded(rec2, r),
 {
-    lemma_loaded(rec1, caps, events1, r);
-    lemma_loaded(rec2, caps, events2, r);
+    lemma_loaded(rec1, events1, r);
+    lemma_loaded(rec2, events2, r);
 }
 
 /// Delivery `redo` reads back from its TLFS pending interruption: a software event's instruction
@@ -262,140 +253,6 @@ pub proof fn lemma_same_plan<B: ControlBlock>(
 {
     lemma_plan_inputs(rec1, events1);
     lemma_plan_inputs(rec2, events2);
-}
-
-/// The value of register `r` in the control block of a child's VP whose model registers are
-/// `regs`, on a backend that keeps the bits `fixed` set, where hv keeps the block as `hv_owned`
-/// says and IA32_DEBUGCTL at 0, as the backend's entry checks read it: CR0 and CR4 as the child
-/// runs with them, the segment and table registers' fields from their TLFS values, and each other
-/// register its TLFS value.
-pub open spec fn block_reg(regs: Regs, r: Reg, fixed: Fixed) -> u64 {
-    let segment = |s| reg_value(regs, segment_name(s)) as u128;
-    let gdtr = reg_value(regs, name::GDTR.0 as nat) as u128;
-    let idtr = reg_value(regs, name::IDTR.0 as nat) as u128;
-    match r {
-        Reg::Cr0 => cr0_run(reg_value(regs, name::CR0.0 as nat), fixed) as u64,
-        Reg::Cr4 => cr4_run(reg_value(regs, name::CR4.0 as nat), fixed) as u64,
-        Reg::DebugCtl => 0,
-        Reg::Base(s) => segment(s) as u64,
-        Reg::Limit(s) => (segment(s) >> 64u128) as u32 as u64,
-        Reg::Selector(s) => (segment(s) >> 96u128) as u16 as u64,
-        Reg::Attributes(s) => (segment(s) >> 112u128) as u16 as u64,
-        Reg::GdtrBase => (gdtr >> 64u128) as u64,
-        Reg::GdtrLimit => (gdtr >> 48u128) as u16 as u64,
-        Reg::IdtrBase => (idtr >> 64u128) as u64,
-        Reg::IdtrLimit => (idtr >> 48u128) as u16 as u64,
-        _ => reg_value(regs, name_of(Loc::Block(r))) as u64,
-    }
-}
-
-/// A segment register's fields read back from its TLFS value, where they fit.
-proof fn lemma_segment_fields(base: u64, limit: u64, selector: u64, attributes: u64)
-    requires
-        limit <= 0xffff_ffff,
-        selector <= 0xffff,
-        attributes <= 0xffff,
-    ensures
-        segment_bits(base, limit, selector, attributes) as u64 == base,
-        (segment_bits(base, limit, selector, attributes) >> 64u128) as u32 as u64 == limit,
-        (segment_bits(base, limit, selector, attributes) >> 96u128) as u16 as u64 == selector,
-        (segment_bits(base, limit, selector, attributes) >> 112u128) as u16 as u64 == attributes,
-{
-    let v = segment_bits(base, limit, selector, attributes);
-    assert(v as u64 == base && (v >> 64u128) as u32 as u64 == limit && (v >> 96u128) as u16 as u64
-        == selector && (v >> 112u128) as u16 as u64 == attributes) by (bit_vector)
-        requires
-            v == (base as u128) | ((limit as u128) << 64u128) | ((selector as u128) << 96u128) | ((
-            attributes as u128) << 112u128),
-            limit <= 0xffff_ffff,
-            selector <= 0xffff,
-            attributes <= 0xffff,
-    ;
-}
-
-/// A table register's fields read back from its TLFS value, where its limit fits.
-proof fn lemma_table_fields(base: u64, limit: u64)
-    requires
-        limit <= 0xffff,
-    ensures
-        (table_bits(base, limit) >> 64u128) as u64 == base,
-        (table_bits(base, limit) >> 48u128) as u16 as u64 == limit,
-{
-    let v = table_bits(base, limit);
-    assert((v >> 64u128) as u64 == base && (v >> 48u128) as u16 as u64 == limit) by (bit_vector)
-        requires
-            v == ((limit as u128) << 48u128) | ((base as u128) << 64u128),
-            limit <= 0xffff,
-    ;
-}
-
-/// The control block of a child's VP holds the registers that its view gives it (`block_reg`): so
-/// the backend's entry checks read a function of the view (T7, T8).
-pub proof fn lemma_block_regs<B: ControlBlock>(
-    rec: Record<B>,
-    caps: Caps,
-    events: Set<Event>,
-    r: Reg,
-)
-    requires
-        rec.wf(),
-        settled(rec.block, caps),
-        r.wf(),
-    ensures
-        rec.block.guest().reg(r) == block_reg(rec.view(events).regs, r, B::spec_fixed()),
-{
-    lemma_hv_owned(rec, caps);
-    rec.block.lemma_regs_fit();
-    let g = rec.block.guest();
-    let regs = rec.view(events).regs;
-    match r {
-        Reg::Cr0 => {
-            lemma_held(rec, events, name::CR0.0 as nat);
-        },
-        Reg::Cr4 => {
-            lemma_held(rec, events, name::CR4.0 as nat);
-            let (cr4, f4) = (g.reg(Reg::Cr4), B::spec_fixed().cr4);
-            B::lemma_fixed();
-            assert(OWNED_CR4 == 0x1_0388_6000) by (compute_only);
-            assert((((cr4 & !0x1_0388_6000u64) | (0u64 & 0x1_0388_6000u64)) & !0x1_0388_6000u64)
-                | f4 == cr4) by (bit_vector)
-                requires
-                    cr4 & 0x1_0388_6000u64 == f4,
-                    f4 & !0x2000u64 == 0,
-            ;
-        },
-        Reg::DebugCtl => {},
-        Reg::Base(s) | Reg::Limit(s) | Reg::Selector(s) | Reg::Attributes(s) => {
-            lemma_held(rec, events, segment_name(s));
-            assert(loc(segment_name(s)) == Loc::Segment(s)) by {
-                super::view::lemma_segment_name(s);
-            }
-            assert(Reg::Limit(s).fits(g.reg(Reg::Limit(s))));
-            assert(Reg::Selector(s).fits(g.reg(Reg::Selector(s))));
-            assert(Reg::Attributes(s).fits(g.reg(Reg::Attributes(s))));
-            lemma_segment_fields(
-                g.reg(Reg::Base(s)),
-                g.reg(Reg::Limit(s)),
-                g.reg(Reg::Selector(s)),
-                g.reg(Reg::Attributes(s)),
-            );
-        },
-        Reg::GdtrBase | Reg::GdtrLimit => {
-            lemma_held(rec, events, name::GDTR.0 as nat);
-            assert(Reg::GdtrLimit.fits(g.reg(Reg::GdtrLimit)));
-            lemma_table_fields(g.reg(Reg::GdtrBase), g.reg(Reg::GdtrLimit));
-        },
-        Reg::IdtrBase | Reg::IdtrLimit => {
-            lemma_held(rec, events, name::IDTR.0 as nat);
-            assert(Reg::IdtrLimit.fits(g.reg(Reg::IdtrLimit)));
-            lemma_table_fields(g.reg(Reg::IdtrBase), g.reg(Reg::IdtrLimit));
-        },
-        _ => {
-            assert(plain(r));
-            lemma_held(rec, events, name_of(Loc::Block(r)));
-            assert(loc(name_of(Loc::Block(r))) == Loc::Block(r));
-        },
-    }
 }
 
 } // verus!
