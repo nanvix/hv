@@ -309,10 +309,9 @@ proof fn lemma_take_b<B: ControlBlock>(
 /// It takes what `lemma_dispatch_a` takes, but with the model of a stage B VP, of a stage B
 /// partition: the found record's, with APIC side `l` and the PIC's vector `before`
 /// (`Record::view_b`), but shut down where its record is, as a stage B VP's side never is; that
-/// the record is well formed, and its latched one has a delivery to redo that reads back from its
-/// pending interruption; and that a dispatch that applied the latches (`super::spec::latches`)
-/// applied them to the side `l`, which the glue vouches for, as it does for the model of the VP
-/// that the dispatch holds.
+/// the record is well formed; and that a dispatch that applied the latches
+/// (`super::spec::latches`) applied them to the side `l`, which the glue vouches for, as it does
+/// for the model of the VP that the dispatch holds.
 pub proof fn lemma_dispatch_b<P: Processor>(
     cpu: &P,
     rules: MsrRules,
@@ -331,8 +330,6 @@ pub proof fn lemma_dispatch_b<P: Processor>(
         checkable(seen.found, cpu.caps()),
         seen.found.wf(),
         area_size(seen.found.limits.features) <= area(seen.found).len(),
-        redo_wf(seen.taken.redo),
-        redo_wf(seen.latched.redo),
         seen.found.apic,
         !(l.activity is Shutdown),
         s.is_child(v.partition),
