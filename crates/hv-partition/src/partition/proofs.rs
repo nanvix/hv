@@ -1,8 +1,14 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_abi_verus::policy::{
+    HYPERCALL_PAGE_MSRS, MSR_GUEST_OS_ID, MSR_HYPERCALL, MSR_REFERENCE_TSC,
+};
 use hv_mm::table::PARTITIONS;
 use hv_spec::env::invalidate;
+use hv_spec::exit::proofs::{lemma_exit, lemma_part_update};
+use hv_spec::exit::time::tsc_page_write_valid;
+use hv_spec::exit::{Exit, ExitInfo, exit, page_write_valid, wrmsr_value};
 use hv_spec::hypercall::fast_path::{count, has};
 use hv_spec::hypercall::partition::{
     create, delete, finalize, has_room, property_valid, set_property,
@@ -10,10 +16,14 @@ use hv_spec::hypercall::partition::{
 use hv_spec::hypercall::{Call, Output, output, valid};
 use hv_spec::invariant::inv;
 use hv_spec::prim::*;
+use hv_spec::state::proofs::lemma_running;
 use hv_spec::state::{
-    FrameState, HypercallPage, Platform, State, hidden_pages, root_domain, root_space,
+    FrameState, HypercallPage, Partition, Platform, State, hidden_pages, root_domain, root_space,
 };
-use hv_spec::system::proofs::lemma_runs_inv;
+use hv_spec::system::lock::proofs::calls::{lemma_invalidate_alike, lemma_page_alike};
+use hv_spec::system::lock::proofs::{lemma_alike_trans, lemma_runs_alike};
+use hv_spec::system::lock::{guarded_alike, partition_alike, runs_unlocked};
+use hv_spec::system::proofs::{lemma_next, lemma_runs_inv};
 use hv_spec::system::{Step, init, next, runs};
 use vstd::arithmetic::power2::{lemma2_to64, pow2};
 use vstd::prelude::*;
@@ -73,6 +83,117 @@ pub proof fn lemma_retyped_run(pre: State)
     assert(runs(mid, rest, post));
     assert(runs(pre, steps, post));
     lemma_runs_inv(pre, steps, post);
+}
+
+/// The root's MTRR write leaves the machine's state alike the call's, `retyped(view)`, in what the
+/// table's lock guards, if the hold found it alike `view`. The machine takes the write's two
+/// `Invalidate` steps, from `s` to `s1` and from `s2` to `t`, and between them steps of the other
+/// CPUs, which don't need the lock.
+pub proof fn lemma_retyped_alike(
+    view: State,
+    s: State,
+    s1: State,
+    steps: Seq<Step>,
+    s2: State,
+    t: State,
+)
+    requires
+        view.partitions.contains_key(ROOT),
+        guarded_alike(view, s),
+        inv(s),
+        next(s, s1, Step::Invalidate { partition: ROOT }),
+        runs_unlocked(s1, steps, s2),
+        next(s2, t, Step::Invalidate { partition: ROOT }),
+    ensures
+        guarded_alike(retyped(view), t),
+        inv(t),
+{
+    let mid = view.shrunk(ROOT, view.aspace(ROOT));
+    let mid2 = mid.shrunk(ROOT, mid.aspace(ROOT));
+    assert(mid.aspace(ROOT) == view.aspace(ROOT));
+    // As in `lemma_retyped_run`: `invalidated`'s map is a closure, which the two sides build apart.
+    assert(retyped(view).cpus =~= mid2.cpus);
+    assert(retyped(view) == mid2);
+    lemma_invalidate_alike(view, mid, s, s1, ROOT);
+    lemma_next(s, s1, Step::Invalidate { partition: ROOT });
+    lemma_runs_alike(s1, steps, s2);
+    lemma_alike_trans(mid, s1, s2);
+    lemma_invalidate_alike(mid, mid2, s2, t, ROOT);
+    lemma_next(s2, t, Step::Invalidate { partition: ROOT });
+}
+
+/// A child's WRMSR of one of its pages' MSRs leaves the machine's state alike the call's, in what
+/// the table's lock guards, if the hold found it alike `view`. hv makes the write on the view, from
+/// `view` to `post`, as `Partitions::write_page_msr` ensures, which returns `taken`, whether the
+/// child takes the value. The machine takes hv-spec's exit of the VP that CPU `c` runs, from `s` to
+/// `t`, with the value that hv took from that VP's registers. `post` keeps hv-spec's invariant,
+/// which the next call's contract asks for.
+pub proof fn lemma_page_write_alike(
+    view: State,
+    post: State,
+    taken: bool,
+    s: State,
+    t: State,
+    c: CpuId,
+    msr: u32,
+    tsc: nat,
+    info: ExitInfo,
+)
+    requires
+        inv(view),
+        guarded_alike(view, s),
+        inv(s),
+        s.running(c).partition != ROOT,
+        msr == MSR_GUEST_OS_ID || msr == MSR_HYPERCALL || msr == MSR_REFERENCE_TSC,
+        exit(s, t, c, Exit::Msr { msr: msr as nat, write: true, tsc }, info),
+        ({
+            let p = s.running(c).partition;
+            let value = wrmsr_value(s.vp(s.running(c)).regs);
+            let part = view.partitions[p];
+            let page = part.hypercall_page;
+            &&& taken == if msr == MSR_GUEST_OS_ID {
+                true
+            } else if msr == MSR_HYPERCALL {
+                page_write_valid(part, value)
+            } else {
+                tsc_page_write_valid(part, value)
+            }
+            &&& post == if taken {
+                view.with_partition(
+                    p,
+                    Partition {
+                        hypercall_page: if msr == MSR_GUEST_OS_ID {
+                            HypercallPage { guest_os_id: value, ..page }
+                        } else if msr == MSR_HYPERCALL {
+                            HypercallPage { msr: value, ..page }
+                        } else {
+                            HypercallPage { reference_tsc: value, ..page }
+                        },
+                        ..part
+                    },
+                )
+            } else {
+                view
+            }
+        }),
+    ensures
+        guarded_alike(post, t),
+        inv(post),
+        inv(t),
+{
+    let p = s.running(c).partition;
+    let part = view.partitions[p];
+    let x = Exit::Msr { msr: msr as nat, write: true, tsc };
+    lemma_running(s, c);
+    lemma_exit(s, t, c, x, info);
+    lemma_page_alike(view, s, t, c, x, info);
+    assert(partition_alike(p, part, s.partitions[p]));
+    // The exit and the call decide by the same address space and the same page, and set the same.
+    policy::proofs::lemma_msr_pair(0, HYPERCALL_PAGE_MSRS);
+    let page = t.partitions[p].hypercall_page;
+    assert(post.partitions[p] == Partition { hypercall_page: page, ..part });
+    assert(post.partitions =~= view.with_partition(p, post.partitions[p]).partitions);
+    lemma_part_update(view, p, post.partitions[p]);
 }
 
 /// The table that `new` builds, with every slot empty, refines the initial states with its frames,

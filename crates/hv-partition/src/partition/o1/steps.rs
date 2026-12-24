@@ -9,26 +9,35 @@
 //!   of a purge (`lemma_system_begin_purge`, `lemma_system_purge`). Each changes only that CPU's
 //!   protocol state and cache (`lemma_system_cpu`).
 //! - Between its publish and its enter, and during the refresh before each re-entry, a CPU runs
-//!   hv: `system_ok` asks only its protocol state. hv-spec switches the CPU's VP, with the catch-up
-//!   for the new partition, at the enter, which takes hv-spec's new state as given: the
-//!   linearization of DispatchVp, or hv-spec's state as it was at a re-entry.
+//!   hv: `system_ok` asks only its protocol state. At a dispatch's first enter, hv-spec takes the
+//!   DispatchVp step, which switches the CPU to the child's VP, with the catch-up for its partition
+//!   (`lemma_system_dispatch`). At every other enter, the CPU runs a VP of the partition already:
+//!   at a re-entry, and as it enters the root again after its dispatch's park.
 //! - A dispatch's park of its child VP, where hv-spec takes the child's exit to the root
 //!   (`lemma_system_exit`): the protocol keeps the CPU inside the child until its next enter, and
 //!   the CPU runs hv meanwhile. So no other CPU's dispatch of the VP, or call on it, finds it
 //!   running in hv-spec.
+//! - Every other step of hv-spec's that doesn't need the table's lock (`lemma_system_unlocked`): a
+//!   VP's run, an exit that hv handles, an injection, an IPI.
 //! - hv's calls that change no EPT (`lemma_system_same`).
 
 use hv_hwspec::addr::PhysMem;
 use hv_shootdown::protocol::{Local, Phase, ShootdownProtocol};
 use hv_shootdown::refinement::{abs_cpu, protocol_ok};
 use hv_spec::exit::{Exit, ExitInfo, to_root};
+use hv_spec::hypercall::{Call, Hypercall, Outcome};
 use hv_spec::invariant::inv;
 use hv_spec::prim::*;
 use hv_spec::state::State;
+use hv_spec::system::lock::needs_lock;
+use hv_spec::system::lock::proofs::{lemma_exit_alike, lemma_step_alike};
+use hv_spec::system::proofs::lemma_next;
+use hv_spec::system::{Step, next};
 use vstd::prelude::*;
 
 use super::system::with_cpu;
 use super::*;
+use crate::partition::t4::settle;
 
 verus! {
 
@@ -266,10 +275,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// CPU `c` enters partition `p`, having read generation `g` of it and flushed it at `g` or
-    /// later (`lemma_cpu_enter`). hv-spec's new state `st2` has `c` run a VP of `p`, as the
-    /// protocol's CPU, with the other CPUs as they were, and the table refines it: the
-    /// linearization of DispatchVp and of a child's exit to the root, or hv-spec's state as it was
-    /// at a re-entry. c's context from then on, `ctxs2(c)`, names p's pointer.
+    /// later (`lemma_cpu_enter`). In hv-spec's state there, `st_e`, `c` runs a VP of `p`, and the
+    /// other CPUs are as they were: it's `st` itself at a re-entry, and as `c` enters the root
+    /// again after its dispatch's park, and the dispatch's state at its first enter
+    /// (`lemma_system_dispatch`). The machine is then in `st_e` with c's cache the protocol's
+    /// (`settle`), and c's context from then on, `ctxs2(c)`, names p's pointer.
     pub proof fn lemma_system_enter<C: CacheModel>(
         &self,
         st: State,
@@ -284,7 +294,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         p: PartitionId,
         g: nat,
         s2: ShootdownProtocol::State,
-        st2: State,
+        st_e: State,
         ctxs2: spec_fn(CpuId) -> C::Ctx,
     )
         requires
@@ -304,20 +314,43 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             s2.gens == s.gens,
             protocol_ok(s2),
             self.agrees(s2),
-            self.runs(st2),
-            inv(st2),
-            st2.cpus.dom() == st.cpus.dom(),
+            self.runs(st_e),
+            inv(st_e),
+            st_e.cpus.dom() == st.cpus.dom(),
             forall|d: CpuId| #[trigger]
-                st2.cpus.contains_key(d) && d != c ==> st2.cpus[d] == st.cpus[d],
-            st2.cpus.contains_key(c) ==> {
-                &&& st2.cpus[c] == abs_cpu(s2, self.history(), c, st2.cpus[c].mode)
-                &&& st2.running(c).partition == p
-            },
+                st_e.cpus.contains_key(d) && d != c ==> st_e.cpus[d] == st.cpus[d],
+            st_e.cpus.contains_key(c) ==> st_e.running(c).partition == p,
             forall|d: CpuId| d != c ==> #[trigger] ctxs2(d) == ctxs(d),
             C::ptr(ctxs2(c)) == eptp(p),
         ensures
-            self.system_ok::<C>(st2, s2, tlbs, ctxs2, pm, caches, caps, eptp),
+            self.system_ok::<C>(
+                settle(st_e, s2, self.history()),
+                s2,
+                tlbs,
+                ctxs2,
+                pm,
+                caches,
+                caps,
+                eptp,
+            ),
     {
+        let st2 = settle(st_e, s2, self.history());
+        // The other CPUs' caches are the protocol's already, or stay as they are.
+        assert forall|d: CpuId| #[trigger] st_e.cpus.contains_key(d) implies s2.local.contains_key(
+            d,
+        ) && (d != c ==> st2.cpus[d] == st.cpus[d]) by {
+            assert(self.running_ok::<C>(st, s, ctxs, eptp, d));
+            if d != c {
+                assert(s2.local[d] == s.local[d]);
+                assert(abs_cpu(s2, self.history(), d, st.cpus[d].mode) == abs_cpu(
+                    s,
+                    self.history(),
+                    d,
+                    st.cpus[d].mode,
+                ));
+            }
+        }
+        self.lemma_settle(st_e, s2);
         let l = s.local[c];
         self.cpus.lemma_view();
         assert(l.ok(s.gens, s.last));
@@ -348,6 +381,137 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         );
     }
 
+    /// A step of hv-spec's that doesn't need the table's lock (`needs_lock`) and changes no CPU,
+    /// such as a VP's run, an injection, or an IPI, keeps `system_ok`.
+    pub proof fn lemma_system_unlocked<C: CacheModel>(
+        &self,
+        st: State,
+        s: ShootdownProtocol::State,
+        tlbs: spec_fn(CpuId) -> C::State,
+        ctxs: spec_fn(CpuId) -> C::Ctx,
+        pm: PhysMem,
+        caches: spec_fn(nat) -> I::Cache,
+        caps: C::Caps,
+        eptp: spec_fn(PartitionId) -> u64,
+        step: Step,
+        st2: State,
+    )
+        requires
+            self.system_ok::<C>(st, s, tlbs, ctxs, pm, caches, caps, eptp),
+            next(st, st2, step),
+            !needs_lock(st, step),
+            st2.cpus == st.cpus,
+        ensures
+            self.system_ok::<C>(st2, s, tlbs, ctxs, pm, caches, caps, eptp),
+    {
+        lemma_step_alike(st, st2, step);
+        lemma_next(st, st2, step);
+        self.lemma_runs_alike(st, st2);
+        assert forall|c: CpuId| #[trigger] st2.cpus.contains_key(c) implies self.running_ok::<C>(
+            st2,
+            s,
+            ctxs,
+            eptp,
+            c,
+        ) by {
+            assert(self.running_ok::<C>(st, s, ctxs, eptp, c));
+            assert(st2.running(c) == st.running(c));
+        }
+    }
+
+    /// A dispatch enters its child VP on CPU `c`: hv-spec takes DispatchVp's step there, from `st`
+    /// to `st1`, and the protocol `c`'s enter of the child's partition (`lemma_system_enter`).
+    /// hv-spec's CPUs are the protocol's from then on (`settle`).
+    pub proof fn lemma_system_dispatch<C: CacheModel>(
+        &self,
+        st: State,
+        s: ShootdownProtocol::State,
+        tlbs: spec_fn(CpuId) -> C::State,
+        ctxs: spec_fn(CpuId) -> C::Ctx,
+        pm: PhysMem,
+        caches: spec_fn(nat) -> I::Cache,
+        caps: C::Caps,
+        eptp: spec_fn(PartitionId) -> u64,
+        c: CpuId,
+        call: Call,
+        outcome: Outcome,
+        len: nat,
+        g: nat,
+        s2: ShootdownProtocol::State,
+        st1: State,
+        ctxs2: spec_fn(CpuId) -> C::Ctx,
+    )
+        requires
+            self.system_ok::<C>(st, s, tlbs, ctxs, pm, caches, caps, eptp),
+            next(
+                st,
+                st1,
+                Step::Hypercall { cpu: c, call: Hypercall::Simple { call }, outcome, len },
+            ),
+            call is DispatchVp,
+            st1.cpus[c].mode is Child,
+            s.local.contains_key(c),
+            s.local[c].phase == (Phase::Checked { p: st1.running(c).partition, g }),
+            s.local[c].flushed_gen(st1.running(c).partition) >= g,
+            s2.local == s.local.insert(
+                c,
+                Local {
+                    phase: Phase::Inside { p: st1.running(c).partition },
+                    tlb: s.local[c].tlb.insert(
+                        (
+                            st1.running(c).partition,
+                            s.local[c].flushed_gen(st1.running(c).partition),
+                        ),
+                    ),
+                    ..s.local[c]
+                },
+            ),
+            s2.gens == s.gens,
+            protocol_ok(s2),
+            self.agrees(s2),
+            forall|d: CpuId| d != c ==> #[trigger] ctxs2(d) == ctxs(d),
+            C::ptr(ctxs2(c)) == eptp(st1.running(c).partition),
+        ensures
+            self.system_ok::<C>(
+                settle(st1, s2, self.history()),
+                s2,
+                tlbs,
+                ctxs2,
+                pm,
+                caches,
+                caps,
+                eptp,
+            ),
+    {
+        let step = Step::Hypercall { cpu: c, call: Hypercall::Simple { call }, outcome, len };
+        let p = st1.running(c).partition;
+        lemma_step_alike(st, st1, step);
+        lemma_next(st, st1, step);
+        self.lemma_runs_alike(st, st1);
+        assert forall|d: CpuId| #[trigger] st1.cpus.contains_key(d) && d != c implies st1.cpus[d]
+            == st.cpus[d] by {}
+        assert(self.live(p)) by {
+            assert(st1.partitions.contains_key(p));
+            assert(self.unrun(st1).partitions.contains_key(p));
+        }
+        self.lemma_system_enter::<C>(
+            st,
+            s,
+            tlbs,
+            ctxs,
+            pm,
+            caches,
+            caps,
+            eptp,
+            c,
+            p,
+            g,
+            s2,
+            st1,
+            ctxs2,
+        );
+    }
+
     /// CPU `c`'s dispatch parks its child VP, which stops, and returns to the root VP: hv-spec takes
     /// the child's exit to the root there (`exit::to_root`), into `st2`, which the table `runs`.
     /// Only c's hv-spec view changes, to the root, while the protocol still has `c` inside the
@@ -372,12 +536,16 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             self.system_ok::<C>(st, s, tlbs, ctxs, pm, caches, caps, eptp),
             st.cpus.contains_key(c),
             st.cpus[c].mode is Child,
+            next(st, st2, Step::Exit { cpu: c, exit, info }),
             st2 == to_root(st, c, exit, info),
-            self.runs(st2),
-            inv(st2),
         ensures
             self.system_ok::<C>(st2, s, tlbs, ctxs, pm, caches, caps, eptp),
     {
+        let p = st.running(c).partition;
+        lemma_exit_alike(st, st2, c, exit, info);
+        lemma_next(st, st2, Step::Exit { cpu: c, exit, info });
+        assert(st.with_partition(p, st.partitions[p]).partitions =~= st.partitions);
+        self.lemma_runs_alike(st, st2);
         assert(self.running_ok::<C>(st, s, ctxs, eptp, c));
         // A child VP runs on `c`, so `s` has `c` inside that child, if inside any partition.
         assert(st.running(c).partition != ROOT);

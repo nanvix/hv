@@ -19,10 +19,9 @@
 //! dispatches', its run page and CPUID table the table's, as the VPs of a child in setup are
 //! (`runs`, `ran`, which `unrun` undoes). The table's view has no VP marked by a remote flush and no
 //! flush that waits, which are the dispatches' too.
-//! A state that the table refines is its own view, so the table runs it too (`lemma_unrun`), and
-//! with the dispatches laid over it, it's the machine's (`machine`).
-
-pub mod machine;
+//! A state that the table refines is its own view, so the table runs it too (`lemma_unrun`). It
+//! then runs every state that agrees with that view in what its lock guards (`lemma_runs_alike`),
+//! and the machine's is one, whatever the other CPUs' dispatches do (hv-spec's `system::lock`).
 
 use hv_shootdown::protocol::{Phase, ShootdownProtocol};
 use hv_shootdown::refinement::proofs::{lemma_caches, lemma_cpu_tlbs, lemma_inv_tlbs_cpus};
@@ -32,6 +31,7 @@ use hv_spec::env::proofs::lemma_caches_settle_inv;
 use hv_spec::invariant::{inv, inv_tlbs};
 use hv_spec::prim::*;
 use hv_spec::state::{IotlbEntry, Partition, State, TlbEntry, Vp};
+use hv_spec::system::lock::{guarded_alike, partition_alike, vp_alike};
 use vstd::prelude::*;
 
 use super::spec::*;
@@ -45,16 +45,7 @@ verus! {
 /// `env::vps_run` lets a running VP change them).
 pub open spec fn ran(table: Map<VpIndex, Vp>, vps: Map<VpIndex, Vp>) -> bool {
     &&& vps.dom() == table.dom()
-    &&& forall|i: VpIndex|
-        #![trigger vps[i]]
-        vps.contains_key(i) ==> vps[i] == Vp {
-            run: vps[i].run,
-            regs: vps[i].regs,
-            activity: vps[i].activity,
-            events: vps[i].events,
-            window: vps[i].window,
-            ..table[i]
-        }
+    &&& forall|i: VpIndex| #![trigger vps[i]] vps.contains_key(i) ==> vp_alike(table[i], vps[i])
 }
 
 /// hv-spec's state `st` with each of its CPUs that protocol state `s` has inside the partition that
@@ -121,7 +112,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// child's remote flush leaves until the marked VPs enter, and the flushes that wait. It is a
     /// compatibility check: it bounds which fields may differ from the table's, not that a dispatch
     /// made them differ (it takes an idle VP of a finalized child with another window request, say).
-    /// That `st`'s VPs are the dispatches' is the run loop's glue's obligation, still open (#3054).
+    /// The dispatches' steps do keep it (`lemma_runs_alike`), since none needs the table's lock.
     pub open(super) spec fn runs(&self, st: State) -> bool {
         &&& self.refines(self.unrun(st))
         &&& forall|p: PartitionId| #[trigger]
@@ -147,6 +138,58 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             }
         }
         assert(u.partitions =~= st.partitions);
+    }
+
+    /// The table that `runs` a state runs every one that is alike it in what the table's lock
+    /// guards (`guarded_alike`). So the table runs the machine's state between two holds, and at
+    /// the end of one: the steps that don't need the lock leave states alike (hv-spec's
+    /// `system::lock::proofs::lemma_step_alike`), and so does the holder's call, taken from the
+    /// table's view and from the machine's state (`system::lock::proofs::calls`).
+    pub proof fn lemma_runs_alike(&self, st: State, st2: State)
+        requires
+            self.runs(st),
+            guarded_alike(st, st2),
+        ensures
+            self.runs(st2),
+    {
+        let u = self.unrun(st);
+        let u2 = self.unrun(st2);
+        assert(u.partitions.contains_key(ROOT));
+        assert(partition_alike(ROOT, st.partitions[ROOT], st2.partitions[ROOT]));
+        assert(u2.partitions.dom() =~= u.partitions.dom());
+        assert forall|p: PartitionId|
+            p != ROOT && #[trigger] u.partitions.contains_key(p) implies u2.partitions[p]
+            == u.partitions[p] by {
+            assert(partition_alike(p, st.partitions[p], st2.partitions[p]));
+        }
+        assert forall|p: PartitionId| #[trigger] self.live(p) implies u2.partitions[p]
+            == self.child_view(p) by {
+            assert(u.partitions.contains_key(p));
+        }
+        assert forall|i: VpIndex| #[trigger]
+            u2.partitions[ROOT].vps.contains_key(
+                i,
+            ) implies u2.partitions[ROOT].vps[i].run_page.is_empty() by {
+            assert(u.partitions[ROOT].vps.contains_key(i));
+            assert(vp_alike(u.partitions[ROOT].vps[i], u2.partitions[ROOT].vps[i]));
+        }
+        assert(self.represents(u2));
+        assert forall|p: PartitionId| #[trigger]
+            st2.partitions.contains_key(p) && p != ROOT implies {
+            &&& ran(self.vps.vps(p), st2.partitions[p].vps)
+            &&& st2.partitions[p].phase is Setup ==> st2.partitions[p].vps == self.vps.vps(p)
+        } by {
+            assert(st.partitions.contains_key(p));
+            assert(partition_alike(p, st.partitions[p], st2.partitions[p]));
+            assert forall|i: VpIndex|
+                #![trigger st2.partitions[p].vps[i]]
+                st2.partitions[p].vps.contains_key(i) implies vp_alike(
+                self.vps.vps(p)[i],
+                st2.partitions[p].vps[i],
+            ) by {
+                assert(vp_alike(st.partitions[p].vps[i], st2.partitions[p].vps[i]));
+            }
+        }
     }
 
     /// The caches that the CPUs really hold are `reads`, as far as T4 needs, while the table refines
