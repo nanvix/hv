@@ -276,8 +276,9 @@ that stays unproven; see each path's "Nothing checks".
   INIT or SIPI latches (hv-spec's `env::latch`): an INIT drops a latched SIPI and latches unless one is, and a SIPI
   latches unless one is; an INIT level de-assert makes no step. `pend`'s contract says what each delivery does to the
   side (`apic::send::spec::observed` and `pends`). That the receiver is then as the model's receipt leaves it
-  (`env::received`) is proved for a fixed vector of the VMM's (`apic::send::proofs::lemma_owned_fixed`). For another
-  VP's IPI, no lemma says so. A stage B VP's access to its vLAPIC (hv-vp's
+  (`env::received`) is proved for what the VMM sends, a fixed vector (`apic::send::proofs::lemma_owned_fixed`) or an
+  NMI (`directory::slot::addressed::proofs::lemma_nmi`). For another VP's IPI, no lemma says so. A stage B VP's access
+  to its vLAPIC (hv-vp's
   `apic::access::apply`) is its exit step (`Apic`), which
   linearizes in its hold: a write at its write of the history, and a read or a fault, which write none, at the hold's
   read of the side. hv-vp proves the access against the model (`switch::stage_b::access::lemma_access_b`, #2664), as
