@@ -447,8 +447,8 @@ that stays unproven; see each path's "Nothing checks".
   that hv handles itself, `switch::effected` proves that premise from what the run's code states
   (`lemma_effected_regs`), for hv-spec's exit as hv-virt's `model_exit` gives it, given that the backend's report
   gives its exit reason and qualification as hv-spec reads them, which `Processor::enter` ensures and the run states
-  (`child::handled_itself`, #2787), and given two facts that every parked record has, and that the run keeps by argument
-  (`features_hosted`, `limits_ok`, #3036). For the steps of their own, `switch::answered` proves that premise from what
+  (`child::handled_itself`, #2787), and given two facts that every parked record has, and that the run states too
+  (`features_hosted`, `limits_ok`, #3078). For the steps of their own, `switch::answered` proves that premise from what
   the run's code states, under narrower premises that it names: that hv's exit and what hv read of the host are the
   model's (`answered_as`): to answer a synthetic MSR, and a call's input and XMMs, which are the ones that `Host::leave`
   saves (`child::HostRead`, `switch::answered::saved`); and that a stage B flush's caller's registers, at the call and
@@ -913,7 +913,8 @@ its VMCB and gives hv-svm's fetch the child's memory.
 - **Verified contracts.**
   - `hv_vp::dispatch::dispatch`, which requires that the binding is this CPU's and that the capabilities are the
     CPU's. It ensures that no block is current once it succeeds, and that a failure leaves the current block as it
-    was.
+    was. It refuses a VP exactly as `dispatch::spec::refusal` says, by the records that it saw (`dispatch::Seen`,
+    #3055), and for a stage A VP, that makes it hv-spec's DispatchVp (`dispatch::model::lemma_dispatch_a`, #3088).
   - Inside it: the slot protocol (hold, run, park), `hv_vp::child::run` (the entry checks before every entry, T8),
     the exit loaders, the VP policy and register calls, the shootdown, and the mitigation choice.
   - The glue's `child::Host` keeps what the dispatcher's contract names across `handle` and `leave`. The
@@ -955,7 +956,8 @@ Nothing checks:
   NMI handler that its `nmi` hook runs, which #774's glue makes, with the child loop's `Stop::MachineCheck` sending
   #MC to the fatal path (#1035) and the exits counted: review only;
 - that a child's run is the sequence of its steps (#3034), that DispatchVp returns to the root as the model's step does
-  (#3031), and that a dispatch makes its checks, and is the model's DispatchVp (#3032): code and review, as
+  (#3031), and of a dispatch, that a stage B VP's is the model's DispatchVp, that the records that it saw are the VP's
+  own, and that the run checks for 32-bit PAE paging before each entry (#3032): code and review, as
   [theorem coverage](theorem-coverage.md#t7-hypercall-correctness) says;
 - the premises of the T7 refinement of the run's steps, which is on main and builds on #912's mapping too (#2231): that
   what hv reads of the host for the exits that take steps of their own is the model's, which hv's DispatchVp glue
