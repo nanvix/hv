@@ -38,7 +38,7 @@ use hv_partition::ports::spec::{
     keeps_tsc_page_of, marked, msr_set, pool_of, retabled, set_regs, stage_b, tsc_stored,
 };
 use hv_partition::ports::vps::{APIC_STATE_DWORDS, ApicRegs, CpuidEntry, Running, Vps};
-use hv_partition::ports::{AddressSpace, CurrentRoot, NoMemory, Stores};
+use hv_partition::ports::{AddressSpace, CurrentRoot, NestedRoot, NoMemory, Stores};
 #[cfg(verus_only)]
 use hv_spec::abi;
 #[cfg(verus_only)]
@@ -2142,7 +2142,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                         }
                     }
                     proofs::lemma_parked::<B, M>(rec);
-                    directory::proofs::lemma_partition_of(q, j);
+                    directory::proofs::lemma_vp_of(q, j);
                     assert(self.entry_wf(q, j));
                     Self::lemma_bounds_grown(before, *self, q, j);
                     Self::lemma_created(before, *self, q, j, vp);
@@ -2168,7 +2168,10 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         }
     }
 
-    fn delete(&mut self, frames: &mut Frames, p: u16, i: u32, me: u32) -> (r: Result<(), Running>) {
+    fn delete(&mut self, frames: &mut Frames, p: u16, i: u32, me: u32) -> (r: Result<
+        Tracked<NestedRoot>,
+        Running,
+    >) {
         let ghost before = *self;
         let ghost fbefore = frames@;
         proof {
@@ -2243,6 +2246,12 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 }
             },
         };
+        // The VP's token goes back to the caller, so its record can't be parked or entered again.
+        proof {
+            proofs::lemma_parked::<B, M>(claim.record());
+            directory::proofs::lemma_vp_of(p as nat, i as nat);
+        }
+        let root = claim.get_mut().take_root();
         // The claim takes the seal of the VP's APIC side from the entry, unless it has it, as in
         // setup. The side's write of none comes before the slot's discard, which gives the slot
         // back the seal: the port holds the slot until then, so no dispatch runs the VP, and
@@ -2282,7 +2291,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             assert(retabled(fbefore, frames@, q, from, to));
             assert(self.vps(q).is_empty() ==> self.metadata(q).is_empty());
         }
-        Ok(())
+        Ok(root)
     }
 
     fn hold(&mut self, p: u16, i: u32, me: u32) -> (r: Result<(), Running>) {

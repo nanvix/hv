@@ -26,7 +26,7 @@ use hv_hypercall::page::Page;
 use hv_mm::frames::Frames;
 use hv_partition::partition::Phase;
 use hv_partition::ports::vps::*;
-use hv_partition::ports::{AddressSpace, CurrentRoot, NoMemory, Stores};
+use hv_partition::ports::{AddressSpace, CurrentRoot, NestedRoot, NoMemory, Stores};
 use hv_spec::prim::{Gfn, Mapping};
 use hv_spec::state::{Receipt, Vp};
 use vstd::prelude::{Ghost, Map, Seq, Tracked, nat};
@@ -321,7 +321,13 @@ impl Vps for Directory {
         Ok(())
     }
 
-    fn delete(&mut self, frames: &mut Frames, p: u16, i: u32, me: u32) -> Result<(), Running> {
+    fn delete(
+        &mut self,
+        frames: &mut Frames,
+        p: u16,
+        i: u32,
+        me: u32,
+    ) -> Result<Tracked<NestedRoot>, Running> {
         if let Some(&cpu) = self.running.get(&(p, i)) {
             assert_eq!(self.phases.get(&p), Some(&Phase::Finalized));
             assert_ne!(cpu, me);
@@ -343,7 +349,7 @@ impl Vps for Directory {
                 frames.release(frame, p).unwrap();
             }
         }
-        Ok(())
+        Ok(Tracked::assume_new())
     }
 
     fn hold(&mut self, p: u16, i: u32, me: u32) -> Result<(), Running> {

@@ -571,7 +571,7 @@ fn run_held<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Bl
         binding.cpu as nat == old(cpu).cpu(),
         old(checks).cpu() == old(cpu).cpu(),
         old(rec).parkable::<M>(old(cpu).caps()),
-        old(rec).rooted(bus@.partition() as nat),
+        old(rec).rooted(bus@.sender()),
         asleep is None ==> msrs_take(*old(rec), rules),
         // What the flush rule reads (`Binding::stale`) is as the dispatch found it, but for the
         // VP's last CPU, which a latched INIT drops.

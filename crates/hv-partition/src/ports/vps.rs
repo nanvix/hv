@@ -68,7 +68,7 @@ use super::spec::{
     cpuid_of, hypercall_frame, keeps_page_of, keeps_tsc_page_of, msr_set, pool_of, retabled,
     root_page, tsc_frame, tsc_stored,
 };
-use super::{AddressSpace, CurrentRoot, NoMemory, Stores};
+use super::{AddressSpace, CurrentRoot, NestedRoot, NoMemory, Stores};
 #[cfg(verus_only)]
 use crate::guest::read_through;
 #[cfg(verus_only)]
@@ -509,7 +509,7 @@ pub trait Vps: Sized {
             run_page[0] != run_page[1],
             nested_root.0 % 4096 == 0,
             nested_root.0 < Self::nested_bound(),
-            nested_root.1@.partition() == p,
+            nested_root.1@.vp() == (VpRef { partition: p as nat, index: i as nat }),
             nested_root.1@.root() == nested_root.0,
             old(self).metadata(p as nat) <= pool_of(old(frames)@, p as nat),
         ensures
@@ -561,14 +561,19 @@ pub trait Vps: Sized {
             },
     ;
 
-    /// Deletes VP `i` of child `p` unless a dispatch runs it, and returns its records to the pool.
+    /// Deletes VP `i` of child `p` unless a dispatch runs it, returns its records to the pool, and
+    /// gives back the token that the VP got from `create`, which each of its entries needs: so no
+    /// dispatch enters the VP any more.
     /// A VP of a child in setup never runs; a dispatch that only checks a finalized child's VP
     /// holds it briefly, and the deletion waits for it. If the VP runs, nothing changes, and the
     /// CPU that runs it isn't `me`, the caller's, since a dispatch parks its VP before it returns.
     /// A VP whose view is shut down doesn't run. One that a triple fault shut down while the view
     /// still shows it otherwise may still be kept by its dispatch until hv's glue parks it
     /// (`park_shut`), so the deletion may still find it running, but not once it's parked shut.
-    fn delete(&mut self, frames: &mut Frames, p: u16, i: u32, me: u32) -> (r: Result<(), Running>)
+    fn delete(&mut self, frames: &mut Frames, p: u16, i: u32, me: u32) -> (r: Result<
+        Tracked<NestedRoot>,
+        Running,
+    >)
         requires
             old(self).wf(),
             old(frames).wf(),
@@ -595,7 +600,8 @@ pub trait Vps: Sized {
                 ).parked_shut(q, j),
             old(self).parked_shut(p as nat, i as nat) ==> r is Ok,
             match r {
-                Ok(()) => {
+                Ok(root) => {
+                    &&& root@.vp() == (VpRef { partition: p as nat, index: i as nat })
                     &&& final(self).vps(p as nat) == old(self).vps(p as nat).remove(i as nat)
                     &&& final(self).metadata(p as nat) <= old(self).metadata(p as nat)
                     &&& final(self).vps(p as nat).is_empty() ==> final(self).metadata(

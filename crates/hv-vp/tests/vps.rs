@@ -286,6 +286,11 @@ fn pool_of(frames: &Frames, p: u16) -> Vec<u64> {
         .collect()
 }
 
+/// DeleteVp of VP `i` of `P`, by the caller's CPU, without the token that it gives back.
+fn delete(port: &mut Port, frames: &mut Frames, i: u32) -> Result<(), Running> {
+    port.delete(frames, P, i, ME).map(|_| ())
+}
+
 /// Whether frame `f` of the physical memory holds only zeros. Every byte of it must be initialized,
 /// as once the pool zeroed it: a record's padding may not be.
 fn zeroed(f: u64) -> bool {
@@ -326,7 +331,7 @@ fn create_takes_a_vps_frames_and_delete_gives_them_back_zeroed() {
     assert_eq!(port.get(P, 0, name::RIP.0), 0xfff0);
     port.set(P, 0, name::RAX.0, 0x1234);
     assert_eq!(port.get(P, 0, name::RAX.0), 0x1234);
-    assert_eq!(port.delete(&mut frames, P, 0, ME), Ok(()));
+    assert_eq!(delete(&mut port, &mut frames, 0), Ok(()));
     assert!(pool_of(&frames, P).is_empty());
     // The pool zeroed every byte of them.
     assert!(own.iter().all(|&f| zeroed(f)));
@@ -494,7 +499,7 @@ fn a_stage_b_vps_slot_holds_its_apic_side_from_finalize_to_delete() {
     // goes with it.
     assert_eq!(apic_base(directory, 0), None);
     assert_eq!(apic_base(directory, 1), None);
-    assert_eq!(port.delete(&mut frames, P, 3, ME), Ok(()));
+    assert_eq!(delete(&mut port, &mut frames, 3), Ok(()));
     port.finalize(P);
     // At power-up, in xAPIC mode, with VP 0 the bootstrap processor.
     assert_eq!(apic_base(directory, 0), Some(0xfee0_0900));
@@ -502,7 +507,7 @@ fn a_stage_b_vps_slot_holds_its_apic_side_from_finalize_to_delete() {
     // A stage A VP's slot holds none, nor does an empty one.
     assert_eq!(apic_base(directory, 2), None);
     assert_eq!(apic_base(directory, 3), None);
-    assert_eq!(port.delete(&mut frames, P, 1, ME), Ok(()));
+    assert_eq!(delete(&mut port, &mut frames, 1), Ok(()));
     assert_eq!(apic_base(directory, 1), None);
     assert_eq!(apic_base(directory, 0), Some(0xfee0_0900));
 }
@@ -608,7 +613,7 @@ fn a_dispatch_runs_the_record_that_finalize_parks() {
     // While it runs, the calls that need the VP idle change nothing.
     let running = Err(Running { cpu: CPU as u32 });
     assert_eq!(port.hold(P, 0, ME), running);
-    assert_eq!(port.delete(&mut frames, P, 0, ME), running);
+    assert_eq!(delete(&mut port, &mut frames, 0), running);
     assert!(port.exists(P, 0));
     assert_eq!(pool_of(&frames, P), [1, 2, 3, 4]);
     // A hold sees what the run left, once the dispatch parks the record.
@@ -617,7 +622,7 @@ fn a_dispatch_runs_the_record_that_finalize_parks() {
     assert_eq!(port.hold(P, 0, ME), Ok(()));
     assert_eq!(port.get(P, 0, name::RAX.0), 0x5678);
     port.release();
-    assert_eq!(port.delete(&mut frames, P, 0, ME), Ok(()));
+    assert_eq!(delete(&mut port, &mut frames, 0), Ok(()));
     assert!(pool_of(&frames, P).is_empty());
 }
 
@@ -631,7 +636,7 @@ fn a_shut_down_vp_stays_parked_shut_through_holds_until_it_goes() {
     port.release();
     assert_eq!(slot.hold(CPU).err(), Some(Observed::Shutdown));
     // DeleteVp takes the parked record, and gives its frames back.
-    assert_eq!(port.delete(&mut frames, P, 0, ME), Ok(()));
+    assert_eq!(delete(&mut port, &mut frames, 0), Ok(()));
     assert!(pool_of(&frames, P).is_empty() && !port.exists(P, 0));
     assert_eq!(slot.hold(CPU).err(), Some(Observed::Empty));
 }
@@ -1577,7 +1582,7 @@ fn a_stage_b_vp_that_its_run_shut_down_refreshes_and_keeps_its_events() {
     // DeleteVp's write of no side, then FinalizePartition's of the next VP's side in the slot, mark
     // it dirty too. A run that only shuts that VP down leaves it so, and again the first hold marks
     // the side before the calls that check it.
-    assert_eq!(port.delete(&mut frames, P, 0, ME), Ok(()));
+    assert_eq!(delete(&mut port, &mut frames, 0), Ok(()));
     port.close(P);
     port.open(P);
     assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, APIC), Ok(()));
