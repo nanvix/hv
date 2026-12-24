@@ -766,8 +766,8 @@ which reads the exit and the guest state back.
   - `Processor::enter` rechecks the state that an exit saved, and when a machine check fails the entry, hands the
     block back unchanged but for its injection, which it clears and returns as the interrupted event
     (`info.interrupted`), for the run loop to keep and plan again (#508);
-  - it switches CR2, DR0 to DR3 and DR6, and says so: a guest finds there what it left, or what hv has set since
-    (#816, #3017);
+  - it switches CR2, DR0 to DR3, DR6 and the general registers but RSP, and says so: a guest finds there what it
+    left, or what hv has set since (#816, #3017, #3026);
   - it keeps the CR bits that hv owns, and drops the NMI blocking of an interrupted NMI delivery (#785, which
     superseded #802);
   - the run loops' entry gate (#572) and the speculative-execution mitigations (#665; vmx-smoke checks them, from
@@ -953,8 +953,8 @@ its VMCB and gives hv-svm's fetch the child's memory.
 
 Nothing checks:
 - that the switch happens at all: the glue's `enter` has no postcondition, and only the `world` case tests it. Under
-  VMX, CR2, DR0 to DR3 and DR6 are the backend's, whose entry says that they switch (#3017), but hv-virt's
-  `Processor::enter` doesn't pass that on (#3026).
+  VMX, CR2, DR0 to DR3, DR6 and the general registers other than RSP are the backend's, whose entry says that they
+  switch (#3017, #3026), but hv-virt's `Processor::enter` doesn't pass that on (#3026).
   #1013 (on main, over #912's map from a parked VP's record to hv-spec's model of the VP) states what the switch
   must load, `loaded`, and proves that it is the model's VP for every register that a child reaches and the model
   holds, given hv's ownership of CR0's and CR4's bits. IA32_SPEC_CTRL and IA32_DEBUGCTL, which the model doesn't

@@ -51,6 +51,8 @@ use soft::RegFile;
 #[cfg(verus_keep_ghost)]
 pub(crate) use soft::proofs::lemma_put_back;
 #[cfg(verus_keep_ghost)]
+pub use soft::proofs::{lemma_loaded, lemma_own_again, lemma_own_elsewhere};
+#[cfg(verus_keep_ghost)]
 pub use soft::spec as soft_spec;
 pub use soft::{Run, SoftSwitch};
 
@@ -58,7 +60,7 @@ verus! {
 
 /// The soft registers of the processor that runs this code, and its VM entries, through
 /// hv-intrinsics. Trusted (docs/TRUSTED.md): its ghost state says what the processor holds, and what
-/// each guest found there and left.
+/// each guest found in its registers and left there.
 pub struct CpuRegFile {
     #[allow(dead_code)]
     held: Ghost<spec_fn(Reg) -> int>,
@@ -408,8 +410,8 @@ pub unsafe fn run(
             old(vmcs).launched,
         ) && spec::fields_written(old(vmcs).checked.controls)),
         r matches Err(NotRun::Gated) ==> *final(vmcs) == (Vmcs { soft_set: 0, ..*old(vmcs) }),
-        // T6 for the soft registers: a guest that ran found its own, and what it left is due to it
-        // next (`soft_spec::due`), and to one that didn't run, the same is still due.
+        // T6 for the soft and general registers: a guest that ran found its own, and what it left
+        // is due to it next (`soft_spec::due`), and to one that didn't run, the same is still due.
         soft_spec::switched(
             r,
             *old(soft),

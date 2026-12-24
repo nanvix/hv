@@ -3,7 +3,8 @@
 
 //! The switch of the soft registers (`vmcs::Soft`: CR2, DR0 to DR3, and DR6) around a guest's run,
 //! which no VM transition does (hv-hwspec's `regs`). At each of its entries, each guest finds its
-//! own values in them: what it left there, or what hv has set for it since (T6, `spec`).
+//! own values in them: what it left there, or what hv has set for it since (T6, `spec`). The same
+//! holds of the general registers but RSP, which the entry and exit stubs switch.
 //!
 //! The root's stay in the processor while it runs, and a child's go in before each of its entries
 //! and come out after it ran: the root's are saved at the first child entry after the root ran,
@@ -43,7 +44,8 @@ pub struct Run {
 }
 
 /// A processor's register file, as hv uses it around a guest's run, and the run. hv reads and
-/// writes the soft registers in it with MOV. Of the other registers, the contracts say nothing.
+/// writes the soft registers in it with MOV, and the entry itself loads and saves the general ones.
+/// Of the other registers, the contracts say nothing.
 pub trait RegFile {
     /// What the processor holds in register `r`: its bits, as a number.
     spec fn held(&self, r: Reg) -> int;
@@ -93,6 +95,9 @@ pub trait RegFile {
     /// checks, and are here for that alone. If the guest ran, it found what the processor held in
     /// each soft register that no VM entry loads, and the processor holds what it left in each that
     /// no VM exit overwrites, which hv-hwspec's model of the transitions says (`spec::unswitched`).
+    /// In the general registers but RSP, it found `gprs`' values, and `gprs` then holds what it
+    /// left there: the trampoline loads them last before the entry, and saves them first after the
+    /// exit.
     /// An entry that the processor refuses comes back as an exit (SDM Vol. 3C §29.8), so it counts
     /// as the run of a guest that did nothing. A gated entry, and one whose VMX instruction fails,
     /// make no transition.
@@ -123,6 +128,12 @@ pub trait RegFile {
                 &&& forall|r: Reg|
                     spec::soft(r) && spec::unswitched(r) ==> #[trigger] final(self).held(r) == (
                     run.left)(r)
+                &&& forall|r: Reg|
+                    spec::general(r) && spec::unswitched(r) ==> #[trigger] (run.found)(r)
+                        == spec::gpr(old(gprs).regs, r)
+                &&& forall|r: Reg|
+                    spec::general(r) && spec::unswitched(r) ==> #[trigger] (run.left)(r)
+                        == spec::gpr(final(gprs).regs, r)
             } else {
                 &&& final(self).runs() == old(self).runs()
                 &&& forall|r: Reg|
