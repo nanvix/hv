@@ -114,12 +114,13 @@ sequenceDiagram
   x2APIC at reset, each APIC starts in x2APIC mode. In stage B the APIC is hv's, which powers up in xAPIC mode, so
   the backend sets each VP's `ApicBase` to the topology's reset value during setup, after the VP's CPUID, which hv
   checks it against, as it would the guest's `WRMSR` (#2686). In stage A, it hides the TSC-deadline timer, which the
-  user-mode APIC lacks; in stage B, it reports it ([vLAPIC](vlapic.md#the-contract-with-the-vmm)). In stage A, where
-  the root's leaf 15h gives the TSC's ratio to the core crystal clock and the crystal's rate, the child's leaf 15h
-  gives the user-mode APIC's timer, 200 MHz, as the crystal, with the closest ratio to it that keeps the TSC's rate
-  that hv reports; where the root's gives the ratio alone, the child's is zeros, so that Linux measures its APIC
-  timer rather than take the root's crystal as the timer's rate (nanvix/openvmm#210, #2884). The leaves from
-  `0x4000_0000` belong to the VMM, for the Hyper-V interface.
+  user-mode APIC lacks; in stage B, it reports it ([vLAPIC](vlapic.md#the-contract-with-the-vmm)). In both stages, the
+  APIC's timer counts at 200 MHz in its one-shot and periodic modes: the user-mode APIC's rate, which the backend gives
+  hv for its own as the partition's `APIC_FREQUENCY`, before the first VP (nanvix/openvmm#217, #2803). Where the root's
+  leaf 15h gives the TSC's ratio to the core crystal clock and the crystal's rate, the child's gives that timer as the
+  crystal, with the closest ratio to it that keeps the TSC's rate that hv reports. Where the root's gives the ratio
+  alone, the child's is zeros, so that Linux measures its APIC timer rather than take the root's crystal as the timer's
+  rate (nanvix/openvmm#210, #2884). The leaves from `0x4000_0000` belong to the VMM, for the Hyper-V interface.
 - **Guest memory:** OpenVMM's memory manager maps child RAM through the backend. For each range of the VMM's own
   memory, `hvdrv` pins the whole range and has hv map it at its guest-physical address with the guest's rights:
   always readable, and writable or executable as asked. A range that the guest may not write is RAM that the chipset
@@ -243,8 +244,9 @@ IOAPIC, the PIC, the PIT, and the RTC, and hv keeps no APIC state for children.
   first. An exit with interrupts on, no shadow, and CR8 below the class ends the post, as the guest's EOI, an INIT, or
   a restore does, after which interrupts nest as usual. A posted interrupt keeps an `STI; HLT` from halting the VP if
   CR8 is below its class (nanvix/openvmm#204).
-- hv says which events it holds for a VP (#2700), and the VMM acts on them (nanvix/openvmm#213): INIT and a restore
-  drop them, a save gives them back to the VMM's APIC, as pending there, and a HLT asks whether one wakes the VP.
+- hv says which events it holds for a VP (#2700), and the VMM acts on them (nanvix/openvmm#213): INIT and a restore drop
+  them, a save gives them back to the VMM's APIC, as pending there, and a HLT asks whether one wakes the VP. An INIT
+  also drops the interrupt that its scan found first (nanvix/openvmm#216).
 - A debug exception that hv delivers at the VP's next entry, such as the single step over a `HLT`, keeps the `HLT` from
   halting the VP too (nanvix/openvmm#211).
 - A timer that comes due again during the scan, as a timer shorter than a scan does, doesn't keep the VP from
@@ -286,9 +288,11 @@ B, or `hvdrv` refused stage B's flag. For a stage B partition:
   - hv1's SynIC and synthetic timers, whose interrupts go through `AssertInterrupt`. Their wakes still kick the VP's
     thread, whose sleep in `hvdrv` the signal ends, so the backend's scan runs before the next dispatch.
 - **What the fork changes** (nanvix/openvmm#175 to #177, nanvix/openvmm#198, nanvix/openvmm#199,
-  nanvix/openvmm#201 to nanvix/openvmm#203, nanvix/openvmm#207, nanvix/openvmm#208, and nanvix/openvmm#214):
+  nanvix/openvmm#201 to nanvix/openvmm#203, nanvix/openvmm#207, nanvix/openvmm#208, nanvix/openvmm#214, and
+  nanvix/openvmm#217):
   - the stage B flag at partition creation;
   - stage B by default, the stage per VM, `--hypervisor hv:stage=a|b`, and the line that names each partition's stage;
+  - the partition's `APIC_FREQUENCY` before its first VP, for the one-shot and periodic modes of hv's timer (above);
   - each VP's `ApicBase` during setup, in x2APIC mode where the topology enables it at reset;
   - each AP's internal activity state during setup, startup suspend, so that hv holds the AP until its SIPI, since hv
     creates every VP active (#2692);
@@ -301,7 +305,8 @@ B, or `hvdrv` refused stage B's flag. For a stage B partition:
   - the APIC and activity states through hv's calls, with the MSHV backend's conversion, but for the errors that no
     ESR write has latched yet, which a restore sets to 0 rather than to the ESR;
   - in a VP's saved activity, the INIT and the SIPI that wait for it in hv (below);
-  - CPUID with TSC-deadline mode and, on AMD's hosts, without the extended APIC space;
+  - CPUID with TSC-deadline mode, with leaf 15h for that frequency, as in stage A, and, on AMD's hosts, without the
+    extended APIC space;
   - no synthetic APIC MSRs or lazy EOI recommended to the guest, until hv takes them;
   - a check, before a VP's state is restored, that its own stage saved it (below).
 - **Saving a VP.** `virt_hv` refuses to save a VP's activity while an event is in flight, failing with
@@ -313,26 +318,20 @@ B, or `hvdrv` refused stage B's flag. For a stage B partition:
   that displaces it puts in the IRR. The saved activity has the INIT and the SIPI that hv holds for the VP's next
   dispatch, from hv's own register for them, `LATCHED_INIT_SIPI` (nanvix/openvmm#214, for #2806). An older hv or
   `hvdrv` doesn't have it, so there a save still loses the two, without a warning.
-- **Restoring a VP.** A VP's state restores only in the stage that saved it (nanvix/openvmm#203, for #2804): the
-  guest keeps using the APIC timer's modes that it found when it booted, TSC-deadline mode in stage B, and one-shot
-  and periodic mode in stage A. A saved state has a TSC deadline only if stage B saved it, which tells the stage. In
-  the other stage, the restore fails before it sets anything, and its error names the option that restores the state,
-  `--hypervisor hv:stage=a` or `hv:stage=b`. The INIT and the SIPI that waited go back last: hv clears them when the
-  VP's activity or its APIC state is written, so `virt_hv` writes them after the activity, and again after each write of
-  the APIC state. Without that register, a state in which neither waited still restores. `virt_hv` refuses the others
-  there, since a CPU that the guest was just starting could be missing without them.
+- **Restoring a VP.** A VP's state restores only in the stage that saved it (nanvix/openvmm#203, for #2804): the guest
+  keeps using the APIC timer's modes that it found when it booted, and stage A's APIC has no TSC-deadline mode. A saved
+  state has a TSC deadline only if stage B saved it, which tells the stage. In the other stage, the restore fails before
+  it sets anything, and its error names the option that restores the state, `--hypervisor hv:stage=a` or `hv:stage=b`.
+  The INIT and the SIPI that waited go back last: hv clears them when the VP's activity or its APIC state is written, so
+  `virt_hv` writes them after the activity, and again after each write of the APIC state. Without that register, a state
+  in which neither waited still restores. `virt_hv` refuses the others there, since a CPU that the guest was just
+  starting could be missing without them. The APIC state has the timer's counts, and hv goes on with a running one from
+  where it stood.
 
 ### What stage B lacks
 
 hv's APIC does less than OpenVMM's. **If a guest hangs in stage B, try stage A,** with `--hypervisor hv:stage=a`
 ([hvctl](../hvctl.md#the-vmms-command-lines)). It's for guests that need one of these:
-- **The APIC timer's one-shot and periodic modes.** In stage B, a guest that uses its APIC timer in either mode gets no
-  timer interrupts, until the backend sets the partition's frequency for them, `APIC_FREQUENCY`
-  ([#2803](https://github.com/nanvix/hv/issues/2803)): without one, the timer's clock stands still. CPUID reports the
-  timer's third mode, TSC-deadline mode, to every stage B guest. Linux uses that mode, or the synthetic timers where it
-  has the HV#1 interface. Without the interface, it gives the mode up on some older Intel processors
-  ([vLAPIC](vlapic.md#the-contract-with-the-vmm)). mu_msvm uses the synthetic timers. Which timer Windows uses isn't
-  known ([Windows children](windows-child.md)).
 - **Writes to the xAPIC page other than aligned 4-byte MOVs, and reads that go past a register's 4 bytes.** The
   backend's emulator drops them, with zeros for a read, and logs a rate-limited warning. Other reads that hv leaves to
   the VMM get hv's values (nanvix/openvmm#208, [#2883](https://github.com/nanvix/hv/issues/2883)), such as mu_msvm's
