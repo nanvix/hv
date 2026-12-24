@@ -311,9 +311,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     PM1 registers it returns, or that it refuses one whose address it can't police, and `lemma_confines` takes the
     policy's PM1 registers for the platform's. `lookup::tables`, which finds the FADT, the DMAR, and the IVRS, has no
     contract. Review and tests cover them.
-  - Under VMX, that a guest exits at physical interrupts, at exceptions, and where it can take an interrupt, as its
-    block's intercepts and its windows say. hv-hwspec has no name for the bits of external-interrupt exiting and of
-    interrupt-window exiting, and no model of the exception bitmap, so hv-vmx's own list of these bits is the only
+  - Under VMX, that a guest exits at physical interrupts and at exceptions (#3084), and where it can take an interrupt,
+    as its block's intercepts and its windows say. hv-hwspec has no name for the bits of external-interrupt exiting and
+    of interrupt-window exiting, and no model of the exception bitmap, so hv-vmx's own list of these bits is the only
     reading. A child needs the first two (`Intercepts::child_safe`).
   - That hv executes WBINVD for the root's INVD is code, too, which a unit test covers. Without it, the INVD would do
     nothing.
