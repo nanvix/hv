@@ -36,6 +36,8 @@ use hv_spec::exit as model;
 #[cfg(verus_only)]
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps as Shared;
+#[cfg(verus_only)]
+use hv_virt::event::spec::len_fits;
 use hv_virt::event::{Injection, cut_len};
 #[cfg(verus_only)]
 use hv_virt::exit::proofs::lemma_report;
@@ -701,6 +703,7 @@ impl Cpu {
                     raw.idt_vectoring_info,
                 )
                 &&& info.reason == raw.reason
+                &&& len_fits(info.interrupted)
                 &&& info.reports(run::spec::report(*raw))
                 &&& info.exit.described(run::spec::report(*raw))
             },

@@ -16,6 +16,7 @@ use hv_virt::block::ControlBlock;
 use hv_virt::block::spec::Placement;
 use hv_virt::caps::{Caps as Shared, Intercepts};
 use hv_virt::event::Injection;
+use hv_virt::event::spec::len_fits;
 use hv_virt::exit::ExitInfo;
 use hv_virt::guest::spec::{Guest, GuestState, ran};
 use hv_virt::guest::{Activity, Reg, Segment};
@@ -250,6 +251,7 @@ pub open(crate) spec fn concluded(prepared: Block, block: Block, info: ExitInfo)
         &&& block.guest() == (Guest { injection: None, ..prepared.guest() })
         &&& info.interrupted == prepared.guest().injection
     }
+    &&& len_fits(prepared.guest().injection) ==> len_fits(info.interrupted)
     &&& info.exit.entered() && info.interrupted == Some(Injection::Nmi)
         ==> !block.guest().nmi_blocked
     &&& prepared.child ==> block.guest().reg(Reg::DebugCtl) & !prepared.guest().reg(Reg::DebugCtl)

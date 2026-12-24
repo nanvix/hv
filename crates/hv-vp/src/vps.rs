@@ -3052,10 +3052,11 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             Self::lemma_unchanged(before, *self);
             Self::lemma_words_written(before, *self, p as nat);
         }
+        let ghost written = *self;
         self.rearm_tsc(p);
         proof {
             Self::lemma_unchanged(before, *self);
-            Self::lemma_words_written(before, *self, p as nat);
+            Self::lemma_writers_kept(written, *self);
         }
     }
 
@@ -3115,10 +3116,11 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             Self::lemma_words_written(before, *self, p as nat);
         }
         if rearm {
+            let ghost written = *self;
             self.rearm_tsc(p);
             proof {
                 Self::lemma_unchanged(before, *self);
-                Self::lemma_words_written(before, *self, p as nat);
+                Self::lemma_writers_kept(written, *self);
             }
         }
         stores

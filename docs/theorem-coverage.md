@@ -853,7 +853,7 @@ state has each CPU in the partition that the protocol has it in, which is the op
 | hv chooses the mitigations that each CPU's enumeration calls for, and the CPUs that its checks let run children are the model's, given that boot's record takes them from the same enumerations (`Enumerations::of`) | hv-vp `mitigation`: `Enumerated::choose`, `SpecCtrl::shared`, `fits`, `covers`, `Enumerated::runs_children`; `dispatch::cpus::proofs::lemma_child_cpus`, `lemma_unavailable` |
 | On AMD's CPUs, by hv-hwspec's models of speculation, with the mitigations that hv chooses, and where hv names no gap (`Enumerated::gaps`, `srso_window`): a guest's training steers no indirect branch of hv's after the trampoline; a child's training mistargets none of hv's steps after the exit's IBPB; no return of hv's after the trampoline goes where the child, or its training, pushed; a child can't infer through TSA what the host left; and hv's steps after the trampoline don't run ahead of its LFENCE. Given that the CPU is as hv enumerated it, and keeps the settings that hv wrote and read back (`mitigation::spec::runs`), that hv's IA32_SPEC_CTRL sets IBRS only where the CPU can hold it (#3025), and that the trampoline runs the steps that its row in TRUSTED.md gives | hv-vp `mitigation::proofs`: `lemma_branch_target`, `lemma_btc`, `lemma_return`, `lemma_srso`, `lemma_tsa`, `lemma_lfence`, `lemma_gaps` |
 | On the same terms, after DispatchVp's IBPB at a partition change, the first guest's training steers no indirect branch of the next guest's and mistargets none of its steps, and no return of the next guest's goes where a child, or its training, pushed | hv-vp `mitigation::proofs`: `lemma_change_steer`, `lemma_change_btc`, `lemma_change_return`, `lemma_change_srso` |
-| A child's record holds its VP's registers in the model, given hv's ownership of its bits of CR0 and CR4 (`hv_owned`, #3026), and records with the same view plan the same, given that an event to redo is well formed (`redo_wf`, #3036) | hv-vp `switch::view::lemma_loaded`; `switch::alike::lemma_same_view`, `lemma_same_plan`; stage B: `switch::stage_b::lemma_same_plan_b` |
+| A child's record holds its VP's registers in the model, given hv's ownership of its bits of CR0 and CR4 (`hv_owned`, #3026), and records with the same view plan the same, as a record's invariant has its event to redo well formed (`redo_wf`): a software event's length is below 16, which a run keeps, as each backend hands back an event of such a length if the one that went in had one | hv-vp `switch::view::lemma_loaded`; `switch::alike::lemma_same_view`, `lemma_same_plan`; stage B: `switch::stage_b::lemma_same_plan_b`; hv-vp `Record::wf`, which a child's run (`child::finish_exit` and the other exit handlers) and `vps::regs::write` keep; hv-virt `Processor::enter`'s `len_fits` postcondition, proved by hv-vmx's `exits::decode` and hv-svm's `processor::enter` |
 | hv owns a child's CR0.PG, and a MOV to CR0 that switches paging leaves the registers that hv-hwspec's model gives | hv-vp `child_exits`, `exits::mov_to_cr0`, `switch::cr_exit::lemma_cr0_written` |
 | A child's IA32_DEBUGCTL stays 0 | hv-vp `record::spec::determined`, which the run's loop keeps; `exits::write_debugctl`, `switch::msr_exit::lemma_debugctl`; hv-virt `Processor::enter` |
 | A child's CPUID, its control-register accesses, and its accesses to reference time's MSRs are answered as the model answers them, given what the glue reads of the TSC | hv-vp `exits::cpuid::lemma_cpuid_result`, `switch::cpuid::lemma_cpuid_return`; `switch::cr_exit::lemma_cr8_read`, `lemma_cr8_written`, `lemma_cr0_written`, `lemma_cr_refused`; `child::read_only_value`, `switch::answered::lemma_own_regs`; hv-partition `Partitions::write_page_msr` |
@@ -1010,9 +1010,8 @@ state has each CPU in the partition that the protocol has it in, which is the op
   - That hv drops a VP's guest-linear translations where the VP switches paging, as a MOV to CR0 does
     (`child::settle_exit`, #3026): a host test checks it. A lost flush would leave the child on stale translations of
     its own, so isolation doesn't rest on it.
-  - Two premises of the lemmas above. That hv owns its bits of CR0 and CR4 follows from the record's invariant, but no
-    lemma says so (`hv_owned`, #3026). That an event to redo is well formed while the VP runs (`redo_wf`) is argued
-    (#3036).
+  - A premise of the lemmas above. That hv owns its bits of CR0 and CR4 follows from the record's invariant, but no
+    lemma says so (`hv_owned`, #3026).
   - Stats' other numbers, of a child's VPs and its interrupts, which have no contract (#3036), and which the model
     leaves open.
 - **Trusted.** The DispatchVp glue's switch of XCR0, the XSAVE components, and the software-switched MSRs, with IBPB
@@ -1087,7 +1086,7 @@ state has each CPU in the partition that the protocol has it in, which is the op
 | TranslateGva's result is the model's, for some memory (below) | hv-guest `memo::walk`; hv-vp `vps::translate::translate_gva`; hv-partition `Partitions::translate_gva`; hv-spec `translate::vp_gva` |
 | The bytes that hv makes of a VP's registers for its register page show them in that page's layout, which hv-partition defines after docs/abi.md, and those of its state for GetVpState are the model's encoding | hv-vp `vps::page::encode`, by hv-partition's `partition::vp::page::shows`; hv-vp `vps::xsave::write`; hv-partition `got_pages` |
 | Every parked VP's record is one that hv can check and the CPUs can load, and a dispatch leaves it so | hv-vp `Record::parkable`, which `Slot::park` requires; `child::run` keeps it checkable, and `dispatch::finish_run` makes it parkable again |
-| DispatchVp's checks of a VP's registers fail exactly where the model's `state_valid` does, given that an event to redo is well formed (`redo_wf`, #3036) | hv-vp `lemma_refused`; stage B: `switch::stage_b::valid::lemma_refused_b`, `lemma_expire_valid`; hv-partition `spec::represents` |
+| DispatchVp's checks of a VP's registers fail exactly where the model's `state_valid` does, for a record whose invariant holds (`Record::wf`, which has its event to redo well formed, `redo_wf`) | hv-vp `lemma_refused`; stage B: `switch::stage_b::valid::lemma_refused_b`, `lemma_expire_valid`; hv-partition `spec::represents` |
 | A dispatch of a stage A VP refuses it exactly where hv-spec's `valid` refuses DispatchVp, and the record with the latches applied, from which a VP that it runs starts once it takes its pending event, has the VP that hv-spec's DispatchVp enters, given the glue's reading of the run page where the dispatch reads it (`dispatch::spec::reads`, `read_as`) and that the call's registers spare the VP's deliveries, as hv-spec's decode's do (`spares_deliveries`) | hv-vp `dispatch::model::lemma_dispatch_a` and `lemma_page_spares`, from `dispatch::spec::refusal` and `made`, `inputs::lemma_taken_regs` |
 | A refused dispatch leaves the VP's view as it was, and the VMM's inputs make of a VP that runs what hv-spec's `take_inputs` says | hv-vp `inputs::lemma_restored_view`, `lemma_taken_view`; `Refused::ok`, which `Host::unchanged` requires |
 | In the model, DispatchVp fails with FEATURE_UNAVAILABLE on exactly the CPUs on which one of hv's checks fails, since boot's record takes the CPUs that can run children from these checks (`Enumerations::of`) | hv-vp `dispatch::cpus::proofs::lemma_child_cpus`, `lemma_unavailable` |
@@ -1420,8 +1419,8 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
     `Host::enter`, which loads the switched MSRs with WRMSR, requires values that the CPUs take (`msrs_take`), so
     dropping a check fails verification (#3032).
   - DispatchVp's refinement, its third stage's first steps, world-switch: for a record that hv can check
-    (`checkable`), whose delivery to redo reads back from its pending interruption (`redo_wf`, which no invariant gives
-    yet), DispatchVp's checks, for 32-bit PAE paging, of the entry, for both-pending events, and for a first delivery
+    (`checkable`), whose delivery to redo reads back from its pending interruption (`redo_wf`, which the record's
+    invariant gives), DispatchVp's checks, for 32-bit PAE paging, of the entry, for both-pending events, and for a first delivery
     that VM entry can't make, fail exactly where its view leaves hv-vp's enterable states (`enterable`, #1233, #1529);
     and a child's run keeps a checkable record checkable (#1510), which builds on what hv-virt promises of a child's run
     and of its block's registers (#1282, vmx-enable), on a child's HLT always exiting (#1322), and on the frame that the
@@ -1772,8 +1771,7 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
     the one that the processor took (#3027), is [T6](#t6-cpu-state-isolation)'s.
   - **Smaller gaps (#3036).** The values that Stats returns, of which the table's own functions state only a child's
     mapped pages and pool frames, and the census's sum; which DMA fault the drain returns, and which record it clears;
-    that a run opens the windows that the VMM asks for, and tells its host of each entry and exit; and a premise that
-    nothing supplies: `redo_wf` of `lemma_refused`.
+    and that a run opens the windows that the VMM asks for, and tells its host of each entry and exit.
 - **Trusted.** The calling CPU is a model CPU in root mode, by the root run loop's glue (root-vmx); that it's at CPL 0
   is proved. hv's hypercall glue (approved): it holds the lock from the table's first use to the VMCALL's end, copies
   root frames only after the table says the root reaches them, reads each input once, copies to the frames that its

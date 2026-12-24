@@ -29,6 +29,7 @@ use crate::apic::regs::spec::side_regs;
 use crate::child::spec_delivery_ok;
 use crate::directory::Records;
 use crate::exits::{MsrRules, OWNED_CR0, OWNED_CR4, msr_values_ok};
+use crate::switch::alike::redo_wf;
 use crate::switch::children_filter;
 use crate::vps::policy::spec::limits_ok;
 use crate::vps::regs::Loc;
@@ -83,10 +84,12 @@ impl<B: ControlBlock> Record<B> {
 
     /// The record holds a child's VP, which runs only with the intercepts that a child can't turn
     /// off, with hv owning the child's bits of CR0 and CR4, and exits only as hv's handling expects
-    /// (`child_exits`); its task priority fits CR8; and a stage B VP's control block never waits
+    /// (`child_exits`); its task priority fits CR8; a stage B VP's control block never waits
     /// for a SIPI, since its APIC side keeps that state, so the activity in which hv checks the
     /// record is the one in which DispatchVp checks its model (`hypercall::vp::entry_activity`,
-    /// `switch::stage_b::valid::lemma_refused_b`).
+    /// `switch::stage_b::valid::lemma_refused_b`); and its delivery to redo reads back from its
+    /// pending interruption (`switch::alike::redo_wf`), as the backends hand back only such
+    /// deliveries (hv-virt's `Processor::enter`).
     pub open spec fn wf(&self) -> bool {
         &&& self.block.placement().child
         &&& self.block.guest().intercepts.child_safe()
@@ -94,6 +97,7 @@ impl<B: ControlBlock> Record<B> {
         &&& child_exits(self.block.guest())
         &&& self.cr8 < 16
         &&& self.apic ==> self.block.guest().activity != Run::WaitForSipi
+        &&& redo_wf(self.redo)
     }
 
     /// The record is an idle VP's that CPUs with capabilities `caps` can run, and that
