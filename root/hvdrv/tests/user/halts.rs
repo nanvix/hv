@@ -6,8 +6,9 @@
 //! at every dispatch, one whose RAX is `WAKE` wakes the VPs in its RBX's bits, and one whose RAX
 //! is `SHUT` reports that wake set with a shutdown exit. `TIMER` halts until a deadline RBX
 //! cycles ahead, and then exits; `PAST` does with a deadline that passes before hvdrv can arm its
-//! timer, and `LATE` with one that has passed as hv reports it. The fake's
-//! `ASSERT_VIRTUAL_INTERRUPT` names the halted VPs among those that its destination names.
+//! timer, and `LATE` with one that has passed as hv reports it. One whose RAX is `TICK` runs on, with
+//! deadlines RBX cycles apart. The fake's `ASSERT_VIRTUAL_INTERRUPT` names the halted VPs among those
+//! that its destination names.
 
 use std::{
     fs::File,
@@ -47,6 +48,8 @@ const SHUT: u64 = 0x5455_4853;
 const TIMER: u64 = 0x524d_4954;
 const PAST: u64 = 0x5453_4150;
 const LATE: u64 = 0x4554_414c;
+const TICK: u64 = 0x4b43_4954;
+const RCX: usize = RAX + size_of::<u64>();
 const RBX: usize = RAX + 3 * size_of::<u64>();
 const DEADLINE: usize = offset_of!(ControlPage, deadline);
 const ARMED: usize = offset_of!(ControlPage, armed);
@@ -182,6 +185,28 @@ pub(crate) fn timer(file: &File) -> Outcome {
             )
         })?;
         stopped(result, status).map_err(|e| format!("{what}: {e}"))?;
+    }
+    drop(pages);
+    delete(file, id).map_err(|e| format!("DELETE_PARTITION: {e}"))
+}
+
+/// Once hvdrv knows the pace of a VP's deadlines, it arms its timer for the next one as each passes,
+/// and tells hv so in the run page's `armed`, which the fake hv checks at 20 ticks.
+pub(crate) fn pace(file: &File) -> Outcome {
+    let (id, pages) = stage_b(file)?;
+    pages[0].write(RAX, TICK);
+    // 5 ms, at the fake hv's 1 GHz.
+    pages[0].write(RBX, 5_000_000u64);
+    let (result, status) = running(file, id, 0, || {
+        wait("a VP's ticks", || Ok(vp_stats(file, id, 0)?.vmm_exits == 1))
+    })?;
+    result.map_err(|e| format!("a run of a VP that ticks: {e}"))?;
+    let kind: MessageType = pages[0].read(offset_of!(ControlPage, message.header.kind));
+    if status != 0 || kind != MessageType::X64_HALT {
+        let (next, armed) = (pages[0].read::<u64>(DEADLINE), pages[0].read::<u64>(RCX));
+        return Err(format!(
+            "status {status:#x}, message {kind:?}: armed {armed:#x} as {next:#x} was next"
+        ));
     }
     drop(pages);
     delete(file, id).map_err(|e| format!("DELETE_PARTITION: {e}"))

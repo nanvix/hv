@@ -90,6 +90,18 @@ const TIMER: u64 = 0x524d_4954;
 const PAST: u64 = 0x5453_4150;
 /// The same, with a deadline that has passed at hv's last check, which hv reports as 1.
 const LATE: u64 = 0x4554_414c;
+/// The RAX with which a VP of a stage B partition runs on and ticks: every dispatch is interrupted,
+/// and its deadlines come RBX cycles apart, of which a dispatch that finds one passed sets the next,
+/// as hv's does for a periodic count. Once three in a row have come a period apart, hvdrv knows their
+/// pace. A dispatch for a tick that's less than a quarter of a period late then finds the run page's
+/// `armed` at most [`NEAR`] before the next deadline, and after [`TICKS`] of those, the VP exits to
+/// the VMM with a halt. If one doesn't, it exits with an unrecoverable exception, and that `armed` in
+/// RCX. A tick doesn't count if its deadline passed after hvdrv had armed its timer for it, on the
+/// way here. The VP's RAX then becomes 0.
+const TICK: u64 = 0x4b43_4954;
+const TICKS: u8 = 20;
+/// 10 us, at the fake hv's 1 GHz.
+const NEAR: u64 = 10_000;
 /// The run page's deadline for one that has passed.
 const PASSED: u64 = 1;
 /// The size of a VP's XSAVE state, which spans two pages.
@@ -443,8 +455,13 @@ struct Vp {
     stats: VpStats,
     /// The first byte of the VP's XSAVE state, from which the rest follows ([`xsave`]).
     xsave: u8,
-    /// Stage B: the deadline that [`TIMER`], [`PAST`], or [`LATE`] set, in the root's TSC, or 0.
+    /// Stage B: the deadline that [`TIMER`], [`PAST`], [`LATE`], or [`TICK`] set, in the root's TSC,
+    /// or 0.
     deadline: u64,
+    /// [`TICK`]: how many deadlines in a row came a period after the last, up to 2, and for how many
+    /// ticks hvdrv expected the next one.
+    paced: u8,
+    ticks: u8,
     /// Stage B: its last dispatch returned `HALTED`.
     halted: bool,
 }
@@ -457,8 +474,8 @@ fn xsave(first: u8, index: usize) -> u8 {
 impl Vp {
     /// `DISPATCH_VP`: the VP exits to the VMM with a halt at every third dispatch, and the
     /// dispatches before it are interrupted. While its RAX is [`SPIN`], every dispatch is. In a
-    /// stage B partition, [`HALT`], [`WAKE`], [`SHUT`], [`TIMER`], [`PAST`], and [`LATE`] act as
-    /// described above. Every stage B return rewrites the run page's deadline and wake set.
+    /// stage B partition, [`HALT`], [`WAKE`], [`SHUT`], [`TIMER`], [`PAST`], [`LATE`], and [`TICK`]
+    /// act as described above. Every stage B return rewrites the run page's deadline and wake set.
     fn dispatch(&mut self, stage_b: bool) -> DispatchOutcome {
         let [control, registers] = self.run_page.map(|frame| frame << 12);
         let gp = |k: usize| registers + (offset_of!(RegisterPage, gp) + k * 8) as u64;
@@ -468,6 +485,9 @@ impl Vp {
         if stage_b {
             if rax == TIMER {
                 self.deadline = rdtsc().saturating_add(rbx);
+            }
+            if rax == TICK {
+                return self.tick(control, registers, rbx);
             }
             // hv expires the timer before it enters the VP; the fake hv's VP then goes on to exit.
             let expired =
@@ -534,6 +554,57 @@ impl Vp {
         let kind = control + offset_of!(MessageHeader, kind) as u64;
         // SAFETY: The control page is root RAM that the VP registered.
         unsafe { write(kind, MessageType::X64_HALT) };
+        DispatchOutcome::EXIT
+    }
+
+    /// `DISPATCH_VP` of a stage B VP that ticks every `period` cycles ([`TICK`]).
+    fn tick(&mut self, control: u64, registers: u64, period: u64) -> DispatchOutcome {
+        let gp = |k: usize| registers + (offset_of!(RegisterPage, gp) + k * 8) as u64;
+        let now = rdtsc();
+        if self.deadline == 0 {
+            (self.deadline, self.paced, self.ticks) = (now + period, 0, 0);
+        }
+        let mut end = None;
+        if let Some(late) = now.checked_sub(self.deadline) {
+            // SAFETY: The run page is root RAM that the VP registered.
+            let armed: u64 = unsafe { read(control + offset_of!(ControlPage, armed) as u64) };
+            let crossed = self.deadline.wrapping_sub(armed) <= NEAR;
+            let periods = late / period + 1;
+            self.deadline += periods * period;
+            let known = self.paced == 2 && late < period / 4;
+            self.paced = if periods == 1 {
+                2.min(self.paced + 1)
+            } else {
+                0
+            };
+            if known && !crossed {
+                if armed == 0 || self.deadline.wrapping_sub(armed) > NEAR {
+                    // SAFETY: As above.
+                    unsafe { write(gp(1), armed) };
+                    end = Some(MessageType::UNRECOVERABLE_EXCEPTION);
+                } else {
+                    self.ticks += 1;
+                    end = (self.ticks == TICKS).then_some(MessageType::X64_HALT);
+                }
+            }
+        }
+        let field = |offset: usize| control + offset as u64;
+        // SAFETY: As above.
+        unsafe {
+            write(field(offset_of!(ControlPage, deadline)), self.deadline);
+            write(field(offset_of!(ControlPage, wake)), WakeSet::default());
+        }
+        let Some(kind) = end else {
+            self.stats.interrupted += 1;
+            return DispatchOutcome::INTERRUPTED;
+        };
+        // SAFETY: As above.
+        unsafe {
+            write(field(offset_of!(ControlPage, message.header.kind)), kind);
+            write(gp(0), 0u64);
+        }
+        self.deadline = 0;
+        self.stats.vmm_exits += 1;
         DispatchOutcome::EXIT
     }
 }
@@ -684,6 +755,8 @@ impl State {
             stats: VpStats::default(),
             xsave: 0,
             deadline: 0,
+            paced: 0,
+            ticks: 0,
             halted: false,
         });
         let field = |offset: usize| (registers << 12) + offset as u64;
