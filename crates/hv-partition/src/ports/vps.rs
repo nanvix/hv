@@ -1184,7 +1184,8 @@ pub trait Vps: Sized {
     /// guest-physical page. The walk reads the VP's guest page tables through `space`, the child's
     /// address space, and changes nothing, not even their accessed and dirty bits. The result is
     /// hv-spec's `translate::vp_gva` through the words that the walk read, each a value that a load
-    /// (`gave`) gave at the host address that `space` maps it to (`read_through`).
+    /// (`gave`) gave at the host address that `space` maps it to (`read_through`), and among them
+    /// each word that the walk needed and the child can read (`translate::vp_read_all`).
     fn translate<A: AddressSpace>(
         &self,
         space: &A,
@@ -1215,6 +1216,12 @@ pub trait Vps: Sized {
                     space.view(),
                     memory,
                     |a: u64, v: u64| Self::gave(a, v),
+                ) && translate::vp_read_all(
+                    space.view(),
+                    self.vps(p as nat)[i as nat],
+                    gva_page as nat,
+                    regs_of(dirty@),
+                    memory,
                 ),
     ;
 

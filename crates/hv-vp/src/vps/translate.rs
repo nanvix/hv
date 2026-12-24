@@ -244,7 +244,13 @@ pub fn translate_gva<G: ChildMemory>(
                 gva_page as nat,
                 flags as nat,
                 memory,
-            ) == (r.0 as nat, r.1 as nat) && read_by(mem, memory),
+            ) == (r.0 as nat, r.1 as nat) && read_by(mem, memory) && translate::read_all(
+                features@,
+                mem.aspace(),
+                vp.linear(),
+                gva_page as nat,
+                memory,
+            ),
 {
     if gva_page >= 0x10_0000_0000_0000 {
         proof {
