@@ -104,11 +104,11 @@ flowchart LR
   doesn't police the root's PCI configuration accesses beyond that.
 - RAM wins over a device's registers. The root can move a device's BAR over RAM, hv's own included, and hv doesn't stop
   it: at such an address, the CPU still reaches the RAM. "In the case of overlapping ranges with memory, the memory
-  decode will be given priority", say the datasheets of the lines that hv accepts (volume 2, §2.3). Where a BAR lies over
-  other registers, they promise nothing: that "may produce indeterminate results". Once the root runs, the only such
-  registers that hv uses are the IOMMUs', and there it fails closed: after each invalidation, it waits for a new value
-  that only the IOMMU writes, into hv's own memory, and stops if it doesn't come. So the root could stop hv that way,
-  which is out of scope (below), but not make it go on with a stale translation.
+  decode will be given priority", say the datasheets of the lines that hv accepts (volume 2, §2.3). Where a BAR lies
+  over other registers, they promise nothing: that "may produce indeterminate results". Once the root runs, the only
+  such registers that hv uses are the IOMMUs', and there it fails closed: after each invalidation, it waits for a new
+  value that only the IOMMU writes, into hv's own memory, and stops if it doesn't come. So the root could stop hv that
+  way, which is out of scope (below), but not make it go on with a stale translation.
 - The MADT that hv reads, the first where the firmware lists two, marks every processor that the firmware leaves able
   to run code as Enabled, and every one that the platform can turn on later as Online Capable. hv refuses to start
   unless each Enabled one runs hv, and where any is Online Capable alone
