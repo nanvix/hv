@@ -29,6 +29,7 @@ use super::spec::{
     Entry, control_writes, entered, fields_written, guest_read, guest_writes, holds, host_writes,
     made, passes, read_back, read_guest, segment_writes, unchecked_held, writes,
 };
+use crate::vmcs::spec::ept_pointer;
 use crate::vmcs::{Checked, ENCLS_EXITING, Vmcs, field};
 
 verus! {
@@ -288,13 +289,14 @@ pub proof fn lemma_encls_exits(prior: Map<u32, u64>, v: Vmcs, xss_exiting: u64, 
 }
 
 /// An entry is prepared (`Prepared::ok`) once the current VMCS holds its shadow (`write_fields`), if
-/// the shadow's controls use only the fields that hv writes, and the shadow passes the VM-entry
-/// checks.
+/// the shadow's controls use only the fields that hv writes, the shadow passes the VM-entry checks,
+/// and the CPU checked the root that its EPT pointer names.
 pub proof fn lemma_prepared(p: Prepared)
     requires
         holds(p.writes.fields(), p.vmcs),
         fields_written(p.vmcs.checked.controls),
         vm_entry_checks_pass(p.caps, p.vmcs.checked, p.vmcs.launched, p.vmcs.launched),
+        p.vmcs.checked.controls.eptp == ept_pointer(p.check.root()),
     ensures
         p.ok(p.vmcs.launched),
 {
@@ -302,9 +304,9 @@ pub proof fn lemma_prepared(p: Prepared)
 }
 
 /// A prepared entry (`Prepared::ok`) passes the VM-entry checks, and finds in the current VMCS what
-/// its shadow holds in every field: those that the checks read, the EPT pointer among them (T4), but
-/// for a TSC multiplier that the controls don't use, and those that hv writes and they don't read
-/// (`unchecked_held`).
+/// its shadow holds in every field: those that the checks read, but for a TSC multiplier that the
+/// controls don't use, and those that hv writes and they don't read (`unchecked_held`). So the
+/// processor runs the guest on the tables that the CPU checked (T4).
 pub proof fn lemma_prepared_passes(p: Prepared, launched: bool)
     requires
         p.ok(launched),
@@ -318,6 +320,7 @@ pub proof fn lemma_prepared_passes(p: Prepared, launched: bool)
             ..p.vmcs.checked
         }),
         unchecked_held(p.writes.fields(), p.vmcs),
+        p.entry(launched).vmcs.controls.eptp == ept_pointer(p.check.root()),
 {
     reveal(Prepared::ok);
     let prior = choose|prior: Map<u32, u64>| p.writes.fields() == #[trigger] writes(prior, p.vmcs);

@@ -409,7 +409,7 @@ has it in, which is the open rest of the run loop's induction (#3054, below).
 | `system_ok`, the machine's invariant between calls, holds at the run loop's start, and each step of the hardware and of the run loop, and each hold, keeps it | hv-partition `partition::o1::system::lemma_system_start`, `lemma_system_boot`, `lemma_system_fill`; `partition::o1::steps::lemma_system_publish`, `lemma_system_exit`; `partition::o1::hold::system::lemma_system_hold`, `lemma_running_hold` |
 | From boot's takeover to the run loop's start, the IOMMUs' caches come within these bounds | hv-partition `partition::o1::takeover::lemma_units_start`, `lemma_memory_start` |
 | SVM's ASID pool gives a VMRUN an ASID and a flush under which no stale translation is used | hv-svm `asid::Pool`, `asid::proofs` |
-| Each entry of a partition, the root's or a child's, uses up a check, by the CPU that enters, that what it caches under the block's nested root is current, given that hv's trusted glue gives the check's token only where the check passed, or before the protocol starts, and that the root's loop, which is glue too, hands `enter` the token of its own check, of its block's root. Under VMX, `Processor::enter` uses it up, and that it makes one entry is code (#3021). Under SVM, each VMRUN that a run makes again by itself uses up a check of its own | hv-virt `Processor::enter`, `flush::Refreshed`; hv-vp `child::Host::refresh`; hv-svm `processor::Reentry::reenter`, and `Block::run_raw`'s precondition |
+| Each entry of a partition, the root's or a child's, uses up a check, by the CPU that enters, that what it caches under the block's nested root is current, given that hv's trusted glue gives the check's token only where the check passed, or before the protocol starts, and that the root's loop, which is glue too, hands `enter` the token of its own check, of its block's root. Each VMLAUNCH, VMRESUME, and VMRUN uses up one of its own, those that a run makes again by itself included, and runs on the nested root that the check was of | hv-virt `Processor::enter`, `flush::Refreshed`; hv-vp `child::Host::refresh`; hv-vmx `run::Prepared::ok`, which `run::soft::RegFile::enter_checked` requires; hv-svm `processor::Reentry::reenter`, and `Block::run_raw`'s precondition |
 | Under SVM, each VMRUN has an ASID that the CPU's pool gave for the VMCB's nested root, and the pool's TLB_CONTROL, as the pool stands then, by a permit of its own that `Cpu::hold_events` (CLGI), `Cpu::take_flush_request`, and `Cpu::assign` filled in, in this order. And `Cpu::exited` tells the pool of a flush of every ASID only by the record of a VMRUN that ran with TLB_CONTROL 1 and passed VMRUN's checks | hv-svm `Block::run_raw`'s precondition (`block::run::spec::Prepared::of`), `cpu::Permit`; `Cpu::exited`, `cpu::Vmrun` |
 | In hv's record of the tags, `flush_stale` drops a VP's tag wherever the flush rule finds the VP stale, and a VP with a stale mark or a latched INIT enters with its tag dropped | hv-vp `dispatch::flush_stale`, `Binding::stale`, and the assertions of `dispatch::dispatch`; the setters `vps::regs::set`, `activate`, `vps::xsave::set_state` |
 | Each VP keeps its own VPID for its life, and no two VP indices of a partition share one, under VMX | hv-vp `vps::regs::build`, `tags::proofs::lemma_own_apart`, `lemma_child_apart`, `Record::parked_under` |
@@ -579,18 +579,16 @@ has it in, which is the open rest of the run loop's induction (#3054, below).
     that child's EPT root, which the child keeps while it lives (#3021).
 - **Not proved.**
   - **That each entry runs on its own partition's tables (#3021).** Each entry uses up a check of its block's nested
-    root (above), but no contract says that this root is the one of the partition that the check was for. That a CPU is
-    inside a partition is the protocol's ghost state. For the root, the nested root is trusted glue. For a child, it's
-    code that `create_vp` and `vps::regs::build` put the root of the child's own tables into the VP's block. For both,
-    under VMX, it's code that `Processor::enter` gives hv-vmx's `run` that block's shadow, with whose EPT pointer `run`
-    enters ([T8](#t8-vm-entry-validity)). Trusted rows vouch for all of it: hv's EPT invalidation glue, hv's caches
-    through a hold, hv's root partition, and hv's DispatchVp glue. Host tests watch the root that `create_vp` hands
-    over. The rest, `vps::regs::build` and hv-vmx's `Processor::enter` included, has only review and the scenarios.
-    Under SVM, each VMRUN runs on its block's nested root, with the flush that the CPU owed (above). What no contract
-    says is review's. The check that an entry uses up is the CPU's latest: hv-vp's `child::run`, hv-svm's `Runner::run`,
-    and the root's loop each ask for one right before the entry. But a token stays good after the CPU has checked
-    another partition, and then no unmap in the first one waits for the CPU. And under SVM, `Cpu::hold_events` executes
-    CLGI, and `Cpu::take_flush_request` clears the CPU's request.
+    root, and runs on that root (above), but no contract says that it's the one of the partition that the check was for.
+    That a CPU is inside a partition is the protocol's ghost state. For the root, the nested root is trusted glue. For a
+    child, it's code that `create_vp` and `vps::regs::build` put the root of the child's own tables into the VP's block.
+    Trusted rows vouch for all of it: hv's EPT invalidation glue, hv's caches through a hold, hv's root partition, and
+    hv's DispatchVp glue. Host tests watch the root that `create_vp` hands over. The rest, `vps::regs::build` included,
+    has only review and the scenarios. What no contract says is review's: that the check that an entry uses up is the
+    CPU's latest. hv-vp's `child::run`, hv-svm's `Runner::run`, and the root's loop each ask for one right before the
+    entry, but a token stays good after the CPU has checked another partition, and then no unmap in the first one waits
+    for the CPU. And under SVM, that `Cpu::hold_events` executes CLGI, and that `Cpu::take_flush_request` clears the
+    CPU's request.
   - **That a flush in hv's record of the CPUs' tags is one that the processor made (#3035).** `Processor::cached` and
     `linear` are hv's own ghost record. That hv-vmx executes the INVEPT or INVVPID for which the record drops a tag, and
     that hv-svm's `Runner::retire` has the ASID pool drop one, is code and review. So is the INVEPT right after VMXON
@@ -1876,11 +1874,12 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
   mapping (#1017, #400 to #402), with the model's set possibly infinite (#1228). That the capabilities are the
   children's shared ones, equal on every CPU, which boot checks (vmx-enable), stays a premise of the hypercall glue.
 - **Not proved.**
-  - **That under VMX, hv enters with its block's own shadow (#3025):** that `Processor::enter` gives `run` that one, and
-    says rightly whether the block is a child's. It's also code that the shadow's launch state is the VMCS's, which
-    `Processor::load` keeps after its VMCLEAR. And that between its writes and the entry, `run` doesn't write another
-    shadow, and makes no other VMCS current, is review of that one function: the writes have a file of their own, and
-    no other in hv-vmx may name VMWRITE.
+  - **That under VMX, hv enters with its block's own shadow (#3025):** that `Processor::enter` gives `run` that one, of
+    which only the EPT pointer is checked ([T4](#t4-unmap-and-tlb-safety)), and says rightly whether the block is a
+    child's. It's also code that the shadow's launch state is the VMCS's, which `Processor::load` keeps after its
+    VMCLEAR. And that between its writes and the entry, `run` doesn't write another shadow, and makes no other VMCS
+    current, is review of that one function: the writes have a file of their own, and no other in hv-vmx may name
+    VMWRITE.
   - Under SVM, a lemma for the model's T8 (#3021). Each VMRUN requires the VMCB that `Block::compose` wrote from a block
     that passed the checks ([T3](#t3-root-confinement)'s table).
   - **That DispatchVp refuses a VP exactly where its state fails the checks (#3032).** `dispatch::invalid` decides each

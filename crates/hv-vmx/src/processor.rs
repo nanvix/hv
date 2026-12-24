@@ -316,9 +316,15 @@ impl Cpu {
     /// Runs the guest of `block`, which `ready` prepared, until its next exit (`run::run`): behind
     /// the processor's gate, with its mitigations, and with the guest's soft registers in it. A VMX
     /// instruction that fails although the shadow passed the checks leaves the VMCS's launch state
-    /// unknown, so the processor stops there. Of `run::run`'s contract, this one passes on only what
+    /// unknown, so the processor stops there. `check` is the CPU's check of the tables that the guest
+    /// runs on, which this uses up (T4). Of `run::run`'s contract, this one passes on only what
     /// `enter` needs, which keeps `enter`'s proof apart from the rest.
-    fn run(&mut self, block: &mut Block) -> (outcome: Result<run::Exit, run::NotRun>)
+    fn run(&mut self, block: &mut Block, check: Tracked<Refreshed>) -> (outcome: Result<
+        run::Exit,
+        run::NotRun,
+    >)
+        requires
+            old(block).vmcs.checked.controls.eptp == vmcs::spec::ept_pointer(check@.root()),
         ensures
             *final(self) == (Cpu { soft: final(self).soft, ..*old(self) }),
             forall|b: Block| #[trigger] final(self).spec_valid(&b) == old(self).spec_valid(&b),
@@ -342,6 +348,7 @@ impl Cpu {
                 &mut switch,
                 &mut self.soft,
                 block.child,
+                check,
             )
         };
         block.spec_ctrl = switch.guest_spec_ctrl;
@@ -907,7 +914,7 @@ impl Processor for Cpu {
     }
 
     #[verifier::spinoff_prover]
-    fn enter(&mut self, block: &mut Block, _: Tracked<Refreshed>) -> (info: ExitInfo)
+    fn enter(&mut self, block: &mut Block, check: Tracked<Refreshed>) -> (info: ExitInfo)
         ensures
             final(self).spec_mitigations() == old(self).spec_mitigations(),
     {
@@ -926,7 +933,7 @@ impl Processor for Cpu {
             controls.event_error_code,
             controls.entry_instruction_length,
         );
-        let ran = self.run(block);
+        let ran = self.run(block, check);
         let (info, report) = self.conclude(block, ran, saved, planned, Ghost(prepared));
         proof {
             proofs::lemma_adopted_again(

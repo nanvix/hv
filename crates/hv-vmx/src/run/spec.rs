@@ -21,6 +21,7 @@ use hv_spec::exit as model;
 use vstd::prelude::*;
 
 use super::{Exit, Prepared};
+use crate::vmcs::spec::ept_pointer;
 use crate::vmcs::{Checked, ENCLS_EXITING, Vmcs, field};
 
 verus! {
@@ -307,11 +308,12 @@ pub open spec fn fields_written(c: VmcsControls) -> bool {
 
 impl Prepared {
     /// What an entry asks of what hv prepared for it, with VMRESUME if `launched` and VMLAUNCH
-    /// otherwise (T8):
+    /// otherwise (T4, T8):
     /// - the current VMCS holds the shadow (`holds`), whose controls use no field that hv doesn't
     ///   write (`fields_written`);
     /// - the shadow passes the VM-entry checks;
-    /// - the entry is VMRESUME if the shadow is launched, and VMLAUNCH if it's clear.
+    /// - the entry is VMRESUME if the shadow is launched, and VMLAUNCH if it's clear;
+    /// - the CPU's check, which the entry uses up, is of the root that the shadow's EPT pointer names.
     ///
     /// It's opaque, so that the switch of the soft registers hands it on without the terms of the
     /// writes and the checks.
@@ -321,6 +323,7 @@ impl Prepared {
         &&& fields_written(self.vmcs.checked.controls)
         &&& vm_entry_checks_pass(self.caps, self.vmcs.checked, launched, launched)
         &&& launched == self.vmcs.launched
+        &&& self.vmcs.checked.controls.eptp == ept_pointer(self.check.root())
     }
 
     /// The VM entry that hv makes with this, VMRESUME if `launched` and VMLAUNCH otherwise: the

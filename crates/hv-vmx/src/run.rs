@@ -10,7 +10,8 @@
 //! `write_fields` records its writes as it makes them (`record`), and the step that enters requires
 //! that record and uses it up (`Prepared`). So every entry of hv's passes the checks on what the
 //! VMCS then holds, whatever it held before in the fields that `run` doesn't write
-//! (`proofs::lemma_t8`).
+//! (`proofs::lemma_t8`). The entry also uses up the CPU's check of the root that the VMCS's EPT
+//! pointer names (`Refreshed`, T4).
 //! After the exit it reads the guest state back, so the shadow's guest state stays the one that
 //! the processor holds, and the next entry checks it again, but for the CR0 and CR4 bits that hv
 //! owns, which it puts back (`keep_owned`). The shadow's controls stay the caller's: they say how
@@ -27,9 +28,12 @@ use hv_hwspec::vmx::controls::VmcsControls;
 use hv_hwspec::vmx::guest::Segment;
 use hv_intrinsics::vmx::{self, Entry, Gprs, Switch, VmFail};
 use hv_intrinsics::{cr, dr};
+use hv_virt::flush::Refreshed;
 use vstd::prelude::*;
 
 use crate::caps::Caps;
+#[cfg(verus_keep_ghost)]
+use crate::vmcs::spec::ept_pointer;
 use crate::vmcs::{Vmcs, field};
 
 #[cfg(verus_keep_ghost)]
@@ -191,11 +195,12 @@ pub fn instruction_info() -> Result<u64, VmFail> {
 }
 
 /// One VM entry as hv prepared it (`run`), which the entry uses up: the record of hv's writes to the
-/// current VMCS; the processor's capabilities; the VMCS's shadow; whether its guest is a child's;
-/// and what the trampoline does around the guest's run. What an entry asks of them is
-/// `Prepared::ok`.
+/// current VMCS; the CPU's check of the tables that the guest runs on; the processor's capabilities;
+/// the VMCS's shadow; whether its guest is a child's; and what the trampoline does around the
+/// guest's run. What an entry asks of them is `Prepared::ok`.
 pub tracked struct Prepared {
     pub writes: Writes,
+    pub check: Refreshed,
     pub ghost caps: VmxCaps,
     pub ghost vmcs: Vmcs,
     pub ghost child: bool,
@@ -386,6 +391,9 @@ fn keep_owned(vmcs: &mut Vmcs, cr0: u64, cr4: u64)
 /// loads the ones that hv set since the root last ran, after the root's own come back from a
 /// child's (module docs). A gated entry leaves the soft registers in `vmcs` as they were.
 ///
+/// `check` is the CPU's check that what it caches under the root that the shadow's EPT pointer names
+/// is current (T4). A run uses it up, whether or not the guest ran.
+///
 /// # Safety
 ///
 /// `vmcs` is this processor's current VMCS (`load`), its host state is this processor's
@@ -399,7 +407,10 @@ pub unsafe fn run(
     switch: &mut Switch,
     soft: &mut SoftSwitch<CpuRegFile>,
     child: bool,
+    Tracked(check): Tracked<Refreshed>,
 ) -> (r: Result<Exit, NotRun>)
+    requires
+        old(vmcs).checked.controls.eptp == ept_pointer(check.root()),
     ensures
         spec::kept(*old(vmcs), *final(vmcs)),
         r is Ok ==> hv_hwspec::vmx::entry::vm_entry_checks_pass(
@@ -451,6 +462,7 @@ pub unsafe fn run(
         let Tracked(writes) = written;
         let tracked prepared = Prepared {
             writes,
+            check,
             caps: caps@,
             vmcs: *vmcs,
             child,
