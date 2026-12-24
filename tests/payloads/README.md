@@ -58,12 +58,15 @@ control without SGX1 raises #UD before the exit, and the case skips with the fir
 SGX from the root's CPUID, so the case can't check SGX1 itself.
 The `world` case runs a child's VP through DispatchVp. Part of it, `world/own_exits.rs`, has the VP
 run the instructions that hv answers itself, and reads from Stats' exits scope whether each one
-exited to hv, so that a check of hv can be told from a check of the processor. Of hv, on every
-platform: RDPMC, MONITOR, MWAIT, INVD, and VMXON on Intel's processors or VMRUN on AMD's each exit
-once, and the VP gets hv's answer, #GP for RDPMC, #UD for the others, and nothing for INVD, which
-completes. Of the processor: GETSEC raises #UD without an exit. Of either, as the platform below hv
-decides, and the check's line says which it was: WBINVD and PAUSE complete. MONITOR's and MWAIT's
-checks skip if the two raise #UD without an exit, as on a processor whose firmware turned them off.
+exited to hv, so that a check of hv can be told from a check of the processor; its table says who
+answers each. RDPMC, MONITOR, MWAIT, INVD, and VMXON on Intel's processors or VMRUN on AMD's exit
+once, and the VP gets hv's answer: #GP for RDPMC, #UD for the others, and nothing for INVD, which
+completes. WHPX forces MONITOR's and MWAIT's exits, so there the two checks show hv's answer, but
+not that hv asked for the exits, and their lines say so. WBINVD and PAUSE complete, in hv or below
+it, as the platform decides, and the check's line says which. MONITORX and MWAITX, on AMD's
+processors, raise #UD, from hv, which counts no exit for them, or from a processor without them.
+GETSEC's #UD is the processor's own, without an exit. MONITOR's and MWAIT's checks skip where the
+two raise #UD without an exit, as on a processor that lacks them or whose firmware turned them off.
 The `zeroing` case fills pages with a pattern, deposits them into an empty pool, has a child take
 some of them for its tables and give them back, and checks that every page it withdraws reads
 back as zeros, whether it held a table or hv never used it.

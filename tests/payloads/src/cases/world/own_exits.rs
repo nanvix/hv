@@ -6,19 +6,24 @@
 //! this checks on a real VP. For each one, the VP writes a word to memory, runs the instruction,
 //! and writes the word that it reads back to port E9h, or, if the instruction faults, the handler
 //! writes the fault's vector there. hv counts the children's exits by instruction (Stats' exits
-//! scope), so each check knows who answered:
-//! - **hv, on every platform:** RDPMC, MONITOR, MWAIT, and INVD, and VMXON on Intel's processors
-//!   or VMRUN on AMD's, must exit once. The fault alone wouldn't show it: without the exit, KVM
-//!   raises the same #GP for RDPMC where the CPU has no performance counter. VMXON and VMRUN run in
-//!   protected mode, since outside it the processor raises #UD itself, before any exit. It does so
-//!   for MONITOR and MWAIT too where its firmware turned them off, and their checks then skip.
-//! - **hv or the CPU, as the platform below hv decides:** WBINVD and PAUSE exit only where it
-//!   forces them to. They must complete either way, and the check says which it was.
-//! - **the processor, on every platform:** GETSEC raises #UD before any exit while CR4.SMXE is
-//!   clear, as hv keeps it for a child, so it must not exit.
+//! scope), so a check of hv can be told from one of the processor:
 //!
-//! The word shows that the VP lost no write to INVD. hv completes INVD without running it, and KVM
-//! would too, so only an INVD that ran on hardware could lose one.
+//! | Instruction | What must happen | Who answers |
+//! |---|---|---|
+//! | RDPMC | an exit, then #GP | hv, which asks for the exit |
+//! | MONITOR, MWAIT | an exit, then #UD | hv, which asks for the exits; WHPX's nested VMX forces them, so there the checks don't show that hv asked, and their lines say so |
+//! | INVD | an exit, and no lost write | hv, which asks for the exit under SVM; under VMX, INVD always exits |
+//! | VMXON (Intel), VMRUN (AMD) | an exit, then #UD | hv; VMXON always exits, and SVM runs no guest without VMRUN's intercept |
+//! | WBINVD, PAUSE | they complete | hv, if the platform below it forces the exit, or else what runs below hv; the check's line says which |
+//! | MONITORX, MWAITX (AMD) | #UD | hv's SVM backend, which leaves no exit to count, or a processor without them; a processor that has them would run them if they didn't exit |
+//! | GETSEC (Intel) | #UD, and no exit | the processor, while CR4.SMXE is clear, as hv keeps it for a child |
+//!
+//! The fault alone wouldn't show the exit: without it, KVM raises the same #GP for RDPMC where the
+//! CPU has no performance counter. VMXON and VMRUN run in protected mode, since outside it the
+//! processor raises #UD itself, before any exit. It does so for MONITOR and MWAIT too where it
+//! lacks them or its firmware turned them off, and their checks then skip. The word shows that the
+//! VP lost no write to INVD. hv completes INVD without running it, KVM would too, and AMD's
+//! processors run it as WBINVD by default, so only an INVD that ran on Intel's could lose one.
 
 use hv_abi::diag::{EXIT_OTHER, StatsScope};
 use hv_abi::hypercall::{CallCode, Control, Status};
@@ -27,7 +32,7 @@ use hv_abi::register::RegisterName;
 use super::{GP_BYTE, LOW, PORT, RESET_CR0, RUN, SHARED, STACK, UNPAGED_CR0};
 use crate::child::{dispatch, set_registers};
 use crate::harness::Harness;
-use crate::{hypercall, x86};
+use crate::{cmdline, hypercall, x86};
 
 /// The #UD handler at 0000:0760, `mov al, 06h; out E9h, al; jmp $`, what it writes, and the IVT's
 /// #UD entry at linear address 18h, which points to it.
@@ -48,7 +53,7 @@ const WORD_AT: usize = 0x900;
 /// writes to port E9h, and how often it exits to hv, or `None` if the platform below hv decides.
 type Own = (&'static str, &'static [u8], usize, u64, Option<u64>);
 
-/// The indexes of MONITOR's and MWAIT's exits.
+/// The indexes of the exits of MONITOR and MONITORX, and of MWAIT and MWAITX.
 const MONITOR: usize = 39;
 const MWAIT: usize = 36;
 
@@ -70,8 +75,10 @@ const INTEL: [Own; 2] = [
     ("GETSEC raises #UD in the processor, without an exit to hv", &[0x0f, 0x37], 11, UD_BYTE, Some(0)),
 ];
 #[rustfmt::skip]
-const AMD: [Own; 1] = [
+const AMD: [Own; 3] = [
     ("VMRUN exits to hv, which raises #UD", &[0x0f, 0x01, 0xd8], EXIT_OTHER, UD_BYTE, Some(1)),
+    ("MONITORX raises #UD, and hv counts no exit", &[0x0f, 0x01, 0xfa], MONITOR, UD_BYTE, Some(0)),
+    ("MWAITX raises #UD, and hv counts no exit", &[0x0f, 0x01, 0xfb], MWAIT, UD_BYTE, Some(0)),
 ];
 
 /// Has VP 0 of `child` run each instruction, in the low page, and checks what came of it. The VP
@@ -111,19 +118,22 @@ fn check(h: &mut Harness, child: u64, &(what, bytes, reason, out, exits): &Own, 
         .zip(before)
         .map(|(after, before)| after.wrapping_sub(before));
     let answered = ready && wrote == Some(out);
-    match (exited, exits) {
-        (Some(n), Some(expected)) if answered && n == expected => {
-            h.check(format_args!("a VP's {what}"), true);
+    let idle = [MONITOR, MWAIT].contains(&reason);
+    let note = match (exits, exited) {
+        (None, Some(0)) => ", without an exit to hv",
+        (None, Some(1)) => ", with an exit to hv",
+        (Some(1), Some(1)) if idle && cmdline::has(h.boot().cmdline, b"nested") => {
+            ", whether or not hv asks for the exit"
         }
-        (Some(0), None) if answered => {
-            h.check(format_args!("a VP's {what}, without an exit to hv"), true);
+        _ => "",
+    };
+    match (exits, exited) {
+        (_, Some(n)) if answered && n == exits.unwrap_or(n.min(1)) => {
+            h.check(format_args!("a VP's {what}{note}"), true);
         }
-        (Some(1), None) if answered => {
-            h.check(format_args!("a VP's {what}, with an exit to hv"), true);
-        }
-        (Some(0), Some(1)) if answered && [MONITOR, MWAIT].contains(&reason) => h.skip(
+        (Some(1), Some(0)) if answered && idle => h.skip(
             format_args!("a VP's {what}"),
-            "no exit, and #UD, as from a processor whose firmware turned MONITOR and MWAIT off",
+            "no exit, and #UD, as from a processor that lacks it or whose firmware turned it off",
         ),
         _ => {
             let kind = RUN.control().message.header.kind.0;
