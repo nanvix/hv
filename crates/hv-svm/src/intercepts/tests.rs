@@ -95,7 +95,7 @@ fn icebp_exits_whether_or_not_db_does() {
 }
 
 #[test]
-fn nmis_exit_by_their_own_intercept() {
+fn reserved_exception_intercepts_stay_clear() {
     let all = Vectors::of(
         Intercepts {
             exceptions: u32::MAX,
@@ -103,7 +103,8 @@ fn nmis_exit_by_their_own_intercept() {
         },
         true,
     );
-    assert_eq!(all.exceptions, !word(&[2]));
+    // Vector 2 stands for NMIs, which exit by their own intercept, and nothing raises vector 9.
+    assert_eq!(all.exceptions, !word(&[2, 9]));
     assert_eq!(all.misc1 & word(&[1]), 0);
 }
 
