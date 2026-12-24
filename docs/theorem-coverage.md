@@ -990,8 +990,9 @@ state has each CPU in the partition that the protocol has it in, which is the op
     (`processor::spec::took`, from `run::spec::read`, on hv-intrinsics' `vmx::gave`, which only a VMREAD of that field
     ensures, #3045), and so is the guest state that the decoder reads (`run::spec::read_guest`, with hv-paging's
     `Load::gave` for a load). The decoder proves `described` from them for every exit that it decodes (`exits::exit`,
-    `msr`, `port_io`, #3051), and `took` keeps what it proves of a nested fault that `described` leaves open: never
-    `reserved`, with a linear address exactly where the qualification's bit 7 says that one is valid (`exits::decode`).
+    `msr`, `port_io`, #3051), and `took` keeps what it proves that `described` leaves open: a nested fault is never
+    `reserved`, with a linear address exactly where the qualification's bit 7 says that one is valid, and an MSR exit's
+    MSR is the one that the saved ECX names (`exits::decode`); nor is a decoded exit a held-back one.
     It calls an exit unsupported only where no exit that the block allows fits the report, or where it declines it,
     as a failed entry, a delivery that it can't read, or ENCLS or the preemption timer with their controls off
     (`exits::declined`, #3109). `enter` keeps the reason for every other unsupported exit, with its evidence

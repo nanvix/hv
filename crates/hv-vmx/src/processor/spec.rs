@@ -325,9 +325,9 @@ pub open(crate) spec fn gave(cpu: Cpu, b: Block, m: model::ExitInfo, g: Gave) ->
 
 /// Exit `info`, with report `m`, is the one that the processor took, as `enter` recorded how the
 /// entry ended (`g`, `Block::gave`): VMREADs of the VM-exit information fields gave exit `raw`
-/// (`run::spec::read`), whose report `m` is, and which the decoder took `info` from, a nested
-/// fault as `exits::decode` takes it, never `reserved` and with a linear address exactly where the
-/// qualification's bit 7 says that it's valid, or which hv refused as an access to a control
+/// (`run::spec::read`), whose report `m` is, and which the decoder took `info` from, never a
+/// held-back one, and a nested fault as `exits::decode` takes it, never `reserved` and with a
+/// linear address exactly where the qualification's bit 7 says that it's valid, or which hv refused as an access to a control
 /// register, or which failed the entry on a machine check (basic reason 41 with bit 31), with that
 /// exit reason; the gate held the entry back; or `enter` put the block back, with an unsupported
 /// exit.
