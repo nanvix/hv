@@ -73,7 +73,14 @@ flowchart LR
 ## Assumptions
 
 - The CPU, chipset, and IOMMU behave as Intel and AMD specify and as `hv-hwspec` models them. Firmware, SMM, and
-  microcode are trustworthy.
+  microcode are trustworthy. For SMM, good faith isn't enough: the root calls the firmware's SMI handlers, which run
+  above hv with all of memory in reach, so a handler that takes an address from the root and doesn't check it reads or
+  writes hv's memory for the root. hv assumes that no handler does for its caller what hv and the platform's locks keep
+  the caller from. It reaches no memory for it but what the firmware set aside before hvloader started, none of which is
+  hv's, and where its caller says, it writes neither an IOMMU's register nor an MSR. hv can't check that. The firmware
+  can promise the part on memory, for the SMIs that software raises, in the ACPI table WSMT, and hv refuses to start
+  where it doesn't (#3121). The rest is hv's assumption alone: Microsoft's guidance counts MMIO among what a handler may
+  reach for its caller, and doesn't mention MSRs.
 - VT-d units on a processor that isn't Intel's are emulated, as QEMU's are, and read hv's tables coherently, through
   the host's caches: the order of CLFLUSH that hv relies on for units that don't snoop is Intel's
   ([boot](architecture/boot.md#amd-vi-first)). hv starts on such a processor only with the development-only
@@ -127,7 +134,8 @@ flowchart LR
 ## Out of scope
 
 - Physical attacks (bus probing, cold boot, tampering) and fault injection, including rowhammer-style attacks.
-- Compromised firmware, SMM, platform management engines, or microcode.
+- Compromised firmware, SMM, platform management engines, or microcode, and firmware whose WSMT promises what its SMI
+  handlers don't keep.
 - Protecting children from the root and its devices; confidential partitions.
 - Denial of service by the root.
 - Side channels beyond the mitigations below, such as cache timing across cores.
@@ -162,6 +170,7 @@ flowchart LR
 | A child locks up a CPU with a machine check, by changing a code page's size so that an instruction fetch hits two instruction-TLB entries (iTLB multihit, CVE-2018-12207) | On CPUs that don't enumerate PSCHANGE_MC_NO (`IA32_ARCH_CAPABILITIES` bit 6, or no such MSR), hv backs each large mapping of a child with 512 4 KiB EPT entries, each with the mapping's rights, so no child translation is larger than 4 KiB | Not proven: the models don't cover the erratum |
 | SMT siblings | SMT off by default: partitions run on one hardware thread per core, and hv parks each sibling after starting it once, for machine checks. With the explicit opt-in (`smt` in `hv.toml`), every thread runs a root vCPU, and Linux's core scheduling in the root separates the partitions: `hvctl` starts each VMM under a core-scheduling cookie of its own, which its VP threads inherit; `hvdrv` runs a partition's VPs only under a cookie that no other partition has; and Linux picks a core's tasks together, giving its other threads only tasks with the same cookie, or idle, apart from the gaps under [residual risks](#residual-risks-and-known-limitations) | hv's default. With SMT on, the root's core scheduling (TRUSTED: `hvctl`, `hvdrv`); `children-smt-on` and `svm-children-smt-on` check each VMM's cookie and its inheritance, and that hvdrv runs no VP without one, on QEMU's sibling threads under nesting, not how the siblings run; on real siblings, a physical check deferred to v2 (#2111) |
 | A root process calls hv directly | VMCALL from root user mode gets #UD; `/dev/hv` is root-only, and each open file manages only its own partitions. No root frame comes from user space: `hvdrv` names them, from memory that it pinned for the caller or from its own deposit allocator. `hvdrv` pins a range for a child only if the caller could make it writable itself, a range that the child may only read included, so a child never reaches memory that its VMM couldn't write (owner decision, 2026-12-03) | Verified exit handler; `hvdrv` |
+| The root has the firmware read or write hv's memory for it: it calls an SMI handler, which runs above hv, with an address that the handler doesn't check (a confused deputy) | hv refuses to start unless the firmware lists the ACPI table WSMT, and each one that it lists sets all three flags: the handlers check that their callers' buffers lie in memory that the firmware set aside for them (FIXED_COMM_BUFFERS), and so do the pointers in these (COMM_BUFFER_NESTED_PTR_PROTECTION), and no software can move RAM, the IOMMUs, PCI's configuration space, or the registers that ACPI's fixed tables name (SYSTEM_RESOURCE_PROTECTION) ([boot](architecture/boot.md#vt-d-first)) | Boot check of the firmware's word, which hv-acpi's verified code reads. That the handlers keep it, and do nothing else for the root that hv keeps it from, are assumptions |
 | The root misuses MTRRs, microcode, sleep states, cache control, the APIC base, or `IA32_MISC_ENABLE` | Virtualized MTRRs; blocked microcode loads; every sleep request but S5 (soft-off) dropped, firmware's S4BIOS request at the SMI command port included, and no start where a sleep register isn't an I/O port that hv polices, or where the firmware lists no FADT, which names these registers, or two ([root partition](architecture/root-partition.md#intercepts)); INVD, which would discard hv's dirty cache lines too, executed as WBINVD, and CR0.NW kept off the CPU, since with CD it would stop the caches' coherency, on which hv relies; refused APIC relocation; an x2APIC presented as locked, so the root can't leave x2APIC mode to bypass the ICR intercept; the `IA32_MISC_ENABLE` bits that hv depends on pinned, such as the one that would turn off execute-disable for hv too | Verified exit handlers |
 
 ## Residual risks and known limitations

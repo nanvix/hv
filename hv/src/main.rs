@@ -196,6 +196,7 @@ extern "C" fn main(boot_info: u64) -> ! {
             Ok(tables) => tables,
             Err(error) => stop::fatal(|| error!("{}", lookup::Refusal(error))),
         };
+        locks::check_smm(tables.wsmt, boot.unsafe_settings);
         let (processors, later) = survey(
             &tables,
             boot.entry.identity_end,

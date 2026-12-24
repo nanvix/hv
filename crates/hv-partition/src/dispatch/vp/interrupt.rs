@@ -17,8 +17,6 @@ use hv_spec::abi::encode::wake_set;
 #[cfg(verus_only)]
 use hv_spec::env::proofs::lemma_runs_settle_refl;
 #[cfg(verus_only)]
-use hv_spec::env::runs_settle;
-#[cfg(verus_only)]
 use hv_spec::hypercall::Output;
 #[cfg(verus_only)]
 use hv_spec::hypercall::interrupt::proofs::flags;
@@ -29,6 +27,8 @@ use hv_spec::invariant::inv;
 #[cfg(verus_only)]
 use hv_spec::prim::VpIndex;
 use hv_spec::state::State;
+#[cfg(verus_only)]
+use hv_spec::system::lock::runs_settle;
 use vstd::prelude::*;
 
 use crate::partition::Partitions;
