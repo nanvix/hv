@@ -7,13 +7,15 @@
 //! writes as such a map, from `Map::empty()`, and VM entry finds the same writes over whatever the
 //! VMCS held before, which hv doesn't track (`writes`). `decode` gives the fields that VM-entry
 //! checks read (`hv_hwspec::vmx::entry::Vmcs`) from a VMCS's contents. Also what a run keeps of
-//! its shadow (`kept`).
+//! its shadow (`kept`), and where what it reads back after an exit comes from: the VMREAD of each
+//! field (`read`, `read_back`).
 
 use hv_hwspec::vmx::caps::VmxCaps;
 use hv_hwspec::vmx::controls::VmcsControls;
 use hv_hwspec::vmx::entry::vm_entry_checks_pass;
 use hv_hwspec::vmx::guest::{Segment, VmcsGuest};
 use hv_hwspec::vmx::host::VmcsHost;
+use hv_intrinsics::vmx;
 use hv_spec::exit as model;
 use vstd::prelude::*;
 
@@ -357,6 +359,100 @@ pub open spec fn report(raw: Exit) -> model::ExitInfo {
         guest_physical_address: raw.guest_physical as nat,
         guest_linear_address: raw.guest_linear as nat,
     }
+}
+
+/// A VMREAD of the field with encoding `f` gave a value whose low 32 bits are `x`: what hv keeps
+/// of a field of 32 bits, whose value VMREAD zero-extends (SDM Vol. 2B, VMREAD).
+pub open spec fn gave32(f: u32, x: u32) -> bool {
+    exists|v: u64| #[trigger] vmx::gave(f, v) && v as u32 == x
+}
+
+/// A VMREAD of the field with encoding `f` gave a value whose low 16 bits are `x`, for a field of
+/// 16 bits.
+pub open spec fn gave16(f: u32, x: u16) -> bool {
+    exists|v: u64| #[trigger] vmx::gave(f, v) && v as u16 == x
+}
+
+/// Exit `e` is what VMREADs of the VM-exit information fields gave (§30.2), each from its own.
+pub open spec fn read(e: Exit) -> bool {
+    &&& gave32(field::EXIT_REASON, e.reason)
+    &&& vmx::gave(field::EXIT_QUALIFICATION, e.qualification)
+    &&& gave32(field::EXIT_INSTRUCTION_LENGTH, e.instruction_length)
+    &&& gave32(field::EXIT_INTERRUPTION_INFO, e.interruption_info)
+    &&& gave32(field::EXIT_INTERRUPTION_ERROR_CODE, e.interruption_error_code)
+    &&& gave32(field::IDT_VECTORING_INFO, e.idt_vectoring_info)
+    &&& gave32(field::IDT_VECTORING_ERROR_CODE, e.idt_vectoring_error_code)
+    &&& vmx::gave(field::GUEST_PHYSICAL_ADDRESS, e.guest_physical)
+    &&& vmx::gave(field::GUEST_LINEAR_ADDRESS, e.guest_linear)
+}
+
+/// Guest segment register `s`, at index `index` in `field`'s order, is what VMREADs of its fields
+/// gave.
+pub open spec fn segment_read(index: u32, s: Segment) -> bool {
+    &&& gave16((field::GUEST_ES_SELECTOR + 2 * index) as u32, s.selector)
+    &&& vmx::gave((field::GUEST_ES_BASE + 2 * index) as u32, s.base)
+    &&& gave32((field::GUEST_ES_LIMIT + 2 * index) as u32, s.limit)
+    &&& gave32((field::GUEST_ES_ACCESS_RIGHTS + 2 * index) as u32, s.access_rights)
+}
+
+/// Shadow `v`'s guest state, but CR0, CR4, and interruptibility, is what VMREADs of the
+/// guest-state fields that an exit saves (§30.3) gave, each from its own.
+#[verifier::opaque]
+pub open spec fn guest_read(v: Vmcs) -> bool {
+    let g = v.checked.guest;
+    let u = v.unchecked;
+    &&& vmx::gave(field::GUEST_CR3, g.cr3)
+    &&& vmx::gave(field::GUEST_DR7, g.dr7)
+    &&& vmx::gave(field::GUEST_RSP, u.rsp)
+    &&& vmx::gave(field::GUEST_RIP, g.rip)
+    &&& vmx::gave(field::GUEST_RFLAGS, g.rflags)
+    &&& segment_read(0, g.es)
+    &&& segment_read(1, g.cs)
+    &&& segment_read(2, g.ss)
+    &&& segment_read(3, g.ds)
+    &&& segment_read(4, g.fs)
+    &&& segment_read(5, g.gs)
+    &&& segment_read(6, g.ldtr)
+    &&& segment_read(7, g.tr)
+    &&& vmx::gave(field::GUEST_GDTR_BASE, g.gdtr_base)
+    &&& gave32(field::GUEST_GDTR_LIMIT, g.gdtr_limit)
+    &&& vmx::gave(field::GUEST_IDTR_BASE, g.idtr_base)
+    &&& gave32(field::GUEST_IDTR_LIMIT, g.idtr_limit)
+    &&& vmx::gave(field::GUEST_DEBUGCTL, g.debugctl)
+    &&& gave32(field::GUEST_SYSENTER_CS, u.guest_sysenter_cs)
+    &&& vmx::gave(field::GUEST_SYSENTER_ESP, g.sysenter_esp)
+    &&& vmx::gave(field::GUEST_SYSENTER_EIP, g.sysenter_eip)
+    &&& vmx::gave(field::GUEST_PAT, g.pat)
+    &&& vmx::gave(field::GUEST_EFER, g.efer)
+    &&& gave32(field::GUEST_ACTIVITY, g.activity)
+    &&& vmx::gave(field::GUEST_PENDING_DEBUG, g.pending_debug)
+    &&& vmx::gave(field::GUEST_PDPTE0, g.pdpte0)
+    &&& vmx::gave(field::GUEST_PDPTE1, g.pdpte1)
+    &&& vmx::gave(field::GUEST_PDPTE2, g.pdpte2)
+    &&& vmx::gave(field::GUEST_PDPTE3, g.pdpte3)
+}
+
+/// Shadow `v`'s guest state is what `read_guest` read (`guest_read`), with CR0, CR4, and
+/// interruptibility as VMREAD gave them.
+pub open spec fn read_guest(v: Vmcs) -> bool {
+    &&& guest_read(v)
+    &&& vmx::gave(field::GUEST_CR0, v.checked.guest.cr0)
+    &&& vmx::gave(field::GUEST_CR4, v.checked.guest.cr4)
+    &&& gave32(field::GUEST_INTERRUPTIBILITY, v.checked.guest.interruptibility)
+}
+
+/// Shadow `v`'s guest state is what `run` reads back after an exit: what VMREAD gave
+/// (`guest_read`), but for the bits of CR0 and CR4 that hv owns (`cr0_mask`, `cr4_mask`), which
+/// `run` puts back, and blocking by NMI (interruptibility bit 3), which it may drop.
+pub open spec fn read_back(v: Vmcs) -> bool {
+    let g = v.checked.guest;
+    let (m0, m4) = (v.unchecked.cr0_mask, v.unchecked.cr4_mask);
+    &&& guest_read(v)
+    &&& exists|x: u64| #[trigger] vmx::gave(field::GUEST_CR0, x) && g.cr0 & !m0 == x & !m0
+    &&& exists|x: u64| #[trigger] vmx::gave(field::GUEST_CR4, x) && g.cr4 & !m4 == x & !m4
+    &&& exists|x: u64| #[trigger]
+        vmx::gave(field::GUEST_INTERRUPTIBILITY, x) && g.interruptibility & !8u32 == x as u32
+            & !8u32
 }
 
 } // verus!
