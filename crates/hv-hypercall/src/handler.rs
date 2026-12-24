@@ -71,8 +71,20 @@ pub type VpCallResult = (
     Ghost<Holds>,
 );
 
+/// One of hv's copies to the root's memory (`RootPages::copy_out`): `bytes`, at offset `at` of
+/// frame `frame`.
+pub ghost struct RootCopy {
+    pub frame: u64,
+    pub at: nat,
+    pub bytes: Seq<u8>,
+}
+
 /// hv's state, as the components that handle the calls hold it.
 pub trait Model {
+    /// hv's copies to the root's pages, oldest first: a ghost log, to which only
+    /// [`RootPages::copy_out`] adds, and which every other call keeps.
+    spec fn copies(&self) -> Seq<RootCopy>;
+
     /// The components' state refines abstract state `s` in the parts that they own, between
     /// calls. The root's VP registers, which a VMCALL's return changes, aren't among them.
     spec fn refines(&self, s: State) -> bool;
@@ -135,6 +147,7 @@ pub trait PartitionCalls: Model {
         ensures
             final(self).refines(r.1@),
             final(self).kept(old(self)),
+            final(self).copies() == old(self).copies(),
             apic && !pre@.platform.apic ==> r.0 == Err::<u64, Status>(status::INVALID_PARAMETER)
                 && r.1@ == pre@,
             match r.0 {
@@ -164,6 +177,7 @@ pub trait PartitionCalls: Model {
         ensures
             final(self).refines(r.1@),
             final(self).kept(old(self)),
+            final(self).copies() == old(self).copies(),
             ({
                 let call = Call::DeletePartition { partition: partition as nat };
                 match r.0 {
@@ -205,6 +219,7 @@ pub trait PartitionCalls: Model {
         ensures
             final(self).refines(r.1@),
             final(self).kept(old(self)),
+            final(self).copies() == old(self).copies(),
             ({
                 let call = Call::SetProperty {
                     partition: partition as nat,
@@ -229,6 +244,7 @@ pub trait PartitionCalls: Model {
         ensures
             final(self).refines(r.1@),
             final(self).kept(old(self)),
+            final(self).copies() == old(self).copies(),
             ({
                 let call = Call::FinalizePartition { partition: partition as nat };
                 match r.0 {
@@ -249,6 +265,7 @@ pub trait MemoryCalls: Model {
         ensures
             final(self).refines_reps(s@),
             final(self).kept(old(self)),
+            final(self).copies() == old(self).copies(),
     ;
 
     /// Ends the reps of one execution of a rep call, before hv returns to the root: the work that
@@ -260,6 +277,7 @@ pub trait MemoryCalls: Model {
         ensures
             final(self).refines(s@),
             final(self).kept(old(self)),
+            final(self).copies() == old(self).copies(),
     ;
 
     /// Moves root frame `frame` into hv's pool.
@@ -270,6 +288,7 @@ pub trait MemoryCalls: Model {
         ensures
             final(self).refines_reps(r.1@),
             final(self).kept(old(self)),
+            final(self).copies() == old(self).copies(),
             ({
                 let rep = Rep::Deposit { frame: frame as nat };
                 match r.0 {
@@ -287,6 +306,7 @@ pub trait MemoryCalls: Model {
         ensures
             final(self).refines_reps(r.1@),
             final(self).kept(old(self)),
+            final(self).copies() == old(self).copies(),
             match r.0 {
                 Ok(frame) => spec::rep_ok(
                     pre@,
@@ -316,6 +336,7 @@ pub trait MemoryCalls: Model {
         ensures
             final(self).refines_reps(r.1@),
             final(self).kept(old(self)),
+            final(self).copies() == old(self).copies(),
             ({
                 let rep = Rep::MapGpa {
                     partition: partition as nat,
@@ -343,6 +364,7 @@ pub trait MemoryCalls: Model {
         ensures
             final(self).refines_reps(r.1@),
             final(self).kept(old(self)),
+            final(self).copies() == old(self).copies(),
             ({
                 let rep = Rep::UnmapGpa { partition: partition as nat, gfn: gfn as nat, large };
                 match r.0 {
@@ -368,6 +390,7 @@ pub trait MemoryCalls: Model {
         ensures
             final(self).refines_reps(r.1@),
             final(self).kept(old(self)),
+            final(self).copies() == old(self).copies(),
             ({
                 let rep = Rep::ProtectGpa {
                     partition: partition as nat,
@@ -446,6 +469,7 @@ pub trait VpCalls: Model {
         ensures
             final(self).refines(r.2@),
             final(self).kept(old(self)),
+            final(self).copies() == old(self).copies(),
             r.1 <= PAGE_SIZE,
             runs_settle(pre@, r.4@, cpu as nat),
             spec::vp_single(cpu as nat, regs, input@, final(output)@, r) || spec::vp_scanned(
@@ -534,18 +558,25 @@ pub trait RootPages: Model {
             ram == root_ram(pre@, frame as nat),
     ;
 
+    /// hv read `bytes` from frame `frame` of the root's memory, each word once, while the
+    /// components held this state: a ghost predicate, which only [`RootPages::copy_in`] makes
+    /// true, as the glue promises (docs/TRUSTED.md, "hv's hypercall glue").
+    spec fn read(&self, frame: u64, bytes: Seq<u8>) -> bool;
+
     /// Copies frame `frame` into `page` if it's root RAM, and returns whether it is. The copy is
-    /// the snapshot that hv decodes and acts on, whatever the root writes to the frame meanwhile.
+    /// the snapshot that hv decodes and acts on, whatever the root writes to the frame meanwhile:
+    /// what hv read of the frame (`read`).
     fn copy_in(&self, pre: Ghost<State>, frame: u64, page: &mut Page) -> (copied: bool)
         requires
             self.refines(pre@),
         ensures
             copied == root_ram(pre@, frame as nat),
+            copied ==> self.read(frame, final(page)@),
             !copied ==> final(page)@ == old(page)@,
     ;
 
     /// Copies `page[at..at + len]` to the same bytes of frame `frame` if it's still root RAM, and
-    /// returns whether it is.
+    /// returns whether it is. The log of copies (`Model::copies`) grows by this one if it is.
     fn copy_out(
         &mut self,
         pre: Ghost<State>,
@@ -560,6 +591,13 @@ pub trait RootPages: Model {
         ensures
             final(self).refines(pre@),
             final(self).kept(old(self)),
+            final(self).copies() == if copied {
+                old(self).copies().push(
+                    RootCopy { frame, at: at as nat, bytes: page@.subrange(at as int, at + len) },
+                )
+            } else {
+                old(self).copies()
+            },
             copied == root_ram(pre@, frame as nat),
     ;
 }

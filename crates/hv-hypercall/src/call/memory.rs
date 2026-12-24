@@ -44,6 +44,9 @@ pub fn reps(rcx: u64, count: u16, input: &Page) -> (r: Option<Reps>)
                 ),
                 _ => r is None,
             },
+        r matches Some(x) ==> form(hv_spec::abi::code(rcx as nat)) matches Some(f)
+            && f matches hv_spec::abi::decode::Form::Rep { output, .. } && x.spec_has_output()
+            == output,
 {
     let code = control::code(rcx);
     if code == call_code::DEPOSIT_MEMORY.0 || code == call_code::WITHDRAW_MEMORY.0 {
