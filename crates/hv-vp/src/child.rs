@@ -532,11 +532,13 @@ impl<B: ControlBlock> Unhalted<B> {
 /// (`width`), and the root's TSC (`tsc`), as the vLAPIC took them; what the vLAPIC made of it
 /// (`outcome`); and the entries of the VP's history that the access's hold found and left
 /// (`apic::access::apply`), with the instance of the history of the lock that it held (`inst`), and
-/// the VP whose lock it is (`vp`). The run then completes the instruction from these: the record's
-/// guest becomes `spec::vlapic_access` of `rec`'s guest, the access, the outcome, `gpr` and `len`,
-/// and nothing else of the record changes (`vlapic_access`).
+/// the VP whose lock it is (`vp`); and the exit that the access is (`info`). The run then completes
+/// the instruction from these: the record's guest becomes `spec::vlapic_access` of `rec`'s guest,
+/// the access, the outcome, `gpr` and `len`, and nothing else of the record changes
+/// (`vlapic_access`).
 pub struct Accessed<B> {
     pub rec: Record<B>,
+    pub info: ExitInfo,
     pub access: Access,
     pub op: hv_spec::exit::ApicAccess,
     pub gpr: u8,
@@ -598,8 +600,34 @@ impl<B: ControlBlock> Accessed<B> {
     }
 }
 
+/// Access `access` to a stage B VP's vLAPIC, which is hv-spec's `op`, with the MOV's general
+/// register `gpr`, is the one that exit `e` is: a nested fault at the address of an access to the
+/// xAPIC page, and otherwise the access to an APIC MSR or to CR8 that hv-virt's `apic_access`
+/// reads from `e`, with a MOV's register.
+pub open spec fn names(e: Exit, access: Access, op: hv_spec::exit::ApicAccess, gpr: u8) -> bool {
+    if access is PageRead || access is PageWrite {
+        e matches Exit::NestedFault { gpa, .. } && (access == Access::PageRead(gpa) || access
+            == Access::PageWrite(gpa))
+    } else {
+        &&& hv_virt::exit::spec::apic_access(e) == Some(op)
+        &&& e matches Exit::CrAccess { op: CrOp::Read { gpr: g }, .. } ==> g == gpr
+        &&& e matches Exit::CrAccess { op: CrOp::Write { gpr: g }, .. } ==> g == gpr
+    }
+}
+
+impl<B: ControlBlock> Accessed<B> {
+    /// The access is the one that the exit is (`names`), which the block that ran to it reports
+    /// (`ControlBlock::exit_report`, `Exit::described`) as `Processor::enter` ensures.
+    pub open spec fn named(self) -> bool {
+        &&& reports(self.info, self.rec.block.exit_report())
+        &&& self.info.exit.described(self.rec.block.exit_report())
+        &&& names(self.info.exit, self.access, self.op, self.gpr)
+    }
+}
+
 /// Right after a stage B VP's access to its vLAPIC, once the run completed the instruction, for the
-/// proofs (T5): the hold served the access as `accessed` says (`Accessed::ok`), which is hv-spec's
+/// proofs (T5): the hold served the access as `accessed` says (`Accessed::ok`), and it's the access
+/// that the VP's exit is, with its report (`Accessed::named`), which is hv-spec's
 /// `Exit::Apic` on the VP's model (`switch::stage_b::access::lemma_access_b`), from a record whose
 /// limits are those of its CPUID table (`vps::policy::spec::limits_ok`), as the parked record's
 /// that the dispatch ran were (`record::Record::parkable`), and which the run keeps. Like `Host`'s
@@ -610,6 +638,7 @@ impl<B: ControlBlock> Accessed<B> {
 pub proof fn accessed<B: ControlBlock>(accessed: Accessed<B>)
     requires
         accessed.ok(),
+        accessed.named(),
         limits_ok(accessed.rec.table(), accessed.rec.limits),
 {
 }
@@ -1012,6 +1041,7 @@ pub proof fn exited<B: ControlBlock>(exited: Exited<B>)
     requires
         exited.ok(),
         reports(exited.info, exited.report()),
+        exited.info.exit.described(exited.report()),
 {
 }
 
@@ -1083,6 +1113,7 @@ pub proof fn shut_down<B: ControlBlock>(exited: Exited<B>)
     requires
         exited.shut(),
         reports(exited.info, exited.report()),
+        exited.info.exit.described(exited.report()),
 {
 }
 
@@ -1468,6 +1499,7 @@ pub proof fn halting<B: ControlBlock>(halting: Halting<B>)
     requires
         halting.ok(),
         reports(halting.info, halting.report()),
+        halting.info.exit.described(halting.report()),
         child_guest(halting.ran),
 {
 }
@@ -2767,6 +2799,10 @@ fn vlapic_op(exit: Exit) -> (r: Option<(Access, u8)>)
             &&& !(access is PageRead || access is PageWrite)
         },
         exit matches Exit::Msr { msr, .. } ==> (r is Some <==> spec_apic_msr(msr)),
+        r matches Some((_, gpr)) ==> (exit matches Exit::CrAccess { op: CrOp::Read { gpr: g }, .. }
+            ==> g == gpr),
+        r matches Some((_, gpr)) ==> (exit matches Exit::CrAccess { op: CrOp::Write { gpr: g }, .. }
+            ==> g == gpr),
 {
     match exit {
         Exit::Msr { msr, write } => if !apic_msr(msr) {
@@ -2843,10 +2879,14 @@ fn vlapic_access<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
     len: u8,
     store: u64,
     tsc: u64,
+    Ghost(info): Ghost<ExitInfo>,
     last: &mut Tracked<Option<LocalHistory::history>>,
 ) -> (r: (Outcome, Option<WakeSet>, Ghost<Option<Trace>>))
     requires
         gpr < 16,
+        reports(info, old(rec).block.exit_report()),
+        info.exit.described(old(rec).block.exit_report()),
+        names(info.exit, access, op, gpr),
         access matches Access::Read(msr) ==> spec_apic_msr(msr),
         access matches Access::Write(msr) ==> spec_apic_msr(msr),
         if access is PageRead || access is PageWrite {
@@ -2903,6 +2943,7 @@ fn vlapic_access<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
         accessed(
             Accessed {
                 rec: found,
+                info,
                 access,
                 op,
                 gpr,
@@ -3425,6 +3466,7 @@ fn halt_exit<B: ControlBlock, H: Host<B>>(
         len_fits(info.interrupted),
         len_fits(held),
         reports(info, old(rec).block.exit_report()),
+        info.exit.described(old(rec).block.exit_report()),
         left matches Some(v) ==> 16 <= v,
         pic_from(entry, *old(rec), carried, left),
         bus.of_side(old(last)@),
@@ -4405,6 +4447,7 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
         len_fits(info.interrupted),
         len_fits(held),
         reports(info, old(rec).block.exit_report()),
+        info.exit.described(old(rec).block.exit_report()),
         left matches Some(v) ==> 16 <= v,
         pic_from(entry, *old(rec), carried, left),
         *old(wake) == None,
@@ -4500,6 +4543,7 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
                     info.insn_len,
                     0,
                     host.tsc(),
+                    Ghost(info),
                     last,
                 );
                 if let Some(w) = receivers {

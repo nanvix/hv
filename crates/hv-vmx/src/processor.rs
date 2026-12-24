@@ -121,13 +121,18 @@ fn child_kept(
     before.activity == 3 || after.activity != 3)
 }
 
-/// Why `Cpu::enter` ended an entry on an unsupported exit, as the block records it (`Block::gave`):
-/// each of the reasons that `spec::gave` checks.
+/// How `Cpu::enter` ended an entry, as the block records it (`Block::gave`): the exit that VMREADs
+/// gave (`spec::took`), the gate's hold, or why the exit is unsupported, each of the reasons that
+/// `spec::gave` checks.
 pub ghost enum Gave {
-    /// The decoder found exit `raw` unsupported (`exits::decode`).
+    /// The decoder took exit `raw`, which VMREADs gave, as the exit, which may be unsupported
+    /// (`exits::decode`).
     Decoded(run::Exit),
-    /// hv refuses access `e` to a control register (`exits::confirm_cr`).
-    Refused(Exit),
+    /// The gate held the entry back (`run::NotRun::Gated`).
+    Held,
+    /// hv refuses access `e` to a control register (`exits::confirm_cr`), which the decoder took
+    /// from exit `raw`.
+    Refused(Exit, run::Exit),
     /// `run::run` didn't run shadow `v`, which `enter` prepared (`run::NotRun::Invalid`).
     Invalid(vmcs::Vmcs),
     /// The shadow `v` and IA32_SPEC_CTRL `s` that the exit left, which `take` checked, don't pass.
@@ -354,6 +359,7 @@ impl Cpu {
             forall|b: Block| #[trigger]
                 final(self).spec_controls_ok(&b) == old(self).spec_controls_ok(&b),
             !(outcome matches Err(run::NotRun::Failed(_))),
+            outcome matches Ok(e) ==> run::spec::read(e),
             outcome matches Err(run::NotRun::Invalid) ==> spec::gave(
                 *final(self),
                 *old(block),
@@ -497,6 +503,7 @@ impl Cpu {
             saved.soft == prepared.vmcs.soft,
             saved.spec_ctrl == prepared.spec_ctrl,
             planned == prepared.guest().injection,
+            outcome matches Ok(e) ==> run::spec::read(e),
             outcome matches Err(run::NotRun::Invalid) ==> spec::gave(
                 *self,
                 prepared,
@@ -504,6 +511,7 @@ impl Cpu {
                 Gave::Invalid(prepared.vmcs),
             ),
         ensures
+            spec::took(r.2@, r.1@, r.0),
             r.0.exit is Unsupported ==> spec::gave(*self, *final(block), r.1@, r.2@),
             r.0.exit is CrAccess ==> fits(final(block).guest(), r.0.exit),
             spec::concluded(prepared, *final(block), r.0),
@@ -540,12 +548,16 @@ impl Cpu {
                 (Exit::MachineCheck { entry: true }, 0x8000_0029)
             };
             let info = ExitInfo { exit, insn_len: cut_len(planned), interrupted: planned, reason };
+            let ghost held = match outcome {
+                Ok(exit) => Gave::Decoded(exit),
+                Err(_) => Gave::Held,
+            };
             proof {
                 let ghost d = prepared.guest().reg(Reg::DebugCtl);
                 assert(d & !d == 0) by (bit_vector);
                 lemma_report(info);
             }
-            return (info, Ghost(info.report()), Ghost(arbitrary()));
+            return (info, Ghost(info.report()), Ghost(held));
         }
         self.finish(block, outcome, saved, planned, Ghost(prepared))
     }
@@ -586,6 +598,7 @@ impl Cpu {
             saved.soft == prepared.vmcs.soft,
             saved.spec_ctrl == prepared.spec_ctrl,
             planned == prepared.guest().injection,
+            outcome matches Ok(e) ==> run::spec::read(e),
             outcome matches Err(run::NotRun::Invalid) ==> spec::gave(
                 *self,
                 prepared,
@@ -593,6 +606,7 @@ impl Cpu {
                 Gave::Invalid(prepared.vmcs),
             ),
         ensures
+            spec::took(r.2@, r.1@, r.0),
             r.0.exit is Unsupported ==> spec::gave(*self, *final(block), r.1@, r.2@),
             r.0.exit is CrAccess ==> fits(final(block).guest(), r.0.exit),
             spec::concluded(prepared, *final(block), r.0),
@@ -860,8 +874,9 @@ impl Cpu {
         };
     }
 
-    /// Keeps hv-spec's report (`report`) of the exit with which `enter` ends (`r`) in `block`, and
-    /// why it's unsupported, if it is (`spec::gave`): the reason (`gave`) that `conclude` gave of
+    /// Keeps hv-spec's report (`report`) of the exit with which `enter` ends (`r`) in `block`, how
+    /// the processor took it (`spec::took`), and why it's unsupported, if it is (`spec::gave`): the
+    /// reason (`gave`) that `conclude` gave of
     /// exit `info`, on this processor before it kept its refusal (`cpu`), or that hv refuses the
     /// access to a control register that `info` is (`exits::confirm_cr`).
     fn keep_exit(
@@ -878,9 +893,11 @@ impl Cpu {
             info.exit is Unsupported ==> spec::gave(cpu, *old(block), report@, gave@),
             info.exit is CrAccess ==> fits(old(block).guest(), info.exit),
             info.exit.described(report@),
+            spec::took(gave@, report@, *info),
             *r == *info || (info.exit is CrAccess && !old(block).guest().cr_exit_ok(info.exit)
                 && r.exit is Unsupported),
         ensures
+            spec::took(final(block).gave@, final(block).exit_report@, *r),
             *final(block) == (Block {
                 exit_report: final(block).exit_report,
                 gave: final(block).gave,
@@ -898,7 +915,11 @@ impl Cpu {
         block.gave = gave;
         if matches!(r.exit, Exit::Unsupported { .. })
             && !matches!(info.exit, Exit::Unsupported { .. }) {
-            block.gave = Ghost(Gave::Refused(info.exit));
+            let ghost raw = match gave@ {
+                Gave::Decoded(raw) => raw,
+                _ => arbitrary(),
+            };
+            block.gave = Ghost(Gave::Refused(info.exit, raw));
         }
         proof {
             proofs::lemma_gave(cpu, *old(block), *self, *block, report@, gave@, *info, *r);
@@ -952,6 +973,16 @@ impl Processor for Cpu {
 
     open spec fn valid(&self, block: &Block) -> bool {
         self.spec_valid(block)
+    }
+
+    /// As the block records how `enter` ended the entry (`spec::took`).
+    open spec fn took(&self, before: &Block, after: &Block, info: ExitInfo) -> bool {
+        spec::took(after.spec_gave(), after.exit_report(), info)
+    }
+
+    /// The reason that the block records (`spec::gave`).
+    open spec fn gave_up(&self, before: &Block, after: &Block, info: ExitInfo) -> bool {
+        spec::gave(*self, *after, after.exit_report(), after.spec_gave())
     }
 
     open spec fn apic_unvirtualized(&self, block: &Block) -> bool {

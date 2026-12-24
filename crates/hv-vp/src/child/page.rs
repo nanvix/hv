@@ -19,6 +19,8 @@ use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
 #[cfg(verus_keep_ghost)]
 use hv_virt::event::spec::len_fits;
+#[cfg(verus_keep_ghost)]
+use hv_virt::exit::Exit;
 use hv_virt::exit::ExitInfo;
 use hv_virt::guest::{Reg, Segment};
 use hv_virt::nested::Rights;
@@ -36,6 +38,8 @@ use crate::directory::ipi::spec::bits;
 use crate::record::Record;
 #[cfg(verus_keep_ghost)]
 use crate::record::spec::ready;
+#[cfg(verus_keep_ghost)]
+use crate::switch::exited::reports;
 use crate::root::hvctl::store_value;
 #[cfg(verus_keep_ghost)]
 use crate::vps::policy::spec::limits_ok;
@@ -97,6 +101,9 @@ pub(super) fn page_exit<B: ControlBlock, H: Host<B>>(
     requires
         old(rec).wf(),
         info.wf(),
+        info.exit matches Exit::NestedFault { gpa: g, .. } && g == gpa,
+        reports(info, old(rec).block.exit_report()),
+        info.exit.described(old(rec).block.exit_report()),
         len_fits(info.interrupted),
         len_fits(held),
         *old(wake) == None,
@@ -193,6 +200,7 @@ pub(super) fn page_exit<B: ControlBlock, H: Host<B>>(
         found.len,
         store,
         host.tsc(),
+        Ghost(info),
         last,
     );
     rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last);

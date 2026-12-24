@@ -297,7 +297,9 @@ pub open(crate) spec fn concluded(prepared: Block, block: Block, info: ExitInfo)
 ///   IA32_SPEC_CTRL that the run left;
 /// - or a child's run set a bit of its IA32_DEBUGCTL, or halted it (`child_kept`).
 ///
-/// Each of the last three puts `b` back as `enter` prepared it (`Cpu::restore`).
+/// Each of the last three puts `b` back as `enter` prepared it (`Cpu::restore`). `Invalid`,
+/// `Unfit`, and `Unkept` name states that the code records, so `gave` says that some such state
+/// failed its check, not that it was this run's.
 #[verifier::opaque]
 pub open(crate) spec fn gave(cpu: Cpu, b: Block, m: model::ExitInfo, g: Gave) -> bool {
     match g {
@@ -305,7 +307,8 @@ pub open(crate) spec fn gave(cpu: Cpu, b: Block, m: model::ExitInfo, g: Gave) ->
             raw,
             b,
         )),
-        Gave::Refused(e) => {
+        Gave::Held => false,
+        Gave::Refused(e, _) => {
             &&& e is CrAccess
             &&& e.described(m)
             &&& fits(b.guest(), e)
@@ -317,6 +320,28 @@ pub open(crate) spec fn gave(cpu: Cpu, b: Block, m: model::ExitInfo, g: Gave) ->
             &Block { vmcs: v, spec_ctrl: s, ..b },
         )),
         Gave::Unkept(before, after) => b.child && !child_kept(before, after),
+    }
+}
+
+/// Exit `info`, with report `m`, is the one that the processor took, as `enter` recorded how the
+/// entry ended (`g`, `Block::gave`): VMREADs of the VM-exit information fields gave exit `raw`
+/// (`run::spec::read`), whose report `m` is, and which the decoder took `info` from, or which
+/// hv refused as an access to a control register, or which failed the entry on a machine check,
+/// with its exit reason; the gate held the entry back; or `enter` put the block back, with an
+/// unsupported exit.
+pub open spec fn took(g: Gave, m: model::ExitInfo, info: ExitInfo) -> bool {
+    match g {
+        Gave::Decoded(raw) => run::spec::read(raw) && if info.exit == (Exit::MachineCheck {
+            entry: true,
+        }) {
+            info.reason == raw.reason
+        } else {
+            m == run::spec::report(raw)
+        },
+        Gave::Refused(_, raw) => run::spec::read(raw) && m == run::spec::report(raw)
+            && info.exit is Unsupported,
+        Gave::Held => info.exit is Gated,
+        _ => info.exit is Unsupported,
     }
 }
 
