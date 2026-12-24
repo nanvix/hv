@@ -16,14 +16,11 @@
 //! the next entry goes (`run`).
 //!
 //! No VM transition switches CR2, DR0 to DR3, or DR6 (`vmcs::Soft`), so `run` does, in software,
-//! through the processor's `SoftSwitch`. The root's stay in the processor while it runs, and a
-//! child's go in before each of its entries and come out after it ran: the root's are saved at the
-//! first child entry after the root ran, and come back at the root's next entry. Only the
-//! registers that differ from what the processor holds are written, since a write to CR2 or a
-//! debug register serializes, and a root's entries and exits touch none while no child runs.
+//! through the processor's `SoftSwitch`, which enters the guest (`soft`).
 
 use core::sync::atomic::AtomicU32;
 
+use hv_hwspec::regs::Reg;
 use hv_hwspec::vmx::controls::VmcsControls;
 use hv_hwspec::vmx::guest::Segment;
 use hv_intrinsics::vmx::{self, Entry, Gprs, Switch, VmFail};
@@ -31,162 +28,92 @@ use hv_intrinsics::{cr, dr};
 use vstd::prelude::*;
 
 use crate::caps::Caps;
-use crate::vmcs::{
-    ENCLS_EXITING, SOFT_ALL, SOFT_CR2, SOFT_DR0, SOFT_DR1, SOFT_DR2, SOFT_DR3, SOFT_DR6, Soft,
-    Vmcs, field,
-};
+use crate::vmcs::{ENCLS_EXITING, Vmcs, field};
 
 #[cfg(verus_keep_ghost)]
 mod proofs;
+mod soft;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
 mod tests;
 
+use soft::RegFile;
+pub use soft::{Run, SoftSwitch};
+
 verus! {
 
-/// Whose soft registers (`Soft`) a processor holds, so that `run` switches them only between the
-/// root and a child, or between children.
-pub struct SoftSwitch {
-    /// The root's, saved while a child's are in the processor; `None` while the root's are.
-    pub root: Option<Soft>,
-    /// What the processor holds, while hv knows it: what `run` last loaded or saved. A root's run
-    /// may change them, so `run` forgets them then.
-    pub live: Option<Soft>,
+/// The soft registers of the processor that runs this code, and its VM entries, through
+/// hv-intrinsics. Trusted (docs/TRUSTED.md): its ghost state says what the processor holds, and what
+/// each guest found there and left.
+pub struct CpuRegFile {
+    #[allow(dead_code)]
+    held: Ghost<spec_fn(Reg) -> int>,
+    #[allow(dead_code)]
+    dr6: Ghost<spec_fn(u64) -> u64>,
+    #[allow(dead_code)]
+    runs: Ghost<Seq<Run>>,
 }
 
-impl SoftSwitch {
-    /// A processor that holds the root's soft registers, whatever they are.
-    pub const fn new() -> Self {
-        SoftSwitch { root: None, live: None }
-    }
-}
-
-impl Default for SoftSwitch {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// The processor's soft registers.
-fn read_soft() -> (s: Soft)
-    ensures
-        s.dr6 >> 32 == 0,
-{
-    Soft {
-        cr2: cr::read_cr2(),
-        dr: [dr::read_dr(0), dr::read_dr(1), dr::read_dr(2), dr::read_dr(3)],
-        dr6: dr::read_dr6(),
+impl CpuRegFile {
+    /// The soft registers of this processor, whatever it holds in them.
+    ///
+    /// # Safety
+    ///
+    /// From its first use to its last, hv uses this one on this processor alone, and nothing else of
+    /// hv's writes CR2, DR0 to DR3, or DR6 there, or enters a guest there.
+    pub const unsafe fn new() -> Self {
+        CpuRegFile { held: Ghost(arbitrary()), dr6: Ghost(arbitrary()), runs: Ghost(arbitrary()) }
     }
 }
 
-/// `from` where `mask` has `bit`, and `keep` otherwise.
-fn pick(mask: u8, bit: u8, keep: u64, from: u64) -> u64 {
-    if mask & bit != 0 {
-        from
-    } else {
-        keep
+impl RegFile for CpuRegFile {
+    closed spec fn held(&self, r: Reg) -> int {
+        (self.held@)(r)
     }
-}
 
-/// `s` with the soft registers in `mask` (`vmcs::SOFT_*` bits) taken from `from`.
-fn merge(s: Soft, from: &Soft, mask: u8) -> Soft {
-    Soft {
-        cr2: pick(mask, SOFT_CR2, s.cr2, from.cr2),
-        dr: [
-            pick(mask, SOFT_DR0, s.dr[0], from.dr[0]),
-            pick(mask, SOFT_DR1, s.dr[1], from.dr[1]),
-            pick(mask, SOFT_DR2, s.dr[2], from.dr[2]),
-            pick(mask, SOFT_DR3, s.dr[3], from.dr[3]),
-        ],
-        dr6: pick(mask, SOFT_DR6, s.dr6, from.dr6),
+    closed spec fn dr6(&self, v: u64) -> u64 {
+        (self.dr6@)(v)
     }
-}
 
-/// Whether to write a soft register whose bit is `bit` to `want`: `mask` has the bit, and the
-/// processor holds something else (`now`), or hv doesn't know what it holds (`!known`).
-fn stale(mask: u8, bit: u8, known: bool, now: u64, want: u64) -> bool {
-    mask & bit != 0 && (!known || now != want)
-}
+    closed spec fn runs(&self) -> Seq<Run> {
+        self.runs@
+    }
 
-/// Writes the soft registers in `mask` from `s` to the processor, where they differ from `live`'s
-/// or `live` is unknown. DR6's bits 63:32 are reserved, so it writes its low 32.
-fn write_soft(s: &Soft, live: Option<Soft>, mask: u8) {
-    let known = live.is_some();
-    let l = match live {
-        Some(l) => l,
-        None => *s,
-    };
-    if stale(mask, SOFT_CR2, known, l.cr2, s.cr2) {
-        cr::write_cr2(s.cr2);
-    }
-    if stale(mask, SOFT_DR0, known, l.dr[0], s.dr[0]) {
-        dr::write_dr(0, s.dr[0]);
-    }
-    if stale(mask, SOFT_DR1, known, l.dr[1], s.dr[1]) {
-        dr::write_dr(1, s.dr[1]);
-    }
-    if stale(mask, SOFT_DR2, known, l.dr[2], s.dr[2]) {
-        dr::write_dr(2, s.dr[2]);
-    }
-    if stale(mask, SOFT_DR3, known, l.dr[3], s.dr[3]) {
-        dr::write_dr(3, s.dr[3]);
-    }
-    if stale(mask, SOFT_DR6, known, l.dr6, s.dr6) {
-        let v = s.dr6;
-        proof {
-            assert((v & 0xffff_ffffu64) >> 32u64 == 0) by (bit_vector);
-        }
-        dr::write_dr6(v & 0xffff_ffff);
-    }
-}
-
-/// Puts the guest's soft registers in the processor before an entry: all of a child's, and of the
-/// root's, the ones that hv set since it last ran (`Vmcs::soft_set`), after the root's own come
-/// back from a child's.
-fn load_soft(vmcs: &mut Vmcs, switch: &mut SoftSwitch, child: bool)
-    ensures
-        *final(vmcs) == (Vmcs { soft_set: 0, ..*old(vmcs) }),
-{
-    if child {
-        if switch.root.is_none() {
-            let root = read_soft();
-            switch.root = Some(root);
-            switch.live = Some(root);
-        }
-        write_soft(&vmcs.soft, switch.live, SOFT_ALL);
-        switch.live = Some(vmcs.soft);
-    } else {
-        match switch.root {
-            Some(root) => {
-                let back = merge(root, &vmcs.soft, vmcs.soft_set);
-                write_soft(&back, switch.live, SOFT_ALL);
-                switch.root = None;
-                switch.live = Some(back);
-            },
-            None => {
-                write_soft(&vmcs.soft, switch.live, vmcs.soft_set);
-                switch.live = match switch.live {
-                    Some(l) => Some(merge(l, &vmcs.soft, vmcs.soft_set)),
-                    None => None,
-                };
-            },
+    #[verifier::external_body]
+    fn read(&mut self, r: Reg) -> u64 {
+        match r {
+            Reg::Dr(6) => dr::read_dr6(),
+            Reg::Dr(n) => dr::read_dr(n),
+            _ => cr::read_cr2(),
         }
     }
-    vmcs.soft_set = 0;
-}
 
-/// Takes the guest's soft registers back after it ran: a child's all; the root's stay in the
-/// processor, and hv no longer knows what they are.
-fn save_soft(vmcs: &mut Vmcs, switch: &mut SoftSwitch, child: bool)
-    ensures
-        *final(vmcs) == (Vmcs { soft: final(vmcs).soft, ..*old(vmcs) }),
-{
-    if child {
-        vmcs.soft = read_soft();
-        switch.live = Some(vmcs.soft);
-    } else {
-        switch.live = None;
+    #[verifier::external_body]
+    fn write(&mut self, r: Reg, v: u64) {
+        match r {
+            Reg::Dr(6) => dr::write_dr6(v),
+            Reg::Dr(n) => dr::write_dr(n, v),
+            _ => cr::write_cr2(v),
+        }
+    }
+
+    #[verifier::external_body]
+    unsafe fn enter_checked(
+        &mut self,
+        launched: bool,
+        gprs: &mut Gprs,
+        gate: Option<&AtomicU32>,
+        switch: &mut Switch,
+    ) -> Result<Entry, VmFail> {
+        // SAFETY: as the caller guarantees.
+        unsafe {
+            if launched {
+                vmx::vmresume(gprs, gate, switch)
+            } else {
+                vmx::vmlaunch(gprs, gate, switch)
+            }
+        }
     }
 }
 
@@ -431,34 +358,68 @@ unsafe fn write_fields(v: &Vmcs) -> (r: Result<Ghost<Map<u32, u64>>, VmFail>)
     }
 }
 
+/// Reads the field of the current VMCS whose encoding is `encoding`, and shows which field it was
+/// (`vmx::gave`): `put`'s counterpart.
+fn get(encoding: u32) -> (r: Result<u64, VmFail>)
+    ensures
+        r matches Ok(v) ==> vmx::gave(encoding, v),
+{
+    vmx::vmread(encoding)
+}
+
+/// Reads the field of 32 bits of the current VMCS whose encoding is `encoding` (`get`).
+fn get32(encoding: u32) -> (r: Result<u32, VmFail>)
+    ensures
+        r matches Ok(x) ==> spec::gave32(encoding, x),
+{
+    let v = get(encoding)?;
+    Ok(v as u32)
+}
+
+/// Reads the field of 16 bits of the current VMCS whose encoding is `encoding` (`get`).
+fn get16(encoding: u32) -> (r: Result<u16, VmFail>)
+    ensures
+        r matches Ok(x) ==> spec::gave16(encoding, x),
+{
+    let v = get(encoding)?;
+    Ok(v as u16)
+}
+
 /// Reads guest segment register `index`, in `field`'s order, from the current VMCS.
-fn read_segment(index: u32) -> Result<Segment, VmFail>
+fn read_segment(index: u32) -> (r: Result<Segment, VmFail>)
     requires
         index < 8,
+    ensures
+        r matches Ok(s) ==> spec::segment_read(index, s),
 {
     Ok(
         Segment {
-            selector: vmx::vmread(field::GUEST_ES_SELECTOR + 2 * index)? as u16,
-            base: vmx::vmread(field::GUEST_ES_BASE + 2 * index)?,
-            limit: vmx::vmread(field::GUEST_ES_LIMIT + 2 * index)? as u32,
-            access_rights: vmx::vmread(field::GUEST_ES_ACCESS_RIGHTS + 2 * index)? as u32,
+            selector: get16(field::GUEST_ES_SELECTOR + 2 * index)?,
+            base: get(field::GUEST_ES_BASE + 2 * index)?,
+            limit: get32(field::GUEST_ES_LIMIT + 2 * index)?,
+            access_rights: get32(field::GUEST_ES_ACCESS_RIGHTS + 2 * index)?,
         },
     )
 }
 
-/// Reads the guest state that a VM exit saved (§30.3) from the current VMCS into `v`.
+/// Reads the guest state that a VM exit saved (§30.3) from the current VMCS into `v`, each field
+/// from its own (`spec::read_guest`).
 fn read_guest(v: &mut Vmcs) -> (r: Result<(), VmFail>)
     ensures
         spec::kept(*old(v), *final(v)),
         final(v).gprs == old(v).gprs && final(v).launched == old(v).launched,
+        r is Ok ==> spec::read_guest(*final(v)),
 {
-    v.checked.guest.cr0 = vmx::vmread(field::GUEST_CR0)?;
-    v.checked.guest.cr3 = vmx::vmread(field::GUEST_CR3)?;
-    v.checked.guest.cr4 = vmx::vmread(field::GUEST_CR4)?;
-    v.checked.guest.dr7 = vmx::vmread(field::GUEST_DR7)?;
-    v.unchecked.rsp = vmx::vmread(field::GUEST_RSP)?;
-    v.checked.guest.rip = vmx::vmread(field::GUEST_RIP)?;
-    v.checked.guest.rflags = vmx::vmread(field::GUEST_RFLAGS)?;
+    proof {
+        reveal(spec::guest_read);
+    }
+    v.checked.guest.cr0 = get(field::GUEST_CR0)?;
+    v.checked.guest.cr3 = get(field::GUEST_CR3)?;
+    v.checked.guest.cr4 = get(field::GUEST_CR4)?;
+    v.checked.guest.dr7 = get(field::GUEST_DR7)?;
+    v.unchecked.rsp = get(field::GUEST_RSP)?;
+    v.checked.guest.rip = get(field::GUEST_RIP)?;
+    v.checked.guest.rflags = get(field::GUEST_RFLAGS)?;
     v.checked.guest.es = read_segment(0)?;
     v.checked.guest.cs = read_segment(1)?;
     v.checked.guest.ss = read_segment(2)?;
@@ -467,39 +428,43 @@ fn read_guest(v: &mut Vmcs) -> (r: Result<(), VmFail>)
     v.checked.guest.gs = read_segment(5)?;
     v.checked.guest.ldtr = read_segment(6)?;
     v.checked.guest.tr = read_segment(7)?;
-    v.checked.guest.gdtr_base = vmx::vmread(field::GUEST_GDTR_BASE)?;
-    v.checked.guest.gdtr_limit = vmx::vmread(field::GUEST_GDTR_LIMIT)? as u32;
-    v.checked.guest.idtr_base = vmx::vmread(field::GUEST_IDTR_BASE)?;
-    v.checked.guest.idtr_limit = vmx::vmread(field::GUEST_IDTR_LIMIT)? as u32;
-    v.checked.guest.debugctl = vmx::vmread(field::GUEST_DEBUGCTL)?;
-    v.unchecked.guest_sysenter_cs = vmx::vmread(field::GUEST_SYSENTER_CS)? as u32;
-    v.checked.guest.sysenter_esp = vmx::vmread(field::GUEST_SYSENTER_ESP)?;
-    v.checked.guest.sysenter_eip = vmx::vmread(field::GUEST_SYSENTER_EIP)?;
-    v.checked.guest.pat = vmx::vmread(field::GUEST_PAT)?;
-    v.checked.guest.efer = vmx::vmread(field::GUEST_EFER)?;
-    v.checked.guest.activity = vmx::vmread(field::GUEST_ACTIVITY)? as u32;
-    v.checked.guest.interruptibility = vmx::vmread(field::GUEST_INTERRUPTIBILITY)? as u32;
-    v.checked.guest.pending_debug = vmx::vmread(field::GUEST_PENDING_DEBUG)?;
-    v.checked.guest.pdpte0 = vmx::vmread(field::GUEST_PDPTE0)?;
-    v.checked.guest.pdpte1 = vmx::vmread(field::GUEST_PDPTE1)?;
-    v.checked.guest.pdpte2 = vmx::vmread(field::GUEST_PDPTE2)?;
-    v.checked.guest.pdpte3 = vmx::vmread(field::GUEST_PDPTE3)?;
+    v.checked.guest.gdtr_base = get(field::GUEST_GDTR_BASE)?;
+    v.checked.guest.gdtr_limit = get32(field::GUEST_GDTR_LIMIT)?;
+    v.checked.guest.idtr_base = get(field::GUEST_IDTR_BASE)?;
+    v.checked.guest.idtr_limit = get32(field::GUEST_IDTR_LIMIT)?;
+    v.checked.guest.debugctl = get(field::GUEST_DEBUGCTL)?;
+    v.unchecked.guest_sysenter_cs = get32(field::GUEST_SYSENTER_CS)?;
+    v.checked.guest.sysenter_esp = get(field::GUEST_SYSENTER_ESP)?;
+    v.checked.guest.sysenter_eip = get(field::GUEST_SYSENTER_EIP)?;
+    v.checked.guest.pat = get(field::GUEST_PAT)?;
+    v.checked.guest.efer = get(field::GUEST_EFER)?;
+    v.checked.guest.activity = get32(field::GUEST_ACTIVITY)?;
+    v.checked.guest.interruptibility = get32(field::GUEST_INTERRUPTIBILITY)?;
+    v.checked.guest.pending_debug = get(field::GUEST_PENDING_DEBUG)?;
+    v.checked.guest.pdpte0 = get(field::GUEST_PDPTE0)?;
+    v.checked.guest.pdpte1 = get(field::GUEST_PDPTE1)?;
+    v.checked.guest.pdpte2 = get(field::GUEST_PDPTE2)?;
+    v.checked.guest.pdpte3 = get(field::GUEST_PDPTE3)?;
     Ok(())
 }
 
-/// Reads what the last VM exit reported from the current VMCS.
-fn read_exit() -> Result<Exit, VmFail> {
+/// Reads what the last VM exit reported from the current VMCS, each field from its own
+/// (`spec::read`).
+fn read_exit() -> (r: Result<Exit, VmFail>)
+    ensures
+        r matches Ok(e) ==> spec::read(e),
+{
     Ok(
         Exit {
-            reason: vmx::vmread(field::EXIT_REASON)? as u32,
-            qualification: vmx::vmread(field::EXIT_QUALIFICATION)?,
-            instruction_length: vmx::vmread(field::EXIT_INSTRUCTION_LENGTH)? as u32,
-            interruption_info: vmx::vmread(field::EXIT_INTERRUPTION_INFO)? as u32,
-            interruption_error_code: vmx::vmread(field::EXIT_INTERRUPTION_ERROR_CODE)? as u32,
-            idt_vectoring_info: vmx::vmread(field::IDT_VECTORING_INFO)? as u32,
-            idt_vectoring_error_code: vmx::vmread(field::IDT_VECTORING_ERROR_CODE)? as u32,
-            guest_physical: vmx::vmread(field::GUEST_PHYSICAL_ADDRESS)?,
-            guest_linear: vmx::vmread(field::GUEST_LINEAR_ADDRESS)?,
+            reason: get32(field::EXIT_REASON)?,
+            qualification: get(field::EXIT_QUALIFICATION)?,
+            instruction_length: get32(field::EXIT_INSTRUCTION_LENGTH)?,
+            interruption_info: get32(field::EXIT_INTERRUPTION_INFO)?,
+            interruption_error_code: get32(field::EXIT_INTERRUPTION_ERROR_CODE)?,
+            idt_vectoring_info: get32(field::IDT_VECTORING_INFO)?,
+            idt_vectoring_error_code: get32(field::IDT_VECTORING_ERROR_CODE)?,
+            guest_physical: get(field::GUEST_PHYSICAL_ADDRESS)?,
+            guest_linear: get(field::GUEST_LINEAR_ADDRESS)?,
         },
     )
 }
@@ -528,6 +493,10 @@ fn keep_owned(vmcs: &mut Vmcs, cr0: u64, cr4: u64)
         final(vmcs).checked.guest.cr4 & old(vmcs).unchecked.cr4_mask == cr4 & old(
             vmcs,
         ).unchecked.cr4_mask,
+        final(vmcs).checked.guest.cr0 & !old(vmcs).unchecked.cr0_mask == old(vmcs).checked.guest.cr0
+            & !old(vmcs).unchecked.cr0_mask,
+        final(vmcs).checked.guest.cr4 & !old(vmcs).unchecked.cr4_mask == old(vmcs).checked.guest.cr4
+            & !old(vmcs).unchecked.cr4_mask,
 {
     let (m0, m4) = (vmcs.unchecked.cr0_mask, vmcs.unchecked.cr4_mask);
     let (saved0, saved4) = (vmcs.checked.guest.cr0, vmcs.checked.guest.cr4);
@@ -536,6 +505,8 @@ fn keep_owned(vmcs: &mut Vmcs, cr0: u64, cr4: u64)
     proof {
         assert(((saved0 & !m0) | (cr0 & m0)) & m0 == cr0 & m0) by (bit_vector);
         assert(((saved4 & !m4) | (cr4 & m4)) & m4 == cr4 & m4) by (bit_vector);
+        assert(((saved0 & !m0) | (cr0 & m0)) & !m0 == saved0 & !m0) by (bit_vector);
+        assert(((saved4 & !m4) | (cr4 & m4)) & !m4 == saved4 & !m4) by (bit_vector);
     }
 }
 
@@ -574,7 +545,7 @@ pub unsafe fn run(
     vmcs: &mut Vmcs,
     gate: Option<&AtomicU32>,
     switch: &mut Switch,
-    soft: &mut SoftSwitch,
+    soft: &mut SoftSwitch<CpuRegFile>,
     child: bool,
 ) -> (r: Result<Exit, NotRun>)
     ensures
@@ -599,6 +570,8 @@ pub unsafe fn run(
         ).checked.guest.cr4 & old(vmcs).unchecked.cr4_mask,
         r matches Ok(exit) && nmi_cut_short(exit.idt_vectoring_info)
             ==> final(vmcs).checked.guest.interruptibility & 8 == 0,
+        // The exit and the guest state are what VMREAD gave, each from its own field.
+        r matches Ok(exit) ==> spec::read(exit) && spec::read_back(*final(vmcs)),
 {
     if !vmcs.check(caps) || !fields_written(&vmcs.checked.controls) {
         return Err(NotRun::Invalid);
@@ -609,10 +582,7 @@ pub unsafe fn run(
             proofs::lemma_entered_passes(caps@, prior, *vmcs, vmcs.launched, vmcs.launched);
         }
     }
-    load_soft(vmcs, soft, child);
-    let launched = vmcs.launched;
     let (cr0, cr4) = (vmcs.checked.guest.cr0, vmcs.checked.guest.cr4);
-    let mut gprs = Gprs { regs: vmcs.gprs };
     // SAFETY: the caller guarantees that the VMCS is current, returns its exits to hv, and confines
     // the guest; the check above guarantees that the entry passes the modeled checks.
     let entered = unsafe {
@@ -620,19 +590,13 @@ pub unsafe fn run(
             Ok(_) => {},
             Err(failed) => return Err(NotRun::Failed(failed)),
         }
-        if launched {
-            vmx::vmresume(&mut gprs, gate, switch)
-        } else {
-            vmx::vmlaunch(&mut gprs, gate, switch)
-        }
+        soft.enter_checked(vmcs, child, gate, switch)
     };
     match entered {
         Ok(Entry::Exited) => {},
         Ok(Entry::Gated) => return Err(NotRun::Gated),
         Err(failed) => return Err(NotRun::Failed(failed)),
     }
-    vmcs.gprs = gprs.regs;
-    save_soft(vmcs, soft, child);
     let exit = match read_exit() {
         Ok(exit) => exit,
         Err(failed) => return Err(NotRun::Failed(failed)),
@@ -643,13 +607,18 @@ pub unsafe fn run(
     if let Err(failed) = read_guest(vmcs) {
         return Err(NotRun::Failed(failed));
     }
+    let ghost read = *vmcs;
     keep_owned(vmcs, cr0, cr4);
     if exit.idt_vectoring_info & 0x8000_0000 != 0 && (exit.idt_vectoring_info >> 8) & 7 == 2 {
         let intr = vmcs.checked.guest.interruptibility;
         vmcs.checked.guest.interruptibility = intr & !8;
         proof {
             assert(intr & !8u32 & 8 == 0) by (bit_vector);
+            assert(intr & !8u32 & !8u32 == intr & !8u32) by (bit_vector);
         }
+    }
+    proof {
+        proofs::lemma_read_back(read, *vmcs);
     }
     Ok(exit)
 }

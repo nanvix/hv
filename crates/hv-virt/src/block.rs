@@ -86,10 +86,10 @@ pub trait ControlBlock {
 
     /// The block's state beyond the view is the backend's canonical form of it, which follows from
     /// the view (VMX: the interrupt shadow's kind from RFLAGS.IF, the bits of the pending debug
-    /// exceptions that `Reg::PendingDebug` leaves out from it and DR7, the link pointer, and the
-    /// reserved bits of the access rights and the descriptor-table limits). Every operation keeps
-    /// it, so the entry checks on a canonical block's guest read only its view
-    /// (`Processor::lemma_valid_splits`).
+    /// exceptions that `Reg::PendingDebug` leaves out from it and DR7, the link pointer, the
+    /// reserved bits of the access rights and the descriptor-table limits, and the XSS-exiting
+    /// bitmap from whether the VP is a child's). Every operation keeps it, so the entry checks on a
+    /// canonical block's guest read only its view (`Processor::lemma_valid_splits`).
     spec fn canonical(&self) -> bool;
 
     /// Every register of the view fits its width (`Reg::fits`), as the setters and the backend's
