@@ -576,7 +576,11 @@ So once hv has started the APs, it refuses to go on unless:
   into #SX, which stops hv (APM Vol. 2 §15.28). hv can't use a CPU on which that bit doesn't stick, unless a
   hypervisor runs hv, which may not model it ([SVM backend](svm-backend.md#open-points)). Outside both, a device could
   send the CPU an INIT, and then a SIPI. Where the bootstrap processor has neither, hv runs no root, so the others
-  needn't have them, either.
+  needn't have them, either;
+- the MADT lists no processor that the platform can turn on while the root runs, one that is Online Capable but not
+  Enabled (ACPI 6.5 §5.2.12.2). It would come up outside hv, waiting for a SIPI. None of the 662 machines in
+  [linuxhw/ACPI](https://github.com/linuxhw/ACPI), a public collection, lists one, nor does QEMU for its hot-pluggable
+  CPUs.
 
 hv-smp's verified `startup::check` decides it, from what the bootstrap processor finds in the CPUs' data, and gives an
 `AllInHv`. What the root's vCPUs share holds one (`root::share`), so there's no root without it. The SMRR check comes

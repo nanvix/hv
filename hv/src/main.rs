@@ -188,13 +188,13 @@ extern "C" fn main(boot_info: u64) -> ! {
     locks::check(boot.unsafe_settings);
     // The ACPI tables, and the HPET's registers, are on the entry identity map, which hv's page
     // tables replace: nothing that points into the tables outlives this block.
-    let (processors, iommus, hiding, io) = {
+    let (processors, later, iommus, hiding, io) = {
         let memory = acpi::Memory::new(&boot);
         let tables = match lookup::tables(&memory, boot.firmware.acpi_rsdp) {
             Ok(tables) => tables,
             Err(error) => stop::fatal(|| error!("{}", lookup::Refusal(error))),
         };
-        let processors = survey(
+        let (processors, later) = survey(
             &tables,
             boot.entry.identity_end,
             boot.settings.flags & Settings::SMT != 0,
@@ -221,7 +221,7 @@ extern "C" fn main(boot_info: u64) -> ! {
             &memory,
             hiding.hidden,
         );
-        (processors, iommus, hiding, io)
+        (processors, later, iommus, hiding, io)
     };
     let table = iommus.table(&regions, &layout, hiding.ones);
     // hv fills the frame of all ones only once the table has found it apart from every window and
@@ -347,7 +347,7 @@ extern "C" fn main(boot_info: u64) -> ! {
     cpu.online.store(true, Ordering::Release);
     start_aps(&boot);
     locks::check_cpus(boot.unsafe_settings);
-    let all = check_cpus(&processors);
+    let all = check_cpus(&processors, later);
     mitigation::share(boot.unsafe_settings);
     // SAFETY: the APs are online, and wait for what the root's vCPUs share (`root::share`), which
     // comes after this: none holds its VMX state yet.
@@ -559,9 +559,10 @@ fn partitions<K: RootBackend, D: VendorDomain>(
 /// Lists the CPUs from the ACPI `tables`, with SMT on where `smt` says and CPUID gives the SMT
 /// level, calibrates the TSC with the timers that they name, and logs what it found. Refuses to
 /// start where the MADT lists more enabled processors than hv runs on, since a processor outside hv
-/// could run the root's code (`check_cpus`). Returns the enabled ones' x2APIC IDs. The entry
-/// identity map, which ends at `identity_end`, must still be in place.
-fn survey(tables: &Tables, identity_end: u64, smt: bool) -> Vec<u32> {
+/// could run the root's code. Returns the enabled ones' x2APIC IDs, and whether the MADT lists one
+/// that the platform can turn on later, for `check_cpus`. The entry identity map, which ends at
+/// `identity_end`, must still be in place.
+fn survey(tables: &Tables, identity_end: u64, smt: bool) -> (Vec<u32>, bool) {
     // A processor has an xAPIC entry, or an x2APIC one for IDs that don't fit in 8 bits.
     let processors = tables
         .madt
@@ -586,6 +587,7 @@ fn survey(tables: &Tables, identity_end: u64, smt: bool) -> Vec<u32> {
     let ids = || (tables.madt.entries()).filter_map(|entry| entry.enabled_processor());
     let mut enabled = Vec::with_capacity(ids().count());
     enabled.extend(ids());
+    let later = tables.madt.entries().any(|entry| entry.comes_later());
     // SAFETY: no AP runs yet.
     let (more, smt_on) = unsafe { percpu::list(&enabled, smt) };
     if more != 0 {
@@ -627,7 +629,7 @@ fn survey(tables: &Tables, identity_end: u64, smt: bool) -> Vec<u32> {
              1% of it: children's clocks may be minutes a day off"
         );
     }
-    enabled
+    (enabled, later)
 }
 
 /// Starts the APs through the trampoline, and logs which ones came online.
@@ -662,11 +664,12 @@ fn start_aps(boot: &BootInfo) {
 
 /// Refuses to start, once the APs are started and their SMRR checked, unless each of `processors`,
 /// the MADT's enabled ones by x2APIC ID, came online in hv, and if hv can run a root, is in VMX
-/// operation or has SVM on, SMT siblings that hv parks among them (hv-smp's verified
-/// `startup::check`): the root could run code of its own on a processor outside hv. Returns what
-/// says so, which the root's start needs (`root::share`), or `None` where the bootstrap processor
-/// has neither, so that hv runs no root. So every CPU with the root role runs `root::run`.
-fn check_cpus(processors: &[u32]) -> Option<AllInHv> {
+/// operation or has SVM on, SMT siblings that hv parks among them, or if the MADT lists one that
+/// can be turned on `later` (hv-smp's verified `startup::check`): the root could run code of its
+/// own on a processor outside hv. Returns what says so, which the root's start needs
+/// (`root::share`), or `None` where the bootstrap processor has neither, so that hv runs no root.
+/// So every CPU with the root role runs `root::run`.
+fn check_cpus(processors: &[u32], later: bool) -> Option<AllInHv> {
     let cpus = percpu::cpus();
     let found: Vec<startup::Cpu> = cpus
         .iter()
@@ -682,11 +685,17 @@ fn check_cpus(processors: &[u32]) -> Option<AllInHv> {
             }
         })
         .collect();
-    let outside = match startup::check(processors, &found) {
+    let outside = match startup::check(processors, later, &found) {
         Ok(all) => return all,
         Err(outside) => outside,
     };
     let (id, why) = match outside {
+        Outside::Later => stop::fatal(|| {
+            error!(
+                "hv refuses to start: the firmware lists a processor that can be turned on later, \
+                 where the root could run code outside hv"
+            )
+        }),
         Outside::Processor(id) => (id, "isn't one of hv's CPUs"),
         Outside::Offline(index) => (cpus[index].apic_id, "didn't come online"),
         Outside::Unguarded(index) => (

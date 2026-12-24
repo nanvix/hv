@@ -12,12 +12,13 @@ const fn cpu(id: u32) -> Cpu {
 }
 
 /// The root starts only once every processor that the firmware lists is online in hv and guarded, a
-/// parked SMT sibling too.
+/// parked SMT sibling too, and none can come later.
 #[test]
 fn lets_the_root_start_with_every_processor_in_hv() {
     let cpus = [cpu(0), cpu(4), cpu(1)];
-    assert!(matches!(check(&[0, 1, 4], &cpus), Ok(Some(_))));
-    let outside = |processors: &[u32], cpus: &[Cpu]| check(processors, cpus).err();
+    assert!(matches!(check(&[0, 1, 4], false, &cpus), Ok(Some(_))));
+    assert_eq!(check(&[0, 1, 4], true, &cpus).err(), Some(Outside::Later));
+    let outside = |processors: &[u32], cpus: &[Cpu]| check(processors, false, cpus).err();
     assert_eq!(outside(&[0, 1, 4, 5], &cpus), Some(Outside::Processor(5)));
     let sibling = Cpu {
         online: false,
@@ -42,11 +43,14 @@ fn gives_no_root_where_the_bootstrap_processor_has_no_guard() {
         guarded: false,
         ..cpu(id)
     };
-    assert!(matches!(check(&[0, 1], &[bare(0), bare(1)]), Ok(None)));
+    assert!(matches!(
+        check(&[0, 1], false, &[bare(0), bare(1)]),
+        Ok(None)
+    ));
     let offline = Cpu {
         online: false,
         ..bare(1)
     };
-    let refused = check(&[0, 1], &[bare(0), offline]).err();
+    let refused = check(&[0, 1], false, &[bare(0), offline]).err();
     assert_eq!(refused, Some(Outside::Offline(1)));
 }

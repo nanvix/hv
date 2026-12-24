@@ -286,7 +286,8 @@ The refusals that real firmware may trip:
   the firmware lists N more processors than the 64 that hv runs on: switch SMT off in the firmware, or some cores`; or
   `hv refuses to start: the root could run code outside hv on the processor with x2APIC ID N, which didn't come online`,
   or `…, which has neither VMX nor SVM on, …`, as where firmware leaves VT-x off on one thread alone, and then an
-  earlier line of hv's says why (`vmx: CPU N: unusable: …`). Of the 662 machines in
+  earlier line of hv's says why (`vmx: CPU N: unusable: …`). hv also refuses a processor that the platform can turn on
+  later: `hv refuses to start: the firmware lists a processor that can be turned on later, …`. Of the 662 machines in
   [linuxhw/ACPI](https://github.com/linuxhw/ACPI), two list more than 64 processors: Intel servers, whose host bridges
   hv refuses anyway (#3107).
 - **Other VT-d limits:** a DMAR without units, a unit outside PCI segment 0 (v0 drives

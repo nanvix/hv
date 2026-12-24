@@ -33,7 +33,9 @@ pub struct Cpu {
 /// Why hv doesn't start: a processor that is outside hv, or that a device could take out of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outside {
-    /// The processor with this x2APIC ID, which the firmware lists, isn't on hv's list.
+    /// The firmware can turn on a processor later, which would come up outside hv.
+    Later,
+    /// The enabled processor with this x2APIC ID, which the firmware lists, isn't on hv's list.
     Processor(u32),
     /// The CPU with this index didn't come online.
     Offline(usize),
@@ -41,14 +43,17 @@ pub enum Outside {
     Unguarded(usize),
 }
 
-/// That every processor that the firmware lists runs hv, guarded (`spec::all_in_hv`). What the
-/// root's vCPUs share holds one, so hv runs no root without it. It stays true: a CPU that came
-/// online leaves neither hv nor VMX operation, and keeps SVM on and VM_CR.R_INIT set.
+/// That every processor that the firmware lists runs hv, guarded, and that none comes later
+/// (`spec::all_in_hv`). What the root's vCPUs share holds one, so hv runs no root without it. It
+/// stays true: a CPU that came online leaves neither hv nor VMX operation, and keeps SVM on and
+/// VM_CR.R_INIT set.
 #[derive(Clone, Copy)]
 pub struct AllInHv {
     // Only ghost code reads them, and plain builds erase ghost code.
     #[allow(dead_code)]
     processors: Ghost<Seq<u32>>,
+    #[allow(dead_code)]
+    later: Ghost<bool>,
     #[allow(dead_code)]
     cpus: Ghost<Seq<Cpu>>,
 }
@@ -56,28 +61,33 @@ pub struct AllInHv {
 impl AllInHv {
     #[verifier::type_invariant]
     closed spec fn inv(&self) -> bool {
-        spec::all_in_hv(self.processors@, self.cpus@)
+        spec::all_in_hv(self.processors@, self.later@, self.cpus@)
     }
 }
 
 /// Checks that hv may start the root: that each of `processors`, the x2APIC IDs of the processors
 /// that the MADT lists as enabled, is one of `cpus`, hv's CPUs by index with the bootstrap
-/// processor first, and that all of these are online and guarded. The SMT siblings that hv parks
-/// count, too. If the bootstrap processor isn't guarded, it runs no guest, so hv runs no root:
-/// then the others needn't be, and there's no `AllInHv`.
-pub fn check(processors: &[u32], cpus: &[Cpu]) -> (r: Result<Option<AllInHv>, Outside>)
+/// processor first, that all of these are online and guarded, and that the MADT lists none that
+/// the firmware can turn on later (`later`). The SMT siblings that hv parks count, too. If the
+/// bootstrap processor isn't guarded, it runs no guest, so hv runs no root: then the others
+/// needn't be, and there's no `AllInHv`.
+pub fn check(processors: &[u32], later: bool, cpus: &[Cpu]) -> (r: Result<Option<AllInHv>, Outside>)
     ensures
-        r is Ok ==> spec::all_online(processors@, cpus@),
+        r is Ok ==> spec::all_online(processors@, later, cpus@),
         match r {
-            Ok(Some(_)) => spec::all_in_hv(processors@, cpus@),
+            Ok(Some(_)) => spec::all_in_hv(processors@, later, cpus@),
             Ok(None) => cpus@.len() == 0 || !cpus@[0].guarded,
+            Err(Outside::Later) => later,
             Err(Outside::Processor(id)) => processors@.contains(id) && !spec::on_list(cpus@, id),
             Err(Outside::Offline(i)) => i < cpus@.len() && !cpus@[i as int].online,
             Err(Outside::Unguarded(i)) => i < cpus@.len() && cpus@[0].guarded
                 && !cpus@[i as int].guarded,
         },
 {
-    let root = cpus.len() > 0 && cpus[0].guarded;
+    if later {
+        return Err(Outside::Later);
+    }
+    let root = !cpus.is_empty() && cpus[0].guarded;
     let mut i = 0;
     while i < cpus.len()
         invariant
@@ -111,7 +121,11 @@ pub fn check(processors: &[u32], cpus: &[Cpu]) -> (r: Result<Option<AllInHv>, Ou
         p += 1;
     }
     if root {
-        Ok(Some(AllInHv { processors: Ghost(processors@), cpus: Ghost(cpus@) }))
+        Ok(
+            Some(
+                AllInHv { processors: Ghost(processors@), later: Ghost(later), cpus: Ghost(cpus@) },
+            ),
+        )
     } else {
         Ok(None)
     }
