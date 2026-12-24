@@ -1778,15 +1778,15 @@ pub trait Host<B: ControlBlock>: RawReader {
         root: u64,
         block: Ghost<B>,
         own: Tracked<&NestedRoot>,
-        checks: &'a mut Tracked<CheckSlot>,
+        checks: &'a mut CheckSlot,
     ) -> (check: Option<Tracked<Refreshed<'a>>>)
         requires
             root == block@.guest().nested_root,
             own@.partition() == p,
             own@.root() == root,
         ensures
-            final(checks)@ == old(checks)@,
-            check matches Some(c) ==> c@.root() == root && c@.cpu() == old(checks)@.cpu(),
+            *final(checks) == *old(checks),
+            check matches Some(c) ==> c@.root() == root && c@.cpu() == old(checks).cpu(),
     ;
 
     /// The partition's TSC offset now: what its VPs read as their TSC, less the host's. A call may
@@ -5043,10 +5043,10 @@ pub fn run<P: Processor, H: Host<P::Block>>(
     bus: &HeldBus<'_, '_, Record<P::Block>, H::Memory, H::Kicks>,
     pic: Option<u8>,
     last: &mut Tracked<Option<LocalHistory::history>>,
-    checks: &mut Tracked<CheckSlot>,
+    checks: &mut CheckSlot,
 ) -> (r: (Stop, u32, bool, Option<u8>, Option<WakeSet>))
     requires
-        old(checks)@.cpu() == old(cpu).cpu(),
+        old(checks).cpu() == old(cpu).cpu(),
         old(rec).wf(),
         old(rec).areas::<H::Memory>(),
         old(cpu).current() == Some(old(rec).block.placement().id),
@@ -5090,7 +5090,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             rec.wf(),
             rec.keeps_areas(*old(rec)),
             rec.rooted(bus@.partition() as nat),
-            checks@.cpu() == old(cpu).cpu(),
+            checks.cpu() == old(cpu).cpu(),
             rec.areas::<H::Memory>(),
             cpu.cpu() == old(cpu).cpu(),
             cpu.caps() == old(cpu).caps(),

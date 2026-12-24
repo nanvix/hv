@@ -69,7 +69,8 @@ policy, and the [verification architecture](architecture/verification.md) shows 
   DR3, since VMRUN loads the others), restricts hv-intrinsics' `write_cr2`, `write_dr`, and `write_dr6`, and those six
   registers' names in assembly alone, with the other names that they can go by: `db0` for `dr0`, and `dr4` for `dr6`
   (SDM Vol. 3B §20.2.2). T4's, that each CPU has one slot for its checks before an entry (hv-virt's `CheckSlot`), so
-  that a check's token is always of the CPU's latest one, restricts `check_slot`, which makes the slot.
+  that a check's token is always of the CPU's latest one, restricts `check_slot`, the only way to make a slot, for
+  hv's glue too.
   Only the files that the [restricted names](#restricted-names) table lists may use them.
   The trust report checks the code of hv's and hvloader's binaries: the files that hv, hvloader, and the workspace
   packages that they build on, with all their features, compile outside `#[cfg(test)]` modules and items (an attribute
@@ -145,7 +146,7 @@ The trust report fails if a file stops using a name that its row lists.
 | `crates/hv-partition/src/guest.rs` | `load_ram` | The walk's reads (T1): `SpaceMemory::read` loads a word of a child's page tables where the address space that it's given maps it, with read access |
 | `crates/hv-partition/src/ports/ram.rs` | `load_ram` | The port between the two (T1): `HostRam::load_ram` requires that the word is where a child's address space maps the guest address that hv reads, with read access |
 | `crates/hv-svm/src/block/run.rs` | `write_dr` | SVM's switch (T6): `run_raw` loads a block's DR0 to DR3 just before the block runs. VMRUN loads its CR2 and DR6 |
-| `crates/hv-virt/src/flush.rs` | `check_slot` | The maker itself (T4): `check_slot` gives a CPU's slot for its checks, which is ghost |
+| `crates/hv-virt/src/flush.rs` | `check_slot` | The maker itself (T4): `check_slot` gives a CPU's slot for its checks, which holds ghost state alone |
 | `crates/hv-vmx/src/processor.rs` | `vmptrld` | Loading a block (T8): `Cpu`'s `Processor::load` makes the block's VMCS current, before the block's runs. `run` has no `Cpu`, so it can't call this between its writes and the entry |
 | `crates/hv-vmx/src/run.rs` | `enter_checked`, `vmlaunch`, `vmresume`, `write_cr2`, `write_dr`, `write_dr6`, `write_fields` | The checked path (T8): `run` writes the VMCS, through `write_fields`, and enters the guest, through `enter_checked`, only after the shadow passes the VM-entry checks. And VMX's switch (T6): `CpuRegFile`'s `write`, which only `run` reaches, just before that entry |
 | `crates/hv-vmx/src/run/record.rs` | `vmwrite`, `write_fields` | The checked path's writes (T8): `write_fields`, which nothing outside `hv_vmx::run` can call, writes every field of a shadow, for the one entry that the CPU's check buys, and returns the record of its writes, which `enter_checked` requires |

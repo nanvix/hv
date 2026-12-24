@@ -47,7 +47,7 @@ use hv_virt::flush::CheckSlot;
 use hv_virt::guest::{Reg, Segment};
 use hv_vp::root as exits;
 use hv_vp::vps::Children;
-use vstd::prelude::{Ghost, Tracked};
+use vstd::prelude::Ghost;
 
 use crate::backend::{Backend, RootBackend, Svm, Vmx};
 use crate::log::{error, info};
@@ -383,7 +383,7 @@ pub fn vmcall<K: RootBackend>(
     processor: &mut K::Cpu,
     block: &mut K::Block,
     len: u8,
-    checks: &mut Tracked<CheckSlot>,
+    checks: &mut CheckSlot,
 ) -> Option<Injection> {
     if amdvi() {
         call::<K, _>(
@@ -406,7 +406,7 @@ fn call<K: RootBackend, T: Table>(
     processor: &mut K::Cpu,
     block: &mut K::Block,
     len: u8,
-    checks: &mut Tracked<CheckSlot>,
+    checks: &mut CheckSlot,
 ) -> Option<Injection> {
     let mut deadline = Deadline(read_tsc().saturating_add(REP_TICKS.load(Ordering::Relaxed)));
     let regs = VmcallRegs {

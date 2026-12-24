@@ -94,7 +94,7 @@ pub fn dispatch_vp<K: RootBackend>(
     root: &mut K::Block,
     partition: u64,
     vp: u64,
-    checks: &mut Tracked<CheckSlot>,
+    checks: &mut CheckSlot,
 ) -> (u64, Option<(u64, u64)>) {
     match run::<K>(cpu, processor, partition, vp, checks) {
         Ok(outcome) => {
@@ -112,7 +112,7 @@ fn run<K: RootBackend>(
     processor: &mut K::Cpu,
     partition: u64,
     vp: u64,
-    checks: &mut Tracked<CheckSlot>,
+    checks: &mut CheckSlot,
 ) -> Result<DispatchOutcome, Status> {
     let Some(vps) = directory::<K>() else {
         return Err(Status::INVALID_PARTITION_ID);
@@ -884,7 +884,7 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         root: u64,
         _: Ghost<K::Block>,
         _: Tracked<&NestedRoot>,
-        checks: &'a mut Tracked<CheckSlot>,
+        checks: &'a mut CheckSlot,
     ) -> Option<Tracked<Refreshed<'a>>> {
         // hv-vp's run hands its VP's partition, and the nested root of the VP's block, which it
         // enters next. The partition fits: `run` found it below `capacity()`, which is at most

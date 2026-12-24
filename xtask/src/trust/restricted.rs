@@ -25,7 +25,8 @@ use super::outside::{ITEMS, cfg_test, end, is_punct, unraw};
 /// `write_dr6` write those. T1's is that TranslateGva's walk loads a word of RAM only where the
 /// child's address space maps it: `load_ram` is hv-paging's load for that walk, and hv-partition's
 /// port to it. T4's is that each CPU has one slot for its checks before an entry (hv-virt's
-/// `CheckSlot`), so that a check's token is of the CPU's latest one: `check_slot` makes the slot.
+/// `CheckSlot`), so that a check's token is of the CPU's latest one: only `check_slot` makes a slot,
+/// for hv's glue too.
 const RESTRICTED: [(&str, &str); 12] = [
     ("check_slot", "T4"),
     ("enter_checked", "T8"),

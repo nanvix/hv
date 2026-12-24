@@ -157,11 +157,7 @@ pub fn admits(cpu: &PerCpu) -> bool {
 /// `Processor::enter`), or none if `p` is closing, so the CPU must not enter it. The token borrows
 /// `checks`, this CPU's slot for its checks, so the CPU publishes no other partition before the
 /// entry. Without the protocol, before the partition table starts it, there's nothing to do.
-pub fn enter<'a>(
-    p: u16,
-    root: u64,
-    _checks: &'a mut Tracked<CheckSlot>,
-) -> Option<Tracked<Refreshed<'a>>> {
+pub fn enter<'a>(p: u16, root: u64, _checks: &'a mut CheckSlot) -> Option<Tracked<Refreshed<'a>>> {
     enter_with(p, Some(root))
 }
 

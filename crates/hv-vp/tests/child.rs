@@ -22,7 +22,7 @@ use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Caps, Intercepts, Native, TimeBound};
 use hv_virt::event::Injection;
 use hv_virt::exit::{CrOp, Exit, ExitInfo, HANDLED_LIMIT};
-use hv_virt::flush::{CheckSlot, Flush, Refreshed};
+use hv_virt::flush::{CheckSlot, Flush, Refreshed, check_slot};
 use hv_virt::guest::{Activity, Reg, Segment};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
@@ -398,7 +398,7 @@ impl Host<Block> for Hv<'_> {
         root: u64,
         _: Ghost<Block>,
         _: Tracked<&NestedRoot>,
-        _: &'a mut Tracked<CheckSlot>,
+        _: &'a mut CheckSlot,
     ) -> Option<Tracked<Refreshed<'a>>> {
         self.roots.push((p, root));
         (!self.closing).then(Tracked::assume_new)
@@ -562,7 +562,7 @@ fn run(cpu: &mut Cpu, rec: &mut Record<Block>, hv: &mut Hv) -> (Stop, u32, bool)
         &HeldBus::new(&bus, Ghost::assume_new(), Tracked::assume_new()),
         None,
         &mut Tracked::assume_new(),
-        &mut Tracked::assume_new(),
+        &mut check_slot(Ghost::assume_new()),
     );
     assert_eq!(pic, None);
     assert_eq!(wake, None);
@@ -957,7 +957,7 @@ fn run_b(
         &HeldBus::new(&bus, Ghost::assume_new(), Tracked::assume_new()),
         pic,
         &mut Tracked::assume_new(),
-        &mut Tracked::assume_new(),
+        &mut check_slot(Ghost::assume_new()),
     );
     (stop, left)
 }
@@ -2726,7 +2726,7 @@ fn dispatch_in<'a>(
         hv,
         RULES,
         Ghost::assume_new(),
-        &mut Tracked::assume_new(),
+        &mut check_slot(Ghost::assume_new()),
     )
 }
 

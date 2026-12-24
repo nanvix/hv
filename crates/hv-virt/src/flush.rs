@@ -54,30 +54,30 @@ pub enum Flush {
 /// checks and enters one partition, no unmap in another waits for it, so a check is only good until
 /// the CPU makes its next one. A check borrows the slot, and its token keeps the borrow. So a CPU's
 /// token is always of its latest check, and an older one doesn't compile, not even in hv's glue.
-/// Only `check_slot` makes a slot, for that glue, once for each CPU.
-pub tracked struct CheckSlot {
+/// Only `check_slot` makes a slot, for that glue, once for each CPU. The slot isn't a `Tracked` value,
+/// which plain Rust can make out of nothing (`Tracked::assume_new`): its field is private, so the
+/// glue has no other way to make one.
+pub struct CheckSlot {
     // Only ghost code reads it, and plain builds erase ghost code.
     #[allow(dead_code)]
-    ghost cpu: nat,
+    cpu: Ghost<nat>,
 }
 
 impl CheckSlot {
     /// The CPU whose checks take it.
-    pub closed spec fn cpu(self) -> nat {
-        self.cpu
+    pub closed spec fn cpu(&self) -> nat {
+        self.cpu@
     }
 }
 
 /// Makes the slot of CPU `cpu` for its checks. It can't tell whether the CPU has one already, so its
 /// name is restricted (docs/TRUSTED.md, "Restricted names"): only hv's run loop calls it, once for
 /// its own CPU, before the CPU's first check, and the smoke tests do, before that loop starts.
-// Only ghost code reads `cpu`, and plain builds erase ghost code.
-#[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
-pub fn check_slot(cpu: Ghost<nat>) -> (slot: Tracked<CheckSlot>)
+pub fn check_slot(cpu: Ghost<nat>) -> (slot: CheckSlot)
     ensures
-        slot@.cpu() == cpu@,
+        slot.cpu() == cpu@,
 {
-    Tracked(CheckSlot { cpu: cpu@ })
+    CheckSlot { cpu }
 }
 
 /// The check of CPU `cpu`, right before it enters a guest once, that what it caches under nested

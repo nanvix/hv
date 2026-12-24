@@ -562,11 +562,11 @@ fn run_held<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Bl
     pic: Option<u8>,
     last: Tracked<Option<LocalHistory::history>>,
     Ghost(inited): Ghost<bool>,
-    checks: &mut Tracked<CheckSlot>,
+    checks: &mut CheckSlot,
 ) -> (r: (Stop, Option<u8>, u64, Option<WakeSet>))
     requires
         binding.cpu as nat == old(cpu).cpu(),
-        old(checks)@.cpu() == old(cpu).cpu(),
+        old(checks).cpu() == old(cpu).cpu(),
         old(rec).parkable::<M>(old(cpu).caps()),
         old(rec).rooted(bus@.partition() as nat),
         asleep is None ==> msrs_take(*old(rec), rules),
@@ -694,10 +694,10 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
     host: &mut H,
     rules: MsrRules,
     Ghost(caps): Ghost<Caps>,
-    checks: &mut Tracked<CheckSlot>,
+    checks: &mut CheckSlot,
 ) -> (r: Dispatched<P::Block, M>)
     requires
-        old(checks)@.cpu() == old(cpu).cpu(),
+        old(checks).cpu() == old(cpu).cpu(),
         bus.wf(),
         bus.cpu() == old(binding).cpu,
         old(binding).cpu as nat == old(cpu).cpu(),

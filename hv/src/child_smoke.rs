@@ -410,7 +410,7 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
         _: u64,
         _: Ghost<K::Block>,
         _: Tracked<&NestedRoot>,
-        _: &'a mut Tracked<CheckSlot>,
+        _: &'a mut CheckSlot,
     ) -> Option<Tracked<Refreshed<'a>>> {
         Some(Tracked::assume_new())
     }
