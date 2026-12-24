@@ -28,8 +28,6 @@ use hv_spec::abi::held;
 #[cfg(verus_only)]
 use hv_spec::env::proofs::lemma_runs_settle_refl;
 #[cfg(verus_only)]
-use hv_spec::env::runs_settle;
-#[cfg(verus_only)]
 use hv_spec::exit::keeps_page;
 #[cfg(verus_only)]
 use hv_spec::exit::time::{keeps_tsc_page, rate as spec_rate};
@@ -47,6 +45,8 @@ use hv_spec::prim::Regs;
 use hv_spec::prim::{RegId, VpRef};
 #[cfg(verus_only)]
 use hv_spec::state::{Event, Vp};
+#[cfg(verus_only)]
+use hv_spec::system::lock::runs_settle;
 #[cfg(verus_only)]
 use page::dirty_name;
 use page::{DIRTY_MAX, dirty_fields};

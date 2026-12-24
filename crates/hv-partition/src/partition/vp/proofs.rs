@@ -4,7 +4,7 @@
 use hv_abi_verus::register::register_name as name;
 use hv_spec::abi::apic::{derived, vlapic_names};
 use hv_spec::abi::{held, reg, register_value_valid, value_valid};
-use hv_spec::env::{runs_lag, runs_settle, shut_run, vps_run};
+use hv_spec::env::{self, shut_run, vps_run};
 use hv_spec::exit::time::{rate, tsc_page_mapped};
 use hv_spec::exit::{is_sipi, page_mapped};
 use hv_spec::hypercall::partition::tsc_offset_property;
@@ -19,6 +19,7 @@ use hv_spec::invariant::inv;
 use hv_spec::prim::*;
 use hv_spec::state::proofs::lemma_vp_update;
 use hv_spec::state::{Activity, Event, Partition, RunState, State, Vp};
+use hv_spec::system::lock::{runs_lag, runs_settle};
 use vstd::prelude::*;
 
 use super::super::proofs::lemma_retabled_hides;
@@ -582,7 +583,7 @@ pub(super) proof fn lemma_hold_failed<A: AddressSpace, S: Shootdown, E: RootEpt,
     }
     assert(runs_settle(s, lin, me));
     assert(runs_lag(s, lin, me)) by {
-        reveal(runs_lag);
+        reveal(env::runs_lag);
         assert forall|p: PartitionId, i: VpIndex|
             #![trigger lin.partitions[p].vps[i]]
             lin.partitions.contains_key(p) && lin.partitions[p].vps.contains_key(i)

@@ -47,7 +47,7 @@ pub proof fn lemma_alike_sym(s: State, t: State)
 /// The other CPUs' runs while a CPU holds the lock keep what it guards.
 proof fn lemma_settle_alike(view: State, actual: State, cpu: CpuId)
     requires
-        runs_settle_locked(view, actual, cpu),
+        runs_settle(view, actual, cpu),
     ensures
         guarded_alike(view, actual),
 {
@@ -314,7 +314,7 @@ pub proof fn lemma_call_alike(
 /// A VMCALL under the lock leaves the machine's state alike the holder's, if it found it so. T7
 /// (`theorems::t7_hypercall_correctness`) has the holder's account, from `view` to `post`: the
 /// other CPUs' runs to `lin`, the call's step to `mid`, its pool moves to `after`, and the other
-/// CPUs' runs again, which keep the children's pages (`runs_settle_locked`). The machine goes from
+/// CPUs' runs again, which keep the children's pages (`runs_settle`). The machine goes from
 /// its own state `s` to `t`, and then makes the same pool moves:
 /// - Where the call changes what the lock guards (`needs_lock`), the machine takes the same call
 ///   with the same outcome.
@@ -340,10 +340,10 @@ pub proof fn lemma_vmcall_alike(
     requires
         inv(s),
         guarded_alike(view, s),
-        runs_settle_locked(view, lin, cpu),
+        runs_settle(view, lin, cpu),
         hypercall(lin, mid, cpu, call, outcome, len),
         pool_moves(mid, after),
-        runs_settle_locked(after, post, cpu),
+        runs_settle(after, post, cpu),
         if needs_lock(lin, Step::Hypercall { cpu, call, outcome, len }) {
             hypercall(s, t, cpu, call, outcome, len)
         } else {

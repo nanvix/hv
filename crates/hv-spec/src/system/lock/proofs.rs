@@ -7,6 +7,7 @@
 use vstd::prelude::*;
 
 use super::*;
+use crate::env;
 use crate::exit::proofs::{lemma_fast_call_shape, lemma_flush_done_shape};
 use crate::exit::{ExitInfo, exit, flush};
 use crate::hypercall::interrupt::delivered;
@@ -47,6 +48,16 @@ pub proof fn lemma_alike_trans(s: State, t: State, u: State)
             assert(vp_alike(s.partitions[p].vps[i], t.partitions[p].vps[i]));
         }
     }
+}
+
+/// Runs that lag reverse, as T7's do.
+pub proof fn lemma_runs_lag(view: State, actual: State, cpu: CpuId)
+    requires
+        runs_lag(view, actual, cpu),
+    ensures
+        runs_settle(actual, view, cpu),
+{
+    env::proofs::reverse::lemma_runs_lag(view, actual, cpu);
 }
 
 /// Changing VP `v` in what `vp_alike` leaves out keeps what the lock guards, unless `v`'s partition
