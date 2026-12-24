@@ -4,7 +4,8 @@
 //! What a guest exits by under the controls with which its block enters (`Cpu::entry_controls`), by
 //! hv-hwspec's model of what makes a guest exit (`vmx::exits`, SDM Vol. 3C §28.1, §28.2): its
 //! accesses to MSRs and ports exactly where the block's filter says (`lemma_filter_exits`); physical
-//! interrupts, NMIs, exceptions, and instructions exactly where hv-virt's intercepts say
+//! interrupts, NMIs, exceptions, and instructions exactly where hv-virt's intercepts say, and the
+//! opening of its interrupt or NMI window exactly where the block asks for it
 //! (`lemma_intercepts_exit`); and the other instructions that a control could make exit never
 //! (`lemma_no_other_exits`).
 
@@ -100,8 +101,9 @@ pub open spec fn exits_by(c: VmcsControls, e: ExceptionControls, x: Intercepts) 
     &&& mov_to_cr8_exits(c) == x.cr8 && mov_from_cr8_exits(c) == x.cr8
 }
 
-/// The guest of block `b` exits by exactly hv-virt's intercepts that the block has (`exits_by`), on
-/// whichever processor `cpu` the block enters whose capabilities allow them. A page fault does so
+/// The guest of block `b` exits by exactly hv-virt's intercepts that the block has (`exits_by`), and
+/// once it can take an interrupt, or an NMI, exactly if the block asks for that window, on whichever
+/// processor `cpu` the block enters whose capabilities allow the intercepts. A page fault exits so
 /// whatever its error code, since a canonical block's page-fault mask and match are 0.
 pub proof fn lemma_intercepts_exit(cpu: Cpu, b: Block)
     requires
@@ -110,6 +112,8 @@ pub proof fn lemma_intercepts_exit(cpu: Cpu, b: Block)
         cpu.spec_shared().allows(b.guest().intercepts),
     ensures
         exits_by(cpu.entry_controls(&b), b.exception_controls(), b.guest().intercepts),
+        cpu.entry_controls(&b).interrupt_window_exiting() == b.guest().interrupt_window,
+        cpu.entry_controls(&b).nmi_window_exiting() == b.guest().nmi_window,
 {
     lemma_bitmaps_on(cpu, b);
     assert forall|v: u64, code: u32| v < 32 implies #[trigger] exception_exits(
@@ -152,9 +156,11 @@ pub proof fn lemma_intercepts_exit(cpu: Cpu, b: Block)
         let (pin64, p1, p2) = (pin as u64, proc1 as u64, proc2 as u64);
         &&& (pin64 & (1u64 << 0u64) != 0) == (pin & 1 != 0)
         &&& (pin64 & (1u64 << 3u64) != 0) == (pin & 8 != 0)
+        &&& (p1 & (1u64 << 2u64) != 0) == (proc1 & 4 != 0)
         &&& (p1 & (1u64 << 7u64) != 0) == (proc1 & 0x80 != 0)
         &&& (p1 & (1u64 << 10u64) != 0) == (proc1 & 0x400 != 0)
         &&& (p1 & (1u64 << 11u64) != 0) == (proc1 & 0x800 != 0)
+        &&& (p1 & (1u64 << 22u64) != 0) == (proc1 & 0x40_0000 != 0)
         &&& (p1 & (1u64 << 29u64) != 0) == (proc1 & 0x2000_0000 != 0)
         &&& (p1 & (1u64 << 30u64) != 0) == (proc1 & 0x4000_0000 != 0)
         &&& (p2 & (1u64 << 6u64) != 0) == (proc2 & 0x40 != 0)

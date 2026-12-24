@@ -217,7 +217,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 | By the VMCS that hv writes, every leaf of the root's ENCLS exits, where the processor allows ENCLS exiting | hv-vmx `vmcs::proofs::lemma_encls`, `run::proofs::lemma_encls_exits` |
 | By hv-hwspec's models of the processor's lookups, a guest's MSR and port accesses exit exactly where its block's filter says, under the controls with which hv enters a canonical block, given that physical memory holds the filter's bitmaps, or its permission maps (trusted, below); under SVM, IA32_EFER's accesses and IA32_DEBUGCTL's writes always exit, too | hv-vmx `processor::proofs::exits::lemma_filter_exits`; hv-svm `block::entry::proofs::exits::lemma_filter_exits` |
 | What changes a block between two entries keeps it canonical: the setters, and for the root's, the handling of its exits and signals. A child's block is canonical at every entry | hv-virt `ControlBlock`, `Processor::{load, enter}`; hv-vp `root::handle`, `complete`, `raise_gp`, `raise_ud`, `hvctl::access`, `signal::apply`, `latch::park`; for a child, `record::spec::settled` |
-| Under VMX, by hv-hwspec's model, a guest exits at physical interrupts, NMIs, exceptions, HLT, MWAIT, MONITOR, PAUSE, WBINVD, RDPMC and CR8's accesses exactly where its block's intercepts say, under the same controls, with posted interrupts off, on a processor that allows these intercepts, and at none of the other instructions that have an exiting control, but ENCLS | hv-vmx `processor::proofs::exits::lemma_intercepts_exit`, `lemma_no_other_exits`, `Processor::lemma_apic_unvirtualized` |
+| Under VMX, by hv-hwspec's model, a guest exits at physical interrupts, NMIs, exceptions, HLT, MWAIT, MONITOR, PAUSE, WBINVD, RDPMC and CR8's accesses exactly where its block's intercepts say, and once it can take an interrupt or an NMI exactly where its block asks for that window, under the same controls, with posted interrupts off, on a processor that allows these intercepts, and at none of the other instructions that have an exiting control, but ENCLS | hv-vmx `processor::proofs::exits::lemma_intercepts_exit`, `lemma_no_other_exits`, `Processor::lemma_apic_unvirtualized` |
 | What a guest writes lands only where its translations let it, over a trace of the CPUs' writes | hv-partition `partition::o1::writes`, `lemma_cpus_wrote` |
 | The root's view of the ACPI tables is the one that hv-acpi's specification gives | hv-acpi `root_view::build` (`is_view`) |
 
@@ -320,8 +320,6 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   - **That each entry of the root is with a canonical block (#3021).** Every function that changes the block between two
     entries keeps it so (above), but the run loop, which calls them, is trusted, and `Processor::enter` doesn't ask for
     the form.
-  - Under VMX, that a guest exits where it can take an interrupt, as its block's interrupt window says. hv-hwspec has
-    no name for the bit of interrupt-window exiting, so hv-vmx's own reading of it is the only one.
   - That hv executes WBINVD for the root's INVD is code, too, which a unit test covers. Without it, the INVD would do
     nothing.
 - **Trusted.** hv's glue for the root: its run loop, which builds the root's control blocks, changes them only through

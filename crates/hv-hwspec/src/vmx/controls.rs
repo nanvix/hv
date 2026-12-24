@@ -63,6 +63,11 @@ impl VmcsControls {
         bit(self.pin as u64, 6)
     }
 
+    /// "Interrupt-window exiting": primary bit 2.
+    pub open spec fn interrupt_window_exiting(self) -> bool {
+        bit(self.proc1 as u64, 2)
+    }
+
     /// "HLT exiting": primary bit 7.
     pub open spec fn hlt_exiting(self) -> bool {
         bit(self.proc1 as u64, 7)
