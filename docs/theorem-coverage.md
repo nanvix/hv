@@ -960,7 +960,10 @@ state has each CPU in the partition that the protocol has it in, which is the op
     `Processor::enter` doesn't pass on yet. Nor does the decoder call an exit unsupported that it could decode: no
     exit that the block allows fits the processor's report (hv-virt's `exit::spec::unfit`), or the decoder declines
     it as a failed entry, a delivery that it can't read, or ENCLS or the preemption timer with their controls off
-    (`exits::declined`). `Processor::enter` doesn't pass that on yet either;
+    (`exits::declined`). hv-vmx's `enter` keeps that, or another reason, of every unsupported exit (`processor::Gave`,
+    `processor::spec::gave`): an access to a control register that hv refuses, a shadow that fails the entry checks,
+    a saved state that does, and a child's run that set a bit of its IA32_DEBUGCTL or halted it. hv-virt's
+    `Processor::enter` doesn't pass it on yet;
   - on SVM, hv writes the report from the exit that it has already decoded (hv-virt's `Exit::encoded`), so
     `described` holds by construction, and a misdecode, such as a CR4 write taken for a CR0 write, would carry on
     into the report. What ties EXITCODE to hv's exit there, against hv-hwspec's `svm::exit`, is `exits::decode`'s

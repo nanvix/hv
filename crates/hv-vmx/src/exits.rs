@@ -137,10 +137,8 @@ pub fn confirm_cr(info: ExitInfo, block: &Block) -> (r: ExitInfo)
         info.wf(),
     ensures
         block.guest().cr_exit_ok(r.exit),
-        r == info || (info.exit is CrAccess && r == (ExitInfo {
-            exit: Exit::Unsupported { reason: info.reason },
-            ..info
-        })),
+        r == info || (info.exit is CrAccess && !block.guest().cr_exit_ok(info.exit) && r == (
+        ExitInfo { exit: Exit::Unsupported { reason: info.reason }, ..info })),
         r.wf(),
         r.exit.entered() == info.exit.entered(),
 {
