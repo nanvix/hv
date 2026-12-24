@@ -36,6 +36,8 @@ use crate::record::Record;
 use crate::record::spec::ready;
 use crate::root::hvctl::store_value;
 #[cfg(verus_keep_ghost)]
+use crate::vps::policy::spec::limits_ok;
+#[cfg(verus_keep_ghost)]
 use hv_virt::caps::Caps;
 
 verus! {
@@ -95,6 +97,7 @@ pub(super) fn page_exit<B: ControlBlock, H: Host<B>>(
         info.wf(),
         *old(wake) == None,
         bus.of_side(old(last)@),
+        limits_ok(old(rec).table(), old(rec).limits),
     ensures
         r is None ==> *final(rec) == *old(rec) && *final(wake) == None,
         *final(wake) != None ==> r == Some(Some((Stop::Interrupted, true))),

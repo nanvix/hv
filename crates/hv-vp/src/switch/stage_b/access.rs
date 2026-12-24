@@ -14,8 +14,8 @@
 //! hv-spec's `exit::msr_read`, `msr_written`, `msr_refused`, which #2774 defines, and `cr8_read`,
 //! `cr8_written`, `page_loaded` and `page_stored`, which the model leaves opaque for now (#2784),
 //! as it leaves a MOV to CR8's operand (`exit::cr8_source`): the lemma takes that operand as hv
-//! reads it, and the record's CPUID limits as the model's table's, as the VP port keeps them
-//! (`vps::policy::spec::limits_ok`).
+//! reads it. The record's limits are its CPUID table's (`vps::policy::spec::limits_ok`), as the run
+//! states (`child::accessed`), so its physical-address width is the model's.
 
 use vstd::arithmetic::power2::{lemma_pow2_adds, lemma2_to64, lemma2_to64_rest, pow2};
 use vstd::prelude::*;
@@ -57,6 +57,7 @@ use crate::root::hvctl::spec::{names_gprs, operand};
 use crate::root::spec::edx_eax;
 use crate::switch::spec::apic_msr as hv_apic_msr;
 use crate::switch::view::lemma_held;
+use crate::vps::policy::spec::{lemma_limits_ok, limits_ok};
 use crate::vps::regs::spec::segment_bits;
 
 verus! {
@@ -389,7 +390,8 @@ pub proof fn lemma_fault_alike(
 /// from APIC side `f`, the side that its hold found, and left as side `l`, is hv-spec's
 /// `Exit::Apic` with the access and the hold's result, in any state `s` whose VP `v`, which CPU
 /// `cpu` runs, the model holds with the record as the access found it and `f` (`models`), with any
-/// PIC vector `pic`, given that the record's CPUID limits are the model's table's, that a MOV to
+/// PIC vector `pic`, given that the record's limits are its CPUID table's
+/// (`vps::policy::spec::limits_ok`), as the run states (`child::accessed`), that a MOV to
 /// CR8's operand, as hv read it, is the one that hv-spec reads (`exit::cr8_source`, which the model
 /// leaves opaque), and that an access to the xAPIC page is the exit's, at an address that the VP's
 /// partition doesn't map for the MOV. An access to the xAPIC page that the vLAPIC doesn't claim
@@ -428,7 +430,7 @@ pub proof fn lemma_access_b<B: ControlBlock>(
         a.vp.partition != ROOT,
         s.partitions[a.vp.partition].apic,
         models(s.vp(a.vp), a.rec, a.found.value()->Some_0, pic),
-        a.rec.limits.physical as nat == physical_width(s.vp(a.vp).cpuid),
+        limits_ok(a.rec.table(), a.rec.limits),
         !(a.outcome is Unclaimed),
         a.access is Cr8Write ==> a.operand == model::cr8_source(s.vp(a.vp).regs, info),
         a.op matches ApicAccess::Page { mov, .. } ==> {
@@ -456,6 +458,8 @@ pub proof fn lemma_access_b<B: ControlBlock>(
     let step = model::Exit::Apic { op, result, tsc: a.tsc as nat };
     let post = model::apic_served(s, cpu, step, op, result, info);
     let regs = rec.view(x.events).regs;
+    lemma_limits_ok(rec.table(), rec.limits);
+    assert(rec.limits.physical as nat == physical_width(x.cpuid));
     reveal(applies);
     lemma_vlapic_regs_wf(f);
     lemma_apic_of_b(rec, f, pic);

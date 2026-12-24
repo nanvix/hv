@@ -61,6 +61,8 @@ use crate::record::spec::{checkable, lemma_derived_cr8, ready};
 use crate::record::{Record, XsaveArea};
 use crate::switch::area_header_ok;
 #[cfg(verus_only)]
+use crate::vps::policy::spec::limits_ok;
+#[cfg(verus_only)]
 use crate::vps::regs::spec::area as area_of;
 use crate::vps::xsave::reset_keeping_xmms;
 #[cfg(verus_only)]
@@ -440,6 +442,7 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         old(rec).limits == pre.limits,
         xcr0_ok(old(rec).xcr0, old(rec).limits.features),
         features_hosted(*old(rec)),
+        limits_ok(old(rec).table(), old(rec).limits),
         bus.of_side(last),
     ensures
         final(cpu).cpu() == old(cpu).cpu(),
