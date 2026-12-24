@@ -11,26 +11,32 @@
 //! - a periodic count interrupts VP 1 again and again, a whole number of periods apart, until VP 1
 //!   writes an initial count of 0, and no faster than hv's floor, however short its period;
 //! - the current count goes down at that frequency, as VP 1 reads it and as GetVpState gives it;
+//! - a count goes on from what it had left once SetVpState restores the state that GetVpState
+//!   saved, and a new TSC offset doesn't move its end;
 //! - a switch between the two modes keeps the count, and one to TSC-deadline mode stops it;
 //! - an INIT stops the count, and clears the timer's registers.
 //!
-//! A host that deschedules the BSP's vCPU can make an interrupt late, but not early, and it only
-//! makes the case take longer: see [`one_shot`] and [`periodic`]. The case's lines count in the
-//! timer's ticks, never in the TSC's cycles, which would give a host's TSC rate away.
+//! No interrupt may come early: a one-shot count's before its deadline, a periodic count's n-th one
+//! before n periods have passed, or any before hv's floor has passed since the one before. A host
+//! that deschedules the BSP's vCPU can make one late, but not early, so it only makes the case take
+//! longer: see [`one_shot`] and [`tick`]. The case's lines count in the timer's ticks, never in the
+//! TSC's cycles, which would give a host's TSC rate away.
 
 use core::mem::offset_of;
 
 use hv_abi::hypercall::{CallCode, Control, Status};
 use hv_abi::partition::Property;
+use hv_abi::register::RegisterName;
 use hv_abi::vp::{DispatchOutcome, InterruptControllerState};
 
 use super::guest::{self, FAR, PORT, TIMER};
 use super::init::{INIT, SIPI, send};
+use super::kicks::{SHIFT, tsc_offset};
 use super::{
     CODE, DATA, DEADLINE_US, LEADS, RUN, SHARED, read_state, resume, set_property, slot, started,
     state, tsc_frequency, woke,
 };
-use crate::child::{dispatch, status};
+use crate::child::{dispatch, set_vp_registers, status};
 use crate::harness::Harness;
 use crate::{cmdline, hypercall, time, x86};
 
@@ -59,14 +65,22 @@ const PACED: u32 = 3;
 type Access = (u64, Option<u64>);
 
 /// How VP 1's dispatches ended.
+#[derive(Clone, Copy)]
 struct Ran {
-    /// The last one's outcome, and the run page's deadline then.
+    /// The last one's outcome.
     outcome: Result<DispatchOutcome, Status>,
+    /// The run page's deadline before the first one and after the last.
+    due: u64,
     deadline: u64,
     /// The last deadline ahead that the run page had when one returned, or 0, and the root's TSC
     /// once the first that had it returned.
     armed: u64,
     seen: u64,
+    /// The root's TSC before the first one and after the last.
+    from: u64,
+    to: u64,
+    /// Whether VP 1 had halted before the first one, so that no interrupt of its timer pended.
+    halted: bool,
 }
 
 pub(super) fn run(h: &mut Harness, child: u64) {
@@ -86,19 +100,18 @@ pub(super) fn run(h: &mut Harness, child: u64) {
     periodic(h, child);
     fast(h, child);
     let left = reads(h, child);
+    restores(h, child);
     switches(h, child, left);
     init(h, child);
 }
 
-/// A one-shot count of 20 ms, or of double that for each time that it ended before the BSP could see
-/// its deadline, as on a slow host.
+/// A one-shot count of 20 ms, or of double that for each time that it ended before the BSP could
+/// see its deadline, as on a slow host: its ticks have passed then.
 fn one_shot(h: &mut Harness, child: u64) {
     let mut ticks = RATE / 50;
-    let (mut before, mut ran);
     let mut tries = 1;
-    loop {
-        before = x86::rdtsc();
-        (ran, _) = list(
+    let ran = loop {
+        let (ran, _) = list(
             child,
             [
                 (LVT, Some(ONE_SHOT)),
@@ -106,26 +119,29 @@ fn one_shot(h: &mut Harness, child: u64) {
                 (INITIAL, Some(ticks)),
             ],
         );
-        if ran.armed != 0 || tries == LEADS {
-            break;
+        // The count started after `from`, maybe at the end of a tick.
+        let end = ran.from + cycles(ticks - 1);
+        let slow = ran.armed == 0 && ran.to >= end;
+        if !slow || tries == LEADS || first(child, ran, end).is_none() {
+            break ran;
         }
-        // Its interrupt came with the dispatch, or comes with the next one.
-        let _ = took(ran.outcome) || tick(child);
         ticks *= 2;
         tries += 1;
-    }
+    };
+    // Before the case prints a line, which takes its time.
+    let fired = first(child, ran, ran.armed).is_some();
     // The count started between the two, in the middle of a tick.
     let start = ran.armed.saturating_sub(cycles(ticks));
     h.check(
         format_args!(
             "the run page's deadline for a one-shot count is its start, in the root's TSC, and its \
-             ticks at the child's APIC_FREQUENCY (it started {} ticks after the BSP began, of {})",
-            self::ticks(start.saturating_sub(before)),
-            self::ticks(ran.seen.saturating_sub(before))
+             ticks at the child's APIC_FREQUENCY (it started {} ticks after the BSP began, of {}, \
+             at try {tries})",
+            self::ticks(start.saturating_sub(ran.from)),
+            self::ticks(ran.seen.saturating_sub(ran.from))
         ),
-        (before.saturating_sub(cycles(1) + 1)..=ran.seen + 1).contains(&start),
+        (ran.from.saturating_sub(cycles(1) + 1)..=ran.seen + 1).contains(&start),
     );
-    let fired = took(ran.outcome) || tick(child);
     let (after, read) = list(child, [(CURRENT, None), (INITIAL, None)]);
     h.check(
         "a one-shot count interrupts the halted VP at its end, and only once: the run page has no \
@@ -134,8 +150,8 @@ fn one_shot(h: &mut Harness, child: u64) {
     );
 }
 
-/// A periodic count of 50 ms. The BSP may take an interrupt so late that the next one waits for hv's
-/// floor, off the count's pace, so not every one has to keep it.
+/// A periodic count of 50 ms. The BSP may take an interrupt so late that the next one waits for
+/// hv's floor, off the count's pace, so not every one has to keep it.
 fn periodic(h: &mut Harness, child: u64) {
     let count = RATE / 16 / 20;
     let period = cycles(16 * count);
@@ -147,17 +163,27 @@ fn periodic(h: &mut Harness, child: u64) {
             (INITIAL, Some(count)),
         ],
     );
-    let mut last = ran.armed;
     let (mut ticks, mut paced) = (0, 0);
-    while ticks < TICKS && paced < PACED && tick(child) {
+    let mut last = ran.deadline;
+    // The count started after `from`, maybe at the end of a tick, and each of its ends raises one
+    // interrupt at most.
+    let mut due = ran.from + cycles(16 * count - 1);
+    let mut next = first(child, ran, due);
+    while let Some(ran) = next {
         ticks += 1;
-        let next = RUN[1].control().deadline;
-        // The period is rounded down to a cycle, and each deadline up.
-        let off = next.wrapping_sub(last) % period;
-        if last > 1 && next > last && (off <= 16 || period - off <= 16) {
+        // The period is rounded down to a cycle, and each deadline up. The next end is within a
+        // period of the interrupt.
+        let off = ran.deadline.wrapping_sub(last) % period;
+        let next_end = ran.deadline > last && ran.deadline <= ran.to + period + 16;
+        if last > 1 && next_end && (off <= 16 || period - off <= 16) {
             paced += 1;
         }
-        last = next;
+        if ticks == TICKS || paced == PACED {
+            break;
+        }
+        last = ran.deadline;
+        due += period;
+        next = tick(child, due);
     }
     h.check(
         format_args!(
@@ -175,11 +201,12 @@ fn periodic(h: &mut Harness, child: u64) {
 
 /// A periodic count of 10 ns, which hv slows down, since each interrupt costs the root: to 0.2 ms,
 /// or to 5 ms where hv itself runs nested (`nested`), and an interrupt costs many times as much.
+/// Where each dispatch takes longer than that, the case can't see the floor, and says so.
 fn fast(h: &mut Harness, child: u64) {
     let cmdline = h.boot().cmdline;
     let nested = cmdline::has(cmdline, b"nested") || cmdline::value(cmdline, b"nested").is_some();
     let us = if nested { 5_000 } else { 200 };
-    let start = x86::rdtsc();
+    let floor = us * tsc_frequency() / 1_000_000;
     let (ran, _) = list(
         child,
         [
@@ -188,24 +215,51 @@ fn fast(h: &mut Harness, child: u64) {
             (INITIAL, Some(1)),
         ],
     );
-    let first = took(ran.outcome);
-    let more = (1..TICKS).take_while(|_| tick(child)).count() as u64;
-    let elapsed = x86::rdtsc() - start;
-    let floor = us * tsc_frequency() / 1_000_000;
-    h.check(
-        format_args!(
-            "a periodic count of one tick interrupts the VP no faster than hv's floor ({more} times \
-             after the first, in {} us, at least {us} us apart)",
-            elapsed * us / floor
-        ),
-        first && more == u64::from(TICKS) - 1 && elapsed >= more * floor,
+    let (mut ticks, mut ahead) = (0, 0);
+    let (mut due, mut end) = (ran.from, ran.from);
+    let mut next = first(child, ran, due);
+    while let Some(ran) = next {
+        // hv raised the interrupt in these dispatches or, if VP 1 hadn't halted before them, in the
+        // last ones, but then at `due` or later. The next one is due the floor after that.
+        let raised = if ran.halted {
+            ran.from
+        } else {
+            ran.from.min(due)
+        };
+        due = raised + floor;
+        // The next one's deadline, which has passed if it's 1.
+        let deadline = if ran.deadline == 1 {
+            ran.to
+        } else {
+            ran.deadline
+        };
+        if deadline < due {
+            break;
+        }
+        ticks += 1;
+        ahead += u32::from(ran.deadline > 1);
+        end = ran.to;
+        if ticks == TICKS {
+            break;
+        }
+        next = tick(child, due);
+    }
+    let what = format_args!(
+        "a periodic count of one tick interrupts the VP no faster than hv's floor, {us} us \
+         ({ticks} times in {} us, and after {ahead} of them, the next one's deadline was still \
+         ahead)",
+        (end - ran.from) * us / floor
     );
-    h.check("and it stops likewise", stops(child));
+    if ticks == TICKS && ahead == 0 {
+        h.skip(what, "each dispatch took longer than the floor");
+    } else {
+        h.check(what, ticks == TICKS);
+    }
+    h.check("and an initial count of 0 stops it too", stops(child));
 }
 
 /// The current count of a count that goes on, which this returns as GetVpState last gave it.
 fn reads(h: &mut Harness, child: u64) -> u64 {
-    let start = x86::rdtsc();
     let (ran, [.., first, second]) = list(
         child,
         [
@@ -216,7 +270,7 @@ fn reads(h: &mut Harness, child: u64) -> u64 {
             (CURRENT, None),
         ],
     );
-    let most = ticks(x86::rdtsc() - start) + 1;
+    let most = ticks(ran.to - ran.from) + 1;
     h.check(
         format_args!(
             "a VP reads its running count as it goes down at the child's APIC_FREQUENCY ({first}, \
@@ -247,6 +301,50 @@ fn reads(h: &mut Harness, child: u64) -> u64 {
         waited && after != 0 && before <= second && (least..=most).contains(&went),
     );
     after
+}
+
+/// GetVpState of VP 1, and SetVpState of that state 1 ms later, while the count that `reads` left
+/// goes on, as a VMM saves a VP and restores it. Then a new TSC offset, by VP 0's TSC, as in
+/// `kicks`: it moves the guest's TSC alone.
+fn restores(h: &mut Harness, child: u64) {
+    let end = RUN[1].control().deadline;
+    let from = x86::rdtsc();
+    let saved = state(child, CallCode::GET_VP_STATE);
+    let to = x86::rdtsc();
+    let waited = time::delay(1_000).is_ok();
+    let again = x86::rdtsc();
+    let restored = state(child, CallCode::SET_VP_STATE);
+    let most = x86::rdtsc() - from;
+    let ran = go(child);
+    // Each call came in the middle of a tick.
+    let slack = cycles(1) + 2;
+    let later = ran.deadline.saturating_sub(end);
+    h.check(
+        format_args!(
+            "SetVpState of the state that GetVpState gave 1 ms before has the count go on from \
+             what it had left ({} ticks later, {} to {})",
+            ticks(later),
+            ticks(again - to),
+            ticks(most)
+        ),
+        saved
+            && waited
+            && restored
+            && halts(&ran, true)
+            && ((again - to).saturating_sub(slack)..=most + slack).contains(&later),
+    );
+    let end = ran.deadline;
+    let before = tsc_offset(child);
+    let moved = before.is_some_and(|offset| {
+        let tsc = x86::rdtsc().wrapping_add(offset + SHIFT);
+        set_vp_registers(child, 0, &[(RegisterName::TSC, tsc, 0)]) == Status::SUCCESS
+            && tsc_offset(child).is_some_and(|now| now > offset)
+    });
+    let ran = go(child);
+    h.check(
+        "a new TSC offset leaves a count's end where it is in the root's TSC",
+        moved && halts(&ran, true) && ran.deadline == end,
+    );
 }
 
 /// The LVT entry's modes, while the count that `reads` left goes on, with `left` or less to go.
@@ -330,15 +428,20 @@ fn list<const N: usize>(child: u64, accesses: [Access; N]) -> (Ran, [u64; N]) {
 fn go(child: u64) -> Ran {
     let mut ran = Ran {
         outcome: Err(hypercall::RAISED),
+        due: RUN[1].control().deadline,
         deadline: 0,
         armed: 0,
         seen: 0,
+        from: x86::rdtsc(),
+        to: 0,
+        halted: false,
     };
     for _ in 0..16 {
         ran.outcome = dispatch(child, 1);
+        ran.to = x86::rdtsc();
         ran.deadline = RUN[1].control().deadline;
         if ran.deadline > 1 && ran.deadline != ran.armed {
-            (ran.armed, ran.seen) = (ran.deadline, x86::rdtsc());
+            (ran.armed, ran.seen) = (ran.deadline, ran.to);
         }
         RUN[1].set_armed(if ran.deadline == 1 { 0 } else { ran.deadline });
         if ran.outcome != Ok(DispatchOutcome::INTERRUPTED) {
@@ -359,34 +462,67 @@ fn halts(ran: &Ran, armed: bool) -> bool {
     ran.outcome == Ok(DispatchOutcome::HALTED) && kept
 }
 
-/// Has VP 1 write an initial count of 0. Returns whether its count stopped: the current count reads
-/// 0, and VP 1 halts with no deadline in the run page. An interrupt that came before the write, as on
-/// a slow host, still pends then, and VP 1 takes it first.
+/// Has VP 1 write an initial count of 0 while its count goes on. Returns whether the count stopped:
+/// the current count reads 0, and VP 1 halts with no deadline in the run page. VP 1 halts first, so
+/// that no interrupt pends, and it takes one then only if the count's next end came before the
+/// write. Where each interrupt comes before VP 1 halts, as on a slow host, it may also take one
+/// that pends.
 fn stops(child: u64) -> bool {
+    let mut due = 1;
+    for _ in 0..TICKS {
+        let ran = go(child);
+        if ran.outcome == Ok(DispatchOutcome::HALTED) {
+            due = ran.deadline;
+            break;
+        }
+        if !took(&ran, 1) {
+            return false;
+        }
+    }
     let (mut ran, [_, current]) = list(child, [(INITIAL, Some(0)), (CURRENT, None)]);
-    if took(ran.outcome) {
+    if took(&ran, due) {
         ran = go(child);
     }
-    current == 0 && halts(&ran, false)
+    due != 0 && current == 0 && halts(&ran, false)
 }
 
-/// Lets VP 1 halt, waits until its timer is due, and has it take the interrupt. An interrupt that's
-/// due before it halts comes at once. Returns whether VP 1 took it.
-fn tick(child: u64) -> bool {
-    let ran = go(child);
-    if ran.outcome != Ok(DispatchOutcome::HALTED) {
-        return took(ran.outcome);
+/// The dispatches that gave VP 1 the first interrupt of the count that `ran` started, at `due` or
+/// later: `ran` itself, or the ones after VP 1 halted ([`tick`]).
+fn first(child: u64, ran: Ran, due: u64) -> Option<Ran> {
+    if ran.outcome == Ok(DispatchOutcome::HALTED) {
+        tick(child, due)
+    } else {
+        took(&ran, due).then_some(ran)
     }
-    ran.deadline != 0
-        && time::wait_for(DEADLINE_US, || x86::rdtsc() >= ran.deadline)
-        && took(go(child).outcome)
 }
 
-/// Whether VP 1's dispatch ended with `outcome` in its handler of the timer's interrupt, whose exit
-/// this completes.
-fn took(outcome: Result<DispatchOutcome, Status>) -> bool {
-    outcome == Ok(DispatchOutcome::EXIT)
-        && RUN[1].complete(PORT, 2).is_some_and(|al| al as u8 == TIMER)
+/// Lets VP 1 halt, waits until its timer is due, and has it take the interrupt. Returns the
+/// dispatches that gave it. There are none if it didn't come, if it came before `due`, or if VP 1
+/// halted with another deadline than the run page had.
+///
+/// An interrupt that pends already comes at once, and `due` judges it, not the run page's deadline:
+/// on a slow host, hv may have raised it while VP 1 still handled the last one, whose EOI exits to
+/// hv, and the run page then has the deadline after it.
+fn tick(child: u64, due: u64) -> Option<Ran> {
+    let mut ran = go(child);
+    if ran.outcome == Ok(DispatchOutcome::HALTED) {
+        let kept = ran.deadline == ran.due || ran.deadline == 1;
+        if !kept || !time::wait_for(DEADLINE_US, || x86::rdtsc() >= ran.deadline) {
+            return None;
+        }
+        ran = go(child);
+        ran.halted = true;
+    }
+    took(&ran, due).then_some(ran)
+}
+
+/// Whether `ran` ended in VP 1's handler of the timer's interrupt once the root's TSC had reached
+/// `due`, where 0 is never. It completes the handler's exit in any case, so that an interrupt that
+/// came early doesn't pass for the next one.
+fn took(ran: &Ran, due: u64) -> bool {
+    let timer = ran.outcome == Ok(DispatchOutcome::EXIT)
+        && RUN[1].complete(PORT, 2).is_some_and(|al| al as u8 == TIMER);
+    timer && due != 0 && ran.to >= due
 }
 
 /// VP 1's initial count, current count, and divide configuration, as GetVpState gives them.

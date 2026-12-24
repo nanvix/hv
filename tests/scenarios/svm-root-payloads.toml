@@ -73,6 +73,7 @@ com2 = [
     "PASS: stage_b: the restored INIT and SIPI start the VP at its next dispatch, in real mode at the SIPI's page",
     "PASS: stage_b: a one-shot count interrupts the halted VP at its end, and only once",
     "PASS: stage_b: a periodic count interrupts the halted VP again and again, a whole number of periods apart",
+    "PASS: stage_b: SetVpState of the state that GetVpState gave 1 ms before has the count go on from what it had left",
     "PASS: stage_b: an INIT stops a VP's count, and clears both counts and the divide configuration",
     "PASS: stage_b: the root's NMI to a CPU that runs a VP ends that run INTERRUPTED, and the CPU takes it once",
     "PASS: stage_b: the root's SIPI to a CPU that runs a VP ends that run INTERRUPTED, and the CPU, which waits for none, dispatches the VP again",
