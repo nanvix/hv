@@ -24,9 +24,9 @@ scenario=child-snapshots
 esp=/run/hv-esp/hv-test
 stages=(b a)
 # How many children the driver saves in each stage. If nothing waited for a CPU in any of the saves,
-# it goes on until something does, up to six times as many: on the KVM lane's Intel jobs, something
-# waits in about one save of four in stage B. And how many of its rounds a child prints before its
-# save, and after its restore, at most one in about 100 ms.
+# which can be chance on a slow host, it goes on until something does, up to four times as many. And
+# how many of its rounds a child prints before its save, and after its restore, at most one in about
+# 100 ms.
 saves=10 before=1 after=2
 # How long a child may take for its lines, or to power off, in seconds. A run under KVM multiplies it
 # by `timeout_scale` (child-linux/timeouts-kvm-short.sh).
@@ -121,7 +121,7 @@ done
 
 for stage in "${stages[@]}"; do
     count=0
-    for ((n = 1; n <= saves || count == 0 && n <= 6 * saves; n++)); do
+    for ((n = 1; n <= saves || count == 0 && n <= 4 * saves; n++)); do
         name=$stage-$n
         run rounds "$stage" "$name" --memory-backing-file "$dir/$name.mem"
         printed "$name" "$before"
@@ -131,8 +131,10 @@ for stage in "${stages[@]}"; do
         out=$(joined "$name")
         # The last round before the save. The save can cut its line, and so its number.
         from=$(numbers <<<"$out" | sort -n | tail -n 1)
-        # What waited at the save that went through, not at a try that OpenVMM refused.
-        events=$(sed -n "s/.*$waited *//p" <<<"${out##*save-snapshot failed}" | paste -s -d '|')
+        # What waited at the save that went through, not at a try that OpenVMM refused. With all of the
+        # child's CPUs on it, the line must fit a record of the kernel log.
+        events=$(sed -n "s/.*$waited *//p" <<<"${out##*save-snapshot failed}" |
+            sed 's/ nmi=false//; s/ vectors=\[\]//; s/ latched=LatchedInitSipi//' | paste -s -d '|')
         if [[ -n $events ]]; then
             count=$((count + 1))
             say "$name, saved after round $from, had something waiting: $events"

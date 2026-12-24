@@ -5,8 +5,8 @@
 # "Interrupts"). The Azure Linux root boots under hv, and its command line starts
 # child-snapshots/driver.sh from hv's ESP. The driver has OpenVMM save bare-metal children at random
 # moments and restore them, at least 10 in each stage. Each child, the root test payloads' image
-# with `child=rounds`, has eight VPs, and restarts its other seven CPUs at once, over and over, with an
-# interrupt waiting for the first one meanwhile. The root has only four CPUs, so the seven queue for
+# with `child=rounds`, has 16 VPs, and restarts its other 15 CPUs at once, over and over, with an
+# interrupt waiting for the first one meanwhile. The root has only four CPUs, so the 15 queue for
 # them. So at a save, hv often has something that a CPU hasn't taken yet: in stage B an INIT or a SIPI
 # (#2806), and in stage A the interrupt (#2700). The driver counts these saves by OpenVMM's log. Before
 # that, a child in each stage checks that an INIT drops what waits for a CPU (`child=resets`).

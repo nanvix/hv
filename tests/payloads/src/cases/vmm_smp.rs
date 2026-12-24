@@ -29,7 +29,7 @@ const STALE_US: u64 = 20_000;
 const VECTORS: [u64; 2] = [irq::VECTOR, irq::LEVEL];
 /// How often `rounds` prints its round, in microseconds.
 const PRINT_US: u64 = 100_000;
-/// How many APIC IDs CPUID leaf 1 can give, each with its own count in `vmm_smp_start`.
+/// How many APIC IDs an AP can count its starts under in `vmm_smp_start`: all that fit CPUID leaf 1.
 const IDS: usize = 256;
 
 /// An INIT drops the interrupts that wait for the CPU. The BSP has the AP spin with its interrupts
@@ -70,8 +70,8 @@ pub fn resets(h: &mut Harness) {
 ///
 /// A save should meet something that waits, so that must take a good part of the time, also where an
 /// exit takes milliseconds. The APs help: a child with more of them than its host has CPUs has their
-/// INITs and SIPIs queue there. And a round makes few exits: an AP only counts its start, by its APIC
-/// ID (`vmm_smp_start`), the BSP waits by the TSC, not by the PM timer, and the case prints its round at
+/// INITs and SIPIs queue there. And a round makes few exits: an AP only counts its start
+/// (`vmm_smp_start`), the BSP waits by the TSC, not by the PM timer, and the case prints its round at
 /// most a fifth of the time.
 pub fn rounds(h: &mut Harness) {
     let Some(ap) = Ap::find(h) else { return };
@@ -151,6 +151,8 @@ fn spin_until(ticks: u64, done: impl Fn() -> bool) {
 }
 
 // The APs' code in `rounds`: each counts its start, by its APIC ID, and halts until the next INIT.
+// CPUID, which gives the ID, exits. So an AP does that once, and keeps the ID in IA32_TSC_AUX, which
+// RDTSCP reads without an exit, and which INIT leaves alone.
 global_asm!(
     r#"
     .section .text.trampoline, "ax"
@@ -158,10 +160,20 @@ global_asm!(
     .balign 4
     .global vmm_smp_start
 vmm_smp_start:
+    rdtscp                          /* ECX: IA32_TSC_AUX */
+    test ecx, ecx
+    jnz 2f
     mov eax, 1
     cpuid
     shr ebx, 24                     /* the initial APIC ID */
-    lock inc dword ptr cs:[ebx * 4 + v_starts]
+    mov eax, ebx
+    xor edx, edx
+    mov ecx, 0xc0000103             /* IA32_TSC_AUX */
+    wrmsr
+    mov ecx, eax
+2:
+    movzx ecx, cl                   /* never past the counts */
+    lock inc dword ptr cs:[ecx * 4 + v_starts]
 1:
     hlt
     jmp 1b
