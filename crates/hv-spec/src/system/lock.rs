@@ -11,6 +11,7 @@ use vstd::prelude::*;
 use hv_abi_verus::policy::MSR_REFERENCE_TSC;
 
 use super::{Step, next};
+use crate::env::runs_settle;
 use crate::exit::Exit;
 use crate::hypercall::fast_path::page_msrs;
 use crate::hypercall::partition::in_setup;
@@ -124,6 +125,17 @@ pub open spec fn guarded_alike(s: State, t: State) -> bool {
     &&& t.partitions.dom() == s.partitions.dom()
     &&& forall|p: PartitionId| #[trigger]
         s.partitions.contains_key(p) ==> partition_alike(p, s.partitions[p], t.partitions[p])
+}
+
+/// `actual` is `view` once the other CPUs have run while CPU `cpu` holds the lock: T7's
+/// `env::runs_settle`, with every child's pages' MSRs as they were. T7 lets a running VP write them
+/// meanwhile (`env::vps_run`). hv doesn't: it takes the lock for such a write (`page_msr`, the
+/// DispatchVp glue's), so none comes while another CPU holds it.
+pub open spec fn runs_settle_locked(view: State, actual: State, cpu: CpuId) -> bool {
+    &&& runs_settle(view, actual, cpu)
+    &&& forall|p: PartitionId| #[trigger]
+        view.partitions.contains_key(p) ==> actual.partitions[p].hypercall_page
+            == view.partitions[p].hypercall_page
 }
 
 } // verus!

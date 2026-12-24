@@ -2,7 +2,8 @@
 // Licensed under the MIT License.
 
 //! Every step that doesn't need hv's partition-table lock keeps what the lock guards
-//! (`lemma_step_alike`), and so does every run of them (`lemma_runs_alike`).
+//! (`lemma_step_alike`), and so does every run of them (`lemma_runs_alike`). `calls` has the steps
+//! that need it.
 use vstd::prelude::*;
 
 use super::*;
@@ -15,6 +16,8 @@ use crate::hypercall::{Outcome, Output, Rep, effect, valid};
 use crate::invariant::*;
 use crate::state::proofs::lemma_running;
 use crate::system::proofs::lemma_next;
+
+pub mod calls;
 
 verus! {
 
