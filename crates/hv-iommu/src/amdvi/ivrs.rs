@@ -127,6 +127,8 @@ pub enum Refusal {
     BeyondIdentity { base: u64 },
     /// An IVMD's range runs past the end of the address space.
     Ivmd { start: u64 },
+    /// The IVRS has a block of type `kind`, which hv doesn't know, so it could describe an IOMMU.
+    Unknown { kind: u8 },
     /// An END_OF_RANGE device entry for this DeviceID follows no open start.
     RangeUnopened { last: u16 },
     /// A range of device entries ends below its first DeviceID.
@@ -242,7 +244,7 @@ pub fn take(table: Option<&[u8]>, identity_end: u64) -> (r: Result<Ivrs, Refusal
                     }
                 }
             },
-            Block::Other { .. } => {},
+            Block::Other { kind } => return Err(Refusal::Unknown { kind }),
         }
     }
     // A block at the first IVHD's DeviceID has the type read, so there's at least one.
@@ -437,6 +439,9 @@ impl fmt::Display for Refusal {
             },
             Refusal::Ivmd { start } => {
                 write!(f, "the IVMD range at {start:#x} runs past the end of the address space")
+            },
+            Refusal::Unknown { kind } => {
+                write!(f, "the IVRS has a block of type {kind:#04x}, which hv doesn't know")
             },
             Refusal::RangeUnopened {
                 last,
