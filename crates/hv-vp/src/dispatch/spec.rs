@@ -14,8 +14,8 @@ use hv_virt::event::Injection;
 use hv_virt::guest::Reg;
 use hv_virt::processor::Processor;
 
-use super::{Refusal, Seen, spec_pae_paging};
 use super::latch::spec::latched_as;
+use super::{Refusal, Seen, spec_pae_paging};
 use crate::child::{both_pending, spec_delivery_ok};
 use crate::exits::{MsrRules, msr_values_ok};
 use crate::inputs::{Inputs, dirty_of, spec_event_ok, took};

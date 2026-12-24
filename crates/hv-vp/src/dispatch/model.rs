@@ -10,8 +10,8 @@
 use vstd::prelude::*;
 
 use hv_abi_verus::register::register_name as name;
-use hv_spec::abi::decode::vp::{page_regs, taken, xmm};
 use hv_spec::abi::apic::{apic_names, vlapic_names};
+use hv_spec::abi::decode::vp::{page_regs, taken, xmm};
 use hv_spec::abi::xsave::area_size;
 use hv_spec::abi::{reg, reg_value};
 use hv_spec::hypercall::vp::{
