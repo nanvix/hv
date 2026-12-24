@@ -41,8 +41,8 @@ use crate::{hypercall, smp};
 
 /// The ICR's MSR, and the IPIs that VP 0 writes there: INIT, and a SIPI, but for its page.
 pub(super) const ICR: u64 = 0x830;
-const INIT: u64 = 0x4500;
-const SIPI: u64 = 0x4600;
+pub(super) const INIT: u64 = 0x4500;
+pub(super) const SIPI: u64 = 0x4600;
 /// The registers that the BSP sets for VP 1 before an INIT, with their values before and after it.
 /// INIT keeps CR0's CD and NW, which are clear here, where a reset would set them.
 const SET: [(RegisterName, u64, u64); 8] = [
@@ -283,7 +283,7 @@ fn restart(h: &mut Harness, child: u64, (index, id): Ap, what: &str, page: usize
 }
 
 /// Has VP 0's next dispatch send VP 1 `ipi`, twice in a row if `twice`, and then write the port.
-fn send(ipi: u64, twice: bool) {
+pub(super) fn send(ipi: u64, twice: bool) {
     RUN[0].set_rip((CODE << 12 | guest::send(twice)) as u64);
     RUN[0].set_gp([(0, ipi), (1, ICR), (2, 1)]);
 }
