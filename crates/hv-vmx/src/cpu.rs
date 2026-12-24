@@ -24,6 +24,9 @@ use crate::run::{CpuRegFile, SoftSwitch};
 use crate::vmcs::{self, Choice};
 use crate::vmxon::{Blocked, FeatureControl, control_registers, feature_control};
 
+#[cfg(verus_keep_ghost)]
+pub mod spec;
+
 verus! {
 
 /// The architectural MSRs that hv reads or writes here (SDM Vol. 4).
@@ -79,10 +82,20 @@ pub enum BhbClear {
 }
 
 impl BhbClear {
-    /// The sequence's outer and inner loop counts, both positive: hv's NMI entry reads 0 as no
-    /// clear, and each inner run ends after its count.
+    /// The sequence's outer and inner loop counts, as Intel's guidance gives them.
+    pub open spec fn spec_loops(self) -> (u32, u32) {
+        match self {
+            BhbClear::Short => (5, 5),
+            BhbClear::Long => (12, 7),
+        }
+    }
+
+    /// The sequence's outer and inner loop counts, as `spec_loops` says, both positive: hv's NMI
+    /// entry reads 0 as no clear, and each inner run ends after its count.
+    #[verifier::when_used_as_spec(spec_loops)]
     pub fn loops(self) -> (r: (u32, u32))
         ensures
+            r == self.loops(),
             r.0 > 0,
             r.1 > 0,
     {
@@ -381,6 +394,16 @@ impl Cpu {
         )
     }
 
+    /// The mitigations around the processor's guest runs, in specifications.
+    pub open(crate) spec fn spec_mitigations(&self) -> Mitigations {
+        self.mitigations
+    }
+
+    /// The host state that the processor's VMCSs return to, in specifications.
+    pub open(crate) spec fn spec_host(&self) -> VmcsHost {
+        self.host
+    }
+
     /// The processor's VMX capabilities.
     pub fn caps(&self) -> &Caps {
         &self.caps
@@ -411,7 +434,10 @@ impl Cpu {
     /// Takes the processor's host state again (`host_state`), with `tables`: hv calls this when
     /// it changes CR3 or its descriptor tables. A host state that fails the VM-entry checks would
     /// have every exit return into it, so the processor stops there instead.
-    pub fn rehost(&mut self, tables: &HostTables) {
+    pub fn rehost(&mut self, tables: &HostTables)
+        ensures
+            final(self).spec_mitigations() == old(self).spec_mitigations(),
+    {
         proof {
             use_type_invariant(&*self);
         }
@@ -435,6 +461,7 @@ impl Cpu {
                 old(self).spec_entry_caps(),
                 debugctl,
             ),
+            final(self).spec_mitigations() == old(self).spec_mitigations(),
     {
         proof {
             use_type_invariant(&*self);
@@ -465,7 +492,10 @@ impl Cpu {
     /// while it holds 0 (`vmx::vmlaunch`). hv's work for the processor that must come before the
     /// next entry sets it, and the entry's restartable window checks it last, so that hv takes
     /// that work first.
-    pub fn set_gate(&mut self, gate: &'static AtomicU32) {
+    pub fn set_gate(&mut self, gate: &'static AtomicU32)
+        ensures
+            final(self).spec_mitigations() == old(self).spec_mitigations(),
+    {
         proof {
             use_type_invariant(&*self);
         }
@@ -473,7 +503,10 @@ impl Cpu {
     }
 
     /// The mitigations around the processor's guest runs.
-    pub fn mitigations(&self) -> Mitigations {
+    pub fn mitigations(&self) -> (m: Mitigations)
+        ensures
+            m == self.spec_mitigations(),
+    {
         self.mitigations
     }
 
@@ -490,7 +523,11 @@ impl Cpu {
     /// the VM exit and the write of hv's back, finds the guest's value. So hv's NMI handler loads
     /// hv's before it runs anything else (smp-bringup's `nmi::protect_spec_ctrl`, #668), or no NMI
     /// arrives while this processor runs guests.
-    pub unsafe fn set_mitigations(&mut self, m: Mitigations) {
+    pub unsafe fn set_mitigations(&mut self, m: Mitigations)
+        ensures
+            final(self).spec_mitigations() == m,
+            final(self).spec_host() == old(self).spec_host(),
+    {
         proof {
             use_type_invariant(&*self);
         }
@@ -504,9 +541,13 @@ impl Cpu {
 
     /// What the trampoline does around a run of a guest on this processor, beside switching its
     /// general-purpose registers (`vmx::Switch`): `child` tells whether the guest is a child's, and
-    /// `spec_ctrl` is the guest's IA32_SPEC_CTRL. A run with it needs only that the processor
-    /// supports what `set_mitigations` turned on.
-    pub fn switch(&self, child: bool, spec_ctrl: u64) -> vmx::Switch {
+    /// `spec_ctrl` is the guest's IA32_SPEC_CTRL. VERW checks hv's data segment, a writable one, for
+    /// speed. A run with it needs only that the processor supports what `set_mitigations` turned
+    /// on.
+    pub fn switch(&self, child: bool, spec_ctrl: u64) -> (s: vmx::Switch)
+        ensures
+            s == spec::switch(self.spec_mitigations(), self.spec_host().ds, child, spec_ctrl),
+    {
         let m = self.mitigations;
         let (bhb_outer, bhb_inner) = match m.clear_bhb {
             Some(clear) => clear.loops(),

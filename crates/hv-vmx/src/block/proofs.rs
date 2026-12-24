@@ -7,11 +7,14 @@
 //! pending, holds a guest state that VM entry accepts (`vmcs::spec::real_mode`, `vmcs::proofs::
 //! lemma_real_mode_passes`). And hv-virt's conditions for a guest's control-register writes to
 //! exit are VMX's, with the guest/host masks and read shadows that a block's `Owned` gives
-//! (`lemma_cr_exits`).
+//! (`lemma_cr_exits`). A child's XSAVES and XRSTORS exit wherever they'd touch a state component
+//! that IA32_XSS enables (`lemma_xsaves_exits`).
 
 use hv_hwspec::vmx::caps::{VmxCaps, canonical, pat_ok};
 use hv_hwspec::vmx::controls::VmcsControls;
-use hv_hwspec::vmx::exits::{CrShadows, clts_exits, lmsw_exits, mov_to_cr_exits};
+use hv_hwspec::vmx::exits::{
+    CrShadows, Instruction, clts_exits, instruction_exits, lmsw_exits, mov_to_cr_exits,
+};
 use hv_hwspec::vmx::guest::{guest_modeled, guest_state_ok};
 use hv_virt::block::ControlBlock;
 use hv_virt::guest::proofs::lemma_regs;
@@ -22,7 +25,9 @@ use vstd::prelude::*;
 use super::Block;
 use super::spec::*;
 use crate::caps::spec::fixed_ok;
+use crate::run::spec::{entered, writes};
 use crate::view::spec as view;
+use crate::vmcs::field;
 use crate::vmcs::proofs::{
     lemma_real_constants, lemma_real_crs, lemma_real_mode_passes, lemma_real_segments,
 };
@@ -202,6 +207,36 @@ pub proof fn lemma_cr_exits(cr0: Owned, cr4: Owned, value: u64, source: u16)
         && (s & 1 == 0) == !(s & (1u64 << 0u64) != 0)) by (bit_vector);
     assert((m & 8 != 0) == (m & (1u64 << 3u64) != 0) && (s & 8 != 0) == (s & (1u64 << 3u64) != 0))
         by (bit_vector);
+}
+
+/// A child's XSAVES and XRSTORS exit wherever their mask EDX:EAX names a state component that
+/// IA32_XSS enables, under a VMCS that `run` wrote from the child's block `b`, whatever the VMCS
+/// held before: with "enable XSAVES/XRSTORS", `run` writes the block's XSS-exiting bitmap, and
+/// without that control both instructions raise #UD. A child runs with an IA32_XSS of its own, so
+/// this is a backstop: it keeps the child from the root's supervisor state, should the MSR ever
+/// hold the root's value.
+pub(crate) proof fn lemma_xsaves_exits(
+    prior: Map<u32, u64>,
+    b: Block,
+    encls_exiting: u64,
+    edx_eax: u64,
+    xss: u64,
+)
+    requires
+        b.is_canonical(),
+        b.child,
+        b.vmcs.checked.controls.proc2 & 0x10_0000 != 0,
+        edx_eax & xss != 0,
+    ensures
+        instruction_exits(
+            entered(prior, b.vmcs).controls,
+            writes(prior, b.vmcs)[field::XSS_EXIT_BITMAP],
+            encls_exiting,
+            Instruction::Xsaves { edx_eax, xss },
+        ),
+{
+    let named = edx_eax & xss;
+    assert(named & u64::MAX == named) by (bit_vector);
 }
 
 } // verus!
