@@ -57,11 +57,12 @@ flowchart LR
   move the thread to another CPU between runs. Other threads reach a VP through its APIC and a kick
   ([below](#kicks)).
 - **Where it lives:** `virt_hv` is a new crate on the public fork `nanvix/openvmm`, whose `hv/main` branch is
-  upstream OpenVMM plus hv's commits, which land there through reviewed pull requests. Besides its new crates, hv's
-  work touches only a few registration lines and one sentence of a safety contract in OpenVMM's virtualization
-  interface, so syncs with upstream, which are merges, don't conflict. hv pins the fork as a submodule. The fork
-  takes `libhv`, and its in-memory fake of `hvdrv` and hv, from hv's repository at a reviewed commit. The spike's
-  skeleton stays on the fork's `hv/virt-hv-spike` branch, as a reference.
+  upstream OpenVMM plus hv's commits, which land there through reviewed pull requests. Outside `virt_hv`, hv's work
+  registers the backend, and changes some of OpenVMM's shared code: its user-mode APIC (`virt_support_apic`), the HV#1
+  interface's SynIC (`hv1_emulator`), and the saved state (`virt`), with a few lines in the other backends. Syncs with
+  upstream are merges, and may conflict there. hv pins the fork as a submodule. The fork takes `libhv`, and its
+  in-memory fake of `hvdrv` and hv, from hv's repository at a reviewed commit. The spike's skeleton stays on the fork's
+  `hv/virt-hv-spike` branch, as a reference.
 - **Selecting it:** OpenVMM picks the backend with `--hypervisor hv`, or finds it by opening `/dev/hv`. Its probe
   comes first among Linux's, since hv's root has `/dev/hv` but neither KVM's device nor MSHV's. A build feature
   outside OpenVMM's defaults registers the backend, and the `openvmm-hv` package builds with it.
@@ -240,8 +241,9 @@ IOAPIC, the PIC, the PIT, and the RTC, and hv keeps no APIC state for children.
   above its class, which the guest may have raised since the VMM posted it (#2701), so a higher interrupt can go in
   first. An exit with interrupts on, no shadow, and CR8 below the class ends the post, as the guest's EOI, an INIT, or
   a restore does, after which interrupts nest as usual. A posted interrupt keeps an `STI; HLT` from halting the VP if
-  CR8 is below its class (nanvix/openvmm#204), and a VP that holds one can't be saved. hv doesn't yet drop one at the
-  VMM's INIT or restore (#2700).
+  CR8 is below its class (nanvix/openvmm#204).
+- hv says which events it holds for a VP (#2700), and the VMM acts on them (nanvix/openvmm#213): INIT and a restore
+  drop them, a save gives them back to the VMM's APIC, as pending there, and a HLT asks whether one wakes the VP.
 - A debug exception that hv delivers at the VP's next entry, such as the single step over a `HLT`, keeps the `HLT` from
   halting the VP too (nanvix/openvmm#211).
 - A timer that comes due again during the scan, as a timer shorter than a scan does, doesn't keep the VP from
@@ -283,7 +285,7 @@ B, or `hvdrv` refused stage B's flag. For a stage B partition:
   - hv1's SynIC and synthetic timers, whose interrupts go through `AssertInterrupt`. Their wakes still kick the VP's
     thread, whose sleep in `hvdrv` the signal ends, so the backend's scan runs before the next dispatch.
 - **What the fork changes** (nanvix/openvmm#175 to #177, nanvix/openvmm#198, nanvix/openvmm#199,
-  nanvix/openvmm#201 to nanvix/openvmm#203, nanvix/openvmm#207, and nanvix/openvmm#208):
+  nanvix/openvmm#201 to nanvix/openvmm#203, nanvix/openvmm#207, nanvix/openvmm#208, and nanvix/openvmm#214):
   - the stage B flag at partition creation;
   - stage B by default, the stage per VM, `--hypervisor hv:stage=a|b`, and the line that names each partition's stage;
   - each VP's `ApicBase` during setup, in x2APIC mode where the topology enables it at reset;
@@ -297,6 +299,7 @@ B, or `hvdrv` refused stage B's flag. For a stage B partition:
     access, a write or a read that goes past a register's 4 bytes, with zeros for a read and a rate-limited warning;
   - the APIC and activity states through hv's calls, with the MSHV backend's conversion, but for the errors that no
     ESR write has latched yet, which a restore sets to 0 rather than to the ESR;
+  - in a VP's saved activity, the INIT and the SIPI that wait for it in hv (below);
   - CPUID with TSC-deadline mode and, on AMD's hosts, without the extended APIC space;
   - no synthetic APIC MSRs or lazy EOI recommended to the guest, until hv takes them;
   - a check, before a VP's state is restored, that its own stage saved it (below).
@@ -306,12 +309,17 @@ B, or `hvdrv` refused stage B's flag. For a stage B partition:
   and restore the pending interruption first, then the origin, in one `SetVpRegisters` or two
   ([ABI](../abi.md#stage-b-hvs-apic-for-children)): the origin takes 1 only over a pending external interrupt, and a
   write of the pending interruption clears it. A delivery restored without its origin is the vLAPIC's, which an exit
-  that displaces it puts in the IRR.
+  that displaces it puts in the IRR. The saved activity has the INIT and the SIPI that hv holds for the VP's next
+  dispatch, from hv's own register for them, `LATCHED_INIT_SIPI` (nanvix/openvmm#214, for #2806). An older hv or
+  `hvdrv` doesn't have it, so there a save still loses the two, without a warning.
 - **Restoring a VP.** A VP's state restores only in the stage that saved it (nanvix/openvmm#203, for #2804): the
   guest keeps using the APIC timer's modes that it found when it booted, TSC-deadline mode in stage B, and one-shot
   and periodic mode in stage A. A saved state has a TSC deadline only if stage B saved it, which tells the stage. In
   the other stage, the restore fails before it sets anything, and its error names the option that restores the state,
-  `--hypervisor hv:stage=a` or `hv:stage=b`.
+  `--hypervisor hv:stage=a` or `hv:stage=b`. The INIT and the SIPI that waited go back last: hv clears them when the
+  VP's activity or its APIC state is written, so `virt_hv` writes them after the activity, and again after each write of
+  the APIC state. Without that register, a state in which neither waited still restores. `virt_hv` refuses the others
+  there, since a CPU that the guest was just starting could be missing without them.
 
 ### What stage B lacks
 
@@ -404,8 +412,8 @@ The rest of the interface's fast paths come later ([enlightenments](enlightenmen
   so the commonest exit skips the emulator.
 - **Stage A first** reuses OpenVMM's APIC, so children run early. Stage B then moves the hot paths into hv, with
   proofs.
-- **The fork as upstream plus hv's commits,** in new crates: syncs stay merges without conflicts, and the fork stays
-  a candidate for upstreaming, which will be decided later.
+- **The fork as upstream plus hv's commits,** in a new crate where they can be: syncs stay merges, with few places to
+  conflict, and the fork stays a candidate for upstreaming, which will be decided later.
 - **Debugging:** OpenVMM's debugger needs debug exits, which ABI v0 doesn't have, so `virt_hv` reports it as
   unsupported.
 

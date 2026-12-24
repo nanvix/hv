@@ -1,12 +1,15 @@
 //! The initial page tables that hv starts on.
 //!
-//! 4-level paging: `[0, identity_end)` is identity-mapped with 2 MiB pages, and hv's segments are
-//! mapped with 4 KiB pages. Every mapping is supervisor-only and executable, with PAT entry 0; only
-//! the leaf entries restrict writes. The tables live in one range of frames, the PML4 first.
+//! 4-level paging: [`Identity`] says what they identity-map, and hv's segments are mapped with 4 KiB
+//! pages. Every mapping is supervisor-only and executable; only the leaf entries restrict writes.
+//! All use PAT entry 0, so that the MTRRs decide the memory types, but for the identity map's 1 GiB
+//! pages, which use entry 3. The tables live in one range of frames, the PML4 first.
 
+use core::fmt;
 use core::ops::Range;
 
 use hv_abi::boot::PAGE_SIZE;
+use hv_boot::map::{Kind, holds_memory};
 
 /// A page table.
 pub type Table = [u64; 512];
@@ -14,24 +17,120 @@ pub type Table = [u64; 512];
 /// The end of the lower half with 4-level paging; identity maps end at or below it.
 pub const LOWER_HALF_END: u64 = 1 << 47;
 
-/// The size of the identity map's pages.
-pub const LARGE_PAGE_SIZE: u64 = 1 << 21;
+/// The identity map covers at least the first 4 GiB, which hold the local APIC and other MMIO.
+const MIN_IDENTITY_END: u64 = 4 << 30;
+
+/// The size of the identity map's smaller pages.
+const LARGE_PAGE_SIZE: u64 = 1 << 21;
+
+/// The size of the identity map's larger pages.
+const HUGE_PAGE_SIZE: u64 = 1 << 30;
 
 const PRESENT: u64 = 1 << 0;
 const WRITABLE: u64 = 1 << 1;
+/// PWT and PCD, which select PAT entry 3.
+const UNCACHED: u64 = 1 << 3 | 1 << 4;
 const LARGE: u64 = 1 << 7;
 const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
 
 /// The bytes that an entry maps at each level: PT, PD, PDPT, and PML4.
 const ENTRY_SPAN: [u64; 4] = [1 << 12, 1 << 21, 1 << 30, 1 << 39];
 
-/// The number of tables that identity-mapping `[0, identity_end)` and mapping the pages in `image`
-/// need, at most.
-pub fn table_count(identity_end: u64, image: Range<u64>) -> usize {
-    let identity = 0..identity_end;
+/// What the tables identity-map: `[0, end)`, which holds the first 4 GiB, all of the memory, the
+/// framebuffer, and the other ranges that the firmware's memory map lists below 128 TiB.
+///
+/// The gigabytes that hold any of the first three take 2 MiB pages. Past them lie only MMIO and
+/// addresses that nothing answers, and each whole gigabyte takes one page, where the processor has
+/// 1 GiB pages. So the tables stay small however far the firmware's map reaches. The MTRRs may give
+/// such a page several memory types, and then the processor's behavior is undefined, unless the
+/// page itself asks for the strictest of them (SDM Vol. 3A §14.11.9; APM Vol. 2 §7.7.4). So it's
+/// UC, which suits all that hv reads there: the registers and the configuration space of devices.
+/// The framebuffer's gigabytes keep the smaller pages, since the MTRRs may make it write-combining.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Identity {
+    end: u64,
+    memory_end: u64,
+    framebuffer: Range<u64>,
+    huge_pages: bool,
+}
+
+impl Identity {
+    /// The map for a machine whose memory map lists `ranges`, with the `framebuffer`, which is empty
+    /// if there's none. It may take 1 GiB pages if `huge_pages`: the processor has them, and PAT
+    /// entry 3 is UC. A range without memory past 128 TiB is left out, since hv needs nothing there.
+    pub fn new(
+        ranges: impl IntoIterator<Item = (Kind, Range<u64>)>,
+        framebuffer: Range<u64>,
+        huge_pages: bool,
+    ) -> Result<Self, TooHigh> {
+        let below = |what, range: &Range<u64>| {
+            let range = range.clone();
+            (range.end <= LOWER_HALF_END)
+                .then_some(range.end)
+                .ok_or(TooHigh { what, range })
+        };
+        let mut memory_end = MIN_IDENTITY_END;
+        let mut end = below("the framebuffer", &framebuffer)?;
+        for (kind, range) in ranges {
+            if holds_memory(kind) {
+                memory_end = memory_end.max(below("memory", &range)?);
+            } else if range.start < LOWER_HALF_END {
+                end = end.max(range.end.min(LOWER_HALF_END));
+            }
+        }
+        Ok(Self {
+            end: end.max(memory_end).next_multiple_of(LARGE_PAGE_SIZE),
+            memory_end,
+            framebuffer,
+            huge_pages,
+        })
+    }
+
+    /// The end of the map, a multiple of 2 MiB, at most [`LOWER_HALF_END`].
+    pub fn end(&self) -> u64 {
+        self.end
+    }
+
+    /// The gigabytes that the map holds, the last one in part if the map ends within it: where each
+    /// starts, and whether one page maps it.
+    fn gigabytes(&self) -> impl Iterator<Item = (u64, bool)> {
+        (0..self.end)
+            .step_by(HUGE_PAGE_SIZE as usize)
+            .map(move |start| (start, self.huge(start)))
+    }
+
+    /// Whether one page maps the gigabyte at `start`: the map holds all of it, past the memory and
+    /// apart from the framebuffer.
+    fn huge(&self, start: u64) -> bool {
+        let end = start + HUGE_PAGE_SIZE;
+        let apart = self.framebuffer.end <= start || end <= self.framebuffer.start;
+        self.huge_pages && end <= self.end && self.memory_end <= start && apart
+    }
+}
+
+/// What the tables would have to map past 128 TiB, where the lower half ends.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TooHigh {
+    what: &'static str,
+    range: Range<u64>,
+}
+
+impl fmt::Display for TooHigh {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Range { start, end } = self.range;
+        write!(
+            f,
+            "{} at {start:#x}..{end:#x} ends above 128 TiB",
+            self.what
+        )
+    }
+}
+
+/// The number of tables that `identity` and mapping the pages in `image` need, at most.
+pub fn table_count(identity: &Identity, image: Range<u64>) -> usize {
     let [_, pt, pd, pdpt] = ENTRY_SPAN;
-    1 + blocks(&identity, pdpt)
-        + blocks(&identity, pd)
+    1 + blocks(&(0..identity.end), pdpt)
+        + identity.gigabytes().filter(|(_, huge)| !huge).count()
         + blocks(&image, pdpt)
         + blocks(&image, pd)
         + blocks(&image, pt)
@@ -63,12 +162,17 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Identity-maps `[0, end)`, read-write; `end` is a multiple of [`LARGE_PAGE_SIZE`], at most
-    /// [`LOWER_HALF_END`].
-    pub fn identity_map(&mut self, end: u64) {
-        assert!(end.is_multiple_of(LARGE_PAGE_SIZE) && end <= LOWER_HALF_END);
-        for address in (0..end).step_by(LARGE_PAGE_SIZE as usize) {
-            self.map(address, address, 1, LARGE | WRITABLE);
+    /// Maps what `identity` says, read-write.
+    pub fn identity_map(&mut self, identity: &Identity) {
+        for (start, huge) in identity.gigabytes() {
+            if huge {
+                self.map(start, start, 2, LARGE | UNCACHED | WRITABLE);
+                continue;
+            }
+            let end = identity.end.min(start + HUGE_PAGE_SIZE);
+            for address in (start..end).step_by(LARGE_PAGE_SIZE as usize) {
+                self.map(address, address, 1, LARGE | WRITABLE);
+            }
         }
     }
 
