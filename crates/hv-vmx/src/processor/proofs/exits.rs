@@ -104,7 +104,10 @@ pub open spec fn exits_by(c: VmcsControls, e: ExceptionControls, x: Intercepts) 
 /// The guest of block `b` exits by exactly hv-virt's intercepts that the block has (`exits_by`), and
 /// once it can take an interrupt, or an NMI, exactly if the block asks for that window, on whichever
 /// processor `cpu` the block enters whose capabilities allow the intercepts. A page fault exits so
-/// whatever its error code, since a canonical block's page-fault mask and match are 0.
+/// whatever its error code, since a canonical block's page-fault mask and match are 0. A physical
+/// interrupt that makes the guest exit stays pending at the CPU, as hv-virt's
+/// `Exit::ExternalInterrupt` says, so the root can take it: "acknowledge interrupt on exit", with
+/// which the exit would take it from the interrupt controller (SDM Vol. 3C §30.1), is off.
 pub proof fn lemma_intercepts_exit(cpu: Cpu, b: Block)
     requires
         cpu.inv(),
@@ -114,6 +117,7 @@ pub proof fn lemma_intercepts_exit(cpu: Cpu, b: Block)
         exits_by(cpu.entry_controls(&b), b.exception_controls(), b.guest().intercepts),
         cpu.entry_controls(&b).interrupt_window_exiting() == b.guest().interrupt_window,
         cpu.entry_controls(&b).nmi_window_exiting() == b.guest().nmi_window,
+        !cpu.entry_controls(&b).acknowledge_interrupt_on_exit(),
 {
     lemma_bitmaps_on(cpu, b);
     assert forall|v: u64, code: u32| v < 32 implies #[trigger] exception_exits(
@@ -166,6 +170,12 @@ pub proof fn lemma_intercepts_exit(cpu: Cpu, b: Block)
         &&& (p2 & (1u64 << 6u64) != 0) == (proc2 & 0x40 != 0)
     }) by (bit_vector);
     assert(view::intercepts(pin, proc1, proc2, u.exception_bitmap) == b.guest().intercepts);
+    let (fx, exit) = (cpu.caps@.exit, e.exit);
+    assert((exit as u64) & (1u64 << 15u64) == 0) by (bit_vector)
+        requires
+            exit == ((fx & 0xffff_ffff) | 0x3c_0204) as u32,
+            fx & 0xffff_ffff & !0x3f_6fffu64 == 0,
+    ;
 }
 
 /// A guest with controls `c` runs the other instructions that have an exiting control of their own

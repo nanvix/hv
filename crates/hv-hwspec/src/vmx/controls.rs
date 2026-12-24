@@ -258,6 +258,11 @@ impl VmcsControls {
         bit(self.exit as u64, 9)
     }
 
+    /// "Acknowledge interrupt on exit": VM-exit bit 15.
+    pub open spec fn acknowledge_interrupt_on_exit(self) -> bool {
+        bit(self.exit as u64, 15)
+    }
+
     /// "Save IA32_PAT": VM-exit bit 18.
     pub open spec fn save_pat(self) -> bool {
         bit(self.exit as u64, 18)
