@@ -817,6 +817,8 @@ impl Cpu {
                 &&& len_fits(info.interrupted)
                 &&& info.reports(run::spec::report(*raw))
                 &&& info.exit.described(run::spec::report(*raw))
+                &&& info.exit matches Exit::NestedFault { linear, reserved, .. } ==> !reserved && (
+                linear is Some == (raw.qualification & 0x80 != 0))
                 &&& info.exit is Unsupported ==> spec::gave(
                     *self,
                     *final(block),

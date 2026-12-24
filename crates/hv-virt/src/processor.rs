@@ -368,4 +368,20 @@ pub trait Processor {
     ;
 }
 
+/// Exit `info` is what `enter` returned on CPU `cpu`, of a run from some block that left block
+/// `after` (#3027): the report that `after` keeps describes it (`Exit::described`), the processor
+/// took it (`Processor::took`), and an unsupported one has its reason (`unfit`,
+/// `Processor::gave_up`). hv-vp requires it where it acts on the exit, so that it handles,
+/// forwards, or shuts a VP down only on the exit that `enter` returned.
+pub open spec fn returned<P: Processor>(cpu: P, after: P::Block, info: ExitInfo) -> bool {
+    &&& info.exit.described(after.exit_report())
+    &&& exists|before: P::Block|
+        #![trigger cpu.took(&before, &after, info)]
+        {
+            &&& cpu.took(&before, &after, info)
+            &&& info.exit is Unsupported ==> unfit(after.guest(), after.exit_report())
+                || cpu.gave_up(&before, &after, info)
+        }
+}
+
 } // verus!

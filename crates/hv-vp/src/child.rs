@@ -66,6 +66,8 @@ use hv_virt::guest::{Activity, Owned, Reg, Segment};
 use hv_virt::guest::{CHILD_CR0, CHILD_CR4};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
+#[cfg(verus_keep_ghost)]
+use hv_virt::processor::returned;
 use hv_virt::reflect::{DEBUG_CONDITIONS, RFLAGS_RF, Recorded, Reflection, reflect, reflection};
 use hv_vlapic::registers::Effect;
 use vstd::rwlock::RwLock;
@@ -1041,12 +1043,14 @@ impl<B: ControlBlock> Exited<B> {
 /// Right before a VP's run returns the CPU to the root after an exit that it forwards, for the
 /// proofs (T7): the run left the VP as `exited` says (`Exited::ok`), and the backend reported the
 /// exit as hv-spec's report of it (`Exited::report`), which is hv-spec's `exit::to_root`
-/// (`switch::exited::lemma_exited_b`). Like `untaken`, it only requires, and it does nothing.
-pub proof fn exited<B: ControlBlock>(exited: Exited<B>)
+/// (`switch::exited::lemma_exited_b`), and it's the exit that the entry on `cpu` returned, as
+/// `Processor::enter` ensures of it (`returned`). Like `untaken`, it only requires, and it does
+/// nothing.
+pub proof fn exited<P: Processor>(cpu: P, exited: Exited<P::Block>)
     requires
         exited.ok(),
         reports(exited.info, exited.report()),
-        exited.info.exit.described(exited.report()),
+        returned(cpu, exited.ran.block, exited.info),
 {
 }
 
@@ -1111,14 +1115,15 @@ impl<B: ControlBlock> Exited<B> {
 }
 
 /// Right before a VP's run returns the CPU to the root after an exit that shuts the VP down, for
-/// the proofs (T7): the run left the VP as `exited` says (`Exited::shut`), and the backend
-/// reported the exit as `Exited::report`, which is hv-spec's `exit::to_root` after a triple fault
-/// (`switch::shut`). Like `exited`, it only requires, and it does nothing.
-pub proof fn shut_down<B: ControlBlock>(exited: Exited<B>)
+/// the proofs (T7): the run left the VP as `exited` says (`Exited::shut`), and the backend reported
+/// the exit as `Exited::report`, which is hv-spec's `exit::to_root` after a triple fault
+/// (`switch::shut`), and it's the exit that the entry on `cpu` returned (`returned`). Like
+/// `exited`, it only requires, and it does nothing.
+pub proof fn shut_down<P: Processor>(cpu: P, exited: Exited<P::Block>)
     requires
         exited.shut(),
         reports(exited.info, exited.report()),
-        exited.info.exit.described(exited.report()),
+        returned(cpu, exited.ran.block, exited.info),
 {
 }
 
@@ -4430,17 +4435,18 @@ fn reflect_on<B: ControlBlock>(
     }
 }
 
-/// Handles exit `info` of an entry that ran the child's VP of record `rec` on `cpu`, which `route`
-/// sends to `disposition`, with `held` the delivery that the entry held back, `carried` the PIC's
-/// vector of a stage B VP's delivery (`Pic::carried`), which the handling never gives to the
-/// vLAPIC, and `left` the PIC's vector in its run page (`Pic::left`), which a stage B VP's HLT
-/// reads (`halt_exit`), both as the entry's plan left them (`pic_from`, which `entry` witnesses),
-/// and `served` the registers of a VMCALL that hv serves (`fast::served`), and leaves in `read`
-/// what it read of the host to answer a synthetic MSR (`synthetic_exit`):
-/// hv handles the exit itself and the VP runs again (None), or the run stops, for the reason that
-/// it returns, and with whether hv handled this exit itself first. It keeps a ready block ready,
-/// so its caller, `finish_exit`, sees only these ensures of each exit's handling, and `last` takes
-/// the last entry of the handling's holds of a stage B VP's APIC side, if it holds the side.
+/// Handles exit `info` that an entry of the child's VP of record `rec` on `cpu` returned, as
+/// `Processor::enter` ensures of it (`returned`), which `route` sends to `disposition`, with `held`
+/// the delivery that the entry held back, `carried` the PIC's vector of a stage B VP's delivery
+/// (`Pic::carried`), which the handling never gives to the vLAPIC, and `left` the PIC's vector in
+/// its run page (`Pic::left`), which a stage B VP's HLT reads (`halt_exit`), both as the entry's
+/// plan left them (`pic_from`, which `entry` witnesses), and `served` the registers of a VMCALL
+/// that hv serves (`fast::served`), and leaves in `read` what it read of the host to answer a
+/// synthetic MSR (`synthetic_exit`): hv handles the exit itself and the VP runs again (None), or
+/// the run stops, for the reason that it returns, and with whether hv handled this exit itself
+/// first. It keeps a ready block ready, so its caller, `finish_exit`, sees only these ensures of
+/// each exit's handling, and `last` takes the last entry of the handling's holds of a stage B VP's
+/// APIC side, if it holds the side.
 #[allow(clippy::too_many_arguments, reason = "the exit, its route, and the run's deliveries")]
 #[verifier::spinoff_prover]
 fn handle_exit<P: Processor, H: Host<P::Block>>(
@@ -4466,7 +4472,7 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
         len_fits(info.interrupted),
         len_fits(held),
         reports(info, old(rec).block.exit_report()),
-        info.exit.described(old(rec).block.exit_report()),
+        returned(*old(cpu), old(rec).block, info),
         left matches Some(v) ==> 16 <= v,
         pic_from(entry, *old(rec), carried, left),
         *old(wake) == None,
@@ -4665,14 +4671,14 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
     }
 }
 
-/// Handles exit `info` as `handle_exit` does, or a stage B VP's access to its xAPIC page as
-/// `page::page_exit` does, with its result, and then settles the run's PIC vectors `pic`, as the
-/// entry's plan left them (`pic_from`, which `entry` witnesses), which it returns: a vector that
-/// the handling displaced goes back to the run page (`Pic::handled`), and the record's PIC mark
-/// follows. If the run then returns the CPU to the root after an exit that it forwards, it states
-/// what the run left of the VP, for the proofs (`exited`). Its own function, so that `run`'s loop,
-/// whose proof it made too costly, doesn't see what a forwarded exit leaves of the record
-/// (`redone`).
+/// Handles exit `info` that the entry returned (`returned`) as `handle_exit` does, or a stage B
+/// VP's access to its xAPIC page as `page::page_exit` does, with its result, and then settles the
+/// run's PIC vectors `pic`, as the entry's plan left them (`pic_from`, which `entry` witnesses),
+/// which it returns: a vector that the handling displaced goes back to the run page
+/// (`Pic::handled`), and the record's PIC mark follows. If the run then returns the CPU to the root
+/// after an exit that it forwards, it states what the run left of the VP, for the proofs
+/// (`exited`). Its own function, so that `run`'s loop, whose proof it made too costly, doesn't see
+/// what a forwarded exit leaves of the record (`redone`).
 #[allow(clippy::too_many_arguments, reason = "`handle_exit`'s, with the run's PIC vectors")]
 #[verifier::spinoff_prover]
 fn finish_exit<P: Processor, H: Host<P::Block>>(
@@ -4696,7 +4702,7 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
         len_fits(info.interrupted),
         len_fits(held),
         reports(info, old(rec).block.exit_report()),
-        info.exit.described(old(rec).block.exit_report()),
+        returned(*old(cpu), old(rec).block, info),
         pic.wf(),
         pic_from(entry, *old(rec), pic.carried, pic.left),
         *old(wake) == None,
@@ -4729,7 +4735,7 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
             (Stop::Interrupted, true),
         ) || r.0 == Some((Stop::Shutdown, false)),
 {
-    let ghost (ran, caps) = (*rec, cpu.caps());
+    let ghost (ran, caps, entered) = (*rec, cpu.caps(), *cpu);
     let ghost syscfg = <H::Memory as Blocks<P::Block>>::backend() == Backend::Svm;
     // A stage B VP's access to its xAPIC page, which hv serves if the vLAPIC claims the page.
     let page = if let (
@@ -4770,11 +4776,11 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
             (_, false),
         ))) {
             lemma_redone(ran, handled, *rec, info, held);
-            exited(Exited { ran, rec: *rec, info, held });
+            exited(entered, Exited { ran, rec: *rec, info, held });
         }
         if shuts(disposition, info.exit) && r is Some {
             lemma_shut_off(ran, handled, *rec, info, held);
-            shut_down(Exited { ran, rec: *rec, info, held });
+            shut_down(entered, Exited { ran, rec: *rec, info, held });
         }
         if serves_itself(ran.apic, disposition, info.exit) && (r is None || r == Some(
             (Stop::Interrupted, true),
@@ -4862,7 +4868,7 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
         ok ==> ready(*final(block), caps),
         r matches Some(info) ==> info.wf(),
         r matches Some(info) ==> reports(info, final(block).exit_report()),
-        r matches Some(info) ==> info.exit.described(final(block).exit_report()),
+        r matches Some(info) ==> returned(*final(cpu), *final(block), info),
         r matches Some(info) ==> final(block).guest().allows_exit(info.exit),
         r matches Some(info) ==> final(block).guest().cr_exit_ok(info.exit),
         r is None || !r->Some_0.exit.entered() ==> replanned(
@@ -4994,7 +5000,7 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
             &&& info.wf()
             &&& len_fits(info.interrupted)
             &&& reports(info, final(rec).block.exit_report())
-            &&& info.exit.described(final(rec).block.exit_report())
+            &&& returned(*final(cpu), final(rec).block, info)
             &&& final(rec).redo == old(rec).redo
             &&& final(rec).redo_pic == old(rec).redo_pic
             &&& pic_from(entry, *final(rec), carried, left)
