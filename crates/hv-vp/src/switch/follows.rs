@@ -101,7 +101,7 @@ proof fn lemma_goes<B: ControlBlock>(leg: Leg<B>)
         | Step::Probed(_)
         | Step::Accessed(_)
         | Step::Halted(..)
-        | Step::Unstated(..)
+        | Step::Finished(_)
         | Step::Halt(_) => {
             reveal(Leg::given);
         },
