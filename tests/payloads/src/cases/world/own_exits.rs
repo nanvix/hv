@@ -17,7 +17,7 @@
 //! | WBINVD, PAUSE | they complete | hv, if the platform below it forces the exit, or else what runs below hv; the check's line says which |
 //! | MONITORX, MWAITX (AMD) | #UD | hv's SVM backend, which leaves no exit to count, or a processor without them; a processor that has them would run them if they didn't exit |
 //! | GETSEC (Intel) | #UD, and no exit | the processor, while CR4.SMXE is clear, as hv keeps it for a child |
-//! | ENCLS (Intel) | an exit, then #UD | hv, which asks for the exit where it can; a processor without SGX1 raises #UD itself, before any exit, and the check then skips |
+//! | ENCLS (Intel) | an exit, then #UD, wherever the root's ENCLS exits | hv, which asks for both exits where the processor lets it; elsewhere the processor answers, with #UD if it has no SGX1 and with #GP if it does, and the check skips |
 //!
 //! The fault alone wouldn't show the exit: without it, KVM raises the same #GP for RDPMC where the
 //! CPU has no performance counter. VMXON and VMRUN run in protected mode, since outside it the
@@ -32,6 +32,7 @@ use hv_abi::hypercall::{CallCode, Control, Status};
 use hv_abi::register::RegisterName;
 
 use super::{GP_BYTE, LOW, PORT, RESET_CR0, RUN, SHARED, STACK, UNPAGED_CR0};
+use crate::cases::encls;
 use crate::child::{dispatch, set_registers};
 use crate::harness::Harness;
 use crate::{cmdline, hypercall, x86};
@@ -61,8 +62,8 @@ type Own = (&'static str, &'static [u8], usize, u64, Option<u64>);
 const MONITOR: usize = 39;
 const MWAIT: usize = 36;
 const ENCLS: usize = 60;
-/// The leaf of the VP's ENCLS, in EAX, which SGX doesn't define: without an exit or a #UD, it would
-/// raise #GP and touch no memory.
+/// The leaf of the VP's ENCLS, in EAX, which SGX doesn't define: where ENCLS neither exits nor
+/// raises #UD, this leaf raises #GP, and touches no memory.
 const ENCLS_LEAF: u64 = 62;
 
 /// The instructions that the VP runs in real mode, on both vendors' processors.
@@ -147,10 +148,18 @@ fn check(h: &mut Harness, child: u64, &(what, bytes, reason, out, exits): &Own, 
             format_args!("a VP's {what}"),
             "no exit, and #UD, as from a processor that lacks it or whose firmware turned it off",
         ),
-        (Some(1), Some(0)) if answered && reason == ENCLS => h.skip(
-            format_args!("a VP's {what}"),
-            "no exit, and #UD, which a processor without SGX1 raises itself",
-        ),
+        (Some(1), Some(0))
+            if ready
+                && reason == ENCLS
+                && matches!(wrote, Some(UD_BYTE | GP_BYTE))
+                && !encls::exits() =>
+        {
+            h.skip(
+                format_args!("a VP's {what}"),
+                "the root's doesn't exit either: the processor has no SGX1, or doesn't let hv \
+                 intercept ENCLS",
+            );
+        }
         _ => {
             let kind = RUN.control().message.header.kind.0;
             let got = format_args!("wrote {wrote:x?}, exits {exited:?}, last message {kind:#x}");

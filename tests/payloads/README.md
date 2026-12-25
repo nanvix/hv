@@ -65,11 +65,11 @@ completes. WHPX's nested VMX forces MONITOR's and MWAIT's exits, so there the tw
 answer, but not that hv asked for the exits, and their lines say so. WBINVD and PAUSE complete, in
 hv or below it, as the platform decides, and the check's line says which. MONITORX and MWAITX, on
 AMD's processors, raise #UD, from hv, which counts no exit for them, or from a processor without
-them. GETSEC's #UD is the processor's own, without an exit. ENCLS exits once and raises #UD where
-the processor has SGX1 and lets hv intercept it, and its check skips where the processor raises #UD
-itself, as in the `encls` case. MONITOR's and MWAIT's checks skip where the two raise #UD without an
-exit and the root's CPUID doesn't list MONITOR, as on a processor that lacks them or whose firmware
-turned them off.
+them. GETSEC's #UD is the processor's own, without an exit. ENCLS must exit once and raise #UD
+wherever the root's exits, which the check tries in the same boot. Elsewhere the processor answers
+the VP itself, with #UD or #GP, and the check skips. MONITOR's and MWAIT's checks skip where the two
+raise #UD without an exit and the root's CPUID doesn't list MONITOR, as on a processor that lacks
+them or whose firmware turned them off.
 The `zeroing` case fills pages with a pattern, deposits them into an empty pool, has a child take
 some of them for its tables and give them back, and checks that every page it withdraws reads
 back as zeros, whether it held a table or hv never used it.
