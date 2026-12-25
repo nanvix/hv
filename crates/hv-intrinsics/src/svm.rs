@@ -400,7 +400,9 @@ pub struct Kick<'a> {
 ///   trampoline's own CLGI then leaves as it is.
 /// - `vmcb` is the 4-KByte-aligned physical address of a VMCB whose controls and state keep the
 ///   guest within what it may use, and which no other CPU uses until this returns. With `kick`,
-///   its controls intercept NMIs.
+///   its controls intercept NMIs. If they intercept SMIs, all of the guest's port I/O exits: with
+///   an SMI pending that one of its I/O instructions raised, "the effect of executing STGI in the
+///   hypervisor is undefined" (§15.22.3).
 /// - `host` is the 4-KByte-aligned physical address of this CPU's host VMCB, which holds hv's
 ///   state as `vmsave` stored it on this CPU.
 /// - The processor supports what `switch` turns on: IA32_SPEC_CTRL, which holds

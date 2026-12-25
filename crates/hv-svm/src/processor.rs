@@ -647,11 +647,12 @@ impl<H> Runner<H> {
         };
         // SAFETY: SVM is on with this processor's host save area (`cpu::enable`), and hv runs with
         // RFLAGS.IF clear. The block's controls keep its guest within what hv gave it, with NMIs
-        // intercepted, and no other processor runs it. The host VMCB holds hv's state,
-        // IA32_DEBUGCTL holds 0, and the kick is this processor's (`Runner::new`). The processor
-        // supports what `set_mitigations` turned on. The block's IA32_DEBUGCTL sets no bit but BTF
-        // (`prepare_switch`), and its filter's MSRPM intercepts the guest's writes to the MSR
-        // whatever its policy decides (`Filter`'s invariant, `filter::spec::guarded`).
+        // intercepted, and no other processor runs it. They intercept SMIs for a child alone
+        // (`entry_vectors`), whose port I/O all exits (hv-vp's `ChildFilter`). The host VMCB holds
+        // hv's state, IA32_DEBUGCTL holds 0, and the kick is this processor's (`Runner::new`). The
+        // processor supports what `set_mitigations` turned on. The block's IA32_DEBUGCTL sets no
+        // bit but BTF (`prepare_switch`), and its filter's MSRPM intercepts the guest's writes to
+        // the MSR whatever its policy decides (`Filter`'s invariant, `filter::spec::guarded`).
         let (e, Tracked(ran)) = unsafe {
             block.run(self.host, self.gate, &mut switch, kick, &self.cpu, prepared)
         };
