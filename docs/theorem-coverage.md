@@ -131,7 +131,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 | A hide takes a frame out of the domain, and a drain has every IOMMU drop what it cached | hv-iommu `Iommu::hide`, `drain`; `AmdVi::hide`, `drain` |
 | hv takes every unit and every RMRR that the DMAR lists, or every IOMMU and every IVMD that the IVRS lists, or it refuses to start, as it does for an IVRS block of a type that it doesn't know. It reads types 50h and 51h, which AMD's specification doesn't define, as IVMDs, as AMD's own firmware code writes them (#3047) | hv-iommu `dmar::take`, `amdvi::ivrs::take` (`spec::taken`, of each) |
 | hv's check of the firmware's word on its SMI handlers passes only where the firmware lists a WSMT, and each one that it lists has all three flags (#3121) | hv-acpi `wsmt::promises`, `wsmt::check`, `wsmt::proofs::lemma_vouched` |
-| VT-d's bring-up: each unit that it's given translates with hv's tables, which map none of hv's frames | hv-iommu `boot::start`, `boot::hv_runs`, `drhd::check`; hv-mm `FrameTable::domain_bound` |
+| VT-d's bring-up: each unit that it's given translates with hv's tables, which map none of hv's frames, and its takeover turns off the protected memory regions that firmware may have left on | hv-iommu `boot::start`, `boot::hv_runs`, `drhd::check`, `unit::Unit::start`; hv-mm `FrameTable::domain_bound` |
 | AMD-Vi's: the same, and the domain leaves out the page of all ones and the HyperTransport range | hv-iommu `amdvi::platform::start`, `amdvi::dte::build`, `amdvi::io_table::proofs::lemma_walk`, `amdvi::command::domain_pages`, `amdvi::queue::invalidate` |
 
 - **On main.** hv-mm: hv's frames and the reserved ranges never change after boot, and only root RAM is deposited
@@ -153,8 +153,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   regions, and the RMRRs (#450, #1234), which hv-mm computes in verified code, as it does the deposit pool's size
   (`FrameTable::domain_bound`, `frames::pool_size`, #1367, frame-ownership). `boot::start` takes every unit over with
   it, each of which fits (#451). hv gives a unit no root table, queue, or status word at or above the host address
-  width, whose bits there a unit ignores, so the unit uses hv's pages and no others (#515), and by its code, the
-  takeover turns off the protected memory regions that firmware may have left on, once translation is on (#424). hv's
+  width, whose bits there a unit ignores, so the unit uses hv's pages and no others (#515), and the takeover
+  turns off the protected memory regions that firmware may have left on, once translation is on (#424, #3035). hv's
   boot glue, which is trusted, brings VT-d up with them, over hv's frame table (#544). The boot table built from the
   platform's description: the memory map's kinds, hv's ranges from the validated layout, the physical-address limit from
   CPUID, and the DMAR's records (#1142), with hv's ranges and the units' registers proved hv's, but for the page of all
@@ -183,9 +183,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     does with the device's system management messages. Only the bound is proved, 0 to 3 (hv-iommu `amdvi::sysmgt::of`),
     and none of these values lets a device reach memory but through the domain. Unit tests and the `amdvi-ivrs` fuzz
     target check the rest.
-  - Two of VT-d's steps, which review and tests cover: that `boot::start` checks every unit before it takes the first,
-    and that the takeover turns off the protected memory regions that firmware left on (#3035). If the first went wrong,
-    hv would stop, and a region left on would only block DMA.
+  - That VT-d's `boot::start` checks every unit before it takes the first, which review and tests cover. If it went
+    wrong, hv would stop.
+  - That a unit's protected memory regions turn off as the manual says, which hv-iommu's model assumes (`regs::spec`).
+    QEMU's unit has none, so no run has shown it. A region left on would only block DMA.
   - **That no processor runs but those that the MADT marks as enabled (#3146).** hv starts the root only once each of
     these runs hv, and sends any others an INIT alone (above). If the firmware started one without marking it, it then
     waits for a start-up IPI, which a device of the root's may send, or, with its local APIC off, is still in the

@@ -938,4 +938,15 @@ fn counts_vtds_frames_and_leaves_firmwares_queue_to_the_hardware() {
     let detail = detail.unwrap();
     let caveat = detail.contains("; at the latest, hv logs") && detail.ends_with("vtd-units first");
     assert!(caveat, "{detail}");
+    // Firmware enabled the unit's protected memory regions, and PRS hasn't shown it yet. Once it
+    // has, hv turns them off itself.
+    let mut regions = platform();
+    regions.vtd[0].pmen = 1 << 31;
+    let why = "firmware left a change of unit 0's protected memory regions pending: if it stays \
+               so, hv logs \"hv refuses to start: VT-d: Unit(0, Timeout)\"";
+    let unknown = Some((Verdict::Unknown, None, Some(why.into())));
+    assert_eq!(found(&regions, "vtd-takeover"), unknown);
+    regions.vtd[0].pmen |= 1;
+    let verdict = found(&regions, "vtd-takeover").map(|(verdict, ..)| verdict);
+    assert_eq!(verdict, Some(Verdict::Pass));
 }
