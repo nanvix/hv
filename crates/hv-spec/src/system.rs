@@ -7,6 +7,8 @@ use vstd::prelude::*;
 use hv_hwspec::lapic::access::Apic;
 use hv_hwspec::lapic::timer::Count;
 
+#[cfg(verus_keep_ghost)]
+use crate::abi::apic::vlapic_names;
 use crate::exit::{Exit, ExitInfo};
 use crate::hypercall::{Hypercall, InterruptRequest, Outcome};
 use crate::prim::*;
@@ -143,8 +145,17 @@ pub open spec fn elsewhere(step: Step, cpu: CpuId) -> bool {
     }
 }
 
+/// Step `step` may come between two steps of the VP on CPU `cpu`: it's `elsewhere`, or an IPI, which
+/// the VP may have sent itself. A stage B VP's ICR write sends one, and each receiver's delivery is a
+/// step after the write's (`exit::apic_served`). `Step::Ipi` asks for no write, so this takes an IPI
+/// that the VP never asked for, too: that hv sends what an ICR asks for, and nothing else, is hv-vp's
+/// to prove (its `Directory::sent`).
+pub open spec fn beside(step: Step, cpu: CpuId) -> bool {
+    elsewhere(step, cpu) || step is Ipi
+}
+
 /// From `s` to `t`, CPU `cpu` keeps its mode, so it runs the same VP, and that VP changes only in
-/// its registers and its pending events, as the steps `elsewhere` leave a child VP that waits in hv
+/// its registers and its pending events, as the steps `beside` it leave a child VP that waits in hv
 /// (`proofs::elsewhere::lemma_runs_stay`): an IPI or an interrupt may reach it meanwhile.
 pub open spec fn stays(s: State, t: State, cpu: CpuId) -> bool {
     let v = s.running(cpu);
@@ -154,16 +165,21 @@ pub open spec fn stays(s: State, t: State, cpu: CpuId) -> bool {
 }
 
 /// From `s` to `t`, the remote flush that the VP on CPU `cpu` waits for in `s`, if any, stays,
-/// with its reps, the VP's partition keeps its stage, and a stage A VP keeps its registers, as the steps `elsewhere` leave the VP
+/// with its reps, the VP's partition keeps its stage, a stage A VP keeps its registers, and a stage B
+/// VP all but its vLAPIC's (`abi::apic::vlapic_names`), as the steps `beside` it leave the VP
 /// (`proofs::elsewhere::lemma_runs_stay`): only the VP's own `FlushDone` ends its flush, the other
 /// VPs' entries only drop its targets (`exit::flush::fresh`), and only a stage B VP's receipts and
-/// timer change its registers from elsewhere (`env::received`, `exit::expired`).
+/// timer change its registers from elsewhere (`env::received`, `exit::expired`), which write its
+/// vLAPIC's.
 pub open spec fn keeps_wait(s: State, t: State, cpu: CpuId) -> bool {
     let v = s.running(cpu);
     let (a, b) = (s.partitions[v.partition].flushes, t.partitions[v.partition].flushes);
     &&& a.contains_key(v.index) ==> b.contains_key(v.index) && b[v.index].reps == a[v.index].reps
     &&& t.partitions[v.partition].apic == s.partitions[v.partition].apic
     &&& !s.partitions[v.partition].apic ==> t.vp(v).regs == s.vp(v).regs
+    &&& s.partitions[v.partition].apic ==> t.vp(v).regs.remove_keys(vlapic_names()) == s.vp(
+        v,
+    ).regs.remove_keys(vlapic_names())
 }
 
 /// The states hv starts the root in (§4.2), on a platform that meets the boot preconditions:

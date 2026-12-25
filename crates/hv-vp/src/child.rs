@@ -1888,12 +1888,19 @@ pub trait Host<B: ControlBlock>: RawReader {
     /// The windows that the VP's VMM asked for.
     fn windows(&self) -> Windows;
 
-    /// Takes `e`, an event that `events` reported, which the next entry injects.
-    fn take(&mut self, e: Injection);
+    /// Takes `e`, an NMI or an external interrupt that `events` reported, which the next entry
+    /// injects.
+    fn take(&mut self, e: Injection)
+        requires
+            e is Nmi || e is Interrupt,
+    ;
 
     /// Asserts `e`, an NMI or an external interrupt, for a stage A VP: the run page's, which the
     /// dispatch takes as AssertInterrupt would, or one that hv took and didn't deliver.
-    fn assert(&mut self, e: Injection);
+    fn assert(&mut self, e: Injection)
+        requires
+            e is Nmi || e is Interrupt,
+    ;
 
     /// Before an entry of `block`, the VP's control block, whose nested root is `root`, on the CPU
     /// that the run is on, whose slot for its checks is `checks`: makes the CPU's cached translations of

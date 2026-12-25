@@ -77,14 +77,16 @@ use crate::block::run::proofs::{
     lemma_entered_from, lemma_prepared, lemma_same_of, lemma_switched,
 };
 #[cfg(verus_only)]
-use crate::block::run::regs::{adjusts, settles};
+use crate::block::run::regs::proofs::lemma_settles_but;
+#[cfg(verus_only)]
+use crate::block::run::regs::{adjusts, handed, settles};
 #[cfg(verus_only)]
 use crate::block::run::spec::{holds, owned_kept, same, switched};
 use crate::block::run::{Prepared, Snapshot};
 use crate::caps::Caps;
 use crate::cpu::{Cpu, Mitigations, Paging, Permit, Vmrun};
 #[cfg(verus_only)]
-use crate::cpu::{Run, Setting};
+use crate::cpu::{On, Run, Setting};
 use crate::fetch::Port;
 use crate::step::{self, Armed};
 use refused::Refused;
@@ -182,6 +184,11 @@ impl<H> Runner<H> {
     /// guests shares with the bootstrap processor.
     pub open(crate) spec fn spec_entry_caps(&self) -> SvmCaps {
         self.cpu.spec_caps()@
+    }
+
+    /// The processor, as far as its guests' runs depend on it (`Cpu::on`).
+    pub open(crate) spec fn on(&self) -> On {
+        self.cpu.on()
     }
 
     /// `Processor::current`.
@@ -831,7 +838,7 @@ impl<H> Runner<H> {
                     spec_ctrl: final(block).guest().spec_ctrl,
                     ..taken.guest()
                 })
-                &&& settles(old(block).state(), final(block).guest())
+                &&& settles(handed(*old(block), *switch), final(block).guest())
                 &&& owned_kept(final(block).guest(), taken.guest())
                 &&& !debugctl ==> final(block).guest().reg(Reg::DebugCtl) == old(block).guest().reg(
                     Reg::DebugCtl,
@@ -862,7 +869,9 @@ impl<H> Runner<H> {
             Some(Exit::Unsupported { reason: code as u32 })
         } else {
             let ghost exited = *block;
-            if !block.conclude_switch(switch, debugctl) {
+            let ok = block.conclude_switch(switch, debugctl);
+            let ghost back = *block;
+            if !ok {
                 proof {
                     why =
                     Broke::SpecCtrl {
@@ -886,6 +895,10 @@ impl<H> Runner<H> {
                 }
                 Some(Exit::Unsupported { reason: code as u32 })
             } else {
+                proof {
+                    let h = handed(exited, *switch);
+                    lemma_settles_but(back.state(), h, block.guest());
+                }
                 None
             }
         };

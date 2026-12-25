@@ -861,7 +861,8 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
     }
 
     fn events(&mut self) -> (Events, Tracked<(Entry, Entry, Entry)>) {
-        self.slot.snapshot()
+        let (events, _) = self.slot.snapshot(Tracked::assume_new());
+        (events, Tracked::assume_new())
     }
 
     fn windows(&self) -> Windows {
@@ -871,7 +872,8 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
     // The dispatch writes the slot's event words with the right that it took from its claim, which
     // plain builds erase (`Slot::take_unsealed`).
     fn take(&mut self, e: Injection) {
-        self.slot.take(e, Tracked::assume_new());
+        self.slot
+            .take(e, Tracked::assume_new(), Tracked::assume_new());
     }
 
     fn assert(&mut self, e: Injection) {

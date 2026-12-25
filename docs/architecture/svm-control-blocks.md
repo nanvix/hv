@@ -219,7 +219,9 @@ sequenceDiagram
   anew. Elsewhere, and under TCG, the VP's value stays in the backend's own state, the trampoline switches the MSR
   by WRMSR, and the field stays 0. After each exit that defines the save area, the backend takes the VP's value back
   from its home and checks it against the block's bits (`Block::conclude_switch`): a value with another bit puts
-  back the state from before the entry and reports an unsupported exit.
+  back the state from before the entry and reports an unsupported exit. Either way, `Block::run` proves that each
+  VMRUN's guest finds the VP's value and that hv gets back the one that it leaves, given what docs/TRUSTED.md says
+  of the trampoline and of VMRUN (`Block::run_raw`).
 - IA32_DEBUGCTL: VMRUN loads it only under LBR virtualization, which hv leaves off, so the trampoline loads the VP's
   value after the DIV0 clear (`Block::prepare_switch`), and right after it saves the guest's registers it reads the
   guest's value back and loads hv's, 0. hv's value is 0 from SVM's enabling on (`cpu::enable` clears it), so a VP
