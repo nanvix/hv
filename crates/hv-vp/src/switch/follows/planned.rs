@@ -260,7 +260,11 @@ proof fn lemma_kept<B: ControlBlock>(leg: Leg<B>)
     reveal(at);
     reveal(replanned);
     let rec = match leg.from.phase {
-        Phase::Planned { plan, carried } => requeued(leg.from.rec, plan.inject, carried is Some),
+        Phase::Planned { plan, carried, .. } => requeued(
+            leg.from.rec,
+            plan.inject,
+            carried is Some,
+        ),
         _ => leg.from.rec,
     };
     lemma_replanned_view_a(rec, leg.to.rec, leg.s.vp(leg.v).events);

@@ -190,8 +190,8 @@ use runs::{on_own, ran_own};
 use steps::Steps;
 #[cfg(verus_keep_ghost)]
 use steps::{
-    Did, Entered, Made, Own, Phase, Point, Reach, Step, displaced, may_be_page, opening, passes,
-    returns,
+    Did, Entered, Made, Own, Phase, Point, Reach, Step, among, displaced, may_be_page, of_window,
+    opening, passes, returns, theirs,
 };
 
 verus! {
@@ -1551,6 +1551,12 @@ pub open spec fn routed(apic: bool, d: Disposition, e: Exit) -> bool {
         }
 }
 
+/// Disposition `d` hands the VMM exit `e`, if it's a window's, exactly where that window is the VMM's,
+/// as `vmms` says (`steps::theirs`). After any other window's exit, the VP runs on.
+pub open spec fn hands_window(d: Disposition, e: Exit, vmms: bool) -> bool {
+    of_window(e) ==> (d is ToRoot <==> vmms)
+}
+
 impl<B: ControlBlock> Exited<B> {
     /// The run's handling of the exit kept what the record's view holds besides the VP's registers
     /// (`steady`). So, given the registers that hv-spec's `exit::handled` leaves, the record holds
@@ -2467,6 +2473,33 @@ fn vmm_interrupt(windows: Windows, cr8: u8) -> (r: bool)
         r == (windows.interrupt && (windows.class == 0 || cr8 < windows.class)),
 {
     windows.interrupt && (windows.class == 0 || cr8 < windows.class)
+}
+
+/// Plan `mine`, hv's own for an entry of the VP of record `rec`, with the windows `windows` that the VMM
+/// asked for (`steps::opening`), and the ones whose exits are the VMM's (`steps::theirs`). The VMM's
+/// windows wait while the entry holds back a delivery: the VP takes no other event before it, and
+/// hv's plan opens only the window that this delivery needs. A stage B VP's VMM asks for the interrupt
+/// window only for its PIC, which goes ahead of the vLAPIC's vectors, so that window's exit is the
+/// VMM's even if hv waits for it too.
+fn open_windows<B>(mine: Plan, windows: Windows, rec: &Record<B>) -> (r: (Plan, Windows))
+    ensures
+        r.0 == opening(mine, windows, *rec),
+        r.1 == theirs(mine, windows, *rec),
+{
+    let free = mine.inject.is_some() || rec.redo.is_none();
+    let interrupt = free && vmm_interrupt(windows, rec.cr8);
+    let nmi = free && windows.nmi;
+    let plan = Plan {
+        inject: mine.inject,
+        interrupt_window: mine.interrupt_window || interrupt,
+        nmi_window: mine.nmi_window || nmi,
+    };
+    let vmms = Windows {
+        interrupt: interrupt && (rec.apic || !mine.interrupt_window),
+        class: 0,
+        nmi: nmi && !mine.nmi_window,
+    };
+    (plan, vmms)
 }
 
 /// A stage B VP's PIC vectors, as its run keeps them from entry to entry (`run`): the one that the
@@ -3871,7 +3904,11 @@ fn plan_entry<B: ControlBlock, H: Host<B>>(
             &&& final(steps)@.ends(
                 *rec,
                 final(pic).left,
-                Phase::Planned { plan: opening(plan, windows, *rec), carried: final(pic).carried },
+                Phase::Planned {
+                    plan: opening(plan, windows, *rec),
+                    vmms: theirs(plan, windows, *rec),
+                    carried: final(pic).carried,
+                },
                 None,
             )
         },
@@ -3927,6 +3964,7 @@ fn plan_entry<B: ControlBlock, H: Host<B>>(
                 *rec,
                 old(pic).left,
                 opening(p, windows, *rec),
+                theirs(p, windows, *rec),
                 *pic,
             );
         }
@@ -3953,6 +3991,7 @@ fn plan_entry<B: ControlBlock, H: Host<B>>(
                 *rec,
                 old(pic).left,
                 opening(p, windows, *rec),
+                theirs(p, windows, *rec),
                 *pic,
             );
         }
@@ -3962,7 +4001,7 @@ fn plan_entry<B: ControlBlock, H: Host<B>>(
 
 /// Adds the step of `plan_entry`'s plan to `steps`: hv planned the entry `entry` from record `rec`
 /// and the run page's PIC vector `left`, with the windows `w` that the VMM asked for, as plan `plan`,
-/// which injects `inject` and leaves the PIC's vectors `pic`.
+/// which leaves the PIC's vectors `pic`, and of whose windows the VMM's are `vmms`.
 proof fn planned<B: ControlBlock>(
     steps: Steps<B>,
     entry: Late<B>,
@@ -3970,11 +4009,12 @@ proof fn planned<B: ControlBlock>(
     rec: Record<B>,
     left: Option<u8>,
     plan: Plan,
+    vmms: Windows,
     pic: Pic,
 ) -> (r: Steps<B>)
     requires
         steps.ends(rec, left, Phase::Out, None),
-        steps::opens(entry, w, rec, pic.left, plan),
+        steps::opens(entry, w, rec, pic.left, plan, vmms),
         entry.of(rec, plan.inject, pic.carried is Some),
         pic_from(entry, rec, pic.carried, pic.left),
         if rec.apic {
@@ -3988,9 +4028,9 @@ proof fn planned<B: ControlBlock>(
         r.first() == steps.first(),
         r.calls() == steps.calls().push(Call::Refresh).push(Call::Windows(w)),
         r.entries() == steps.entries(),
-        r.ends(rec, pic.left, Phase::Planned { plan, carried: pic.carried }, None),
+        r.ends(rec, pic.left, Phase::Planned { plan, vmms, carried: pic.carried }, None),
 {
-    let phase = Phase::Planned { plan, carried: pic.carried };
+    let phase = Phase::Planned { plan, vmms, carried: pic.carried };
     steps.add(rec, left, Phase::Out, Step::Planned(entry, w), Point { rec, left: pic.left, phase })
 }
 
@@ -5707,7 +5747,8 @@ proof fn exit_ended<P: Processor>(
         b.interrupted == e.info.interrupted,
         b.held == e.held,
         b.redo == e.rec.redo,
-        start.did() == Did::nothing(),
+        start.did().fresh(),
+        hands_window(d, e.info.exit, start.did().vmms),
         steps.quiet_since(start),
         start.calls() == log.0,
         steps.at_exit(steps.rec(), b.left, e.info, e.held, b.carried),
@@ -5771,7 +5812,7 @@ proof fn exit_ended<P: Processor>(
         steps.add(mid, b.back, after, Step::Forwarded(e, stop->Some_0), to)
     } else if forwarded(d, info.exit) && page is None || d is Deliver || d is Drop {
         lemma_redone(ran, handled, rec, info, held);
-        assert(passes(info.exit)) by {
+        assert(passes(info.exit, did.vmms)) by {
             reveal(routed);
         }
         steps.add(mid, b.back, after, Step::Passed(e), to)
@@ -5862,7 +5903,8 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
     requires
         old(calls)@.made() == old(steps)@.calls(),
         old(steps)@.at_exit(*old(rec), pic.left, info, held, pic.carried),
-        old(steps)@.did() == Did::nothing(),
+        old(steps)@.did().fresh(),
+        hands_window(disposition, info.exit, old(steps)@.did().vmms),
         old(rec).wf(),
         old(rec).areas::<H::Memory>(),
         info.wf(),
@@ -6170,6 +6212,7 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
     host: &mut H,
     bus: &HeldBus<'_, '_, Record<P::Block>, H::Memory, H::Kicks>,
     plan: Plan,
+    Ghost(vmms): Ghost<Windows>,
     held: Option<Injection>,
     carried: Option<u8>,
     Ghost(left): Ghost<Option<u8>>,
@@ -6193,7 +6236,7 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
             old(steps)@.entries(),
         ),
         old(calls)@.made() == old(steps)@.calls(),
-        old(steps)@.ends(*old(rec), left, Phase::Planned { plan, carried }, None),
+        old(steps)@.ends(*old(rec), left, Phase::Planned { plan, vmms, carried }, None),
         check.root() == root,
         check.cpu() == old(cpu).cpu(),
         old(rec).wf(),
@@ -6263,7 +6306,7 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
         final(steps)@.gated() ==> held_back::<P>(final(rec).block),
         r matches Ok(info) ==> {
             &&& final(steps)@.at_exit(*final(rec), left, info, held, carried)
-            &&& final(steps)@.did() == Did::nothing()
+            &&& final(steps)@.did() == Did::nothing(among(vmms, info.exit))
             &&& runs::last(start.1, final(steps)@.entries()) == Switched::of(
                 final(regs)@,
                 *final(rec),
@@ -6279,7 +6322,7 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
         bus.of_side(final(last)@),
 {
     let ghost planned = *rec;
-    let ghost phase = Phase::Planned { plan, carried };
+    let ghost phase = Phase::Planned { plan, vmms, carried };
     let ghost (was, entries) = ((cpu.runs(), Switched::of(regs@, *rec)), steps@.entries());
     let offset = host.tsc_offset();
     let Some(info) = enter_planned(
@@ -6365,7 +6408,8 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
     }
     proof {
         lemma_pic_from_block(entry, planned, *rec, carried, left);
-        let to = Phase::Exited { info, held, carried, did: Did::nothing() };
+        let did = Did::nothing(among(vmms, info.exit));
+        let to = Phase::Exited { info, held, carried, did };
         let runs = (cpu.runs().len() - was.0.len()) as nat;
         let made = Made { runs, nmi: given == Some(GivenUp::Nmi), had: was.1.held, has: regs@ };
         let (before, after) = (planned.block.guest(), rec.block.guest());
@@ -6450,6 +6494,7 @@ fn before_entry<'a, B: ControlBlock, H: Host<B>>(
                 final(pic).left,
                 Phase::Planned {
                     plan: opening(plan, windows, *final(rec)),
+                    vmms: theirs(plan, windows, *final(rec)),
                     carried: final(pic).carried,
                 },
                 None,
@@ -6510,6 +6555,7 @@ fn before_entry<'a, B: ControlBlock, H: Host<B>>(
         proof {
             let phase = Phase::Planned {
                 plan: opening(mine, windows, start),
+                vmms: theirs(mine, windows, start),
                 carried: pic.carried,
             };
             let to = Point { rec: *rec, left: pic.left, phase: Phase::Out };
@@ -6725,15 +6771,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         } else {
             None
         };
-        // The VMM's windows wait while a delivery is held: the VP takes no other event before it,
-        // and `plan` opens only the window that the held delivery needs.
-        let interrupt_window = held.is_none() && vmm_interrupt(windows, rec.cr8);
-        let nmi_window = held.is_none() && windows.nmi;
-        let plan = Plan {
-            inject: mine.inject,
-            interrupt_window: mine.interrupt_window || interrupt_window,
-            nmi_window: mine.nmi_window || nmi_window,
-        };
+        let (plan, vmms) = open_windows(mine, windows, rec);
         // The entry runs under the nested root that `before_entry` handed the protocol, and under
         // the VP tag that the run started with, which the loop keeps (`Record::keeps_areas`).
         let info = match enter_run(
@@ -6742,6 +6780,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             host,
             bus,
             plan,
+            Ghost(vmms),
             held,
             pic.carried,
             Ghost(pic.left),
@@ -6761,11 +6800,9 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             Err(stop) => return (stop, handled, entered, pic.left, None),
         };
         entered = true;
-        // A stage B VP's VMM asks for the interrupt window only for its PIC, which goes ahead of
-        // the vLAPIC's vectors, so the window's exit is the VMM's even if hv waits for it too.
         let vmm_window = match info.exit {
-            Exit::InterruptWindow => interrupt_window && (rec.apic || !mine.interrupt_window),
-            Exit::NmiWindow => nmi_window && !mine.nmi_window,
+            Exit::InterruptWindow => vmms.interrupt,
+            Exit::NmiWindow => vmms.nmi,
             _ => false,
         };
         let covered = covers(host, rec.apic, info.exit);

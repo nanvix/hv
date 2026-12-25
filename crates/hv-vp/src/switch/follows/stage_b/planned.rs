@@ -296,7 +296,11 @@ pub(in crate::switch::follows) proof fn lemma_yielded<B: ControlBlock>(leg: Leg<
     let (s, cpu, v, first) = (leg.s, leg.cpu, leg.v, arbitrary());
     let (l, pic) = (leg.side->Some_0, leg.from.left);
     let rec = match leg.from.phase {
-        Phase::Planned { plan, carried } => requeued(leg.from.rec, plan.inject, carried is Some),
+        Phase::Planned { plan, carried, .. } => requeued(
+            leg.from.rec,
+            plan.inject,
+            carried is Some,
+        ),
         _ => leg.from.rec,
     };
     assert(runs_child(s, cpu, v, true) && holds(s, v, rec) && leg.side is Some && sided(

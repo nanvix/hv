@@ -69,9 +69,10 @@ pub enum Phase {
     Out,
     /// hv planned entry `plan`, which injects `plan.inject`, if anything, opens the windows that `opens`
     /// says, and carries the PIC's vector `carried` of the VP's delivery, if that delivery is the PIC's
-    /// (`Pic::carried`). hv-spec's VP has the injection as its pending interruption already. The record
-    /// gets it only if the entry runs nothing (`requeued`).
-    Planned { plan: Plan, carried: Option<u8> },
+    /// (`Pic::carried`). Of its windows, the exits of `vmms` are the VMM's (`theirs`). hv-spec's VP has the
+    /// injection as its pending interruption already. The record gets it only if the entry runs nothing
+    /// (`requeued`).
+    Planned { plan: Plan, vmms: Windows, carried: Option<u8> },
     /// The entry ran the VP to exit `info`, which hv handles. The entry held back the delivery `held`,
     /// and carried the PIC's vector `carried`. `did` has what hv did at the exit so far: each step
     /// there adds its part, and the exit's own step reads that nothing is missing.
@@ -88,6 +89,9 @@ pub struct Did {
     /// Its work for the exit under a stage B VP's lock, which it does once, before it finishes the exit
     /// (`Step::Finished`).
     pub own: Own,
+    /// Whether the exit is one of a window that the entry opened for the VMM, and not for hv's own event
+    /// (`theirs`), as the entry's plan had it: hv hands the VMM that exit, and no other window's.
+    pub vmms: bool,
 }
 
 /// What hv did for an exit under a stage B VP's lock (`Did::own`).
@@ -169,9 +173,14 @@ impl Own {
 }
 
 impl Did {
-    /// Nothing yet, as where an exit's handling starts.
-    pub open spec fn nothing() -> Did {
-        Did { back: Set::empty(), pic: None, own: Own::Not }
+    /// Nothing yet, as where the handling of an exit starts, of the VMM's window if `vmms`.
+    pub open spec fn nothing(vmms: bool) -> Did {
+        Did { back: Set::empty(), pic: None, own: Own::Not, vmms }
+    }
+
+    /// The handling of the exit starts.
+    pub open spec fn fresh(self) -> bool {
+        self == Did::nothing(self.vmms)
     }
 }
 
@@ -181,6 +190,13 @@ pub struct Point<B> {
     pub rec: Record<B>,
     pub left: Option<u8>,
     pub phase: Phase,
+}
+
+impl<B> Point<B> {
+    /// The run is at the exit of a window that is the VMM's (`Did::vmms`).
+    pub open spec fn vmms(self) -> bool {
+        self.phase matches Phase::Exited { did, .. } && did.vmms
+    }
 }
 
 /// What the CPU did for an entry that ran the VP (`Step::Ran`): how many runs of the guest it made
@@ -378,9 +394,10 @@ impl<B: ControlBlock> Step<B> {
             Step::Probed(p) => p.ok() && probed(p, from, to),
             Step::Accessed(a) => a.ok() && accessed(a, from, to),
             Step::Halted(h, d) => h.ok() && halted(h, d, from, to),
-            Step::Passed(e) => e.ok() && exited(e, from, to) && passes(e.info.exit),
+            Step::Passed(e) => e.ok() && exited(e, from, to) && passes(e.info.exit, from.vmms()),
             Step::Forwarded(e, stop) => {
                 &&& exited(e, from, to) && routed(from.rec.apic, root, e.info.exit)
+                &&& of_window(e.info.exit) ==> from.vmms()
                 &&& if halts_out(root, e.info.exit) {
                     e.halted() && child_guest(e.ran) && !from.rec.apic && handed(e.info, stop)
                 } else {
@@ -438,11 +455,11 @@ pub open spec fn planned<B: ControlBlock>(
 ) -> bool {
     &&& from.phase is Out
     &&& to.rec == from.rec
-    &&& to.phase matches Phase::Planned { plan, carried } && {
+    &&& to.phase matches Phase::Planned { plan, vmms, carried } && {
         let inject = plan.inject;
         &&& l.of(from.rec, inject, carried is Some)
         &&& pic_from(l, from.rec, carried, to.left)
-        &&& opens(l, w, from.rec, to.left, plan)
+        &&& opens(l, w, from.rec, to.left, plan, vmms)
         &&& if from.rec.apic {
             &&& l.planned.rec == from.rec && l.planned.pic == from.left
             &&& l.planned.plan.inject == inject
@@ -467,41 +484,69 @@ pub open spec fn opening<B>(mine: Plan, w: Windows, rec: Record<B>) -> Plan {
     }
 }
 
+/// Of the windows of `opening`, the ones whose exits hv hands the VMM: the VMM's, but for one that hv
+/// needs for its own event, which goes first. After that window's exit, hv plans anew, and opens the
+/// VMM's again. A stage B VP's interrupt window is the VMM's even then: it's for the VMM's PIC, whose
+/// vectors go before the vLAPIC's.
+pub open spec fn theirs<B>(mine: Plan, w: Windows, rec: Record<B>) -> Windows {
+    let free = mine.inject is Some || rec.redo is None;
+    Windows {
+        interrupt: free && w.interrupt && (w.class == 0 || rec.cr8 < w.class) && (rec.apic
+            || !mine.interrupt_window),
+        class: 0,
+        nmi: free && w.nmi && !mine.nmi_window,
+    }
+}
+
+/// Exit `e` is a window's.
+pub open spec fn of_window(e: Exit) -> bool {
+    e is InterruptWindow || e is NmiWindow
+}
+
+/// Exit `e` is the one of a window of `w`.
+pub open spec fn among(w: Windows, e: Exit) -> bool {
+    match e {
+        Exit::InterruptWindow => w.interrupt,
+        Exit::NmiWindow => w.nmi,
+        _ => false,
+    }
+}
+
 /// Entry plan `plan`, which hv planned from record `rec` as `l` says, and which leaves the run page's
-/// PIC vector `left`, opens hv's windows and the VMM's, `w` (`opening`): in stage A, those of the plan
-/// that hv made of the VP's events (`Planned::plan`); in stage B, those of the plan that it made of the
-/// APIC side, and the VMM's interrupt window, which is for its PIC alone, only once the vLAPIC
-/// accepts the PIC's interrupts and the run page's vector went.
+/// PIC vector `left`, opens hv's windows and the VMM's, `w` (`opening`), and `vmms` are the ones whose
+/// exits are the VMM's (`theirs`): in stage A, those of the plan that hv made of the VP's events
+/// (`Planned::plan`); in stage B, those of the plan that it made of the APIC side, and the VMM's
+/// interrupt window, which is for its PIC alone, only once the vLAPIC accepts the PIC's interrupts and
+/// the run page's vector went.
 pub open spec fn opens<B: ControlBlock>(
     l: Late<B>,
     w: Windows,
     rec: Record<B>,
     left: Option<u8>,
     plan: Plan,
+    vmms: Windows,
 ) -> bool {
-    if rec.apic {
+    let (mine, w) = if rec.apic {
         let pic = w.interrupt && accepts_pic(l.planned.before) && left is None;
-        plan == opening(l.planned.plan, Windows { interrupt: pic, class: 0, nmi: w.nmi }, rec)
+        (l.planned.plan, Windows { interrupt: pic, class: 0, nmi: w.nmi })
     } else {
-        plan == opening(l.planned_a.plan(), w, rec)
-    }
+        (l.planned_a.plan(), w)
+    };
+    plan == opening(mine, w, rec) && vmms == theirs(mine, w, rec)
 }
 
 /// The entry that hv planned at point `from` ran the VP (`Exit::entered`) to its exit, at point `to`,
 /// which the control block reports as hv-spec reads it (`reports`, `Exit::described`): the record's
 /// control block alone changed; the VP was active before and after, for hv-spec; the entry held back the
-/// delivery to redo unless the plan injected one; and the PIC's vectors stayed.
+/// delivery to redo unless the plan injected one; and the PIC's vectors stayed. A window's exit is the
+/// VMM's where the plan has it so.
 pub open spec fn ran<B: ControlBlock>(from: Point<B>, to: Point<B>) -> bool {
-    &&& from.phase matches Phase::Planned { plan, carried } && to.phase matches Phase::Exited {
-        info,
-        held,
-        carried: c,
-        did,
-    } && {
+    &&& from.phase matches Phase::Planned { plan, vmms, carried }
+        && to.phase matches Phase::Exited { info, held, carried: c, did } && {
         let report = to.rec.block.exit_report();
         &&& info.wf() && reports(info, report) && info.exit.described(report)
         &&& info.exit.entered()
-        &&& did == Did::nothing()
+        &&& did == Did::nothing(among(vmms, info.exit))
         &&& held == if plan.inject is None {
             from.rec.redo
         } else {
@@ -684,12 +729,11 @@ pub open spec fn may_be_page(e: Exit) -> bool {
     e matches Exit::NestedFault { final_translation: true, reserved: false, .. }
 }
 
-/// Exit `e` is one for which hv may have nothing to do, so that the VP just runs on: one of hv's own
-/// windows, an INIT, or a nested fault that the partition's tables no longer cause. Nothing here shows
-/// that they don't, which is the host's word (`Host::spurious`), nor that a window is hv's own, and not
-/// one that the VMM asked for (#3292).
-pub open spec fn passes(e: Exit) -> bool {
-    e is InterruptWindow || e is NmiWindow || e is TimerExpired || e is Init || e is NestedFault
+/// Exit `e` is one for which hv may have nothing to do, so that the VP just runs on: one of a window
+/// that isn't the VMM's (`vmms`), an INIT, or a nested fault that the partition's tables no longer
+/// cause. Nothing here shows that they don't, which is the host's word (`Host::spurious`).
+pub open spec fn passes(e: Exit, vmms: bool) -> bool {
+    of_window(e) && !vmms || e is TimerExpired || e is Init || e is NestedFault
 }
 
 /// hv finished the exit at point `from`, once it did its work for it under a stage B VP's lock (`Own`), and
@@ -731,7 +775,7 @@ pub open spec fn halts<B: ControlBlock>(stop: Stop, entry: bool, from: Point<B>)
 /// (`replanned`).
 pub open spec fn yielded<B: ControlBlock>(from: Point<B>, to: Point<B>) -> bool {
     let rec = match from.phase {
-        Phase::Planned { plan, carried } => requeued(from.rec, plan.inject, carried is Some),
+        Phase::Planned { plan, carried, .. } => requeued(from.rec, plan.inject, carried is Some),
         _ => from.rec,
     };
     &&& !(from.phase is Exited)
@@ -810,7 +854,7 @@ impl<B: ControlBlock> Steps<B> {
     pub closed spec fn did(self) -> Did {
         match self.at(self.steps.len() as int).phase {
             Phase::Exited { did, .. } => did,
-            _ => Did::nothing(),
+            _ => Did::nothing(false),
         }
     }
 
@@ -818,6 +862,7 @@ impl<B: ControlBlock> Steps<B> {
     /// `Did` there.
     pub open spec fn gave(self, old: Self, events: Set<Injection>) -> bool {
         &&& self.did().pic == old.did().pic
+        &&& self.did().vmms == old.did().vmms
         &&& self.did().back =~= old.did().back.union(events)
     }
 
