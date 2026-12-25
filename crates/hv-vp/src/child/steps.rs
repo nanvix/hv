@@ -8,7 +8,8 @@
 //! run to the next (`Point`): the VP's record, the PIC's vector in its run page, and whether the VP
 //! is out of an entry, about to enter, or at an exit that hv hasn't handled (`Phase`). A step holds
 //! the fact that hv's proofs have of it (`Step::ok`), which a lemma in `switch` shows to be hv-spec's
-//! own step.
+//! own step, but for the end of a stage B VP's access to its vLAPIC, whose registers the model leaves
+//! open (#2784).
 //!
 //! `Steps` lists a run's steps, each from the point where the one before it ended, and `run`'s
 //! contract says where the list ends (`Steps::ends`): at the record and the vector that the run
@@ -90,7 +91,8 @@ pub enum Own {
     Done,
     /// It did the VP's access, by an MSR or CR8, which faults, and the VP runs on into its #GP(0).
     Faulted,
-    /// It did that, or found no APIC side to do it on, and the run ends for this stop (`leads`).
+    /// It did the access or the HLT, or found no APIC side to do it on, and the run ends for this stop
+    /// (`leads`).
     Ends(Stop),
 }
 
@@ -139,8 +141,8 @@ impl Own {
 
     /// Once hv finished the exit, the run goes on (`stop` is none), or ends for `stop`: for the one that the
     /// work called for, or, after an access or a HLT that called for none, as hv's own return, so that the CPU
-    /// wakes the receivers of the VP's IPI. It goes on where hv knows only that the vLAPIC claims the page: the
-    /// VP makes its access again.
+    /// wakes the receivers of the VP's IPI. It goes on after an access that faults, into its #GP(0), and where
+    /// hv knows only that the vLAPIC claims the page: the VP makes its access again.
     pub open spec fn leads(self, stop: Option<Stop>) -> bool {
         match self {
             Own::Ends(due) => stop == Some(due),
@@ -221,9 +223,11 @@ pub enum Step<B> {
     /// hv stops the machine, for this reason (`halts`), so the VP no longer matters.
     Halt(Stop),
     /// hv finished the exit, a stage B VP's HLT or its access to its vLAPIC, whose work it did before
-    /// (`finished`), and the run goes on, or ends for this reason. The work's own step is hv-spec's for the
-    /// exit, and for a return to the root that the work calls for. hv's own return after it, for the
-    /// receivers of the VP's IPI, or from a slot that holds no APIC side, is hv-spec's `Exit::Yield`.
+    /// (`finished`), and the run goes on, or ends for this reason. hv-spec's step for the exit is the work's:
+    /// it has the return to the root that the work calls for, and the #GP(0) of an access that faults, which
+    /// hv raises only here. Where the VP makes its access again, hv-spec takes no step. hv's own return
+    /// after the work, for the receivers of the VP's IPI, or from a slot that holds no APIC side, is
+    /// hv-spec's `Exit::Yield` (hv-virt's `lemma_yield`).
     Finished(Option<Stop>),
 }
 

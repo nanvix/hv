@@ -1198,6 +1198,10 @@ impl ControlBlock for Block {
         spec::vmrun_switches(r) || vmload_loads(r) || spec::code_switches(r, spec_ctrl)
     }
 
+    open spec fn held(g: Guest, r: HwReg) -> int {
+        run::regs::due(g, r)
+    }
+
     open spec fn untouched(r: HwReg) -> bool {
         spec::transitions_spare(r) && !spec::code_switches(r, true)
     }
