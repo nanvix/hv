@@ -581,13 +581,27 @@ proof fn lemma_own_msr<B: ControlBlock>(
         if !write && msr != MSR_GUEST_OS_ID && msr != MSR_HYPERCALL && msr != MSR_REFERENCE_TSC {
             lemma_time_value(s, v, msr, tsc, read);
         }
-        let page = HYPERCALL_PAGE_MSRS@.map_values(|m: u32| m as nat);
-        page.to_set_ensures();
-        assert(page[0] == MSR_GUEST_OS_ID as nat && page[1] == MSR_HYPERCALL as nat);
-        assert(page_msrs().contains(MSR_GUEST_OS_ID as nat));
-        assert(page_msrs().contains(MSR_HYPERCALL as nat));
-        assert(page_exit(v, x) || time_exit(v, x));
+        lemma_synthetic_step(v, msr, write, tsc);
     }
+}
+
+/// A child's access to a synthetic MSR has a step of its own in hv-spec: the hypercall page's
+/// (`page_exit`), or the VP index's and reference time's (`time_exit`).
+pub(super) proof fn lemma_synthetic_step(v: VpRef, msr: u32, write: bool, tsc: nat)
+    requires
+        v.partition != ROOT,
+        synthetic_msr(msr),
+    ensures
+        ({
+            let x = Exit::Msr { msr: msr as nat, write, tsc };
+            page_exit(v, x) || time_exit(v, x)
+        }),
+{
+    let page = HYPERCALL_PAGE_MSRS@.map_values(|m: u32| m as nat);
+    page.to_set_ensures();
+    assert(page[0] == MSR_GUEST_OS_ID as nat && page[1] == MSR_HYPERCALL as nat);
+    assert(page_msrs().contains(MSR_GUEST_OS_ID as nat));
+    assert(page_msrs().contains(MSR_HYPERCALL as nat));
 }
 
 /// `lemma_own_regs` for a call that fails: hv-spec's `fast_return` of its status.

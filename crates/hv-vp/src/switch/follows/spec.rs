@@ -7,10 +7,11 @@
 
 use vstd::prelude::*;
 
+use hv_spec::exit::flush::child_call;
 use hv_spec::exit::{ApicResult, Exit, ExitInfo as Report, Halt, Observed, handled, to_root};
 use hv_spec::invariant::inv;
 use hv_spec::prim::{CpuId, ROOT, VpRef};
-use hv_spec::state::{Event, State, Vp};
+use hv_spec::state::{Backend, Event, State, Vp};
 use hv_spec::system::{Step as SpecStep, elsewhere, next, runs};
 use hv_virt::block::ControlBlock;
 use hv_virt::event::spec::{delivers, without_pic};
@@ -19,9 +20,12 @@ use hv_virt::exit::spec::model_exit;
 use hv_virt::guest::spec::Guest;
 
 use crate::apic::plan::spec::fresh;
-use crate::child::requeued;
 use crate::child::steps::{Phase, Point, Step, Steps};
+use crate::child::{Served, requeued};
 use crate::record::Record;
+use crate::switch::answered::answered_as;
+use crate::switch::effected::modeled;
+use crate::switch::flushed::flush_run;
 use crate::switch::reflected::uncut;
 use crate::vps::regs::spec::held;
 
@@ -95,6 +99,17 @@ pub open spec fn is_exit(e: HvExit, x: Exit) -> bool {
             == Some(x)
 }
 
+/// How hv-spec takes an exit that hv serves itself.
+pub ghost enum Way {
+    /// As this exit, which has a step of its own: CPUID, a synthetic MSR's, or a call that fails.
+    Own(Exit),
+    /// As a child's flush with this input: hv-spec's call leads to `begun`, the steps `others` from
+    /// elsewhere lead to `waited` while hv waits for the flush's targets, and `FlushDone` ends it.
+    Flush { input: Option<Seq<u8>>, begun: State, others: Seq<SpecStep>, waited: State },
+    /// As this exit, which hv-spec's `exit::handled` handles.
+    Handled(Exit),
+}
+
 /// One step of a VP's run, `step`, from point `from` to point `to`, and the state `s` in which
 /// hv-spec's own steps for it start, while CPU `cpu` runs the VP `v`.
 pub ghost struct Leg<B> {
@@ -135,6 +150,33 @@ impl<B: ControlBlock> Leg<B> {
         next(b, t, SpecStep::Exit { cpu: self.cpu, exit: x, info: m })
     }
 
+    /// hv-spec takes the exit that hv served itself, as `x` says, in this `way` from `b`, where the VP
+    /// ran to the exit, to `t`: with the answer that hv gave the VP (`answered_as`), or as hv-spec's
+    /// exit of hv's (`modeled`). Opaque, as `exits` is.
+    #[verifier::opaque]
+    pub open spec fn serves(self, x: Served<B>, b: State, t: State, way: Way) -> bool {
+        let (e, m) = (x.exited, x.exited.report());
+        let regs = b.vp(self.v).regs;
+        match way {
+            Way::Own(y) => {
+                &&& self.exits(b, t, y, m)
+                &&& y is Cpuid || y is Msr || y is FastCall
+                &&& y matches Exit::FastCall { input } ==> child_call(regs, input) is Failed
+                &&& answered_as(b, self.v, y, e, x.calls, x.read)
+            },
+            Way::Flush { input, begun, others, waited } => {
+                &&& flush_run(b, begun, others, waited, t, self.cpu, input, m, m)
+                &&& child_call(regs, input) is Flush
+                &&& answered_as(b, self.v, Exit::FastCall { input }, e, x.calls, x.read)
+            },
+            Way::Handled(y) => {
+                &&& self.exits(b, t, y, m)
+                &&& t == handled(b, self.v, y, m)
+                &&& modeled(e.info, x.calls, false, y)
+            },
+        }
+    }
+
     /// hv-spec's own steps for the run's step lead from `s` to `t`:
     /// - for a plan, `Inject` of the event that it took fresh, or none;
     /// - for the VP's run to its exit, none: its `Run` is the exit's;
@@ -169,6 +211,13 @@ impl<B: ControlBlock> Leg<B> {
                 &&& self.exits(b, u, Exit::Local, m)
                 &&& self.exits(u, t, Exit::TripleFault, uncut(m))
             },
+            Step::Served(x) => if x.exited.info.exit is Exception {
+                let ran = x.exited.ran;
+                self.runs(ran) && self.exits(self.ran(ran), t, Exit::Local, x.exited.report())
+            } else {
+                let b = self.ran(x.exited.at());
+                self.runs(x.exited.at()) && exists|way: Way| #[trigger] self.serves(x, b, t, way)
+            },
             Step::Yield(_) => exists|m: Report| #[trigger] self.exits(s, t, Exit::Yield, m),
             _ => false,
         }
@@ -177,11 +226,12 @@ impl<B: ControlBlock> Leg<B> {
     /// What hv-spec's own steps for the run's step need of `s`, and the run's list doesn't say:
     /// - for a plan, that the events that hv's snapshot read are the VP's pending ones, on the word
     ///   of hv's DispatchVp glue (#3030);
-    /// - for an exit that hv forwards, that hv-spec takes hv's exit, as hv-virt's `lemma_route` says
-    ///   of hv's routing (#3031);
-    /// - for an exit that hv serves itself (#3034's next part), for one without a fact (#3031), for an
-    ///   event that goes back to the VP's slot (#3030), for what only a stage B VP's run does, and
-    ///   where hv stops the machine, nothing helps: hv-spec's steps end there.
+    /// - for an exit that hv forwards or serves, that hv-spec takes hv's exit, as hv-virt's
+    ///   `lemma_route` says of hv's routing, with what hv read of the host as the model has it (#3031,
+    ///   `answered_as`), and the platform's backend for the one of the host;
+    /// - for an exit without a fact (#3031), for an event that goes back to the VP's slot (#3030), for
+    ///   what only a stage B VP's run does, and where hv stops the machine, nothing helps: hv-spec's
+    ///   steps end there.
     #[verifier::opaque]
     pub open spec fn given(self) -> bool {
         match self.step {
@@ -191,10 +241,14 @@ impl<B: ControlBlock> Leg<B> {
                 &&& without_pic(self.s.vp(self.v).events)
             },
             Step::Forwarded(..) => exists|t: State| #[trigger] self.takes(t),
+            Step::Served(x) => {
+                &&& x.syscfg == (self.s.platform.backend == Backend::Svm)
+                &&& exists|t: State| #[trigger] self.takes(t)
+            },
             Step::Ran | Step::PicBack(_) | Step::Passed(_) => true,
             Step::Shut(_) | Step::Reflected(_) | Step::Yield(_) => true,
             Step::Untaken(_) | Step::Probed(_) | Step::Accessed(_) | Step::Halted(..) => false,
-            Step::Served(_) | Step::Unstated(..) | Step::Halt(_) => false,
+            Step::Unstated(..) | Step::Halt(_) => false,
         }
     }
 

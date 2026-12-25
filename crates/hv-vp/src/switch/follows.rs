@@ -32,10 +32,12 @@ use crate::record::Record;
 
 pub mod exits;
 pub mod planned;
+pub mod served;
 pub mod spec;
 
 use exits::{lemma_forwarded, lemma_passed, lemma_reflected, lemma_shut};
 use planned::{lemma_no_step, lemma_planned, lemma_yielded};
+use served::lemma_served;
 use spec::{Leg, at, between, follows, leg, sound};
 
 verus! {
@@ -80,8 +82,14 @@ proof fn lemma_goes<B: ControlBlock>(leg: Leg<B>)
         Step::Forwarded(..) => lemma_forwarded(leg),
         Step::Shut(_) => lemma_shut(leg),
         Step::Reflected(_) => lemma_reflected(leg),
+        Step::Served(_) => lemma_served(leg),
         Step::Yield(_) => lemma_yielded(leg),
-        _ => {
+        Step::Untaken(_)
+        | Step::Probed(_)
+        | Step::Accessed(_)
+        | Step::Halted(..)
+        | Step::Unstated(..)
+        | Step::Halt(_) => {
             reveal(Leg::given);
         },
     }
