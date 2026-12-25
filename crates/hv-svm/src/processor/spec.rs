@@ -283,10 +283,16 @@ pub open spec fn exited_from<H>(
 
 /// Block `b` differs from `taken` only in what a run of its guest may change, after an exit that
 /// defines that (`save_defined`): the guest's registers, but for the bits of CR0 and CR4 that hv
-/// owns, and its syscall MSRs. That these are what the guest left, `logged` says.
+/// owns, its syscall MSRs, and its IA32_SPEC_CTRL. That the first two are what the guest left,
+/// `logged` says.
 pub open spec fn run_left(taken: Block, b: Block) -> bool {
     &&& save_defined(b.page().control.exit_code)
-    &&& b.guest() == (Guest { regs: b.guest().regs, syscall: b.guest().syscall, ..taken.guest() })
+    &&& b.guest() == (Guest {
+        regs: b.guest().regs,
+        syscall: b.guest().syscall,
+        spec_ctrl: b.guest().spec_ctrl,
+        ..taken.guest()
+    })
     &&& owned_kept(b.guest(), taken.guest())
     &&& b.placement() == taken.placement()
     &&& taken.canonical() ==> b.canonical()

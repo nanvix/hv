@@ -346,7 +346,7 @@ pub open spec fn settles(s: State, g: Guest) -> bool {
 /// (`adjusted`), and the pending debug exceptions, which only the block holds.
 #[verifier::opaque]
 pub open spec fn adjusts(g: Guest, h: Guest) -> bool {
-    &&& h.syscall == g.syscall
+    &&& h.syscall == g.syscall && h.spec_ctrl == g.spec_ctrl
     &&& h.cr0_owned == g.cr0_owned && h.cr4_owned == g.cr4_owned
     &&& forall|r: Reg|
         !(r is Rip || r is Rflags || r is Dr6 || r is DebugCtl || r is PendingDebug)

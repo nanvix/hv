@@ -808,6 +808,7 @@ impl<H> Runner<H> {
             old(block).guest() == (Guest {
                 regs: old(block).guest().regs,
                 syscall: old(block).guest().syscall,
+                spec_ctrl: old(block).guest().spec_ctrl,
                 ..taken.guest()
             }),
             old(block).placement() == taken.placement(),
@@ -825,6 +826,7 @@ impl<H> Runner<H> {
                 &&& final(block).guest() == (Guest {
                     regs: final(block).guest().regs,
                     syscall: final(block).guest().syscall,
+                    spec_ctrl: final(block).guest().spec_ctrl,
                     ..taken.guest()
                 })
                 &&& settles(old(block).state(), final(block).guest())

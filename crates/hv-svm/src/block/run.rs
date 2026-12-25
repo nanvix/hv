@@ -238,6 +238,7 @@ impl Block {
             final(self).guest() == (Guest {
                 regs: final(self).guest().regs,
                 syscall: final(self).guest().syscall,
+                spec_ctrl: final(self).guest().spec_ctrl,
                 ..old(self).guest()
             }),
             final(self).guest().reg(Reg::DebugCtl) == old(self).guest().reg(Reg::DebugCtl),

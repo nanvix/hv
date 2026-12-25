@@ -48,12 +48,14 @@ impl Block {
     }
 
     /// hv-virt's view of the block (`ControlBlock::guest`): the registers (`reg_view`,
-    /// `syscall_view`), the TSC offset and the nested root in the VMCB, and the rest beside it.
+    /// `syscall_view`, `spec_ctrl_view`), the TSC offset and the nested root in the VMCB, and the
+    /// rest beside it.
     pub open(super) spec fn guest_view(&self) -> Guest {
         let c = self.controls;
         Guest {
             regs: Map::new(regs(), |r: Reg| self.reg_view(r)),
             syscall: Some(self.syscall_view()),
+            spec_ctrl: self.spec_ctrl_view(),
             activity: c.activity,
             shadow: c.shadow,
             nmi_blocked: c.nmi_blocked,
