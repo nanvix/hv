@@ -36,6 +36,9 @@ pub struct Scenario {
     /// other accelerators refuse the scenario rather than run hv on another CPU.
     #[serde(default)]
     pub kvm_cpu_flags: Vec<String>,
+    /// Whether only KVM runs take the scenario, for what the other accelerators don't do.
+    #[serde(default)]
+    pub kvm_only: bool,
     pub timeout_secs: u64,
     /// The timeout of a KVM run, if it's longer than `timeout_secs`: under KVM's nesting, each of a
     /// child's exits that goes to the root costs a few milliseconds (docs/ci.md, "The KVM lane").
@@ -71,6 +74,8 @@ pub struct Scenario {
     pub serial: Serial,
     /// A check of the display, once COM1 holds a marker.
     pub screen: Option<Screen>,
+    /// A command for QEMU's monitor, once a serial log holds a marker.
+    pub monitor: Option<MonitorCommand>,
     /// What the ladder's run (`[usb] ladder`) must have recorded by the stick's power-off.
     pub ladder: Option<Ladder>,
 }
@@ -105,6 +110,15 @@ pub struct Screen {
     /// A 24-bit RGB value.
     pub color: u32,
     pub at_least: f64,
+}
+
+/// Something that happens to the machine during the run: a second after `hv.log` or `root.log` holds
+/// `after`, xtask gives QEMU's monitor `command`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MonitorCommand {
+    pub after: String,
+    pub command: String,
 }
 
 /// The text that each serial log must contain, in order, for the scenario to pass.
@@ -513,8 +527,8 @@ impl Scenario {
                 "a ladder's stick has its own ESP, from its plan: it takes no [esp] or hv-features"
             );
             ensure!(
-                scenario.screen.is_none(),
-                "a ladder's run boots several times, so it takes no [screen]"
+                scenario.screen.is_none() && scenario.monitor.is_none(),
+                "a ladder's run boots several times, so it takes no [screen] or [monitor]"
             );
         } else {
             ensure!(
@@ -557,6 +571,17 @@ impl Scenario {
             ensure!(
                 screen.at_least > 0.0 && screen.at_least <= 1.0,
                 "[screen] at-least is a share of the pixels, above 0 and at most 1"
+            );
+        }
+        if let Some(monitor) = &scenario.monitor {
+            ensure!(!monitor.after.is_empty(), "[monitor] after can't be empty");
+            ensure!(
+                monitor.command.lines().count() == 1 && !monitor.command.ends_with('\n'),
+                "[monitor] command is one line"
+            );
+            ensure!(
+                scenario.screen.is_none(),
+                "QEMU's monitor takes one command in a run, for [screen] or [monitor]"
             );
         }
         scenario.hv_features.sort();
