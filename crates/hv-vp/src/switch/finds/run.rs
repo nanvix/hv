@@ -588,6 +588,9 @@ proof fn lemma_at_exit<B: ControlBlock>(l: Leg<B>)
 /// record there (`same_regs`), so to what the entry's last run left (`leaves`): in the step `j`
 /// that has the `Run` (`run_to`), the first one that does, T7's steps (`l`, `Leg::takes`) have it
 /// run to a record with at most another delivery to redo, or another activity (`alike`).
+///
+/// It says nothing of an exit that no such step follows: one at which hv stops the machine, or
+/// finds no APIC side for a stage B VP, which T7's premises rule out (`Leg::given`).
 pub proof fn lemma_run_to<B: ControlBlock>(
     run: Steps<B>,
     after: spec_fn(nat) -> Record<B>,

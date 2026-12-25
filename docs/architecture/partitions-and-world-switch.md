@@ -251,10 +251,12 @@ that the backend leaves hv-vp's alone (T6). What the processor's transitions swi
 them, for the controls that hv enters with. What hv's own code switches is a list, so these proofs say who is
 responsible for each register, and not that the code switches it. That's for the contracts of the code: the backend's
 entry, and hv's glue, which is trusted. hv-vp proves from them that each entry of a child finds the values of its VP in
-hv-spec's model, which GetVpRegisters reads, and that the VP then has what the child left, in each register that a child
-reaches, but for DR6, the bits of CR0 and CR4 that hv owns, and under SVM, RIP, RFLAGS, and `DEBUGCTL`. The model leaves
-out `SPEC_CTRL` and `DEBUGCTL`, which the ABI doesn't name, so those two hold the VP's own values, from its control
-block.
+hv-spec's model, which GetVpRegisters reads, and that at an exit of the child's own, the VP then has what the child
+left. That's proved of each register that a child reaches, but for a few: DR6, the bits of CR0 and CR4 that hv owns, the
+XSAVE components that the VP's CPUID hides, and under SVM, RIP, RFLAGS, and `DEBUGCTL`. T6 has the exact list, and what
+holds at an exit that hv may have made itself. It takes one premise: that a record can have what the CPU holds of a VP
+at each exit ([theorem coverage](../theorem-coverage.md#t6-cpu-state-isolation)). The model leaves out `SPEC_CTRL` and
+`DEBUGCTL`, which the ABI doesn't name, so those two hold the VP's own values, from its control block.
 
 **The v0 feature set.** A feature stays hidden from children until every register, VMCS field, reset value, and
 migration rule for it is implemented and tested. In v0, children don't see AMX and its XFD, PKS, CET (shadow stacks
