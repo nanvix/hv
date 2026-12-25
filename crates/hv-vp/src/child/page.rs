@@ -33,10 +33,10 @@ use hv_vlapic::registers::Effect;
 use super::spec_keep;
 use super::steps::Steps;
 #[cfg(verus_keep_ghost)]
-use super::steps::displaced;
+use super::steps::{Did, Own, Phase, Point, Step, displaced};
 use super::{HeldBus, Host, Stop, fetch, keep, vlapic_access};
 #[cfg(verus_keep_ghost)]
-use super::{redone, spec};
+use super::{Probed, redone, spec};
 #[cfg(verus_keep_ghost)]
 use crate::apic::access::spec::spec_page_index;
 use crate::apic::access::{Access, Outcome, apply};
@@ -130,10 +130,17 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
         bus.of_side(old(last)@),
         limits_ok(old(rec).table(), old(rec).limits),
         old(steps)@.at_exit(*old(rec), left, info, held, carried),
+        old(steps)@.did().own is Not,
     ensures
+        r is None ==> final(steps)@.did().own.undone(),
+        r matches Some(r) ==> final(steps)@.heeds(r),
+        r matches Some(Some((_, false))) ==> final(steps)@.did().own is Ends,
         final(steps)@.first() == old(steps)@.first(),
         final(steps)@.at_exit(final(steps)@.rec(), left, info, held, carried),
-        r is None ==> final(steps)@.did() == old(steps)@.did(),
+        r is None ==> final(steps)@.did() == (Did {
+            own: final(steps)@.did().own,
+            ..old(steps)@.did()
+        }),
         r is Some ==> final(steps)@.gave(
             old(steps)@,
             true,
@@ -179,6 +186,25 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
         0,
         0,
     );
+    proof {
+        let p = Probed {
+            gpa,
+            outcome: probe,
+            found: entries.0,
+            inst: instance@.id(),
+            vp: lock.pred().vp,
+        };
+        let did = steps@.did();
+        let phase = Phase::Exited { info, held, carried, did };
+        let after = Phase::Exited { info, held, carried, did: Did { own: p.own(), ..did } };
+        steps@ = steps@.add(
+            *rec,
+            left,
+            phase,
+            Step::Probed(p),
+            Point { rec: *rec, left, phase: after },
+        );
+    }
     *last = Tracked(Some(entries.1));
     match probe {
         // Tables that now allow the access leave it to `handle_exit`, which runs the VP again.
