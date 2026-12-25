@@ -215,12 +215,30 @@ fn a_switch_is_locked_if_it_doesnt_move_and_stays_as_it_was() {
                 lock,
                 writes: 0,
             };
-            assert_eq!(is_locked(&mut smi_en), lock);
+            assert_eq!(is_locked(&mut smi_en), Some(lock));
             assert_eq!(smi_en.value, value);
             // Only a switch that moved has to go back.
             assert_eq!(smi_en.writes, if lock { 1 } else { 2 });
         }
     }
+}
+
+/// A port where nothing answers.
+struct Nothing;
+
+impl SmiEn for Nothing {
+    fn read(&mut self) -> u32 {
+        !0
+    }
+
+    fn write(&mut self, _: u32) {
+        panic!("a write where nothing answers");
+    }
+}
+
+#[test]
+fn a_port_where_nothing_answers_has_no_switch() {
+    assert_eq!(is_locked(&mut Nothing), None);
 }
 
 #[test]

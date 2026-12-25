@@ -188,8 +188,8 @@ pub enum Refusal {
     /// The SMRR of the CPU that hv numbers `index` isn't the bootstrap processor's.
     CpuSmrr { index: u32 },
     /// Firmware left the chipset's switch for SMIs open: a write moves it, in SMI_EN at `port`. Or hv
-    /// doesn't find SMI_EN (`None`), since the FADT names no PM1a control register, or its port would
-    /// be past the last one.
+    /// doesn't find SMI_EN (`None`): the FADT names no PM1a control register, its port would be past
+    /// the last one, or nothing answers there.
     SmiSwitch { port: Option<u16> },
 }
 

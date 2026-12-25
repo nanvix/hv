@@ -106,9 +106,9 @@ pub fn check_smm(wsmt: Option<Wsmt>, unsafe_settings: UnsafeSettings) {
 
 /// Checks that the firmware locked the chipset's switch for SMIs, which hv finds from PM1a's control
 /// register, at port `pm1a`: hv tries to move it (`hv_boot::locks::smi`), and refuses to start if it
-/// moves, unless `unsafe_settings` lets it, with a warning. Beside a host bridge whose chipset
-/// hv-boot's table doesn't know, on which hv starts only with that override, it leaves the switch
-/// alone. The bootstrap processor calls this before the other CPUs start.
+/// moves, or if hv doesn't find it, unless `unsafe_settings` lets it, with a warning. Beside a host
+/// bridge whose chipset hv-boot's table doesn't know, on which hv starts only with that override, it
+/// leaves the switch alone. The bootstrap processor calls this before the other CPUs start.
 pub fn check_smi_switch(pm1a: Option<u16>, unsafe_settings: UnsafeSettings) {
     let (vendor, device) = host_bridge();
     if !table::has_smi_switch(vendor, device) {
@@ -116,10 +116,10 @@ pub fn check_smi_switch(pm1a: Option<u16>, unsafe_settings: UnsafeSettings) {
         return;
     }
     let port = pm1a.and_then(smi::port);
-    if port.is_some_and(|port| smi::is_locked(&mut Port(port))) {
-        info!("platform locks: the chipset's switch for SMIs locked");
-    } else {
-        refuse(unlocked(unsafe_settings), Refusal::SmiSwitch { port });
+    match port.and_then(|port| smi::is_locked(&mut Port(port))) {
+        Some(true) => info!("platform locks: the chipset's switch for SMIs locked"),
+        Some(false) => refuse(unlocked(unsafe_settings), Refusal::SmiSwitch { port }),
+        None => refuse(unlocked(unsafe_settings), Refusal::SmiSwitch { port: None }),
     }
 }
 

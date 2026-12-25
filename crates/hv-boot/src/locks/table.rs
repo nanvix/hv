@@ -20,11 +20,13 @@
 //! the datasheets give the host bridge's registers.
 //!
 //! The chipsets beside these host bridges are the 500 to 700 series: 631120 and 710279 describe those
-//! on the processor's package, and 742460 and 743845 the desktops'. Each has PM1a's control register 4
+//! on the processor's package, and 680836 and 743845 the desktops'. Each has PM1a's control register 4
 //! ports above the base of its power management's ports (section 4.2.2), and SMI_EN 30h ports above
-//! it. SMI_EN's bit 0, GBL_SMI_EN, turns the chipset's SMIs on and off: "When the SMI_LOCK bit is set,
-//! this bit cannot be changed" (section 4.2.5, and in 743845 section 4.2.4). hv requires that, too
-//! ([`smi`](super::smi)).
+//! it (section 4.2.5, and in 680836 and 743845 section 4.2.4). SMI_EN's bit 0, GBL_SMI_EN, turns the
+//! chipset's SMIs on and off, and software may write it until the firmware locks it: "When the
+//! SMI_LOCK bit is set, this bit cannot be changed". SMI_LOCK then stays set: "once set, this bit can
+//! only be cleared by RSMRST#" (section 4.3.2). hv requires that lock, too ([`smi`](super::smi)). Bit
+//! 7 of SMI_EN, BIOS_RLS, "always reads a '0'", so a port that reads 1 there isn't SMI_EN's.
 
 use vstd::prelude::*;
 
