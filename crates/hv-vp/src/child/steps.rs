@@ -14,7 +14,9 @@
 //! contract says where the list ends (`Steps::ends`): at the record and the vector that the run
 //! returns, with the stop that it returns, which its last step gives (`Step::stop`). So a run can't
 //! change the VP between two steps, nor return without one, nor for another reason than its last
-//! step's. `Steps::add` is the only way to add a step, and it takes the step's fact.
+//! step's. `Steps::add` is the only way to add a step, and it takes the step's fact. `Steps::entries`
+//! has the entries that ran the VP, and `run` says that the CPU made them, on these registers
+//! (`super::runs`, T6).
 //!
 //! The run may take steps while it's at an exit, in the order of its holds of a stage B VP's lock:
 //! an access to the vLAPIC, a halt, and each event that goes back to where it came from. The exit's
@@ -29,6 +31,8 @@ use hv_virt::event::Injection;
 use hv_virt::exit::{Disposition, ExitInfo};
 #[cfg(verus_keep_ghost)]
 use hv_virt::exit::{Exit, spec::apic_access};
+#[cfg(verus_keep_ghost)]
+use hv_virt::guest::spec::Guest;
 
 #[cfg(verus_keep_ghost)]
 use super::calls::Call;
@@ -131,6 +135,26 @@ pub struct Point<B> {
     pub phase: Phase,
 }
 
+/// What the CPU did for an entry that ran the VP (`Step::Ran`): how many runs of the guest it made
+/// (`Processor::runs`), under VMX one, and under SVM perhaps more, or none, where hv-svm makes the exit
+/// itself; and whether the backend gave up the exit, an NMI's, which hv's NMI handler takes all the
+/// same (`Processor::given_up`).
+pub struct Made {
+    pub runs: nat,
+    pub nmi: bool,
+}
+
+/// An entry that ran the VP (`Step::Ran`): how many runs of the guest the CPU made for it, the VP's
+/// guest as hv's record had it before the entry (`before`) and as it has it after (`after`), and the exit
+/// that the entry returned.
+#[cfg(verus_keep_ghost)]
+pub ghost struct Entered {
+    pub runs: nat,
+    pub before: Guest,
+    pub after: Guest,
+    pub exit: Exit,
+}
+
 /// One step of a VP's run.
 #[allow(clippy::large_enum_variant, reason = "only ghost code builds it")]
 pub enum Step<B> {
@@ -138,9 +162,8 @@ pub enum Step<B> {
     /// in stage B after the timer's `Expire`, or nothing (`switch::unplanned::lemma_late_a`,
     /// `switch::stage_b::early::lemma_late_b`).
     Planned(Late<B>),
-    /// The entry ran the VP to its exit: hv-spec's `Run`. If `true`, the backend gave up the exit, an
-    /// NMI's, which hv's NMI handler takes all the same (`Processor::given_up`).
-    Ran(bool),
+    /// The entry ran the VP to its exit: hv-spec's `Run`.
+    Ran(Made),
     /// The exit's handling gave back an event that it displaced (`Untaken::ok`): hv-spec's `Untake`
     /// (`switch::stage_b::untake::lemma_untake_b`). `Untaken` is about a stage B VP's APIC side, with
     /// the entries that the hold of its lock found and left. A stage A VP's event goes back to its
@@ -234,7 +257,7 @@ impl<B: ControlBlock> Step<B> {
                 e.ran.block.guest(),
                 e.info.exit,
             ),
-            Step::Ran(nmi) => entered(made, nmi),
+            Step::Ran(m) => entered(made, m.nmi),
             Step::Halt(_, true) => entered(made, false),
             Step::Forwarded(e, _) => if e.info.exit is Nmi {
                 made.push(Call::Nmi)
@@ -245,6 +268,24 @@ impl<B: ControlBlock> Step<B> {
             Step::Untaken(_) | Step::PicBack(_) | Step::Probed(_) => made,
             Step::Accessed(_) | Step::Halted(..) => made,
             Step::Shut(_) | Step::Reflected(_) | Step::Unstated(..) => made,
+        }
+    }
+
+    /// The run's entries so far, which were `made`, with the step's, which leads from point `from` to
+    /// point `to`, if it's one that ran the VP.
+    pub open spec fn entries(self, from: Point<B>, to: Point<B>, made: Seq<Entered>) -> Seq<
+        Entered,
+    > {
+        match (self, to.phase) {
+            (Step::Ran(m), Phase::Exited { info, .. }) => made.push(
+                Entered {
+                    runs: m.runs,
+                    before: from.rec.block.guest(),
+                    after: to.rec.block.guest(),
+                    exit: info.exit,
+                },
+            ),
+            _ => made,
         }
     }
 
@@ -648,10 +689,26 @@ impl<B: ControlBlock> Steps<B> {
         }
     }
 
-    /// The run started where `old` did, and hv has to make no call for these steps beyond `old`'s.
+    /// The entries that ran the VP, in their order (`Step::entries`).
+    pub closed spec fn entries(self) -> Seq<Entered>
+        decreases self.steps.len(),
+    {
+        let n = self.steps.len();
+        if n == 0 {
+            Seq::empty()
+        } else {
+            let (step, to) = self.steps.last();
+            let before = (Steps { steps: self.steps.drop_last(), ..self }).entries();
+            step.entries(self.at(n - 1), to, before)
+        }
+    }
+
+    /// The run started where `old` did, and hv has to make no call for these steps beyond `old`'s, and
+    /// entered the VP in none of them.
     pub open spec fn quiet_since(self, old: Self) -> bool {
         &&& self.first() == old.first()
         &&& self.calls() == old.calls()
+        &&& self.entries() == old.entries()
     }
 
     /// The run's last step says that the gate held its entry back (`Reach::Gated`).
@@ -767,6 +824,7 @@ impl<B: ControlBlock> Steps<B> {
             r.ends(rec, left, Phase::Out, None),
             r.first() == (Point { rec, left, phase: Phase::Out }),
             r.calls() == Seq::<Call>::empty(),
+            r.entries() == Seq::<Entered>::empty(),
     {
         Steps { start: Point { rec, left, phase: Phase::Out }, steps: Seq::empty() }
     }
@@ -785,7 +843,21 @@ impl<B: ControlBlock> Steps<B> {
         assert(r.steps.drop_last() =~= self.steps);
     }
 
-    /// `add`, but for the calls that the step asks for. Apart from it, so that this query doesn't have them.
+    /// Steps `r`, which are these with `step` added, have the entries of these, and then the step's, which
+    /// leads from the point where these end. Apart from `add`, as `lemma_calls` is.
+    proof fn lemma_entries(self, r: Self, step: Step<B>, to: Point<B>)
+        requires
+            r.steps == self.steps.push((step, to)),
+            r.start == self.start,
+        ensures
+            r.entries() == step.entries(self.at(self.steps.len() as int), to, self.entries()),
+    {
+        assert(r.steps.drop_last() =~= self.steps);
+        assert(r.at(self.steps.len() as int) == self.at(self.steps.len() as int));
+    }
+
+    /// `add`, but for the calls that the step asks for, and its entry. Apart from it, so that this query
+    /// doesn't have them.
     proof fn push(
         self,
         rec: Record<B>,
@@ -839,6 +911,7 @@ impl<B: ControlBlock> Steps<B> {
         ensures
             r.first() == self.first(),
             r.calls() == step.calls(self.calls()),
+            r.entries() == step.entries(Point { rec, left, phase }, to, self.entries()),
             r.gated() == (step matches Step::Yield(_, Reach::Gated)),
             r.ends(to.rec, to.left, to.phase, step.stop()),
             r.rec() == to.rec,
@@ -850,6 +923,7 @@ impl<B: ControlBlock> Steps<B> {
     {
         let r = self.push(rec, left, phase, step, to);
         self.lemma_calls(r, step, to);
+        self.lemma_entries(r, step, to);
         r
     }
 

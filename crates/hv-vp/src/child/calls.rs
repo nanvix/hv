@@ -18,7 +18,10 @@
 //! `Processor::enter` uses up. If hv makes no entry with it, the token goes to the log instead
 //! (`Calls::unused`). So an entry that the steps don't have would leave a check in the log that they
 //! don't ask for. The other way round, each entry that a step has asks for `Host::entering`, which the
-//! run makes right before the entry.
+//! run makes right before the entry, and the CPU's own record of its guests' runs shows that hv made
+//! each one in which a step has the VP's guest run, as it did for any exit of the guest's own
+//! (`super::runs`). Of an entry without a run, as where hv-svm finds the NMI window open and makes the
+//! exit itself, the steps alone tell.
 //!
 //! No verified code can make a log, since its field is private, and nothing here returns one. hv's glue
 //! hands each dispatch an empty one, so the run has no other log that a call could go to.
