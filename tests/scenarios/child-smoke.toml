@@ -19,8 +19,8 @@
 # the line fails if the count counts nothing. At the very end, CPU 1 kicks the bootstrap processor
 # while the first VP runs, and hv-vmx, in this test's builds, reads a halted child from the state
 # that the kick's exit saves. hv must refuse that state, give the exit up, and shut the VP down, and
-# still take the kick, or no other would reach the CPU (#3249). It needs VT-x, so it runs only on
-# WHPX.
+# still take the kick, or no other would reach the CPU (#3249). It needs VT-x, so it runs on WHPX,
+# and on the KVM lane's Intel jobs.
 timeout-secs = 120
 debug-exit = 0x10
 vmx = true
