@@ -15,8 +15,10 @@ use hv_virt::guest::spec::{Guest, ran};
 use hv_virt::guest::{Activity, Reg};
 use vstd::prelude::*;
 
+use super::chain::{Chain, last_route, lemma_stops, lemma_went_in};
 use super::spec::{
-    carries, child_kept, ends, exited_from, goes_in, holding, logged, looping, reads_last, usable,
+    carries, child_kept, ends, exited_from, goes_in, holding, holds_exit, logged, looping,
+    reads_last, usable,
 };
 use super::{Ran, Runner};
 use crate::block::Block;
@@ -254,6 +256,43 @@ pub(super) proof fn lemma_recorded<H>(
         reads_last(r0, r, b.spec_routed()),
         fault_of(r.spec_runs().last()) == page_fault(a),
 {
+}
+
+/// The same of what the `enter` carries of the exits (`Chain`): the VMRUN of block `b`'s guest,
+/// with step `armed`, if any, is one that the run may make (`goes_in`), and hv ended it as `ended`,
+/// with block `c`.
+pub(super) proof fn lemma_in_chain<H>(
+    r0: Runner<H>,
+    was: Runner<H>,
+    r: Runner<H>,
+    b0: Block,
+    b: Block,
+    c: Block,
+    armed: Option<Armed>,
+    ended: Ran,
+)
+    requires
+        carries(r0, was, b0, b),
+        r.on() == was.on(),
+        goes_in(b0, b, armed),
+        logged(was, r, b.guest(), c, ended),
+        ended is Gated ==> c.spec_routed().end is Held,
+    ensures
+        if ended is Exited {
+            &&& Chain::of(r0, r, b0).went_in(armed)
+            &&& holds_exit(r.on(), r.spec_runs().last(), c)
+            &&& r.spec_runs().last().guest == b.guest()
+        } else {
+            Chain::of(r0, r, b0).stops(b.guest(), armed, c.spec_routed().end)
+        },
+{
+    reveal(logged);
+    reveal(ran_once);
+    let (e, f) = (Chain::of(r0, was, b0), Chain::of(r0, r, b0));
+    lemma_stops(e, b0, b, armed);
+    if f.runs != e.runs {
+        lemma_went_in(e, f, last_route(b), b.spec_routed().guest, armed);
+    }
 }
 
 /// Taking the guest's pending debug exception (`block::events::spec::debug_taken`) changes only

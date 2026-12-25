@@ -48,14 +48,19 @@ use vstd::prelude::*;
 use vstd::slice::slice_subrange;
 
 #[cfg(verus_only)]
+use super::chain::{
+    Chain, called_off, lemma_begins, lemma_closes, lemma_routes, lemma_stops, routes,
+};
+#[cfg(verus_only)]
 use super::proofs::{
-    lemma_enterable, lemma_goes_in, lemma_holding, lemma_logged, lemma_looping, lemma_recorded,
+    lemma_enterable, lemma_goes_in, lemma_holding, lemma_in_chain, lemma_logged, lemma_looping,
+    lemma_recorded,
 };
 use super::refused::Refusal;
 #[cfg(verus_only)]
 use super::spec::{
     at_entry, broke, carries, child_kept, ends, enters, exited_from, gave_up, goes_in, holding,
-    looping, ran_on, reads_last, reentered, run_left, same_runner, shadow_stepped,
+    holds_exit, looping, ran_on, reads_last, reentered, run_left, same_runner, shadow_stepped,
 };
 use super::{Ran, Reentry, Runner};
 use crate::block::Block;
@@ -231,6 +236,7 @@ impl<H: Port + Reentry> Runner<H> {
     fn call_off(block: &mut Block, armed: Option<Armed>) -> (i: Option<Injection>)
         ensures
             i == old(block).guest().injection,
+            final(block).guest() == called_off(old(block).guest(), armed),
             adjusts(old(block).guest(), final(block).guest()),
             ran(Guest { injection: None, ..old(block).guest() }, final(block).guest()),
             final(block).guest().reg(Reg::DebugCtl) == old(block).guest().reg(Reg::DebugCtl),
@@ -282,6 +288,7 @@ impl<H: Port + Reentry> Runner<H> {
                 ExitInfo { exit, insn_len: 0, interrupted: None, reason: code as u32 },
             ),
             ends(r0, *self, b0, *old(block), exit, false),
+            Chain::of(r0, *self, b0).stops(old(block).guest(), armed, old(block).spec_routed().end),
         ensures
             ran_on(r0, *self, b0, *final(block), info),
     {
@@ -295,6 +302,8 @@ impl<H: Port + Reentry> Runner<H> {
         let info = ExitInfo { exit, insn_len: cut_len(i), interrupted: i, reason: code as u32 };
         proof {
             lemma_report(info);
+            let (t, end) = (old(block).guest(), block.spec_routed().end);
+            lemma_closes(Chain::of(r0, *self, b0), t, armed, info, end, block.guest());
         }
         block.set_exit_report(Ghost(info.report()));
         // The block was valid, and the step and the plan change nothing that VMRUN's checks read
@@ -340,6 +349,8 @@ impl<H: Port + Reentry> Runner<H> {
             lemma_started(on, runs, g0);
             lemma_same_regs(g0, block.guest());
             lemma_carried(on, runs, runs, g0, g0, block.guest());
+            let end = block.spec_routed().end;
+            lemma_closes(Chain::of(r0, *self, b0), g0, None, info, end, block.guest());
         }
         block.set_exit_report(Ghost(info.report()));
         // The block was valid, and the injection is the only change.
@@ -409,6 +420,7 @@ impl<H: Port + Reentry> Runner<H> {
             nmi_owed(b0.guest()) ==> nmi_owed(taken.guest()) || self.spec_iret(),
             exists|x: Option<Guest>| #[trigger]
                 ran_last(self.on(), r0.spec_runs(), self.spec_runs(), b0.guest(), taken.guest(), x),
+            Chain::of(r0, *self, b0).stops(taken.guest(), armed, End::Refused(why)),
         ensures
             ran_on(r0, *self, b0, *final(block), info),
     {
@@ -466,6 +478,7 @@ impl<H: Port + Reentry> Runner<H> {
                 final(block).guest(),
             ),
             rc.0 is Report ==> adjusts(old(block).guest(), final(block).guest()),
+            routes(self.spec_entry_caps(), *old(block), armed, rc.0, final(block).guest()),
             len_fits(taken.guest().injection) ==> {
                 &&& rc.0 matches Route::Report(info) ==> len_fits(info.interrupted)
                 &&& rc.0 is Again ==> len_fits(final(block).guest().injection)
@@ -565,6 +578,10 @@ impl<H: Port + Reentry> Runner<H> {
                 taken.guest(),
                 Some(old(block).guest()),
             ),
+            // The exit is that of the last run, which hv stepped with `armed`, if at all.
+            Chain::of(r0, *self, b0).went_in(armed),
+            holds_exit(self.on(), self.spec_runs().last(), *old(block)),
+            self.spec_runs().last().guest == taken.guest(),
         ensures
             n matches Next::Done(info) ==> ran_on(r0, *self, b0, *final(block), info),
             n matches Next::Again { armed: a, .. } ==> {
@@ -577,9 +594,11 @@ impl<H: Port + Reentry> Runner<H> {
     {
         let rip = block.exit_rip();
         let ghost left = block.guest();
+        let ghost from = *block;
         let (route, code, fetched, asked) = self.route_exit(block, armed, Ghost(taken), Ghost(b0));
         proof {
             lemma_recorded(r0, *self, ran, taken, armed is Some, *old(block), *block);
+            lemma_routes(Chain::of(r0, *self, b0), armed, from, route, block.guest());
             lemma_after(
                 self.on(),
                 r0.spec_runs(),
@@ -702,6 +721,7 @@ impl<H: Port + Reentry> Runner<H> {
         let ghost g = block.guest();
         let debug = block.take_debug();
         proof {
+            lemma_stops(Chain::of(r0, *self, b0), b0, *block, None);
             lemma_adjusted(g, arbitrary(), *block, 0);
             lemma_carried(
                 self.on(),
@@ -762,6 +782,7 @@ impl<H: Port + Reentry> Runner<H> {
                 == DEBUG_UNCHECKED && !self.spec_valid(old(block)),
             ends(r0, *self, b0, *old(block), Exit::Unsupported { reason }, false),
             !(old(block).spec_routed().end is Broken),
+            Chain::of(r0, *self, b0).stops(old(block).guest(), None, End::Debug(reason)),
         ensures
             ran_on(r0, *self, b0, *final(block), info),
     {
@@ -814,6 +835,8 @@ impl<H: Port + Reentry> Runner<H> {
             lemma_same_regs(g, g);
             lemma_carried(self.on(), r0.spec_runs(), self.spec_runs(), b0.guest(), g, g);
             assert(Guest { injection: None, ..g } == g);
+            lemma_stops(Chain::of(r0, *self, b0), b0, *block, None);
+            lemma_closes(Chain::of(r0, *self, b0), g, None, info, block.spec_routed().end, g);
             assert(2u32 == 1u32 << 1u8) by (bit_vector);
             super::proofs::lemma_valid_controls(self, *block);
             super::proofs::lemma_valid_controls(&r0, b0);
@@ -887,6 +910,7 @@ impl<H: Port + Reentry> Runner<H> {
                 lemma_holding(r0, *self, b0, taken@, *block, armed);
             }
             lemma_logged(r0, was, *self, b0, b, *block, outcome);
+            lemma_in_chain(r0, was, *self, b0, b, *block, armed, outcome);
         }
         if let Ran::Exited = outcome {
             return self.after_exit(block, armed, start, &s, taken, ran, Ghost(r0), Ghost(b0));
@@ -927,6 +951,7 @@ impl<H: Port + Reentry> Runner<H> {
                 },
                 Ran::Exited => false,
             },
+            Chain::of(r0, *self, b0).stops(old(block).guest(), armed, old(block).spec_routed().end),
         ensures
             ran_on(r0, *self, b0, *final(block), info),
     {
@@ -991,6 +1016,7 @@ impl<H: Port + Reentry> Runner<H> {
             let d = b0.guest().reg(Reg::DebugCtl);
             assert(d & !d == 0) by (bit_vector);
             lemma_started(self.on(), self.spec_runs(), b0.guest());
+            lemma_begins(Chain::of(r0, *self, b0));
         }
         // The guest's pending debug exception goes in first, before the window's choice at the
         // first entry (`take_debug`). A gate's hold before anything ran puts back `first`, which
@@ -1023,6 +1049,8 @@ impl<H: Port + Reentry> Runner<H> {
                 let g = block.guest();
                 lemma_same_regs(g, g);
                 lemma_carried(self.on(), r0.spec_runs(), self.spec_runs(), b0.guest(), g, g);
+                // The run can end here, before the entry.
+                lemma_stops(Chain::of(r0, *self, b0), b0, *block, armed);
             }
             let check = if again {
                 match self.wiring.reenter(&mut loan) {
@@ -1051,6 +1079,8 @@ impl<H: Port + Reentry> Runner<H> {
                         }
                         block.set_exit_report(Ghost(info.report()));
                         proof {
+                            let (g, end) = (block.guest(), block.spec_routed().end);
+                            lemma_closes(Chain::of(r0, *self, b0), g, None, info, end, g);
                             super::proofs::lemma_valid_controls(self, *block);
                             super::proofs::lemma_valid_controls(&r0, b0);
                         }
