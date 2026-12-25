@@ -3178,7 +3178,7 @@ fn vlapic_access<P: Processor<Block = B>, B: ControlBlock, M: Records<Record<B>>
         },
         limits_ok(old(rec).table(), old(rec).limits),
         old(steps)@.at_exit(*old(rec), at.0, info, at.1, at.2),
-        old(steps)@.did().own.undone(),
+        old(steps)@.did().own.allows(access),
     ensures
         final(steps)@.quiet_since(old(steps)@),
         final(steps)@.at_exit(*final(rec), at.0, info, at.1, at.2),
