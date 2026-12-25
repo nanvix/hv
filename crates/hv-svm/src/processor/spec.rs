@@ -167,11 +167,12 @@ pub open spec fn recorded<H>(r0: Runner<H>, r: Runner<H>, b: Block) -> bool {
     }
 }
 
-/// Block `b` holds the exit of run `e`, as the exit pipeline finds it: what the processor reported
-/// of the exit (`Run::exit`); what the guest left in each register (`takes`, `keeps_left`), with
-/// the rest of its view as it went in, the pending debug exceptions among it, which only the block
-/// has; and the RIP at which it entered, with the one that goes back in its place if the exit cut a
-/// software event's delivery short.
+/// Block `b` holds the exit of run `e`, as `Runner::enter_once` hands it on: what the processor
+/// reported of the exit (`Run::exit`); what the guest left in each register, on the bits that the
+/// register holds (`takes`, `keeps_left`), with the rest of its view as it went in, the pending
+/// debug exceptions among it, which only the block has; and the RIP at which it entered, with the
+/// one that goes back in its place if the exit cut a software event's delivery short. It leaves the
+/// registers' other bits open, and IA32_DEBUGCTL (#3026).
 pub open spec fn holds_exit(e: Run, b: Block) -> bool {
     let g = b.guest();
     &&& e.exit == b.page()@.control
