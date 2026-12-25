@@ -1,16 +1,125 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! hv-spec's steps for the VP's run to its exit (`super`).
+//! hv-spec's steps for an entry's plan, the VP's run to its exit, and hv's own returns (`super`).
 
 use vstd::prelude::*;
 
+use hv_spec::exit::{Exit, ExitInfo as Report, to_root};
+use hv_spec::prim::ROOT;
+use hv_spec::state::{Event, State};
+use hv_spec::system::proofs::lemma_next;
+use hv_spec::system::{Step as SpecStep, next};
 use hv_virt::block::ControlBlock;
+use hv_virt::event::Injection;
+use hv_virt::event::spec::{after_inject, delivers};
 
-use super::spec::{Leg, at};
-use crate::child::steps::Step;
+use super::spec::{Leg, at, holds, runs_child, sound};
+use crate::apic::plan::spec::fresh;
+use crate::child::steps::{Phase, Step, yielded};
+use crate::child::{Late, replanned, requeued};
+use crate::directory::events::spec::vectors;
+use crate::record::Record;
+use crate::switch::stage_b::inject::lemma_queued;
+use crate::switch::unplanned::{lemma_late_a, lemma_replanned_view_a, lemma_unplanned_a};
 
 verus! {
+
+/// Every step of hv-spec's keeps its invariant.
+pub(super) proof fn lemma_sound(s: State, t: State, step: SpecStep)
+    requires
+        sound(s),
+        next(s, t, step),
+    ensures
+        sound(t),
+{
+    reveal(sound);
+    lemma_next(s, t, step);
+}
+
+/// hv-spec has a step for a plan: `Inject` of the event that the plan took fresh, or none
+/// (`switch::unplanned::lemma_late_a`).
+proof fn lemma_plan_steps<B: ControlBlock>(leg: Leg<B>, l: Late<B>)
+    requires
+        leg.step == Step::Planned(l),
+        leg.starts(),
+        leg.given(),
+        !leg.from.rec.apic,
+    ensures
+        exists|t: State| #[trigger] leg.takes(t),
+{
+    reveal(at);
+    reveal(Leg::given);
+    reveal(Leg::takes);
+    reveal(Late::of);
+    let (s, cpu, a) = (leg.s, leg.cpu, l.planned_a);
+    let e = lemma_late_a(s, cpu, l, arbitrary());
+    if fresh(a.redo, a.inject) is Some {
+        let t = after_inject(s, cpu, e);
+        assert(next(s, t, SpecStep::Inject { cpu, event: e }));
+        assert(leg.injects(s, t, fresh(a.redo, a.inject), false));
+        assert(leg.takes(t));
+    } else {
+        assert(leg.takes(s));
+    }
+}
+
+/// Where hv-spec's step for a plan leads to `t`, it leads to the plan's injection as the VP's pending
+/// interruption: `Inject`, whichever event delivers the injection (`stage_b::inject::lemma_queued`),
+/// or no step for a plan that took nothing fresh.
+proof fn lemma_plan_leads<B: ControlBlock>(leg: Leg<B>, l: Late<B>, t: State)
+    requires
+        leg.step == Step::Planned(l),
+        leg.starts(),
+        leg.given(),
+        !leg.from.rec.apic,
+        leg.takes(t),
+    ensures
+        leg.leads(t),
+{
+    reveal(at);
+    reveal(Leg::given);
+    reveal(Leg::takes);
+    reveal(Late::of);
+    reveal(Late::ok_a);
+    let (s, cpu, v, a) = (leg.s, leg.cpu, leg.v, l.planned_a);
+    match fresh(a.redo, a.inject) {
+        Some(i) => {
+            let e = choose|e: Event|
+                {
+                    &&& #[trigger] next(s, t, SpecStep::Inject { cpu, event: e })
+                    &&& delivers(i, e)
+                    &&& (e.source is Pic) == false
+                };
+            lemma_sound(s, t, SpecStep::Inject { cpu, event: e });
+            if let Injection::Interrupt { vector } = i {
+                assert(vectors(a.words.words).contains(vector as nat));
+            }
+            let queued = Record { redo: Some(i), redo_pic: false, ..a.rec };
+            lemma_queued(a.rec, a.rec.limits.features, i, e);
+            assert(holds(t, v, queued));
+            lemma_replanned_view_a(queued, l.rec, t.vp(v).events);
+        },
+        None => lemma_replanned_view_a(a.rec, l.rec, t.vp(v).events),
+    }
+}
+
+/// An entry's plan (`lemma_plan_steps`, `lemma_plan_leads`).
+pub(super) proof fn lemma_planned<B: ControlBlock>(leg: Leg<B>)
+    requires
+        leg.starts(),
+        leg.given(),
+        !leg.from.rec.apic,
+        leg.step is Planned,
+    ensures
+        leg.goes(),
+{
+    let l = leg.step->Planned_0;
+    lemma_plan_steps(leg, l);
+    assert forall|t: State| #[trigger] leg.takes(t) implies leg.leads(t) by {
+        lemma_plan_leads(leg, l, t);
+    }
+}
 
 /// A VP's run to its exit, whose `Run` is the exit's, and the end of an exit's handling in stage A: no
 /// step.
@@ -26,6 +135,69 @@ pub(super) proof fn lemma_no_step<B: ControlBlock>(leg: Leg<B>)
     reveal(Leg::given);
     reveal(Leg::takes);
     assert(leg.takes(leg.s));
+}
+
+/// Where hv returns the CPU to the root on its own, hv-spec holds the VP as the record that the run
+/// returns does, whatever its run state and its request for the interrupt window: with the entry's
+/// injection as its delivery to redo, if hv planned one that ran nothing.
+proof fn lemma_kept<B: ControlBlock>(leg: Leg<B>)
+    requires
+        at(leg.s, leg.cpu, leg.v, leg.from),
+        !leg.from.rec.apic,
+        yielded(leg.from, leg.to),
+    ensures
+        runs_child(leg.s, leg.cpu, leg.v, false),
+        holds(leg.s, leg.v, leg.to.rec),
+{
+    reveal(at);
+    reveal(replanned);
+    let rec = match leg.from.phase {
+        Phase::Planned { inject, carried } => requeued(leg.from.rec, inject, carried is Some),
+        _ => leg.from.rec,
+    };
+    lemma_replanned_view_a(rec, leg.to.rec, leg.s.vp(leg.v).events);
+}
+
+/// hv-spec's yield leads to the root (`exit::to_root`).
+pub(super) proof fn lemma_yield<B: ControlBlock>(leg: Leg<B>, t: State, m: Report)
+    requires
+        leg.s.cpus.contains_key(leg.cpu),
+        leg.s.running(leg.cpu).partition != ROOT,
+    ensures
+        leg.exits(leg.s, t, Exit::Yield, m) == (t == to_root(leg.s, leg.cpu, Exit::Yield, m)),
+{
+    reveal(Leg::exits);
+}
+
+/// hv's own return: hv-spec's `Exit::Yield`, which leaves the VP as the record that the run returns
+/// (`lemma_kept`, `unplanned::lemma_unplanned_a`).
+pub(super) proof fn lemma_yielded<B: ControlBlock>(leg: Leg<B>)
+    requires
+        leg.starts(),
+        leg.given(),
+        !leg.from.rec.apic,
+        leg.step is Yield,
+    ensures
+        leg.goes(),
+{
+    let (s, cpu, first) = (leg.s, leg.cpu, arbitrary());
+    lemma_kept(leg);
+    assert(leg.side is None) by {
+        reveal(Leg::given);
+    }
+    assert forall|t: State| #[trigger] leg.takes(t) implies leg.leads(t) by {
+        let m = choose|m: Report| #[trigger] leg.exits(s, t, Exit::Yield, m);
+        assert(leg.exits(s, t, Exit::Yield, m)) by {
+            reveal(Leg::takes);
+        }
+        lemma_yield(leg, t, m);
+        lemma_unplanned_a(s, cpu, leg.to.rec, m);
+    }
+    let t = to_root(s, cpu, Exit::Yield, first);
+    lemma_yield(leg, t, first);
+    assert(leg.takes(t)) by {
+        reveal(Leg::takes);
+    }
 }
 
 } // verus!

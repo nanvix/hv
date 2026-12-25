@@ -24,7 +24,8 @@
 //! the hold found: the deliveries of the other CPUs, in the order in which they took the VP's lock,
 //! are hv-spec's steps from elsewhere, which docs/composition.md argues.
 //!
-//! So far, that covers a run up to its first plan. The lemmas for the other steps come next (#3034).
+//! So far, that covers a stage A VP's run up to a HLT, or an exit that hv serves itself. The lemmas for
+//! those exits, and for a stage B VP's steps, come next (#3034).
 
 use vstd::prelude::*;
 
@@ -40,10 +41,12 @@ use crate::child::Stop;
 use crate::child::steps::{Phase, Point, Step, Steps};
 use crate::record::Record;
 
+pub mod exits;
 pub mod planned;
 pub mod spec;
 
-use planned::lemma_no_step;
+use exits::{lemma_forwarded, lemma_passed, lemma_reflected, lemma_shut};
+use planned::{lemma_no_step, lemma_planned, lemma_yielded};
 use spec::{Leg, at, between, follows, leg, sided, sound};
 
 verus! {
@@ -81,6 +84,16 @@ proof fn lemma_goes<B: ControlBlock>(leg: Leg<B>)
 {
     match leg.step {
         Step::Ran => lemma_no_step(leg),
+        _ if leg.from.rec.apic => {
+            reveal(Leg::given);
+        },
+        Step::Planned(_) => lemma_planned(leg),
+        Step::PicBack(_) => lemma_no_step(leg),
+        Step::Passed(_) => lemma_passed(leg),
+        Step::Forwarded(..) => lemma_forwarded(leg),
+        Step::Shut(_) => lemma_shut(leg),
+        Step::Reflected(_) => lemma_reflected(leg),
+        Step::Yield(..) => lemma_yielded(leg),
         _ => {
             reveal(Leg::given);
         },
