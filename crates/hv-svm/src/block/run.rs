@@ -43,6 +43,8 @@ use super::{Block, Controls, RFLAGS_HELD, SVME, page_mut};
 use crate::asid::Slot;
 use crate::asid::{Assigned, Tag};
 use crate::bits::bit;
+#[cfg(verus_keep_ghost)]
+use crate::cpu::State;
 use crate::cpu::{Cpu, Permit, Vmrun};
 use crate::view;
 #[cfg(verus_keep_ghost)]
@@ -107,13 +109,16 @@ impl Block {
     /// and its take of its flush request. The VMRUN gives back a record of itself, for the
     /// processor's ASIDs (`Cpu::exited`), and a gated entry gives none.
     ///
-    /// The record also says from which view of the block hv composed the VMRUN, what the guest found
-    /// in the processor's registers, if it ran, before any event that the VMRUN injects, and what it
-    /// left there, if the exit defines that (`regs::found`, `regs::left`): the VMCB's, by hv-hwspec's
-    /// model of SVM's world switches; the general registers but RAX and RSP in `gprs`, which the
-    /// trampoline loads and saves; and DR0 to DR3 in `debug`, which stay in the processor. If the
-    /// guest ran, the VMRUN adds its run to the processor's (`Cpu::spec_runs`), so that no run is
-    /// missing there. `cpu` is there for these alone.
+    /// The record also says from which view of the block hv composed the VMRUN, what the guest
+    /// found in the processor's registers, if it ran, before any event that the VMRUN injects, and
+    /// what it left there, if the exit defines that (`regs::found`, `regs::left`): the VMCB's, by
+    /// hv-hwspec's model of SVM's world switches; the general registers but RAX and RSP in `gprs`,
+    /// which the trampoline loads and saves; and DR0 to DR3 in `debug`, which stay in the
+    /// processor. Of any general register, that's the part that the guest's mode has at that point
+    /// (hv-hwspec's `regs::gpr_held`), since the rest is undefined there. The record also keeps
+    /// what hv handed over and got back, as a whole (`Vmrun::given`, `taken`), which says nothing
+    /// of the processor. If the guest ran, the VMRUN adds its run to the processor's
+    /// (`Cpu::spec_runs`), so that no run is missing there. `cpu` is there for these alone.
     ///
     /// # Safety
     ///
@@ -170,6 +175,16 @@ impl Block {
                     final(debug).held(),
                     v.left(),
                 )
+                &&& v.given() == (State {
+                    vmcb: old(self).page()@,
+                    gprs: old(gprs).regs@,
+                    debug: old(debug).held(),
+                })
+                &&& v.taken() == (State {
+                    vmcb: final(self).page()@,
+                    gprs: final(gprs).regs@,
+                    debug: final(debug).held(),
+                })
             }),
             final(cpu).ran_since(old(cpu)),
     {
@@ -178,15 +193,18 @@ impl Block {
         (e, Tracked::assume_new())
     }
 
-    /// Runs the block's guest on this processor until its next #VMEXIT, as `run_raw` describes, with
-    /// the block's registers in the processor: the VMCB's, which VMRUN and the trampoline's VMLOAD
-    /// load; the general registers, which the trampoline does; and DR0 to DR3, which this loads
-    /// before the VMRUN and takes back after it (`debug`), since no VM transition switches them. This
-    /// proves two things (`regs::ran_on_own`) of the registers that hv-svm switches, but for the four
-    /// that it changes itself around a run, and IA32_SPEC_CTRL (`regs::covered`). If the guest ran, it
-    /// found in each what the block holds for it, but in LSTAR, CSTAR, and KernelGsBase only where
-    /// that's a canonical address (`regs::loadable`). And if the exit defines what the guest left,
-    /// which a shutdown doesn't, the block then holds that in each.
+    /// Runs the block's guest on this processor until its next #VMEXIT, as `run_raw` describes,
+    /// with the block's registers in the processor: the VMCB's, which VMRUN and the trampoline's
+    /// VMLOAD load; the general registers, which the trampoline does; and DR0 to DR3, which this
+    /// loads before the VMRUN and takes back after it (`debug`), since no VM transition switches
+    /// them. This proves two things (`regs::ran_on_own`) of the registers that hv-svm switches, but
+    /// for the four that it changes itself around a run, and IA32_SPEC_CTRL (`regs::covered`). If
+    /// the guest ran, it found in each what the block holds for it, but in LSTAR, CSTAR, and
+    /// KernelGsBase only where that's a canonical address (`regs::loadable`). And if the exit
+    /// defines what the guest left, which a shutdown doesn't, the block then holds that in each. Of
+    /// a general register, both speak of the part that the guest's mode has at that point
+    /// (`regs::held`). In the rest, too, hv handed over what the block holds, and the block then
+    /// holds what hv got back.
     ///
     /// The VMCB holds what `spec::run_frame` allows, the view's registers change, but for
     /// IA32_DEBUGCTL, which only the exit's take-back changes (`conclude_switch`), and nothing else

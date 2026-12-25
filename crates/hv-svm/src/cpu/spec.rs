@@ -77,6 +77,17 @@ impl Vmrun {
     pub open(super) spec fn left(self) -> State {
         self.left
     }
+
+    /// What hv handed over for the VMRUN: the guest's VMCB, the general registers for the
+    /// trampoline to load, and DR0 to DR3 in the processor.
+    pub open(super) spec fn given(self) -> State {
+        self.given
+    }
+
+    /// What hv got back after it, in the same places.
+    pub open(super) spec fn taken(self) -> State {
+        self.taken
+    }
 }
 
 /// The processor moves a guest's IA32_SPEC_CTRL itself at VMRUN and #VMEXIT, between the CPU and

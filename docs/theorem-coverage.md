@@ -856,7 +856,7 @@ hold, below).
 | A new partition's identifier, a refused call's reason, where a rep call stops, and a child's mapped pages and pool frames in Stats follow from the child's view, the step's inputs, and the resource channels | the contracts of hv-partition's `create_partition` (`lowest_unused`), `map_gpa` and `map_large_rep` (`map_reason`), `create_vp` (`create_vp_reason`), `set_vp_cpuid` (`cpuid_reason`) and `partition_counts`, and of hv-hypercall's `rep::run` (`clocked`) |
 | hv enters a child only with a control block that gives hv the exits and the bits of CR0 and CR4 that it needs, and that says which of those bits hv owns, and T3's table says that the processor makes a guest exit by its block's intercepts | hv-virt `Guest::child_owned` and `Intercepts::child_safe`, which `Processor::enter` requires and hv-vp's `Record::wf` keeps; `ControlBlock::cr_ownership`, `nested_root` |
 | On either backend, each register that hv-vp lists as one that a child reaches without an exit (`switch::spec::reachable`), and each MSR that the children's filter lets through, is the backend's to switch (hv-virt's `ControlBlock::switches`) or hv-vp's, and the backend leaves hv-vp's alone (`untouched`). A backend's claim takes what the processor's transitions switch from hv-hwspec's model, for any controls that hv enters with, and has a list of what its own code switches. VMLOAD and VMSAVE count among SVM's transitions, though the trampoline has to run them. So this says who has to switch a register, and not that they do (#3026), but for the ones that the next row names | hv-vp `switch::proofs::lemma_switched`, `lemma_disjoint`; for the MSRs, `lemma_filter_switched`, and `lemma_switched_msrs` for the array that hv-vp's switch goes through; the claims: `ControlBlock::lemma_switches`, which hv-vmx and hv-svm prove |
-| Under VMX, a guest that enters finds in CR2, DR0 to DR3, DR6, and the general registers but RSP what's due to it: what it left there, or what hv has set in its block since. What it leaves is due to it next, and what's due to every other guest stays as it was, given that each CPU runs one root vCPU, which docs/TRUSTED.md's row "hv's root partition" vouches for. So it finds what it left however many entries other guests had in between, and a child also on another processor, if that one fixes the same bits of DR6. A gated entry leaves the same due, and so does a block that hv puts back, but for the root's CR2 and debug registers, which stay as the root left them. This takes the contracts of the trusted `CpuRegFile`, which say what the MOVs, the entry and exit stubs, and the VM entry do to these registers | hv-vmx's `Processor::enter` (`processor::spec::soft_switched`, over `run::soft_spec`'s `due`, `ran`, `waits`, and `put_back`), `load`, `clear`, and `flush` (`soft_kept`, `soft_held`), `Block::set_reg` (`soft_assigned`), and the block's other setters (`soft_same`); `run::soft::proofs::lemma_own_again`, `lemma_own_elsewhere`, `lemma_unswitched` |
+| Under VMX, a guest that enters finds in CR2, DR0 to DR3, DR6, and the general registers but RSP what's due to it: what it left there, or what hv has set in its block since. Of a general register, that's the part that its mode has (below). What it leaves is due to it next, and what's due to every other guest stays as it was, given that each CPU runs one root vCPU, which docs/TRUSTED.md's row "hv's root partition" vouches for. So it finds what it left however many entries other guests had in between, and a child also on another processor, if that one fixes the same bits of DR6. If hv changed its mode meanwhile, that's about the bits of a general register that both modes have. A gated entry leaves the same due, and so does a block that hv puts back, but for the root's CR2 and debug registers, which stay as the root left them. This takes the contracts of the trusted `CpuRegFile`, which say what the MOVs, the entry and exit stubs, and the VM entry do to these registers | hv-vmx's `Processor::enter` (`processor::spec::soft_switched`, over `run::soft_spec`'s `due`, `ran`, `waits`, and `put_back`), `load`, `clear`, and `flush` (`soft_kept`, `soft_held`), `Block::set_reg` (`soft_assigned`), and the block's other setters (`soft_same`); `run::soft::proofs::lemma_own_again`, `lemma_own_elsewhere`, `lemma_unswitched` |
 | Every child's control block has the children's filter, and T3's table says that the processor exits exactly where a block's filter says | hv-vp `record::spec::child_exits`, in `Record::wf`; hv-vmx `Bitmaps::fill`, `Block::new`; hv-svm `Maps::fill`; each backend's `lemma_filter_exits` |
 | At an exit that reaches past a child's registers, hv takes only a value that the VP's CPUID and the CPU allow | hv-vp `child::own::handle` (`own::spec::effect`); `exits::xsetbv`, `mov_to_cr0`, `pred_cmd`, `loadable`, `msrs_loadable` |
 | hv chooses the mitigations that each CPU's enumeration calls for, and the CPUs that its checks let run children are the model's, given that boot's record takes them from the same enumerations (`Enumerations::of`) | hv-vp `mitigation`: `Enumerated::choose`, `SpecCtrl::shared`, `fits`, `covers`, `Enumerated::runs_children`; `dispatch::cpus::proofs::lemma_child_cpus`, `lemma_unavailable` |
@@ -1070,10 +1070,10 @@ hold, below).
 - **Not proved.**
   - **That a child runs on its own registers, and the root on its own again (#3026),** except, under VMX, for CR2, DR0
     to DR3, DR6, and the general registers but RSP (above). Under SVM, hv-svm's `Block::run` proves it of a single VMRUN
-    (`block::run::regs::ran_on_own`): the guest finds in each register what its block holds, and the block then holds
-    what the guest left, if the exit defines that. This leaves out RIP, RFLAGS, DR6, and IA32_DEBUGCTL, which hv-svm
-    changes itself around a run, IA32_SPEC_CTRL, and what a guest finds in LSTAR, CSTAR, and KernelGsBase where the
-    block's address isn't canonical. The model leaves the world switch to hv, and hv's proofs
+    (`block::run::regs::ran_on_own`): the guest finds in each register that hv-svm switches what its block holds, and
+    the block then holds what the guest left, if the exit defines that. This leaves out RIP, RFLAGS, DR6, and
+    IA32_DEBUGCTL, which hv-svm changes itself around a run, IA32_SPEC_CTRL, and what a guest finds in LSTAR, CSTAR, and
+    KernelGsBase where the block's address isn't canonical. The model leaves the world switch to hv, and hv's proofs
     stop at its own records (above): no contract says that the processor holds a record's values while the child runs,
     or the root's afterwards. hv-vp's run doesn't see what hv-vmx's entry ensures of those registers either, since
     hv-virt's `Processor` can't say it. That rests on trusted code (below); on hv-vp's `dispatch`, hv-svm's `Runner`,
@@ -1081,6 +1081,16 @@ hold, below).
     saying so in their contracts, though `run::run` says it of a run of hv-vmx's (`run::fields::ran`); on the run's
     calls that load a child's XCR0 and IA32_XSS and issue its IBPB (`Host::xsetbv`, `clear_xss`, `ibpb`). So it rests on
     review, host tests, and the root payloads' `world` case.
+  - What a guest finds in the bits of its general registers that its mode doesn't have: the contracts say nothing of
+    them (hv-hwspec's `regs::gpr_held`). So what this page says of a guest's own registers is about the bits that its
+    mode has. Outside 64-bit mode, both manuals leave bits 63:32 of each register undefined. Outside IA-32e mode,
+    Intel's leaves all of R8 to R15 undefined, and of XMM8 to XMM15. Intel's also says that R8 to R15 are preserved in
+    compatibility mode, so a 64-bit kernel may count on all of them while its 32-bit code runs, and there the contracts
+    claim only their low halves. hv's own part is proved in those bits, too: hv hands over the guest's own value of each
+    register, all 64 bits of it, and keeps all 64 that it gets back (`given` and `taken` in the record of each run;
+    hv-vmx's `Processor::enter`, hv-svm's `Block::run` and `settle`). So no other partition's value is in a register as
+    the guest enters. That none shows up in the undefined bits later is AMD's word (they "are not a function of the data
+    left by any previously running process", APM Vol. 1 §3.1.2.4), and an assumption for Intel's CPUs.
   - What stands at the two ends of the mitigations, which #3025's contracts leave as it was. That hv's glue hands each
     CPU the mitigations that hv-vp chose, and that the trampoline does what its `Switch` says, is trusted. That
     `Cpu::set_mitigations` writes hv's IA32_SPEC_CTRL to the MSR is code. And under SVM, so is that the block still has
@@ -1106,7 +1116,8 @@ hold, below).
   (`world::xsave_same`, #774). Microarchitectural channels are out of scope: against them, SMT stays off unless
   `hv.toml` enables it, so partitions never run at once on two threads of one core, and with SMT on, the root's core
   scheduling separates them instead, with a cookie for each partition's VMM, which leaves the gaps that the
-  [threat model](threat-model.md#residual-risks-and-known-limitations) lists.
+  [threat model](threat-model.md#residual-risks-and-known-limitations) lists. On Intel's CPUs, the bits of a general
+  register that a guest's mode doesn't have hold nothing of another partition's (above).
 - **Open.**
   - The root's exits are one opaque function (`root_effect`, #2788), though `Exit::RootIntercept` carries the CPU's
     answers that hv-vp's `root::spec::step` reads (`exit::Observed`), as free inputs.

@@ -1,6 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_hwspec::regs::Mode;
 use vstd::prelude::*;
 use vstd::set_lib::set_int_range;
 
@@ -213,6 +214,17 @@ impl Guest {
     /// attributes), as hv-hwspec's `CrState::mode64` has it.
     pub open spec fn mode64(self) -> bool {
         self.reg(Reg::Efer) & 0x400 != 0 && self.reg(Reg::Attributes(Segment::Cs)) & 0x2000 != 0
+    }
+
+    /// The guest's mode, as far as its general registers depend on it.
+    pub open spec fn mode(self) -> Mode {
+        if self.mode64() {
+            Mode::Long64
+        } else if self.reg(Reg::Efer) & 0x400 != 0 {
+            Mode::Compatibility
+        } else {
+            Mode::Legacy
+        }
     }
 
     /// The source operand of the guest's MOV to a control register from general register `gpr`:

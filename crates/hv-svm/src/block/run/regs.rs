@@ -2,13 +2,15 @@
 // Licensed under the MIT License.
 
 //! What a guest's registers hold under SVM (T6): in a processor, or in the guest's block, as the
-//! VMCB's format and the registers beside the VMCB give it (`held`); and what the guest must find in
-//! each at its next entry, by hv-virt's view of its block (`due`). The view gives what the block
+//! VMCB's format and the registers beside the VMCB give it (`held`); and what the guest must find
+//! in each at its next entry, by hv-virt's view of its block (`due`). The view gives what the block
 //! holds (`proofs::lemma_view`). So the guest of each VMRUN runs on its own registers
 //! (`ran_on_own`), from what hv-hwspec's model says that the VMRUN does with the block (`found`,
-//! `left`): it finds what the block holds for it, and the block then holds what it left. And what hv
-//! keeps of the state that a run left is due to the guest as the run left it (`settles`). What stays
-//! of that from one VMRUN to the next is still open (#3026).
+//! `left`): it finds what the block holds for it, and the block then holds what it left. Of a
+//! general register, that's the part that the guest's mode has at that point, as the rest is
+//! undefined there (hv-hwspec's `regs::gpr_held`). And what hv keeps of the state that a run left
+//! is due to the guest as the run left it (`settles`). What stays of that from one VMRUN to the
+//! next is still open (#3026).
 //!
 //! Four registers are left out, which hv-svm itself changes around a guest's runs (`adjusted`), and
 //! IA32_SPEC_CTRL (#3025). So is the interrupt shadow, which VMRUN loads and #VMEXIT saves too, but
@@ -16,7 +18,7 @@
 
 use hv_hwspec::regs::{
     IA32_DEBUGCTL, IA32_EFER, IA32_FS_BASE, IA32_GS_BASE, IA32_PAT, IA32_SYSENTER_CS,
-    IA32_SYSENTER_EIP, IA32_SYSENTER_ESP, Reg as HwReg, SegmentReg,
+    IA32_SYSENTER_EIP, IA32_SYSENTER_ESP, Reg as HwReg, SegmentReg, gpr_held,
 };
 use hv_hwspec::svm::caps::{SvmCaps, canonical};
 use hv_hwspec::svm::exit::{VMEXIT_EXCP0, VMEXIT_INVALID, save_defined};
@@ -26,7 +28,7 @@ use hv_hwspec::svm::state::{
     vmrun_loaded, vmsave_agree,
 };
 use hv_hwspec::svm::vmcb as model;
-use hv_hwspec::svm::vmrun::long_mode;
+use hv_hwspec::svm::vmrun::{long_mode, mode};
 use hv_virt::block::ControlBlock;
 use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Reg, Segment as Name};
@@ -119,19 +121,25 @@ pub open spec fn cpl_in(v: model::Save) -> u8 {
     }
 }
 
+/// All 64 bits of general register `n` in guest state `s`, whatever the guest's mode has of them.
+pub open spec fn whole(s: State, n: u8) -> u64 {
+    if n == 0 {
+        s.vmcb.save.rax
+    } else if n == 4 {
+        s.vmcb.save.rsp
+    } else {
+        s.gprs[n as int]
+    }
+}
+
 /// What a processor that holds guest state `s` holds in register `r`, one of `covered`'s, as a
-/// number, on the bits that the register has (hv-hwspec's `svm::state`, `rflags_held` and the like).
-/// IA32_EFER's is without SVME, which VMRUN needs set, and which isn't the guest's.
+/// number, on the bits that the register has (hv-hwspec's `svm::state`, `rflags_held` and the
+/// like), and, for a general register, that the guest's mode has (`regs::gpr_held`). IA32_EFER's is
+/// without SVME, which VMRUN needs set, and which isn't the guest's.
 pub open spec fn held(s: State, r: HwReg) -> int {
     let v = s.vmcb.save;
     match r {
-        HwReg::Gpr(n) => if n == 0 {
-            v.rax as int
-        } else if n == 4 {
-            v.rsp as int
-        } else {
-            s.gprs[n as int] as int
-        },
+        HwReg::Gpr(n) => gpr_held(mode(v), n, whole(s, n)) as int,
         HwReg::Cr0 => (cr0_held(v.cr0) & !NW_CD) as int,
         HwReg::Cr0CacheControl => (cr0_held(v.cr0) & NW_CD) as int,
         HwReg::Cr2 => v.cr2 as int,
@@ -187,10 +195,11 @@ pub open spec fn name_of(s: SegmentReg) -> Name {
 
 /// What a guest whose block hv-virt sees as `g` must find in register `r`, one of `covered`'s, at
 /// its next entry, unless hv sets the register before then (T6), as `held` gives it: its own value,
-/// which the block holds, on the bits that the register has. SS has the guest's CPL, its DPL.
+/// which the block holds, on the bits that the register has, and, for a general register, that the
+/// guest's mode has. SS has the guest's CPL, its DPL.
 pub open spec fn due(g: Guest, r: HwReg) -> int {
     match r {
-        HwReg::Gpr(n) => g.reg(Reg::Gpr(n)) as int,
+        HwReg::Gpr(n) => gpr_held(g.mode(), n, g.reg(Reg::Gpr(n))) as int,
         HwReg::Cr0 => (cr0_held(g.reg(Reg::Cr0)) & !NW_CD) as int,
         HwReg::Cr0CacheControl => (cr0_held(g.reg(Reg::Cr0)) & NW_CD) as int,
         HwReg::Cr2 => g.reg(Reg::Cr2) as int,
@@ -258,7 +267,8 @@ pub open spec fn loadable(caps: SvmCaps, g: Guest, r: HwReg) -> bool {
 /// where hv handed the trampoline the general registers `gprs`, and the processor held `debug` in
 /// DR0 to DR3:
 /// - what VMRUN loads from the VMCB (§15.5.1), and what the trampoline's VMLOAD does (§15.5.2);
-/// - the general registers but RAX and RSP, which are the VMCB's, as the trampoline loads them;
+/// - the general registers but RAX and RSP, which are the VMCB's, as the trampoline loads them, on
+///   the bits that the guest's mode has as it enters (`regs::gpr_held`);
 /// - DR0 to DR3, which none of these loads, as they were.
 #[verifier::opaque]
 pub open spec fn found(
@@ -270,7 +280,9 @@ pub open spec fn found(
 ) -> bool {
     &&& vmrun_loaded(caps, v, g.vmcb)
     &&& vmload_loaded(caps, v.save, g.vmcb.save)
-    &&& forall|n: int| 0 <= n < 16 && n != 0 && n != 4 ==> #[trigger] g.gprs[n] == gprs[n]
+    &&& forall|n: int|
+        0 <= n < 16 && n != 0 && n != 4 ==> gpr_held(mode(v.save), n as u8, #[trigger] g.gprs[n])
+            == gpr_held(mode(v.save), n as u8, gprs[n])
     &&& g.debug == debug
 }
 
@@ -278,7 +290,8 @@ pub open spec fn found(
 /// holds `after`, the trampoline gave hv the general registers `gprs`, and the processor holds
 /// `debug` in DR0 to DR3:
 /// - what #VMEXIT saves in the VMCB (§15.6), and what the trampoline's VMSAVE does (§15.5.2);
-/// - the general registers but RAX and RSP, which are the VMCB's, as the trampoline saves them;
+/// - the general registers but RAX and RSP, which are the VMCB's, as the trampoline saves them, on
+///   the bits that the guest's mode has as it exits, which may be another than at its entry;
 /// - DR0 to DR3, which none of these changes.
 #[verifier::opaque]
 pub open spec fn left(
@@ -290,7 +303,9 @@ pub open spec fn left(
 ) -> bool {
     &&& vmexit_written(before, g.vmcb, unsaved(before, after))
     &&& vmsave_agree(after.save, g.vmcb.save)
-    &&& forall|n: int| 0 <= n < 16 && n != 0 && n != 4 ==> #[trigger] gprs[n] == g.gprs[n]
+    &&& forall|n: int|
+        0 <= n < 16 && n != 0 && n != 4 ==> gpr_held(mode(g.vmcb.save), n as u8, gprs[n])
+            == gpr_held(mode(g.vmcb.save), n as u8, #[trigger] g.gprs[n])
     &&& debug == g.debug
 }
 
@@ -299,8 +314,14 @@ pub open spec fn left(
 /// this module speaks of (`covered`): if the guest ran, it found in each what it's due by the block's
 /// view, where that's known (`loadable`); and if the exit defines what it left, which a shutdown
 /// doesn't (`save_defined`), `a` holds that in each.
+///
+/// Of a general register, that's only about the bits that the guest's mode has. So this also says
+/// what hv did with all of them: it handed over what `b` holds, and `a` holds what it got back. No
+/// guest gets anything but its own from hv, even where its mode doesn't let it see that yet.
 #[verifier::opaque]
 pub open spec fn ran_on_own(caps: SvmCaps, b: Block, a: Block, v: Vmrun) -> bool {
+    &&& v.given() == b.state()
+    &&& v.taken() == a.state()
     &&& v.code() != VMEXIT_INVALID ==> forall|r: HwReg|
         covered(r) && loadable(caps, b.guest(), r) ==> #[trigger] held(v.found(), r) == due(
             b.guest(),
@@ -311,10 +332,11 @@ pub open spec fn ran_on_own(caps: SvmCaps, b: Block, a: Block, v: Vmrun) -> bool
 }
 
 /// Guest `g`, as hv keeps it, is due in each register what a block's state `s` holds, as a run left
-/// it (`Block::settle`).
+/// it (`Block::settle`), and it has all 64 bits of each general register that `s` does.
 #[verifier::opaque]
 pub open spec fn settles(s: State, g: Guest) -> bool {
-    forall|r: HwReg| covered(r) ==> #[trigger] due(g, r) == held(s, r)
+    &&& forall|r: HwReg| covered(r) ==> #[trigger] due(g, r) == held(s, r)
+    &&& forall|n: u8| n < 16 ==> g.reg(Reg::Gpr(n)) == #[trigger] whole(s, n)
 }
 
 /// The address of the page fault that an exit with code `code` and EXITINFO2 `info2` reports, if it's

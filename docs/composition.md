@@ -821,7 +821,7 @@ which reads the exit and the guest state back.
     block back unchanged but for its injection, which it clears and returns as the interrupted event
     (`info.interrupted`), for the run loop to keep and plan again (#508);
   - it switches CR2, DR0 to DR3, DR6 and the general registers but RSP, and says so: a guest finds there what it
-    left, or what hv has set since (#816, #3017, #3026);
+    left, or what hv has set since, on the bits that its mode has (#816, #3017, #3026);
   - it keeps the CR bits that hv owns, and drops the NMI blocking of an interrupted NMI delivery (#785, which
     superseded #802);
   - the run loops' entry gate (#572) and the speculative-execution mitigations (#665; vmx-smoke checks them, from

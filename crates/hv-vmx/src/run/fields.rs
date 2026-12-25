@@ -9,7 +9,7 @@
 
 use hv_hwspec::regs::{
     IA32_DEBUGCTL, IA32_EFER, IA32_FS_BASE, IA32_GS_BASE, IA32_PAT, IA32_SYSENTER_CS,
-    IA32_SYSENTER_EIP, IA32_SYSENTER_ESP, Reg, SegmentReg, entry_loads, exit_saves,
+    IA32_SYSENTER_EIP, IA32_SYSENTER_ESP, Mode, Reg, SegmentReg, entry_loads, exit_saves,
 };
 use hv_hwspec::vmx::controls::VmcsControls;
 use hv_hwspec::vmx::guest::{Segment, VmcsGuest};
@@ -91,10 +91,26 @@ pub open spec fn table_held(limit: u32, base: u64) -> int {
 }
 
 /// A guest whose guest-state fields are `g` runs in 64-bit mode: IA32_EFER.LMA (bit 10) and CS.L (bit
-/// 13) are set. The field has the MSR's value where the entry loads it and the exit saves it, as
-/// `moved` asks.
+/// 13) are set. The first field has the MSR's value where the entry loads it and the exit saves it,
+/// as `moved` asks. The transitions always move CS.L, even where CS isn't usable (§29.3.2.2,
+/// §30.3.2), and the entry checks tell a 64-bit guest by it, too (§29.3.1.4).
 pub open spec fn long64(g: VmcsGuest) -> bool {
     g.efer & 0x400 != 0 && attributes(g.cs.access_rights) & 0x2000 != 0
+}
+
+/// The mode of a guest whose guest-state fields are `g`, for what it has of its general registers
+/// (hv-hwspec's `regs::gpr_held`). IA32_EFER's field says it only where the VM entry loads the MSR
+/// and the VM exit saves it with controls `c`, as with all of hv's (`moved`). Otherwise this is the
+/// mode in which a guest has least of them, so that nothing is said that another mode wouldn't
+/// have.
+pub open spec fn mode(c: VmcsControls, g: VmcsGuest) -> Mode {
+    if !c.entry_load_efer() || !c.save_efer() || g.efer & 0x400 == 0 {
+        Mode::Legacy
+    } else if long64(g) {
+        Mode::Long64
+    } else {
+        Mode::Compatibility
+    }
 }
 
 /// Segment register `s` of guest state `g`.
@@ -165,11 +181,12 @@ pub open spec fn moved(c: VmcsControls, r: Reg) -> bool {
     &&& r is Gpr ==> c.entry_load_efer() && c.save_efer()
 }
 
-/// Run `run` was of shadow `v`'s guest, and left the current VMCS holding `m`: in each register that
-/// the transitions switch with the shadow's controls, the guest found what the shadow holds, and the
-/// VMCS holds what it left.
+/// Run `run` was of shadow `v`'s guest, and left the current VMCS holding `m`: the guest exited in
+/// the mode that `m` gives (`mode`), and in each register that the transitions switch with the
+/// shadow's controls, it found what the shadow holds, and the VMCS holds what it left.
 #[verifier::opaque]
 pub open spec fn passed(run: Run, v: Vmcs, m: Map<u32, u64>) -> bool {
+    &&& run.exited_in == mode(v.checked.controls, within(m).guest)
     &&& forall|r: Reg| moved(v.checked.controls, r) ==> #[trigger] (run.found)(r) == held(of(v), r)
     &&& forall|r: Reg|
         moved(v.checked.controls, r) ==> #[trigger] (run.left)(r) == held(within(m), r)
@@ -185,11 +202,12 @@ pub open spec fn kept(u: Unchecked, r: Reg, x: int, y: int) -> bool {
     }
 }
 
-/// Run `run` was of shadow `v`'s guest, and hv read back what it left into shadow `w` (`run::run`): in
-/// each register that the transitions switch with `v`'s controls, the guest found what `v` holds, and
-/// `w` holds what it left (`kept`).
+/// Run `run` was of shadow `v`'s guest, and hv read back what it left into shadow `w` (`run::run`):
+/// the guest exited in the mode that `w` gives (`mode`), and in each register that the transitions
+/// switch with `v`'s controls, it found what `v` holds, and `w` holds what it left (`kept`).
 #[verifier::opaque]
 pub open spec fn ran(run: Run, v: Vmcs, w: Vmcs) -> bool {
+    &&& run.exited_in == mode(v.checked.controls, w.checked.guest)
     &&& forall|r: Reg| moved(v.checked.controls, r) ==> #[trigger] (run.found)(r) == held(of(v), r)
     &&& forall|r: Reg|
         moved(v.checked.controls, r) ==> kept(
