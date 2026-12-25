@@ -206,7 +206,8 @@ impl Block {
     /// defines what the guest left, which a shutdown doesn't, the block then holds that in each. Of
     /// a general register, both speak of the part that the guest's mode has at that point
     /// (`regs::held`). In the rest, too, hv handed over what the block holds, and the block then
-    /// holds what hv got back.
+    /// holds what hv got back. RIP, RFLAGS, and DR6 are the VMCB's (`regs::in_vmcb`): the guest
+    /// found what it holds for this VMRUN, and it then holds what the guest left.
     ///
     /// The VMCB holds what `spec::run_frame` allows, the view's registers change, but for
     /// IA32_DEBUGCTL, which only the exit's take-back changes (`conclude_switch`), and nothing else
@@ -241,6 +242,7 @@ impl Block {
                 ..old(self).guest()
             }),
             final(self).guest().reg(Reg::DebugCtl) == old(self).guest().reg(Reg::DebugCtl),
+            final(self).guest().reg(Reg::PendingDebug) == old(self).guest().reg(Reg::PendingDebug),
             final(self).placement() == old(self).placement(),
             forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
             final(self).entry_rip() == old(self).entry_rip(),
@@ -490,9 +492,7 @@ impl Block {
             // What the guest is due next is what the run left it (T6), and of the registers that
             // hv-svm changes itself around a run, this changes none.
             regs::settles(old(self).state(), final(self).guest()),
-            final(self).guest().reg(Reg::Rip) == old(self).guest().reg(Reg::Rip),
-            final(self).guest().reg(Reg::Dr6) == old(self).guest().reg(Reg::Dr6),
-            spec::rflags_kept(old(self).page().save, final(self).guest().reg(Reg::Rflags)),
+            spec::adjusted_kept(*old(self), final(self).guest()),
     {
         proof {
             use_type_invariant(&*self);

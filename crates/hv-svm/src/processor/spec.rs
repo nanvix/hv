@@ -14,15 +14,16 @@ use hv_virt::event::spec::len_fits;
 use hv_virt::exit::{Exit, ExitInfo, GivenUp};
 use hv_virt::guest::spec::{Guest, ran};
 use hv_virt::guest::{Activity, Reg};
+use hv_virt::processor::Run;
 use vstd::prelude::*;
 
 use super::{Ran, Runner};
 use crate::block::Block;
 use crate::block::events::Window;
-use crate::block::events::spec::{debug_taken, own_debug, window_at_entry};
+use crate::block::events::spec::{debug_taken, injected_rip, own_debug, window_at_entry};
 use crate::block::exit::spec::{nmi_owed, page_fault, source};
 use crate::block::exit::{Broke, End, Route};
-use crate::block::run::regs::{carried, ended, ran_once, run_of};
+use crate::block::run::regs::{carried, ended, keeps_left, ran_once, run_of, takes};
 use crate::block::run::spec::{entered_from, owned_kept};
 use crate::cpu::Vmrun;
 use crate::exits::decode::Decoded;
@@ -131,18 +132,34 @@ pub open spec fn ends<H>(
     ended(r.spec_entry_caps(), r0.spec_runs(), r.spec_runs(), b0.guest(), b.guest(), exit, reported)
 }
 
+/// Block `b` holds the exit of run `e`, as the exit pipeline finds it: what the guest left in each
+/// register (`takes`, `keeps_left`), with the rest of its view as it went in, the pending debug
+/// exceptions among it, which only the block has; and the RIP at which it entered, with the one
+/// that goes back in its place if the exit cut a software event's delivery short.
+pub open spec fn holds_exit(e: Run, b: Block) -> bool {
+    let g = b.guest();
+    &&& g == (Guest { regs: g.regs, syscall: g.syscall, ..e.guest })
+    &&& takes(e, g) && keeps_left(e, b.page().control.exit_code, g)
+    &&& g.reg(Reg::PendingDebug) == e.guest.reg(Reg::PendingDebug)
+    &&& b.entry_rip() == injected_rip(e.guest) && b.rewind_rip() == e.guest.reg(Reg::Rip)
+    &&& e.fault == page_fault(b)
+}
+
 /// What one VMRUN of a guest with view `g` (`Runner::enter_once`) adds to the runs that the
 /// processor has made (`Cpu::spec_runs`), from runner `r0` to runner `r` and block `b`, by how it
 /// ended, `ran`: nothing if the guest didn't run, since the gate held the VMRUN back or its checks
 /// refused it, and otherwise its run, in which the guest found what it was due, and, where hv keeps
-/// it (`Ran::Exited`), after which `b` holds what it left (`ran_once`), and the exit itself.
+/// it (`Ran::Exited`), after which `b` holds what it left (`ran_once`), and the exit itself
+/// (`holds_exit`).
 #[verifier::opaque]
 pub open spec fn logged<H>(r0: Runner<H>, r: Runner<H>, g: Guest, b: Block, ran: Ran) -> bool {
     let (caps, before, runs) = (r.spec_entry_caps(), r0.spec_runs(), r.spec_runs());
     match ran {
         Ran::Gated => runs == before,
-        Ran::Exited => ran_once(caps, before, runs, g, Some(b.guest())) && runs.last().fault
-            == page_fault(b),
+        Ran::Exited => ran_once(caps, before, runs, g, Some(b.guest())) && holds_exit(
+            runs.last(),
+            b,
+        ),
         Ran::Broken(_) => b.spec_routed().end matches End::Broken(code, _) && if code
             == VMEXIT_INVALID {
             runs == before
