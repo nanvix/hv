@@ -415,12 +415,14 @@ that stays unproven; see each path's "Nothing checks".
   VP where the run's code states it, but for the return where hv refuses the VP's entry (#3031), given four
   premises, which the paragraph below names where it takes them. The run returns its own steps, each from where the one
   before it ended, a stage B VP's holds at an exit among them (`child::steps::Steps`), and the dispatch hands them on.
-  For a stage A VP, hv-vp proves that hv-spec's go along with them, whatever comes from elsewhere in between, under
-  premises that it names (`switch::follows::lemma_run`, `spec::Leg::given`). For a stage B VP, that's argued here
-  (#3034). Two of the premises have an issue under #2033: the
-  cross-CPU part of a flush
-  wait's end and of a stage B VP's events during it (#2820), and the registers that a stage B VP's vLAPIC access
-  completes (#2784). The third, the registers of the exits that hv serves itself, `switch::effected` proves from the
+  hv-vp proves that hv-spec's go along with them, whatever comes from elsewhere in between, under premises that it
+  names (`switch::follows::lemma_run`, `spec::Leg::given`). One of these is argued here: that each hold of a stage B
+  VP's lock found the APIC side that hv-spec's steps left. The side's history orders the holds. The run's own are its
+  steps, but for an IPI that the VP sent itself, and every other one that writes the side while the VP runs is a
+  delivery, which is hv-spec's step at this VP (`apic::send`, above). Of the four, two have an issue under #2033: the
+  cross-CPU part of a flush wait's end, and of a stage B VP's events during it and between the run's other steps
+  (#2820), and the registers that a stage B VP's vLAPIC access completes (#2784).
+  The third, the registers of the exits that hv serves itself, `switch::effected` proves from the
   backends' report of the exit, which `Processor::enter` ensures and the run states (#2787). The fourth, under which
   `switch::answered` proves the registers of the exits that take steps of their own, rests on the word of hv's
   DispatchVp glue since #2938, but for a stage B flush's part, which is #2820's.
@@ -1035,14 +1037,15 @@ Nothing checks:
 - the watchdog's calls and `park_if_stopping` (#1093) in the child loop's `entering` and `exited` hooks, and hv's
   NMI handler that its `nmi` hook runs, which #774's glue makes, with the child loop's `Stop::MachineCheck` sending
   #MC to the fatal path (#1035) and the exits counted: review only;
-- that a stage B VP's run is hv-spec's steps in order (#3034), that DispatchVp returns to the root as the model's step
+- that hv-spec's VP has the registers that the CPU holds for a child's VP during its run, the XMMs of its calls and the
+  ones that the host saves after the run among them (#3034), that DispatchVp returns to the root as the model's step
   does (#3031), and of a dispatch, that the records that it saw are the VP's own, that its VP sleeps where the model's
   does, and that the run checks for 32-bit PAE paging before each entry (#3032): code and review, as
   [theorem coverage](theorem-coverage.md#t7-hypercall-correctness) says;
 - the premises of the T7 refinement of the run's steps, which is on main and builds on #912's mapping too (#2231): that
   what hv reads of the host for the exits that take steps of their own is the model's, which hv's DispatchVp glue
-  promises (#2938), the cross-CPU part of a flush wait's end and of a stage B VP's events and registers during it
-  (#2820), and the registers that a stage B VP's vLAPIC access completes (#2784).
+  promises (#2938), the cross-CPU part of a flush wait's end, and of a stage B VP's events and registers during it and
+  between the run's other steps (#2820), and the registers that a stage B VP's vLAPIC access completes (#2784).
 
 ## Hypercall entry
 

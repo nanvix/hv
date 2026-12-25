@@ -106,8 +106,9 @@ pub open spec fn sided(x: Vp, l: LocalView, pic: Option<u8>) -> bool {
 /// State `s` holds VP `v`, which CPU `cpu` runs, as point `p` of its run does: out of an entry, as its
 /// record holds it (`holds`); about to enter, with the plan's injection as its pending interruption,
 /// as hv-spec's `Inject` leaves it; and at an exit, but for its registers, as long as hv's work for the
-/// exit hasn't ended the run (`Own::Ends`), after which hv-spec's VP is idle. Opaque, so that what only
-/// follows the list doesn't look into the VP.
+/// exit hasn't ended the run (`Own::Ends`), after which hv-spec's VP is idle. Once hv completed a HLT
+/// there (`woken`), hv-spec's VP has its registers, too, as the exit's end leaves them (`kept`). Opaque,
+/// so that what only follows the list doesn't look into the VP.
 #[verifier::opaque]
 pub open spec fn at<B: ControlBlock>(s: State, cpu: CpuId, v: VpRef, p: Point<B>) -> bool {
     &&& runs_child(s, cpu, v, p.rec.apic)
@@ -121,6 +122,7 @@ pub open spec fn at<B: ControlBlock>(s: State, cpu: CpuId, v: VpRef, p: Point<B>
             &&& holds_rest(s, v, p.rec)
             &&& s.vp(v).activity is Active
             &&& !(did.own is Ends)
+            &&& woken(p) ==> holds(s, v, kept(p))
         },
     }
 }
@@ -207,6 +209,11 @@ pub open spec fn kept<B: ControlBlock>(p: Point<B>) -> Record<B> {
         },
         _ => p.rec,
     }
+}
+
+/// Point `p` is at a stage B VP's HLT that hv completed, and after which the VP runs on.
+pub open spec fn woken<B: ControlBlock>(p: Point<B>) -> bool {
+    p.phase matches Phase::Exited { info, did, .. } && info.exit is Hlt && did.own is Done
 }
 
 /// hv-spec's VP may make access `a` with the registers `regs`, as `stage_b::access::lemma_access_b`
@@ -363,6 +370,12 @@ impl<B: ControlBlock> Leg<B> {
         }
     }
 
+    /// At the exit where the step starts, hv only read that the vLAPIC claims the page at which the VP
+    /// faulted, and did no access (`Own::Claimed`).
+    pub open spec fn claimed(self) -> bool {
+        self.from.phase matches Phase::Exited { did, .. } && did.own is Claimed
+    }
+
     /// hv-spec's own steps for the run's step lead from `s` to `t`:
     /// - for a plan, a due timer's `Expire`, for a stage B VP, and `Inject` of the event that it took
     ///   fresh, if any;
@@ -372,9 +385,10 @@ impl<B: ControlBlock> Leg<B> {
     /// - for an exit, `Run` to the registers that the record holds there, and hv-spec's own exit, two
     ///   for an exception that shuts the VP down, or none for an exit after which the VP just runs on;
     ///   at a HLT, a due timer's `Expire` comes in between;
+    /// - for the end of an exit for which hv did its work under a stage B VP's lock (`steps::finished`),
+    ///   none, `Exit::Yield` if the run ends there as hv's own return, or, where hv only knows that the
+    ///   vLAPIC claims the page, `Run`, since the VP makes its access again;
     /// - for hv's own return, `Exit::Yield`.
-    ///
-    /// A stage B VP's exits come next (#3034), but for hv's work under the VP's lock.
     #[verifier::opaque]
     pub open spec fn takes(self, t: State) -> bool {
         let (s, cpu, apic) = (self.s, self.cpu, self.from.rec.apic);
@@ -404,9 +418,9 @@ impl<B: ControlBlock> Leg<B> {
                 &&& self.exits(self.ran(kept(self.from)), t, x, a.rec.block.exit_report())
             },
             Step::Halted(h, d) => {
-                let (b, same) = (self.ran(h.kept()), d.read.key() == d.found.key());
+                let (b, same) = (self.ran(kept(self.from)), d.read.key() == d.found.key());
                 let x = Exit::StageBHlt { decision: model_halt(d.decision->Some_0) };
-                &&& self.runs(h.kept())
+                &&& self.runs(kept(self.from))
                 &&& exists|m: State| #[trigger]
                     self.expires(b, m, same, d.read.value()->Some_0) && self.exits(
                         m,
@@ -446,7 +460,14 @@ impl<B: ControlBlock> Leg<B> {
                 self.runs(x.exited.at()) && exists|way: Way| #[trigger] self.serves(x, b, t, way)
             },
             Step::Yield(..) => exists|m: Report| #[trigger] self.exits(s, t, Exit::Yield, m),
-            _ => false,
+            Step::Finished(stop) => if self.claimed() {
+                self.runs(self.to.rec) && t == self.ran(self.to.rec)
+            } else if stop is None {
+                t == s
+            } else {
+                exists|m: Report| #[trigger] self.exits(s, t, Exit::Yield, m)
+            },
+            Step::Halt(_) => false,
         }
     }
 
@@ -464,10 +485,12 @@ impl<B: ControlBlock> Leg<B> {
     ///   hv-virt's `lemma_route` says of hv's routing, with what hv read of the host as the model has it
     ///   (#3031, `answered_as`), and the platform's backend is the one of the host;
     /// - for a call that hv serves, the VP's XMM0 to XMM5 are still the ones from before the run (`serves`,
-    ///   #3034). Past the first call where they aren't, nothing is said of the run yet.
+    ///   #3034). Past the first call where they aren't, nothing is said of the run yet;
+    /// - for the end of a stage B VP's exit for which hv did its work, but a HLT, the record that hv leaves
+    ///   holds the VP as hv-spec's `Exit::Apic` left it, with the registers that the access completes
+    ///   (#2784).
     ///
-    /// Where hv stops the machine, nothing helps: hv-spec's steps end there. A
-    /// stage B VP's exits come next (#3034), but for hv's work under the VP's lock.
+    /// Where hv stops the machine, nothing helps: hv-spec's steps end there.
     #[verifier::opaque]
     pub open spec fn given(self) -> bool {
         let (x, apic) = (self.s.vp(self.v), self.from.rec.apic);
@@ -475,7 +498,6 @@ impl<B: ControlBlock> Leg<B> {
         &&& self.side matches Some(l) ==> sided(x, l, self.from.left)
         &&& self.found() == self.side && self.locked() == self.v
         &&& match self.step {
-            Step::Ran | Step::PicBack(_) | Step::Yield(..) => true,
             Step::Planned(l) => apic || {
                 &&& x.events == l.planned_a.words.events
                 &&& l.planned_a.quiet
@@ -483,14 +505,20 @@ impl<B: ControlBlock> Leg<B> {
             Step::Untaken(_) | Step::Probed(_) => apic,
             Step::Accessed(a) => apic && may_access(a, self.s, self.regs(kept(self.from))),
             Step::Halted(_, d) => apic && d.window == x.window,
-            Step::Forwarded(e, _) => !apic && (e.info.exit is Hlt || exists|t: State| #[trigger]
-                self.takes(t)),
-            Step::Served(y) => !apic && {
+            Step::Forwarded(e, _) => e.info.exit is Hlt || exists|t: State| #[trigger]
+                self.takes(t),
+            Step::Served(y) => {
                 &&& y.syscfg == (self.s.platform.backend == Backend::Svm)
                 &&& exists|t: State| #[trigger] self.takes(t)
             },
-            Step::Passed(_) | Step::Shut(_) | Step::Reflected(_) => !apic,
-            _ => false,
+            Step::Finished(_) => {
+                ||| self.claimed()
+                ||| woken(self.from)
+                ||| holds(self.s, self.v, self.to.rec)
+            },
+            Step::Ran | Step::PicBack(_) | Step::Passed(_) => true,
+            Step::Shut(_) | Step::Reflected(_) | Step::Yield(..) => true,
+            Step::Halt(_) => false,
         }
     }
 
@@ -510,7 +538,8 @@ impl<B: ControlBlock> Leg<B> {
 
     /// The VP `x`, idle, is as the run's end leaves it: as the record holds it, in stage A with its
     /// pending events, and in stage B with the APIC side that the step left, and the run page's PIC
-    /// vector, but shut down where the exit shut it down, which the side doesn't say. For an EOI's end,
+    /// vector, but shut down where the exit shut it down, which the side doesn't say. Where hv's work for
+    /// the exit ended the run, the record is the one that the exit's end leaves (`kept`). For an EOI's end,
     /// nothing is said of the registers outside the vLAPIC (#2784).
     ///
     /// The record's XSAVE area and switched MSRs are the ones from before the run. The VP changes them
@@ -520,7 +549,7 @@ impl<B: ControlBlock> Leg<B> {
         match self.left() {
             None => x == self.to.rec.view(x.events),
             Some(l) => {
-                let y = self.to.rec.view_b(l, self.to.left);
+                let y = kept(self.to).view_b(l, self.to.left);
                 if self.step is Shut || self.step is Reflected {
                     x == Vp { activity: Activity::Shutdown, ..y }
                 } else if self.step is Accessed {

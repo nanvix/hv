@@ -214,6 +214,10 @@ pub(in crate::switch::follows) proof fn lemma_untaken<B: ControlBlock>(leg: Leg<
         ).restrict(n).union_prefer_right(isr).restrict(n));
     }
     assert(y.regs.restrict(n) == side_regs(empty, l).restrict(n));
+    assert(y.regs.remove_keys(n) =~= x.regs.remove_keys(n)) by {
+        broadcast use vstd::set_lib::range_set_properties;
+
+    }
     assert(sided(y, l, leg.to.left)) by {
         match leg.from.left {
             Some(p) => {
