@@ -44,7 +44,7 @@ fn lists_hvs_checks_in_hvs_order() {
         "message": "CPUID doesn't give the SMT level: only the bootstrap processor runs a root vCPU",
     });
     assert_eq!(
-        (checks.len(), &checks[4], &checks[6], &checks[9]),
+        (checks.len(), &checks[4], &checks[6], &checks[14]),
         (28, &tables, &smt, &sleep)
     );
     let stopped = (&checks[24]["id"], &checks[24]["detail"]);
@@ -76,7 +76,7 @@ fn lists_hvs_checks_in_hvs_order() {
         (lines.len(), lines[0], lines[4]),
         (28, "bootinfo unknown", "acpi-tables pass")
     );
-    assert_eq!(lines[9], format!("acpi-sleep refuse {line}"));
+    assert_eq!(lines[14], format!("acpi-sleep refuse {line}"));
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -94,7 +94,7 @@ fn writes_the_predictions_when_an_area_fails() {
     let why = "the probe's acpi predictions failed: /sys/firmware/efi/systab's ACPI20 isn't";
     assert!(error.starts_with(why), "{error}");
     let checks = json(&dir, "predict.json")["checks"].clone();
-    for check in [&checks[4], &checks[9]] {
+    for check in [&checks[4], &checks[14]] {
         assert_eq!(check["verdict"], "unknown");
         assert!(check["detail"].as_str().unwrap().starts_with(why));
     }

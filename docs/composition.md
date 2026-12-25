@@ -71,7 +71,9 @@ that stays unproven; see each path's "Nothing checks".
     that the DSDT gives S5 there, and the FADT's SMI command port, if it names one, with its S4BIOS request. It takes
     those that ACPI has OSPM ignore, too, since a root needn't: the ones on a hardware-reduced platform, whose DSDT
     gives S5 no sleep type there, and the older field of a PM1 control block, which has to name the newer one's
-    register (#3046). CR0.NW stays clear while
+    register (#3046). hv assumes that these registers are where the FADT has them, and nowhere else, and requires the
+    firmware's promise that no software moves them ([threat model](threat-model.md#assumptions), #3085). CR0.NW stays
+    clear while
     the root runs (`cr0_clear`, #1287): hv never sets it for the root (#1277), and VM entries and exits leave CR0's CD
     and NW as they are (SDM Vol. 3C §27.3.2.1 for VM entries and §28.5.1 for VM exits), so the processor keeps hv's own,
     which boot clears. The bootstrap processor clears CD and NW, after a WBINVD where either was set, before the APs
