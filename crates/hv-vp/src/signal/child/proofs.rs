@@ -21,7 +21,7 @@ use hv_virt::block::ControlBlock;
 use hv_virt::guest::{Reg, Segment};
 
 use super::spec::*;
-use crate::exits::OWNED_CR4;
+use crate::exits::HIDDEN_CR4;
 use crate::inputs::lemma_interrupt_small;
 use crate::record::Record;
 use crate::vps::regs::Loc;
@@ -68,7 +68,7 @@ pub proof fn lemma_init_name(k: int, signature: nat, cr0: nat)
 {
     lemma_loc(init_name(k) as nat);
     lemma2_to64();
-    assert(OWNED_CR4 == 0x1_0388_6000) by (compute_only);
+    assert(HIDDEN_CR4 == 0x1_0388_6000) by (compute_only);
     assert(0u64 & 0x1_0388_6000u64 == 0 && 0u64 & 1u64 == 0) by (bit_vector);
 }
 

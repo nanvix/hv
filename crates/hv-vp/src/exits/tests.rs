@@ -225,8 +225,9 @@ fn a_cr4_write_follows_the_cpus_features_and_the_vps_mode() {
         (&long, pae | pcide),
         (&keeps, pae | pcide | mce),
     ] {
-        let actual = value | vmxe;
-        assert_eq!(write(s, value), Cr4Write::Set { shadow: 0, actual });
+        // hv keeps MCE and VMXE set, and the child reads its own MCE from the shadow.
+        let (shadow, actual) = (value & mce, value | mce | vmxe);
+        assert_eq!(write(s, value), Cr4Write::Set { shadow, actual });
     }
 }
 

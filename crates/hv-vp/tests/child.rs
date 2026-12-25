@@ -23,7 +23,7 @@ use hv_virt::caps::{Caps, Intercepts, Native, TimeBound};
 use hv_virt::event::Injection;
 use hv_virt::exit::{CrOp, Exit, ExitInfo, GivenUp, HANDLED_LIMIT};
 use hv_virt::flush::{CheckSlot, Flush, Refreshed, check_slot};
-use hv_virt::guest::{Activity, Reg, Segment};
+use hv_virt::guest::{Activity, CHILD_MCE, Reg, Segment};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_virt::reflect::RFLAGS_RF;
@@ -128,6 +128,7 @@ fn block() -> Block {
     let mut block = Block::for_child(0x1000, caps().forced.for_child());
     let owned = |mask| Owned { mask, shadow: 0 };
     block.set_cr_ownership(owned(OWNED_CR0), owned(OWNED_CR4));
+    block.set_reg(Reg::Cr4, CHILD_MCE);
     block.set_filter(&mock::Filter::build(&ChildFilter { spec_ctrl: true }));
     block.set_translation(0, CHILD_VP_TAG);
     block
@@ -1695,7 +1696,7 @@ fn a_stage_b_vps_load_from_its_xapic_page_in_64_bit_code_fills_the_whole_registe
     hv.ram[0x5100..0x5100 + code.len()].copy_from_slice(&code);
     rec.block.set_reg(Reg::Cr0, 0x8000_0011);
     rec.block.set_reg(Reg::Cr3, 0x1000);
-    rec.block.set_reg(Reg::Cr4, 0x20);
+    rec.block.set_reg(Reg::Cr4, 0x20 | CHILD_MCE);
     rec.block.set_reg(Reg::Efer, 0xd01);
     rec.block.set_reg(Reg::Attributes(Segment::Cs), 0xa09b);
     rec.block.set_reg(Reg::Gpr(8), !0);
@@ -1742,12 +1743,12 @@ fn mov_to_cr(cr: u8) -> Run {
 #[test]
 fn a_cr0_write_that_switches_paging_and_a_cr4_write_drop_the_vps_translations() {
     // Under the children's shared tag and under a tag of the VP's own: the flush drops exactly the
-    // VP's tag. The CR4 write sets PSE and PGE.
+    // VP's tag. The CR4 write sets PSE, MCE, and PGE.
     for (tag, cr, value) in [
         (CHILD_VP_TAG, 0, 0x8000_0011),
         (own_tag(3), 0, 0x8000_0011),
-        (CHILD_VP_TAG, 4, 0x90),
-        (own_tag(3), 4, 0x90),
+        (CHILD_VP_TAG, 4, 0xd0),
+        (own_tag(3), 4, 0xd0),
     ] {
         let (mut cpu, mut rec) = child([mov_to_cr(cr), Run::exit(Exit::Hlt, 1)]);
         rec.block.set_reg(Reg::Gpr(0), value);
@@ -1763,6 +1764,28 @@ fn a_cr0_write_that_switches_paging_and_a_cr4_write_drop_the_vps_translations() 
             _ => cr4.visible(rec.block.reg(Reg::Cr4)),
         };
         assert_eq!((read, rec.block.reg(Reg::Rip)), (value, 4), "CR{cr}");
+    }
+}
+
+#[test]
+fn a_child_reads_its_own_mce_and_runs_with_the_bit_set() {
+    // The child sets MCE with PSE, clears both, and turns paging on, which leaves CR4 alone.
+    let (mut cpu, mut rec) = child([]);
+    for (cr, value, reads, runs) in [
+        (4, 0x50, 0x50, 0x50),
+        (0, 0x8000_0011, 0x50, 0x50),
+        (4, 0, 0, 0x40),
+    ] {
+        cpu.script([mov_to_cr(cr), Run::exit(IO, 1)]);
+        rec.block.set_reg(Reg::Gpr(0), value);
+        assert_eq!(run(&mut cpu, &mut rec, &mut Hv::default()).0, exit(IO, 1));
+        let (_, cr4) = rec.block.cr_ownership();
+        let actual = rec.block.reg(Reg::Cr4);
+        assert_eq!(
+            (cr4.visible(actual), actual & 0xff),
+            (reads, runs),
+            "CR{cr}"
+        );
     }
 }
 
@@ -1824,7 +1847,7 @@ fn hv_keeps_a_childs_task_priority_and_its_cr4_bits() {
 fn a_run_never_enters_a_vp_in_32_bit_pae_paging_mode() {
     // The VP turns paging on with CR4.PAE set and IA32_EFER.LME clear.
     let (mut cpu, mut rec) = child([mov_to_cr(0), Run::exit(Exit::Hlt, 1)]);
-    rec.block.set_reg(Reg::Cr4, 0x20);
+    rec.block.set_reg(Reg::Cr4, 0x20 | CHILD_MCE);
     rec.block.set_reg(Reg::Gpr(0), 0x8000_0011);
     assert_eq!(run(&mut cpu, &mut rec, &mut Hv::default()).0, Stop::Invalid);
     assert_eq!(cpu.left(), 1, "hv didn't enter the VP again");
@@ -4019,7 +4042,7 @@ fn a_dispatch_refuses_a_vp_in_32_bit_pae_paging_mode() {
     let paged = |efer: u64| {
         idle(move |rec| {
             rec.block.set_reg(Reg::Cr0, 0x8000_0011);
-            rec.block.set_reg(Reg::Cr4, 0x20);
+            rec.block.set_reg(Reg::Cr4, 0x20 | CHILD_MCE);
             rec.block.set_reg(Reg::Efer, efer);
         })
     };

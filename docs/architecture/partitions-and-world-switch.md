@@ -260,6 +260,11 @@ model has no `DEBUGCTL`, whose BTF VM entry's checks read, and raises #GP for an
 Otherwise the VMM gets the write. A hidden CPUID bit doesn't stop a MOV to CR0 or CR4 on a CPU that has the
 feature, so hv also owns, for children, CR0.CD and CR0.NW, which VM transitions don't switch, and the CR4 enables of
 Key Locker, CET, PKS, UINTR, and FRED, whose state neither VM transitions nor hv switch: no child can turn them on.
+hv owns CR4.MCE as well, and keeps it set while a child runs, whatever the child writes, so that a machine check that
+hits the child exits to hv, which reports it ([machine checks](crash-diagnostics.md#machine-checks)). With the bit
+clear, an Intel CPU would shut down instead, and some of AMD's would report a shutdown, as for a triple fault. The
+child reads back its own value, and a MOV to CR4 that changes it exits: hv-vp completes it, or raises #GP, as the
+processor would without the features that hv hides, and drops the VP's guest-linear translations.
 hv owns PG too, so that every switch of paging, and of IA-32e mode with it, goes through hv as the root's do, rather
 than happen in VMX non-root operation. A child's MOV to CR0 that changes CD, NW,
 NE, or PG exits, and hv-vp applies it as the processor would: the child reads back what it wrote, while it runs with
@@ -292,7 +297,7 @@ anything, hv checks what the VMM may have set: an XCR0 that the child's XSETBV c
 takes, a CR0 and CR4 without the bits that hv keeps clear for a child (CR0's CD and NW, and CR4's SMXE and the bits
 of the features whose state nothing switches for children; hv owns CR0.NE and CR4.VMXE too, and keeps set the ones
 that the backend fixes: both under VMX, as VMX operation requires, and neither under SVM, where a child runs with its
-own NE), and an area that XRSTOR takes.
+own NE; and it keeps CR4.MCE set under both), and an area that XRSTOR takes.
 
 ## Speculation mitigations
 

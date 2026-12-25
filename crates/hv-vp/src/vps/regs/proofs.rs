@@ -22,7 +22,7 @@ use hv_virt::block::spec::controls_wf;
 use hv_virt::caps::Caps;
 use hv_virt::event::Injection;
 use hv_virt::guest::spec::{Guest, real_mode};
-use hv_virt::guest::{Activity, CHILD_CR0, CHILD_CR4, Owned, Reg, Segment};
+use hv_virt::guest::{Activity, CHILD_CR0, CHILD_CR4, CHILD_MCE, Owned, Reg, Segment};
 
 use super::super::blocks::RESET_CR0;
 use super::super::policy::value_valid;
@@ -31,7 +31,7 @@ use super::super::xsave::proofs::{lemma_reset_rest, lemma_rest_kept};
 use super::super::xsave::spec::{mxcsr_loaded, reset_bytes};
 use super::Loc;
 use super::spec::*;
-use crate::exits::{OWNED_CR0, OWNED_CR4};
+use crate::exits::{HIDDEN_CR4, OWNED_CR0, OWNED_CR4, cr4_run};
 use crate::record::Record;
 use crate::record::spec::ready;
 
@@ -231,25 +231,31 @@ pub proof fn lemma_cr0_written(v: u64, f: u64)
     assert(0xe000_0020u64 & 0x6000_0000u64 == 0x6000_0000u64) by (bit_vector);
 }
 
-/// Writing `v`, which sets no bit that hv owns, to CR4, as `regs::write` does, with the backend's
-/// fixed bits `f`, at most VMXE, makes CR4 read as `v`, and hv still owns the bits that a child
-/// must not change.
+/// Writing `v` to CR4, as `regs::write` and a child's own MOV do, with the bits that hv owns in
+/// their shadow and the backend's fixed bits `f`, at most VMXE, makes CR4 read as `v`. hv still
+/// owns the bits that a child must not change, and MCE is set. The shadow holds no other bit where
+/// `v` sets none that hv refuses.
 pub proof fn lemma_cr4_written(v: u64, f: u64)
     requires
-        v & OWNED_CR4 == 0,
         f & !0x2000u64 == 0,
     ensures
-        (Owned { mask: OWNED_CR4, shadow: 0 }).visible((v & !OWNED_CR4) | f) == v,
-        OWNED_CR4 & CHILD_CR4 == CHILD_CR4,
+        (Owned { mask: OWNED_CR4, shadow: v & OWNED_CR4 }).visible(cr4_run(v, f)) == v,
+        OWNED_CR4 & CHILD_CR4 == CHILD_CR4 && OWNED_CR4 & CHILD_MCE == CHILD_MCE,
+        cr4_run(v, f) & CHILD_MCE == CHILD_MCE,
+        v & HIDDEN_CR4 == 0 ==> (v & OWNED_CR4) & !CHILD_MCE == 0,
 {
-    assert(OWNED_CR4 == 0x1_0388_6000 && CHILD_CR4 == 0x1_0388_0000) by (compute_only);
-    assert((((v & !0x1_0388_6000u64) | f) & !0x1_0388_6000u64) | (0u64 & 0x1_0388_6000u64) == v)
+    assert(OWNED_CR4 == 0x1_0388_6040 && HIDDEN_CR4 == 0x1_0388_6000) by (compute_only);
+    assert(CHILD_CR4 == 0x1_0388_0000 && CHILD_MCE == 0x40) by (compute_only);
+    let run = (v & !0x1_0388_6040u64) | 0x40 | f;
+    assert((run & !0x1_0388_6040u64) | ((v & 0x1_0388_6040u64) & 0x1_0388_6040u64) == v && run
+        & 0x40 == 0x40 && (v & 0x1_0388_6000u64 == 0 ==> (v & 0x1_0388_6040u64) & !0x40u64 == 0))
         by (bit_vector)
         requires
-            v & 0x1_0388_6000u64 == 0,
+            run == (v & !0x1_0388_6040u64) | 0x40 | f,
             f & !0x2000u64 == 0,
     ;
-    assert(0x1_0388_6000u64 & 0x1_0388_0000u64 == 0x1_0388_0000u64) by (bit_vector);
+    assert(0x1_0388_6040u64 & 0x1_0388_0000u64 == 0x1_0388_0000u64 && 0x1_0388_6040u64 & 0x40u64
+        == 0x40u64) by (bit_vector);
 }
 
 /// A segment register's TLFS value is its fields, as `regs::write` sets them.
@@ -421,13 +427,13 @@ proof fn lemma_gate(on: bool, bits: u64, mask: u64)
     }
 }
 
-/// CR4's bits that a VP's CPUID table can allow are none that hv owns.
+/// CR4's bits that a VP's CPUID table can allow are none that hv refuses.
 pub proof fn lemma_cr4_allowed(t: Table)
     ensures
-        cr4_allowed(t) & OWNED_CR4 == 0,
+        cr4_allowed(t) & HIDDEN_CR4 == 0,
 {
     let m: u64 = 0x1877_1fff;
-    assert(OWNED_CR4 == 0x1_0388_6000) by (compute_only);
+    assert(HIDDEN_CR4 == 0x1_0388_6000) by (compute_only);
     assert(0x800u64 & !m == 0 && 0x1000u64 & !m == 0 && 0x1_0000u64 & !m == 0) by (bit_vector)
         requires
             m == 0x1877_1fff,
@@ -534,7 +540,7 @@ proof fn lemma_fits_controls(t: Table, n: nat, value: int)
     if n == name::CR4.0 {
         let (v, a) = (value as u64, cr4_allowed(t));
         lemma_cr4_allowed(t);
-        assert(OWNED_CR4 == 0x1_0388_6000) by (compute_only);
+        assert(HIDDEN_CR4 == 0x1_0388_6000) by (compute_only);
         assert(v & 0x1_0388_6000u64 == 0) by (bit_vector)
             requires
                 v & !a == 0,
@@ -821,14 +827,15 @@ pub proof fn lemma_segments_reset(g: Guest)
 }
 
 /// What a new VP's record holds, as `regs::build` makes it: among the rest, CR0 and CR4 hold their
-/// reset values with the bits that the backend keeps set (`ControlBlock::fixed`), and the VP is
-/// active with nothing to inject.
+/// reset values with the bits that the backend keeps set (`ControlBlock::fixed`), and CR4 with MCE
+/// too (`exits::cr4_run`), and the VP is active with nothing to inject.
 pub open spec fn reset_record<B: ControlBlock>(r: Record<B>) -> bool {
     let g = r.block.guest();
     &&& forall|x: Reg| #[trigger] resettable(x) ==> g.reg(x) == reset_reg(x)
     &&& g.cr0_owned.visible(g.reg(Reg::Cr0)) == RESET_CR0
     &&& g.cr4_owned.visible(g.reg(Reg::Cr4)) == 0
-    &&& g.reg(Reg::Cr0) == 0x10 | B::spec_fixed().cr0 && g.reg(Reg::Cr4) == B::spec_fixed().cr4
+    &&& g.reg(Reg::Cr0) == 0x10 | B::spec_fixed().cr0
+    &&& g.reg(Reg::Cr4) == cr4_run(0, B::spec_fixed().cr4)
     &&& g.activity == hv_virt::guest::Activity::Active && g.injection is None
     &&& !g.shadow && !g.nmi_blocked
     &&& r.redo is None && r.event0 == 0 && r.cr8 == 0 && r.xcr0 == 1
@@ -957,10 +964,10 @@ proof fn lemma_reset_segment<B: ControlBlock>(r: Record<B>, s: Segment)
 }
 
 /// A new VP's control block is in real mode as RESET leaves a processor (hv-virt's `real_mode`),
-/// with the bits that the backend keeps set. That's only the producer's premise: before VM entry
-/// accepts the block, hv-vmx's bridge (`block::proofs::lemma_view_passes`) also needs valid
-/// IA32_PAT, SYSENTER MSRs, and IA32_DEBUGCTL, the block's state beyond the view, and the entry's
-/// controls.
+/// with the bits that the backend keeps set, and CR4.MCE. That's only the producer's premise:
+/// before VM entry accepts the block, hv-vmx's bridge (`block::proofs::lemma_view_passes`) also
+/// needs valid IA32_PAT, SYSENTER MSRs, and IA32_DEBUGCTL, the block's state beyond the view, and
+/// the entry's controls.
 pub proof fn lemma_reset_real_mode<B: ControlBlock>(r: Record<B>)
     requires
         reset_record(r),
@@ -979,18 +986,21 @@ pub proof fn lemma_reset_real_mode<B: ControlBlock>(r: Record<B>)
     lemma_reset_segment(r, Segment::Gs);
     lemma_reset_segment(r, Segment::Ldtr);
     lemma_reset_segment(r, Segment::Tr);
-    let f = B::spec_fixed().cr0;
+    let (f, f4) = (B::spec_fixed().cr0, B::spec_fixed().cr4);
     B::lemma_fixed();
     assert((0x10u64 | f) & !0x6000_0000u64 == 0x10u64 | f) by (bit_vector)
         requires
             f & !0x20u64 == 0,
     ;
+    assert(OWNED_CR4 == 0x1_0388_6040 && CHILD_MCE == 0x40) by (compute_only);
+    assert((0u64 & !0x1_0388_6040u64) | 0x40 | f4 == f4 | 0x40) by (bit_vector);
 }
 
-/// A new VP's control block as `build` makes it (`block`), from `child_block`'s (`made`), then
-/// the reset state and IA32_DEBUGCTL clear: canonical, with controls that every CPU with
-/// capabilities `caps` accepts, CR0's and CR4's bits that hv owns as hv sets them, and nothing to
-/// inject, so DispatchVp can check it (`record::spec::ready`, T7).
+/// A new VP's control block as `build` makes it (`block`), from `child_block`'s (`made`), then the
+/// reset state and IA32_DEBUGCTL clear: canonical, with controls that every CPU with capabilities
+/// `caps` accepts, CR0's and CR4's bits that hv owns as hv sets them, with no bit but MCE in CR4's
+/// shadow (`record::spec::child_exits`), and nothing to inject, so DispatchVp can check it
+/// (`record::spec::ready`, T7).
 pub proof fn lemma_built_ready<B: ControlBlock>(made: B, block: B, caps: Caps)
     requires
         made.canonical(),
@@ -998,7 +1008,7 @@ pub proof fn lemma_built_ready<B: ControlBlock>(made: B, block: B, caps: Caps)
         made.guest().cr0_owned == (Owned { mask: OWNED_CR0, shadow: RESET_CR0 & OWNED_CR0 }),
         made.guest().cr4_owned == (Owned { mask: OWNED_CR4, shadow: 0 }),
         made.guest().reg(Reg::Cr0) == 0x10 | B::spec_fixed().cr0,
-        made.guest().reg(Reg::Cr4) == B::spec_fixed().cr4,
+        made.guest().reg(Reg::Cr4) == cr4_run(0, B::spec_fixed().cr4),
         made.guest().injection is None,
         block.canonical(),
         block.filter_ok(caps) == made.filter_ok(caps),
@@ -1014,22 +1024,20 @@ pub proof fn lemma_built_ready<B: ControlBlock>(made: B, block: B, caps: Caps)
         block.guest().reg(Reg::DebugCtl) == 0,
     ensures
         ready(block, caps),
+        block.guest().cr4_owned.shadow & !CHILD_MCE == 0,
 {
     reveal(ready);
     let (f0, f4) = (B::spec_fixed().cr0, B::spec_fixed().cr4);
     B::lemma_fixed();
-    assert(OWNED_CR0 == 0xe000_0020 && OWNED_CR4 == 0x1_0388_6000) by (compute_only);
+    assert(OWNED_CR0 == 0xe000_0020) by (compute_only);
     assert(RESET_CR0 == 0x6000_0010 && CHILD_CR0 == 0x6000_0000) by (compute_only);
     assert(((((0x10u64 | f0) & !0xe000_0020u64) | ((0x6000_0010u64 & 0xe000_0020u64)
         & 0xe000_0020u64)) & !0x6000_0000u64) | f0 == 0x10u64 | f0) by (bit_vector)
         requires
             f0 & !0x20u64 == 0,
     ;
-    assert((((f4 & !0x1_0388_6000u64) | (0u64 & 0x1_0388_6000u64)) & !0x1_0388_6000u64) | f4 == f4)
-        by (bit_vector)
-        requires
-            f4 & !0x2000u64 == 0,
-    ;
+    lemma_cr4_written(0, f4);
+    assert(0u64 & OWNED_CR4 == 0 && 0u64 & !CHILD_MCE == 0) by (bit_vector);
 }
 
 } // verus!

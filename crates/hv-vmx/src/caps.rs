@@ -214,9 +214,12 @@ pub const CR0_REAL: u64 = 0x30;
 /// pass the entry checks (hv-virt's `Processor::lemma_cr0_switch`): MP, EM, TS, WP, and AM.
 pub const CR0_WRITABLE: u64 = 0x5_000e;
 
-/// The CR4 bit that hv lets VMX operation fix to 1 (IA32_VMX_CR4_FIXED0, A.8), and which
-/// IA32_VMX_CR4_FIXED1 must let be 1: VMXE, the only CR4 bit that a real-mode guest of hv's sets.
+/// The CR4 bit that hv lets VMX operation fix to 1 (IA32_VMX_CR4_FIXED0, A.8): VMXE.
 pub const CR4_FIXABLE: u64 = 0x2000;
+
+/// The CR4 bits that a real-mode guest of hv's sets, which IA32_VMX_CR4_FIXED1 must let be 1: VMXE,
+/// and MCE (bit 6), which hv keeps set in a child (hv-virt's `CHILD_MCE`).
+pub const CR4_REAL: u64 = 0x2040;
 
 /// What a processor lacks that hv needs from VMX.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -247,7 +250,7 @@ pub enum Missing {
     /// the root's mode switches may set (`spec::fixed_ok`): IA32_VMX_CR0_FIXED0 fixes to 1 a bit
     /// other than PE, ET, NE, and PG, IA32_VMX_CR0_FIXED1 fixes ET, NE, MP, EM, TS, WP, or AM to
     /// 0, IA32_VMX_CR4_FIXED0 fixes to 1 a bit other than VMXE, or IA32_VMX_CR4_FIXED1 fixes VMXE
-    /// to 0.
+    /// or MCE to 0.
     FixedBits,
 }
 
@@ -521,7 +524,7 @@ pub fn discover(raw: &Raw) -> (r: Result<Caps, Missing>)
     }
     let cr0_settable = CR0_REAL | CR0_WRITABLE;
     if vmx.cr0_fixed0 & !CR0_FIXABLE != 0 || vmx.cr0_fixed1 & cr0_settable != cr0_settable
-        || vmx.cr4_fixed0 & !CR4_FIXABLE != 0 || vmx.cr4_fixed1 & CR4_FIXABLE != CR4_FIXABLE {
+        || vmx.cr4_fixed0 & !CR4_FIXABLE != 0 || vmx.cr4_fixed1 & CR4_REAL != CR4_REAL {
         return Err(Missing::FixedBits);
     }
     Ok(

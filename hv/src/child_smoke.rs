@@ -45,7 +45,7 @@ use hv_virt::caps::{Caps, Intercepts};
 use hv_virt::event::Injection;
 use hv_virt::exit::{Exit, ExitInfo, GivenUp, HANDLED_LIMIT};
 use hv_virt::flush::{CheckSlot, Flush, Refreshed};
-use hv_virt::guest::{Owned, Reg, Segment};
+use hv_virt::guest::{CHILD_MCE, Owned, Reg, Segment};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_vmx::block::Block;
@@ -594,6 +594,7 @@ fn child_block<K: SmokeBackend>(
     );
     let owned = |mask| Owned { mask, shadow: 0 };
     block.set_cr_ownership(owned(OWNED_CR0), owned(OWNED_CR4));
+    block.set_reg(Reg::Cr4, block.reg(Reg::Cr4) | CHILD_MCE);
     block.set_reg(Reg::Base(Segment::Cs), CODE_GPA);
     block
 }

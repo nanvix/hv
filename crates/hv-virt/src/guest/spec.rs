@@ -171,9 +171,12 @@ impl Guest {
     }
 
     /// hv owns the bits of CR0 and CR4 that a child must never change natively (`CHILD_CR0`,
-    /// `CHILD_CR4`).
+    /// `CHILD_CR4`, `CHILD_MCE`), and keeps CR4.MCE set, so that a machine check in the child
+    /// exits.
     pub open spec fn child_owned(self) -> bool {
-        self.cr0_owned.owns(CHILD_CR0) && self.cr4_owned.owns(CHILD_CR4)
+        &&& self.cr0_owned.owns(CHILD_CR0)
+        &&& self.cr4_owned.owns(CHILD_CR4) && self.cr4_owned.owns(CHILD_MCE)
+        &&& self.reg(Reg::Cr4) & CHILD_MCE == CHILD_MCE
     }
 
     /// A run of the guest can end in exit `e`: the exits that hv turns on or off happen only
@@ -297,7 +300,8 @@ pub open spec fn has_segment(g: Guest, s: Segment, base: u64, limit: u64, attrib
 /// 3A Table 12-1, §11.4), on a backend that keeps the bits of `fixed` set:
 /// - active, with no shadow, NMI blocking, injection, or pending debug exception;
 /// - CR0 with ET and `fixed.cr0` set, CD and NW as they may be, and no other bit; CR4 and IA32_EFER
-///   with `fixed`'s bits alone; CR3 0, RFLAGS 2, DR7 400H, and RIP below 4 GBytes;
+///   with `fixed`'s bits alone, or CR4 with MCE too, which hv keeps set in a child (`CHILD_MCE`);
+///   CR3 0, RFLAGS 2, DR7 400H, and RIP below 4 GBytes;
 /// - CS with limit FFFFH, a base below 4 GBytes, and attributes 93H, as INIT leaves them, or 9BH,
 ///   an accessed execute/read code segment, as `CreateVp` gives them;
 /// - SS, DS, ES, FS, and GS at 0, with limit FFFFH and attributes 93H, accessed read/write data;
@@ -309,7 +313,8 @@ pub open spec fn real_mode(g: Guest, fixed: Fixed) -> bool {
     &&& g.activity == Activity::Active && !g.shadow && !g.nmi_blocked && g.injection is None
     &&& g.reg(Reg::PendingDebug) == 0
     &&& g.reg(Reg::Cr0) & !0x6000_0000 == 0x10 | fixed.cr0
-    &&& g.reg(Reg::Cr4) == fixed.cr4 && g.reg(Reg::Efer) == fixed.efer
+    &&& g.reg(Reg::Cr4) == fixed.cr4 || g.reg(Reg::Cr4) == fixed.cr4 | CHILD_MCE
+    &&& g.reg(Reg::Efer) == fixed.efer
     &&& g.reg(Reg::Cr3) == 0 && g.reg(Reg::Rflags) == 2 && g.reg(Reg::Dr7) == 0x400
     &&& g.reg(Reg::Rip) < 0x1_0000_0000
     &&& g.reg(Reg::Limit(Segment::Cs)) == 0xffff && g.reg(Reg::Base(Segment::Cs)) < 0x1_0000_0000

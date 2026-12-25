@@ -133,7 +133,8 @@ than a VMCB field:
     also catches CLTS, if it owns TS or MP, or while an owned bit's shadow differs from the VMCB's CR0. A block that
     owns CR4 bits has the CR4 write intercept, since CR4 has no selective one.
   - **Reads:** the CR0 read intercept, which also catches SMSW, and the CR4 read intercept are on only while an owned
-    bit's shadow differs from the VMCB's register, as KVM does; otherwise the register holds what a read returns.
+    bit's shadow differs from the VMCB's register, as KVM does; otherwise the register holds what a read returns. For a
+    child, a read of CR4 so exits only while the child's own MCE is clear, since hv keeps the VMCB's set.
   - The backend completes, itself, exactly the accesses that VMX would run natively: reads, which return the
     shadow's bits where hv owns them, and writes that leave every owned bit as its shadow has it, which are the
     writes that the interface says don't exit (`Owned::write_exits`, `lmsw_exits`, and `clts_exits`). It reports
@@ -147,12 +148,13 @@ than a VMCB field:
     ([models](svm-backend.md#hardware-models), item 10), evaluated on the VMCB's state with the guest's operand. The
     processor checks a write's faults there before the intercept (Table 15-7), so the backend raises no #GP itself:
     hv owns every CR4 bit that it hides from a guest, as VMX also needs, so a write that sets one exits to hv's
-    handlers, which raise #GP. A write that the model says faults, which the processor should have stopped, or
-    whose outcome the APM leaves open, is refused as unsupported. CR0 takes ET, and EFER.LMA follows PG under LME.
-    The VP gets a fresh ASID wherever the write would flush the TLB natively (§5.5.3) or the APM's software rule
-    makes a VMM that changes a guest's CR0 or CR4 flush (§15.16: CR0's PG, CD, NW, and WP, and CR4's PGE, PAE, and
-    PSE), since VMRUN loads them without flushing; LMSW and CLTS never need one. Under SVM, legacy PAE paging's PDPT
-    entries are checked as the processor translates, so a completed write reads none.
+    handlers, which raise #GP. A child's write that changes MCE goes to them too: they complete it, or raise #GP
+    where an Intel processor would. A write that the model says faults, which the processor should have stopped, or
+    whose outcome the APM leaves open, a change of LA57 in IA-32e mode, is refused as unsupported. CR0 takes ET, and
+    EFER.LMA follows PG under LME. The VP gets a fresh ASID wherever the write would flush the TLB natively (§5.5.3)
+    or the APM's software rule makes a VMM that changes a guest's CR0 or CR4 flush (§15.16: CR0's PG, CD, NW, and WP,
+    and CR4's PGE, PAE, and PSE), since VMRUN loads them without flushing; LMSW and CLTS never need one. Under SVM,
+    legacy PAE paging's PDPT entries are checked as the processor translates, so a completed write reads none.
 - **EFER.SVME:** VMRUN refuses a guest whose EFER doesn't set it, so the backend sets it in the VMCB and intercepts
   the guest's EFER accesses, which see the guest's own bit, as CR4.VMXE is hv's on VMX. The interface's view holds
   the guest's own EFER: the block keeps the guest's SVME beside the VMCB, so that what a VMM writes reads back, and
@@ -278,7 +280,8 @@ sequenceDiagram
 - A machine check while GIF is 0 waits if the CPU can hold it, and otherwise shuts the CPU down (Table 15-10). One
   that waited is taken right after VMRUN, in the guest. Every block intercepts machine checks, which the capabilities
   report as a forced exit: a CPU with HOST_MCE_OVERRIDE makes the machine checks that it can contain exit anyway,
-  and some CPUs shut down on one that a guest with CR4.MCE clear takes (§15.12.18). So the backend reports machine
+  and some CPUs shut down on one that a guest with CR4.MCE clear takes (§15.12.18), so hv keeps a child's set
+  (hv-virt's `CHILD_MCE`), while the root's is its own, as on bare metal. So the backend reports machine
   checks only as exits after an entry; a child's stops hv, as on VMX, and a root's goes back to the root as a #MC.
   hv's root loop reflects it through `hv-virt`'s `reflect::reflection`, as it does on VMX for a machine check that
   failed the entry: the #MC goes first, an interrupt or NMI whose delivery it cut short waits, and an exception is

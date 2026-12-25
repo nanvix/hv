@@ -148,6 +148,8 @@ pub(crate) proof fn lemma_view_real_mode(caps: VmxCaps, b: Block)
             cache == cr0 & 0x6000_0000,
     ;
     lemma_real_crs(caps, cache);
+    assert(hv_virt::guest::CHILD_MCE == 0x40) by (compute_only);
+    assert(0x2000u64 | 0x40u64 == 0x2040u64) by (bit_vector);
     lemma_real_constants(caps);
     let (rip, cs_base) = (g.rip, g.cs.base);
     assert(rip >> 32 == 0 && cs_base >> 32 == 0) by (bit_vector)

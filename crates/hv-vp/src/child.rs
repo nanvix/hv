@@ -146,6 +146,8 @@ use crate::vps::Blocks;
 use crate::vps::policy::spec::limits_ok;
 #[cfg(verus_only)]
 use crate::vps::regs::Loc;
+#[cfg(verus_keep_ghost)]
+use crate::vps::regs::proofs::lemma_cr4_written;
 #[cfg(verus_only)]
 use crate::vps::regs::spec::{at, kept, placed};
 #[cfg(verus_keep_ghost)]
@@ -2829,8 +2831,9 @@ fn cr_access<B: ControlBlock, M: Blocks<B>>(rec: &mut Record<B>, cr: u8, op: CrO
             let value = source(&rec.block, gpr);
             proof {
                 assert(OWNED_CR0 & CHILD_CR0 == CHILD_CR0) by (compute_only);
-                assert(OWNED_CR4 & CHILD_CR4 == CHILD_CR4) by (compute_only);
+                B::lemma_fixed();
                 proofs::lemma_cr4_taken(value);
+                lemma_cr4_written(value, B::spec_fixed().cr4);
             }
             if cr == 8 {
                 match exits::mov_to_cr8(value) {
@@ -5064,7 +5067,7 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
     }
     let info = cpu.enter(block, Tracked(check));
     proof {
-        assert(ready(*block, caps)) by {
+        assert(ready(*block, caps) && block.guest().child_owned()) by {
             proofs::lemma_ran(pre, *block, caps);
         }
     }

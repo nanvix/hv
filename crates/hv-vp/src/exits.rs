@@ -33,7 +33,7 @@ use hv_partition::root::exits::{self, Effect};
 #[cfg(verus_keep_ghost)]
 use hv_spec::exit::handled::cr::child_cr4_features;
 use hv_virt::block::ControlBlock;
-use hv_virt::guest::{CHILD_CR0, CHILD_CR4};
+use hv_virt::guest::{CHILD_CR0, CHILD_CR4, CHILD_MCE};
 
 use crate::switch::CHILD_XSTATE;
 use crate::vps::blocks::Blocks;
@@ -52,10 +52,30 @@ verus! {
 /// leave it to the processor in VMX non-root operation. A child reads them from its shadow.
 pub const OWNED_CR0: u64 = CHILD_CR0 | CR0_NE | CR0_PG;
 
-/// The CR4 bits that hv owns for children: the children's own (`CHILD_CR4`), and VMXE and SMXE.
-/// Their shadow is always 0, and the children's CPUID hides each one's feature: they're exactly the
-/// enables whose features hv-abi's offer leaves out (`CR4_FEATURES`, checked at build time).
-pub const OWNED_CR4: u64 = CHILD_CR4 | CR4_VMXE | CR4_SMXE;
+/// The CR4 bits that hv refuses a child: the children's own (`CHILD_CR4`), and VMXE and SMXE. The
+/// children's CPUID hides each one's feature: they're exactly the enables whose features hv-abi's
+/// offer leaves out (`CR4_FEATURES`, checked at build time).
+pub const HIDDEN_CR4: u64 = CHILD_CR4 | CR4_VMXE | CR4_SMXE;
+
+/// The CR4 bits that hv owns for children: those that it refuses them (`HIDDEN_CR4`), whose shadow
+/// is always 0, and MCE (`CHILD_MCE`), whose shadow is what the child wrote.
+pub const OWNED_CR4: u64 = HIDDEN_CR4 | CHILD_MCE;
+
+/// The CR4 that a child runs with where it reads `value`, on a backend that keeps the bits `fixed`
+/// set (`ControlBlock::fixed`): `value`, but for the bits that hv owns, of which MCE and `fixed`
+/// are set and the others clear.
+pub open spec fn spec_cr4_run(value: u64, fixed: u64) -> u64 {
+    (value & !OWNED_CR4) | CHILD_MCE | fixed
+}
+
+/// `spec_cr4_run`, for hv's code.
+#[verifier::when_used_as_spec(spec_cr4_run)]
+pub fn cr4_run(value: u64, fixed: u64) -> (r: u64)
+    ensures
+        r == cr4_run(value, fixed),
+{
+    (value & !OWNED_CR4) | CHILD_MCE | fixed
+}
 
 /// What hv does with a child's MOV to CR0 that exits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -179,8 +199,8 @@ pub enum Cr4Write {
 /// changes a bit that hv owns, where it may set the bits `settable` (`cr4_settable`), on a backend
 /// that keeps CR4's bits `fixed` set (`ControlBlock::fixed`): #GP where hv-hwspec's model says that
 /// a processor faults without the features that hv hides; else the new CR4, with its owned bits in
-/// the shadow, and as hv sets them in the CR4 that the child runs with. The bits of CR0 and CR4
-/// that decide this are the child's own, so `s` may hold the ones that it runs with.
+/// the shadow, and as hv sets them in the CR4 that the child runs with (`cr4_run`). The bits of CR0
+/// and CR4 that decide this are the child's own, so `s` may hold the ones that it runs with.
 pub fn mov_to_cr4(s: &CrState, value: u64, settable: u64, fixed: u64) -> (r: Cr4Write)
     requires
         settable == cr4_supported(child_cr4_features()),
@@ -188,12 +208,12 @@ pub fn mov_to_cr4(s: &CrState, value: u64, settable: u64, fixed: u64) -> (r: Cr4
         mov_to_cr4_faults(child_cr4_features(), *s, value) ==> r is Gp,
         !mov_to_cr4_faults(child_cr4_features(), *s, value) ==> r == (Cr4Write::Set {
             shadow: value & OWNED_CR4,
-            actual: (value & !OWNED_CR4) | fixed,
+            actual: cr4_run(value, fixed),
         }),
 {
     proof {
         crate::child::proofs::lemma_cr4_taken(value);
-        assert(OWNED_CR4 == 0x1_0388_6000) by (compute_only);
+        assert(HIDDEN_CR4 == 0x1_0388_6000) by (compute_only);
         assert(value & 0x1_0388_6000u64 == 0 ==> value & (1u64 << 23u64) == 0) by (bit_vector);
         assert(1u64 << 5u64 == 0x20 && 1u64 << 10u64 == 0x400) by (bit_vector);
         assert(1u64 << 12u64 == 0x1000 && 1u64 << 17u64 == 0x2_0000) by (bit_vector);
@@ -205,7 +225,7 @@ pub fn mov_to_cr4(s: &CrState, value: u64, settable: u64, fixed: u64) -> (r: Cr4
         || s.cr3 & 0xfff != 0)) {
         Cr4Write::Gp
     } else {
-        Cr4Write::Set { shadow: value & OWNED_CR4, actual: (value & !OWNED_CR4) | fixed }
+        Cr4Write::Set { shadow: value & OWNED_CR4, actual: cr4_run(value, fixed) }
     }
 }
 
@@ -440,9 +460,9 @@ pub fn write_debugctl(value: u64) -> (ok: bool)
 /// `LEAF_*_OFFERED`), and the feature's bit there. hv-spec's `abi::registers::cr4_allowed` gates
 /// the enables that a VMM may set on the same bits, and its `child_cr4_features` those that a
 /// child's own MOV may set where it exits, so a change to the offer moves all three: this table
-/// moves `OWNED_CR4`, and the other two need the same change, or a VMM couldn't set back a CR4 that
-/// its child set itself. CET has two features, shadow stacks and indirect branch tracking, and an
-/// offer of only one of them, such as AMD's shadow stacks alone, fails the build on purpose: it
+/// moves `HIDDEN_CR4`, and the other two need the same change, or a VMM couldn't set back a CR4
+/// that its child set itself. CET has two features, shadow stacks and indirect branch tracking, and
+/// an offer of only one of them, such as AMD's shadow stacks alone, fails the build on purpose: it
 /// needs a decision first, whether the child gets CR4.CET and which S_CET and U_CET bits it sets.
 const CR4_FEATURES: [(u32, u32, u32); 28] = {
     use hv_abi_verus::policy::{LEAF_1_OFFERED, LEAF_7_0_OFFERED, LEAF_7_1_OFFERED};
@@ -479,17 +499,17 @@ const CR4_FEATURES: [(u32, u32, u32); 28] = {
     ]
 };
 
-// hv owns exactly the CR4 enables whose features the children's CPUID offer leaves out: owning one
-// whose feature it offers would refuse a child that uses the feature, and leaving one unowned whose
+// hv refuses exactly the CR4 enables whose features the children's CPUID offer leaves out: refusing
+// one whose feature it offers would stop a child that uses the feature, and leaving one out whose
 // feature it hides would let a child turn on what its CPUID says it lacks.
 const _: () = {
     let mut covered = 0u64;
     let mut i = 0;
     while i < CR4_FEATURES.len() {
         let (enable, offer, feature) = CR4_FEATURES[i];
-        assert!((offer & (1 << feature) != 0) == (OWNED_CR4 & (1 << enable) == 0));
+        assert!((offer & (1 << feature) != 0) == (HIDDEN_CR4 & (1 << enable) == 0));
         covered |= 1 << enable;
         i += 1;
     }
-    assert!(OWNED_CR4 & !covered == 0);
+    assert!(HIDDEN_CR4 & !covered == 0);
 };
