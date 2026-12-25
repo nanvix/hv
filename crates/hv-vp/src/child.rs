@@ -3659,8 +3659,13 @@ proof fn planned<B: ControlBlock>(
         steps.ends(rec, left, Phase::Out, None),
         entry.of(rec, inject, pic.carried is Some),
         pic_from(entry, rec, pic.carried, pic.left),
-        rec.apic ==> entry.planned.rec == rec && entry.planned.pic == left,
-        !rec.apic ==> entry.planned_a.rec == rec && pic.left == left,
+        if rec.apic {
+            &&& entry.planned.rec == rec && entry.planned.pic == left
+            &&& entry.planned.plan.inject == inject
+        } else {
+            &&& entry.planned_a.rec == rec && pic.left == left
+            &&& entry.planned_a.inject == inject
+        },
     ensures
         r.first() == steps.first(),
         r.ends(rec, pic.left, Phase::Planned { inject, carried: pic.carried }, None),

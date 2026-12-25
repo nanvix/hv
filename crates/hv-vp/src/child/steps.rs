@@ -245,27 +245,29 @@ impl<B: ControlBlock> Step<B> {
 }
 
 /// hv planned an entry at point `from`, which it leaves at `to`, as `l` says (`Late::of`,
-/// `pic_from`): from the record and, in stage B, the run page's vector of `from`, with the injection
-/// and the PIC's vectors that the plan leaves. It changes neither the record nor, in stage A, the
-/// run page's vector.
+/// `pic_from`): from the record and, in stage B, the run page's vector of `from`, with the plan's
+/// injection, and the PIC's vectors that the plan leaves. It changes neither the record nor, in stage
+/// A, the run page's vector.
 pub open spec fn planned<B: ControlBlock>(l: Late<B>, from: Point<B>, to: Point<B>) -> bool {
     &&& from.phase is Out
     &&& to.rec == from.rec
     &&& to.phase matches Phase::Planned { inject, carried } && {
         &&& l.of(from.rec, inject, carried is Some)
         &&& pic_from(l, from.rec, carried, to.left)
-    }
-    &&& if from.rec.apic {
-        l.planned.rec == from.rec && l.planned.pic == from.left
-    } else {
-        l.planned_a.rec == from.rec && to.left == from.left
+        &&& if from.rec.apic {
+            &&& l.planned.rec == from.rec && l.planned.pic == from.left
+            &&& l.planned.plan.inject == inject
+        } else {
+            &&& l.planned_a.rec == from.rec && to.left == from.left
+            &&& l.planned_a.inject == inject
+        }
     }
 }
 
-/// The entry that hv planned at point `from` ran the VP to its exit, at point `to`, which the control
-/// block reports as hv-spec reads it (`reports`, `Exit::described`): the record's control block alone
-/// changed; the VP was active before and after, for hv-spec; the entry held back
-/// the delivery to redo unless the plan injected one; and the PIC's vectors stayed.
+/// The entry that hv planned at point `from` ran the VP (`Exit::entered`) to its exit, at point `to`,
+/// which the control block reports as hv-spec reads it (`reports`, `Exit::described`): the record's
+/// control block alone changed; the VP was active before and after, for hv-spec; the entry held back the
+/// delivery to redo unless the plan injected one; and the PIC's vectors stayed.
 pub open spec fn ran<B: ControlBlock>(from: Point<B>, to: Point<B>) -> bool {
     &&& from.phase matches Phase::Planned { inject, carried } && to.phase matches Phase::Exited {
         info,
@@ -275,6 +277,7 @@ pub open spec fn ran<B: ControlBlock>(from: Point<B>, to: Point<B>) -> bool {
     } && {
         let report = to.rec.block.exit_report();
         &&& info.wf() && reports(info, report) && info.exit.described(report)
+        &&& info.exit.entered()
         &&& did == Did::nothing()
         &&& held == if inject is None {
             from.rec.redo
