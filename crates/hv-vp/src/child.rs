@@ -2136,8 +2136,12 @@ pub trait Host<B: ControlBlock>: RawReader {
     /// beyond the TSC's reach, which hvdrv takes as armed with no timer.
     fn armed(&self) -> u64;
 
-    /// Right before each entry, as the CPU goes back to the partition: for hv's watchdog.
-    fn entering(&mut self);
+    /// Right before each entry, as the CPU goes back to the partition: for hv's watchdog. It adds
+    /// itself to the run's log, `calls`.
+    fn entering(&mut self, calls: &mut Tracked<Calls>)
+        ensures
+            final(calls)@.made() == old(calls)@.made().push(Call::Entering),
+    ;
 
     /// Right before each entry, for the proofs (T5): the run planned the entry from `planned`,
     /// which meets hv-virt's `lemma_plan_injects_first`'s premises at the VP's level
@@ -2212,13 +2216,20 @@ pub trait Host<B: ControlBlock>: RawReader {
 
     /// After each exit `info` that reached the processor, as the CPU comes back to hv for the
     /// partition: for hv's exit statistics, which count it at the index that the backend gives it,
-    /// and for its watchdog. An entry that the gate held back (`Exit::Gated`) never left hv.
-    fn exited(&mut self, info: &ExitInfo);
+    /// and for its watchdog. An entry that the gate held back (`Exit::Gated`) never left hv. It adds
+    /// itself to the run's log, `calls`.
+    fn exited(&mut self, info: &ExitInfo, calls: &mut Tracked<Calls>)
+        ensures
+            final(calls)@.made() == old(calls)@.made().push(Call::Exited),
+    ;
 
     /// After an NMI's exit, whether the backend reported it as one or gave it up
     /// (`Processor::given_up`), serves hv's cross-CPU requests, and pends an NMI that no request
-    /// explains for the root.
-    fn nmi(&mut self);
+    /// explains for the root. It adds itself to the run's log, `calls`.
+    fn nmi(&mut self, calls: &mut Tracked<Calls>)
+        ensures
+            final(calls)@.made() == old(calls)@.made().push(Call::Nmi),
+    ;
 
     /// The partition's MSR policy covers `msr`: hv handles its accesses, rather than the VMM. Only
     /// an MSR that a policy can hold is covered (`spec::handleable`).
@@ -4975,7 +4986,8 @@ proof fn lemma_paging<B: ControlBlock>(
 /// what hv read of the host, `read`, and whether the CPUs have SYSCFG, `syscfg`. Of a stage B VP's HLT
 /// and its accesses to its vLAPIC, it says only what hv redoes (`steps::redoes`).
 /// The run's calls of its host were `log.0` at the exit, and are `log.1` now: only an exit that hv
-/// serves itself may ask for more (`own::spec::calls`). Opaque, so that `finish_exit` passes it on to
+/// serves itself may ask for more (`own::spec::calls`), and an NMI's, which hv's NMI handler takes
+/// (`Host::nmi`). Opaque, so that `finish_exit` passes it on to
 /// `exit_ended`, which goes through the kinds.
 #[verifier::opaque]
 pub open spec fn handled_as<B: ControlBlock>(
@@ -5008,6 +5020,8 @@ pub open spec fn handled_as<B: ControlBlock>(
     }
     &&& log.1 == if serves_itself(e.ran.apic, d, x) {
         own::spec::calls(log.0, e.ran.block.guest(), x)
+    } else if d is ToRoot && x is Nmi {
+        log.0.push(Call::Nmi)
     } else {
         log.0
     }
@@ -5252,7 +5266,19 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
         }
         None
     } else {
-        unserved_exit(rec, host, bus, info, disposition, held, carried, last, Ghost(caps), steps)
+        unserved_exit(
+            rec,
+            host,
+            bus,
+            info,
+            disposition,
+            held,
+            carried,
+            last,
+            Ghost(caps),
+            steps,
+            calls,
+        )
     }
 }
 
@@ -5261,7 +5287,7 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
 /// stops: for the root, with the VP shut down, or to stop the machine. Or the VP runs again (None):
 /// after one of hv's own windows, an INIT, or a nested fault that the partition's tables no longer
 /// cause. Its own function, so that `handle_exit`'s proof has one path for all of these exits
-/// (#3034).
+/// (#3034). The run's log, `calls`, takes the NMI of an NMI's exit (`Host::nmi`).
 #[allow(clippy::too_many_arguments, reason = "`handle_exit`'s")]
 fn unserved_exit<B: ControlBlock, H: Host<B>>(
     rec: &mut Record<B>,
@@ -5274,6 +5300,7 @@ fn unserved_exit<B: ControlBlock, H: Host<B>>(
     last: &mut Tracked<Option<LocalHistory::history>>,
     Ghost(caps): Ghost<Caps>,
     steps: &mut Ghost<Steps<B>>,
+    calls: &mut Tracked<Calls>,
 ) -> (r: Option<(Stop, bool)>)
     requires
         !(disposition is Handle),
@@ -5304,6 +5331,11 @@ fn unserved_exit<B: ControlBlock, H: Host<B>>(
         leads(disposition, info, r),
         shuts(disposition, info.exit) ==> shut_off(*old(rec), *final(rec), info, held),
         halts_out(disposition, info.exit) ==> halted_off(*old(rec), *final(rec), info, held),
+        final(calls)@.made() == if disposition is ToRoot && info.exit is Nmi {
+            old(calls)@.made().push(Call::Nmi)
+        } else {
+            old(calls)@.made()
+        },
 {
     reveal(redone);
     let ghost ok = ready(rec.block, caps);
@@ -5312,7 +5344,7 @@ fn unserved_exit<B: ControlBlock, H: Host<B>>(
         Disposition::ToRoot => match info.exit {
             Exit::ExternalInterrupt => Some((Stop::Interrupted, false)),
             Exit::Nmi => {
-                host.nmi();
+                host.nmi(calls);
                 Some((Stop::Interrupted, false))
             },
             Exit::NestedFault { gpa, access, reserved, .. } => {
@@ -5517,7 +5549,7 @@ proof fn exit_ended<P: Processor>(
             reveal(routed);
         }
         let step = if stop matches Some(s) && fatal(info.exit, s) {
-            Step::Halt(stop->Some_0)
+            Step::Halt(stop->Some_0, false)
         } else {
             Step::Unstated(d, stop)
         };
@@ -5692,7 +5724,8 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
 /// ready block stays ready (`record::spec::ready`). Its own function, so that `run`'s loop doesn't
 /// carry these steps, with which an assertion of the entry's tag made the loop's proof unstable
 /// (#2602). The entry uses up `check`, the CPU's check of what it caches under `root`
-/// (`Host::refresh`), or the run's log, `calls`, takes it as unused.
+/// (`Host::refresh`), or the run's log, `calls`, takes it as unused. The log takes the host's
+/// `entering` where the VP enters.
 #[allow(clippy::too_many_arguments, reason = "the entry's plan and offset, and its ghost facts")]
 #[verifier::spinoff_prover]
 #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
@@ -5743,6 +5776,7 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
         r matches Some(info) ==> info.wf(),
         r matches Some(info) ==> reports(info, final(block).exit_report()),
         r matches Some(info) ==> returned(*final(cpu), *final(block), info),
+        r matches Some(info) ==> final(cpu).gave_up_on() is Some ==> info.exit is Unsupported,
         r matches Some(info) ==> final(block).guest().allows_exit(info.exit),
         r matches Some(info) ==> final(block).guest().cr_exit_ok(info.exit),
         r is None || !r->Some_0.exit.entered() ==> replanned(
@@ -5751,11 +5785,13 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
         ),
         r is Some && !r->Some_0.exit.entered() ==> r->Some_0.interrupted == p.inject,
         r is Some && len_fits(p.inject) ==> len_fits(r->Some_0.interrupted),
-        final(calls)@.made() == if r is None {
-            old(calls)@.made().push(Call::Unused)
-        } else {
-            old(calls)@.made()
-        },
+        final(calls)@.made() == old(calls)@.made().push(
+            if r is None {
+                Call::Unused
+            } else {
+                Call::Entering
+            },
+        ),
 {
     reveal(replanned);
     let ghost top = *block;
@@ -5773,7 +5809,7 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
         }
         return None;
     }
-    host.entering();
+    host.entering(calls);
     proof {
         match planning {
             Planning::A(a) => host.planned(a),
@@ -5813,7 +5849,9 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
 /// an unsupported one, the host takes the NMI (`Host::nmi`), and the machine check stops the run,
 /// and hv. An exit leaves the record but for its control block as it was, and `entry` still names
 /// the PIC's vectors of the record, `carried` and `left` (`pic_from`). The run's log, `calls`, has the
-/// calls that its steps ask for, as before. Its own function, so that `run`'s loop holds only this
+/// calls that its steps ask for, as before: for an entry that ran the VP to its exit, the host's
+/// `entering`, `exited`, and `nmi` where the backend gave up an NMI (`steps::entered`). Its own
+/// function, so that `run`'s loop holds only this
 /// contract for the entry and the returns where it ran nothing (#2746).
 #[allow(clippy::too_many_arguments, reason = "`enter_planned`'s, with the run's deliveries")]
 #[verifier::spinoff_prover]
@@ -5893,6 +5931,10 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
         },
         final(steps)@.first() == old(steps)@.first(),
         final(calls)@.made() == final(steps)@.calls(),
+        r is Ok ==> final(calls)@.made() == steps::entered(
+            old(calls)@.made(),
+            final(cpu).gave_up_on() == Some(GivenUp::Nmi),
+        ),
         final(steps)@.gated() ==> held_back::<P>(final(rec).block),
         r matches Ok(info) ==> {
             &&& final(steps)@.at_exit(*final(rec), left, info, held, carried)
@@ -5959,16 +6001,17 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
         }
         return Err(Stop::Interrupted);
     }
-    host.exited(&info);
-    match cpu.given_up() {
-        Some(GivenUp::Nmi) => host.nmi(),
+    host.exited(&info, calls);
+    let given = cpu.given_up();
+    match given {
+        Some(GivenUp::Nmi) => host.nmi(calls),
         Some(GivenUp::MachineCheck) => {
             // hv stops, as after a machine check that the backend reports, so what the record holds
             // no longer matters.
             proof {
                 assert(returned(exited.0, exited.1, info));
                 let to = Point { rec: *rec, left, phase: Phase::Out };
-                steps@ = steps@.add(planned, left, phase, Step::Halt(Stop::MachineCheck), to);
+                steps@ = steps@.add(planned, left, phase, Step::Halt(Stop::MachineCheck, true), to);
             }
             return Err(Stop::MachineCheck);
         },
@@ -5981,14 +6024,15 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
         proof {
             assert(returned(exited.0, exited.1, info));
             let to = Point { rec: *rec, left, phase: Phase::Out };
-            steps@ = steps@.add(planned, left, phase, Step::Halt(Stop::MachineCheck), to);
+            steps@ = steps@.add(planned, left, phase, Step::Halt(Stop::MachineCheck, true), to);
         }
         return Err(Stop::MachineCheck);
     }
     proof {
         lemma_pic_from_block(entry, planned, *rec, carried, left);
         let to = Phase::Exited { info, held, carried, did: Did::nothing() };
-        steps@ = steps@.add(planned, left, phase, Step::Ran, Point { rec: *rec, left, phase: to });
+        let step = Step::Ran(given == Some(GivenUp::Nmi));
+        steps@ = steps@.add(planned, left, phase, step, Point { rec: *rec, left, phase: to });
     }
     Ok(info)
 }

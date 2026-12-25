@@ -7,16 +7,18 @@
 //! What most of the host's functions do shows: they return a value, or change the record. An IBPB
 //! drops the CPU's branch predictions, which no value here has, so a run that completed the VP's WRMSR
 //! without it would look just like one that did it. So `Host::ibpb` takes the run's log (`Calls`) and
-//! adds itself to it (`Call`). The run's steps say which calls hv has to make for them, and in which
-//! order (`steps::Step::calls`), and the run ends with exactly those in its log (`super::run`): none is
-//! left out, and none is made twice, or for nothing.
+//! adds itself to it (`Call`). So do the calls that tell hv of the run, for its watchdog, its exit
+//! counts, and its NMI work (`Host::entering`, `Host::exited`, `Host::nmi`), which return nothing. The
+//! run's steps say which calls hv has to make for them, and in which order (`steps::Step::calls`), and
+//! the run ends with exactly those in its log (`super::run`): none is left out, and none is made twice,
+//! or for nothing.
 //!
 //! The order says that a call came before the VP ran on, since the log has the run's entries, too, by
 //! what each of them needs: `Host::refresh`'s check of the CPU's cached translations, whose token
 //! `Processor::enter` uses up. If hv makes no entry with it, the token goes to the log instead
 //! (`Calls::unused`). So an entry that the steps don't have would leave a check in the log that they
-//! don't ask for. The other way round, nothing here shows yet that hv made each entry that a step has
-//! (#3026).
+//! don't ask for. The other way round, each entry that a step has asks for `Host::entering`, which the
+//! run makes right before the entry. That hv then makes that entry isn't shown here yet (#3026).
 //!
 //! No verified code can make a log, since its field is private, and nothing here returns one. hv's glue
 //! hands each dispatch an empty one, so the run has no other log that a call could go to.
@@ -36,6 +38,12 @@ pub enum Call {
     Unused,
     /// The VP's IBPB (`Host::ibpb`).
     Ibpb,
+    /// The VP's entry, right before it (`Host::entering`).
+    Entering,
+    /// An exit that reached the processor, right after it (`Host::exited`).
+    Exited,
+    /// An NMI's exit, which hv's NMI handler takes (`Host::nmi`).
+    Nmi,
 }
 
 /// The calls that a run made of its host, in their order (`made`).
