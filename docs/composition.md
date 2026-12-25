@@ -1027,7 +1027,7 @@ its VMCB and gives hv-svm's fetch the child's memory.
 | DispatchVp runs a VP only on a CPU that passes both checks, the model's `child_cpus` where boot's record takes those CPUs (`Boot::runs_children`): `mitigation::runs_children` reads the answer that hv-vp's verified `Enumerated::runs_children` gave against the bootstrap processor's record, `world::xsave_same` compares the CPU's enumeration of the state that hv switches with the bootstrap processor's, and hv-vp's `dispatch::cpus` proves that the model's set and its refusal (`hypercall::unavailable`) are exactly those of the CPUs that pass both (#2231) | Review; TRUSTED: the DispatchVp glue, the speculation-mitigation glue |
 | The root's block is loaded again after a run, which leaves no block current | Review; vmx-root-payloads' `world` case |
 | The run page stays root RAM while the VP exists, and its inputs are read once each | CreateVp's verified frame checks; review. hv-vp's verified `page::rewrite` writes the register page (#774) |
-| The switch carries XCR0, the children's XSAVE state, the switched MSRs, CR2, DR0 to DR3 and DR6, with IBPB both ways. Which state must switch is verified (`lemma_filter_switched`, T6's `lemma_disjoint`), and so is each backend's own switch: of CR2, DR0 to DR3 and DR6, and under SVM of the SYSCALL MSRs, too (its `Processor::enter`, #3017, #3026). The glue's contracts say what it loads and saves (`switch::held`), and hv-vp's dispatch, that each run of the VP finds its own values there | TRUSTED: the DispatchVp glue; the `world` case |
+| The switch carries XCR0, the children's XSAVE state, the switched MSRs, CR2, DR0 to DR3 and DR6, with IBPB both ways. Which state must switch is verified (`lemma_filter_switched`, T6's `lemma_disjoint`), and so is each backend's own switch: of CR2, DR0 to DR3 and DR6, and under SVM of the SYSCALL MSRs, too (its `Processor::enter`, #3017, #3026). The glue's contracts say what it loads and saves (`switch::held`), and hv-vp proves from them that the VP runs on its own values, which hv-spec's VP has (T6, `switch::finds::run`) | TRUSTED: the DispatchVp glue; the `world` case |
 | The switched MSRs' values that an entry loads are ones that the CPUs take; a run leaves an XSAVE area that XRSTORS takes, or ends as a shutdown; and every parked VP's XCR0 and XSAVE area are ones that the CPUs load, as `Host::enter` requires | Verified: hv-vp's dispatch checks the first two (`exits::msrs_loadable`, #1694; the header's check after each run, #1707), under the rules that the glue passes: 5-level paging as the bootstrap processor reports it, and STAR's bits 31:0 reserved under VMX (TRUSTED: the DispatchVp glue); and it keeps the third as the records' invariant (`Record::parkable`, #1741), which the VP port's writers keep too (#1728) |
 | The shootdown's `enter` runs before every entry, with the nested root of the block that the run then enters | The protocol is verified (#691); each entry uses up the token of a check, by its CPU, of its block's nested root (hv-virt's `Processor::enter`, #3021), which hv's glue makes only where that check passed (TRUSTED: hv's EPT invalidation glue). For a child's entries, hv-vp's run proves that the root that it hands `Host::refresh` is its block's (#2375). For the root's, its run loop hands its own block's root, by review; shootdown-smoke |
 | An NMI exit, one that hv gives up included (`Processor::given_up`, #3184), reaches hv's handler before anything unblocks NMIs: under VMX, the backend's `take_nmi` raises vector 2 (#1713); under SVM, #VMEXIT leaves the NMI pending and STGI delivers it, so `take_nmi` does nothing | Review; hv-vp's host tests; child-smoke, where hv gives up a kick's exit under VMX and still takes the kick |
@@ -1037,18 +1037,16 @@ its VMCB and gives hv-svm's fetch the child's memory.
 
 Nothing checks:
 - that the glue's part of the switch does what its contracts say: `enter`, `leave`, `xsetbv`, and `clear_xss` say of a
-  token for the CPU that it holds the VP's values during the run, and the root's after it (`switch::held`, #3026), which
-  hv-vp's dispatch builds on, but they're trusted, and only the `world` case tests them. Under VMX, CR2, DR0 to DR3,
-  DR6, the general registers, IA32_SPEC_CTRL, and the ones that VM transitions switch are the backend's, whose entry
-  says that they switch (#3017, #3026). Under SVM, so are all that it switches, among them the SYSCALL MSRs and
-  KernelGsBase, which the glue copies into the block and back. hv-virt's `Processor::enter` says so, too, for a child,
-  of each of these but DR6, and under SVM, RIP, RFLAGS, and IA32_DEBUGCTL. hv-vp's dispatch says it of each entry of its
-  VP, against the block in its record of the VP (`child::runs`, #3026). #1013 (on main, over #912's map from a parked
-  VP's record to hv-spec's model of the VP) states what the switch must load, `loaded`, and proves that it is the
-  model's VP for every register that a child reaches and the model holds, given `record::spec::determined`, which every
-  parked record has. IA32_SPEC_CTRL and IA32_DEBUGCTL, which the model doesn't hold, must hold the VP's own values,
-  which #1013 states against the record. Of the registers that the glue loads, its contract says that it loads `loaded`
-  (`switch::held::due`);
+  token for the CPU that it holds the VP's values during the run, and the root's after it (`switch::held`), which hv-vp
+  builds on, but they're trusted, and only the `world` case tests them. The rest of the switch is the backend's: under
+  VMX, CR2, DR0 to DR3, DR6, the general registers, IA32_SPEC_CTRL, and the ones that VM transitions switch, and under
+  SVM, all that it switches, among them the SYSCALL MSRs and KernelGsBase, which the glue copies into the block and
+  back. The backend's entry says that they switch, on the contracts of its own trusted stubs (#3017), and hv-virt's
+  `Processor::enter` says so, too, for a child, of each of these but DR6, and under SVM, RIP, RFLAGS, and IA32_DEBUGCTL.
+  From the two, hv-vp proves that a child runs on the registers of hv-spec's VP, but for those few, the bits of CR0 and
+  CR4 that hv owns, the XSAVE components that the VP's CPUID hides, and IA32_SPEC_CTRL and IA32_DEBUGCTL, which the
+  model doesn't hold, and which are the VP's own in its record. That takes one premise: that a record can have what the
+  CPU holds of a VP at each exit (T6, `switch::finds::run::lemma_finds`);
 - the capabilities assumption above;
 - the watchdog's calls and `park_if_stopping` (#1093) in the child loop's `entering` and `exited` hooks, and hv's
   NMI handler that its `nmi` hook runs, which #774's glue makes, with the child loop's `Stop::MachineCheck` sending

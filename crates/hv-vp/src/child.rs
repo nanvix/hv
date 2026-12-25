@@ -6233,10 +6233,16 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
     let ghost was = *cpu;
     let info = cpu.enter(block, Tracked(check), regs);
     proof {
-        runs::lemma_entered(was, pre, *cpu, *block, info, top.guest(), old(regs)@, regs@);
         assert(ready(*block, caps)) by {
             proofs::lemma_ran(pre, *block, caps);
         }
+        assert(determined(top.guest(), P::Block::spec_fixed()) && determined(
+            block.guest(),
+            P::Block::spec_fixed(),
+        )) by {
+            reveal(ready);
+        }
+        runs::lemma_entered(was, pre, *cpu, *block, info, top.guest(), old(regs)@, regs@);
     }
     Some(info)
 }

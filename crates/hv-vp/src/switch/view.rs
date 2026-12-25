@@ -3,8 +3,8 @@
 
 //! T6's refinement of the register split (`spec::switched`): what the world switch must load into
 //! each register that a child reaches is the value that hv-spec's model of the VP (`Record::view`)
-//! gives it. That the processor then holds it, so that the VP runs on its own registers, is for
-//! the switch's own contracts to say.
+//! gives it. That the processor then holds it, so that the VP runs on its own registers, `finds`
+//! proves from the switch's own contracts.
 //!
 //! The world switch loads each such register from the VP's record (`loaded`):
 //! - a VM entry, from the control block's guest state;

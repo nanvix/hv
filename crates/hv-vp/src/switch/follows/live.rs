@@ -125,7 +125,7 @@ pub open spec fn on_cpu<B: ControlBlock>(
 }
 
 /// A record has what it holds itself.
-pub(super) proof fn lemma_live_own<B>(rec: Record<B>)
+pub(in crate::switch) proof fn lemma_live_own<B>(rec: Record<B>)
     ensures
         live(rec, rec) == rec,
 {

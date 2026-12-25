@@ -242,7 +242,9 @@ pub trait Processor {
     /// in its block. So no other guest's value is in it. In IA32_SPEC_CTRL, it's the view's own value.
     proof fn lemma_held(on: Self::On, g: Guest, h: Guest, r: HwReg)
         requires
-            g.regs == h.regs && g.syscall == h.syscall && g.spec_ctrl == h.spec_ctrl,
+            forall|x: Reg| #[trigger] g.reg(x) == h.reg(x),
+            g.syscall == h.syscall,
+            r == HwReg::Msr(IA32_SPEC_CTRL) ==> g.spec_ctrl == h.spec_ctrl,
         ensures
             Self::Block::held(g, r) == Self::Block::held(h, r),
             Self::loads(on, g, r) == Self::loads(on, h, r),
