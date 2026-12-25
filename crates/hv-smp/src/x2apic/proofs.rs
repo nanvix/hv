@@ -21,18 +21,15 @@ pub(super) proof fn lemma_nmi(d: u64)
 {
 }
 
-/// The fields of an asserted, level-triggered INIT to `d`.
+/// The fields of an asserted, edge-triggered INIT to every processor but the sender.
 #[verifier::bit_vector]
-pub(super) proof fn lemma_init(d: u64)
-    requires
-        d <= 0xffff_ffff,
+pub(super) proof fn lemma_init_others()
     ensures
-        ((d << 32) | 0xc500) & 0xfff3_2000 == 0,
-        (((d << 32) | 0xc500) >> 11) & 1 == 0,
-        (((d << 32) | 0xc500) >> 18) & 3 == 0,
-        ((d << 32) | 0xc500) >> 32 == d,
-        (((d << 32) | 0xc500) >> 8) & 7 == 5,
-        ((d << 32) | 0xc500) & 0xc000 == 0xc000,
+        0xc_4500u64 & 0xfff3_2000 == 0,
+        (0xc_4500u64 >> 8) & 7 == 5,
+        (0xc_4500u64 >> 18) & 3 == 3,
+        0xc_4500u64 & 0xff == 0,
+        0xc_4500u64 & 0xc000 == 0x4000,
 {
 }
 

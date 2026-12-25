@@ -5,18 +5,34 @@
 //! `due`), the soft ones and the general ones (`covered`), and what one entry did with them: the
 //! guest ran, found that, and is due next what it left (`ran`); or hv put its block back, so that
 //! the same is due to it again, but for the root's soft registers (`put_back`); or it didn't run,
-//! and the same still is (`waits`).
+//! and the same still is (`waits`). And what a guest ran with (`ran_as`).
 
 use hv_hwspec::regs::{Reg, entry_loads, exit_overwrites};
 use hv_hwspec::vmx::controls::VmcsControls;
+use hv_intrinsics::vmx::Switch;
 use vstd::prelude::*;
 
-use super::{RegFile, SoftSwitch};
+use super::{RegFile, Run, SoftSwitch};
 use crate::run::{Exit, NotRun};
 use crate::vmcs::spec::code_switches;
 use crate::vmcs::{SOFT_CR2, SOFT_DR0, SOFT_DR1, SOFT_DR2, SOFT_DR3, SOFT_DR6, Soft, Vmcs};
 
 verus! {
+
+/// IA32_SPEC_CTRL, which the entry and exit code switches between the guest's value and hv's
+/// (`vmx::Switch`).
+pub spec const SPEC_CTRL: Reg = Reg::Msr(0x48);
+
+/// Run `run` was of shadow `v`'s guest, a child's if `child`, as hv has to prepare one
+/// (`Prepared::ok`), with `before` as the entry and exit code's switch, which the run left as
+/// `after`: with the IA32_SPEC_CTRL that the guest left, if hv switches the MSR.
+pub open spec fn ran_as(run: Run, v: Vmcs, child: bool, before: Switch, after: Switch) -> bool {
+    &&& run.prepared.ok(v.launched)
+    &&& run.prepared.vmcs == v
+    &&& run.prepared.child == child
+    &&& run.prepared.switch == before
+    &&& before.spec_ctrl ==> (run.left)(SPEC_CTRL) == after.guest_spec_ctrl
+}
 
 /// Register `r` is a soft one (`vmcs::Soft`): CR2, DR0 to DR3, or DR6.
 pub open spec fn soft(r: Reg) -> bool {
@@ -37,8 +53,8 @@ pub open spec fn general(r: Reg) -> bool {
 }
 
 /// Register `r` is one that this module speaks of: hv-vmx's code switches it, as a soft or a
-/// general one (`vmcs::spec::code_switches`). IA32_SPEC_CTRL, which the stubs switch too, isn't
-/// (#3025).
+/// general one (`vmcs::spec::code_switches`). IA32_SPEC_CTRL, which the stubs switch too, isn't:
+/// `ran_as` speaks of it.
 pub open spec fn covered(r: Reg) -> bool {
     code_switches(r, false)
 }

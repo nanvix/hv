@@ -21,7 +21,7 @@ use vstd::prelude::*;
 
 use super::Prepared;
 use super::spec::{
-    Entry, alike, entry, made, passes, same, settled, settled_rflags, settled_segment,
+    Entry, alike, entry, made, passes, same, settled, settled_rflags, settled_segment, switched,
 };
 use crate::asid::proofs::lemma_tlb_control;
 use crate::asid::{Assigned, Slot};
@@ -38,6 +38,21 @@ use crate::vmcb::spec::zero;
 use crate::vmcb::{Control, Save, Vmcb};
 
 verus! {
+
+/// The trampoline's switch for a run (`switched`) stays the same where the block changes neither whose
+/// it is nor the VP's IA32_SPEC_CTRL and IA32_DEBUGCTL, as hv's last steps before the VMRUN don't
+/// (`Block::advance_for_injection`, `Block::note_entry`).
+pub proof fn lemma_switched(cpu: Cpu, taken: Block, b: Block, armed: bool)
+    requires
+        b.placement() == taken.placement(),
+        b.spec_ctrl_view() == taken.spec_ctrl_view(),
+        b.virtualizes_spec_ctrl() == taken.virtualizes_spec_ctrl(),
+        b.guest().reg(Reg::DebugCtl) == taken.guest().reg(Reg::DebugCtl),
+    ensures
+        switched(cpu, b, armed) == switched(cpu, taken, armed),
+{
+    reveal(switched);
+}
 
 /// A VMRUN of block `b` on processor `cpu` is prepared (`Prepared::of`) with `r`, which the
 /// processor's pool gave for it, once hv composed it from `before`, which left `p.taken`
@@ -87,6 +102,7 @@ pub proof fn lemma_prepared(
         }),
         r.tlb_control == cpu.spec_asids().spec_tlb_control(),
         r.generation == cpu.spec_asids().spec_generation(),
+        s == switched(cpu, b, p.armed),
         s.guest_debugctl & !DEBUGCTL_BTF == 0 && (p.armed ==> !s.debugctl),
     ensures
         p.of(cpu, b, s),

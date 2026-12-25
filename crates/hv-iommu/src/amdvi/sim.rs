@@ -45,6 +45,9 @@ pub struct Sim {
     pub evt_stopped: Cell<bool>,
     /// EventLogRun stays set whatever hv writes.
     pub evt_run_stuck: Cell<bool>,
+    /// Another device answers hv's reads of the control register, with zeros, as one could whose
+    /// BAR the root moved over the IOMMU's registers. hv's writes still reach the IOMMU.
+    pub control_covered: Cell<bool>,
     /// Events that the IOMMU logs just before hv next reads the status register, as `log_event`
     /// logs them.
     pub before_status: RefCell<Vec<(u64, u64)>>,
@@ -144,6 +147,7 @@ impl Bus for &Sim {
                 };
                 self.reg(STATUS) | cmd | evt
             }
+            CONTROL if self.control_covered.get() => 0,
             _ => self.reg(offset),
         }
     }

@@ -25,6 +25,7 @@ use hv_mm::table::FrameTable;
 use hv_mm::table::iommu::{Unit, register_bytes};
 use hv_paging::hv::{Access, Cache, Segment};
 use hv_paging::mem::FrameAlloc;
+use hv_smp::startup::InitSent;
 
 use crate::log::{error, info, warning};
 use crate::{locks, memory, stop};
@@ -141,7 +142,10 @@ pub fn bound(dmar: &Dmar, table: &FrameTable) -> u64 {
 /// the frames below the domain's bound (`bound`) that `table`, hv's frame table, doesn't give hv.
 /// The units' tables and queues come from the boot pool, the frames `pool`, which the units must
 /// reach. `regions`, the memory map's, tell hv where it may read firmware's queue if it refuses.
+/// hv has `_sent` its INIT first, since the units keep devices out of hv's memory, but not out of
+/// the firmware's loop (`ap::init_others`).
 pub fn start(
+    _sent: InitSent,
     dmar: &Dmar,
     table: &FrameTable,
     regions: &[Region],

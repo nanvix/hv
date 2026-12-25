@@ -49,12 +49,13 @@ sequenceDiagram
     L->>FW: ExitBootServices
     L->>B: jump to hv with BootInfo
     Note over B: own stack, GDT, TSS, and IDT<br/>consoles and log ring
-    Note over B: validate BootInfo<br/>refuse to start if a lock bit is open<br/>find the ACPI tables, and refuse to start if the firmware doesn't vouch for its SMI handlers<br/>parse ACPI (DMAR first), build the frame table with the RMRR and ACPI regions reserved
+    Note over B: validate BootInfo<br/>refuse to start if a lock bit is open<br/>find the ACPI tables, and refuse to start if the firmware doesn't vouch for its SMI handlers<br/>parse ACPI (DMAR first), build the frame table with the RMRR and ACPI regions reserved<br/>x2APIC mode
+    B->>A: INIT, to every other processor, out of the firmware's loop
     B->>IO: root identity domain on every DRHD (or take over firmware's VT-d)
     Note over B,IO: from here on, hv's memory is DMA-protected
     Note over B: the root's backend, by the CPU's vendor (VMX on Intel's, SVM on AMD's)<br/>the root's EPT, or its NPT under SVM<br/>the root kernel's boot setup, on the entry identity map
-    Note over B: own page tables<br/>x2APIC mode, VMXON or SVM
-    B->>A: INIT-SIPI-SIPI through the trampoline, to every thread
+    Note over B: own page tables<br/>VMXON or SVM
+    B->>A: SIPI, SIPI, through the trampoline, to every thread
     Note over A: per-CPU setup, with machine checks enabled<br/>x2APIC mode, VMXON or SVM<br/>SMT siblings park in hv for good, unless SMT is on
     Note over B: refuse to start if a processor stays outside hv, or lacks a fix against speculation that hv needs<br/>finish the root partition
     B->>A: root partition ready
@@ -88,7 +89,9 @@ the host bridge places between TSEGMB and BGSM, the same on every CPU, which kee
 and, as defense in depth, the lock bits of GGC, PAVPC, DPR, PAM0 (which locks every PAM register), TOM, TOUUD, BDSM,
 BGSM, TSEGMB, and TOLUD. It reads them through the legacy PCI configuration ports and `rdmsr`, where an MSR that the
 processor doesn't have counts as open; each AP compares its SMRR with the bootstrap processor's before it comes
-online, and one whose SMRR differs stays offline. hv refuses to start if a lock is open, if SMRR doesn't cover TSEG
+online, and one whose SMRR differs stays offline. hv can't check that firmware moved each CPU's SMBASE, which only SMM
+can read, and which is 30000H at reset, in the root's memory (SDM Vol. 3C §34.4): it takes a CPU's SMRR as the sign that
+firmware set SMM up there. hv refuses to start if a lock is open, if SMRR doesn't cover TSEG
 on every CPU, or if it doesn't know the host bridge, as on other Intel lines, servers, and AMD platforms, unless the
 development-only `unsafe_unlocked_platform` says otherwise.
 
@@ -575,14 +578,34 @@ firmware lists more processors ([below](#every-processor-runs-hv)). The bootstra
 CPUs, and calibrates the TSC, before it moves onto its own page tables: until then, the entry page tables' identity map
 reaches the ACPI tables and the HPET's registers.
 
-hv then starts each AP in turn, on its own page tables, following the SDM's MP initialization sequence: INIT,
-10 ms, a start-up IPI, 200 µs, and a second start-up IPI. The start-up IPI points at the page below 1 MiB that
-hvloader reserved for the trampoline. hv copies the trampoline there, with the bootstrap processor's CR0, CR4, and
-EFER, and the AP's stack and entry point. In the second page, hv builds the PML4 that the APs start on. Through
-three tables from the boot pool, it maps the trampoline at its own address, executable and read-only. Its upper
-half is that of hv's page tables: hv's image and the direct map. The trampoline goes from real mode through
-protected mode into 64-bit mode on these startup tables, and loads their PML4 into CR3 in 32-bit mode, which the
-page's place below 1 MiB allows.
+Before the IOMMUs come up, hv sends every other processor an INIT, whether it's listed or not (hv-smp's verified
+`startup::init_others`; SDM Vol. 3A §11.4.4.1). The firmware leaves the processors that it started in a loop, which
+EDK2 keeps in reserved memory, and that's the root's. The threat model has no malicious DMA until the IOMMUs translate,
+but from then on, a device could write there, and later the root, and a processor in the loop would run what they wrote,
+outside hv. After the INIT, it waits for a start-up IPI. Linux sends its CPUs an INIT before a kexec for a like reason:
+the new kernel may write over the loop in which the old one left them (its commit 45e34c8af58f). The bootstrap
+processor sends the INIT in x2APIC mode, while the others' local APICs may still be in xAPIC mode. We know of nothing in
+the SDM on a broadcast across the two. In one test on hardware, for QEMU, one to FFFFFFFFH arrived there
+([its list](https://lists.gnu.org/archive/html/qemu-devel/2023-04/msg01226.html)). If the INIT didn't arrive, the APs
+would take no start-up IPI, and hv would refuse to start.
+
+The INIT has its price, which lasts until each AP's start, and for good on a processor that the MADT doesn't mark as
+enabled:
+- **An SMI takes longer.** A processor that waits for a start-up IPI takes no SMI: the SMI stays pending, and comes
+  before the processor's first instruction (SDM Vol. 3C §34.2). EDK2's SMI handler waits up to two seconds for a
+  processor that doesn't come (`SmmWaitForApArrival`, with the defaults of its two timeouts), unless the platform's code
+  says which ones are blocked. So an SMI may hold hv for two seconds, and then each AP that starts. That's why an AP
+  gets ten seconds to come online (below).
+- **A broadcast machine check shuts the machine down.** The INIT clears CR4.MCE (SDM Vol. 3A Table 12-1), and hv sets it
+  again only as an AP starts. Linux's commit accepts the same for its CPUs.
+
+Later, on its own page tables, hv starts each AP in turn with the rest of the SDM's sequence: a start-up IPI, 200 µs,
+and a second one. The start-up IPI points at the page below 1 MiB that hvloader reserved for the trampoline. hv copies
+the trampoline there, with the bootstrap processor's CR0, CR4, and EFER, and the AP's stack and entry point. In the
+second page, hv builds the PML4 that the APs start on. Through three tables from the boot pool, it maps the trampoline
+at its own address, executable and read-only. Its upper half is that of hv's page tables: hv's image and the direct
+map. The trampoline goes from real mode through protected mode into 64-bit mode on these startup tables, and loads their
+PML4 into CR3 in 32-bit mode, which the page's place below 1 MiB allows.
 
 The AP then:
 - moves onto hv's page tables, with the protections that their entries assume, before it touches anything
@@ -591,12 +614,12 @@ The AP then:
 - switches its local APIC to x2APIC mode;
 - marks itself online.
 
-An AP claims its start when it leaves the trampoline. One that doesn't claim it within a second gets INIT again,
-which stops it before the next AP reuses the page. One that claims it no longer needs the page, and gets ten seconds
-to come online: milliseconds suffice on hardware, but an emulator on a busy host can take more than a second. The
-startup tables stay in place until it has moved onto hv's. hv logs every AP that isn't online by then, and refuses to
-start (below). So every CPU that runs a root vCPU comes online and enters its root vCPU's loop (`root::run`), and every
-other AP parks in hv, where NMI kicks reach it.
+An AP gets ten seconds to come online: milliseconds suffice on hardware, but an SMI may hold it (above), and an emulator
+on a busy host can take more than a second. If one isn't online by then, hv starts no other, and refuses to start
+(below). It couldn't use the trampoline's page again: the page holds one AP's stack and per-CPU data at a time, and the
+late AP may not have read its own yet. If hv wrote the next AP's there, both could run on one stack, as one CPU. So every
+CPU that runs a root vCPU comes online and enters its root vCPU's loop (`root::run`), and every other AP parks in hv,
+where NMI kicks reach it.
 
 Before any guest runs, hv also refuses to start where an online CPU is known to lack a fix against speculation
 that hv needs there, such as IBPB, and names what each such CPU lacks (hv-vp's verified `SpecCtrl::refusal`;
@@ -607,15 +630,12 @@ machine, only newer firmware brings a fix. On a test setup whose outer hyperviso
 ### Every processor runs hv
 
 hv starts the root only once every processor that the firmware lists runs hv (#3107). On one that doesn't, the root
-could run code of its own, with all of memory in reach, hv's included (T2):
-- The firmware leaves the processors that it started in a loop. EDK2 keeps the loop in reserved memory, which is the
-  root's, so the root could write its own code over it.
-- An INIT ends the loop, but then the processor waits for a start-up IPI (SIPI), and a device may send one. The SDM
-  only reserves that delivery mode in a device's message (110b, Vol. 3A §13.11.2), and Intel hardware has delivered it
-  (Wojtczuk and Rutkowska, "Following the White Rabbit: Software attacks against Intel VT-d technology", 2011,
-  attack 1). AMD's IOMMU specification names start-up among a device's interrupts (48882 §2.2.5). The root programs
-  its devices, and hv remaps no interrupts in v0. The processor would start in real mode below 1 MiB, in the root's
-  memory.
+could run code of its own, with all of memory in reach, hv's included (T2). hv's INIT took it out of the firmware's
+loop, but it waits for a start-up IPI (SIPI) now, and a device may send one. The SDM only reserves that delivery mode in
+a device's message (110b, Vol. 3A §13.11.2), and Intel hardware has delivered it (Wojtczuk and Rutkowska, "Following the
+White Rabbit: Software attacks against Intel VT-d technology", 2011, attack 1). AMD's IOMMU specification names start-up
+among a device's interrupts (48882 §2.2.5). The root programs its devices, and hv remaps no interrupts in v0. The
+processor would start in real mode below 1 MiB, in the root's memory.
 
 So once hv has started the APs, it refuses to go on unless:
 - every enabled processor in the MADT is online in hv, the SMT siblings that hv parks among them. It refuses more than
@@ -634,8 +654,14 @@ So once hv has started the APs, it refuses to go on unless:
 
 hv-smp's verified `startup::check` decides it, from what the bootstrap processor finds in the CPUs' data, and gives an
 `AllInHv`. What the root's vCPUs share holds one (`root::share`), so there's no root without it. The SMRR check comes
-first, so an AP whose SMRR differs is refused for that. That the MADT marks every processor that can run code, now or
-later, is the firmware's word ([threat model](../threat-model.md#assumptions)).
+first, so an AP whose SMRR differs is refused for that.
+
+That the MADT marks every processor that can run code, now or later, is the firmware's word
+([threat model](../threat-model.md#assumptions)). If the firmware started one without marking it, hv's INIT leaves the
+root one way to it, a device's SIPI. An SMI doesn't run there either, though its handler would start in the root's
+memory, at 38000H, if firmware never moved that processor's SMBASE (SDM Vol. 3C §34.4). The INIT doesn't reach a
+processor whose local APIC firmware turned off, as it has to with x2APIC IDs from 255 where it hands over in xAPIC mode
+(Vol. 3A §13.12.8.1). That one stays in the firmware's loop, which the root can write (#3146).
 
 ## Root construction
 
