@@ -143,6 +143,17 @@ fn takes_a_sleep_control_register_in_pm1as_control_register() {
     // The four hardware-reduced FADTs there that name a PM1 control register have it in its second
     // byte.
     refused(HW_REDUCED_ACPI, at(0x605));
+    // The second byte of a PM1a control register at the last port isn't at a port.
+    (f.flags, f.pm1a_cnt_blk, f.x_pm1a_cnt_blk) = (0, 0xffff, None);
+    f.sleep_control_reg = Some(at(0xffff));
+    let last = controls(Some(0xffff), Some(0x804), None);
+    assert_eq!(find(&memory(), &f), Ok(last));
+    f.sleep_control_reg = Some(at(0x1_0000));
+    let past = Refusal::SleepControl {
+        address: 0x1_0000,
+        space: SYSTEM_IO,
+    };
+    assert_eq!(find(&memory(), &f), Err(past));
 }
 
 /// hv refuses each register that the root's port policy couldn't police, the first one in `find`'s

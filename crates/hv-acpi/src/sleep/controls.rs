@@ -195,7 +195,7 @@ fn pm1(block: Block, legacy: u32, extended: Option<GenericAddress>, len: u8) -> 
 }
 
 /// Whether the sleep control register `reg` is the first or second byte of `pm1`: 8 bits wide, from
-/// bit 0 of that I/O port.
+/// bit 0 of that I/O port. The second byte of a register at FFFFh isn't at a port.
 fn holds(pm1: Option<Pm1>, reg: GenericAddress) -> (r: bool)
     ensures
         r == spec::holds(pm1, reg),
@@ -203,8 +203,8 @@ fn holds(pm1: Option<Pm1>, reg: GenericAddress) -> (r: bool)
     match pm1 {
         Some(b) => {
             let first = b.port as u64;
-            reg.space_id == SYSTEM_IO && reg.bit_width == 8 && reg.bit_offset == 0 && (reg.address
-                == first || reg.address == first + 1)
+            reg.space_id == SYSTEM_IO && reg.bit_width == 8 && reg.bit_offset == 0 && reg.address
+                <= 0xffff && (reg.address == first || reg.address == first + 1)
         },
         None => false,
     }

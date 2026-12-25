@@ -44,6 +44,7 @@ pub open spec fn polices(c: Controls, reg: Option<GenericAddress>) -> bool {
 /// `reg` is the first or second byte of `pm1`: 8 bits wide, from bit 0 of that I/O port.
 pub open spec fn holds(pm1: Option<Pm1>, reg: GenericAddress) -> bool {
     &&& reg.space_id == SYSTEM_IO && reg.bit_width == 8 && reg.bit_offset == 0
+    &&& reg.address <= 0xffff
     &&& pm1 matches Some(b) && (reg.address == b.port || reg.address == b.port + 1)
 }
 
