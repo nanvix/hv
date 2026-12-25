@@ -42,6 +42,8 @@ use crate::handler::{Holds, Model, VpCallResult};
 use crate::rep::{self, RepCall};
 use decode::decode;
 
+pub mod lock;
+
 verus! {
 
 /// What the dispatcher did in the state `pre` that the call found is hv-spec's hypercall step once
