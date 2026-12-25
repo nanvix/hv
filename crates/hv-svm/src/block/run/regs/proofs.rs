@@ -463,6 +463,28 @@ pub(in crate::block) proof fn lemma_left_paging(on: On, b: Block, a: Block, v: V
     ;
 }
 
+/// What a VMRUN of block `b` finds where hv prepared it (`Prepared::of`): the block's view passes the
+/// checks on the guest's state, so that VMRUN and VMLOAD load it as it is; and with the trampoline's
+/// switch `s`, hv hands over the block's own IA32_SPEC_CTRL. It's apart from `lemma_ran_on_own`, so
+/// that that one's query doesn't carry the composed VMCB's terms.
+proof fn lemma_prepared_state(p: Prepared<'_>, cpu: Cpu, b: Block, s: Switch)
+    requires
+        p.of(cpu, b, s),
+    ensures
+        holds(cpu.spec_caps()@, b.guest().state()),
+        s.spec_ctrl == cpu.on().spec_ctrl,
+        passed(cpu.spec_caps()@, b.page()@, b.gprs@, b.dr@, s).spec_ctrl == b.spec_ctrl_view(),
+        b.virtualizes_spec_ctrl() == moves_spec_ctrl(cpu.spec_caps()@),
+{
+    reveal(Prepared::of);
+    reveal(switched);
+    let (g, h) = (b.guest().state(), p.taken.guest().state());
+    assert forall|n: Name| #[trigger] segment_holds(cpu.spec_caps()@, g, n) by {
+        assert(segment_holds(cpu.spec_caps()@, h, n));
+    }
+    assert(save_of(g).cpl == save_of(h).cpl && vmrun_cpl(save_of(g)) == vmrun_cpl(save_of(h)));
+}
+
 /// The guest of VMRUN `v` ran on its own registers (`ran_on_own`): `run_raw`'s contract says what it
 /// found and left, by hv-hwspec's model (`found`, `left`), and block `b`, as hv composed it for the
 /// VMRUN (`Prepared::of`), passes the entry checks, so that VMRUN and VMLOAD load it as it is. The
@@ -505,16 +527,8 @@ pub(in crate::block) proof fn lemma_ran_on_own(
         v.taken() == handed(a, t),
 {
     reveal(ran_on_own);
-    reveal(Prepared::of);
-    reveal(switched);
+    lemma_prepared_state(p, cpu, b, s);
     let (on, caps) = (cpu.on(), cpu.spec_caps()@);
-    assert(holds(caps, b.guest().state())) by {
-        let (s, t) = (b.guest().state(), p.taken.guest().state());
-        assert forall|n: Name| #[trigger] segment_holds(caps, s, n) by {
-            assert(segment_holds(caps, t, n));
-        }
-        assert(save_of(s).cpl == save_of(t).cpl && vmrun_cpl(save_of(s)) == vmrun_cpl(save_of(t)));
-    }
     if v.code() != VMEXIT_INVALID {
         assert forall|r: HwReg|
             covered(on.spec_ctrl, r) && loadable(caps, b.guest(), r) implies #[trigger] held(
