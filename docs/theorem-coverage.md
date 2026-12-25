@@ -74,7 +74,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 | [T1, T10](#t1-and-t10-children-and-their-memory) | One owner per frame; children's EPTs, and their NPTs under SVM (M8), as the hardware walks them; the partition calls; map, unmap, and protect, with large pages; failed maps; where hv finds a child's memory, without the table's lock and with it | — | T4's gaps |
 | [T2](#t2-hv-integrity) | hv's frames never change after boot, and only root RAM is deposited or shared; the root's EPT or NPT, and the root's DMA through VT-d's or AMD-Vi's identity domain, reach none of them; deposits, withdrawals, hides, and the drain; the boot frame table, from what boot reads of the platform; that hv takes every IOMMU and every reserved region that the DMAR or the IVRS lists, and the IOMMUs' bring-up, on both vendors | — | That the firmware started no processor that the MADT doesn't mark as enabled (#3146); that the DMAR lists each VT-d unit that has devices (#3122); that the root runs on its own tables ([T4](#t4-unmap-and-tlb-safety)), the firmware's word on its SMI handlers (#3121), and the boot inputs' raw reads, are trusted |
 | [T3](#t3-root-confinement) | The root's EPT or NPT, with its memory types; the root policies for CPUID, MSRs, ports, control registers, and MTRRs, and that they confine the root in the model, on each backend; that hv takes every sleep register that the FADT names; what the root's VP sees of each exit, and that hv's dispatcher makes an MSR or port access for it only as the policies answer; the ICR's confinement; that the processor runs the root with hv's block, under SVM as the block is at the VMRUN: its intercepts, its filters, and the tables that it names; in hv's block, CR0.NW and CR0.NE kept hv's, with CR4.CET where the root's CPUID view hides CET, and EFER.SVME under SVM; the lock bits' check, which fails closed; the root's DMA, as in T2; hidden PCI functions, in the ports' decision and in their ECAM pages; the virtualized IOMMU's regions; where a guest's writes land, over provisionally approved hardware models and a trace of the CPUs' writes | The test machine (#2053); runs on AMD hardware (#2073); the root's ENCLS on a processor that offers ENCLS exiting (#2111) | That under SVM, an entry doesn't change hv's block just for the VMRUN (#3026); that the platform's only sleep registers are the FADT's, where it has them (#3085), is trusted |
-| [T4](#t4-unmap-and-tlb-safety) | The shootdown protocol: an unmap returns once every CPU shows the new generation, or another partition; coverage, the quarantine, and the pool side; the assembly, and T4 next to T7; what a CPU may cache while hv changes a table (O1), and that a flush follows its generation (O2), for EPT and NPT; guests' and devices' writes; the IOMMUs' caches, drains, and DMA in flight, for VT-d and AMD-Vi; the machine's invariant (`system_ok`), from the start of the run loop and through each hold of the table's lock, over traces that trusted rows vouch for; SVM's ASID pool; that a flush in hv's record of the CPUs' tags is one that the processor made, or under SVM, one of the pool's; that a stale VP enters with its tag flushed, in that record, and each VP's own VPID | — | The rest of the run loop's induction, for a CPU inside a child at a hold's end (#3054); review of boot's order; that the flush rule is the right one for a VP's VPID, which stays argued by decision (#2602); that the root runs on its own tables, and that a CPU's check is of the partition that it then enters, are trusted |
+| [T4](#t4-unmap-and-tlb-safety) | The shootdown protocol: an unmap returns once every CPU shows the new generation, or another partition; coverage, the quarantine, and the pool side; the assembly, and T4 next to T7; what a CPU may cache while hv changes a table (O1), and that a flush follows its generation (O2), for EPT and NPT; guests' and devices' writes; the IOMMUs' caches, drains, and DMA in flight, for VT-d and AMD-Vi; the machine's invariant (`system_ok`), from the start of the run loop and through each hold of the table's lock, over traces that trusted rows vouch for; SVM's ASID pool; that a flush in hv's record of the CPUs' tags is one that the processor made, or under SVM, one of the pool's; that a stale VP enters with its tag flushed, in that record, and each VP's own VPID | — | Two premises of the run loop's induction, on the steps during a hold, which no trusted row says yet (#3054); review of boot's order; that the flush rule is the right one for a VP's VPID, which stays argued by decision (#2602); that the root runs on its own tables, and that a CPU's check is of the partition that it then enters, are trusted |
 | [T5](#t5-interrupt-isolation) | Which event hv injects, and when: one that the guest can take, in order, and the one that the model injects; AssertInterrupt and AssertVirtualInterrupt; the slot's event words and their snapshot; the vLAPIC and its timer, against hv-hwspec's models of the local APIC, which are trusted; what a stage B VP's run does to the VP's APIC and events at each hold, exit and return, as the model's steps, given T7's premises (#2231); what an IPI does to each of its receivers, as the model's step (#3135) | — | That a child's run gives a displaced event back and delivers the run page's, and that a stage A VP's run takes the one that it injects (#3030); that a run is the sequence of its steps (#3034); T7's premises for stage B (#2784, #2820) |
 | [T6](#t6-cpu-state-isolation) | T6 over a child's view, in the model (owner-approved); hv's choice of a partition's identifier, of a refusal's reason, and of where a rep call stops, as functions of that view; what a child's control block gives hv; on either backend, who has to switch each register on hv's list of those that a child reaches; under VMX, that each guest finds its own CR2, DR0 to DR3, DR6, and general registers but RSP as it enters; the children's MSR filter, and hv's decisions at the exits that reach past a child's registers; the choice of each CPU's mitigations, and of the CPUs that may run children, and that each run of a guest gets the ones that its CPU chose; that the processor enters a child with its control block, under SVM as T3 has it; that a child's record holds its VP's registers in the model, and what hv plans next from them; the exits that hv handles itself as the model's `handled_effect`, given the backends' report of them (#2232) | — | That a child runs on its own registers, and the root on its own again, but for those under VMX (#3026); that the exit that hv handles is the one that the processor took, which the backends' own contracts say in part, and hv-virt's `Processor::enter` not at all (#3027); the root's exits, opaque in the model (#2788); InsufficientMemory's inputs, argued, not proven |
 | [T7](#t7-hypercall-correctness) | Every call but DispatchVp as a step of the model, or, for a finalized AssertVirtualInterrupt, as the sequence of its holds, over hv's copies of the root's pages (`lemma_t7`); the VP records, their directory and the VP port, shut-down VPs included; that the CPUs can load every parked VP's record; fast paths 0, 1, 3, 4, and 5: what hv answers in the VP's registers, and the frames and the stores of their pages; what DispatchVp's checks of a VP's registers decide, what a refusal leaves of the VP, and what the VMM's inputs make of it; that a stage A VP's dispatch is the model's DispatchVp, given the glue's reading of the run page (`lemma_dispatch_a`), and a stage B VP's, given also the glue's model of its APIC side (`lemma_dispatch_b`); what a child's run does to its VP at each hold, exit and return that its code states, as the model's steps, given the premises that the section lists (#2231) | — | That a run is the sequence of its steps (#3034); DispatchVp's return to the root, and what some returns leave of the VP, such as a stage A VP's HLT (#3031); that a dispatch saw the VP's own records, and that the run checks for 32-bit PAE paging before each entry (#3032); that the exit that hv decoded is the processor's (#3027); what hv reads and writes of the root's and the children's pages (#3033); a flush's marks, and what the ends of its wait mean (#2820); a vLAPIC access's registers (#2784); a smaller gap (#3036); fast path 2 (#2385) |
@@ -410,9 +410,8 @@ Some premises of these rows have nothing yet that discharges them. The rows on w
 CPU to be inside the partition that it runs (trusted, below). The rows on O1, on a hold, and on `system_ok` take a fill to read
 hv's tables as hv wrote them (H1), and so for the IOMMUs. The rows on a hold take its two timeline premises, and the
 traces that trusted rows vouch for (below). And the row on `system_ok` takes two of its own: that no CPU caches anything
-at the start, which under VMX an INVEPT of all contexts makes so (the last row), and at a hold's end, that hv-spec's
-state has each CPU in the partition that the protocol has it in, which is the open rest of the run loop's induction
-(#3054, below).
+at the start, which under VMX an INVEPT of all contexts makes so (the last row), and at a hold's end, how each CPU
+inside the partition that hv-spec has it run got there, which no trusted row says yet (#3054, below).
 
 | What's proved | The statement |
 |---|---|
@@ -427,8 +426,9 @@ state has each CPU in the partition that the protocol has it in, which is the op
 | Every call of the table keeps what a hold keeps | hv-partition `partition::o1::call::kept`, `lemma_settled_kept` |
 | At a hold's end, each CPU's and each IOMMU's caches are within these bounds again, from its trace through the hold | hv-partition `partition::o1::hold`: `lemma_hold_tags`, `lemma_hold_pair`, `lemma_hold_cpus`, `lemma_unit_hold`, `lemma_units_hold`, `lemma_memory_hold` |
 | The IOMMUs' DMA in flight reaches none of the pool's frames after the drain | hv-partition `Partitions::lemma_pending_write`, with `lemma_pending_hold` and `lemma_complete` |
-| `system_ok`, the machine's invariant between calls, holds at the run loop's start, and each step of the hardware and of the run loop, and each hold, keeps it | hv-partition `partition::o1::system::lemma_system_start`, `lemma_system_boot`, `lemma_system_fill`; `partition::o1::steps::lemma_system_publish`, `lemma_system_exit`; `partition::o1::hold::system::lemma_system_hold`, `lemma_running_hold` |
-| The machine's state at a hold is the call's with what the dispatches run and ran laid over it: the table fits it (`runs`), hv-spec's invariant holds there, the other CPUs' runs reach it from the call's as T7 has them, where the calling CPU runs no child, and the root's MTRR write and a child's write of its pages' MSRs change both alike, up to the CPUs' caches. Given that the dispatches are as `Dispatches::ok` says, which is all that `runs` and the invariant ask of the children's VPs, and which nothing proves yet (#3054), and for T7's part, that a VP that shut down stays so, and that no remote flush waits or has left a mark (#2820) | hv-partition `partition::t4::machine`: `lemma_laid`, `lemma_laid_ok`, `lemma_laid_runs`, `lemma_laid_retyped`, `lemma_laid_page` |
+| `system_ok`, the machine's invariant between calls, holds at the run loop's start, and each step of the hardware and of the run loop, and each hold, keeps it | hv-partition `partition::o1::system::lemma_system_start`, `lemma_system_boot`, `lemma_system_fill`; `partition::o1::steps::lemma_system_publish`, `lemma_system_enter`, `lemma_system_unlocked`; `partition::o1::hold::system::lemma_system_hold`, `lemma_running_hold` |
+| The table's own view, in which no child's VP runs, and the machine's state agree in all that the table's lock guards, whatever VPs the other CPUs enter, run and park: every step that doesn't need the lock keeps that, and so do the steps of the lock's holder, taken from both, given its call's contract: a VMCALL's, from a CPU that runs the root at CPL 0, the root's MTRR write's, and a child's write of its pages' MSRs. hv-spec allows the machine each VMCALL that needs the lock, with the outcome that T7 has, given for a DeleteVp and a SetVpState that the VP whose slot the call holds is idle there | hv-spec `system::lock::proofs::lemma_step_alike`, `lemma_runs_alike`; hv-hypercall `vmcall::proofs::lock::lemma_alike`; hv-partition `partition::proofs::lemma_retyped_alike`, `lemma_page_write_alike` |
+| A whole hold of the table's lock keeps `system_ok`, while the other CPUs enter children, run them, and park them. Its premises are the row above's for the holder's step, that what else happens meanwhile leaves what the lock guards as it is and keeps hv-spec's invariant, as the steps that don't need the lock do, how each CPU inside the partition that hv-spec has it run got there (it stayed, or entered it), and what `lemma_system_hold` takes: the call's contract, the protocol's state, the EPT pointers, and each CPU's and each IOMMU's trace. The next VMCALL starts from the view that the hold left, with its root VP as the machine has it. Between two holds, what happens without the lock keeps `system_ok`, too, given the same. If it switches a CPU, as DispatchVp's step and the exit that ends its dispatch do, the protocol mustn't have the CPU inside the partition that it switches to | hv-partition `Partitions::lemma_runs_alike`, `lemma_next_call`, `lemma_system_call`, `lemma_system_unlocked` |
 | From boot's takeover to the run loop's start, the IOMMUs' caches come within these bounds | hv-partition `partition::o1::takeover::lemma_units_start`, `lemma_memory_start` |
 | SVM's ASID pool gives a VMRUN an ASID and a flush under which no stale translation is used | hv-svm `asid::Pool`, `asid::proofs` |
 | Each entry of a partition, the root's or a child's, uses up a check, the latest of the CPU that enters, that what it caches under the block's nested root is current, given that hv's trusted glue gives the check's token only where the check passed, or before the protocol starts, that it makes one slot for each CPU, which each of the CPU's checks borrows until its entry, and that the root's loop, which is glue too, hands `enter` the token of a check of its block's root. Each VMLAUNCH, VMRESUME, and VMRUN uses up one of its own, those that a run makes again by itself included, and runs on the nested root that the check was of | hv-virt `Processor::enter`, `flush::{Refreshed, CheckSlot, Loan}`; hv-vp `child::Host::refresh`; hv-vmx `run::Prepared::ok`, which `run::soft::RegFile::enter_checked` requires; hv-svm `processor::Reentry::reenter`, and `Block::run_raw`'s precondition |
@@ -534,79 +534,79 @@ state has each CPU in the partition that the protocol has it in, which is the op
     only mappings tagged with the roots of partitions that it holds pairs of, so a new partition's root, from the
     pool, is clean (#1276), and its new conjunct `settled` says that no table has left a partition's EPT since its
     current generation began (#1291), ept-manager.
-  - A hold of the table's lock, ept-manager. What a processor caches while hv changes an EPT, change after change:
-    for a trace of fills and evictions, each fill reading the memory current then, possibly in another partition's
-    context, hv-paging's `lemma_trace` keeps `tlb_ok` from the call's first memory to its last, with the tables
-    dropped meanwhile dead, and `lemma_trace_split` cuts a trace at a flush (#1274). This gives the fill fact (H1) a
-    precise form; it stays a hypothesis. One CPU's trace through a hold of the table's lock, with the hold's two
-    timeline premises, and its tags kept paired (`o1::hold`, #1281), and what a CPU caches of a kept partition at a
-    hold's end (`lemma_hold_pair`, #1285), with a smaller dead set at the hold's end (#1291). One CPU's `cpu_ok` at
-    the end of a hold that changes EPTs (`lemma_hold_cpu`, #1293), and every CPU's (`cpus_ok`, `lemma_hold_cpus`,
-    #1303), given that each CPU holds no pair of a partition that the hold created, that at each fill it runs a
-    partition of the table at the hold's start or end, which the run loop's glue gives as a trusted row (below), and
-    that each EPT is `settled` at the hold's end. `kept`'s clauses for each EPT's drops (#1292), on its domain conjunct
-    (#1286), hypercall-core, over the IOMMU port's drain count (#1284), ept-manager, give that for the partitions that
-    a hold keeps, through `lemma_settled_kept`, and `kept`'s clause for the children that a hold creates gives it for
-    them (#1307), hypercall-core. The IOMMUs' half of `memory_ok` at a hold's end: through per-IOMMU traces of fills,
-    evictions, writes, hides, reveals, fault reads, and drains, their caches stay within the bound of the domain that
-    they see (`o1::hold::units`, `lemma_units_hold`), and the hold keeps `memory_ok` given H1 and its IOMMU analog at
-    its end (`Partitions::lemma_memory_hold`, #1305), vtd-iommu. The traces take a hide or a reveal one of hv's writes
-    to the domain's tables at a time, partway through which each IOMMU's caches stay within the frames that the new
-    domain lets DMA reach (`unit_at`, over the port's `memory_after` and `dma_within`, which forward hv-iommu's history
-    and `lemma_write`, #2387), vtd-iommu. The traces list each IOMMU's DMA in flight too: a request that it admits
-    is to a frame that DMA may reach, and the drain's invalidation drains it (the port's `lemma_admits_covered`), so
-    one that completes writes such a frame, translated or stale, or one that isn't RAM (`lemma_pending_hold`,
-    `lemma_complete`), and none of hv's RAM between calls, so the pool takes a hidden frame only after the drain
-    (`Partitions::lemma_pending_write`, #932, #2387), vtd-iommu. `system_ok` at a hold's end, from each EPT's
-    `settled`, every CPU's `cpus_ok` (#1303), #1305's `memory_ok`, and the running clause as a premise
-    (`lemma_system_hold`, #1315), and the induction's base: `system_ok` at the run loop's start, where no CPU caches
-    anything, with the root's EPT `settled` from `Partitions::new` (`lemma_system_start`, #1316), ept-manager. The
-    adapters to hv-ept's root EPT (#680, root-vmx) and to the root's identity domain (#678, hypercall-core, and over
-    AMD-Vi since A8d, #2037), trusted glue whose approved TRUSTED.md rows assume that hv-ept's and hv-iommu's
-    contracts give the ports', the items of #1079, #1086, #1171, and #1284 included (#1308). The root partition's half
-    of T4 rests on them. Helpers that build what `lemma_system_hold` takes of each CPU's trace, step by step: the
-    hold's timeline from the tables and the tables that the hold dropped (`o1::hold::build`, #1320), ept-manager. Each
-    IOMMU's caches are within bounds once it completes boot's global IOTLB invalidation (`Iommu::lemma_dma_global`,
-    #1319), vtd-iommu, and each AMD IOMMU's once it completes boot's INVALIDATE_IOMMU_ALL (`AmdVi::lemma_dma_global`,
-    #2003). Each IOMMU's caches
-    from boot's takeover of it to the run loop's start (#1321), vtd-iommu: the port forwards `lemma_dma_global`;
-    `o1::takeover` traces each IOMMU from its global context-cache invalidation, through a window of fills, evictions,
-    and writes, to its global IOTLB invalidation, then on with #1305's traces (`lemma_units_start`);
-    `Partitions::lemma_memory_start` gives the `memory_ok` that `lemma_system_start` takes, from H1 and its IOMMU
-    analog at the start and a takeover trace of each IOMMU (`taken`); `Partitions::new` keeps its identity domain; and
-    the IOMMU adapter's TRUSTED.md row gains the forwarded lemma. The base from boot's state (#1324), ept-manager:
-    hv-shootdown's `start_state` with `lemma_start_state` (`protocol_ok`), hv-vp's `Table::new` giving the port
-    `start_state`'s view (`agrees`), `new`'s `mem_ok` on the EPT side, and `lemma_system_base`, `system_ok` at the
-    start. The composition accounts for the base's premises from boot's state, in `main`'s order (#1533),
-    world-switch; review of that order stays open, and H1 and its IOMMU analog at the start stay hypotheses. A listed
-    CPU that never runs a guest uses nothing that it cached before hv, either. Each one enters VMX operation with an
-    INVEPT of all contexts (hv-vmx `cpu::enter`), which drops all of it, or enables SVM (`startup::check`, #3107), under
-    which only a VMRUN could use it, and a CPU's first one flushes every ASID. The running clause's hv-spec side at a
-    hold's end: the run
-    loop may take each CPU inside the partition that it runs to be the protocol's (`settle`), and the table runs that
-    state, which keeps hv-spec's invariant (`lemma_settle`, over hv-shootdown's per-CPU `cpu_tlbs_ok`, #1544),
-    world-switch. hv-spec's state there is the table's view, which keeps every child VP `Idle` and as the lock holder
-    last read it, with what the dispatches run and ran laid over it: their VPs `Running`, their CPUs in the child, and
-    each VP's registers, activity, events, and window request theirs, as are the marks that a child's remote flush
-    leaves until the marked VPs enter, and the flushes that wait, the table keeping their run pages and CPUID tables
-    (`runs`, which `unrun` undoes, #2438). `t4::machine` leads from a call's own state to that one. A dispatch's exit is
-    taken at its park, where its slot is released (`exit::to_root`, `lemma_system_exit`), and the running clause asks
-    nothing of a CPU's context from then until its next `shootdown::enter`, while the protocol still has it inside the
-    child (`running_ok`), as #1199 relaxed it between two partitions (#2438). The running clause's assembly at a hold's
-    end, from hv-spec's state that the call and the other CPUs' VP switches and parks give, settled to the protocol's
-    view (`lemma_running_hold`, #1563, #2438), world-switch. Trusted rows vouch for each CPU's trace through a hold,
-    naming `o1::hold::build`'s steps (hv's caches through a hold, #1534, world-switch), and for each IOMMU's, naming
-    `o1::hold::units`' `unit_step` and `traced` (hv's IOMMUs through a hold,
-    #1535, vtd-iommu, and hv's AMD IOMMUs through a hold since A8d, #2037): the traces stay assumptions of the proofs.
-    Part of the run loop's glue (#2233), world-switch: a trusted row (hv's run loop through a hold) states that
-    hv-spec's CPUs are the listed ones, of which only the protocol's members that run guests make steps, the rest
-    staying in `init`'s root VP outside every partition, as the 2026-12-05 ruling asked; and which hv-spec steps the
-    root's MTRR holds take, which `lemma_system_hold` takes as a VMCALL's, since each keeps `kept` (#1273): an MTRR
-    write's two `Invalidate` steps of the root, which keep hv-spec's invariant (hv-partition's `lemma_retyped_run`), and
-    an MTRR read's none. The rows of the root partition and of the DispatchVp glue link the block that a CPU enters to
-    its partition's EPT root: the root's run loop enters the CPU's own root vCPU, whose nested root is the root EPT's,
-    and DispatchVp's `refresh` enters the dispatched VP of the child that it names, whose nested root is that child's
-    EPT root (above), which the child keeps while it lives.
+  - A hold of the table's lock, ept-manager. What a processor caches while hv changes an EPT, change after change: for a
+    trace of fills and evictions, each fill reading the memory current then, possibly in another partition's context,
+    hv-paging's `lemma_trace` keeps `tlb_ok` from the call's first memory to its last, with the tables dropped meanwhile
+    dead, and `lemma_trace_split` cuts a trace at a flush (#1274). This gives the fill fact (H1) a precise form; it
+    stays a hypothesis. One CPU's trace through a hold of the table's lock, with the hold's two timeline premises, and
+    its tags kept paired (`o1::hold`, #1281), and what a CPU caches of a kept partition at a hold's end
+    (`lemma_hold_pair`, #1285), with a smaller dead set at the hold's end (#1291). One CPU's `cpu_ok` at the end of a
+    hold that changes EPTs (`lemma_hold_cpu`, #1293), and every CPU's (`cpus_ok`, `lemma_hold_cpus`, #1303), given that
+    each CPU holds no pair of a partition that the hold created, that at each fill it runs a partition of the table at
+    the hold's start or end, which the run loop's glue gives as a trusted row (below), and that each EPT is `settled` at
+    the hold's end. `kept`'s clauses for each EPT's drops (#1292), on its domain conjunct (#1286), hypercall-core, over
+    the IOMMU port's drain count (#1284), ept-manager, give that for the partitions that a hold keeps, through
+    `lemma_settled_kept`, and `kept`'s clause for the children that a hold creates gives it for them (#1307),
+    hypercall-core. The IOMMUs' half of `memory_ok` at a hold's end: through per-IOMMU traces of fills, evictions,
+    writes, hides, reveals, fault reads, and drains, their caches stay within the bound of the domain that they see
+    (`o1::hold::units`, `lemma_units_hold`), and the hold keeps `memory_ok` given H1 and its IOMMU analog at its end
+    (`Partitions::lemma_memory_hold`, #1305), vtd-iommu. The traces take a hide or a reveal one of hv's writes to the
+    domain's tables at a time, partway through which each IOMMU's caches stay within the frames that the new domain lets
+    DMA reach (`unit_at`, over the port's `memory_after` and `dma_within`, which forward hv-iommu's history and
+    `lemma_write`, #2387), vtd-iommu. The traces list each IOMMU's DMA in flight too: a request that it admits is to a
+    frame that DMA may reach, and the drain's invalidation drains it (the port's `lemma_admits_covered`), so one that
+    completes writes such a frame, translated or stale, or one that isn't RAM (`lemma_pending_hold`, `lemma_complete`),
+    and none of hv's RAM between calls, so the pool takes a hidden frame only after the drain
+    (`Partitions::lemma_pending_write`, #932, #2387), vtd-iommu. `system_ok` at a hold's end, from each EPT's `settled`,
+    every CPU's `cpus_ok` (#1303), #1305's `memory_ok`, and the running clause as a premise (`lemma_system_hold`,
+    #1315), and the induction's base: `system_ok` at the run loop's start, where no CPU caches anything, with the root's
+    EPT `settled` from `Partitions::new` (`lemma_system_start`, #1316), ept-manager. The adapters to hv-ept's root EPT
+    (#680, root-vmx) and to the root's identity domain (#678, hypercall-core, and over AMD-Vi since A8d, #2037), trusted
+    glue whose approved TRUSTED.md rows assume that hv-ept's and hv-iommu's contracts give the ports', the items of
+    #1079, #1086, #1171, and #1284 included (#1308). The root partition's half of T4 rests on them. Helpers that build
+    what `lemma_system_hold` takes of each CPU's trace, step by step: the hold's timeline from the tables and the tables
+    that the hold dropped (`o1::hold::build`, #1320), ept-manager. Each IOMMU's caches are within bounds once it
+    completes boot's global IOTLB invalidation (`Iommu::lemma_dma_global`, #1319), vtd-iommu, and each AMD IOMMU's once
+    it completes boot's INVALIDATE_IOMMU_ALL (`AmdVi::lemma_dma_global`, #2003). Each IOMMU's caches from boot's
+    takeover of it to the run loop's start (#1321), vtd-iommu: the port forwards `lemma_dma_global`; `o1::takeover`
+    traces each IOMMU from its global context-cache invalidation, through a window of fills, evictions, and writes, to
+    its global IOTLB invalidation, then on with #1305's traces (`lemma_units_start`); `Partitions::lemma_memory_start`
+    gives the `memory_ok` that `lemma_system_start` takes, from H1 and its IOMMU analog at the start and a takeover
+    trace of each IOMMU (`taken`); `Partitions::new` keeps its identity domain; and the IOMMU adapter's TRUSTED.md row
+    gains the forwarded lemma. The base from boot's state (#1324), ept-manager: hv-shootdown's `start_state` with
+    `lemma_start_state` (`protocol_ok`), hv-vp's `Table::new` giving the port `start_state`'s view (`agrees`), `new`'s
+    `mem_ok` on the EPT side, and `lemma_system_base`, `system_ok` at the start. The composition accounts for the base's
+    premises from boot's state, in `main`'s order (#1533), world-switch; review of that order stays open, and H1 and its
+    IOMMU analog at the start stay hypotheses. A listed CPU that never runs a guest uses nothing that it cached before
+    hv, either. Each one enters VMX operation with an INVEPT of all contexts (hv-vmx `cpu::enter`), which drops all of
+    it, or enables SVM (`startup::check`, #3107), under which only a VMRUN could use it, and a CPU's first one flushes
+    every ASID. The running clause's hv-spec side at a hold's end: the run loop may take each CPU inside the partition
+    that it runs to be the protocol's (`settle`), and the table runs that state, which keeps hv-spec's invariant
+    (`lemma_settle`, over hv-shootdown's per-CPU `cpu_tlbs_ok`, #1544), world-switch. hv-spec's state there is the
+    table's view, which keeps every child VP `Idle` and as the lock holder last read it, with what the dispatches run
+    and ran laid over it: their VPs `Running`, their CPUs in the child, and each VP's registers, activity, events, and
+    window request theirs, as are the marks that a child's remote flush leaves until the marked VPs enter, and the
+    flushes that wait, the table keeping their run pages and CPUID tables (`runs`, which `unrun` undoes, #2438). The
+    table runs every state that agrees with one that it runs in what its lock guards (`lemma_runs_alike`), so a call's
+    state leads to that one (hv-spec, `system::lock`). hv-spec takes DispatchVp's step by the dispatch's first
+    `shootdown::enter`, and the exit that ends the dispatch (`exit::to_root` or `exit::halt_stop`) after that enter and
+    by its park, where its slot is released, both where hv decides them (`lemma_system_unlocked`). From either to the
+    CPU's next `shootdown::enter`, hv-spec and the protocol have the CPU in different partitions, and the running clause
+    asks nothing of its context (`running_ok`), as #1199 relaxed it between two partitions (#2438, #3054). The running
+    clause's assembly at a hold's end, from hv-spec's state that the call and the other CPUs' VP switches and parks
+    give, settled to the protocol's view (`lemma_running_hold`, #1563, #2438), world-switch. Trusted rows vouch for each
+    CPU's trace through a hold, naming `o1::hold::build`'s steps (hv's caches through a hold, #1534, world-switch), and
+    for each IOMMU's, naming `o1::hold::units`' `unit_step` and `traced` (hv's IOMMUs through a hold, #1535, vtd-iommu,
+    and hv's AMD IOMMUs through a hold since A8d, #2037): the traces stay assumptions of the proofs. Part of the run
+    loop's glue (#2233), world-switch: a trusted row (hv's run loop through a hold) states that hv-spec's CPUs are the
+    listed ones, of which only the protocol's members that run guests make steps, the rest staying in `init`'s root VP
+    outside every partition, as the 2026-12-05 ruling asked; and which hv-spec steps the root's MTRR holds take, which
+    `lemma_system_hold` takes as a VMCALL's, since each keeps `kept` (#1273): an MTRR write's two `Invalidate` steps of
+    the root, which keep hv-spec's invariant (hv-partition's `lemma_retyped_run`), and an MTRR read's none. The rows of
+    the root partition and of the DispatchVp glue link the block that a CPU enters to its partition's EPT root: the
+    root's run loop enters the CPU's own root vCPU, whose nested root is the root EPT's, and DispatchVp's `refresh`
+    enters the dispatched VP of the child that it names, whose nested root is that child's EPT root (above), which the
+    child keeps while it lives.
 - **Not proved.**
   - What no contract says of an entry is review's: that hv's glue makes no second slot for a CPU's checks, of which the
     trust report shows every maker (`check_slot`, in [TRUSTED.md](TRUSTED.md#restricted-names)), as it shows that only
@@ -623,26 +623,24 @@ state has each CPU in the partition that the protocol has it in, which is the op
   and hv's run loop through a hold. INVEPT of a root's context, in hv's EPT invalidation glue, and the adapters to
   hv-ept and hv-iommu. And hv-hwspec's models of the TLBs and the IOMMUs.
 - **Open.**
-  - The rest of the run loop's induction (#3054). The running clause's VP switches during a hold, each CPU's case at the
-    hold's end, and DispatchVp's holds (`page_msr`, `park_shut`), world-switch: the glue still owes the order of the
-    other CPUs' VP switches during a hold, each entry taken at its `enter` and each exit at its dispatch's park, where
-    hv-spec enables them, with the child VPs that hv-spec's state has `Running` those whose slots the dispatches claim
-    between an entry and its park (a dispatch can claim a slot and be refused without entering), so that the table
-    runs the state after a park (`lemma_system_exit`'s premise); each CPU's case at the hold's end, stayed, switched or
-    parked, as `lemma_running_hold` takes it; and that `st`'s VPs are the dispatches', which `runs` doesn't say (it
-    bounds only which fields may differ from the table's). A call takes and leaves a state in which no CPU is inside a
-    child. That such a state leads to the machine's is proved (`t4::machine`), given that the dispatches are as
-    `Dispatches::ok` says, which nothing proves yet. H1 and the two timeline premises stay hypotheses. What other CPUs'
-    fills read during a call needs no software walk of a child's EPT by hv to span an acknowledgment of an unmap's wait,
-    which the walk's shootdown hold-off gives (`shootdown::withheld`, #929, world-switch). Physical memory changes only
-    by the writes that a model allows; for guests' writes and their walks', hv-partition derives it from the hardware
-    models: over a trace of the CPUs' write steps, each one CPU's write as its model relates it, which may change
-    several words, from its first memory to its last (`lemma_cpus_wrote`), and over a trace that includes devices'
-    writes, step by step (`lemma_system_writes`), which the run loop doesn't supply yet. The IOMMUs' caches and DMA in
-    flight at takeover, which each unit's trace through a hold takes at its start (`unit_ok` and `pending_ok`, premises
-    of `lemma_pending_hold` and `lemma_complete`), rest on boot's traces, the units' in-order completion of the queue's
-    descriptors, `Regs::new`'s handover assumption, and the threat model's boot-time DMA assumption until every unit
-    translates with hv's tables ([composition](composition.md#tlb-fills)).
+  - Two premises of the run loop's induction, which no trusted row says yet (#3054), world-switch. The first is what
+    changes hv-spec's state during a hold: the holder's own step, during which the VP whose slot a DeleteVp or a
+    SetVpState holds is idle, and what happens without the lock, which leaves what the lock guards as it is and keeps
+    hv-spec's invariant, as hv-spec's steps that don't need the lock do (`system::lock::needs_lock`). DispatchVp's step
+    is one of those, by the dispatch's first `shootdown::enter`, and so is the exit that ends it, after that enter and
+    by its park, each where hv decides it. The second is each CPU's case at the hold's end: one inside the partition
+    that hv-spec has it run stayed there, or entered it, as `lemma_running_hold` takes it. Which VPs run at a hold's
+    end, and in what state, follows from hv-spec's steps. H1 and the two timeline premises stay hypotheses. What other
+    CPUs' fills read during a call needs no software walk of a child's EPT by hv to span an acknowledgment of an unmap's
+    wait, which the walk's shootdown hold-off gives (`shootdown::withheld`, #929, world-switch). Physical memory changes
+    only by the writes that a model allows; for guests' writes and their walks', hv-partition derives it from the
+    hardware models: over a trace of the CPUs' write steps, each one CPU's write as its model relates it, which may
+    change several words, from its first memory to its last (`lemma_cpus_wrote`), and over a trace that includes
+    devices' writes, step by step (`lemma_system_writes`), which the run loop doesn't supply yet. The IOMMUs' caches and
+    DMA in flight at takeover, which each unit's trace through a hold takes at its start (`unit_ok` and `pending_ok`,
+    premises of `lemma_pending_hold` and `lemma_complete`), rest on boot's traces, the units' in-order completion of the
+    queue's descriptors, `Regs::new`'s handover assumption, and the threat model's boot-time DMA assumption until every
+    unit translates with hv's tables ([composition](composition.md#tlb-fills)).
   - VPIDs: hv-spec has no guest-linear translations, so the rule for flushing a VP's VPID is checked against the
     interface's model only. hv-virt's `Processor::linear` tracks, exactly as `cached` does for nested roots, the VP tags
     under which each CPU may cache guest-linear translations, which hv-vmx, hv-svm, and the tests' mock keep;
