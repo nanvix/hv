@@ -27,6 +27,7 @@ mod pio;
 mod reference_time;
 mod sipi;
 mod sleep;
+mod smi;
 mod smp;
 mod stage_b;
 mod supported;
@@ -84,6 +85,9 @@ pub const BSP: [&[Case]; 3] = [
         ("sleep", sleep::run),
     ],
 ];
+
+/// The case that takes SMM over, in place of the root's (tests/scenarios/smi-native.toml).
+pub const SMI: &[Case] = &[("smi", smi::run)];
 
 /// The cases of a child under OpenVMM, on its only VP, in place of the root's: what its VMM sends it
 /// (tests/scenarios/child-events.toml).
