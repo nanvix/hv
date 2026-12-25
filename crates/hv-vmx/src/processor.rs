@@ -983,6 +983,64 @@ impl Cpu {
             proofs::lemma_gave(cpu, *old(block), *self, *block, report@, gave@, *info, *r);
         }
     }
+
+    /// Ends an entry with exit `info`, which `conclude` gave after a run with outcome `ran`. hv takes
+    /// an access to a control register only if it's one that exits (`exits::confirm_cr`), and
+    /// otherwise ends the entry unsupported. The processor keeps what hv's log says of an unsupported
+    /// exit (`keep_refused`), and the block hv-spec's report of the exit, `report`, and how the entry
+    /// ended, `gave` (`keep_exit`). It's a function of its own, so that `enter`'s query doesn't carry
+    /// the terms of these steps, which made it costly.
+    fn end_entry(
+        &mut self,
+        block: &mut Block,
+        ran: Result<run::Exit, run::NotRun>,
+        info: ExitInfo,
+        report: Ghost<model::ExitInfo>,
+        gave: Ghost<Gave>,
+    ) -> (r: ExitInfo)
+        requires
+            info.wf(),
+            info.reports(report@),
+            info.exit.described(report@),
+            info.exit is CrAccess ==> fits(old(block).guest(), info.exit),
+            info.exit is Unsupported ==> spec::gave(*old(self), *old(block), report@, gave@),
+            spec::took(gave@, report@, info),
+            gave@ matches Gave::Decoded(raw) ==> (!(info.exit is Unsupported) && info.exit != (
+            Exit::MachineCheck { entry: true }) ==> !exits::declined(raw, *old(block))),
+        ensures
+            *final(self) == (Cpu { refused: final(self).refused, ..*old(self) }),
+            *final(block) == (Block {
+                exit_report: final(block).exit_report,
+                gave: final(block).gave,
+                ..*old(block)
+            }),
+            final(block).guest() == old(block).guest(),
+            final(block).guest().cr_exit_ok(r.exit),
+            r == (ExitInfo { exit: r.exit, ..info }),
+            r.exit == info.exit || r.exit is Unsupported && info.exit.entered(),
+            r.wf(),
+            r.reports(final(block).exit_report@),
+            r.exit.described(final(block).exit_report@),
+            r.exit is Unsupported ==> spec::gave(
+                *final(self),
+                *final(block),
+                final(block).exit_report@,
+                final(block).gave@,
+            ),
+            spec::took(final(block).gave@, final(block).exit_report@, r),
+            final(block).gave@ matches Gave::Decoded(raw) ==> (!(r.exit is Unsupported) && r.exit
+                != (Exit::MachineCheck { entry: true }) ==> !exits::declined(raw, *final(block))),
+    {
+        // The decoder checked the controls; an access to CR0 or CR4 must also be one that exits.
+        let r = exits::confirm_cr(info, block);
+        let ghost cpu = *self;
+        self.keep_refused(ran, &info, &r);
+        self.keep_exit(block, report, gave, &info, &r, Ghost(cpu));
+        proof {
+            assert(block.guest().regs =~= old(block).guest().regs);
+        }
+        r
+    }
 }
 
 impl Processor for Cpu {
@@ -1203,14 +1261,8 @@ impl Processor for Cpu {
                 old(block).vmcs.checked.guest.efer,
             );
         }
-        // The decoder checked the controls; an access to CR0 or CR4 must also be one that exits.
-        let r = exits::confirm_cr(info, block);
-        let ghost cpu = *self;
-        self.keep_refused(ran, &info, &r);
-        let ghost before = *block;
-        self.keep_exit(block, report, gave, &info, &r, Ghost(cpu));
+        let r = self.end_entry(block, ran, info, report, gave);
         proof {
-            assert(block.guest().regs =~= before.guest().regs);
             proofs::lemma_soft_switched(
                 *old(self),
                 *old(block),
