@@ -34,7 +34,8 @@ pub const CONFIG_DATA: u16 = 0xcfc;
 /// CONFIG_ADDRESS's enable bit: without it, an access to CONFIG_DATA is ordinary port I/O.
 pub const CONFIG_ENABLE: u32 = 1 << 31;
 
-/// A PM1 control register's SLP_TYP (bits 12:10) and SLP_EN (bit 13), in its second byte.
+/// A PM1 control register's SLP_TYP (bits 12:10) and SLP_EN (bit 13), in its second byte. A sleep
+/// control register, which is one byte, has them at the same bits of it.
 pub const SLP_TYP_SHIFT: u32 = 2;
 
 pub const SLP_EN: u32 = 1 << 5;
@@ -297,7 +298,8 @@ fn in_pm1(pm1: Option<Pm1>, port: u32, size: u32) -> (r: bool)
 }
 
 /// Whether hv drops the root's write of `value`, `size` bytes at `port`, to PM1 control register
-/// `pm1`: it sets SLP_EN with a sleep type other than `allowed`.
+/// `pm1`: it sets SLP_EN, in either of the register's first two bytes, with a sleep type other than
+/// `allowed`.
 fn refused(pm1: Option<Pm1>, allowed: Option<u8>, port: u32, size: u32, value: u32) -> (r: bool)
     requires
         1 <= size <= 4,
@@ -308,8 +310,25 @@ fn refused(pm1: Option<Pm1>, allowed: Option<u8>, port: u32, size: u32, value: u
         Some(b) => b,
         None => return false,
     };
-    let control = b.port as u32 + 1;
-    if b.len < 2 || control < port || control - port >= size {
+    let first = b.port as u32;
+    b.len >= 2 && (asks(first, allowed, port, size, value) || asks(
+        first + 1,
+        allowed,
+        port,
+        size,
+        value,
+    ))
+}
+
+/// Whether the write of `value`, `size` bytes at `port`, writes the byte at port `control` with
+/// SLP_EN set and a sleep type other than `allowed`.
+fn asks(control: u32, allowed: Option<u8>, port: u32, size: u32, value: u32) -> (r: bool)
+    requires
+        1 <= size <= 4,
+    ensures
+        r == spec::asks(control as int, allowed, port as int, size as int, value),
+{
+    if control < port || control - port >= size {
         return false;
     }
     let byte = (value >> ((control - port) * 8)) & 0xff;

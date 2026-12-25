@@ -351,12 +351,15 @@ The refusals that real firmware may trip:
   Linux does.
 - **A sleep register that hv can't police.** The root may enter no sleep state but S5, since the platform would
   resume without hv, so hv polices every register that requests one ([root
-  partition](architecture/root-partition.md#intercepts)). It refuses a FADT with a sleep control register
-  (`SLEEP_CONTROL_REG`, hardware-reduced ACPI) in any address space, a PM1 control block (`X_PM1a_CNT_BLK` or
-  `X_PM1b_CNT_BLK`) outside I/O space or past its first port's bit 0, a PM1 control block or `SMI_CMD` past port
-  FFFFh, which names no I/O port, and a `PM1_CNT_LEN` below 2, and names the register in the log (owner decision,
-  2026-12-03, to revisit on the test machine if it trips). It also refuses a PM1 control block for which the older field
-  (`PM1a_CNT_BLK` or `PM1b_CNT_BLK`) and the newer one name different registers (#3046).
+  partition](architecture/root-partition.md#intercepts)). It refuses a FADT with a PM1 control block
+  (`X_PM1a_CNT_BLK` or `X_PM1b_CNT_BLK`) outside I/O space or past its first port's bit 0, a PM1 control block or
+  `SMI_CMD` past port FFFFh, which names no I/O port, and a `PM1_CNT_LEN` below 2, and names the register in the log
+  (owner decision, 2026-12-03, to revisit on the test machine if it trips). It also refuses a PM1 control block for
+  which the older field (`PM1a_CNT_BLK` or `PM1b_CNT_BLK`) and the newer one name different registers, and a sleep
+  control register (`SLEEP_CONTROL_REG`) on a hardware-reduced platform, and on any other platform unless it's the
+  first or second byte of PM1a's control register, where hv polices it. Many real machines name one there (#3046): hv's
+  check takes 656 of the 662 FADTs in [linuxhw/ACPI](https://github.com/linuxhw/ACPI), and the other 6 are of
+  hardware-reduced platforms.
 - **No x2APIC**, and an invalid BootInfo (hvloader and hv out of step).
 - **Memory past the root's tables.** The root's EPT or NPT ends at 48 address bits at most, and lower where Intel's
   TME-MK takes some of the processor's. hv's frame table ends there too. If the memory map lists memory past that end,
@@ -876,7 +879,7 @@ The checks, in hv's order:
 | `dmar-units` | At least one unit, each on PCI segment 0, with a nonzero, 4-KByte-aligned register base that no other unit shares, and one unit with INCLUDE_PCI_ALL |
 | `dmar-unit-count` | At most 1024 units, the status words that one frame holds |
 | `dmar-unit-window` | Each unit's registers end inside the entry identity map |
-| `acpi-sleep` | hv can police every sleep control that the FADT names: it names no sleep control register; its PM1 control blocks are I/O ports below 64 KiB, at bit offset 0, and at least 2 bytes long, and each block's older and newer field, where both name one, give the same port; and its SMI command port is below 64 KiB. Whether `\_S5_` is usable is no refusal, and goes in `detail` |
+| `acpi-sleep` | hv can police every sleep control that the FADT names: its PM1 control blocks are I/O ports below 64 KiB, at bit offset 0, and at least 2 bytes long, and each block's older and newer field, where both name one, give the same port; its sleep control register, if it names one, is the first or second byte of PM1a's, and the platform isn't hardware-reduced; and its SMI command port is below 64 KiB. Whether `\_S5_` is usable is no refusal, and goes in `detail` |
 | `frame-table` | hv's frame table over the memory map, hv's ranges from BootInfo, the RMRRs, and the units' registers, below the physical-address limit that CPUID gives, capped at the root EPT's width |
 | `x2apic` | The bootstrap processor has an x2APIC |
 | `vtd-pool-reach` | The DMAR's host address width is at least 12 bits and covers the boot pool |

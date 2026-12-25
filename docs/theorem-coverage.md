@@ -218,7 +218,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 | The root's address space is its EPT's, or its NPT's | hv-partition `Partitions::refines`; hv-spec `theorems::proofs::lemma_inv_t3` |
 | The root policies decide as their specifications say | hv-partition `root::cpuid::view`, `root::msr::handle`, `root::io::handle`, `root::mtrr::Mtrrs`, `root::exits::decide`, and `root::cr` |
 | The intercepts that the policies describe confine the root, on each backend, given that the FADT's PM1 control registers are the platform's only sleep registers, and stay where it has them (trusted, below), that the port policy has each of them and the FADT's SMI command port, and that it hides each IOMMU that is a PCI function | hv-partition `root::proofs::lemma_confines`, `lemma_policed`, `lemma_answers`, `lemma_config_hidden`; hv-spec `intercepts::spec::confines` |
-| The PM1 control registers, the SMI command port, and S5's sleep types that hv takes are the ones that the FADT and its DSDT give, and hv refuses one that the port policy can't police. It takes each one that the FADT names, those that ACPI has an operating system ignore too: the ones on a hardware-reduced platform, and a PM1 register's older field, which has to name the newer one's register | hv-acpi `sleep::controls::find` |
+| The PM1 control registers, the SMI command port, and S5's sleep types that hv takes are the ones that the FADT and its DSDT give, and hv refuses one that the port policy can't police. It takes each one that the FADT names, those that ACPI has an operating system ignore too: the ones on a hardware-reduced platform, and a PM1 register's older field, which has to name the newer one's register. A sleep control register that the FADT names is the first or second byte of PM1a's control register, whose sleep type for S5 is also its own, or hv refuses it. On a hardware-reduced platform, hv refuses any | hv-acpi `sleep::controls::find` |
 | Each table that hv takes is the first with its signature that the firmware's root table lists, the XSDT where the RSDP gives one, and hv does without one only if the root table lists none. hv doesn't do without a MADT or a FADT, and the FADT, the DMAR, and the IVRS that it takes are the only ones that the root table lists, as is the MCFG beside an IVRS | hv-acpi `lookup::tables`, `root_view::find`, `root_view::single` |
 | hv answers each MSR access of the root's that exits as that description says, given that the IA32_XSS states which hv's glue passes in are ones that the root's CPUID shows | hv-partition `root::proofs::lemma_handled` |
 | A run keeps the intercepts, the filters, and the bits of CR0 and CR4 that hv owns, in hv's block | hv-virt `Processor::enter` (`guest::spec::ran`) |
@@ -287,45 +287,47 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   (`npt::tom2_undefined`), root-vmx. hv-partition's root policies described in those terms, with proofs that the
   description meets them and that the MSR and port policies answer as each handling says (#1104), acpi-root-view. That
   proof takes the FADT's PM1 registers for the platform's only sleep registers (`pm1_only`), and that the policy has
-  each of them (`polices`, #3023). hv refuses to start where the FADT names a sleep register that isn't a PM1 control
-  register in I/O space (#608); that the platform has no other one is trusted (below). It polices firmware's S4BIOS
-  request at the FADT's SMI command port, if it names one (#1269), acpi-root-view. hv-acpi decides in verified code
-  which sleep registers and SMI command ports boot refuses, and finds the DSDT's `\_S5_`, with a contract that states
-  what `lemma_confines` takes of the platform, so that the glue only copies its result (`sleep::controls::find`, #1373,
-  #3023), acpi-root-view. The intercept filter, with boot's refusal of the sleep registers and SMI command ports that hv
-  doesn't police: a sleep control register, a PM1 control register outside I/O space or past its first port's bit 0, or
-  a PM1_CNT_LEN below 2 (#608), and a PM1 control register or an SMI command port at an I/O address past FFFFh (#1268),
-  root-vmx; the verified port policy also polices the S4BIOS request at the SMI command port (`io::Config.smi`, #608).
-  One root VMCS per root CPU that runs guests, which trusted glue builds with the root's EPT and filter (#610),
-  root-vmx. hv-vp's ICR emulation sends no physical INIT or SIPI, which it delivers as signals to root vCPUs instead,
-  and its IPIs reach only CPUs that run root vCPUs (`ipi_confined`, #1135), acpi-root-view, since the ICR's table of
-  root CPUs (`sipi::root_cpus`, trusted glue) holds only the CPUs with the root role that run guests (`Role::Root` and
-  the backend's `runs_guests`), which are those that run root vCPUs (#610). hv-partition's port policy hides hv's serial
-  console's UART on whichever COM port hv.toml picks, not only COM1 (`io::Config.console`, #1266, owner-confirmed),
-  root-vmx. hv owns the root's CR0.NW: a MOV to CR0 that changes it exits, the root reads back its own, and the CR0 that
-  hv puts into its block never has it (`lemma_cr0_nw`, #1277), root-vmx, which T3's intercepts now state (`cr0_clear`,
-  #1287, spec-model), and hv's boot glue, which is trusted, clears CR0.CD and NW before the APs copy its CR0 (#1289),
-  root-vmx. hv owns the root's CR0.NE on both backends, with a read shadow that keeps it set, so a MOV to CR0 that
-  clears it exits and raises #GP, and owns CR4.CET where the root's CPUID view hides CET, as under SVM in v0, so a write
-  that sets it exits and raises #GP too (`cr4_mask`, #1631), root-vmx. The VT-d side, as in T2 (#544), vtd-iommu. The
-  lock bits' boot check, which the invariant's `locked` needs, so that the root can't change how memory decodes or
-  bypass the IOMMUs: once BootInfo is validated and the boot pool is up, before ACPI, the frame table, VT-d, and the
-  APs, hv's glue reads the host bridge's locks (trusted), and hv refuses to start while one is open or while it doesn't
-  know the host bridge (#1257), over hv-boot's verified check of their values (#1254), and a lock MSR that the processor
-  lacks counts as open (#1262), vtd-iommu, with hv-boot's verified checks deciding each refusal, and its words, which
-  the bare-metal replay prints too (`check_known`, `check_closed`, `check_smrr`, #1401, vtd-iommu). hv-boot's table of
-  the host bridges that hv accepts (`locks::table`, `known`, #1264, vtd-iommu), a hardware model that the owner approved
-  on 2026-12-04, lists 21 host bridges: the 11th generation's UP3, UP4, and H35 lines, the 12th generation's S and H
-  lines, and the 13th and 14th generations' S lines, all with IA_UNTRUSTED. It requires 12 locks on each:
-  MSR_BIOS_DONE's IA_UNTRUSTED and package bits, which make the host bridge's memory-map registers read-only outside
-  SMM, and also MCHBAR, PCIEXBAR, and the VT-d windows, which have no lock bit; SMRR valid; and the lock bits of GGC,
-  PAVPC, DPR, PAM0, TOM, TOUUD, BDSM, BGSM, TSEGMB, and TOLUD. SMRR must also cover TSEG, from TSEGMB's base to BGSM's,
-  through hv-boot's verified `smrr_range` and `smrr_covers`, and each AP's SMRR must match the bootstrap processor's, or
-  the AP stays offline and hv refuses to start (#1265, vtd-iommu; trusted glue). The owner reads the datasheets' "OS"
-  column as outside SMM once IA_UNTRUSTED is set. On a listed host bridge, `locked` is checked; any other one hv refuses
-  without the development-only override (`unsafe_unlocked_platform`), under which each refusal becomes a warning. Under
-  the override, which every QEMU scenario sets but `platform-locks`, which leaves it unset to check the refusal, the
-  lock bits are an assumption about the platform.
+  each of them (`polices`, #3023). hv refuses to start where the FADT names a sleep register that is neither a PM1
+  control register in I/O space nor the first or second byte of PM1a's, where the policy polices it too (#608, #3046);
+  that the platform has no other one is trusted (below). It polices firmware's S4BIOS request at the FADT's SMI command
+  port, if it names one (#1269), acpi-root-view. hv-acpi decides in verified code which sleep registers and SMI command
+  ports boot refuses, and finds the DSDT's `\_S5_`, with a contract that states what `lemma_confines` takes of the
+  platform, so that the glue only copies its result (`sleep::controls::find`, #1373, #3023), acpi-root-view. The
+  intercept filter, with boot's refusal of the sleep registers and SMI command ports that hv doesn't police: a sleep
+  control register that isn't one of those two bytes, or any on a hardware-reduced platform, a PM1 control register
+  outside I/O space or past its first port's bit 0, or a PM1_CNT_LEN below 2 (#608), and a PM1 control register or an
+  SMI command port at an I/O address past FFFFh (#1268), root-vmx; the verified port policy also polices the S4BIOS
+  request at the SMI command port (`io::Config.smi`, #608). One root VMCS per root CPU that runs guests, which trusted
+  glue builds with the root's EPT and filter (#610), root-vmx. hv-vp's ICR emulation sends no physical INIT or SIPI,
+  which it delivers as signals to root vCPUs instead, and its IPIs reach only CPUs that run root vCPUs (`ipi_confined`,
+  #1135), acpi-root-view, since the ICR's table of root CPUs (`sipi::root_cpus`, trusted glue) holds only the CPUs with
+  the root role that run guests (`Role::Root` and the backend's `runs_guests`), which are those that run root vCPUs
+  (#610). hv-partition's port policy hides hv's serial console's UART on whichever COM port hv.toml picks, not only COM1
+  (`io::Config.console`, #1266, owner-confirmed), root-vmx. hv owns the root's CR0.NW: a MOV to CR0 that changes it
+  exits, the root reads back its own, and the CR0 that hv puts into its block never has it (`lemma_cr0_nw`, #1277),
+  root-vmx, which T3's intercepts now state (`cr0_clear`, #1287, spec-model), and hv's boot glue, which is trusted,
+  clears CR0.CD and NW before the APs copy its CR0 (#1289), root-vmx. hv owns the root's CR0.NE on both backends, with a
+  read shadow that keeps it set, so a MOV to CR0 that clears it exits and raises #GP, and owns CR4.CET where the root's
+  CPUID view hides CET, as under SVM in v0, so a write that sets it exits and raises #GP too (`cr4_mask`, #1631),
+  root-vmx. The VT-d side, as in T2 (#544), vtd-iommu. The lock bits' boot check, which the invariant's `locked` needs,
+  so that the root can't change how memory decodes or bypass the IOMMUs: once BootInfo is validated and the boot pool is
+  up, before ACPI, the frame table, VT-d, and the APs, hv's glue reads the host bridge's locks (trusted), and hv refuses
+  to start while one is open or while it doesn't know the host bridge (#1257), over hv-boot's verified check of their
+  values (#1254), and a lock MSR that the processor lacks counts as open (#1262), vtd-iommu, with hv-boot's verified
+  checks deciding each refusal, and its words, which the bare-metal replay prints too (`check_known`, `check_closed`,
+  `check_smrr`, #1401, vtd-iommu). hv-boot's table of the host bridges that hv accepts (`locks::table`, `known`, #1264,
+  vtd-iommu), a hardware model that the owner approved on 2026-12-04, lists 21 host bridges: the 11th generation's UP3,
+  UP4, and H35 lines, the 12th generation's S and H lines, and the 13th and 14th generations' S lines, all with
+  IA_UNTRUSTED. It requires 12 locks on each: MSR_BIOS_DONE's IA_UNTRUSTED and package bits, which make the host
+  bridge's memory-map registers read-only outside SMM, and also MCHBAR, PCIEXBAR, and the VT-d windows, which have no
+  lock bit; SMRR valid; and the lock bits of GGC, PAVPC, DPR, PAM0, TOM, TOUUD, BDSM, BGSM, TSEGMB, and TOLUD. SMRR must
+  also cover TSEG, from TSEGMB's base to BGSM's, through hv-boot's verified `smrr_range` and `smrr_covers`, and each
+  AP's SMRR must match the bootstrap processor's, or the AP stays offline and hv refuses to start (#1265, vtd-iommu;
+  trusted glue). The owner reads the datasheets' "OS" column as outside SMM once IA_UNTRUSTED is set. On a listed host
+  bridge, `locked` is checked; any other one hv refuses without the development-only override
+  (`unsafe_unlocked_platform`), under which each refusal becomes a warning. Under the override, which every QEMU
+  scenario sets but `platform-locks`, which leaves it unset to check the refusal, the lock bits are an assumption about
+  the platform.
 - **Not proved.**
   - **That under SVM, an entry doesn't change hv's block just for the VMRUN (#3026).** `Block::run_raw` asks for the
     VMCB that hv composed from the block as it is then. hv-svm keeps no record of its runs, as hv-vmx does, so
