@@ -371,6 +371,7 @@ impl Cpu {
                 Gave::Invalid(old(block).vmcs),
             ),
             spec::run_kept(*old(block), *final(block), outcome),
+            spec::ran_once(*old(self), *old(block), *final(self), *final(block), outcome),
             run::soft_spec::switched(
                 outcome,
                 old(self).soft,
@@ -384,6 +385,7 @@ impl Cpu {
             reveal(spec::gave);
         }
         let mut switch = self.switch(block.child, block.spec_ctrl);
+        let ghost before = switch;
         // SAFETY: the block's VMCS is current here, its host state is this processor's, its
         // controls confine the guest to what hv gave it, and the processor supports the
         // mitigations that `set_mitigations` turned on.
@@ -401,6 +403,9 @@ impl Cpu {
         block.spec_ctrl = switch.guest_spec_ctrl;
         if matches!(outcome, Err(run::NotRun::Failed(_))) {
             stall();
+        }
+        proof {
+            proofs::lemma_ran_once(*old(self), *old(block), *self, *block, outcome, before, switch);
         }
         outcome
     }
@@ -524,6 +529,13 @@ impl Cpu {
             r.2@ matches Gave::Decoded(raw) ==> (!(r.0.exit is Unsupported) && r.0.exit != (
             Exit::MachineCheck { entry: true }) ==> !exits::declined(raw, *final(block))),
             spec::concluded(prepared, *final(block), r.0),
+            spec::spec_ctrl_concluded(
+                prepared.spec_ctrl,
+                old(block).spec_ctrl,
+                outcome,
+                final(block).spec_ctrl,
+                r.0.exit,
+            ),
             spec::soft_concluded(
                 own(prepared.vmcs, prepared.child),
                 own(old(block).vmcs, prepared.child),
@@ -625,6 +637,13 @@ impl Cpu {
             r.2@ matches Gave::Decoded(raw) ==> (!(r.0.exit is Unsupported) && r.0.exit != (
             Exit::MachineCheck { entry: true }) ==> !exits::declined(raw, *final(block))),
             spec::concluded(prepared, *final(block), r.0),
+            spec::spec_ctrl_concluded(
+                prepared.spec_ctrl,
+                old(block).spec_ctrl,
+                outcome,
+                final(block).spec_ctrl,
+                r.0.exit,
+            ),
             spec::soft_concluded(
                 own(prepared.vmcs, prepared.child),
                 own(old(block).vmcs, prepared.child),
@@ -1141,6 +1160,7 @@ impl Processor for Cpu {
     fn enter(&mut self, block: &mut Block, check: Tracked<Refreshed<'_>>) -> (info: ExitInfo)
         ensures
             final(self).spec_mitigations() == old(self).spec_mitigations(),
+            spec::entry_ran(*old(self), *old(block), *final(self), *final(block), info.exit),
             spec::soft_switched(*old(self), *old(block), *final(self), *final(block), info.exit),
             // An unsupported exit has its reason (`spec::gave`), which the block keeps.
             info.exit is Unsupported ==> spec::gave(
@@ -1164,8 +1184,9 @@ impl Processor for Cpu {
             controls.event_error_code,
             controls.entry_instruction_length,
         );
+        let ghost entering = *self;
         let ran = self.run(block, check);
-        let ghost after = *block;
+        let ghost (left, after) = (*self, *block);
         let (info, report, gave) = self.conclude(block, ran, saved, planned, Ghost(prepared));
         proof {
             proofs::lemma_adopted_again(
@@ -1193,6 +1214,19 @@ impl Processor for Cpu {
                 *block,
                 prepared,
                 after,
+                ran,
+                info.exit,
+                r.exit,
+            );
+            proofs::lemma_entry_ran(
+                *old(self),
+                *old(block),
+                entering,
+                prepared,
+                left,
+                after,
+                *self,
+                *block,
                 ran,
                 info.exit,
                 r.exit,
