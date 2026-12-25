@@ -606,7 +606,8 @@ hold, below).
     the root partition and of the DispatchVp glue link the block that a CPU enters to its partition's EPT root: the
     root's run loop enters the CPU's own root vCPU, whose nested root is the root EPT's, and DispatchVp's `refresh`
     enters the dispatched VP of the child that it names, whose nested root is that child's EPT root (above), which the
-    child keeps while it lives.
+    child keeps while it lives. The rows on the traces also vouch for the caches' steps while no CPU holds the lock,
+    each of which has a lemma of its own, and for the CPUs' caches being empty when the run loop starts (#3179).
 - **Not proved.**
   - What no contract says of an entry is review's: that hv's glue makes no second slot for a CPU's checks, of which the
     trust report shows every maker (`check_slot`, in [TRUSTED.md](TRUSTED.md#restricted-names)), as it shows that only
@@ -623,7 +624,8 @@ hold, below).
   and hv's run loop through a hold. The last one says what changes hv-spec's state, during a hold and between two, and
   how each CPU came to be in its partition at a hold's end (#3054). Which VPs run then, and in what state, follows from
   hv-spec's steps. INVEPT of a root's context, in hv's EPT invalidation glue, and the adapters to hv-ept and hv-iommu.
-  And hv-hwspec's models of the TLBs and the IOMMUs.
+  And hv-hwspec's models of the TLBs and the IOMMUs. The rows on the caches speak of the time while no CPU holds the
+  lock, too (#3179).
 - **Open.**
   - What else the run loop's induction takes, world-switch. H1 and the two timeline premises stay hypotheses. What other
     CPUs' fills read during a call needs no software walk of a child's EPT by hv to span an acknowledgment of an unmap's
