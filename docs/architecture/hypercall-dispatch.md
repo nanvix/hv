@@ -88,7 +88,7 @@ flowchart TD
     CP --> DV{"Decode and validate the inputs"}
     DV -- "fail" --> ST
     DV -- "pass" --> HD["the call class's handler:<br/>typed arguments, state preconditions, the work"]
-    HD --> OUT["write the outputs once: to the output page,<br/>after re-checking its frame, or to RDX (DispatchVp)"]
+    HD --> OUT["write the outputs once, to the output page,<br/>after re-checking its frame"]
     OUT --> RET["status and reps completed in RAX"]
 ```
 
