@@ -28,8 +28,8 @@
 //! a trace of memory's changes (`memory_steps`): each step one CPU's write, as its backend's model
 //! says (`cpu_wrote`), devices' writes (`devices_wrote`), or a write that misses every table. A
 //! step of hardware's changes only what `hardware_wrote` allows at the memory before it
-//! (`lemma_hardware_write`). The run loop doesn't supply that trace yet: nothing calls
-//! `lemma_system_writes`.
+//! (`lemma_hardware_write`). That memory changes in no other way is trusted (docs/TRUSTED.md, "hv's
+//! run loop through a hold", its clause (5)), so nothing calls `lemma_system_writes`.
 
 use hv_hwspec::addr::{PhysAddr, PhysMem, frame_number};
 use hv_paging::cache::{lemma_dead_ok_none, written_within};
@@ -161,10 +161,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         ||| self.misses(pm, pm2)
     }
 
-    /// Whether physical memories `pms` are a trace of memory's changes between calls: each memory
-    /// follows the one before it through one change (`memory_step`), judged at that memory. What
-    /// the CPUs and the IOMMUs cache stays as it is through the trace: fills and evictions are
-    /// steps of their own.
+    /// Whether physical memories `pms` are a trace of memory's changes between two calls, or from
+    /// the run loop's start to the first: each memory follows the one before it through one change
+    /// (`memory_step`), judged at that memory. What the CPUs and the IOMMUs cache stays as it is
+    /// through the trace: fills and evictions are steps of their own.
     pub open(super) spec fn memory_steps<C: CacheModel>(
         &self,
         st: State,

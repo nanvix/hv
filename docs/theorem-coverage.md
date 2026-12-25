@@ -412,9 +412,9 @@ CPU to be inside the partition that it runs (trusted, below). The rows on O1, on
 to read hv's tables as hv wrote them (H1), and so for the IOMMUs. The rows on a hold take its two timeline premises, and
 the traces that trusted rows vouch for (below). And the row on `system_ok` takes two of its own: that no CPU caches
 anything at the start, which under VMX an INVEPT of all contexts makes so (the last row), and at a hold's end, how each
-CPU inside the partition that hv-spec has it run got there. And it takes the trace of memory's changes between two
-holds, over each stretch in which only memory changes: fills and the run loop's steps are steps of their own. For both,
-a trusted row vouches (hv's run loop through a hold, below).
+CPU inside the partition that hv-spec has it run got there. And it takes the trace of memory's changes while no CPU
+holds the lock, over each stretch in which only memory changes: fills and the run loop's steps are steps of their own.
+For both, a trusted row vouches (hv's run loop through a hold, below).
 
 | What's proved | The statement |
 |---|---|
@@ -623,14 +623,15 @@ a trusted row vouches (hv's run loop through a hold, below).
   CPU is inside. The rows that vouch for this: hv's EPT invalidation glue, hv's caches through a hold, hv's root
   partition, and hv's DispatchVp glue. Then the rows that vouch for each CPU's and each IOMMU's trace through a hold,
   and for the run loop's steps: hv's caches through a hold, hv's IOMMUs through a hold, hv's AMD IOMMUs through a hold,
-  and hv's run loop through a hold. The last one says what changes hv-spec's state, during a hold and between two,
-  how each CPU came to be in its partition at a hold's end (#3054), and what changes memory between two holds (#3153):
-  only writes that a model allows, or that miss every table of the EPTs, the NPTs and the IOMMUs. For guests' writes and
-  their walks', hv-partition derives it from the hardware models: over a trace of the CPUs' write steps, each one CPU's
-  write as its model relates it, which may change several words, from its first memory to its last (`lemma_cpus_wrote`),
-  and over a trace that includes devices' writes, and any that miss every table, step by step (`lemma_system_writes`).
-  Which VPs run at a hold's end, and in what state, follows from hv-spec's steps. INVEPT of a root's context, in hv's
-  EPT invalidation glue, and the adapters to hv-ept and hv-iommu. And hv-hwspec's models of the TLBs and the IOMMUs.
+  and hv's run loop through a hold. The last one says what changes hv-spec's state, during a hold and between two, how
+  each CPU came to be in its partition at a hold's end (#3054), and what changes memory while no CPU holds the lock
+  (#3153): only writes that a model allows, or that miss every table of the EPTs, the NPTs and the IOMMUs. For guests'
+  writes and their walks', hv-partition derives it from the hardware models: over a trace of the CPUs' write steps, each
+  one CPU's write as its model relates it, which may change several words, from its first memory to its last
+  (`lemma_cpus_wrote`), and over a trace that includes devices' writes, and any that miss every table, step by step
+  (`lemma_system_writes`). Which VPs run at a hold's end, and in what state, follows from hv-spec's steps. INVEPT of a
+  root's context, in hv's EPT invalidation glue, and the adapters to hv-ept and hv-iommu. And hv-hwspec's models of the
+  TLBs and the IOMMUs.
 - **Open.**
   - What else the run loop's induction takes, world-switch. H1 and the two timeline premises stay hypotheses. What other
     CPUs' fills read during a call needs no software walk of a child's EPT by hv to span an acknowledgment of an unmap's
