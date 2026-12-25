@@ -33,12 +33,11 @@ use hv_virt::block::ControlBlock;
 use hv_virt::exit::Exit;
 use hv_virt::guest::spec::{Guest, ran};
 use hv_virt::guest::{Reg, Segment as Name};
-use hv_virt::processor::Run;
 use vstd::prelude::*;
 
 use super::spec::unsaved;
 use crate::block::{Block, SVME};
-use crate::cpu::{State, Vmrun};
+use crate::cpu::{Run, State, Vmrun};
 use crate::exits::cr::spec::done as cr_done;
 use crate::exits::msr::spec as msr;
 use crate::view::spec::vmcb_attributes;
@@ -346,7 +345,7 @@ pub open spec fn settles(s: State, g: Guest) -> bool {
 /// (`adjusted`), and the pending debug exceptions, which only the block holds.
 #[verifier::opaque]
 pub open spec fn adjusts(g: Guest, h: Guest) -> bool {
-    &&& h.syscall == g.syscall
+    &&& h.syscall == g.syscall && h.spec_ctrl == g.spec_ctrl
     &&& h.cr0_owned == g.cr0_owned && h.cr4_owned == g.cr4_owned
     &&& forall|r: Reg|
         !(r is Rip || r is Rflags || r is Dr6 || r is DebugCtl || r is PendingDebug)
@@ -388,6 +387,11 @@ pub open spec fn fault(code: u64, info2: u64) -> Option<u64> {
     }
 }
 
+/// The page fault that ended run `e`, by its address, if one did (`fault`).
+pub open spec fn fault_of(e: Run) -> Option<u64> {
+    fault(e.exit.exit_code, e.exit.exit_info2)
+}
+
 /// The run that VMRUN `v` made.
 pub open spec fn run_of(v: Vmrun) -> Run {
     Run {
@@ -396,7 +400,7 @@ pub open spec fn run_of(v: Vmrun) -> Run {
         left: |r: HwReg| held(v.left(), r),
         given: |n: u8| whole(v.given(), n),
         taken: |n: u8| whole(v.taken(), n),
-        fault: fault(v.code(), v.info2()),
+        exit: v.taken().vmcb.control,
     }
 }
 
@@ -419,7 +423,7 @@ pub open spec fn takes(e: Run, g: Guest) -> bool {
 /// left, and did at most one thing for it (`followed`). That it's what the run's exit asks for,
 /// `exit::spec::taken_back` says.
 pub open spec fn continues(e: Run, h: Guest) -> bool {
-    exists|g: Guest| takes(e, g) && #[trigger] followed(e.fault, g, h)
+    exists|g: Guest| takes(e, g) && #[trigger] followed(fault_of(e), g, h)
 }
 
 /// A processor with capabilities `caps` that had made the runs `before` made one more, which gives

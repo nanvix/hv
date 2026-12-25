@@ -238,6 +238,7 @@ impl Block {
             final(self).guest() == (Guest {
                 regs: final(self).guest().regs,
                 syscall: final(self).guest().syscall,
+                spec_ctrl: final(self).guest().spec_ctrl,
                 ..old(self).guest()
             }),
             final(self).guest().reg(Reg::DebugCtl) == old(self).guest().reg(Reg::DebugCtl),
@@ -478,6 +479,7 @@ impl Block {
             ),
             old(self).exited() && spec_ctrl_ok(*old(self)) ==> final(self).canonical(),
             final(self).placement() == old(self).placement(),
+            final(self).spec_routed() == old(self).spec_routed(),
             forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
             final(self).entry_rip() == old(self).entry_rip(),
             final(self).spec_kicked() == old(self).spec_kicked(),

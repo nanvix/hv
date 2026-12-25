@@ -54,8 +54,6 @@ use hv_virt::guest::spec::Guest;
 #[cfg(verus_only)]
 use hv_virt::guest::spec::GuestState;
 use hv_virt::processor::Processor;
-#[cfg(verus_only)]
-use hv_virt::processor::Run;
 use vstd::prelude::*;
 
 use crate::asid::Assigned;
@@ -84,9 +82,9 @@ use crate::block::run::regs::{adjusts, settles};
 use crate::block::run::spec::{holds, owned_kept, same, switched};
 use crate::block::run::{Prepared, Snapshot};
 use crate::caps::Caps;
-#[cfg(verus_only)]
-use crate::cpu::Setting;
 use crate::cpu::{Cpu, Mitigations, Paging, Permit, Vmrun};
+#[cfg(verus_only)]
+use crate::cpu::{Run, Setting};
 use crate::fetch::Port;
 use crate::step::{self, Armed};
 use refused::Refused;
@@ -728,6 +726,10 @@ impl<H> Runner<H> {
                     == Exit::Unsupported { reason: c as u32 }))
             },
             r.0 is Broken ==> final(block).asid_given_up(),
+            r.0 is Broken ==> final(block).spec_routed() == (Routed {
+                end: final(block).spec_routed().end,
+                ..old(block).spec_routed()
+            }),
     {
         let kicked = kick && self.kick.is_some();
         let (a, snapshot, Ghost(taken), mut switch, debugctl, prepared) = self.prepare_entry(
@@ -808,6 +810,7 @@ impl<H> Runner<H> {
             old(block).guest() == (Guest {
                 regs: old(block).guest().regs,
                 syscall: old(block).guest().syscall,
+                spec_ctrl: old(block).guest().spec_ctrl,
                 ..taken.guest()
             }),
             old(block).placement() == taken.placement(),
@@ -825,6 +828,7 @@ impl<H> Runner<H> {
                 &&& final(block).guest() == (Guest {
                     regs: final(block).guest().regs,
                     syscall: final(block).guest().syscall,
+                    spec_ctrl: final(block).guest().spec_ctrl,
                     ..taken.guest()
                 })
                 &&& settles(old(block).state(), final(block).guest())
@@ -841,6 +845,10 @@ impl<H> Runner<H> {
                 &&& e is TripleFault || e is Unsupported
                 &&& same(*final(block), taken)
                 &&& final(block).asid_given_up()
+                &&& final(block).spec_routed() == (Routed {
+                    end: final(block).spec_routed().end,
+                    ..old(block).spec_routed()
+                })
                 &&& (final(block).spec_routed().end matches End::Broken(c, why) && c == code
                     && spec::broke(c, why) && (c == VMEXIT_SHUTDOWN ==> e is TripleFault) && (c
                     != VMEXIT_SHUTDOWN ==> e == Exit::Unsupported { reason: c as u32 }))
