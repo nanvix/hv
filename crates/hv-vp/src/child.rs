@@ -70,7 +70,7 @@ use hv_virt::guest::{Activity, Owned, Reg, Segment};
 use hv_virt::guest::{CHILD_CR0, CHILD_CR4};
 use hv_virt::held::Held;
 #[cfg(verus_keep_ghost)]
-use hv_virt::held::{same, software};
+use hv_virt::held::{keeps, same, software};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 #[cfg(verus_keep_ghost)]
@@ -139,9 +139,11 @@ use crate::switch::exited::reports;
 use crate::switch::halt::{lemma_decided, model_halt, waiting};
 use crate::switch::held::{RootHeld, Switched};
 #[cfg(verus_keep_ghost)]
-use crate::switch::held::{given_back, switched_in, switched_out};
+use crate::switch::held::{given_back, stands, switched_in};
 #[cfg(verus_keep_ghost)]
 use crate::switch::inject::lemma_record_agrees;
+#[cfg(verus_keep_ghost)]
+use crate::switch::proofs::lemma_xss_exits;
 #[cfg(verus_keep_ghost)]
 use crate::switch::spec::{apic_msr as spec_apic_msr, spec_ctrl_apart};
 #[cfg(verus_keep_ghost)]
@@ -2136,13 +2138,14 @@ pub trait Host<B: ControlBlock>: RawReader {
     /// CPU back to the root's, after the VP's last exit of the dispatch. It changes only the
     /// record's values of `switch::SWITCHED_MSRS` and what its XSAVE area holds.
     ///
-    /// The record then has what the CPU held, `regs`, in the registers that hv has to switch for this
-    /// backend, but for XCR0 and IA32_XSS, of which it has the VP's already
-    /// (`switch::held::switched_out`). And the CPU holds in them what the host kept in `enter`, as `root`
-    /// said.
+    /// The record then has what the CPU held, `regs`, in the registers that hv has to switch for
+    /// this backend (`switch::held::stands`). It has the VP's XCR0 and IA32_XSS already, since the
+    /// CPU holds the record's (`Switched::current`), so the host takes neither from it. And the CPU
+    /// holds in these registers what the host kept in `enter`, as `root` said.
     fn leave(&mut self, rec: &mut Record<B>, regs: &mut Tracked<Held>, root: &mut Tracked<RootHeld>)
         requires
             old(root)@.root() is Some,
+            Switched::of(old(regs)@, *old(rec)).current(),
         ensures
             *final(rec) == (Record {
                 msrs: final(rec).msrs,
@@ -2150,7 +2153,7 @@ pub trait Host<B: ControlBlock>: RawReader {
                 ..*old(rec)
             }),
             final(rec).keeps_areas(*old(rec)),
-            switched_out(*old(rec), *final(rec), old(regs)@),
+            stands(*final(rec), old(regs)@),
             given_back::<B>(old(root)@.root()->Some_0, final(regs)@),
             final(root)@.root() is None,
     ;
@@ -3696,7 +3699,7 @@ fn plan_a<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
         r.1@.plan() == r.0,
         bus.of_side(final(last)@),
 {
-    let (events, seen) = bus.snapshot(last);
+    let (events, seen) = bus.snapshot(Tracked(None), last);
     let mine = plan(rec.redo, events.nmi, above_cr8(events.interrupt, rec.cr8), state, debug);
     let ghost mut planned = Planned {
         words: seen@.value(),
@@ -6041,6 +6044,7 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
         planning.ok(),
         old(block).guest().nested_root == root,
         old(block).guest().vp_tag == tag,
+        (old(block).guest().filter.msr)(IA32_XSS, true),
     ensures
         final(cpu).cpu() == old(cpu).cpu(),
         final(cpu).caps() == old(cpu).caps(),
@@ -6048,6 +6052,7 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
         old(cpu).runs().is_prefix_of(final(cpu).runs()),
         r is None || r->Some_0.exit is Gated ==> final(cpu).runs() == old(cpu).runs(),
         r is None || r->Some_0.exit is Gated ==> same::<P::Block>(old(regs)@, final(regs)@),
+        keeps(old(regs)@, final(regs)@, true),
         final(cpu).current() == old(cpu).current(),
         final(block).placement().id == old(block).placement().id,
         final(block).placement().cpu == old(block).placement().cpu,
@@ -6186,6 +6191,7 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
     Ghost(start): Ghost<(Seq<P::Run>, Switched)>,
 ) -> (r: Result<ExitInfo, Stop>)
     requires
+        Switched::of(old(regs)@, *old(rec)).current(),
         ran_own::<P>(
             old(cpu).runs_on(),
             start,
@@ -6250,6 +6256,7 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
         },
         final(steps)@.first() == old(steps)@.first(),
         final(calls)@.made() == final(steps)@.calls(),
+        Switched::of(final(regs)@, *final(rec)).current(),
         r == Err::<ExitInfo, Stop>(Stop::MachineCheck) || ran_own::<P>(
             final(cpu).runs_on(),
             start,
@@ -6281,6 +6288,9 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
     let ghost planned = *rec;
     let ghost phase = Phase::Planned { plan, carried };
     let ghost (was, entries) = ((cpu.runs(), Switched::of(regs@, *rec)), steps@.entries());
+    proof {
+        lemma_xss_exits(rec.block.guest().filter);
+    }
     let offset = host.tsc_offset();
     let Some(info) = enter_planned(
         cpu,
@@ -6600,6 +6610,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
     regs: &mut Tracked<Held>,
 ) -> (r: (Stop, u32, bool, Option<u8>, Option<WakeSet>))
     requires
+        Switched::of(old(regs)@, *old(rec)).current(),
         old(steps)@.ends(*old(rec), pic, Phase::Out, None),
         old(steps)@.first() == (Point { rec: *old(rec), left: pic, phase: Phase::Out }),
         old(calls)@.made() == old(steps)@.calls(),
@@ -6623,6 +6634,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         final(steps)@.ends(*final(rec), r.3, Phase::Out, Some(r.0)),
         final(calls)@.made() == final(steps)@.calls(),
         final(steps)@.gated() ==> held_back::<P>(final(rec).block),
+        Switched::of(final(regs)@, *final(rec)).current(),
         r.0 is MachineCheck || ran_own::<P>(
             old(cpu).runs_on(),
             (old(cpu).runs(), Switched::of(old(regs)@, *old(rec))),
@@ -6664,6 +6676,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             steps@.ends(*rec, pic.left, Phase::Out, None),
             calls@.made() == steps@.calls(),
             cpu.runs_on() == old(cpu).runs_on(),
+            Switched::of(regs@, *rec).current(),
             ran_own::<P>(
                 cpu.runs_on(),
                 (old(cpu).runs(), Switched::of(old(regs)@, *old(rec))),

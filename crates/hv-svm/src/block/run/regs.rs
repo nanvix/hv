@@ -19,6 +19,7 @@
 //! between two runs. The interrupt shadow, which VMRUN loads and #VMEXIT saves as well, is no
 //! register: hv-virt's view has it apart.
 
+use hv_hwspec::addr::PhysMem;
 use hv_hwspec::bits::bit;
 use hv_hwspec::insn::Insn;
 use hv_hwspec::regs::{
@@ -27,6 +28,7 @@ use hv_hwspec::regs::{
 };
 use hv_hwspec::svm::caps::{SvmCaps, canonical};
 use hv_hwspec::svm::exit::{VMEXIT_EXCP0, VMEXIT_INVALID, rip_defined, save_defined};
+use hv_hwspec::svm::intercepts::{Instruction, msr_exits};
 use hv_hwspec::svm::regs::{CSTAR, KERNEL_GS_BASE, LSTAR, SFMASK, STAR};
 use hv_hwspec::svm::state::{
     base_held, compared, cr0_held, dr6_held, dr7_held, rflags_held, vmexit_written, vmload_loaded,
@@ -36,7 +38,7 @@ use hv_hwspec::svm::vmcb as model;
 use hv_hwspec::svm::vmrun::{long_mode, mode};
 use hv_intrinsics::svm::Switch;
 use hv_virt::block::ControlBlock;
-use hv_virt::block::spec::IA32_SPEC_CTRL;
+use hv_virt::block::spec::{IA32_SPEC_CTRL, IA32_XSS};
 use hv_virt::exit::Exit;
 use hv_virt::guest::spec::{Guest, ran};
 use hv_virt::guest::{Reg, Segment as Name};
@@ -51,6 +53,7 @@ use crate::cpu::spec::moves_spec_ctrl;
 use crate::cpu::{On, Run, State, Vmrun};
 use crate::exits::cr::spec::done as cr_done;
 use crate::exits::msr::spec as msr;
+use crate::intercepts::spec::exits;
 use crate::step::Armed;
 use crate::view::spec::vmcb_attributes;
 
@@ -571,6 +574,18 @@ pub open spec fn passed_on(v: Option<Vmrun>, before: Held, after: Held) -> bool 
         },
         _ => same::<Block>(before, after),
     }
+}
+
+/// The guest of VMRUN `v`, which entered block `b`, left XCR0 as it found it if the VMCB has XSETBV
+/// exit, and IA32_XSS if it has each of the guest's writes of the MSR exit, by hv-hwspec's model
+/// (`svm::intercepts`, T3), in any physical memory that holds the MSRPM of the block's filter, as
+/// the processor's does (`Block::msrpm_in_memory`). No other instruction leaves another value in
+/// XCR0, and one that exits doesn't write its register.
+pub open spec fn unwritten(b: Block, v: Vmrun) -> bool {
+    let (c, xss) = (b.page()@.control, HwReg::Msr(IA32_XSS));
+    &&& exits(c, Instruction::Xsetbv) ==> v.has().at(HwReg::Xcr0) == v.had().at(HwReg::Xcr0)
+    &&& (forall|pm: PhysMem| #[trigger] b.msrpm_in_memory(pm) ==> msr_exits(pm, c, IA32_XSS, true))
+        ==> v.has().at(xss) == v.had().at(xss)
 }
 
 /// The processor had made the runs `was`, and has made `runs` since. In the registers that hv switches

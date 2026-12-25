@@ -299,9 +299,16 @@ impl<'a> Hv<'a> {
     /// external interrupts that are, from the highest.
     fn events(&self) -> (bool, Vec<u8>) {
         let slot = self.held_slot();
-        let nmi = slot.snapshot(Tracked::assume_new()).0.nmi;
+        let nmi = slot
+            .snapshot(Tracked::assume_new(), Tracked::assume_new())
+            .0
+            .nmi;
         let mut vectors = Vec::new();
-        while let Some(vector) = slot.snapshot(Tracked::assume_new()).0.interrupt {
+        while let Some(vector) = slot
+            .snapshot(Tracked::assume_new(), Tracked::assume_new())
+            .0
+            .interrupt
+        {
             let e = Injection::Interrupt { vector };
             slot.take(e, Tracked::assume_new(), Tracked::assume_new());
             vectors.push(vector);

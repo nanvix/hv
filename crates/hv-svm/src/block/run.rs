@@ -27,6 +27,8 @@ use hv_intrinsics::svm::{Entry, Gprs, Kick, Switch, vmrun_guest};
 #[cfg(verus_keep_ghost)]
 use hv_virt::block::ControlBlock;
 #[cfg(verus_keep_ghost)]
+use hv_virt::block::spec::IA32_XSS;
+#[cfg(verus_keep_ghost)]
 use hv_virt::caps::Caps;
 #[cfg(verus_keep_ghost)]
 use hv_virt::guest::Reg;
@@ -34,6 +36,8 @@ use hv_virt::guest::Segment as Name;
 #[cfg(verus_keep_ghost)]
 use hv_virt::guest::spec::Guest;
 use hv_virt::held::Held;
+#[cfg(verus_keep_ghost)]
+use hv_virt::held::keeps;
 use vstd::prelude::*;
 use vstd::raw_ptr::ptr_ref;
 
@@ -128,9 +132,10 @@ impl Block {
     /// guest's value of each MSR that it takes changes (`spec::switch_kept`).
     ///
     /// In the registers that hv switches itself and hv-svm leaves alone (`regs::spared`), which no
-    /// world switch of SVM's moves and the trampoline doesn't touch, the guest found what the processor
-    /// held, which `held` says, and `held` then says what it left. The record has both (`Vmrun::had`,
-    /// `has`).
+    /// world switch of SVM's moves and the trampoline doesn't touch, the guest found what the
+    /// processor held, which `held` says, and `held` then says what it left. The record has both
+    /// (`Vmrun::had`, `has`). It left XCR0 and IA32_XSS as it found them, where the VMCB has XSETBV
+    /// and the guest's writes of that MSR exit (`regs::unwritten`).
     ///
     /// # Safety
     ///
@@ -175,6 +180,7 @@ impl Block {
                 } else {
                     old(cpu).spec_runs().push(regs::run_of(v))
                 }
+                &&& v.code() != VMEXIT_INVALID ==> regs::unwritten(*old(self), v)
                 &&& v.code() != VMEXIT_INVALID ==> regs::found(
                     old(cpu).spec_caps()@,
                     old(self).page()@,
@@ -298,6 +304,7 @@ impl Block {
             }),
             r.0 is Gated ==> r.1@ is None && final(cpu).spec_runs() == old(cpu).spec_runs(),
             regs::passed_on(r.1@, old(held)@, final(held)@),
+            keeps(old(held)@, final(held)@, (old(self).guest().filter.msr)(IA32_XSS, true)),
             final(cpu).ran_since(old(cpu)),
             old(self).canonical() && !(r.0 is Exited && !save_defined(
                 final(self).page().control.exit_code,
@@ -383,6 +390,7 @@ impl Block {
             }),
             r.0 is Gated ==> r.1@ is None && final(cpu).spec_runs() == old(cpu).spec_runs(),
             regs::passed_on(r.1@, old(held)@, final(held)@),
+            keeps(old(held)@, final(held)@, (old(self).guest().filter.msr)(IA32_XSS, true)),
             final(cpu).ran_since(old(cpu)),
     {
         proof {
@@ -393,6 +401,18 @@ impl Block {
         let (e, ran) = unsafe {
             self.run_raw(&mut gprs, debug, host, gate, switch, kick, cpu, Tracked(prepared), held)
         };
+        proof {
+            let v = ran@;
+            regs::proofs::lemma_unwritten(
+                prepared,
+                *old(cpu),
+                *old(self),
+                *old(switch),
+                v,
+                old(held)@,
+                held@,
+            );
+        }
         if let Entry::Exited = e {
             self.gprs = gprs.regs;
             self.dr = debug.save();
