@@ -13,8 +13,9 @@
 //! The first run of an entry finds that for the registers of the VP's record as hv enters it
 //! (`finds`), and at the exit, the record has what the last run left (`leaves`). A later run of the
 //! same entry, which only hv-svm makes, goes on from the one before it (`goes_on`). `lemma_runs`
-//! proves it of an entry, given that the record has what the CPU holds of the VP before the entry and
-//! after it.
+//! proves it of an entry, given that the record has what the CPU holds of the VP before the entry
+//! and after it. `run` takes it along a dispatch's run, where that's so at each entry, and where
+//! hv-spec's VP has the registers that the record does.
 
 use vstd::prelude::*;
 
@@ -43,6 +44,8 @@ use crate::record::proofs::lemma_reg_of;
 use crate::record::spec::{determined, reg_of};
 use crate::vps::regs::Loc;
 use crate::vps::regs::spec::{held, loc, name_of, plain, segment_index};
+
+pub mod run;
 
 verus! {
 
