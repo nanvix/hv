@@ -277,9 +277,10 @@ The refusals that real firmware may trip:
   that of each of these devices that's there, and if they're on ([boot](architecture/boot.md#vt-d-first), #3122).
   - **The symptom** is `hv refuses to start: nothing translates the DMA of the graphics (00:02.0): the DMAR leaves out
     GFXVTBAR's VT-d unit, at 0xfed90000`, or `…: GFXVTBAR reads 0x0, so its VT-d unit is off`, or the same of another
-    device with its register. For the ports, it can also be `…: 2 are there, with 1 of their VT-d units on`. Where two
-    registers contradict each other, it's `hv refuses to start: GFXVTBAR places a second VT-d unit at 0x…`, and where hv
-    can't read them, `hv refuses to start: hv can't tell where the host bridge's VT-d units are: MCHBAR reads …`.
+    device with its register. Where one base belongs to two devices, it's `hv refuses to start: the VT-d unit of the
+    graphics (00:02.0) is at 0x…, and so is another one`. Where hv can't tell what's where, it's `…: hv can't tell where
+    the host bridge's VT-d units are: MCHBAR reads …`, `…: hv can't tell where the Thunderbolt ports are: PCIEXBAR reads
+    …`, or `…: hv doesn't know the VT-d unit of the Thunderbolt port at 00:07.0, VVVV:DDDD`.
   - **What helps:** VT-d turned on in the firmware's setup for that device, too, or the device turned off there, or
     newer firmware. Never set `unsafe_vtd_without_catch_all`, which makes this refusal a warning, on a test machine.
   - **A warning that needs no action:** `VT-d: IPUVTDBAR reads 0x0, so hv takes the DMAR's word on the imaging unit's

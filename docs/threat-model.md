@@ -139,11 +139,12 @@ flowchart LR
   invalidation queue won't stop, it refuses to start (owner decision, 2026-12-03).
 - The processor has no other VT-d units than those that hv compares with the DMAR: the default one, the graphics', the
   imaging unit's, and those of the 11th generation's Thunderbolt ports ([boot](architecture/boot.md#vt-d-first)). The
-  12th generation's H line has Thunderbolt ports, too, and hv assumes that the default unit translates their DMA. No
-  datasheet says so, but Intel's firmware headers call the setting for such units deprecated from that generation on,
-  and no DMAR of the 631 machines with such ports in public reports lists one. Where the imaging unit's register says
-  that its unit is off, hv assumes that the DMAR names the right one (#3122). The WSMT's flag SYSTEM_RESOURCE_PROTECTION
-  keeps the IOMMUs where they are, but doesn't say that the DMAR lists them.
+  12th generation's H line has Thunderbolt ports, too, and hv assumes that the default unit translates their DMA. Its
+  datasheet says so only in general (the default unit "covers all devices except iGFX": 655258, page 34), and leaves out
+  the imaging unit's unit. But Intel's firmware headers call the setting for the ports' units deprecated from that
+  generation on, and no DMAR of the 631 machines with such ports in public reports lists one. Where the imaging unit's
+  register says that its unit is off, hv assumes that the DMAR names the right one (#3122). The WSMT's flag
+  SYSTEM_RESOURCE_PROTECTION keeps the IOMMUs where they are, but doesn't say that the DMAR lists them.
 - The firmware's root table lists every table that names an IOMMU or a sleep register: the DMAR, the IVRS, and the
   FADT. hv reads the XSDT where the RSDP gives one, and the RSDT otherwise, as ACPI has an operating system do (6.5,
   §5.2.8), and doesn't look for a table that only the RSDT lists beside an XSDT. Where the root table lists no FADT, or

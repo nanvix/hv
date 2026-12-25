@@ -148,18 +148,22 @@ the DMA of the devices without their own (`hv_boot::locks::units`, a hardware mo
   datasheet has them. IPUVTDBAR, in the imaging unit's configuration space, is that unit's. Each has a unit's base, and
   says whether the unit is on.
 - **What hv finds stays as it is.** Software outside SMM can only read the registers that the datasheets have, those
-  that turn the devices on included (DEVEN, and TCSS_DEVEN for the Thunderbolt ports). For the ports' units, hv has the
-  firmware's word, by the WSMT's flag SYSTEM_RESOURCE_PROTECTION, that no software moves an IOMMU.
+  that turn the devices on included (DEVEN, and TCSS_DEVEN for the Thunderbolt ports). It can hide the Thunderbolt ports
+  and bring them back, as some firmware's ACPI code has the OS do, but it can't turn on a port that firmware left off.
+  hv assumes that none is hidden when it starts. For the ports' units, hv has the firmware's word, by the WSMT's flag
+  SYSTEM_RESOURCE_PROTECTION, that no software moves an IOMMU.
 - **The check:** the DMAR must list the default unit, the graphics' if 00:02.0 is there, and the imaging unit's if
   00:05.0 is there, and each of these must be on, at a base of its own. Otherwise hv refuses to start, or only warns
   under the same override.
 - **Where IPUVTDBAR says that the unit is off,** hv can't tell whether firmware just left the register alone. So it
-  takes the DMAR's word, with a warning, if one of the DMAR's units names 00:05.0, and refuses otherwise. Public reports
-  show one laptop model whose DMAR names no unit for the imaging unit that it has.
-- **The Thunderbolt ports,** 00:07.0 to 00:07.3 on the 11th generation: if one is there, the DMAR must list each of
-  their units that's on, and at least as many must be on as ports are there. hv counts, since a port's number doesn't
-  tell which unit is its own: where the first port is off, firmware gives its number to another. On the 12th
-  generation's H line, the ports have no unit of their own ([threat model](../threat-model.md#assumptions)).
+  takes the DMAR's word, with a warning, if one of the DMAR's units names 00:05.0 and isn't another device's, and
+  refuses otherwise. Public reports show one laptop model whose DMAR names no unit for the imaging unit that it has.
+- **The Thunderbolt ports,** 00:07.0 to 00:07.3 on the 11th generation: for each one that's there, its own unit must be
+  on, and in the DMAR. The port's device ID tells hv which of the four registers is its unit's. Its function number
+  doesn't: where the first port is off, firmware gives its number to another. hv refuses a port whose ID it doesn't
+  know. Firmware can also put all of these ports in a second PCI segment, where hv doesn't look. So hv refuses to start
+  where the configuration window has room for one (PCIEXBAR's LENGTH). On the 12th generation's H line, the ports have
+  no unit of their own ([threat model](../threat-model.md#assumptions)).
 - **Other host bridges:** hv compares nothing on one that it doesn't know, such as QEMU's, on which it starts only with
   `unsafe_unlocked_platform`.
 
