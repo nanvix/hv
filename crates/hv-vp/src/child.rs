@@ -2645,7 +2645,7 @@ fn give_back<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
 {
     if is_pic(Some(e), carried) {
     } else if !apic {
-        let Tracked(entries) = bus.give(e, last);
+        let Tracked(entries) = bus.give(e, Tracked(None), last);
         proof {
             let g = Given {
                 injection: e,
@@ -3681,7 +3681,8 @@ impl<B: ControlBlock> Planning<B> {
 /// may assert events between the snapshot and the take, so after taking an interrupt it reads each
 /// word once more (`HeldBus::reread`): if an NMI that the VP can take, or a higher vector, came in
 /// meanwhile, it gives the interrupt back (`HeldBus::give`) and plans again from a new snapshot, so
-/// that what it takes always goes first among the events that the take found (#3293). While the
+/// that what it takes always goes first among the events that the take found (#3293). The give
+/// comes after the second look, so the new snapshot loses no event of the first one. While the
 /// run holds the seal, events only come in, so each new plan goes higher, to the NMI at most, for
 /// which it doesn't look again, as nothing goes before an NMI. The run loop needs the witnessed
 /// plan, not the snapshot and event-history proof that establish it. The plan is the witness's
@@ -3709,6 +3710,7 @@ fn plan_a<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
         bus.of_side(final(last)@),
 {
     let (mut events, mut seen) = bus.snapshot(Tracked(None), last);
+    let ghost first = seen@.value().events;
     let ghost mut floor = 0int;
     loop
         invariant
@@ -3723,6 +3725,8 @@ fn plan_a<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
             standing(seen@.value()),
             seen@.value().clears == last@.words.value()->clears,
             shows(seen@.value(), events.nmi, events.interrupt),
+            // A plan that gives its interrupt back loses no event of the first snapshot.
+            first.subset_of(seen@.value().events),
             0 <= floor <= 256,
             chosen(
                 None,
@@ -3757,9 +3761,26 @@ fn plan_a<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
                     None => false,
                 };
                 if again.nmi && state.can_take(Injection::Nmi) || higher {
-                    let _ = bus.give(e, last);
-                    let (next, now) = bus.snapshot(Tracked(Some(read)), last);
+                    let Tracked(gave) = bus.give(e, Tracked(Some(read)), last);
+                    let (next, now) = bus.snapshot(Tracked(Some(gave.1)), last);
                     proof {
+                        let f = hv_spec::state::Event {
+                            source: hv_spec::state::IrqSource::Vmm,
+                            vector: vector as nat,
+                        };
+                        // Every event that the take found, the first snapshot's among them, is
+                        // back after the give.
+                        assert(taken.0.value().events.subset_of(gave.1.value().events)) by {
+                            assert forall|g| #[trigger]
+                                taken.0.value().events.contains(
+                                    g,
+                                ) implies gave.1.value().events.contains(g) by {
+                                if g != f {
+                                    assert(taken.1.value().events.contains(g));
+                                }
+                            }
+                        }
+                        assert(read.value().events.subset_of(now@.value().events));
                         // What the second look found is still there, so the next plan goes first.
                         assert(again.nmi ==> now@.value().events.contains(
                             hv_spec::state::Event {

@@ -292,7 +292,8 @@ impl<'a> Hv<'a> {
 
     /// Asserts `e`, an NMI or an external interrupt, in that slot's event words.
     fn give(&self, e: Injection) {
-        self.held_slot().give(e, Tracked::assume_new());
+        self.held_slot()
+            .give(e, Tracked::assume_new(), Tracked::assume_new());
     }
 
     /// The events asserted in that slot's event words: whether an NMI is, and the vectors of the
