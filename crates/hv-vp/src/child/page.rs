@@ -24,6 +24,9 @@ use hv_virt::exit::Exit;
 use hv_virt::exit::ExitInfo;
 use hv_virt::guest::{Reg, Segment};
 use hv_virt::nested::Rights;
+use hv_virt::processor::Processor;
+#[cfg(verus_keep_ghost)]
+use hv_virt::processor::returned;
 use hv_vlapic::registers::Effect;
 
 use super::{HeldBus, Host, Stop, fetch, keep, vlapic_access};
@@ -86,7 +89,7 @@ fn code_mode<B: ControlBlock>(block: &B) -> (m: Mode)
 /// without a stop of its own is `handle_exit`'s forwarded one (`redone`).
 #[verifier::spinoff_prover]
 #[allow(clippy::too_many_arguments, reason = "`handle_exit`'s, with the fault's address and rights")]
-pub(super) fn page_exit<B: ControlBlock, H: Host<B>>(
+pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
     rec: &mut Record<B>,
     host: &mut H,
     bus: &HeldBus<'_, '_, Record<B>, H::Memory, H::Kicks>,
@@ -96,6 +99,7 @@ pub(super) fn page_exit<B: ControlBlock, H: Host<B>>(
     held: Option<Injection>,
     carried: Option<u8>,
     wake: &mut Option<WakeSet>,
+    Ghost(cpu): Ghost<P>,
     last: &mut Tracked<Option<LocalHistory::history>>,
 ) -> (r: Option<Option<(Stop, bool)>>)
     requires
@@ -110,6 +114,7 @@ pub(super) fn page_exit<B: ControlBlock, H: Host<B>>(
         } && g == gpa && a == access,
         reports(info, old(rec).block.exit_report()),
         info.exit.described(old(rec).block.exit_report()),
+        returned(cpu, old(rec).block, info),
         len_fits(info.interrupted),
         len_fits(held),
         *old(wake) == None,
@@ -197,7 +202,7 @@ pub(super) fn page_exit<B: ControlBlock, H: Host<B>>(
         len: found.len as nat,
         insn: bytes@,
     };
-    let (outcome, receivers, _) = vlapic_access(
+    let (outcome, receivers, _) = vlapic_access::<P, _, _, _>(
         rec,
         bus,
         page,
@@ -207,6 +212,7 @@ pub(super) fn page_exit<B: ControlBlock, H: Host<B>>(
         store,
         host.tsc(),
         Ghost(info),
+        Ghost(cpu),
         last,
     );
     rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last);

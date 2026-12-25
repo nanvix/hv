@@ -2912,9 +2912,11 @@ fn complete_access<B: ControlBlock>(block: &mut B, access: Access, o: Outcome, g
 /// it served, for the proofs (`accessed`), and `last` takes the hold's last entry. A completed ICR,
 /// an xAPIC one for a store to the page and an x2APIC one otherwise, is sent on the same bus, the
 /// dispatch's, within its partition, after the sender's lock is free, and `last` then takes the
-/// send's last entry of the sender's side, if the send held it (`HeldBus::send_ipi`).
+/// send's last entry of the sender's side, if the send held it (`HeldBus::send_ipi`). `info` is the
+/// exit that the entry on `cpu` returned (`returned`), and an access to the xAPIC page is the
+/// instruction's own, not one of an event's delivery.
 #[allow(clippy::too_many_arguments, reason = "the VP, its bus, the access and its MOV, and its ghost state")]
-fn vlapic_access<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
+fn vlapic_access<P: Processor<Block = B>, B: ControlBlock, M: Records<Record<B>>, K: Kick>(
     rec: &mut Record<B>,
     bus: &HeldBus<'_, '_, Record<B>, M, K>,
     access: Access,
@@ -2924,13 +2926,16 @@ fn vlapic_access<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
     store: u64,
     tsc: u64,
     Ghost(info): Ghost<ExitInfo>,
+    Ghost(cpu): Ghost<P>,
     last: &mut Tracked<Option<LocalHistory::history>>,
 ) -> (r: (Outcome, Option<WakeSet>, Ghost<Option<Trace>>))
     requires
         gpr < 16,
         reports(info, old(rec).block.exit_report()),
         info.exit.described(old(rec).block.exit_report()),
+        returned(cpu, old(rec).block, info),
         names(info.exit, access, op, gpr),
+        access is PageRead || access is PageWrite ==> info.interrupted is None,
         access matches Access::Read(msr) ==> spec_apic_msr(msr),
         access matches Access::Write(msr) ==> spec_apic_msr(msr),
         if access is PageRead || access is PageWrite {
@@ -4634,7 +4639,7 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
                 None
             };
             let h = if let Some((access, gpr)) = apic {
-                let (outcome, receivers, _) = vlapic_access(
+                let (outcome, receivers, _) = vlapic_access::<P, _, _, _>(
                     rec,
                     bus,
                     access,
@@ -4644,6 +4649,7 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
                     0,
                     host.tsc(),
                     Ghost(info),
+                    Ghost(*cpu),
                     last,
                 );
                 if let Some(w) = receivers {
@@ -4832,7 +4838,19 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
         Exit::NestedFault { gpa, access, final_translation: true, reserved: false, .. },
         true,
     ) = (disposition, info.exit, rec.apic) {
-        page::page_exit(rec, host, bus, info, gpa, access, held, pic.carried, wake, last)
+        page::page_exit::<P, _, _>(
+            rec,
+            host,
+            bus,
+            info,
+            gpa,
+            access,
+            held,
+            pic.carried,
+            wake,
+            Ghost(*cpu),
+            last,
+        )
     } else {
         None
     };
@@ -5013,7 +5031,9 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
 /// the backend held it back (`Exit::Gated`), which never left hv, or a machine check failed it.
 /// Its delivery to redo is then the plan's injection, or else the entry's (`keep`, with `last`):
 /// the one that came back as interrupted, or else `held`, marked the PIC's if `carried` is. A
-/// refused or gated entry leaves the VP as the model's yielded one, as `entry` says (`requeue`). The host learns of every exit but the gate's (`Host::exited`). An exit leaves the
+/// refused or gated entry leaves the VP as the model's yielded one, as `entry` says (`requeue`). A
+/// gated entry and a machine check stop the run only on the exit that the entry returned
+/// (`returned`). The host learns of every exit but the gate's (`Host::exited`). An exit leaves the
 /// record but for its control block as it was, and `entry` still names the PIC's vectors of the
 /// record, `carried` and `left` (`pic_from`). Its own function, so that `run`'s loop holds only
 /// this contract for the entry and the returns where it ran nothing (#2746).
@@ -5086,6 +5106,14 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
             &&& final(rec).block.guest().allows_exit(info.exit)
             &&& final(rec).block.guest().cr_exit_ok(info.exit)
         },
+        r == Err::<ExitInfo, Stop>(Stop::Interrupted) ==> exists|info: ExitInfo|
+            info.exit is Gated && #[trigger] returned(*final(cpu), final(rec).block, info),
+        r == Err::<ExitInfo, Stop>(Stop::MachineCheck) ==> exists|info: ExitInfo|
+            info.exit == (Exit::MachineCheck { entry: true }) && #[trigger] returned(
+                *final(cpu),
+                final(rec).block,
+                info,
+            ),
         bus.of_side(final(last)@),
 {
     let ghost planned = *rec;
@@ -5111,9 +5139,13 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
     };
     // An entry that ran nothing displaces nothing: its injection comes back as interrupted
     // (`Processor::enter`), so the delivery to redo is the entry's, and the PIC's vectors stay.
+    let ghost exited = (*cpu, rec.block);
     if let Exit::Gated = info.exit {
         let redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last);
         requeue(rec, redo, carried.is_some(), Ghost(entry), Ghost(planned), Ghost(plan.inject));
+        proof {
+            assert(returned(exited.0, exited.1, info));
+        }
         return Err(Stop::Interrupted);
     }
     host.exited(&info);
@@ -5121,6 +5153,9 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
         // A machine check that failed the entry ran nothing either, and it stops hv.
         rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last);
         rec.redo_pic = carried.is_some();
+        proof {
+            assert(returned(exited.0, exited.1, info));
+        }
         return Err(Stop::MachineCheck);
     }
     proof {

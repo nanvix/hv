@@ -428,6 +428,14 @@ pub unsafe fn run(
         ).checked.guest.cr4 & old(vmcs).unchecked.cr4_mask,
         r matches Ok(exit) && nmi_cut_short(exit.idt_vectoring_info)
             ==> final(vmcs).checked.guest.interruptibility & 8 == 0,
+        // The guest ran with this shadow and this switch, by the processor's record (T3, T6).
+        r is Ok ==> soft_spec::ran_as(
+            final(soft).runs().last(),
+            *old(vmcs),
+            child,
+            *old(switch),
+            *final(switch),
+        ),
         // The exit and the guest state are what VMREAD gave, each from its own field.
         r matches Ok(exit) ==> spec::read(exit) && spec::read_back(*final(vmcs)),
         // VMLAUNCH makes the VMCS launched, unless the entry fails (§29.8).

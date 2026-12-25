@@ -21,6 +21,8 @@ use crate::apic::send::Entries;
 use crate::apic::send::{Sender, decode};
 
 #[cfg(verus_keep_ghost)]
+pub mod model;
+#[cfg(verus_keep_ghost)]
 mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
