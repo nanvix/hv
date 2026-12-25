@@ -196,9 +196,9 @@ pub enum Refusal {
     Mchbar { mchbar: u64 },
     /// `unit` is off, though there's a device behind it: its register reads `bar`.
     UnitOff { unit: Unit, bar: u64 },
-    /// The DMAR leaves out `unit`, whose registers are at `base`, though there's a device behind
-    /// it.
-    UnitLeftOut { unit: Unit, base: u64 },
+    /// The DMAR leaves out `unit`, whose registers are `at` this address, though there's a device
+    /// behind it.
+    UnitLeftOut { unit: Unit, at: u64 },
 }
 
 /// A refusal as hv's log says it, after `hv: error: `: "hv refuses to start: ", then why.
@@ -321,10 +321,10 @@ impl fmt::Display for Refusal {
                 reading(f, Some(bar))?;
                 f.write_str(", so its VT-d unit is off")
             },
-            Refusal::UnitLeftOut { unit, base } => {
+            Refusal::UnitLeftOut { unit, at } => {
                 let (devices, register) = unit.names();
                 write!(f, "nothing translates the DMA of {devices}: the DMAR leaves out ")?;
-                write!(f, "{register}'s VT-d unit, at {base:#x}")
+                write!(f, "{register}'s VT-d unit, at {at:#x}")
             },
         }
     }

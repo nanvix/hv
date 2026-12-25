@@ -249,7 +249,7 @@ fn says_each_refusal_as_hvs_log_does() {
         (
             Refusal::UnitLeftOut {
                 unit: Unit::Graphics,
-                base: 0xfed9_0000,
+                at: 0xfed9_0000,
             },
             "nothing translates the DMA of the graphics (00:02.0): the DMAR leaves out GFXVTBAR's \
              VT-d unit, at 0xfed90000",

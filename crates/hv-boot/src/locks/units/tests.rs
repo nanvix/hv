@@ -84,7 +84,7 @@ fn refuses_a_dmar_that_leaves_a_unit_out() {
         (Unit::Imaging, IMAGING),
     ] {
         let units: Vec<u64> = LISTED.into_iter().filter(|other| *other != base).collect();
-        let refusal = Refusal::UnitLeftOut { unit, base };
+        let refusal = Refusal::UnitLeftOut { unit, at: base };
         assert_eq!(check(&laptop(), &units), Err(refusal));
     }
     // The base is all of bits 41:12, so a unit elsewhere doesn't pass for the listed one.
@@ -93,7 +93,7 @@ fn refuses_a_dmar_that_leaves_a_unit_out() {
         gfxvtbar: base | 1,
         ..laptop()
     };
-    let refusal = Refusal::UnitLeftOut { unit, base };
+    let refusal = Refusal::UnitLeftOut { unit, at: base };
     assert_eq!(check(&moved, &LISTED), Err(refusal));
 }
 

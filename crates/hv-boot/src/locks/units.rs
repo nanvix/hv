@@ -7,16 +7,17 @@
 //!
 //! hv brings up the units that the firmware's DMAR lists (docs/architecture/boot.md, "VT-d first").
 //! If the DMAR left one out, the DMA of the device behind it would reach all of memory, and the
-//! table alone can't show that. Its catch-all unit isn't one for the graphics: the datasheets'
-//! volume 1 has "two Intel VT-d DMA remap engines", one for the graphics, and a default one, which
-//! "covers all devices except iGFX" (631121, page 30; 655258, page 34; 743844, page 37). The
-//! imaging unit has its own, too. So [`check`] compares the DMAR with the registers that place
-//! these units.
+//! table alone can't show that. Nor does its catch-all unit help with the graphics. The datasheets'
+//! volume 1 has "two Intel VT-d DMA remap engines": the graphics', and a default one, which "covers
+//! all devices except iGFX" (631121, page 30; 655258, 34; 743844, 37). The imaging unit has its
+//! own, too. So [`check`] compares the DMAR with the registers that place these units.
 //!
-//! Volume 2 gives the registers: 631122 for the 11th generation's UP3, UP4, and H35 lines, 655259
-//! and 710723 for the 12th's S and H lines, and 743846 for the 13th and 14th's S lines. Once
-//! firmware is done, software only reads them ("BIOS RW, SMM R, OS R"), and so it is with the
-//! register that turns the devices on (DEVEN). So the root can't change what hv found.
+//! Volume 2 gives the registers, among them the "Graphics Intel VT remap engine registers
+//! (GFXVTBAR)" and the "PEG/DMI VC0 Intel VT remap engine registers (VTDPVC0BAR)": 631122, page 45,
+//! for the 11th generation's UP3, UP4, and H35 lines; 655259, 26, and 710723, 50, for the 12th's S
+//! and H lines; and 743846, 42, for the 13th and 14th's S lines. Once firmware is done, software
+//! only reads them ("BIOS RW, SMM R, OS R"), and so it is with the register that turns the devices
+//! on (DEVEN). So the root can't change what hv found.
 
 use vstd::prelude::*;
 
@@ -174,7 +175,7 @@ fn listed(unit: Unit, bar: u64, units: &[u64]) -> (r: Result<(), Refusal>)
     } else if holds(units, base) {
         Ok(())
     } else {
-        Err(Refusal::UnitLeftOut { unit, base })
+        Err(Refusal::UnitLeftOut { unit, at: base })
     }
 }
 
