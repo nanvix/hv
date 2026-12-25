@@ -155,6 +155,9 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
         final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
         forall|caps: Caps| #[trigger] ready(old(rec).block, caps) ==> ready(final(rec).block, caps),
         final(rec).limits == old(rec).limits,
+        r matches Some(None) ==> final(rec).block.guest().activity == old(
+            rec,
+        ).block.guest().activity,
         final(rec).xcr0 == old(rec).xcr0,
         bus.of_side(final(last)@),
         r matches Some(Some((stop, true))) ==> stop is Interrupted || stop is ApicEoi,

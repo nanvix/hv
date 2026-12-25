@@ -368,6 +368,9 @@ impl Processor for Cpu {
     type Block = Block;
     type EntryCaps = ();
 
+    type Run = ();
+    type On = ();
+
     fn capabilities(&self) -> Caps {
         self.caps
     }
