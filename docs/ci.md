@@ -577,12 +577,13 @@ scenarios have taken over those children and their checks. What the lane showed 
     VP, it did on the one of lane run 50838690633, and didn't on the four of 51062911604, 51253576343, and 51261001543.
     On two VPs, it did on all three of 51304719876, at 8 to 11 s, and didn't on the ones of 51261001543 and
     51351790043. The second VP doesn't seem to matter, though: what separates the boots that overflow from the others,
-    in either stage and with either build, is how fast the firmware runs from its start (#2914). Stage A's overflowed
-    on all four EPYC 7763 runners that it had in these runs. It has overflowed on EPYC 9V74 runners since (lane runs
-    51428443096 and 51455439101). The 180 boots that #2108 has times for show the edge: from its "set gpa for
-    diagnostics" to its first `IoMmuLibInit` line, the firmware took less than 3.68 s in 129, none of which overflowed,
-    and more than 3.79 s in 39, all of which did, as did 9 of the 12 between. So an overflow under 3.68 s would be a new
-    fault.
+    with one exception, in either stage and with either build, is how fast the firmware runs from its start (#2914).
+    Stage A's overflowed on all four EPYC 7763 runners that it had in these runs. It has overflowed on EPYC 9V74 runners
+    since (lane runs 51428443096 and 51455439101). In the 206 boots timed until 2026-12-25, the firmware took more than
+    3.79 s from its "set gpa for diagnostics" to its first `IoMmuLibInit` line in 45, all of which overflowed, as did 9
+    of the 12 that took 3.68 to 3.79 s. Of the 149 faster ones, one did, after 3.55 s, and only at 26 s on OpenVMM's
+    clock. So a fast start doesn't make an overflow a new fault, but another place would: all 55 so far logged
+    `PAGE FAULT STACK OVERFLOW` with SynicTimerDxe on the stack, and ended in a triple fault at the same instruction.
 - **The Azure Linux child under VT-x,** now `child-azurelinux`'s: with hv's release build, its firmware was still in DXE
   on two Xeon 6975P-C runners when OpenVMM's watchdog fired, at 121.6 s (lane run 50718447254), as stage A's is.
 - **The rehearsal of the new default,** lane run 51261001543: the plain children asked for stage B by name, and all of
