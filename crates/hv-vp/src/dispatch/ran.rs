@@ -23,18 +23,23 @@ use crate::child::steps::Steps;
 #[cfg(verus_keep_ghost)]
 use crate::child::steps::{Phase, Point};
 use crate::record::Record;
+#[cfg(verus_keep_ghost)]
+use crate::switch::spec::header_ok;
+#[cfg(verus_keep_ghost)]
+use crate::vps::regs::spec::area;
 
 verus! {
 
 /// A dispatch's run of its VP: the run's steps (`steps`), the record where they end (`end`), the
-/// PIC's vector that they leave in the run page (`pic`), and their stop (`stop`); whether hv then
-/// lost the VP's XSAVE area (`lost`, `super::settle_area`); and the record that the dispatch hands
-/// back (`left`).
+/// PIC's vector that they leave in the run page (`pic`), and their stop (`stop`); the record as the
+/// host then saved it (`shown`, `super::show_record`), and whether hv lost its XSAVE area (`lost`,
+/// `super::settle_area`); and the record that the dispatch hands back (`left`).
 pub struct Ran<B> {
     pub steps: Steps<B>,
     pub end: Record<B>,
     pub pic: Option<u8>,
     pub stop: Stop,
+    pub shown: Record<B>,
     pub lost: bool,
     pub left: Record<B>,
 }
@@ -48,7 +53,7 @@ impl<B: ControlBlock> Ran<B> {
         &&& loaded(start, self.steps.first().rec)
         &&& self.steps.first().phase is Out
         &&& self.steps.ends(self.end, self.pic, Phase::Out, Some(self.stop))
-        &&& saved(self.end, self.left, self.lost)
+        &&& saved(self.end, self.shown, self.left, self.lost)
         &&& stop == reported(self.stop, self.lost)
     }
 
@@ -70,7 +75,8 @@ impl<B: ControlBlock> Ran<B> {
 
     /// The run `steps` of a dispatch, from record `start`, which it loaded as `first`, with the PIC's
     /// vector `pic` in the run page, to record `end` and vector `untaken`, for `stop`, after which the
-    /// dispatch hands the VP back as `left`, having `lost` its area or not.
+    /// host saves the VP as `shown`, and the dispatch hands it back as `left`, having `lost` its area or
+    /// not.
     pub(crate) proof fn new(
         steps: Steps<B>,
         start: Record<B>,
@@ -79,6 +85,7 @@ impl<B: ControlBlock> Ran<B> {
         end: Record<B>,
         untaken: Option<u8>,
         stop: Stop,
+        shown: Record<B>,
         lost: bool,
         left: Record<B>,
     ) -> (r: Self)
@@ -86,12 +93,12 @@ impl<B: ControlBlock> Ran<B> {
             steps.first() == (Point { rec: first, left: pic, phase: Phase::Out }),
             steps.ends(end, untaken, Phase::Out, Some(stop)),
             loaded(start, first),
-            saved(end, left, lost),
+            saved(end, shown, left, lost),
         ensures
             r.of(start, pic, reported(stop, lost), untaken, left),
     {
         reveal(Ran::ok);
-        Ran { steps, end, pic: untaken, stop, lost, left }
+        Ran { steps, end, pic: untaken, stop, shown, lost, left }
     }
 }
 
@@ -113,21 +120,23 @@ pub open spec fn loaded<B: ControlBlock>(a: Record<B>, b: Record<B>) -> bool {
     &&& b.block.guest() == Guest { syscall: b.block.guest().syscall, ..a.block.guest() }
 }
 
-/// Record `b` is `a`, where a run ended, as the dispatch hands it back: the record names the CPU that
-/// the VP ran on; it holds what the host saved of the state that hv switches in software
-/// (`Host::leave`), and, for a stage B VP, the CR8 that its APIC side gives (`Host::shown`); and the VP
-/// is shut down if hv `lost` its area.
+/// Record `b` is `a`, where a run ended, as the dispatch hands it back. `shown` is `a` as the host saved
+/// it: with the state that hv switches in software (`Host::leave`), and, for a stage B VP, the CR8 that
+/// its APIC side gives (`Host::shown`). `b` keeps all of that, and names the CPU that the VP ran on. hv
+/// `lost` the area that the host saved exactly where XRSTORS wouldn't take it (`header_ok`): then `b` has
+/// another one, and the VP is shut down.
 #[verifier::opaque]
-pub open spec fn saved<B: ControlBlock>(a: Record<B>, b: Record<B>, lost: bool) -> bool {
-    &&& b == Record {
-        block: b.block,
-        cr8: b.cr8,
-        msrs: b.msrs,
-        xsave_perm: b.xsave_perm,
-        last_cpu: b.last_cpu,
-        ..a
-    }
-    &&& !a.apic ==> b.cr8 == a.cr8
+pub open spec fn saved<B: ControlBlock>(
+    a: Record<B>,
+    shown: Record<B>,
+    b: Record<B>,
+    lost: bool,
+) -> bool {
+    &&& shown == Record { cr8: shown.cr8, msrs: shown.msrs, xsave_perm: shown.xsave_perm, ..a }
+    &&& !a.apic ==> shown.cr8 == a.cr8
+    &&& lost == !header_ok(shown.limits.features, area(shown))
+    &&& b == Record { block: b.block, xsave_perm: b.xsave_perm, last_cpu: b.last_cpu, ..shown }
+    &&& !lost ==> b.xsave_perm == shown.xsave_perm
     &&& b.block.guest() == if lost {
         Guest { activity: Activity::Shutdown, ..a.block.guest() }
     } else {
@@ -150,15 +159,16 @@ pub(crate) proof fn lemma_loaded<B: ControlBlock>(a: Record<B>, b: Record<B>)
 /// The record that a run's end saved (`saved`) may name another CPU.
 pub(crate) proof fn lemma_saved_cpu<B: ControlBlock>(
     a: Record<B>,
+    shown: Record<B>,
     b: Record<B>,
     c: Record<B>,
     lost: bool,
 )
     requires
-        saved(a, b, lost),
+        saved(a, shown, b, lost),
         c == (Record { last_cpu: c.last_cpu, ..b }),
     ensures
-        saved(a, c, lost),
+        saved(a, shown, c, lost),
 {
     reveal(saved);
 }

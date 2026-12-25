@@ -62,6 +62,8 @@ use crate::record::spec::{checkable, lemma_derived_cr8, ready};
 use crate::record::{Record, XsaveArea};
 use crate::switch::area_header_ok;
 #[cfg(verus_only)]
+use crate::switch::spec::header_ok;
+#[cfg(verus_only)]
 use crate::vps::policy::spec::limits_ok;
 #[cfg(verus_only)]
 use crate::vps::regs::spec::{area as area_of, at, kept};
@@ -403,6 +405,7 @@ fn settle_area<B: ControlBlock, M: Records<Record<B>>>(
         xstate_ok(*final(rec)),
         *final(rec) == (Record { xsave_perm: final(rec).xsave_perm, ..*old(rec) }),
         kept ==> *final(rec) == *old(rec),
+        kept == header_ok(old(rec).limits.features, area_of(*old(rec))),
 {
     let e = rec.limits.features;
     let area: &XsaveArea = ptr_ref(
@@ -433,8 +436,8 @@ fn settle_area<B: ControlBlock, M: Records<Record<B>>>(
 /// halted (`apic::shut::unhalt`, `Host::unhalted`), and `cpu` clears the control block, so that the
 /// record parks again (`Record::parkable`). Returns the stop that the dispatch reports: `stop`, or
 /// a shutdown for an area that XRSTORS wouldn't take, unless `stop` is one that hv's fatal path
-/// takes, and for the proofs, whether hv lost the area so (`ran::reported`). Its own function, so
-/// that `dispatch`'s proof doesn't carry these steps.
+/// takes, and for the proofs, the record as the host saved it, and whether hv lost its area so
+/// (`ran::saved`). Its own function, so that `dispatch`'s proof doesn't carry these steps.
 #[allow(clippy::too_many_arguments, reason = "the run's stop and switch, and its ghost facts")]
 fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     cpu: &mut P,
@@ -445,7 +448,7 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     switched: bool,
     Ghost(pre): Ghost<Record<P::Block>>,
     Tracked(last): Tracked<Option<LocalHistory::history>>,
-) -> (r: (Stop, Ghost<bool>))
+) -> (r: (Stop, Ghost<(Record<P::Block>, bool)>))
     requires
         old(rec).wf(),
         old(rec).block.placement().cpu == Some(old(cpu).cpu()),
@@ -465,14 +468,15 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         final(cpu).current() is None,
         final(rec).parkable::<M>(old(cpu).caps()),
         final(rec).runs_as(*old(rec)),
-        r.0 == reported(stop, r.1@),
-        saved(*old(rec), *final(rec), r.1@),
+        r.0 == reported(stop, r.1@.1),
+        saved(*old(rec), r.1@.0, *final(rec), r.1@.1),
 {
     let ghost caps = cpu.caps();
     proof {
         reveal(saved);
     }
     show_record::<P::Block, H>(rec, host, bus, switched, Tracked(last));
+    let ghost shown = *rec;
     // A run whose area hv lost ends as a shutdown. A machine check or malformed nested tables
     // still take hv's fatal path.
     let ghost run_left = rec.block;
@@ -516,7 +520,7 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
             stop
         },
     };
-    (stop, Ghost(lost))
+    (stop, Ghost((shown, lost)))
 }
 
 /// Flushes the tag of the VP of record `rec`, of slot key `key`, on `cpu`, the CPU that `binding`
@@ -611,7 +615,7 @@ fn run_loaded<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::
         None => run(cpu, rec, host, bus, pic, &mut last, checks, &mut steps),
     };
     let ghost (end, ended) = (*rec, stop);
-    let (stop, Ghost(lost)) = finish_run::<P, H, M>(
+    let (stop, Ghost(shown)) = finish_run::<P, H, M>(
         cpu,
         rec,
         host,
@@ -629,8 +633,9 @@ fn run_loaded<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::
     let ghost mut ran = None;
     proof {
         if asleep is None {
-            ran::lemma_saved_cpu(end, left, *rec, lost);
-            ran = Some(Ran::new(steps@, start, first, pic, end, untaken, ended, lost, *rec));
+            ran::lemma_saved_cpu(end, shown.0, left, *rec, shown.1);
+            ran =
+            Some(Ran::new(steps@, start, first, pic, end, untaken, ended, shown.0, shown.1, *rec));
         }
     }
     (stop, untaken, wake, Ghost(ran))
