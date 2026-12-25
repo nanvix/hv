@@ -133,8 +133,8 @@ pub ghost enum End {
     Refused(Refusal),
     /// A VMRUN broke, with this exit code in the VMCB (`Ran::Broken`), as the run found it.
     Broken(u64, Broke),
-    /// The run refused the guest's pending #DB, with this reason.
-    Debug(u32),
+    /// The block failed the entry checks once the run had taken the guest's pending #DB.
+    Debug,
     /// The gate held back a VMRUN (`Ran::Gated`), or hv's wiring didn't let the guest run again
     /// (`Reentry::reenter`).
     Held,

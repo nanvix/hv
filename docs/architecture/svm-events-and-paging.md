@@ -247,17 +247,13 @@ instructions as on VMX.
     clears it (§30.3.4). It goes at the entry, not at the end of the run, which can enter several times: a guest that
     enabled the breakpoint in between would take a #DB that never happened. One difference stays: where a guest exits
     in a MOV SS shadow right after the entry, VMX may keep the bit, and a VMM can read it back;
-  - a software event's delivery in an interrupt shadow is unsupported, though: VMX's entry keeps the #DB where MOV SS
-    made the shadow and discards it where STI did, and the view's one shadow bit can't tell them apart. INT1's, which
-    hv redelivers as a software exception, is refused too, though VMX discards the #DB for it, a privileged software
-    exception, under either shadow: that fails closed. Only a VMM's SetVpRegisters builds that state, since the
-    backend's own completions leave no #DB pending beside a delivery. The run ends with an unsupported exit (reason
-    41h) before it enters the guest, which DispatchVp reports as it does any other unsupported exit, so the VP shuts
-    down;
-  - a #DB pending in an interrupt shadow with nothing planned is unsupported too: VMX's entry holds it until after
-    the next instruction where MOV SS made the shadow, and delivers it at once where STI did (§29.7.3), which the
-    view's one bit can't tell apart. Only a VMM-set state reaches it, since the backend's completions clear the
-    shadow, and the run ends with the same unsupported exit;
+  - in an interrupt shadow, the entry checks refuse such a #DB (`entry::spec::debug_in_shadow`), so DispatchVp fails and
+    the VP keeps its state. The backend can't tell when the #DB comes: where MOV SS made the shadow, VMX's entry holds
+    it until after the next instruction, and keeps it over a software event's delivery; where STI did, it delivers the
+    #DB at once, or discards it for that delivery (§29.7.3). The view's one shadow bit doesn't say which. This check
+    reads the guest's state alone, as the interface asks, so it refuses the #DB before a hardware event's delivery, too,
+    which would discard it under either shadow. Only a VMM's SetVpRegisters builds that state: nothing is pending while
+    the guest runs, and the backend's completions, which leave a single step pending, end the shadow;
   - **A residual:** a #DB that the processor itself holds after MOV SS or POP SS, for a breakpoint on the load, is
     lost where an exit cuts short the delivery of the software interrupt that follows it (CVE-2018-8897's sequence):
     the VMCB doesn't hold it, and the APM doesn't say that it survives the #VMEXIT, so the backend can't see it. VMX
