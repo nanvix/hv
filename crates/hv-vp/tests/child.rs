@@ -1789,18 +1789,29 @@ fn mov_to_cr(cr: u8) -> Run {
 }
 
 #[test]
-fn a_cr0_write_that_switches_paging_drops_the_vps_translations() {
+fn a_cr0_write_that_switches_paging_and_a_cr4_write_drop_the_vps_translations() {
     // Under the children's shared tag and under a tag of the VP's own: the flush drops exactly the
-    // VP's tag.
-    for tag in [CHILD_VP_TAG, own_tag(3)] {
-        let (mut cpu, mut rec) = child([mov_to_cr(0), Run::exit(Exit::Hlt, 1)]);
-        rec.block.set_reg(Reg::Gpr(0), 0x8000_0011);
+    // VP's tag. The CR4 write sets PSE and PGE.
+    for (tag, cr, value) in [
+        (CHILD_VP_TAG, 0, 0x8000_0011),
+        (own_tag(3), 0, 0x8000_0011),
+        (CHILD_VP_TAG, 4, 0x90),
+        (own_tag(3), 4, 0x90),
+    ] {
+        let (mut cpu, mut rec) = child([mov_to_cr(cr), Run::exit(Exit::Hlt, 1)]);
+        rec.block.set_reg(Reg::Gpr(0), value);
         rec.block.set_translation(0, tag);
         assert_eq!(
             run(&mut cpu, &mut rec, &mut Hv::default()).0,
             exit(Exit::Hlt, 1)
         );
-        assert_eq!(cpu.vp_flushes, [tag], "the VP's tag, {tag}");
+        assert_eq!(cpu.vp_flushes, [tag], "CR{cr}: the VP's tag, {tag}");
+        let (cr0, cr4) = rec.block.cr_ownership();
+        let read = match cr {
+            0 => cr0.visible(rec.block.reg(Reg::Cr0)),
+            _ => cr4.visible(rec.block.reg(Reg::Cr4)),
+        };
+        assert_eq!((read, rec.block.reg(Reg::Rip)), (value, 4), "CR{cr}");
     }
 }
 
