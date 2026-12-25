@@ -123,7 +123,9 @@ pub enum CrOp {
 }
 
 /// An exit that a backend gave up, on which hv acts all the same (`Processor::given_up`). `enter`
-/// reports an unsupported exit in its place.
+/// reports an unsupported exit in its place. No other exit needs more than that: a physical
+/// interrupt stays pending, hv drops an INIT's exit (`route`), and hv's proofs rule out the exit of
+/// a malformed nested table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GivenUp {
     /// An NMI's exit that consumed the NMI: hv's NMI handler still has to take it, as after

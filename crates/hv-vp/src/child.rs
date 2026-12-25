@@ -5107,6 +5107,7 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
             &&& len_fits(info.interrupted)
             &&& reports(info, final(rec).block.exit_report())
             &&& returned(*final(cpu), final(rec).block, info)
+            &&& final(cpu).gave_up_on() != Some(GivenUp::MachineCheck)
             &&& final(rec).redo == old(rec).redo
             &&& final(rec).redo_pic == old(rec).redo_pic
             &&& pic_from(entry, *final(rec), carried, left)

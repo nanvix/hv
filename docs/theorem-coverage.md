@@ -1050,7 +1050,8 @@ hold, below).
   Some of it holds by construction. hv-vmx's predicate says what a VMREAD of each field gave, not that it was this
   run's, and its `Invalid`, `Unfit`, and `Unkept` name states that the code records, so `gave` says that some such
   state failed its check, not that it was this run's. hv-svm's `End::Held` comes from control flow, since the gate
-  isn't modeled. That VMREAD and VMRUN do what they name is trusted (below).
+  isn't modeled. Its `End::Broken` has the exit code that the run read from the VMCB before it put the block back, by
+  its code, not by its contract (`Runner::conclude_run`). That VMREAD and VMRUN do what they name is trusted (below).
 
   hv-spec's exit itself is hv-virt's `model_exit`'s (`switch::effected::modeled`). Of the record's facts that the
   proof takes, the run states `child_guest`, `determined` and `child_exits` (`child::handled_itself`); the two others,
