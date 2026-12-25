@@ -223,9 +223,15 @@ impl Block {
     }
 
     /// The guest's registers as the block holds them for a processor: the VMCB's, and the general
-    /// registers and DR0 to DR3 beside it (`run::regs::held`, T6).
+    /// registers, DR0 to DR3, IA32_SPEC_CTRL, and IA32_DEBUGCTL beside it (`run::regs::held`, T6).
     pub open(super) spec fn state(&self) -> State {
-        State { vmcb: self.page()@, gprs: self.gprs@, debug: self.dr@ }
+        State {
+            vmcb: self.page()@,
+            gprs: self.gprs@,
+            debug: self.dr@,
+            spec_ctrl: self.spec_ctrl_view(),
+            debugctl: self.debugctl,
+        }
     }
 
     /// What `exit::route` read of the last exit that it routed, and the route (`exit::Routed`).

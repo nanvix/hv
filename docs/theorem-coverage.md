@@ -1087,12 +1087,13 @@ hold, below).
     `prepare_switch`, `conclude_switch`, and `settle`, `exit::spec::noted`, `events::spec::debug_taken`,
     `step::spec::stepping`, `finished`, and `disarmed`, and `complete::completed`), but no contract adds that up over an
     entry, or says there which instruction hv-svm completed for the guest: each exit's own contract does
-    (`exit::spec::taken_back`). The model leaves the world switch to hv, and hv's proofs stop at its own records
-    (above): no contract says that the processor holds a record's values while the child runs, or the root's afterwards.
-    hv-vp's run doesn't see what a backend's entry ensures of those registers either, since hv-virt's `Processor` can't
-    say it. That rests on trusted code (below); on hv-vp's `dispatch`; and on the run's calls that load a child's XCR0
-    and IA32_XSS and issue its IBPB (`Host::xsetbv`, `clear_xss`, `ibpb`). So it rests on review, host tests, and the
-    root payloads' `world` case.
+    (`exit::spec::taken_back`). Of IA32_SPEC_CTRL, that's proved of each VMRUN alone: its guest finds what its block
+    holds, and hv gets back what it leaves (`Block::run`). The model leaves the world switch to hv, and hv's proofs stop
+    at its own records (above): no contract says that the processor holds a record's values while the child runs, or the
+    root's afterwards. hv-vp's run doesn't see what a backend's entry ensures of those registers either, since hv-virt's
+    `Processor` can't say it. That rests on trusted code (below); on hv-vp's `dispatch`; and on the run's calls that
+    load a child's XCR0 and IA32_XSS and issue its IBPB (`Host::xsetbv`, `clear_xss`, `ibpb`). So it rests on review,
+    host tests, and the root payloads' `world` case.
   - Under VMX, that what hv hands back of the rest of the state that VM transitions switch is from this exit: the
     pending debug exceptions, the activity state, and what blocks events (#3026). The contracts say only that VMREADs of
     their fields gave it (`run::spec::read_back`).

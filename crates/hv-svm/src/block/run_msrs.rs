@@ -42,6 +42,8 @@ use super::Controls;
 #[cfg(verus_only)]
 use super::entry::spec::{controls_ok, entered, spec_ctrl_ok, valid};
 use super::{Block, DEBUGCTL_BTF, page_mut};
+#[cfg(verus_only)]
+use crate::cpu::State;
 
 #[cfg(verus_keep_ghost)]
 pub mod spec;
@@ -194,7 +196,11 @@ impl Block {
             final(self).spec_iret_step() == old(self).spec_iret_step(),
             forall|c: virt::Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
             old(self).exited() ==> final(self).exited(),
-            final(self).state() == old(self).state(),
+            ok ==> final(self).state() == (State {
+                spec_ctrl: spec::taken(*old(self), *s),
+                debugctl: final(self).state().debugctl,
+                ..old(self).state()
+            }),
             final(self).spec_routed() == old(self).spec_routed(),
     {
         proof {

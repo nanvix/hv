@@ -115,12 +115,16 @@ impl Block {
     /// found in the processor's registers, if it ran, before any event that the VMRUN injects, and
     /// what it left there, if the exit defines that (`regs::found`, `regs::left`): the VMCB's, by
     /// hv-hwspec's model of SVM's world switches; the general registers but RAX and RSP in `gprs`,
-    /// which the trampoline loads and saves; and DR0 to DR3 in `debug`, which stay in the
-    /// processor. Of any general register, that's the part that the guest's mode has at that point
-    /// (hv-hwspec's `regs::gpr_held`), since the rest is undefined there. The record also keeps
-    /// what hv handed over and got back, as a whole (`Vmrun::given`, `taken`), which says nothing
-    /// of the processor. If the guest ran, the VMRUN adds its run to the processor's
-    /// (`Cpu::spec_runs`), so that no run is missing there. `cpu` is there for these alone.
+    /// which the trampoline loads and saves; DR0 to DR3 in `debug`, which stay in the processor;
+    /// and IA32_SPEC_CTRL and IA32_DEBUGCTL, each where `switch` takes it, in `switch`, which the
+    /// trampoline loads from and saves to, or, where the processor moves IA32_SPEC_CTRL itself, in
+    /// the VMCB. Where `switch` doesn't take IA32_DEBUGCTL, the guest runs with hv's 0. Of any
+    /// general register, that's the part that the guest's mode has at that point (hv-hwspec's
+    /// `regs::gpr_held`), since the rest is undefined there. The record also keeps what hv handed
+    /// over and got back, as a whole (`Vmrun::given`, `taken`), which says nothing of the
+    /// processor. If the guest ran, the VMRUN adds its run to the processor's (`Cpu::spec_runs`),
+    /// so that no run is missing there. `cpu` is there for these alone. Of `switch`, only the
+    /// guest's value of each MSR that it takes changes (`spec::switch_kept`).
     ///
     /// # Safety
     ///
@@ -168,26 +172,34 @@ impl Block {
                     old(self).page()@,
                     old(gprs).regs@,
                     old(debug).held(),
+                    *old(switch),
                     v.found(),
                 )
                 &&& save_defined(v.code()) ==> regs::left(
+                    old(cpu).spec_caps()@,
                     old(self).page()@,
                     final(self).page()@,
                     final(gprs).regs@,
                     final(debug).held(),
+                    *final(switch),
                     v.left(),
                 )
-                &&& v.given() == (State {
-                    vmcb: old(self).page()@,
-                    gprs: old(gprs).regs@,
-                    debug: old(debug).held(),
-                })
-                &&& v.taken() == (State {
-                    vmcb: final(self).page()@,
-                    gprs: final(gprs).regs@,
-                    debug: final(debug).held(),
-                })
+                &&& v.given() == regs::passed(
+                    old(cpu).spec_caps()@,
+                    old(self).page()@,
+                    old(gprs).regs@,
+                    old(debug).held(),
+                    *old(switch),
+                )
+                &&& v.taken() == regs::passed(
+                    old(cpu).spec_caps()@,
+                    final(self).page()@,
+                    final(gprs).regs@,
+                    final(debug).held(),
+                    *final(switch),
+                )
             }),
+            spec::switch_kept(*old(switch), *final(switch)),
             final(cpu).ran_since(old(cpu)),
     {
         // SAFETY: the caller's, for the block's VMCB at its physical address.
@@ -200,13 +212,14 @@ impl Block {
     /// VMLOAD load; the general registers, which the trampoline does; and DR0 to DR3, which this
     /// loads before the VMRUN and takes back after it (`debug`), since no VM transition switches
     /// them. This proves two things (`regs::ran_on_own`) of the registers that hv-svm switches, but
-    /// for the four that it changes itself around a run, and IA32_SPEC_CTRL (`regs::covered`). If
-    /// the guest ran, it found in each what the block holds for it, but in LSTAR, CSTAR, and
-    /// KernelGsBase only where that's a canonical address (`regs::loadable`). And if the exit
-    /// defines what the guest left, which a shutdown doesn't, the block then holds that in each. Of
-    /// a general register, both speak of the part that the guest's mode has at that point
-    /// (`regs::held`). In the rest, too, hv handed over what the block holds, and the block then
-    /// holds what hv got back.
+    /// for the four that it changes itself around a run (`regs::covered`). If the guest ran, it
+    /// found in each what the block holds for it, but in LSTAR, CSTAR, and KernelGsBase only where
+    /// that's a canonical address (`regs::loadable`). And if the exit defines what the guest left,
+    /// which a shutdown doesn't, hv got that back in each: the block then holds it, but for
+    /// IA32_SPEC_CTRL, which hv takes from `switch` only once it has checked it (`regs::handed`,
+    /// `conclude_switch`). Of a general register, both speak of the part that the guest's mode has
+    /// at that point (`regs::held`). In the rest, too, hv handed over what the block holds, and the
+    /// block then holds what hv got back.
     ///
     /// The VMCB holds what `spec::run_frame` allows, the view's registers change, but for
     /// IA32_DEBUGCTL, which only the exit's take-back changes (`conclude_switch`), and nothing else
@@ -265,7 +278,8 @@ impl Block {
                 } else {
                     old(cpu).spec_runs().push(regs::run_of(v))
                 }
-                &&& regs::ran_on_own(old(cpu).spec_caps()@, *old(self), *final(self), v)
+                &&& regs::ran_on_own(old(cpu).on(), *old(self), *final(self), v)
+                &&& v.taken() == regs::handed(*final(self), *final(switch))
                 &&& final(self).spec_suits() == paging(v.left().vmcb.save)
             }),
             r.0 is Gated ==> r.1@ is None && final(cpu).spec_runs() == old(cpu).spec_runs(),
@@ -346,7 +360,8 @@ impl Block {
                 } else {
                     old(cpu).spec_runs().push(regs::run_of(v))
                 }
-                &&& regs::ran_on_own(old(cpu).spec_caps()@, *old(self), *final(self), v)
+                &&& regs::ran_on_own(old(cpu).on(), *old(self), *final(self), v)
+                &&& v.taken() == regs::handed(*final(self), *final(switch))
                 &&& final(self).spec_suits() == paging(v.left().vmcb.save)
             }),
             r.0 is Gated ==> r.1@ is None && final(cpu).spec_runs() == old(cpu).spec_runs(),
@@ -371,11 +386,11 @@ impl Block {
                     *old(self),
                     *self,
                     *old(switch),
+                    *switch,
                     ran@->0,
                 );
                 if save_defined(self.page().control.exit_code) {
-                    let caps = old(cpu).spec_caps()@;
-                    regs::proofs::lemma_left_paging(caps, *old(self), *self, ran@->0);
+                    regs::proofs::lemma_left_paging(old(cpu).on(), *old(self), *self, ran@->0);
                 }
             }
         }
