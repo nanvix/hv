@@ -76,6 +76,13 @@ impl<K: Backend> Records<Record<K::Block>> for Frames<K> {
 }
 
 impl<K: Backend> Blocks<K::Block> for Frames<K> {
+    fn child_filter() -> ChildFilter {
+        match children::<K>() {
+            Some(parts) => K::exits(parts),
+            None => stop::fatal(|| error!("world: a child's VP without {}", K::NAME)),
+        }
+    }
+
     unsafe fn fresh(region: u64) -> K::Block {
         let Some(parts) = children::<K>() else {
             stop::fatal(|| error!("world: a child's VP without {}", K::NAME));

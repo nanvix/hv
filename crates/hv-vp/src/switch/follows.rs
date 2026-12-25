@@ -15,8 +15,8 @@
 //! hv-spec's `Run` lets a running VP's registers be any. So between an entry and its exit, the
 //! model's registers are open, and the exit's step starts with the VP's `Run` to the ones that the
 //! record holds there (`spec::Leg::ran`), but for the XSAVE area and the MSRs that hv switches in
-//! software, which the CPU holds during the run (`live`). The registers that this VP has are the ones
-//! on which the CPU runs the child (T6, `finds::run`).
+//! software, which the CPU holds during the run (`live`). The registers that this VP has are the
+//! ones on which the CPU runs the child (T6, `finds::run`).
 //!
 //! A stage B VP's APIC side isn't in its record, and the other CPUs write it, too. Each step of the run
 //! that holds the VP's lock finds a side and leaves one, and hv-spec's steps for it lead from the one to
@@ -25,7 +25,9 @@
 //! What hv-spec's steps need and the list doesn't say is a premise by name (`spec::Leg::given`). The
 //! one that every step of a stage B VP's run has is that the side in hv-spec's state is the one that
 //! the hold found: the deliveries of the other CPUs, in the order in which they took the VP's lock,
-//! are hv-spec's steps from elsewhere, which docs/composition.md argues.
+//! are hv-spec's steps from elsewhere, which docs/composition.md argues. In stage A, each plan has one: the
+//! events that hv read in the VP's slot are pending, and none that came in since goes first
+//! (`spec::Leg::since`).
 
 use vstd::prelude::*;
 
@@ -52,7 +54,7 @@ pub mod tail;
 
 use exits::{lemma_forwarded, lemma_passed, lemma_reflected, lemma_shut};
 use live::{lemma_live, lemma_live_over, lemma_live_own, live, live_point, on_cpu};
-use planned::{lemma_no_step, lemma_planned, lemma_yielded};
+use planned::{lemma_given, lemma_no_step, lemma_planned, lemma_yielded};
 use served::lemma_served;
 use spec::{Leg, at, between, follows, leg, point, sided, sound};
 
@@ -92,7 +94,8 @@ proof fn lemma_goes<B: ControlBlock>(leg: Leg<B>)
     match leg.step {
         Step::Ran(_) => lemma_no_step(leg),
         _ if leg.from.rec.apic => stage_b::lemma_goes(leg),
-        Step::Planned(_) => lemma_planned(leg),
+        Step::Planned(..) => lemma_planned(leg),
+        Step::Given(_) => lemma_given(leg),
         Step::PicBack(_) => lemma_no_step(leg),
         Step::Passed(_) => lemma_passed(leg),
         Step::Forwarded(..) => lemma_forwarded(leg),
@@ -219,10 +222,10 @@ pub proof fn lemma_run<B: ControlBlock>(
     lemma_follows(s, cpu, v, run, after, rec, left, Phase::Out, Some(stop), 0);
 }
 
-/// The premise on a stage B VP's APIC side can hold all along a run: if nothing comes between two steps,
-/// hv-spec's state has the side that the first one left, which is then the one that the second one's hold
-/// finds (`Leg::found`). Only after an exit that hv serves itself, which may be a flush, nothing is said
-/// of the side (`Leg::leads`).
+/// The premises on a stage A VP's pending events, and on a stage B VP's APIC side, can hold all along a run:
+/// if nothing comes between two steps, hv-spec's VP has the events, or the side, that the first one left, and
+/// so has hv, whose next plan or hold then finds them (`planned::lemma_taken`, `lemma_gave`, `Leg::found`).
+/// Only after an exit that hv serves itself, which may be a flush, nothing is said of either (`Leg::leads`).
 pub proof fn lemma_alone<B: ControlBlock>(leg: Leg<B>, next: Leg<B>)
     requires
         leg.goes(),
@@ -233,7 +236,10 @@ pub proof fn lemma_alone<B: ControlBlock>(leg: Leg<B>, next: Leg<B>)
         next.v == leg.v,
         next.side == leg.left(),
     ensures
-        next.side matches Some(l) ==> sided(next.s.vp(next.v), l, next.from.left),
+        match next.side {
+            Some(l) => sided(next.s.vp(next.v), l, next.from.left),
+            None => next.s.vp(next.v).events == leg.leaves(),
+        },
 {
 }
 

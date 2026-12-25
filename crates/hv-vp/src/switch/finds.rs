@@ -11,10 +11,12 @@
 //! must hold in a register for a VP that has given registers in hv-spec's model.
 //!
 //! The first run of an entry finds that for the registers of the VP's record as hv enters it
-//! (`finds`), and at the exit, the record has what the last run left (`leaves`). A later run of the
-//! same entry, which only hv-svm makes, goes on from the one before it (`goes_on`). `lemma_runs`
-//! proves it of an entry, given that the record has what the CPU holds of the VP before the entry
-//! and after it. `run` takes it along a dispatch's run, where that's so at each entry, and where
+//! (`finds`), and at the exit, the record has what the last run left (`leaves`). At an exit that hv
+//! may have made itself, such as an NMI's, it has that, or what hv made of it (`ends`), and an
+//! entry that made no run leaves the record's as they were (`stays`). A later run of the same
+//! entry, which only hv-svm makes, goes on from the one before it (`goes_on`). `lemma_runs` proves
+//! it of an entry, given that the record has what the CPU holds of the VP before the entry and
+//! after it. `run` takes it along a dispatch's run, where that's so at each entry, and where
 //! hv-spec's VP has the registers that the record does.
 
 use vstd::prelude::*;
@@ -82,8 +84,9 @@ pub open spec fn guest_of<B: ControlBlock>(regs: Regs, spec_ctrl: u64) -> Guest 
 ///   component, what XRSTOR loads of the model's XSAVE state (`held::component`);
 /// - in one that the backend switches, what an entry loads for the VP's guest (`guest_of`).
 ///
-/// Two things that the model's registers don't have are from hv's record `rec` of the VP: which
-/// XSAVE components its CPUID enables, and its IA32_SPEC_CTRL.
+/// Three things aren't in the model's registers. Two are from hv's record `rec` of the VP: which
+/// XSAVE components its CPUID enables, and its IA32_SPEC_CTRL. And IA32_DEBUGCTL is 0 for every child
+/// (`reg_of`).
 pub open spec fn own<B: ControlBlock>(regs: Regs, rec: Record<B>, r: HwReg) -> int {
     if software_switched::<B>(r) {
         let values = hw(regs, r, B::spec_fixed());
@@ -144,6 +147,48 @@ pub open spec fn leaves<P: Processor>(on: P::On, e: P::Run, rec: Record<P::Block
         )
 }
 
+/// Record `rec` has the VP's own registers as run `e`, the last one of an entry on a CPU `on`, left
+/// them, at the entry's exit `exit`, whichever it is:
+/// - in each register that hv switches itself, what the run left;
+/// - in the ones that the backend switches, what the run left, or what hv made of it
+///   (`Processor::takes`), such as an instruction of the guest's completed;
+/// - or, where hv gave up on the run, with an unsupported exit or a triple fault, what the run
+///   found in these.
+///
+/// `leaves` says more of an exit that hv can't make itself (`Exit::may_be_made`).
+pub open spec fn ends<P: Processor>(
+    on: P::On,
+    e: P::Run,
+    rec: Record<P::Block>,
+    exit: Exit,
+) -> bool {
+    &&& forall|regs: Regs, r: HwReg|
+        #![trigger same_regs(regs, rec), P::left(e, r)]
+        same_regs(regs, rec) && software_switched::<P::Block>(r) && recorded(rec, r) ==> P::left(
+            e,
+            r,
+        ) == own(regs, rec, r)
+    &&& P::takes(on, e, rec.block.guest()) || {
+        &&& exit is Unsupported || exit is TripleFault
+        &&& forall|regs: Regs, r: HwReg|
+            #![trigger same_regs(regs, rec), P::found(e, r)]
+            same_regs(regs, rec) && !software_switched::<P::Block>(r) && P::exact(on, r)
+                && P::loads(on, rec.block.guest(), r) ==> P::found(e, r) == own(regs, rec, r)
+    }
+}
+
+/// Record `b` has the same registers for the VP's runs on a CPU `on` as record `a` does, in each
+/// that hv tells of (`told`).
+pub open spec fn stays<P: Processor>(on: P::On, a: Record<P::Block>, b: Record<P::Block>) -> bool {
+    forall|x: Regs, y: Regs, r: HwReg|
+        #![trigger same_regs(x, a), same_regs(y, b), told::<P>(on, b, r)]
+        same_regs(x, a) && same_regs(y, b) && told::<P>(on, a, r) && told::<P>(on, b, r) ==> own(
+            y,
+            b,
+            r,
+        ) == own(x, a, r)
+}
+
 /// The guest of run `f`, which a CPU `on` made right after run `e` in the same entry, went on from
 /// what it had left there: with that, in each register that hv switches itself, and in the ones
 /// that the backend switches, with what the backend made of it (`Processor::goes_on`).
@@ -153,11 +198,12 @@ pub open spec fn goes_on<P: Processor>(on: P::On, e: P::Run, f: P::Run) -> bool 
         software_switched::<P::Block>(r) ==> #[trigger] P::found(f, r) == P::left(e, r)
 }
 
-/// Of the registers that a child reaches without an exit, hv tells of each but these (`told`): in a
-/// dispatch, DR6, and under SVM, RIP, RFLAGS, and IA32_DEBUGCTL, of which hv-virt's interface says
-/// nothing (`Processor::lemma_exact`), and an XSAVE component that the VP's CPUID doesn't enable.
-/// And an entry loads each, but, as far as the APM says, a LSTAR, a CSTAR, and an
-/// IA32_KERNEL_GS_BASE that SVM's VMLOAD finds in the block, unless the address is canonical.
+/// Of the registers that a child reaches without an exit, hv tells of each (`told`) but an XSAVE
+/// component that the VP's CPUID doesn't enable, and DR6, RIP, RFLAGS, and IA32_DEBUGCTL, of which
+/// hv-virt's interface doesn't say whether a backend's `Processor::exact` has them (`lemma_exact`):
+/// hv-vmx's has all but DR6, and hv-svm's none. And an entry loads each that hv tells of, but, as
+/// far as the APM says, an LSTAR, a CSTAR, and an IA32_KERNEL_GS_BASE that SVM's VMLOAD finds in
+/// the block, unless the address is canonical.
 pub proof fn lemma_told<P: Processor>(on: P::On, rec: Record<P::Block>, r: HwReg)
     requires
         reachable(r, P::switches_spec_ctrl(on)),
@@ -283,10 +329,53 @@ proof fn lemma_own<P: Processor>(on: P::On, regs: Regs, rec: Record<P::Block>, r
     }
 }
 
+/// `lemma_runs`, for what the record has at an entry's exit, whichever it is (`ends`).
+proof fn lemma_ends<P: Processor>(
+    on: P::On,
+    n: int,
+    runs: Seq<P::Run>,
+    had: (Held, Held),
+    a: Record<P::Block>,
+    b: Record<P::Block>,
+    exit: Exit,
+)
+    requires
+        0 <= n < runs.len(),
+        runs::on_own::<P>(on, n, runs, had, a.block.guest(), b.block.guest(), exit),
+        stands(b, had.1),
+    ensures
+        ends::<P>(on, runs.last(), b, exit),
+{
+    reveal(runs::on_own);
+    let e = runs.last();
+    assert forall|regs: Regs, r: HwReg|
+        #![trigger same_regs(regs, b), P::left(e, r)]
+        same_regs(regs, b) && software_switched::<P::Block>(r) && recorded(b, r) implies P::left(
+        e,
+        r,
+    ) == own(regs, b, r) by {
+        lemma_own::<P>(on, regs, b, r);
+        lemma_disjoint::<P::Block>(r, true);
+        assert(had.1.at(r) == P::left(e, r));
+    }
+    if !P::takes(on, e, b.block.guest()) {
+        assert forall|regs: Regs, r: HwReg|
+            #![trigger same_regs(regs, b), P::found(e, r)]
+            same_regs(regs, b) && !software_switched::<P::Block>(r) && P::exact(on, r) && P::loads(
+                on,
+                b.block.guest(),
+                r,
+            ) implies P::found(e, r) == own(regs, b, r) by {
+            lemma_own::<P>(on, regs, b, r);
+        }
+    }
+}
+
 /// An entry in which the child ran on its own registers, as `child::runs` has it, is one on
 /// hv-spec's VP's: its first run found what record `a` has, if the CPU held that before the entry
-/// (`stands`), and its last one left what record `b` has, if the CPU held that after it. The CPU
-/// made `runs`, and the entry the ones from `n` on.
+/// (`stands`), and its last one left what record `b` has, if the CPU held that after it, as `ends`
+/// and `leaves` say. The CPU made `runs`, and the entry the ones from `n` on. If it made none, `b`
+/// has what `a` did.
 pub proof fn lemma_runs<P: Processor>(
     on: P::On,
     n: int,
@@ -302,7 +391,8 @@ pub proof fn lemma_runs<P: Processor>(
         stands(a, had.0),
         stands(b, had.1),
     ensures
-        runs.len() > n ==> finds::<P>(on, runs[n], a),
+        runs.len() > n ==> finds::<P>(on, runs[n], a) && ends::<P>(on, runs.last(), b, exit),
+        runs.len() == n ==> stays::<P>(on, a, b),
         forall|k: int| n < k < runs.len() ==> goes_on::<P>(on, runs[k - 1], #[trigger] runs[k]),
         !exit.may_be_made() ==> runs.len() > n && leaves::<P>(on, runs.last(), b),
 {
@@ -325,6 +415,23 @@ pub proof fn lemma_runs<P: Processor>(
                 assert(P::found(runs[n], r) == had.0.at(r));
             }
         }
+    }
+    if runs.len() == n {
+        assert forall|x: Regs, y: Regs, r: HwReg|
+            #![trigger same_regs(x, a), same_regs(y, b), told::<P>(on, b, r)]
+            same_regs(x, a) && same_regs(y, b) && told::<P>(on, a, r) && told::<P>(
+                on,
+                b,
+                r,
+            ) implies own(y, b, r) == own(x, a, r) by {
+            lemma_own::<P>(on, x, a, r);
+            lemma_own::<P>(on, y, b, r);
+            if software_switched::<P::Block>(r) {
+                assert(had.1.at(r) == had.0.at(r));
+            }
+        }
+    } else {
+        lemma_ends::<P>(on, n, runs, had, a, b, exit);
     }
     if !exit.may_be_made() {
         assert forall|regs: Regs, r: HwReg|

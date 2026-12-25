@@ -13,7 +13,8 @@ use vstd::prelude::*;
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
 
-use super::spec::kept;
+use super::live::{lemma_live_kept, live, on_cpu};
+use super::spec::{kept, point};
 use crate::child::steps::{Own, Phase, Point, Step, Steps};
 use crate::child::{Exited, Stop, concluded, spec_is_pic};
 use crate::record::Record;
@@ -127,6 +128,66 @@ pub proof fn lemma_tail<B: ControlBlock>(
     assert(i + 1 < run.steps.len() && step.stop() is None);
     lemma_called(step, run.at(i as int), to);
     lemma_returns(run, rec, left, stop, to.phase->did.own->Ends_0, i + 1);
+}
+
+/// Once hv's work for an exit called for a stop, the VP runs no more, so what the CPU holds of it stays to the
+/// run's end.
+proof fn lemma_rests<B: ControlBlock>(
+    run: Steps<B>,
+    after: spec_fn(nat) -> Record<B>,
+    rec: Record<B>,
+    left: Option<u8>,
+    stop: Stop,
+    i: nat,
+    j: nat,
+)
+    requires
+        run.ends(rec, left, Phase::Out, Some(stop)),
+        0 < i <= j <= run.steps.len(),
+        run.at(i as int).phase matches Phase::Exited { did, .. } && did.own is Ends,
+    ensures
+        on_cpu(run, after, j) == on_cpu(run, after, i),
+        j < run.steps.len() ==> (run.at(j as int).phase matches Phase::Exited { did, .. }
+            && did.own is Ends),
+    decreases j - i,
+{
+    run.lemma_steps(rec, left, Phase::Out, Some(stop));
+    if i < j {
+        let k = (j - 1) as nat;
+        lemma_rests(run, after, rec, left, stop, i, k);
+        let (step, to) = run.steps[k as int];
+        assert(step.ok(run.at(k as int), to) && run.at(k as int + 1) == to);
+        if j < run.steps.len() {
+            assert(step.stop() is None);
+        }
+    }
+}
+
+/// `lemma_tail` with what the CPU holds of the VP: the record that the run returns, with what the CPU holds at the
+/// run's end (`live`), which the host then saves (`live::lemma_live_shown`), is the one with which `Leg::end`
+/// compares hv-spec's idle VP.
+pub proof fn lemma_returned<B: ControlBlock>(
+    run: Steps<B>,
+    after: spec_fn(nat) -> Record<B>,
+    rec: Record<B>,
+    left: Option<u8>,
+    stop: Stop,
+    i: nat,
+)
+    requires
+        run.ends(rec, left, Phase::Out, Some(stop)),
+        i < run.steps.len(),
+        !(run.at(i as int).phase matches Phase::Exited { did, .. } && did.own is Ends),
+        run.steps[i as int].1.phase matches Phase::Exited { did, .. } && did.own is Ends,
+    ensures
+        live(rec, on_cpu(run, after, run.steps.len())) == kept(point(run, after, i + 1)),
+{
+    run.lemma_steps(rec, left, Phase::Out, Some(stop));
+    let (step, to) = run.steps[i as int];
+    assert(step.ok(run.at(i as int), to) && run.at(i as int + 1) == to);
+    lemma_tail(run, rec, left, stop, i);
+    lemma_rests(run, after, rec, left, stop, i + 1, run.steps.len());
+    lemma_live_kept(to, on_cpu(run, after, i + 1));
 }
 
 } // verus!

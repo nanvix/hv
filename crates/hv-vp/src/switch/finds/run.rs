@@ -33,7 +33,7 @@ use hv_virt::guest::spec::Guest;
 use hv_virt::held::Held;
 use hv_virt::processor::Processor;
 
-use super::{finds, goes_on, leaves, lemma_runs, same_regs};
+use super::{ends, finds, goes_on, leaves, lemma_runs, same_regs, stays};
 use crate::child::own::spec::effect as own_effect;
 use crate::child::runs::{count, found, last, lemma_count, lemma_entry};
 use crate::child::spec::vlapic_access;
@@ -347,8 +347,11 @@ proof fn lemma_redo<B: ControlBlock>(regs: Regs, rec: Record<B>, b: Record<B>)
 /// - the first found the VP's registers as hv-spec's model has them where hv enters it, at the
 ///   run's point `i` (`finds`, `follows::spec::point`, `lemma_state`);
 /// - each later one went on from the one before it (`goes_on`);
-/// - and unless hv may have made the exit itself (`Exit::may_be_made`), there's a last one, and
-///   hv-spec's VP has at the exit, point `i + 1`, what it left (`leaves`, `lemma_run_regs`).
+/// - at the exit, point `i + 1`, hv-spec's VP has what the last one left (`leaves`,
+///   `lemma_run_regs`). If hv may have made the exit itself (`Exit::may_be_made`), it has that, or
+///   what hv made of it (`ends`);
+/// - and if the entry made no run, which only such an exit can have, the VP has the registers that
+///   it had (`stays`).
 ///
 /// `after` says what the CPU held of the VP at each exit of the run (`mirrors`), as in T7
 /// (`follows::lemma_run`). It says nothing of a run that a machine check ended, which stops hv.
@@ -377,10 +380,13 @@ pub proof fn lemma_finds<P: Processor>(
             let next = (start.len() + made(run, i + 1)) as int;
             &&& first <= next <= runs.len()
             &&& first < next ==> finds::<P>(on, runs[first], a)
+            &&& first == next ==> stays::<P>(on, a, b)
             &&& forall|k: int|
                 first < k < next ==> goes_on::<P>(on, runs[k - 1], #[trigger] runs[k])
-            &&& run.steps[i as int].1.phase matches Phase::Exited { info, .. } && (
-            !info.exit.may_be_made() ==> first < next && leaves::<P>(on, runs[next - 1], b))
+            &&& run.steps[i as int].1.phase matches Phase::Exited { info, .. } && {
+                &&& first < next ==> ends::<P>(on, runs[next - 1], b, info.exit)
+                &&& !info.exit.may_be_made() ==> first < next && leaves::<P>(on, runs[next - 1], b)
+            }
         }),
 {
     let run = ran.steps;
@@ -462,8 +468,8 @@ pub proof fn lemma_state<B: ControlBlock>(s: State, cpu: CpuId, v: VpRef, p: Poi
 {
     reveal(at);
     let regs = s.vp(v).regs;
-    if let Phase::Planned { inject, carried } = p.phase {
-        let rec = requeued(p.rec, inject, carried is Some);
+    if let Phase::Planned { plan, carried } = p.phase {
+        let rec = requeued(p.rec, plan.inject, carried is Some);
         lemma_outside(regs, rec);
         lemma_redo(regs, rec, p.rec);
     }

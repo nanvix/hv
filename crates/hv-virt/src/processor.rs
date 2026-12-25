@@ -413,6 +413,12 @@ pub trait Processor {
             caps == self.caps(),
     ;
 
+    /// Whether hv switches IA32_SPEC_CTRL on this CPU (`switches_spec_ctrl`).
+    fn spec_ctrl_switched(&self) -> (b: bool)
+        ensures
+            b == Self::switches_spec_ctrl(self.runs_on()),
+    ;
+
     /// Checks `block` for an entry on this CPU: the result is exactly the backend's entry checks
     /// (`valid`), so hv refuses an entry only when it would fail them (DispatchVp's invalid-state
     /// status, T7).
@@ -488,7 +494,9 @@ pub trait Processor {
     /// which carry its kicks to other CPUs, so none may reach a guest's own IDT. A child's block
     /// runs only with the intercepts that a child can't turn off, so no guest can hold the CPU in a
     /// loop of exception deliveries without an exit, and with hv owning the bits of CR0 and CR4
-    /// whose effects or state VM transitions don't switch (`Guest::child_owned`). The exit leaves
+    /// whose effects or state VM transitions don't switch (`Guest::child_owned`). And it reaches
+    /// IA32_SPEC_CTRL without an exit only on a CPU that switches the MSR (`switches_spec_ctrl`):
+    /// elsewhere, the child's value would stay for hv and for the next guest. The exit leaves
     /// the block valid, which a backend can make sure of without trusting the hardware: VMX checks
     /// the state that the exit saved and, should a check fail, puts back the guest state from
     /// before the entry and reports an unsupported exit. An exit that interrupts an NMI's delivery
@@ -532,6 +540,8 @@ pub trait Processor {
             old(block).guest().intercepts.nmi,
             old(block).placement().child ==> old(block).guest().intercepts.child_safe(),
             old(block).placement().child ==> old(block).guest().child_owned(),
+            old(block).placement().child && old(block).guest().filter.reaches(IA32_SPEC_CTRL)
+                ==> Self::switches_spec_ctrl(old(self).runs_on()),
         ensures
             final(self).cpu() == old(self).cpu(),
             final(self).caps() == old(self).caps(),

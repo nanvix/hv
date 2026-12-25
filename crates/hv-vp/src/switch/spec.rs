@@ -7,6 +7,8 @@ use hv_hwspec::regs::*;
 use hv_spec::abi::decode::{le_u32, le_u64};
 use hv_spec::abi::xsave::xcomp_bv;
 use hv_virt::block::ControlBlock;
+use hv_virt::filter::spec::Filter;
+use hv_virt::processor::Processor;
 
 use super::*;
 
@@ -44,6 +46,14 @@ pub open spec fn reachable_msr(index: u32, spec_ctrl: bool) -> bool {
     ||| index == IA32_SPEC_CTRL && spec_ctrl
     ||| index == IA32_STAR || index == IA32_LSTAR || index == IA32_CSTAR || index == IA32_FMASK
     ||| index == IA32_KERNEL_GS_BASE || index == IA32_TSC_AUX || index == IA32_XSS
+}
+
+/// A guest with filter `f` reaches IA32_SPEC_CTRL without an exit, if at all, only on a CPU `on`
+/// that switches it (hv-virt's `Processor::switches_spec_ctrl`), so its value never stays there for
+/// hv or for another guest (T6).
+#[verifier::opaque]
+pub open spec fn spec_ctrl_apart<P: Processor>(f: Filter, on: P::On) -> bool {
+    f.reaches(IA32_SPEC_CTRL) ==> P::switches_spec_ctrl(on)
 }
 
 /// Whether MSR `index` is one of `SWITCHED_MSRS` (`proofs::lemma_switched_msrs`).
