@@ -72,6 +72,7 @@ impl RegFile for Fake {
         _switch: &mut Switch,
         _caps: &Caps,
         _prepared: Tracked<Prepared<'_>>,
+        _held: &mut Tracked<Held>,
     ) -> (Result<Entry, VmFail>, Tracked<Option<Exited>>) {
         if self.outcome == Ok(Entry::Exited) {
             self.found.push(self.held);
@@ -116,8 +117,11 @@ fn enter(
     let left = vmcs.gprs.map(|r| r + u64::from(outcome == RAN));
     let caps = discover(&NESTED).unwrap();
     // SAFETY: the fake enters no guest.
-    let (e, _) =
-        unsafe { cpu.enter_checked(vmcs, child, None, &mut switch, &caps, Tracked::assume_new()) };
+    let (e, _) = unsafe {
+        let prepared = Tracked::assume_new();
+        let held = &mut Tracked::assume_new();
+        cpu.enter_checked(vmcs, child, None, &mut switch, &caps, prepared, held)
+    };
     assert_eq!((e, vmcs.gprs), (outcome, left));
     cpu.regs.written
 }

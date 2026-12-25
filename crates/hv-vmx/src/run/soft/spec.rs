@@ -10,6 +10,7 @@
 use hv_hwspec::regs::{Mode, Reg, entry_loads, exit_overwrites, gpr_held};
 use hv_hwspec::vmx::controls::VmcsControls;
 use hv_intrinsics::vmx::Switch;
+use hv_virt::held::{Held, software};
 use vstd::prelude::*;
 
 use super::{RegFile, Run, SoftSwitch};
@@ -88,6 +89,25 @@ pub open spec fn unswitched(r: Reg) -> bool {
         #![trigger entry_loads(c, r)]
         #![trigger exit_overwrites(c, r)]
         !entry_loads(c, r) && !exit_overwrites(c, r)
+}
+
+/// In the registers that hv switches itself (`held::software`), run `run`'s guest found what the
+/// processor held, `before`, and what it left there is what the processor holds, `after`.
+pub open spec fn passed_on(run: Run, before: Held, after: Held) -> bool {
+    &&& forall|r: Reg| software(r) ==> #[trigger] (run.found)(r) == before.at(r)
+    &&& forall|r: Reg| software(r) ==> #[trigger] after.at(r) == (run.left)(r)
+}
+
+/// An entry of a processor that had made the runs `was` made one more, which gives `runs`, to whose
+/// guest it passed what the processor held (`passed_on`), or none, and then the processor holds the
+/// same as before.
+#[verifier::opaque]
+pub open spec fn passes(was: Seq<Run>, runs: Seq<Run>, before: Held, after: Held) -> bool {
+    if runs == was {
+        after == before
+    } else {
+        runs == was.push(runs.last()) && passed_on(runs.last(), before, after)
+    }
 }
 
 /// Soft register `r` of `s`.

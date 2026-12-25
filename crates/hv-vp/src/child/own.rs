@@ -13,6 +13,7 @@ use vstd::prelude::*;
 use hv_virt::block::ControlBlock;
 use hv_virt::exit::{Exit, ExitInfo};
 use hv_virt::guest::Reg;
+use hv_virt::held::Held;
 
 use super::calls::Calls;
 use super::{Handled, Host};
@@ -33,12 +34,13 @@ verus! {
 /// components, and completes the instruction where it returns `Handled::Done`
 /// (`super::spec::handled`). It leaves none of the exits that it handles to the VMM
 /// (`super::spec::host_handles`). The run's log, `calls`, has an IBPB more exactly where the exit asks
-/// for one (`spec::calls`).
+/// for one (`spec::calls`). `regs` says what the CPU holds in the registers that hv switches itself.
 pub fn handle<B: ControlBlock, H: Host<B>>(
     rec: &mut Record<B>,
     host: &mut H,
     info: ExitInfo,
     calls: &mut Tracked<Calls>,
+    regs: &mut Tracked<Held>,
 ) -> (h: Handled)
     requires
         old(rec).wf(),
@@ -58,8 +60,8 @@ pub fn handle<B: ControlBlock, H: Host<B>>(
     }
     let len = info.insn_len;
     match info.exit {
-        Exit::Xsetbv => xsetbv(rec, host, info),
-        Exit::Msr { msr, write } => msr_exit(rec, host, info, msr, write, calls),
+        Exit::Xsetbv => xsetbv(rec, host, info, regs),
+        Exit::Msr { msr, write } => msr_exit(rec, host, info, msr, write, calls, regs),
         Exit::Rdpmc => Handled::Raise { vector: 13, error_code: Some(0) },
         Exit::Mwait | Exit::Monitor | Exit::Getsec | Exit::VirtInstruction => Handled::Raise {
             vector: 6,
@@ -76,8 +78,12 @@ pub fn handle<B: ControlBlock, H: Host<B>>(
 }
 
 /// Handles the VP's XSETBV, exit `info` (`spec::effect`).
-fn xsetbv<B: ControlBlock, H: Host<B>>(rec: &mut Record<B>, host: &mut H, info: ExitInfo) -> (h:
-    Handled)
+fn xsetbv<B: ControlBlock, H: Host<B>>(
+    rec: &mut Record<B>,
+    host: &mut H,
+    info: ExitInfo,
+    regs: &mut Tracked<Held>,
+) -> (h: Handled)
     requires
         old(rec).wf(),
         info.exit == Exit::Xsetbv,
@@ -104,7 +110,7 @@ fn xsetbv<B: ControlBlock, H: Host<B>>(rec: &mut Record<B>, host: &mut H, info: 
                 assert(xcr0 & !(f & host_xcr0 & c) == 0 ==> xcr0 & !(host_xcr0 & c) == 0 && xcr0
                     & !f == 0) by (bit_vector);
             }
-            host.xsetbv(xcr0);
+            host.xsetbv(xcr0, regs);
             rec.xcr0 = xcr0;
             complete(&mut rec.block, len);
             Handled::Done
@@ -123,6 +129,7 @@ fn msr_exit<B: ControlBlock, H: Host<B>>(
     msr: u32,
     write: bool,
     calls: &mut Tracked<Calls>,
+    regs: &mut Tracked<Held>,
 ) -> (h: Handled)
     requires
         old(rec).wf(),
@@ -162,7 +169,7 @@ fn msr_exit<B: ControlBlock, H: Host<B>>(
         proof {
             assert(rec.msrs@.subrange(0, 6) =~= msrs.subrange(0, 6));
         }
-        host.clear_xss();
+        host.clear_xss(regs);
         complete(&mut rec.block, len);
     } else if msr == IA32_PRED_CMD {
         // hv takes the VP's IBPB where the children's CPUID announces it and the CPU has it.

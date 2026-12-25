@@ -20,6 +20,9 @@ use core::sync::atomic::AtomicU32;
 
 use hv_hwspec::regs::{Mode, Reg};
 use hv_intrinsics::vmx::{Entry, Gprs, Switch, VmFail};
+use hv_virt::held::Held;
+#[cfg(verus_keep_ghost)]
+use hv_virt::held::software;
 use vstd::prelude::*;
 
 use super::Prepared;
@@ -129,18 +132,22 @@ pub trait RegFile {
     /// say in which mode the guest entered and exited. And in each register that the transitions
     /// switch with the VMCS's controls (`fields::moved`), it found what the VMCS's guest-state
     /// fields held, before any event that the entry injects, and those fields then hold what it
-    /// left, RIP and RFLAGS.RF as the exit saves them (§30.3.3). `run` reads the VMCS as the exit
-    /// left it with the token that comes back. An entry that the processor refuses comes back as an
-    /// exit (SDM Vol. 3C §29.8), so it counts as the run of a guest that did nothing, whose fields
-    /// stay. In IA32_SPEC_CTRL, if hv switches the MSR, the guest found the value that `switch` has
-    /// for it, which the entry code loads, and `switch` then holds what it left there, which the
-    /// exit code saves. A gated entry, and one whose VMX instruction fails, make no transition. The
-    /// run's record keeps `prepared`, `gprs` as a whole, as hv handed them over and got them back,
-    /// and the fields as the exit left them, which the token has.
+    /// left, RIP and RFLAGS.RF as the exit saves them (§30.3.3). In the registers that hv switches
+    /// itself (`held::software`), which neither the transitions nor the trampoline touch, it found
+    /// what the processor held, which `held` says, and `held` then says what it left there. `run`
+    /// reads the VMCS as the exit left it with the token that comes back. An entry that the
+    /// processor refuses comes back as an exit (SDM Vol. 3C §29.8), so it counts as the run of a
+    /// guest that did nothing, whose fields stay. In IA32_SPEC_CTRL, if hv switches the MSR, the
+    /// guest found the value that `switch` has for it, which the entry code loads, and `switch`
+    /// then holds what it left there, which the exit code saves. A gated entry, and one whose VMX
+    /// instruction fails, make no transition. The run's record keeps `prepared`, `gprs` as a whole,
+    /// as hv handed them over and got them back, and the fields as the exit left them, which the
+    /// token has.
     ///
     /// # Safety
     ///
     /// As for `vmx::vmlaunch`.
+    #[allow(clippy::too_many_arguments, reason = "the entry's, what it uses up, and the processor's token")]
     unsafe fn enter_checked(
         &mut self,
         launched: bool,
@@ -149,6 +156,7 @@ pub trait RegFile {
         switch: &mut Switch,
         caps: &Caps,
         Tracked(prepared): Tracked<Prepared<'_>>,
+        held: &mut Tracked<Held>,
     ) -> (e: (Result<Entry, VmFail>, Tracked<Option<Exited>>))
         requires
             prepared.ok(launched),
@@ -172,6 +180,13 @@ pub trait RegFile {
                     spec::soft(r) && spec::unswitched(r) ==> #[trigger] final(self).held(r) == (
                     run.left)(r)
                 &&& forall|r: Reg|
+                    software(r) && spec::unswitched(r) ==> #[trigger] (run.found)(r) == old(
+                        held,
+                    )@.at(r)
+                &&& forall|r: Reg|
+                    software(r) && spec::unswitched(r) ==> #[trigger] final(held)@.at(r) == (
+                    run.left)(r)
+                &&& forall|r: Reg|
                     spec::general(r) && spec::unswitched(r) ==> #[trigger] (run.found)(r)
                         == spec::in_mode(run.entered_in(), r, spec::gpr(old(gprs).regs, r) as int)
                 &&& forall|r: Reg|
@@ -192,6 +207,7 @@ pub trait RegFile {
                 &&& final(self).runs() == old(self).runs()
                 &&& forall|r: Reg|
                     spec::soft(r) ==> #[trigger] final(self).held(r) == old(self).held(r)
+                &&& final(held)@ == old(held)@
             },
             forall|x: u64| #[trigger] final(self).dr6(x) == old(self).dr6(x),
         no_unwind
@@ -469,6 +485,7 @@ impl<R: RegFile> SoftSwitch<R> {
     /// # Safety
     ///
     /// As for `vmx::vmlaunch`.
+    #[allow(clippy::too_many_arguments, reason = "the entry's, what it uses up, and the processor's token")]
     pub(super) unsafe fn enter_checked(
         &mut self,
         vmcs: &mut Vmcs,
@@ -477,6 +494,7 @@ impl<R: RegFile> SoftSwitch<R> {
         switch: &mut Switch,
         caps: &Caps,
         Tracked(prepared): Tracked<Prepared<'_>>,
+        held: &mut Tracked<Held>,
     ) -> (e: (Result<Entry, VmFail>, Tracked<Option<Exited>>))
         requires
             prepared.ok(old(vmcs).launched),
@@ -502,6 +520,7 @@ impl<R: RegFile> SoftSwitch<R> {
                     *old(switch),
                     *final(switch),
                 )
+                &&& spec::passed_on(final(self).runs().last(), old(held)@, final(held)@)
                 &&& *final(vmcs) == (Vmcs {
                     gprs: final(vmcs).gprs,
                     soft: final(vmcs).soft,
@@ -515,6 +534,7 @@ impl<R: RegFile> SoftSwitch<R> {
                     *final(self),
                     spec::own(*final(vmcs), child),
                 )
+                &&& final(held)@ == old(held)@
                 &&& *final(vmcs) == (Vmcs { soft_set: 0, ..*old(vmcs) })
             },
     {
@@ -529,7 +549,15 @@ impl<R: RegFile> SoftSwitch<R> {
         }
         // SAFETY: as the caller guarantees.
         let (e, exited) = unsafe {
-            self.regs.enter_checked(vmcs.launched, &mut gprs, gate, switch, caps, Tracked(prepared))
+            self.regs.enter_checked(
+                vmcs.launched,
+                &mut gprs,
+                gate,
+                switch,
+                caps,
+                Tracked(prepared),
+                held,
+            )
         };
         if matches!(e, Ok(Entry::Exited)) {
             vmcs.gprs = gprs.regs;

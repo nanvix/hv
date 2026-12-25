@@ -33,6 +33,7 @@ use hv_virt::guest::Reg;
 use hv_virt::guest::Segment as Name;
 #[cfg(verus_keep_ghost)]
 use hv_virt::guest::spec::Guest;
+use hv_virt::held::Held;
 use vstd::prelude::*;
 use vstd::raw_ptr::ptr_ref;
 
@@ -126,6 +127,11 @@ impl Block {
     /// so that no run is missing there. `cpu` is there for these alone. Of `switch`, only the
     /// guest's value of each MSR that it takes changes (`spec::switch_kept`).
     ///
+    /// In the registers that hv switches itself and hv-svm leaves alone (`regs::spared`), which no
+    /// world switch of SVM's moves and the trampoline doesn't touch, the guest found what the processor
+    /// held, which `held` says, and `held` then says what it left. The record has both (`Vmrun::had`,
+    /// `has`).
+    ///
     /// # Safety
     ///
     /// As `vmrun_guest`'s, for the block's VMCB at its physical address, with `host` this
@@ -143,6 +149,7 @@ impl Block {
         kick: Option<&Kick<'_>>,
         cpu: &mut Cpu,
         Tracked(prepared): Tracked<Prepared<'_>>,
+        held: &mut Tracked<Held>,
     ) -> (r: (Entry, Tracked<Option<Vmrun>>))
         requires
             prepared.of(*old(cpu), *old(self), *old(switch)),
@@ -150,6 +157,7 @@ impl Block {
             *final(self) == (Block { perm: final(self).perm, ..*old(self) }),
             final(self).perm@.ptr() == old(self).perm@.ptr(),
             final(self).perm@.is_init(),
+            regs::passed_on(r.1@, old(held)@, final(held)@),
             r.0 is Gated ==> {
                 &&& final(self).page() == old(self).page()
                 &&& final(cpu).spec_runs() == old(cpu).spec_runs()
@@ -219,8 +227,9 @@ impl Block {
     /// IA32_SPEC_CTRL, which hv takes from `switch` only once it has checked it (`regs::handed`,
     /// `conclude_switch`). Of a general register, both speak of the part that the guest's mode has
     /// at that point (`regs::held`). In the rest, too, hv handed over what the block holds, and the
-    /// block then holds what hv got back. RIP, RFLAGS, and DR6 are the VMCB's (`regs::in_vmcb`): the
-    /// guest found what it holds for this VMRUN, and it then holds what the guest left.
+    /// block then holds what hv got back. RIP, RFLAGS, and DR6 are the VMCB's (`regs::in_vmcb`):
+    /// the guest found what it holds for this VMRUN, and it then holds what the guest left. The
+    /// same goes for IA32_DEBUGCTL and `switch` (`regs::ran_debugctl`).
     ///
     /// The VMCB holds what `spec::run_frame` allows, the view's registers change, but for
     /// IA32_DEBUGCTL, which only the exit's take-back changes (`conclude_switch`), and nothing else
@@ -235,6 +244,7 @@ impl Block {
     ///
     /// As `vmrun_guest`'s, for the block's VMCB at its physical address, with `host` this
     /// processor's host VMCB.
+    #[allow(clippy::too_many_arguments, reason = "the VMRUN's, what it uses up, and the processor's token")]
     pub(crate) unsafe fn run(
         &mut self,
         host: u64,
@@ -243,6 +253,7 @@ impl Block {
         kick: Option<&Kick<'_>>,
         cpu: &mut Cpu,
         Tracked(prepared): Tracked<Prepared<'_>>,
+        held: &mut Tracked<Held>,
     ) -> (r: (Entry, Tracked<Option<Vmrun>>))
         requires
             prepared.of(*old(cpu), *old(self), *old(switch)),
@@ -281,10 +292,12 @@ impl Block {
                     old(cpu).spec_runs().push(regs::run_of(v))
                 }
                 &&& regs::ran_on_own(old(cpu).on(), *old(self), *final(self), v)
+                &&& regs::ran_debugctl(*old(self), prepared.armed, *old(switch), *final(switch), v)
                 &&& v.taken() == regs::handed(*final(self), *final(switch))
                 &&& final(self).spec_suits() == paging(v.left().vmcb.save)
             }),
             r.0 is Gated ==> r.1@ is None && final(cpu).spec_runs() == old(cpu).spec_runs(),
+            regs::passed_on(r.1@, old(held)@, final(held)@),
             final(cpu).ran_since(old(cpu)),
             old(self).canonical() && !(r.0 is Exited && !save_defined(
                 final(self).page().control.exit_code,
@@ -299,7 +312,7 @@ impl Block {
         debug.load(&self.dr);
         // SAFETY: the caller's. `debug` is this processor's, as above.
         let (e, ran) = unsafe {
-            self.run_loaded(&mut debug, host, gate, switch, kick, cpu, Tracked(prepared))
+            self.run_loaded(&mut debug, host, gate, switch, kick, cpu, Tracked(prepared), held)
         };
         proof {
             if e is Exited {
@@ -329,6 +342,7 @@ impl Block {
         kick: Option<&Kick<'_>>,
         cpu: &mut Cpu,
         Tracked(prepared): Tracked<Prepared<'_>>,
+        held: &mut Tracked<Held>,
     ) -> (r: (Entry, Tracked<Option<Vmrun>>))
         requires
             prepared.of(*old(cpu), *old(self), *old(switch)),
@@ -363,10 +377,12 @@ impl Block {
                     old(cpu).spec_runs().push(regs::run_of(v))
                 }
                 &&& regs::ran_on_own(old(cpu).on(), *old(self), *final(self), v)
+                &&& regs::ran_debugctl(*old(self), prepared.armed, *old(switch), *final(switch), v)
                 &&& v.taken() == regs::handed(*final(self), *final(switch))
                 &&& final(self).spec_suits() == paging(v.left().vmcb.save)
             }),
             r.0 is Gated ==> r.1@ is None && final(cpu).spec_runs() == old(cpu).spec_runs(),
+            regs::passed_on(r.1@, old(held)@, final(held)@),
             final(cpu).ran_since(old(cpu)),
     {
         proof {
@@ -375,7 +391,7 @@ impl Block {
         let mut gprs = Gprs { regs: self.gprs };
         // SAFETY: the caller's.
         let (e, ran) = unsafe {
-            self.run_raw(&mut gprs, debug, host, gate, switch, kick, cpu, Tracked(prepared))
+            self.run_raw(&mut gprs, debug, host, gate, switch, kick, cpu, Tracked(prepared), held)
         };
         if let Entry::Exited = e {
             self.gprs = gprs.regs;
@@ -383,6 +399,15 @@ impl Block {
             self.asid.ran(Tracked(ran.borrow().tracked_borrow()));
             proof {
                 regs::proofs::lemma_ran_on_own(
+                    prepared,
+                    *old(cpu),
+                    *old(self),
+                    *self,
+                    *old(switch),
+                    *switch,
+                    ran@->0,
+                );
+                regs::proofs::lemma_ran_debugctl(
                     prepared,
                     *old(cpu),
                     *old(self),

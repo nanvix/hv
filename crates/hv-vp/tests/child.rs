@@ -24,6 +24,7 @@ use hv_virt::event::Injection;
 use hv_virt::exit::{CrOp, Exit, ExitInfo, GivenUp, HANDLED_LIMIT};
 use hv_virt::flush::{CheckSlot, Flush, Refreshed, check_slot};
 use hv_virt::guest::{Activity, Reg, Segment};
+use hv_virt::held::Held;
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_virt::reflect::RFLAGS_RF;
@@ -240,6 +241,8 @@ struct Hv<'a> {
     /// The deadline that each dispatch left in the run page.
     deadlines: Vec<u64>,
     wakes: Vec<WakeSet>,
+    /// The stop that each dispatch ended for.
+    stops: Vec<Stop>,
     /// The partition's hypercall policy lists every call.
     calls: bool,
     /// The VP's XMM0 to XMM5.
@@ -340,12 +343,12 @@ impl Host<Block> for Hv<'_> {
         self.took += 1;
     }
 
-    fn enter(&mut self, _: &mut Record<Block>, _: Ghost<MsrRules>) {
+    fn enter(&mut self, _: &mut Record<Block>, _: Ghost<MsrRules>, _: &mut Tracked<Held>) {
         assert_eq!(self.entered, self.left, "a run switches in once");
         self.entered += 1;
     }
 
-    fn leave(&mut self, rec: &mut Record<Block>) {
+    fn leave(&mut self, rec: &mut Record<Block>, _: &mut Tracked<Held>) {
         self.left += 1;
         self.cr8s.push(rec.cr8);
         if self.garbles {
@@ -367,7 +370,8 @@ impl Host<Block> for Hv<'_> {
         self.refused += 1;
     }
 
-    fn ended(&mut self, _: Stop, pic: Option<u8>, deadline: u64, wake: WakeSet) {
+    fn ended(&mut self, stop: Stop, pic: Option<u8>, deadline: u64, wake: WakeSet) {
+        self.stops.push(stop);
         self.pics.push(pic);
         self.deadlines.push(deadline);
         self.wakes.push(wake);
@@ -529,11 +533,11 @@ impl Host<Block> for Hv<'_> {
         }
     }
 
-    fn xsetbv(&mut self, xcr0: u64) {
+    fn xsetbv(&mut self, xcr0: u64, _: &mut Tracked<Held>) {
         self.xcr0s.push(xcr0);
     }
 
-    fn clear_xss(&mut self) {
+    fn clear_xss(&mut self, _: &mut Tracked<Held>) {
         self.cleared_xss += 1;
     }
 
@@ -562,6 +566,7 @@ fn run(cpu: &mut Cpu, rec: &mut Record<Block>, hv: &mut Hv) -> (Stop, u32, bool)
         &mut Tracked::assume_new(),
         &mut check_slot(Ghost::assume_new()),
         &mut Ghost::assume_new(),
+        &mut Tracked::assume_new(),
         &mut Tracked::assume_new(),
     );
     assert_eq!(pic, None);
@@ -973,6 +978,7 @@ fn run_b(
         &mut Tracked::assume_new(),
         &mut check_slot(Ghost::assume_new()),
         &mut Ghost::assume_new(),
+        &mut Tracked::assume_new(),
         &mut Tracked::assume_new(),
     );
     (stop, left)
@@ -2719,7 +2725,9 @@ fn go_with<'a>(
 }
 
 /// Dispatches VP `hv.vp` of partition 0 of `dir` on `cpu`: on an APIC bus that names `dir`, as
-/// `hv`'s bus does from then on, and the CPU that `binding` describes.
+/// `hv`'s bus does from then on, and the CPU that `binding` describes. The host hears once of the stop
+/// that the dispatch returns, for which it writes the VMM's message, and of none if the dispatch refuses
+/// the VP.
 fn dispatch_in<'a>(
     cpu: &mut Cpu,
     binding: &mut Binding,
@@ -2728,7 +2736,8 @@ fn dispatch_in<'a>(
 ) -> Dispatched<Block, Heap> {
     hv.bus = Some(dir);
     let bus = hv.apic_bus(binding.cpu);
-    dispatch(
+    let before = hv.stops.len();
+    let dispatched = dispatch(
         cpu,
         binding,
         &bus,
@@ -2737,7 +2746,11 @@ fn dispatch_in<'a>(
         Ghost::assume_new(),
         &mut check_slot(Ghost::assume_new()),
         &mut Tracked::assume_new(),
-    )
+        &mut Tracked::assume_new(),
+    );
+    let ended = dispatched.0.as_ref().ok().copied();
+    assert_eq!(hv.stops[before..], *ended.as_slice());
+    dispatched
 }
 
 /// What `look` sees in VP 0's record of `dir`, which it holds meanwhile.

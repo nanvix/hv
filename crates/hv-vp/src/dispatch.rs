@@ -39,6 +39,7 @@ use hv_virt::flush::{CheckSlot, Flush};
 #[cfg(verus_only)]
 use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Activity, Reg};
+use hv_virt::held::Held;
 use hv_virt::processor::Processor;
 
 use crate::apic::history::{LocalHistory, LocalView};
@@ -376,6 +377,7 @@ fn show_record<B: ControlBlock, H: Host<B>>(
     bus: &HeldBus<'_, '_, Record<B>, H::Memory, H::Kicks>,
     switched: bool,
     Tracked(last): Tracked<&Last>,
+    regs: &mut Tracked<Held>,
 )
     requires
         old(rec).cr8 < 16,
@@ -397,7 +399,7 @@ fn show_record<B: ControlBlock, H: Host<B>>(
         host.shown(Shown { rec: *rec, seen: seen.0, inst: seen.1, last: last.side });
     }
     if switched {
-        host.leave(rec);
+        host.leave(rec, regs);
     } else {
         host.publish(rec);
     }
@@ -473,6 +475,7 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     switched: bool,
     Ghost(pre): Ghost<Record<P::Block>>,
     Tracked(last): Tracked<&Last>,
+    regs: &mut Tracked<Held>,
 ) -> (r: Finished<P::Block>)
     requires
         old(rec).wf(),
@@ -502,7 +505,7 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     proof {
         reveal(saved);
     }
-    show_record::<P::Block, H>(rec, host, bus, switched, Tracked(last));
+    show_record::<P::Block, H>(rec, host, bus, switched, Tracked(last), regs);
     let ghost shown = *rec;
     // A run whose area hv lost ends as a shutdown. A machine check or malformed nested tables
     // still take hv's fatal path.
@@ -610,6 +613,7 @@ fn run_loaded<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::
     checks: &mut CheckSlot,
     Ghost(start): Ghost<Record<P::Block>>,
     calls: &mut Tracked<Calls>,
+    regs: &mut Tracked<Held>,
 ) -> (r: RunEnd<P::Block>)
     requires
         old(calls)@.made() == Seq::<Call>::empty(),
@@ -648,7 +652,7 @@ fn run_loaded<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::
     let mut steps: Ghost<Steps<P::Block>> = Ghost(Steps::begin(first, pic));
     let (stop, handled, entered, untaken, wake) = match asleep {
         Some(stop) => (stop, 0, false, pic, None),
-        None => run(cpu, rec, host, bus, pic, last, checks, &mut steps, calls),
+        None => run(cpu, rec, host, bus, pic, last, checks, &mut steps, calls, regs),
     };
     let ghost (end, ended) = (*rec, stop);
     let (stop, Ghost(shown)) = finish_run::<P, H, M>(
@@ -660,6 +664,7 @@ fn run_loaded<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::
         asleep.is_none(),
         Ghost(first),
         Tracked(last.borrow()),
+        regs,
     );
     let ghost left = *rec;
     rec.last_cpu = Some(binding.cpu);
@@ -709,6 +714,7 @@ fn run_held<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Bl
     Ghost(found): Ghost<(Option<u64>, Option<u64>)>,
     checks: &mut CheckSlot,
     calls: &mut Tracked<Calls>,
+    regs: &mut Tracked<Held>,
 ) -> (r: (RunEnd<P::Block>, u64))
     requires
         old(calls)@.made() == Seq::<Call>::empty(),
@@ -779,7 +785,7 @@ fn run_held<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Bl
     // stays checkable. A stage B VP that sleeps never enters, so hv switches none of its
     // state, which saves a spurious wake the XSAVE switch and the mitigations' IBPB.
     if asleep.is_none() {
-        host.enter(rec, Ghost(rules));
+        host.enter(rec, Ghost(rules), regs);
     }
     proof {
         lemma_same_guest(pre.block, rec.block, caps);
@@ -801,6 +807,7 @@ fn run_held<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Bl
         checks,
         Ghost(*old(rec)),
         calls,
+        regs,
     );
     let deadline = run_page_deadline::<P::Block, H>(host, bus, rec.apic);
     (end, deadline)
@@ -909,6 +916,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
     Ghost(caps): Ghost<Caps>,
     checks: &mut CheckSlot,
     calls: &mut Tracked<Calls>,
+    regs: &mut Tracked<Held>,
 ) -> (r: Dispatched<P::Block, M>)
     requires
         old(calls)@.made() == Seq::<Call>::empty(),
@@ -1203,6 +1211,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
         Ghost((found.last_cpu, old(binding).last)),
         checks,
         calls,
+        regs,
     );
     let stop = end.0;
     let ghost seen = Some(Seen { ran: end.3@, ..seen->Some_0 });

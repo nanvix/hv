@@ -44,6 +44,7 @@ use hv_virt::flush::{Loan, Refreshed};
 #[cfg(verus_only)]
 use hv_virt::guest::spec::{Guest, ran};
 use hv_virt::guest::{Activity, Reg};
+use hv_virt::held::Held;
 use vstd::prelude::*;
 use vstd::slice::slice_subrange;
 
@@ -65,7 +66,7 @@ use super::spec::{
 use super::{Ran, Reentry, Runner};
 use crate::block::Block;
 #[cfg(verus_only)]
-use crate::block::events::spec::own_debug;
+use crate::block::events::spec::{own_debug, window_at_entry};
 use crate::block::events::{OwnDebug, Window};
 use crate::block::exit::Route;
 #[cfg(verus_only)]
@@ -77,11 +78,11 @@ use crate::block::exit::{End, Routed};
 use crate::block::run::Snapshot;
 #[cfg(verus_only)]
 use crate::block::run::regs::proofs::{
-    lemma_adjusted, lemma_after, lemma_carried, lemma_ended, lemma_routed, lemma_same_regs,
-    lemma_started,
+    lemma_adjusted, lemma_after, lemma_carried, lemma_ended, lemma_passes_none, lemma_passes_on,
+    lemma_routed, lemma_same_regs, lemma_started,
 };
 #[cfg(verus_only)]
-use crate::block::run::regs::{adjusts, followed, ran_last};
+use crate::block::run::regs::{adjusts, followed, keeps_debugctl, passes, ran_last};
 #[cfg(verus_only)]
 use crate::block::run::spec::{holds, owned_kept};
 use crate::cpu::{Vmrun, stall};
@@ -191,7 +192,7 @@ impl<H: Port + Reentry> Runner<H> {
     /// step may run it (`step::arm`), with the bytes at RIP fetched through hv's wiring.
     fn shadow_step(&self, block: &mut Block) -> (a: Option<Armed>)
         requires
-            old(block).guest().injection is None,
+            window_at_entry(old(block).guest()) is Shadow,
             self.spec_valid(old(block)),
         ensures
             final(block).guest().injection is None,
@@ -576,6 +577,7 @@ impl<H: Port + Reentry> Runner<H> {
             // The exit is that of the last run, which hv stepped with `armed`, if at all.
             Chain::of(r0, *self, b0).went_in(armed),
             holds_exit(self.on(), self.spec_runs().last(), *old(block)),
+            keeps_debugctl(self.spec_runs().last(), armed, old(block).guest()),
             self.spec_runs().last().guest == taken.guest(),
         ensures
             n matches Next::Done(info) ==> ran_on(r0, *self, b0, *final(block), info),
@@ -849,6 +851,7 @@ impl<H: Port + Reentry> Runner<H> {
         start: &Start,
         first: &Snapshot,
         Tracked(check): Tracked<Refreshed<'_>>,
+        held: &mut Tracked<Held>,
         Ghost(r0): Ghost<Runner<H>>,
         Ghost(b0): Ghost<Block>,
     ) -> (n: Next)
@@ -876,6 +879,7 @@ impl<H: Port + Reentry> Runner<H> {
                 &&& reentered(*final(block))
                 &&& goes_in(b0, *final(block), a)
             },
+            passes(old(self).spec_runs(), final(self).spec_runs(), old(held)@, final(held)@),
     {
         // Every way out of here returns what a callee promises of the run (`ran_on`, `looping`) and
         // of the next VMRUN (`goes_in`) as it is, and lemmas carry them over this one.
@@ -891,14 +895,14 @@ impl<H: Port + Reentry> Runner<H> {
         proof {
             lemma_enterable(r0, *old(self), b0, b, armed);
         }
-        let (outcome, s, taken, ran) = self.enter_once(block, armed, kick, Tracked(check));
+        let (outcome, s, taken, ran) = self.enter_once(block, armed, kick, Tracked(check), held);
         proof {
             lemma_goes_in(b0, b, taken@, armed);
             lemma_looping(r0, *old(self), *self, b0, b, taken@, armed);
             if !(outcome is Exited) {
                 lemma_holding(r0, *self, b0, taken@, *block, armed);
             }
-            lemma_logged(r0, was, *self, b0, b, *block, outcome);
+            lemma_logged(r0, was, *self, b0, b, armed, *block, outcome);
             lemma_in_chain(r0, was, *self, b0, b, *block, armed, outcome);
         }
         if let Ran::Exited = outcome {
@@ -970,8 +974,12 @@ impl<H: Port + Reentry> Runner<H> {
     /// hv's wiring (`Reentry::reenter`), which borrows the CPU's slot on from `check`'s (`Loan`).
     #[verifier::exec_allows_no_decreases_clause]
     #[verifier::spinoff_prover]
-    pub(super) fn run(&mut self, block: &mut Block, check: Tracked<Refreshed<'_>>) -> (info:
-        ExitInfo)
+    pub(super) fn run(
+        &mut self,
+        block: &mut Block,
+        check: Tracked<Refreshed<'_>>,
+        held: &mut Tracked<Held>,
+    ) -> (info: ExitInfo)
         requires
             check@.root() == old(block).guest().nested_root,
             old(block).canonical(),
@@ -980,6 +988,7 @@ impl<H: Port + Reentry> Runner<H> {
             old(block).guest().intercepts.nmi,
         ensures
             ran_on(*old(self), *final(self), *old(block), *final(block), info),
+            passes(old(self).spec_runs(), final(self).spec_runs(), old(held)@, final(held)@),
     {
         let ghost (r0, b0) = (*self, *block);
         self.iret = Ghost(false);
@@ -1006,6 +1015,7 @@ impl<H: Port + Reentry> Runner<H> {
             assert(d & !d == 0) by (bit_vector);
             lemma_started(self.on(), self.spec_runs(), b0.guest());
             lemma_begins(Chain::of(r0, *self, b0));
+            lemma_passes_none(self.spec_runs(), held@, held@);
         }
         // The guest's pending debug exception goes in first, before the window's choice at the
         // first entry (`take_debug`). A gate's hold before anything ran puts back `first`, which
@@ -1033,7 +1043,9 @@ impl<H: Port + Reentry> Runner<H> {
                 !again ==> loan.fresh(),
                 carries(r0, *self, b0, *block),
                 !again ==> self.spec_runs() == r0.spec_runs(),
+                passes(r0.spec_runs(), self.spec_runs(), old(held)@, held@),
         {
+            let ghost (runs, now) = (self.spec_runs(), held@);
             proof {
                 let g = block.guest();
                 lemma_same_regs(g, g);
@@ -1095,7 +1107,7 @@ impl<H: Port + Reentry> Runner<H> {
                     Window::Wait => {},
                 }
             }
-            match self.enter_route(
+            let next = self.enter_route(
                 block,
                 armed,
                 kick,
@@ -1103,9 +1115,14 @@ impl<H: Port + Reentry> Runner<H> {
                 &start,
                 &first,
                 check,
+                held,
                 Ghost(r0),
                 Ghost(b0),
-            ) {
+            );
+            proof {
+                lemma_passes_on(r0.spec_runs(), runs, self.spec_runs(), old(held)@, now, held@);
+            }
+            match next {
                 Next::Done(info) => return info,
                 Next::Again { armed: a, may_kick: k } => {
                     armed = a;
