@@ -21,6 +21,17 @@ use super::{Block, Controls, Part};
 
 verus! {
 
+/// A change of what block `a` keeps beside the VMCB for hv-virt's controls and events, which gives
+/// `b`, leaves the view's registers alone.
+pub(super) proof fn lemma_controls_keep_regs(a: Block, b: Block)
+    requires
+        b == (Block { controls: b.controls, ..a }),
+    ensures
+        b.guest().regs == a.guest().regs,
+{
+    assert(b.guest().regs =~= a.guest().regs);
+}
+
 /// Every register of block `b` fits its width (`Reg::fits`).
 pub proof fn lemma_fits(b: Block, r: Reg)
     requires

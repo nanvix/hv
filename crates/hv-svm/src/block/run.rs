@@ -171,7 +171,11 @@ impl Block {
             prepared.of(*cpu, *old(self), *old(switch)),
         ensures
             final(self).spec_routed() == old(self).spec_routed(),
-            final(self).guest() == (Guest { regs: final(self).guest().regs, ..old(self).guest() }),
+            final(self).guest() == (Guest {
+                regs: final(self).guest().regs,
+                syscall: final(self).guest().syscall,
+                ..old(self).guest()
+            }),
             final(self).guest().reg(Reg::DebugCtl) == old(self).guest().reg(Reg::DebugCtl),
             final(self).placement() == old(self).placement(),
             forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),

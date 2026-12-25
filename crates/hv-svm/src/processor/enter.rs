@@ -403,7 +403,11 @@ impl<H: Port + Reentry> Runner<H> {
         requires
             ran(b0.guest(), Guest { injection: None, ..taken.guest() }),
             save_defined(old(block).page().control.exit_code),
-            old(block).guest() == (Guest { regs: old(block).guest().regs, ..taken.guest() }),
+            old(block).guest() == (Guest {
+                regs: old(block).guest().regs,
+                syscall: old(block).guest().syscall,
+                ..taken.guest()
+            }),
             owned_kept(old(block).guest(), taken.guest()),
         ensures
             routed_from(b0, *final(block), rc.0),
@@ -485,7 +489,11 @@ impl<H: Port + Reentry> Runner<H> {
             start.activity == b0.guest().activity,
             holds(*s, taken),
             save_defined(old(block).page().control.exit_code),
-            old(block).guest() == (Guest { regs: old(block).guest().regs, ..taken.guest() }),
+            old(block).guest() == (Guest {
+                regs: old(block).guest().regs,
+                syscall: old(block).guest().syscall,
+                ..taken.guest()
+            }),
             owned_kept(old(block).guest(), taken.guest()),
             old(block).placement() == taken.placement(),
             taken.canonical() ==> old(block).canonical(),

@@ -13,10 +13,24 @@ use super::*;
 
 verus! {
 
+/// A guest's SYSCALL MSRs, IA32_STAR, IA32_LSTAR, IA32_CSTAR, and IA32_FMASK, and its
+/// IA32_KERNEL_GS_BASE (`block::spec::syscall_msr`).
+pub struct SyscallMsrs {
+    pub star: u64,
+    pub lstar: u64,
+    pub cstar: u64,
+    pub fmask: u64,
+    pub kernel_gs_base: u64,
+}
+
 /// A control block's guest state and controls, as hv sees them.
 pub struct Guest {
     /// The registers. A register absent from the map is 0.
     pub regs: Map<Reg, u64>,
+    /// The SYSCALL MSRs and IA32_KERNEL_GS_BASE, if the backend switches them, so that its block
+    /// holds them (SVM). `None` if it leaves them alone (VMX), and hv-vp switches them around a
+    /// child's runs (`ControlBlock::switches_syscall`).
+    pub syscall: Option<SyscallMsrs>,
     pub activity: Activity,
     /// Interrupts and NMIs wait for one more instruction, after STI, MOV SS, or POP SS.
     pub shadow: bool,
@@ -252,10 +266,11 @@ impl Guest {
     }
 }
 
-/// What an entry and the guest's run until the next exit change: the registers, the activity,
-/// and the blocking, which the guest's own execution changes, and the injection, which the entry
-/// delivers or the exit reports as interrupted (`ExitInfo::interrupted`). The controls stay, and
-/// so do the bits of CR0 and CR4 that hv owns, which the guest can't change (`Owned`).
+/// What an entry and the guest's run until the next exit change: the registers, the SYSCALL MSRs
+/// that the block holds among them, the activity, and the blocking, which the guest's own execution
+/// changes, and the injection, which the entry delivers or the exit reports as interrupted
+/// (`ExitInfo::interrupted`). The controls stay, and so do the bits of CR0 and CR4 that hv owns,
+/// which the guest can't change (`Owned`).
 pub open spec fn ran(pre: Guest, post: Guest) -> bool {
     &&& post.injection is None
     &&& post.interrupt_window == pre.interrupt_window
