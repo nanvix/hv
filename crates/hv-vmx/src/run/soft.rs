@@ -44,8 +44,8 @@ verus! {
 /// left there as it exited, as `RegFile::held` gives them, and, for the registers that the VM
 /// transitions switch, as `fields::held` does; what hv prepared for the entry; and the mode in
 /// which the guest exited. Of a general register, `found` and `left` are the part that the guest's
-/// mode has (`spec::in_mode`), and of IA32_SPEC_CTRL, `left` is what the exit code saved, if hv
-/// switches the MSR.
+/// mode has (`spec::in_mode`), and of IA32_SPEC_CTRL, if hv switches the MSR, what the entry code
+/// loaded and the exit code saved.
 pub ghost struct Run {
     pub found: spec_fn(Reg) -> int,
     pub left: spec_fn(Reg) -> int,
@@ -132,10 +132,11 @@ pub trait RegFile {
     /// left, RIP and RFLAGS.RF as the exit saves them (§30.3.3). `run` reads the VMCS as the exit
     /// left it with the token that comes back. An entry that the processor refuses comes back as an
     /// exit (SDM Vol. 3C §29.8), so it counts as the run of a guest that did nothing, whose fields
-    /// stay. A gated entry, and one whose VMX instruction fails, make no transition. The run's
-    /// record keeps `prepared`, `gprs` as a whole, as hv handed them over and got them back, the
-    /// fields as the exit left them, which the token has, and the IA32_SPEC_CTRL that the exit code
-    /// saved in `switch`, which is the guest's, if hv switches the MSR.
+    /// stay. In IA32_SPEC_CTRL, if hv switches the MSR, the guest found the value that `switch` has
+    /// for it, which the entry code loads, and `switch` then holds what it left there, which the
+    /// exit code saves. A gated entry, and one whose VMX instruction fails, make no transition. The
+    /// run's record keeps `prepared`, `gprs` as a whole, as hv handed them over and got them back,
+    /// and the fields as the exit left them, which the token has.
     ///
     /// # Safety
     ///
@@ -159,8 +160,10 @@ pub trait RegFile {
                 &&& final(self).runs() == old(self).runs().push(run)
                 &&& run.prepared == prepared
                 &&& run.given == old(gprs).regs && run.taken == final(gprs).regs
-                &&& old(switch).spec_ctrl ==> (run.left)(spec::SPEC_CTRL)
-                    == final(switch).guest_spec_ctrl
+                &&& old(switch).spec_ctrl ==> {
+                    &&& (run.found)(spec::SPEC_CTRL) == old(switch).guest_spec_ctrl
+                    &&& (run.left)(spec::SPEC_CTRL) == final(switch).guest_spec_ctrl
+                }
                 &&& forall|r: Reg|
                     spec::soft(r) && spec::unswitched(r) ==> #[trigger] (run.found)(r) == old(
                         self,
