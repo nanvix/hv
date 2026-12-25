@@ -40,7 +40,7 @@ use hv_abi_verus::policy::{
     MSR_GUEST_OS_ID, MSR_HYPERCALL, MSR_REFERENCE_TSC, MSR_TIME_REF_COUNT, MSR_TSC_FREQUENCY,
     MSR_VP_INDEX,
 };
-use hv_abi_verus::vp::WakeSet;
+use hv_abi_verus::vp::{DispatchOutcome, WakeSet, dispatch_outcome};
 use hv_guest::memo::RawReader;
 use hv_guest::regs::Features;
 use hv_hwspec::cr::CrState;
@@ -212,6 +212,40 @@ pub enum Stop {
     /// halted outcome, `apic::halt`): `hvdrv` waits for the VP's deadline, a wake, or a signal
     /// before it dispatches the VP again.
     Halted,
+}
+
+impl Stop {
+    /// `outcome`'s value.
+    pub open spec fn spec_outcome(self) -> Option<DispatchOutcome> {
+        match self {
+            Stop::Interrupted => Some(dispatch_outcome::INTERRUPTED),
+            Stop::Halted => Some(dispatch_outcome::HALTED),
+            Stop::Exit(_) | Stop::Shutdown | Stop::Invalid | Stop::ApicEoi { .. } => Some(
+                dispatch_outcome::EXIT,
+            ),
+            Stop::Reset | Stop::MachineCheck => None,
+        }
+    }
+
+    /// The outcome that DispatchVp gives the root in RDX for a run that ended for this stop
+    /// (docs/abi.md), or none where hv stops the machine: hv's own return, a stage B VP that sleeps, or
+    /// an exit for the VMM, whose message is in the run page. hv-spec's return gives the root the same
+    /// (`switch::returned`), but where hv refuses the VP's entry (`Stop::Invalid`), which it takes for hv's
+    /// own return (#3031).
+    #[verifier::when_used_as_spec(spec_outcome)]
+    pub fn outcome(self) -> (r: Option<DispatchOutcome>)
+        ensures
+            r == self.outcome(),
+    {
+        match self {
+            Stop::Interrupted => Some(dispatch_outcome::INTERRUPTED),
+            Stop::Halted => Some(dispatch_outcome::HALTED),
+            Stop::Exit(_) | Stop::Shutdown | Stop::Invalid | Stop::ApicEoi { .. } => Some(
+                dispatch_outcome::EXIT,
+            ),
+            Stop::Reset | Stop::MachineCheck => None,
+        }
+    }
 }
 
 /// The events asserted for a VP that wait for it: an NMI, and the highest pending external
