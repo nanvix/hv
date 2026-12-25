@@ -23,14 +23,14 @@ default COM1, `info`, 256 MiB, 1/64 of the root's RAM frames, 256 partitions (at
 thread per core. Each partition's slot costs boot-time memory and shootdown state, so hvloader reserves 120 KiB more of
 hv's memory for each. Unknown keys are errors, like malformed values, so a typo stops the boot instead of being ignored.
 Three more settings are for development platforms only and weaken hv's protections: `unsafe_vtd_without_catch_all =
-true` lets hv start when no VT-d unit is the catch-all, as on QEMU, or when the DMAR leaves out the processor's default
-unit or its graphics' ([VT-d first](#vt-d-first)); `unsafe_unlocked_platform = true` lets it start when it can't tell
-that firmware closed the platform's lock bits, as on QEMU's q35, which has none, when it left on a CPU feature that
-writes memory by itself, when it doesn't vouch for its SMI handlers, as QEMU's doesn't ([VT-d first](#vt-d-first)), or
-when an AMD IOMMU's capability block doesn't lock, as QEMU's doesn't ([AMD-Vi first](#amd-vi-first)); and
-`unsafe_missing_microcode = true` lets it start on a CPU that's known to lack a fix against a speculation vulnerability,
-as where an outer hypervisor hides the CPU's fixes ([below](#starting-hvs-cpus)). They're off by default, and hv logs a
-warning on every boot with each, whatever the log level.
+true` lets hv start when no VT-d unit is the catch-all, as on QEMU, or when the DMAR leaves out one of the processor's
+own units, such as the graphics' ([VT-d first](#vt-d-first)); `unsafe_unlocked_platform = true` lets it start when it
+can't tell that firmware closed the platform's lock bits, as on QEMU's q35, which has none, when it left on a CPU
+feature that writes memory by itself, when it doesn't vouch for its SMI handlers, as QEMU's doesn't ([VT-d
+first](#vt-d-first)), or when an AMD IOMMU's capability block doesn't lock, as QEMU's doesn't ([AMD-Vi
+first](#amd-vi-first)); and `unsafe_missing_microcode = true` lets it start on a CPU that's known to lack a fix against
+a speculation vulnerability, as where an outer hypervisor hides the CPU's fixes ([below](#starting-hvs-cpus)). They're
+off by default, and hv logs a warning on every boot with each, whatever the log level.
 
 ## End-to-end sequence
 
@@ -176,19 +176,34 @@ QEMU's DMAR lists its devices explicitly instead, so a development-only `hv.toml
 documented as unsafe, lets hv start there (owner decision, 2026-12-02).
 
 The DMAR's word isn't enough for a device that has a VT-d unit of its own (#3122). On the processors that hv knows, the
-graphics has one. The catch-all never sees its DMA, whatever the DMAR says of it. If the DMAR left such a unit out, hv
-wouldn't turn it on, and its device would reach all of memory. So hv looks up where the firmware placed the graphics'
-unit, and the default one, which takes the DMA of the devices without their own (`hv_boot::locks::units`, a hardware
-model):
+graphics and the imaging unit each have one, and so has each of the 11th generation's Thunderbolt ports. The catch-all
+never sees their DMA, whatever the DMAR says of it. If the DMAR left such a unit out, hv wouldn't turn it on, and its
+device would reach all of memory. So hv looks up where the firmware placed these units, and the default one, which takes
+the DMA of the devices without their own (`hv_boot::locks::units`, a hardware model):
 
-- **The registers:** GFXVTBAR and VTDPVC0BAR, in the window that the host bridge's MCHBAR places. Each has a unit's
-  base, and says whether the unit is on. Software outside SMM can only read them. The same goes for DEVEN, which turns
-  the graphics on. So what hv finds stays as it is.
-- **The check:** the DMAR must list the default unit, and the graphics' if 00:02.0 is there, and each of these must be
-  on, at a base of its own. Otherwise hv refuses to start, or only warns under the same override.
-- **What it leaves open:** the imaging unit (00:05.0) and the processor's Thunderbolt ports (00:07.0 to 00:07.3) can
-  have units of their own, too, which hv doesn't compare yet ([threat model](../threat-model.md#assumptions)). It
-  compares nothing on a host bridge that it doesn't know, such as QEMU's, on which it starts only with
+- **The registers:** GFXVTBAR and VTDPVC0BAR, the graphics' and the default unit's, are in the window that the host
+  bridge's MCHBAR places. So are four for the Thunderbolt ports, which hv knows from Intel's own firmware code, since no
+  datasheet has them. IPUVTDBAR, in the imaging unit's configuration space, is that unit's. Each has a unit's base, and
+  says whether the unit is on.
+- **What hv finds stays as it is.** Software outside SMM can only read the registers that the datasheets have, those
+  that turn the devices on included (DEVEN, and TCSS_DEVEN for the Thunderbolt ports). It can hide the Thunderbolt ports
+  and bring them back, as some firmware's ACPI code has the OS do, but it can't turn on a port that firmware left off.
+  hv assumes that none is hidden when it starts. For the ports' units, hv has the firmware's word, by the WSMT's flag
+  SYSTEM_RESOURCE_PROTECTION, that no software moves an IOMMU.
+- **The check:** the DMAR must list the default unit, the graphics' if 00:02.0 is there, and the imaging unit's if
+  00:05.0 is there, and each of these must be on, at a base of its own. Otherwise hv refuses to start, or only warns
+  under the same override.
+- **Where IPUVTDBAR says that the unit is off,** hv can't tell whether firmware just left the register alone. So it
+  takes the DMAR's word, with a warning, if one of the DMAR's units names 00:05.0 and isn't the unit of another device
+  that's there, and refuses otherwise. Public reports show one laptop model whose DMAR names no unit for the imaging
+  unit that it has.
+- **The Thunderbolt ports,** 00:07.0 to 00:07.3 on the 11th generation: for each one that's there, its own unit must be
+  on, and in the DMAR. The port's device ID tells hv which of the four registers is its unit's. Its function number
+  doesn't: where the first port is off, firmware gives its number to another. hv refuses a port whose ID it doesn't
+  know. Firmware can also put all of these ports in a second PCI segment, where hv doesn't look. So hv refuses to start
+  where the configuration window has room for one (PCIEXBAR's LENGTH). On the 12th generation's H line, the ports have
+  no unit of their own ([threat model](../threat-model.md#assumptions)).
+- **Other host bridges:** hv compares nothing on one that it doesn't know, such as QEMU's, on which it starts only with
   `unsafe_unlocked_platform`.
 
 The WSMT's flag SYSTEM_RESOURCE_PROTECTION doesn't replace this check. With it, the firmware promises that the IOMMUs
@@ -227,7 +242,8 @@ Why this order:
 - Without draining, a DMA write translated before an unmap could still land after it, in the frame's next owner, so
   hv doesn't start on such VT-d hardware either.
 - Without a catch-all unit, a device that no unit lists would bypass VT-d altogether, so hv doesn't start without
-  one outside development. Nor does it where the DMAR leaves out the graphics' unit, which the catch-all can't replace.
+  one outside development. Nor does it where the DMAR leaves out a unit that the catch-all can't replace, such as the
+  graphics'.
 - Reserving RMRRs and ACPI regions first means hv never allocates a frame that devices or firmware still use.
 - Taking over firmware's VT-d configuration, instead of turning it off and on again, never opens a DMA window.
 - With ATS, PRI, and PASID off, hv's tables translate every DMA request that comes over PCI Express: devices

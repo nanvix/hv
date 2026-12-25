@@ -330,8 +330,26 @@ fn says_each_refusal_as_hvs_log_does() {
              VT-d unit, at 0xfed90000",
         ),
         (
-            Refusal::UnitsShareBase { at: 0xfed9_1000 },
-            "GFXVTBAR and VTDPVC0BAR both place a VT-d unit at 0xfed91000",
+            Refusal::UnitsShareBase {
+                unit: Unit::Thunderbolt(3),
+                at: 0xfed9_1000,
+            },
+            "the VT-d unit of the Thunderbolt port TBT_PCIe3 is at 0xfed91000, and so is another one",
+        ),
+        (
+            Refusal::SecondSegment {
+                pciexbar: 0xc000_0007,
+            },
+            "hv can't tell where the Thunderbolt ports are: PCIEXBAR reads 0xc0000007, with room for \
+             a second PCI segment",
+        ),
+        (
+            Refusal::UnknownPort {
+                function: 1,
+                vendor: 0x8086,
+                device: 0x9a2d,
+            },
+            "hv doesn't know the VT-d unit of the Thunderbolt port at 00:07.1, 8086:9a2d",
         ),
     ];
     for (refusal, line) in cases {

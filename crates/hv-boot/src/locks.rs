@@ -230,9 +230,14 @@ pub enum Refusal {
     /// The DMAR leaves out `unit`, whose registers are `at` this address, though there's a device
     /// behind it.
     UnitLeftOut { unit: Unit, at: u64 },
-    /// The registers of the default unit and of the graphics' both give `at`, where there can be
-    /// only one.
-    UnitsShareBase { at: u64 },
+    /// `unit`'s registers are `at` this address, and so are those of another device's unit.
+    UnitsShareBase { unit: Unit, at: u64 },
+    /// PCIEXBAR, which reads `pciexbar`, has room for a second PCI segment, where the processor's
+    /// Thunderbolt ports may be.
+    SecondSegment { pciexbar: u32 },
+    /// The Thunderbolt port at this function of 00:07 has IDs that hv doesn't know, so it can't
+    /// tell which unit is the port's.
+    UnknownPort { function: u8, vendor: u16, device: u16 },
 }
 
 /// A refusal as hv's log says it, after `hv: error: `: "hv refuses to start: ", then why.
@@ -399,8 +404,18 @@ impl fmt::Display for Refusal {
                 write!(f, "nothing translates the DMA of {devices}: the DMAR leaves out ")?;
                 write!(f, "{register}'s VT-d unit, at {at:#x}")
             },
-            Refusal::UnitsShareBase { at } => {
-                write!(f, "GFXVTBAR and VTDPVC0BAR both place a VT-d unit at {at:#x}")
+            Refusal::UnitsShareBase { unit, at } => {
+                let (devices, _) = unit.names();
+                write!(f, "the VT-d unit of {devices} is at {at:#x}, and so is another one")
+            },
+            Refusal::SecondSegment { pciexbar } => {
+                f.write_str("hv can't tell where the Thunderbolt ports are: PCIEXBAR ")?;
+                reading(f, Some(pciexbar.into()))?;
+                f.write_str(", with room for a second PCI segment")
+            },
+            Refusal::UnknownPort { function, vendor, device } => {
+                write!(f, "hv doesn't know the VT-d unit of the Thunderbolt port at ")?;
+                write!(f, "00:07.{function}, {vendor:04x}:{device:04x}")
             },
         }
     }

@@ -11,8 +11,12 @@ use alloc::vec::Vec;
 use core::fmt;
 
 #[cfg(verus_only)]
-use hv_acpi::dmar::spec::structures;
-use hv_acpi::dmar::{Dmar as Table, RemappingStructure};
+use hv_acpi::dmar::spec::{structures, valid_dmar};
+use hv_acpi::dmar::{
+    DeviceScope, DeviceScopes, Dmar as Table, RemappingStructure, SCOPE_PCI_ENDPOINT,
+};
+#[cfg(verus_only)]
+use hv_acpi::sdt::spec::table_at;
 use hv_mm::table::iommu::{Reserved, Unit};
 use vstd::prelude::*;
 
@@ -143,6 +147,75 @@ pub fn take(table: Option<&[u8]>, identity_end: u64, without_catch_all: bool) ->
         assert(all.take(all.len() as int) =~= all);
     }
     Ok(Dmar { haw: table.host_address_width(), units, windows, rmrrs, identity_end })
+}
+
+/// The register base of the first unit in `table`, the firmware's DMAR, that names the PCI function
+/// `function` of bus 0, by its device in bits 7:3 and its function in bits 2:0, as one that it
+/// translates (§8.3.1).
+pub fn unit_of(table: &[u8], function: u8) -> (r: Option<u64>)
+    ensures
+        r matches Some(base) ==> spec::names(table@, base, function),
+{
+    let dmar = match Table::parse(table) {
+        Ok(dmar) => dmar,
+        Err(_) => return None,
+    };
+    for structure in it: dmar.structures()
+        invariant
+            it.seq() == structures(dmar.spec_table()),
+            table_at(table@) == Some(dmar.spec_table()@),
+            valid_dmar(dmar.spec_table()@),
+    {
+        if let RemappingStructure::Drhd(unit) = structure {
+            let base = unit.register_base;
+            if one_is(unit.scopes, function) {
+                assert(spec::lists(structures(dmar.spec_table())[it.index()], base, function));
+                return Some(base);
+            }
+        }
+    }
+    None
+}
+
+/// Whether one of `scopes` is the PCI function `function` of bus 0.
+fn one_is(scopes: DeviceScopes, function: u8) -> (r: bool)
+    ensures
+        r ==> exists|j: int|
+            0 <= j < scopes.spec_items().len() && spec::is_function(
+                #[trigger] scopes.spec_items()[j],
+                function,
+            ),
+{
+    let ghost all = scopes.spec_items();
+    for scope in it: scopes
+        invariant
+            it.seq() == all,
+    {
+        let ghost this = scope;
+        if is_function(scope, function) {
+            assert(all[it.index()] == this);
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether device scope `scope` is the PCI function `function` of bus 0.
+fn is_function(scope: DeviceScope, function: u8) -> (r: bool)
+    ensures
+        r == spec::is_function(scope, function),
+{
+    let ghost hops = scope.path.spec_items();
+    let mut path = scope.path;
+    match path.next() {
+        Some(hop) => {
+            let last = path.next().is_none();
+            assert(last ==> hops =~= seq![hop]);
+            scope.kind == SCOPE_PCI_ENDPOINT && scope.start_bus == 0 && last && hop.device
+                == function >> 3 && hop.function == function & 7
+        },
+        None => false,
+    }
 }
 
 /// The line that hv logs when it refuses the DMAR, after "hv: error: ", for hv's log and for the

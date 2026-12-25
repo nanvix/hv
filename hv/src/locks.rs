@@ -208,9 +208,9 @@ fn host_bridge() -> (u16, u16) {
 /// The doubleword at `offset` of the configuration space of `function`, on bus 0, through the
 /// legacy configuration ports. Only boot reads it, on the bootstrap processor.
 pub fn config(function: u8, offset: u8) -> u32 {
-    // SAFETY: CONFIG_ADDRESS selects a register of the function, the host bridge or the graphics,
-    // which a read of CONFIG_DATA doesn't change. Only the bootstrap processor runs, and nothing
-    // else uses the ports meanwhile.
+    // SAFETY: CONFIG_ADDRESS selects a register of the function, the host bridge or a device of the
+    // processor's, which a read of CONFIG_DATA doesn't change. Only the bootstrap processor runs,
+    // and nothing else uses the ports meanwhile.
     unsafe {
         port::write_u32(CONFIG_ADDRESS, locks::config_address(function, offset));
         port::read_u32(CONFIG_DATA)
