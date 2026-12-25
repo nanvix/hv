@@ -130,6 +130,10 @@ pub struct Cpu {
     // Only ghost code reads it, and plain builds erase ghost code.
     #[allow(dead_code)]
     written: Tracked<Option<msr::Written>>,
+    /// WRMSR's record of `enable`'s write of IA32_DEBUGCTL here, hv's 0.
+    // Only ghost code reads it, and plain builds erase ghost code.
+    #[allow(dead_code)]
+    debugctl: Tracked<msr::Written>,
     pub(crate) asids: Pool,
     pub(crate) flush_request: &'static AtomicBool,
     pub(crate) r_init: bool,
@@ -226,17 +230,24 @@ pub tracked struct Vmrun {
 
 impl Cpu {
     /// The processor's guest ASIDs are always usable (`Pool::wf`), and ones that it has. And hv wrote
-    /// the IA32_SPEC_CTRL that its mitigations have, if any, to the MSR (`set_mitigations`).
+    /// the IA32_SPEC_CTRL that its mitigations have, if any, to the MSR (`set_mitigations`), and 0 to
+    /// IA32_DEBUGCTL (`enable`).
     #[verifier::type_invariant]
     pub closed spec fn inv(&self) -> bool {
         &&& self.asids.wf() && self.asids.spec_last() < self.caps@.nasid
         &&& spec::wrote(self.written@, self.mitigations.spec_ctrl)
+        &&& spec::cleared(self.debugctl@)
     }
 
     /// WRMSR's record of `set_mitigations`' last write of IA32_SPEC_CTRL on the processor, in
     /// specifications.
     pub closed spec fn spec_written(&self) -> Option<msr::Written> {
         self.written@
+    }
+
+    /// WRMSR's record of `enable`'s write of IA32_DEBUGCTL on the processor, in specifications.
+    pub closed spec fn spec_debugctl(&self) -> msr::Written {
+        self.debugctl@
     }
 
     /// The processor's SVM capabilities, in specifications.
@@ -832,6 +843,7 @@ pub unsafe fn enable(hsave: u64, index: u32, flush_request: &'static AtomicBool)
             &&& cpu.spec_asids().spec_cpu() == index
             &&& cpu.spec_asids().owed()
             &&& cpu.spec_runs() == Seq::<Run>::empty()
+            &&& spec::cleared(cpu.spec_debugctl())
         },
 {
     // SAFETY: the caller guarantees that the processor runs on hv's IDT.
@@ -858,7 +870,7 @@ pub unsafe fn enable(hsave: u64, index: u32, flush_request: &'static AtomicBool)
         unsafe { msr::write(VM_HSAVE_PA, hsave) };
         // SAFETY: IA32_DEBUGCTL exists on every AMD64 processor (§13.1.1.6), and 0 only turns its
         // branch tracing and recording off, which hv doesn't use.
-        unsafe { msr::write(IA32_DEBUGCTL, 0) };
+        let debugctl = unsafe { msr::write(IA32_DEBUGCTL, 0) };
         let mitigations = Mitigations {
             spec_ctrl: None,
             clear_divider: false,
@@ -875,6 +887,7 @@ pub unsafe fn enable(hsave: u64, index: u32, flush_request: &'static AtomicBool)
                 mitigations,
                 times_set: Ghost(0),
                 written: Tracked(None),
+                debugctl,
                 asids,
                 flush_request,
                 r_init,

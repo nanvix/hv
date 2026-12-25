@@ -13,10 +13,11 @@
 //!
 //! Four registers are left out there, which hv-svm itself changes around a guest's runs
 //! (`adjusted`), and IA32_SPEC_CTRL on a processor where hv doesn't switch it (`cpu::On`), since no
-//! guest reaches it there. Of three of the four, RIP, RFLAGS, and DR6 (`in_vmcb`), this says what
-//! each run's guest found and left, too (`finds_composed`, `keeps_left`), and `processor::chain`
-//! how hv-svm changes them between two runs. The interrupt shadow, which VMRUN loads and #VMEXIT
-//! saves as well, is no register: hv-virt's view has it apart.
+//! guest reaches it there. Of the four, this says what each run's guest found and left, too: of
+//! RIP, RFLAGS, and DR6 (`in_vmcb`) by `finds_composed` and `keeps_left`, and of IA32_DEBUGCTL by
+//! `finds_debugctl` and `keeps_debugctl`. And `processor::chain` says how hv-svm changes them
+//! between two runs. The interrupt shadow, which VMRUN loads and #VMEXIT saves as well, is no
+//! register: hv-virt's view has it apart.
 
 use hv_hwspec::bits::bit;
 use hv_hwspec::insn::Insn;
@@ -43,12 +44,13 @@ use vstd::prelude::*;
 
 use super::spec::unsaved;
 use crate::block::events::spec::injected_rip;
-use crate::block::run_msrs::spec::taken;
-use crate::block::{Block, SVME};
+use crate::block::run_msrs::spec::{debugctl, taken};
+use crate::block::{Block, DEBUGCTL_BTF, SVME};
 use crate::cpu::spec::moves_spec_ctrl;
 use crate::cpu::{On, Run, State, Vmrun};
 use crate::exits::cr::spec::done as cr_done;
 use crate::exits::msr::spec as msr;
+use crate::step::Armed;
 use crate::view::spec::vmcb_attributes;
 
 pub mod proofs;
@@ -195,6 +197,8 @@ pub open spec fn held(s: State, r: HwReg) -> int {
             (v.sfmask & 0xffff_ffff) as int
         } else if index == IA32_SPEC_CTRL {
             s.spec_ctrl as int
+        } else if index == IA32_DEBUGCTL {
+            s.debugctl as int
         } else if index == IA32_SYSENTER_CS {
             (v.sysenter_cs & 0xffff) as int
         } else if index == IA32_SYSENTER_ESP {
@@ -269,6 +273,8 @@ pub open spec fn due(g: Guest, r: HwReg) -> int {
             g.syscall->0.fmask as int
         } else if index == IA32_SPEC_CTRL {
             g.spec_ctrl as int
+        } else if index == IA32_DEBUGCTL {
+            g.reg(Reg::DebugCtl) as int
         } else if index == IA32_SYSENTER_CS {
             (g.reg(Reg::SysenterCs) & 0xffff) as int
         } else if index == IA32_SYSENTER_ESP {
@@ -406,7 +412,7 @@ pub open spec fn handed(a: Block, s: Switch) -> State {
 /// Of a general register, that's only about the bits that the guest's mode has. So this also says
 /// what hv did with all of them: it handed over what `b` holds, and `a` holds what it got back. No
 /// guest gets anything but its own from hv, even where its mode doesn't let it see that yet. Of
-/// IA32_DEBUGCTL, it handed over what a step lets the guest have (`run_msrs`).
+/// IA32_DEBUGCTL, it handed over what a step lets the guest have (`ran_debugctl`).
 ///
 /// In RIP, RFLAGS, and DR6 (`in_vmcb`), it found what `b`'s VMCB holds, and `a`'s holds what it
 /// left, but for the RIP of an intercepted #DF, which is undefined (`rip_defined`).
@@ -432,6 +438,21 @@ pub open spec fn ran_on_own(on: On, b: Block, a: Block, v: Vmrun) -> bool {
             a.state(),
             r,
         )
+}
+
+/// In VMRUN `v` of block `b`, which hv stepped if `armed`, the guest found in IA32_DEBUGCTL what hv
+/// gives it for such a run (`run_msrs::spec::debugctl`). The trampoline's switch had that, `s`, and
+/// has what the guest left there afterwards, `t`, unless it's hv's 0, as it is in each step, which
+/// the switch leaves alone.
+pub open spec fn ran_debugctl(b: Block, armed: bool, s: Switch, t: Switch, v: Vmrun) -> bool {
+    let d = debugctl(b.guest(), armed);
+    &&& s.debugctl == (d != 0) && (armed ==> !s.debugctl)
+    &&& v.code() != VMEXIT_INVALID ==> v.found().debugctl == d
+    &&& save_defined(v.code()) ==> v.left().debugctl == if s.debugctl {
+        t.guest_debugctl
+    } else {
+        0
+    }
 }
 
 /// Guest `g`, as hv keeps it, is due in each register what state `s` holds, as a run left it
@@ -541,6 +562,25 @@ pub open spec fn keeps_left(e: Run, g: Guest) -> bool {
     &&& y & !0x2_0000u64 == x as u64 & !0x2_0000u64
     &&& bit(g.reg(Reg::Cr0), 0) && !bit(g.reg(Reg::Efer), 10) ==> y as int == x
     &&& (e.left)(HwReg::Dr(6)) == dr6_held(g.reg(Reg::Dr6)) as int
+}
+
+/// The guest of run `e`, which hv stepped with `a`, if at all, found its own value in IA32_DEBUGCTL,
+/// but for BTF in a step, which runs without it (`run_msrs::spec::debugctl`).
+pub open spec fn finds_debugctl(e: Run, a: Option<Armed>) -> bool {
+    (e.found)(HwReg::Msr(IA32_DEBUGCTL)) == debugctl(e.guest, a is Some) as int
+}
+
+/// View `g` has in IA32_DEBUGCTL what the guest of run `e` left there, which hv stepped with `a`, if
+/// at all: its own value, but for BTF, if the run cleared it, as a #DB that the guest takes does.
+/// After a step, which ran without BTF, it's the guest's own again. hv takes no other bit from the
+/// MSR, whose writes it intercepts (`run_msrs`).
+pub open spec fn keeps_debugctl(e: Run, a: Option<Armed>, g: Guest) -> bool {
+    let (d, x) = (e.guest.reg(Reg::DebugCtl), (e.left)(HwReg::Msr(IA32_DEBUGCTL)) as u64);
+    g.reg(Reg::DebugCtl) == if a is Some {
+        d
+    } else {
+        d & (x | !DEBUGCTL_BTF)
+    }
 }
 
 /// hv enters the guest of run `e`, on processor `on`, again with view `h`, or has it exit so: hv

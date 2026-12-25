@@ -23,7 +23,9 @@ use crate::block::events::Window;
 use crate::block::events::spec::{debug_taken, injected_rip, own_debug, window_at_entry};
 use crate::block::exit::spec::{nmi_owed, source};
 use crate::block::exit::{Broke, End, Route, Routed};
-use crate::block::run::regs::{carried, ended, keeps_left, ran_once, run_of, takes};
+use crate::block::run::regs::{
+    carried, ended, finds_debugctl, keeps_debugctl, keeps_left, ran_once, run_of, takes,
+};
 use crate::block::run::spec::{beside_kept, entered_from, formed, owned_kept};
 use crate::cpu::{On, Run, Vmrun};
 use crate::exits::decode::Decoded;
@@ -170,8 +172,8 @@ pub open spec fn recorded<H>(r0: Runner<H>, r: Runner<H>, b: Block) -> bool {
 /// (`formed`), with the rest of its view as it went in, and with what only the block has of it
 /// (`beside_kept`); and the RIP at which it entered, with the one that goes back in its place if
 /// the exit cut a software event's delivery short. It leaves open the bits of CR0, DR6, and DR7
-/// that read as fixed values, which are as the processor saved them, IA32_DEBUGCTL, and
-/// IA32_SPEC_CTRL where hv doesn't switch it (#3026).
+/// that read as fixed values, which are as the processor saved them, IA32_DEBUGCTL, which
+/// `keeps_debugctl` has, and IA32_SPEC_CTRL where hv doesn't switch it.
 pub open spec fn holds_exit(on: On, e: Run, b: Block) -> bool {
     let g = b.guest();
     &&& e.exit == b.page()@.control
@@ -182,27 +184,34 @@ pub open spec fn holds_exit(on: On, e: Run, b: Block) -> bool {
     &&& b.entry_rip() == injected_rip(e.guest) && b.rewind_rip() == e.guest.reg(Reg::Rip)
 }
 
-/// What one VMRUN of a guest with view `g` (`Runner::enter_once`) adds to the runs that the
-/// processor has made (`Cpu::spec_runs`), from runner `r0` to runner `r` and block `b`, by how it
-/// ended, `ran`: nothing if the guest didn't run, since the gate held the VMRUN back or its checks
-/// refused it, and otherwise its run, in which the guest found what it was due, and, where hv keeps
-/// it (`Ran::Exited`), after which `b` holds what it left (`ran_once`), and the exit itself
-/// (`holds_exit`). Where the VMRUN broke, `b`'s record has the exit's code.
+/// What one VMRUN of a guest with view `g`, stepped if `armed` (`Runner::enter_once`), adds to the
+/// runs that the processor has made (`Cpu::spec_runs`), from runner `r0` to runner `r` and block
+/// `b`, by how it ended, `ran`: nothing if the guest didn't run, since the gate held the VMRUN back
+/// or its checks refused it, and otherwise its run, in which the guest found what it was due, and,
+/// where hv keeps it (`Ran::Exited`), after which `b` holds what it left (`ran_once`), and the exit
+/// itself (`holds_exit`). Where the VMRUN broke, `b`'s record has the exit's code.
 #[verifier::opaque]
-pub open spec fn logged<H>(r0: Runner<H>, r: Runner<H>, g: Guest, b: Block, ran: Ran) -> bool {
+pub open spec fn logged<H>(
+    r0: Runner<H>,
+    r: Runner<H>,
+    g: Guest,
+    armed: Option<Armed>,
+    b: Block,
+    ran: Ran,
+) -> bool {
     let (on, before, runs) = (r.on(), r0.spec_runs(), r.spec_runs());
     match ran {
         Ran::Gated => runs == before,
-        Ran::Exited => ran_once(on, before, runs, g, Some(b.guest())) && holds_exit(
-            on,
-            runs.last(),
-            b,
-        ),
+        Ran::Exited => {
+            &&& ran_once(on, before, runs, g, Some(b.guest())) && holds_exit(on, runs.last(), b)
+            &&& finds_debugctl(runs.last(), armed) && keeps_debugctl(runs.last(), armed, b.guest())
+        },
         Ran::Broken(_) => b.spec_routed().end matches End::Broken(code, _) && if code
             == VMEXIT_INVALID {
             runs == before
         } else {
-            ran_once(on, before, runs, g, None) && runs.last().exit.exit_code == code
+            &&& ran_once(on, before, runs, g, None) && runs.last().exit.exit_code == code
+            &&& finds_debugctl(runs.last(), armed)
         },
     }
 }

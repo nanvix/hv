@@ -81,7 +81,7 @@ use crate::block::run::regs::proofs::{
     lemma_started,
 };
 #[cfg(verus_only)]
-use crate::block::run::regs::{adjusts, followed, ran_last};
+use crate::block::run::regs::{adjusts, followed, keeps_debugctl, ran_last};
 #[cfg(verus_only)]
 use crate::block::run::spec::{holds, owned_kept};
 use crate::cpu::{Vmrun, stall};
@@ -581,6 +581,7 @@ impl<H: Port + Reentry> Runner<H> {
             // The exit is that of the last run, which hv stepped with `armed`, if at all.
             Chain::of(r0, *self, b0).went_in(armed),
             holds_exit(self.on(), self.spec_runs().last(), *old(block)),
+            keeps_debugctl(self.spec_runs().last(), armed, old(block).guest()),
             self.spec_runs().last().guest == taken.guest(),
         ensures
             n matches Next::Done(info) ==> ran_on(r0, *self, b0, *final(block), info),
@@ -909,7 +910,7 @@ impl<H: Port + Reentry> Runner<H> {
             if !(outcome is Exited) {
                 lemma_holding(r0, *self, b0, taken@, *block, armed);
             }
-            lemma_logged(r0, was, *self, b0, b, *block, outcome);
+            lemma_logged(r0, was, *self, b0, b, armed, *block, outcome);
             lemma_in_chain(r0, was, *self, b0, b, *block, armed, outcome);
         }
         if let Ran::Exited = outcome {

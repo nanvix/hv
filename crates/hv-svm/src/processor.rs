@@ -87,6 +87,8 @@ use crate::block::run::regs::{self, handed, settles};
 #[cfg(verus_only)]
 use crate::block::run::spec::{adjusted_kept, formed, holds, owned_kept, same, switched};
 use crate::block::run::{Prepared, Snapshot};
+#[cfg(verus_only)]
+use crate::block::run_msrs::spec::debugctl_taken;
 use crate::caps::Caps;
 use crate::cpu::{Cpu, Mitigations, Paging, Permit, Vmrun};
 #[cfg(verus_only)]
@@ -703,7 +705,7 @@ impl<H> Runner<H> {
             final(self).spec_mitigations() == old(self).spec_mitigations(),
             // What the guest found in the processor's registers, and what the block holds of what it
             // left there (T6).
-            spec::logged(*old(self), *final(self), old(block).guest(), *final(block), r.0),
+            spec::logged(*old(self), *final(self), old(block).guest(), armed, *final(block), r.0),
             final(self).spec_iret() == old(self).spec_iret(),
             r.2@.guest() == old(block).guest(),
             r.2@.placement() == old(block).placement(),
@@ -779,7 +781,7 @@ impl<H> Runner<H> {
         }
         if let Entry::Gated = e {
             put_back_at(block, &snapshot, Ghost(taken), Ghost(End::Held));
-            assert(spec::logged(*old(self), *self, taken.guest(), *block, Ran::Gated)) by {
+            assert(spec::logged(*old(self), *self, taken.guest(), armed, *block, Ran::Gated)) by {
                 reveal(spec::logged);
             }
             return (Ran::Gated, snapshot, Ghost(taken), Ghost(arbitrary()));
@@ -796,7 +798,7 @@ impl<H> Runner<H> {
         let ended = Self::conclude_run(block, code, &switch, debugctl, &snapshot, Ghost(taken));
         proof {
             let t = taken.guest();
-            proofs::lemma_once(*old(self), *self, v, t, at, left, *block, ended);
+            proofs::lemma_once(*old(self), *self, v, t, armed, at, left, s, switch, *block, ended);
         }
         (ended, snapshot, Ghost(taken), Ghost(v))
     }
@@ -856,9 +858,11 @@ impl<H> Runner<H> {
                 &&& final(block).entry_rip() == old(block).entry_rip()
                 &&& final(block).rewind_rip() == old(block).rewind_rip()
                 &&& owned_kept(final(block).guest(), taken.guest())
-                &&& !debugctl ==> final(block).guest().reg(Reg::DebugCtl) == old(block).guest().reg(
-                    Reg::DebugCtl,
-                )
+                &&& final(block).guest().reg(Reg::DebugCtl) == if debugctl {
+                    debugctl_taken(*old(block), *switch)
+                } else {
+                    old(block).guest().reg(Reg::DebugCtl)
+                }
                 &&& final(block).placement() == taken.placement()
                 &&& forall|c: virt::Caps| #[trigger] final(block).filter_ok(c) == taken.filter_ok(c)
                 &&& final(block).page().reserved_6e8 == taken.page().reserved_6e8
@@ -1160,7 +1164,8 @@ impl<H: Port + Reentry> Processor for Runner<H> {
     /// In each VMRUN, the guest runs on its own registers (T6): the first finds what's due to the
     /// guest by the block's view, each later one what the one before it left, and what the last one
     /// left is due next, but for what hv-svm changes in between (`spec::ends`). What it changes
-    /// there, RIP, RFLAGS, and DR6 included, is exactly what each exit asks for (`Chain::closes`).
+    /// there, RIP, RFLAGS, DR6, and IA32_DEBUGCTL included, is exactly what each exit asks for
+    /// (`Chain::closes`).
     fn enter(&mut self, block: &mut Block, check: Tracked<Refreshed<'_>>) -> (info: ExitInfo)
         ensures
             final(self).spec_mitigations() == old(self).spec_mitigations(),

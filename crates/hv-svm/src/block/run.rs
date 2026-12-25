@@ -219,8 +219,9 @@ impl Block {
     /// IA32_SPEC_CTRL, which hv takes from `switch` only once it has checked it (`regs::handed`,
     /// `conclude_switch`). Of a general register, both speak of the part that the guest's mode has
     /// at that point (`regs::held`). In the rest, too, hv handed over what the block holds, and the
-    /// block then holds what hv got back. RIP, RFLAGS, and DR6 are the VMCB's (`regs::in_vmcb`): the
-    /// guest found what it holds for this VMRUN, and it then holds what the guest left.
+    /// block then holds what hv got back. RIP, RFLAGS, and DR6 are the VMCB's (`regs::in_vmcb`):
+    /// the guest found what it holds for this VMRUN, and it then holds what the guest left. The
+    /// same goes for IA32_DEBUGCTL and `switch` (`regs::ran_debugctl`).
     ///
     /// The VMCB holds what `spec::run_frame` allows, the view's registers change, but for
     /// IA32_DEBUGCTL, which only the exit's take-back changes (`conclude_switch`), and nothing else
@@ -281,6 +282,7 @@ impl Block {
                     old(cpu).spec_runs().push(regs::run_of(v))
                 }
                 &&& regs::ran_on_own(old(cpu).on(), *old(self), *final(self), v)
+                &&& regs::ran_debugctl(*old(self), prepared.armed, *old(switch), *final(switch), v)
                 &&& v.taken() == regs::handed(*final(self), *final(switch))
                 &&& final(self).spec_suits() == paging(v.left().vmcb.save)
             }),
@@ -363,6 +365,7 @@ impl Block {
                     old(cpu).spec_runs().push(regs::run_of(v))
                 }
                 &&& regs::ran_on_own(old(cpu).on(), *old(self), *final(self), v)
+                &&& regs::ran_debugctl(*old(self), prepared.armed, *old(switch), *final(switch), v)
                 &&& v.taken() == regs::handed(*final(self), *final(switch))
                 &&& final(self).spec_suits() == paging(v.left().vmcb.save)
             }),
@@ -383,6 +386,15 @@ impl Block {
             self.asid.ran(Tracked(ran.borrow().tracked_borrow()));
             proof {
                 regs::proofs::lemma_ran_on_own(
+                    prepared,
+                    *old(cpu),
+                    *old(self),
+                    *self,
+                    *old(switch),
+                    *switch,
+                    ran@->0,
+                );
+                regs::proofs::lemma_ran_debugctl(
                     prepared,
                     *old(cpu),
                     *old(self),
