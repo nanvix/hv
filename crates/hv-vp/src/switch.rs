@@ -171,7 +171,7 @@ pub fn area_header_ok(area: &XsaveArea, e: u64) -> (ok: bool)
 /// The children's intercept filter, which every child's control block shares: a child reads and
 /// writes natively only the MSRs that VM transitions, the backend, or hv's software switch save
 /// and load (`spec::reachable_msr`), other than IA32_XSS, and reads IA32_DEBUGCTL natively. Every
-/// other MSR access, and every port access, exits.
+/// other MSR access exits, and so does every port access (`proofs::lemma_ports_exit`).
 #[derive(Clone, Copy)]
 pub struct ChildFilter {
     /// Whether hv switches IA32_SPEC_CTRL at every entry and exit, which it does wherever the CPUs
