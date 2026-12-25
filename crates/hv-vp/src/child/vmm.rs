@@ -18,7 +18,7 @@ use hv_virt::guest::spec::Guest;
 
 use super::mtrr::spec::answered;
 use super::spec::{cr_access, handleable, host_handles, synthetic_msr};
-use super::{handles, routed};
+use super::{handles, hands_window, routed};
 use crate::exits::{IA32_DEBUGCTL, OWNED_CR0};
 use crate::record::spec::child_exits;
 use crate::switch::proofs::lemma_policy_exits;
@@ -84,7 +84,8 @@ pub proof fn lemma_cr_host(g: Guest, cr8: u8, cr: u8, op: CrOp, len: u8, fixed: 
 /// Exit `e` of a child's VP with guest `g`, whose record says whether it's a stage B VP's (`apic`),
 /// that its block lets it make, is one that `route` has hv handle only where hv handles it
 /// (`child::handles`), if a covered MSR is the vLAPIC's or one that a policy can hold, and the
-/// vLAPIC's are covered (`child::covers`). And its disposition is `route`'s (`child::routed`).
+/// vLAPIC's are covered (`child::covers`). And its disposition is `route`'s (`child::routed`), which
+/// hands the VMM the exit of a window that's the VMM's, and no other window's (`child::hands_window`).
 pub proof fn lemma_handles(
     g: Guest,
     apic: bool,
@@ -103,6 +104,7 @@ pub proof fn lemma_handles(
     ensures
         handles(g, apic, spec_route(e, false, covered, vmm_window, refused, apic), e),
         routed(apic, spec_route(e, false, covered, vmm_window, refused, apic), e),
+        hands_window(spec_route(e, false, covered, vmm_window, refused, apic), e, vmm_window),
 {
     reveal(handles);
     reveal(routed);

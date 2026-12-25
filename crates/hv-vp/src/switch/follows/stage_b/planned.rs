@@ -300,7 +300,11 @@ proof fn lemma_kept<B: ControlBlock>(leg: Leg<B>)
     let (s, cpu, v) = (leg.s, leg.cpu, leg.v);
     let (l, pic) = (leg.side->Some_0, leg.from.left);
     let rec = match leg.from.phase {
-        Phase::Planned { plan, carried } => requeued(leg.from.rec, plan.inject, carried is Some),
+        Phase::Planned { plan, carried, .. } => requeued(
+            leg.from.rec,
+            plan.inject,
+            carried is Some,
+        ),
         _ => leg.from.rec,
     };
     assert(runs_child(s, cpu, v, true) && holds(s, v, rec) && leg.side is Some && sided(
