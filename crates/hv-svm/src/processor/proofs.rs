@@ -31,7 +31,7 @@ use crate::block::run::regs::proofs::{
     lemma_same_regs, lemma_taken,
 };
 use crate::block::run::regs::{adjusts, fault_of, ran_last, ran_on_own, ran_once, run_of, settles};
-use crate::block::run::spec::{adjusted_kept, owned_kept, same};
+use crate::block::run::spec::{adjusted_kept, beside_kept, formed, owned_kept, same};
 use crate::cpu::Vmrun;
 use crate::step::Armed;
 use crate::step::spec::disarmed;
@@ -153,7 +153,8 @@ pub(super) proof fn lemma_once<H>(
                     ..t
                 })
                 &&& adjusted_kept(a, b.guest())
-                &&& a.guest().reg(Reg::PendingDebug) == t.reg(Reg::PendingDebug)
+                &&& beside_kept(t, a.guest())
+                &&& formed(b)
                 &&& b.entry_rip() == injected_rip(t) && b.rewind_rip() == t.reg(Reg::Rip)
             },
         },

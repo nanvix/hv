@@ -1157,6 +1157,65 @@ pub proof fn lemma_after(
     }
 }
 
+/// An `enter` that ended (`ended`) gave its guest its own registers in each run that it made, in the
+/// interface's words (hv-virt's `Processor::lemma_own`).
+pub proof fn lemma_own(
+    on: On,
+    before: Seq<Run>,
+    runs: Seq<Run>,
+    g0: Guest,
+    g: Guest,
+    exit: Exit,
+    reported: bool,
+)
+    requires
+        ended(on, before, runs, g0, g, exit, reported),
+    ensures
+        before.is_prefix_of(runs),
+        reported ==> runs.len() > before.len() && takes(on, runs.last(), g),
+        runs.len() == before.len() ==> forall|r: HwReg|
+            covered(on.spec_ctrl, r) ==> #[trigger] due(g, r) == due(g0, r),
+        runs.len() > before.len() ==> {
+            let n = before.len() as int;
+            &&& forall|r: HwReg|
+                covered(on.spec_ctrl, r) && loadable(on.caps, g0, r) ==> #[trigger] (runs[n].found)(
+                    r,
+                ) == due(g0, r)
+            &&& forall|k: int|
+                n < k < runs.len() ==> continues(on, #[trigger] runs[k - 1], runs[k].guest)
+                    && finds(on, runs[k], runs[k].guest)
+            &&& continues(on, runs.last(), g) || {
+                &&& exit is Unsupported || exit is TripleFault
+                &&& forall|r: HwReg|
+                    covered(on.spec_ctrl, r) && loadable(on.caps, g, r) ==> #[trigger] (
+                    runs.last().found)(r) == due(g, r)
+            }
+        },
+{
+    reveal(ended);
+    reveal(linked);
+    let n = before.len() as int;
+    assert forall|r: HwReg| #[trigger] covered(on.spec_ctrl, r) implies covered(true, r) by {
+        lemma_covered(on.spec_ctrl, r);
+        lemma_covered(true, r);
+    }
+    if runs.len() == n {
+        lemma_adjusts(g0, g);
+    } else {
+        assert forall|k: int| n <= k < runs.len() implies finds(
+            on,
+            #[trigger] runs[k],
+            runs[k].guest,
+        ) by {
+            assert(ran_own(on, g0, runs[k]));
+        }
+        lemma_adjusts(g0, runs[n].guest);
+        if adjusts(runs.last().guest, g) {
+            lemma_adjusts(runs.last().guest, g);
+        }
+    }
+}
+
 /// An `enter` that ended with view `g` ended with any that hv-svm adjusted since.
 pub proof fn lemma_ended(
     on: On,

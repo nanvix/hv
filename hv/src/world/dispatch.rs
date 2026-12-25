@@ -472,10 +472,6 @@ impl<K: RootBackend> Child<'_, K> {
                     reserved: 0,
                 },
             ),
-            Stop::Idle => message(
-                MessageType::X64_HALT,
-                self.header(0, AccessType::READ, false),
-            ),
             Stop::ApicEoi { vector } => message(
                 MessageType::X64_APIC_EOI,
                 ApicEoi {
