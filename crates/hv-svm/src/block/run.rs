@@ -468,7 +468,7 @@ impl Block {
 
     /// Gives up the block's ASID, so that its next entry takes a fresh one (`assign_asid`), which
     /// holds no translation of the guest's. The run path does so where it puts back a run that left
-    /// nothing to keep (`Runner::enter_once`): the run may have cached translations, under the
+    /// nothing to keep (`Runner::conclude_run`): the run may have cached translations, under the
     /// ASID, of state that the put-back discards. The block holds the same state otherwise.
     pub fn give_up_asid(&mut self)
         ensures

@@ -24,6 +24,7 @@ use hv_hwspec::vmx::guest::{
     guest_pdptes_ok, guest_rip_rflags_ok, guest_segments_ok, guest_state_ok, pdpte_ok,
 };
 use hv_hwspec::vmx::host::{VmcsHost, host_state_ok};
+use hv_intrinsics::vmx::Switch;
 use hv_virt::block::ControlBlock;
 use hv_virt::block::spec::controls_wf;
 use hv_virt::caps::Caps as Shared;
@@ -36,16 +37,18 @@ use hv_virt::guest::{Activity, Reg, Segment};
 use vstd::prelude::*;
 
 use super::spec::{
-    accepts, access_rights, apic_unvirtualized, child_kept, controls, controls_pass, cpu_ok, gave,
-    guest, plain, soft_concluded, soft_switched, unblocked,
+    accepts, access_rights, apic_unvirtualized, child_kept, controls, controls_pass, cpu_ok,
+    entry_ran, gave, guest, plain, ran_once, readied, soft_concluded, soft_switched,
+    spec_ctrl_concluded, unblocked,
 };
 use crate::block::Block;
 use crate::block::spec::{canonical_controls, canonical_guest, canonical_rights};
 use crate::caps::spec::{narrowed, requirements_met};
 use crate::cpu::Cpu;
+use crate::cpu::spec::switch;
 use crate::processor::Gave;
 use crate::run;
-use crate::run::soft_spec::{own, switched};
+use crate::run::soft_spec::{own, ran, ran_as, switched, waits};
 use crate::view::spec as view;
 use crate::vmcs::spec::adopted;
 
@@ -915,6 +918,67 @@ pub(crate) proof fn lemma_gave(
         assert(gave(q, c, m, g));
     } else if r.exit is Unsupported {
         assert(gave(q, c, m, Gave::Refused(info.exit)));
+    }
+}
+
+/// What `Cpu::run` added to the processor's record (`ran_once`), from processor `p` and block `b` to
+/// `q` and `c`: what `run::run` says of its run, with outcome `outcome`, for the switch that the
+/// processor's mitigations ask for (`before`), which the run left as `after`.
+pub(crate) proof fn lemma_ran_once(
+    p: Cpu,
+    b: Block,
+    q: Cpu,
+    c: Block,
+    outcome: Result<run::Exit, run::NotRun>,
+    before: Switch,
+    after: Switch,
+)
+    requires
+        !(outcome matches Err(run::NotRun::Failed(_))),
+        switched(outcome, p.soft, own(b.vmcs, b.child), q.soft, own(c.vmcs, b.child)),
+        outcome is Ok ==> ran_as(q.soft.runs().last(), b.vmcs, b.child, before, after),
+        before == switch(p.spec_mitigations(), p.spec_host().ds, b.child, b.spec_ctrl),
+        c.spec_ctrl == after.guest_spec_ctrl,
+    ensures
+        ran_once(p, b, q, c, outcome),
+{
+    reveal(ran_once);
+    reveal(switched);
+    reveal(ran);
+    reveal(waits);
+}
+
+/// What an entry ran (`entry_ran`), from processor `p` and block `b` to `q` and `c`: what its run
+/// did, with outcome `outcome`, from the processor and the block that `enter` prepared (`m`, `pre`)
+/// to those that the run left (`n`, `after`), and what `Cpu::conclude` then handed back of
+/// IA32_SPEC_CTRL, with exit `concluded`, which `enter` reports as `exit`.
+pub(crate) proof fn lemma_entry_ran(
+    p: Cpu,
+    b: Block,
+    m: Cpu,
+    pre: Block,
+    n: Cpu,
+    after: Block,
+    q: Cpu,
+    c: Block,
+    outcome: Result<run::Exit, run::NotRun>,
+    concluded: Exit,
+    exit: Exit,
+)
+    requires
+        pre.vmcs == readied(p, b) && pre.child == b.child && pre.spec_ctrl == b.spec_ctrl,
+        m == (Cpu { cached: m.cached, ..p }),
+        ran_once(m, pre, n, after, outcome),
+        spec_ctrl_concluded(pre.spec_ctrl, after.spec_ctrl, outcome, c.spec_ctrl, concluded),
+        q.soft == n.soft,
+        exit == concluded || exit is Unsupported && concluded.entered(),
+    ensures
+        entry_ran(p, b, q, c, exit),
+{
+    reveal(ran_once);
+    reveal(entry_ran);
+    if outcome is Ok {
+        assert(q.soft.runs().len() == p.soft.runs().len() + 1);
     }
 }
 

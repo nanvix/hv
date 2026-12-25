@@ -29,12 +29,15 @@ use crate::block::Block;
 use crate::block::spec::{canonical_guest, soft_same};
 use crate::caps::spec::requirements_met;
 use crate::cpu::Cpu;
+use crate::cpu::spec::switch;
 use crate::exits::declined;
 use crate::offer::spec::offer;
 use crate::processor::Gave;
 use crate::run;
-use crate::run::soft_spec::{Own, one_entry, own, ran as soft_ran, waits};
+use crate::run::Run;
+use crate::run::soft_spec::{Own, SPEC_CTRL, one_entry, own, ran as soft_ran, waits};
 use crate::vmcs::spec::adopted;
+use crate::vmcs::{Checked, Unchecked, Vmcs};
 
 verus! {
 
@@ -390,6 +393,92 @@ pub open(crate) spec fn soft_held(p: Cpu, q: Cpu) -> bool {
 /// As `soft_held`, and the same registers are due to block `c`'s guest as to `b`'s.
 pub open(crate) spec fn soft_kept(p: Cpu, b: Block, q: Cpu, c: Block) -> bool {
     soft_held(p, q) && soft_same(b, c)
+}
+
+/// The shadow with which block `b` enters on processor `p` (`Cpu::ready`): its own, with the
+/// processor's host state and the controls that the block enters with there.
+pub open(crate) spec fn readied(p: Cpu, b: Block) -> Vmcs {
+    Vmcs {
+        checked: Checked {
+            controls: p.entry_controls(&b),
+            host: p.host,
+            guest: b.vmcs.checked.guest,
+        },
+        unchecked: Unchecked { host_sysenter_cs: p.host_sysenter_cs, ..b.vmcs.unchecked },
+        ..b.vmcs
+    }
+}
+
+/// Run `run` was of block `b`'s guest on processor `p`, with shadow `v` in the VMCS, as hv has to
+/// prepare one (`Prepared::ok`): as a child's exactly if the block is one, and with what the
+/// processor's mitigations ask around it (`cpu::spec::switch`), the guest's IA32_SPEC_CTRL included.
+pub open(crate) spec fn run_of(p: Cpu, b: Block, v: Vmcs, run: Run) -> bool {
+    &&& run.prepared.ok(v.launched)
+    &&& run.prepared.vmcs == v
+    &&& run.prepared.child == b.child
+    &&& run.prepared.switch == switch(p.spec_mitigations(), p.spec_host().ds, b.child, b.spec_ctrl)
+}
+
+/// What a run with outcome `outcome` added to the processor's record (`Cpu::run`), from processor
+/// `p` and block `b`, which `enter` prepared, to `q` and `c`: with an exit, one run, of the block's
+/// guest with its shadow (`run_of`), whose IA32_SPEC_CTRL the block then has, if hv switches the
+/// MSR; and nothing otherwise.
+#[verifier::opaque]
+pub open(crate) spec fn ran_once(
+    p: Cpu,
+    b: Block,
+    q: Cpu,
+    c: Block,
+    outcome: Result<run::Exit, run::NotRun>,
+) -> bool {
+    let run = q.soft.runs().last();
+    if outcome is Ok {
+        &&& q.soft.runs() == p.soft.runs().push(run)
+        &&& run_of(p, b, b.vmcs, run)
+        &&& p.spec_mitigations().spec_ctrl is Some ==> c.spec_ctrl == (run.left)(SPEC_CTRL)
+    } else {
+        q.soft.runs() == p.soft.runs()
+    }
+}
+
+/// What `Cpu::conclude` hands back of the guest's IA32_SPEC_CTRL (`h`), after a run with outcome
+/// `outcome` that left `a` where `enter` had prepared `g`, with exit `exit`: what the run left, or,
+/// only where the guest didn't run or the exit is unsupported, what `enter` prepared.
+pub open(crate) spec fn spec_ctrl_concluded(
+    g: u64,
+    a: u64,
+    outcome: Result<run::Exit, run::NotRun>,
+    h: u64,
+    exit: Exit,
+) -> bool {
+    &&& exit is Gated ==> outcome == Err::<run::Exit, _>(run::NotRun::Gated)
+    &&& exit.entered() && !(exit is Unsupported) ==> outcome is Ok && h == a
+    &&& outcome is Err ==> h == g
+    &&& h == a || h == g
+}
+
+/// What an entry of block `b` on processor `p` ran (T3, T6, T8), which left `q` and `c`, with exit
+/// `exit`:
+/// - the guest didn't run, as at each gated entry, and the block keeps its IA32_SPEC_CTRL;
+/// - or it ran once, by the processor's record: with the block's own shadow in the VMCS (`readied`),
+///   as a child's exactly if the block is one, and with what the processor's mitigations ask around
+///   it (`run_of`). The block then has the IA32_SPEC_CTRL that the guest left, if hv switches the
+///   MSR, and the guest's next run finds that.
+///
+/// Where hv put the block back, which only an unsupported exit and an entry that a machine check
+/// failed can show, the block has the IA32_SPEC_CTRL from before instead.
+#[verifier::opaque]
+pub open(crate) spec fn entry_ran(p: Cpu, b: Block, q: Cpu, c: Block, exit: Exit) -> bool {
+    let run = q.soft.runs().last();
+    let back = c.spec_ctrl == b.spec_ctrl && (exit is Unsupported || !exit.entered());
+    if q.soft.runs() == p.soft.runs() {
+        back
+    } else {
+        &&& !(exit is Gated)
+        &&& q.soft.runs() == p.soft.runs().push(run)
+        &&& run_of(p, b, readied(p, b), run)
+        &&& p.spec_mitigations().spec_ctrl is Some ==> back || c.spec_ctrl == (run.left)(SPEC_CTRL)
+    }
 }
 
 } // verus!

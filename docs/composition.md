@@ -783,7 +783,9 @@ which reads the exit and the guest state back.
   - it keeps the CR bits that hv owns, and drops the NMI blocking of an interrupted NMI delivery (#785, which
     superseded #802);
   - the run loops' entry gate (#572) and the speculative-execution mitigations (#665; vmx-smoke checks them, from
-    the guest's side too, #1251) come with it.
+    the guest's side too, #1251) come with it;
+  - by its own contract, each run is of its block's own shadow, as a child's exactly if the block is one, and gets
+    what the CPU's mitigations ask for such a guest (`processor::spec::entry_ran`, #3025).
 - Deferred to v2 (owner, 2026-12-21, #2084), VMCS option B, which the owner approved on 2026-12-04: hv-intrinsics'
   wrappers would carry a trusted model of what a VMCS holds across VMWRITEs and entries (#1332), over which `run`
   would skip the host-state and stable control writes that wouldn't change the VMCS (#1349, #1352). The three PRs
@@ -796,7 +798,8 @@ which reads the exit and the guest state back.
   2026-12-05, after it failed its gate on an Intel host.
 - Under SVM (M8), hv-svm's runner takes `run`'s place (`Runner::enter_once`, #1786, #1788 to #1791): each of its VMRUNs
   finds the VMCB that hv composed from a block that passes hv-hwspec's VMRUN checks, and so passes them too
-  (`Block::run_raw`'s precondition, `Prepared::of`; T8, `hv_svm::block::run::proofs::lemma_t8`, #3021). It reaches the
+  (`Block::run_raw`'s precondition, `Prepared::of`; T8, `hv_svm::block::run::proofs::lemma_t8`, #3021). Each also has
+  the trampoline's switch that the CPU's mitigations ask for its block's guest (#3025). The VMCB reaches the
   processor through the VMRUN trampoline and VMSAVE in hv-intrinsics (#1398), and TRUSTED.md's rows for hv's SVM
   bring-up, processors, wiring, and root state what it takes of the wiring.
 - Obligations of the wiring:
