@@ -18,7 +18,7 @@ use hv_hwspec::svm::caps::spec_ctrl_virt;
 use hv_virt::block::ControlBlock;
 #[cfg(verus_keep_ghost)]
 use hv_virt::caps::Caps;
-use hv_virt::event::Injection;
+use hv_virt::event::{Injection, debug_pending};
 use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
 use vstd::raw_ptr::ptr_ref;
@@ -170,8 +170,9 @@ impl Block {
 
     /// Whether an entry of the block on a processor with capabilities `caps` passes the entry
     /// checks (`spec::valid`): VMRUN's checks on copies of the VMCB's areas with what the entry
-    /// writes there (`spec::entered`), the refusals (`spec::holds`), and the bound on the VP's
-    /// IA32_SPEC_CTRL (`spec::spec_ctrl_ok`). It reads the VMCB but leaves it as it is.
+    /// writes there (`spec::entered`), the refusals (`spec::holds`, `spec::debug_in_shadow`), and the
+    /// bound on the VP's IA32_SPEC_CTRL (`spec::spec_ctrl_ok`). It reads the VMCB but leaves it as it
+    /// is.
     pub fn check(&self, caps: &SvmCaps) -> (ok: bool)
         requires
             caps.phys_width < 64,
@@ -218,7 +219,11 @@ impl Block {
             let v = spec::entered(*caps, *self);
             assert(c@ == v.control && s@ == v.save);
         }
-        checks::vmrun_checks_pass(caps, &c, &s) && self.holds(caps) && spec_ctrl
+        let debug_in_shadow = self.controls.shadow && debug_pending(
+            self.reg(Reg::PendingDebug),
+            self.reg(Reg::Dr7),
+        );
+        checks::vmrun_checks_pass(caps, &c, &s) && self.holds(caps) && !debug_in_shadow && spec_ctrl
             & !self.controls.spec_ctrl_bits == 0
     }
 

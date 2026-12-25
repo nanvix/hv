@@ -7,6 +7,7 @@
 //! VMRUN.
 
 use hv_hwspec::svm::exit::{VMEXIT_INVALID, save_defined};
+use hv_intrinsics::svm::Switch;
 use hv_virt::block::ControlBlock;
 use hv_virt::block::spec::controls_wf;
 use hv_virt::caps::Caps;
@@ -15,8 +16,10 @@ use hv_virt::guest::spec::{Guest, ran};
 use hv_virt::guest::{Activity, Reg};
 use vstd::prelude::*;
 
+use super::chain::{Chain, last_route, lemma_stops, lemma_went_in};
 use super::spec::{
-    carries, child_kept, ends, exited_from, goes_in, holding, logged, looping, reads_last, usable,
+    carries, child_kept, ends, exited_from, goes_in, holding, holds_exit, logged, looping,
+    reads_last, usable,
 };
 use super::{Ran, Runner};
 use crate::block::Block;
@@ -30,8 +33,12 @@ use crate::block::run::regs::proofs::{
     lemma_adjusted, lemma_adjusts_trans, lemma_after, lemma_carried, lemma_ran, lemma_ran_once,
     lemma_same_regs, lemma_taken,
 };
-use crate::block::run::regs::{adjusts, fault_of, ran_last, ran_on_own, ran_once, run_of, settles};
-use crate::block::run::spec::{adjusted_kept, owned_kept, same};
+use crate::block::run::regs::{
+    adjusts, fault_of, keeps_debugctl, ran_debugctl, ran_last, ran_on_own, ran_once, run_of,
+    settles,
+};
+use crate::block::run::spec::{adjusted_kept, beside_kept, formed, owned_kept, same};
+use crate::block::run_msrs::spec::debugctl_taken;
 use crate::cpu::Vmrun;
 use crate::step::Armed;
 use crate::step::spec::disarmed;
@@ -116,17 +123,21 @@ pub(super) proof fn lemma_held(g: Guest, g1: Guest, g2: Guest, h: Guest, armed: 
     lemma_adjusts_trans(None, g, g2, h);
 }
 
-/// VMRUN `v`, which hv composed from a block with view `t`, entered as `entered`, and which left
-/// block `a`, added its run to the processor's, if its guest ran (`Block::run`), from runner `r0` to
-/// `r`. So these are what `logged` says, where hv ended the VMRUN as `ran`, with block `b`, which
-/// keeps what hv-svm changes itself around a run as `a` has it (`adjusted_kept`).
+/// VMRUN `v`, which hv composed from a block with view `t`, stepped if `armed`, entered as
+/// `entered`, with the trampoline's switch `before`, and which left block `a` and switch `after`,
+/// added its run to the processor's, if its guest ran (`Block::run`), from runner `r0` to `r`. So
+/// these are what `logged` says, where hv ended the VMRUN as `ran`, with block `b`, which keeps
+/// what hv-svm changes itself around a run as `a` has it (`adjusted_kept`).
 pub(super) proof fn lemma_once<H>(
     r0: Runner<H>,
     r: Runner<H>,
     v: Vmrun,
     t: Guest,
+    armed: Option<Armed>,
     entered: Block,
     a: Block,
+    before: Switch,
+    after: Switch,
     b: Block,
     ran: Ran,
 )
@@ -137,6 +148,8 @@ pub(super) proof fn lemma_once<H>(
             r0.spec_runs().push(run_of(v))
         },
         ran_on_own(r.on(), entered, a, v),
+        ran_debugctl(entered, armed is Some, before, after, v),
+        a.guest().reg(Reg::DebugCtl) == t.reg(Reg::DebugCtl),
         v.guest() == t,
         v.taken().vmcb.control.exit_code == v.code(),
         entered.guest() == t.with_reg(Reg::Rip, injected_rip(t)),
@@ -153,12 +166,18 @@ pub(super) proof fn lemma_once<H>(
                     ..t
                 })
                 &&& adjusted_kept(a, b.guest())
-                &&& a.guest().reg(Reg::PendingDebug) == t.reg(Reg::PendingDebug)
+                &&& beside_kept(t, a.guest())
+                &&& formed(b)
+                &&& b.guest().reg(Reg::DebugCtl) == if before.debugctl {
+                    debugctl_taken(a, after)
+                } else {
+                    a.guest().reg(Reg::DebugCtl)
+                }
                 &&& b.entry_rip() == injected_rip(t) && b.rewind_rip() == t.reg(Reg::Rip)
             },
         },
     ensures
-        logged(r0, r, t, b, ran),
+        logged(r0, r, t, armed, b, ran),
 {
     reveal(logged);
     let (runs, e) = (r0.spec_runs(), run_of(v));
@@ -169,6 +188,7 @@ pub(super) proof fn lemma_once<H>(
     if ran is Exited {
         lemma_taken(r.on(), runs, entered, a, v, t, b.guest());
         reveal(ran_once);
+        assert(forall|x: u64| 0u64 & x == 0) by (bit_vector);
     }
 }
 
@@ -182,14 +202,15 @@ pub(super) proof fn lemma_logged<H>(
     r: Runner<H>,
     b0: Block,
     p: Block,
+    armed: Option<Armed>,
     b: Block,
     ended: Ran,
 )
     requires
         carries(r0, was, b0, p),
-        r.spec_entry_caps() == was.spec_entry_caps(),
+        r.on() == was.on(),
         ran(b0.guest(), Guest { injection: None, ..p.guest() }),
-        logged(was, r, p.guest(), b, ended),
+        logged(was, r, p.guest(), armed, b, ended),
         !(ended is Exited) ==> b.guest() == p.guest(),
         ended is Gated ==> b.spec_routed().end is Held,
         !(ended is Exited) ==> b.spec_routed() == (Routed {
@@ -201,7 +222,7 @@ pub(super) proof fn lemma_logged<H>(
         ended is Gated ==> r.spec_runs() == was.spec_runs() && ends(r0, r, b0, b, Exit::Nmi, false),
         ended matches Ran::Broken(e) ==> ends(r0, r, b0, b, e, false),
         ended is Exited ==> ran_last(
-            r.spec_entry_caps(),
+            r.on(),
             r0.spec_runs(),
             r.spec_runs(),
             b0.guest(),
@@ -210,8 +231,8 @@ pub(super) proof fn lemma_logged<H>(
         ),
 {
     reveal(logged);
-    let (caps, before, runs, next, g) = (
-        r.spec_entry_caps(),
+    let (on, before, runs, next, g) = (
+        r.on(),
         r0.spec_runs(),
         was.spec_runs(),
         r.spec_runs(),
@@ -220,13 +241,13 @@ pub(super) proof fn lemma_logged<H>(
     lemma_same_regs(g, g);
     reveal(ran_once);
     if ended is Exited {
-        lemma_ran(caps, before, runs, next, b0.guest(), g, Some(b.guest()));
+        lemma_ran(on, before, runs, next, b0.guest(), g, Some(b.guest()));
     } else if next == runs {
-        lemma_carried(caps, before, runs, b0.guest(), g, g);
+        lemma_carried(on, before, runs, b0.guest(), g, g);
     } else {
-        lemma_ran(caps, before, runs, next, b0.guest(), g, None);
+        lemma_ran(on, before, runs, next, b0.guest(), g, None);
         reveal(ran_last);
-        lemma_after(caps, before, next, b0.guest(), g, None, g);
+        lemma_after(on, before, next, b0.guest(), g, None, g);
     }
 }
 
@@ -253,6 +274,44 @@ pub(super) proof fn lemma_recorded<H>(
         reads_last(r0, r, b.spec_routed()),
         fault_of(r.spec_runs().last()) == page_fault(a),
 {
+}
+
+/// The same of what the `enter` carries of the exits (`Chain`): the VMRUN of block `b`'s guest,
+/// with step `armed`, if any, is one that the run may make (`goes_in`), and hv ended it as `ended`,
+/// with block `c`.
+pub(super) proof fn lemma_in_chain<H>(
+    r0: Runner<H>,
+    was: Runner<H>,
+    r: Runner<H>,
+    b0: Block,
+    b: Block,
+    c: Block,
+    armed: Option<Armed>,
+    ended: Ran,
+)
+    requires
+        carries(r0, was, b0, b),
+        r.on() == was.on(),
+        goes_in(b0, b, armed),
+        logged(was, r, b.guest(), armed, c, ended),
+        ended is Gated ==> c.spec_routed().end is Held,
+    ensures
+        if ended is Exited {
+            &&& Chain::of(r0, r, b0).went_in(armed)
+            &&& holds_exit(r.on(), r.spec_runs().last(), c)
+            &&& keeps_debugctl(r.spec_runs().last(), armed, c.guest())
+            &&& r.spec_runs().last().guest == b.guest()
+        } else {
+            Chain::of(r0, r, b0).stops(b.guest(), armed, c.spec_routed().end)
+        },
+{
+    reveal(logged);
+    reveal(ran_once);
+    let (e, f) = (Chain::of(r0, was, b0), Chain::of(r0, r, b0));
+    lemma_stops(e, b0, b, armed);
+    if f.runs != e.runs {
+        lemma_went_in(e, f, last_route(b), b.spec_routed().guest, armed);
+    }
 }
 
 /// Taking the guest's pending debug exception (`block::events::spec::debug_taken`) changes only

@@ -136,6 +136,10 @@ extern "C" fn ap_main(cpu: &'static PerCpu, root: u64) -> ! {
             unsafe { child_smoke::migrate::<Vmx>(cpu) };
         }
         cpu.online.store(true, Ordering::Release);
+        #[cfg(feature = "test-child")]
+        if !backend::svm_root() {
+            child_smoke::kick(cpu);
+        }
         #[cfg(feature = "test-shootdown")]
         shootdown_smoke::ap(cpu);
         #[cfg(feature = "test-hang")]

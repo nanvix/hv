@@ -44,23 +44,29 @@ use hv_virt::flush::{Loan, Refreshed};
 #[cfg(verus_only)]
 use hv_virt::guest::spec::{Guest, ran};
 use hv_virt::guest::{Activity, Reg};
+use hv_virt::held::Held;
 use vstd::prelude::*;
 use vstd::slice::slice_subrange;
 
 #[cfg(verus_only)]
+use super::chain::{
+    Chain, called_off, lemma_begins, lemma_closes, lemma_routes, lemma_stops, routes,
+};
+#[cfg(verus_only)]
 use super::proofs::{
-    lemma_enterable, lemma_goes_in, lemma_holding, lemma_logged, lemma_looping, lemma_recorded,
+    lemma_enterable, lemma_goes_in, lemma_holding, lemma_in_chain, lemma_logged, lemma_looping,
+    lemma_recorded,
 };
 use super::refused::Refusal;
 #[cfg(verus_only)]
 use super::spec::{
     at_entry, broke, carries, child_kept, ends, enters, exited_from, gave_up, goes_in, holding,
-    looping, ran_on, reads_last, reentered, run_left, same_runner, shadow_stepped,
+    holds_exit, looping, ran_on, reads_last, reentered, run_left, same_runner, shadow_stepped,
 };
 use super::{Ran, Reentry, Runner};
 use crate::block::Block;
 #[cfg(verus_only)]
-use crate::block::events::spec::own_debug;
+use crate::block::events::spec::{own_debug, window_at_entry};
 use crate::block::events::{OwnDebug, Window};
 use crate::block::exit::Route;
 #[cfg(verus_only)]
@@ -72,11 +78,11 @@ use crate::block::exit::{End, Routed};
 use crate::block::run::Snapshot;
 #[cfg(verus_only)]
 use crate::block::run::regs::proofs::{
-    lemma_adjusted, lemma_after, lemma_carried, lemma_ended, lemma_routed, lemma_same_regs,
-    lemma_started,
+    lemma_adjusted, lemma_after, lemma_carried, lemma_ended, lemma_passes_none, lemma_passes_on,
+    lemma_routed, lemma_same_regs, lemma_started,
 };
 #[cfg(verus_only)]
-use crate::block::run::regs::{adjusts, followed, ran_last};
+use crate::block::run::regs::{adjusts, followed, keeps_debugctl, passes, ran_last};
 #[cfg(verus_only)]
 use crate::block::run::spec::{holds, owned_kept};
 use crate::cpu::{Vmrun, stall};
@@ -85,11 +91,6 @@ use crate::fetch::{self, Port};
 use crate::step::{self, Armed};
 
 verus! {
-
-/// The reason of the unsupported exit that refuses a pending debug exception under an interrupt
-/// shadow, with nothing planned or a software event's delivery planned (`Block::take_debug`):
-/// #DB's exception code.
-const DEBUG_REFUSED: u32 = 0x41;
 
 /// The reason of the unsupported exit for a block that fails the entry checks once its pending
 /// debug exception has been taken (`Runner::take_debug`), which can't happen: taking it changes
@@ -191,7 +192,7 @@ impl<H: Port + Reentry> Runner<H> {
     /// step may run it (`step::arm`), with the bytes at RIP fetched through hv's wiring.
     fn shadow_step(&self, block: &mut Block) -> (a: Option<Armed>)
         requires
-            old(block).guest().injection is None,
+            window_at_entry(old(block).guest()) is Shadow,
             self.spec_valid(old(block)),
         ensures
             final(block).guest().injection is None,
@@ -231,6 +232,7 @@ impl<H: Port + Reentry> Runner<H> {
     fn call_off(block: &mut Block, armed: Option<Armed>) -> (i: Option<Injection>)
         ensures
             i == old(block).guest().injection,
+            final(block).guest() == called_off(old(block).guest(), armed),
             adjusts(old(block).guest(), final(block).guest()),
             ran(Guest { injection: None, ..old(block).guest() }, final(block).guest()),
             final(block).guest().reg(Reg::DebugCtl) == old(block).guest().reg(Reg::DebugCtl),
@@ -282,6 +284,7 @@ impl<H: Port + Reentry> Runner<H> {
                 ExitInfo { exit, insn_len: 0, interrupted: None, reason: code as u32 },
             ),
             ends(r0, *self, b0, *old(block), exit, false),
+            Chain::of(r0, *self, b0).stops(old(block).guest(), armed, old(block).spec_routed().end),
         ensures
             ran_on(r0, *self, b0, *final(block), info),
     {
@@ -289,21 +292,14 @@ impl<H: Port + Reentry> Runner<H> {
         proof {
             let (g, h) = (old(block).guest(), block.guest());
             lemma_ran_trans(b0.guest(), Guest { injection: None, ..g }, h);
-            lemma_ended(
-                self.spec_entry_caps(),
-                r0.spec_runs(),
-                self.spec_runs(),
-                b0.guest(),
-                g,
-                h,
-                exit,
-                false,
-            );
+            lemma_ended(self.on(), r0.spec_runs(), self.spec_runs(), b0.guest(), g, h, exit, false);
         }
         block.set_launched();
         let info = ExitInfo { exit, insn_len: cut_len(i), interrupted: i, reason: code as u32 };
         proof {
             lemma_report(info);
+            let (t, end) = (old(block).guest(), block.spec_routed().end);
+            lemma_closes(Chain::of(r0, *self, b0), t, armed, info, end, block.guest());
         }
         block.set_exit_report(Ghost(info.report()));
         // The block was valid, and the step and the plan change nothing that VMRUN's checks read
@@ -345,10 +341,12 @@ impl<H: Port + Reentry> Runner<H> {
         let info = ExitInfo { exit: Exit::Gated, insn_len: cut_len(i), interrupted: i, reason: 0 };
         proof {
             lemma_report(info);
-            let (caps, runs, g0) = (self.spec_entry_caps(), self.spec_runs(), b0.guest());
-            lemma_started(caps, runs, g0);
+            let (on, runs, g0) = (self.on(), self.spec_runs(), b0.guest());
+            lemma_started(on, runs, g0);
             lemma_same_regs(g0, block.guest());
-            lemma_carried(caps, runs, runs, g0, g0, block.guest());
+            lemma_carried(on, runs, runs, g0, g0, block.guest());
+            let end = block.spec_routed().end;
+            lemma_closes(Chain::of(r0, *self, b0), g0, None, info, end, block.guest());
         }
         block.set_exit_report(Ghost(info.report()));
         // The block was valid, and the injection is the only change.
@@ -417,14 +415,8 @@ impl<H: Port + Reentry> Runner<H> {
             len_fits(b0.guest().injection) ==> len_fits(taken.guest().injection),
             nmi_owed(b0.guest()) ==> nmi_owed(taken.guest()) || self.spec_iret(),
             exists|x: Option<Guest>| #[trigger]
-                ran_last(
-                    self.spec_entry_caps(),
-                    r0.spec_runs(),
-                    self.spec_runs(),
-                    b0.guest(),
-                    taken.guest(),
-                    x,
-                ),
+                ran_last(self.on(), r0.spec_runs(), self.spec_runs(), b0.guest(), taken.guest(), x),
+            Chain::of(r0, *self, b0).stops(taken.guest(), armed, End::Refused(why)),
         ensures
             ran_on(r0, *self, b0, *final(block), info),
     {
@@ -436,12 +428,12 @@ impl<H: Port + Reentry> Runner<H> {
         block.put_back(s, Ghost(taken));
         proof {
             crate::block::run::proofs::lemma_alike(*block, taken);
-            let (caps, before, runs) = (self.spec_entry_caps(), r0.spec_runs(), self.spec_runs());
+            let (on, before, runs) = (self.on(), r0.spec_runs(), self.spec_runs());
             let (g0, t) = (b0.guest(), taken.guest());
-            let x = choose|x: Option<Guest>| #[trigger] ran_last(caps, before, runs, g0, t, x);
+            let x = choose|x: Option<Guest>| #[trigger] ran_last(on, before, runs, g0, t, x);
             reveal(ran_last);
             lemma_same_regs(t, t);
-            lemma_after(caps, before, runs, g0, t, x, t);
+            lemma_after(on, before, runs, g0, t, x, t);
         }
         self.held(
             block,
@@ -482,6 +474,7 @@ impl<H: Port + Reentry> Runner<H> {
                 final(block).guest(),
             ),
             rc.0 is Report ==> adjusts(old(block).guest(), final(block).guest()),
+            routes(self.spec_entry_caps(), *old(block), armed, rc.0, final(block).guest()),
             len_fits(taken.guest().injection) ==> {
                 &&& rc.0 matches Route::Report(info) ==> len_fits(info.interrupted)
                 &&& rc.0 is Again ==> len_fits(final(block).guest().injection)
@@ -574,13 +567,18 @@ impl<H: Port + Reentry> Runner<H> {
             run_left(taken, *old(block)),
             armed matches Some(a) && a.iret ==> self.spec_iret(),
             ran_last(
-                self.spec_entry_caps(),
+                self.on(),
                 r0.spec_runs(),
                 self.spec_runs(),
                 b0.guest(),
                 taken.guest(),
                 Some(old(block).guest()),
             ),
+            // The exit is that of the last run, which hv stepped with `armed`, if at all.
+            Chain::of(r0, *self, b0).went_in(armed),
+            holds_exit(self.on(), self.spec_runs().last(), *old(block)),
+            keeps_debugctl(self.spec_runs().last(), armed, old(block).guest()),
+            self.spec_runs().last().guest == taken.guest(),
         ensures
             n matches Next::Done(info) ==> ran_on(r0, *self, b0, *final(block), info),
             n matches Next::Again { armed: a, .. } ==> {
@@ -593,11 +591,13 @@ impl<H: Port + Reentry> Runner<H> {
     {
         let rip = block.exit_rip();
         let ghost left = block.guest();
+        let ghost from = *block;
         let (route, code, fetched, asked) = self.route_exit(block, armed, Ghost(taken), Ghost(b0));
         proof {
             lemma_recorded(r0, *self, ran, taken, armed is Some, *old(block), *block);
+            lemma_routes(Chain::of(r0, *self, b0), armed, from, route, block.guest());
             lemma_after(
-                self.spec_entry_caps(),
+                self.on(),
                 r0.spec_runs(),
                 self.spec_runs(),
                 b0.guest(),
@@ -674,11 +674,11 @@ impl<H: Port + Reentry> Runner<H> {
     }
 
     /// Takes the guest's pending debug exception before an entry that no step holds
-    /// (`Block::take_debug`). Returns the run's end where hv-svm refuses it, with an unsupported
-    /// exit, where the block intercepts the #DB, with its exit (`debug_exit`), or where the block
-    /// fails the entry checks after the #DB is taken, which changes only DR6, the pending debug
-    /// exceptions, and the planned event, so that the run goes on otherwise with what it keeps at
-    /// each entry (`spec::looping`), and with nothing pending.
+    /// (`Block::take_debug`). Returns the run's end where the block intercepts the #DB, with its exit
+    /// (`debug_exit`), or where the block fails the entry checks after the #DB is taken
+    /// (`refuse_debug`), which changes only DR6, the pending debug exceptions, and the planned
+    /// event, so that the run goes on otherwise with what it keeps at each entry (`spec::looping`),
+    /// and with nothing pending.
     #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
     #[verifier::spinoff_prover]
     fn take_debug(
@@ -716,11 +716,15 @@ impl<H: Port + Reentry> Runner<H> {
             end is None ==> final(block).guest().reg(Reg::PendingDebug) == 0,
     {
         let ghost g = block.guest();
+        // The entry checks refuse a #DB pending in an interrupt shadow, and `spec_valid` reads them for
+        // capabilities that discovery accepts, as the processor's are.
+        let _ = self.cpu.caps().svm();
         let debug = block.take_debug();
         proof {
+            lemma_stops(Chain::of(r0, *self, b0), b0, *block, None);
             lemma_adjusted(g, arbitrary(), *block, 0);
             lemma_carried(
-                self.spec_entry_caps(),
+                self.on(),
                 r0.spec_runs(),
                 self.spec_runs(),
                 b0.guest(),
@@ -729,32 +733,23 @@ impl<H: Port + Reentry> Runner<H> {
             );
             super::proofs::lemma_debug_taken(b0.guest(), g, block.guest());
         }
-        let refusal = match debug {
-            OwnDebug::Refused => Some(DEBUG_REFUSED),
-            OwnDebug::Nothing => None,
-            _ => if self.passes(block) {
-                None
-            } else {
-                Some(DEBUG_UNCHECKED)
-            },
+        let ok = match debug {
+            OwnDebug::Nothing => true,
+            _ => self.passes(block),
         };
-        match refusal {
-            Some(reason) => Some(self.refuse_debug(block, reason, Ghost(r0), Ghost(b0))),
-            None => match debug {
-                OwnDebug::Intercepted => Some(self.debug_exit(block, Ghost(r0), Ghost(b0))),
-                _ => None,
-            },
+        match debug {
+            _ if !ok => Some(self.refuse_debug(block, Ghost(r0), Ghost(b0))),
+            OwnDebug::Intercepted => Some(self.debug_exit(block, Ghost(r0), Ghost(b0))),
+            _ => None,
         }
     }
 
-    /// Ends the run where it refuses the guest's pending #DB with `reason`, an unsupported exit of
-    /// code 0, which it records only with its evidence (`End::Debug`): the #DB is pending under an
-    /// interrupt shadow (`OwnDebug::Refused`), or the block fails the entry checks once the #DB is
-    /// taken.
+    /// Ends the run where the block fails the entry checks once the guest's pending #DB is taken,
+    /// with an unsupported exit of code 0 and reason `DEBUG_UNCHECKED`, which it records only with
+    /// that evidence (`End::Debug`).
     fn refuse_debug(
         &self,
         block: &mut Block,
-        reason: u32,
         Ghost(r0): Ghost<Runner<H>>,
         Ghost(b0): Ghost<Block>,
     ) -> (info: ExitInfo)
@@ -774,15 +769,16 @@ impl<H: Port + Reentry> Runner<H> {
             ),
             len_fits(b0.guest().injection) ==> len_fits(old(block).guest().injection),
             nmi_owed(b0.guest()) ==> nmi_owed(old(block).guest()) || self.spec_iret(),
-            reason == DEBUG_REFUSED && own_debug(old(block).guest()) is Refused || reason
-                == DEBUG_UNCHECKED && !self.spec_valid(old(block)),
-            ends(r0, *self, b0, *old(block), Exit::Unsupported { reason }, false),
+            !self.spec_valid(old(block)),
+            ends(r0, *self, b0, *old(block), Exit::Unsupported { reason: DEBUG_UNCHECKED }, false),
             !(old(block).spec_routed().end is Broken),
+            Chain::of(r0, *self, b0).stops(old(block).guest(), None, End::Debug),
         ensures
             ran_on(r0, *self, b0, *final(block), info),
     {
-        block.set_end(Ghost(End::Debug(reason)));
-        self.held(block, None, Exit::Unsupported { reason }, 0, Ghost(r0), Ghost(b0))
+        block.set_end(Ghost(End::Debug));
+        let exit = Exit::Unsupported { reason: DEBUG_UNCHECKED };
+        self.held(block, None, exit, 0, Ghost(r0), Ghost(b0))
     }
 
     /// Ends the run with the #DB that the block's next entry would deliver, which the block
@@ -828,15 +824,10 @@ impl<H: Port + Reentry> Runner<H> {
         block.set_exit_report(Ghost(info.report()));
         proof {
             lemma_same_regs(g, g);
-            lemma_carried(
-                self.spec_entry_caps(),
-                r0.spec_runs(),
-                self.spec_runs(),
-                b0.guest(),
-                g,
-                g,
-            );
+            lemma_carried(self.on(), r0.spec_runs(), self.spec_runs(), b0.guest(), g, g);
             assert(Guest { injection: None, ..g } == g);
+            lemma_stops(Chain::of(r0, *self, b0), b0, *block, None);
+            lemma_closes(Chain::of(r0, *self, b0), g, None, info, block.spec_routed().end, g);
             assert(2u32 == 1u32 << 1u8) by (bit_vector);
             super::proofs::lemma_valid_controls(self, *block);
             super::proofs::lemma_valid_controls(&r0, b0);
@@ -860,6 +851,7 @@ impl<H: Port + Reentry> Runner<H> {
         start: &Start,
         first: &Snapshot,
         Tracked(check): Tracked<Refreshed<'_>>,
+        held: &mut Tracked<Held>,
         Ghost(r0): Ghost<Runner<H>>,
         Ghost(b0): Ghost<Block>,
     ) -> (n: Next)
@@ -887,6 +879,7 @@ impl<H: Port + Reentry> Runner<H> {
                 &&& reentered(*final(block))
                 &&& goes_in(b0, *final(block), a)
             },
+            passes(old(self).spec_runs(), final(self).spec_runs(), old(held)@, final(held)@),
     {
         // Every way out of here returns what a callee promises of the run (`ran_on`, `looping`) and
         // of the next VMRUN (`goes_in`) as it is, and lemmas carry them over this one.
@@ -902,14 +895,15 @@ impl<H: Port + Reentry> Runner<H> {
         proof {
             lemma_enterable(r0, *old(self), b0, b, armed);
         }
-        let (outcome, s, taken, ran) = self.enter_once(block, armed, kick, Tracked(check));
+        let (outcome, s, taken, ran) = self.enter_once(block, armed, kick, Tracked(check), held);
         proof {
             lemma_goes_in(b0, b, taken@, armed);
             lemma_looping(r0, *old(self), *self, b0, b, taken@, armed);
             if !(outcome is Exited) {
                 lemma_holding(r0, *self, b0, taken@, *block, armed);
             }
-            lemma_logged(r0, was, *self, b0, b, *block, outcome);
+            lemma_logged(r0, was, *self, b0, b, armed, *block, outcome);
+            lemma_in_chain(r0, was, *self, b0, b, *block, armed, outcome);
         }
         if let Ran::Exited = outcome {
             return self.after_exit(block, armed, start, &s, taken, ran, Ghost(r0), Ghost(b0));
@@ -950,6 +944,7 @@ impl<H: Port + Reentry> Runner<H> {
                 },
                 Ran::Exited => false,
             },
+            Chain::of(r0, *self, b0).stops(old(block).guest(), armed, old(block).spec_routed().end),
         ensures
             ran_on(r0, *self, b0, *final(block), info),
     {
@@ -979,8 +974,12 @@ impl<H: Port + Reentry> Runner<H> {
     /// hv's wiring (`Reentry::reenter`), which borrows the CPU's slot on from `check`'s (`Loan`).
     #[verifier::exec_allows_no_decreases_clause]
     #[verifier::spinoff_prover]
-    pub(super) fn run(&mut self, block: &mut Block, check: Tracked<Refreshed<'_>>) -> (info:
-        ExitInfo)
+    pub(super) fn run(
+        &mut self,
+        block: &mut Block,
+        check: Tracked<Refreshed<'_>>,
+        held: &mut Tracked<Held>,
+    ) -> (info: ExitInfo)
         requires
             check@.root() == old(block).guest().nested_root,
             old(block).canonical(),
@@ -989,6 +988,7 @@ impl<H: Port + Reentry> Runner<H> {
             old(block).guest().intercepts.nmi,
         ensures
             ran_on(*old(self), *final(self), *old(block), *final(block), info),
+            passes(old(self).spec_runs(), final(self).spec_runs(), old(held)@, final(held)@),
     {
         let ghost (r0, b0) = (*self, *block);
         self.iret = Ghost(false);
@@ -1013,7 +1013,9 @@ impl<H: Port + Reentry> Runner<H> {
         proof {
             let d = b0.guest().reg(Reg::DebugCtl);
             assert(d & !d == 0) by (bit_vector);
-            lemma_started(self.spec_entry_caps(), self.spec_runs(), b0.guest());
+            lemma_started(self.on(), self.spec_runs(), b0.guest());
+            lemma_begins(Chain::of(r0, *self, b0));
+            lemma_passes_none(self.spec_runs(), held@, held@);
         }
         // The guest's pending debug exception goes in first, before the window's choice at the
         // first entry (`take_debug`). A gate's hold before anything ran puts back `first`, which
@@ -1041,18 +1043,15 @@ impl<H: Port + Reentry> Runner<H> {
                 !again ==> loan.fresh(),
                 carries(r0, *self, b0, *block),
                 !again ==> self.spec_runs() == r0.spec_runs(),
+                passes(r0.spec_runs(), self.spec_runs(), old(held)@, held@),
         {
+            let ghost (runs, now) = (self.spec_runs(), held@);
             proof {
                 let g = block.guest();
                 lemma_same_regs(g, g);
-                lemma_carried(
-                    self.spec_entry_caps(),
-                    r0.spec_runs(),
-                    self.spec_runs(),
-                    b0.guest(),
-                    g,
-                    g,
-                );
+                lemma_carried(self.on(), r0.spec_runs(), self.spec_runs(), b0.guest(), g, g);
+                // The run can end here, before the entry.
+                lemma_stops(Chain::of(r0, *self, b0), b0, *block, armed);
             }
             let check = if again {
                 match self.wiring.reenter(&mut loan) {
@@ -1081,6 +1080,8 @@ impl<H: Port + Reentry> Runner<H> {
                         }
                         block.set_exit_report(Ghost(info.report()));
                         proof {
+                            let (g, end) = (block.guest(), block.spec_routed().end);
+                            lemma_closes(Chain::of(r0, *self, b0), g, None, info, end, g);
                             super::proofs::lemma_valid_controls(self, *block);
                             super::proofs::lemma_valid_controls(&r0, b0);
                         }
@@ -1093,7 +1094,7 @@ impl<H: Port + Reentry> Runner<H> {
                             assert(Guest { injection: None, ..h } == h);
                             lemma_ran_trans(b0.guest(), h, block.guest());
                             lemma_carried(
-                                self.spec_entry_caps(),
+                                self.on(),
                                 r0.spec_runs(),
                                 self.spec_runs(),
                                 b0.guest(),
@@ -1106,7 +1107,7 @@ impl<H: Port + Reentry> Runner<H> {
                     Window::Wait => {},
                 }
             }
-            match self.enter_route(
+            let next = self.enter_route(
                 block,
                 armed,
                 kick,
@@ -1114,9 +1115,14 @@ impl<H: Port + Reentry> Runner<H> {
                 &start,
                 &first,
                 check,
+                held,
                 Ghost(r0),
                 Ghost(b0),
-            ) {
+            );
+            proof {
+                lemma_passes_on(r0.spec_runs(), runs, self.spec_runs(), old(held)@, now, held@);
+            }
+            match next {
                 Next::Done(info) => return info,
                 Next::Again { armed: a, may_kick: k } => {
                     armed = a;

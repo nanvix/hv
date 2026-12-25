@@ -7,8 +7,8 @@
 //! In between are `child::run`'s own steps (`child::steps::Steps`). Before them, the dispatch makes
 //! the VP's control block current, and the host switches in the state that hv switches in software
 //! (`loaded`). After them, the host switches it back, and hv checks the XSAVE area that this saved,
-//! which ends the run as a shutdown if no CPU would load it (`saved`, `Ran::ok`). That what the host
-//! loads and saves are the VP's registers is #3026's.
+//! which ends the run as a shutdown if no CPU would load it (`saved`, `Ran::ok`). What the host loads
+//! are the VP's registers, and what it saves is what the VP left there (`switch::held`, T6).
 
 use vstd::prelude::*;
 
@@ -17,14 +17,21 @@ use hv_virt::block::ControlBlock;
 use hv_virt::guest::Activity;
 #[cfg(verus_keep_ghost)]
 use hv_virt::guest::spec::Guest;
+use hv_virt::held::Held;
+#[cfg(verus_keep_ghost)]
+use hv_virt::processor::Processor;
 
 use crate::child::Stop;
 #[cfg(verus_keep_ghost)]
 use crate::child::calls::Call;
+#[cfg(verus_keep_ghost)]
+use crate::child::runs::ran_own;
 use crate::child::steps::Steps;
 #[cfg(verus_keep_ghost)]
 use crate::child::steps::{Phase, Point};
 use crate::record::Record;
+#[cfg(verus_keep_ghost)]
+use crate::switch::held::{Switched, switched_in, switched_out};
 #[cfg(verus_keep_ghost)]
 use crate::switch::spec::header_ok;
 #[cfg(verus_keep_ghost)]
@@ -35,7 +42,8 @@ verus! {
 /// A dispatch's run of its VP: the run's steps (`steps`), the record where they end (`end`), the
 /// PIC's vector that they leave in the run page (`pic`), and their stop (`stop`); the record as the
 /// host then saved it (`shown`, `super::show_record`), and whether hv lost its XSAVE area (`lost`,
-/// `super::settle_area`); and the record that the dispatch hands back (`left`).
+/// `super::settle_area`); the record that the dispatch hands back (`left`); and what the CPU held in the
+/// registers that hv switches itself as the run began (`had`), and as it ended (`has`).
 pub struct Ran<B> {
     pub steps: Steps<B>,
     pub end: Record<B>,
@@ -44,6 +52,8 @@ pub struct Ran<B> {
     pub shown: Record<B>,
     pub lost: bool,
     pub left: Record<B>,
+    pub had: Held,
+    pub has: Held,
 }
 
 impl<B: ControlBlock> Ran<B> {
@@ -57,6 +67,8 @@ impl<B: ControlBlock> Ran<B> {
         &&& self.steps.ends(self.end, self.pic, Phase::Out, Some(self.stop))
         &&& saved(self.end, self.shown, self.left, self.lost)
         &&& stop == reported(self.stop, self.lost)
+        &&& switched_in(start, self.steps.first().rec, self.had)
+        &&& switched_out(self.end, self.shown, self.has)
     }
 
     /// It's a dispatch's run from record `start`, with the PIC's vector `pic` in the run page, which
@@ -78,7 +90,7 @@ impl<B: ControlBlock> Ran<B> {
     /// The run `steps` of a dispatch, from record `start`, which it loaded as `first`, with the PIC's
     /// vector `pic` in the run page, to record `end` and vector `untaken`, for `stop`, after which the
     /// host saves the VP as `shown`, and the dispatch hands it back as `left`, having `lost` its area or
-    /// not.
+    /// not. The CPU held `had` as the run began, and `has` as it ended.
     pub(crate) proof fn new(
         steps: Steps<B>,
         start: Record<B>,
@@ -90,18 +102,23 @@ impl<B: ControlBlock> Ran<B> {
         shown: Record<B>,
         lost: bool,
         left: Record<B>,
+        had: Held,
+        has: Held,
     ) -> (r: Self)
         requires
             steps.first() == (Point { rec: first, left: pic, phase: Phase::Out }),
             steps.ends(end, untaken, Phase::Out, Some(stop)),
             loaded(start, first),
             saved(end, shown, left, lost),
+            switched_in(start, first, had),
+            switched_out(end, shown, has),
         ensures
             r.of(start, pic, reported(stop, lost), untaken, left),
-            r.steps == steps && r.end == end,
+            r.steps == steps && r.end == end && r.stop == stop,
+            r.had == had && r.has == has,
     {
         reveal(Ran::ok);
-        Ran { steps, end, pic: untaken, stop, shown, lost, left }
+        Ran { steps, end, pic: untaken, stop, shown, lost, left, had, has }
     }
 }
 
@@ -112,6 +129,36 @@ pub open spec fn calls<B: ControlBlock>(ran: Option<Ran<B>>) -> Seq<Call> {
         Some(n) => n.steps.calls(),
         None => Seq::empty(),
     }
+}
+
+/// The runs of guests that a CPU `on` made in a dispatch, which had made `start` before and has made `runs`
+/// since, are the ones of the entries of its run `ran`, in their order, and in each the VP ran on its own
+/// registers (`child::runs`, T6). If the VP didn't run, the CPU made none. It says nothing of a run that a
+/// machine check ended, which stops hv. What the CPU held as the run began and as it ended is `ran`'s.
+#[verifier::opaque]
+pub open spec fn on_own<P: Processor>(
+    on: P::On,
+    start: Seq<P::Run>,
+    runs: Seq<P::Run>,
+    ran: Option<Ran<P::Block>>,
+) -> bool {
+    match ran {
+        Some(n) => n.stop is MachineCheck || ran_own::<P>(
+            on,
+            (start, Switched::of(n.had, n.steps.first().rec)),
+            (runs, Switched::of(n.has, n.end)),
+            n.steps.entries(),
+        ),
+        None => runs == start,
+    }
+}
+
+/// A dispatch in which the CPU made no run, and which has none, is as `on_own` says.
+pub(crate) proof fn lemma_not_run<P: Processor>(on: P::On, runs: Seq<P::Run>)
+    ensures
+        on_own::<P>(on, runs, runs, None),
+{
+    reveal(on_own);
 }
 
 /// The stop that a dispatch reports for a run that stopped for `stop`, whose area hv `lost`.
