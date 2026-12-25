@@ -14,7 +14,8 @@
 //!
 //! hv-spec's `Run` lets a running VP's registers be any. So between an entry and its exit, the
 //! model's registers are open, and the exit's step starts with the VP's `Run` to the ones that the
-//! record holds there (`spec::Leg::ran`). That the processor leaves those is #3026's.
+//! record holds there (`spec::Leg::ran`), but for the XSAVE area and the MSRs that hv switches in
+//! software, which the CPU holds during the run (`live`). That the processor leaves those is #3026's.
 //!
 //! A stage B VP's APIC side isn't in its record, and the other CPUs write it, too. Each step of the run
 //! that holds the VP's lock finds a side and leaves one, and hv-spec's steps for it lead from the one to
@@ -49,9 +50,10 @@ pub mod stage_b;
 pub mod tail;
 
 use exits::{lemma_forwarded, lemma_passed, lemma_reflected, lemma_shut};
+use live::{lemma_live, lemma_live_over, lemma_live_own, live, live_point, on_cpu};
 use planned::{lemma_no_step, lemma_planned, lemma_yielded};
 use served::lemma_served;
-use spec::{Leg, at, between, follows, leg, sided, sound};
+use spec::{Leg, at, between, follows, leg, point, sided, sound};
 
 verus! {
 
@@ -108,12 +110,37 @@ proof fn lemma_goes<B: ControlBlock>(leg: Leg<B>)
     }
 }
 
+/// A run's step has its fact with what the CPU holds of the VP, too (`Leg::starts`).
+proof fn lemma_starts<B: ControlBlock>(
+    leg: Leg<B>,
+    run: Steps<B>,
+    after: spec_fn(nat) -> Record<B>,
+    i: nat,
+)
+    requires
+        i < run.steps.len(),
+        run.steps[i as int].0.ok(run.at(i as int), run.steps[i as int].1),
+        leg == spec::leg(run, after, i, leg.s, leg.cpu, leg.v, leg.side),
+        at(leg.s, leg.cpu, leg.v, leg.from),
+    ensures
+        leg.starts(),
+{
+    let (step, to) = run.steps[i as int];
+    let (from, c) = (run.at(i as int), on_cpu(run, after, i + 1));
+    lemma_live(step, from, to, c);
+    if step is Ran {
+        lemma_live_over(from.rec, on_cpu(run, after, i), to.rec, c);
+        assert(Point { rec: live(leg.from.rec, leg.to.rec), ..leg.from } == live_point(from, c));
+    }
+}
+
 /// `lemma_run`, from the run's step `i` on.
 proof fn lemma_follows<B: ControlBlock>(
     s: State,
     cpu: CpuId,
     v: VpRef,
     run: Steps<B>,
+    after: spec_fn(nat) -> Record<B>,
     rec: Record<B>,
     left: Option<u8>,
     phase: Phase,
@@ -123,23 +150,31 @@ proof fn lemma_follows<B: ControlBlock>(
     requires
         run.ends(rec, left, phase, stop),
         i <= run.steps.len(),
-        at(s, cpu, v, run.at(i as int)),
+        at(s, cpu, v, point(run, after, i)),
     ensures
-        follows(s, cpu, v, run, i),
+        follows(s, cpu, v, run, after, i),
     decreases run.steps.len() - i,
 {
     if i < run.steps.len() {
         run.lemma_steps(rec, left, phase, stop);
         assert forall|others: Seq<SpecStep>, b: State, side: Option<LocalView>|
-            #![trigger between(s, others, b, cpu), leg(run, i, b, cpu, v, side)]
-            between(s, others, b, cpu) && leg(run, i, b, cpu, v, side).given() implies {
-            let leg = leg(run, i, b, cpu, v, side);
+            #![trigger between(s, others, b, cpu), leg(run, after, i, b, cpu, v, side)]
+            between(s, others, b, cpu) && leg(run, after, i, b, cpu, v, side).given() implies {
+            let leg = leg(run, after, i, b, cpu, v, side);
             &&& exists|t: State| #[trigger] leg.takes(t)
             &&& forall|t: State| #[trigger]
-                leg.takes(t) ==> leg.leads(t) && (!leg.ends() ==> follows(t, cpu, v, run, i + 1))
+                leg.takes(t) ==> leg.leads(t) && (!leg.ends() ==> follows(
+                    t,
+                    cpu,
+                    v,
+                    run,
+                    after,
+                    i + 1,
+                ))
         } by {
-            let leg = leg(run, i, b, cpu, v, side);
+            let leg = leg(run, after, i, b, cpu, v, side);
             lemma_between(s, others, b, cpu, v, leg.from);
+            lemma_starts(leg, run, after, i);
             lemma_goes(leg);
             if !leg.ends() {
                 assert forall|t: State| #[trigger] leg.takes(t) implies follows(
@@ -147,9 +182,10 @@ proof fn lemma_follows<B: ControlBlock>(
                     cpu,
                     v,
                     run,
+                    after,
                     i + 1,
                 ) by {
-                    lemma_follows(t, cpu, v, run, rec, left, phase, stop, i + 1);
+                    lemma_follows(t, cpu, v, run, after, rec, left, phase, stop, i + 1);
                 }
             }
         }
@@ -159,12 +195,14 @@ proof fn lemma_follows<B: ControlBlock>(
 /// hv-spec follows a VP's run (`follows`): from any state `s` that holds the VP `v`, which CPU
 /// `cpu` runs, as the run's start does, given what each step needs where hv-spec's steps for it start
 /// (`Leg::given`). `child::run` returns such a list (`child::steps::Steps::ends`), and a dispatch hands
-/// it on (`dispatch::ran::Ran`).
+/// it on (`dispatch::ran::Ran`). It holds whatever the CPU holds of the VP after each of the VP's runs to
+/// an exit, `after` (`live::on_cpu`). At the start, that's what the run's first record has.
 pub proof fn lemma_run<B: ControlBlock>(
     s: State,
     cpu: CpuId,
     v: VpRef,
     run: Steps<B>,
+    after: spec_fn(nat) -> Record<B>,
     rec: Record<B>,
     left: Option<u8>,
     stop: Stop,
@@ -173,10 +211,11 @@ pub proof fn lemma_run<B: ControlBlock>(
         run.ends(rec, left, Phase::Out, Some(stop)),
         at(s, cpu, v, run.first()),
     ensures
-        follows(s, cpu, v, run, 0),
+        follows(s, cpu, v, run, after, 0),
 {
     run.lemma_steps(rec, left, Phase::Out, Some(stop));
-    lemma_follows(s, cpu, v, run, rec, left, Phase::Out, Some(stop), 0);
+    lemma_live_own(run.first().rec);
+    lemma_follows(s, cpu, v, run, after, rec, left, Phase::Out, Some(stop), 0);
 }
 
 /// The premise on a stage B VP's APIC side can hold all along a run: if nothing comes between two steps,

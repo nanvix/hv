@@ -8,6 +8,9 @@
 //! A stage B VP's record doesn't hold the VP's APIC side, which other CPUs write, too: its vLAPIC, its
 //! pending events, and its activity. So a state holds the VP as its record does but for these
 //! (`holds`), and what the VP has of them in the state is told apart (`sided`).
+//!
+//! Each record here has the XSAVE area and the switched MSRs that the CPU holds of the VP, and not the ones
+//! that the run's record has from before the run (`super::live`).
 
 use vstd::prelude::*;
 
@@ -28,12 +31,13 @@ use hv_virt::exit::Exit as HvExit;
 use hv_virt::exit::spec::model_exit;
 use hv_virt::guest::spec::Guest;
 
+use super::live::{live, live_point, live_step, on_cpu};
 use crate::apic::access::spec::{page_gpa, side_result};
 use crate::apic::halt::Halt as HvHalt;
 use crate::apic::history::LocalView;
 use crate::apic::plan::spec::{fresh, tied_view};
 use crate::apic::regs::spec::side_regs;
-use crate::child::steps::{Phase, Point, Step, Steps};
+use crate::child::steps::{Phase, Point, Step, Steps, ran};
 use crate::child::{Accessed, Served, requeued, spec_is_pic, spec_keep};
 use crate::record::Record;
 use crate::switch::answered::answered_as;
@@ -172,9 +176,9 @@ pub ghost enum Way {
     Handled(Exit),
 }
 
-/// One step of a VP's run, `step`, from point `from` to point `to`, and the state `s` in which
-/// hv-spec's own steps for it start, while CPU `cpu` runs the VP `v`, a stage B VP with APIC side
-/// `side`.
+/// One step of a VP's run, `step`, from point `from` to point `to`, with what the CPU holds of the VP in
+/// their records (`live`), and the state `s` in which hv-spec's own steps for it start, while CPU `cpu`
+/// runs the VP `v`, a stage B VP with APIC side `side`.
 pub ghost struct Leg<B> {
     pub step: Step<B>,
     pub from: Point<B>,
@@ -185,9 +189,21 @@ pub ghost struct Leg<B> {
     pub side: Option<LocalView>,
 }
 
-/// Step `i` of the run, with hv-spec's steps for it from `s`.
+/// Point `i` of the run, with what the CPU holds of the VP there, `after(j)` after its run to an exit
+/// that ended at point `j` (`on_cpu`).
+pub open spec fn point<B: ControlBlock>(
+    run: Steps<B>,
+    after: spec_fn(nat) -> Record<B>,
+    i: nat,
+) -> Point<B> {
+    live_point(run.at(i as int), on_cpu(run, after, i))
+}
+
+/// Step `i` of the run, with what the CPU holds of the VP (`point`), and with hv-spec's steps for it from
+/// `s`.
 pub open spec fn leg<B: ControlBlock>(
     run: Steps<B>,
+    after: spec_fn(nat) -> Record<B>,
     i: nat,
     s: State,
     cpu: CpuId,
@@ -195,7 +211,9 @@ pub open spec fn leg<B: ControlBlock>(
     side: Option<LocalView>,
 ) -> Leg<B> {
     let (step, to) = run.steps[i as int];
-    Leg { step, from: run.at(i as int), to, s, cpu, v, side }
+    let c = on_cpu(run, after, i + 1);
+    let step = live_step(step, c);
+    Leg { step, from: point(run, after, i), to: live_point(to, c), s, cpu, v, side }
 }
 
 /// The record that an exit at point `p` leaves before hv handles it: with the delivery to redo that it
@@ -292,9 +310,8 @@ impl<B: ControlBlock> Leg<B> {
     /// ran to the exit, to `t`: with the answer that hv gave the VP (`answered_as`), or as hv-spec's
     /// exit of hv's (`modeled`). Opaque, as `exits` is.
     ///
-    /// For a call, `answered_as` takes it that the XMMs that hv read for it are the ones in the record's
-    /// XSAVE area. hv reads them from the CPU, and that area is as it was before the run, so this holds
-    /// only until the VP changes one of XMM0 to XMM5 (#3034).
+    /// For a call, `answered_as` takes it that the XMMs that hv read for it (`Host::xmm`) are the ones that
+    /// the CPU holds of the VP, on the word of hv's DispatchVp glue.
     #[verifier::opaque]
     pub open spec fn serves(self, x: Served<B>, b: State, t: State, way: Way) -> bool {
         let (e, m) = (x.exited, x.exited.report());
@@ -484,8 +501,8 @@ impl<B: ControlBlock> Leg<B> {
     /// - for an exit that hv forwards or serves, but a stage A VP's HLT, hv-spec takes hv's exit, as
     ///   hv-virt's `lemma_route` says of hv's routing, with what hv read of the host as the model has it
     ///   (#3031, `answered_as`), and the platform's backend is the one of the host;
-    /// - for a call that hv serves, the VP's XMM0 to XMM5 are still the ones from before the run (`serves`,
-    ///   #3034). Past the first call where they aren't, nothing is said of the run yet;
+    /// - for a call that hv serves, hv read the XMMs that the CPU holds of the VP, on the word of hv's
+    ///   DispatchVp glue (`serves`);
     /// - for the end of a stage B VP's exit for which hv did its work, but a HLT, the record that hv leaves
     ///   holds the VP as hv-spec's `Exit::Apic` left it, with the registers that the access completes
     ///   (#2784).
@@ -532,9 +549,15 @@ impl<B: ControlBlock> Leg<B> {
     }
 
     /// hv-spec's state holds the VP as the point that the run's step starts from does, and the step
-    /// has its fact.
+    /// has its fact. The VP's run to its exit has its own but for what the CPU holds of the VP, which the
+    /// VP changes meanwhile.
     pub open spec fn starts(self) -> bool {
-        at(self.s, self.cpu, self.v, self.from) && self.step.ok(self.from, self.to)
+        &&& at(self.s, self.cpu, self.v, self.from)
+        &&& if self.step is Ran {
+            ran(Point { rec: live(self.from.rec, self.to.rec), ..self.from }, self.to)
+        } else {
+            self.step.ok(self.from, self.to)
+        }
     }
 
     /// The VP `x`, idle, is as the run's end leaves it: as the record holds it, in stage A with its
@@ -543,9 +566,10 @@ impl<B: ControlBlock> Leg<B> {
     /// the exit ended the run, the record is the one that the exit's end leaves (`kept`). For an EOI's end,
     /// nothing is said of the registers outside the vLAPIC (#2784).
     ///
-    /// The record's XSAVE area and switched MSRs are the ones from before the run. The VP changes them
-    /// without an exit, and the host saves them only after the run (`dispatch::ran::saved`), so the next
-    /// dispatch doesn't start where this run ends yet (#3034).
+    /// The record here has the XSAVE area and the switched MSRs that the CPU holds at the run's end. The
+    /// host saves these (`Host::leave`), so it's the record that the dispatch parks
+    /// (`live::lemma_live_shown`), unless no CPU would load that area, which hv then replaces
+    /// (`dispatch::ran::Ran::lost`, #3031).
     pub open spec fn end(self, x: Vp) -> bool {
         match self.left() {
             None => x == self.to.rec.view(x.events),
@@ -590,24 +614,33 @@ impl<B: ControlBlock> Leg<B> {
 /// as the run does there (`at`). Whatever steps come from elsewhere first (`between`), and if what the
 /// run's step `i` needs is given then (`Leg::given`), in stage B with the VP's APIC side `side`,
 /// hv-spec has steps for it (`Leg::takes`), and wherever they lead, it follows the rest of the run, or
-/// if the run ends there, the VP is idle, as the run's end leaves it (`Leg::leads`).
+/// if the run ends there, the VP is idle, as the run's end leaves it (`Leg::leads`). The CPU holds
+/// `after(j)` of the VP after its run to an exit that ended at point `j` (`point`).
 pub open spec fn follows<B: ControlBlock>(
     s: State,
     cpu: CpuId,
     v: VpRef,
     run: Steps<B>,
+    after: spec_fn(nat) -> Record<B>,
     i: nat,
 ) -> bool
     decreases run.steps.len() - i,
 {
-    &&& at(s, cpu, v, run.at(i as int))
+    &&& at(s, cpu, v, point(run, after, i))
     &&& i < run.steps.len() ==> forall|others: Seq<SpecStep>, b: State, side: Option<LocalView>|
-        #![trigger between(s, others, b, cpu), leg(run, i, b, cpu, v, side)]
-        between(s, others, b, cpu) && leg(run, i, b, cpu, v, side).given() ==> {
-            let leg = leg(run, i, b, cpu, v, side);
+        #![trigger between(s, others, b, cpu), leg(run, after, i, b, cpu, v, side)]
+        between(s, others, b, cpu) && leg(run, after, i, b, cpu, v, side).given() ==> {
+            let leg = leg(run, after, i, b, cpu, v, side);
             &&& exists|t: State| #[trigger] leg.takes(t)
             &&& forall|t: State| #[trigger]
-                leg.takes(t) ==> leg.leads(t) && (!leg.ends() ==> follows(t, cpu, v, run, i + 1))
+                leg.takes(t) ==> leg.leads(t) && (!leg.ends() ==> follows(
+                    t,
+                    cpu,
+                    v,
+                    run,
+                    after,
+                    i + 1,
+                ))
         }
 }
 
