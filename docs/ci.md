@@ -475,6 +475,10 @@ for a child's last line, which could get lost when it powers off (#3052). Their 
 2026-12-24, but for `child-linux-apic-timer`, which failed on a Xeon 6975P-C in that day's nightly, before the fixes:
 its first was 2026-12-25. The dispatch drew no 6975P-C, but with #3062's checks, the scenario had passed all 81 of its
 boots there in lane runs 51607633481 and 51629556594.
+`child-linux-hv1` has blocked since 2026-12-25 too (#3218). It had stayed non-blocking for the slow exits of the Xeon
+6975P-C runners (#2374), where it last missed its limit on `main` on 2026-12-20. The nightly of 2026-12-24 and that
+dispatch, the only runs on `main` since what it runs last changed, passed it on all five of their Intel jobs, one of
+them on a 6975P-C. Its first clean day on `main` since that change was 2026-12-24.
 
 
 The lane's `images` job builds the Linux images once per run, on any runner, before the other jobs start. It downloads
@@ -533,9 +537,9 @@ timers, which the root's OpenVMM emulates in either stage, costs it several exit
 and leaves its CPUs little time for anything else. Times from before #2850 don't compare with later ones, though: the
 child's init read three MSRs 2,000 times each then, and reads them 100 times now. Those reads took 146 to 419 s of the
 338 to 562 s that its one-VP twin in stage B needed on three 6975P-C runners (lane run 50711824985). Since #2850, the
-child has been up in time there in all ten of its runs: after 83 to 637 s in stage B, in nine, and after 337 s in stage
-A, in one (runs 51248048143, 51261001543, 51304719876, and 51334073774). The runs of 337 and 637 s also had an RCU
-stall. It stays non-blocking while those exits are open (#2374).
+child has been up in time there in all 21 of its boots until 2026-12-25: after 637 s at most in stage B, in 20, and
+after 337 s in stage A, in one (the first ten in runs 51248048143, 51261001543, 51304719876, and 51334073774). The boots
+of 337 and 637 s also had an RCU stall. If it isn't up in time there again, #2374 has what's known.
 `child-azurelinux` stays out
 of the list, and a dispatch can still name it: its UEFI firmware is still in DXE when OpenVMM's watchdog fires, after
 121 s, with or without a 50 ms floor on its synthetic timer's tick (runs 47619492533 and 47657544003). It still fails
