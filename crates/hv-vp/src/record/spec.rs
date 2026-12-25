@@ -100,9 +100,11 @@ impl<B: ControlBlock> Record<B> {
 
     /// The record holds a child's VP, which runs only with the intercepts that a child can't turn
     /// off, with hv owning the child's bits of CR0 and CR4, and exits only as hv's handling expects
-    /// (`child_exits`); its task priority fits CR8; a stage B VP's control block never waits
-    /// for a SIPI, since its APIC side keeps that state, so the activity in which hv checks the
-    /// record is the one in which DispatchVp checks its model (`hypercall::vp::entry_activity`,
+    /// (`child_exits`); its task priority fits CR8; its control block never waits for a SIPI, since a
+    /// stage B VP's APIC side keeps that state, and a stage A VP's VMM. So a ready block that isn't shut
+    /// down is active (`determined`), as a child's run needs it, and the activity in which hv checks a
+    /// stage B VP's record is the one in which DispatchVp checks its model
+    /// (`hypercall::vp::entry_activity`,
     /// `switch::stage_b::valid::lemma_refused_b`); and its delivery to redo reads back from its
     /// pending interruption (`switch::alike::redo_wf`), as the backends hand back only such
     /// deliveries (hv-virt's `Processor::enter`).
@@ -112,7 +114,7 @@ impl<B: ControlBlock> Record<B> {
         &&& self.block.guest().child_owned()
         &&& child_exits(self.block.guest())
         &&& self.cr8 < 16
-        &&& self.apic ==> self.block.guest().activity != Run::WaitForSipi
+        &&& self.block.guest().activity != Run::WaitForSipi
         &&& redo_wf(self.redo)
     }
 
