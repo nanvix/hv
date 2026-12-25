@@ -241,9 +241,15 @@ pub open spec fn may_access(
 /// *Premise:* neither BTS nor PEBS runs while the guest runs. Their records go to the Debug Store
 /// area through a linear address, as this rule takes, but only processors with EPT-friendly PEBS
 /// support a guest's Debug Store area under EPT (Vol. 3B §22.9.5).
-/// *Premise:* the guest doesn't program the hardware feedback interface, whose structure the
-/// processor writes at the physical address that IA32_HW_FEEDBACK_PTR names, outside EPT
-/// (Vol. 3B §17.6.4).
+/// *Premise:* the hardware feedback interface is off, whose structure the processor writes at the
+/// physical address that IA32_HW_FEEDBACK_PTR names, outside EPT (Vol. 3B §17.6.4).
+/// *Premise:* Remote Action Requests are off, with which the processor answers another one's
+/// request at the physical address that MSR_RAR_ACTION_VECTOR_BASE names, outside EPT (Vol. 4,
+/// Table 2-52, and Intel's white paper 341431, §5.2).
+/// hv meets all four: it starts only where firmware left Intel PT, PEBS, the feedback interface, and
+/// Remote Action Requests off on every CPU (hv-boot's `locks::check_writers`), it turns BTS off
+/// there, with the rest of IA32_DEBUGCTL (hv-vmx's `cpu::enter`), and its guests turn none of them
+/// on.
 pub open spec fn guest_writes(
     pre: PhysMem,
     post: PhysMem,

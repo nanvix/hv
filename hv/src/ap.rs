@@ -98,8 +98,8 @@ extern "C" fn ap_main(cpu: &'static PerCpu, root: u64) -> ! {
     unsafe { percpu::install(cpu, stacks::ist(cpu.index)) };
     // SAFETY: the bootstrap processor built the IDT, and `install` loaded this CPU's TSS.
     unsafe { idt::load() };
-    // An AP whose SMRR isn't the bootstrap processor's stays offline, and hv refuses to start
-    // (`locks::check_cpus`).
+    // An AP whose SMRR isn't the bootstrap processor's, or on which firmware left on a feature that
+    // writes memory by itself, stays offline, and hv refuses to start (`locks::check_cpus`).
     if !locks::check_cpu(cpu.index) {
         park();
     }

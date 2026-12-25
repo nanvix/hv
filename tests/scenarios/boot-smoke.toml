@@ -17,6 +17,7 @@ com1 = [
     "hv: caches on: CR0.CD and CR0.NW clear",
     "hv: persistent log: boot 0, with no log from a previous boot",
     "hv: warning: hv.toml's unsafe_unlocked_platform is set",
+    "hv: platform locks: Processor Trace, hardware feedback, PEBS, and Remote Action Requests are off",
     "hv: platform locks: host bridge 8086:29c0 unknown, so not checked",
     "hv: warning: platform locks: the firmware doesn't vouch for its SMI handlers: it lists no WSMT",
     "hv: warning: hv.toml's unsafe_vtd_without_catch_all is set",

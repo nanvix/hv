@@ -233,6 +233,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 | The root's MTRR writes change its tables' memory types, and AMD's TOP_MEM2 default is in them | hv-partition `Partitions::retype_root`; hv-ept `mtrr::run_at`, `mtrr_type_at` |
 | In hv's block, the root's CR0.NW stays clear and CR0.NE hv's, as do CR4.CET where the root's CPUID view hides CET, and EFER.SVME under SVM | hv-partition `root::cr::proofs::lemma_cr0_nw`, `lemma_cr0_write_exits`, `root::exits::proofs::lemma_cr4_exits`; hv-svm `filter::spec::guarded`, `block::spec::canonical_save` |
 | The locks' checks pass only where the host bridge's locks are closed, as hv read them, and SMRR covers TSEG | hv-boot `locks::check_known`, `check_closed`, `check_smrr` |
+| The check of the features with which an Intel processor writes memory by itself passes only where Processor Trace, the hardware feedback interface, PEBS, and Remote Action Requests are off, as hv read their registers on that CPU (#3158) | hv-boot `locks::check_writers` |
 | A hidden function's ECAM pages read as the page of all ones, in the root's tables | hv-ept `root::Root::new`; hv-partition `Partitions::new` (`ones_ok`) |
 | hv finds every enabled region of a virtualized IOMMU on its capability list, or refuses the list, and what its glue then hands to the frame table is hv's | hv-iommu `amdvi::viommu::find`, `units`; hv-mm `FrameTable::from_platform` |
 | By the VMCS that hv writes, every leaf of the root's ENCLS exits, where the processor allows ENCLS exiting | hv-vmx `vmcs::proofs::lemma_encls`, `run::proofs::lemma_encls_exits` |
@@ -360,16 +361,18 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     review (see the hardware models under the assumptions). The cache model names each backend's relation for one such
     write (`writes`, with `lemma_writes`) and shows that what a guest may write doesn't depend on memory outside hv's
     tables (`lemma_may_write_kept`). So hv-partition derives `guests_wrote`, over the cache model's `may_write`, from a
-    trace of the CPUs' write steps, each judged at the memory of its time (`cpus_wrote`, `lemma_cpus_wrote`, #2384),
-    and `lemma_system_writes` takes a trace of memory's changes (`memory_steps`): hardware's writes, and any that miss
-    every table of the EPTs, the NPTs and the IOMMUs. So the models are what's left to trust once a trusted row says
-    that memory changes in no other way, which none does yet (#3153). Walks that resume below cached entries are
+    trace of the CPUs' write steps, each judged at the memory of its time (`cpus_wrote`, `lemma_cpus_wrote`, #2384), and
+    `lemma_system_writes` takes a trace of memory's changes (`memory_steps`): hardware's writes, and any that miss every
+    table of the EPTs, the NPTs and the IOMMUs. So the models are what's left to trust once a trusted row says that
+    memory changes in no other way, which none does yet (#3153). Walks that resume below cached entries are
     `svm::tlb`'s: a cached guest entry is a `LinearCached` mapping, which `svm_may_access` gates (#1454's scope), and
     the nested walks' writes, resumed ones included, are #1826's (`npt_walk_may_write`), on main too. On VMX,
-    `guest_writes` holds while Intel PT doesn't trace a guest, neither BTS nor PEBS runs, and the guest can't program
-    the hardware feedback interface. hv keeps all of them from guests: the root's MSRs for them are sealed (above) and
-    its IA32_XSS keeps PT's state clear; a child never sees PT, reaches natively only the MSRs on T6's list of those
-    that a world switch has to switch, and keeps its IA32_DEBUGCTL at 0 (T6).
+    `guest_writes` holds while Intel PT doesn't trace, neither BTS nor PEBS runs, and the hardware feedback interface
+    and Remote Action Requests are off. hv starts only where firmware left PT, PEBS, the interface, and those requests
+    off on every CPU (`locks::check_writers`, #3158), and it turns BTS off itself. It keeps all of them from guests: the
+    root's MSRs for them are sealed (above), but for those of Remote Action Requests, which its policy denies by
+    default, and its IA32_XSS keeps PT's state clear; a child never sees PT, reaches natively only the MSRs on T6's list
+    of those that a world switch has to switch, and keeps its IA32_DEBUGCTL at 0 (T6).
   - Under SVM, a run on AMD's hardware. What T3's SVM side asks of hv is on main (above): EFER.SVME kept hv's, which
     svm-root-smoke checks under TCG in CI and under nested SVM in the KVM lane, and the root's memory types under
     AMD's TOP_MEM2 default, whose override never applies under QEMU or WHPX. Both wait for a run on an AMD machine,
