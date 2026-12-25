@@ -36,6 +36,8 @@ use super::{
     after_access, fatal, forwarded, handed, pic_from, replanned, requeued, routed, serves_itself,
     shuts, spec, spec_is_pic, spec_keep,
 };
+#[cfg(verus_keep_ghost)]
+use crate::apic::access::Access;
 use crate::record::Record;
 #[cfg(verus_keep_ghost)]
 use crate::record::spec::child_guest;
@@ -97,6 +99,16 @@ impl Own {
     /// The work is still to do, if the exit has any.
     pub open spec fn undone(self) -> bool {
         self is Not || self is Claimed
+    }
+
+    /// The work is still to do, and hv may do it as access `a`: one to the xAPIC page only once hv read
+    /// that the vLAPIC claims the page. If it no longer does by then, the VP makes the access again.
+    pub open spec fn allows(self, a: Access) -> bool {
+        if a is PageRead || a is PageWrite {
+            self is Claimed
+        } else {
+            self.undone()
+        }
     }
 }
 
@@ -383,7 +395,7 @@ pub open spec fn accessed<B: ControlBlock>(a: Accessed<B>, from: Point<B>, to: P
     &&& from.phase matches Phase::Exited { info, held, carried, did } && {
         let own = Own::done(after_access(a.outcome));
         &&& a.info == info
-        &&& did.own.undone()
+        &&& did.own.allows(a.access)
         &&& to.phase == Phase::Exited { info, held, carried, did: Did { own, ..did } }
     }
     &&& a.named()
