@@ -49,7 +49,7 @@ use vstd::slice::slice_subrange;
 
 use super::refused::Refusal;
 #[cfg(verus_only)]
-use super::spec::{at_entry, child_kept, gave_up, looping, ran_on, reentered, same_runner};
+use super::spec::{at_entry, child_kept, enters, gave_up, looping, ran_on, reentered, same_runner};
 use super::{Ran, Reentry, Runner};
 use crate::block::Block;
 #[cfg(verus_only)]
@@ -497,7 +497,7 @@ impl<H: Port + Reentry> Runner<H> {
                 &&& looping(r0, *self, b0, *final(block), a)
                 &&& child_kept(start.child, start.debugctl, start.activity, final(block).guest())
                 &&& reentered(*final(block))
-                &&& a is None ==> at_entry(b0, *final(block))
+                &&& a is None ==> enters(b0, *final(block))
             },
     {
         let rip = block.exit_rip();
@@ -590,9 +590,11 @@ impl<H: Port + Reentry> Runner<H> {
             start.child == b0.placement().child,
             start.debugctl == b0.guest().reg(Reg::DebugCtl),
             start.activity == b0.guest().activity,
-            old(block).spec_routed().end is Started && old(block).spec_routed().guest == b0.guest()
-                || old(block).spec_routed().end is Routed && reentered(*old(block)),
-            old(block).guest() == old(block).spec_routed().guest,
+            ({
+                let t = old(block).spec_routed();
+                &&& t.end is Started && t.guest == b0.guest() || t.end is Routed && t.route is Again
+                &&& old(block).guest() == t.guest
+            }),
         ensures
             end matches Some(info) ==> ran_on(r0, *self, b0, *final(block), info),
             end is None ==> looping(r0, *self, b0, *final(block), None) && child_kept(
@@ -601,7 +603,7 @@ impl<H: Port + Reentry> Runner<H> {
                 start.activity,
                 final(block).guest(),
             ),
-            end is None ==> final(block).spec_routed() == old(block).spec_routed() && at_entry(
+            end is None ==> final(block).spec_routed() == old(block).spec_routed() && enters(
                 b0,
                 *final(block),
             ),
@@ -754,7 +756,7 @@ impl<H: Port + Reentry> Runner<H> {
                 &&& looping(r0, *final(self), b0, *final(block), a)
                 &&& child_kept(start.child, start.debugctl, start.activity, final(block).guest())
                 &&& reentered(*final(block))
-                &&& a is None ==> at_entry(b0, *final(block))
+                &&& a is None ==> enters(b0, *final(block))
             },
     {
         let ghost iret = self.iret@ || (armed matches Some(a) && a.iret);
@@ -847,7 +849,7 @@ impl<H: Port + Reentry> Runner<H> {
                 again ==> reentered(*block),
                 !again ==> !reentered(*block),
                 !again ==> armed is None,
-                armed is None ==> at_entry(b0, *block),
+                armed is None ==> enters(b0, *block),
                 loan.root() == b0.guest().nested_root,
                 loan.cpu() == self.id(),
                 !again ==> loan.fresh(),

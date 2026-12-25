@@ -1014,8 +1014,9 @@ state has each CPU in the partition that the protocol has it in, which is the op
     that enters again, the gate's hold before the run's first VMRUN, and the exits where the run gives up
     (`processor::spec::gave_up`). The first two are for the guest that the run's start, or its last route back into the
     guest, left (`Routed::guest`), once the entry has taken a pending #DB (`processor::spec::at_entry`,
-    `debug_taken`). So neither stands in for an exit of the guest's; the window doesn't go ahead of a pending #DB; and
-    the #DB was pending, with the conditions that its detection leaves in DR6.
+    `debug_taken`). The window is only for an entry that goes ahead, with no #DB to report instead (`enters`). So
+    neither stands in for an exit of the guest's; the window doesn't go ahead of a pending #DB; and the #DB was
+    pending, with the conditions that its detection leaves in DR6.
     The run clears the route at its start, and records how far it got in the block
     (`block::exit::End`), each reason only with its evidence (#3119): an exit that it gives up on has the code of the
     exit that `route` routed last, which `route` put back (`Refusal::Route`), or which the run refused for the state
