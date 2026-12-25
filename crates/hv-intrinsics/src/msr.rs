@@ -41,9 +41,9 @@ pub unsafe fn read(msr: u32) -> u64
     (u64::from(high) << 32) | u64::from(low)
 }
 
-/// A record of one WRMSR that hv executed (`write`), which only the write itself makes: the MSR, and
-/// the value that it wrote there. It doesn't say what the processor holds in the MSR later, since
-/// another write may have changed that, hv's own or a guest's.
+/// A record of one WRMSR that hv executed, which verified code gets only from the write itself
+/// (`write`): the MSR, and the value that it wrote there. It doesn't say on which processor that was,
+/// or what the MSR holds later, since another write may have changed that, hv's own or a guest's.
 pub tracked struct Written {
     // Only ghost code reads them, and plain builds erase ghost code.
     #[allow(dead_code)]

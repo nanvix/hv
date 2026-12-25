@@ -375,8 +375,8 @@ pub struct Cpu {
     pub(crate) gate: Option<&'static AtomicU32>,
     /// The mitigations around the processor's guest runs (`set_mitigations`).
     pub(crate) mitigations: Mitigations,
-    /// WRMSR's record of hv's last write of IA32_SPEC_CTRL here, which gave the MSR the value that
-    /// `mitigations` has for it, if there's one (`set_mitigations`).
+    /// WRMSR's record of `set_mitigations`' last write of IA32_SPEC_CTRL here, which gave the MSR the
+    /// value that `mitigations` has for it, if there's one.
     // Only ghost code reads it, and plain builds erase ghost code.
     #[allow(dead_code)]
     pub(crate) written: Tracked<Option<msr::Written>>,
@@ -404,7 +404,8 @@ impl Cpu {
         &&& spec::wrote(self.written@, self.mitigations.spec_ctrl)
     }
 
-    /// WRMSR's record of hv's last write of IA32_SPEC_CTRL on the processor, in specifications.
+    /// WRMSR's record of `set_mitigations`' last write of IA32_SPEC_CTRL on the processor, in
+    /// specifications.
     pub open(crate) spec fn spec_written(&self) -> Option<msr::Written> {
         self.written@
     }

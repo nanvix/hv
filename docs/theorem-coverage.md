@@ -1110,8 +1110,9 @@ hold, below).
   - What stands at the two ends of the mitigations, which #3025's contracts leave as it was. That hv's glue hands each
     CPU the mitigations that hv-vp chose, and that the trampoline does what its `Switch` says, is trusted. So is that
     the MSR still holds hv's IA32_SPEC_CTRL as a run starts, on which the entry counts: that hv wrote it there first is
-    proved (above), but that each exit writes it back is the trampoline's part. And under SVM, that the block still has
-    the IA32_SPEC_CTRL that its guest left when the VP runs next is code: `Block::conclude_switch` says that it takes the
+    proved (above), but that each exit writes it back is the trampoline's part, and that nothing else of hv's leaves
+    another value there is `set_mitigations`' safety condition. And under SVM, that the block still has the
+    IA32_SPEC_CTRL that its guest left when the VP runs next is code: `Block::conclude_switch` says that it takes the
     value, but no contract of `Runner`'s passes it on (#3026).
   - Stats' count of a child's interrupts that named no VP, which has no contract, and which the model leaves open: no
     theorem speaks of it, and its tests cover it.
