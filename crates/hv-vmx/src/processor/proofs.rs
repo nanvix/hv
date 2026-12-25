@@ -38,8 +38,8 @@ use vstd::prelude::*;
 
 use super::spec::{
     accepts, access_rights, apic_unvirtualized, child_kept, controls, controls_pass, cpu_ok,
-    entry_ran, gave, guest, plain, ran_once, readied, soft_concluded, soft_switched,
-    spec_ctrl_concluded, unblocked,
+    entry_ran, gave, guest, holds_read, plain, ran_once, readied, soft_concluded, soft_switched,
+    spec_ctrl_concluded, took, unblocked,
 };
 use crate::block::Block;
 use crate::block::spec::{canonical_controls, canonical_guest, canonical_rights};
@@ -888,7 +888,7 @@ pub(crate) proof fn lemma_gave(
         c == (Block { exit_report: c.exit_report, gave: c.gave, ..b }),
         c.exit_report@ == m,
         if r.exit is Unsupported && !(info.exit is Unsupported) {
-            c.gave@ matches Gave::Refused(e, _) && e == info.exit
+            c.gave@ matches Gave::Refused(e, _, _) && e == info.exit
         } else {
             c.gave@ == g
         },
@@ -917,6 +917,89 @@ pub(crate) proof fn lemma_gave(
     } else if r.exit is Unsupported {
         assert(gave(q, c, m, c.gave@));
     }
+}
+
+/// How the processor took exit `info` with report `m` (`spec::took`), as `conclude` gave it for block
+/// `b`, `g`, stays how it took the exit `r` with which `enter` ends, once block `c` keeps it: `info`
+/// itself, or the unsupported exit that hv makes of an access to a control register that it refuses
+/// (`exits::confirm_cr`).
+pub(crate) proof fn lemma_took(
+    b: Block,
+    c: Block,
+    m: hv_spec::exit::ExitInfo,
+    g: Gave,
+    info: ExitInfo,
+    r: ExitInfo,
+)
+    requires
+        c == (Block { exit_report: c.exit_report, gave: c.gave, ..b }),
+        took(g, m, info, b),
+        if r.exit is Unsupported && !(info.exit is Unsupported) {
+            g matches Gave::Decoded(raw, v) ==> c.gave@ == Gave::Refused(info.exit, raw, v)
+        } else {
+            c.gave@ == g
+        },
+        r == info || (info.exit is CrAccess && r == (ExitInfo {
+            exit: Exit::Unsupported { reason: info.reason },
+            ..info
+        })),
+    ensures
+        took(c.gave@, m, r, c),
+{
+    reveal(took);
+    assert(b.guest().regs =~= c.guest().regs);
+    match g {
+        Gave::Decoded(raw, v) | Gave::Refused(_, raw, v) => lemma_holds_read(b, c, v, raw),
+        _ => {},
+    }
+}
+
+/// Block `c`, which is `b` with another report of its exit, holds what VMREADs gave in shadow `v`
+/// after exit `e` where `b` does (`spec::holds_read`).
+proof fn lemma_holds_read(b: Block, c: Block, v: crate::vmcs::Vmcs, e: run::Exit)
+    requires
+        c == (Block { exit_report: c.exit_report, gave: c.gave, ..b }),
+    ensures
+        holds_read(b, v, e) ==> holds_read(c, v, e),
+{
+    let (x, y) = (Block { vmcs: v, ..b }, Block { vmcs: v, ..c });
+    assert(b.guest().regs =~= c.guest().regs);
+    assert(x.guest().regs =~= y.guest().regs);
+}
+
+/// VMREADs gave the guest state of shadow `w` after exit `e` (`run::spec::read_back`) if they gave
+/// `v`'s, and it's the same.
+pub(crate) proof fn lemma_read_back_kept(v: crate::vmcs::Vmcs, w: crate::vmcs::Vmcs, e: run::Exit)
+    requires
+        w.checked.guest == v.checked.guest,
+        w.unchecked == v.unchecked,
+    ensures
+        run::spec::read_back(v, e) ==> run::spec::read_back(w, e),
+{
+    reveal(run::spec::guest_read);
+    reveal(run::spec::read_back);
+}
+
+/// The processor took no exit that `enter` reports, or one that it put the block back for
+/// (`spec::took`): `enter` ends with the unsupported exit of a put-back, `info`, for the reason `g`.
+pub(crate) proof fn lemma_took_put_back(
+    g: Gave,
+    m: hv_spec::exit::ExitInfo,
+    info: ExitInfo,
+    b: Block,
+)
+    requires
+        info.exit == (Exit::Unsupported { reason: u32::MAX }),
+        match g {
+            Gave::Invalid(_) => info.reason == 0,
+            Gave::Unfit(_, _, raw) | Gave::Unkept(_, _, raw) => run::spec::read(raw) && info.reason
+                == raw.reason,
+            _ => false,
+        },
+    ensures
+        took(g, m, info, b),
+{
+    reveal(took);
 }
 
 /// What `Cpu::run` added to the processor's record (`ran_once`), from processor `p` and block `b` to
