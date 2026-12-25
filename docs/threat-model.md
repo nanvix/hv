@@ -117,13 +117,14 @@ flowchart LR
   bridge's own ranges: "In the case of overlapping ranges with memory, the memory decode will be given priority"
   (§2.3). The firmware promises the same, for RAM and for the IOMMUs' registers, with the WSMT's flag
   SYSTEM_RESOURCE_PROTECTION, which hv asks for at boot ([boot](architecture/boot.md#vt-d-first)).
-- Where the root moves a BAR over an IOMMU's registers, hv fails closed. Such an overlap "may produce indeterminate
-  results" (§2.3), and the IOMMUs' are the only memory-mapped device registers that hv uses once the root runs. After
-  each invalidation, hv waits for a new value that only the IOMMU writes, into hv's own memory, and stops if it doesn't
-  come. So the root could stop hv that way, which is out of scope (below), but not make it go on with a stale
-  translation. hv also reads the IOMMUs' fault registers and event logs, for its log. Whatever answers there, all that
-  hv then writes clears a fault or an overflow, moves a log's head, or restarts a log, with the control register as hv
-  set it (#3149).
+- Where the root moves a BAR over an IOMMU's registers, hv fails closed. Intel's datasheets say that such an overlap
+  "may produce indeterminate results" (§2.3), and we know of nothing that AMD says on it. The IOMMUs' are the only
+  memory-mapped device registers that hv uses once the root runs. After each invalidation, hv waits for a new value that
+  only the IOMMU writes, into hv's own memory. It stops if the value doesn't come, or if an AMD IOMMU's status says that
+  it takes no more commands. So the root could stop hv that way, which is out of scope (below), but not make it go on
+  with a stale translation. hv also reads the IOMMUs' fault registers and event logs, for its log. Whatever answers
+  there, all that hv then writes to an IOMMU clears a fault or an overflow, moves a log's head, or restarts a log, with
+  the control register as hv set it (#3149).
 - The MADT that hv reads, the first where the firmware lists two, marks every processor that the firmware leaves able
   to run code as Enabled, and every one that the platform can turn on later as Online Capable. hv refuses to start
   unless each Enabled one runs hv, and where any is Online Capable alone
