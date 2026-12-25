@@ -863,7 +863,7 @@ impl<H: Port + Reentry> Runner<H> {
                     },
                 }
             } else {
-                loan.first()
+                loan.callers_check()
             };
             let mut kick = false;
             if armed.is_none() {

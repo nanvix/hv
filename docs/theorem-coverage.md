@@ -600,9 +600,9 @@ state has each CPU in the partition that the protocol has it in, which is the op
     EPT root (above), which the child keeps while it lives.
 - **Not proved.**
   - What no contract says of an entry is review's: that hv's glue makes no second slot for a CPU's checks, of which the
-    trust report shows every maker (`check_slot`, in [TRUSTED.md](TRUSTED.md#restricted-names)), and no loan of one
-    (`Loan`), which only hv-svm's run needs; and under SVM, that `Cpu::hold_events` executes CLGI, and that
-    `Cpu::take_flush_request` clears the CPU's request.
+    trust report shows every maker (`check_slot`, in [TRUSTED.md](TRUSTED.md#restricted-names)), as it shows that only
+    hv-svm's run takes a check back from a loan of one (`callers_check`); and under SVM, that `Cpu::hold_events`
+    executes CLGI, and that `Cpu::take_flush_request` clears the CPU's request.
   - That a stale mark is the one that the target's next dispatch takes: `Directory::mark_stale` and `take_stale` have no
     contract (#2820). At worst, a VP would use its own old translations.
 - **Trusted.** Each entry uses up a check of its block's nested root, and runs on that root (above). That this is the
@@ -981,8 +981,8 @@ state has each CPU in the partition that the protocol has it in, which is the op
   another after the entry, an unsupported or a held-back one among them (#3027). It states `described` of the report
   wherever else it acts on the exit: a stage B VP's HLT (`child::halting`), the exits that hv handles itself
   (`child::handled_itself`, `reflected_shut`, #2787), and a stage B VP's access to its vLAPIC, which also names its
-  exit: a nested fault at the page's address, in its direction, an access to an APIC MSR, or a MOV of CR8 with its
-  register (`child::accessed`, `Accessed::named`). The backends' predicates:
+  exit: a nested fault at the page's address, in its direction, of a read or a write rather than a fetch, an access to
+  an APIC MSR, or a MOV of CR8 with its register (`child::accessed`, `Accessed::named`). The backends' predicates:
   - **VMX.** The report is the values that VMREADs of the VM-exit information fields gave, each from its own
     (`processor::spec::took`, from `run::spec::read`, on hv-intrinsics' `vmx::gave`, which only a VMREAD of that field
     ensures, #3045), and so is the guest state that the decoder reads (`run::spec::read_guest`, with hv-paging's
