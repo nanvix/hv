@@ -281,9 +281,9 @@ The refusals that real firmware may trip:
 - **A CPU feature that writes memory by itself.** Firmware must leave Processor Trace, the hardware feedback interface,
   PEBS, and Remote Action Requests off on every CPU: the processor would go on writing where firmware told it to
   ([boot](architecture/boot.md#vt-d-first), #3158). The symptom is `hv refuses to start: firmware left NAME on, with
-  which CPU N writes memory by itself: …`. We know of no firmware that leaves one on. If yours does, look for a setting
-  on processor tracing or debugging, and switch it off. Linux doesn't show what firmware left: its own driver turns the
-  hardware feedback interface on.
+  which CPU N writes memory by itself: …`. For Processor Trace, look for an item of that name among the setup's CPU
+  settings, and switch it off: EDK2 has a debugging option that leaves it on. We know of no firmware that leaves another
+  one on. Linux doesn't show what firmware left: its own driver turns the hardware feedback interface on.
 - **SMI handlers that the firmware doesn't vouch for.** The root calls the firmware's SMI handlers, which run above hv
   with all of memory in reach, so hv starts only where the firmware promises that they check what they're asked for: its
   ACPI table WSMT sets all three flags, FIXED_COMM_BUFFERS, COMM_BUFFER_NESTED_PTR_PROTECTION, and

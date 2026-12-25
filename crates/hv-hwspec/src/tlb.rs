@@ -247,9 +247,9 @@ pub open spec fn may_access(
 /// request at the physical address that MSR_RAR_ACTION_VECTOR_BASE names, outside EPT (Vol. 4,
 /// Table 2-52, and Intel's white paper 341431, §5.2).
 /// hv meets all four: it starts only where firmware left Intel PT, PEBS, the feedback interface, and
-/// Remote Action Requests off on every CPU (hv-boot's `locks::check_writers`), it turns BTS off
-/// there, with the rest of IA32_DEBUGCTL (hv-vmx's `cpu::enter`), and its guests turn none of them
-/// on.
+/// Remote Action Requests off on every CPU (hv-boot's `locks::check_writers`), unless the
+/// development-only `unsafe_unlocked_platform` lets it, with a warning; it turns BTS off there, with
+/// the rest of IA32_DEBUGCTL (hv-vmx's `cpu::enter`); and its guests turn none of them on.
 pub open spec fn guest_writes(
     pre: PhysMem,
     post: PhysMem,

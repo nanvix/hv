@@ -205,19 +205,19 @@ fn a_processor_may_have_only_the_writers_that_cpuid_allows() {
 
 #[test]
 fn refuses_a_cpu_on_which_firmware_left_a_writer_on() {
-    // TraceEn, the feedback interface's enable bit, PEBS on the first counter, and RAR's enable bit.
-    let bits = [1, 1, 1, 0x8000_0000];
     // Without the features, and with them off but every bit set that doesn't turn one on.
     assert_eq!(check_writers(0, &[None; 4]), Ok(()));
     let off = [Some(!1), Some(!1), Some(0), Some(!0x8000_0000)];
     assert_eq!(check_writers(0, &off), Ok(()));
-    for (at, writer) in WRITERS.into_iter().enumerate() {
+    // TraceEn, the feedback interface's enable bit, PEBS on the first general-purpose and the first
+    // fixed counter, and RAR's enable bit.
+    for (at, bit) in [(0, 1), (1, 1), (2, 1), (2, 1 << 32), (3, 1 << 31)] {
         let mut values = [Some(0); 4];
-        values[at] = Some(bits[at]);
+        values[at] = Some(bit);
         let refusal = Refusal::Writes {
             index: 3,
-            writer,
-            value: values[at],
+            writer: WRITERS[at],
+            value: Some(bit),
         };
         assert_eq!(check_writers(3, &values), Err(refusal));
     }

@@ -3,9 +3,11 @@
 
 //! The features with which an Intel processor writes memory by itself, where a register of its own
 //! says, and what turns them on: hv's hardware model of them (docs/TRUSTED.md, "Hardware models").
-//! No EPT confines these writes. No guest of hv's can turn a feature on, but an INIT leaves it as
-//! firmware set it (SDM Vol. 3A §12.1): were one on, the processor would go on writing where
-//! firmware told it to, in memory that's hv's, the root's, or a child's by then.
+//! EPT doesn't confine these writes: they go to physical addresses, or, with PEBS, go on after a VM
+//! exit, where no EPT applies. No guest of hv's can turn a feature on, but firmware may have left
+//! one on, and an INIT leaves the registers as they are (SDM Vol. 3A §12.1). Then the processor
+//! would go on writing where firmware told it to, in memory that's hv's, the root's, or a child's
+//! by then. Only PEBS stops at an INIT (Vol. 3B §20.4.9), which the bootstrap processor doesn't get.
 //!
 //! The debug store's other user, BTS, needs no row: hv clears IA32_DEBUGCTL, which turns it on, on
 //! each CPU as it finds out the CPU's VMX capabilities. Architectural PEBS needs none yet (SDM

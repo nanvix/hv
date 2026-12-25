@@ -95,30 +95,38 @@ on every CPU, or if it doesn't know the host bridge, as on other Intel lines, se
 development-only `unsafe_unlocked_platform` says otherwise.
 
 hv also checks, on each CPU before it enters VMX operation, that firmware left off four features with which Intel's
-processors write memory by themselves, where a register of their own says (`locks::writers`, #3158). No EPT confines
-these writes.
+processors write memory by themselves, where a register of their own says (`locks::writers`, #3158). EPT doesn't confine
+these writes: they go to physical addresses, or, with PEBS, go on after a VM exit, where no EPT applies.
 
 | Feature | What it writes | It's on while |
 |---|---|---|
 | Processor Trace | Its packets, at physical addresses | TraceEn is set, bit 0 of IA32_RTIT_CTL (570H) |
 | The hardware feedback interface | A table about the package's processors, at a physical address | Bit 0 of IA32_HW_FEEDBACK_CONFIG (17D1H) is set |
-| PEBS | Samples from the performance counters, at a linear address; a VM exit doesn't stop it | IA32_PEBS_ENABLE (3F1H) isn't 0 |
+| PEBS | Samples from the performance counters, at a linear address | IA32_PEBS_ENABLE (3F1H) isn't 0 |
 | Remote Action Requests | Its answer to another processor's request, such as for a TLB flush, at a physical address | Bit 31 of MSR_RAR_CONTROL (EDH) is set |
 
 An INIT leaves these registers as firmware set them (SDM Vol. 3A §12.1). If firmware left one of the features on, the
-processor would go on writing where firmware told it to, in memory that's hv's, the root's, or a child's by then. So hv
-reads the register of each one that the CPU's CPUID doesn't rule out, where one that the CPU doesn't have counts as off,
-and refuses to start where a feature is on, with a message that names the CPU and the feature. An AP on which one is on
-stays offline. `unsafe_unlocked_platform` turns this refusal into a warning, too. We know of no firmware that leaves one
-on, and no guest of hv's can turn one on ([root partition](root-partition.md#cpuid-policy)).
+processor would go on writing where firmware told it to, in memory that's hv's, the root's, or a child's by then. Only
+PEBS stops at an INIT (Vol. 3B §20.4.9), which the bootstrap processor doesn't get. So hv reads the register of each
+feature that the CPU's CPUID doesn't rule out, where one that the CPU doesn't have counts as off, and refuses to start
+where a feature is on, with a message that names the CPU and the feature. An AP on which one is on stays offline.
+`unsafe_unlocked_platform` turns this refusal into a warning, too.
+
+EDK2 has a debugging option that turns Processor Trace on at boot, and leaves it on
+([ProcTrace.c](https://github.com/tianocore/edk2/blob/master/UefiCpuPkg/Library/CpuCommonFeaturesLib/ProcTrace.c)). It's
+off by default. We know of no firmware that leaves another one of the four on. No guest of hv's can turn one on
+([root partition](root-partition.md#cpuid-policy)).
 
 hv only reads the registers. To turn the feedback interface off by itself, it would have to know when the processor
-has really stopped writing. Two features like these four have no check:
+has really stopped writing. Three features like these four have no check:
 
 - **BTS**, the debug store's other user, needs none: hv clears IA32_DEBUGCTL, which turns it on, as it finds out each
   CPU's VMX capabilities.
 - **Architectural PEBS**, a newer form, isn't turned on in 3F1H, but in each counter's own MSR. No processor of the
   lines above has it, and a line that does needs a check of its own first.
+- **Event traces** go to the Trace Hub's registers, not to memory, at the address that firmware sets in
+  MSR_TRACE_HUB_STH_ACPIBAR_BASE (80H). The SDM doesn't list that register for the lines above, only for the 7th and 8th
+  generations and for Core Ultra 7 (Vol. 4, Tables 2-41 and 2-53).
 
 Remote Action Requests came with the 4th generation Xeon Scalable processors, where hv starts only with the override. A
 processor announces them in IA32_CORE_CAPABILITIES, but Intel's sources disagree on the bit: the white paper on them

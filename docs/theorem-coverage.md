@@ -369,10 +369,11 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     the nested walks' writes, resumed ones included, are #1826's (`npt_walk_may_write`), on main too. On VMX,
     `guest_writes` holds while Intel PT doesn't trace, neither BTS nor PEBS runs, and the hardware feedback interface
     and Remote Action Requests are off. hv starts only where firmware left PT, PEBS, the interface, and those requests
-    off on every CPU (`locks::check_writers`, #3158), and it turns BTS off itself. It keeps all of them from guests: the
-    root's MSRs for them are sealed (above), but for those of Remote Action Requests, which its policy denies by
-    default, and its IA32_XSS keeps PT's state clear; a child never sees PT, reaches natively only the MSRs on T6's list
-    of those that a world switch has to switch, and keeps its IA32_DEBUGCTL at 0 (T6).
+    off on every CPU (`locks::check_writers`, #3158), unless the development-only `unsafe_unlocked_platform` lets it,
+    and it turns BTS off itself. It keeps all of them from guests: the root's MSRs for them are sealed (above), but for
+    those of Remote Action Requests, which its policy denies by default, and its IA32_XSS keeps PT's state clear; a
+    child never sees PT, reaches natively only the MSRs on T6's list of those that a world switch has to switch, and
+    keeps its IA32_DEBUGCTL at 0 (T6).
   - Under SVM, a run on AMD's hardware. What T3's SVM side asks of hv is on main (above): EFER.SVME kept hv's, which
     svm-root-smoke checks under TCG in CI and under nested SVM in the KVM lane, and the root's memory types under
     AMD's TOP_MEM2 default, whose override never applies under QEMU or WHPX. Both wait for a run on an AMD machine,
