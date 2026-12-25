@@ -30,7 +30,7 @@ use crate::block::run::regs::proofs::{
     lemma_adjusted, lemma_adjusts_trans, lemma_after, lemma_carried, lemma_ran, lemma_ran_once,
     lemma_same_regs, lemma_taken,
 };
-use crate::block::run::regs::{adjusts, fault_of, ran_last, ran_on_own, run_of, settles};
+use crate::block::run::regs::{adjusts, fault_of, ran_last, ran_on_own, ran_once, run_of, settles};
 use crate::block::run::spec::{owned_kept, same};
 use crate::cpu::Vmrun;
 use crate::step::Armed;
@@ -175,7 +175,11 @@ pub(super) proof fn lemma_logged<H>(
         ran(b0.guest(), Guest { injection: None, ..p.guest() }),
         logged(was, r, p.guest(), b, ended),
         !(ended is Exited) ==> b.guest() == p.guest(),
-        ended is Gated ==> b.spec_routed() == (Routed { end: End::Held, ..p.spec_routed() }),
+        ended is Gated ==> b.spec_routed().end is Held,
+        !(ended is Exited) ==> b.spec_routed() == (Routed {
+            end: b.spec_routed().end,
+            ..p.spec_routed()
+        }),
         ended matches Ran::Broken(e) ==> e is TripleFault || e is Unsupported,
     ensures
         ended is Gated ==> r.spec_runs() == was.spec_runs() && ends(r0, r, b0, b, Exit::Nmi, false),
@@ -202,9 +206,12 @@ pub(super) proof fn lemma_logged<H>(
         lemma_ran(caps, before, runs, next, b0.guest(), g, Some(b.guest()));
     } else if next == runs {
         lemma_carried(caps, before, runs, b0.guest(), g, g);
+        // So the guest didn't run: a VMRUN whose guest did is one run more.
+        reveal(ran_once);
     } else {
         lemma_ran(caps, before, runs, next, b0.guest(), g, None);
         lemma_after(caps, before, next, b0.guest(), g, None, g);
+        reveal(ran_last);
     }
 }
 

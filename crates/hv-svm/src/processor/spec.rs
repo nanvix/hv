@@ -149,12 +149,14 @@ pub open spec fn reads_last<H>(r0: Runner<H>, r: Runner<H>, t: Routed) -> bool {
         == e[2]
 }
 
-/// The exit that block `b` has a record of at the end of an `enter` is the last VMRUN's: the one that
-/// the exit pipeline routed last (`reads_last`), or, where a VMRUN broke, that one's code. Where that
-/// is VMEXIT_INVALID, the processor refused the VMRUN, so that it was no run.
+/// The exit that block `b` has a record of at the end of an `enter` that started with runner `r0` is
+/// the last VMRUN's: the one that the exit pipeline routed last (`reads_last`), or, where a VMRUN
+/// broke, that one's code. A VMRUN that broke with VMEXIT_INVALID is one that the processor refused,
+/// so it was no run, and the last run is still the one whose exit the pipeline routed last.
 pub open spec fn recorded<H>(r0: Runner<H>, r: Runner<H>, b: Block) -> bool {
     match b.spec_routed().end {
-        End::Broken(code, _) => code == VMEXIT_INVALID || r.spec_runs().last().exit[0] == code,
+        End::Broken(code, _) if code != VMEXIT_INVALID => r.spec_runs().len() > r0.spec_runs().len()
+            && r.spec_runs().last().exit[0] == code,
         _ => reads_last(r0, r, b.spec_routed()),
     }
 }
