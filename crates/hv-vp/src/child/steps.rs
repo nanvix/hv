@@ -193,7 +193,8 @@ pub enum Step<B> {
 
 /// How far hv got with an entry before it returned the CPU to the root on its own (`Step::Yield`).
 pub enum Reach {
-    /// hv began none: it had handled its last exit, or the partition is closing (`Host::refresh`).
+    /// hv began none: it had handled its last exit, or found before the entry what ends the run
+    /// (`Host::reopen`, `HeldBus::is_stale`), or the partition is closing (`Host::refresh`).
     Unasked,
     /// hv checked what the CPU caches for the VP (`Host::refresh`), and then planned no entry.
     Checked,
@@ -513,12 +514,14 @@ pub open spec fn may_be_page(e: Exit) -> bool {
     e matches Exit::NestedFault { final_translation: true, reserved: false, .. }
 }
 
-/// Exit `e` is one for which hv may have nothing to do, so that the VP just runs on: one of hv's own
-/// windows, an INIT, or a nested fault that the partition's tables no longer cause. Nothing here shows
-/// that they don't, which is the host's word (`Host::spurious`), nor that a window is hv's own, and not
-/// one that the VMM asked for (#3036).
+/// Exit `e` is one for which hv may have nothing to do for the VP, so that the VP just runs on: an
+/// NMI, which hv serves for the CPU (`Host::nmi`), one of hv's own windows, an INIT, or a nested
+/// fault that the partition's tables no longer cause. Nothing here shows that they don't, which is
+/// the host's word (`Host::spurious`), nor that hv serves the NMI (#3213), nor that a window is
+/// hv's own, and not one that the VMM asked for (#3036).
 pub open spec fn passes(e: Exit) -> bool {
-    e is InterruptWindow || e is NmiWindow || e is TimerExpired || e is Init || e is NestedFault
+    ||| e is Nmi || e is InterruptWindow || e is NmiWindow || e is TimerExpired
+    ||| e is Init || e is NestedFault
 }
 
 /// The exits without a fact: exit `e`, which `route` sent to `d`, a stage B VP's if `apic`, after

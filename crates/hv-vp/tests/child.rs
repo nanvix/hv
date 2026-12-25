@@ -251,6 +251,15 @@ struct Hv<'a> {
     /// reads that reached it, by address and length.
     ram: Vec<u8>,
     reads: Vec<(u64, u64)>,
+    /// What other CPUs bring right before the run opens the CPU's gate, each once the VP has had
+    /// this many NMI exits: a vector for the VP, the mark of another VP's TLB flush, and something
+    /// that hv owes the root.
+    sends: Option<(u32, u8)>,
+    marks: Option<u32>,
+    owes: Option<u32>,
+    /// A vector for the VP that another CPU sends it before the kick that makes the VP exit for an
+    /// NMI this many times, so that it waits for the VP as hv handles that exit.
+    waits: Option<(u32, u8)>,
 }
 
 /// The notification of the tests' APIC buses: the CPU that it kicked, at most once.
@@ -283,6 +292,18 @@ impl<'a> Hv<'a> {
     fn apic_bus(&self, cpu: u64) -> ApicBus<'a, Record<Block>, Heap, Kicks> {
         let (directory, kicks) = self.parts();
         ApicBus::new(directory, 0, self.vp, cpu, kicks)
+    }
+
+    /// Sends the VP the interrupt `vector`, as another CPU does.
+    fn send(&mut self, vector: u8) {
+        let (mut cell, handle) = self.held_slot().local().0.acquire_write();
+        match cell.local.as_mut() {
+            Some(l) => {
+                l.vlapic.assert_fixed(vector, false);
+            }
+            None => self.vectors.push(vector),
+        }
+        handle.release_write(cell);
     }
 
     /// The slot of that VP, whose APIC side its dispatch serves.
@@ -459,6 +480,19 @@ impl Host<Block> for Hv<'_> {
 
     fn nmi(&mut self) {
         self.nmis += 1;
+        if let Some((_, vector)) = self.waits.take_if(|&mut (nmis, _)| nmis == self.nmis) {
+            self.send(vector);
+        }
+    }
+
+    fn reopen(&mut self) -> bool {
+        if let Some((_, vector)) = self.sends.take_if(|&mut (nmis, _)| nmis == self.nmis) {
+            self.send(vector);
+        }
+        if self.marks == Some(self.nmis) {
+            self.parts().0.mark_stale(0, u64::from(self.vp));
+        }
+        self.owes != Some(self.nmis)
     }
 
     fn covered(&self, msr: u32) -> bool {
@@ -720,17 +754,185 @@ fn a_machine_check_stops_hv() {
 }
 
 #[test]
-fn physical_interrupts_and_nmis_return_to_the_root() {
-    let script = [
-        Run::exit(Exit::ExternalInterrupt, 0),
-        Run::exit(Exit::Nmi, 0),
-    ];
-    let (mut cpu, mut rec) = child(script);
+fn a_physical_interrupt_returns_to_the_root() {
+    let (mut cpu, mut rec) = child([Run::exit(Exit::ExternalInterrupt, 0)]);
     let mut hv = Hv::default();
-    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, Stop::Interrupted);
+    let stopped = (Stop::Interrupted, 0, true);
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv), stopped);
     assert_eq!(hv.nmis, 0);
-    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, Stop::Interrupted);
-    assert_eq!(hv.nmis, 1, "hv serves its requests after an NMI exit");
+}
+
+/// The run of a VP, a stage B one if `apic`, that a kick's NMI makes exit `nmis` times, and that
+/// then writes a port.
+fn kicked(nmis: u32, apic: bool, hv: &mut Hv) -> ((Stop, u32, bool), Vec<Injection>) {
+    let kicks = (0..nmis).map(|_| Run::exit(Exit::Nmi, 0));
+    let (mut cpu, mut rec) = child(kicks.chain([Run::exit(IO, 1)]));
+    if apic {
+        stage_b(&mut rec, hv, Some(x2apic(&[])));
+    }
+    let ran = run(&mut cpu, &mut rec, hv);
+    (ran, rec.block.injected.to_vec())
+}
+
+#[test]
+fn a_vp_takes_what_a_kick_came_for_in_the_same_run() {
+    // The interrupt comes with a kick that makes the VP exit, or before the run's first plan, while
+    // the dispatch still prepares it.
+    for (nmis, apic) in [(1, true), (0, true), (1, false), (0, false)] {
+        let mut hv = Hv {
+            sends: Some((nmis, 0x51)),
+            ..Hv::default()
+        };
+        let (ran, injected) = kicked(nmis, apic, &mut hv);
+        assert_eq!(ran, (exit(IO, 1), nmis, true));
+        assert_eq!(injected, [Injection::Interrupt { vector: 0x51 }]);
+        assert_eq!(hv.nmis, nmis, "hv serves its requests after an NMI exit");
+    }
+}
+
+#[test]
+fn a_kick_ends_a_run_for_what_hv_owes_the_root_and_for_another_vps_flush() {
+    for (nmis, apic) in [(1, true), (0, true), (1, false), (0, false)] {
+        for flush in [false, true] {
+            let mut hv = Hv {
+                vp: 70,
+                sends: Some((nmis, 0x51)),
+                owes: (!flush).then_some(nmis),
+                marks: flush.then_some(nmis),
+                ..Hv::default()
+            };
+            let (ran, injected) = kicked(nmis, apic, &mut hv);
+            assert_eq!(
+                ran,
+                (Stop::Interrupted, nmis, nmis > 0),
+                "flush: {flush}, stage B: {apic}"
+            );
+            assert!(injected.is_empty());
+            if apic {
+                assert_eq!(read(&hv, |l| l.vlapic.pending()), Some(0x51));
+            } else {
+                assert_eq!(hv.vectors, [0x51]);
+            }
+            let marked = hv.parts().0.take_stale(0, 70);
+            assert_eq!(marked, flush, "the mark stays for the next dispatch");
+        }
+    }
+}
+
+#[test]
+fn a_delivery_that_a_kick_cuts_short_is_made_again_in_the_same_run() {
+    for apic in [true, false] {
+        let interrupt = Injection::Interrupt { vector: 0x51 };
+        let mut kick = Run::exit(Exit::Nmi, 0);
+        kick.exit.interrupted = Some(interrupt);
+        let (mut cpu, mut rec) = child([kick, Run::exit(IO, 1)]);
+        let mut hv = Hv {
+            sends: Some((0, 0x51)),
+            ..Hv::default()
+        };
+        if apic {
+            stage_b(&mut rec, &hv, Some(x2apic(&[])));
+        }
+        assert_eq!(run(&mut cpu, &mut rec, &mut hv), (exit(IO, 1), 1, true));
+        assert_eq!(rec.block.injected.as_slice(), [interrupt, interrupt]);
+        assert_eq!(rec.redo, None);
+    }
+}
+
+#[test]
+fn a_second_kick_in_a_row_returns_to_the_root_and_the_next_run_takes_its_interrupt() {
+    for apic in [true, false] {
+        let kicks = (0..3).map(|_| Run::exit(Exit::Nmi, 0));
+        let (mut cpu, mut rec) = child(kicks.chain([Run::exit(IO, 1)]));
+        let mut hv = Hv {
+            waits: Some((2, 0x51)),
+            ..Hv::default()
+        };
+        if apic {
+            stage_b(&mut rec, &hv, Some(x2apic(&[])));
+        }
+        let first = run(&mut cpu, &mut rec, &mut hv);
+        assert_eq!(first, (Stop::Interrupted, 2, true), "stage B: {apic}");
+        assert_eq!((hv.nmis, rec.block.injected.len()), (2, 0));
+        if apic {
+            assert_eq!(read(&hv, |l| l.vlapic.pending()), Some(0x51));
+        } else {
+            assert_eq!(hv.vectors, [0x51]);
+        }
+        // The next run counts its kicks from the start again.
+        let next = run(&mut cpu, &mut rec, &mut hv);
+        assert_eq!(next, (exit(IO, 1), 1, true), "stage B: {apic}");
+        let interrupt = Injection::Interrupt { vector: 0x51 };
+        assert_eq!(rec.block.injected.as_slice(), [interrupt]);
+    }
+}
+
+#[test]
+fn a_second_kick_in_a_row_leaves_its_cut_delivery_and_the_pics_vector_to_the_next_run() {
+    // LINT0 is masked, so the PIC's 30H stays in the run page. The second kick cuts 51H short.
+    let interrupt = Injection::Interrupt { vector: 0x51 };
+    let mut cut = Run::exit(Exit::Nmi, 0);
+    cut.exit.interrupted = Some(interrupt);
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Nmi, 0), cut, Run::exit(IO, 1)]);
+    let mut hv = Hv {
+        sends: Some((1, 0x51)),
+        ..Hv::default()
+    };
+    stage_b(&mut rec, &hv, Some(x2apic(&[])));
+    for stop in [Stop::Interrupted, exit(IO, 1)] {
+        let ran = run_b(&mut cpu, &mut rec, &mut hv, Some(0x30));
+        assert_eq!(ran, (stop, Some(0x30)));
+        assert!(!rec.redo_pic, "51H isn't the PIC's");
+    }
+    assert_eq!(rec.block.injected.as_slice(), [interrupt, interrupt]);
+}
+
+#[test]
+fn a_vp_that_ends_each_kicks_interrupt_takes_the_next_one_in_the_same_run() {
+    // The first kick finds the VP in its handler of 51H, which writes its EOI before the second kick
+    // brings 52H: to the x2APIC's MSR, or to the xAPIC's page with MOV [FEE000B0H], EBX.
+    for page in [false, true] {
+        let eoi = if page {
+            Run::exit(page_fault(0xfee0_00b0, true), 0)
+        } else {
+            with_edx_eax(0, msr_exit(0x80b, true), 2)
+        };
+        let script = [
+            Run::exit(Exit::Nmi, 0),
+            eoi,
+            Run::exit(Exit::Nmi, 0),
+            Run::exit(IO, 1),
+        ];
+        let (mut cpu, mut rec, mut hv) = if page {
+            let mut local = xapic();
+            local.vlapic.assert_fixed(0x51, false);
+            xapic_child(&[0x89, 0x1d, 0xb0, 0x00, 0xe0, 0xfe], script, local)
+        } else {
+            let (cpu, mut rec) = child(script);
+            let hv = Hv::default();
+            stage_b(&mut rec, &hv, Some(x2apic(&[0x51])));
+            (cpu, rec, hv)
+        };
+        rec.block.set_reg(Reg::Rflags, IF | 2);
+        hv.sends = Some((2, 0x52));
+        let ran = run(&mut cpu, &mut rec, &mut hv);
+        assert_eq!(ran, (exit(IO, 1), 3, true), "the xAPIC page: {page}");
+        let took = [0x51, 0x52].map(|vector| Injection::Interrupt { vector });
+        assert_eq!(rec.block.injected.as_slice(), took);
+    }
+}
+
+#[test]
+fn kicks_cant_keep_the_cpu_from_the_root() {
+    // The VP makes another exit after each kick's, so no two are in a row.
+    let (mut cpu, mut rec) = child((0..=HANDLED_LIMIT).map(|n| match n % 2 {
+        0 => Run::exit(Exit::Nmi, 0),
+        _ => Run::exit(Exit::Cpuid, 2),
+    }));
+    let mut hv = Hv::default();
+    let ran = run(&mut cpu, &mut rec, &mut hv);
+    assert_eq!(ran, (Stop::Interrupted, HANDLED_LIMIT, true));
+    assert_eq!(hv.nmis, HANDLED_LIMIT / 2);
 }
 
 #[test]

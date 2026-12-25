@@ -14,7 +14,7 @@
 //! or SIPI, which the VP's next dispatch applies, changes nothing and writes the side back
 //! unchanged, a stutter, and the dispatch ends the run as for an entry that the gate held back,
 //! with the VP as it was (hv-spec's `Exit::Yield`). So a VP with a latch never runs on, even one
-//! that sent itself an INIT, which no kick ends.
+//! that sent itself an INIT, for which hv kicks no CPU.
 
 use vstd::prelude::*;
 use vstd::rwlock::RwLock;

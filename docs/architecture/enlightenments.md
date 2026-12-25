@@ -262,8 +262,9 @@ sequenceDiagram
   invalidates if it was set, both before the entry, so a mark that a later flush sets stays for the next one. A stage
   B VP whose dispatch returns halted, without an entry, keeps its mark. hv-vp has the marks, the dispatch's check, and
   the kick (`Directory::flush`).
-- The wait is bounded: a target leaves the child at the kick, and a CPU that waits keeps acknowledging other CPUs'
-  kicks, as in an unmap. A kicked target's dispatch returns `interrupted`, and its VMM thread dispatches it again.
+- The wait is bounded: the kick brings the target's CPU back to hv, which finds the mark before it plans another entry
+  and ends the dispatch as `interrupted`, so that the target's VMM thread dispatches it again. A CPU that waits keeps
+  acknowledging other CPUs' kicks, as in an unmap.
   The flush waits only until each kicked target has left the run that it was in, or a take cleared its mark: the
   target may enter again at once, since its mark makes it invalidate first. The kick is the one that the IPIs use
   ([vLAPIC](vlapic.md#ipis-and-kicks)), and the flush kicks and waits for one target at a time, as an unmap does for
