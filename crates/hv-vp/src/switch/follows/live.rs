@@ -7,12 +7,12 @@
 //! loads them before the run (`Host::enter`), and saves them after it (`Host::leave`). In between, the VP
 //! changes them without an exit, so the CPU has them, and the run's record has the old ones. hv-spec's VP
 //! has registers all the time. So the lemma compares it with the run's record with the CPU's in place of
-//! the old ones (`live`).
+//! the old ones (`live`). `on_cpu` is what the CPU holds at each point of the run.
 //!
 //! hv's handling of an exit neither reads the old ones nor writes them: it answers a call from the XMMs
 //! that it reads from the CPU, and an access to IA32_XSS or XCR0, which exits, from the record, which
 //! keeps those two current. So each step's fact holds for the records with the CPU's part, too
-//! (`lemma_live`). That hv-spec follows the run with it comes next (#3034).
+//! (`lemma_live`), and hv-spec follows the run with it.
 
 use vstd::prelude::*;
 
@@ -24,12 +24,14 @@ use hv_virt::event::Injection;
 use hv_virt::exit::ExitInfo;
 use hv_virt::guest::Reg;
 
+use super::spec::kept;
 use crate::child::own::spec::effect as own_effect;
-use crate::child::steps::{Phase, Point, Step, none_lost, planned};
+use crate::child::steps::{Phase, Point, Step, Steps, none_lost, planned};
 use crate::child::{
     Accessed, Exited, HaltHeld, Halting, Handled, Late, Planned, PlannedB, Served, answers,
     concluded, pic_from, reflected_off, reflected_on, serves,
 };
+use crate::dispatch::ran::saved;
 use crate::exits::cpuid::child_cpuid;
 use crate::record::Record;
 use crate::switch::cpuid::dynamic_agree;
@@ -85,6 +87,73 @@ pub open spec fn live_step<B>(step: Step<B>, c: Record<B>) -> Step<B> {
         Step::Served(x) => Step::Served(Served { exited: live_exit(x.exited, c), ..x }),
         _ => step,
     }
+}
+
+/// What the CPU holds of the VP at point `i` of its run, as a record of which only that counts (`live`):
+/// at the start, what the run's first record has, since the host loaded it; after each of the VP's runs
+/// to an exit, any, `after(i)`; and else what it held before, since nothing of hv's changes it.
+pub open spec fn on_cpu<B: ControlBlock>(
+    run: Steps<B>,
+    after: spec_fn(nat) -> Record<B>,
+    i: nat,
+) -> Record<B>
+    decreases i,
+{
+    if i == 0 {
+        run.first().rec
+    } else if run.steps[i - 1].0 is Ran {
+        after(i)
+    } else {
+        on_cpu(run, after, (i - 1) as nat)
+    }
+}
+
+/// A record has what it holds itself.
+pub(super) proof fn lemma_live_own<B>(rec: Record<B>)
+    ensures
+        live(rec, rec) == rec,
+{
+    assert(live(rec, rec).msrs@ =~= rec.msrs@);
+    assert(live(rec, rec).msrs =~= rec.msrs);
+}
+
+/// What the CPU holds of the VP replaces what it held before.
+pub(super) proof fn lemma_live_over<B>(rec: Record<B>, a: Record<B>, to: Record<B>, b: Record<B>)
+    ensures
+        live(live(rec, a), live(to, b)) == live(rec, b),
+{
+    let (x, y) = (live(live(rec, a), live(to, b)), live(rec, b));
+    assert(x.msrs@ =~= y.msrs@);
+    assert(x.msrs =~= y.msrs);
+}
+
+/// Where the host saves what the CPU holds at the run's end (`Host::leave`, `dispatch::ran::saved`), and
+/// IA32_XSS is still the record's, the run's last record with it is the one that the host saved, but for
+/// a stage B VP's CR8, which its APIC side gives.
+pub proof fn lemma_live_shown<B: ControlBlock>(
+    end: Record<B>,
+    shown: Record<B>,
+    left: Record<B>,
+    lost: bool,
+)
+    requires
+        saved(end, shown, left, lost),
+        shown.msrs[6] == end.msrs[6],
+    ensures
+        live(end, shown) == (Record { cr8: end.cr8, ..shown }),
+        !end.apic ==> live(end, shown) == shown,
+{
+    reveal(saved);
+    assert(live(end, shown).msrs@ =~= shown.msrs@);
+    assert(live(end, shown).msrs =~= shown.msrs);
+}
+
+/// The record that hv leaves at an exit (`spec::kept`) keeps what the CPU holds of the VP. So where hv's work
+/// for the exit ended the run, `tail::lemma_tail` gives the record that the run returns with it, too.
+pub proof fn lemma_live_kept<B: ControlBlock>(p: Point<B>, c: Record<B>)
+    ensures
+        kept(live_point(p, c)) == live(kept(p), c),
+{
 }
 
 /// CPUID's results don't depend on what the CPU holds of the VP: they read CR4, XCR0, and IA32_XSS, which
@@ -292,7 +361,12 @@ proof fn lemma_live_exit<B: ControlBlock>(step: Step<B>, from: Point<B>, to: Poi
 
 /// A step's fact holds where the CPU holds `c` of the VP, before the step and after it: neither hv's
 /// plans nor its handling of an exit read or write what the record has old.
-pub proof fn lemma_live<B: ControlBlock>(step: Step<B>, from: Point<B>, to: Point<B>, c: Record<B>)
+pub(super) proof fn lemma_live<B: ControlBlock>(
+    step: Step<B>,
+    from: Point<B>,
+    to: Point<B>,
+    c: Record<B>,
+)
     requires
         step.ok(from, to),
     ensures

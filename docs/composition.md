@@ -479,8 +479,8 @@ that stays unproven; see each path's "Nothing checks".
   (`child::handled_itself`, #2787), and given two facts that every parked record has, and that the run states too
   (`features_hosted`, `limits_ok`, #3078). For the steps of their own, `switch::answered` proves that premise from what
   the run's code states, under narrower premises that it names: that hv's exit and what hv read of the host are the
-  model's (`answered_as`): to answer a synthetic MSR, and a call's input and XMMs, which are the ones that `Host::leave`
-  saves (`child::HostRead`, `switch::answered::saved`); and that a stage B flush's caller's registers, at the call and
+  model's (`answered_as`): to answer a synthetic MSR, and a call's input and XMMs, which are the ones that the CPU
+  holds (`child::HostRead`, `switch::follows::live`); and that a stage B flush's caller's registers, at the call and
   at the wait's end, are the ones that the exit left the record with but for its APIC side, which the receipts below may
   change (#2938). hv-spec proves that the steps in between keep the flush's reps and a stage A caller's registers
   (`system::keeps_wait`). From what hv read, it proves that an RDMSR reads the model's value, that hv refuses exactly
@@ -1039,10 +1039,9 @@ Nothing checks:
 - the watchdog's calls and `park_if_stopping` (#1093) in the child loop's `entering` and `exited` hooks, and hv's
   NMI handler that its `nmi` hook runs, which #774's glue makes, with the child loop's `Stop::MachineCheck` sending
   #MC to the fatal path (#1035) and the exits counted: review only;
-- that hv-spec's VP has the registers that the CPU holds for a child's VP during its run, the XMMs of its calls and the
-  ones that the host saves after the run among them (#3034), that DispatchVp returns to the root as the model's step
-  does (#3031), and of a dispatch, that the records that it saw are the VP's own, that its VP sleeps where the model's
-  does, and that the run checks for 32-bit PAE paging before each entry (#3032): code and review, as
+- that DispatchVp returns to the root as the model's step does (#3031), and of a dispatch, that the records that it saw
+  are the VP's own, that its VP sleeps where the model's does, and that the run checks for 32-bit PAE paging before each
+  entry (#3032): code and review, as
   [theorem coverage](theorem-coverage.md#t7-hypercall-correctness) says;
 - the premises of the T7 refinement of the run's steps, which is on main and builds on #912's mapping too (#2231): that
   what hv reads of the host for the exits that take steps of their own is the model's, which hv's DispatchVp glue
