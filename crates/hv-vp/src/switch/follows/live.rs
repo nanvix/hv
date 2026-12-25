@@ -18,7 +18,8 @@ use vstd::prelude::*;
 
 use hv_abi_verus::register::register_name as name;
 use hv_spec::abi::reg;
-use hv_spec::state::Event;
+use hv_spec::exit::{can_take, delivers, first, outranks};
+use hv_spec::state::{Event, IrqSource};
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
 use hv_virt::exit::ExitInfo;
@@ -32,12 +33,14 @@ use crate::child::{
     Accessed, Exited, HaltHeld, Halting, Handled, Late, Planned, PlannedB, Served, Windows,
     answers, concluded, pic_from, reflected_off, reflected_on, serves,
 };
+use crate::directory::events::spec::vector_of;
 use crate::dispatch::ran::saved;
 use crate::exits::cpuid::child_cpuid;
 use crate::record::Record;
 use crate::switch::cpuid::dynamic_agree;
 use crate::switch::inject::lemma_record_agrees;
 use crate::switch::stage_b::lemma_record_agrees_b;
+use crate::switch::view::lemma_held;
 use crate::vps::regs::proofs::lemma_loc;
 use crate::vps::regs::spec::held;
 
@@ -185,6 +188,37 @@ proof fn lemma_live_cpuid<B: ControlBlock>(rec: Record<B>, c: Record<B>, leaf: n
     assert(a.view(e).cpuid == b.view(e).cpuid);
 }
 
+/// What goes first at a VP in stage A holds where the CPU holds `c` of the VP: what blocks the VP's events is
+/// in the record's control block.
+proof fn lemma_live_first<B: ControlBlock>(
+    rec: Record<B>,
+    c: Record<B>,
+    events: Set<Event>,
+    e: Event,
+)
+    requires
+        first(false, rec.view(events), e),
+    ensures
+        first(false, live(rec, c).view(events), e),
+{
+    let (a, b) = (live(rec, c).view(events), rec.view(events));
+    lemma_loc(reg(name::INTERRUPT_STATE));
+    lemma_loc(reg(name::RFLAGS));
+    lemma_held(live(rec, c), events, reg(name::INTERRUPT_STATE));
+    lemma_held(rec, events, reg(name::INTERRUPT_STATE));
+    lemma_held(live(rec, c), events, reg(name::RFLAGS));
+    lemma_held(rec, events, reg(name::RFLAGS));
+    assert forall|f: Event| #[trigger]
+        a.events.contains(f) && can_take(a.regs, a.activity, f) && delivers(
+            false,
+            a,
+            f,
+        ) implies !outranks(f, e) by {
+        reveal(can_take);
+        assert(b.events.contains(f) && can_take(b.regs, b.activity, f) && delivers(false, b, f));
+    }
+}
+
 /// A plan's facts hold where the CPU holds `c` of the VP: what blocks the VP's events is in the
 /// record's control block.
 proof fn lemma_live_plan<B: ControlBlock>(
@@ -210,6 +244,12 @@ proof fn lemma_live_plan<B: ControlBlock>(
     } else {
         let a = l.planned_a;
         lemma_record_agrees(live(a.rec, c), a.words.events);
+        if let Some((found, _)) = a.taken {
+            if a.redo is None && a.inject is Some {
+                let e = Event { source: IrqSource::Vmm, vector: vector_of(a.inject->Some_0) };
+                lemma_live_first(a.rec, c, found.value().events, e);
+            }
+        }
     }
 }
 
