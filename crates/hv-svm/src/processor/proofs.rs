@@ -80,12 +80,12 @@ pub proof fn lemma_valid_controls<H>(r: &Runner<H>, block: Block)
     }
 }
 
-/// A run that changed only the guest's registers of guest `t`, the SYSCALL MSRs among them, giving
-/// `x`, and kept the bits of CR0 and CR4 that hv owns, is one that hv-virt's `ran` allows, the
-/// injections aside.
+/// A run that changed only the guest's registers of guest `t`, the SYSCALL MSRs and IA32_SPEC_CTRL
+/// among them, giving `x`, and kept the bits of CR0 and CR4 that hv owns, is one that hv-virt's `ran`
+/// allows, the injections aside.
 pub proof fn lemma_ran_regs(t: Guest, x: Guest)
     requires
-        x == (Guest { regs: x.regs, syscall: x.syscall, ..t }),
+        x == (Guest { regs: x.regs, syscall: x.syscall, spec_ctrl: x.spec_ctrl, ..t }),
         owned_kept(x, t),
     ensures
         ran(Guest { injection: None, ..t }, Guest { injection: None, ..x }),

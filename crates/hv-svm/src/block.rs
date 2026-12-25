@@ -875,7 +875,7 @@ impl Block {
             final(self).spec_ctrl_view() == v,
             final(self).virtualizes_spec_ctrl() == old(self).virtualizes_spec_ctrl(),
             final(self).spec_ctrl_bits() == old(self).spec_ctrl_bits(),
-            final(self).guest() == old(self).guest(),
+            final(self).guest() == (Guest { spec_ctrl: v, ..old(self).guest() }),
             final(self).placement() == old(self).placement(),
             old(self).canonical() ==> final(self).canonical(),
             forall|c: virt::Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
