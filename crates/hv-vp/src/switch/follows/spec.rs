@@ -17,8 +17,7 @@ use vstd::prelude::*;
 use hv_spec::abi::apic::vlapic_names;
 use hv_spec::exit::flush::child_call;
 use hv_spec::exit::{
-    ApicAccess, ApicResult, Exit, ExitInfo as Report, Halt, Observed, cr8_source, eoi_broadcast,
-    handled, mov_rights, to_root,
+    ApicAccess, Exit, ExitInfo as Report, cr8_source, eoi_broadcast, handled, mov_rights, to_root,
 };
 use hv_spec::invariant::inv;
 use hv_spec::prim::{CpuId, ROOT, Regs, VpRef};
@@ -27,9 +26,6 @@ use hv_spec::system::{Step as SpecStep, beside, next, runs};
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
 use hv_virt::event::spec::delivers;
-use hv_virt::exit::Exit as HvExit;
-use hv_virt::exit::spec::model_exit;
-use hv_virt::guest::spec::Guest;
 
 use super::live::{live, live_point, live_step, on_cpu};
 use crate::apic::access::spec::{page_gpa, side_result};
@@ -43,6 +39,7 @@ use crate::record::Record;
 use crate::switch::answered::answered_as;
 use crate::switch::effected::modeled;
 use crate::switch::flushed::flush_run;
+use crate::switch::forwarded::{grounds, is_exit};
 use crate::switch::halt::model_halt;
 use crate::switch::reflected::uncut;
 use crate::vps::regs::spec::held;
@@ -138,24 +135,6 @@ pub open spec fn at<B: ControlBlock>(s: State, cpu: CpuId, v: VpRef, p: Point<B>
 pub open spec fn between(s: State, others: Seq<SpecStep>, b: State, cpu: CpuId) -> bool {
     &&& runs(s, others, b)
     &&& forall|k: int| 0 <= k < others.len() ==> beside(#[trigger] others[k], cpu)
-}
-
-/// hv-virt's `model_exit` gives hv-spec's exit `x` for exit `e` of a VP, a stage B VP's if `apic`, for
-/// some of its other arguments: what the host says of the exit.
-pub open spec fn is_exit(e: HvExit, apic: bool, x: Exit) -> bool {
-    exists|
-        g: Guest,
-        covered: bool,
-        vmm_window: bool,
-        insn: Seq<u8>,
-        refused: bool,
-        halt: Option<Halt>,
-        result: ApicResult,
-        tsc: nat,
-        o: Observed,
-    | #[trigger]
-        model_exit(e, g, false, covered, vmm_window, apic, insn, refused, halt, result, tsc, o)
-            == Some(x)
 }
 
 /// How hv-spec takes an exit that hv serves itself.
@@ -451,7 +430,7 @@ impl<B: ControlBlock> Leg<B> {
                 let (b, m) = (self.ran(e.at()), e.report());
                 &&& self.runs(e.at())
                 &&& exists|x: Exit| #[trigger]
-                    self.exits(b, t, x, m) && is_exit(e.info.exit, apic, x) && t == to_root(
+                    self.exits(b, t, x, m) && is_exit(apic, e.info.exit, x) && t == to_root(
                         b,
                         cpu,
                         x,
@@ -498,9 +477,12 @@ impl<B: ControlBlock> Leg<B> {
     ///   in the list yet (#3030); and no write cleared one while the snapshot read them (`quiet`);
     /// - for an access to the vLAPIC, hv-spec's VP may make it (`may_access`, #2784);
     /// - for a stage B VP's HLT, the window that the VMM asks for in the run page is hv-spec's;
-    /// - for an exit that hv forwards or serves, but a stage A VP's HLT, hv-spec takes hv's exit, as
-    ///   hv-virt's `lemma_route` says of hv's routing, with what hv read of the host as the model has it
-    ///   (#3031, `answered_as`), and the platform's backend is the one of the host;
+    /// - for an exit that hv forwards, but a stage A VP's HLT, hv-spec's state has the grounds on which hv
+    ///   forwards it, as the host told the run (`switch::forwarded::grounds`): the partition's policy doesn't
+    ///   cover the MSR, its space doesn't allow the access, or hv doesn't have to answer the VMCALL;
+    /// - for an exit that hv serves, hv-spec takes hv's exit, as hv-virt's `lemma_route` says of hv's
+    ///   routing, with what hv read of the host as the model has it (#3031, `answered_as`), and the
+    ///   platform's backend is the one of the host;
     /// - for a call that hv serves, hv read the XMMs that the CPU holds of the VP, on the word of hv's
     ///   DispatchVp glue (`serves`);
     /// - for the end of a stage B VP's exit for which hv did its work, but a HLT, the record that hv leaves
@@ -526,8 +508,11 @@ impl<B: ControlBlock> Leg<B> {
                 self.regs(kept(self.from)),
             )),
             Step::Halted(_, d) => apic && d.window == x.window,
-            Step::Forwarded(e, _) => e.info.exit is Hlt || exists|t: State| #[trigger]
-                self.takes(t),
+            Step::Forwarded(e, _) => e.info.exit is Hlt || grounds(
+                self.ran(e.at()),
+                self.cpu,
+                e.info.exit,
+            ),
             Step::Served(y) => {
                 &&& y.syscfg == (self.s.platform.backend == Backend::Svm)
                 &&& exists|t: State| #[trigger] self.takes(t)
