@@ -194,6 +194,9 @@ AMD's processors an INIT, which hv takes as #SX. hv's handler for it would run w
 lets the other CPUs go on, though an SMI may still come. So the exception's entry first waits until the access is over.
 hv then reports the exception, or, if it stopped meanwhile because a CPU didn't come, that alone.
 
+The root can't put a command's SMI off until hv's CPUs go on: hv starts only where the firmware locked the chipset's
+switch for SMIs ([boot](boot.md#vt-d-first)).
+
 The handler finds the command in AL, the port in DX where that isn't B2h, and every other general-purpose register 0.
 hv drops what it leaves there, but for the value that an IN reads. So a driver of the root's that passes parameters in
 registers doesn't work under hv yet (#3123). A command without any does, such as those of ACPI.

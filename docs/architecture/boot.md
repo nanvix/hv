@@ -48,7 +48,7 @@ sequenceDiagram
     L->>FW: ExitBootServices
     L->>B: jump to hv with BootInfo
     Note over B: own stack, GDT, TSS, and IDT<br/>consoles and log ring
-    Note over B: validate BootInfo<br/>refuse to start if a lock bit is open<br/>find the ACPI tables, and refuse to start if the firmware doesn't vouch for its SMI handlers<br/>parse ACPI (DMAR first), build the frame table with the RMRR and ACPI regions reserved<br/>x2APIC mode
+    Note over B: validate BootInfo<br/>refuse to start if a lock bit is open<br/>find the ACPI tables, and refuse to start if the firmware doesn't vouch for its SMI handlers<br/>refuse to start if the chipset's switch for SMIs isn't locked<br/>parse ACPI (DMAR first), build the frame table with the RMRR and ACPI regions reserved<br/>x2APIC mode
     B->>A: INIT, to every other processor, out of the firmware's loop
     B->>IO: root identity domain on every DRHD (or take over firmware's VT-d)
     Note over B,IO: from here on, hv's memory is DMA-protected
@@ -119,6 +119,24 @@ into a warning, too. QEMU needs that: the firmware that hv's scenarios run has n
 if it was built with SMM or QEMU's variable store, and without the third flag. hv makes no exception where it runs
 under another hypervisor, whose virtual firmware may have no WSMT either.
 
+Once hv knows the platform's sleep registers, it checks that the root can't turn the chipset's SMIs off and on (#3123). An
+SMI handler may answer a command of the root's in any CPU's registers, so hv makes these commands while no CPU has a
+register that it goes on with ([the root partition](root-partition.md#commands-to-the-firmwares-smi-handler)). A root that
+turned SMIs off before a command, and on again later, would have the handler answer after that. The chipset's switch is
+GBL_SMI_EN, bit 0 of SMI_EN, 2Ch ports above PM1a's control register, and the firmware locks it with SMI_LOCK. That bit is
+in the memory of a device that the firmware hides from PCI. But by Intel's datasheets, a locked switch doesn't move: "When
+the SMI_LOCK bit is set, this bit cannot be changed" (`locks::table`). So hv tries it (`locks::smi`): it writes the switch
+the other way round, and reads it back.
+
+- **If it stays,** the firmware locked it, and nothing has changed.
+- **If it moves,** hv puts it back, and refuses to start, or only warns under `unsafe_unlocked_platform`. For that moment,
+  the chipset's SMIs are off, or on where they were off.
+- **A change of SMI_EN by the firmware's handler is lost** if it comes between hv's read and its write, which writes the
+  other bits back as hv read them.
+- hv tries the switch only on the chipsets that hv-boot's table knows, beside its host bridges, and on QEMU's, which has
+  the same switch and its lock, and whose firmware leaves it open. Elsewhere, as on AMD's, hv starts only with
+  `unsafe_unlocked_platform`, and leaves the chipset alone.
+
 hv then parses ACPI with DMAR first and marks every RMRR and ACPI region `Reserved` before it allocates anything. It
 refuses a second DMAR, whose units it would leave undriven (#3046), a DMAR without units, a unit outside PCI segment 0,
 the only one that v0 drives, and register bases that are 0,
@@ -164,7 +182,8 @@ Why this order:
   PCIEXBAR read-only outside SMM. Older families, where only a root policy over the host bridge's registers could
   keep them in place, are refused.
 - An SMI handler that doesn't check the addresses that the root gives it would reach hv's memory for the root, so hv
-  starts only where the firmware says that its handlers check them.
+  starts only where the firmware says that its handlers check them. And one that the root could call late would change
+  hv's registers, so hv starts only where the root can't put SMIs off.
 - Without draining, a DMA write translated before an unmap could still land after it, in the frame's next owner, so
   hv doesn't start on such VT-d hardware either.
 - Without a catch-all unit, a device that no unit lists would bypass VT-d altogether, so hv doesn't start without

@@ -3,7 +3,8 @@
 
 use alloc::format;
 
-use super::table::{INTEL, LOCKS, known};
+use super::smi::{BIOS_RLS, EOS, GBL_SMI_EN, SmiEn, is_locked, port};
+use super::table::{INTEL, LOCKS, Q35, has_smi_switch, known};
 use super::{
     Name, Refusal, Refused, check_closed, check_known, check_smrr, closed, config_address,
     first_open, smrr_covers, smrr_range, tseg,
@@ -184,6 +185,62 @@ fn refuses_an_smrr_that_doesnt_cover_tseg() {
     }
 }
 
+/// SMI_EN on a chipset whose SMI_LOCK is `lock`, and how often hv wrote it.
+struct Switch {
+    value: u32,
+    lock: bool,
+    writes: usize,
+}
+
+impl SmiEn for Switch {
+    fn read(&mut self) -> u32 {
+        self.value
+    }
+
+    fn write(&mut self, value: u32) {
+        assert_eq!(value & (EOS | BIOS_RLS), 0);
+        let kept = if self.lock { EOS | GBL_SMI_EN } else { EOS };
+        self.value = value & !kept | self.value & kept;
+        self.writes += 1;
+    }
+}
+
+#[test]
+fn a_switch_is_locked_if_it_doesnt_move_and_stays_as_it_was() {
+    // Some events' enables and EOS, with SMIs on and off.
+    for value in [0x0000_202b, 0x0000_202a] {
+        for lock in [true, false] {
+            let mut smi_en = Switch {
+                value,
+                lock,
+                writes: 0,
+            };
+            assert_eq!(is_locked(&mut smi_en), lock);
+            assert_eq!(smi_en.value, value);
+            // Only a switch that moved has to go back.
+            assert_eq!(smi_en.writes, if lock { 1 } else { 2 });
+        }
+    }
+}
+
+#[test]
+fn finds_the_switch_from_pm1as_control_register() {
+    // QEMU's q35, and the last port from which the register fits.
+    assert_eq!(port(0x604), Some(0x630));
+    assert_eq!(port(0xffd0), Some(0xfffc));
+    assert_eq!(port(0xffd1), None);
+    assert_eq!(port(0xffff), None);
+}
+
+#[test]
+fn knows_the_switch_of_its_host_bridges_and_of_qemus() {
+    assert!(has_smi_switch(INTEL, 0x4610));
+    assert!(has_smi_switch(INTEL, Q35));
+    assert!(!has_smi_switch(INTEL, 0x4601));
+    assert!(!has_smi_switch(0x1022, 0x4610));
+    assert!(!has_smi_switch(0x1022, Q35));
+}
+
 #[test]
 fn says_each_refusal_as_hvs_log_does() {
     let pavpc = LOCKS[index(Name::Pavpc)];
@@ -229,6 +286,14 @@ fn says_each_refusal_as_hvs_log_does() {
         (
             Refusal::CpuSmrr { index: 3 },
             "CPU 3's SMRR differs from the bootstrap processor's",
+        ),
+        (
+            Refusal::SmiSwitch { port: Some(0x1830) },
+            "firmware left the switch for SMIs open: GBL_SMI_EN, at port 0x1830",
+        ),
+        (
+            Refusal::SmiSwitch { port: None },
+            "the FADT's PM1a control register doesn't lead to the switch for SMIs",
         ),
     ];
     for (refusal, line) in cases {

@@ -20,6 +20,7 @@ com1 = [
     "hv: platform locks: host bridge 8086:29c0 unknown, so not checked",
     "hv: warning: platform locks: the firmware doesn't vouch for its SMI handlers: it lists no WSMT",
     "hv: warning: hv.toml's unsafe_vtd_without_catch_all is set",
+    "hv: warning: platform locks: firmware left the switch for SMIs open: GBL_SMI_EN, at port 0x630",
     "hv: VT-d: identity domain on every unit",
     "hv: deposit pool: up to ",
     "hv: BootInfo v6",

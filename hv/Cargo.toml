@@ -57,7 +57,8 @@ bench = false
 # its entry; with test-firmware-loop, hv writes a program over the loop in which the firmware left the
 # other processors, as the root could, and checks that its INIT stops the program; with test-smi-stop,
 # CPU 3 raises #UD while another CPU holds it for the root's first command to the firmware's SMI
-# handler.
+# handler; with test-smi-lock, hv locks the switch for SMIs of QEMU's chipset, as firmware does, before it
+# checks the lock.
 [features]
 test-gp = []
 test-db = []
@@ -77,6 +78,7 @@ test-queue-stays-on = ["test-takeover"]
 test-hvctl = []
 test-firmware-loop = []
 test-smi-stop = []
+test-smi-lock = []
 
 # `cargo xtask build` builds this package for this target only. `cargo xtask lint` lints it once more
 # with each of these sets, which cover every test hook: test-root and test-shootdown on their own,
@@ -86,7 +88,7 @@ target = "x86_64-unknown-none"
 lint-features = [
     "test-root",
     "test-shootdown",
-    "test-gp,test-db,test-ud,test-pf,test-vmx,test-svm,test-child,test-crash,test-hang,test-mce,test-dma,test-takeover,test-queue-stays-on,test-hvctl,test-firmware-loop,test-smi-stop",
+    "test-gp,test-db,test-ud,test-pf,test-vmx,test-svm,test-child,test-crash,test-hang,test-mce,test-dma,test-takeover,test-queue-stays-on,test-hvctl,test-firmware-loop,test-smi-stop,test-smi-lock",
 ]
 
 [lints]

@@ -299,6 +299,11 @@ The refusals that real firmware may trip:
   - **How common it is:** of the 89 machines with a chipset of the 11th to 14th generations in
     [linuxhw/ACPI](https://github.com/linuxhw/ACPI), 75 have all three flags, among them all nine desktops of the 12th
     to 14th generations; 6 have only the third, 6 none, and 2 no WSMT. Some of HP's list two, each with all three.
+- **An open switch for the chipset's SMIs.** With it, the root could turn SMIs off, and have the firmware's SMI handler
+  answer a command later, in hv's registers (#3123). The firmware locks it with SMI_LOCK. hv tries to move the switch,
+  and refuses to start if it moves ([boot](architecture/boot.md#vt-d-first)). The symptom is `hv refuses to start:
+  firmware left the switch for SMIs open: GBL_SMI_EN, at port 0x1830`. We know of no machine that has it open: Intel's
+  reference firmware for these lines locks it unless the vendor turns that off. Newer firmware is all that would help.
 - **A CPU without a fix against speculation.** hv refuses to start on a CPU that's known to lack what its mitigations
   need there ([speculation mitigations](architecture/partitions-and-world-switch.md#speculation-mitigations)), most of
   which microcode brings. The symptom is `hv refuses to start: CPU N lacks …; hv loads no microcode, so only newer

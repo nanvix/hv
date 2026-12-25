@@ -15,12 +15,14 @@
 //!
 //! `check_known`, `check_closed`, and `check_smrr` make hv's decisions in the order that hv's boot
 //! takes them, and a [`Refusal`] says why hv refuses, in the words of hv's log, so that tools that
-//! predict hv's refusals off the machine print hv's own lines.
+//! predict hv's refusals off the machine print hv's own lines. One lock, the chipset's for its SMIs,
+//! hv can't read, so it tries what it locks ([`smi`]).
 
 use core::fmt;
 
 use vstd::prelude::*;
 
+pub mod smi;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 pub mod table;
@@ -185,6 +187,10 @@ pub enum Refusal {
     Smrr { base: Option<u64>, mask: Option<u64>, start: u64, end: u64 },
     /// The SMRR of the CPU that hv numbers `index` isn't the bootstrap processor's.
     CpuSmrr { index: u32 },
+    /// Firmware left the chipset's switch for SMIs open: a write moves it, in SMI_EN at `port`. Or hv
+    /// doesn't find SMI_EN (`None`), since the FADT names no PM1a control register, or its port would
+    /// be past the last one.
+    SmiSwitch { port: Option<u16> },
 }
 
 /// A refusal as hv's log says it, after `hv: error: `: "hv refuses to start: ", then why.
@@ -296,6 +302,12 @@ impl fmt::Display for Refusal {
             },
             Refusal::CpuSmrr { index } => {
                 write!(f, "CPU {index}'s SMRR differs from the bootstrap processor's")
+            },
+            Refusal::SmiSwitch { port: Some(port) } => {
+                write!(f, "firmware left the switch for SMIs open: GBL_SMI_EN, at port {port:#x}")
+            },
+            Refusal::SmiSwitch { port: None } => {
+                f.write_str("the FADT's PM1a control register doesn't lead to the switch for SMIs")
             },
         }
     }

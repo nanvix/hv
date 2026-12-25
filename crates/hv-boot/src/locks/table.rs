@@ -18,6 +18,13 @@
 //! that the host bridge places, on every CPU, which keeps software outside SMM out of SMRAM and
 //! which only SMM can change (SDM Vol. 4, Table 2-2); and, as defense in depth, every lock bit that
 //! the datasheets give the host bridge's registers.
+//!
+//! The chipsets beside these host bridges are the 500 to 700 series: 631120 and 710279 describe those
+//! on the processor's package, and 742460 and 743845 the desktops'. Each has PM1a's control register 4
+//! ports above the base of its power management's ports (section 4.2.2), and SMI_EN 30h ports above
+//! it. SMI_EN's bit 0, GBL_SMI_EN, turns the chipset's SMIs on and off: "When the SMI_LOCK bit is set,
+//! this bit cannot be changed" (section 4.2.5, and in 743845 section 4.2.4). hv requires that, too
+//! ([`smi`](super::smi)).
 
 use vstd::prelude::*;
 
@@ -61,6 +68,11 @@ pub const HOST_BRIDGES: [u16; 21] = [
     0xa705,
     0xa740,
 ];
+
+/// QEMU's q35 host bridge. hv knows none of its locks, but the chipset beside it, QEMU's model of the
+/// ICH9, has the switch for SMIs, and its lock, as [`HOST_BRIDGES`]' chipsets do (hw/isa/lpc_ich9.c).
+/// So hv's tests show how it tries the switch.
+pub const Q35: u16 = 0x29c0;
 
 /// MSR_BIOS_DONE.
 pub const MSR_BIOS_DONE: u32 = 0x151;
@@ -121,6 +133,15 @@ pub fn known(vendor: u16, device: u16) -> (r: bool)
         r == (vendor == INTEL && HOST_BRIDGES@.contains(device)),
 {
     vendor == INTEL && holds(HOST_BRIDGES.as_slice(), device)
+}
+
+/// Whether the chipset beside the host bridge whose PCI vendor and device IDs are `vendor` and
+/// `device` has the switch for SMIs where [`smi`](super::smi) looks for it.
+pub fn has_smi_switch(vendor: u16, device: u16) -> (r: bool)
+    ensures
+        r == (vendor == INTEL && (HOST_BRIDGES@.contains(device) || device == Q35)),
+{
+    known(vendor, device) || vendor == INTEL && device == Q35
 }
 
 /// Whether `devices` holds `device`.

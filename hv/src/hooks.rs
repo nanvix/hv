@@ -5,8 +5,9 @@
 //! panics, or hangs on purpose, so that a scenario checks hv's exception path or its crash
 //! diagnostics end to end; takes VT-d over again, so that a scenario checks the path that takes it
 //! over from firmware; aims a device's DMA at hv's memory, so that a scenario checks that VT-d
-//! stops it; or runs a program of the root's on the processors that the firmware left in a loop, so
-//! that a scenario checks that hv's INIT stops it.
+//! stops it; runs a program of the root's on the processors that the firmware left in a loop, so
+//! that a scenario checks that hv's INIT stops it; or locks the chipset's switch for SMIs, so that a
+//! scenario checks that hv finds it locked.
 
 #[cfg(any(
     feature = "test-ud",
@@ -35,8 +36,12 @@ pub mod firmware_loop;
 #[cfg(feature = "test-takeover")]
 pub mod takeover;
 
+#[cfg(feature = "test-smi-lock")]
+use hv_boot::locks::{CONFIG_ADDRESS, CONFIG_DATA};
 #[cfg(feature = "test-gp")]
 use hv_intrinsics::msr;
+#[cfg(feature = "test-smi-lock")]
+use hv_intrinsics::port;
 
 #[cfg(feature = "test-db")]
 use crate::exception::RESUMED_AT;
@@ -79,6 +84,21 @@ const IA32_PAT: u32 = 0x277;
 /// swapped the halves or returned one twice would show.
 #[cfg(feature = "test-gp")]
 const IA32_EFER: u32 = 0xc000_0080;
+
+/// Locks the switch for SMIs of QEMU's q35, as firmware built for SMM does: sets SMI_LOCK, bit 4 of
+/// the ICH9's GEN_PMCON_1, at offset A0h of the LPC bridge's configuration space (00:1f.0).
+#[cfg(feature = "test-smi-lock")]
+pub fn lock_smi_switch() {
+    const GEN_PMCON_1: u32 = 1 << 31 | 0x1f << 11 | 0xa0;
+    const SMI_LOCK: u32 = 1 << 4;
+    // SAFETY: only the bootstrap processor runs, and nothing else uses the configuration ports
+    // meanwhile. The lock keeps the chipset's SMIs on or off, as they are.
+    unsafe {
+        port::write_u32(CONFIG_ADDRESS, GEN_PMCON_1);
+        let value = port::read_u32(CONFIG_DATA);
+        port::write_u32(CONFIG_DATA, value | SMI_LOCK);
+    }
+}
 
 /// Raises #GP with a WRMSR to the x2APIC ID register through `msr::try_write`, whose #GP hv
 /// recovers from, then rewrites IA32_SYSENTER_CS with its own value through it, and logs whether
