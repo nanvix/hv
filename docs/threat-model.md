@@ -134,9 +134,9 @@ flowchart LR
   invalidation queue won't stop, it refuses to start (owner decision, 2026-12-03).
 - The DMAR lists the VT-d unit of each of the processor's Thunderbolt ports that's there. hv compares the DMAR with the
   registers in which the firmware placed the processor's other units ([boot](architecture/boot.md#vt-d-first)). It can't
-  do so for these, since no datasheet gives their registers: coreboot's code alone does (#3122). Behind a unit that's
-  left out, a device could reach all of memory. The WSMT's flag SYSTEM_RESOURCE_PROTECTION keeps the IOMMUs where they
-  are, but doesn't say that the DMAR lists them.
+  do so for these, since no datasheet gives their registers, only firmware's source code does (#3122). Behind a unit
+  that's left out, a device could reach all of memory. The WSMT's flag SYSTEM_RESOURCE_PROTECTION keeps the IOMMUs where
+  they are, but doesn't say that the DMAR lists them.
 - The firmware's root table lists every table that names an IOMMU or a sleep register: the DMAR, the IVRS, and the
   FADT. hv reads the XSDT where the RSDP gives one, and the RSDT otherwise, as ACPI has an operating system do (6.5,
   §5.2.8), and doesn't look for a table that only the RSDT lists beside an XSDT. Where the root table lists no FADT, or

@@ -15,9 +15,12 @@
 //! Volume 2 gives the registers, among them the "Graphics Intel VT remap engine registers
 //! (GFXVTBAR)" and the "PEG/DMI VC0 Intel VT remap engine registers (VTDPVC0BAR)": 631122, page 45,
 //! for the 11th generation's UP3, UP4, and H35 lines; 655259, 26, and 710723, 50, for the 12th's S
-//! and H lines; and 743846, 42, for the 13th and 14th's S lines. Once firmware is done, software
-//! only reads them ("BIOS RW, SMM R, OS R"), and so it is with the register that turns the devices
-//! on (DEVEN). So the root can't change what hv found.
+//! and H lines; and 743846, 42, for the 13th and 14th's S lines. Intel's own firmware code says the
+//! same of these two, "HW UNIT1 for IGD" and "HW UNIT3 for all other - PEG, USB, SATA etc" (Slim
+//! Bootloader's `Silicon/AlderlakePkg/Include/Register/VtdRegs.h`, at commit 18dfcfcee).
+//!
+//! Once firmware is done, software only reads these registers ("BIOS RW, SMM R, OS R"), and so it
+//! is with the one that turns the devices on (DEVEN). So the root can't change what hv found.
 
 use vstd::prelude::*;
 
