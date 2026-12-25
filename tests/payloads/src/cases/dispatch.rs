@@ -356,7 +356,7 @@ fn log_bytes<const N: usize>() -> [u8; N] {
 }
 
 /// Stats of `scope`, for `partition` and `vp`: the output's first four words, or the status.
-fn stats_call(partition: u64, vp: u32, scope: u32) -> Result<[u64; 4], Status> {
+pub(super) fn stats_call(partition: u64, vp: u32, scope: u32) -> Result<[u64; 4], Status> {
     let input = [partition, u64::from(vp) | u64::from(scope) << 32];
     // SAFETY: Stats writes only the output page.
     let regs = unsafe { hypercall::paged(Control::simple(CallCode::STATS), input) };

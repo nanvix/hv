@@ -200,8 +200,10 @@ pub(crate) fn pace(file: &File) -> Outcome {
     // 40 ms, at the fake hv's 1 GHz.
     pages[0].write(RBX, 40_000_000u64);
     let (result, status) = running(file, id, 0, || {
-        // A slow machine may leave hvdrv no time to arm its last timer, so the VP gets three tries.
-        for _ in 0..3 {
+        // On a slow machine, hvdrv may get no time to arm its last timer, and an older one that it
+        // left in place may come late enough to pass for it. So hvdrv's must come in two tries of ten.
+        let mut came = 0;
+        for _ in 0..10 {
             wait("a VP's ticks", || Ok(pages[0].read::<u64>(RAX) != TICK))?;
             let rcx: u64 = pages[0].read(RCX);
             if pages[0].read::<u64>(RAX) != HALT {
@@ -210,13 +212,13 @@ pub(crate) fn pace(file: &File) -> Outcome {
             }
             thread::sleep(ASLEEP);
             match vp_stats(file, id, 0)?.dispatches - rcx {
-                0 => {
-                    pages[0].write(RAX, TICK);
-                    assert_interrupt(file, id, 0)?;
-                }
-                1 => return Ok(()),
+                0 => {}
+                1 if came == 1 => return Ok(()),
+                1 => came = 1,
                 wakes => return Err(format!("hvdrv's timer woke a halted VP {wakes} times")),
             }
+            pages[0].write(RAX, TICK);
+            assert_interrupt(file, id, 0)?;
         }
         Err("hvdrv's timer doesn't come where its `armed` says".into())
     })?;

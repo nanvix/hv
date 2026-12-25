@@ -253,10 +253,14 @@ pub fn reported(armed: Option<u64>, tsc: u64, offset: u64) -> (r: u64)
 
 /// Whether a run ends before an entry, as hv's own return, so that hvdrv re-arms its timer for the
 /// VP: the deadline that the run page would report, `reported`, is set, and hvdrv's timer, armed at
-/// `armed`, isn't armed, or is armed later (`spec::rearms`). The return doesn't repeat, since the
-/// deadline reported doesn't move with the root's TSC, so once hvdrv arms its timer there, this no
-/// longer holds: within the TSC's reach, it's the guest's deadline less the partition's offset, or
-/// the value at which the timer's clock gets to a count's end; beyond it, both are `u64::MAX`.
+/// `armed`, isn't armed, or is armed later (`spec::rearms`). The return doesn't repeat for one
+/// deadline, since the deadline reported doesn't move with the root's TSC, so once hvdrv arms its
+/// timer there, this no longer holds: within the TSC's reach, it's the guest's deadline less the
+/// partition's offset, or the value at which the timer's clock gets to a count's end; beyond it,
+/// both are `u64::MAX`. A periodic count's deadline does move on, to its next end, once it has passed
+/// and a dispatch expires the timer. So this holds again for each end, before the entry with its
+/// interrupt, unless hvdrv has armed its timer for the next one by then (docs/hvdrv.md, "VPs and the
+/// run loop").
 pub fn rearms(reported: u64, armed: u64) -> (r: bool)
     ensures
         r == spec::rearms(reported, armed),
