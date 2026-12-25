@@ -44,8 +44,8 @@ verus! {
 ///   walks in `pm` and caches, `tlbs(c)`, in the context that it runs its guest in, `ctxs(c)`,
 ///   while it runs, in protocol state `s`, the partition that `st` has it run, and the context's
 ///   tags stand for its root: a CPU between two partitions runs hv, which writes no guest's memory
-///   as a guest would, and so do a CPU between its dispatch's park and its next enter and a CPU
-///   whose context's tags stand for no root;
+///   as a guest would, and so do a CPU that `s` has inside another partition than `st` does, for a
+///   dispatch (`running_ok`), and a CPU whose context's tags stand for no root;
 /// - the processor of such a CPU, through its walks of the tables (`C::walk_write`);
 /// - devices, through the IOMMUs of `iommu`, by what each IOMMU `i` walks in `pm` and caches,
 ///   `caches(i)`.

@@ -1164,6 +1164,7 @@ impl<R, M: Records<R>> Slot<R, M> {
                 None,
                 spec::vp_receipt(r.1@, r.0),
             ),
+            send::spec::found_wf(r.1@),
     {
         let (lock, instance) = self.local();
         proof {

@@ -24,7 +24,7 @@ use hv_spec::hypercall::fast_path::{calls, fast_msrs, hypercall_policy_valid, ms
 use hv_spec::hypercall::partition::{handleable_msrs, set_hypercall_policy, set_msr_policy};
 
 #[cfg(verus_keep_ghost)]
-mod proofs;
+pub(super) mod proofs;
 #[cfg(test)]
 mod tests;
 
