@@ -1055,7 +1055,11 @@ hold, below).
   keeps the record's limits and CPUID entries (`Record::keeps_areas`), and the run states them too.
 - **Not proved.**
   - **That a child runs on its own registers, and the root on its own again (#3026),** except, under VMX, for CR2, DR0
-    to DR3, DR6, and the general registers but RSP (above). The model leaves the world switch to hv, and hv's proofs
+    to DR3, DR6, and the general registers but RSP (above). Under SVM, hv-svm's `Block::run` proves it of a single VMRUN
+    (`block::run::regs::ran_on_own`): the guest finds in each register what its block holds, and the block then holds
+    what the guest left, if the exit defines that. This leaves out RIP, RFLAGS, DR6, and IA32_DEBUGCTL, which hv-svm
+    changes itself around a run, IA32_SPEC_CTRL, and what a guest finds in LSTAR, CSTAR, and KernelGsBase where the
+    block's address isn't canonical. The model leaves the world switch to hv, and hv's proofs
     stop at its own records (above): no contract says that the processor holds a record's values while the child runs,
     or the root's afterwards. hv-vp's run doesn't see what hv-vmx's entry ensures of those registers either, since
     hv-virt's `Processor` can't say it. That rests on trusted code (below); on hv-vp's `dispatch`, hv-svm's `Runner`,

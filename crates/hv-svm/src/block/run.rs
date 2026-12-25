@@ -181,11 +181,12 @@ impl Block {
     /// Runs the block's guest on this processor until its next #VMEXIT, as `run_raw` describes, with
     /// the block's registers in the processor: the VMCB's, which VMRUN and the trampoline's VMLOAD
     /// load; the general registers, which the trampoline does; and DR0 to DR3, which this loads
-    /// before the VMRUN and takes back after it (`debug`), since no VM transition switches them. So
-    /// the guest finds in each register what the block holds for it, and the block then holds what
-    /// the guest left (`regs::ran_on_own`), but where hv-svm changes a register itself
-    /// (`regs::adjusted`), and in LSTAR, CSTAR, and KernelGsBase where the block holds an address that
-    /// isn't canonical (`regs::loadable`).
+    /// before the VMRUN and takes back after it (`debug`), since no VM transition switches them. This
+    /// proves two things (`regs::ran_on_own`) of the registers that hv-svm switches, but for the four
+    /// that it changes itself around a run, and IA32_SPEC_CTRL (`regs::covered`). If the guest ran, it
+    /// found in each what the block holds for it, but in LSTAR, CSTAR, and KernelGsBase only where
+    /// that's a canonical address (`regs::loadable`). And if the exit defines what the guest left,
+    /// which a shutdown doesn't, the block then holds that in each.
     ///
     /// The VMCB holds what `spec::run_frame` allows, the view's registers change, but for
     /// IA32_DEBUGCTL, which only the exit's take-back changes (`conclude_switch`), and nothing else

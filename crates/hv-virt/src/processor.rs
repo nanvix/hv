@@ -34,7 +34,9 @@ verus! {
 /// A run of a guest on a CPU, from an entry to the next exit, as the backend's record of its runs has
 /// it.
 pub ghost struct Run {
-    /// The view of the guest's control block (`ControlBlock::guest`) with which hv entered it.
+    /// The view of the guest's control block (`ControlBlock::guest`) from which hv composed the entry.
+    /// Its RIP is still that of an instruction whose event the entry injects, though SVM's entry moves
+    /// past it.
     // Plain builds compile the record, but leave out `guest::spec`.
     #[cfg(verus_keep_ghost)]
     pub guest: Guest,

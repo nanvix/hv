@@ -242,10 +242,12 @@ pub open spec fn due(g: Guest, r: HwReg) -> int {
     }
 }
 
-/// VMLOAD loads register `r` as guest `g` is due it, on a processor with capabilities `caps`:
-/// always, but for LSTAR, CSTAR, and KernelGsBase, of which the APM says so of canonical addresses
-/// alone (hv-hwspec's `state::vmload_loaded`). Those registers hold no others, since WRMSR refuses
-/// them, and hv-vp's dispatch checks the ones that it sets (`exits::msrs_loadable`).
+/// What a VMRUN's guest `g` finds in register `r` is known to be what it's due (`ran_on_own`), on a
+/// processor with capabilities `caps`: in every register but LSTAR, CSTAR, and KernelGsBase, and in
+/// these where the block holds a canonical address, since the APM says of those alone that VMLOAD
+/// loads them (hv-hwspec's `state::vmload_loaded`). The block doesn't rule out another one. But no
+/// guest leaves one there, since WRMSR refuses it, and hv-vp's dispatch checks the ones that it sets
+/// (`exits::msrs_loadable`).
 pub open spec fn loadable(caps: SvmCaps, g: Guest, r: HwReg) -> bool {
     r == HwReg::Msr(LSTAR) || r == HwReg::Msr(CSTAR) || r == HwReg::Msr(KERNEL_GS_BASE)
         ==> canonical(caps, due(g, r) as u64)
@@ -258,6 +260,7 @@ pub open spec fn loadable(caps: SvmCaps, g: Guest, r: HwReg) -> bool {
 /// - what VMRUN loads from the VMCB (§15.5.1), and what the trampoline's VMLOAD does (§15.5.2);
 /// - the general registers but RAX and RSP, which are the VMCB's, as the trampoline loads them;
 /// - DR0 to DR3, which none of these loads, as they were.
+#[verifier::opaque]
 pub open spec fn found(
     caps: SvmCaps,
     v: model::Vmcb,
@@ -277,6 +280,7 @@ pub open spec fn found(
 /// - what #VMEXIT saves in the VMCB (§15.6), and what the trampoline's VMSAVE does (§15.5.2);
 /// - the general registers but RAX and RSP, which are the VMCB's, as the trampoline saves them;
 /// - DR0 to DR3, which none of these changes.
+#[verifier::opaque]
 pub open spec fn left(
     before: model::Vmcb,
     after: model::Vmcb,
@@ -291,9 +295,10 @@ pub open spec fn left(
 }
 
 /// The guest of block `b`, as hv composed it for VMRUN `v`, ran on its own registers, on a processor
-/// with capabilities `caps`, and block `a` holds what it left (`Block::run`): if the guest ran, it
-/// found what it's due by the block's view, in each register that VMLOAD loads as it is (`loadable`),
-/// and if the exit defines what it left, that is what `a` holds.
+/// with capabilities `caps`, and block `a` holds what it left (`Block::run`), in the registers that
+/// this module speaks of (`covered`): if the guest ran, it found in each what it's due by the block's
+/// view, where that's known (`loadable`); and if the exit defines what it left, which a shutdown
+/// doesn't (`save_defined`), `a` holds that in each.
 #[verifier::opaque]
 pub open spec fn ran_on_own(caps: SvmCaps, b: Block, a: Block, v: Vmrun) -> bool {
     &&& v.code() != VMEXIT_INVALID ==> forall|r: HwReg|

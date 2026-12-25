@@ -317,6 +317,7 @@ proof fn lemma_found(caps: SvmCaps, b: Block, g: State, r: HwReg)
     ensures
         held(g, r) == due(b.guest(), r),
 {
+    reveal(found);
     lemma_covered(r);
     lemma_cpl(caps, b);
     lemma_view(b, r);
@@ -346,6 +347,7 @@ proof fn lemma_left(before: model::Vmcb, a: Block, g: State, r: HwReg)
     ensures
         held(g, r) == held(a.state(), r),
 {
+    reveal(left);
     lemma_covered(r);
     let (v, x) = (a.page()@.save, g.vmcb.save);
     assert(unsaved(before, a.page()@).control == a.page()@.control);
