@@ -839,8 +839,8 @@ hold, below).
     injects from its slot (`Host::take`), and that a run delivers the one that the run page asks for
     (`dispatch::take_injection`). hv-vp's code does all three, but no contract says so; host tests check them (#3030).
     That a stage B VP's run takes what it injects is proved (`apic::plan::plan_take`).
-  - That a VP's run is hv-spec's steps, one after the other: the run returns its own (`child::steps::Steps`), and
-    [composition](composition.md#transitions-and-the-abstraction) argues the rest (#3034).
+  - That a stage B VP's run is hv-spec's steps, one after the other: the run returns its own (`child::steps::Steps`),
+    and [composition](composition.md#transitions-and-the-abstraction) argues the rest (#3034).
   - That an IPI's receivers get their kicks: tests check it. A lost kick would only delay an event, and liveness is out
     of scope.
 - **Trusted.** Under VMX, that an NMI that the guest took blocks the next until its IRET: the processor tracks the
@@ -1215,6 +1215,7 @@ hold, below).
 | Fast paths' pages: hv's writes go to no other frame, and leave the page that hv-spec says, with some scale in the reference TSC page | hv-partition `Vps::write_hypercall_page`, `set_page_msrs`, by `ports::spec::hypercall_frame`, `tsc_frame`; hv-spec `abi::pages::proofs::lemma_hypercall_stores`, `lemma_tsc_stores` |
 | A child's run returns its steps: each starts from the record, and the run page's PIC vector, where the one before it ended, and holds its fact: at every exit, what hv left of the VP there. A lemma below takes each, but for what the end of a stage B VP's access to its vLAPIC leaves (#2784). And the run ends with its last step's stop, which is the exit's own where hv forwards it, and the one that hv's work for the exit calls for, once it's done: a stage B VP's HLT, or an EOI that its vLAPIC broadcasts | hv-vp `child::run`, `child::steps::Steps::ends`, `Step::ok`, `Own`, `finished`, `child::handed` |
 | A dispatch hands on its run's steps: they start from the record that its checks left, once loaded, and the run page's vector, and end at the record that it hands back or parks, but for what the host saves, and the vector that the run page gets; and it reports the run's stop, or a shutdown for a VP whose XSAVE area hv lost, since XRSTORS wouldn't take it | hv-vp `dispatch::dispatch`, `end_run`, `dispatch::ran::Ran::ok`, `loaded`, `saved`, `reported` |
+| hv-spec goes along with a stage A VP's run: whatever the other CPUs, the root, and the devices do in between, it has steps of its own for each of the run's, and wherever they lead, the VP is as the run has it, given that the events that a plan read are the VP's pending ones, with the ones that hv gave back to its slot, and that no write cleared one while hv read them (#3030), that hv-spec takes each exit that hv forwards or serves, but a HLT, with what hv read of the host as the model has it (#3031), and, for each call that hv serves, that the VP hasn't changed XMM0 to XMM5 since the run started (#3034). Where hv stops the machine, hv-spec has no step | hv-vp `switch::follows::lemma_run`, `switch::follows::spec::follows`, `Leg::takes`, `Leg::given` |
 | A run that ends before an entry, or at one that ran nothing, leaves the VP as `Yield` does | hv-vp `switch::unplanned::lemma_unplanned_a`, `lemma_unplanned_b`, `lemma_late_a`; `switch::stage_b::early::lemma_late_b` |
 | A forwarded exit, a stage A VP's HLT among them (from a record whose IA32_DEBUGCTL is 0, as the run states), and a shutdown, leave it as `to_root` does | hv-vp `switch::exited::lemma_exited_a`, `lemma_exited_b`, `lemma_hlt_a`; `switch::shut::lemma_shut_a`, `lemma_shut_b` |
 | hv-spec allows each exit that hv forwards, given what the host told the run of an MSR, a nested fault, or a VMCALL (three rows of [composition](composition.md#the-child-run-loop-dispatchvp)) | hv-vp `switch::forwarded::lemma_forwarded`, `grounds`, and `switch::exited::lemma_hlt_a` for a stage A VP's HLT; hv-virt `lemma_route` |
@@ -1856,14 +1857,15 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
     INVALID_PARTITION_ID before it reaches that refusal, which stays as defense in depth.
 - **Not proved.**
   - **That a child's run is hv-spec's steps, one after the other (#3034).** `child::run` returns its own steps, each
-    with the fact that hv's proofs have of it, and `dispatch` hands them on (`child::steps::Steps`, above). But no lemma
-    takes hv-spec's steps along that list yet. The list has the steps in the middle of an exit's handling, too: a stage
-    B VP's access to its vLAPIC, its halt, and its events that go back, of which it loses none but a PIC vector for
-    which its run page has no room (`none_lost`). A stage A VP's event that goes back to its slot has no step yet
-    (#3030). That the run writes the VP's APIC side in no hold without a step is the code's. hv has one such hold, for
-    an IPI that the VP sends itself (`HeldBus::send_ipi`), and its step is the receiver's (#3135). Nor does the list say
-    that hv sends the IPI that an access to the ICR asks for, or why hv leaves an access to a page that the vLAPIC
-    claims to the VMM. That the run is hv-spec's steps is argued in
+    with the fact that hv's proofs have of it, and `dispatch` hands them on (`child::steps::Steps`, above). For a stage A
+    VP, `switch::follows::lemma_run` takes hv-spec's steps along that list, given what the table above says. For a
+    stage B VP, no lemma does yet. The list has the steps in the middle of an exit's handling, too: a stage B VP's
+    access to its vLAPIC, its halt, and its events that go back, of which it loses none but a PIC vector for which its
+    run page has no room (`none_lost`). A stage A VP's event that goes back to its slot has no step yet (#3030). That
+    the run writes the VP's APIC side in no hold without a step is the code's. hv has one such hold, for an IPI that the
+    VP sends itself (`HeldBus::send_ipi`), and its step is the receiver's (#3135). Nor does the list say that hv sends
+    the IPI that an access to the ICR asks for, or why hv leaves an access to a page that the vLAPIC claims to the VMM.
+    That a stage B VP's run is hv-spec's steps is argued in
     [composition](composition.md#transitions-and-the-abstraction).
   - **DispatchVp's return to the root (#3031).** It's the glue's, and it differs from the model's in one place: a VP
     that hv refuses to enter in the run goes to the VMM as `EXIT`, with a message, where the model's `Yield` returns
@@ -2137,8 +2139,9 @@ What M8 proves of SVM and AMD-Vi is in the theorems' own tables.
   call's invalidations. It proves that the obligation gives T1–T5 and T10 in every state that hv reaches. Nothing proves
   that hv meets it. Each call but DispatchVp is proved to be a step of the model's, or, for a finalized child's
   AssertVirtualInterrupt, the sequence of its holds, against hv-partition's ports (hv-hypercall's `lemma_t7`), and hv-vp
-  proves what each hold, exit, and return of DispatchVp's run does, where its code states it. That the run's steps are
-  hv-spec's in order (#3034), and that the processor gets what hv's records hold (#3026), is argued. The wiring, which
+  proves what each hold, exit, and return of DispatchVp's run does, where its code states it, and that hv-spec goes along
+  with a stage A VP's run (`switch::follows::lemma_run`). That it does so with a stage B VP's (#3034), and that the
+  processor gets what hv's records hold (#3026), is argued. The wiring, which
   is trusted, connects them under the assumptions in its TRUSTED.md rows. [Composition](composition.md) argues it
   path by path (#921, vmx-enable), and [PLAN.md](PLAN.md) records the decision (#989).
 - **Boot inputs and the initial state.** The memory map, hv's ranges, the RMRRs, the DRHD windows, and the direct

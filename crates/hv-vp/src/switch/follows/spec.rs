@@ -12,10 +12,11 @@
 use vstd::prelude::*;
 
 use hv_spec::abi::apic::vlapic_names;
+use hv_spec::exit::flush::child_call;
 use hv_spec::exit::{ApicResult, Exit, ExitInfo as Report, Halt, Observed, handled, to_root};
 use hv_spec::invariant::inv;
 use hv_spec::prim::{CpuId, ROOT, Regs, VpRef};
-use hv_spec::state::{Activity, Event, IrqSource, State, Vp};
+use hv_spec::state::{Activity, Backend, Event, IrqSource, State, Vp};
 use hv_spec::system::{Step as SpecStep, beside, next, runs};
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
@@ -27,9 +28,12 @@ use hv_virt::guest::spec::Guest;
 use crate::apic::history::LocalView;
 use crate::apic::plan::spec::{fresh, tied_view};
 use crate::apic::regs::spec::side_regs;
-use crate::child::requeued;
 use crate::child::steps::{Phase, Point, Step, Steps};
+use crate::child::{Served, requeued};
 use crate::record::Record;
+use crate::switch::answered::answered_as;
+use crate::switch::effected::modeled;
+use crate::switch::flushed::flush_run;
 use crate::switch::reflected::uncut;
 use crate::vps::regs::spec::held;
 
@@ -142,6 +146,24 @@ pub open spec fn is_exit(e: HvExit, apic: bool, x: Exit) -> bool {
             == Some(x)
 }
 
+/// How hv-spec takes an exit that hv serves itself.
+pub ghost enum Way {
+    /// As this exit, which has a step of its own: CPUID, a synthetic MSR's, or a call that fails.
+    Own(Exit),
+    /// As a child's flush with this input: hv-spec's call leads to `begun`, the steps `others` from
+    /// elsewhere lead to `waited` while hv waits for the flush's targets, and `FlushDone` ends it. In
+    /// stage B, the VP has the APIC side `side` where the wait ends.
+    Flush {
+        input: Option<Seq<u8>>,
+        begun: State,
+        others: Seq<SpecStep>,
+        waited: State,
+        side: Option<LocalView>,
+    },
+    /// As this exit, which hv-spec's `exit::handled` handles.
+    Handled(Exit),
+}
+
 /// One step of a VP's run, `step`, from point `from` to point `to`, and the state `s` in which
 /// hv-spec's own steps for it start, while CPU `cpu` runs the VP `v`, a stage B VP with APIC side
 /// `side`.
@@ -211,6 +233,39 @@ impl<B: ControlBlock> Leg<B> {
         }
     }
 
+    /// hv-spec takes the exit that hv served itself, as `x` says, in this `way` from `b`, where the VP
+    /// ran to the exit, to `t`: with the answer that hv gave the VP (`answered_as`), or as hv-spec's
+    /// exit of hv's (`modeled`). Opaque, as `exits` is.
+    ///
+    /// For a call, `answered_as` takes it that the XMMs that hv read for it are the ones in the record's
+    /// XSAVE area. hv reads them from the CPU, and that area is as it was before the run, so this holds
+    /// only until the VP changes one of XMM0 to XMM5 (#3034).
+    #[verifier::opaque]
+    pub open spec fn serves(self, x: Served<B>, b: State, t: State, way: Way) -> bool {
+        let (e, m) = (x.exited, x.exited.report());
+        let regs = b.vp(self.v).regs;
+        match way {
+            Way::Own(y) => {
+                &&& self.exits(b, t, y, m)
+                &&& y is Cpuid || y is Msr || y is FastCall
+                &&& y matches Exit::FastCall { input } ==> child_call(regs, input) is Failed
+                &&& answered_as(b, self.v, y, e, x.calls, x.read)
+            },
+            Way::Flush { input, begun, others, waited, side } => {
+                &&& flush_run(b, begun, others, waited, t, self.cpu, input, m, m)
+                &&& child_call(regs, input) is Flush
+                &&& answered_as(b, self.v, Exit::FastCall { input }, e, x.calls, x.read)
+                &&& side is Some == e.ran.apic
+                &&& side matches Some(l) ==> sided(waited.vp(self.v), l, self.from.left)
+            },
+            Way::Handled(y) => {
+                &&& self.exits(b, t, y, m)
+                &&& t == handled(b, self.v, y, m)
+                &&& modeled(e.info, x.calls, e.ran.apic, y)
+            },
+        }
+    }
+
     /// The APIC side that the step's hold of the VP's lock found, or the one that the VP has, for a step
     /// without a hold.
     pub open spec fn found(self) -> Option<LocalView> {
@@ -268,7 +323,7 @@ impl<B: ControlBlock> Leg<B> {
     ///   for an exception that shuts the VP down, or none for an exit after which the VP just runs on;
     /// - for hv's own return, `Exit::Yield`.
     ///
-    /// A HLT, the exits that hv serves itself, and a stage B VP's steps come next (#3034).
+    /// A stage B VP's steps come next (#3034).
     #[verifier::opaque]
     pub open spec fn takes(self, t: State) -> bool {
         let (s, cpu, apic) = (self.s, self.cpu, self.from.rec.apic);
@@ -304,6 +359,13 @@ impl<B: ControlBlock> Leg<B> {
                 &&& self.exits(b, u, Exit::Local, m)
                 &&& self.exits(u, t, Exit::TripleFault, uncut(m))
             },
+            Step::Served(x) => if x.exited.info.exit is Exception {
+                let ran = x.exited.ran;
+                self.runs(ran) && self.exits(self.ran(ran), t, Exit::Local, x.exited.report())
+            } else {
+                let b = self.ran(x.exited.at());
+                self.runs(x.exited.at()) && exists|way: Way| #[trigger] self.serves(x, b, t, way)
+            },
             Step::Yield(..) => exists|m: Report| #[trigger] self.exits(s, t, Exit::Yield, m),
             _ => false,
         }
@@ -317,11 +379,14 @@ impl<B: ControlBlock> Leg<B> {
     /// - for a stage A VP's plan, the events that hv's snapshot read are the VP's pending ones, on the
     ///   word of hv's DispatchVp glue, and with the ones that hv gave back to its slot, which have no step
     ///   in the list yet (#3030); and no write cleared one while the snapshot read them (`quiet`);
-    /// - for an exit that hv forwards, hv-spec takes hv's exit, as hv-virt's `lemma_route` says of hv's
-    ///   routing (#3031).
+    /// - for an exit that hv forwards or serves, but a stage A VP's HLT, hv-spec takes hv's exit, as
+    ///   hv-virt's `lemma_route` says of hv's routing, with what hv read of the host as the model has it
+    ///   (#3031, `answered_as`), and the platform's backend is the one of the host;
+    /// - for a call that hv serves, the VP's XMM0 to XMM5 are still the ones from before the run (`serves`,
+    ///   #3034). Past the first call where they aren't, nothing is said of the run yet.
     ///
     /// Where hv stops the machine, nothing helps: hv-spec's steps end there. A
-    /// HLT, the exits that hv serves itself, and a stage B VP's steps come next (#3034).
+    /// stage B VP's steps come next (#3034).
     #[verifier::opaque]
     pub open spec fn given(self) -> bool {
         let (x, apic) = (self.s.vp(self.v), self.from.rec.apic);
@@ -334,8 +399,12 @@ impl<B: ControlBlock> Leg<B> {
                 &&& x.events == l.planned_a.words.events
                 &&& l.planned_a.quiet
             },
-            Step::Forwarded(e, _) => !apic && !(e.info.exit is Hlt) && exists|t: State| #[trigger]
-                self.takes(t),
+            Step::Forwarded(e, _) => !apic && (e.info.exit is Hlt || exists|t: State| #[trigger]
+                self.takes(t)),
+            Step::Served(y) => !apic && {
+                &&& y.syscfg == (self.s.platform.backend == Backend::Svm)
+                &&& exists|t: State| #[trigger] self.takes(t)
+            },
             Step::PicBack(_) | Step::Passed(_) => !apic,
             Step::Shut(_) | Step::Reflected(_) | Step::Yield(..) => !apic,
             _ => false,

@@ -416,7 +416,9 @@ that stays unproven; see each path's "Nothing checks".
   down a VP whose XSAVE area XRSTORS wouldn't take. It's given four
   premises, which the paragraph below names where it takes them. The run returns its own steps, each from where the one
   before it ended, a stage B VP's holds at an exit among them (`child::steps::Steps`), and the dispatch hands them on.
-  That hv-spec's go along with them is argued here (#3034). Two of the premises have an issue under #2033: the
+  For a stage A VP, hv-vp proves that hv-spec's go along with them, whatever comes from elsewhere in between, under
+  premises that it names (`switch::follows::lemma_run`, `spec::Leg::given`). For a stage B VP, that's argued here
+  (#3034). Two of the premises have an issue under #2033: the
   cross-CPU part of a flush
   wait's end and of a stage B VP's events during it (#2820), and the registers that a stage B VP's vLAPIC access
   completes (#2784). The third, the registers of the exits that hv serves itself, `switch::effected` proves from the
@@ -1035,9 +1037,9 @@ Nothing checks:
 - the watchdog's calls and `park_if_stopping` (#1093) in the child loop's `entering` and `exited` hooks, and hv's
   NMI handler that its `nmi` hook runs, which #774's glue makes, with the child loop's `Stop::MachineCheck` sending
   #MC to the fatal path (#1035) and the exits counted: review only;
-- that a child's run is hv-spec's steps in order (#3034), that DispatchVp returns to the root as the model's step does
-  (#3031), and of a dispatch, that the records that it saw are the VP's own, that its VP sleeps where the model's does,
-  and that the run checks for 32-bit PAE paging before each entry (#3032): code and review, as
+- that a stage B VP's run is hv-spec's steps in order (#3034), that DispatchVp returns to the root as the model's step
+  does (#3031), and of a dispatch, that the records that it saw are the VP's own, that its VP sleeps where the model's
+  does, and that the run checks for 32-bit PAE paging before each entry (#3032): code and review, as
   [theorem coverage](theorem-coverage.md#t7-hypercall-correctness) says;
 - the premises of the T7 refinement of the run's steps, which is on main and builds on #912's mapping too (#2231): that
   what hv reads of the host for the exits that take steps of their own is the model's, which hv's DispatchVp glue
