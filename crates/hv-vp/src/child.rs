@@ -96,7 +96,7 @@ use crate::apic::{LocalCell, LocalPred};
 use crate::directory::events::Entry;
 use crate::directory::events::protocol::Words;
 #[cfg(verus_keep_ghost)]
-use crate::directory::events::spec::{shows, standing, took, vector_of};
+use crate::directory::events::spec::{gave, shows, standing, took, vector_of};
 use crate::directory::ipi::Trace;
 #[cfg(verus_only)]
 use crate::directory::ipi::spec::bits;
@@ -827,6 +827,32 @@ pub proof fn untaken(untaken: Untaken)
     requires
         untaken.ok(),
 {
+}
+
+/// What a stage A VP's run gave back to its slot's event words (T5), for the proofs: the NMI or the
+/// external interrupt that an exit's handling displaced (`injection`), the PIC's vector that the
+/// entry carried (`carried`, `Pic::carried`), and the entries of the words' history that the write
+/// found and left (`HeldBus::give`), with the instance of the slot's event words (`inst`).
+pub struct Given {
+    pub injection: Injection,
+    pub carried: Option<u8>,
+    pub found: Entry,
+    pub left: Entry,
+    pub inst: vstd::tokens::InstanceId,
+}
+
+impl Given {
+    /// The give-back is hv-spec's `Step::Untake` on the VP's model, given the DispatchVp glue's
+    /// TRUSTED row, which ties the slot's events to the model VP's: its entries are one write of the
+    /// words, by which the VMM's event with the injection's vector joined the slot's events
+    /// (`events::spec::gave`); and the injection is an NMI or an external interrupt, but not the PIC's
+    /// vector that the entry carried, which goes back to the run page instead (`PicBack`).
+    pub open spec fn ok(self) -> bool {
+        &&& self.found.instance_id() == self.inst
+        &&& gave(self.found, self.left, vector_of(self.injection))
+        &&& self.injection is Nmi || self.injection is Interrupt
+        &&& !spec_is_pic(Some(self.injection), self.carried)
+    }
 }
 
 /// What a stage B VP's run did with the PIC's vector that an entry carried once an exit's handling
@@ -2456,14 +2482,13 @@ fn is_pic(e: Option<Injection>, carried: Option<u8>) -> (r: bool)
 }
 
 /// Puts back `e`, an NMI or an external interrupt that hv took for an earlier entry and that an
-/// exit's handling displaces before the VP ran any of its handler (hv-spec's `Step::Untake`): into
-/// the slot's event words for a stage A VP, with their seal in `last` (`HeldBus::give`), of which
-/// no step of the run's tells yet (`steps::none_lost`, #3030). For a stage B VP (`apic`), any event
-/// but the PIC's vector that the entry carried
-/// (`carried`) goes into the VP's APIC side, on the dispatch's bus (`apic::untake`), as its VMM's, a
-/// source that hv-spec permits at every child's VP, and the run states what it took back, for the
-/// proofs (`untaken`), which is a step of the run's (`steps`); `last` then takes the hold's last
-/// entry. The PIC's goes back to the run page once the handling ends (`Pic::handled`).
+/// exit's handling displaces before the VP ran any of its handler (hv-spec's `Step::Untake`), as a
+/// step of the run's (`steps`), unless it's the PIC's vector that the entry carried (`carried`),
+/// which goes back to the run page once the handling ends (`Pic::handled`). For a stage A VP, it goes
+/// into the slot's event words, with their seal in `last` (`HeldBus::give`), whose entries the step
+/// holds (`Given`). For a stage B VP (`apic`), it goes into the VP's APIC side, on the dispatch's bus
+/// (`apic::untake`), as its VMM's, a source that hv-spec permits at every child's VP, and the run
+/// states what it took back, for the proofs (`untaken`); `last` then takes the hold's last entry.
 #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
 fn give_back<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
     bus: &HeldBus<'_, '_, Record<B>, M, K>,
@@ -2477,14 +2502,26 @@ fn give_back<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
         e is Nmi || e is Interrupt,
         bus.of_side(old(last)@),
         old(steps)@.exiting(carried),
+        old(steps)@.rec().apic == apic,
     ensures
         final(steps)@.still(old(steps)@, carried),
-        final(steps)@.gave(old(steps)@, apic, returns(Some(e), carried)),
+        final(steps)@.gave(old(steps)@, returns(Some(e), carried)),
         bus.of_side(final(last)@),
 {
-    if !apic {
-        bus.give(e, last);
-    } else if !is_pic(Some(e), carried) {
+    if is_pic(Some(e), carried) {
+    } else if !apic {
+        let Tracked(entries) = bus.give(e, last);
+        proof {
+            let g = Given {
+                injection: e,
+                carried,
+                found: entries.0,
+                left: entries.1,
+                inst: bus.events_id(),
+            };
+            steps@ = steps@.give(g);
+        }
+    } else {
         let (lock, instance) = bus.local();
         let ghost event = hv_spec::state::Event {
             source: hv_spec::state::IrqSource::Vmm,
@@ -2525,8 +2562,8 @@ pub open spec fn spec_keep(interrupted: Option<Injection>, held: Option<Injectio
 
 /// The delivery to redo after an exit that interrupted `interrupted`, or none, when `held` waited
 /// in the record: the interrupted delivery goes first, and a held event that it displaces goes
-/// back (`give_back`, to a stage B VP's APIC side if `apic`, but for the PIC's vector `carried`,
-/// with `last` the side's last entry).
+/// back (`give_back`, to a stage B VP's APIC side if `apic`, else to its slot, but for the PIC's
+/// vector `carried`, with `last` the side's last entry).
 /// Only an NMI or an interrupt waits: `plan` always injects an exception or a software event to
 /// redo, which the VP can always take.
 #[allow(clippy::too_many_arguments, reason = "the exit's deliveries, and where they go")]
@@ -2542,9 +2579,10 @@ fn keep<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
     requires
         bus.of_side(old(last)@),
         interrupted is Some && held is Some ==> old(steps)@.exiting(carried),
+        interrupted is Some && held is Some ==> old(steps)@.rec().apic == apic,
     ensures
         old(steps)@.exiting(carried) ==> final(steps)@.still(old(steps)@, carried),
-        final(steps)@.gave(old(steps)@, apic, displaced(interrupted, held, carried, r)),
+        final(steps)@.gave(old(steps)@, displaced(interrupted, held, carried, r)),
         bus.of_side(final(last)@),
         r == spec_keep(interrupted, held),
         interrupted is None || held is None ==> final(steps)@ == old(steps)@,
@@ -2560,9 +2598,9 @@ fn keep<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
 }
 
 /// Gives `e` back if it's an NMI or an external interrupt (`give_back`, to a stage B VP's APIC
-/// side if `apic`, but for the PIC's vector `carried`, with `last` the side's last entry): an event
-/// that a reflected or raised exception displaced. hv drops an exception or a software event,
-/// since its instruction runs again.
+/// side if `apic`, else to its slot, but for the PIC's vector `carried`, with `last` the side's
+/// last entry): an event that a reflected or raised exception displaced. hv drops an exception or a
+/// software event, since its instruction runs again.
 fn reassert<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
     bus: &HeldBus<'_, '_, Record<B>, M, K>,
     apic: bool,
@@ -2574,9 +2612,10 @@ fn reassert<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
     requires
         bus.of_side(old(last)@),
         old(steps)@.exiting(carried),
+        old(steps)@.rec().apic == apic,
     ensures
         final(steps)@.still(old(steps)@, carried),
-        final(steps)@.gave(old(steps)@, apic, returns(e, carried)),
+        final(steps)@.gave(old(steps)@, returns(e, carried)),
         bus.of_side(final(last)@),
 {
     if let Some(x) = e {
@@ -3382,6 +3421,20 @@ pub fn delivery_ok(cr0: u64, redo: Option<Injection>, event0: u128) -> (r: bool)
     }
 }
 
+/// The delivery that `take_event` makes of record `rec`'s pending exception event: the exception with
+/// the event's vector, and its error code where the event delivers one, but not in real mode.
+pub open spec fn exception_of<B: ControlBlock>(rec: Record<B>) -> Injection {
+    let event = rec.event0;
+    Injection::Exception {
+        vector: ((event >> 16) & 0xff) as u8,
+        error_code: if event & 0x100 != 0 && rec.block.guest().reg(Reg::Cr0) & 1 != 0 {
+            Some(((event >> 32) & 0xffff_ffff) as u32)
+        } else {
+            None
+        },
+    }
+}
+
 /// Takes the pending exception event of record `rec`, the ABI's pending event 0 in its TLFS format
 /// (hv-abi's `PendingException`), into the delivery that the VP's next entry makes first, as hv
 /// delivers an exception that it reflects (hv-virt's `reflect`): the event's vector, its error code
@@ -3389,8 +3442,9 @@ pub fn delivery_ok(cr0: u64, redo: Option<Injection>, event0: u128) -> (r: bool)
 /// parameter as the exception's payload, which a #PF records in CR2 and a #DB in DR6. A #DB's
 /// parameter reports debug conditions only, as hv-vmx takes a #DB's exit qualification: hv ignores
 /// its bits outside `DEBUG_CONDITIONS`, which would clear DR6's fixed bits or set its reserved high
-/// half. The event is no longer pending then. False, with nothing changed, if a delivery already
-/// waits: a VP holds at most one of the two (`both_pending`).
+/// half. The event is no longer pending then, and it's the delivery to redo (`exception_of`), not
+/// the PIC's. False, with nothing changed, if a delivery already waits: a VP holds at most one of
+/// the two (`both_pending`).
 pub fn take_event<B: ControlBlock>(rec: &mut Record<B>) -> (taken: bool)
     requires
         old(rec).wf(),
@@ -3403,6 +3457,8 @@ pub fn take_event<B: ControlBlock>(rec: &mut Record<B>) -> (taken: bool)
         taken == !both_pending(*old(rec)),
         !taken ==> *final(rec) == *old(rec),
         taken ==> final(rec).event0 & 1 == 0,
+        taken && old(rec).event0 & 1 == 1 ==> final(rec).redo == Some(exception_of(*old(rec)))
+            && !final(rec).redo_pic,
         old(rec).event0 & 1 == 0 ==> *final(rec) == *old(rec),
         forall|caps: Caps| ready(old(rec).block, caps) ==> #[trigger] ready(final(rec).block, caps),
         *final(rec) == (Record {
@@ -3932,7 +3988,6 @@ fn halt_exit<B: ControlBlock, H: Host<B>>(
         final(steps)@.at_exit(*final(rec), left, info, held, carried),
         final(steps)@.gave(
             old(steps)@,
-            true,
             displaced(info.interrupted, held, carried, final(rec).redo),
         ),
         final(rec).wf(),
@@ -4676,11 +4731,11 @@ fn settle_exit<P: Processor, H: Host<P::Block>>(
         !(h is Vmm),
         bus.of_side(old(last)@),
         old(steps)@.exiting(carried),
+        old(steps)@.rec().apic == old(rec).apic,
     ensures
         final(steps)@.still(old(steps)@, carried),
         final(steps)@.gave(
             old(steps)@,
-            old(rec).apic,
             displaced(info.interrupted, held, carried, final(rec).redo),
         ),
         final(rec).wf(),
@@ -5079,7 +5134,6 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
         final(steps)@.at_exit(final(steps)@.rec(), left, info, held, carried),
         final(steps)@.gave(
             old(steps)@,
-            old(rec).apic,
             displaced(info.interrupted, held, carried, final(rec).redo),
         ),
         final(steps)@.rec().apic == old(rec).apic,
@@ -5274,11 +5328,11 @@ fn unserved_exit<B: ControlBlock, H: Host<B>>(
         len_fits(held),
         bus.of_side(old(last)@),
         old(steps)@.exiting(carried),
+        old(steps)@.rec().apic == old(rec).apic,
     ensures
         final(steps)@.still(old(steps)@, carried),
         final(steps)@.gave(
             old(steps)@,
-            old(rec).apic,
             displaced(info.interrupted, held, carried, final(rec).redo),
         ),
         final(rec).wf(),
@@ -5397,7 +5451,7 @@ proof fn exit_ended<P: Processor>(
         steps.quiet_since(start),
         start.calls() == log.0,
         steps.at_exit(steps.rec(), b.left, e.info, e.held, b.carried),
-        steps.gave(start, e.ran.apic, displaced(e.info.interrupted, e.held, b.carried, e.rec.redo)),
+        steps.gave(start, displaced(e.info.interrupted, e.held, b.carried, e.rec.redo)),
         steps.rec().apic == e.ran.apic,
         match page {
             Some(q) => {
@@ -5444,7 +5498,7 @@ proof fn exit_ended<P: Processor>(
         Some((stop, _)) => Some(stop),
         None => None,
     };
-    assert(ran.apic ==> did.back =~= displaced(info.interrupted, held, carried, rec.redo));
+    assert(did.back =~= displaced(info.interrupted, held, carried, rec.redo));
     let phase = Phase::Exited { info, held, carried, did };
     let settled = Did { pic: Some(rec.redo), ..did };
     let after = Phase::Exited { info, held, carried, did: settled };

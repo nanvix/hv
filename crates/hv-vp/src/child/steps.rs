@@ -34,7 +34,9 @@ use hv_virt::exit::{Exit, spec::apic_access};
 use super::calls::Call;
 #[cfg(verus_keep_ghost)]
 use super::own;
-use super::{Accessed, Exited, HaltHeld, Halting, Late, PicBack, Probed, Served, Stop, Untaken};
+use super::{
+    Accessed, Exited, Given, HaltHeld, Halting, Late, PicBack, Probed, Served, Stop, Untaken,
+};
 #[cfg(verus_keep_ghost)]
 use super::{
     after_access, fatal, forwarded, halts_out, handed, pic_from, replanned, requeued, routed,
@@ -70,7 +72,7 @@ pub enum Phase {
 /// What hv did so far at an exit (`Phase::Exited`).
 pub struct Did {
     /// The deliveries that it gave back (`gave_back`): in the end, the ones that the exit displaced
-    /// (`none_lost`). A slot without an APIC side couldn't take one, but a dispatch's has one.
+    /// (`none_lost`).
     pub back: Set<Injection>,
     /// The PIC's vectors went where they belong (`Step::PicBack`), given this delivery to redo.
     pub pic: Option<Option<Injection>>,
@@ -142,10 +144,13 @@ pub enum Step<B> {
     Ran,
     /// The exit's handling gave back an event that it displaced (`Untaken::ok`): hv-spec's `Untake`
     /// (`switch::stage_b::untake::lemma_untake_b`). `Untaken` is about a stage B VP's APIC side, with
-    /// the entries that the hold of its lock found and left. A stage A VP's event goes back to its
-    /// slot (`HeldBus::give`), which has no step yet (#3030): it needs a fact of its own, about the
-    /// slot's events, and then a step like this one, which `child::give_back` adds in both stages.
+    /// the entries that the hold of its lock found and left.
     Untaken(Untaken),
+    /// The exit's handling gave back to a stage A VP's slot an event that it displaced (`Given::ok`):
+    /// hv-spec's `Untake`, with the entries of the slot's event words that the write found and left
+    /// (`HeldBus::give`), as the DispatchVp glue's TRUSTED row ties the slot's events to the model
+    /// VP's.
+    Given(Given),
     /// The exit's handling ended, with the PIC's vector that the entry carried back in the run page
     /// where it displaced that (`PicBack::ok`): hv-spec's `Untake` of the PIC's event, or nothing
     /// (`switch::stage_b::untake::lemma_pic_back_b`).
@@ -208,7 +213,7 @@ impl<B: ControlBlock> Step<B> {
     pub open spec fn stop(self) -> Option<Stop> {
         match self {
             Step::Planned(_) | Step::Ran | Step::Passed(_) | Step::Served(_) => None,
-            Step::Untaken(_) | Step::PicBack(_) | Step::Probed(_) => None,
+            Step::Untaken(_) | Step::Given(_) | Step::PicBack(_) | Step::Probed(_) => None,
             Step::Accessed(_) | Step::Halted(..) => None,
             Step::Shut(_) | Step::Reflected(_) => Some(Stop::Shutdown),
             Step::Forwarded(_, stop) | Step::Yield(stop, _) | Step::Halt(stop) => Some(stop),
@@ -232,7 +237,7 @@ impl<B: ControlBlock> Step<B> {
                 e.info.exit,
             ),
             Step::Ran | Step::Passed(_) | Step::Forwarded(..) | Step::Halt(_) => made,
-            Step::Untaken(_) | Step::PicBack(_) | Step::Probed(_) => made,
+            Step::Untaken(_) | Step::Given(_) | Step::PicBack(_) | Step::Probed(_) => made,
             Step::Accessed(_) | Step::Halted(..) => made,
             Step::Shut(_) | Step::Reflected(_) | Step::Unstated(..) => made,
         }
@@ -247,7 +252,13 @@ impl<B: ControlBlock> Step<B> {
         &&& match self {
             Step::Planned(l) => planned(l, from, to),
             Step::Ran => ran(from, to),
-            Step::Untaken(u) => u.ok() && gave_back(u, from, to),
+            Step::Untaken(u) => u.ok() && gave_back(u.injection, u.carried, from, to),
+            Step::Given(g) => g.ok() && !from.rec.apic && gave_back(
+                g.injection,
+                g.carried,
+                from,
+                to,
+            ),
             Step::PicBack(b) => b.ok() && pic_back(b, from, to),
             Step::Probed(p) => p.ok() && probed(p, from, to),
             Step::Accessed(a) => a.ok() && accessed(a, from, to),
@@ -336,12 +347,17 @@ pub open spec fn ran<B: ControlBlock>(from: Point<B>, to: Point<B>) -> bool {
     &&& to.left == from.left
 }
 
-/// hv gave back the delivery that `u` says at the exit at point `from`, whose entry carried the PIC's
-/// vector that `u` names, and changed nothing else.
-pub open spec fn gave_back<B: ControlBlock>(u: Untaken, from: Point<B>, to: Point<B>) -> bool {
-    &&& from.phase matches Phase::Exited { info, held, carried, did } && {
-        let did = Did { back: did.back.insert(u.injection), ..did };
-        &&& u.carried == carried
+/// hv gave back delivery `injection` at the exit at point `from`, whose entry carried the PIC's vector
+/// `carried`, and changed nothing else.
+pub open spec fn gave_back<B: ControlBlock>(
+    injection: Injection,
+    carried: Option<u8>,
+    from: Point<B>,
+    to: Point<B>,
+) -> bool {
+    &&& from.phase matches Phase::Exited { info, held, carried: c, did } && {
+        let did = Did { back: did.back.insert(injection), ..did };
+        &&& carried == c
         &&& to.phase == Phase::Exited { info, held, carried, did }
     }
     &&& to == Point { phase: to.phase, ..from }
@@ -399,14 +415,12 @@ pub open spec fn redoes(
 /// PIC's vector for that one, which is lost only where the VMM left another one in the run page
 /// (`PicBack::ok`). And the record marks the delivery to redo as the PIC's exactly where it's the vector
 /// that the entry carried (`Record::redo_pic`), so that a later exit gives it back to the run page.
-///
-/// That's so in both stages, and `apic` is a premise only because no step tells yet what hv gave back
-/// to a stage A VP's slot (`Step::Untaken`, #3030). Once `child::give_back` adds one, the premise goes
-/// here and in `Steps::gave`, with which the contracts of an exit's handling say what it gave back.
+/// That's so in both stages: a stage A VP's deliveries go back to its slot (`Step::Given`), and a
+/// stage B VP's to its APIC side (`Step::Untaken`).
 pub open spec fn none_lost<B: ControlBlock>(from: Point<B>, rec: Record<B>) -> bool {
     from.phase matches Phase::Exited { info, held, carried, did } ==> {
-        &&& from.rec.apic ==> did.back == displaced(info.interrupted, held, carried, rec.redo)
-        &&& from.rec.apic ==> did.pic == Some(rec.redo)
+        &&& did.back == displaced(info.interrupted, held, carried, rec.redo)
+        &&& did.pic == Some(rec.redo)
         &&& rec.redo_pic == spec_is_pic(rec.redo, carried)
     }
 }
@@ -652,10 +666,10 @@ impl<B: ControlBlock> Steps<B> {
     }
 
     /// Since the steps `old`, hv gave back `events` at the exit where the run is, and did nothing else of
-    /// `Did` there. For a stage A VP (not `apic`), no step tells yet what it gave back (`none_lost`).
-    pub open spec fn gave(self, old: Self, apic: bool, events: Set<Injection>) -> bool {
+    /// `Did` there.
+    pub open spec fn gave(self, old: Self, events: Set<Injection>) -> bool {
         &&& self.did().pic == old.did().pic
-        &&& apic ==> self.did().back =~= old.did().back.union(events)
+        &&& self.did().back =~= old.did().back.union(events)
     }
 
     /// The run goes on after the exit where it is (`r` is none), or ends there with `r`'s stop, as hv's work
@@ -847,6 +861,27 @@ impl<B: ControlBlock> Steps<B> {
             let did = Did { back: did.back.insert(u.injection), ..did };
             let phase = Phase::Exited { info, held, carried, did };
             self.add(p.rec, p.left, p.phase, Step::Untaken(u), Point { phase, ..p })
+        } else {
+            self
+        }
+    }
+
+    /// Adds that hv gave back to a stage A VP's slot the delivery that `g` says, at an exit whose entry
+    /// carried the PIC's vector that `g` names.
+    pub proof fn give(self, g: Given) -> (r: Self)
+        requires
+            g.ok(),
+            !self.rec().apic,
+            self.exiting(g.carried),
+        ensures
+            r.still(self, g.carried),
+            r.did() == (Did { back: self.did().back.insert(g.injection), ..self.did() }),
+    {
+        let p = self.at(self.steps.len() as int);
+        if let Phase::Exited { info, held, carried, did } = p.phase {
+            let did = Did { back: did.back.insert(g.injection), ..did };
+            let phase = Phase::Exited { info, held, carried, did };
+            self.add(p.rec, p.left, p.phase, Step::Given(g), Point { phase, ..p })
         } else {
             self
         }

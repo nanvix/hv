@@ -171,8 +171,8 @@ that stays unproven; see each path's "Nothing checks".
   changes only when the page held none, and then to the vector that the entry carried, from 16 (hv-vp's
   `Pic::handled` ensures it): the PIC's vector goes back only as the run page's only one, as hv-spec's `Untake` puts
   the PIC's event back only as the VP's only one, with an external interrupt's vector (`pic_lone`). An `Untake` right
-  after the event's injection can always put it back (`invariant::pic::lemma_untake_pic`). hv-vp proves that a stage B
-  VP's run gives back each one by its steps, and no other, but a PIC vector where its VMM left another one in the run
+  after the event's injection can always put it back (`invariant::pic::lemma_untake_pic`). hv-vp proves that a VP's run
+  gives back each one by its steps, a stage A VP's to its slot (#3030), and no other, but a PIC vector where its VMM left another one in the run
   page (`child::steps::none_lost`, #3034), and stage B's
   take-backs against the model (#2665): `give_back`'s is `Untake` on the VP's model
   (`switch::stage_b::untake::lemma_untake_b`), the PIC's give-back is `Untake` of the PIC's event where the run page

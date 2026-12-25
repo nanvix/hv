@@ -142,7 +142,6 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
         }),
         r is Some ==> final(steps)@.gave(
             old(steps)@,
-            true,
             displaced(info.interrupted, held, carried, final(rec).redo),
         ),
         final(steps)@.rec().apic == old(rec).apic,

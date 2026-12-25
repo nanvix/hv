@@ -55,6 +55,9 @@ use crate::child::{
 #[cfg(verus_keep_ghost)]
 use crate::child::{LatchRefused, Refused, Shown, Unhalted, held_back};
 use crate::directory::Records;
+use crate::directory::events::Entry;
+#[cfg(verus_only)]
+use crate::directory::events::spec::{gave, vector_of};
 use crate::directory::slot::{Claim, Observed, Slot};
 use crate::exits::{MsrRules, msrs_loadable};
 use crate::inputs::{Inputs, event_ok, restore, take};
@@ -222,8 +225,10 @@ pub type Dispatched<B, M> = (
 /// found it (`found`), the VMM's inputs if it read them (`inputs`, `Host::inputs`), the record
 /// with them taken (`taken`, `inputs::take`), a stage B VP's record with its latches applied
 /// (`latched`, `latch::latch_hold`), the view of its APIC side that the latches applied to, if
-/// they did (`side`), whether hv then decided that the VP sleeps (`sleeps`), the record that the
-/// run starts from (`start`), and what the run did, if the VP ran (`ran`, `Ran::ok`).
+/// they did (`side`), whether hv then decided that the VP sleeps (`sleeps`), the entries of the
+/// history of a stage A VP's event words that the give of its run page's event found and left, if
+/// the dispatch gave one (`given`, `take_injection`), the record that the run starts from (`start`),
+/// and what the run did, if the VP ran (`ran`, `Ran::ok`).
 /// `spec::refusal` says why the dispatch refuses the VP, and `spec::made` what it made of the
 /// record. That these are the VP's own records, and the host's answer, rests on the code that
 /// threads them, as `dispatch`'s ghost code takes them: `found` right after `Slot::hold`, `inputs`
@@ -238,6 +243,7 @@ pub struct Seen<B> {
     pub latched: Record<B>,
     pub side: Option<LocalView>,
     pub sleeps: bool,
+    pub given: Option<(Entry, Entry)>,
     pub start: Record<B>,
     pub ran: Option<Ran<B>>,
 }
@@ -245,7 +251,8 @@ pub struct Seen<B> {
 /// Takes `event`, which the VP's run page asks hv to inject, for a dispatch that runs the VP, as
 /// DispatchVp does (docs/abi.md, the run page's injection): for a stage A VP, the dispatch asserts
 /// it in the slot's event words on its bus, with the words' seal in `last` (`HeldBus::give`), as
-/// AssertInterrupt would. For a stage B VP (`apic`), an external interrupt is the VMM's PIC's,
+/// AssertInterrupt would, and returns the entries of the words' history that the write found and
+/// left, by which the VMM's event with its vector joined the slot's events. For a stage B VP (`apic`), an external interrupt is the VMM's PIC's,
 /// whose vector it returns: that vector stays in the run page until the VP's run injects it
 /// (`child::run`), and the dispatch hands back what's left of it as it ends (`Host::ended`). A stage
 /// B VP's NMI pends from its VMM in the hold in which hv applies the VP's latches and decides
@@ -256,22 +263,28 @@ fn take_injection<B: ControlBlock, H: Host<B>>(
     last: &Tracked<Last>,
     apic: bool,
     event: Option<Injection>,
-) -> (pic: Option<u8>)
+) -> (r: (Option<u8>, Ghost<Option<(Entry, Entry)>>))
     requires
         event_ok(event),
         bus.of_side(last@),
     ensures
-        pic matches Some(v) ==> 16 <= v,
-        !apic ==> pic is None,
-        apic ==> pic == spec::pic_of(event),
+        r.0 matches Some(v) ==> 16 <= v,
+        !apic ==> r.0 is None,
+        apic ==> r.0 == spec::pic_of(event),
+        r.1@ is Some <==> !apic && event is Some,
+        r.1@ matches Some(g) ==> g.0.instance_id() == bus.events_id() && gave(
+            g.0,
+            g.1,
+            vector_of(event->Some_0),
+        ),
 {
     match event {
         Some(e) if !apic => {
-            bus.give(e, last);
-            None
+            let Tracked(entries) = bus.give(e, last);
+            (None, Ghost(Some(entries)))
         },
-        Some(Injection::Interrupt { vector }) => Some(vector),
-        _ => None,
+        Some(Injection::Interrupt { vector }) => (Some(vector), Ghost(None)),
+        _ => (None, Ghost(None)),
     }
 }
 
@@ -917,6 +930,10 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
             &&& spec::made(s)
             &&& r.0 matches Err(f) ==> spec::refusal(old(cpu), s, rules) == Some(f)
             &&& r.0 is Ok ==> spec::refusal(old(cpu), s, rules) is None && spec::started(s)
+            &&& r.0 is Ok ==> spec::injected(
+                s,
+                bus.directory().events_id(bus.partition() as nat, bus.vp() as nat),
+            )
             &&& r.0 matches Ok(stop) ==> if s.sleeps {
                 s.ran is None
             } else {
@@ -967,6 +984,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
     let ghost mut taken_seen = found;
     let ghost mut latched_seen = found;
     let ghost mut side_seen: Option<LocalView> = None;
+    let ghost mut given_seen: Option<(Entry, Entry)> = None;
     // The last entry of the VP's APIC history that the dispatch's holds of the side found or wrote,
     // which the run's holds then replace, and which the dispatch's read of the TPR's class comes at
     // or after (`Host::shown`), with the event words' seal, which the run writes the words with.
@@ -1010,7 +1028,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
                                 // of its lock, which refuses a latched state that fails the checks
                                 // and then changes nothing (`latch::latch_hold`).
                                 pic =
-                                take_injection::<P::Block, H>(&bus, &last, true, inputs.event);
+                                take_injection::<P::Block, H>(&bus, &last, true, inputs.event).0;
                                 let nmi = matches!(inputs.event, Some(Injection::Nmi));
                                 let window = host.windows().interrupt;
                                 let now = timer_now(host);
@@ -1087,8 +1105,16 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
                             } else {
                                 took_inputs::<P::Block, H>(host, &mut called);
                                 if !rec.apic {
-                                    pic =
-                                    take_injection::<P::Block, H>(&bus, &last, false, inputs.event);
+                                    let given = take_injection::<P::Block, H>(
+                                        &bus,
+                                        &last,
+                                        false,
+                                        inputs.event,
+                                    );
+                                    pic = given.0;
+                                    proof {
+                                        given_seen = given.1@;
+                                    }
                                 }
                                 if asleep.is_none() {
                                     // Only a VP that runs takes its pending exception event: one
@@ -1111,6 +1137,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
             latched: latched_seen,
             side: side_seen,
             sleeps: asleep.is_some(),
+            given: given_seen,
             start: claim.record(),
             ran: None,
         },
