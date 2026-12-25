@@ -322,7 +322,7 @@ impl Msrs for CpuMsrs {
         // with the rules that the dispatch checked them with (`exits::msr_values_ok`), the
         // directory's (`Directory::msr_rules`), or the root's, the ones that the CPU had. hv uses
         // none of them itself.
-        unsafe { msr::write(SWITCHED_MSRS[slot], value) }
+        unsafe { msr::write(SWITCHED_MSRS[slot], value) };
     }
 }
 
@@ -868,8 +868,8 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         self.windows
     }
 
-    // The dispatch writes the slot's event words with the right that its claim carries, which plain
-    // builds erase (`Slot::take_unsealed`).
+    // The dispatch writes the slot's event words with the right that it took from its claim, which
+    // plain builds erase (`Slot::take_unsealed`).
     fn take(&mut self, e: Injection) {
         self.slot.take(e, Tracked::assume_new());
     }

@@ -874,7 +874,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
             bus.key(),
             bus.directory().tag(bus.partition() as nat, bus.vp() as nat),
             c.record(),
-        ) && c.sealed() is Some,
+        ) && c.sealed() is Some && c.words() is Some,
         r.2@ is None ==> (r.0 matches Err(Refusal::Slot(_))) || (r.0 matches Err(
             Refusal::Shutdown,
         )),
@@ -908,10 +908,10 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
             return (Err(Refusal::Slot(o)), None, Ghost(None));
         },
     };
-    // The dispatch writes the VP's APIC side with the claim's seal, which it unseals, and gives
-    // back to the claim before it parks the VP, or returns it. Its `HeldBus` borrows the seal, so
-    // the bus ends there too.
-    let Tracked(seal) = slot.take_unsealed(&mut claim);
+    // The dispatch writes the VP's APIC side and its event words with the claim's seals, which it
+    // unseals, and gives back to the claim before it parks the VP, or returns it. Its `HeldBus`
+    // borrows the side's, so the bus ends there too.
+    let (Tracked(seal), Tracked(words)) = slot.take_unsealed(&mut claim);
     let bus = HeldBus::new(bus, Ghost(claim), Tracked(&seal));
     // The PIC's vector in a stage B VP's run page, which stays there until the VP's run injects
     // it (`take_injection`).
@@ -1084,6 +1084,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
     }
     if let Some(refused) = refusal {
         claim.put_seal(Tracked(seal));
+        claim.put_words(Tracked(words));
         if let Refusal::Shutdown = refused {
             return (Err(refused), Some(slot.run(claim, binding.cpu)), Ghost(seen));
         }
@@ -1120,6 +1121,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
         spec::lemma_ran(old(cpu), seen->Some_0, rules);
     }
     claim.put_seal(Tracked(seal));
+    claim.put_words(Tracked(words));
     binding.last = Some(key);
     let shut = end_run::<P, H, M>(slot, claim, host, end, deadline);
     (Ok(stop), shut, Ghost(seen))
