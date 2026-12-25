@@ -394,18 +394,21 @@ pub open spec fn redoes(
     redo matches Some(e) ==> !(e is Exception) ==> redo == spec_keep(cut, held)
 }
 
-/// The exit at point `from`, after which hv redoes `redo`, lost no delivery, and hv made none up: it gave
-/// back the ones that the exit displaced (`displaced`), and saw to the PIC's vector for that `redo`,
-/// which is lost only where the VMM left another one in the run page (`PicBack::ok`).
+/// The exit at point `from`, after which hv leaves the record `rec`, lost no delivery, and hv made none
+/// up: it gave back the ones that the exit displaced (`displaced`), but the one to redo, and saw to the
+/// PIC's vector for that one, which is lost only where the VMM left another one in the run page
+/// (`PicBack::ok`). And the record marks the delivery to redo as the PIC's exactly where it's the vector
+/// that the entry carried (`Record::redo_pic`), so that a later exit gives it back to the run page.
 ///
 /// That's so in both stages, and `apic` is a premise only because no step tells yet what hv gave back
 /// to a stage A VP's slot (`Step::Untaken`, #3030). Once `child::give_back` adds one, the premise goes
 /// here and in `Steps::gave`, with which the contracts of an exit's handling say what it gave back.
-pub open spec fn none_lost<B: ControlBlock>(from: Point<B>, redo: Option<Injection>) -> bool {
-    from.rec.apic ==> (from.phase matches Phase::Exited { info, held, carried, did } ==> {
-        &&& did.back == displaced(info.interrupted, held, carried, redo)
-        &&& did.pic == Some(redo)
-    })
+pub open spec fn none_lost<B: ControlBlock>(from: Point<B>, rec: Record<B>) -> bool {
+    from.phase matches Phase::Exited { info, held, carried, did } ==> {
+        &&& from.rec.apic ==> did.back == displaced(info.interrupted, held, carried, rec.redo)
+        &&& from.rec.apic ==> did.pic == Some(rec.redo)
+        &&& rec.redo_pic == spec_is_pic(rec.redo, carried)
+    }
 }
 
 /// The handling of the exit at point `from` ended, and the PIC's vectors that the entry left went
@@ -499,7 +502,7 @@ pub open spec fn exited<B: ControlBlock>(e: Exited<B>, from: Point<B>, to: Point
         &&& !(did.own is Done)
     }
     &&& e.info.wf() && reports(e.info, e.report()) && e.info.exit.described(e.report())
-    &&& none_lost(from, e.rec.redo)
+    &&& none_lost(from, e.rec)
     &&& e.ran == from.rec
     &&& to == Point { rec: e.rec, left: from.left, phase: Phase::Out }
 }
@@ -560,7 +563,7 @@ pub open spec fn unstated<B: ControlBlock>(
             Own::Not => false,
         }
     }
-    &&& none_lost(from, to.rec.redo)
+    &&& none_lost(from, to.rec)
     &&& to.left == from.left
     &&& to.phase is Out
 }
