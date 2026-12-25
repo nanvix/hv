@@ -80,8 +80,7 @@ pub enum Window {
 /// svm-events-and-paging.md, "A pending debug exception").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OwnDebug {
-    /// None is pending that an entry delivers, and, where a delivery is planned, no pending bit is
-    /// set.
+    /// No bit is pending.
     Nothing,
     /// Nothing else is planned, no interrupt shadow holds, and the block doesn't intercept #DB:
     /// the entry injects the #DB.
@@ -90,7 +89,8 @@ pub enum OwnDebug {
     /// VMX's entry exits on it at once (`Exit::Exception`), with DR6 as the #DB's detection
     /// leaves it.
     Intercepted,
-    /// A delivery is planned, whose entry discards every pending bit.
+    /// Every pending bit is discarded: none is one that an entry delivers, or a delivery is
+    /// planned, whose entry discards them all.
     Discarded,
     /// A #DB is pending under an interrupt shadow, with nothing planned or a software event
     /// planned, where the view can't tell whether the entry is to hold, deliver, keep, or discard
@@ -724,7 +724,11 @@ impl Block {
     /// - with a delivery planned, it discards every pending bit, enabled or not, as VMX's vectoring
     ///   entry does (SDM Vol. 3C §29.7.3), but refuses a software event under an interrupt shadow
     ///   with a #DB pending, where VMX's entry keeps the #DB for a shadow by MOV SS and discards it
-    ///   for one by STI.
+    ///   for one by STI;
+    /// - with no pending bit that an entry delivers, only breakpoints that DR7 doesn't enable, it
+    ///   discards them whatever is planned, as VMX's exit does (§30.3.4).
+    ///
+    /// So unless it refuses, nothing is pending after it.
     ///
     /// The run path calls it before each entry that no step holds, so the #DB goes before the
     /// events that hv-virt's plan holds back for it (`event::debug_pending`; SDM Vol. 3A Table
@@ -739,17 +743,24 @@ impl Block {
             d == spec::own_debug(old(self).guest()),
             final(self).guest() == spec::debug_taken(old(self).guest()),
             d is Nothing || d is Refused ==> *final(self) == *old(self),
+            d is Refused || final(self).guest().reg(Reg::PendingDebug) == 0,
             final(self).placement() == old(self).placement(),
             old(self).canonical() ==> final(self).canonical(),
             forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
     {
         let (pending, dr7) = (self.reg(Reg::PendingDebug), self.reg(Reg::Dr7));
+        if pending == 0 {
+            return OwnDebug::Nothing;
+        }
+        if !debug_pending(pending, dr7) {
+            // Not at the run's end: a run enters several times, and a guest that enabled the
+            // breakpoint in between would take a #DB that never happened.
+            self.put_reg(Reg::PendingDebug, 0);
+            return OwnDebug::Discarded;
+        }
         let plan = self.controls.plan;
         match plan.inject {
             None => {
-                if !debug_pending(pending, dr7) {
-                    return OwnDebug::Nothing;
-                }
                 if self.controls.shadow {
                     return OwnDebug::Refused;
                 }
@@ -764,16 +775,11 @@ impl Block {
                 OwnDebug::Injected
             },
             Some(i) => {
-                if matches!(i, Injection::Software { .. }) && self.controls.shadow && debug_pending(
-                    pending,
-                    dr7,
-                ) {
+                if matches!(i, Injection::Software { .. }) && self.controls.shadow {
                     OwnDebug::Refused
-                } else if pending != 0 {
+                } else {
                     self.put_reg(Reg::PendingDebug, 0);
                     OwnDebug::Discarded
-                } else {
-                    OwnDebug::Nothing
                 }
             },
         }

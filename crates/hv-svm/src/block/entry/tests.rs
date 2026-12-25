@@ -494,12 +494,17 @@ fn a_pending_breakpoint_rewrites_b3_to_b0_but_a_disabled_one_waits_for_nothing()
     assert_eq!(b.take_debug(), OwnDebug::Injected);
     // B3 to B0 become the enabled breakpoint detected, and BD stays.
     assert_eq!(b.reg(Reg::Dr6), 0xffff_2ff2);
-    // A breakpoint that DR7 doesn't enable isn't delivered, as on VMX.
+    // A breakpoint that DR7 doesn't enable isn't delivered, and it's gone, as VMX's exit clears it.
     let (mut c, _) = guest();
     c.set_reg(Reg::PendingDebug, 0x1);
     c.set_plan(both_windows(None));
+    assert_eq!(c.take_debug(), OwnDebug::Discarded);
+    assert_eq!((c.reg(Reg::PendingDebug), c.take_injection()), (0, None));
+    // So a guest that enables it later takes no #DB for it.
+    c.set_reg(Reg::Dr7, 0x401);
+    c.set_plan(both_windows(None));
     assert_eq!(c.take_debug(), OwnDebug::Nothing);
-    assert_eq!(c.reg(Reg::PendingDebug), 0x1);
+    assert_eq!(c.take_injection(), None);
 }
 
 #[test]
@@ -582,6 +587,10 @@ fn a_pending_debug_exception_in_a_shadow_with_nothing_planned_is_refused() {
     b.set_blocking(true, false);
     assert_eq!(b.take_debug(), OwnDebug::Refused);
     assert_eq!(b.reg(Reg::PendingDebug), 0x10);
+    // A breakpoint that DR7 doesn't enable goes under either shadow, so it's no reason to refuse.
+    b.set_reg(Reg::PendingDebug, 0x1);
+    assert_eq!(b.take_debug(), OwnDebug::Discarded);
+    assert_eq!(b.reg(Reg::PendingDebug), 0);
 }
 /// `caps`, with the next-RIP save if `nrips` (Fn8000_000A_EDX[3]).
 fn caps_with_nrips(nrips: bool) -> SvmCaps {
