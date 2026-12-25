@@ -1231,6 +1231,7 @@ pub(crate) proof fn lemma_own(p: Cpu, b: Block, q: Cpu, c: Block, info: ExitInfo
         p.spec_runs().is_prefix_of(q.spec_runs()),
         q.spec_runs().len() <= p.spec_runs().len() + 1,
         info.exit is Gated ==> q.spec_runs() == p.spec_runs(),
+        !info.exit.may_be_made() ==> q.spec_runs().len() > p.spec_runs().len(),
         q.spec_runs().len() == p.spec_runs().len() ==> forall|r: HwReg|
             fields::exact(r) ==> #[trigger] child_due(c.guest(), r) == child_due(b.guest(), r),
         q.spec_runs().len() > p.spec_runs().len() ==> {
@@ -1252,7 +1253,10 @@ pub(crate) proof fn lemma_own(p: Cpu, b: Block, q: Cpu, c: Block, info: ExitInfo
     }) by {
         reveal(fields_switched);
     }
-    assert(info.exit is Gated ==> runs == p.spec_runs()) by {
+    assert({
+        &&& info.exit is Gated ==> runs == p.spec_runs()
+        &&& back ==> info.exit is Unsupported || !info.exit.entered()
+    }) by {
         reveal(entry_ran);
     }
     assert forall|r: HwReg| back && fields::exact(r) implies #[trigger] child_due(c.guest(), r)

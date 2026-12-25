@@ -161,8 +161,8 @@ stateDiagram-v2
 - a child runs on its own registers, in each register that the backend switches but the few that T6 names
   ([theorem coverage](../theorem-coverage.md#t6-cpu-state-isolation)): it finds what its block has for it, and at an
   exit of its own, its block then has what it left. At an exit that the backend makes itself, such as the NMI window's
-  under SVM, the backend may have completed one of its instructions since. Where the backend gives up on an exit, the
-  block may have what the child found (`Processor::lemma_own`);
+  under SVM, the backend may have completed one of its instructions since, or handed it a page fault, with the address
+  in CR2. Where the backend gives up on an exit, the block may have what the child found (`Processor::lemma_own`);
 - the CPU caches translations only under the tag of the block's nested tables, which the processor adds to the tags
   it tracks for the CPU;
 - the CPU virtualizes none of the guest's APIC: a block that passes the entry checks has each APIC virtualization

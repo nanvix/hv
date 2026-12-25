@@ -120,7 +120,7 @@ pub trait Processor {
     /// capabilities, for its linear-address width.
     type On;
 
-    /// No operation changes it.
+    /// No operation of this trait changes it.
     spec fn runs_on(&self) -> Self::On;
 
     /// `enter` says of register `r`, on a CPU `on`, what a child finds and leaves there (`lemma_own`):
@@ -175,8 +175,9 @@ pub trait Processor {
     ///   (`goes_on`), and the block then has what the last one left, or what hv made of that (`takes`);
     /// - or, where hv gives up on the last one (`Exit::Unsupported`, `Exit::TripleFault`), or a machine
     ///   check failed the entry, the block may have what that run found again;
-    /// - and at an exit that can only be the last run's own (`Exit::may_be_made`), the block has just
-    ///   what that run left (`left`), but for the bits of CR0 and CR4 that hv owns (`kept`).
+    /// - and an exit that `enter` can't make itself (`Exit::may_be_made`) is a run's, the last one's, and
+    ///   the block then has just what that run left (`left`), but for the bits of CR0 and CR4 that hv
+    ///   owns (`kept`).
     proof fn lemma_own(&self, cpu: &Self, before: &Self::Block, after: &Self::Block, info: ExitInfo)
         requires
             before.placement().child,
@@ -184,6 +185,7 @@ pub trait Processor {
         ensures
             cpu.runs().is_prefix_of(self.runs()),
             info.exit is Gated ==> self.runs() == cpu.runs(),
+            !info.exit.may_be_made() ==> self.runs().len() > cpu.runs().len(),
             self.runs().len() == cpu.runs().len() ==> forall|r: HwReg|
                 Self::exact(self.runs_on(), r) ==> #[trigger] Self::Block::held(after.guest(), r)
                     == Self::Block::held(before.guest(), r),
