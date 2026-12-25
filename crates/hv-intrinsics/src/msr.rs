@@ -65,7 +65,17 @@ impl Written {
     }
 }
 
-/// Writes `value` to the MSR `msr`, and returns the write's record.
+/// MSR `msr` is one that hv switches itself around a child's runs: the SYSCALL MSRs (IA32_STAR,
+/// IA32_LSTAR, IA32_CSTAR, and IA32_FMASK, C0000081H to C0000084H), IA32_KERNEL_GS_BASE (C0000102H),
+/// IA32_TSC_AUX (C0000103H), and IA32_XSS (DA0H). hv's proofs take what a processor holds there from a
+/// token (hv-virt's `Held`), which only the calls that take it along may change (T6). Those are hv's
+/// glue's, which isn't verified, so verified code can't write one (`write`, `try_write`).
+pub open spec fn switched(msr: u32) -> bool {
+    0xc000_0081 <= msr <= 0xc000_0084 || msr == 0xc000_0102 || msr == 0xc000_0103 || msr == 0xda0
+}
+
+/// Writes `value` to the MSR `msr`, and returns the write's record. IA32_DEBUGCTL (1D9H) takes only 0
+/// here, hv's own value, on which the guests' entries under SVM count.
 ///
 /// # Safety
 ///
@@ -76,6 +86,9 @@ impl Written {
 /// mode and runs neither SYSCALL nor SYSENTER, so their MSRs aren't part of that state.
 #[verifier::external_body]
 pub unsafe fn write(msr: u32, value: u64) -> (w: Tracked<Written>)
+    requires
+        !switched(msr),
+        msr == 0x1d9 ==> value == 0,
     ensures
         w@.msr() == msr,
         w@.value() == value,
@@ -123,6 +136,8 @@ pub fn fence()
 /// fixups.
 #[verifier::external_body]
 pub unsafe fn try_write(msr: u32, value: u64) -> bool
+    requires
+        !switched(msr),
     opens_invariants none
     no_unwind
 {

@@ -34,6 +34,7 @@ use hv_virt::exit::ExitInfo;
 use hv_virt::exit::{Disposition, Exit};
 #[cfg(verus_keep_ghost)]
 use hv_virt::guest::spec::Guest;
+use hv_virt::held::Held;
 
 #[cfg(verus_keep_ghost)]
 use super::calls::Call;
@@ -179,22 +180,27 @@ pub struct Point<B> {
 
 /// What the CPU did for an entry that ran the VP (`Step::Ran`): how many runs of the guest it made
 /// (`Processor::runs`), which may be none: under VMX, one, unless the VM entry failed, and under SVM
-/// perhaps more, unless hv-svm made the exit itself; and whether the backend gave up the exit, an NMI's,
-/// which hv's NMI handler takes all the same (`Processor::given_up`).
+/// perhaps more, unless hv-svm made the exit itself; whether the backend gave up the exit, an NMI's,
+/// which hv's NMI handler takes all the same (`Processor::given_up`); and what it held in the registers
+/// that hv switches itself, as hv made the entry (`had`) and as it came back (`has`).
 pub struct Made {
     pub runs: nat,
     pub nmi: bool,
+    pub had: Held,
+    pub has: Held,
 }
 
-/// An entry that ran the VP (`Step::Ran`): how many runs of the guest the CPU made for it, the VP's
-/// guest as hv's record had it before the entry (`before`) and as it has it after (`after`), and the exit
-/// that the entry returned.
+/// An entry that ran the VP (`Step::Ran`): what the CPU did for it, the VP's guest as hv's record had it
+/// before the entry (`before`) and as it has it after (`after`), the exit that the entry returned, and
+/// the XCR0 and the IA32_XSS that the record had.
 #[cfg(verus_keep_ghost)]
 pub ghost struct Entered {
-    pub runs: nat,
+    pub made: Made,
     pub before: Guest,
     pub after: Guest,
     pub exit: Exit,
+    pub xcr0: u64,
+    pub xss: u64,
 }
 
 /// One step of a VP's run.
@@ -325,10 +331,12 @@ impl<B: ControlBlock> Step<B> {
         match (self, to.phase) {
             (Step::Ran(m), Phase::Exited { info, .. }) => made.push(
                 Entered {
-                    runs: m.runs,
+                    made: m,
                     before: from.rec.block.guest(),
                     after: to.rec.block.guest(),
                     exit: info.exit,
+                    xcr0: from.rec.xcr0,
+                    xss: from.rec.msrs[6],
                 },
             ),
             _ => made,

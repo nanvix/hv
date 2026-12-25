@@ -12,12 +12,13 @@ use hv_virt::block::ControlBlock;
 use hv_virt::block::spec::{CET_S, CET_U};
 use hv_virt::filter::FilterPolicy;
 use hv_virt::filter::spec::Filter;
+use hv_virt::held::software;
 
 use super::spec::*;
 use super::view::msr_slot;
 use super::{
-    ChildFilter, IA32_CSTAR, IA32_FMASK, IA32_KERNEL_GS_BASE, IA32_LSTAR, IA32_SPEC_CTRL,
-    IA32_STAR, IA32_TSC_AUX, IA32_XSS, SWITCHED_MSRS, children_filter,
+    CHILD_XSTATE, ChildFilter, IA32_CSTAR, IA32_FMASK, IA32_KERNEL_GS_BASE, IA32_LSTAR,
+    IA32_SPEC_CTRL, IA32_STAR, IA32_TSC_AUX, IA32_XSS, SWITCHED_MSRS, children_filter,
 };
 use crate::child::mtrr::spec::answered;
 use crate::exits::IA32_PRED_CMD;
@@ -87,17 +88,24 @@ pub proof fn lemma_switched<B: ControlBlock>(r: Reg, spec_ctrl: bool)
 }
 
 /// No register is both the backend's and hv-vp's, and the backend's entries and exits leave hv-vp's
-/// alone: the guest finds in them what hv-vp loaded, and hv-vp saves from them what the guest left.
+/// alone: the guest finds in them what hv-vp loaded, and hv-vp saves from them what the guest left. And
+/// a token tells what the CPU holds in each (hv-virt's `held::software`).
 pub proof fn lemma_disjoint<B: ControlBlock>(r: Reg, spec_ctrl: bool)
     requires
         software_switched::<B>(r),
     ensures
         B::untouched(r),
         !B::switches(r, spec_ctrl),
+        software(r),
 {
     B::lemma_switches(r, spec_ctrl);
     lemma_switched_msrs();
     assert(!child_xstate(CET_U) && !child_xstate(CET_S)) by (compute);
+    if let Reg::Xstate(i) = r {
+        assert(CHILD_XSTATE == 0x2e7) by (compute_only);
+        assert(i < 64 && 0x2e7u64 & (1u64 << i) != 0 ==> i <= 2 || 5 <= i <= 7 || i == 9)
+            by (bit_vector);
+    }
 }
 
 /// Every MSR that a children's filter `f` lets a child access without an exit is one that the
