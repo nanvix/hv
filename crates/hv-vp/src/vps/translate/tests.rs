@@ -389,6 +389,10 @@ impl ControlBlock for Block {
         }
     }
 
+    fn syscall_in_block() -> bool {
+        false
+    }
+
     fn reg(&self, r: Reg) -> u64 {
         self.regs.iter().find(|e| e.0 == r).map_or(0, |e| e.1)
     }

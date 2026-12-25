@@ -13,8 +13,8 @@ use hv_virt::event::spec::highest;
 
 use super::protocol::{Words, grown, none, ordered, within};
 use super::spec::{
-    ALL, after, asserted, cleared, collected, count, kept, low, ones, place, quiet, standing,
-    storable, stored, vectors, with_stored,
+    ALL, after, asserted, cleared, collected, count, covers, has, kept, low, ones, place, quiet,
+    standing, storable, stored, vectors, with_stored,
 };
 use super::{Entry, NMI, WORDS};
 
@@ -233,6 +233,19 @@ pub proof fn lemma_grown_trans(a: Seq<u64>, b: Seq<u64>, c: Seq<u64>)
     }
 }
 
+/// Coming after is transitive.
+pub proof fn lemma_after_trans(a: Entry, b: Entry, c: Entry)
+    requires
+        after(a, b),
+        after(b, c),
+    ensures
+        after(a, c),
+{
+    if quiet(a, c) {
+        lemma_grown_trans(a.value().words, b.value().words, c.value().words);
+    }
+}
+
 /// Event words within each other are the same.
 pub proof fn lemma_grown_same(a: Seq<u64>, b: Seq<u64>)
     requires
@@ -440,6 +453,74 @@ pub proof fn lemma_events_grown(a: Words, b: Words)
         let f = choose|f: Event| #[trigger] b.events.contains(f) && f.vector == v;
         assert(b.events.contains(f) && f.vector == v);
         assert(f == e);
+    }
+}
+
+/// A read that found `values`, which hold the words of `a` (`grown`), shows every event of `a`'s
+/// (`covers`).
+pub proof fn lemma_covers(a: Words, values: Seq<u64>, interrupt: Option<u8>)
+    requires
+        standing(a),
+        grown(a.words, values),
+        highest(vectors(values), interrupt),
+    ensures
+        covers(a, values[NMI as int] != 0, interrupt),
+{
+    broadcast use vstd::set_lib::range_set_properties;
+
+    assert forall|e: Event| #[trigger] a.events.contains(e) implies if e.vector == 2 {
+        values[NMI as int] != 0
+    } else {
+        interrupt matches Some(x) && e.vector <= x as nat
+    } by {
+        let v = e.vector;
+        if v == 2 {
+            let (x, y) = (a.words[NMI as int], values[NMI as int]);
+            assert(within(x, y));
+            assert(x & !y == 0 && x != 0 ==> y != 0) by (bit_vector);
+        } else {
+            assert(vectors(a.words).contains(v));
+            let i = (1 + v / 64) as int;
+            let (x, y, t) = (a.words[i], values[i], (v % 64) as u64);
+            assert(within(x, y));
+            assert(t < 64 && x & !y == 0 && (x >> t) & 1 == 1 ==> (y >> t) & 1 == 1)
+                by (bit_vector);
+            assert(asserted(values, v));
+            assert(vectors(values).contains(v));
+        }
+    }
+}
+
+/// The words `b`, which hold what a read found, `values` (`grown`), have the events that it shows
+/// (`has`).
+pub proof fn lemma_has(values: Seq<u64>, b: Words, interrupt: Option<u8>)
+    requires
+        standing(b),
+        grown(values, b.words),
+        highest(vectors(values), interrupt),
+    ensures
+        has(b, values[NMI as int] != 0, interrupt),
+{
+    broadcast use vstd::set_lib::range_set_properties;
+
+    if values[NMI as int] != 0 {
+        let (x, y) = (values[NMI as int], b.words[NMI as int]);
+        assert(within(x, y));
+        assert(x & !y == 0 && x != 0 ==> y != 0) by (bit_vector);
+        let f = choose|f: Event| #[trigger] b.events.contains(f) && f.vector == 2;
+        assert(f == Event { source: IrqSource::Vmm, vector: 2 });
+    }
+    if let Some(w) = interrupt {
+        let v = w as nat;
+        assert(vectors(values).contains(v));
+        let i = (1 + v / 64) as int;
+        let (x, y, t) = (values[i], b.words[i], (v % 64) as u64);
+        assert(within(x, y));
+        assert(t < 64 && x & !y == 0 && (x >> t) & 1 == 1 ==> (y >> t) & 1 == 1) by (bit_vector);
+        assert(asserted(b.words, v));
+        assert(vectors(b.words).contains(v));
+        let f = choose|f: Event| #[trigger] b.events.contains(f) && f.vector == v;
+        assert(f == Event { source: IrqSource::Vmm, vector: v });
     }
 }
 

@@ -127,6 +127,12 @@ pub trait ControlBlock {
     /// VMSAVE move them, and no transition of VMX's does.
     spec fn switches_syscall() -> bool;
 
+    /// Whether the backend switches these MSRs (`switches_syscall`), for hv's code.
+    fn syscall_in_block() -> (r: bool)
+        ensures
+            r == Self::switches_syscall(),
+    ;
+
     /// The block holds these MSRs exactly where the backend switches them.
     proof fn lemma_syscall(&self)
         ensures
