@@ -15,9 +15,9 @@ use crate::caps::Caps;
 use crate::event::Injection;
 #[cfg(verus_only)]
 use crate::event::spec::len_fits;
-use crate::exit::ExitInfo;
 #[cfg(verus_only)]
 use crate::exit::spec::unfit;
+use crate::exit::{ExitInfo, GivenUp};
 #[cfg(verus_only)]
 use crate::flush::spec::{flushed, linear_flushed};
 use crate::flush::{Flush, Refreshed};
@@ -67,6 +67,12 @@ pub trait Processor {
     /// stepped the guest over an IRET, which hv intercepts while it tracks a blocked NMI.
     spec fn iret_ran(&self) -> bool;
 
+    /// What the exit of the CPU's last entry was, if the backend gave it up and hv acts on it all
+    /// the same (`GivenUp`): `enter` reported an unsupported exit, as where it put back the state
+    /// from before the entry. VMX: an NMI's or a machine check's; SVM: a machine check's, since an
+    /// NMI's #VMEXIT leaves the NMI pending until STGI, which gives it to hv's handler.
+    spec fn gave_up_on(&self) -> Option<GivenUp>;
+
     /// An entry of `block` on this CPU passes the backend's entry checks (T8; VMX: hv-hwspec's
     /// `vm_entry_checks_pass` for the CPU's capabilities, with VMLAUNCH or VMRESUME as the block's
     /// launch state says). No operation changes it for a block that it leaves alone, so a block
@@ -81,6 +87,9 @@ pub trait Processor {
     /// - SVM: the run's last exit is what the VMCB's EXITCODE, EXITINFO1, EXITINFO2, and DR6, and
     ///   the instruction at RIP, decode to, or an exit that hv-svm makes itself, each for its
     ///   reason (hv-svm's `processor::spec::took`).
+    ///
+    /// And an NMI's exit under VMX, and a machine check's, is reported as one, or the processor says
+    /// that it gave it up (`gave_up_on`).
     spec fn took(&self, before: &Self::Block, after: &Self::Block, info: ExitInfo) -> bool;
 
     /// Why the backend gave up the run on this CPU from block `before`, which left block `after`
@@ -347,8 +356,17 @@ pub trait Processor {
             final(self).took(old(block), final(block), info),
             info.exit is Unsupported ==> unfit(final(block).guest(), final(block).exit_report())
                 || final(self).gave_up(old(block), final(block), info),
+            // So hv takes no NMI twice: it gave up none that `Exit::Nmi` reports.
+            final(self).gave_up_on() is Some ==> info.exit is Unsupported,
             old(block).guest().allows_exit(info.exit),
             final(block).guest().cr_exit_ok(info.exit),
+    ;
+
+    /// What the last `enter` gave up that hv acts on all the same (`gave_up_on`). The caller gives an
+    /// NMI to hv's NMI handler, before anything unblocks NMIs, and stops hv for a machine check.
+    fn given_up(&self) -> (r: Option<GivenUp>)
+        ensures
+            r == self.gave_up_on(),
     ;
 
     /// Drops the translations that `f` names (VMX: INVEPT or INVVPID; SVM: ASID flushes).

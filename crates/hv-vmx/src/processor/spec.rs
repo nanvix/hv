@@ -20,7 +20,7 @@ use hv_virt::caps::{Caps as Shared, Intercepts};
 use hv_virt::event::Injection;
 use hv_virt::event::spec::len_fits;
 use hv_virt::exit::spec::{fits, unfit};
-use hv_virt::exit::{CrOp, Exit, ExitInfo};
+use hv_virt::exit::{CrOp, Exit, ExitInfo, GivenUp};
 use hv_virt::guest::spec::{Guest, GuestState, ran};
 use hv_virt::guest::{Activity, Reg, Segment};
 use vstd::prelude::*;
@@ -386,6 +386,44 @@ pub open(crate) spec fn took(g: Gave, m: model::ExitInfo, info: ExitInfo, b: Blo
             &&& info.reason == raw.reason
         },
     }
+}
+
+/// The exit that reached the processor in an entry that ended as `g` records, if one did.
+pub open spec fn reached(g: Gave) -> Option<run::Exit> {
+    match g {
+        Gave::Decoded(raw, _)
+        | Gave::Refused(_, raw, _)
+        | Gave::Unfit(_, _, raw)
+        | Gave::Unkept(_, _, raw) => Some(raw),
+        Gave::Held | Gave::Invalid(_) => None,
+    }
+}
+
+/// What the entry that ended as `g` records gave up, where it reports exit `e`, of the exits on
+/// which hv acts all the same: the exit that reached the processor, where `e` is unsupported.
+pub open spec fn gave_up_on(g: Gave, e: Exit) -> Option<GivenUp> {
+    if e is Unsupported {
+        match reached(g) {
+            Some(raw) => run::spec::acted_on(raw),
+            None => None,
+        }
+    } else {
+        None
+    }
+}
+
+/// hv learns of each NMI's and each machine check's exit, and of no other as one: the exit that
+/// reached the processor, as `g` records it, is what `enter`'s exit `e` says, or what it says that
+/// it gave up, `up` (`Processor::gave_up_on`). A machine check that failed the entry is `e` itself.
+pub open spec fn said(g: Gave, e: Exit, up: Option<GivenUp>) -> bool {
+    (match reached(g) {
+        Some(raw) => run::spec::acted_on(raw),
+        None => None,
+    }) == (match e {
+        Exit::Nmi => Some(GivenUp::Nmi),
+        Exit::MachineCheck { entry: false } => Some(GivenUp::MachineCheck),
+        _ => up,
+    })
 }
 
 /// What a run with outcome `outcome` keeps of the block that `enter` prepared (`b`), which it

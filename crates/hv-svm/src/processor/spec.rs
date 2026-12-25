@@ -11,7 +11,7 @@ use hv_virt::block::spec::Placement;
 use hv_virt::caps::Caps;
 use hv_virt::event::Injection;
 use hv_virt::event::spec::len_fits;
-use hv_virt::exit::{Exit, ExitInfo};
+use hv_virt::exit::{Exit, ExitInfo, GivenUp};
 use hv_virt::guest::spec::{Guest, ran};
 use hv_virt::guest::{Activity, Reg};
 use vstd::prelude::*;
@@ -22,7 +22,8 @@ use crate::block::events::Window;
 use crate::block::events::spec::{debug_taken, own_debug, window_at_entry};
 use crate::block::exit::spec::{nmi_owed, source};
 use crate::block::exit::{Broke, End, Route};
-use crate::exits::decode::spec::debug_conditions;
+use crate::exits::decode::Decoded;
+use crate::exits::decode::spec::{debug_conditions, decode};
 use crate::step::Armed;
 
 verus! {
@@ -223,6 +224,18 @@ pub open spec fn gave_up(b: Block, info: ExitInfo) -> bool {
             &&& info.reason == 0 && info.exit == (Exit::Unsupported { reason })
         },
         _ => false,
+    }
+}
+
+/// The exit that a run gave up which reports exit `info`, if it's a machine check's, on which hv
+/// acts all the same (`Processor::gave_up_on`): `info` has the exit's code (`gave_up`), which hv
+/// decodes to a machine check, whatever else the exit reports (`exits::decode`).
+pub open spec fn gave_up_on(info: ExitInfo) -> Option<GivenUp> {
+    let exit = decode(info.reason as u64, 0, 0, 0);
+    if info.exit is Unsupported && exit == Decoded::Exit(Exit::MachineCheck { entry: false }) {
+        Some(GivenUp::MachineCheck)
+    } else {
+        None
     }
 }
 

@@ -18,6 +18,7 @@ use hv_hwspec::vmx::guest::{Segment, VmcsGuest};
 use hv_hwspec::vmx::host::VmcsHost;
 use hv_intrinsics::vmx;
 use hv_spec::exit as model;
+use hv_virt::exit::{self as virt, GivenUp};
 use vstd::prelude::*;
 
 use super::{Exit, Prepared};
@@ -402,6 +403,18 @@ pub open spec fn report(raw: Exit) -> model::ExitInfo {
         idt_vectoring_error_code: raw.idt_vectoring_error_code as nat,
         guest_physical_address: raw.guest_physical as nat,
         guest_linear_address: raw.guest_linear as nat,
+    }
+}
+
+/// What exit `raw` is, of the exits on which hv acts even where it gives them up: an NMI's, or a
+/// machine check's, by its report (`Exit::described`).
+pub open spec fn acted_on(raw: Exit) -> Option<GivenUp> {
+    if virt::Exit::Nmi.described(report(raw)) {
+        Some(GivenUp::Nmi)
+    } else if (virt::Exit::MachineCheck { entry: false }).described(report(raw)) {
+        Some(GivenUp::MachineCheck)
+    } else {
+        None
     }
 }
 
