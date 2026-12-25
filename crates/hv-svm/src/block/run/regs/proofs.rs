@@ -434,6 +434,8 @@ pub(in crate::block) proof fn lemma_ran_on_own(
             v.found(),
         ),
         save_defined(v.code()) ==> left(b.page()@, a.page()@, a.gprs@, a.dr@, v.left()),
+        v.given() == b.state(),
+        v.taken() == a.state(),
     ensures
         ran_on_own(cpu.spec_caps()@, b, a, v),
 {
@@ -494,6 +496,12 @@ pub(in crate::block) proof fn lemma_settles(b: Block, a: Block)
     );
     assert(((x & 0x602) | (f & !0x602u16)) & 0x602 == x & 0x602) by (bit_vector);
     lemma_mode(b.page()@.save, a.page()@.save);
+    assert forall|n: u8| n < 16 implies a.guest().reg(Reg::Gpr(n)) == #[trigger] whole(
+        b.state(),
+        n,
+    ) by {
+        lemma_reg(a, Reg::Gpr(n));
+    }
     assert forall|r: HwReg| covered(r) implies #[trigger] due(a.guest(), r) == held(
         b.state(),
         r,

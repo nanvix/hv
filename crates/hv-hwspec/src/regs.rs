@@ -77,8 +77,8 @@ pub enum Mode {
     Legacy,
 }
 
-/// The part of general register `n`, which holds `x`, that both manuals define for software in mode
-/// `m` (SDM Vol. 1 §3.4.1.1; APM Vol. 1 §3.1.2.4 and Vol. 3 §B.1):
+/// The part of general register `n`, which holds `x`, that neither manual leaves undefined for
+/// software in mode `m` (SDM Vol. 1 §3.4.1.1; APM Vol. 1 §3.1.2.4 and Vol. 3 §B.1):
 /// - in 64-bit mode, all of it;
 /// - in compatibility mode, bits 31:0, since "the upper 32 bits of any general-purpose register are
 ///   not preserved when switching from 64-bit mode to a 32-bit mode";
@@ -89,8 +89,8 @@ pub enum Mode {
 /// The model says nothing of the rest, neither of what software finds there nor of what it leaves.
 /// In compatibility mode, that leaves out something that 64-bit software may count on while its
 /// 32-bit code runs: the SDM also says that R8 to R15 "are preserved across transitions from 64-bit
-/// mode into compatibility mode then back into 64-bit mode". The APM doesn't say what becomes of
-/// them.
+/// mode into compatibility mode then back into 64-bit mode". The APM says of all 16 only that their
+/// upper halves aren't preserved, which implies that the lower ones are, as this has it.
 pub open spec fn gpr_held(m: Mode, n: u8, x: u64) -> u64 {
     match m {
         Mode::Long64 => x,

@@ -51,6 +51,10 @@ pub ghost struct Run {
     pub left: spec_fn(Reg) -> int,
     pub prepared: Prepared<'static>,
     pub exited_in: Mode,
+    /// All 64 bits of each general register but RSP, as hv handed it to the entry's stub, and as it
+    /// got it back from the exit's, whatever the guest's mode has of it.
+    pub given: [u64; 16],
+    pub taken: [u64; 16],
 }
 
 impl Run {
@@ -126,8 +130,9 @@ pub trait RegFile {
     /// left it with the token that comes back. An entry that the processor refuses comes back as an
     /// exit (SDM Vol. 3C §29.8), so it counts as the run of a guest that did nothing, whose fields
     /// stay. A gated entry, and one whose VMX instruction fails, make no transition. The run's
-    /// record keeps `prepared`, and the IA32_SPEC_CTRL that the exit code saved in `switch`, which
-    /// is the guest's, if hv switches the MSR.
+    /// record keeps `prepared`, `gprs` as a whole, as hv handed them over and got them back, and
+    /// the IA32_SPEC_CTRL that the exit code saved in `switch`, which is the guest's, if hv
+    /// switches the MSR.
     ///
     /// # Safety
     ///
@@ -150,6 +155,7 @@ pub trait RegFile {
                 let c = prepared.vmcs.checked.controls;
                 &&& final(self).runs() == old(self).runs().push(run)
                 &&& run.prepared == prepared
+                &&& run.given == old(gprs).regs && run.taken == final(gprs).regs
                 &&& old(switch).spec_ctrl ==> (run.left)(spec::SPEC_CTRL)
                     == final(switch).guest_spec_ctrl
                 &&& forall|r: Reg|

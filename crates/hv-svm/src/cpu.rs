@@ -174,8 +174,10 @@ pub ghost struct State {
 /// which that processor's ASIDs hear of once (`Cpu::exited`): what it ran with, the code and the
 /// EXITINFO2 with which it exited, hv-virt's view of the block that hv composed it from, and what its
 /// guest found in the processor's registers as it entered, before any event that the VMRUN injects,
-/// and left there as it exited (T6). No two processors are the same `cpu`: that's `enable`'s safety
-/// condition, and hv's bring-up gives each its own index (docs/TRUSTED.md, "hv's SVM bring-up").
+/// and left there as it exited (T6). And, as a whole, what hv handed over for the VMRUN and what it
+/// got back, whatever the guest's mode has of it. No two processors are the same `cpu`: that's
+/// `enable`'s safety condition, and hv's bring-up gives each its own index (docs/TRUSTED.md, "hv's
+/// SVM bring-up").
 pub tracked struct Vmrun {
     // Only ghost code reads them, and plain builds erase ghost code.
     #[allow(dead_code)]
@@ -193,6 +195,10 @@ pub tracked struct Vmrun {
     ghost found: State,
     #[allow(dead_code)]
     ghost left: State,
+    #[allow(dead_code)]
+    ghost given: State,
+    #[allow(dead_code)]
+    ghost taken: State,
 }
 
 impl Cpu {

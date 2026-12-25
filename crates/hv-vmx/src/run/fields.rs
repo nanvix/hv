@@ -181,11 +181,12 @@ pub open spec fn moved(c: VmcsControls, r: Reg) -> bool {
     &&& r is Gpr ==> c.entry_load_efer() && c.save_efer()
 }
 
-/// Run `run` was of shadow `v`'s guest, and left the current VMCS holding `m`: in each register that
-/// the transitions switch with the shadow's controls, the guest found what the shadow holds, and the
-/// VMCS holds what it left.
+/// Run `run` was of shadow `v`'s guest, and left the current VMCS holding `m`: the guest exited in
+/// the mode that `m` gives (`mode`), and in each register that the transitions switch with the
+/// shadow's controls, it found what the shadow holds, and the VMCS holds what it left.
 #[verifier::opaque]
 pub open spec fn passed(run: Run, v: Vmcs, m: Map<u32, u64>) -> bool {
+    &&& run.exited_in == mode(v.checked.controls, within(m).guest)
     &&& forall|r: Reg| moved(v.checked.controls, r) ==> #[trigger] (run.found)(r) == held(of(v), r)
     &&& forall|r: Reg|
         moved(v.checked.controls, r) ==> #[trigger] (run.left)(r) == held(within(m), r)
@@ -201,11 +202,12 @@ pub open spec fn kept(u: Unchecked, r: Reg, x: int, y: int) -> bool {
     }
 }
 
-/// Run `run` was of shadow `v`'s guest, and hv read back what it left into shadow `w` (`run::run`): in
-/// each register that the transitions switch with `v`'s controls, the guest found what `v` holds, and
-/// `w` holds what it left (`kept`).
+/// Run `run` was of shadow `v`'s guest, and hv read back what it left into shadow `w` (`run::run`):
+/// the guest exited in the mode that `w` gives (`mode`), and in each register that the transitions
+/// switch with `v`'s controls, it found what `v` holds, and `w` holds what it left (`kept`).
 #[verifier::opaque]
 pub open spec fn ran(run: Run, v: Vmcs, w: Vmcs) -> bool {
+    &&& run.exited_in == mode(v.checked.controls, w.checked.guest)
     &&& forall|r: Reg| moved(v.checked.controls, r) ==> #[trigger] (run.found)(r) == held(of(v), r)
     &&& forall|r: Reg|
         moved(v.checked.controls, r) ==> kept(

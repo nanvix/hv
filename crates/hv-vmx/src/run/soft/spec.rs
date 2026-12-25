@@ -173,8 +173,9 @@ pub open spec fn others_keep<R: RegFile>(s: SoftSwitch<R>, g: Own, t: SoftSwitch
 
 /// From switch `s` and guest `g` to switch `t` and guest `h`, the guest ran once: it found what was
 /// due to it in each register, and what it left there is due to it next, each on the bits that its
-/// mode has then (`in_mode`). Its shadow holds that for the general registers, and a child's for
-/// the soft ones too. Every other guest keeps its own.
+/// mode has then (`in_mode`). In the other bits of the general registers, too, hv handed over what
+/// was due to it, and what hv got back is due to it next. Its shadow holds that for the general
+/// registers, and a child's for the soft ones too. Every other guest keeps its own.
 #[verifier::opaque]
 pub open spec fn ran<R: RegFile>(s: SoftSwitch<R>, g: Own, t: SoftSwitch<R>, h: Own) -> bool {
     let run = t.runs().last();
@@ -184,6 +185,8 @@ pub open spec fn ran<R: RegFile>(s: SoftSwitch<R>, g: Own, t: SoftSwitch<R>, h: 
         covered(r) ==> #[trigger] (run.found)(r) == in_mode(run.entered_in(), r, due(s, g, r))
     &&& forall|r: Reg|
         covered(r) ==> in_mode(run.exited_in, r, due(t, h, r)) == #[trigger] (run.left)(r)
+    &&& forall|r: Reg| general(r) ==> #[trigger] gpr(run.given, r) == due(s, g, r)
+    &&& forall|r: Reg| general(r) ==> due(t, h, r) == #[trigger] gpr(run.taken, r)
     &&& g.child ==> forall|r: Reg| soft(r) ==> at(h.soft, r) == #[trigger] (run.left)(r)
     &&& others_keep(s, g, t)
 }
@@ -198,6 +201,7 @@ pub open spec fn put_back<R: RegFile>(s: SoftSwitch<R>, g: Own, t: SoftSwitch<R>
     &&& h.child == g.child && h.soft == g.soft && h.gprs == g.gprs
     &&& forall|r: Reg|
         covered(r) ==> #[trigger] (run.found)(r) == in_mode(run.entered_in(), r, due(s, g, r))
+    &&& forall|r: Reg| general(r) ==> #[trigger] gpr(run.given, r) == due(s, g, r)
     &&& !g.child ==> forall|r: Reg| soft(r) ==> due(t, h, r) == #[trigger] (run.left)(r)
     &&& others_keep(s, g, t)
 }

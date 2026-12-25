@@ -121,6 +121,17 @@ pub open spec fn cpl_in(v: model::Save) -> u8 {
     }
 }
 
+/// All 64 bits of general register `n` in guest state `s`, whatever the guest's mode has of them.
+pub open spec fn whole(s: State, n: u8) -> u64 {
+    if n == 0 {
+        s.vmcb.save.rax
+    } else if n == 4 {
+        s.vmcb.save.rsp
+    } else {
+        s.gprs[n as int]
+    }
+}
+
 /// What a processor that holds guest state `s` holds in register `r`, one of `covered`'s, as a
 /// number, on the bits that the register has (hv-hwspec's `svm::state`, `rflags_held` and the
 /// like), and, for a general register, that the guest's mode has (`regs::gpr_held`). IA32_EFER's is
@@ -128,17 +139,7 @@ pub open spec fn cpl_in(v: model::Save) -> u8 {
 pub open spec fn held(s: State, r: HwReg) -> int {
     let v = s.vmcb.save;
     match r {
-        HwReg::Gpr(n) => gpr_held(
-            mode(v),
-            n,
-            if n == 0 {
-                v.rax
-            } else if n == 4 {
-                v.rsp
-            } else {
-                s.gprs[n as int]
-            },
-        ) as int,
+        HwReg::Gpr(n) => gpr_held(mode(v), n, whole(s, n)) as int,
         HwReg::Cr0 => (cr0_held(v.cr0) & !NW_CD) as int,
         HwReg::Cr0CacheControl => (cr0_held(v.cr0) & NW_CD) as int,
         HwReg::Cr2 => v.cr2 as int,
@@ -313,8 +314,14 @@ pub open spec fn left(
 /// this module speaks of (`covered`): if the guest ran, it found in each what it's due by the block's
 /// view, where that's known (`loadable`); and if the exit defines what it left, which a shutdown
 /// doesn't (`save_defined`), `a` holds that in each.
+///
+/// Of a general register, that's only about the bits that the guest's mode has. So this also says
+/// what hv did with all of them: it handed over what `b` holds, and `a` holds what it got back. No
+/// guest gets anything but its own from hv, even where its mode doesn't let it see that yet.
 #[verifier::opaque]
 pub open spec fn ran_on_own(caps: SvmCaps, b: Block, a: Block, v: Vmrun) -> bool {
+    &&& v.given() == b.state()
+    &&& v.taken() == a.state()
     &&& v.code() != VMEXIT_INVALID ==> forall|r: HwReg|
         covered(r) && loadable(caps, b.guest(), r) ==> #[trigger] held(v.found(), r) == due(
             b.guest(),
@@ -325,10 +332,11 @@ pub open spec fn ran_on_own(caps: SvmCaps, b: Block, a: Block, v: Vmrun) -> bool
 }
 
 /// Guest `g`, as hv keeps it, is due in each register what a block's state `s` holds, as a run left
-/// it (`Block::settle`).
+/// it (`Block::settle`), and it has all 64 bits of each general register that `s` does.
 #[verifier::opaque]
 pub open spec fn settles(s: State, g: Guest) -> bool {
-    forall|r: HwReg| covered(r) ==> #[trigger] due(g, r) == held(s, r)
+    &&& forall|r: HwReg| covered(r) ==> #[trigger] due(g, r) == held(s, r)
+    &&& forall|n: u8| n < 16 ==> g.reg(Reg::Gpr(n)) == #[trigger] whole(s, n)
 }
 
 /// The address of the page fault that an exit with code `code` and EXITINFO2 `info2` reports, if it's

@@ -43,6 +43,8 @@ use super::{Block, Controls, RFLAGS_HELD, SVME, page_mut};
 use crate::asid::Slot;
 use crate::asid::{Assigned, Tag};
 use crate::bits::bit;
+#[cfg(verus_keep_ghost)]
+use crate::cpu::State;
 use crate::cpu::{Cpu, Permit, Vmrun};
 use crate::view;
 #[cfg(verus_keep_ghost)]
@@ -113,9 +115,10 @@ impl Block {
     /// hv-hwspec's model of SVM's world switches; the general registers but RAX and RSP in `gprs`,
     /// which the trampoline loads and saves; and DR0 to DR3 in `debug`, which stay in the
     /// processor. Of any general register, that's the part that the guest's mode has at that point
-    /// (hv-hwspec's `regs::gpr_held`), since the rest is undefined there. If the guest ran, the
-    /// VMRUN adds its run to the processor's (`Cpu::spec_runs`), so that no run is missing there.
-    /// `cpu` is there for these alone.
+    /// (hv-hwspec's `regs::gpr_held`), since the rest is undefined there. The record also keeps
+    /// what hv handed over and got back, as a whole (`Vmrun::given`, `taken`), which says nothing
+    /// of the processor. If the guest ran, the VMRUN adds its run to the processor's
+    /// (`Cpu::spec_runs`), so that no run is missing there. `cpu` is there for these alone.
     ///
     /// # Safety
     ///
@@ -172,6 +175,16 @@ impl Block {
                     final(debug).held(),
                     v.left(),
                 )
+                &&& v.given() == (State {
+                    vmcb: old(self).page()@,
+                    gprs: old(gprs).regs@,
+                    debug: old(debug).held(),
+                })
+                &&& v.taken() == (State {
+                    vmcb: final(self).page()@,
+                    gprs: final(gprs).regs@,
+                    debug: final(debug).held(),
+                })
             }),
             final(cpu).ran_since(old(cpu)),
     {
@@ -190,7 +203,8 @@ impl Block {
     /// KernelGsBase only where that's a canonical address (`regs::loadable`). And if the exit
     /// defines what the guest left, which a shutdown doesn't, the block then holds that in each. Of
     /// a general register, both speak of the part that the guest's mode has at that point
-    /// (`regs::held`).
+    /// (`regs::held`). In the rest, too, hv handed over what the block holds, and the block then
+    /// holds what hv got back.
     ///
     /// The VMCB holds what `spec::run_frame` allows, the view's registers change, but for
     /// IA32_DEBUGCTL, which only the exit's take-back changes (`conclude_switch`), and nothing else
