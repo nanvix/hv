@@ -319,8 +319,8 @@ pub open spec fn has_segment(g: Guest, s: Segment, base: u64, limit: u64, attrib
 /// - SS, DS, ES, FS, and GS at 0, with limit FFFFH and attributes 93H, accessed read/write data;
 ///   LDTR at 0, with limit FFFFH and attributes 82H, an LDT; TR with selector 0, at 0, with limit
 ///   FFFFH and attributes 8BH, a busy 32-bit TSS; and GDTR and IDTR at 0 with limit FFFFH.
-/// INIT keeps IA32_PAT, the SYSENTER MSRs, and IA32_DEBUGCTL, and `CreateVp` resets them, so the
-/// predicate leaves them to the callers.
+/// INIT keeps IA32_PAT, the SYSENTER MSRs, IA32_DEBUGCTL, and IA32_SPEC_CTRL, and `CreateVp` resets
+/// them, so the predicate leaves them to the callers.
 pub open spec fn real_mode(g: Guest, fixed: Fixed) -> bool {
     &&& g.activity == Activity::Active && !g.shadow && !g.nmi_blocked && g.injection is None
     &&& g.reg(Reg::PendingDebug) == 0
