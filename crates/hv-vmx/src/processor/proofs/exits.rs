@@ -224,7 +224,7 @@ pub proof fn lemma_no_other_exits(cpu: Cpu, b: Block)
         requires
             proc2 == ((f2 & 0xffff_ffff) | 0xa2 | (n & (f2 >> 32)) | (chosen2 as u64
                 & 0x40)) as u32,
-            n == 0x0410_1008u64 | 0x8000u64 || n == 0x0410_1008u64 & !0x0400_0000u64,
+            n == 0x8000u64 | 0x0410_1008u64 || n == 0x8000u64 | (0x0410_1008u64 & !0x0400_0000u64),
             f2 & 0xffff_ffff & !0xa2u64 == 0,
     ;
     assert(0u64 & (1u64 << 2u64) == 0 && 0u64 & (1u64 << 10u64) == 0 && 0u64 & (1u64 << 11u64) == 0

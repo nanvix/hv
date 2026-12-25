@@ -161,7 +161,7 @@ fn an_entry_takes_the_processors_controls_and_the_blocks_choices() {
 }
 
 #[test]
-fn a_root_vps_encls_exits_where_the_processor_allows_it() {
+fn every_guests_encls_exits_where_the_processor_allows_it() {
     let allows = discover(&Raw {
         procbased2: NESTED.procbased2 | PROC2_ENCLS << 32,
         ..NESTED
@@ -179,8 +179,9 @@ fn a_root_vps_encls_exits_where_the_processor_allows_it() {
         let a = adopt(caps, &c, 0x20_0000, 1, root_vp);
         [c.proc2, a.proc2].map(|proc2| u64::from(proc2) & PROC2_ENCLS)
     };
-    assert_eq!(encls(&allows, true), [PROC2_ENCLS; 2]);
-    assert_eq!(encls(&allows, false), [0; 2]);
-    assert_eq!(encls(&lacks, true), [0; 2]);
+    for root_vp in [true, false] {
+        assert_eq!(encls(&allows, root_vp), [PROC2_ENCLS; 2]);
+        assert_eq!(encls(&lacks, root_vp), [0; 2]);
+    }
     assert!(real_mode(&allows, &root_choice()).check(&allows));
 }

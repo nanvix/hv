@@ -268,7 +268,7 @@ pub proof fn lemma_entered_passes(
 
 /// Every leaf of ENCLS exits under a VMCS that `run` wrote from shadow `v` with "enable ENCLS
 /// exiting" in effect, whatever the VMCS held before: `run` writes the all-ones ENCLS-exiting
-/// bitmap with it (`ENCLS_EXITING`, hv-hwspec's `lemma_encls_all_exit`). A root VP's entries set
+/// bitmap with it (`ENCLS_EXITING`, hv-hwspec's `lemma_encls_all_exit`). Every entry of hv's sets
 /// the control wherever the processor allows it (`vmcs::proofs::lemma_encls`).
 pub proof fn lemma_encls_exits(prior: Map<u32, u64>, v: Vmcs, xss_exiting: u64, eax: u32)
     requires

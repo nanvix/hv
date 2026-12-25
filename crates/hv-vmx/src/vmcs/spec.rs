@@ -99,13 +99,13 @@ pub open spec fn real_mode(caps: VmxCaps, g: VmcsGuest) -> bool {
     &&& g.interruptibility == 0 || (g.interruptibility == 0x10 && caps.sgx)
 }
 
-/// The secondary controls beyond hv's own that an entry takes where the processor allows them: the
-/// native-instruction controls (`PROC2_NATIVE`), and ENCLS exiting (`PROC2_ENCLS`), as a root VP's
-/// block (`root_vp`) has them; a child's leaves user wait and pause (`PROC2_USER_WAIT`) and ENCLS
-/// exiting off (`Block::child`).
+/// The secondary controls beyond hv's own that an entry takes where the processor allows them: ENCLS
+/// exiting (`PROC2_ENCLS`), and the native-instruction controls (`PROC2_NATIVE`), of which a child's
+/// block, not a root VP's (`root_vp`), leaves user wait and pause off (`PROC2_USER_WAIT`,
+/// `Block::child`).
 pub open spec fn optional(root_vp: bool) -> u64 {
-    if root_vp {
-        PROC2_NATIVE | PROC2_ENCLS
+    PROC2_ENCLS | if root_vp {
+        PROC2_NATIVE
     } else {
         PROC2_NATIVE & !PROC2_USER_WAIT
     }
@@ -124,10 +124,10 @@ pub open spec fn ept_pointer(root: u64) -> u64 {
 /// The controls with which a block whose controls are `c`, with nested root `root` and VP tag
 /// `tag`, enters on a processor with capabilities `caps` (`vmcs::adopt`):
 /// - what the processor forces on and what hv always sets, with the optional secondary controls
-///   that the processor allows, as `vmcs::controls` builds them, but user wait and pause and ENCLS
-///   exiting only if `root_vp`, as the root's blocks have them and children's don't (`optional`).
-///   That choice is the block's, not its controls': they lack those controls after an entry on a
-///   processor that doesn't allow them;
+///   that the processor allows, as `vmcs::controls` builds them, but user wait and pause only if
+///   `root_vp`, as the root's blocks have it and children's don't (`optional`). That choice is the
+///   block's, not its controls': they lack the control after an entry on a processor that doesn't
+///   allow it;
 /// - the exits and windows that the block chose: pin-based bits 0, 3, and 5, the primary
 ///   controls in `PROC_CHOSEN`, CR8-load and CR8-store exiting together, as hv-virt's CR8 exits
 ///   (`view::spec::intercepts`), and WBINVD exiting;

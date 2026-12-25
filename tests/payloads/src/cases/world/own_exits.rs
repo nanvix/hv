@@ -17,6 +17,7 @@
 //! | WBINVD, PAUSE | they complete | hv, if the platform below it forces the exit, or else what runs below hv; the check's line says which |
 //! | MONITORX, MWAITX (AMD) | #UD | hv's SVM backend, which leaves no exit to count, or a processor without them; a processor that has them would run them if they didn't exit |
 //! | GETSEC (Intel) | #UD, and no exit | the processor, while CR4.SMXE is clear, as hv keeps it for a child |
+//! | ENCLS (Intel) | an exit, then #UD | hv, which asks for the exit where it can; a processor without SGX1 raises #UD itself, before any exit, and the check then skips |
 //!
 //! The fault alone wouldn't show the exit: without it, KVM raises the same #GP for RDPMC where the
 //! CPU has no performance counter. VMXON and VMRUN run in protected mode, since outside it the
@@ -56,9 +57,13 @@ const WORD_AT: usize = 0x900;
 /// writes to port E9h, and how often it exits to hv, or `None` if the platform below hv decides.
 type Own = (&'static str, &'static [u8], usize, u64, Option<u64>);
 
-/// The indexes of the exits of MONITOR and MONITORX, and of MWAIT and MWAITX.
+/// The indexes of the exits of MONITOR and MONITORX, of MWAIT and MWAITX, and of ENCLS.
 const MONITOR: usize = 39;
 const MWAIT: usize = 36;
+const ENCLS: usize = 60;
+/// The leaf of the VP's ENCLS, in EAX, which SGX doesn't define: without an exit or a #UD, it would
+/// raise #GP and touch no memory.
+const ENCLS_LEAF: u64 = 62;
 
 /// The instructions that the VP runs in real mode, on both vendors' processors.
 #[rustfmt::skip]
@@ -73,9 +78,10 @@ const REAL: [Own; 6] = [
 /// The ones that it runs in protected mode, on Intel's processors and on AMD's. VMXON's operand is
 /// at 900h.
 #[rustfmt::skip]
-const INTEL: [Own; 2] = [
+const INTEL: [Own; 3] = [
     ("VMXON exits to hv, which raises #UD", &[0xf3, 0x0f, 0xc7, 0x36, 0x00, 0x09], 27, UD_BYTE, Some(1)),
     ("GETSEC raises #UD in the processor, without an exit to hv", &[0x0f, 0x37], 11, UD_BYTE, Some(0)),
+    ("ENCLS exits to hv, which raises #UD", &[0x0f, 0x01, 0xcf], ENCLS, UD_BYTE, Some(1)),
 ];
 #[rustfmt::skip]
 const AMD: [Own; 3] = [
@@ -114,7 +120,8 @@ pub(super) fn run(h: &mut Harness, child: u64) {
 fn check(h: &mut Harness, child: u64, &(what, bytes, reason, out, exits): &Own, ready: bool) {
     SHARED.write(LOW, (CODE, code(bytes)));
     SHARED.write(LOW, (WORD_AT, [0; 2]));
-    RUN.set_gp([(0, 0), (1, 0), (2, 0), (3, 0), (4, STACK)]);
+    let rax = if reason == ENCLS { ENCLS_LEAF } else { 0 };
+    RUN.set_gp([(0, rax), (1, 0), (2, 0), (3, 0), (4, STACK)]);
     RUN.set_rip(CODE as u64);
     let before = exits_of_children(reason);
     let wrote = RUN.written(PORT, dispatch(child, 0));
@@ -139,6 +146,10 @@ fn check(h: &mut Harness, child: u64, &(what, bytes, reason, out, exits): &Own, 
         (Some(1), Some(0)) if answered && idle && x86::cpuid(1, 0).ecx & (1 << 3) == 0 => h.skip(
             format_args!("a VP's {what}"),
             "no exit, and #UD, as from a processor that lacks it or whose firmware turned it off",
+        ),
+        (Some(1), Some(0)) if answered && reason == ENCLS => h.skip(
+            format_args!("a VP's {what}"),
+            "no exit, and #UD, which a processor without SGX1 raises itself",
         ),
         _ => {
             let kind = RUN.control().message.header.kind.0;

@@ -55,6 +55,8 @@ exits by their VMX basic exit reason ([crash diagnostics](crash-diagnostics.md#c
 - MONITOR and MWAIT, whose exits hv forces on for every child (hv-virt's `Intercepts::child_safe`), by injecting
   #UD, since the child's CPUID hides them: so no child takes its CPU out of C0 itself, which on AMD's Family 17h and
   Hygon's Family 18h processors would let the SMT sibling use the return predictions that it left (CVE-2022-27672);
+- ENCLS, SGX's privileged instruction, by injecting #UD, since the child's CPUID hides SGX, wherever the processor lets
+  hv intercept it (VMX's "enable ENCLS exiting"). A processor without SGX raises #UD itself;
 - #AC and #DB, which hv always intercepts and reflects back into the child. If the exception's exit interrupted
   another event's delivery, hv combines the two as the processor would, so an exception during a double fault's
   delivery is a triple fault, which goes to the VMM. A child can make delivering one of them raise it again, and
