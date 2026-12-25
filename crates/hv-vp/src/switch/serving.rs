@@ -6,9 +6,11 @@
 //! exits, and `super::answered` and `super::effected` say what it leaves of the VP. `super::forwarded`
 //! has the exits that hv forwards.
 //!
-//! As for those, hv-spec allows some of these exits only for a reason, and hv's run asks its host for
-//! it, so it's the host's word (`grounds`). hv-virt's `lemma_route` gives the step for the exits that
-//! hv-spec's `exit::handled` takes (`lemma_handled`). The ones that hv answers have a step of their own
+//! As for those, hv-spec allows some of these exits only for a reason, which hv's run asks its host for
+//! (`grounds`). The answer is the host's word, and that the run goes by it is the run's code (#3292). For
+//! a call that hv serves, hv-spec also wants the VP to wait for no flush already, which is the run's code
+//! alone (`unwaiting`, #2820). hv-virt's `lemma_route` gives the step for the exits that hv-spec's
+//! `exit::handled` takes (`lemma_handled`). The ones that hv answers have a step of their own
 //! (`lemma_answered`): CPUID, a synthetic MSR, and a call that hv fails. A call that flushes takes more
 //! than one step, since hv waits for its targets (`flushes`), which no lemma here gives (#2820).
 
@@ -49,8 +51,7 @@ verus! {
 /// - a VMCALL: hv keeps the partition's hypercall page, and refuses a call that the TLFS refuses
 ///   (`Host::covered`, `Host::page_read`). Any other that it serves is one that the partition's
 ///   hypercall policy lists (`Host::fast_call`), and hv read the XMMs that the CPU holds of the VP for
-///   it (`Host::xmm`). The VP waits for no flush already, since hv ends each one before the VP runs on:
-///   that's the run's code, and not the host's word (#2820).
+///   it (`Host::xmm`).
 ///
 /// hv-spec asks nothing of the others.
 pub open spec fn grounds<B: ControlBlock>(s: State, cpu: CpuId, x: Served<B>) -> bool {
@@ -68,7 +69,6 @@ pub open spec fn grounds<B: ControlBlock>(s: State, cpu: CpuId, x: Served<B>) ->
             Some(r) => {
                 &&& !refused(regs, part.hypercall_page)
                 &&& part.hypercall_policy.contains(child_code(regs))
-                &&& !part.flushes.contains_key(v.index)
                 &&& forall|k: int| 0 <= k < 6 ==> #[trigger] r.xmm[k] == xmm_bits(area(ran), k)
             },
         },
@@ -92,6 +92,14 @@ pub open spec fn answers<B: ControlBlock>(x: Served<B>) -> bool {
 pub open spec fn flushes<B: ControlBlock>(s: State, v: VpRef, x: Served<B>) -> bool {
     &&& x.exited.info.exit is Hypercall && x.calls is Some
     &&& child_call(s.vp(v).regs, x.read.input) is Flush
+}
+
+/// VP `v` of state `s` waits for no flush already, if its exit, which `x` says, is a call that hv
+/// serves. hv ends each flush before the VP runs on: that's the run's code, and not the host's word
+/// (#2820).
+pub open spec fn unwaiting<B: ControlBlock>(s: State, v: VpRef, x: Served<B>) -> bool {
+    x.exited.info.exit is Hypercall && x.calls is Some
+        ==> !s.partitions[v.partition].flushes.contains_key(v.index)
 }
 
 /// The hypercall page's MSRs are the two that hv answers.
@@ -160,8 +168,9 @@ pub proof fn lemma_handled<B: ControlBlock>(s: State, cpu: CpuId, x: Served<B>, 
 }
 
 /// hv-spec has a step of its own for an exit that hv answers, `x`, with any report `m`, from a state
-/// `s` that has the grounds for it, but for a call that flushes (`flushes`). It's the exit returned,
-/// which hv answered as the model does (`answered::answered_as`), and it leads to the state returned.
+/// `s` that has the grounds for it, and where the VP waits for no flush already, but for a call that
+/// flushes (`flushes`). It's the exit returned, which hv answered as the model does
+/// (`answered::answered_as`), and it leads to the state returned.
 pub proof fn lemma_answered<B: ControlBlock>(s: State, cpu: CpuId, x: Served<B>, m: Report) -> (r: (
     Exit,
     State,
@@ -173,6 +182,7 @@ pub proof fn lemma_answered<B: ControlBlock>(s: State, cpu: CpuId, x: Served<B>,
         serves_itself(x.exited.ran.apic, Disposition::Handle, x.exited.info.exit),
         grounds(s, cpu, x),
         answers(x),
+        unwaiting(s, s.running(cpu), x),
         !flushes(s, s.running(cpu), x),
     ensures
         exit(s, r.1, cpu, r.0, m),

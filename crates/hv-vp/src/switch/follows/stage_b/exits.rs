@@ -402,11 +402,12 @@ pub(in crate::switch::follows) proof fn lemma_served<B: ControlBlock>(leg: Leg<B
     } else {
         let b = leg.ran(x.exited.at());
         lemma_runs(leg, x.exited.at());
-        assert(x.syscfg == (leg.s.platform.backend == Backend::Svm) && serving::grounds(
-            b,
-            leg.cpu,
-            x,
-        ) && (serving::flushes(b, leg.v, x) ==> exists|t: State| #[trigger] leg.takes(t))) by {
+        assert({
+            &&& x.syscfg == (leg.s.platform.backend == Backend::Svm)
+            &&& serving::grounds(b, leg.cpu, x)
+            &&& serving::unwaiting(b, leg.v, x)
+            &&& serving::flushes(b, leg.v, x) ==> exists|t: State| #[trigger] leg.takes(t)
+        }) by {
             reveal(Leg::given);
         }
         if !serving::flushes(b, leg.v, x) {

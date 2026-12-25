@@ -8,9 +8,9 @@
 //!
 //! hv-spec allows some of these exits only for a reason. An MSR's needs that the partition's policy
 //! doesn't cover it, a nested fault's that the VP's space doesn't allow the access, and a VMCALL's
-//! that hv doesn't have to answer the call itself. hv's run asks its host for these, so they're the
-//! host's word (`grounds`; docs/composition.md has a row for each). hv-virt's `lemma_route` gives the
-//! step from them.
+//! that hv doesn't have to answer the call itself. hv's run asks its host for these (`grounds`;
+//! docs/composition.md has a row for each): the answers are the host's word, and that the run goes by
+//! them is the run's code (#3292). hv-virt's `lemma_route` gives the step from them.
 
 use vstd::prelude::*;
 

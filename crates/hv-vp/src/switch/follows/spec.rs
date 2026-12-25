@@ -485,6 +485,8 @@ impl<B: ControlBlock> Leg<B> {
     ///   the run (`switch::serving::grounds`): the policy covers the MSR, or has the call, and what hv read
     ///   of the host to answer it is the model's, on the word of hv's DispatchVp glue. The platform's
     ///   backend is the one of the host;
+    /// - for a call that hv serves, the VP waits for no flush already (`switch::serving::unwaiting`): hv
+    ///   ends each one before the VP runs on, which is the run's code, and not the host's word (#2820);
     /// - for a call that flushes, hv-spec has steps from elsewhere while hv waits for its targets, and they
     ///   lead to where the wait ends (#2820);
     /// - for the end of a stage B VP's exit for which hv did its work, but a HLT, the record that hv leaves
@@ -519,6 +521,7 @@ impl<B: ControlBlock> Leg<B> {
                 let b = self.ran(y.exited.at());
                 &&& y.syscfg == (self.s.platform.backend == Backend::Svm)
                 &&& serving::grounds(b, self.cpu, y)
+                &&& serving::unwaiting(b, self.v, y)
                 &&& serving::flushes(b, self.v, y) ==> exists|t: State| #[trigger] self.takes(t)
             },
             Step::Finished(_) => {

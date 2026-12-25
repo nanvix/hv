@@ -30,7 +30,7 @@ use crate::switch::own::{
 };
 use crate::switch::reflected::lemma_injected_a;
 use crate::switch::served::lemma_served_a;
-use crate::switch::serving::{self, answers, flushes, grounds};
+use crate::switch::serving::{self, answers, flushes, grounds, unwaiting};
 
 verus! {
 
@@ -40,7 +40,8 @@ pub open spec fn is_served<B: ControlBlock>(leg: Leg<B>, x: Served<B>) -> bool {
 }
 
 /// hv-spec has a step for an exit that hv serves itself, in both stages, once the VP ran to it, if its
-/// state has the grounds for it (`switch::serving`), but for a call that flushes.
+/// state has the grounds for it, and its VP waits for no flush already (`switch::serving`), but for a
+/// call that flushes.
 pub(super) proof fn lemma_serves<B: ControlBlock>(leg: Leg<B>, x: Served<B>)
     requires
         is_served(leg, x),
@@ -48,6 +49,7 @@ pub(super) proof fn lemma_serves<B: ControlBlock>(leg: Leg<B>, x: Served<B>)
         leg.runs(x.exited.at()),
         runs_child(leg.ran(x.exited.at()), leg.cpu, leg.v, leg.from.rec.apic),
         grounds(leg.ran(x.exited.at()), leg.cpu, x),
+        unwaiting(leg.ran(x.exited.at()), leg.v, x),
         !flushes(leg.ran(x.exited.at()), leg.v, x),
     ensures
         exists|t: State| #[trigger] leg.takes(t),
@@ -296,8 +298,12 @@ pub(super) proof fn lemma_served<B: ControlBlock>(leg: Leg<B>)
     } else {
         let b = leg.ran(x.exited.at());
         lemma_at_exit(leg, x.exited, x.exited.at());
-        assert(x.syscfg == (leg.s.platform.backend == Backend::Svm) && grounds(b, leg.cpu, x) && (
-        flushes(b, leg.v, x) ==> exists|t: State| #[trigger] leg.takes(t))) by {
+        assert({
+            &&& x.syscfg == (leg.s.platform.backend == Backend::Svm)
+            &&& grounds(b, leg.cpu, x)
+            &&& unwaiting(b, leg.v, x)
+            &&& flushes(b, leg.v, x) ==> exists|t: State| #[trigger] leg.takes(t)
+        }) by {
             reveal(Leg::given);
         }
         if !flushes(b, leg.v, x) {
