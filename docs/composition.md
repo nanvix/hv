@@ -1022,12 +1022,12 @@ Nothing checks:
   VMX, CR2, DR0 to DR3, DR6, the general registers, IA32_SPEC_CTRL, and the ones that VM transitions switch are the
   backend's, whose entry says that they switch (#3017, #3026). Under SVM, so are all that it switches but four (T6),
   among them the SYSCALL MSRs and KernelGsBase, which the glue copies into the block and back. hv-virt's
-  `Processor::enter` says so, too, for a child, but hv-vp's run doesn't take that up yet (#3026). #1013 (on main, over
-  #912's map from a parked VP's record to hv-spec's model of the VP) states what the switch must load, `loaded`, and
-  proves that it is the model's VP for every register that a child reaches and the model holds, given
-  `record::spec::determined`, which every parked record has. IA32_SPEC_CTRL and IA32_DEBUGCTL, which the model doesn't
-  hold, must hold the VP's own values, which #1013 states against the record. A postcondition of `enter` that it loads
-  `loaded` would close that, with those two MSRs' values as a separate part of it;
+  `Processor::enter` says so, too, for a child, of each of these but DR6, but hv-vp's run doesn't take that up yet
+  (#3026). #1013 (on main, over #912's map from a parked VP's record to hv-spec's model of the VP) states what the
+  switch must load, `loaded`, and proves that it is the model's VP for every register that a child reaches and the model
+  holds, given `record::spec::determined`, which every parked record has. IA32_SPEC_CTRL and IA32_DEBUGCTL, which the
+  model doesn't hold, must hold the VP's own values, which #1013 states against the record. A postcondition of `enter`
+  that it loads `loaded` would close that, with those two MSRs' values as a separate part of it;
 - the capabilities assumption above;
 - the watchdog's calls and `park_if_stopping` (#1093) in the child loop's `entering` and `exited` hooks, and hv's
   NMI handler that its `nmi` hook runs, which #774's glue makes, with the child loop's `Stop::MachineCheck` sending

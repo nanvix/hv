@@ -1010,6 +1010,10 @@ impl<H: Port + Reentry> Processor for Runner<H> {
         self.on()
     }
 
+    open spec fn switches_spec_ctrl(on: On) -> bool {
+        on.spec_ctrl
+    }
+
     open spec fn exact(on: On, r: HwReg) -> bool {
         regs::covered(on.spec_ctrl, r)
     }
