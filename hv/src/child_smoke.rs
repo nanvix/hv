@@ -1057,8 +1057,9 @@ fn loop_runs<K: SmokeBackend>(index: u32, processor: &mut K::Processor, binding:
     );
 }
 
-/// How long hv gets to take a kick, in microseconds.
-const KICK_US: u64 = 100_000;
+/// How long CPU 1 gets to say that hv took its kicks, in microseconds: far longer than a busy host
+/// leaves a vCPU waiting.
+const KICK_US: u64 = 10_000_000;
 
 /// Whether the bootstrap processor wants CPU 1's kicks (`give_up`).
 static WANTED: AtomicBool = AtomicBool::new(false);
@@ -1100,8 +1101,10 @@ pub unsafe fn give_up(cpu: &PerCpu) {
 
 /// `give_up`'s dispatches, on the CPU with index `index`, `processor`, which `binding` describes.
 fn given_up_runs(index: u32, processor: &mut Cpu, binding: &mut Binding) {
-    // SAFETY: the local APIC is in x2APIC mode. This priority holds back the interrupt that waits for
-    // the root (`interrupt`), which would end the run first, and hv needs no other here.
+    // SAFETY: the local APIC is in x2APIC mode, where this is an MSR.
+    let priority = unsafe { msr::read(apic::TPR_MSR) };
+    // SAFETY: as above. This priority holds back the interrupt that waits for the root (`interrupt`),
+    // which would end the run first, and hv needs no other here.
     unsafe { msr::write(apic::TPR_MSR, 0xf0) };
     WANTED.store(true, Ordering::Release);
     let slot = directory::<Vmx>().slot(0, 0);
@@ -1121,7 +1124,7 @@ fn given_up_runs(index: u32, processor: &mut Cpu, binding: &mut Binding) {
     };
     WANTED.store(false, Ordering::Release);
     // SAFETY: as above, and this is the priority that the CPU had.
-    unsafe { msr::write(apic::TPR_MSR, 0) };
+    unsafe { msr::write(apic::TPR_MSR, priority) };
     // The VP is back where it entered, not where the exit found it.
     if ran.stop != Stop::Shutdown
         || ran.given_up != Some(GivenUp::Nmi)
