@@ -32,13 +32,12 @@ use hv_vlapic::registers::Effect;
 use super::steps::Steps;
 #[cfg(verus_keep_ghost)]
 use super::steps::{Did, Own, Phase, Point, Step, displaced};
-use super::{HeldBus, Host, Stop, fetch, keep, vlapic_access};
+use super::{HeldBus, Host, Last, Stop, fetch, keep, vlapic_access};
 #[cfg(verus_keep_ghost)]
 use super::{Probed, concluded, redone, spec};
 #[cfg(verus_keep_ghost)]
 use crate::apic::access::spec::spec_page_index;
 use crate::apic::access::{Access, Outcome, apply};
-use crate::apic::history::LocalHistory;
 #[cfg(verus_only)]
 use crate::directory::ipi::spec::bits;
 use crate::record::Record;
@@ -104,7 +103,7 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
     carried: Option<u8>,
     wake: &mut Option<WakeSet>,
     Ghost(cpu): Ghost<P>,
-    last: &mut Tracked<Option<LocalHistory::history>>,
+    last: &mut Tracked<Last>,
     steps: &mut Ghost<Steps<B>>,
     Ghost(left): Ghost<Option<u8>>,
 ) -> (r: Option<Option<(Stop, bool)>>)
@@ -141,7 +140,6 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
         }),
         r is Some ==> final(steps)@.gave(
             old(steps)@,
-            true,
             displaced(info.interrupted, held, carried, final(rec).redo),
         ),
         final(steps)@.rec().apic == old(rec).apic,
@@ -206,7 +204,9 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
             Point { rec: *rec, left, phase: after },
         );
     }
-    *last = Tracked(Some(entries.1));
+    proof {
+        last.borrow_mut().side = Some(entries.1);
+    }
     match probe {
         // Tables that now allow the access leave it to `handle_exit`, which runs the VP again.
         Outcome::Read(_) => if host.spurious(gpa, access) {
@@ -214,7 +214,7 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
         },
         // The run ends as hv's own return, and the VP makes the access again.
         Outcome::Gone => {
-            rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last, steps);
+            rec.redo = keep(bus, rec.apic, carried, info.interrupted, held, last, steps);
             return Some(Some((Stop::Interrupted, false)));
         },
         _ => return None,
@@ -238,7 +238,7 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
         Mov::StoreImm { size, imm } => (false, size, 0, imm),
     };
     if load == access.write {
-        rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last, steps);
+        rec.redo = keep(bus, rec.apic, carried, info.interrupted, held, last, steps);
         return Some(None);
     }
     if size != 4 || !gpa.is_multiple_of(16) || gpa.is_multiple_of(4096) {
@@ -271,7 +271,7 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
         steps,
         Ghost((left, held, carried)),
     );
-    rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last, steps);
+    rec.redo = keep(bus, rec.apic, carried, info.interrupted, held, last, steps);
     if let Some(w) = receivers {
         *wake = Some(w);
         return Some(Some((Stop::Interrupted, true)));
