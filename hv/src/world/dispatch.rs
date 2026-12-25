@@ -322,7 +322,7 @@ impl Msrs for CpuMsrs {
         // with the rules that the dispatch checked them with (`exits::msr_values_ok`), the
         // directory's (`Directory::msr_rules`), or the root's, the ones that the CPU had. hv uses
         // none of them itself.
-        unsafe { msr::write(SWITCHED_MSRS[slot], value) }
+        unsafe { msr::write(SWITCHED_MSRS[slot], value) };
     }
 }
 

@@ -125,6 +125,11 @@ pub struct Cpu {
     mitigations: Mitigations,
     /// How often hv has set `mitigations` (`Setting::times`).
     times_set: Ghost<nat>,
+    /// WRMSR's record of hv's last write of IA32_SPEC_CTRL here, which gave the MSR the value that
+    /// `mitigations` has for it, if there's one (`set_mitigations`).
+    // Only ghost code reads it, and plain builds erase ghost code.
+    #[allow(dead_code)]
+    written: Tracked<Option<msr::Written>>,
     pub(crate) asids: Pool,
     pub(crate) flush_request: &'static AtomicBool,
     pub(crate) r_init: bool,
@@ -205,10 +210,17 @@ pub tracked struct Vmrun {
 }
 
 impl Cpu {
-    /// The processor's guest ASIDs are always usable (`Pool::wf`), and ones that it has.
+    /// The processor's guest ASIDs are always usable (`Pool::wf`), and ones that it has. And hv wrote
+    /// the IA32_SPEC_CTRL that its mitigations have, if any, to the MSR (`set_mitigations`).
     #[verifier::type_invariant]
     pub closed spec fn inv(&self) -> bool {
-        self.asids.wf() && self.asids.spec_last() < self.caps@.nasid
+        &&& self.asids.wf() && self.asids.spec_last() < self.caps@.nasid
+        &&& spec::wrote(self.written@, self.mitigations.spec_ctrl)
+    }
+
+    /// WRMSR's record of hv's last write of IA32_SPEC_CTRL on the processor, in specifications.
+    pub closed spec fn spec_written(&self) -> Option<msr::Written> {
+        self.written@
     }
 
     /// The processor's SVM capabilities, in specifications.
@@ -311,6 +323,7 @@ impl Cpu {
                 mitigations: m,
                 times: old(self).spec_mitigations().times + 1,
             }),
+            spec::wrote(final(self).spec_written(), m.spec_ctrl),
             final(self).spec_caps() == old(self).spec_caps(),
             final(self).spec_hsave() == old(self).spec_hsave(),
             final(self).spec_asids() == old(self).spec_asids(),
@@ -322,7 +335,10 @@ impl Cpu {
         if let Some(value) = m.spec_ctrl {
             // SAFETY: the caller guarantees that the MSR exists and accepts the value, which hv
             // runs with.
-            unsafe { msr::write(IA32_SPEC_CTRL, value) };
+            let Tracked(w) = unsafe { msr::write(IA32_SPEC_CTRL, value) };
+            // The old value goes before its record does.
+            self.mitigations.spec_ctrl = None;
+            self.written = Tracked(Some(w));
         }
         self.mitigations = m;
         self.times_set = Ghost(self.times_set@ + 1);
@@ -534,7 +550,11 @@ impl Cpu {
                 child,
                 spec_ctrl,
             ),
+            s.spec_ctrl ==> spec::wrote(self.spec_written(), Some(s.host_spec_ctrl)),
     {
+        proof {
+            use_type_invariant(self);
+        }
         let m = self.mitigations;
         let moved = bit(self.caps.svm().features as u64, 20);
         let (host_spec_ctrl, switch_spec_ctrl) = match m.spec_ctrl {
@@ -830,6 +850,7 @@ pub unsafe fn enable(hsave: u64, index: u32, flush_request: &'static AtomicBool)
                 hsave,
                 mitigations,
                 times_set: Ghost(0),
+                written: Tracked(None),
                 asids,
                 flush_request,
                 r_init,
