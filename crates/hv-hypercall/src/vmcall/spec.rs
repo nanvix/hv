@@ -20,7 +20,7 @@ use hv_spec::hypercall::{
 };
 use hv_spec::prim::{CpuId, Regs, VpIndex};
 use hv_spec::state::{Cpu, State, TlbEntry};
-use hv_spec::system::lock::runs_settle;
+use hv_spec::system::lock::{guarded_alike, runs_settle};
 
 use super::{Return, VmcallRegs};
 use crate::control::{Decoded, Form};
@@ -103,7 +103,8 @@ pub open spec fn ran(pre: State, post: State, hc: Hypercall, outcome: Outcome) -
 /// The runs go from the call's end to `post`, as `handled` has them go to `post` for the other
 /// calls: a VP that a triple fault shut down may gain events after its hold, which `post` shows.
 /// The call is a simple one, as `execution` has it, which this states so that the dispatcher's
-/// proofs needn't reveal `execution`.
+/// proofs needn't reveal `execution`. And it changes nothing that the partition table's lock guards
+/// (`hv_spec::system::lock::guarded_alike`), which T7 doesn't say, and `lock::lemma_alike` needs.
 pub open spec fn scan_ran(
     pre: State,
     end: State,
@@ -114,6 +115,7 @@ pub open spec fn scan_ran(
     holds: Map<VpIndex, Hold>,
 ) -> bool {
     &&& hc is Simple
+    &&& guarded_alike(pre, post)
     &&& root_caller(pre, cpu) ==> forall|len: nat|
         #![trigger returned(end, cpu, outcome, len)]
         {
@@ -237,7 +239,8 @@ pub open spec fn scan_handled_in(
 /// - or as `scan_handled_in` says, in the state that the call found, with those holds, possibly
 ///   none: hv-spec's execution of the call, from whose end other CPUs' runs reach `post`. That form
 ///   says what the call did only if `cpu` runs the root at CPL 0
-///   (`hv_spec::hypercall::root_caller`), as `lemma_t7`, its one user, requires (`scan_ran`).
+///   (`hv_spec::hypercall::root_caller`), as both its users require, `lemma_t7` and
+///   `lock::lemma_alike` (`scan_ran`).
 ///
 /// The state that the call found is `pre` with the VPs that other CPUs ran meanwhile as they were
 /// then. It's opaque, as `ran` is.

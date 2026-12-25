@@ -861,7 +861,8 @@ The checks, in hv's order:
 | `locks-host-bridge` | hv's lock table knows the host bridge (00:00.0) by its vendor and device IDs |
 | `locks-closed` | Firmware closed every lock that the table lists for that host bridge, both the configuration-space bits and the MSRs, read on the bootstrap processor. An MSR whose RDMSR faults counts as open |
 | `locks-smrr-tseg` | The bootstrap processor's SMRR is valid and covers TSEG (TSEGMB up to BGSM) |
-| `acpi-tables` | hv's boot lookup: the RSDP, the root table (the XSDT, else the RSDT), and each table that it lists lie whole in the ACPI regions and sum to zero; the firmware lists a MADT and a FADT, and no second FADT, DMAR, or IVRS, nor a second MCFG beside an IVRS; and the MADT, FADT, and HPET parse |
+| `acpi-tables` | hv's boot lookup: the RSDP, the root table (the XSDT, else the RSDT), and each table that it lists lie whole in the ACPI regions and sum to zero; the firmware lists a MADT and a FADT, and no second FADT, DMAR, or IVRS, nor a second MCFG beside an IVRS; and the MADT, FADT, HPET, and each WSMT parse |
+| `acpi-wsmt` | The firmware vouches for its SMI handlers: it lists a WSMT, and each one that it lists has all three flags |
 | `survey-smt` | CPUID leaf 0BH gives the SMT level, with bits enough for the threads that it counts in a core, and leaves 1FH and 80000026H give the same or are empty. Otherwise, only the bootstrap processor runs a root vCPU, and hv's line says whether no leaf gives the level or CPUID contradicts itself on it |
 | `survey-cpus` | The MADT's enabled processors, each ID counted once, are at most as many as hv runs on |
 | `survey-tsc` | CPUID, the FADT's PM timer, or the HPET gives the TSC's frequency |
