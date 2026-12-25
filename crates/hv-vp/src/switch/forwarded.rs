@@ -3,13 +3,14 @@
 
 //! An exit of a child's VP that hv forwards (`child::forwarded`) is a step of hv-spec's
 //! (`exit::exit`), which returns the CPU to the root (T7, #3031): hv-spec allows it in the state
-//! where the VP exits, and `super::exited` says what it leaves of the VP.
+//! where the VP exits, and `super::exited` says what it leaves of the VP. `super::serving` has the exits
+//! that hv serves itself.
 //!
 //! hv-spec allows some of these exits only for a reason. An MSR's needs that the partition's policy
 //! doesn't cover it, a nested fault's that the VP's space doesn't allow the access, and a VMCALL's
-//! that hv doesn't have to answer the call itself. hv's run asks its host for these, so they're the
-//! host's word (`grounds`; docs/composition.md has a row for each). hv-virt's `lemma_route` gives the
-//! step from them.
+//! that hv doesn't have to answer the call itself. hv's run asks its host for these (`grounds`;
+//! docs/composition.md has a row for each): the answers are the host's word, and that the run goes by
+//! them is the run's code (#3292). hv-virt's `lemma_route` gives the step from them.
 
 use vstd::prelude::*;
 
