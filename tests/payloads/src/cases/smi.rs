@@ -4,8 +4,10 @@
 //! SMIs that software raises by a write to the SMI command port, which the FADT names, with an SMI
 //! handler of the payload's own (`handler`) on QEMU's Q35. As on a real chipset, one command
 //! reaches every CPU, and the handler can change the registers of any of them, its caller's or
-//! another's: Linux has its ACPI work done on CPU 0, since some firmware takes CPU 0's registers
-//! whoever calls it (drivers/acpi/osl.c), as Dell's does (drivers/platform/x86/dell/dcdbas.c).
+//! another's. Some firmware may take CPU 0's, whoever calls it: Linux has its ACPI work done there,
+//! since "On some machines, a software-initiated SMI causes corruption unless the SMI runs on CPU 0"
+//! (drivers/acpi/osl.c), and Dell's driver says "SMI requires CPU 0"
+//! (drivers/platform/x86/dell/dcdbas.c).
 //!
 //! A native run is the baseline: a CPU finds whatever the handler changed. Under hv, no command may
 //! change another CPU's registers, which are hv's whenever that CPU runs hv (T2, #3123).
@@ -224,8 +226,18 @@ fn callers_registers(h: &mut Harness, n: usize) {
     );
 }
 
-/// The BSP gives commands in the other widths, and reads the port, which gives the last command.
+/// The BSP reads the port, which gives the last command, and gives commands in the other widths.
 fn widths(h: &mut Harness) {
+    let port = u16::from(handler::PORT);
+    // Before the other widths: QEMU takes a doubleword for two commands, whose second one is 0.
+    // SAFETY: reading the port changes nothing.
+    let reads = unsafe { [x86::inb(port).into(), x86::inw(port).into(), x86::inl(port)] };
+    h.check(
+        "the port reads the last command, as a byte, a word, and a doubleword",
+        reads
+            .iter()
+            .all(|value: &u32| value & 0xff == handler::COMMAND.into()),
+    );
     handler::expect(0);
     let given = |width| {
         let before = handler::runs();
@@ -236,15 +248,6 @@ fn widths(h: &mut Harness) {
     h.check(
         "a command as a word, and one as a doubleword, run the handler once on every CPU",
         given(Width::Word) && given(Width::Doubleword),
-    );
-    let port = u16::from(handler::PORT);
-    // SAFETY: reading the port changes nothing.
-    let reads = unsafe { [x86::inb(port).into(), x86::inw(port).into(), x86::inl(port)] };
-    h.check(
-        "the port reads the last command, as a byte, a word, and a doubleword",
-        reads
-            .iter()
-            .all(|value: &u32| value & 0xff == handler::COMMAND.into()),
     );
     // KVM passes the second byte on to the command port, and TCG doesn't: this one only has to get
     // through hv.

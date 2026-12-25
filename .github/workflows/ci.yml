@@ -260,6 +260,7 @@ jobs:
             echo "| vendor-refusal | $VENDOR_REFUSAL |"
             echo "| missing-microcode | $MISSING_MICROCODE |"
             echo "| cpus-outside-hv (non-blocking) | $CPUS_OUTSIDE_HV |"
+            echo "| smi-native (non-blocking) | $SMI_NATIVE |"
             echo "| svm-probe | $SVM_PROBE |"
             echo "| wrong-reads | $WRONG_READS |"
             echo "| svm-smoke | $SVM_SMOKE |"
@@ -279,6 +280,7 @@ jobs:
           VENDOR_REFUSAL: ${{ steps.vendor-refusal.outcome }}
           MISSING_MICROCODE: ${{ steps.missing-microcode.outcome }}
           CPUS_OUTSIDE_HV: ${{ steps.cpus-outside-hv.outcome }}
+          SMI_NATIVE: ${{ steps.smi-native.outcome }}
           SVM_PROBE: ${{ steps.svm-probe.outcome }}
           WRONG_READS: ${{ steps.wrong-reads.outcome }}
           SVM_SMOKE: ${{ steps.svm-smoke.outcome }}

@@ -47,10 +47,11 @@ const SAVED_REGISTERS: u32 = 0xff80;
 /// and the two of the save areas.
 const MAILBOX: u32 = 0x3_9000;
 const MEMORY: [(u64, u64); 2] = [(0x3_8000, 0x2000), (0x3_f000, 0x2000)];
-/// How often a handler looks for another CPU's before it gives up, about a second's worth.
-const SPINS: u32 = 1 << 28;
+/// How long a handler waits for another CPU's before it gives up, in 2^32 cycles of the TSC: about
+/// ten seconds, since a hypervisor may leave a vCPU standing for a while.
+const PATIENCE: u32 = 8;
 /// How long the handlers may take to be done with a command, in microseconds.
-const SETTLE_US: u64 = 1_000_000;
+const SETTLE_US: u64 = 30_000_000;
 /// How long a CPU that gave a command waits for the SMI, in turns of a loop. QEMU raises it at once,
 /// but TCG takes it only at the next branch.
 const WAIT: u32 = 10_000;
@@ -79,6 +80,8 @@ struct Record {
     /// How many commands it has come to, and how many it's done with.
     runs: AtomicU32,
     done: AtomicU32,
+    /// The TSC's bits 63:32 at which it stops waiting for another CPU's.
+    until: AtomicU32,
     /// The bits that any command found set in the CPU's registers, since [`expect`].
     seen: [AtomicU64; 16],
 }
@@ -236,31 +239,39 @@ smi_handler:
     shr ebp, {stride_shift}             /* EBP: the CPU's number */
     imul edi, ebp, {record}
     lea edi, [esi + edi + {records}]    /* EDI: its record */
-    mov eax, dword ptr [edi + {runs}]
-    inc eax
-    mov dword ptr [edi + {runs}], eax   /* EAX: how many commands it has come to */
-    /* Wait until every CPU has come to as many. */
-    mov edx, dword ptr [esi + {cpus}]
+    mov ebx, dword ptr [edi + {runs}]
+    inc ebx
+    mov dword ptr [edi + {runs}], ebx   /* EBX: how many commands it has come to */
+    /* Wait until every CPU has come to as many. Once one has waited in vain, none waits again. */
+    rdtsc
+    add edx, {patience}
+    mov dword ptr [edi + {until}], edx
+    mov ebp, dword ptr [esi + {cpus}]
     lea ecx, [esi + {records}]
-    mov ebx, {spins}
 2:
-    cmp dword ptr [ecx + {runs}], eax
+    cmp dword ptr [ecx + {runs}], ebx
     jae 3f
-    dec ebx
-    jnz 2b
+    cmp dword ptr [esi + {late}], 0
+    jne 4f
+    rdtsc
+    cmp edx, dword ptr [edi + {until}]
+    jb 2b
     mov dword ptr [esi + {late}], 1
     jmp 4f
 3:
     add ecx, {record}
-    dec edx
+    dec ebp
     jnz 2b
 4:
+    xor ebx, ebx
+    mov bx, cs
+    shl ebx, 4                          /* EBX and EBP: the SMBASE and the number again */
+    mov ebp, ebx
+    sub ebp, {smbase}
+    shr ebp, {stride_shift}
     xor edx, edx
     bt dword ptr [esi + {change}], ebp
     setc dl                             /* EDX: 1 if the CPU's registers are to change, else 0 */
-    xor ebx, ebx
-    mov bx, cs
-    shl ebx, 4
     xor ecx, ecx
 5:
     mov eax, dword ptr [ebx + ecx + {saved}]
@@ -392,7 +403,8 @@ smi_watch:
     saved_rflags = const SAVED_RFLAGS,
     saved = const SAVED_REGISTERS,
     rsp = const RSP,
-    spins = const SPINS,
+    patience = const PATIENCE,
+    until = const offset_of!(Record, until),
     wait = const WAIT,
     port = const PORT,
     watching = const MAILBOX as usize + offset_of!(Mailbox, watching),

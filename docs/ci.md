@@ -84,15 +84,15 @@ blocked since 2026-12-23 (#2734): every run on `main` that reached it since it l
 it. Of the runs that were cancelled by hand on 2026-12-23, one had passed it first, and the others hadn't reached it.
 `missing-microcode` started so on 2026-12-23 (#2794), its first clean day on `main`, and has blocked since 2026-12-24
 (#2734): every run on `main` that reached it since its scenarios last changed, on 2026-12-23, had passed all three.
-`cpus-outside-hv` starts so with #3107.
+`cpus-outside-hv` starts so with #3107, and `smi-native` with #3123.
 Verus, the slowest check, keeps a job of its own.
 
 A pull request that changes only documentation (`docs/`, `LICENSE`, and Markdown files outside every cargo package,
 since rustdoc can include a package's own) skips `lint`, `build`, `test`, `boot-smoke`, `exception-pf`,
-`vendor-refusal`, `missing-microcode`, `cpus-outside-hv`, the SVM scenarios, `hvloader`, and the work of `verify`. Each
-job's first step after the checkout finds that out from the same diff, and the jobs then report success, so the
-required checks still appear. Nothing in `lint` applies to documentation today. `trust-report` always runs, because
-it reads `docs/TRUSTED.md`.
+`vendor-refusal`, `missing-microcode`, `cpus-outside-hv`, `smi-native`, the SVM scenarios, `hvloader`, and the work of
+`verify`. Each job's first step after the checkout finds that out from the same diff, and the jobs then report success,
+so the required checks still appear. Nothing in `lint` applies to documentation today. `trust-report` always runs,
+because it reads `docs/TRUSTED.md`.
 
 A new push to a pull request cancels the run that it supersedes. Each push to `main` gets a concurrency group of its
 own, so that every merge commit gets a result: GitHub keeps only the newest pending run of a group, and a shared
