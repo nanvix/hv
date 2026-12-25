@@ -316,7 +316,7 @@ unsafe fn read_msr(payload: &mut Payload<'_, '_>, index: u32) -> Result<u64, Rej
 /// The doubleword at `offset` of the host bridge's configuration space, through the legacy
 /// configuration ports, as hv's lock check reads it.
 fn config(offset: u8) -> u32 {
-    pci::read(locks::config_address(offset))
+    pci::read(locks::config_address(0, offset))
 }
 
 /// The ACPI regions of a memory map, ACPI reclaim and NVS memory, where hv reads the firmware's

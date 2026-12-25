@@ -4,6 +4,7 @@
 use alloc::format;
 
 use super::table::{INTEL, LOCKS, known};
+use super::units::Unit;
 use super::{
     Name, Refusal, Refused, check_closed, check_known, check_smrr, closed, config_address,
     first_open, smrr_covers, smrr_range, tseg,
@@ -45,10 +46,11 @@ fn index(name: Name) -> usize {
 }
 
 #[test]
-fn addresses_the_host_bridges_doublewords() {
-    assert_eq!(config_address(0), 0x8000_0000);
-    assert_eq!(config_address(0xbc), 0x8000_00bc);
-    assert_eq!(config_address(0x8a), 0x8000_0088);
+fn addresses_a_functions_doublewords() {
+    assert_eq!(config_address(0, 0), 0x8000_0000);
+    assert_eq!(config_address(0, 0xbc), 0x8000_00bc);
+    assert_eq!(config_address(0, 0x8a), 0x8000_0088);
+    assert_eq!(config_address(0x28, 0xf4), 0x8000_28f4);
 }
 
 #[test]
@@ -229,6 +231,36 @@ fn says_each_refusal_as_hvs_log_does() {
         (
             Refusal::CpuSmrr { index: 3 },
             "CPU 3's SMRR differs from the bootstrap processor's",
+        ),
+        (
+            Refusal::Mchbar {
+                mchbar: 0xfedc_0000,
+            },
+            "hv can't tell where the host bridge's VT-d units are: MCHBAR reads 0xfedc0000",
+        ),
+        (
+            Refusal::UnitOff {
+                unit: Unit::Imaging,
+                bar: 0,
+            },
+            "nothing translates the DMA of the imaging unit (00:05.0): its VT-d unit is off, as \
+             IPUVTDBAR reads 0x0",
+        ),
+        (
+            Refusal::UnitLeftOut {
+                unit: Unit::Graphics,
+                base: 0xfed9_0000,
+            },
+            "nothing translates the DMA of the graphics (00:02.0): the DMAR leaves out its VT-d \
+             unit, at 0xfed90000",
+        ),
+        (
+            Refusal::UnitLeftOut {
+                unit: Unit::Default,
+                base: 0xfed9_1000,
+            },
+            "nothing translates the DMA of the devices without a VT-d unit of their own: the DMAR \
+             leaves out the default VT-d unit, at 0xfed91000",
         ),
     ];
     for (refusal, line) in cases {

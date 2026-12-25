@@ -11,10 +11,10 @@ use super::{Lock, SMRR_MASK, SMRR_VALID};
 
 verus! {
 
-/// The CONFIG_ADDRESS value that reads the doubleword at `offset` of the host bridge's
-/// configuration space.
-pub open spec fn config_address(offset: u8) -> u32 {
-    0x8000_0000u32 | (offset as u32 & 0xfc)
+/// The CONFIG_ADDRESS value that reads the doubleword at `offset` of the configuration space of
+/// `function`, on bus 0.
+pub open spec fn config_address(function: u8, offset: u8) -> u32 {
+    0x8000_0000u32 | (function as u32) << 8 | (offset as u32 & 0xfc)
 }
 
 /// Whether `value`, `lock`'s register, closes `lock`. A register that hv couldn't read (`None`)

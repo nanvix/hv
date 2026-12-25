@@ -16,9 +16,13 @@
 //! `check_known`, `check_closed`, and `check_smrr` make hv's decisions in the order that hv's boot
 //! takes them, and a [`Refusal`] says why hv refuses, in the words of hv's log, so that tools that
 //! predict hv's refusals off the machine print hv's own lines.
+//!
+//! [`units`] is the model of these host bridges' VT-d units, and checks that the DMAR leaves none
+//! of them out.
 
 use core::fmt;
 
+use units::Unit;
 use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
@@ -26,6 +30,7 @@ pub mod spec;
 pub mod table;
 #[cfg(test)]
 mod tests;
+pub mod units;
 
 verus! {
 
@@ -90,13 +95,14 @@ pub struct Lock {
     pub any: u64,
 }
 
-/// The CONFIG_ADDRESS value that reads the doubleword at `offset` of the host bridge's
-/// configuration space: enable (bit 31), bus 0, device 0, function 0, and the offset's doubleword.
-pub fn config_address(offset: u8) -> (address: u32)
+/// The CONFIG_ADDRESS value that reads the doubleword at `offset` of the configuration space of
+/// `function`, on bus 0: enable (bit 31), `function`'s device (bits 7:3) and function (bits 2:0),
+/// and the offset's doubleword. The host bridge is function 0.
+pub fn config_address(function: u8, offset: u8) -> (address: u32)
     ensures
-        address == spec::config_address(offset),
+        address == spec::config_address(function, offset),
 {
-    0x8000_0000u32 | (offset as u32 & 0xfc)
+    0x8000_0000u32 | (function as u32) << 8 | (offset as u32 & 0xfc)
 }
 
 /// Whether `value`, `lock`'s register, closes `lock`. A register that hv couldn't read (`None`),
@@ -172,7 +178,7 @@ pub fn smrr_covers(base: u64, mask: u64, start: u64, end: u64) -> (r: bool)
     }
 }
 
-/// Why hv refuses to start on the platform's locks.
+/// Why hv refuses to start on the platform's locks, or on its host bridge's VT-d units.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     /// hv doesn't know the locks of the host bridge with these PCI vendor and device IDs.
@@ -185,6 +191,14 @@ pub enum Refusal {
     Smrr { base: Option<u64>, mask: Option<u64>, start: u64, end: u64 },
     /// The SMRR of the CPU that hv numbers `index` isn't the bootstrap processor's.
     CpuSmrr { index: u32 },
+    /// MCHBAR, which reads `mchbar`, has its window off, or not where hv can read all of it, so hv
+    /// can't tell where the VT-d units are.
+    Mchbar { mchbar: u64 },
+    /// `unit` is off, though there's a device behind it: its register reads `bar`.
+    UnitOff { unit: Unit, bar: u64 },
+    /// The DMAR leaves out `unit`, whose registers are at `base`, though there's a device behind
+    /// it.
+    UnitLeftOut { unit: Unit, base: u64 },
 }
 
 /// A refusal as hv's log says it, after `hv: error: `: "hv refuses to start: ", then why.
@@ -296,6 +310,20 @@ impl fmt::Display for Refusal {
             },
             Refusal::CpuSmrr { index } => {
                 write!(f, "CPU {index}'s SMRR differs from the bootstrap processor's")
+            },
+            Refusal::Mchbar { mchbar } => {
+                f.write_str("hv can't tell where the host bridge's VT-d units are: MCHBAR ")?;
+                reading(f, Some(mchbar))
+            },
+            Refusal::UnitOff { unit, bar } => {
+                let (devices, its, register) = unit.names();
+                write!(f, "nothing translates the DMA of {devices}: {its} is off, as {register} ")?;
+                reading(f, Some(bar))
+            },
+            Refusal::UnitLeftOut { unit, base } => {
+                let (devices, its, _) = unit.names();
+                write!(f, "nothing translates the DMA of {devices}: the DMAR leaves out {its}, ")?;
+                write!(f, "at {base:#x}")
             },
         }
     }

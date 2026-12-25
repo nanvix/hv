@@ -14,6 +14,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use hv_abi::boot::UnsafeSettings;
 use hv_acpi::wsmt::{self, Wsmt};
 use hv_boot::locks::table::{BGSM, LOCKS, TSEGMB};
+use hv_boot::locks::units::HOST_BRIDGE;
 use hv_boot::locks::{
     self, CONFIG_ADDRESS, CONFIG_DATA, IA32_SMRR_PHYSBASE, IA32_SMRR_PHYSMASK, Refusal, Refused,
     Register,
@@ -49,8 +50,7 @@ pub fn check(unsafe_settings: UnsafeSettings) {
              (development only)"
         );
     }
-    let ids = config(0);
-    let (vendor, device) = (ids as u16, (ids >> 16) as u16);
+    let (vendor, device) = host_bridge();
     if let Err(refusal) = locks::check_known(vendor, device) {
         if !unlocked {
             stop::fatal(|| error!("{}", Refused(refusal)));
@@ -72,7 +72,7 @@ pub fn check(unsafe_settings: UnsafeSettings) {
 /// Checks that SMRR's range covers TSEG, the SMRAM that the host bridge places, and records SMRR
 /// for the other CPUs, which `check_cpu` compares with it.
 fn smrr(unlocked: bool) {
-    let (tsegmb, bgsm) = (config(TSEGMB), config(BGSM));
+    let (tsegmb, bgsm) = (config(HOST_BRIDGE, TSEGMB), config(HOST_BRIDGE, BGSM));
     // SAFETY: hv runs on its IDT, so a RDMSR of an MSR that the processor doesn't have returns
     // `None`, and reading SMRR's MSRs changes nothing.
     let (base, mask) = unsafe {
@@ -152,14 +152,26 @@ fn refuse(unlocked: bool, refusal: Refusal) {
     warning!("platform locks: {refusal}");
 }
 
-/// The doubleword at `offset` of the host bridge's configuration space, through the legacy
-/// configuration ports.
-fn config(offset: u8) -> u32 {
-    // SAFETY: CONFIG_ADDRESS selects a register of the host bridge, which a read of CONFIG_DATA
-    // doesn't change. Only the bootstrap processor runs, and nothing else uses the ports
-    // meanwhile.
+/// Whether hv knows the host bridge, and so its locks and its VT-d units.
+pub fn known() -> bool {
+    let (vendor, device) = host_bridge();
+    locks::check_known(vendor, device).is_ok()
+}
+
+/// The host bridge's PCI vendor and device IDs.
+fn host_bridge() -> (u16, u16) {
+    let ids = config(HOST_BRIDGE, 0);
+    (ids as u16, (ids >> 16) as u16)
+}
+
+/// The doubleword at `offset` of the configuration space of `function`, on bus 0, through the
+/// legacy configuration ports. Only boot reads it, on the bootstrap processor.
+pub fn config(function: u8, offset: u8) -> u32 {
+    // SAFETY: CONFIG_ADDRESS selects a register of the function, one of the host bridge's, the
+    // graphics', the imaging unit's, or a Thunderbolt port's, which a read of CONFIG_DATA doesn't
+    // change. Only the bootstrap processor runs, and nothing else uses the ports meanwhile.
     unsafe {
-        port::write_u32(CONFIG_ADDRESS, locks::config_address(offset));
+        port::write_u32(CONFIG_ADDRESS, locks::config_address(function, offset));
         port::read_u32(CONFIG_DATA)
     }
 }
@@ -167,7 +179,7 @@ fn config(offset: u8) -> u32 {
 /// The value of a lock's register; `None` if it's an MSR that the processor doesn't have.
 fn read(register: Register) -> Option<u64> {
     match register {
-        Register::Config(offset) => Some(u64::from(config(offset))),
+        Register::Config(offset) => Some(u64::from(config(HOST_BRIDGE, offset))),
         // SAFETY: hv runs on its IDT, so a RDMSR of an MSR that the processor doesn't have returns
         // `None`, and reading a lock's MSR changes nothing.
         Register::Msr(index) => unsafe { msr::try_read(index) },
