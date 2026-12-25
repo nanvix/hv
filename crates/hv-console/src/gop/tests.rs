@@ -7,7 +7,7 @@ use std::boxed::Box;
 use std::vec;
 use std::vec::Vec;
 
-use super::{CELL, CELLS, Gop, SCALE, font};
+use super::{CELL, CELLS, Gop, Pixels, SCALE, font};
 
 const COLOR: u32 = 0x00ab_cdef;
 /// The first value of [`Screen::scramble`]'s noise.
@@ -196,6 +196,7 @@ fn draws_nothing_without_a_screen() {
     let mut gop = Box::new(Gop::off());
     gop.write(b"A\nB");
     gop.write_clipped(b"C");
+    assert!(gop.ends_line());
     gop.restart(1);
     assert!(!gop.is_on() && gop.ends_line());
 }
@@ -222,6 +223,10 @@ fn scrolls_without_a_load_and_draws_only_what_changes() {
         }
     }
     assert_eq!(drawn, 6);
+    // The padding, past the 4 cells of each scan line, isn't touched either.
+    let end = screen.pixels.len() - GUARD_PIXELS;
+    let mut padding = (0..end).filter(|at| at % screen.stride >= 4 * CELL);
+    assert!(padding.all(|at| screen.pixels[at] == NOISE + at as u32));
     // The next character needs its own cell only.
     screen.scramble();
     screen.gop.write(b"q");
@@ -229,6 +234,17 @@ fn scrolls_without_a_load_and_draws_only_what_changes() {
     let others = (0..12).filter(|cell| screen.untouched(cell % 4, cell / 4));
     assert_eq!(others.count(), 11);
     assert!(screen.guard_intact());
+}
+
+/// A store past the last pixel does nothing.
+#[test]
+fn stores_nothing_past_the_last_pixel() {
+    let mut pixels = vec![GUARD; 3];
+    // SAFETY: the first two pixels outlive the type, and the test reads them only after the stores.
+    let mut two = unsafe { Pixels::new(pixels.as_mut_ptr(), 2) };
+    two.store(1, COLOR);
+    two.store(2, COLOR);
+    assert_eq!(pixels, [GUARD, COLOR, GUARD]);
 }
 
 /// The panic screen's restart repaints every pixel, padding included, whatever another user drew.

@@ -41,13 +41,14 @@ drew, in the mode that GOP reported, which the root's generic framebuffer driver
 stopped the other CPUs ([crash diagnostics](crash-diagnostics.md#stopping-the-other-cpus)), so the root's vCPUs draw
 no more, unless one of them didn't stop; the serial console and the persistent log region have the report regardless.
 
-The panic screen comes last, so that a graphics device that is slow or broken delays only the reset: by then, the
-report is in the log ring and, written back to memory, in the persistent log region. hv clears the whole screen, not
-only the rows that it needs, since the root's picture would otherwise stay around the report. That's one store per
-pixel: by estimate, 0.1 to 0.2 s for 1920×1080. The root may have changed the mode, moved the framebuffer, or switched
-the device off by then. hv doesn't find out: it stores at the address that GOP reported, in that mode. The panic screen
-is then garbled or missing, and the stores go to whatever device answers there now, but never to RAM, since BootInfo
-validation keeps the framebuffer out of it.
+The panic screen comes last, so that once the root has the screen, a graphics device that is slow or broken delays only
+the reset: by then, the report is in the log ring and, written back to memory, in the persistent log region. hv clears
+the whole screen, not only the rows that it needs, since the root's picture would otherwise stay around the report.
+That's one store per pixel: by estimate, 0.1 to 0.2 s for 1920×1080. The root may have changed the mode, moved the
+framebuffer, or switched the device off by then. hv doesn't find out: it stores at the address that GOP reported, in
+that mode. The panic screen is then garbled or missing, and the stores go to whatever device answers there now, but
+never to hv's memory: BootInfo validation keeps the address out of RAM, and the IOMMU keeps the device out of hv's
+memory.
 
 Then hv stops the platform explicitly: it waits the panic delay when it has drawn a panic screen
 ([crash diagnostics](crash-diagnostics.md#the-panic-screen)), and then resets through the chipset's reset

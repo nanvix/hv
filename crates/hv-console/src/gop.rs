@@ -74,8 +74,8 @@ impl Gop {
     /// Starts the console on the framebuffer at `base`, which is `size` bytes long and holds
     /// `height` scan lines of `width` visible pixels that start `stride` pixels apart. The console
     /// clears the screen and draws text in the pixel value `color`. Returns false, and changes
-    /// nothing, if the framebuffer has no room for a character cell, or if its scan lines don't fit
-    /// in `size` bytes.
+    /// nothing, if the framebuffer has no room for a character cell, if its scan lines don't fit in
+    /// `size` bytes, or if one row has more cells than the console has room for.
     ///
     /// # Safety
     ///
@@ -84,8 +84,8 @@ impl Gop {
     /// the screen to someone else, as hv hands it to the root's kernel: the console then draws
     /// nothing until [`Self::restart`] takes the screen back. From then on, as at hv's panic, the
     /// other user may still write the framebuffer too, or have changed its mode, or moved it. That
-    /// garbles the picture at worst: whatever is at `base` then, it's device memory outside RAM,
-    /// which no reference covers, and the console never reads it.
+    /// may garble the picture, or send the stores to another device. But `base` stays outside RAM,
+    /// where no reference covers it, and the console never reads it.
     pub unsafe fn start(
         &mut self,
         base: *mut u32,

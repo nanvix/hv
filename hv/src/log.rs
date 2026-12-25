@@ -59,9 +59,10 @@ static RECORD: TicketLock<(), Unconstrained> = TicketLock::new(());
 static mut RING: LogRing = LogRing::empty();
 static mut GOP: Gop = Gop::off();
 static BUSY: AtomicU32 = AtomicU32::new(FREE);
-/// Whether records still go to the GOP console: until hv hands the screen to the root
-/// ([`hand_over_screen`]). Only a record that holds `BUSY` reads or clears it.
-static SCREEN: AtomicBool = AtomicBool::new(true);
+/// Whether records go to the GOP console: once it has cleared the screen ([`start_gop`]), so that a
+/// fault in its first store doesn't take the fault's report along, and until hv hands the screen to
+/// the root ([`hand_over_screen`]). Only a record that holds `BUSY` reads or clears it.
+static SCREEN: AtomicBool = AtomicBool::new(false);
 
 /// `BUSY`'s value when no record holds it.
 const FREE: u32 = 0;
@@ -124,6 +125,7 @@ pub fn start_gop(boot: &BootInfo) {
     // SAFETY: the bootstrap processor calls this between records, before it starts the other CPUs,
     // so nothing else references the GOP console.
     start_on(unsafe { &mut *gop }, fb, boot.entry.identity_end);
+    SCREEN.store(true, Ordering::Relaxed);
 }
 
 /// Starts the console `gop` on `framebuffer`, if it's a linear framebuffer within the identity map,
@@ -147,7 +149,8 @@ fn start_on(gop: &mut Gop, framebuffer: &Framebuffer, identity_end: u64) {
     // hv uses it until `hand_over_screen` gives it to the root, and the GOP console stops then
     // (PLAN.md section 4.7). After that, only a fatal error's panic screen draws on it, once
     // `Gop::restart` has taken it back, and the root may still write it then, or may have moved it.
-    // The address is outside RAM, so that only garbles the picture.
+    // That may garble the picture, or send the stores to another device, but the address is outside
+    // RAM.
     unsafe {
         gop.start(
             fb.memory.base as *mut u32,
