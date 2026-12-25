@@ -685,6 +685,9 @@ impl<P: Processor> Processor for Counted<'_, P> {
     type Block = P::Block;
     type EntryCaps = P::EntryCaps;
 
+    type Run = P::Run;
+    type On = P::On;
+
     fn capabilities(&self) -> Caps {
         self.inner.capabilities()
     }
