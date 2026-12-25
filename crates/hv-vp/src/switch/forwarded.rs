@@ -14,8 +14,7 @@
 use vstd::prelude::*;
 
 use hv_spec::exit::{
-    ApicResult, Exit, ExitInfo as Report, Halt, Observed, covers, exit, keeps_page, refused,
-    to_root,
+    ApicResult, Exit, ExitInfo as Report, Halt, Observed, exit, keeps_page, refused, to_root,
 };
 use hv_spec::hypercall::child_code;
 use hv_spec::prim::{CpuId, ROOT};
@@ -27,13 +26,14 @@ use hv_virt::guest::spec::Guest;
 use hv_virt::nested::spec::perms;
 
 use crate::child::{forwarded, routed};
+use crate::switch::spec::apic_msr;
 
 verus! {
 
 /// State `s`, in which CPU `cpu` runs a child's VP, has the grounds on which hv forwards the VP's exit
 /// `e`, as the host told the run:
-/// - an access to an MSR: neither the partition's policy nor the VP's vLAPIC covers it
-///   (`Host::covered`);
+/// - an access to an MSR: the partition's policy doesn't cover it (`Host::covered`). That the VP's vLAPIC
+///   doesn't take it is the run's own word (`child::routed`);
 /// - a nested fault: the VP's space doesn't allow the access (`Host::spurious`), or the processor
 ///   refuses the address;
 /// - a VMCALL: hv doesn't keep the partition's hypercall page, or it's a call that the TLFS doesn't
@@ -45,7 +45,7 @@ pub open spec fn grounds(s: State, cpu: CpuId, e: HvExit) -> bool {
     let v = s.running(cpu);
     let (part, space) = (s.partitions[v.partition], s.aspace(v.partition));
     match e {
-        HvExit::Msr { msr, .. } => !covers(part, msr as nat),
+        HvExit::Msr { msr, .. } => !part.policy.msrs.contains(msr as nat),
         HvExit::NestedFault { gpa, access, reserved, .. } => {
             let gfn = (gpa / 4096) as nat;
             reserved || !(space.contains_key(gfn) && perms(access).within(space[gfn].perms))
@@ -98,7 +98,17 @@ pub proof fn lemma_forwarded(s: State, cpu: CpuId, e: HvExit, m: Report) -> (x: 
     reveal(routed);
     let apic = s.partitions[s.running(cpu).partition].apic;
     let (covered, vmm_window, refused) = choose|covered: bool, vmm_window: bool, refused: bool|
-        Disposition::ToRoot == #[trigger] route(e, false, covered, vmm_window, refused, apic);
+        {
+            &&& Disposition::ToRoot == #[trigger] route(
+                e,
+                false,
+                covered,
+                vmm_window,
+                refused,
+                apic,
+            )
+            &&& apic && (e matches HvExit::Msr { msr, .. } && apic_msr(msr)) ==> covered
+        };
     let (g, result, o) = (arbitrary(), arbitrary(), arbitrary());
     let insn = Seq::empty();
     lemma_route(s, cpu, e, g, covered, vmm_window, apic, insn, refused, None, result, 0, o, m);
