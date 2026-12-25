@@ -388,6 +388,17 @@ pub open spec fn fault(code: u64, info2: u64) -> Option<u64> {
     }
 }
 
+/// The page fault that ended run `e`, by its address, if one did (`fault`).
+pub open spec fn fault_of(e: Run) -> Option<u64> {
+    fault(e.exit[0], e.exit[2])
+}
+
+/// What a VMCB with control area `c` reports of its last exit: EXITCODE, EXITINFO1, EXITINFO2, and
+/// EXITINTINFO.
+pub open spec fn exit_in(c: model::Control) -> Seq<u64> {
+    seq![c.exit_code, c.exit_info1, c.exit_info2, c.exit_int_info]
+}
+
 /// The run that VMRUN `v` made.
 pub open spec fn run_of(v: Vmrun) -> Run {
     Run {
@@ -396,7 +407,7 @@ pub open spec fn run_of(v: Vmrun) -> Run {
         left: |r: HwReg| held(v.left(), r),
         given: |n: u8| whole(v.given(), n),
         taken: |n: u8| whole(v.taken(), n),
-        fault: fault(v.code(), v.info2()),
+        exit: exit_in(v.taken().vmcb.control),
     }
 }
 
@@ -419,7 +430,7 @@ pub open spec fn takes(e: Run, g: Guest) -> bool {
 /// left, and did at most one thing for it (`followed`). That it's what the run's exit asks for,
 /// `exit::spec::taken_back` says.
 pub open spec fn continues(e: Run, h: Guest) -> bool {
-    exists|g: Guest| takes(e, g) && #[trigger] followed(e.fault, g, h)
+    exists|g: Guest| takes(e, g) && #[trigger] followed(fault_of(e), g, h)
 }
 
 /// A processor with capabilities `caps` that had made the runs `before` made one more, which gives

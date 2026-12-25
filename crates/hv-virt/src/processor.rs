@@ -53,9 +53,9 @@ pub ghost struct Run {
     pub given: spec_fn(u8) -> u64,
     /// What hv got back in them after the exit, in the same way.
     pub taken: spec_fn(u8) -> u64,
-    /// The address of the page fault that ended the run, if one did, which the guest finds in CR2 if
-    /// the backend hands it that fault.
-    pub fault: Option<u64>,
+    /// What the processor reported of the exit that ended the run, in the backend's own fields: SVM's
+    /// EXITCODE, EXITINFO1, EXITINFO2, and EXITINTINFO.
+    pub exit: Seq<u64>,
 }
 
 /// A CPU, as a backend runs guests on it.

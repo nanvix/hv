@@ -269,9 +269,9 @@ proof fn lemma_mode_bits(x: u64, y: u64)
 
 /// Block `b`, which passes the entry checks, has in its VMCB the CPL that VMRUN gives its guest
 /// (`cpl_in`): the one that its view has, as SS's DPL.
-proof fn lemma_cpl(caps: SvmCaps, b: Block)
+proof fn lemma_cpl(b: Block)
     requires
-        holds(caps, b.guest().state()),
+        save_of(b.guest().state()).cpl == vmrun_cpl(save_of(b.guest().state())),
     ensures
         cpl_in(b.page()@.save) == b.page()@.save.cpl & 3,
         vmrun_cpl(b.page()@.save) & 3 == b.page()@.save.cpl & 3,
@@ -381,7 +381,7 @@ proof fn lemma_found(caps: SvmCaps, b: Block, g: State, r: HwReg)
 {
     reveal(found);
     lemma_covered(r);
-    lemma_cpl(caps, b);
+    lemma_cpl(b);
     lemma_view(b, r);
     let (v, x) = (b.page()@.save, g.vmcb.save);
     let s = match r {
@@ -888,8 +888,8 @@ pub proof fn lemma_carried(
     lemma_adjusts_trans(None, g0, g, h);
     if runs.len() != before.len() {
         let x = choose|x: Guest|
-            takes(runs.last(), x) && #[trigger] followed(runs.last().fault, x, g);
-        lemma_adjusts_trans(runs.last().fault, x, g, h);
+            takes(runs.last(), x) && #[trigger] followed(fault_of(runs.last()), x, g);
+        lemma_adjusts_trans(fault_of(runs.last()), x, g, h);
     }
 }
 
@@ -1021,7 +1021,13 @@ pub proof fn lemma_after(
     requires
         ran_last(caps, before, runs, g0, t, x),
     ensures
-        x is Some && followed(runs.last().fault, x->0, h) ==> carried(caps, before, runs, g0, h),
+        x is Some && followed(fault_of(runs.last()), x->0, h) ==> carried(
+            caps,
+            before,
+            runs,
+            g0,
+            h,
+        ),
         x is Some && adjusts(x->0, h) ==> forall|exit: Exit| #[trigger]
             ended(caps, before, runs, g0, h, exit, true),
         adjusts(t, h) ==> forall|exit: Exit|
@@ -1040,7 +1046,7 @@ pub proof fn lemma_after(
     reveal(ran_last);
     if x is Some && adjusts(x->0, h) {
         lemma_adjusts(x->0, h);
-        lemma_adjusts_trans(runs.last().fault, x->0, h, h);
+        lemma_adjusts_trans(fault_of(runs.last()), x->0, h, h);
     }
 }
 
@@ -1067,8 +1073,8 @@ pub proof fn lemma_ended(
     lemma_adjusts_trans(None, runs.last().guest, g, h);
     if runs.len() != before.len() && continues(runs.last(), g) {
         let x = choose|x: Guest|
-            takes(runs.last(), x) && #[trigger] followed(runs.last().fault, x, g);
-        lemma_adjusts_trans(runs.last().fault, x, g, h);
+            takes(runs.last(), x) && #[trigger] followed(fault_of(runs.last()), x, g);
+        lemma_adjusts_trans(fault_of(runs.last()), x, g, h);
     }
 }
 

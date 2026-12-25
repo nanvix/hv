@@ -20,8 +20,8 @@ use super::{Ran, Runner};
 use crate::block::Block;
 use crate::block::events::Window;
 use crate::block::events::spec::{debug_taken, own_debug, window_at_entry};
-use crate::block::exit::spec::{nmi_owed, page_fault, source};
-use crate::block::exit::{Broke, End, Route};
+use crate::block::exit::spec::{nmi_owed, source};
+use crate::block::exit::{Broke, End, Route, Routed};
 use crate::block::run::regs::{carried, ended, ran_once, run_of};
 use crate::block::run::spec::{entered_from, owned_kept};
 use crate::cpu::Vmrun;
@@ -120,6 +120,7 @@ pub open spec fn ran_on<H>(
 /// `reported`: the first found what was due to the guest, each later one what the one before it
 /// left, and what the last one left is due next, but for the instructions that hv-svm completed and
 /// the page faults that it handed over in between, or for a put-back where hv gives up (`ended`).
+/// And the exit that `b` has a record of is the last VMRUN's (`recorded`).
 pub open spec fn ends<H>(
     r0: Runner<H>,
     r: Runner<H>,
@@ -128,39 +129,67 @@ pub open spec fn ends<H>(
     exit: Exit,
     reported: bool,
 ) -> bool {
-    ended(r.spec_entry_caps(), r0.spec_runs(), r.spec_runs(), b0.guest(), b.guest(), exit, reported)
+    &&& ended(
+        r.spec_entry_caps(),
+        r0.spec_runs(),
+        r.spec_runs(),
+        b0.guest(),
+        b.guest(),
+        exit,
+        reported,
+    )
+    &&& recorded(r0, r, b)
+}
+
+/// What route record `t` has of its exit is what the processor reported of its last run since `enter`
+/// started with runner `r0`, by its own record of its runs, if it made one (#3027).
+pub open spec fn reads_last<H>(r0: Runner<H>, r: Runner<H>, t: Routed) -> bool {
+    let e = r.spec_runs().last().exit;
+    r.spec_runs().len() > r0.spec_runs().len() ==> t.code == e[0] && t.info1 == e[1] && t.info2
+        == e[2]
+}
+
+/// The exit that block `b` has a record of at the end of an `enter` is the last VMRUN's: the one that
+/// the exit pipeline routed last (`reads_last`), or, where a VMRUN broke, that one's code. Where that
+/// is VMEXIT_INVALID, the processor refused the VMRUN, so that it was no run.
+pub open spec fn recorded<H>(r0: Runner<H>, r: Runner<H>, b: Block) -> bool {
+    match b.spec_routed().end {
+        End::Broken(code, _) => code == VMEXIT_INVALID || r.spec_runs().last().exit[0] == code,
+        _ => reads_last(r0, r, b.spec_routed()),
+    }
 }
 
 /// What one VMRUN of a guest with view `g` (`Runner::enter_once`) adds to the runs that the
 /// processor has made (`Cpu::spec_runs`), from runner `r0` to runner `r` and block `b`, by how it
 /// ended, `ran`: nothing if the guest didn't run, since the gate held the VMRUN back or its checks
 /// refused it, and otherwise its run, in which the guest found what it was due, and, where hv keeps
-/// it (`Ran::Exited`), after which `b` holds what it left (`ran_once`), and the exit itself.
+/// it (`Ran::Exited`), after which `b` holds what it left (`ran_once`). That `b` then holds that
+/// run's exit, too, `exited_from` says. Where the VMRUN broke, `b`'s record has the exit's code.
 #[verifier::opaque]
 pub open spec fn logged<H>(r0: Runner<H>, r: Runner<H>, g: Guest, b: Block, ran: Ran) -> bool {
     let (caps, before, runs) = (r.spec_entry_caps(), r0.spec_runs(), r.spec_runs());
     match ran {
         Ran::Gated => runs == before,
-        Ran::Exited => ran_once(caps, before, runs, g, Some(b.guest())) && runs.last().fault
-            == page_fault(b),
+        Ran::Exited => ran_once(caps, before, runs, g, Some(b.guest())),
         Ran::Broken(_) => b.spec_routed().end matches End::Broken(code, _) && if code
             == VMEXIT_INVALID {
             runs == before
         } else {
-            ran_once(caps, before, runs, g, None)
+            ran_once(caps, before, runs, g, None) && runs.last().exit[0] == code
         },
     }
 }
 
 /// What an `enter` carries of that at each of its entries of block `b` on runner `r` (`carried`),
-/// from its start with runner `r0` and block `b0`.
+/// from its start with runner `r0` and block `b0`, and that `b`'s last route is of the last run's
+/// exit (`reads_last`).
 pub open spec fn carries<H>(r0: Runner<H>, r: Runner<H>, b0: Block, b: Block) -> bool {
-    carried(r.spec_entry_caps(), r0.spec_runs(), r.spec_runs(), b0.guest(), b.guest())
+    &&& carried(r.spec_entry_caps(), r0.spec_runs(), r.spec_runs(), b0.guest(), b.guest())
+    &&& reads_last(r0, r, b.spec_routed())
 }
 
 /// Exit `info`, with which a run left block `b`, is the exit that the exit pipeline routed last,
-/// which by construction was the last VMRUN's (#3026), rather than one that hv-svm makes itself
-/// (`made`).
+/// which was the last VMRUN's (`recorded`), rather than one that hv-svm makes itself (`made`).
 pub open spec fn routed_last(b: Block, info: ExitInfo) -> bool {
     b.spec_routed().route == Route::Report(info) && b.spec_routed().end is Routed
 }

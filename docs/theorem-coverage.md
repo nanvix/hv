@@ -1066,12 +1066,11 @@ hold, below).
   run's, and its `Invalid`, `Unfit`, and `Unkept` name states that the code records, so `gave` says that some such state
   failed its check, not that it was this run's. hv-svm's `End::Held` comes from control flow, since the gate isn't
   modeled. Only `Block::route` and the run's start write hv-svm's record of its run (`block::exit::Routed`), but for its
-  `end`, which the run writes where it stops (`Block::set_end`). That's a review fact, since a false record would
-  verify. So is it that the exit that `route` reads is the last VMRUN's, and still is when the run ends:
-  `Runner::after_exit` requires that the block holds that one, but no contract says that it still does when `route`
-  reads it, nor that no VMRUN follows (#3026). Its `End::Broken` has the exit code that the run read from the VMCB
-  before it put the block back: `Runner::conclude_run`'s contract says so, but `enter_once`'s doesn't pass it on
-  (#3026). That VMREAD and VMRUN do what they name is trusted (below).
+  `end`, which the run writes where it stops (`Block::set_end`). That's a review fact, since a false record of anything
+  but the exit would verify. The exit in it is proved to be the last VMRUN's, whose own record has the EXITCODE,
+  EXITINFO1, and EXITINFO2 that the processor reported (hv-virt's `Run::exit`): the one that `route` read last, or,
+  where a VMRUN broke, the code in `End::Broken` (`processor::spec::recorded`, #3026). That VMREAD and VMRUN do what
+  they name is trusted (below).
 
   hv-spec's exit itself is hv-virt's `model_exit`'s (`switch::effected::modeled`). Of the record's facts that the
   proof takes, the run states `child_guest`, `determined` and `child_exits` (`child::handled_itself`); the two others,

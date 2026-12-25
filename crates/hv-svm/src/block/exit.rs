@@ -271,6 +271,8 @@ impl Block {
             final(self).spec_routed().guest == final(self).guest(),
             final(self).spec_routed().end is Routed,
             final(self).spec_routed().code == old(self).page().control.exit_code,
+            final(self).spec_routed().info1 == old(self).page().control.exit_info1,
+            final(self).spec_routed().info2 == old(self).page().control.exit_info2,
             r matches Route::Report(info) ==> spec::source(final(self).spec_routed(), info),
     {
         let ghost b0 = *self;
