@@ -25,7 +25,8 @@ use hv_virt::block::ControlBlock;
 use crate::apic::halt::spec::decision;
 use crate::apic::history::LocalView;
 use crate::apic::plan::spec::tied_view;
-use crate::child::Halting;
+use crate::child::{Halting, Handled, concluded};
+use crate::record::Record;
 use crate::record::spec::child_guest;
 use crate::switch::exited::{lemma_held_saved, reports};
 use crate::switch::halt::{model_halt, waiting};
@@ -94,6 +95,69 @@ pub proof fn lemma_halted_b<B: ControlBlock>(
     lemma_held_saved(kept, halting.info, halting.held, m);
     lemma_hlt_saved(kept, halting.rec, len, apic, pic, m);
     lemma_hlt_decision(s, cpu, kept, halting.rec, len, apic, pic, m);
+}
+
+/// The end of a stage B VP's HLT, which hv completed and decided on as `lemma_halted_b` has it, leaves the
+/// VP with record `rec` (`child::steps::finished`), which holds it as hv-spec's `Exit::StageBHlt` leaves it,
+/// too: it's the completed one but for the PIC's mark. So `lemma_halted_b` holds with `rec`, from a state
+/// whose VP ran to the exit with that mark as its PIC origin. hv-spec's `Run` lets a VP's registers be any,
+/// and the lemmas on forwarded exits take the mark so, too (`switch::exited::lemma_exited_b`).
+pub proof fn lemma_finished_hlt_b<B: ControlBlock>(
+    s: State,
+    cpu: CpuId,
+    halting: Halting<B>,
+    rec: Record<B>,
+    apic: LocalView,
+    pic: Option<u8>,
+    d: Halt,
+)
+    requires
+        halting.ok(),
+        concluded(
+            halting.rec,
+            Record { redo_pic: halting.rec.redo_pic, ..rec },
+            halting.info,
+            halting.held,
+            Handled::Done,
+        ),
+        reports(halting.info, halting.report()),
+        child_guest(halting.ran),
+        s.running(cpu).partition != ROOT,
+        models(
+            s.vp(s.running(cpu)),
+            Record { redo_pic: rec.redo_pic, ..halting.kept() },
+            apic,
+            pic,
+        ),
+        tied_view(apic),
+        apic_wf(apic.apic),
+        pic matches Some(v) ==> 16 <= v,
+        d == model_halt(
+            decision(
+                Activity::Halted,
+                apic,
+                waiting(halting.rec, s.vp(s.running(cpu)).window),
+                pic,
+            ),
+        ),
+    ensures
+        d == model::halt_decision(model::hlt_vp(s, cpu, halting.report())),
+        ({
+            let v = s.running(cpu);
+            let (vp, h) = (s.vp(v), rec.view_b(apic, pic));
+            model::after_halt(s, cpu, d, halting.report()).vp(v) == if d is Wake {
+                Vp { activity: Activity::Active, run: vp.run, window: vp.window, ..h }
+            } else {
+                Vp { activity: Activity::Halted, run: RunState::Idle, window: false, ..h }
+            }
+        }),
+{
+    reveal(concluded);
+    let ran = Record { redo_pic: rec.redo_pic, ..halting.ran };
+    let marked = Halting { ran, rec, ..halting };
+    assert(marked.kept() == Record { redo_pic: rec.redo_pic, ..halting.kept() });
+    assert(rec == Record { block: rec.block, ..marked.kept() });
+    lemma_halted_b(s, cpu, marked, apic, pic, d);
 }
 
 } // verus!

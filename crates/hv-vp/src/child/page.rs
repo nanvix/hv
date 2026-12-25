@@ -29,14 +29,12 @@ use hv_virt::processor::Processor;
 use hv_virt::processor::returned;
 use hv_vlapic::registers::Effect;
 
-#[cfg(verus_keep_ghost)]
-use super::spec_keep;
 use super::steps::Steps;
 #[cfg(verus_keep_ghost)]
 use super::steps::{Did, Own, Phase, Point, Step, displaced};
 use super::{HeldBus, Host, Stop, fetch, keep, vlapic_access};
 #[cfg(verus_keep_ghost)]
-use super::{Probed, redone, spec};
+use super::{Probed, concluded, redone, spec};
 #[cfg(verus_keep_ghost)]
 use crate::apic::access::spec::spec_page_index;
 use crate::apic::access::{Access, Outcome, apply};
@@ -133,7 +131,7 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
         old(steps)@.did().own is Not,
     ensures
         r is None ==> final(steps)@.did().own.undone(),
-        r matches Some(r) ==> final(steps)@.heeds(r),
+        r matches Some(r) ==> final(steps)@.finishes(*final(rec), info, held, r),
         r matches Some(Some((_, false))) ==> final(steps)@.did().own is Ends,
         final(steps)@.quiet_since(old(steps)@),
         final(steps)@.at_exit(final(steps)@.rec(), left, info, held, carried),
@@ -149,7 +147,6 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
         final(steps)@.rec().apic == old(rec).apic,
         r is None || (r matches Some(Some((_, false)))) ==> final(steps)@.rec() == *old(rec),
         r is None ==> *final(rec) == *old(rec) && *final(wake) == None,
-        r is Some ==> final(rec).redo == spec_keep(info.interrupted, held),
         *final(wake) != None ==> r == Some(Some((Stop::Interrupted, true))),
         *final(wake) matches Some(w) ==> bits(w).contains(true),
         final(rec).wf(),
@@ -169,6 +166,7 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
         ),
 {
     reveal(redone);
+    reveal(concluded);
     // A fault of an event's delivery isn't the instruction's access.
     if access.execute || info.interrupted.is_some() || fetch::pae_mode(&rec.block) {
         return None;
