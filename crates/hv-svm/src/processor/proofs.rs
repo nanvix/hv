@@ -293,6 +293,7 @@ pub(super) proof fn lemma_in_chain<H: Port>(
     requires
         carries(r0, was, b0, b),
         r.on() == was.on(),
+        r.id() == was.id(),
         r.spec_paging() == was.spec_paging(),
         goes_in(was.at(), b0, b, armed),
         logged(was, r, b.guest(), armed, c, ended),

@@ -150,7 +150,7 @@ impl<H: Port> Runner<H> {
     pub open(crate) spec fn at(&self) -> At {
         At {
             on: self.on(),
-            fetches: fetch::spec::fetches::<H>(self.spec_paging()),
+            fetches: fetch::spec::fetches::<H>(self.spec_paging(), self.id()),
             runs: self.spec_runs().len(),
         }
     }
@@ -198,7 +198,7 @@ pub enum Ran {
 impl<H> Runner<H> {
     /// `Processor::cpu`: hv's index of the processor.
     pub open(crate) spec fn id(&self) -> nat {
-        self.cpu.spec_asids().spec_cpu() as nat
+        self.cpu.id()
     }
 
     /// `Processor::caps`: what the backend offers on the processor.

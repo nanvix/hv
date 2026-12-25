@@ -57,21 +57,22 @@ pub trait Port {
     spec fn stable(&self) -> bool;
 
     /// Whether a port of this type may have returned `value` for the word at `gpa` of the partition
-    /// whose nested root is `root`, to a read on a processor that had made `runs` runs of guests by
-    /// then: only the type's own name for what its ports returned (`RawReader::word`). By it,
-    /// `Processor::enter` says which bytes hv-svm decoded, and since when it had them
-    /// (`spec::fetched_at`).
-    spec fn word(root: u64, gpa: GuestPhysAddr, runs: nat, value: u64) -> bool;
+    /// whose nested root is `root`, to a read on processor `cpu` (`Cpu::id`), which had made `runs`
+    /// runs of guests by then: only the type's own name for what its ports returned
+    /// (`RawReader::word`). By it, `Processor::enter` says which bytes hv-svm decoded, and since when
+    /// it had them (`spec::fetched_at`).
+    spec fn word(root: u64, gpa: GuestPhysAddr, cpu: nat, runs: nat, value: u64) -> bool;
 
     /// Reads the 8 bytes at `gpa`, which is 8-byte aligned, of the partition whose nested root is
-    /// `root`, on processor `cpu`. The port has no use for `cpu`: it's there for its count of runs
-    /// (`Cpu::spec_runs`), which only a run moves, so that no read passes for a later one.
+    /// `root`, on processor `cpu`. The port has no use for `cpu`: it's there for its index, and for its
+    /// count of runs (`Cpu::spec_runs`), which only a run moves, so that no read passes for a later
+    /// one, or for another processor's.
     fn read_u64(&self, root: u64, gpa: GuestPhysAddr, cpu: &Cpu) -> (v: Option<u64>)
         requires
             gpa & 7 == 0,
         ensures
             self.stable() ==> (v is Some <==> self.readable(root, gpa)),
-            v matches Some(x) ==> Self::word(root, gpa, cpu.spec_runs().len(), x),
+            v matches Some(x) ==> Self::word(root, gpa, cpu.id(), cpu.spec_runs().len(), x),
     ;
 }
 
@@ -110,7 +111,7 @@ impl<'a, P: Port> RawReader for Partition<'a, P> {
     }
 
     open spec fn word(&self, gpa: u64, value: u64) -> bool {
-        P::word(self.root, gpa, self.cpu.spec_runs().len(), value)
+        P::word(self.root, gpa, self.cpu.id(), self.cpu.spec_runs().len(), value)
     }
 
     fn read(&self, gpa: u64) -> (value: Option<u64>) {
@@ -131,6 +132,7 @@ pub fn fetch<P: Port>(block: &Block, port: &P, features: &Features, cpu: &Cpu) -
         r.len <= MAX_INSTRUCTION_LEN,
         spec::fetched_at::<P>(
             features@,
+            cpu.id(),
             cpu.spec_runs().len(),
             block.guest(),
             r.bytes@.subrange(0, r.len as int),

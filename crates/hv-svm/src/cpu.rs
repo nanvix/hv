@@ -282,6 +282,11 @@ impl Cpu {
         }
     }
 
+    /// hv's index of the processor, which no other has (`enable`).
+    pub open spec fn id(&self) -> nat {
+        self.spec_asids().spec_cpu() as nat
+    }
+
     /// The processor's guest ASIDs, in specifications.
     pub closed spec fn spec_asids(&self) -> Pool {
         self.asids
