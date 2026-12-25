@@ -97,7 +97,7 @@ impl Block {
     /// next #VMEXIT (§15.5, §15.6). The VMCB then holds what `spec::run_frame` allows, and nothing
     /// else of the block changes. The guest's general registers but RAX and RSP, which the VMCB
     /// holds, go in and come back in `gprs`, and `debug` stands for DR0 to DR3, which stay in the
-    /// processor. A gated entry changes nothing.
+    /// processor. A gated entry changes nothing of the block.
     ///
     /// It's hv's only VMRUN of a block, and each uses up what hv prepared for it on this processor,
     /// `cpu` (`Prepared::of`): the VMCB is the one that hv composed, and its ASID and TLB_CONTROL
@@ -129,17 +129,11 @@ impl Block {
             *final(self) == (Block { perm: final(self).perm, ..*old(self) }),
             final(self).perm@.ptr() == old(self).perm@.ptr(),
             final(self).perm@.is_init(),
-            r.0 is Gated ==> {
-                &&& final(self).page() == old(self).page()
-                &&& final(gprs).regs == old(gprs).regs
-                &&& final(debug).held() == old(debug).held()
-                &&& r.1@ is None
-            },
+            r.0 is Gated ==> final(self).page() == old(self).page() && r.1@ is None,
             r.0 is Exited ==> spec::run_frame(old(self).page(), final(self).page()),
             r.0 is Exited ==> (r.1@ matches Some(v) && v.cpu() == prepared.permit.cpu()
                 && prepared.permit.given() == Some(v.with()) && v.code()
                 == final(self).page().control.exit_code),
-            final(debug).held().len() == old(debug).held().len(),
     {
         // SAFETY: the caller's, for the block's VMCB at its physical address.
         let e = unsafe { vmrun_guest(gprs, self.pa, host, gate, switch, kick) };

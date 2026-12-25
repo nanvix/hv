@@ -285,7 +285,8 @@ pub open spec fn transitions_spare(r: HwReg) -> bool {
 /// The registers that hv-svm's own code switches around SVM's transitions, where `spec_ctrl` says
 /// whether hv switches IA32_SPEC_CTRL: in the trampoline (`hv_intrinsics::svm`'s `svm_enter`), the
 /// general registers but RAX and RSP, IA32_DEBUGCTL, and IA32_SPEC_CTRL, but where the processor
-/// virtualizes it, and VMRUN switches it; and in `Block::run_raw`, DR0 to DR3.
+/// virtualizes it, and VMRUN switches it; and in `Block::run`, through `run::debug::DebugRegs`, DR0
+/// to DR3.
 pub open spec fn code_switches(r: HwReg, spec_ctrl: bool) -> bool {
     match r {
         HwReg::Gpr(n) => n < 16 && n != 0 && n != 4,

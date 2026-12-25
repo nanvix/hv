@@ -1021,10 +1021,10 @@ state has each CPU in the partition that the protocol has it in, which is the op
     to DR3, DR6, and the general registers but RSP (above). The model leaves the world switch to hv, and hv's proofs
     stop at its own records (above): no contract says that the processor holds a record's values while the child runs,
     or the root's afterwards. hv-vp's run doesn't see what hv-vmx's entry ensures of those registers either, since
-    hv-virt's `Processor` can't say it. That rests on trusted code (below); on hv-vp's `dispatch`, hv-svm's `Runner`,
-    and, for the registers that VMX's transitions switch, hv-vmx's `run`, which make the switch without saying so in
-    their contracts; on the run's calls that load a child's XCR0 and IA32_XSS and issue its IBPB (`Host::xsetbv`,
-    `clear_xss`, `ibpb`). So it rests on review, host tests, and the root payloads' `world` case.
+    hv-virt's `Processor` can't say it. That rests on trusted code (below); on hv-vp's `dispatch`, hv-svm's `Runner`
+    and `Block::run`, and, for the registers that VMX's transitions switch, hv-vmx's `run`, which make the switch
+    without saying so in their contracts; on the run's calls that load a child's XCR0 and IA32_XSS and issue its IBPB
+    (`Host::xsetbv`, `clear_xss`, `ibpb`). So it rests on review, host tests, and the root payloads' `world` case.
   - What stands at the two ends of the mitigations (#3025). That hv's glue hands each CPU the mitigations that hv-vp
     chose, and that the trampoline does what its `Switch` says, is trusted. That `Cpu::set_mitigations` writes hv's
     IA32_SPEC_CTRL to the MSR is code. And under SVM, so is that the block still has the IA32_SPEC_CTRL that its guest
@@ -2394,8 +2394,8 @@ What M8 proves of SVM and AMD-Vi is in the theorems' own tables.
     them (#1514, #1515, on #1449), and the entry checks' refusals of non-canonical bases and of an SS.DPL other than
     the CPL that VMRUN forces (#1528, design). So is V10, the SVM run path: each entry composed in full
     (#1692), the run (#1703), the save area settled after each exit (#1718), and the exit pipeline's routing (#1725),
-    smp-bringup, with the fetch (#1696, hypercall-dispatch), the NMI window (#1685, vtd-iommu), and in trusted code, the
-    register switch around VMRUN (`Block::run_raw`, #1693, vp-regs; #3026), with hv-svm's filter, which intercepts the
+    smp-bringup, with the fetch (#1696, hypercall-dispatch), the NMI window (#1685, vtd-iommu), and VMRUN's register
+    switch, trusted but for DR0 to DR3 (`Block::run`, #1693, vp-regs; #3026), with hv-svm's filter, which intercepts the
     guest's writes to IA32_DEBUGCTL whatever the policy says (#1827, vp-regs). The processor that runs them, hv-virt's
     `Processor` for SVM, `Runner`, with its entry and run loop, is on main too (#1786, #1788 to #1791, smp-bringup), and
     so is the design's V10 docs pass (#1794, svm-backend). hv-hwspec's models of what #VMEXIT reports, of the registers

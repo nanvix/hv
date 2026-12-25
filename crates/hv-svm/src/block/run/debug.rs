@@ -36,12 +36,17 @@ impl DebugRegs {
     ///
     /// From here to the last use of this, the code stays on this processor, and nothing else writes
     /// DR0 to DR3 there but the guest that a run with this enters (`Block::run`).
-    pub(super) unsafe fn new() -> (d: Self)
-        ensures
-            d.held().len() == 4,
+    pub(super) unsafe fn new() -> Self
         no_unwind
     {
         DebugRegs { held: Ghost(arbitrary()) }
+    }
+
+    /// There are four of them.
+    proof fn lemma_four(&self)
+        ensures
+            self.held().len() == 4,
+    {
     }
 
     /// MOV from DR`n`.
@@ -71,12 +76,13 @@ impl DebugRegs {
     /// Loads `want` into DR0 to DR3, each only where the processor holds another value, since a MOV
     /// to a debug register serializes.
     pub(super) fn load(&mut self, want: &[u64; 4])
-        requires
-            old(self).held().len() == 4,
         ensures
             final(self).held() == want@,
         no_unwind
     {
+        proof {
+            self.lemma_four();
+        }
         let mut n = 0u8;
         while n < 4
             invariant
@@ -98,14 +104,13 @@ impl DebugRegs {
 
     /// What the processor holds in DR0 to DR3.
     pub(super) fn save(&self) -> (d: [u64; 4])
-        requires
-            self.held().len() == 4,
         ensures
             d@ == self.held(),
         no_unwind
     {
         let d = [self.read(0), self.read(1), self.read(2), self.read(3)];
         proof {
+            self.lemma_four();
             assert(d@ =~= self.held());
         }
         d
