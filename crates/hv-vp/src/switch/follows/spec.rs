@@ -198,7 +198,7 @@ impl<B: ControlBlock> Leg<B> {
     #[verifier::opaque]
     pub open spec fn takes(self, t: State) -> bool {
         match self.step {
-            Step::Ran => t == self.s,
+            Step::Ran(_) => t == self.s,
             _ => false,
         }
     }

@@ -27,7 +27,7 @@ use crate::block::{Block, DEBUGCTL_BTF, SVME};
 use crate::cpu::spec::{moves_spec_ctrl, switch};
 use crate::cpu::{Cpu, Vmrun};
 use crate::step::spec::vectors;
-use crate::view::spec::{normalized, segment_reg};
+use crate::view::spec::{normalized, reserved, segment_reg};
 use crate::vmcb::{Save, Segment, Vmcb};
 
 verus! {
@@ -319,6 +319,14 @@ pub open spec fn settled(s: Save) -> Save {
     }
 }
 
+/// Block `b`'s state-save area has the forms that hv keeps it in (`settled`). So the bits there that
+/// no register holds are hv's: RFLAGS's fixed ones, and VM where the processor ignores it; the
+/// segments' attribute bits that the processor doesn't give back; and bits 63:32 of ES's, CS's,
+/// SS's, and DS's bases.
+pub open spec fn formed(b: Block) -> bool {
+    exists|s: Save| b.page().save == #[trigger] settled(s)
+}
+
 /// RFLAGS `x`, with CR0 `cr0` and IA32_EFER `efer`, as the run path keeps it after an exit: its
 /// fixed bits' values (`entry::spec::rflags_fixed`), which the processor saves, but which the model
 /// leaves unspecified; and VM clear outside protected mode or in long mode, where the processor
@@ -341,14 +349,27 @@ pub open spec fn rflags_kept(s: Save, y: u64) -> bool {
     &&& bit(s.cr0, 0) && !bit(s.efer, 10) ==> rflags_held(y) == rflags_held(s.rflags)
 }
 
+/// Guest `g` has what guest `h` has of the view that only hv's block holds, and no register of the
+/// processor: the pending debug exceptions, EFER.SVME, the SYSENTER MSRs' upper bits, and the
+/// segments' attribute bits 11:8.
+pub open spec fn beside_kept(h: Guest, g: Guest) -> bool {
+    &&& g.reg(Reg::PendingDebug) == h.reg(Reg::PendingDebug)
+    &&& g.reg(Reg::Efer) & SVME == h.reg(Reg::Efer) & SVME
+    &&& g.reg(Reg::SysenterCs) >> 16 == h.reg(Reg::SysenterCs) >> 16
+    &&& g.reg(Reg::SysenterEsp) >> 32 == h.reg(Reg::SysenterEsp) >> 32
+    &&& g.reg(Reg::SysenterEip) >> 32 == h.reg(Reg::SysenterEip) >> 32
+    &&& forall|n: Name| #[trigger]
+        reserved(g.reg(Reg::Attributes(n))) == reserved(h.reg(Reg::Attributes(n)))
+}
+
 /// Guest `g` still has what block `b` holds, after a run, of what hv-svm itself changes around a
-/// run: RIP, RFLAGS (`rflags_kept`), DR6, and the pending debug exceptions, which only the block
-/// has.
+/// run, which is RIP, RFLAGS (`rflags_kept`), and DR6, and of what only the block has
+/// (`beside_kept`).
 pub open spec fn adjusted_kept(b: Block, g: Guest) -> bool {
     let h = b.guest();
     &&& g.reg(Reg::Rip) == h.reg(Reg::Rip) && g.reg(Reg::Dr6) == h.reg(Reg::Dr6)
     &&& rflags_kept(b.page().save, g.reg(Reg::Rflags))
-    &&& g.reg(Reg::PendingDebug) == h.reg(Reg::PendingDebug)
+    &&& beside_kept(h, g)
 }
 
 /// The bits of CR0 and CR4 that hv owns in guest `taken`, from before an entry, are in guest `g`,
