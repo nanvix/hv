@@ -84,8 +84,9 @@ extern "C" fn start(protocol: u32, info: usize) -> ! {
         exit::exit(false)
     }
     let mut harness = Harness::new(options.env, boot, apic::id(), true);
-    let child = options.child.map(|cases| [cases]);
-    let lists: &[_] = child.as_ref().map_or(&cases::BSP, |cases| cases);
+    let own = options.child.or(options.smi.then_some(cases::SMI));
+    let own = own.map(|cases| [cases]);
+    let lists: &[_] = own.as_ref().map_or(&cases::BSP, |cases| cases);
     for cases in lists {
         harness.run(cases);
     }
