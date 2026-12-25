@@ -998,8 +998,9 @@ state has each CPU in the partition that the protocol has it in, which is the op
     (`processor::Gave`, `processor::spec::gave`, #3116): an access to a control register that the block allows but hv
     doesn't take, with the reason and LMSW source that the decoder read; a shadow that fails the entry checks or uses a
     field that `run::run` doesn't write; a saved state that isn't in hv-virt's form or fails the checks; or a child's
-    run that set a bit of its IA32_DEBUGCTL or halted it. A machine check during the entry keeps only its basic exit
-    reason, since the entry left the guest as it was.
+    run that set a bit of its IA32_DEBUGCTL or halted it. An exit that reports a machine check during the entry is that
+    machine check, never an unsupported exit, and keeps only its basic exit reason, since the entry left the guest as it
+    was.
   - **SVM.** The report is the exit that the VMCB's fields decode to, not the one that hv decoded
     (`processor::spec::took`, #3098): the exit that `Block::route` routed last in this run, from EXITCODE, EXITINFO1,
     EXITINFO2, and DR6 by `exits::decode`'s contract, against hv-hwspec's `svm::exit`, or from the instruction at RIP

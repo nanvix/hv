@@ -331,15 +331,14 @@ pub open(crate) spec fn gave(cpu: Cpu, b: Block, m: model::ExitInfo, g: Gave) ->
 /// IDT-vectoring information is valid but names no event that the decoder reads; a nested fault
 /// never `reserved`, with a linear address exactly where the qualification's bit 7 says that it's
 /// valid; and an LMSW with the source in the qualification's bits 31:16. Or hv refused it as an
-/// access to a control register, with the exit reason and LMSW source that the decoder read; or it
-/// failed the entry on a machine check (basic reason 41 with bit 31), with that exit reason; the
-/// gate held the entry back; or `enter` put the block back, with an unsupported exit.
+/// access to a control register, with the exit reason and LMSW source that the decoder read; or,
+/// where `raw`'s exit reason is a machine check that failed the entry (basic reason 41 with bit
+/// 31), it's that machine check, with that reason; the gate held the entry back; or `enter` put
+/// the block back, with an unsupported exit.
 pub open spec fn took(g: Gave, m: model::ExitInfo, info: ExitInfo) -> bool {
     match g {
-        Gave::Decoded(raw) => run::spec::read(raw) && if info.exit == (Exit::MachineCheck {
-            entry: true,
-        }) {
-            info.reason == raw.reason && raw.reason == 0x8000_0029
+        Gave::Decoded(raw) => run::spec::read(raw) && if raw.reason == 0x8000_0029 {
+            info.exit == (Exit::MachineCheck { entry: true }) && info.reason == raw.reason
         } else {
             &&& m == run::spec::report(raw)
             &&& info.reason == raw.reason

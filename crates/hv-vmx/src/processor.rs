@@ -585,6 +585,7 @@ impl Cpu {
         requires
             !(outcome matches Err(run::NotRun::Failed(_))),
             !(outcome matches Err(run::NotRun::Gated)),
+            !(outcome matches Ok(exit) && exit.reason == 0x8000_0029),
             run::spec::kept(prepared.vmcs, old(block).vmcs),
             outcome matches Ok(exit) && run::nmi_cut_short(exit.idt_vectoring_info) ==> old(
                 block,
