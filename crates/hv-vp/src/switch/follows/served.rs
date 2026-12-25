@@ -18,6 +18,7 @@ use hv_virt::exit::Exit as HvExit;
 use super::exits::{lemma_at_exit, lemma_exits, lemma_out};
 use super::planned::lemma_sound;
 use super::spec::{Leg, Way, holds, runs_child, sound};
+use crate::apic::history::LocalView;
 use crate::child::steps::Step;
 use crate::child::{Exited, Served};
 use crate::switch::answered::{lemma_flush_regs, lemma_own_regs, lemma_synthetic_step};
@@ -194,6 +195,7 @@ proof fn lemma_flushed<B: ControlBlock>(
     begun: State,
     others: Seq<SpecStep>,
     waited: State,
+    side: Option<LocalView>,
     t: State,
 )
     requires
@@ -204,7 +206,7 @@ proof fn lemma_flushed<B: ControlBlock>(
             x,
             leg.ran(x.exited.at()),
             t,
-            Way::Flush { input, begun, others, waited, side: None },
+            Way::Flush { input, begun, others, waited, side },
         ),
     ensures
         leg.leads(t),
@@ -269,8 +271,8 @@ pub(super) proof fn lemma_served<B: ControlBlock>(leg: Leg<B>)
             }
             match choose|way: Way| #[trigger] leg.serves(x, b, t, way) {
                 Way::Own(y) => lemma_answered(leg, x, y, t),
-                Way::Flush { input, begun, others, waited, .. } => {
-                    lemma_flushed(leg, x, input, begun, others, waited, t);
+                Way::Flush { input, begun, others, waited, side } => {
+                    lemma_flushed(leg, x, input, begun, others, waited, side, t);
                 },
                 Way::Handled(y) => lemma_effected(leg, x, y, t),
             }

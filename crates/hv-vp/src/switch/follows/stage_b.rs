@@ -42,6 +42,7 @@ use crate::switch::stage_b::expire::lemma_expire_b;
 use crate::switch::stage_b::halted::lemma_halted_b;
 use crate::switch::stage_b::side::{lemma_vlapic_regs_wf, models, models_apic};
 use crate::switch::stage_b::untake::lemma_undispatched;
+use crate::vps::policy::spec::limits_ok;
 
 pub mod exits;
 
@@ -327,8 +328,68 @@ proof fn lemma_unclaimed<B: ControlBlock>(leg: Leg<B>, a: Accessed<B>)
     }
 }
 
-/// hv-spec's `Exit::Apic` leads from `b`, where the VP ran to its access `a`, to where the access's
-/// step does, with the side `l` that the hold left.
+/// hv-spec's exit of the stage B VP's access `a`, whose hold left the side `l`.
+pub open spec fn apic_exit<B: ControlBlock>(a: Accessed<B>, l: LocalView) -> Exit {
+    Exit::Apic { op: a.op, result: side_result(a.outcome, l), tsc: a.tsc as nat }
+}
+
+/// Where hv-spec's `Exit::Apic` of access `a` leads from `b`, with the side `l` that the hold left.
+pub open spec fn apic_end<B: ControlBlock>(
+    a: Accessed<B>,
+    l: LocalView,
+    b: State,
+    cpu: CpuId,
+) -> State {
+    let m = a.rec.block.exit_report();
+    apic_served(b, cpu, apic_exit(a, l), a.op, side_result(a.outcome, l), m)
+}
+
+/// hv-spec's `Exit::Apic` of access `a` leads from `b`, where the VP ran to it, to `apic_end`, and to
+/// no other state (`stage_b::access::lemma_access_b`).
+proof fn lemma_access_exits<B: ControlBlock>(
+    leg: Leg<B>,
+    a: Accessed<B>,
+    f: LocalView,
+    l: LocalView,
+    b: State,
+)
+    requires
+        a.ok(),
+        !(a.outcome is Unclaimed),
+        a.vp == leg.v,
+        a.found.value() == Some(f),
+        a.left.value() == Some(l),
+        a.rec == leg.from.rec,
+        limits_ok(a.rec.table(), a.rec.limits),
+        may_access(a, b, b.vp(leg.v).regs),
+        runs_child(b, leg.cpu, leg.v, true),
+        models(b.vp(leg.v), kept(leg.from), f, leg.from.left),
+    ensures
+        forall|t: State| #[trigger]
+            leg.exits(b, t, apic_exit(a, l), a.rec.block.exit_report()) == (t == apic_end(
+                a,
+                l,
+                b,
+                leg.cpu,
+            )),
+        models_apic(apic_end(a, l, b, leg.cpu).vp(leg.v), kept(leg.from), l, leg.from.left),
+        tied_view(l),
+{
+    reveal(Leg::exits);
+    lemma_access_b(
+        b,
+        leg.cpu,
+        a.rec.block.exit_report(),
+        Accessed { rec: kept(leg.from), ..a },
+        leg.from.left,
+    );
+    assert(tied_view(l)) by {
+        reveal(applies);
+    }
+}
+
+/// Where hv-spec's `Exit::Apic` of access `a` leads from `b` is where the access's step does, with
+/// the side `l` that the hold left.
 proof fn lemma_access_leads<B: ControlBlock>(
     leg: Leg<B>,
     a: Accessed<B>,
@@ -346,24 +407,20 @@ proof fn lemma_access_leads<B: ControlBlock>(
         models(b.vp(leg.v), kept(leg.from), leg.side->Some_0, leg.from.left),
         b.vp(leg.v).activity is Active,
         leg.from.left matches Some(v) ==> 16 <= v,
-        ({
-            let (x, m) = (
-                Exit::Apic { op: a.op, result: side_result(a.outcome, l), tsc: a.tsc as nat },
-                a.rec.block.exit_report(),
-            );
-            &&& t == apic_served(b, leg.cpu, x, a.op, side_result(a.outcome, l), m)
-            &&& next(b, t, SpecStep::Exit { cpu: leg.cpu, exit: x, info: m })
-        }),
+        t == apic_end(a, l, b, leg.cpu),
+        leg.exits(b, t, apic_exit(a, l), a.rec.block.exit_report()),
         models_apic(t.vp(leg.v), kept(leg.from), l, leg.from.left),
         tied_view(l),
     ensures
         leg.leads(t),
 {
     reveal(at);
-    let result = side_result(a.outcome, l);
-    let x = Exit::Apic { op: a.op, result, tsc: a.tsc as nat };
+    let (x, m) = (apic_exit(a, l), a.rec.block.exit_report());
     lemma_held_over(kept(leg.from), l);
-    lemma_sound(b, t, SpecStep::Exit { cpu: leg.cpu, exit: x, info: a.rec.block.exit_report() });
+    assert(next(b, t, SpecStep::Exit { cpu: leg.cpu, exit: x, info: m })) by {
+        reveal(Leg::exits);
+    }
+    lemma_sound(b, t, SpecStep::Exit { cpu: leg.cpu, exit: x, info: m });
 }
 
 /// A stage B VP's access to its vLAPIC: the VP's `Run`, and hv-spec's `Exit::Apic`, which leaves the
@@ -382,26 +439,18 @@ pub(super) proof fn lemma_accessed<B: ControlBlock>(leg: Leg<B>)
     if a.outcome is Unclaimed {
         lemma_unclaimed(leg, a);
     } else {
-        let (cpu, k, pic) = (leg.cpu, kept(leg.from), leg.from.left);
-        let (b, m, l) = (leg.ran(k), a.rec.block.exit_report(), a.left.value()->Some_0);
-        let mine = Accessed { rec: k, ..a };
-        let result = side_result(a.outcome, l);
-        let x = Exit::Apic { op: a.op, result, tsc: a.tsc as nat };
-        let end = apic_served(b, cpu, x, a.op, result, m);
+        let (k, l) = (kept(leg.from), a.left.value()->Some_0);
+        let b = leg.ran(k);
+        let end = apic_end(a, l, b, leg.cpu);
         assert(a.vp == leg.v && a.found.value() == leg.side && may_access(a, leg.s, leg.regs(k)))
             by {
             reveal(Leg::given);
         }
         lemma_runs(leg, k);
-        lemma_access_b(b, cpu, m, mine, pic);
-        assert(tied_view(l)) by {
-            reveal(applies);
-        }
-        assert(next(b, end, SpecStep::Exit { cpu, exit: x, info: m }));
+        lemma_access_exits(leg, a, leg.side->Some_0, l, b);
         lemma_access_leads(leg, a, l, b, end);
         assert forall|t: State| #[trigger] leg.takes(t) == (t == end) by {
             reveal(Leg::takes);
-            reveal(Leg::exits);
         }
         assert(leg.takes(end));
     }

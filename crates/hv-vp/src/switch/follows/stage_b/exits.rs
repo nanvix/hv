@@ -258,6 +258,7 @@ proof fn lemma_answered<B: ControlBlock>(leg: Leg<B>, x: Served<B>, y: Exit, t: 
 {
     let (e, m, cpu, l) = (x.exited, x.exited.report(), leg.cpu, leg.side->Some_0);
     let (b, pic) = (leg.ran(e.at()), leg.from.left);
+    reveal(Leg::serves);
     lemma_runs(leg, e.at());
     assert(exit(b, t, cpu, y, m)) by {
         reveal(Leg::exits);
@@ -289,6 +290,7 @@ proof fn lemma_flushed<B: ControlBlock>(leg: Leg<B>, x: Served<B>, way: Way, t: 
 {
     let (e, m, cpu, v) = (x.exited, x.exited.report(), leg.cpu, leg.v);
     let (b, first, pic) = (leg.ran(e.at()), leg.side->Some_0, leg.from.left);
+    reveal(Leg::serves);
     if let Way::Flush { input, begun: c, others, waited: w, side: Some(l) } = way {
         lemma_runs(leg, e.at());
         lemma_flush_events(b, c, others, w, t, cpu, input, m, m);
@@ -349,6 +351,7 @@ proof fn lemma_effected<B: ControlBlock>(leg: Leg<B>, x: Served<B>, y: Exit, t: 
 {
     let (e, m, l) = (x.exited, x.exited.report(), leg.side->Some_0);
     let (b, pic) = (leg.ran(e.at()), leg.from.left);
+    reveal(Leg::serves);
     lemma_runs(leg, e.at());
     lemma_effected_regs(b, leg.v, y, m, e, x.calls, x.read, x.syscfg, l, pic);
     lemma_served_b(b, leg.cpu, e, l, pic, y, m);
