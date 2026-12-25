@@ -83,7 +83,7 @@ use crate::block::run::regs::proofs::lemma_settles_but;
 #[cfg(verus_only)]
 use crate::block::run::regs::{handed, settles};
 #[cfg(verus_only)]
-use crate::block::run::spec::{adjusted_kept, holds, owned_kept, same, switched};
+use crate::block::run::spec::{adjusted_kept, formed, holds, owned_kept, same, switched};
 use crate::block::run::{Prepared, Snapshot};
 use crate::caps::Caps;
 use crate::cpu::{Cpu, Mitigations, Paging, Permit, Vmrun};
@@ -804,7 +804,7 @@ impl<H> Runner<H> {
     /// #DB made there, and settles the save area. A step's run switches nothing
     /// (`Block::prepare_switch`), so its exit leaves the VP's IA32_DEBUGCTL as it was. What hv-svm
     /// changes itself around a run stays as the guest left it (`adjusted_kept`), and so does where
-    /// RIP goes back to.
+    /// RIP goes back to, and the save area has hv's forms (`formed`).
     ///
     /// Its contract says only what `enter_once` ensures of the block, so that `enter_once`'s query
     /// doesn't carry the terms of these steps.
@@ -846,6 +846,7 @@ impl<H> Runner<H> {
                 })
                 &&& settles(handed(*old(block), *switch), final(block).guest())
                 &&& adjusted_kept(*old(block), final(block).guest())
+                &&& formed(*final(block))
                 &&& final(block).entry_rip() == old(block).entry_rip()
                 &&& final(block).rewind_rip() == old(block).rewind_rip()
                 &&& owned_kept(final(block).guest(), taken.guest())
