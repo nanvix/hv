@@ -9,13 +9,16 @@
 //! `left`): it finds what the block holds for it, and the block then holds what it left. Of a
 //! general register, that's the part that the guest's mode has at that point, as the rest is
 //! undefined there (hv-hwspec's `regs::gpr_held`). And what hv keeps of the state that a run left
-//! is due to the guest as the run left it (`settles`). What stays of that from one VMRUN to the
-//! next is still open (#3026).
+//! is due to the guest as the run left it (`settles`). From there to the next VMRUN, or to the exit
+//! that hv sees, hv-svm changes only registers that it takes for itself (`adjusts`), and does at
+//! most one thing for the guest: an instruction that it completes, or a page fault that it hands on
+//! (`followed`). That this holds for every VMRUN of an entry is still open (#3026).
 //!
 //! Four registers are left out, which hv-svm itself changes around a guest's runs (`adjusted`), and
 //! IA32_SPEC_CTRL (#3025). So is the interrupt shadow, which VMRUN loads and #VMEXIT saves too, but
 //! which is no register: hv-virt's view has it apart.
 
+use hv_hwspec::insn::Insn;
 use hv_hwspec::regs::{
     IA32_DEBUGCTL, IA32_EFER, IA32_FS_BASE, IA32_GS_BASE, IA32_PAT, IA32_SYSENTER_CS,
     IA32_SYSENTER_EIP, IA32_SYSENTER_ESP, Reg as HwReg, SegmentReg, gpr_held,
@@ -38,6 +41,8 @@ use vstd::prelude::*;
 use super::spec::unsaved;
 use crate::block::{Block, SVME};
 use crate::cpu::{State, Vmrun};
+use crate::exits::cr::spec::done as cr_done;
+use crate::exits::msr::spec as msr;
 use crate::view::spec::vmcb_attributes;
 
 pub mod proofs;
@@ -337,6 +342,42 @@ pub open spec fn ran_on_own(caps: SvmCaps, b: Block, a: Block, v: Vmrun) -> bool
 pub open spec fn settles(s: State, g: Guest) -> bool {
     &&& forall|r: HwReg| covered(r) ==> #[trigger] due(g, r) == held(s, r)
     &&& forall|n: u8| n < 16 ==> g.reg(Reg::Gpr(n)) == #[trigger] whole(s, n)
+}
+
+/// From guest `g` to `h`, hv-svm changed no register but the four that it takes for itself
+/// (`adjusted`), and the pending debug exceptions, which only the block holds.
+#[verifier::opaque]
+pub open spec fn adjusts(g: Guest, h: Guest) -> bool {
+    &&& h.syscall == g.syscall
+    &&& h.cr0_owned == g.cr0_owned && h.cr4_owned == g.cr4_owned
+    &&& forall|r: Reg|
+        !(r is Rip || r is Rflags || r is Dr6 || r is DebugCtl || r is PendingDebug)
+            ==> #[trigger] h.reg(r) == g.reg(r)
+}
+
+/// hv-svm completed an instruction of guest `g`'s, which left `h`, as hv-hwspec's models of the
+/// instructions say, from `g`'s own registers (`exits::insn::complete`): a MOV from or to CR0 or CR4,
+/// CLTS, LMSW, or SMSW (`exits::cr::spec::done`), or, where it doesn't fault, an RDMSR or a WRMSR of
+/// IA32_EFER or a WRMSR of IA32_DEBUGCTL (`exits::msr::spec::done`). That it's the instruction at
+/// the guest's RIP, and on this processor, is in that function's contract, and not said here.
+pub open spec fn completes(g: Guest, h: Guest) -> bool {
+    ||| exists|caps: SvmCaps, insn: Insn, len: u8, size: u8| #[trigger]
+        cr_done(caps, g, insn, len, size) == Some(h)
+    ||| exists|b: Block, index: u32, write: bool, len: u8|
+        b.guest() == g && #[trigger] msr::done(b, index, write, len) == Some(h)
+}
+
+/// From guest `g`, as a run left it, to `h`, hv-svm did at most one thing for the guest, beside
+/// changing the registers that it takes for itself (`adjusts`), and lets the guest run on
+/// (`exit::Route::Again`, `Route::Step`):
+/// - it completed one of the guest's instructions (`completes`);
+/// - or it put into CR2 the address of the page fault that ended the run (`fault`), which its step
+///   caught, and which goes to the guest (`step::finish`).
+#[verifier::opaque]
+pub open spec fn followed(fault: Option<u64>, g: Guest, h: Guest) -> bool {
+    ||| adjusts(g, h)
+    ||| exists|x: Guest, y: Guest| adjusts(g, x) && #[trigger] completes(x, y) && adjusts(y, h)
+    ||| fault matches Some(a) && adjusts(g.with_reg(Reg::Cr2, a), h)
 }
 
 /// The address of the page fault that an exit with code `code` and EXITINFO2 `info2` reports, if it's

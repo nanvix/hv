@@ -3,8 +3,9 @@
 
 //! That a block's view gives each register as the block holds it (`lemma_view`); that a VMRUN's
 //! guest finds the registers that its block holds, and that the block then holds what the guest left
-//! (`lemma_ran_on_own`), from hv-hwspec's model of SVM's world switches; and that settling the state
-//! that a run left keeps what the processor held there (`lemma_settles`).
+//! (`lemma_ran_on_own`), from hv-hwspec's model of SVM's world switches; that settling the state
+//! that a run left keeps what the processor held there (`lemma_settles`); and that hv-svm's own steps
+//! between two VMRUNs change only what `adjusts` and `followed` say.
 
 use hv_hwspec::bits::bit;
 use hv_hwspec::svm::regs::{vmrun_loads, vmrun_segment};
@@ -14,11 +15,19 @@ use hv_virt::guest::spec::GuestState;
 
 use super::*;
 use crate::block::entry::spec::{holds, save_of, segment_holds};
+use crate::block::events::spec::debug_taken;
+use crate::block::exit::Route;
+use crate::block::exit::spec::{
+    cut, ended as step_ended, exited, goes_back, insn_back, noted, page_fault, reported, stepped,
+    taken_back,
+};
 use crate::block::run::Prepared;
 use crate::block::run::proofs::{lemma_reg, lemma_settled_cpl};
 use crate::block::run::spec::settled;
 use crate::block::spec::{segment, segment_attributes, vmrun_switches, with_dpl};
 use crate::cpu::Cpu;
+use crate::step::Armed;
+use crate::step::spec::{disarmed, finished, outcome, stepping};
 use crate::view::spec::{attributes, form, normalized};
 
 verus! {
@@ -537,6 +546,223 @@ pub(in crate::block) proof fn lemma_settles(b: Block, a: Block)
             },
             _ => {},
         }
+    }
+}
+
+/// hv-svm's changes to the registers that it takes for itself add up.
+proof fn lemma_adjusts_add(a: Guest, b: Guest, c: Guest)
+    requires
+        adjusts(a, b),
+        adjusts(b, c),
+    ensures
+        adjusts(a, c),
+{
+    reveal(adjusts);
+}
+
+/// They add up too before what hv-svm does for the guest (`followed`), and after it. And after a run
+/// that no page fault ended, it can do no more than after another.
+pub proof fn lemma_adjusts_trans(fault: Option<u64>, a: Guest, b: Guest, c: Guest)
+    ensures
+        adjusts(a, b) && adjusts(b, c) ==> adjusts(a, c),
+        adjusts(a, b) && followed(fault, b, c) ==> followed(fault, a, c),
+        followed(fault, a, b) && adjusts(b, c) ==> followed(fault, a, c),
+        adjusts(a, b) ==> followed(fault, a, b),
+        followed(None, a, b) ==> followed(fault, a, b),
+{
+    reveal(followed);
+    if adjusts(a, b) && adjusts(b, c) {
+        lemma_adjusts_add(a, b, c);
+    }
+    if adjusts(a, b) && followed(fault, b, c) && !adjusts(b, c) {
+        if exists|x: Guest, y: Guest| adjusts(b, x) && #[trigger] completes(x, y) && adjusts(y, c) {
+            let (x, y) = choose|x: Guest, y: Guest|
+                adjusts(b, x) && #[trigger] completes(x, y) && adjusts(y, c);
+            lemma_adjusts_add(a, b, x);
+            assert(completes(x, y));
+        } else {
+            let (p, q) = (a.with_reg(Reg::Cr2, fault->0), b.with_reg(Reg::Cr2, fault->0));
+            assert(adjusts(p, q)) by {
+                reveal(adjusts);
+                assert forall|r: Reg|
+                    !(r is Rip || r is Rflags || r is Dr6 || r is DebugCtl
+                        || r is PendingDebug) implies #[trigger] q.reg(r) == p.reg(r) by {
+                    assert(b.reg(r) == a.reg(r));
+                }
+            }
+            lemma_adjusts_add(p, q, c);
+        }
+    }
+    if followed(fault, a, b) && adjusts(b, c) && !adjusts(a, b) {
+        if exists|x: Guest, y: Guest| adjusts(a, x) && #[trigger] completes(x, y) && adjusts(y, b) {
+            let (x, y) = choose|x: Guest, y: Guest|
+                adjusts(a, x) && #[trigger] completes(x, y) && adjusts(y, b);
+            lemma_adjusts_add(y, b, c);
+            assert(completes(x, y));
+        } else {
+            lemma_adjusts_add(a.with_reg(Reg::Cr2, fault->0), b, c);
+        }
+    }
+}
+
+/// Guests `g` and `h` hold the same registers, as where hv-svm changes only what it plans, or what
+/// blocks the guest's events.
+pub proof fn lemma_same_regs(g: Guest, h: Guest)
+    requires
+        h.regs == g.regs && h.syscall == g.syscall,
+        h.cr0_owned == g.cr0_owned && h.cr4_owned == g.cr4_owned,
+    ensures
+        adjusts(g, h),
+{
+    reveal(adjusts);
+}
+
+/// An instruction of guest `g`'s that hv-svm completes, which leaves `h`, is one thing that it does
+/// for the guest, whatever ended the run.
+pub proof fn lemma_completes(g: Guest, h: Guest)
+    requires
+        completes(g, h),
+    ensures
+        forall|fault: Option<u64>| #[trigger] followed(fault, g, h),
+{
+    reveal(followed);
+    lemma_same_regs(g, g);
+    lemma_same_regs(h, h);
+}
+
+/// What an entry of guest `g` that takes its pending debug exception (`Block::take_debug`), a step
+/// (`step::arm`, `disarm`), and the start of an exit's handling (`Block::note_exit`) change are
+/// registers that hv-svm takes for itself.
+pub(crate) proof fn lemma_adjusted(g: Guest, a: Armed, b: Block, events: u64)
+    ensures
+        adjusts(g, debug_taken(g)),
+        adjusts(g, stepping(g)),
+        adjusts(g, disarmed(g, a)),
+        adjusts(b.guest(), noted(b, events)),
+{
+    reveal(adjusts);
+}
+
+/// The end of step `a` with exit `code`, EXITINFO1 `info1`, and EXITINFO2 `info2` changes only
+/// registers that hv-svm takes for itself, and CR2 where it takes a page fault for the guest, whose
+/// exit it then doesn't report (`step::finish`).
+pub(crate) proof fn lemma_step_ends(g: Guest, a: Armed, code: u64, info1: u64, info2: u64)
+    ensures
+        followed(fault(code, info2), g, finished(g, a, code, info1, info2)),
+        !(outcome(g, a, code, info1) is Deliver) ==> adjusts(g, finished(g, a, code, info1, info2)),
+{
+    reveal(adjusts);
+    reveal(followed);
+}
+
+/// What `Block::route` leaves of a guest's registers in view `h`, after the exit that left block `b`
+/// (T6), for its route `r`. Where the guest runs on, hv-svm did at most one thing for it (`followed`),
+/// since exactly one guest may go back in (`exit::spec::taken_back`). Where hv sees the exit, it
+/// changed only registers that it takes for itself (`adjusts`).
+pub(crate) proof fn lemma_routed(
+    b: Block,
+    armed: Option<Armed>,
+    bytes: Seq<u8>,
+    caps: SvmCaps,
+    r: Route,
+    h: Guest,
+)
+    requires
+        r is Again || r is Step ==> taken_back(b, armed, bytes, caps, r, h),
+        r matches Route::Report(info) ==> stepped(b, armed) && reported(
+            exited(b, armed),
+            info.interrupted,
+            h,
+        ),
+    ensures
+        !(r is PutBack) ==> followed(page_fault(b), b.guest(), h),
+        r is Report ==> adjusts(b.guest(), h),
+{
+    let (c, f, x) = (b.page().control, page_fault(b), exited(b, armed));
+    let g = noted(b, c.exit_int_info);
+    lemma_adjusted(b.guest(), arbitrary(), b, c.exit_int_info);
+    lemma_adjusts_trans(f, b.guest(), g, g);
+    if let Some(a) = armed {
+        lemma_step_ends(g, a, c.exit_code, c.exit_info1, c.exit_info2);
+        lemma_adjusts_trans(f, b.guest(), g, x);
+    }
+    if r is Report {
+        reveal(reported);
+        lemma_same_regs(x, h);
+        lemma_adjusts_trans(f, b.guest(), x, h);
+        lemma_adjusts_trans(f, b.guest(), h, h);
+    } else if !(r is PutBack) {
+        lemma_goes_back(b, armed, bytes, caps, r, h);
+        lemma_adjusts_trans(f, b.guest(), x, h);
+    }
+}
+
+/// `lemma_routed`, from the guest that the exit left (`exit::spec::exited`) on.
+proof fn lemma_goes_back(
+    b: Block,
+    armed: Option<Armed>,
+    bytes: Seq<u8>,
+    caps: SvmCaps,
+    r: Route,
+    h: Guest,
+)
+    requires
+        taken_back(b, armed, bytes, caps, r, h),
+    ensures
+        followed(page_fault(b), exited(b, armed), h),
+        !(step_ended(b, armed) is Exit) ==> adjusts(exited(b, armed), h),
+{
+    reveal(taken_back);
+    let (c, f, x) = (b.page().control, page_fault(b), exited(b, armed));
+    let exit = (c.exit_code, c.exit_info1, c.exit_info2);
+    let cut = cut(b, c.exit_int_info, bytes);
+    let y = choose|y: Block|
+        {
+            &&& y.guest() == x
+            &&& y.efer_bits() == b.efer_bits()
+            &&& y.placement() == b.placement()
+            &&& #[trigger] goes_back(
+                y,
+                step_ended(b, armed),
+                exit,
+                b.spec_kicked(),
+                cut,
+                bytes,
+                caps,
+                r,
+                h,
+            )
+        };
+    if insn_back(y, exit, bytes, caps) == Some(h) {
+        lemma_insn_back(y, exit, bytes, caps, h);
+    } else if r is Step {
+        lemma_adjusted(x, arbitrary(), b, 0);
+        lemma_adjusts_trans(f, x, h, h);
+    }
+    if h == (Guest { injection: h.injection, ..x }) {
+        lemma_same_regs(x, h);
+        lemma_adjusts_trans(f, x, h, h);
+    }
+}
+
+/// An instruction of block `b`'s guest that hv finishes itself (`exit::spec::insn_back`) leaves guest
+/// `h` as its completion does (`completes`), or, with the event that it raises, with the same registers.
+proof fn lemma_insn_back(b: Block, exit: (u64, u64, u64), bytes: Seq<u8>, caps: SvmCaps, h: Guest)
+    requires
+        insn_back(b, exit, bytes, caps) == Some(h),
+    ensures
+        forall|fault: Option<u64>| #[trigger] followed(fault, b.guest(), h),
+{
+    reveal(insn_back);
+    let g = b.guest();
+    if h == (Guest { injection: h.injection, ..g }) {
+        lemma_same_regs(g, h);
+        assert forall|fault: Option<u64>| #[trigger] followed(fault, g, h) by {
+            lemma_adjusts_trans(fault, g, h, h);
+        }
+    } else {
+        assert(completes(g, h));
+        lemma_completes(g, h);
     }
 }
 

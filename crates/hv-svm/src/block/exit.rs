@@ -201,9 +201,9 @@ impl Block {
     /// back where the exit cut a delivery short, and as the end of the entry's step leaves it
     /// (`spec::exited`), which keeps the registers but for RIP, TF and DR6.BS (`spec::left`), with
     /// the block's own bits of IA32_EFER (`Block::efer_bits`). An exit that it reports ends the
-    /// entry's step, and isn't the step's own (`spec::stepped`). An exit that it takes back into the
-    /// guest is one that it may, and it leaves exactly the guest that goes back in
-    /// (`spec::taken_back`).
+    /// entry's step, and isn't the step's own (`spec::stepped`), and it leaves exactly the guest that
+    /// the exit left (`spec::reported`). An exit that it takes back into the guest is one that it may,
+    /// and it leaves exactly the guest that goes back in (`spec::taken_back`).
     pub fn route(&mut self, caps: &SvmCaps, armed: Option<Armed>, bytes: &[u8]) -> (r: Route)
         requires
             save_defined(old(self).page().control.exit_code),
@@ -259,6 +259,11 @@ impl Block {
                 final(self).guest(),
             ),
             r is Report ==> spec::stepped(*old(self), armed),
+            r matches Route::Report(info) ==> spec::reported(
+                spec::exited(*old(self), armed),
+                info.interrupted,
+                final(self).guest(),
+            ),
             r is Report ==> final(self).spec_routed().ecx == old(self).guest().reg(
                 Reg::Gpr(1),
             ) as u32,
@@ -331,6 +336,11 @@ impl Block {
                 final(self).guest(),
             ),
             r.0 is Report ==> spec::stepped(*old(self), armed),
+            r.0 matches Route::Report(info) ==> spec::reported(
+                spec::exited(*old(self), armed),
+                info.interrupted,
+                final(self).guest(),
+            ),
             r.0 matches Route::Report(info) ==> spec::source(
                 spec::read(
                     r.1@,
@@ -437,6 +447,11 @@ impl Block {
                 r,
             ),
             r is Report ==> f is Exit,
+            r matches Route::Report(info) ==> spec::reported(
+                old(self).guest(),
+                info.interrupted,
+                final(self).guest(),
+            ),
             r matches Route::Report(info) ==> final(self).exit_report() == info.exit.encoded(
                 spec::report(v, info.insn_len),
             ),
@@ -558,6 +573,11 @@ impl Block {
             r matches Some(Route::Report(info)) ==> final(self).exit_report() == info.exit.encoded(
                 spec::report(v, info.insn_len),
             ),
+            r matches Some(Route::Report(info)) ==> spec::reported(
+                old(self).guest(),
+                info.interrupted,
+                final(self).guest(),
+            ),
             r matches Some(Route::Report(info)) ==> {
                 &&& code == VMEXIT_NMI && kicked
                 &&& window_open(old(self).guest())
@@ -628,6 +648,11 @@ impl Block {
             r matches Route::Report(info) ==> spec::found(
                 spec::read(*old(self), exit, bytes@, *caps, false, r),
                 info,
+            ),
+            r matches Route::Report(info) ==> spec::reported(
+                old(self).guest(),
+                info.interrupted,
+                final(self).guest(),
             ),
             r is Again || r is Step ==> spec::decoded_back(
                 *old(self),
@@ -789,6 +814,7 @@ impl Block {
             r is Report || r is PutBack,
             r matches Route::Report(info) ==> info.interrupted == i && (i != Some(Injection::Nmi)
                 ==> final(self).guest().nmi_blocked == old(self).guest().nmi_blocked),
+            r is Report ==> spec::reported(old(self).guest(), i, final(self).guest()),
             spec::kept(*old(self), *final(self)),
             spec::routed(b0.guest(), *final(self), r),
             r matches Route::Report(info) ==> final(self).exit_report() == info.exit.encoded(
@@ -798,6 +824,7 @@ impl Block {
                 == code as u32,
     {
         proof {
+            reveal(spec::reported);
             proofs::lemma_ran_allows(b0.guest(), self.guest());
         }
         if !self.allows(e) {
