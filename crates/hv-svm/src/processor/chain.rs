@@ -41,8 +41,8 @@ use vstd::prelude::*;
 use super::Runner;
 use super::spec::{at_entry, goes_in, holds_exit, shadow_stepped};
 use crate::block::Block;
-use crate::block::events::spec::{debug_taken, exit_vectoring};
-use crate::block::exit::spec::{exited, report, reported, stepped, taken_back};
+use crate::block::events::spec::debug_taken;
+use crate::block::exit::spec::{cut, exited, reported, stepped, taken_back};
 use crate::block::exit::{End, Route};
 use crate::cpu::{On, Run};
 use crate::step::Armed;
@@ -55,23 +55,25 @@ verus! {
 /// guest as `r` (`block::exit::spec::taken_back`).
 ///
 /// That reads more than the run's record has: the bytes at RIP, where the exit's fields don't name
-/// the instruction, and what hv keeps beside the guest's view, which is whether the entry kicked
-/// its own CPU, whose guest it is, and the bits of IA32_EFER that the guest may set. This leaves
-/// those open, and `Block::route`'s contract has them. It also leaves open what `holds_exit` does:
-/// the bits of CR0, DR6, and DR7 that read as fixed values, IA32_DEBUGCTL, and IA32_SPEC_CTRL where
-/// hv doesn't switch it.
+/// the instruction, or, of a software event that the exit cut short, its length; and what hv keeps
+/// beside the guest's view, which is whether the entry kicked its own CPU, whose guest it is, and
+/// the bits of IA32_EFER that the guest may set. This leaves those open, and `Block::route`'s
+/// contract has them. It also leaves open what `holds_exit` does: the bits of CR0, DR6, and DR7
+/// that read as fixed values, IA32_DEBUGCTL, and IA32_SPEC_CTRL where hv doesn't switch it.
 pub open spec fn gives(on: On, e: Run, a: Option<Armed>, r: Route, y: Guest) -> bool {
     exists|b: Block, bytes: Seq<u8>|
         holds_exit(on, e, b) && #[trigger] taken_back(b, a, bytes, on.caps, r, y)
 }
 
 /// The event that report `info` hands back as cut short, if any, is the one whose delivery block
-/// `b`'s exit cut short: EXITINTINFO's, or the planned one, if it never got that far
-/// (`exit_vectoring`).
+/// `b`'s exit cut short (`block::exit::spec::cut`), with its instruction's length if it's a
+/// software event: the planned one, if it never got that far, and otherwise EXITINTINFO's. That
+/// one's length hv-svm reads from the bytes at RIP, which the run's record doesn't have: this says
+/// only that some bytes give it.
 pub open spec fn cut_short(b: Block, info: ExitInfo) -> bool {
-    let (c, rip) = (b.page().control, b.page().save.rip);
-    let v = exit_vectoring(b.guest(), b.entry_rip(), rip, c.exit_int_info);
-    info.reports(info.exit.encoded(report(v, info.insn_len)))
+    &&& info.reportable()
+    &&& exists|bytes: Seq<u8>|
+        info.interrupted == #[trigger] cut(b, b.page().control.exit_int_info, bytes)
 }
 
 /// Report `info` hands back event `i`, which was to go in, if any, with its instruction's length if
