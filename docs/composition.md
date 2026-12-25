@@ -412,8 +412,7 @@ that stays unproven; see each path's "Nothing checks".
   4. the exit that returns the CPU to the root, with the exit message.
 
   The T7 refinement of its steps is on main (#2231): each hold, exit and return of the run is the model's step for the
-  VP where the run's code states it, which leaves out some returns, such as those right after a stage B VP's HLT and its
-  access to its vLAPIC (#3031), given four
+  VP where the run's code states it, but for the return where hv refuses the VP's entry (#3031), given four
   premises, which the paragraph below names where it takes them. The run returns its own steps, each from where the one
   before it ended, a stage B VP's holds at an exit among them (`child::steps::Steps`), and the dispatch hands them on.
   That hv-spec's go along with them is argued here (#3034). Two of the premises have an issue under #2033: the
@@ -450,7 +449,9 @@ that stays unproven; see each path's "Nothing checks".
   (`exit::cut_short`) and instruction length `Processor::enter` ensures are the ones that hv redoes and completes
   (`switch::exited::reports`, #2770). The exception is a stage B VP's access to its xAPIC page that hv takes back
   (`child::page`): hv completes the MOV, or has the VP make it again. If the run then returns, for a receiver that the
-  access woke, an EOI that the vLAPIC broadcast, or the limit of handled exits, it states no `child::Exited`. For a
+  access woke, an EOI that the vLAPIC broadcast, or the limit of handled exits, it states no `child::Exited`, but, as
+  after its HLT and its other accesses to its vLAPIC, that the exit's end changed only the delivery to redo, its PIC
+  mark, and, for an access that faults, RFLAGS.RF for its #GP(0) (`child::steps::finished`). For a
   stage B VP, the `Untake` steps of the deliveries that the exit's
   handling displaced come first (`switch::stage_b::untake`). The return after a triple fault, or an exit that hv doesn't
   support, is the model's `to_root` for `Exit::TripleFault` the same way: the run also sets the guest's activity to a
