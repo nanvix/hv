@@ -80,8 +80,9 @@ impl Boot {
     /// whether it runs stage B partitions (`apic`). The CPUs that run children are those that run
     /// guests and can. The backend is the MSR policy's vendor's, the root's intercepts are
     /// hv-partition's description of its policies (`root::proofs::intercepts`) on a platform whose
-    /// PM1 control registers are its only sleep registers, since hv stops at start otherwise, and
-    /// the fast paths are those that hv has at the TSC's frequency.
+    /// PM1 control registers are its only sleep registers, and the fast paths are those that hv has
+    /// at the TSC's frequency. hv stops at start where the FADT names a sleep register that it can't
+    /// police, and assumes that the platform has no other (docs/threat-model.md).
     pub open spec fn platform(self) -> Platform {
         Platform {
             locked: self.locked,

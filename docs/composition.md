@@ -71,7 +71,10 @@ that stays unproven; see each path's "Nothing checks".
     that the DSDT gives S5 there, and the FADT's SMI command port, if it names one, with its S4BIOS request. It takes
     those that ACPI has OSPM ignore, too, since a root needn't: the ones on a hardware-reduced platform, whose DSDT
     gives S5 no sleep type there, and the older field of a PM1 control block, which has to name the newer one's
-    register (#3046). CR0.NW stays clear while
+    register (#3046). hv assumes that the platform has no other way to sleep than PM1's registers and the S4BIOS
+    request, and that their ports are where the FADT has them, and nowhere else. It requires the firmware's promise that
+    no software moves them, unless the development-only `unsafe_unlocked_platform` lets it start without
+    ([threat model](threat-model.md#assumptions), #3085). CR0.NW stays clear while
     the root runs (`cr0_clear`, #1287): hv never sets it for the root (#1277), and VM entries and exits leave CR0's CD
     and NW as they are (SDM Vol. 3C §27.3.2.1 for VM entries and §28.5.1 for VM exits), so the processor keeps hv's own,
     which boot clears. The bootstrap processor clears CD and NW, after a WBINVD where either was set, before the APs
@@ -277,13 +280,16 @@ that stays unproven; see each path's "Nothing checks".
   INIT or SIPI latches (hv-spec's `env::latch`): an INIT drops a latched SIPI and latches unless one is, and a SIPI
   latches unless one is; an INIT level de-assert makes no step. `pend`'s contract says what each delivery does to the
   side (`apic::send::spec::observed` and `pends`). That the receiver is then as the model's receipt leaves it
-  (`env::received`) is proved for what the VMM sends, a fixed vector (`apic::send::proofs::lemma_owned_fixed`) or an
-  NMI (`directory::slot::addressed::proofs::lemma_nmi`). For another VP's IPI, no lemma says so. A stage B VP's access
-  to its vLAPIC (hv-vp's
-  `apic::access::apply`) is its exit step (`Apic`), which
-  linearizes in its hold: a write at its write of the history, and a read or a fault, which write none, at the hold's
-  read of the side. hv-vp proves the access against the model (`switch::stage_b::access::lemma_access_b`, #2664), as
-  far as the vLAPIC goes; the registers that the instruction's completion writes are open (#2784). The
+  (`env::received`) is proved: for what the VMM sends, a fixed vector (`apic::send::proofs::lemma_owned_fixed`) or an
+  NMI (`directory::slot::addressed::proofs::lemma_nmi`), and for another VP's IPI, in every delivery mode
+  (`directory::ipi::model::lemma_delivered`, #3135). So each delivery of an ICR that a VP sends is the model's `Ipi`
+  step at that receiver, of the kind that the ICR names (`lemma_sent`), given that the model's VP has the side that the
+  delivery's hold found. A VP that the model has as the lemmas on its own holds take it
+  (`switch::stage_b::side::models`) has that side, and the step keeps it so (`lemma_models_kept`).
+  A stage B VP's access to its vLAPIC (hv-vp's `apic::access::apply`) is its exit step (`Apic`),
+  which linearizes in its hold: a write at its write of the history, and a read or a fault, which write none, at the
+  hold's read of the side. hv-vp proves the access against the model (`switch::stage_b::access::lemma_access_b`,
+  #2664), as far as the vLAPIC goes; the registers that the instruction's completion writes are open (#2784). The
   run completes the instruction or raises #GP once it released the lock; until then the
   completion stays pending, unobservable, since only the dispatch reaches a running VP's registers. The VP port
   marks a stage B VP's side with the pending events that its view takes, and the side's activity, at each of its
@@ -713,11 +719,12 @@ sequenceDiagram
     B->>V: hv-acpi: RSDP, MADT, FADT, HPET, WSMT, and the DMAR, or the IVRS and the MCFG, on the entry identity map
     B->>V: hv-acpi: check that the firmware vouches for its SMI handlers, by its WSMT
     B->>V: hv-smp: CPU roles (topology), TSC calibration
+    B->>A: x2APIC on, then hv-smp's INIT to every other processor (startup::init_others)
     B->>V: hv-boot and hv-acpi: the root kernel's boot setup, on the entry identity map (#742)
     B->>V: hv-paging: build hv's page tables
-    B->>B: load CR3, move to its own stacks, x2APIC on
+    B->>B: load CR3, move to its own stacks
     B->>V: hv-vmx: discover the capabilities, VMXON (cpu::enter), or hv-svm: enable SVM (cpu::enable)
-    B->>A: INIT, SIPI, SIPI, through the trampoline
+    B->>A: SIPI, SIPI, through the trampoline
     A->>A: hv's page tables, own stacks, IDT, GS base
     A->>V: hv-vmx: VMXON (cpu::enter), or hv-svm: enable SVM (cpu::enable)
     A-->>B: online
@@ -742,7 +749,8 @@ sequenceDiagram
 | x2APIC | `hv_smp::x2apic`'s ICR encodings | x2APIC mode before the first IPI | TRUSTED: x2APIC driver; boot-smoke |
 | VMX bring-up | `hv_vmx::cpu::enter`: discovery against hv-hwspec's capabilities, IA32_FEATURE_CONTROL, the CR0 and CR4 fixed bits, VMXON | On hv's page tables, which each CPU keeps, so its host state holds their CR3; the bootstrap processor before the APs; each CPU's own VMXON region, set before the CPU comes online | TRUSTED: VMX bring-up; vmx-smoke |
 | SVM bring-up | `hv_svm::cpu::enable`: discovery against hv-hwspec's SVM capabilities, VM_CR.R_INIT, read back, EFER.SVME, and VM_HSAVE_PA; before it, `disable_a20_masking`, with VM_CR.DIS_A20M | In VMX's place, on each CPU whose CPUID enumerates SVM: the bootstrap processor before the APs, each with a host save area of its own; a CPU where R_INIT doesn't stick is unusable unless a hypervisor runs it, and hv warns if DIS_A20M doesn't stick | TRUSTED: SVM bring-up; svm-smoke, amdvi-boot |
-| APs | `hv_smp::x2apic` | INIT and two SIPIs at the SDM's delays; one AP at a time on the trampoline; `online` published with Release and read with Acquire | TRUSTED: AP startup; smp-smoke, and svm-smoke in CI, which boots four CPUs with AMD-V under TCG (#1345) |
+| INIT to the others | `hv_smp::startup::init_others` | Sent with the x2APIC on, and followed by the SDM's 10 ms, before the IOMMUs translate, since a device could write the firmware's loop afterwards: `vtd::start` and `amdvi::start` take its `InitSent` (#3107) | TRUSTED: AP startup, hv's boot sequence; firmware-loop |
+| APs | `hv_smp::x2apic` | Two SIPIs each, at the SDM's delay; one AP at a time on the trampoline, and none after one that didn't come online; `online` published with Release and read with Acquire | TRUSTED: AP startup; smp-smoke, and svm-smoke in CI, which boots four CPUs with AMD-V under TCG (#1345) |
 | Every processor in hv | `hv_smp::startup::check` | Takes the MADT's enabled processors, whether it lists one that can be turned on later, and of each CPU its x2APIC ID, whether it's online, and whether it holds hv-vmx's or hv-svm's `Cpu`; after the SMRR check, and before `vmx::share` and `svm::share`; refuses to start where the check does, and puts its `AllInHv` in what the root's vCPUs share (#3107) | TRUSTED: hv's boot sequence; too-many-cpus |
 | Cross-CPU check | `hv_smp::mailbox` | At most one kick in flight per CPU (its kick flag); the NMI handler never waits | TRUSTED: cross-CPU requests, NMI handler; smp-smoke, svm-smoke |
 
@@ -755,6 +763,8 @@ Why the order:
   and the MADT copied before hv's page tables replace it. The BSP's IST stacks are mapped only by hv's tables.
 - INIT, SIPI and the kicks go through the x2APIC. VMXON on hv's tables keeps their CR3 as the host's, and a kick
   targets only online CPUs.
+- The other processors leave the firmware's loop before the IOMMUs translate. The threat model has no malicious DMA
+  until then, but the loop is in the root's memory, which a device could write afterwards.
 
 Nothing checks:
 - that no identity-address pointer other than hv's identity segments survives the switch to hv's page tables
@@ -810,7 +820,9 @@ which reads the exit and the guest state back.
   - it keeps the CR bits that hv owns, and drops the NMI blocking of an interrupted NMI delivery (#785, which
     superseded #802);
   - the run loops' entry gate (#572) and the speculative-execution mitigations (#665; vmx-smoke checks them, from
-    the guest's side too, #1251) come with it.
+    the guest's side too, #1251) come with it;
+  - by its own contract, each run is of its block's own shadow, as a child's exactly if the block is one, and gets
+    what the CPU's mitigations ask for such a guest (`processor::spec::entry_ran`, #3025).
 - Deferred to v2 (owner, 2026-12-21, #2084), VMCS option B, which the owner approved on 2026-12-04: hv-intrinsics'
   wrappers would carry a trusted model of what a VMCS holds across VMWRITEs and entries (#1332), over which `run`
   would skip the host-state and stable control writes that wouldn't change the VMCS (#1349, #1352). The three PRs
@@ -823,7 +835,8 @@ which reads the exit and the guest state back.
   2026-12-05, after it failed its gate on an Intel host.
 - Under SVM (M8), hv-svm's runner takes `run`'s place (`Runner::enter_once`, #1786, #1788 to #1791): each of its VMRUNs
   finds the VMCB that hv composed from a block that passes hv-hwspec's VMRUN checks, and so passes them too
-  (`Block::run_raw`'s precondition, `Prepared::of`; T8, `hv_svm::block::run::proofs::lemma_t8`, #3021). It reaches the
+  (`Block::run_raw`'s precondition, `Prepared::of`; T8, `hv_svm::block::run::proofs::lemma_t8`, #3021). Each also has
+  the trampoline's switch that the CPU's mitigations ask for its block's guest (#3025). The VMCB reaches the
   processor through the VMRUN trampoline and VMSAVE in hv-intrinsics (#1398), and TRUSTED.md's rows for hv's SVM
   bring-up, processors, wiring, and root state what it takes of the wiring.
 - Obligations of the wiring:
@@ -922,6 +935,8 @@ and hv-svm's runner enters the block, as TRUSTED.md's rows for hv's SVM root and
 Nothing checks:
 - that nothing else in hv enters the root's block, beyond the review fact behind T8;
 - that the glue picks the right platform facts (FADT PM1 ports, `\_S5`), though they're parsed by verified code;
+- that the platform has no other way to sleep than PM1's control registers and the S4BIOS request at the SMI command
+  port, and that their ports are only where the FADT has them ([threat model](threat-model.md#assumptions), #3085);
 - liveness: parked vCPUs and gate spins.
 
 ## The child run loop: DispatchVp

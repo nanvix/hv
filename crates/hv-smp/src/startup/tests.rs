@@ -1,7 +1,17 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use super::{Cpu, Outside, check};
+use super::{AllInHv, Cpu, InitSent, Outside, init_others};
+use crate::x2apic::Icr;
+
+/// hv's INIT, sent nowhere.
+fn sent() -> InitSent {
+    init_others(|_| ())
+}
+
+fn check(processors: &[u32], later: bool, cpus: &[Cpu]) -> Result<Option<AllInHv>, Outside> {
+    super::check(sent(), processors, later, cpus)
+}
 
 const fn cpu(id: u32) -> Cpu {
     Cpu {
@@ -9,6 +19,14 @@ const fn cpu(id: u32) -> Cpu {
         online: true,
         guarded: true,
     }
+}
+
+/// hv sends the SDM's broadcast INIT to all but the sender (Vol. 3A Table 11-1).
+#[test]
+fn sends_every_other_processor_an_init() {
+    let mut sent = None;
+    init_others(|icr| sent = Some(icr));
+    assert_eq!(sent, Some(Icr(0x000c_4500)));
 }
 
 /// The root starts only once every processor that the firmware lists is online in hv and guarded, a

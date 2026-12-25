@@ -2,19 +2,24 @@
 // Licensed under the MIT License.
 
 use super::{DeliveryMode, Icr, Shorthand};
+use crate::startup::{InitSent, init_others};
+
+/// hv's INIT, sent nowhere.
+fn sent() -> InitSent {
+    init_others(|_| ())
+}
 
 #[test]
 fn composed_ipis_have_the_sdm_encodings() {
     assert_eq!(Icr::nmi(5), Icr(0x5_0000_0400));
-    assert_eq!(Icr::init(1), Icr(0x1_0000_c500));
-    assert_eq!(Icr::startup(2, 0x9f), Icr(0x2_0000_069f));
+    assert_eq!(Icr::startup(sent(), 2, 0x9f), Icr(0x2_0000_069f));
     assert_eq!(Icr::fixed(0xfe, 0xec), Icr(0xfe_0000_00ec));
     assert_eq!(Icr::fixed(3, 0xec).mode(), DeliveryMode::Fixed);
 }
 
 #[test]
 fn decoding_reads_every_field() {
-    let icr = Icr::startup(0xdead_beef, 0x08);
+    let icr = Icr::startup(sent(), 0xdead_beef, 0x08);
     assert_eq!(icr.mode(), DeliveryMode::StartUp);
     assert_eq!(icr.vector(), 0x08);
     assert_eq!(icr.destination(), 0xdead_beef);
