@@ -108,7 +108,7 @@ Each record is one line of text: `hv: <message>`, with the level after the prefi
 The levels are error, warning, info, debug, and trace, and the log level in `hv.toml` drops the more verbose
 records. Every record goes to every console and to the log ring. The screen gets it last, once the persistent log
 region has it, written back to memory: a graphics device that's slow, or takes no more stores, can't cost the next
-boot that record.
+boot that record, only the ones after it.
 
 The log ring holds a byte stream, not a table of records. It keeps the stream's last 64 KiB, overwriting the
 oldest bytes, and counts every byte ever written, so a reader that asks for bytes the ring no longer holds learns

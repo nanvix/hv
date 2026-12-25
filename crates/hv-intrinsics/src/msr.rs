@@ -71,9 +71,9 @@ pub unsafe fn write(msr: u32, value: u64)
 
 /// Makes every earlier store globally visible before a later `wrmsr` runs. A `wrmsr` to an x2APIC
 /// register isn't serializing, so without this an IPI may reach its target before the stores that
-/// it announces do (SDM Vol. 3A §13.12.3: `mfence`, then `lfence`). hv's `frames::ones` relies on
-/// the `mfence` too: AMD's processors without CLFLUSHOPT need one on each side of `clflush` (APM
-/// Vol. 3, CLFLUSH).
+/// it announces do (SDM Vol. 3A §13.12.3: `mfence`, then `lfence`). hv's `frames::ones` and its log
+/// rely on the `mfence` too, on each side of `clflush`, which AMD's processors order with less than
+/// Intel's do (APM Vol. 3, CLFLUSH).
 #[verifier::external_body]
 pub fn fence()
     opens_invariants none

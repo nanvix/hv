@@ -74,8 +74,8 @@ const FATAL: u32 = 1 << 31;
 /// The persistent log region's physical address once [`start_persistent`] has adopted it, else 0.
 /// Like the log ring, only the record that holds `BUSY` touches the region.
 static PERSISTENT: AtomicU64 = AtomicU64::new(0);
-/// How much of the region's log is back in memory: the stream position that the last [`flush`]
-/// reached. Like the region, only the record that holds `BUSY` touches it.
+/// The stream position up to which the region's log is back in memory: where the last [`flush`]
+/// ended. Like the region, only the record that holds `BUSY` touches it.
 static FLUSHED: AtomicU64 = AtomicU64::new(0);
 /// The size of the cache lines that `clflush` writes back (CPUID.01H:EBX\[15:8\], in 8 bytes), or
 /// 0 if the processor has no `clflush`.
@@ -130,7 +130,9 @@ pub fn start_gop(boot: &BootInfo) {
     // SAFETY: the bootstrap processor calls this between records, before it starts the other CPUs,
     // so nothing else references the GOP console.
     start_on(unsafe { &mut *gop }, fb, boot.entry.identity_end);
-    SCREEN.store(true, Ordering::Relaxed);
+    // `Release` keeps the compiler from moving this ahead of the clear's stores: the report of a
+    // fault in one of them must find the screen off.
+    SCREEN.store(true, Ordering::Release);
 }
 
 /// Starts the console `gop` on `framebuffer`, if it's a linear framebuffer within the identity map,
@@ -612,8 +614,9 @@ fn line(level: LogLevel, args: fmt::Arguments<'_>) {
     }
 }
 
-/// Draws what the log ring holds from stream position `position` on, unless hv has handed the screen
-/// to the root. The caller holds `BUSY`.
+/// Draws what the log ring holds from stream position `position` on, while hv has the screen. The
+/// caller holds `BUSY`. Of a record longer than the ring, that's the end, which fills any screen: the
+/// console has fewer cells than the ring has bytes.
 fn draw(mut position: u64) {
     if !SCREEN.load(Ordering::Relaxed) {
         return;
@@ -688,7 +691,11 @@ impl Write for Consoles {
         if self.persistent != 0 {
             // SAFETY: the record holds `BUSY`, which makes this the only reference to the region,
             // which `start_persistent` adopted.
-            unsafe { (*mapped::<Region>(self.persistent)).write(text.as_bytes()) };
+            let region = unsafe { &mut *mapped::<Region>(self.persistent) };
+            // After the take-over's fallback, a late record may set the region's count back. This
+            // text then replaces bytes that `flush` is done with.
+            FLUSHED.fetch_min(region.log().written(), Ordering::Relaxed);
+            region.write(text.as_bytes());
         }
         Ok(())
     }
