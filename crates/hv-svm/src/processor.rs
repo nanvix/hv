@@ -67,7 +67,9 @@ use crate::block::entry::spec::{accepts, apic_unvirtualized, controls_ok, entere
 use crate::block::exit::Broke;
 use crate::block::exit::End;
 #[cfg(verus_only)]
-use crate::block::exit::Routed;
+use crate::block::exit::spec::found;
+#[cfg(verus_only)]
+use crate::block::exit::{Route, Routed};
 #[cfg(verus_only)]
 use crate::block::run::proofs::{lemma_prepared, lemma_same_of, lemma_switched};
 #[cfg(verus_only)]
@@ -827,6 +829,18 @@ impl<H: Port + Reentry> Processor for Runner<H> {
 
     open spec fn valid(&self, block: &Block) -> bool {
         self.spec_valid(block)
+    }
+
+    open spec fn took(&self, before: &Block, after: &Block, info: ExitInfo) -> bool {
+        spec::took(*before, *after, info)
+    }
+
+    /// The run's own reasons (`spec::gave_up`), or the exit that the run routed last, which
+    /// `exits::decode` or the instruction at RIP gave as unsupported (`found`).
+    open spec fn gave_up(&self, before: &Block, after: &Block, info: ExitInfo) -> bool {
+        let t = after.spec_routed();
+        ||| spec::gave_up(*after, info)
+        ||| t.route == Route::Report(info) && t.end is Routed && found(t, info)
     }
 
     /// The entry checks on the guest state (`block::entry::spec::accepts`), which, like
