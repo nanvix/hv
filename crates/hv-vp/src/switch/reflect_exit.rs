@@ -367,6 +367,26 @@ proof fn lemma_injected(info: ExitInfo, m: Report, before: Recorded, regs: Regs)
     }
 }
 
+/// Registers `regs`, which hold state `before` and a PIC origin, hold `before` under any APIC side
+/// `l` too (`side_regs`), and recording state `r` and pending interruption `v` in them gives the
+/// same under the side as it does without it: none of those registers is the side's.
+proof fn lemma_side_pending(regs: Regs, l: LocalView, before: Recorded, r: Recorded, v: int)
+    requires
+        records(regs, before),
+        regs.contains_key(reg(name::PENDING_INTERRUPTION_ORIGIN)),
+    ensures
+        records(side_regs(regs, l), before),
+        side_regs(pending(recording(regs, r), v), l) == pending(
+            recording(side_regs(regs, l), r),
+            v,
+        ),
+{
+    broadcast use vstd::set_lib::range_set_properties;
+
+    let w = side_regs(regs, l);
+    assert(side_regs(pending(recording(regs, r), v), l) =~= pending(recording(w, r), v));
+}
+
 /// Where hv injects the exception of exit `info` from record `ran` to `rec`
 /// (`child::reflected_on`), which report `m` reports (`ExitInfo::reports` and `Exit::described`),
 /// hv-spec's reflection doesn't shut the VP down, and the record holds the registers that it gives
@@ -389,8 +409,6 @@ pub proof fn lemma_injected_regs<B: ControlBlock>(
         held(rec, rec.limits.features) == reflected(m, held(ran, ran.limits.features)),
         rec.view_b(l, pic).regs == reflected(m, ran.view_b(l, pic).regs),
 {
-    broadcast use vstd::set_lib::range_set_properties;
-
     reveal(reflected_on);
     let before = recorded_of(ran.block.guest());
     let (now, recorded) = match reflection(info, before, false) {
@@ -408,7 +426,11 @@ pub proof fn lemma_injected_regs<B: ControlBlock>(
         reg(name::PENDING_INTERRUPTION_ORIGIN),
     );
     assert(names().contains(rflags) && names().contains(dr6) && names().contains(dr7)
-        && names().contains(cr2) && names().contains(pending_id) && names().contains(origin_id));
+        && names().contains(cr2) && names().contains(pending_id) && names().contains(origin_id))
+        by {
+        broadcast use vstd::set_lib::range_set_properties;
+
+    }
     assert(records(regs, before));
     lemma_injected(info, m, before, regs);
     let v = interruption(Some(now)) as int;
@@ -426,17 +448,8 @@ pub proof fn lemma_injected_regs<B: ControlBlock>(
     assert(h[pending_id] == p[pending_id]);
     assert(h[origin_id] == p[origin_id]);
     assert(h =~= p);
-    let w = side_regs(regs, l);
-    assert(!vlapic_names().contains(rflags) && !apic_names().contains(rflags));
-    assert(!vlapic_names().contains(dr6) && !apic_names().contains(dr6));
-    assert(!vlapic_names().contains(dr7) && !apic_names().contains(dr7));
-    assert(!vlapic_names().contains(cr2) && !apic_names().contains(cr2));
-    assert(!vlapic_names().contains(pending_id) && !apic_names().contains(pending_id));
-    assert(!vlapic_names().contains(origin_id) && !apic_names().contains(origin_id));
-    assert(w.contains_key(origin_id));
-    assert(records(w, before));
-    lemma_injected(info, m, before, w);
-    assert(side_regs(p, l) =~= pending(recording(w, recorded), v));
+    lemma_side_pending(regs, l, before, recorded, v);
+    lemma_injected(info, m, before, side_regs(regs, l));
 }
 
 } // verus!

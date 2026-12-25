@@ -23,6 +23,8 @@ use hv_virt::block::ControlBlock;
 #[cfg(verus_keep_ghost)]
 use hv_virt::caps::Caps;
 use hv_virt::guest::Reg;
+#[cfg(verus_keep_ghost)]
+use hv_virt::guest::spec::Guest;
 
 use super::Handled;
 #[cfg(verus_keep_ghost)]
@@ -135,6 +137,28 @@ fn read<B: ControlBlock>(block: &mut B, v: u64, len: u8)
     }
 }
 
+/// Record `new` is `old` but for its MTRRs and its block, in which hv completed the VP's
+/// instruction of `len` bytes from guest `g`, `old`'s or `old`'s with EDX:EAX loaded. So it's still
+/// well-formed (`Record::wf`), and a ready block stays ready: neither step writes a register that
+/// they read. Its own lemma, so that `access`'s proof doesn't look through the registers written.
+proof fn lemma_completed<B: ControlBlock>(old: Record<B>, new: Record<B>, g: Guest, len: u8)
+    requires
+        old.wf(),
+        g == old.block.guest() || exists|v: u64| g == #[trigger] with_edx_eax(old.block.guest(), v),
+        new == (Record { block: new.block, mtrrs: new.mtrrs, ..old }),
+        new.block.placement() == old.block.placement(),
+        new.block.guest() == completed(g, len),
+        old.block.canonical() ==> new.block.canonical(),
+        forall|c: Caps| #[trigger] new.block.filter_ok(c) == old.block.filter_ok(c),
+    ensures
+        new.wf(),
+        forall|caps: Caps| ready(old.block, caps) ==> #[trigger] ready(new.block, caps),
+{
+    assert forall|caps: Caps| ready(old.block, caps) implies #[trigger] ready(new.block, caps) by {
+        lemma_kept(old.block, new.block, caps);
+    }
+}
+
 /// Handles the child's RDMSR, or its WRMSR if `write`, of MSR `msr`, of `len` bytes, on CPUs that
 /// have SYSCFG if `syscfg` (`spec::access`): one that hv answers (`answered`), which the
 /// partition's MSR policy covers. It changes only the VP's control block and MTRRs, and a ready
@@ -178,7 +202,6 @@ pub fn access<B: ControlBlock>(
     proof {
         reveal(spec::access);
         reveal(spec::answered);
-        reveal(ready);
     }
     let ghost before = *rec;
     let gp = Handled::Raise { vector: 13, error_code: Some(0) };
@@ -219,11 +242,13 @@ pub fn access<B: ControlBlock>(
         Handled::Vmm
     };
     proof {
-        assert forall|caps: Caps| ready(before.block, caps) implies #[trigger] ready(
-            rec.block,
-            caps,
-        ) by {
-            lemma_kept(before.block, rec.block, caps);
+        if h is Done {
+            let (g, v) = (before.block.guest(), spec::read(before.mtrrs@, msr));
+            if write {
+                lemma_completed(before, *rec, g, len);
+            } else {
+                lemma_completed(before, *rec, with_edx_eax(g, v), len);
+            }
         }
     }
     h
