@@ -5,7 +5,7 @@
 
 use vstd::prelude::*;
 
-use hv_abi_verus::diag::stats_scope;
+use hv_abi_verus::diag::{EXIT_OTHER, stats_scope};
 use hv_abi_verus::hypercall::{Status, status};
 use hv_spec::abi::decode::{Inputs, diag, le_u32, le_u64};
 use hv_spec::abi::encode::{failure_output_page, output_page};
@@ -126,23 +126,30 @@ pub(super) open spec fn stats_answered(s: State, rcx: u64, input: Seq<u8>, st: S
     }
 }
 
-/// Stats' output `out`, for input page `input` in state `s`: the counts that the components take
-/// from `s` (`handler::spec::hv_counted`, `partition_counted`, and `frames_counted`), at the start
-/// of the scope's layout. hv-spec leaves Stats' outputs open, and so does this for the log's byte
-/// count, the interrupts that named no VP, the VPs' counters, and the VM exits, which no ghost
-/// state counts.
-pub open spec fn stats_output(s: State, input: Seq<u8>, out: Seq<u8>) -> bool {
+/// Stats' output `out` and its `length`, for input page `input` in state `s`: the length of the
+/// scope's layout, and the counts that the components take from `s` (`handler::spec::hv_counted`,
+/// `partition_counted`, and `frames_counted`) at its start. hv-spec leaves Stats' outputs open,
+/// and so does this for the log's byte count, the interrupts that named no VP, the VPs' counters,
+/// and the VM exits, which no ghost state counts.
+pub open spec fn stats_output(s: State, input: Seq<u8>, out: Seq<u8>, length: nat) -> bool {
     let (partition, index, scope) = (le_u64(input, 0), le_u32(input, 8), le_u32(input, 12));
     let p = partition as nat;
     if scope == stats_scope::HV.0 && partition == 0 && index == 0 {
-        out.take(24) == le_bytes(children(s).len() as u64) + le_bytes(pool(s).len() as u64)
+        &&& length == 32
+        &&& out.take(24) == le_bytes(children(s).len() as u64) + le_bytes(pool(s).len() as u64)
             + le_bytes(owned(s, FrameState::HvPool { user: None }).len() as u64)
     } else if scope == stats_scope::PARTITION.0 && index == 0 {
-        out.take(24) == le_bytes(s.partitions[p].vps.len() as u64) + le_bytes(
+        &&& length == 32
+        &&& out.take(24) == le_bytes(s.partitions[p].vps.len() as u64) + le_bytes(
             s.aspace(p).len() as u64,
         ) + le_bytes(owned(s, FrameState::HvPool { user: Some(p) }).len() as u64)
+    } else if scope == stats_scope::VP.0 {
+        length == 32
+    } else if scope == stats_scope::EXITS.0 && partition == 0 && index == 0 {
+        length == 16 * (EXIT_OTHER + 1)
     } else if scope == stats_scope::FRAMES.0 && partition == 0 && index == 0 {
-        out.take(56) == le_bytes(s.frames.dom().len() as u64) + le_bytes(
+        &&& length == 56
+        &&& out.take(56) == le_bytes(s.frames.dom().len() as u64) + le_bytes(
             owned(s, FrameState::Hv).len() as u64,
         ) + le_bytes(owned(s, FrameState::Root).len() as u64) + le_bytes(shared(s).len() as u64)
             + le_bytes(owned(s, FrameState::HvPool { user: None }).len() as u64) + le_bytes(

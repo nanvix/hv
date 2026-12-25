@@ -72,7 +72,7 @@ pub fn run<H: DiagCalls>(h: &H, pre: Ghost<State>, rcx: u64, input: &Page, outpu
             r.1 as nat,
         ),
         hv_spec::abi::code(rcx as nat) == call_code::STATS.0 && r.0 == status::SUCCESS
-            ==> crate::call::spec::stats_output(pre@, input@, final(output)@),
+            ==> crate::call::spec::stats_output(pre@, input@, final(output)@, r.1 as nat),
 {
     if control::code(rcx) == call_code::LOG_READ.0 {
         log_read(h, pre, Ghost(rcx), input, output)
@@ -149,7 +149,12 @@ fn stats<H: DiagCalls>(
     ensures
         r.1 <= PAGE_SIZE,
         crate::call::spec::stats_ran(pre@, rcx, input@, r.0, r.2@, final(output)@, r.1 as nat),
-        r.0 == status::SUCCESS ==> crate::call::spec::stats_output(pre@, input@, final(output)@),
+        r.0 == status::SUCCESS ==> crate::call::spec::stats_output(
+            pre@,
+            input@,
+            final(output)@,
+            r.1 as nat,
+        ),
 {
     let bytes = Ghost(Output::Bytes { bytes: Seq::empty() });
     let (partition, index, scope) = (
