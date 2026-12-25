@@ -176,7 +176,7 @@ pub enum Step<B> {
     /// with the VP as it was, and with what the entry was to inject if hv planned one that ran nothing:
     /// hv-spec's `Exit::Yield` (`switch::unplanned`), if hv was interrupted. The root reads the others
     /// as an exit: an idle VP's as its halt, and an entry that the entry checks refuse
-    /// (`Stop::Invalid`) as an invalid state (#3031).
+    /// (`Stop::Invalid`) as an invalid state (#3031). That they refused it is `child::enter_planned`'s code.
     Yield(Stop),
     /// hv stops the machine, for this reason (`halts`), so the VP no longer matters.
     Halt(Stop),

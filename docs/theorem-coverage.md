@@ -1851,8 +1851,8 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
     run page has no room (`none_lost`). A stage A VP's event that goes back to its slot has no step yet (#3030). That
     the run writes the VP's APIC side in no hold without a step is the code's. hv has one such hold, for an IPI that the
     VP sends itself (`HeldBus::send_ipi`), and its step is the receiver's (#3135). Nor does the list say that hv sends
-    the IPI that an access to the ICR asks for. That the run is hv-spec's steps is argued in
-    [composition](composition.md#transitions-and-the-abstraction).
+    the IPI that an access to the ICR asks for, or why hv leaves an access to a page that the vLAPIC claims to the VMM.
+    That the run is hv-spec's steps is argued in [composition](composition.md#transitions-and-the-abstraction).
   - **DispatchVp's return to the root (#3031).** It's the glue's, and it differs from the model's in one place: a VP that
     hv refuses to enter in the run goes to the VMM as `EXIT`, with a
     message, where the model's `Yield` returns `INTERRUPTED`. And some returns have no statement for the VP either. Two
