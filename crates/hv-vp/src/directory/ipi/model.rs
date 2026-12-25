@@ -13,8 +13,9 @@ use hv_hwspec::lapic::ipi::{Delivery, delivery};
 use hv_spec::env::{fixed_receipt, ipi, ipi_event, latch};
 use hv_spec::invariant::{inv_pic, pics_alone};
 use hv_spec::prim::{CpuId, VpRef};
-use hv_spec::state::{Receipt, State};
+use hv_spec::state::{Receipt, State, Vp};
 use hv_spec::system::IpiKind;
+use hv_virt::block::ControlBlock;
 use vstd::prelude::*;
 
 use super::spec::receipt;
@@ -25,6 +26,8 @@ use crate::apic::send::spec::{decoded, observed};
 use crate::apic::send::{Entries, Pend, Sender};
 use crate::directory::slot::addressed::proofs::{lemma_agrees, lemma_written_side};
 use crate::directory::slot::addressed::spec::at;
+use crate::record::Record;
+use crate::switch::stage_b::side::models;
 
 verus! {
 
@@ -77,8 +80,8 @@ pub proof fn lemma_kind(icr: u64, x2apic: bool)
 ///   - software-disabled: it drops a legal vector, and records an illegal one, 0 to 15, as an
 ///     error, with no error interrupt;
 ///   - enabled: it requests a legal vector, whether or not that pends already, and records an
-///     illegal one, with the error interrupt if it's the first error since the last ESR write and
-///     the LVT error entry isn't masked.
+///     illegal one, with the error interrupt if it's the first error since the last ESR write, and
+///     the LVT error entry isn't masked and has a legal vector.
 /// - **NMI:** its APIC is globally disabled, and drops it; or it isn't, software-disabled or not,
 ///   whether or not an NMI pends already.
 /// - **INIT:** any state of its APIC, globally disabled included, with and without a latched INIT,
@@ -142,12 +145,44 @@ pub proof fn lemma_delivered(pre: State, cpu: CpuId, vp: VpRef, p: Pend, e: Entr
     }
 }
 
-/// Each delivery of the ICR that `Directory::send_ipi` sent for VP `s` of partition `p`, to
-/// receiver `t` of `log.receipts`, is hv-spec's `Ipi` step from VP `s`, which runs on `cpu`, of the
-/// kind that the ICR names (`kind`), as `lemma_delivered` says of one: in whatever form the ICR
-/// names `t`, physical, logical, a broadcast, or a shorthand, and whatever `t` does at that moment.
-/// The deliveries come one after the other, each in a hold of its own, so `pre` is the state at
-/// this one's, not at the send's start. An ICR that makes no step has no receiver (`lemma_kind`).
+/// A delivery fits between the receiver's own holds, whose lemmas relate the model's VP to hv's by
+/// `switch::stage_b::side::models`. A VP `x` that is record `rec`'s, with the APIC side that the
+/// delivery's hold found and the PIC's vector `pic`, meets `lemma_delivered`'s premise, and the
+/// step leaves it `rec`'s with the side that the hold left.
+pub proof fn lemma_models_kept<B: ControlBlock>(
+    x: Vp,
+    rec: Record<B>,
+    pic: Option<u8>,
+    vp: VpRef,
+    from: Sender,
+    p: Pend,
+    e: Entries,
+)
+    requires
+        receipt(e, vp, from, p),
+        e.0.value() matches Some(b) && models(x, rec, b, pic),
+    ensures
+        e.0.value() matches Some(b) && x == at(x, b),
+        e.1.value() matches Some(a) && models(at(x, a), rec, a, pic),
+{
+    broadcast use vstd::set_lib::range_set_properties;
+
+    let (b, a) = (e.0.value()->Some_0, e.1.value()->Some_0);
+    let regs = rec.view(x.events).regs;
+    assert(regs == rec.view(rec.view_b(a, pic).events).regs);
+    assert(side_regs(side_regs(regs, b), b) =~= side_regs(regs, b));
+    assert(side_regs(side_regs(regs, b), a) =~= side_regs(regs, a));
+    assert(at(x, b).events =~= x.events);
+    assert(at(x, a).events =~= rec.view_b(a, pic).events);
+}
+
+/// Each delivery of the ICR that `Directory::send_ipi` sent for VP `s` of partition `p`, to a
+/// receiver `t` of `log.receipts` whose slot still has its VP, is hv-spec's `Ipi` step from VP `s`,
+/// which runs on `cpu`, of the kind that the ICR names (`kind`), as `lemma_delivered` says of one:
+/// in whatever form the ICR names `t`, physical, logical, a broadcast, or a shorthand, and whatever
+/// `t` does at that moment. The deliveries come one after the other, each in a hold of its own, so
+/// `pre` is the state at this one's, not at the send's start. An ICR that makes no step has no
+/// receiver (`lemma_kind`), and a slot that lost its VP since the scan takes nothing.
 pub proof fn lemma_sent<R, M: Records<R>>(
     directory: &Directory<R, M>,
     p: u64,
