@@ -48,7 +48,7 @@ proof fn lemma_written_over(regs: Regs, l: LocalView)
 }
 
 /// `lemma_written_over` for the registers that a record holds: none of them is one of the IRR's.
-pub(super) proof fn lemma_held_over<B: ControlBlock>(rec: Record<B>, l: LocalView)
+pub(in crate::switch) proof fn lemma_held_over<B: ControlBlock>(rec: Record<B>, l: LocalView)
     ensures
         ({
             let regs = held(rec, rec.limits.features);

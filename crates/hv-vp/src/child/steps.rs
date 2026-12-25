@@ -827,6 +827,11 @@ impl<B: ControlBlock> Steps<B> {
         }
     }
 
+    /// The run's first `i` steps, which lead to its point `i`.
+    pub open spec fn upto(self, i: int) -> Self {
+        Steps { steps: self.steps.take(i), ..self }
+    }
+
     /// The run started where `old` did, and hv has to make no call for these steps beyond `old`'s, and
     /// entered the VP in none of them.
     pub open spec fn quiet_since(self, old: Self) -> bool {
@@ -1103,6 +1108,32 @@ impl<B: ControlBlock> Steps<B> {
                     &&& dated(step, self.before(i).now())
                 },
     {
+    }
+
+    /// The entries of the run's first `i` steps (`upto`) are the first ones of the run's. Step `i`
+    /// then adds its own, if it's one that ran the VP.
+    pub proof fn lemma_upto(self, i: int)
+        requires
+            0 <= i <= self.steps.len(),
+        ensures
+            self.upto(0).entries() == Seq::<Entered>::empty(),
+            self.upto(i).entries().is_prefix_of(self.entries()),
+            i < self.steps.len() ==> self.upto(i + 1).entries() == self.steps[i].0.entries(
+                self.at(i),
+                self.steps[i].1,
+                self.upto(i).entries(),
+            ),
+        decreases self.steps.len() - i,
+    {
+        if i == self.steps.len() {
+            assert(self.upto(i).steps =~= self.steps);
+        } else {
+            let next = self.upto(i + 1);
+            assert(next.steps.drop_last() =~= self.upto(i).steps);
+            assert(next.at(i) == self.at(i));
+            self.lemma_upto(i + 1);
+            assert(self.upto(i).entries().is_prefix_of(next.entries()));
+        }
     }
 
     /// Adds that hv gave back to a stage B VP's APIC side the delivery that `u` says, at an exit whose
