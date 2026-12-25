@@ -22,7 +22,7 @@ use super::{End, Route, Routed};
 use crate::block::Block;
 use crate::block::complete::mode;
 use crate::block::events::spec::{
-    exit_interrupted, exit_nmi_blocked, needs_insn, rewinds, rewound, window_open,
+    exit_interrupted, exit_nmi_blocked, insn_matches, needs_insn, rewinds, rewound, window_open,
 };
 use crate::block::run::regs::fault;
 use crate::decode as insn;
@@ -184,15 +184,29 @@ pub open spec fn page_fault(b: Block) -> Option<u64> {
     fault(b.page().control.exit_code, b.page().control.exit_info2)
 }
 
+/// The instruction that the bytes `bytes` at the RIP of block `b`'s guest hold, if they hold one.
+pub open spec fn insn_at(b: Block, bytes: Seq<u8>) -> Option<insn::Decoded> {
+    match instruction(mode(b.guest()), bytes) {
+        Some((insn, len, lock)) => Some(insn::Decoded { insn, len: len as u8, lock }),
+        None => None,
+    }
+}
+
 /// The event whose delivery block `b`'s exit with EXITINTINFO `events` cut short
 /// (`events::spec::exit_interrupted`), with the bytes `bytes` at RIP: a software event of the guest's
 /// own has the length of the instruction there.
 pub open spec fn cut(b: Block, events: u64, bytes: Seq<u8>) -> Option<Injection> {
-    let d = match instruction(mode(b.guest()), bytes) {
-        Some((insn, len, lock)) => Some(insn::Decoded { insn, len: len as u8, lock }),
-        None => None,
-    };
-    exit_interrupted(b.guest(), b.entry_rip(), b.page().save.rip, events, d)
+    exit_interrupted(b.guest(), b.entry_rip(), b.page().save.rip, events, insn_at(b, bytes))
+}
+
+/// Where that event needs the instruction for its length (`events::spec::needs_insn`), the bytes
+/// `bytes` hold the one that raised it (`events::spec::insn_matches`). hv takes no other exit back,
+/// and reports no other: it gives up on one whose bytes hold another instruction, or none.
+pub open spec fn raised(b: Block, events: u64, bytes: Seq<u8>) -> bool {
+    needs_insn(b.guest(), b.entry_rip(), b.page().save.rip, events) ==> (insn_at(
+        b,
+        bytes,
+    ) matches Some(d) && insn_matches(events, d))
 }
 
 /// Where what the step of block `b`'s entry caught goes, if it stepped the guest (`armed`,
@@ -462,7 +476,8 @@ pub open spec fn goes_back(
 /// The run may take the exit that block `b0` took, after an entry that stepped the guest if `armed`,
 /// back into the guest as `r` instead of reporting it, and `left` is exactly the guest that goes back
 /// in (`goes_back`): from block `b`, whose guest is the one that the exit left (`exited`), and with no
-/// event to deliver but the one that the exit cut short (`cut`), or one that the exit itself gives.
+/// event to deliver but the one that the exit cut short (`cut`, `raised`), or one that the exit itself
+/// gives.
 /// It leaves open whether the next entry kicks its own CPU (`Route::Again`'s `kick`), on which only
 /// the time of an NMI window's report depends.
 #[verifier::opaque]
@@ -475,7 +490,7 @@ pub open spec fn taken_back(
     left: Guest,
 ) -> bool {
     let c = b0.page().control;
-    exists|b: Block|
+    raised(b0, c.exit_int_info, bytes) && exists|b: Block|
         {
             &&& b.guest() == exited(b0, armed)
             &&& b.efer_bits() == b0.efer_bits()

@@ -272,6 +272,11 @@ impl Block {
                 final(self).guest(),
             ),
             r is Report ==> spec::stepped(*old(self), armed),
+            r is Report ==> spec::raised(
+                *old(self),
+                old(self).page().control.exit_int_info,
+                bytes@,
+            ),
             r matches Route::Report(info) ==> info.interrupted == spec::cut(
                 *old(self),
                 old(self).page().control.exit_int_info,
@@ -357,6 +362,11 @@ impl Block {
                 final(self).guest(),
             ),
             r.0 is Report ==> spec::stepped(*old(self), armed),
+            r.0 is Report ==> spec::raised(
+                *old(self),
+                old(self).page().control.exit_int_info,
+                bytes@,
+            ),
             r.0 matches Route::Report(info) ==> info.interrupted == spec::cut(
                 *old(self),
                 old(self).page().control.exit_int_info,
@@ -538,6 +548,7 @@ impl Block {
                 x,
             ),
             i matches Some(x) ==> x == spec::cut(*old(self), events, bytes@),
+            i is Some ==> spec::raised(*old(self), events, bytes@),
             i matches Some(x) ==> (len_fits(old(self).guest().injection) ==> len_fits(x)),
             i matches Some(x) ==> (spec::nmi_owed(old(self).guest())
                 ==> final(self).guest().nmi_blocked || x == Some(Injection::Nmi)),

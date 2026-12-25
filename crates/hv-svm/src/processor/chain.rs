@@ -51,7 +51,7 @@ use super::spec::{at_entry, goes_in, holds_exit, shadow_stepped};
 use crate::block::Block;
 use crate::block::events::spec::debug_taken;
 use crate::block::exit::spec::{
-    cut, exited, needs_bytes, read, reported, source, stepped, taken_back,
+    cut, exited, needs_bytes, raised, read, reported, source, stepped, taken_back,
 };
 use crate::block::exit::{End, Route};
 use crate::block::run::regs::{finds_debugctl, keeps_debugctl};
@@ -108,8 +108,8 @@ pub open spec fn gives(at: At, e: Run, a: Option<Armed>, r: Route, y: Guest) -> 
 /// Report `info` says of block `b`'s exit, over which hv stepped the guest with `a`, if at all, what
 /// the exit's fields give, with the bytes `bytes` at RIP: the exit itself, of the guest that it left
 /// (`block::exit::spec::source`), and the event whose delivery it cut short, if any (`cut`), with
-/// its instruction's length if it's a software event. That's the planned one, if it never got that
-/// far, and otherwise EXITINTINFO's.
+/// its instruction's length if it's a software event (`raised`). That's the planned one, if it never
+/// got that far, and otherwise EXITINTINFO's.
 #[verifier::opaque]
 pub open spec fn tells(
     caps: SvmCaps,
@@ -121,7 +121,7 @@ pub open spec fn tells(
     let c = b.page().control;
     let exit = (c.exit_code, c.exit_info1, c.exit_info2);
     &&& info.reportable()
-    &&& info.interrupted == cut(b, c.exit_int_info, bytes)
+    &&& info.interrupted == cut(b, c.exit_int_info, bytes) && raised(b, c.exit_int_info, bytes)
     &&& exists|d: Block|
         {
             &&& d.guest() == exited(b, a) && d.efer_bits() == b.efer_bits()
