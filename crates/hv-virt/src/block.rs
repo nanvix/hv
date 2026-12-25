@@ -103,8 +103,8 @@ pub trait ControlBlock {
     /// trampoline has to run those two. Its code half is a list of what the backend's code switches
     /// around them. What makes that list true is the word of the trusted entry and exit stubs, and
     /// of the MOVs of CR2 and the debug registers (docs/TRUSTED.md), and the contracts of the code
-    /// that runs them: hv-vmx's `run` has one for CR2, the debug registers, and the general ones
-    /// (#3017, #3026), and the rest is #3026.
+    /// that runs them: each backend's `Processor::enter` has one for the registers that it switches,
+    /// but for the few that docs/theorem-coverage.md names (T6, #3017, #3026).
     spec fn switches(r: HwReg, spec_ctrl: bool) -> bool;
 
     /// Whether the backend's entries and exits leave the processor's register `r` alone: the guest
