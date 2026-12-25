@@ -51,11 +51,14 @@ use crate::child::calls::Calls;
 use crate::child::proofs::{lemma_same_guest, lemma_shut};
 use crate::child::steps::Steps;
 use crate::child::{
-    ApicBus, HeldBus, Host, Stop, delivery_ok, run, stop_of, take_event, timer_now,
+    ApicBus, HeldBus, Host, Last, Stop, delivery_ok, run, stop_of, take_event, timer_now,
 };
 #[cfg(verus_keep_ghost)]
 use crate::child::{LatchRefused, Refused, Shown, Unhalted, held_back};
 use crate::directory::Records;
+use crate::directory::events::Entry;
+#[cfg(verus_only)]
+use crate::directory::events::spec::{gave, vector_of};
 use crate::directory::slot::{Claim, Observed, Slot};
 use crate::exits::{MsrRules, msrs_loadable};
 use crate::inputs::{Inputs, event_ok, restore, take};
@@ -71,7 +74,12 @@ use crate::switch::held::RootHeld;
 #[cfg(verus_keep_ghost)]
 use crate::switch::held::{given_back, switched_in, switched_out};
 #[cfg(verus_only)]
-use crate::switch::spec::header_ok;
+use crate::switch::proofs::lemma_spec_ctrl_apart;
+#[cfg(verus_only)]
+use crate::switch::spec::{header_ok, spec_ctrl_apart};
+use crate::vps::blocks::Blocks;
+#[cfg(verus_only)]
+use crate::vps::blocks::filtered;
 #[cfg(verus_only)]
 use crate::vps::policy::spec::limits_ok;
 #[cfg(verus_only)]
@@ -120,6 +128,10 @@ pub struct Binding {
 /// Why a dispatch didn't run the VP.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
+    /// The CPU doesn't switch IA32_SPEC_CTRL (`Processor::spec_ctrl_switched`), which the children
+    /// reach without an exit (`Blocks::child_filter`), so none may run on it. hv's glue makes the
+    /// filter and each CPU's mitigations from one value, so this never comes while it does.
+    Cpu,
     /// The slot has no idle VP: what it has instead.
     Slot(Observed),
     /// The VMM's inputs for the dispatch are invalid (`Host::inputs`, `inputs::event_ok`,
@@ -228,8 +240,10 @@ pub type Dispatched<B, M> = (
 /// found it (`found`), the VMM's inputs if it read them (`inputs`, `Host::inputs`), the record
 /// with them taken (`taken`, `inputs::take`), a stage B VP's record with its latches applied
 /// (`latched`, `latch::latch_hold`), the view of its APIC side that the latches applied to, if
-/// they did (`side`), whether hv then decided that the VP sleeps (`sleeps`), the record that the
-/// run starts from (`start`), and what the run did, if the VP ran (`ran`, `Ran::ok`).
+/// they did (`side`), whether hv then decided that the VP sleeps (`sleeps`), the entries of the
+/// history of a stage A VP's event words that the give of its run page's event found and left, if
+/// the dispatch gave one (`given`, `take_injection`), the record that the run starts from (`start`),
+/// and what the run did, if the VP ran (`ran`, `Ran::ok`).
 /// `spec::refusal` says why the dispatch refuses the VP, and `spec::made` what it made of the
 /// record. That these are the VP's own records, and the host's answer, rests on the code that
 /// threads them, as `dispatch`'s ghost code takes them: `found` right after `Slot::hold`, `inputs`
@@ -244,37 +258,48 @@ pub struct Seen<B> {
     pub latched: Record<B>,
     pub side: Option<LocalView>,
     pub sleeps: bool,
+    pub given: Option<(Entry, Entry)>,
     pub start: Record<B>,
     pub ran: Option<Ran<B>>,
 }
 
 /// Takes `event`, which the VP's run page asks hv to inject, for a dispatch that runs the VP, as
-/// DispatchVp does (docs/abi.md, the run page's injection): for a stage A VP, the host asserts it,
-/// as AssertInterrupt would. For a stage B VP (`apic`), an external interrupt is the VMM's PIC's,
+/// DispatchVp does (docs/abi.md, the run page's injection): for a stage A VP, the dispatch asserts
+/// it in the slot's event words on its bus, with the words' seal in `last` (`HeldBus::give`), as
+/// AssertInterrupt would, and returns the entries of the words' history that the write found and
+/// left, by which the VMM's event with its vector joined the slot's events. For a stage B VP (`apic`), an external interrupt is the VMM's PIC's,
 /// whose vector it returns: that vector stays in the run page until the VP's run injects it
 /// (`child::run`), and the dispatch hands back what's left of it as it ends (`Host::ended`). A stage
 /// B VP's NMI pends from its VMM in the hold in which hv applies the VP's latches and decides
 /// whether it sleeps (`latch::latch_hold`), so that DispatchVp takes it and decides in one hold, as
 /// its one hv-spec step does.
 fn take_injection<B: ControlBlock, H: Host<B>>(
-    host: &mut H,
+    bus: &HeldBus<'_, '_, Record<B>, H::Memory, H::Kicks>,
+    last: &Tracked<Last>,
     apic: bool,
     event: Option<Injection>,
-) -> (pic: Option<u8>)
+) -> (r: (Option<u8>, Ghost<Option<(Entry, Entry)>>))
     requires
         event_ok(event),
+        bus.of_side(last@),
     ensures
-        pic matches Some(v) ==> 16 <= v,
-        !apic ==> pic is None,
-        apic ==> pic == spec::pic_of(event),
+        r.0 matches Some(v) ==> 16 <= v,
+        !apic ==> r.0 is None,
+        apic ==> r.0 == spec::pic_of(event),
+        r.1@ is Some <==> !apic && event is Some,
+        r.1@ matches Some(g) ==> g.0.instance_id() == bus.events_id() && gave(
+            g.0,
+            g.1,
+            vector_of(event->Some_0),
+        ),
 {
     match event {
         Some(e) if !apic => {
-            host.assert(e);
-            None
+            let Tracked(entries) = bus.give(e, last);
+            (None, Ghost(Some(entries)))
         },
-        Some(Injection::Interrupt { vector }) => Some(vector),
-        _ => None,
+        Some(Injection::Interrupt { vector }) => (Some(vector), Ghost(None)),
+        _ => (None, Ghost(None)),
     }
 }
 
@@ -304,7 +329,7 @@ fn run_page_deadline<B: ControlBlock, H: Host<B>>(
 fn shown_cr8<B: ControlBlock, H: Host<B>>(
     bus: &HeldBus<'_, '_, Record<B>, H::Memory, H::Kicks>,
     rec: &Record<B>,
-    Tracked(last): Tracked<&Option<LocalHistory::history>>,
+    Tracked(last): Tracked<&Last>,
 ) -> (r: (u8, Ghost<(LocalHistory::history, InstanceId)>))
     requires
         bus.of_side(*last),
@@ -315,13 +340,13 @@ fn shown_cr8<B: ControlBlock, H: Host<B>>(
             rec: (Record { cr8: r.0, ..*rec }),
             seen: r.1@.0,
             inst: r.1@.1,
-            last: *last,
+            last: last.side,
         }).ok(),
 {
     let ghost mut seen: (LocalHistory::history, InstanceId) = arbitrary();
     let cr8 = if rec.apic {
         let (lock, instance) = bus.local();
-        let (class, Tracked(entry)) = crate::apic::regs::cr8(lock, instance, Tracked(last));
+        let (class, Tracked(entry)) = crate::apic::regs::cr8(lock, instance, Tracked(&last.side));
         proof {
             seen = (entry, instance@.id());
         }
@@ -376,13 +401,13 @@ fn show_record<B: ControlBlock, H: Host<B>>(
     host: &mut H,
     bus: &HeldBus<'_, '_, Record<B>, H::Memory, H::Kicks>,
     switched: bool,
-    Tracked(last): Tracked<Option<LocalHistory::history>>,
+    Tracked(last): Tracked<&Last>,
     regs: &mut Tracked<Held>,
     root: &mut Tracked<RootHeld>,
 )
     requires
         old(rec).cr8 < 16,
-        bus.of_side(last),
+        bus.of_side(*last),
         switched == old(root)@.root() is Some,
     ensures
         *final(rec) == (Record {
@@ -398,10 +423,10 @@ fn show_record<B: ControlBlock, H: Host<B>>(
         handed_back::<B>(old(root)@.root(), old(regs)@, final(regs)@),
         final(root)@.root() is None,
 {
-    let (cr8, Ghost(seen)) = shown_cr8::<B, H>(bus, rec, Tracked(&last));
+    let (cr8, Ghost(seen)) = shown_cr8::<B, H>(bus, rec, Tracked(last));
     rec.cr8 = cr8;
     proof {
-        host.shown(Shown { rec: *rec, seen: seen.0, inst: seen.1, last });
+        host.shown(Shown { rec: *rec, seen: seen.0, inst: seen.1, last: last.side });
     }
     if switched {
         host.leave(rec, regs, root);
@@ -471,7 +496,7 @@ type Finished<B> = (Stop, Ghost<(Record<B>, bool)>);
 /// takes, and for the proofs, the record as the host saved it, and whether hv lost its area so
 /// (`ran::saved`). Its own function, so that `dispatch`'s proof doesn't carry these steps.
 #[allow(clippy::too_many_arguments, reason = "the run's stop and switch, and its ghost facts")]
-fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
+fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>> + Blocks<P::Block>>(
     cpu: &mut P,
     rec: &mut Record<P::Block>,
     host: &mut H,
@@ -479,7 +504,7 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     stop: Stop,
     switched: bool,
     Ghost(pre): Ghost<Record<P::Block>>,
-    Tracked(last): Tracked<Option<LocalHistory::history>>,
+    Tracked(last): Tracked<&Last>,
     regs: &mut Tracked<Held>,
     root: &mut Tracked<RootHeld>,
 ) -> (r: Finished<P::Block>)
@@ -490,13 +515,14 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         old(cpu).current() == Some(old(rec).block.placement().id),
         old(cpu).caps().allows(old(rec).block.guest().intercepts),
         checkable(*old(rec), old(cpu).caps()),
+        filtered::<P::Block, M>(old(rec).block.guest().filter),
         old(rec).areas::<M>(),
         xstate_ok(pre),
         old(rec).limits == pre.limits,
         xcr0_ok(old(rec).xcr0, old(rec).limits.features),
         features_hosted(*old(rec)),
         limits_ok(old(rec).table(), old(rec).limits),
-        bus.of_side(last),
+        bus.of_side(*last),
     ensures
         final(cpu).cpu() == old(cpu).cpu(),
         final(cpu).caps() == old(cpu).caps(),
@@ -610,7 +636,11 @@ type RunEnd<B> = (Stop, Option<u8>, Option<WakeSet>, Ghost<Option<Ran<B>>>);
 /// before `run_held` loaded it (`loaded`), and its log, `calls`, has the calls of the host that this
 /// asks for (`ran::calls`). Its own function, so that `run_held`'s proof doesn't carry the run.
 #[allow(clippy::too_many_arguments, reason = "`run_held`'s, once it loaded the VP")]
-fn run_loaded<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Block>>>(
+fn run_loaded<
+    P: Processor,
+    H: Host<P::Block, Memory = M>,
+    M: Records<Record<P::Block>> + Blocks<P::Block>,
+>(
     cpu: &mut P,
     binding: &Binding,
     slot: &Slot<Record<P::Block>, M>,
@@ -619,7 +649,7 @@ fn run_loaded<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::
     bus: &HeldBus<'_, '_, Record<P::Block>, M, H::Kicks>,
     asleep: Option<Stop>,
     pic: Option<u8>,
-    last: Tracked<Option<LocalHistory::history>>,
+    last: &mut Tracked<Last>,
     checks: &mut CheckSlot,
     Ghost(start): Ghost<Record<P::Block>>,
     calls: &mut Tracked<Calls>,
@@ -637,6 +667,8 @@ fn run_loaded<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::
         old(cpu).caps().allows(old(rec).block.guest().intercepts),
         old(rec).wf(),
         checkable(*old(rec), old(cpu).caps()),
+        filtered::<P::Block, M>(old(rec).block.guest().filter),
+        spec_ctrl_apart::<P>(old(rec).block.guest().filter, old(cpu).runs_on()),
         old(rec).areas::<M>(),
         xstate_ok(*old(rec)),
         features_hosted(*old(rec)),
@@ -644,7 +676,7 @@ fn run_loaded<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::
         old(rec).rooted(bus@.sender()),
         old(rec).block.guest().activity is Active,
         pic matches Some(v) ==> 16 <= v,
-        bus.of_side(last@),
+        bus.of_side(old(last)@),
     ensures
         final(cpu).cpu() == old(cpu).cpu(),
         final(cpu).caps() == old(cpu).caps(),
@@ -659,15 +691,15 @@ fn run_loaded<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::
         final(cpu).runs_on() == old(cpu).runs_on(),
         ran::on_own::<P>(old(cpu).runs_on(), old(cpu).runs(), final(cpu).runs(), r.3@),
         r.3@ matches Some(n) ==> n.steps.gated() ==> held_back::<P>(n.end.block),
+        bus.of_side(final(last)@),
         handed_back::<P::Block>(old(root)@.root(), old(regs)@, final(regs)@),
         final(root)@.root() is None,
 {
-    let mut last = last;
     let ghost first = *rec;
     let mut steps: Ghost<Steps<P::Block>> = Ghost(Steps::begin(first, pic));
     let (stop, handled, entered, untaken, wake) = match asleep {
         Some(stop) => (stop, 0, false, pic, None),
-        None => run(cpu, rec, host, bus, pic, &mut last, checks, &mut steps, calls, regs),
+        None => run(cpu, rec, host, bus, pic, last, checks, &mut steps, calls, regs),
     };
     let ghost (end, ended, has) = (*rec, stop, regs@);
     let (stop, Ghost(shown)) = finish_run::<P, H, M>(
@@ -678,7 +710,7 @@ fn run_loaded<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::
         stop,
         asleep.is_none(),
         Ghost(first),
-        last,
+        Tracked(last.borrow()),
         regs,
         root,
     );
@@ -729,7 +761,11 @@ fn run_loaded<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::
 // Only ghost code reads the flush's `stale`, and plain builds erase ghost code.
 #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
 #[allow(clippy::too_many_arguments, reason = "what the dispatch found of the VP before its run")]
-fn run_held<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Block>>>(
+fn run_held<
+    P: Processor,
+    H: Host<P::Block, Memory = M>,
+    M: Records<Record<P::Block>> + Blocks<P::Block>,
+>(
     cpu: &mut P,
     binding: &Binding,
     slot: &Slot<Record<P::Block>, M>,
@@ -740,7 +776,7 @@ fn run_held<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Bl
     rules: MsrRules,
     asleep: Option<Stop>,
     pic: Option<u8>,
-    last: Tracked<Option<LocalHistory::history>>,
+    last: &mut Tracked<Last>,
     Ghost(inited): Ghost<bool>,
     Ghost(found): Ghost<(Option<u64>, Option<u64>)>,
     checks: &mut CheckSlot,
@@ -754,6 +790,7 @@ fn run_held<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Bl
         binding.cpu as nat == old(cpu).cpu(),
         old(checks).cpu() == old(cpu).cpu(),
         old(rec).parkable::<M>(old(cpu).caps()),
+        spec_ctrl_apart::<P>(old(rec).block.guest().filter, old(cpu).runs_on()),
         old(rec).rooted(bus@.sender()),
         old(rec).block.guest().activity is Active,
         asleep is None ==> msrs_take(*old(rec), rules),
@@ -766,7 +803,7 @@ fn run_held<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Bl
         },
         binding.last == found.1,
         pic matches Some(v) ==> 16 <= v,
-        bus.of_side(last@),
+        bus.of_side(old(last)@),
     ensures
         final(cpu).cpu() == old(cpu).cpu(),
         final(cpu).caps() == old(cpu).caps(),
@@ -781,6 +818,7 @@ fn run_held<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Bl
         final(cpu).runs_on() == old(cpu).runs_on(),
         ran::on_own::<P>(old(cpu).runs_on(), old(cpu).runs(), final(cpu).runs(), r.0.3@),
         r.0.3@ matches Some(n) ==> n.steps.gated() ==> held_back::<P>(n.end.block),
+        bus.of_side(final(last)@),
         given_back::<P::Block>(old(regs)@, final(regs)@),
 {
     let ghost caps = cpu.caps();
@@ -882,13 +920,57 @@ fn end_run<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Blo
     }
 }
 
+/// Holds the idle VP of `slot` for a dispatch on `cpu`, by the CPU's number `me`. Before it looks
+/// at the slot, it refuses a CPU that doesn't switch IA32_SPEC_CTRL, if the children reach the MSR
+/// without an exit. So no VP that it holds finds another guest's value there, or leaves its own
+/// (`spec_ctrl_apart`, T6). Its own function, so that `dispatch`'s proof doesn't look into what the
+/// directory says of a VP's filter.
+fn hold<P: Processor, M: Records<Record<P::Block>> + Blocks<P::Block>>(
+    cpu: &P,
+    slot: &Slot<Record<P::Block>, M>,
+    me: u64,
+    Ghost(caps): Ghost<Caps>,
+) -> (r: Result<Claim<Record<P::Block>, M>, Refusal>)
+    requires
+        forall|k: nat, t: nat, r: Record<P::Block>| #[trigger]
+            M::parked(k, t, r) == r.parked_under::<M>(caps, k, t),
+    ensures
+        r matches Ok(c) ==> {
+            &&& slot.owns(c)
+            &&& c.status() is Held
+            &&& M::parked(slot.key(), slot.tag(), c.record())
+            &&& c.sealed() is Some
+            &&& c.words() is Some
+            &&& spec_ctrl_apart::<P>(c.record().block.guest().filter, cpu.runs_on())
+        },
+        r matches Err(refusal) ==> refusal is Cpu || refusal is Slot || refusal is Shutdown,
+        r matches Err(Refusal::Cpu) <==> M::filter().spec_ctrl && !P::switches_spec_ctrl(
+            cpu.runs_on(),
+        ),
+{
+    if M::child_filter().spec_ctrl && !cpu.spec_ctrl_switched() {
+        return Err(Refusal::Cpu);
+    }
+    match slot.hold(me) {
+        Ok(claim) => {
+            proof {
+                lemma_spec_ctrl_apart::<P, M>(claim.record().block.guest().filter, cpu.runs_on());
+            }
+            Ok(claim)
+        },
+        Err(Observed::Shutdown) => Err(Refusal::Shutdown),
+        Err(observed) => Err(Refusal::Slot(observed)),
+    }
+}
+
 /// Dispatches the VP that APIC bus `bus` names, in the slot of its directory that the bus selects
 /// (`ApicBus::slot`), on `cpu`, the CPU that `binding` describes and that the bus names too, and
 /// runs it until hv returns the CPU to the root, with the partition's TSC offset that `host` gives
 /// before each entry. Every hold of the VP's own APIC side, the dispatch's and its run's, takes
 /// that slot's side, through the bus checked against the dispatch's claim on the slot
 /// (`child::HeldBus`), which hands out only that side and never the bus, and the VP's ICRs send
-/// through it, to the VPs of the bus's partition, the VP's own.
+/// through it, to the VPs of the bus's partition, the VP's own. It refuses a CPU that
+/// doesn't switch IA32_SPEC_CTRL where a child reaches the MSR (`hold`).
 /// It holds the VP while it takes the VMM's inputs for the dispatch and checks
 /// the VP: not shut down, not in 32-bit PAE paging mode (`pae_paging`), its first delivery one that
 /// VM entry can make (`child::delivery_ok`), its switched MSRs ones that the CPUs, with rules
@@ -943,7 +1025,11 @@ fn end_run<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Blo
 // Its own prover, so that the module's other queries don't crowd its own (#3036).
 #[allow(clippy::too_many_arguments, reason = "the CPU, the VP, and what the glue lends the dispatch")]
 #[verifier::spinoff_prover]
-pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Block>>>(
+pub fn dispatch<
+    P: Processor,
+    H: Host<P::Block, Memory = M>,
+    M: Records<Record<P::Block>> + Blocks<P::Block>,
+>(
     cpu: &mut P,
     binding: &mut Binding,
     bus: &ApicBus<'_, Record<P::Block>, M, H::Kicks>,
@@ -980,9 +1066,11 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
             bus.directory().tag(bus.partition() as nat, bus.vp() as nat),
             c.record(),
         ) && c.sealed() is Some && c.words() is Some,
-        r.2@ is None ==> (r.0 matches Err(Refusal::Slot(_))) || (r.0 matches Err(
-            Refusal::Shutdown,
-        )),
+        r.2@ is None ==> (r.0 matches Err(Refusal::Slot(_))) || (r.0 matches Err(Refusal::Shutdown))
+            || (r.0 matches Err(Refusal::Cpu)),
+        r.0 matches Err(Refusal::Cpu) <==> M::filter().spec_ctrl && !P::switches_spec_ctrl(
+            old(cpu).runs_on(),
+        ),
         r.2@ is None ==> final(calls)@.made() == Seq::<Call>::empty(),
         final(cpu).runs_on() == old(cpu).runs_on(),
         given_back::<P::Block>(old(regs)@, final(regs)@),
@@ -994,6 +1082,10 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
             &&& spec::made(s)
             &&& r.0 matches Err(f) ==> spec::refusal(old(cpu), s, rules) == Some(f)
             &&& r.0 is Ok ==> spec::refusal(old(cpu), s, rules) is None && spec::started(s)
+            &&& r.0 is Ok ==> spec::injected(
+                s,
+                bus.directory().events_id(bus.partition() as nat, bus.vp() as nat),
+            )
             &&& r.0 matches Ok(stop) ==> if s.sleeps {
                 s.ran is None
             } else {
@@ -1011,13 +1103,10 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
     hide(kept);
     hide(took);
     let (slot, key) = bus.slot();
-    let mut claim = match slot.hold(binding.cpu) {
+    let mut claim = match hold::<P, M>(cpu, slot, binding.cpu, Ghost(caps)) {
         Ok(c) => c,
-        Err(Observed::Shutdown) => {
-            return (Err(Refusal::Shutdown), None, Ghost(None));
-        },
-        Err(o) => {
-            return (Err(Refusal::Slot(o)), None, Ghost(None));
+        Err(refusal) => {
+            return (Err(refusal), None, Ghost(None));
         },
     };
     // The dispatch writes the VP's APIC side and its event words with the claim's seals, which it
@@ -1044,10 +1133,11 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
     let ghost mut taken_seen = found;
     let ghost mut latched_seen = found;
     let ghost mut side_seen: Option<LocalView> = None;
+    let ghost mut given_seen: Option<(Entry, Entry)> = None;
     // The last entry of the VP's APIC history that the dispatch's holds of the side found or wrote,
     // which the run's holds then replace, and which the dispatch's read of the TPR's class comes at
-    // or after (`Host::shown`).
-    let mut last: Tracked<Option<LocalHistory::history>> = Tracked(None);
+    // or after (`Host::shown`), with the event words' seal, which the run writes the words with.
+    let mut last = Tracked(Last { side: None, words });
     let refusal = {
         let rec = claim.get_mut();
         if let Activity::Shutdown = rec.block.activity() {
@@ -1086,7 +1176,8 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
                                 // A stage B VP's latches apply, and hv decides for it, in one hold
                                 // of its lock, which refuses a latched state that fails the checks
                                 // and then changes nothing (`latch::latch_hold`).
-                                pic = take_injection::<P::Block, H>(host, true, inputs.event);
+                                pic =
+                                take_injection::<P::Block, H>(&bus, &last, true, inputs.event).0;
                                 let nmi = matches!(inputs.event, Some(Injection::Nmi));
                                 let window = host.windows().interrupt;
                                 let now = timer_now(host);
@@ -1124,7 +1215,9 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
                                 match hold.0 {
                                     Some(d) => {
                                         let Tracked(entries) = hold.2;
-                                        last = Tracked(Some(entries.2));
+                                        proof {
+                                            last.borrow_mut().side = Some(entries.2);
+                                        }
                                         asleep =
                                         match d {
                                             Some(d) => stop_of(d),
@@ -1161,7 +1254,16 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
                             } else {
                                 took_inputs::<P::Block, H>(host, &mut called);
                                 if !rec.apic {
-                                    pic = take_injection::<P::Block, H>(host, false, inputs.event);
+                                    let given = take_injection::<P::Block, H>(
+                                        &bus,
+                                        &last,
+                                        false,
+                                        inputs.event,
+                                    );
+                                    pic = given.0;
+                                    proof {
+                                        given_seen = given.1@;
+                                    }
                                 }
                                 if asleep.is_none() {
                                     // Only a VP that runs takes its pending exception event: one
@@ -1184,6 +1286,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
             latched: latched_seen,
             side: side_seen,
             sleeps: asleep.is_some(),
+            given: given_seen,
             start: claim.record(),
             ran: None,
         },
@@ -1197,7 +1300,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
     }
     if let Some(refused) = refusal {
         claim.put_seal(Tracked(seal));
-        claim.put_words(Tracked(words));
+        claim.put_words(Tracked(last.get().words));
         if let Refusal::Shutdown = refused {
             return (Err(refused), Some(slot.run(claim, binding.cpu)), Ghost(seen));
         }
@@ -1227,7 +1330,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
         rules,
         asleep,
         pic,
-        last,
+        &mut last,
         Ghost(inited),
         Ghost((found.last_cpu, old(binding).last)),
         checks,
@@ -1241,7 +1344,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
         spec::lemma_ran(old(cpu), seen->Some_0, rules);
     }
     claim.put_seal(Tracked(seal));
-    claim.put_words(Tracked(words));
+    claim.put_words(Tracked(last.get().words));
     binding.last = Some(key);
     let shut = end_run::<P, H, M>(slot, claim, host, end, deadline);
     (Ok(stop), shut, Ghost(seen))

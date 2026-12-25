@@ -13,6 +13,7 @@ use hv_virt::block::spec::{CET_S, CET_U};
 use hv_virt::filter::FilterPolicy;
 use hv_virt::filter::spec::Filter;
 use hv_virt::held::software;
+use hv_virt::processor::Processor;
 
 use super::spec::*;
 use super::view::msr_slot;
@@ -22,6 +23,7 @@ use super::{
 };
 use crate::child::mtrr::spec::answered;
 use crate::exits::IA32_PRED_CMD;
+use crate::vps::blocks::{Blocks, filtered};
 
 verus! {
 
@@ -118,6 +120,20 @@ pub proof fn lemma_filter_switched<B: ControlBlock>(f: ChildFilter, msr: u32, wr
         switched::<B>(Reg::Msr(msr), f.spec_ctrl),
 {
     lemma_switched::<B>(Reg::Msr(msr), f.spec_ctrl);
+}
+
+/// A child whose filter `f` is the one that `M` gives every child (`Blocks::filter`) reaches
+/// IA32_SPEC_CTRL only on a CPU that switches the MSR (`spec_ctrl_apart`), if CPU `on` does
+/// wherever that filter lets the children reach it.
+pub proof fn lemma_spec_ctrl_apart<P: Processor, M: Blocks<P::Block>>(f: Filter, on: P::On)
+    requires
+        filtered::<P::Block, M>(f),
+        M::filter().spec_ctrl ==> P::switches_spec_ctrl(on),
+    ensures
+        spec_ctrl_apart::<P>(f, on),
+{
+    reveal(filtered);
+    reveal(spec_ctrl_apart);
 }
 
 /// Every access of a child's to a port exits, whatever the port and the access's size, under each

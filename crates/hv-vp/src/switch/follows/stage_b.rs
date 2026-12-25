@@ -34,7 +34,7 @@ pub(super) proof fn lemma_goes<B: ControlBlock>(leg: Leg<B>)
         leg.goes(),
 {
     match leg.step {
-        Step::Planned(_) => lemma_planned(leg),
+        Step::Planned(..) => lemma_planned(leg),
         Step::Untaken(_) => lemma_untaken(leg),
         Step::PicBack(_) => lemma_pic_back(leg),
         Step::Probed(_) => lemma_probed(leg),
@@ -47,7 +47,7 @@ pub(super) proof fn lemma_goes<B: ControlBlock>(leg: Leg<B>)
         Step::Served(_) => lemma_served(leg),
         Step::Finished(_) => lemma_finished(leg),
         Step::Yield(..) => lemma_yielded(leg),
-        Step::Ran(_) | Step::Halt(..) => {
+        Step::Ran(_) | Step::Given(_) | Step::Halt(..) => {
             reveal(Leg::given);
         },
     }
