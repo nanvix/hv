@@ -68,6 +68,26 @@ pub open spec fn raises(b: Block, msr: u32, write: bool) -> bool {
     }
 }
 
+/// Block `b`'s guest once the backend completes an access to `msr`, a write if `write`, of `len`
+/// bytes (`msr_handled`), or None where it doesn't: the access exits (`completes`), raises #GP(0)
+/// (`raises`), or gives a child's VP a bit of IA32_DEBUGCTL that it lacks.
+pub open spec fn done(b: Block, msr: u32, write: bool, len: u8) -> Option<Guest> {
+    let g = b.guest();
+    if !completes(b, msr, write) || raises(b, msr, write) {
+        None
+    } else if msr == DEBUGCTL {
+        if b.placement().child && edx_eax(g) & !g.reg(Reg::DebugCtl) != 0 {
+            None
+        } else {
+            Some(debugctl_written(g, len))
+        }
+    } else if write {
+        Some(written(g, len))
+    } else {
+        Some(read(g, len))
+    }
+}
+
 /// What the completion of an intercepted access to `msr`, a write if `write`, of `len` bytes,
 /// does to block `old`, giving `new`, by its result `h`: the interface's MSR exit, but for an
 /// access that the backend completes (`completes`).

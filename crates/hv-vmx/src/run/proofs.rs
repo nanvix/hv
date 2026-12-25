@@ -167,31 +167,27 @@ proof fn lemma_segment_writes(w: Map<u32, u64>, index: u32, s: Segment)
     reveal(segment_writes);
 }
 
-/// The fields that VM-entry checks read, as a VM entry by `run` finds them, are the shadow's, but
-/// the TSC multiplier while secondary bit 25 is clear: `run` writes it only while that bit is set,
-/// since the field exists only where "use TSC scaling" can be 1. While secondary bit 15 is set, the
-/// entry also finds hv's ENCLS-exiting bitmap, which the checks don't read (`ENCLS_EXITING`), and it
-/// finds the shadow's values in the others that they don't read (`unchecked_held`).
-proof fn lemma_entered(prior: Map<u32, u64>, v: Vmcs)
+/// The guest-state fields, as a VM entry by `run` finds them, are the shadow's, and every other field
+/// but the XSS-exiting bitmap holds what the writes before the guest state's left there. The bitmap is
+/// the shadow's while secondary bit 20 is set, and `run` doesn't write it otherwise.
+proof fn lemma_entered_guest(prior: Map<u32, u64>, v: Vmcs)
     ensures
-        entered(prior, v) == (Checked {
-            controls: VmcsControls {
-                tsc_multiplier: entered(prior, v).controls.tsc_multiplier,
-                ..v.checked.controls
-            },
-            ..v.checked
+        entered(prior, v).guest == v.checked.guest,
+        ({
+            let (w, u) = (writes(prior, v), v.unchecked);
+            &&& w[field::GUEST_RSP] == u.rsp
+            &&& w[field::GUEST_SYSENTER_CS] == u.guest_sysenter_cs as u64
+            &&& v.checked.controls.proc2 & 0x10_0000 != 0 ==> w[field::XSS_EXIT_BITMAP]
+                == u.xss_exiting
+            &&& forall|k: u32|
+                kind(k) != 2 && k != field::XSS_EXIT_BITMAP ==> #[trigger] w[k] == host_writes(
+                    control_writes(prior, v),
+                    v,
+                )[k]
         }),
-        v.checked.controls.proc2 & 0x200_0000 != 0 ==> entered(prior, v).controls.tsc_multiplier
-            == v.checked.controls.tsc_multiplier,
-        v.checked.controls.proc2 & 0x8000 != 0 ==> writes(prior, v)[field::ENCLS_EXIT_BITMAP]
-            == ENCLS_EXITING,
-        unchecked_held(writes(prior, v), v),
 {
     let g = v.checked.guest;
-    lemma_control_writes(prior, v);
-    let w = control_writes(prior, v);
-    lemma_host_writes(w, v);
-    let w = host_writes(w, v);
+    let w = host_writes(control_writes(prior, v), v);
     lemma_guest_writes(w, v);
     let w = guest_writes(w, v);
     lemma_segment_writes(w, 0, g.es);
@@ -215,6 +211,31 @@ proof fn lemma_entered(prior: Map<u32, u64>, v: Vmcs)
     } else {
         w
     });
+}
+
+/// The fields that VM-entry checks read, as a VM entry by `run` finds them, are the shadow's, but
+/// the TSC multiplier while secondary bit 25 is clear: `run` writes it only while that bit is set,
+/// since the field exists only where "use TSC scaling" can be 1. While secondary bit 15 is set, the
+/// entry also finds hv's ENCLS-exiting bitmap, which the checks don't read (`ENCLS_EXITING`), and it
+/// finds the shadow's values in the others that they don't read (`unchecked_held`).
+proof fn lemma_entered(prior: Map<u32, u64>, v: Vmcs)
+    ensures
+        entered(prior, v) == (Checked {
+            controls: VmcsControls {
+                tsc_multiplier: entered(prior, v).controls.tsc_multiplier,
+                ..v.checked.controls
+            },
+            ..v.checked
+        }),
+        v.checked.controls.proc2 & 0x200_0000 != 0 ==> entered(prior, v).controls.tsc_multiplier
+            == v.checked.controls.tsc_multiplier,
+        v.checked.controls.proc2 & 0x8000 != 0 ==> writes(prior, v)[field::ENCLS_EXIT_BITMAP]
+            == ENCLS_EXITING,
+        unchecked_held(writes(prior, v), v),
+{
+    lemma_control_writes(prior, v);
+    lemma_host_writes(control_writes(prior, v), v);
+    lemma_entered_guest(prior, v);
 }
 
 /// The VM-entry checks read the TSC multiplier only while "use TSC scaling" is in effect.
@@ -268,7 +289,7 @@ pub proof fn lemma_entered_passes(
 
 /// Every leaf of ENCLS exits under a VMCS that `run` wrote from shadow `v` with "enable ENCLS
 /// exiting" in effect, whatever the VMCS held before: `run` writes the all-ones ENCLS-exiting
-/// bitmap with it (`ENCLS_EXITING`, hv-hwspec's `lemma_encls_all_exit`). A root VP's entries set
+/// bitmap with it (`ENCLS_EXITING`, hv-hwspec's `lemma_encls_all_exit`). Every entry of hv's sets
 /// the control wherever the processor allows it (`vmcs::proofs::lemma_encls`).
 pub proof fn lemma_encls_exits(prior: Map<u32, u64>, v: Vmcs, xss_exiting: u64, eax: u32)
     requires

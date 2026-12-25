@@ -364,7 +364,7 @@ Its MSRs are the exception: they're **default-deny**, so an MSR that hv hasn't r
   the root sets it, with an all-ones ENCLS-exiting bitmap: an ENCLS at any leaf that gets past its own checks exits,
   and hv raises #UD, so no leaf runs. Those checks come first: inside a TSX transaction, ENCLS aborts it, and the
   processor raises #UD itself outside protected mode, in virtual-8086 mode or SMM, above CPL 0, without SGX1, or with
-  a LOCK, 66H, REP or VEX prefix (`perf-hardening`, #2400).
+  a LOCK, 66H, REP or VEX prefix (`perf-hardening`, #2400). A child's VMCS sets the control in the same way (#3194).
 
 These intercepts are T3's second half: the identity EPT and the VT-d domain confine what the root reaches through
 memory and DMA, and the intercepts keep it from reaching past them through the processor and the platform. hv-spec

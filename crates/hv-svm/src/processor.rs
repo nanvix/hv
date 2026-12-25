@@ -33,6 +33,8 @@
 use core::sync::atomic::AtomicU32;
 use hv_hwspec::svm::caps::SvmCaps;
 #[cfg(verus_only)]
+use hv_hwspec::svm::caps::spec_ctrl_virt;
+#[cfg(verus_only)]
 use hv_hwspec::svm::exit::save_defined;
 use hv_hwspec::svm::exit::{VMEXIT_EXCP0, VMEXIT_INVALID, VMEXIT_SHUTDOWN};
 use hv_intrinsics::svm::{Entry, Kick, Switch};
@@ -56,7 +58,7 @@ use vstd::prelude::*;
 
 use crate::asid::Assigned;
 #[cfg(verus_only)]
-use crate::asid::Pool;
+use crate::asid::{Pool, Slot};
 use crate::bits::bit;
 use crate::block::Block;
 #[cfg(verus_only)]
@@ -78,7 +80,7 @@ use crate::block::run::{Prepared, Snapshot};
 use crate::caps::Caps;
 #[cfg(verus_only)]
 use crate::cpu::Setting;
-use crate::cpu::{Cpu, Mitigations, Paging};
+use crate::cpu::{Cpu, Mitigations, Paging, Permit};
 use crate::fetch::Port;
 use crate::step::{self, Armed};
 use refused::Refused;
@@ -480,6 +482,64 @@ impl<H> Runner<H> {
         switch
     }
 
+    /// Steps 1 and 2 of `enter_once`, on the processor, after check `check`. It returns the block's
+    /// ASID, and the VMRUN's permit, which has the check and keeps the ASID. It returns with GIF
+    /// clear, so its caller goes on to the VMRUN on every path, too, without waiting on anything
+    /// (`Cpu::hold_events`). The entry checks still pass for the block, whose IA32_SPEC_CTRL is now
+    /// where the processor keeps it, and the ASID stands for the block's nested root and VP tag in
+    /// the processor's pool. Its contract says of both only what composing the entry reads, so that
+    /// `prepare_entry`'s proof carries the composed VMCB's terms alone.
+    fn begin_entry<'a>(&mut self, block: &mut Block, Tracked(check): Tracked<Refreshed<'a>>) -> (r:
+        (Assigned, Tracked<Permit<'a>>))
+        requires
+            old(self).spec_valid(old(block)),
+            check.cpu() == old(self).id(),
+        ensures
+            final(self).id() == old(self).id(),
+            final(self).spec_offer() == old(self).spec_offer(),
+            final(self).spec_entry_caps() == old(self).spec_entry_caps(),
+            final(self).spec_current() == old(self).spec_current(),
+            final(self).spec_cached() == old(self).spec_cached(),
+            final(self).spec_linear() == old(self).spec_linear(),
+            final(self).spec_mitigations() == old(self).spec_mitigations(),
+            final(self).cpu.spec_runs() == old(self).cpu.spec_runs(),
+            forall|b: Block| #[trigger] final(self).spec_valid(&b) == old(self).spec_valid(&b),
+            forall|b: Block| #[trigger]
+                final(self).spec_controls_ok(&b) == old(self).spec_controls_ok(&b),
+            final(self).kick == old(self).kick,
+            final(self).spec_iret() == old(self).spec_iret(),
+            final(block).guest() == old(block).guest(),
+            final(block).placement() == old(block).placement(),
+            final(block).canonical() == old(block).canonical(),
+            forall|c: virt::Caps| #[trigger] final(block).filter_ok(c) == old(block).filter_ok(c),
+            final(block).spec_iret_step() == old(block).spec_iret_step(),
+            final(block).spec_routed() == old(block).spec_routed(),
+            final(block).spec_ctrl_view() == old(block).spec_ctrl_view(),
+            final(block).virtualizes_spec_ctrl() == spec_ctrl_virt(final(self).cpu.spec_caps()@),
+            valid(final(self).cpu.spec_caps()@, *final(block)),
+            r.1@.check() == check,
+            r.1@.cpu() == final(self).cpu.spec_asids().spec_cpu(),
+            r.1@.given() == Some(r.0),
+            1 <= r.0.asid < final(self).cpu.spec_asids().spec_next(),
+            r.0.asid < final(self).cpu.spec_caps()@.nasid,
+            final(self).cpu.spec_asids().slot(r.0.asid) == (Slot {
+                root: old(block).guest().nested_root,
+                vp: old(block).guest().vp_tag,
+                retired: false,
+            }),
+            r.0.tlb_control == final(self).cpu.spec_asids().spec_tlb_control(),
+            r.0.generation == final(self).cpu.spec_asids().spec_generation(),
+    {
+        block.adopt_spec_ctrl(bit(self.cpu.caps().svm().features as u64, 20));
+        // SAFETY: the processor has SVM enabled (`cpu::enable`), and every path from here reaches
+        // the trampoline's VMRUN without waiting on anything: only the run path's own steps come
+        // before it.
+        let Tracked(mut permit) = unsafe { self.cpu.hold_events(Tracked(check)) };
+        self.cpu.take_flush_request(Tracked(&mut permit));
+        let a = block.assign_asid(&mut self.cpu, Tracked(&mut permit));
+        (a, Tracked(permit))
+    }
+
     /// Steps 1 to 3 of `enter_once`, up to its VMRUN, with step `armed` and with a kick for an NMI
     /// window where `kicked`, after check `check`. It returns the block's ASID, the snapshot, the
     /// block that it holds, the trampoline's switch, whether the switch takes IA32_DEBUGCTL, and the
@@ -536,13 +596,7 @@ impl<H> Runner<H> {
             r.5@.permit.given() == Some(r.0),
             r.5@.permit.cpu() == final(self).cpu.spec_asids().spec_cpu(),
     {
-        block.adopt_spec_ctrl(bit(self.cpu.caps().svm().features as u64, 20));
-        // SAFETY: the processor has SVM enabled (`cpu::enable`), and every path from here reaches
-        // the trampoline's VMRUN without waiting on anything: only the run path's own steps come
-        // before it.
-        let Tracked(mut permit) = unsafe { self.cpu.hold_events(Tracked(check)) };
-        self.cpu.take_flush_request(Tracked(&mut permit));
-        let a = block.assign_asid(&mut self.cpu, Tracked(&mut permit));
+        let (a, Tracked(permit)) = self.begin_entry(block, Tracked(check));
         let invlpgb = self.cpu.caps().invlpgb();
         let caps = self.cpu.caps().svm();
         let ghost before = *block;
