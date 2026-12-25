@@ -28,9 +28,8 @@ verus! {
 /// Point `to`, out of an entry, holds the VP that CPU `cpu` runs in `t` as its record does.
 pub(super) proof fn lemma_out<B: ControlBlock>(t: State, cpu: CpuId, v: VpRef, to: Point<B>)
     requires
-        runs_child(t, cpu, v),
+        runs_child(t, cpu, v, to.rec.apic),
         holds(t, v, to.rec),
-        !to.rec.apic,
         to.phase is Out,
     ensures
         at(t, cpu, v, to),
@@ -38,18 +37,20 @@ pub(super) proof fn lemma_out<B: ControlBlock>(t: State, cpu: CpuId, v: VpRef, t
     reveal(at);
 }
 
-/// At exit `e`'s point, hv-spec holds the VP as the record that the exit left (`ran`) does, but for
-/// its registers, and the VP can run to the registers that any record `rec` holds (`Leg::ran`).
+/// At exit `e`'s point, hv-spec holds a stage A VP as the record that the exit left (`ran`) does, but
+/// for its registers, and the VP can run to the registers that any record `rec` holds (`Leg::ran`).
 pub(super) proof fn lemma_at_exit<B: ControlBlock>(leg: Leg<B>, e: Exited<B>, rec: Record<B>)
     requires
         leg.starts(),
+        leg.given(),
+        !leg.from.rec.apic,
         exited(e, leg.from, leg.to),
     ensures
         leg.runs(rec),
         ({
             let b = leg.ran(rec);
             let vp = b.vp(leg.v);
-            &&& runs_child(b, leg.cpu, leg.v)
+            &&& runs_child(b, leg.cpu, leg.v, false)
             &&& vp == Vp {
                 run: vp.run,
                 window: vp.window,
@@ -59,8 +60,10 @@ pub(super) proof fn lemma_at_exit<B: ControlBlock>(leg: Leg<B>, e: Exited<B>, re
             &&& b.platform == leg.s.platform
         }),
         !e.ran.apic,
+        leg.side is None,
 {
     reveal(at);
+    reveal(Leg::given);
     reveal(Leg::runs);
     let step = SpecStep::Run { cpu: leg.cpu, regs: held(rec, rec.limits.features) };
     assert(next(leg.s, leg.ran(rec), step));
@@ -95,6 +98,8 @@ pub(super) proof fn lemma_exits<B: ControlBlock>(
 pub(super) proof fn lemma_passed<B: ControlBlock>(leg: Leg<B>)
     requires
         leg.starts(),
+        leg.given(),
+        !leg.from.rec.apic,
         leg.step is Passed,
     ensures
         leg.goes(),
@@ -109,9 +114,9 @@ pub(super) proof fn lemma_passed<B: ControlBlock>(leg: Leg<B>)
 
 /// hv-spec's exit of hv's, where hv forwards it as it is, is none that hv-spec's `exit::to_root`
 /// completes or shuts the VP down for.
-proof fn lemma_forwards(e: HvExit, x: Exit)
+pub(super) proof fn lemma_forwards(e: HvExit, apic: bool, x: Exit)
     requires
-        is_exit(e, x),
+        is_exit(e, apic, x),
         forwarded(Disposition::ToRoot, e),
     ensures
         !(x is Hlt || x is TripleFault),
@@ -124,6 +129,7 @@ pub(super) proof fn lemma_forwarded<B: ControlBlock>(leg: Leg<B>)
     requires
         leg.starts(),
         leg.given(),
+        !leg.from.rec.apic,
         leg.step is Forwarded,
     ensures
         leg.goes(),
@@ -135,9 +141,10 @@ pub(super) proof fn lemma_forwarded<B: ControlBlock>(leg: Leg<B>)
     lemma_at_exit(leg, e, e.rec);
     assert forall|t: State| #[trigger] leg.takes(t) implies leg.leads(t) by {
         let x = choose|x: Exit| #[trigger]
-            leg.exits(b, t, x, m) && is_exit(e.info.exit, x) && t == to_root(b, cpu, x, m);
-        lemma_forwards(e.info.exit, x);
-        assert(holds(b, leg.v, e.rec)) by {
+            leg.exits(b, t, x, m) && is_exit(e.info.exit, false, x) && t == to_root(b, cpu, x, m);
+        lemma_forwards(e.info.exit, false, x);
+        let vp = b.vp(leg.v);
+        assert(vp == Vp { run: vp.run, window: vp.window, ..e.rec.view(vp.events) }) by {
             reveal(Exited::ok);
         }
         if x is Yield {
@@ -153,6 +160,8 @@ pub(super) proof fn lemma_forwarded<B: ControlBlock>(leg: Leg<B>)
 pub(super) proof fn lemma_shut<B: ControlBlock>(leg: Leg<B>)
     requires
         leg.starts(),
+        leg.given(),
+        !leg.from.rec.apic,
         leg.step is Shut,
     ensures
         leg.goes(),
@@ -182,6 +191,8 @@ pub(super) proof fn lemma_shut<B: ControlBlock>(leg: Leg<B>)
 pub(super) proof fn lemma_reflected<B: ControlBlock>(leg: Leg<B>)
     requires
         leg.starts(),
+        leg.given(),
+        !leg.from.rec.apic,
         leg.step is Reflected,
     ensures
         leg.goes(),

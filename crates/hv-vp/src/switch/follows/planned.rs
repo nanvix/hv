@@ -44,6 +44,7 @@ proof fn lemma_plan_steps<B: ControlBlock>(leg: Leg<B>, l: Late<B>)
         leg.step == Step::Planned(l),
         leg.starts(),
         leg.given(),
+        !leg.from.rec.apic,
     ensures
         exists|t: State| #[trigger] leg.takes(t),
 {
@@ -56,6 +57,7 @@ proof fn lemma_plan_steps<B: ControlBlock>(leg: Leg<B>, l: Late<B>)
     if fresh(a.redo, a.inject) is Some {
         let t = after_inject(s, cpu, e);
         assert(next(s, t, SpecStep::Inject { cpu, event: e }));
+        assert(leg.injects(s, t, fresh(a.redo, a.inject), false));
         assert(leg.takes(t));
     } else {
         assert(leg.takes(s));
@@ -70,6 +72,7 @@ proof fn lemma_plan_leads<B: ControlBlock>(leg: Leg<B>, l: Late<B>, t: State)
         leg.step == Step::Planned(l),
         leg.starts(),
         leg.given(),
+        !leg.from.rec.apic,
         leg.takes(t),
     ensures
         leg.leads(t),
@@ -82,8 +85,12 @@ proof fn lemma_plan_leads<B: ControlBlock>(leg: Leg<B>, l: Late<B>, t: State)
     let (s, cpu, v, a) = (leg.s, leg.cpu, leg.v, l.planned_a);
     match fresh(a.redo, a.inject) {
         Some(i) => {
-            let e = choose|e: Event| #[trigger]
-                next(s, t, SpecStep::Inject { cpu, event: e }) && delivers(i, e);
+            let e = choose|e: Event|
+                {
+                    &&& #[trigger] next(s, t, SpecStep::Inject { cpu, event: e })
+                    &&& delivers(i, e)
+                    &&& (e.source is Pic) == false
+                };
             lemma_sound(s, t, SpecStep::Inject { cpu, event: e });
             if let Injection::Interrupt { vector } = i {
                 assert(vectors(a.words.words).contains(vector as nat));
@@ -102,6 +109,7 @@ pub(super) proof fn lemma_planned<B: ControlBlock>(leg: Leg<B>)
     requires
         leg.starts(),
         leg.given(),
+        !leg.from.rec.apic,
         leg.step is Planned,
     ensures
         leg.goes(),
@@ -113,15 +121,18 @@ pub(super) proof fn lemma_planned<B: ControlBlock>(leg: Leg<B>)
     }
 }
 
-/// The VP's run to its exit, whose `Run` is the exit's, and the end of an exit's handling: no step.
+/// A VP's run to its exit, whose `Run` is the exit's, and the end of an exit's handling in stage A: no
+/// step.
 pub(super) proof fn lemma_no_step<B: ControlBlock>(leg: Leg<B>)
     requires
         leg.starts(),
-        leg.step is Ran || leg.step is PicBack,
+        leg.given(),
+        leg.step is Ran || leg.step is PicBack && !leg.from.rec.apic,
     ensures
         leg.goes(),
 {
     reveal(at);
+    reveal(Leg::given);
     reveal(Leg::takes);
     assert(leg.takes(leg.s));
 }
@@ -132,9 +143,10 @@ pub(super) proof fn lemma_no_step<B: ControlBlock>(leg: Leg<B>)
 proof fn lemma_kept<B: ControlBlock>(leg: Leg<B>)
     requires
         at(leg.s, leg.cpu, leg.v, leg.from),
+        !leg.from.rec.apic,
         yielded(leg.from, leg.to),
     ensures
-        runs_child(leg.s, leg.cpu, leg.v),
+        runs_child(leg.s, leg.cpu, leg.v, false),
         holds(leg.s, leg.v, leg.to.rec),
 {
     reveal(at);
@@ -147,7 +159,7 @@ proof fn lemma_kept<B: ControlBlock>(leg: Leg<B>)
 }
 
 /// hv-spec's yield leads to the root (`exit::to_root`).
-proof fn lemma_yield<B: ControlBlock>(leg: Leg<B>, t: State, m: Report)
+pub(super) proof fn lemma_yield<B: ControlBlock>(leg: Leg<B>, t: State, m: Report)
     requires
         leg.s.cpus.contains_key(leg.cpu),
         leg.s.running(leg.cpu).partition != ROOT,
@@ -162,12 +174,17 @@ proof fn lemma_yield<B: ControlBlock>(leg: Leg<B>, t: State, m: Report)
 pub(super) proof fn lemma_yielded<B: ControlBlock>(leg: Leg<B>)
     requires
         leg.starts(),
+        leg.given(),
+        !leg.from.rec.apic,
         leg.step is Yield,
     ensures
         leg.goes(),
 {
     let (s, cpu, first) = (leg.s, leg.cpu, arbitrary());
     lemma_kept(leg);
+    assert(leg.side is None) by {
+        reveal(Leg::given);
+    }
     assert forall|t: State| #[trigger] leg.takes(t) implies leg.leads(t) by {
         let m = choose|m: Report| #[trigger] leg.exits(s, t, Exit::Yield, m);
         assert(leg.exits(s, t, Exit::Yield, m)) by {

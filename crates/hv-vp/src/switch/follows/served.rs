@@ -32,7 +32,7 @@ use crate::switch::served::lemma_served_a;
 verus! {
 
 /// The run's step is an exit that hv served itself, as `x` says.
-spec fn is_served<B: ControlBlock>(leg: Leg<B>, x: Served<B>) -> bool {
+pub open spec fn is_served<B: ControlBlock>(leg: Leg<B>, x: Served<B>) -> bool {
     leg.step == Step::Served(x) && leg.starts()
 }
 
@@ -40,9 +40,10 @@ spec fn is_served<B: ControlBlock>(leg: Leg<B>, x: Served<B>) -> bool {
 proof fn lemma_done<B: ControlBlock>(leg: Leg<B>, x: Served<B>, t: State)
     requires
         is_served(leg, x),
-        runs_child(t, leg.cpu, leg.v),
+        runs_child(t, leg.cpu, leg.v, false),
         holds(t, leg.v, x.exited.rec),
         !x.exited.ran.apic,
+        leg.side is None,
     ensures
         leg.leads(t),
 {
@@ -51,26 +52,38 @@ proof fn lemma_done<B: ControlBlock>(leg: Leg<B>, x: Served<B>, t: State)
 }
 
 /// An exit that hv-spec's `exit::handled` takes leaves the VP running on its CPU.
-proof fn lemma_handled_runs<B: ControlBlock>(leg: Leg<B>, b: State, t: State, x: Exit, m: Report)
+pub(super) proof fn lemma_handled_runs<B: ControlBlock>(
+    leg: Leg<B>,
+    b: State,
+    t: State,
+    x: Exit,
+    m: Report,
+)
     requires
-        runs_child(b, leg.cpu, leg.v),
+        runs_child(b, leg.cpu, leg.v, leg.from.rec.apic),
         leg.exits(b, t, x, m),
         t == handled(b, leg.v, x, m),
     ensures
-        runs_child(t, leg.cpu, leg.v),
+        runs_child(t, leg.cpu, leg.v, leg.from.rec.apic),
 {
     reveal(Leg::exits);
     lemma_sound(b, t, SpecStep::Exit { cpu: leg.cpu, exit: x, info: m });
 }
 
 /// An exit that hv answers with an hv-spec step of its own leaves the VP running on its CPU.
-proof fn lemma_own_runs<B: ControlBlock>(leg: Leg<B>, b: State, t: State, x: Exit, m: Report)
+pub(super) proof fn lemma_own_runs<B: ControlBlock>(
+    leg: Leg<B>,
+    b: State,
+    t: State,
+    x: Exit,
+    m: Report,
+)
     requires
-        runs_child(b, leg.cpu, leg.v),
+        runs_child(b, leg.cpu, leg.v, leg.from.rec.apic),
         leg.exits(b, t, x, m),
         own_step(b, leg.cpu, x),
     ensures
-        runs_child(t, leg.cpu, leg.v),
+        runs_child(t, leg.cpu, leg.v, leg.from.rec.apic),
         stays(b, t, leg.cpu),
 {
     reveal(Leg::exits);
@@ -80,7 +93,7 @@ proof fn lemma_own_runs<B: ControlBlock>(leg: Leg<B>, b: State, t: State, x: Exi
 }
 
 /// A child's flush leaves the VP running on its CPU.
-proof fn lemma_flush_runs<B: ControlBlock>(
+pub(super) proof fn lemma_flush_runs<B: ControlBlock>(
     leg: Leg<B>,
     b: State,
     c: State,
@@ -91,10 +104,10 @@ proof fn lemma_flush_runs<B: ControlBlock>(
     m: Report,
 )
     requires
-        runs_child(b, leg.cpu, leg.v),
+        runs_child(b, leg.cpu, leg.v, leg.from.rec.apic),
         flush_run(b, c, others, w, t, leg.cpu, input, m, m),
     ensures
-        runs_child(t, leg.cpu, leg.v),
+        runs_child(t, leg.cpu, leg.v, leg.from.rec.apic),
 {
     reveal(Leg::exits);
     let cpu = leg.cpu;
@@ -109,7 +122,7 @@ proof fn lemma_flush_runs<B: ControlBlock>(
         reveal(sound);
         lemma_runs_stay(c, others, w, cpu);
     }
-    assert(runs_child(w, cpu, leg.v));
+    assert(runs_child(w, cpu, leg.v, leg.from.rec.apic));
     assert(leg.exits(w, t, Exit::FlushDone, m));
     lemma_sound(w, t, SpecStep::Exit { cpu, exit: Exit::FlushDone, info: m });
     lemma_flush_done(w, t, cpu, m);
@@ -120,6 +133,8 @@ proof fn lemma_flush_runs<B: ControlBlock>(
 proof fn lemma_injected<B: ControlBlock>(leg: Leg<B>, x: Served<B>)
     requires
         is_served(leg, x),
+        leg.given(),
+        !leg.from.rec.apic,
         x.exited.info.exit is Exception,
     ensures
         leg.goes(),
@@ -145,6 +160,8 @@ proof fn lemma_injected<B: ControlBlock>(leg: Leg<B>, x: Served<B>)
 proof fn lemma_answered<B: ControlBlock>(leg: Leg<B>, x: Served<B>, y: Exit, t: State)
     requires
         is_served(leg, x),
+        leg.given(),
+        !leg.from.rec.apic,
         leg.serves(x, leg.ran(x.exited.at()), t, Way::Own(y)),
     ensures
         leg.leads(t),
@@ -181,7 +198,14 @@ proof fn lemma_flushed<B: ControlBlock>(
 )
     requires
         is_served(leg, x),
-        leg.serves(x, leg.ran(x.exited.at()), t, Way::Flush { input, begun, others, waited }),
+        leg.given(),
+        !leg.from.rec.apic,
+        leg.serves(
+            x,
+            leg.ran(x.exited.at()),
+            t,
+            Way::Flush { input, begun, others, waited, side: None },
+        ),
     ensures
         leg.leads(t),
 {
@@ -201,6 +225,8 @@ proof fn lemma_flushed<B: ControlBlock>(
 proof fn lemma_effected<B: ControlBlock>(leg: Leg<B>, x: Served<B>, y: Exit, t: State)
     requires
         is_served(leg, x),
+        leg.given(),
+        !leg.from.rec.apic,
         x.syscfg == (leg.s.platform.backend == Backend::Svm),
         leg.serves(x, leg.ran(x.exited.at()), t, Way::Handled(y)),
     ensures
@@ -221,6 +247,7 @@ pub(super) proof fn lemma_served<B: ControlBlock>(leg: Leg<B>)
     requires
         leg.starts(),
         leg.given(),
+        !leg.from.rec.apic,
         leg.step is Served,
     ensures
         leg.goes(),
@@ -229,15 +256,20 @@ pub(super) proof fn lemma_served<B: ControlBlock>(leg: Leg<B>)
     if x.exited.info.exit is Exception {
         lemma_injected(leg, x);
     } else {
-        reveal(Leg::given);
         let b = leg.ran(x.exited.at());
+        assert(leg.side is None && x.syscfg == (leg.s.platform.backend == Backend::Svm) && exists|
+            t: State,
+        | #[trigger]
+            leg.takes(t)) by {
+            reveal(Leg::given);
+        }
         assert forall|t: State| #[trigger] leg.takes(t) implies leg.leads(t) by {
             assert(exists|way: Way| #[trigger] leg.serves(x, b, t, way)) by {
                 reveal(Leg::takes);
             }
             match choose|way: Way| #[trigger] leg.serves(x, b, t, way) {
                 Way::Own(y) => lemma_answered(leg, x, y, t),
-                Way::Flush { input, begun, others, waited } => {
+                Way::Flush { input, begun, others, waited, .. } => {
                     lemma_flushed(leg, x, input, begun, others, waited, t);
                 },
                 Way::Handled(y) => lemma_effected(leg, x, y, t),

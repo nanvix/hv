@@ -1,21 +1,28 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! hv-spec follows a stage A VP's run (T7, #3034).
+//! hv-spec follows a VP's run (T7, #3034).
 //!
 //! A run returns the list of its steps (`child::steps::Steps`), each with the fact that a lemma of
 //! `switch` shows to be a step of hv-spec's. This module takes hv-spec along the whole list. From a
 //! state that holds the VP as the run's start does (`spec::at`), hv-spec has steps of its own for
 //! each of the run's (`spec::Leg::takes`), one after the other, whatever the other CPUs, the root,
-//! and the devices do in between (`spec::between`). Each leads to a state that holds the VP as the
-//! list's next point does, and after the run's last step, the VP is idle, as the record that the run
-//! returns holds it (`spec::follows`, `lemma_run`).
+//! and the devices do in between, and whatever IPIs the VP itself sent (`spec::between`). Each leads
+//! to a state that holds the VP as the list's next point does, and after the run's last step, the VP
+//! is idle, as the record that the run returns holds it (`spec::follows`, `lemma_run`).
 //!
 //! hv-spec's `Run` lets a running VP's registers be any. So between an entry and its exit, the
 //! model's registers are open, and the exit's step starts with the VP's `Run` to the ones that the
 //! record holds there (`spec::Leg::ran`). That the processor leaves those is #3026's.
 //!
-//! What hv-spec's steps need and the list doesn't say is a premise by name (`spec::Leg::given`).
+//! A stage B VP's APIC side isn't in its record, and the other CPUs write it, too. Each step of the run
+//! that holds the VP's lock finds a side and leaves one, and hv-spec's steps for it lead from the one to
+//! the other.
+//!
+//! What hv-spec's steps need and the list doesn't say is a premise by name (`spec::Leg::given`). The
+//! one that every step of a stage B VP's run has is that the side in hv-spec's state is the one that
+//! the hold found: the deliveries of the other CPUs, in the order in which they took the VP's lock,
+//! are hv-spec's steps from elsewhere, which docs/composition.md argues.
 
 use vstd::prelude::*;
 
@@ -26,6 +33,7 @@ use hv_spec::system::proofs::elsewhere::lemma_runs_stay;
 use hv_spec::system::proofs::lemma_runs_inv;
 use hv_virt::block::ControlBlock;
 
+use crate::apic::history::LocalView;
 use crate::child::Stop;
 use crate::child::steps::{Phase, Point, Step, Steps};
 use crate::record::Record;
@@ -33,7 +41,9 @@ use crate::record::Record;
 pub mod exits;
 pub mod planned;
 pub mod served;
+pub mod side;
 pub mod spec;
+pub mod stage_b;
 
 use exits::{lemma_forwarded, lemma_passed, lemma_reflected, lemma_shut};
 use planned::{lemma_no_step, lemma_planned, lemma_yielded};
@@ -42,8 +52,8 @@ use spec::{Leg, at, between, follows, leg, sound};
 
 verus! {
 
-/// Steps from elsewhere keep the VP as the run's point holds it: they change only its pending
-/// events, which a stage A VP's slot keeps.
+/// Steps from elsewhere keep the VP as the run's point holds it: they change only what the record
+/// leaves to others, a stage A VP's pending events, and a stage B VP's APIC side.
 proof fn lemma_between<B: ControlBlock>(
     s: State,
     others: Seq<SpecStep>,
@@ -76,8 +86,10 @@ proof fn lemma_goes<B: ControlBlock>(leg: Leg<B>)
     hide(Leg::starts);
     hide(Leg::goes);
     match leg.step {
+        Step::Ran => lemma_no_step(leg),
+        _ if leg.from.rec.apic => stage_b::lemma_goes(leg),
         Step::Planned(_) => lemma_planned(leg),
-        Step::Ran | Step::PicBack(_) => lemma_no_step(leg),
+        Step::PicBack(_) => lemma_no_step(leg),
         Step::Passed(_) => lemma_passed(leg),
         Step::Forwarded(..) => lemma_forwarded(leg),
         Step::Shut(_) => lemma_shut(leg),
@@ -118,21 +130,18 @@ proof fn lemma_follows<B: ControlBlock>(
     hide(Step::ok);
     if i < run.steps.len() {
         run.lemma_steps(rec, left, phase, stop);
-        assert forall|others: Seq<SpecStep>, b: State| #[trigger]
-            between(s, others, b, cpu) && leg(run, i, b, cpu, v).given() implies {
-            let leg = leg(run, i, b, cpu, v);
+        assert forall|others: Seq<SpecStep>, b: State, side: Option<LocalView>|
+            #![trigger between(s, others, b, cpu), leg(run, i, b, cpu, v, side)]
+            between(s, others, b, cpu) && leg(run, i, b, cpu, v, side).given() implies {
+            let leg = leg(run, i, b, cpu, v, side);
             &&& exists|t: State| #[trigger] leg.takes(t)
             &&& forall|t: State| #[trigger]
-                leg.takes(t) ==> if leg.step.stop() is Some {
-                    leg.leads(t)
-                } else {
-                    follows(t, cpu, v, run, i + 1)
-                }
+                leg.takes(t) ==> leg.leads(t) && (!leg.ends() ==> follows(t, cpu, v, run, i + 1))
         } by {
-            let leg = leg(run, i, b, cpu, v);
+            let leg = leg(run, i, b, cpu, v, side);
             lemma_between(s, others, b, cpu, v, leg.from);
             lemma_goes(leg);
-            if leg.step.stop() is None {
+            if !leg.ends() {
                 assert forall|t: State| #[trigger] leg.takes(t) implies follows(
                     t,
                     cpu,
@@ -147,7 +156,7 @@ proof fn lemma_follows<B: ControlBlock>(
     }
 }
 
-/// hv-spec follows a stage A VP's run (`follows`): from any state `s` that holds the VP `v`, which CPU
+/// hv-spec follows a VP's run (`follows`): from any state `s` that holds the VP `v`, which CPU
 /// `cpu` runs, as the run's start does, given what each step needs where hv-spec's steps for it start
 /// (`Leg::given`). `child::run` returns such a list (`child::steps::Steps::ends`), and a dispatch hands
 /// it on (`dispatch::ran::Ran`).
