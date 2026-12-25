@@ -1151,6 +1151,64 @@ pub proof fn lemma_after(
     }
 }
 
+/// An `enter` that ended (`ended`) gave its guest its own registers in each run that it made, in the
+/// interface's words (hv-virt's `Processor::lemma_own`).
+pub proof fn lemma_own(
+    caps: SvmCaps,
+    before: Seq<Run>,
+    runs: Seq<Run>,
+    g0: Guest,
+    g: Guest,
+    exit: Exit,
+    reported: bool,
+)
+    requires
+        ended(caps, before, runs, g0, g, exit, reported),
+    ensures
+        before.is_prefix_of(runs),
+        runs.len() == before.len() ==> forall|r: HwReg|
+            covered(false, r) ==> #[trigger] due(g, r) == due(g0, r),
+        runs.len() > before.len() ==> {
+            let n = before.len() as int;
+            &&& forall|r: HwReg|
+                covered(false, r) && loadable(caps, g0, r) ==> #[trigger] (runs[n].found)(r) == due(
+                    g0,
+                    r,
+                )
+            &&& forall|k: int|
+                n < k < runs.len() ==> continues(#[trigger] runs[k - 1], runs[k].guest) && finds(
+                    caps,
+                    runs[k],
+                    runs[k].guest,
+                )
+            &&& continues(runs.last(), g) || {
+                &&& exit is Unsupported || exit is TripleFault
+                &&& forall|r: HwReg|
+                    covered(false, r) && loadable(caps, g, r) ==> #[trigger] (runs.last().found)(r)
+                        == due(g, r)
+            }
+        },
+{
+    reveal(ended);
+    reveal(linked);
+    let n = before.len() as int;
+    if runs.len() == n {
+        lemma_adjusts(g0, g);
+    } else {
+        assert forall|k: int| n <= k < runs.len() implies finds(
+            caps,
+            #[trigger] runs[k],
+            runs[k].guest,
+        ) by {
+            assert(ran_own(caps, g0, runs[k]));
+        }
+        lemma_adjusts(g0, runs[n].guest);
+        if adjusts(runs.last().guest, g) {
+            lemma_adjusts(runs.last().guest, g);
+        }
+    }
+}
+
 /// An `enter` that ended with view `g` ended with any that hv-svm adjusted since.
 pub proof fn lemma_ended(
     caps: SvmCaps,

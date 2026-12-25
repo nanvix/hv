@@ -17,6 +17,8 @@ use crate::event::Injection;
 #[cfg(verus_only)]
 use crate::event::spec::len_fits;
 #[cfg(verus_only)]
+use crate::exit::Exit;
+#[cfg(verus_only)]
 use crate::exit::spec::unfit;
 use crate::exit::{ExitInfo, GivenUp};
 #[cfg(verus_only)]
@@ -87,6 +89,104 @@ pub trait Processor {
     /// operation updates them exactly, as for `cached`: an entry adds the block's, and a flush
     /// removes what it names (`flush::spec::linear_flushed`).
     spec fn linear(&self) -> Set<u64>;
+
+    /// A run of a guest on a CPU, from an entry to the next exit, as the backend's record has it.
+    type Run;
+
+    /// The runs of guests that this CPU has made, in their order. Only `enter` adds any.
+    spec fn runs(&self) -> Seq<Self::Run>;
+
+    /// What the guest of run `e` found in register `r` as it entered, before any event that the entry
+    /// injects, as a number in `ControlBlock::held`'s form.
+    spec fn found(e: Self::Run, r: HwReg) -> int;
+
+    /// `enter` says of register `r` what a child finds and leaves there (`lemma_own`): of all that the
+    /// backend switches (`ControlBlock::switches`), but for the few that docs/theorem-coverage.md names
+    /// (T6).
+    spec fn exact(r: HwReg) -> bool;
+
+    /// The entries of a CPU with entry capabilities `caps` load register `r` from a block with view `g`,
+    /// as far as the manuals say: any that the backend switches, but that the APM says it of VMLOAD's
+    /// LSTAR, CSTAR, and KernelGsBase only where the block holds a canonical address there.
+    spec fn loads(caps: Self::EntryCaps, g: Guest, r: HwReg) -> bool;
+
+    /// In one `enter`, on a CPU with entry capabilities `caps`, the backend made run `f` right after run
+    /// `e`, and the guest found in `f` what hv made of what it left in `e`: that, or what one instruction
+    /// of the guest's makes of it, which the exit asked hv to complete, or that with the exit's page
+    /// fault handed to the guest. VMX: never, since `enter` makes one run at most; SVM: hv-svm's
+    /// `block::run::regs::continues` and `finds`.
+    spec fn goes_on(caps: Self::EntryCaps, e: Self::Run, f: Self::Run) -> bool;
+
+    /// hv took what the guest of run `e` left into view `g`, but for the bits of CR0 and CR4 that hv
+    /// owns, which stay hv's. SVM: or into one that hv made of it as for `goes_on`.
+    spec fn takes(e: Self::Run, g: Guest) -> bool;
+
+    /// An `enter` of block `before` on this CPU, which was `cpu` then, gave the guest its own registers
+    /// in each run that it made, and left block `after`, with exit `info` (T6). It's the backend's own
+    /// statement. `lemma_own` gives what the interface says of it.
+    spec fn own(
+        &self,
+        cpu: &Self,
+        before: &Self::Block,
+        after: &Self::Block,
+        info: ExitInfo,
+    ) -> bool;
+
+    /// What `own` says of a child, in each register of `exact`'s:
+    /// - if `enter` made no run, as where the gate holds the entry back, the same is due to the guest
+    ///   next as before (`ControlBlock::held`);
+    /// - otherwise, the first run found that, each later one what hv made of what the one before it left
+    ///   (`goes_on`), and the block then has what the last one left (`takes`);
+    /// - or, where hv gives up on the last one (`Exit::Unsupported`, `Exit::TripleFault`), or a machine
+    ///   check failed the entry, the block may have what that run found again.
+    proof fn lemma_own(&self, cpu: &Self, before: &Self::Block, after: &Self::Block, info: ExitInfo)
+        requires
+            before.placement().child,
+            self.own(cpu, before, after, info),
+        ensures
+            cpu.runs().is_prefix_of(self.runs()),
+            info.exit is Gated ==> self.runs() == cpu.runs(),
+            self.runs().len() == cpu.runs().len() ==> forall|r: HwReg|
+                Self::exact(r) ==> #[trigger] Self::Block::held(after.guest(), r)
+                    == Self::Block::held(before.guest(), r),
+            self.runs().len() > cpu.runs().len() ==> {
+                let n = cpu.runs().len() as int;
+                let runs = self.runs();
+                &&& forall|r: HwReg|
+                    Self::exact(r) && Self::loads(self.entry_caps(), before.guest(), r)
+                        ==> #[trigger] Self::found(runs[n], r) == Self::Block::held(
+                        before.guest(),
+                        r,
+                    )
+                &&& forall|k: int|
+                    n < k < runs.len() ==> #[trigger] Self::goes_on(
+                        self.entry_caps(),
+                        runs[k - 1],
+                        runs[k],
+                    )
+                &&& Self::takes(runs.last(), after.guest()) || {
+                    &&& info.exit is Unsupported || info.exit is TripleFault || info.exit == (
+                    Exit::MachineCheck { entry: true })
+                    &&& forall|r: HwReg|
+                        Self::exact(r) && Self::loads(self.entry_caps(), after.guest(), r)
+                            ==> #[trigger] Self::found(runs.last(), r) == Self::Block::held(
+                            after.guest(),
+                            r,
+                        )
+                }
+            },
+    ;
+
+    /// What a CPU holds while a guest runs on its own registers (`ControlBlock::held`), and which of
+    /// them its entries load (`loads`), goes by the guest's registers alone, not by what else hv sees
+    /// in its block. So no other guest's value is in it.
+    proof fn lemma_held(caps: Self::EntryCaps, g: Guest, h: Guest, r: HwReg)
+        requires
+            g.regs == h.regs && g.syscall == h.syscall && g.spec_ctrl == h.spec_ctrl,
+        ensures
+            Self::Block::held(g, r) == Self::Block::held(h, r),
+            Self::loads(caps, g, r) == Self::loads(caps, h, r),
+    ;
 
     /// The CPU's last entry may have run an IRET of the guest's, which ends the blocking of NMIs
     /// that an NMI's delivery set (`enter`). VMX: always, since its guests run IRET natively and
@@ -240,6 +340,7 @@ pub trait Processor {
             final(self).entry_caps() == old(self).entry_caps(),
             final(self).cached() == old(self).cached(),
             final(self).linear() == old(self).linear(),
+            final(self).runs() == old(self).runs(),
             final(self).current() == Some(old(block).placement().id),
             final(block).guest() == old(block).guest(),
             final(block).placement() == (Placement {
@@ -266,6 +367,7 @@ pub trait Processor {
             final(self).entry_caps() == old(self).entry_caps(),
             final(self).cached() == old(self).cached(),
             final(self).linear() == old(self).linear(),
+            final(self).runs() == old(self).runs(),
             final(self).current() == if old(self).current() == Some(old(block).placement().id) {
                 None
             } else {
@@ -387,6 +489,8 @@ pub trait Processor {
             final(self).gave_up_on() is Some ==> info.exit is Unsupported,
             old(block).guest().allows_exit(info.exit),
             final(block).guest().cr_exit_ok(info.exit),
+            // The guest ran on its own registers (T6, `lemma_own`).
+            final(self).own(old(self), old(block), final(block), info),
     ;
 
     /// What the last `enter` gave up that hv acts on all the same (`gave_up_on`). The caller gives an
@@ -403,6 +507,7 @@ pub trait Processor {
             final(self).caps() == old(self).caps(),
             final(self).entry_caps() == old(self).entry_caps(),
             final(self).current() == old(self).current(),
+            final(self).runs() == old(self).runs(),
             final(self).cached() == flushed(old(self).cached(), f),
             final(self).linear() == linear_flushed(old(self).linear(), f),
             forall|b: Self::Block| #[trigger] final(self).valid(&b) == old(self).valid(&b),

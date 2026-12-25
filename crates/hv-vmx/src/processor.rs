@@ -30,6 +30,8 @@
 //! translations, exactly as hv-virt says: each entry adds the block's root, and each flush removes
 //! what it names. `linear` does the same for the VPIDs under which it may cache combined ones.
 
+#[cfg(verus_only)]
+use hv_hwspec::regs::Reg as HwReg;
 use hv_hwspec::vmx::caps::VmxCaps;
 #[cfg(verus_only)]
 use hv_hwspec::vmx::controls::VmcsControls;
@@ -50,7 +52,7 @@ use hv_virt::flush::{Flush, Refreshed};
 #[cfg(verus_only)]
 use hv_virt::guest::Reg;
 #[cfg(verus_only)]
-use hv_virt::guest::spec::GuestState;
+use hv_virt::guest::spec::{Guest, GuestState, ran};
 use hv_virt::processor::Processor;
 use vstd::prelude::*;
 
@@ -59,6 +61,8 @@ use crate::checks::{controls, guest, host};
 use crate::cpu::{Cpu, cached, copy_host, stall};
 use crate::exits;
 use crate::run;
+#[cfg(verus_only)]
+use crate::run::fields;
 #[cfg(verus_only)]
 use crate::run::soft_spec::own;
 use crate::view;
@@ -1145,6 +1149,51 @@ impl Processor for Cpu {
     /// hv-hwspec's `tlb::proofs::lemma_fill_keeps_within` and its neighbors show the update.
     open spec fn linear(&self) -> Set<u64> {
         self.spec_linear()
+    }
+
+    type Run = run::Run;
+
+    open spec fn runs(&self) -> Seq<run::Run> {
+        self.spec_runs()
+    }
+
+    open spec fn found(e: run::Run, r: HwReg) -> int {
+        (e.found)(r)
+    }
+
+    open spec fn exact(r: HwReg) -> bool {
+        fields::exact(r)
+    }
+
+    /// Always: a VM entry loads what the VMCS holds, and hv-vmx's code what the shadow does.
+    open spec fn loads(caps: VmxCaps, g: Guest, r: HwReg) -> bool {
+        true
+    }
+
+    /// Never: `enter` makes one run at most.
+    open spec fn goes_on(caps: VmxCaps, e: run::Run, f: run::Run) -> bool {
+        false
+    }
+
+    open spec fn takes(e: run::Run, g: Guest) -> bool {
+        fields::takes(e, g)
+    }
+
+    /// `enter`'s own contracts on the registers that hv-vmx's code and the VM transitions switch, with
+    /// what each run is of (`spec::entry_ran`).
+    open spec fn own(&self, cpu: &Self, before: &Block, after: &Block, info: ExitInfo) -> bool {
+        &&& spec::entry_ran(*cpu, *before, *self, *after, info.exit)
+        &&& spec::soft_switched(*cpu, *before, *self, *after, info.exit)
+        &&& spec::fields_switched(*cpu, *before, *self, *after, info.interrupted)
+        &&& ran(before.guest(), after.guest())
+    }
+
+    proof fn lemma_own(&self, cpu: &Self, before: &Block, after: &Block, info: ExitInfo) {
+        proofs::lemma_own(*cpu, *before, *self, *after, info);
+    }
+
+    proof fn lemma_held(caps: VmxCaps, g: Guest, h: Guest, r: HwReg) {
+        proofs::lemma_same_due(g, h, r);
     }
 
     /// Always: a VMX guest runs IRET natively, and the processor tracks NMI blocking itself, which
