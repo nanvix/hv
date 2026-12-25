@@ -169,7 +169,7 @@ pub open spec fn stepped(b: Block, armed: Option<Armed>) -> bool {
 /// `exits::decode` reads, where `exits::insn` takes an intercepted instruction, what hv makes of
 /// the access to a control register that it takes to `exits::cr` (`cr::spec::cr_handled`'s), and
 /// ECX, which names the MSR that `exits::msr` takes, and whether its hook raises #GP(0) for it
-/// (`msr::spec::raises`).
+/// (`msr::spec::raises`). `route` then keeps the guest that it leaves in place of `b`'s (`guest`).
 pub open spec fn read(
     b: Block,
     exit: (u64, u64, u64),
@@ -206,6 +206,7 @@ pub open spec fn read(
             Step::Msr { write, .. } => raises(b, g.reg(Reg::Gpr(1)) as u32, write),
             _ => false,
         },
+        guest: g,
         route: r,
         end: End::Routed,
     }

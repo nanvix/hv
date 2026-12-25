@@ -20,7 +20,7 @@ use hv_virt::caps::{Caps as Shared, Intercepts};
 use hv_virt::event::Injection;
 use hv_virt::event::spec::len_fits;
 use hv_virt::exit::spec::{fits, unfit};
-use hv_virt::exit::{Exit, ExitInfo};
+use hv_virt::exit::{CrOp, Exit, ExitInfo};
 use hv_virt::guest::spec::{Guest, GuestState, ran};
 use hv_virt::guest::{Activity, Reg, Segment};
 use vstd::prelude::*;
@@ -300,7 +300,9 @@ pub open(crate) spec fn concluded(prepared: Block, block: Block, info: ExitInfo)
 ///   IA32_SPEC_CTRL that the run left;
 /// - or a child's run set a bit of its IA32_DEBUGCTL, or halted it (`child_kept`).
 ///
-/// Each of the last three puts `b` back as `enter` prepared it (`Cpu::restore`).
+/// Each of the last three puts `b` back as `enter` prepared it (`Cpu::restore`). `Invalid`,
+/// `Unfit`, and `Unkept` name states that the code records, so `gave` says that some such state
+/// failed its check, not that it was this run's.
 #[verifier::opaque]
 pub open(crate) spec fn gave(cpu: Cpu, b: Block, m: model::ExitInfo, g: Gave) -> bool {
     match g {
@@ -308,7 +310,8 @@ pub open(crate) spec fn gave(cpu: Cpu, b: Block, m: model::ExitInfo, g: Gave) ->
             raw,
             b,
         )),
-        Gave::Refused(e) => {
+        Gave::Held => false,
+        Gave::Refused(e, _) => {
             &&& e is CrAccess
             &&& e.described(m)
             &&& fits(b.guest(), e)
@@ -316,10 +319,59 @@ pub open(crate) spec fn gave(cpu: Cpu, b: Block, m: model::ExitInfo, g: Gave) ->
         },
         Gave::Invalid(v) => !(vm_entry_checks_pass(cpu.caps@, v.checked, v.launched, v.launched)
             && run::spec::fields_written(v.checked.controls)),
-        Gave::Unfit(v, s) => !(canonical_guest(v.checked.guest) && cpu.spec_valid(
+        Gave::Unfit(v, s, _) => !(canonical_guest(v.checked.guest) && cpu.spec_valid(
             &Block { vmcs: v, spec_ctrl: s, ..b },
         )),
-        Gave::Unkept(before, after) => b.child && !child_kept(before, after),
+        Gave::Unkept(before, after, _) => b.child && !child_kept(before, after),
+    }
+}
+
+/// Exit `info`, with report `m`, is the one that the processor took, as `enter` recorded how the
+/// entry ended (`g`, `Block::gave`): VMREADs of the VM-exit information fields gave exit `raw`
+/// (`run::spec::read`), whose report `m` is, and which the decoder took `info` from, as
+/// `exits::decode` takes it: with that exit reason; one that ran the guest (`Exit::entered`); never
+/// one that the decoder `declined` (which `Processor::took` says, as it needs the block);
+/// unsupported where the IDT-vectoring information is valid but names no event that the decoder
+/// reads; a nested fault never `reserved`, with a linear address exactly where the qualification's
+/// bit 7 says that it's valid; and an LMSW with the source in the qualification's bits 31:16. Or hv
+/// refused it as an access to a control register, with the exit reason and LMSW source that the
+/// decoder read; or, where `raw`'s exit reason is a machine check that failed the entry (basic
+/// reason 41 with bit 31), it's that machine check, with that reason; the gate held the entry back;
+/// or `enter` put the block back, with the unsupported exit whose payload is `u32::MAX` and the
+/// exit reason of the exit that the processor took (`Unfit`, `Unkept`), or 0 where no exit reached
+/// it (`Invalid`).
+pub open spec fn took(g: Gave, m: model::ExitInfo, info: ExitInfo) -> bool {
+    match g {
+        Gave::Decoded(raw) => run::spec::read(raw) && if raw.reason == 0x8000_0029 {
+            info.exit == (Exit::MachineCheck { entry: true }) && info.reason == raw.reason
+        } else {
+            &&& m == run::spec::report(raw)
+            &&& info.reason == raw.reason
+            &&& info.exit is Unsupported ==> info.exit == (Exit::Unsupported { reason: raw.reason })
+            &&& info.exit.entered()
+            &&& info.exit matches Exit::NestedFault { linear, reserved, .. } ==> !reserved && (
+            linear is Some == (raw.qualification & 0x80 != 0))
+            &&& info.exit matches Exit::CrAccess { op: CrOp::Lmsw { source }, .. } ==> source == ((
+            raw.qualification >> 16) & 0xffff) as u16
+            &&& raw.idt_vectoring_info & 0x8000_0000 != 0 ==> info.interrupted is Some
+                || info.exit is Unsupported
+        },
+        Gave::Refused(e, raw) => {
+            &&& run::spec::read(raw)
+            &&& m == run::spec::report(raw)
+            &&& info.reason == raw.reason
+            &&& info.exit == (Exit::Unsupported { reason: raw.reason })
+            &&& e matches Exit::CrAccess { op: CrOp::Lmsw { source }, .. } ==> source == ((
+            raw.qualification >> 16) & 0xffff) as u16
+        },
+        Gave::Held => info.exit is Gated,
+        Gave::Invalid(_) => info.exit == (Exit::Unsupported { reason: u32::MAX }) && info.reason
+            == 0,
+        Gave::Unfit(_, _, raw) | Gave::Unkept(_, _, raw) => {
+            &&& run::spec::read(raw)
+            &&& info.exit == (Exit::Unsupported { reason: u32::MAX })
+            &&& info.reason == raw.reason
+        },
     }
 }
 

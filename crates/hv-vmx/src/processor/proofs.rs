@@ -889,11 +889,11 @@ pub(crate) proof fn lemma_gave(
         q == (Cpu { refused: q.refused, ..p }),
         c == (Block { exit_report: c.exit_report, gave: c.gave, ..b }),
         c.exit_report@ == m,
-        c.gave@ == (if r.exit is Unsupported && !(info.exit is Unsupported) {
-            Gave::Refused(info.exit)
+        if r.exit is Unsupported && !(info.exit is Unsupported) {
+            c.gave@ matches Gave::Refused(e, _) && e == info.exit
         } else {
-            g
-        }),
+            c.gave@ == g
+        },
         info.exit is Unsupported ==> gave(p, b, m, g),
         info.exit is CrAccess ==> fits(b.guest(), info.exit),
         info.exit.described(m),
@@ -906,7 +906,7 @@ pub(crate) proof fn lemma_gave(
     assert(b.guest().regs =~= c.guest().regs);
     assert(b.guest() == c.guest());
     if r.exit is Unsupported && info.exit is Unsupported {
-        if let Gave::Unfit(v, s) = g {
+        if let Gave::Unfit(v, s, _) = g {
             let (x, y) = (
                 Block { vmcs: v, spec_ctrl: s, ..b },
                 Block { vmcs: v, spec_ctrl: s, ..c },
@@ -917,7 +917,7 @@ pub(crate) proof fn lemma_gave(
         }
         assert(gave(q, c, m, g));
     } else if r.exit is Unsupported {
-        assert(gave(q, c, m, Gave::Refused(info.exit)));
+        assert(gave(q, c, m, c.gave@));
     }
 }
 

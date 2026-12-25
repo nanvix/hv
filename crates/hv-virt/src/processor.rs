@@ -17,6 +17,8 @@ use crate::event::Injection;
 use crate::event::spec::len_fits;
 use crate::exit::ExitInfo;
 #[cfg(verus_only)]
+use crate::exit::spec::unfit;
+#[cfg(verus_only)]
 use crate::flush::spec::{flushed, linear_flushed};
 use crate::flush::{Flush, Refreshed};
 #[cfg(verus_only)]
@@ -70,6 +72,22 @@ pub trait Processor {
     /// launch state says). No operation changes it for a block that it leaves alone, so a block
     /// checked once stays checked until something changes it.
     spec fn valid(&self, block: &Self::Block) -> bool;
+
+    /// The run on this CPU from block `before`, which left block `after`, reports exit `info`, and
+    /// keeps its report (`ControlBlock::exit_report`), as the processor took the exit (#3027):
+    /// - VMX: VMREADs of the VM-exit information fields gave the report, and `info` is the exit
+    ///   that the decoder took from them, a machine check that failed the entry, the gate's hold,
+    ///   or an unsupported exit (hv-vmx's `processor::spec::took`);
+    /// - SVM: the run's last exit is what the VMCB's EXITCODE, EXITINFO1, EXITINFO2, and DR6, and
+    ///   the instruction at RIP, decode to, or an exit that hv-svm makes itself, each for its
+    ///   reason (hv-svm's `processor::spec::took`).
+    spec fn took(&self, before: &Self::Block, after: &Self::Block, info: ExitInfo) -> bool;
+
+    /// Why the backend gave up the run on this CPU from block `before`, which left block `after`
+    /// with unsupported exit `info`: each backend lists its reasons, so that one that called every
+    /// exit unsupported would break `enter` (hv-vmx's `processor::spec::gave`, hv-svm's
+    /// `processor::spec::gave_up`).
+    spec fn gave_up(&self, before: &Self::Block, after: &Self::Block, info: ExitInfo) -> bool;
 
     /// The CPU virtualizes none of the local APIC for `block`'s guest when it enters the block
     /// here: it keeps no virtual TPR, APIC page, or APIC registers for the guest, and delivers it
@@ -325,6 +343,12 @@ pub trait Processor {
             // handles itself reads them, in VMX's form (`Exit::described`, #2232): VMX's decoder
             // reads the exit from them (`exits::decode`), and SVM writes them (`Exit::encoded`).
             info.exit.described(final(block).exit_report()),
+            // It's the exit that the processor took (`took`), and an unsupported one has its
+            // reason: its report fits no other exit that the block allows (`unfit`), or the
+            // backend gave the run up (`gave_up`).
+            final(self).took(old(block), final(block), info),
+            info.exit is Unsupported ==> unfit(final(block).guest(), final(block).exit_report())
+                || final(self).gave_up(old(block), final(block), info),
             old(block).guest().allows_exit(info.exit),
             final(block).guest().cr_exit_ok(info.exit),
     ;
@@ -342,6 +366,22 @@ pub trait Processor {
             forall|b: Self::Block| #[trigger]
                 final(self).controls_ok(&b) == old(self).controls_ok(&b),
     ;
+}
+
+/// Exit `info` is what `enter` returned on CPU `cpu`, of a run from some block that left block
+/// `after` (#3027): the report that `after` keeps describes it (`Exit::described`), the processor
+/// took it (`Processor::took`), and an unsupported one has its reason (`unfit`,
+/// `Processor::gave_up`). hv-vp requires it where it acts on the exit, so that it handles,
+/// forwards, or shuts a VP down only on the exit that `enter` returned.
+pub open spec fn returned<P: Processor>(cpu: P, after: P::Block, info: ExitInfo) -> bool {
+    &&& info.exit.described(after.exit_report())
+    &&& exists|before: P::Block|
+        #![trigger cpu.took(&before, &after, info)]
+        {
+            &&& cpu.took(&before, &after, info)
+            &&& info.exit is Unsupported ==> unfit(after.guest(), after.exit_report())
+                || cpu.gave_up(&before, &after, info)
+        }
 }
 
 } // verus!
