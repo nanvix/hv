@@ -54,6 +54,7 @@ use hv_vp::dispatch::{Binding, Refusal, dispatch};
 use hv_vp::exits;
 use hv_vp::inputs::{Inputs, MAX_FIELDS};
 use hv_vp::record::Record;
+use hv_vp::switch::held::RootHeld;
 use hv_vp::switch::msrs::{self, CSTAR_SLOT, LSTAR_SLOT, Msrs, XSS_SLOT};
 use hv_vp::switch::{
     CHILD_XSTATE, ChildFilter, IA32_CSTAR, IA32_FMASK, IA32_KERNEL_GS_BASE, IA32_LSTAR, IA32_STAR,
@@ -774,7 +775,7 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         rec: &mut Record<K::Block>,
         _: Ghost<exits::MsrRules>,
         _: &mut Tracked<Held>,
-    ) {
+    ) -> Tracked<RootHeld> {
         mitigation::ibpb();
         let xcr0 = cpu::xgetbv();
         let all = xcr0 | self.switched();
@@ -810,9 +811,10 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
             0
         };
         msrs::enter(&mut CpuMsrs, first, &rec.msrs, &mut self.root.msrs);
+        Tracked::assume_new()
     }
 
-    fn leave(&mut self, rec: &mut Record<K::Block>, _: &mut Tracked<Held>) {
+    fn leave(&mut self, rec: &mut Record<K::Block>, _: &mut Tracked<Held>, _: Tracked<RootHeld>) {
         // As in `enter`: where the world switch saved the SYSCALL MSRs and KernelGsBase in the VP's
         // block, the record takes them from there. hv switches the rest back, writing LSTAR and
         // CSTAR always and the others only where their values differ, and takes the VP's IA32_XSS

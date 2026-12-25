@@ -63,6 +63,7 @@ use hv_vp::inputs::{Inputs, MAX_FIELDS};
 use hv_vp::record::{CPUID_ENTRIES, CpuidTable, Record, XsaveArea};
 use hv_vp::root::complete;
 use hv_vp::switch::ChildFilter;
+use hv_vp::switch::held::RootHeld;
 use hv_vp::tags::child_vp_tag;
 use hv_vp::vps::Blocks;
 use hv_vp::vps::xsave::{RESET_FEATURES, reset_area};
@@ -374,9 +375,18 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
 
     fn took(&mut self) {}
 
-    fn enter(&mut self, _: &mut Record<K::Block>, _: Ghost<MsrRules>, _: &mut Tracked<Held>) {}
+    // The smoke's VPs use none of the registers that hv switches itself, so it leaves the CPU's in place
+    // around their runs, though `Host`'s contract says that it switches them. No proof is about it.
+    fn enter(
+        &mut self,
+        _: &mut Record<K::Block>,
+        _: Ghost<MsrRules>,
+        _: &mut Tracked<Held>,
+    ) -> Tracked<RootHeld> {
+        Tracked::assume_new()
+    }
 
-    fn leave(&mut self, _: &mut Record<K::Block>, _: &mut Tracked<Held>) {}
+    fn leave(&mut self, _: &mut Record<K::Block>, _: &mut Tracked<Held>, _: Tracked<RootHeld>) {}
 
     fn publish(&mut self, _: &Record<K::Block>) {}
 
