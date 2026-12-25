@@ -21,7 +21,8 @@
 //! hv's frames change between calls, too: hv writes its own memory, a processor saves a guest's
 //! state there at an exit, and an IOMMU may log an event. Such writes are asked to miss every
 //! table. They do where they land in a VP's record, in a free pool frame, or in hv's own memory
-//! outside the two reserves (`lemma_unwalked`).
+//! outside the two reserves (`lemma_unwalked`). In hv, both reserves are the boot pool, where each
+//! table has whole frames of its own (docs/TRUSTED.md, "hv's boot memory").
 //!
 //! The hardware models judge each write at the memory of its time, so `lemma_system_writes` takes
 //! a trace of memory's changes (`memory_steps`): each step one CPU's write, as its backend's model
@@ -141,9 +142,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// kind:
     /// - one step of hardware's writes, as the hardware models say at `pm` (`hardware_write`);
     /// - writes that miss every table of hv's that hardware walks (`misses`), whoever makes them:
-    ///   hv, in its own memory (`lemma_unwalked`) or in the root's pages (`lemma_unowned`), such as
-    ///   a VP's run page; a processor by itself, such as its save of a guest's state at an exit; or
-    ///   an IOMMU by itself, such as an event in its log.
+    ///   hv, in its own memory or in the root's pages, such as a VP's run page; a processor by
+    ///   itself, such as its save of a guest's state at an exit; or an IOMMU by itself, such as an
+    ///   event in its log. `lemma_unowned` and `lemma_unwalked` say of most frames that they hold
+    ///   none of these tables.
     pub open(super) spec fn memory_step<C: CacheModel>(
         &self,
         st: State,
@@ -345,7 +347,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
 
     /// Between calls, these frames of hv's hold no table that hardware walks either, so any write
     /// there misses them all (`misses`): a VP's record, a free pool frame, and hv's own memory
-    /// outside the reserves of the root's EPT and of the IOMMUs' tables.
+    /// outside the reserves of the root's EPT and of the IOMMUs' tables. It says nothing of the
+    /// reserves' other frames, which hv may use for something else.
     pub(in crate::partition) proof fn lemma_unwalked(&self, f: Frame)
         requires
             self.wf(),
