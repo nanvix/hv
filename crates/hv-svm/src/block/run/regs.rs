@@ -36,13 +36,12 @@ use hv_virt::block::ControlBlock;
 use hv_virt::exit::Exit;
 use hv_virt::guest::spec::{Guest, ran};
 use hv_virt::guest::{Reg, Segment as Name};
-use hv_virt::processor::Run;
 use vstd::prelude::*;
 
 use super::spec::unsaved;
 use crate::block::events::spec::injected_rip;
 use crate::block::{Block, SVME};
-use crate::cpu::{State, Vmrun};
+use crate::cpu::{Run, State, Vmrun};
 use crate::exits::cr::spec::done as cr_done;
 use crate::exits::msr::spec as msr;
 use crate::view::spec::vmcb_attributes;
@@ -415,6 +414,11 @@ pub open spec fn fault(code: u64, info2: u64) -> Option<u64> {
     }
 }
 
+/// The page fault that ended run `e`, by its address, if one did (`fault`).
+pub open spec fn fault_of(e: Run) -> Option<u64> {
+    fault(e.exit.exit_code, e.exit.exit_info2)
+}
+
 /// The run that VMRUN `v` made.
 pub open spec fn run_of(v: Vmrun) -> Run {
     Run {
@@ -423,7 +427,7 @@ pub open spec fn run_of(v: Vmrun) -> Run {
         left: |r: HwReg| held(v.left(), r),
         given: |n: u8| whole(v.given(), n),
         taken: |n: u8| whole(v.taken(), n),
-        fault: fault(v.code(), v.info2()),
+        exit: v.taken().vmcb.control,
     }
 }
 
@@ -453,12 +457,12 @@ pub open spec fn finds_composed(e: Run) -> bool {
 }
 
 /// View `g` has in RIP, RFLAGS, and DR6 what the guest of run `e` left there: RIP where the run's
-/// exit, with code `code`, defines it, which an intercepted #DF doesn't (`rip_defined`), and RFLAGS
-/// but for VM (bit 17) where the processor ignores it, outside protected mode or in long mode
+/// exit defines it, which an intercepted #DF doesn't (`rip_defined`), and RFLAGS but for VM (bit
+/// 17) where the processor ignores it, outside protected mode or in long mode
 /// (`super::spec::settled_rflags`).
-pub open spec fn keeps_left(e: Run, code: u64, g: Guest) -> bool {
+pub open spec fn keeps_left(e: Run, g: Guest) -> bool {
     let (x, y) = ((e.left)(HwReg::Rflags), rflags_held(g.reg(Reg::Rflags)));
-    &&& rip_defined(code) ==> (e.left)(HwReg::Rip) == g.reg(Reg::Rip) as int
+    &&& rip_defined(e.exit.exit_code) ==> (e.left)(HwReg::Rip) == g.reg(Reg::Rip) as int
     &&& y & !0x2_0000u64 == x as u64 & !0x2_0000u64
     &&& bit(g.reg(Reg::Cr0), 0) && !bit(g.reg(Reg::Efer), 10) ==> y as int == x
     &&& (e.left)(HwReg::Dr(6)) == dr6_held(g.reg(Reg::Dr6)) as int
@@ -468,7 +472,7 @@ pub open spec fn keeps_left(e: Run, code: u64, g: Guest) -> bool {
 /// left, and did at most one thing for it (`followed`). That it's what the run's exit asks for,
 /// `exit::spec::taken_back` says.
 pub open spec fn continues(e: Run, h: Guest) -> bool {
-    exists|g: Guest| takes(e, g) && #[trigger] followed(e.fault, g, h)
+    exists|g: Guest| takes(e, g) && #[trigger] followed(fault_of(e), g, h)
 }
 
 /// A processor with capabilities `caps` that had made the runs `before` made one more, which gives

@@ -15,22 +15,22 @@ use hv_virt::guest::spec::{Guest, ran};
 use hv_virt::guest::{Activity, Reg};
 use vstd::prelude::*;
 
-use super::spec::{child_kept, ends, goes_in, holding, logged, looping, usable};
+use super::spec::{
+    carries, child_kept, ends, exited_from, goes_in, holding, logged, looping, reads_last, usable,
+};
 use super::{Ran, Runner};
 use crate::block::Block;
 use crate::block::entry::proofs as entry;
 use crate::block::entry::spec::accepts;
 use crate::block::events::spec::{debug_taken, injected_rip};
-use crate::block::exit::End;
 use crate::block::exit::spec::page_fault;
+use crate::block::exit::{End, Routed};
 use crate::block::run::proofs::lemma_same;
 use crate::block::run::regs::proofs::{
     lemma_adjusted, lemma_adjusts_trans, lemma_after, lemma_carried, lemma_ran, lemma_ran_once,
     lemma_same_regs, lemma_taken,
 };
-use crate::block::run::regs::{
-    adjusts, carried, fault, ran_last, ran_on_own, ran_once, run_of, settles,
-};
+use crate::block::run::regs::{adjusts, fault_of, ran_last, ran_on_own, ran_once, run_of, settles};
 use crate::block::run::spec::{adjusted_kept, owned_kept, same};
 use crate::cpu::Vmrun;
 use crate::step::Armed;
@@ -138,14 +138,14 @@ pub(super) proof fn lemma_once<H>(
         },
         ran_on_own(r.spec_entry_caps(), entered, a, v),
         v.guest() == t,
+        v.taken().vmcb.control.exit_code == v.code(),
         entered.guest() == t.with_reg(Reg::Rip, injected_rip(t)),
         match ran {
             Ran::Gated => false,
             Ran::Broken(_) => b.spec_routed().end matches End::Broken(code, _) && code == v.code(),
             Ran::Exited => {
                 &&& save_defined(v.code()) && settles(a.state(), b.guest())
-                &&& page_fault(b) == fault(v.code(), v.info2())
-                &&& b.page().control.exit_code == v.code()
+                &&& b.page()@.control == v.taken().vmcb.control
                 &&& b.guest() == (Guest { regs: b.guest().regs, syscall: b.guest().syscall, ..t })
                 &&& adjusted_kept(a, b.guest())
                 &&& a.guest().reg(Reg::PendingDebug) == t.reg(Reg::PendingDebug)
@@ -167,7 +167,7 @@ pub(super) proof fn lemma_once<H>(
     }
 }
 
-/// The `enter` that started with runner `r0` and block `b0` carries guest `g` at runner `was`, from
+/// The `enter` that started with runner `r0` and block `b0` carries block `p` at runner `was`, from
 /// which it makes one VMRUN more (`logged`), which ended as `ended`, with runner `r` and block `b`:
 /// where the guest didn't run, or its run left nothing to keep, so that the block is as it was, the
 /// `enter` can end there; and otherwise that run is its last so far (`ran_last`).
@@ -176,15 +176,21 @@ pub(super) proof fn lemma_logged<H>(
     was: Runner<H>,
     r: Runner<H>,
     b0: Block,
-    g: Guest,
+    p: Block,
     b: Block,
     ended: Ran,
 )
     requires
-        carried(r.spec_entry_caps(), r0.spec_runs(), was.spec_runs(), b0.guest(), g),
-        ran(b0.guest(), Guest { injection: None, ..g }),
-        logged(was, r, g, b, ended),
-        !(ended is Exited) ==> b.guest() == g,
+        carries(r0, was, b0, p),
+        r.spec_entry_caps() == was.spec_entry_caps(),
+        ran(b0.guest(), Guest { injection: None, ..p.guest() }),
+        logged(was, r, p.guest(), b, ended),
+        !(ended is Exited) ==> b.guest() == p.guest(),
+        ended is Gated ==> b.spec_routed().end is Held,
+        !(ended is Exited) ==> b.spec_routed() == (Routed {
+            end: b.spec_routed().end,
+            ..p.spec_routed()
+        }),
         ended matches Ran::Broken(e) ==> e is TripleFault || e is Unsupported,
     ensures
         ended is Gated ==> r.spec_runs() == was.spec_runs() && ends(r0, r, b0, b, Exit::Nmi, false),
@@ -194,26 +200,54 @@ pub(super) proof fn lemma_logged<H>(
             r0.spec_runs(),
             r.spec_runs(),
             b0.guest(),
-            g,
+            p.guest(),
             Some(b.guest()),
-        ) && r.spec_runs().last().fault == page_fault(b),
+        ),
 {
     reveal(logged);
-    let (caps, before, runs, next) = (
+    let (caps, before, runs, next, g) = (
         r.spec_entry_caps(),
         r0.spec_runs(),
         was.spec_runs(),
         r.spec_runs(),
+        p.guest(),
     );
     lemma_same_regs(g, g);
+    reveal(ran_once);
     if ended is Exited {
         lemma_ran(caps, before, runs, next, b0.guest(), g, Some(b.guest()));
     } else if next == runs {
         lemma_carried(caps, before, runs, b0.guest(), g, g);
     } else {
         lemma_ran(caps, before, runs, next, b0.guest(), g, None);
+        reveal(ran_last);
         lemma_after(caps, before, next, b0.guest(), g, None, g);
     }
+}
+
+/// The run routed the exit of the processor's last run, of which `v` is the record
+/// (`exited_from`), from block `a`, which left `b`: its record of that route has what the processor
+/// reported of that run's exit (`reads_last`).
+pub(super) proof fn lemma_recorded<H>(
+    r0: Runner<H>,
+    r: Runner<H>,
+    v: Vmrun,
+    taken: Block,
+    armed: bool,
+    a: Block,
+    b: Block,
+)
+    requires
+        exited_from(r, v, taken, armed, a),
+        b.spec_routed().end is Routed,
+        b.spec_routed().code == a.page().control.exit_code,
+        b.spec_routed().info1 == a.page().control.exit_info1,
+        b.spec_routed().info2 == a.page().control.exit_info2,
+        b.spec_routed().control == a.page()@.control,
+    ensures
+        reads_last(r0, r, b.spec_routed()),
+        fault_of(r.spec_runs().last()) == page_fault(a),
+{
 }
 
 /// Taking the guest's pending debug exception (`block::events::spec::debug_taken`) changes only
