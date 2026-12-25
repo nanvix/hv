@@ -338,15 +338,15 @@ pub open spec fn displaced(
     cut_back.union(held_back)
 }
 
-/// What hv redoes after an exit, `redo`, is no NMI or external interrupt but the one that the exit left:
-/// the one that it cut short, `cut`, or else the one that its entry held back, `held` (`spec_keep`). hv
-/// makes only exceptions itself.
+/// What hv redoes after an exit, `redo`, is the delivery that the exit left: the one that it cut short,
+/// `cut`, or else the one that its entry held back, `held` (`spec_keep`). Or it's an exception, the only
+/// event that hv makes itself.
 pub open spec fn redoes(
     redo: Option<Injection>,
     cut: Option<Injection>,
     held: Option<Injection>,
 ) -> bool {
-    redo matches Some(e) ==> (e is Nmi || e is Interrupt) ==> redo == spec_keep(cut, held)
+    redo matches Some(e) ==> !(e is Exception) ==> redo == spec_keep(cut, held)
 }
 
 /// The exit at point `from`, after which hv redoes `redo`, lost no delivery, and hv made none up: it gave
