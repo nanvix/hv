@@ -61,6 +61,8 @@ use crate::inputs::{Inputs, event_ok, restore, take};
 #[cfg(verus_only)]
 use crate::inputs::{lemma_kept_idle, lemma_kept_same, lemma_kept_trans, lemma_undoes_same, took};
 #[cfg(verus_only)]
+use crate::record::proofs::lemma_active;
+#[cfg(verus_only)]
 use crate::record::spec::{checkable, lemma_derived_cr8, ready};
 use crate::record::{Record, XsaveArea};
 use crate::switch::area_header_ok;
@@ -472,6 +474,8 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     ensures
         final(cpu).cpu() == old(cpu).cpu(),
         final(cpu).caps() == old(cpu).caps(),
+        final(cpu).runs_on() == old(cpu).runs_on(),
+        final(cpu).runs() == old(cpu).runs(),
         final(cpu).current() is None,
         final(rec).parkable::<M>(old(cpu).caps()),
         final(rec).runs_as(*old(rec)),
@@ -548,6 +552,8 @@ fn flush_stale<P: Processor>(
     ensures
         final(cpu).cpu() == old(cpu).cpu(),
         final(cpu).caps() == old(cpu).caps(),
+        final(cpu).runs_on() == old(cpu).runs_on(),
+        final(cpu).runs() == old(cpu).runs(),
         final(cpu).current() == old(cpu).current(),
         marked ==> stale,
         rec.last_cpu != Some(binding.cpu) ==> stale,
@@ -603,6 +609,7 @@ fn run_loaded<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::
         features_hosted(*old(rec)),
         limits_ok(old(rec).table(), old(rec).limits),
         old(rec).rooted(bus@.sender()),
+        old(rec).block.guest().activity is Active,
         pic matches Some(v) ==> 16 <= v,
         bus.of_side(last@),
     ensures
@@ -616,6 +623,8 @@ fn run_loaded<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::
         r.3@ is None <==> asleep is Some,
         r.3@ matches Some(n) ==> n.of(start, pic, r.0, r.1, *final(rec)),
         final(calls)@.made() == ran::calls(r.3@),
+        final(cpu).runs_on() == old(cpu).runs_on(),
+        ran::on_own::<P>(old(cpu).runs_on(), old(cpu).runs(), final(cpu).runs(), r.3@),
         r.3@ matches Some(n) ==> n.steps.gated() ==> held_back::<P>(n.end.block),
 {
     let mut last = last;
@@ -643,6 +652,7 @@ fn run_loaded<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::
     }
     let ghost mut ran = None;
     proof {
+        reveal(ran::on_own);
         if asleep is None {
             ran::lemma_saved_cpu(end, shown.0, left, *rec, shown.1);
             ran =
@@ -690,6 +700,7 @@ fn run_held<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Bl
         old(checks).cpu() == old(cpu).cpu(),
         old(rec).parkable::<M>(old(cpu).caps()),
         old(rec).rooted(bus@.sender()),
+        old(rec).block.guest().activity is Active,
         asleep is None ==> msrs_take(*old(rec), rules),
         // What the flush rule reads (`Binding::stale`) is as the dispatch found it, but for the
         // VP's last CPU, which a latched INIT drops.
@@ -712,6 +723,8 @@ fn run_held<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Bl
         r.0.3@ is None <==> asleep is Some,
         r.0.3@ matches Some(n) ==> n.of(*old(rec), pic, r.0.0, r.0.1, *final(rec)),
         final(calls)@.made() == ran::calls(r.0.3@),
+        final(cpu).runs_on() == old(cpu).runs_on(),
+        ran::on_own::<P>(old(cpu).runs_on(), old(cpu).runs(), final(cpu).runs(), r.0.3@),
         r.0.3@ matches Some(n) ==> n.steps.gated() ==> held_back::<P>(n.end.block),
 {
     let ghost caps = cpu.caps();
@@ -865,7 +878,8 @@ fn end_run<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Blo
 /// each entry (`Host::refresh`), which its caller lends it, and `calls` an empty log, which has, at the
 /// end, exactly the calls of the host that the run's steps ask for (`ran::calls`). Where the run's last
 /// step says that the gate held an entry back, the run ended with the block of such an entry
-/// (`child::held_back`).
+/// (`child::held_back`). The runs of guests that the CPU made for the dispatch are the ones of its run's
+/// entries, and in each the VP ran on its own registers (`ran::on_own`, T6).
 // Its own prover, so that the module's other queries don't crowd its own (#3036).
 #[allow(clippy::too_many_arguments, reason = "the CPU, the VP, and what the glue lends the dispatch")]
 #[verifier::spinoff_prover]
@@ -907,8 +921,11 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
             Refusal::Shutdown,
         )),
         r.2@ is None ==> final(calls)@.made() == Seq::<Call>::empty(),
+        final(cpu).runs_on() == old(cpu).runs_on(),
+        r.2@ is None ==> final(cpu).runs() == old(cpu).runs(),
         r.2@ matches Some(s) ==> {
             &&& final(calls)@.made() == ran::calls(s.ran)
+            &&& ran::on_own::<P>(old(cpu).runs_on(), old(cpu).runs(), final(cpu).runs(), s.ran)
             &&& s.ran matches Some(n) ==> n.steps.gated() ==> held_back::<P>(n.end.block)
             &&& spec::made(s)
             &&& r.0 matches Err(f) ==> spec::refusal(old(cpu), s, rules) == Some(f)
@@ -1112,6 +1129,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
         assert(spec::refusal(&*cpu, seen->Some_0, rules) == refusal);
         assert(refusal is None ==> spec::started(seen->Some_0));
         assert(refusal is None ==> pic == spec::page_pic(seen->Some_0));
+        ran::lemma_not_run::<P>(cpu.runs_on(), cpu.runs());
     }
     if let Some(refused) = refusal {
         claim.put_seal(Tracked(seal));
@@ -1130,6 +1148,10 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
         return (Err(refused), None, Ghost(seen));
     }
     let mut claim = slot.run(claim, binding.cpu);
+    proof {
+        // The dispatch found the VP not shut down, and kept its activity since.
+        lemma_active(claim.record(), caps);
+    }
     let (end, deadline) = run_held::<P, H, M>(
         cpu,
         binding,

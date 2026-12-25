@@ -334,7 +334,7 @@ impl<B: ControlBlock> Leg<B> {
                 fresh(l.planned_a.redo, l.planned_a.inject),
                 false,
             ),
-            Step::Ran => t == s,
+            Step::Ran(_) => t == s,
             Step::PicBack(_) => !apic && t == s,
             Step::Passed(e) => self.runs(e.rec) && t == self.ran(e.rec),
             Step::Forwarded(e, _) => {
@@ -394,7 +394,7 @@ impl<B: ControlBlock> Leg<B> {
         &&& self.side matches Some(l) ==> sided(x, l, self.from.left)
         &&& self.found() == self.side && self.locked() == self.v
         &&& match self.step {
-            Step::Ran => true,
+            Step::Ran(_) => true,
             Step::Planned(l) => !apic && {
                 &&& x.events == l.planned_a.words.events
                 &&& l.planned_a.quiet

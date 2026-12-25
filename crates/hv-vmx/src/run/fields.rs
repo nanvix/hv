@@ -15,6 +15,7 @@ use hv_hwspec::regs::{
 use hv_hwspec::vmx::controls::VmcsControls;
 use hv_hwspec::vmx::guest::{Segment, VmcsGuest};
 use hv_virt::block::ControlBlock;
+use hv_virt::block::spec::IA32_SPEC_CTRL;
 use hv_virt::guest::proofs::lemma_regs;
 use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Reg as View, Segment as Name};
@@ -26,6 +27,7 @@ use super::{Prepared, Run, nmi_cut_short};
 use crate::block::Block;
 use crate::block::spec::{canonical_guest, descriptor, without_segments};
 use crate::view::spec::attributes;
+use crate::vmcs::spec::{code_switches, transitions_switch};
 use crate::vmcs::{Checked, Unchecked, Vmcs, field};
 
 verus! {
@@ -327,6 +329,44 @@ pub open spec fn due(g: Guest, r: Reg) -> int {
         },
         _ => 0,
     }
+}
+
+/// What a child whose block hv-virt sees as `g` must find in register `r`, one that the transitions
+/// or hv-vmx's own code switch, at its next entry, in the same way as `due`: its block holds its
+/// CR2, its debug registers, and its IA32_SPEC_CTRL, too. Of DR6, the processor fixes some bits,
+/// which this doesn't know (`soft_spec::due`).
+pub open spec fn child_due(g: Guest, r: Reg) -> int {
+    match r {
+        Reg::Msr(index) if index == IA32_SPEC_CTRL => g.spec_ctrl as int,
+        Reg::Cr2 => g.reg(View::Cr2) as int,
+        Reg::Dr(n) => g.reg(
+            if n == 6 {
+                View::Dr6
+            } else {
+                View::Dr(n)
+            },
+        ) as int,
+        _ => due(g, r),
+    }
+}
+
+/// hv-virt's interface speaks of register `r` in full (`Processor::exact`), where `on` says whether
+/// hv switches IA32_SPEC_CTRL: the transitions or hv-vmx's own code switch it, and it isn't DR6, of
+/// which the processor fixes some bits.
+pub open spec fn exact(on: bool, r: Reg) -> bool {
+    transitions_switch(r) || code_switches(r, on) && r != Reg::Dr(6)
+}
+
+/// hv took what the guest of run `e` left into view `g`, but for the bits of CR0 and CR4 that hv owns
+/// (`kept`), in every register that the interface speaks of (`exact`).
+pub open spec fn takes(on: bool, e: Run, g: Guest) -> bool {
+    forall|r: Reg|
+        exact(on, r) ==> kept(
+            (g.cr0_owned.mask, g.cr4_owned.mask),
+            r,
+            #[trigger] (e.left)(r),
+            child_due(g, r),
+        )
 }
 
 /// Shadow `v`'s guest state is what the VMCS holds, `m`, but for the VMCS link pointer, which hv

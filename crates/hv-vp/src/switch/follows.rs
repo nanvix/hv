@@ -84,7 +84,7 @@ proof fn lemma_goes<B: ControlBlock>(leg: Leg<B>)
         leg.goes(),
 {
     match leg.step {
-        Step::Ran => lemma_no_step(leg),
+        Step::Ran(_) => lemma_no_step(leg),
         _ if leg.from.rec.apic => {
             reveal(Leg::given);
         },
