@@ -470,6 +470,7 @@ impl<H: Port + Reentry> Runner<H> {
             old(block).guest() == (Guest {
                 regs: old(block).guest().regs,
                 syscall: old(block).guest().syscall,
+                spec_ctrl: old(block).guest().spec_ctrl,
                 ..taken.guest()
             }),
             owned_kept(old(block).guest(), taken.guest()),
