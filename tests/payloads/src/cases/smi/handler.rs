@@ -17,6 +17,7 @@ use core::ptr;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use crate::boot::Info;
+use crate::time;
 
 /// The chipset's SMI command port (APM_CNT), and the case's command, which means nothing to QEMU.
 pub const PORT: u8 = 0xb2;
@@ -48,6 +49,8 @@ const MAILBOX: u32 = 0x3_9000;
 const MEMORY: [(u64, u64); 2] = [(0x3_8000, 0x2000), (0x3_f000, 0x2000)];
 /// How often a handler looks for another CPU's before it gives up, about a second's worth.
 const SPINS: u32 = 1 << 28;
+/// How long the handlers may take to be done with a command, in microseconds.
+const SETTLE_US: u64 = 1_000_000;
 /// How long a CPU that gave a command waits for the SMI, in turns of a loop. QEMU raises it at once,
 /// but TCG takes it only at the next branch.
 const WAIT: u32 = 10_000;
@@ -73,8 +76,9 @@ pub struct Mailbox {
 /// What a CPU's handler records.
 #[repr(C)]
 struct Record {
-    /// How many commands it has come to.
+    /// How many commands it has come to, and how many it's done with.
     runs: AtomicU32,
+    done: AtomicU32,
     /// The bits that any command found set in the CPU's registers, since [`expect`].
     seen: [AtomicU64; 16],
 }
@@ -146,8 +150,17 @@ pub fn relocated() -> bool {
     mailbox().relocate.load(Ordering::Acquire) == 0
 }
 
+/// Whether every CPU's handler is done with the last command, all of which have come to it: until
+/// then, the mailbox is still theirs, though the command is over on the CPU that gave it.
+pub fn settled() -> bool {
+    let done = |record: &Record| {
+        record.done.load(Ordering::Acquire) == record.runs.load(Ordering::Acquire)
+    };
+    time::wait_for(SETTLE_US, || mailbox().records.iter().all(done))
+}
+
 /// Has the handler change the registers of the CPUs whose bits are set in `change` from now on, and
-/// forget which registers it has seen.
+/// forget which registers it has seen. The handlers must have [`settled`].
 pub fn expect(change: u32) {
     let mailbox = mailbox();
     mailbox.change.store(change, Ordering::Release);
@@ -230,6 +243,8 @@ smi_handler:
     cmp ecx, 8 * 16
     jne 5b
     xor dword ptr [ebx + {saved_rflags}], edx
+    mov eax, dword ptr [edi + {runs}]
+    mov dword ptr [edi + {done}], eax
     rsm
     .global smi_handler_end
 smi_handler_end:
@@ -336,6 +351,7 @@ smi_watch:
     records = const offset_of!(Mailbox, records),
     record = const size_of::<Record>(),
     runs = const offset_of!(Record, runs),
+    done = const offset_of!(Record, done),
     seen = const offset_of!(Record, seen),
     smbase = const SMBASE,
     stride_shift = const STRIDE_SHIFT,

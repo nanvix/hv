@@ -160,7 +160,7 @@ fn others_registers(h: &mut Harness) {
         // SAFETY: the function only runs CPUID, and keeps every register that Rust needs.
         unsafe { handler::smi_watch(&mut registers) };
     }
-    let done = posted && smp::join(0, commands, CALL_US);
+    let done = posted && smp::join(0, commands, CALL_US) && handler::settled();
     let each = handler::runs()
         .iter()
         .zip(runs)
@@ -192,7 +192,7 @@ fn callers_registers(h: &mut Harness, n: usize) {
     let id = IDS[n].load(Ordering::Relaxed);
     handler::expect(1 << n);
     let runs = handler::runs();
-    let ran = on(n, answer);
+    let ran = on(n, answer) && handler::settled();
     let each = handler::runs()
         .iter()
         .zip(runs)
