@@ -199,9 +199,10 @@ pub enum Refusal {
     /// The DMAR leaves out `unit`, whose registers are `at` this address, though there's a device
     /// behind it.
     UnitLeftOut { unit: Unit, at: u64 },
-    /// The registers of the default unit and of the graphics' both give `at`, where there can be
-    /// only one.
-    UnitsShareBase { at: u64 },
+    /// `unit`'s register gives `at`, where another's has its unit already.
+    UnitsShareBase { unit: Unit, at: u64 },
+    /// `ports` of the processor's Thunderbolt ports are there, but only `on` of their units are on.
+    PortWithoutUnit { ports: usize, on: usize },
 }
 
 /// A refusal as hv's log says it, after `hv: error: `: "hv refuses to start: ", then why.
@@ -329,8 +330,14 @@ impl fmt::Display for Refusal {
                 write!(f, "nothing translates the DMA of {devices}: the DMAR leaves out ")?;
                 write!(f, "{register}'s VT-d unit, at {at:#x}")
             },
-            Refusal::UnitsShareBase { at } => {
-                write!(f, "GFXVTBAR and VTDPVC0BAR both place a VT-d unit at {at:#x}")
+            Refusal::UnitsShareBase { unit, at } => {
+                let (_, register) = unit.names();
+                write!(f, "{register} places a second VT-d unit at {at:#x}")
+            },
+            Refusal::PortWithoutUnit { ports, on } => {
+                let (devices, _) = Unit::Thunderbolt(0).names();
+                write!(f, "nothing translates the DMA of {devices}: {ports} are there, ")?;
+                write!(f, "with {on} of their VT-d units on")
             },
         }
     }

@@ -255,8 +255,16 @@ fn says_each_refusal_as_hvs_log_does() {
              VT-d unit, at 0xfed90000",
         ),
         (
-            Refusal::UnitsShareBase { at: 0xfed9_1000 },
-            "GFXVTBAR and VTDPVC0BAR both place a VT-d unit at 0xfed91000",
+            Refusal::UnitsShareBase {
+                unit: Unit::Thunderbolt(3),
+                at: 0xfed9_1000,
+            },
+            "MCHBAR + 78A0h places a second VT-d unit at 0xfed91000",
+        ),
+        (
+            Refusal::PortWithoutUnit { ports: 2, on: 1 },
+            "nothing translates the DMA of a Thunderbolt port (00:07.0 to 00:07.3): 2 are there, \
+             with 1 of their VT-d units on",
         ),
     ];
     for (refusal, line) in cases {

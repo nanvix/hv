@@ -50,10 +50,10 @@
 //! DMAR lists every device in a VT-d unit's device scope. It weakens hv's protections: hv then
 //! starts even if no VT-d unit has INCLUDE_PCI_ALL set, so a device that no unit lists does DMA
 //! without translation and can reach any memory, hv's included. hv also starts where the DMAR leaves
-//! out the processor's default unit or its graphics', where one of these is off, or where hv can't
-//! tell where they are, and the DMA of the devices behind such a unit may then go untranslated. hv
-//! logs a warning on every boot with it, whatever `log` says. Never set it on a machine whose
-//! devices aren't trusted.
+//! out one of the processor's own units whose device is there, such as the graphics', where one of
+//! these is off, or where hv can't tell where they are, and the DMA of the devices behind such a
+//! unit may then go untranslated. hv logs a warning on every boot with it, whatever `log` says.
+//! Never set it on a machine whose devices aren't trusted.
 //!
 //! `unsafe_unlocked_platform = true` is for development platforms only too, such as QEMU, whose
 //! host bridge has none of the lock bits that firmware sets on real platforms. It weakens hv's
@@ -113,8 +113,8 @@ pub struct Hv {
     pub panic_seconds: u16,
     /// Whether every hardware thread runs a root vCPU, SMT siblings included.
     pub smt: bool,
-    /// Whether hv starts when no VT-d unit has INCLUDE_PCI_ALL set, or when the DMAR leaves out the
-    /// processor's default unit or its graphics': development only, and unsafe.
+    /// Whether hv starts when no VT-d unit has INCLUDE_PCI_ALL set, or when the DMAR leaves out one
+    /// of the processor's own units: development only, and unsafe.
     pub unsafe_vtd_without_catch_all: bool,
     /// Whether hv starts when it can't tell that firmware closed the platform's lock bits:
     /// development only, and unsafe.

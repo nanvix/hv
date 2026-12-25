@@ -3,6 +3,7 @@
 
 //! What hv takes from the DMAR, and what it requires of the units' registers.
 
+use hv_acpi::dmar::PathEntry;
 use hv_acpi::dmar::spec::{structures, valid_dmar};
 use hv_acpi::sdt::spec::table_at;
 
@@ -63,6 +64,34 @@ pub open spec fn taken(bytes: Seq<u8>, dmar: Dmar) -> bool {
             &&& #[trigger] valid_dmar(t@)
             &&& dmar.haw == t@[36]
             &&& gives(structures(t), dmar.units@, dmar.windows@, dmar.rmrrs@)
+        }
+}
+
+/// Device scope `s` is the PCI function `function` of bus 0, by its device in bits 7:3 and its
+/// function in bits 2:0 (§8.3.1).
+pub open spec fn is_function(s: DeviceScope, function: u8) -> bool {
+    &&& s.kind == SCOPE_PCI_ENDPOINT
+    &&& s.start_bus == 0
+    &&& s.path.spec_items() == seq![PathEntry { device: function >> 3, function: function & 7 }]
+}
+
+/// Remapping structure `s` is a unit that names `function` of bus 0.
+pub open spec fn lists(s: RemappingStructure, function: u8) -> bool {
+    s matches RemappingStructure::Drhd(d) && exists|j: int|
+        0 <= j < d.scopes.spec_items().len() && is_function(
+            #[trigger] d.scopes.spec_items()[j],
+            function,
+        )
+}
+
+/// The valid DMAR at the start of `bytes` has a unit that names `function` of bus 0.
+pub open spec fn names(bytes: Seq<u8>, function: u8) -> bool {
+    exists|t: &[u8], i: int|
+        {
+            &&& table_at(bytes) == Some(t@)
+            &&& valid_dmar(t@)
+            &&& 0 <= i < structures(t).len()
+            &&& #[trigger] lists(structures(t)[i], function)
         }
 }
 

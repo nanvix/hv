@@ -33,6 +33,43 @@ fn rmrr(base: u64, limit: u64) -> Vec<u8> {
     [&header[..], &base.to_le_bytes(), &limit.to_le_bytes()].concat()
 }
 
+/// `structure` with a device scope of type `kind`: from bus `bus`, the (device, function) hops of
+/// `path`.
+fn scoped(mut structure: Vec<u8>, kind: u8, bus: u8, path: &[(u8, u8)]) -> Vec<u8> {
+    let hops = path
+        .iter()
+        .flat_map(|&(device, function)| [device, function]);
+    structure.extend([kind, 6 + 2 * path.len() as u8, 0, 0, 0, bus]);
+    structure.extend(hops);
+    let len = structure.len() as u16;
+    structure[2..4].copy_from_slice(&len.to_le_bytes());
+    structure
+}
+
+#[test]
+fn finds_the_functions_that_a_unit_names() {
+    // The imaging unit, 00:05.0, on a unit that names another function first.
+    let unit = scoped(drhd(0, 0, 0xfed9_2000), 1, 0, &[(2, 0)]);
+    let table = dmar(&[
+        drhd(INCLUDE_PCI_ALL, 0, 0xfed9_1000),
+        scoped(unit, 1, 0, &[(5, 0)]),
+    ]);
+    assert!(names(&table, 5 << 3) && names(&table, 2 << 3));
+    assert!(!names(&table, 5 << 3 | 1) && !names(&table, 0));
+    // An RMRR's device, a bridge with everything behind it, a device behind a bridge, and one on
+    // another bus don't count, and neither does a DMAR that doesn't parse.
+    let unit = |kind, bus, path: &[_]| dmar(&[scoped(drhd(0, 0, 0xfed9_2000), kind, bus, path)]);
+    for table in [
+        dmar(&[scoped(rmrr(0x7c00_0000, 0x7c7f_ffff), 1, 0, &[(5, 0)])]),
+        unit(2, 0, &[(5, 0)]),
+        unit(1, 0, &[(5, 0), (0, 0)]),
+        unit(1, 1, &[(5, 0)]),
+        unit(1, 0, &[(5, 0)])[..70].to_vec(),
+    ] {
+        assert!(!names(&table, 5 << 3));
+    }
+}
+
 #[test]
 fn takes_the_units_their_registers_and_the_rmrrs() {
     let table = dmar(&[
