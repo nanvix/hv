@@ -412,8 +412,8 @@ that stays unproven; see each path's "Nothing checks".
   4. the exit that returns the CPU to the root, with the exit message.
 
   The T7 refinement of its steps is on main (#2231): each hold, exit and return of the run is the model's step for the
-  VP where the run's code states it, but for two returns (#3031): where hv refuses the VP's entry, and where it shuts
-  down a VP whose XSAVE area XRSTORS wouldn't take. It's given four
+  VP, by the run's own steps, but for two returns (#3031): where hv refuses the VP's entry, and where it shuts down a VP
+  whose XSAVE area XRSTORS wouldn't take. It's given four
   premises, which the paragraph below names where it takes them. The run returns its own steps, each from where the one
   before it ended, a stage B VP's holds at an exit among them (`child::steps::Steps`), and the dispatch hands them on.
   hv-vp proves that hv-spec's go along with them, whatever comes from elsewhere in between, under premises that it
@@ -473,12 +473,12 @@ that stays unproven; see each path's "Nothing checks".
   leave it (`switch::served::lemma_served_a`, `lemma_served_b`, `switch::own::lemma_answered_a`, `lemma_answered_b`),
   given that its registers are the ones that the step gives, which hv-spec defines for the fast calls, CPUID, the own
   steps' MSRs and a child's exits, and leaves opaque for the rest (`exit::handled_effect`, #2788). For a child's exits
-  that hv handles itself, `switch::effected` proves that premise from what the run's code states
+  that hv handles itself, `switch::effected` proves that premise from what the run's steps state
   (`lemma_effected_regs`), for hv-spec's exit as hv-virt's `model_exit` gives it, given that the backend's report
   gives its exit reason and qualification as hv-spec reads them, which `Processor::enter` ensures and the run states
   (`child::handled_itself`, #2787), and given two facts that every parked record has, and that the run states too
   (`features_hosted`, `limits_ok`, #3078). For the steps of their own, `switch::answered` proves that premise from what
-  the run's code states, under narrower premises that it names: that hv's exit and what hv read of the host are the
+  the run's steps state, under narrower premises that it names: that hv's exit and what hv read of the host are the
   model's (`answered_as`): to answer a synthetic MSR, and a call's input and XMMs, which are the ones that the CPU
   holds (`child::HostRead`, `switch::follows::live`); and that a stage B flush's caller's registers, at the call and
   at the wait's end, are the ones that the exit left the record with but for its APIC side, which the receipts below may
@@ -967,8 +967,8 @@ and the pending event's delivery, #881), the records' state (#1298), the exits t
 all on main, and so are its refinement's third stage's first steps (#1233, #1510, #1529, #1557, #1659), with the
 switched MSRs' check and the XSAVE header's check after each run in verified code (#1694, #1707), and the records'
 invariant that keeps every parked VP's XCR0 and XSAVE area loadable (#1728, #1741); that stage's next step is on main
-too (T7, #2231), given the premises under "Nothing checks" below: the holds, exits and returns of the run whose steps
-its code states, as the model's, and the per-CPU refusal set. Children run under SVM too, since svm-children (#1923,
+too (T7, #2231), given the premises under "Nothing checks" below: the holds, exits and returns of the run, by the steps
+that it returns, as the model's, and the per-CPU refusal set. Children run under SVM too, since svm-children (#1923,
 #1932, #1958, #1972), through the backend's `Backend` trait, whose SVM instance switches a child's SYSCALL MSRs through
 its VMCB and gives hv-svm's fetch the child's memory.
 
