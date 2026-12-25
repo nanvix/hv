@@ -28,7 +28,7 @@
 use vstd::prelude::*;
 
 use hv_virt::block::ControlBlock;
-use hv_virt::event::Injection;
+use hv_virt::event::{Injection, Plan};
 use hv_virt::exit::ExitInfo;
 #[cfg(verus_keep_ghost)]
 use hv_virt::exit::{Disposition, Exit};
@@ -41,6 +41,7 @@ use super::calls::Call;
 use super::own;
 use super::{
     Accessed, Exited, Given, HaltHeld, Halting, Late, PicBack, Probed, Served, Stop, Untaken,
+    Windows,
 };
 #[cfg(verus_keep_ghost)]
 use super::{
@@ -49,6 +50,8 @@ use super::{
 };
 #[cfg(verus_keep_ghost)]
 use crate::apic::access::{Access, Outcome};
+#[cfg(verus_keep_ghost)]
+use crate::apic::plan::spec::accepts_pic;
 use crate::record::Record;
 #[cfg(verus_keep_ghost)]
 use crate::record::spec::child_guest;
@@ -63,11 +66,11 @@ verus! {
 pub enum Phase {
     /// The VP is out of an entry: it's as its record and its run page's PIC vector hold it.
     Out,
-    /// hv planned an entry, which injects `inject`, if anything, and carries the PIC's vector
-    /// `carried` of the VP's delivery, if that delivery is the PIC's (`Pic::carried`). hv-spec's VP
-    /// has the injection as its pending interruption already. The record gets it only if the entry
-    /// runs nothing (`requeued`).
-    Planned { inject: Option<Injection>, carried: Option<u8> },
+    /// hv planned entry `plan`, which injects `plan.inject`, if anything, opens the windows that `opens`
+    /// says, and carries the PIC's vector `carried` of the VP's delivery, if that delivery is the PIC's
+    /// (`Pic::carried`). hv-spec's VP has the injection as its pending interruption already. The record
+    /// gets it only if the entry runs nothing (`requeued`).
+    Planned { plan: Plan, carried: Option<u8> },
     /// The entry ran the VP to exit `info`, which hv handles. The entry held back the delivery `held`,
     /// and carried the PIC's vector `carried`. `did` has what hv did at the exit so far: each step
     /// there adds its part, and the exit's own step reads that nothing is missing.
@@ -204,8 +207,9 @@ pub ghost struct Entered {
 pub enum Step<B> {
     /// hv planned an entry, as `Late` says: hv-spec's `Inject` of the event that the plan took fresh,
     /// in stage B after the timer's `Expire`, or nothing (`switch::unplanned::lemma_late_a`,
-    /// `switch::stage_b::early::lemma_late_b`).
-    Planned(Late<B>),
+    /// `switch::stage_b::early::lemma_late_b`). It opens the windows that `opens` says, of the ones that
+    /// the VMM asked for, which hv read (`Host::asked`).
+    Planned(Late<B>, Windows),
     /// The entry ran the VP to its exit: hv-spec's `Run`.
     Ran(Made),
     /// The exit's handling gave back an event that it displaced (`Untaken::ok`): hv-spec's `Untake`
@@ -282,7 +286,7 @@ impl<B: ControlBlock> Step<B> {
     /// The stop that the step ends the run with, if it does.
     pub open spec fn stop(self) -> Option<Stop> {
         match self {
-            Step::Planned(_) | Step::Ran(_) | Step::Passed(_) | Step::Served(_) => None,
+            Step::Planned(..) | Step::Ran(_) | Step::Passed(_) | Step::Served(_) => None,
             Step::Untaken(_) | Step::Given(_) | Step::PicBack(_) | Step::Probed(_) => None,
             Step::Accessed(_) | Step::Halted(..) => None,
             Step::Shut(_) | Step::Reflected(_) => Some(Stop::Shutdown),
@@ -291,14 +295,15 @@ impl<B: ControlBlock> Step<B> {
         }
     }
 
-    /// The run's calls of its host, which were `made`, with the ones that hv has to make for the step
-    /// (`super::calls`): each entry that hv planned has its check, whose token goes unused if hv then
-    /// doesn't make the entry; each entry that hv makes tells the host first, and each exit that
-    /// reached the processor tells it after (`entered`); an NMI's exit, which hv forwards, goes to hv's
-    /// NMI handler; and an exit that hv served has the calls that it asks for (`own::spec::calls`).
+    /// The run's calls of its host, which were `made`, with the ones that hv has to make for the
+    /// step (`super::calls`): each entry that hv planned has its check, whose token goes unused if
+    /// hv then doesn't make the entry, and the read of the VMM's windows that its plan opens; each
+    /// entry that hv makes tells the host first, and each exit that reached the processor tells it
+    /// after (`entered`); an NMI's exit, which hv forwards, goes to hv's NMI handler; and an exit
+    /// that hv served has the calls that it asks for (`own::spec::calls`).
     pub open spec fn calls(self, made: Seq<Call>) -> Seq<Call> {
         match self {
-            Step::Planned(_) => made.push(Call::Refresh),
+            Step::Planned(_, w) => made.push(Call::Refresh).push(Call::Windows(w)),
             Step::Yield(_, Reach::Checked) => made.push(Call::Refresh).push(Call::Unused),
             Step::Yield(_, Reach::Planned) => made.push(Call::Unused),
             Step::Yield(_, Reach::Gated) => made.push(Call::Entering),
@@ -347,7 +352,7 @@ impl<B: ControlBlock> Step<B> {
         &&& from.phase matches Phase::Exited { did: Did { own: Own::Ends(due), .. }, .. }
             ==> to.phase is Exited || self.stop() == Some(due)
         &&& match self {
-            Step::Planned(l) => planned(l, from, to),
+            Step::Planned(l, w) => planned(l, w, from, to),
             Step::Ran(_) => ran(from, to),
             Step::Untaken(u) => u.ok() && from.rec.apic && gave_back(
                 u.injection,
@@ -414,14 +419,22 @@ pub open spec fn entered(made: Seq<Call>, nmi: bool) -> Seq<Call> {
 
 /// hv planned an entry at point `from`, which it leaves at `to`, as `l` says (`Late::of`,
 /// `pic_from`): from the record and, in stage B, the run page's vector of `from`, with the plan's
-/// injection, and the PIC's vectors that the plan leaves. It changes neither the record nor, in stage
-/// A, the run page's vector.
-pub open spec fn planned<B: ControlBlock>(l: Late<B>, from: Point<B>, to: Point<B>) -> bool {
+/// injection, and the PIC's vectors that the plan leaves; with the windows that `opens` says, given the
+/// windows `w` that the VMM asked for. It changes neither the record nor, in stage A, the run page's
+/// vector.
+pub open spec fn planned<B: ControlBlock>(
+    l: Late<B>,
+    w: Windows,
+    from: Point<B>,
+    to: Point<B>,
+) -> bool {
     &&& from.phase is Out
     &&& to.rec == from.rec
-    &&& to.phase matches Phase::Planned { inject, carried } && {
+    &&& to.phase matches Phase::Planned { plan, carried } && {
+        let inject = plan.inject;
         &&& l.of(from.rec, inject, carried is Some)
         &&& pic_from(l, from.rec, carried, to.left)
+        &&& opens(l, w, from.rec, to.left, plan)
         &&& if from.rec.apic {
             &&& l.planned.rec == from.rec && l.planned.pic == from.left
             &&& l.planned.plan.inject == inject
@@ -432,12 +445,46 @@ pub open spec fn planned<B: ControlBlock>(l: Late<B>, from: Point<B>, to: Point<
     }
 }
 
+/// Plan `mine`, hv's own for an entry of the VP of record `rec`, that opens the windows `w` that the
+/// VMM asked for too, where the VP can take their events: none while the entry holds back a delivery
+/// to redo, which the VP takes before any other; otherwise the NMI window, and the interrupt window
+/// once CR8 is below the priority class that it asks for, if any.
+pub open spec fn opening<B>(mine: Plan, w: Windows, rec: Record<B>) -> Plan {
+    let free = mine.inject is Some || rec.redo is None;
+    Plan {
+        inject: mine.inject,
+        interrupt_window: mine.interrupt_window || free && w.interrupt && (w.class == 0 || rec.cr8
+            < w.class),
+        nmi_window: mine.nmi_window || free && w.nmi,
+    }
+}
+
+/// Entry plan `plan`, which hv planned from record `rec` as `l` says, and which leaves the run page's
+/// PIC vector `left`, opens hv's windows and the VMM's, `w` (`opening`): in stage A, those of the plan
+/// that hv made of the VP's events (`Planned::plan`); in stage B, those of the plan that it made of the
+/// APIC side, and the VMM's interrupt window, which is for its PIC alone, only once the vLAPIC
+/// accepts the PIC's interrupts and the run page's vector went.
+pub open spec fn opens<B: ControlBlock>(
+    l: Late<B>,
+    w: Windows,
+    rec: Record<B>,
+    left: Option<u8>,
+    plan: Plan,
+) -> bool {
+    if rec.apic {
+        let pic = w.interrupt && accepts_pic(l.planned.before) && left is None;
+        plan == opening(l.planned.plan, Windows { interrupt: pic, class: 0, nmi: w.nmi }, rec)
+    } else {
+        plan == opening(l.planned_a.plan(), w, rec)
+    }
+}
+
 /// The entry that hv planned at point `from` ran the VP (`Exit::entered`) to its exit, at point `to`,
 /// which the control block reports as hv-spec reads it (`reports`, `Exit::described`): the record's
 /// control block alone changed; the VP was active before and after, for hv-spec; the entry held back the
 /// delivery to redo unless the plan injected one; and the PIC's vectors stayed.
 pub open spec fn ran<B: ControlBlock>(from: Point<B>, to: Point<B>) -> bool {
-    &&& from.phase matches Phase::Planned { inject, carried } && to.phase matches Phase::Exited {
+    &&& from.phase matches Phase::Planned { plan, carried } && to.phase matches Phase::Exited {
         info,
         held,
         carried: c,
@@ -447,7 +494,7 @@ pub open spec fn ran<B: ControlBlock>(from: Point<B>, to: Point<B>) -> bool {
         &&& info.wf() && reports(info, report) && info.exit.described(report)
         &&& info.exit.entered()
         &&& did == Did::nothing()
-        &&& held == if inject is None {
+        &&& held == if plan.inject is None {
             from.rec.redo
         } else {
             None
@@ -676,7 +723,7 @@ pub open spec fn halts<B: ControlBlock>(stop: Stop, entry: bool, from: Point<B>)
 /// (`replanned`).
 pub open spec fn yielded<B: ControlBlock>(from: Point<B>, to: Point<B>) -> bool {
     let rec = match from.phase {
-        Phase::Planned { inject, carried } => requeued(from.rec, inject, carried is Some),
+        Phase::Planned { plan, carried } => requeued(from.rec, plan.inject, carried is Some),
         _ => from.rec,
     };
     &&& !(from.phase is Exited)

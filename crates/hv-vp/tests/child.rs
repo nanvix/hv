@@ -385,6 +385,10 @@ impl Host<Block> for Hv<'_> {
         })
     }
 
+    fn asked(&self, _: &mut Tracked<Calls>) -> Windows {
+        self.windows()
+    }
+
     fn refresh<'a>(
         &mut self,
         p: u64,

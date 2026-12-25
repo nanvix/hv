@@ -399,6 +399,10 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
         }
     }
 
+    fn asked(&self, _: &mut Tracked<Calls>) -> Windows {
+        self.windows()
+    }
+
     /// No other CPU changes the child's tables, so what the CPU caches of them stays current.
     fn refresh<'a>(
         &mut self,

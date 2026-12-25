@@ -859,6 +859,10 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         self.windows
     }
 
+    fn asked(&self, _: &mut Tracked<Calls>) -> Windows {
+        self.windows
+    }
+
     fn refresh<'a>(
         &mut self,
         p: u64,
