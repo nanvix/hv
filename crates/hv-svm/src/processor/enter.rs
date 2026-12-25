@@ -66,7 +66,7 @@ use super::spec::{
 use super::{Ran, Reentry, Runner};
 use crate::block::Block;
 #[cfg(verus_only)]
-use crate::block::events::spec::own_debug;
+use crate::block::events::spec::{own_debug, window_at_entry};
 use crate::block::events::{OwnDebug, Window};
 use crate::block::exit::Route;
 #[cfg(verus_only)]
@@ -82,7 +82,7 @@ use crate::block::run::regs::proofs::{
     lemma_routed, lemma_same_regs, lemma_started,
 };
 #[cfg(verus_only)]
-use crate::block::run::regs::{adjusts, followed, passes, ran_last};
+use crate::block::run::regs::{adjusts, followed, keeps_debugctl, passes, ran_last};
 #[cfg(verus_only)]
 use crate::block::run::spec::{holds, owned_kept};
 use crate::cpu::{Vmrun, stall};
@@ -192,7 +192,7 @@ impl<H: Port + Reentry> Runner<H> {
     /// step may run it (`step::arm`), with the bytes at RIP fetched through hv's wiring.
     fn shadow_step(&self, block: &mut Block) -> (a: Option<Armed>)
         requires
-            old(block).guest().injection is None,
+            window_at_entry(old(block).guest()) is Shadow,
             self.spec_valid(old(block)),
         ensures
             final(block).guest().injection is None,
@@ -577,6 +577,7 @@ impl<H: Port + Reentry> Runner<H> {
             // The exit is that of the last run, which hv stepped with `armed`, if at all.
             Chain::of(r0, *self, b0).went_in(armed),
             holds_exit(self.on(), self.spec_runs().last(), *old(block)),
+            keeps_debugctl(self.spec_runs().last(), armed, old(block).guest()),
             self.spec_runs().last().guest == taken.guest(),
         ensures
             n matches Next::Done(info) ==> ran_on(r0, *self, b0, *final(block), info),
@@ -901,7 +902,7 @@ impl<H: Port + Reentry> Runner<H> {
             if !(outcome is Exited) {
                 lemma_holding(r0, *self, b0, taken@, *block, armed);
             }
-            lemma_logged(r0, was, *self, b0, b, *block, outcome);
+            lemma_logged(r0, was, *self, b0, b, armed, *block, outcome);
             lemma_in_chain(r0, was, *self, b0, b, *block, armed, outcome);
         }
         if let Ran::Exited = outcome {
