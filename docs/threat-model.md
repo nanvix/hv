@@ -182,11 +182,11 @@ flowchart LR
     registers for them, and changes none, but for RAX at a trapped IN, as above. On the chipsets that hv accepts, we
     know of no firmware that does otherwise, and no document rules it out. There are two kinds:
     - **SMIs that no command caused,** such as one of the chipset's own timer (SMI_EN's SWSMI_TMR_EN), of a device's
-      interrupt message, of an I/O APIC entry, or, on Intel's processors, of a local APIC's LVT entry. The port still
-      has the last command then. A handler that took it for a new one would run it again, and could change hv's
-      registers. It can tell, since the chipset notes whether a write to the port raised an SMI (SMI_STS's APM_STS,
-      Intel's 631120 §4.2.6). EDK II's dispatcher for Intel's 600 series goes by that, and so does coreboot. The root's
-      SMI IPIs would be of this kind, too, but hv drops them.
+      interrupt message, or, on Intel's processors, of a local APIC's LVT entry. The port still has the last command
+      then. A handler that took it for a new one would run it again, and could change hv's registers. It can tell,
+      since the chipset notes whether a write to the port raised an SMI (SMI_STS's APM_STS, Intel's 631120 §4.2.6). EDK
+      II's dispatcher for Intel's 600 series goes by that, and so does coreboot. The root's SMI IPIs would be of this
+      kind, too, but hv drops them.
     - **Commands that come another way,** such as by the graphics device's register for SMIs, which has a function
       number (SWSMI, Intel's 631122 §4.1.52), or by the chipset's for "passing commands from the OS to the SMI handler"
       (TCO_DAT_IN, 631120 §32.1.2). On AMD's processors, an LVT entry's SMI is one, too: the processor itself accesses
