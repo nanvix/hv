@@ -55,8 +55,8 @@ pub open spec fn ran(table: Map<VpIndex, Vp>, vps: Map<VpIndex, Vp>) -> bool {
 /// hv-spec's state `st` with each of its CPUs that protocol state `s` has inside the partition that
 /// `st` has it run taken to be the protocol's (`abs_cpu`, over history `h`), in the mode that `st`
 /// gives it, and the other CPUs as `st` has them: those that `s` doesn't have inside a partition
-/// or doesn't have at all, and those that `st` took back to the root at their dispatch's park
-/// while `s` still has them inside the child, until their next enter.
+/// or doesn't have at all, and those that it has inside another partition than `st` does, for a
+/// dispatch (`o1`'s `running_ok`).
 pub open spec fn settle(st: State, s: ShootdownProtocol::State, h: History) -> State {
     State {
         cpus: Map::new(
@@ -368,10 +368,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// which each CPU that protocol state `s` has inside the partition that `st` has it run is the
     /// protocol's: hv-spec allows that state then (`caches_settle`), and its invariant holds. Each
     /// such CPU meets hv-spec's invariant for its cache by the protocol's (`lemma_cpu_tlbs`), and
-    /// the others keep theirs, among them a CPU that hv-spec took back to the root at its
-    /// dispatch's park and that `s` still has inside the child, until its next enter. That gives
-    /// `system_ok`'s running clause at a hold's end, for the settled CPUs' caches, whatever the
-    /// hold's call and the other CPUs' protocol steps did to the generations and the history.
+    /// the others keep theirs, among them a CPU that `s` has inside another partition than `st`
+    /// does, for a dispatch. That gives `system_ok`'s running clause at a hold's end, for the
+    /// settled CPUs' caches, whatever the hold's call and the other CPUs' protocol steps did to the
+    /// generations and the history.
     pub proof fn lemma_settle(&self, st: State, s: ShootdownProtocol::State)
         requires
             self.runs(st),

@@ -21,8 +21,8 @@ use hv_spec::state::{
     FrameState, HypercallPage, Partition, Platform, State, hidden_pages, root_domain, root_space,
 };
 use hv_spec::system::lock::proofs::calls::{lemma_invalidate_alike, lemma_page_alike};
-use hv_spec::system::lock::proofs::{lemma_alike_trans, lemma_runs_alike};
-use hv_spec::system::lock::{guarded_alike, partition_alike, runs_unlocked};
+use hv_spec::system::lock::proofs::lemma_alike_trans;
+use hv_spec::system::lock::{guarded_alike, partition_alike};
 use hv_spec::system::proofs::{lemma_next, lemma_runs_inv};
 use hv_spec::system::{Step, init, next, runs};
 use vstd::arithmetic::power2::{lemma2_to64, pow2};
@@ -87,22 +87,15 @@ pub proof fn lemma_retyped_run(pre: State)
 
 /// The root's MTRR write leaves the machine's state alike the call's, `retyped(view)`, in what the
 /// table's lock guards, if the hold found it alike `view`. The machine takes the write's two
-/// `Invalidate` steps, from `s` to `s1` and from `s2` to `t`, and between them steps of the other
-/// CPUs, which don't need the lock.
-pub proof fn lemma_retyped_alike(
-    view: State,
-    s: State,
-    s1: State,
-    steps: Seq<Step>,
-    s2: State,
-    t: State,
-)
+/// `Invalidate` steps, from `s` to `s1` and from `s2` to `t`. What the other CPUs do between them,
+/// without the lock, leaves what it guards as it is, and keeps hv-spec's invariant.
+pub proof fn lemma_retyped_alike(view: State, s: State, s1: State, s2: State, t: State)
     requires
-        view.partitions.contains_key(ROOT),
         guarded_alike(view, s),
         inv(s),
         next(s, s1, Step::Invalidate { partition: ROOT }),
-        runs_unlocked(s1, steps, s2),
+        guarded_alike(s1, s2),
+        inv(s2),
         next(s2, t, Step::Invalidate { partition: ROOT }),
     ensures
         guarded_alike(retyped(view), t),
@@ -115,8 +108,6 @@ pub proof fn lemma_retyped_alike(
     assert(retyped(view).cpus =~= mid2.cpus);
     assert(retyped(view) == mid2);
     lemma_invalidate_alike(view, mid, s, s1, ROOT);
-    lemma_next(s, s1, Step::Invalidate { partition: ROOT });
-    lemma_runs_alike(s1, steps, s2);
     lemma_alike_trans(mid, s1, s2);
     lemma_invalidate_alike(mid, mid2, s2, t, ROOT);
     lemma_next(s2, t, Step::Invalidate { partition: ROOT });

@@ -7,9 +7,9 @@
 //! With each EPT `settled` at the hold's end, which `kept` gives, the hold keeps the machine
 //! between calls (`lemma_system_hold`). Its running clause holds of hv-spec's state at the hold's
 //! end with the CPUs inside the partition that it has them run taken to be the protocol's
-//! (`lemma_running_hold`), given how each such CPU came to be inside it, or parked, which the run
-//! loop's glue gives. `lemma_system_call` joins them into one step of the run loop's induction, a
-//! whole hold, whatever VPs the other CPUs enter, run, and park meanwhile.
+//! (`lemma_running_hold`), given how each such CPU came to be inside it, which the run loop's glue
+//! gives. `lemma_system_call` joins them into one step of the run loop's induction, a whole hold,
+//! whatever VPs the other CPUs enter, run, and park meanwhile.
 
 use hv_hwspec::addr::PhysMem;
 use hv_shootdown::protocol::{Phase, ShootdownProtocol};
@@ -18,9 +18,8 @@ use hv_spec::env::caches_settle;
 use hv_spec::invariant::inv;
 use hv_spec::prim::*;
 use hv_spec::state::State;
-use hv_spec::system::Step;
-use hv_spec::system::lock::proofs::{lemma_alike_trans, lemma_runs_alike};
-use hv_spec::system::lock::{guarded_alike, runs_unlocked};
+use hv_spec::system::lock::guarded_alike;
+use hv_spec::system::lock::proofs::lemma_alike_trans;
 use vstd::prelude::*;
 
 use super::super::call::{kept, lemma_settled_kept};
@@ -233,16 +232,14 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
     /// call and the other CPUs' VP switches and parks during it give, with each CPU inside the
     /// partition that `st_m` has it run taken to be the protocol's (`settle`, `t4::lemma_settle`),
     /// which hv-spec allows when the call returns (`caches_settle`). The run loop's glue gives each
-    /// CPU that is inside a partition at the hold's end as one that either:
-    /// - stayed inside it through the hold, in the VP of the hold's start and with its context's EPT
-    ///   pointer, as the holder does, inside the root, whose mode the call keeps, and as a CPU does
-    ///   that is still in its dispatcher since an exit, or since its dispatch's park;
-    /// - switched during the hold into a VP of that partition, with that partition's EPT pointer;
-    /// - or parked during the hold: hv-spec took it back to the root at its dispatch's park, while
-    ///   the protocol has it inside the child until its next enter.
-    /// One that stayed keeps the start's case: inside the partition that it runs, which has an EPT
-    /// (`caches::lemma_running`), whose pointer the hold keeps, or parked. A parked one isn't
-    /// settled, and asks nothing of its context.
+    /// such CPU at the hold's end as one that either:
+    /// - stayed inside the partition through the hold, in the VP of the hold's start and with its
+    ///   context's EPT pointer, as the holder does, inside the root, whose mode the call keeps, and
+    ///   as a CPU does that is still in its dispatcher since an exit;
+    /// - or entered it during the hold, with its EPT pointer.
+    /// One that stayed keeps the start's case: its partition has an EPT (`caches::lemma_running`),
+    /// whose pointer the hold keeps. A CPU inside another partition than `st_m` has it run isn't
+    /// settled, and nothing is asked of its context (`running_ok`).
     pub(in crate::partition) proof fn lemma_running_hold<C: CacheModel>(
         &self,
         t2: Self,
@@ -270,21 +267,14 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
             st_m.cpus.dom() == st.cpus.dom(),
             forall|p: PartitionId| #[trigger] self.ept_partition(p) ==> eptp2(p) == eptp(p),
             forall|c: CpuId| #[trigger]
-                st_m.cpus.contains_key(c) ==> s2.local.contains_key(c) && (
-                s2.local[c].phase is Inside ==> {
+                st_m.cpus.contains_key(c) ==> s2.local.contains_key(c) && (s2.local[c].phase == (
+                Phase::Inside { p: st_m.running(c).partition }) ==> {
                     ||| {
                         &&& s2.local[c].phase == s.local[c].phase
                         &&& st_m.cpus[c].mode == st.cpus[c].mode
                         &&& C::ptr(ctxs2(c)) == C::ptr(ctxs(c))
                     }
-                    ||| {
-                        &&& s2.local[c].phase == (Phase::Inside { p: st_m.running(c).partition })
-                        &&& C::ptr(ctxs2(c)) == eptp2(st_m.running(c).partition)
-                    }
-                    ||| {
-                        &&& st_m.cpus[c].mode is Root
-                        &&& s2.local[c].phase != (Phase::Inside { p: ROOT })
-                    }
+                    ||| C::ptr(ctxs2(c)) == eptp2(st_m.running(c).partition)
                 }),
         ensures
             caches_settle(st_m, st2),
@@ -293,28 +283,18 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
             forall|c: CpuId| #[trigger]
                 st2.cpus.contains_key(c) ==> t2.running_ok::<C>(st2, s2, ctxs2, eptp2, c),
     {
-        // A CPU that stayed inside its partition keeps the start's case: inside the partition that
-        // it runs, with the same EPT pointer, which the hold keeps, or parked.
+        // A CPU that stayed inside its partition has the start's EPT pointer, which the hold keeps.
         assert forall|c: CpuId| #[trigger]
-            st_m.cpus.contains_key(c) && s2.local[c].phase is Inside implies {
-            ||| {
-                &&& s2.local[c].phase == (Phase::Inside { p: st_m.running(c).partition })
-                &&& C::ptr(ctxs2(c)) == eptp2(st_m.running(c).partition)
-            }
-            ||| {
-                &&& st_m.cpus[c].mode is Root
-                &&& s2.local[c].phase != (Phase::Inside { p: ROOT })
-            }
-        } by {
+            st_m.cpus.contains_key(c) && s2.local[c].phase == (Phase::Inside {
+                p: st_m.running(c).partition,
+            }) implies C::ptr(ctxs2(c)) == eptp2(st_m.running(c).partition) by {
             if s2.local[c].phase == s.local[c].phase && st_m.cpus[c].mode == st.cpus[c].mode
                 && C::ptr(ctxs2(c)) == C::ptr(ctxs(c)) {
                 assert(st.cpus.contains_key(c));
                 assert(self.running_ok::<C>(st, s, ctxs, eptp, c));
                 let p = st.running(c).partition;
                 assert(st_m.running(c) == st.running(c));
-                if s.local[c].phase == (Phase::Inside { p }) {
-                    self.lemma_running(self.unrun(st), s, c, p);
-                }
+                self.lemma_running(self.unrun(st), s, c, p);
             }
         }
         t2.lemma_settle(st_m, s2);
@@ -338,8 +318,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
     /// finds the table's view `view`, and leaves `post`. In what the lock guards, the machine's
     /// state agrees with the first at its start, and with the second at its end, so the next hold
     /// can start from there (a VMCALL's from `t4::lemma_next_call`'s view). The premises are:
-    /// - the machine's steps, from `st` to `st_m`: steps that need no lock (`runs_unlocked`), to
-    ///   `st_a`; the holder's own, to `st_b`; and steps that need no lock again. Then each CPU
+    /// - the machine's: `st` becomes `st_a` by what happens without the lock, `st_b` by the
+    ///   holder's own step, and `st_m` by what happens without the lock again, which each time
+    ///   leaves what the lock guards as it is, and keeps hv-spec's invariant. hv-spec's steps that
+    ///   don't need the lock do (hv-spec's `system::lock::proofs::lemma_runs_alike`). Then each CPU
     ///   inside the partition that it runs is taken to be the protocol's (`settle`);
     /// - the holder's step: it leaves the machine's state alike `post` if it found it alike `view`.
     ///   Each call that a hold makes has a lemma that gives this from the call's contract: a VMCALL
@@ -347,10 +329,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
     ///   (`lemma_page_write_alike`), and the root's MTRR write (`lemma_retyped_alike`). A hold that
     ///   changes nothing that the lock guards gives it at once;
     /// - the call's: `t2.refines(post)` and `kept`, which each call of the table ensures;
-    /// - the run loop's: how each CPU that's inside a partition at the hold's end got there. It
-    ///   stayed through the hold, in its VP and context; or it entered the partition during the
-    ///   hold, for the VP that it runs, with that partition's pointer; or it parked its child's VP
-    ///   during the hold, and hasn't entered the root since;
+    /// - the run loop's: how each CPU that's inside the partition that hv-spec has it run at the
+    ///   hold's end got there. It stayed through the hold, in its VP and context, or it entered the
+    ///   partition during the hold, with that partition's pointer;
     /// - the protocol's state, the EPT pointers, physical memory, and each CPU's trace through the
     ///   hold, as `lemma_system_hold` takes them.
     pub(in crate::partition) proof fn lemma_system_call<C: CacheModel<F = A::F>>(
@@ -359,10 +340,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
         view: State,
         post: State,
         st: State,
-        before: Seq<Step>,
         st_a: State,
         st_b: State,
-        later: Seq<Step>,
         st_m: State,
         s: ShootdownProtocol::State,
         s2: ShootdownProtocol::State,
@@ -384,27 +363,24 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
         requires
             self.system_ok::<C>(st, s, tlbs, ctxs, pm, caches, caps, eptp),
             guarded_alike(view, st),
-            runs_unlocked(st, before, st_a),
+            guarded_alike(st, st_a),
+            inv(st_a),
             guarded_alike(view, st_a) && inv(st_a) ==> guarded_alike(post, st_b) && inv(st_b),
-            runs_unlocked(st_b, later, st_m),
+            guarded_alike(st_b, st_m),
+            inv(st_m),
             t2.refines(post),
             post.cpus.dom() == view.cpus.dom(),
             kept(t2, *self),
             forall|c: CpuId| #[trigger]
-                st_m.cpus.contains_key(c) && s2.local[c].phase is Inside ==> {
+                st_m.cpus.contains_key(c) && s2.local[c].phase == (Phase::Inside {
+                    p: st_m.running(c).partition,
+                }) ==> {
                     ||| {
                         &&& s2.local[c].phase == s.local[c].phase
                         &&& st_m.cpus[c].mode == st.cpus[c].mode
                         &&& C::ptr(ctxs2(c)) == C::ptr(ctxs(c))
                     }
-                    ||| {
-                        &&& s2.local[c].phase == (Phase::Inside { p: st_m.running(c).partition })
-                        &&& C::ptr(ctxs2(c)) == eptp2(st_m.running(c).partition)
-                    }
-                    ||| {
-                        &&& st_m.cpus[c].mode is Root
-                        &&& s2.local[c].phase != (Phase::Inside { p: ROOT })
-                    }
+                    ||| C::ptr(ctxs2(c)) == eptp2(st_m.running(c).partition)
                 },
             protocol_ok(s2),
             t2.agrees(s2),
@@ -440,9 +416,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
             guarded_alike(post, settle(st_m, s2, t2.history())),
     {
         let st2 = settle(st_m, s2, t2.history());
-        lemma_runs_alike(st, before, st_a);
         lemma_alike_trans(view, st, st_a);
-        lemma_runs_alike(st_b, later, st_m);
         lemma_alike_trans(post, st_b, st_m);
         t2.lemma_unrun(post);
         t2.lemma_runs_alike(post, st_m);
