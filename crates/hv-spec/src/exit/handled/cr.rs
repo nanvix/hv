@@ -116,7 +116,9 @@ pub open spec fn cr0_written(info: ExitInfo, regs: Regs, value: u64) -> Regs {
 /// Registers `regs` after a MOV of `value` to CR4, which `info` reports: #GP(0) where the
 /// processor faults (hv-hwspec's `cr::mov_to_cr4_faults`), without the features that hv hides from
 /// children (`child_cr4_features`); else the instruction completes, and then CR4 holds the value.
-/// As for CR0, this leaves out the loads of the page-directory pointers in 32-bit PAE paging.
+/// A change of LA57 in IA-32e mode faults here on every CPU, as the SDM says, though the APM leaves
+/// open what AMD's do (hv-hwspec's `svm::cr::mov_to_cr4_faults`). As for CR0, this leaves out the
+/// loads of the page-directory pointers in 32-bit PAE paging.
 pub open spec fn cr4_written(info: ExitInfo, regs: Regs, value: u64) -> Regs {
     if mov_to_cr4_faults(child_cr4_features(), cr_state(regs), value) {
         raised(regs, GP_VECTOR, Some(0))
