@@ -2077,8 +2077,8 @@ pub trait Host<B: ControlBlock>: RawReader {
     ///
     /// The record then has what the CPU held, `regs`, in the registers that hv has to switch for
     /// this backend (`switch::held::stands`). It has the VP's XCR0 and IA32_XSS already, since the
-    /// CPU holds the record's (`Switched::current`), so the host reads neither. And the CPU holds
-    /// in these registers what the host kept in `enter`, as `root` said.
+    /// CPU holds the record's (`Switched::current`), so the host takes neither from it. And the CPU
+    /// holds in these registers what the host kept in `enter`, as `root` said.
     fn leave(&mut self, rec: &mut Record<B>, regs: &mut Tracked<Held>, root: &mut Tracked<RootHeld>)
         requires
             old(root)@.root() is Some,
