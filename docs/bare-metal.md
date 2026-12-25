@@ -280,8 +280,6 @@ The refusals that real firmware may trip:
   - **What helps:** VT-d turned on in the firmware's setup for the graphics, too, or the device turned off there, or
     newer firmware. Never set `unsafe_vtd_without_catch_all`, which turns this refusal into a warning, on a test
     machine.
-  - **Thunderbolt's ports** have units, too, but no datasheet gives their registers, so hv starts and logs `VT-d: the
-    DMAR seems to leave out the unit of the Thunderbolt port 00:07.0, at 0x…`. Note the machine and report it.
 - **Platform lock bits.** Before it hands over, firmware must set MSR_BIOS_DONE's IA_UNTRUSTED on every thread,
   leave SMRR valid over TSEG on every CPU, and set the host bridge's lock bits. hv checks them on the host bridges
   that its table knows: the 11th generation Intel Core's UP3, UP4, and H35 lines, the 12th generation's S and H

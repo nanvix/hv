@@ -190,8 +190,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     these runs hv (above), and never touches any others. If the firmware started one without marking it, it waits in a
     loop of the firmware's, in memory that the root may write, so the root could have it run its own code outside hv.
     The model and these proofs know only the CPUs on hv's list.
-  - That the DMAR lists the VT-d unit of each of the processor's Thunderbolt ports (#3122). No datasheet gives the
-    registers that place these units, so hv only logs one that the DMAR seems to leave out, and starts.
+  - That the DMAR lists the VT-d unit of each of the processor's Thunderbolt ports (#3122). hv can't compare these, since
+    no datasheet gives the registers that place them.
 - **Trusted.** That the root runs on its own EPT or NPT, by its run loop ([T4](#t4-unmap-and-tlb-safety)). hv-iommu's
   mapped frames are tied to the model's frame states by hv's root-domain adapters, which are trusted wiring: VT-d's, on
   main since #678 (hypercall-core), and AMD-Vi's, since A8d (#2037). The boot inputs come from trusted wiring (hv-early,

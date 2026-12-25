@@ -74,7 +74,7 @@ pub fn parse(table: Option<&[u8]>, identity_end: u64, unsafe_settings: UnsafeSet
 /// Compares `dmar` with the registers that place the host bridge's own units, as hv-boot's verified
 /// `units::check` decides, on a host bridge that hv knows. hv refuses to start where the DMAR
 /// leaves out the unit of a device that's there, unless `without_catch_all` lets it, with a
-/// warning. It only logs a Thunderbolt port's unit that the DMAR seems to leave out.
+/// warning.
 fn check_units(dmar: &Dmar, identity_end: u64, without_catch_all: bool) {
     if !locks::known() {
         info!("VT-d: host bridge unknown, so its units aren't compared with the DMAR's");
@@ -82,20 +82,7 @@ fn check_units(dmar: &Dmar, identity_end: u64, without_catch_all: bool) {
     }
     let bases: Vec<u64> = dmar.units.iter().map(|unit| unit.base).collect();
     match units::check(&Platform { identity_end }, &bases) {
-        Ok(found) => {
-            info!(
-                "VT-d: the DMAR lists the units of the host bridge's devices: default {:#x}, \
-                 graphics {:x?}, imaging unit {:x?}",
-                found.default, found.graphics, found.imaging
-            );
-            for (port, base) in &found.thunderbolt {
-                warning!(
-                    "VT-d: the DMAR seems to leave out the unit of the Thunderbolt port 00:07.{}, \
-                     at {base:#x}",
-                    port & 7
-                );
-            }
-        }
+        Ok(()) => info!("VT-d: the DMAR lists the processor's own units"),
         Err(refusal) if without_catch_all => warning!("VT-d: {refusal}"),
         Err(refusal) => stop::fatal(|| error!("{}", Refused(refusal))),
     }

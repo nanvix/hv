@@ -168,8 +168,8 @@ fn host_bridge() -> (u16, u16) {
 /// legacy configuration ports. Only boot reads it, on the bootstrap processor.
 pub fn config(function: u8, offset: u8) -> u32 {
     // SAFETY: CONFIG_ADDRESS selects a register of the function, one of the host bridge's, the
-    // graphics', the imaging unit's, or a Thunderbolt port's, which a read of CONFIG_DATA doesn't
-    // change. Only the bootstrap processor runs, and nothing else uses the ports meanwhile.
+    // graphics', or the imaging unit's, which a read of CONFIG_DATA doesn't change. Only the
+    // bootstrap processor runs, and nothing else uses the ports meanwhile.
     unsafe {
         port::write_u32(CONFIG_ADDRESS, locks::config_address(function, offset));
         port::read_u32(CONFIG_DATA)

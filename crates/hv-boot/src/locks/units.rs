@@ -18,8 +18,6 @@
 //! firmware is done, software only reads them ("BIOS RW, SMM R, OS R"), and so it is with the
 //! register that turns the devices on (DEVEN). So the root can't change what hv found.
 
-use alloc::vec::Vec;
-
 use vstd::prelude::*;
 
 use super::Refusal;
@@ -73,16 +71,6 @@ pub const IPUVTDBAR: u8 = 0xf0;
 pub const UNIT_BASE: u64 = 0x3ff_ffff_f000;
 
 pub const ENABLE: u64 = 1 << 0;
-
-/// The registers in the window that place the units of the processor's Thunderbolt ports, 00:07.0
-/// to 00:07.3, a quadword for each. No datasheet has them. They're from coreboot's code for the
-/// 11th and 12th generations (`soc/intel/tigerlake` and `soc/intel/alderlake`, at commit
-/// 7181b895c), so hv only logs what they say.
-pub const TBTBAR: u64 = 0x7888;
-
-pub const THUNDERBOLT: u8 = 0x38;
-
-pub const PORTS: u8 = 4;
 
 /// hv's reads of these registers at boot, on the bootstrap processor, before the others start. hv's
 /// glue makes them on hardware (`hv/src/vtd.rs`), and the host tests on a model. Nothing writes the
@@ -143,38 +131,21 @@ impl Unit {
     }
 }
 
-/// The bases of the units' registers, where the DMAR lists every unit that it must.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Found {
-    pub default: u64,
-    /// `None` where the graphics isn't there, and likewise for the imaging unit.
-    pub graphics: Option<u64>,
-    pub imaging: Option<u64>,
-    /// Each Thunderbolt port that's there, by its function, whose unit is on without the DMAR
-    /// listing it, as far as `TBTBAR` tells, with the unit's base.
-    pub thunderbolt: Vec<(u8, u64)>,
-}
-
 /// Checks that the DMAR, whose units' registers are at `units`, lists the unit of every device
 /// that's there, on a host bridge that hv knows.
-pub fn check<R: Registers>(regs: &R, units: &[u64]) -> (r: Result<Found, Refusal>)
+pub fn check<R: Registers>(regs: &R, units: &[u64]) -> (r: Result<(), Refusal>)
     ensures
         r is Ok ==> spec::complete(regs, units@),
 {
     let window = window(regs)?;
-    let default = listed(Unit::Default, regs.memory(window + VTDPVC0BAR), units)?;
-    let graphics = if there(regs, GRAPHICS) {
-        Some(listed(Unit::Graphics, regs.memory(window + GFXVTBAR), units)?)
-    } else {
-        None
-    };
-    let imaging = if there(regs, IMAGING) {
-        Some(listed(Unit::Imaging, quadword(regs, IMAGING, IPUVTDBAR), units)?)
-    } else {
-        None
-    };
-    let thunderbolt = thunderbolt(regs, window, units);
-    Ok(Found { default, graphics, imaging, thunderbolt })
+    listed(Unit::Default, regs.memory(window + VTDPVC0BAR), units)?;
+    if there(regs, GRAPHICS) {
+        listed(Unit::Graphics, regs.memory(window + GFXVTBAR), units)?;
+    }
+    if there(regs, IMAGING) {
+        listed(Unit::Imaging, quadword(regs, IMAGING, IPUVTDBAR), units)?;
+    }
+    Ok(())
 }
 
 /// Where MCHBAR's window starts, if it's on and hv can read all of it.
@@ -197,8 +168,8 @@ fn window<R: Registers>(regs: &R) -> (r: Result<u64, Refusal>)
     Ok(base)
 }
 
-/// The base that `unit`'s register `bar` gives, if the unit is on, and one of `units` is there.
-fn listed(unit: Unit, bar: u64, units: &[u64]) -> (r: Result<u64, Refusal>)
+/// Checks that `unit`, which its register `bar` places, is on, and that one of `units` is there.
+fn listed(unit: Unit, bar: u64, units: &[u64]) -> (r: Result<(), Refusal>)
     ensures
         r is Ok <==> spec::listed(bar, units@),
 {
@@ -206,7 +177,7 @@ fn listed(unit: Unit, bar: u64, units: &[u64]) -> (r: Result<u64, Refusal>)
     if bar & ENABLE == 0 {
         Err(Refusal::UnitOff { unit, bar })
     } else if holds(units, base) {
-        Ok(base)
+        Ok(())
     } else {
         Err(Refusal::UnitLeftOut { unit, base })
     }
@@ -249,34 +220,6 @@ fn quadword<R: Registers>(regs: &R, function: u8, offset: u8) -> (value: u64)
         value == spec::quadword(regs, function, offset),
 {
     regs.config(function, offset) as u64 | (regs.config(function, offset + 4) as u64) << 32
-}
-
-/// The Thunderbolt ports whose units the DMAR may leave out (`Found::thunderbolt`), with MCHBAR's
-/// window at `window`.
-fn thunderbolt<R: Registers>(regs: &R, window: u64, units: &[u64]) -> Vec<(u8, u64)>
-    requires
-        window % 8 == 0,
-        window + WINDOW <= regs.spec_end(),
-{
-    let mut unlisted = Vec::new();
-    let mut port: u8 = 0;
-    while port < PORTS
-        invariant
-            port <= PORTS,
-            window % 8 == 0,
-            window + WINDOW <= regs.spec_end(),
-        decreases PORTS - port,
-    {
-        if there(regs, THUNDERBOLT + port) {
-            let bar = regs.memory(window + TBTBAR + 8 * port as u64);
-            let base = bar & UNIT_BASE;
-            if bar & ENABLE != 0 && !holds(units, base) {
-                unlisted.push((THUNDERBOLT + port, base));
-            }
-        }
-        port += 1;
-    }
-    unlisted
 }
 
 } // verus!

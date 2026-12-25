@@ -146,9 +146,9 @@ hardware model):
 - **The check:** the DMAR must list the default unit, the graphics' if 00:02.0 is there, and the imaging unit's if
   00:05.0 is there, and each of these must be on. Otherwise hv refuses to start, or only warns under the same override.
 - **What it leaves open:** the processor's Thunderbolt ports, 00:07.0 to 00:07.3, have units, too, but no datasheet
-  gives their registers. hv knows them from coreboot's code alone, so it only logs one that the DMAR seems to leave out
-  ([threat model](../threat-model.md#assumptions)). hv also compares nothing on a host bridge that it doesn't know, such
-  as QEMU's, on which it starts only with `unsafe_unlocked_platform`.
+  gives their registers, so hv doesn't compare them ([threat model](../threat-model.md#assumptions)). It also compares
+  nothing on a host bridge that it doesn't know, such as QEMU's, on which it starts only with
+  `unsafe_unlocked_platform`.
 
 The WSMT's flag SYSTEM_RESOURCE_PROTECTION doesn't replace this check. With it, the firmware promises that the IOMMUs
 stay where they are, but not that the DMAR lists them all.
