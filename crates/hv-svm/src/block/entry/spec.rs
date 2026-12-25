@@ -20,7 +20,7 @@ use crate::block::events::spec::{injected_rip, software, virtual_interrupt, wind
 use crate::block::events::{V_IGN_TPR, V_INTR_MASKING, V_IRQ};
 use crate::block::{Block, DEBUGCTL_BTF, SVME};
 use crate::intercepts::spec::{flag, vectors};
-use crate::intercepts::{INVLPGB, VINTR, Vectors};
+use crate::intercepts::{INVLPGB, SMI, VINTR, Vectors};
 use crate::view::spec::{
     cr_intercepts, interrupt_state, normalized, reserved, segment_reg, vmcb_attributes,
 };
@@ -57,7 +57,12 @@ pub open spec fn eventinj(i: Option<Injection>) -> u64 {
 ///   among it;
 /// - the CR0 and CR4 intercepts that hv's ownership of their bits needs while the guest's CR0 and
 ///   CR4 hold what they hold (`view::spec::cr_intercepts`);
-/// - the intercepts of the windows that the plan asks for (`events::spec::window_intercepts`).
+/// - the intercepts of the windows that the plan asks for (`events::spec::window_intercepts`);
+/// - for a child, SMIs, which SMM then takes in hv's context, once hv sets GIF again, rather than in
+///   the child's. Not for the root: most of its port I/O runs natively, and of an SMI that an I/O
+///   instruction raised, the exit loses the processor's own (Table 15-14), while with another
+///   pending, "the effect of executing STGI in the hypervisor is undefined" (§15.22.3). A child's
+///   port I/O all exits (hv-vp's `lemma_ports_exit`).
 pub open spec fn entry_vectors(b: Block) -> Vectors {
     let g = b.guest();
     let x = vectors(g.intercepts, false);
@@ -67,7 +72,7 @@ pub open spec fn entry_vectors(b: Block) -> Vectors {
         cr: x.cr | o.0,
         dr: x.dr,
         exceptions: x.exceptions,
-        misc1: x.misc1 | o.1 | w.0,
+        misc1: x.misc1 | o.1 | w.0 | flag(b.placement().child, SMI),
         misc2: x.misc2 | 1 | w.1,
         misc3: x.misc3,
     }

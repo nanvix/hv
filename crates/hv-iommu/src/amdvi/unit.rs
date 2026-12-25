@@ -112,14 +112,53 @@ pub open spec fn ready(hw: Hw) -> bool {
 pub struct Regs<B: Bus> {
     bus: B,
     efr_sup: bool,
+    /// The control register as hv wrote it last, or as `new` found it, which `restart_events`
+    /// repeats. Once the root runs, hv doesn't read the register for it: the root can move a
+    /// device's BAR over the IOMMU's registers, and then the device may answer
+    /// (docs/threat-model.md).
+    control: u64,
     // Only ghost code reads the model, and plain builds erase it.
     #[allow(dead_code)]
     hw: Ghost<Hw>,
+    #[allow(dead_code)]
+    evt_heads: Ghost<Seq<u64>>,
+}
+
+/// A tail pointer that hv read from an IOMMU's event log tail register (`Regs::evt_tail`), which
+/// only that read makes, with the event log base register's value in the model when hv read it.
+pub struct Tail {
+    index: u64,
+    #[allow(dead_code)]
+    log: Ghost<Option<u64>>,
+}
+
+impl Tail {
+    pub closed spec fn spec_index(&self) -> u64 {
+        self.index
+    }
+
+    /// The event log base register's value in the model when hv read the tail.
+    pub closed spec fn spec_log(&self) -> Option<u64> {
+        self.log@
+    }
+
+    /// The entry that the tail pointer pointed at.
+    pub fn index(&self) -> (i: u64)
+        ensures
+            i == self.spec_index(),
+    {
+        self.index
+    }
 }
 
 impl<B: Bus> Regs<B> {
     pub closed spec fn hw(&self) -> Hw {
         self.hw@
+    }
+
+    /// The heads that hv wrote to the event log's head pointer register, in order (`set_evt_head`).
+    pub closed spec fn evt_heads(&self) -> Seq<u64> {
+        self.evt_heads@
     }
 
     /// Takes over the IOMMU whose registers `bus` reaches, where `efr_sup` says whether its
@@ -137,7 +176,8 @@ impl<B: Bus> Regs<B> {
             regs.hw().submitted.len() == 0,
             regs.hw().finished == Set::<int>::empty(),
     {
-        Regs { bus, efr_sup, hw: Ghost::assume_new() }
+        let control = bus.read64(CONTROL);
+        Regs { bus, efr_sup, control, hw: Ghost::assume_new(), evt_heads: Ghost::assume_new() }
     }
 
     /// Reads what the Extended Feature Registers report, or 0 for both where the IOMMU has none:
@@ -173,13 +213,15 @@ impl<B: Bus> Regs<B> {
     /// next, from EventTailPtr (bits 18:4). The IOMMU moves it on its own, past each event that it
     /// has written, rolling over at the end of the log, and never onto the head pointer: the log
     /// is full with every entry but one unread (§2.5). The read has no side effect and leaves the
-    /// model's state alone.
+    /// model's state alone. The tail carries the event log base register's value in the model,
+    /// which names the log whose tail it is.
     #[verifier::external_body]
-    pub fn evt_tail(&self) -> (i: u64)
+    pub fn evt_tail(&self) -> (t: Tail)
         ensures
-            i < 0x8000,
+            t.spec_index() < 0x8000,
+            t.spec_log() == self.hw().evt_log,
     {
-        index(self.bus.read64(EVT_TAIL))
+        Tail { index: index(self.bus.read64(EVT_TAIL)), log: Ghost::assume_new() }
     }
 
     /// Writes the event log's head pointer register (MMIO 2010h) with the head that `log` tracks:
@@ -190,7 +232,8 @@ impl<B: Bus> Regs<B> {
     /// head, and `Log::new`'s caller vouches that nothing else writes the register. The write,
     /// uncached, doesn't pass hv's earlier reads of the entry (APM Vol. 2 §7.4.2, Table 7-4's rule
     /// c). Only software writes the register; the IOMMU keeps it, but for a write of the base
-    /// register, which clears it. The model's state doesn't change.
+    /// register, which clears it. The model's state doesn't change, and the heads that hv wrote gain
+    /// the log's.
     #[verifier::external_body]
     pub(super) fn set_evt_head(&mut self, log: &Log)
         requires
@@ -200,6 +243,7 @@ impl<B: Bus> Regs<B> {
                 && super::regs::spec::log_base_of(r) == log.spec_addr(),
         ensures
             final(self).hw() == old(self).hw(),
+            final(self).evt_heads() == old(self).evt_heads().push(log.spec_head()),
     {
         self.bus.write64(EVT_HEAD, pointer(log.head()))
     }
@@ -216,7 +260,7 @@ impl<B: Bus> Regs<B> {
     /// control register ends as hv wrote it, CmdBufEn set, which also restarts a command buffer
     /// that halted (a write of 1 has no effect only while CmdBufRun is set): the IOMMU may then go
     /// on with the commands that hv handed it, which the model's progress already allows. The
-    /// model's state doesn't change.
+    /// model's state doesn't change, nor do the heads that hv wrote.
     #[verifier::external_body]
     pub(super) fn restart_events(&mut self)
         requires
@@ -224,15 +268,15 @@ impl<B: Bus> Regs<B> {
             old(self).hw().control & EVENT_LOG_EN != 0,
         ensures
             final(self).hw() == old(self).hw(),
+            final(self).evt_heads() == old(self).evt_heads(),
     {
-        let control = self.bus.read64(CONTROL);
-        self.bus.write64(CONTROL, control & !EVENT_LOG_EN);
+        self.bus.write64(CONTROL, self.control & !EVENT_LOG_EN);
         let mut polls = 0;
         while polls < RESTART_POLLS && self.bus.read64(STATUS) & EVENT_LOG_RUN != 0 {
             polls += 1;
         }
         self.bus.write64(STATUS, EVENT_OVERFLOW);
-        self.bus.write64(CONTROL, control)
+        self.bus.write64(CONTROL, self.control)
     }
 
     /// Quiesces an IOMMU that isn't on, as §2.4's and §2.5's restart procedures do: writes the
@@ -254,7 +298,8 @@ impl<B: Bus> Regs<B> {
                 ..old(self).hw()
             }),
     {
-        self.bus.write64(CONTROL, self.bus.read64(CONTROL) & !ENABLES);
+        self.control = self.bus.read64(CONTROL) & !ENABLES;
+        self.bus.write64(CONTROL, self.control);
         let mut polls = 0;
         while polls < QUIESCE_POLLS {
             if self.bus.read64(STATUS) & RUNS == 0 {
@@ -358,7 +403,8 @@ impl<B: Bus> Regs<B> {
                 ..old(self).hw()
             }),
     {
-        self.bus.write64(CONTROL, control_on(self.bus.read64(CONTROL)))
+        self.control = control_on(self.bus.read64(CONTROL));
+        self.bus.write64(CONTROL, self.control)
     }
 
     /// Writes the command buffer's tail pointer register (MMIO 2008h): hands the IOMMU the

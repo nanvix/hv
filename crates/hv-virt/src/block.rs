@@ -5,6 +5,8 @@
 //! VMCB): one VP's guest state and controls, which hv reads and writes through typed accessors,
 //! and where the block stands with the CPUs, which `Processor` changes.
 
+#[cfg(verus_only)]
+use hv_hwspec::regs::Reg as HwReg;
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
@@ -84,7 +86,63 @@ pub trait ControlBlock {
             f == Self::spec_fixed(),
     ;
 
-    /// The block's state beyond the view is the backend's canonical form of it, which follows from
+    /// Whether the backend keeps each guest's own value of the processor's register `r`, where
+    /// `spec_ctrl` says whether hv switches IA32_SPEC_CTRL: at each entry of a block, the guest
+    /// finds in `r` what it left there at its last exit, or what hv has set in the block since, but
+    /// for bits that the processor itself fixes. It never finds another guest's value. Two cases
+    /// differ:
+    /// - Where hv put the block back as it was before an entry, the guest finds what the block held
+    ///   then. But under VMX, the root finds in CR2, DR0 to DR3, and DR6 what it left there, since
+    ///   they stay in the processor, and its block doesn't hold them.
+    /// - An instruction that hv steps the guest over under SVM (hv-svm's `step`) runs with hv's
+    ///   RFLAGS.TF, DR6.BS, and IA32_DEBUGCTL.BTF.
+    ///
+    /// This is the backend's claim, not a proof that the switch happens. Its processor half is what
+    /// the processor's own transitions switch, for the controls that the backend enters with, as
+    /// hv-hwspec's model of them has it. Under SVM, VMLOAD and VMSAVE count among them, though the
+    /// trampoline has to run those two. Its code half is a list of what the backend's code switches
+    /// around them. What makes that list true is the word of the trusted entry and exit stubs, and
+    /// of the MOVs of CR2 and the debug registers (docs/TRUSTED.md), and the contracts of the code
+    /// that runs them: hv-vmx's `run` has one for CR2, the debug registers, and the general ones
+    /// (#3017, #3026), and the rest is #3026.
+    spec fn switches(r: HwReg, spec_ctrl: bool) -> bool;
+
+    /// Whether the backend's entries and exits leave the processor's register `r` alone: the guest
+    /// finds in it what the processor held when hv called `Processor::enter`, and after the exit
+    /// the processor holds what the guest left. So hv can switch `r` around the runs of a block,
+    /// as hv-vp does for a child's. This is the backend's claim, with the same two halves. Where
+    /// the manual doesn't say what the transitions do with a register, as the APM doesn't of CET's,
+    /// the backend claims neither this nor `switches`.
+    spec fn untouched(r: HwReg) -> bool;
+
+    /// Whether the backend switches the SYSCALL MSRs and IA32_KERNEL_GS_BASE (`spec::syscall_msr`),
+    /// whose values the block then holds (`Guest::syscall`), or leaves them alone. SVM's VMLOAD and
+    /// VMSAVE move them, and no transition of VMX's does.
+    spec fn switches_syscall() -> bool;
+
+    /// The block holds these MSRs exactly where the backend switches them.
+    proof fn lemma_syscall(&self)
+        ensures
+            self.guest().syscall is Some == Self::switches_syscall(),
+    ;
+
+    /// Every backend switches the registers that hv leaves to it (`spec::backend_switched`), and
+    /// leaves alone the ones that hv switches around a child's runs (`spec::backend_untouched`). It
+    /// does one or the other with the SYSCALL MSRs and IA32_KERNEL_GS_BASE, with all of them alike,
+    /// and both with no register.
+    proof fn lemma_switches(r: HwReg, spec_ctrl: bool)
+        ensures
+            spec::backend_switched(r, spec_ctrl) ==> Self::switches(r, spec_ctrl),
+            spec::backend_untouched(r) ==> Self::untouched(r),
+            spec::syscall_msr(r) ==> if Self::switches_syscall() {
+                Self::switches(r, spec_ctrl)
+            } else {
+                Self::untouched(r)
+            },
+            Self::untouched(r) ==> !Self::switches(r, spec_ctrl),
+    ;
+
+    /// The state beyond the view follows, in canonical form, from whose VP the block holds and from
     /// the view (VMX: the interrupt shadow's kind from RFLAGS.IF, the bits of the pending debug
     /// exceptions that `Reg::PendingDebug` leaves out from it and DR7, the link pointer, the
     /// reserved bits of the access rights and the descriptor-table limits, the XSS-exiting bitmap

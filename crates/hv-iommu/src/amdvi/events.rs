@@ -30,12 +30,15 @@ use super::unit::SLOTS_LOG;
 #[cfg(verus_only)]
 use hv_hwspec::amdvi::event::{amdvi_access, amdvi_event};
 
+mod log;
 #[cfg(verus_keep_ghost)]
 mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
 mod tests;
+
+pub use self::log::Log;
 
 verus! {
 
@@ -75,101 +78,6 @@ pub enum Event {
 pub enum Report {
     Logged(Event),
     Lost,
-}
-
-/// An IOMMU's event log, as hv reads it: the frame at physical address `addr`, which hv reaches at
-/// `va`, holding `SLOTS` entries of 16 bytes that the IOMMU writes (§2.5), and the entry that hv
-/// reads next, which the head pointer register points at, and which only hv moves (MMIO 2010h):
-/// only `take` moves the head, past an entry that it read, and `Regs::set_evt_head` writes the
-/// register with the head that a log tracks.
-pub struct Log {
-    va: usize,
-    addr: u64,
-    head: u64,
-    /// The entry that `take` read last, and the tail that it had read before it, once it has read
-    /// one.
-    last: Ghost<Option<(u64, u64)>>,
-}
-
-impl Log {
-    pub closed spec fn spec_addr(&self) -> u64 {
-        self.addr
-    }
-
-    /// The entry that hv reads next.
-    pub closed spec fn spec_head(&self) -> u64 {
-        self.head
-    }
-
-    /// The entry that hv reads next lies in the log.
-    pub closed spec fn wf(&self) -> bool {
-        self.head < SLOTS
-    }
-
-    /// The head is one past the entry that `take` read last, which it read while the tail that it
-    /// had read was elsewhere: the head doesn't pass that tail (§2.5).
-    pub closed spec fn moved(&self) -> bool {
-        &&& self.last@ matches Some((read, tail))
-        &&& read < SLOTS && tail < SLOTS && read != tail
-        &&& self.head == if read + 1 == SLOTS {
-            0
-        } else {
-            read + 1
-        }
-    }
-
-    /// The event log in the frame at physical address `addr`, which `va` maps. hv reads it from
-    /// its first entry, where writing the log's base register leaves the head pointer (MMIO
-    /// 0010h).
-    ///
-    /// # Safety
-    ///
-    /// `va` maps the 4 KBytes at `addr`, write-back, for as long as the log is used. The frame is
-    /// hv's, and the only writer of it is the IOMMU whose event log base register names it, which
-    /// writes it coherently (§2.5). This is the IOMMU's only `Log`. Its head pointer register
-    /// points at the log's first entry when hv first reads the log, as a write of the base register
-    /// leaves it, and from then on nothing writes the register, or clears it with another write of
-    /// the base register, but `Regs::set_evt_head` with this log: otherwise the IOMMU could write an
-    /// entry that hv reads. hv writes the base register once, in `start::unit`, before it first
-    /// reads the log.
-    pub unsafe fn new(va: usize, addr: u64) -> (log: Log)
-        ensures
-            log.spec_addr() == addr,
-            log.wf(),
-    {
-        Log { va, addr, head: 0, last: Ghost(None) }
-    }
-
-    pub fn addr(&self) -> (addr: u64)
-        ensures
-            addr == self.spec_addr(),
-    {
-        self.addr
-    }
-
-    /// The entry that hv reads next.
-    pub(crate) fn head(&self) -> (head: u64)
-        ensures
-            head == self.spec_head(),
-    {
-        self.head
-    }
-
-    /// Reads entry `i` of the log, bits 63:0 then bits 127:64, with two volatile 8-byte reads. hv
-    /// reads only entries between the head pointer and a tail pointer that it read before, which
-    /// the IOMMU wrote in full before it moved the tail past them (§2.5), and which it doesn't
-    /// write again until hv has moved the head past them. The reads, write-back, don't pass hv's
-    /// earlier read of the tail pointer, uncached (APM Vol. 2 §7.4.2, Table 7-4's rule a).
-    #[verifier::external_body]
-    fn entry(&self, i: u64) -> (u64, u64)
-        requires
-            i < SLOTS,
-    {
-        let at = (self.va + 16 * i as usize) as *const u64;
-        // SAFETY: `new`'s caller vouches that `va` maps the log's 4 KBytes, which hold `SLOTS`
-        // entries of 16 bytes.
-        unsafe { (at.read_volatile(), at.add(1).read_volatile()) }
-    }
 }
 
 /// The request of the event in the entry whose bits 63:0 are `lo`, where `rw` says whether the
@@ -264,21 +172,28 @@ pub fn take<B: Bus>(regs: &mut Regs<B>, log: &mut Log) -> (r: Option<Report>)
         final(regs).hw() == old(regs).hw(),
         final(log).wf(),
         final(log).spec_addr() == old(log).spec_addr(),
+        old(log).took(
+            *final(log),
+            match r {
+                Some(Report::Logged(e)) => Some(e),
+                _ => None,
+            },
+        ),
+        final(regs).evt_heads() == if r matches Some(Report::Logged(_)) {
+            old(regs).evt_heads().push(final(log).spec_head())
+        } else {
+            old(regs).evt_heads()
+        },
 {
     let overflowed = regs.status() & EVENT_OVERFLOW != 0;
-    let tail = regs.evt_tail();
+    let read = regs.evt_tail();
+    let tail = read.index();
     if tail >= SLOTS {
         return None;
     }
-    if log.head != tail {
-        let (lo, hi) = log.entry(log.head);
-        let next = if log.head + 1 == SLOTS {
-            0
-        } else {
-            log.head + 1
-        };
-        log.last = Ghost(Some((log.head, tail)));
-        log.head = next;
+    if log.head() != tail {
+        let (lo, hi) = log.entry(&read);
+        log.advance(&read);
         regs.set_evt_head(log);
         return Some(Report::Logged(decode(lo, hi)));
     }

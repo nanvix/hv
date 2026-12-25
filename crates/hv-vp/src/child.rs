@@ -59,20 +59,23 @@ use hv_abi_verus::vp::WakeSet;
 use hv_guest::memo::RawReader;
 use hv_guest::regs::Features;
 use hv_hwspec::cr::CrState;
+use hv_partition::ports::NestedRoot;
 use hv_shootdown::partition::Kick;
 #[cfg(verus_keep_ghost)]
 use hv_spec::exit::ExitInfo as Report;
+#[cfg(verus_keep_ghost)]
+use hv_spec::prim::VpRef;
 #[cfg(verus_keep_ghost)]
 use hv_spec::state::Backend;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps;
 #[cfg(verus_keep_ghost)]
 use hv_virt::event::spec::{
-    above_cr8 as above_cr8_spec, agrees, chosen, debug_pending as debug_pending_spec,
+    above_cr8 as above_cr8_spec, agrees, chosen, debug_pending as debug_pending_spec, len_fits,
 };
 use hv_virt::event::{Injection, Interruptibility, Plan, above_cr8, debug_pending, plan};
-use hv_virt::exit::{CrOp, Disposition, Exit, ExitInfo, HANDLED_LIMIT, route};
-use hv_virt::flush::{Flush, Refreshed};
+use hv_virt::exit::{CrOp, Disposition, Exit, ExitInfo, GivenUp, HANDLED_LIMIT, route};
+use hv_virt::flush::{CheckSlot, Flush, Refreshed};
 #[cfg(verus_keep_ghost)]
 use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Activity, Owned, Reg, Segment};
@@ -80,6 +83,8 @@ use hv_virt::guest::{Activity, Owned, Reg, Segment};
 use hv_virt::guest::{CHILD_CR0, CHILD_CR4};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
+#[cfg(verus_keep_ghost)]
+use hv_virt::processor::returned;
 use hv_virt::reflect::{DEBUG_CONDITIONS, RFLAGS_RF, Recorded, Reflection, reflect, reflection};
 use hv_vlapic::registers::Effect;
 use vstd::rwlock::RwLock;
@@ -110,7 +115,11 @@ use crate::directory::events::spec::{after, quiet, shows, standing};
 use crate::directory::ipi::Trace;
 #[cfg(verus_only)]
 use crate::directory::ipi::spec::bits;
+#[cfg(verus_keep_ghost)]
+use crate::directory::proofs::lemma_vp_of;
 use crate::directory::slot::Slot;
+#[cfg(verus_keep_ghost)]
+use crate::directory::spec::vp_of;
 use crate::directory::{Directory, Records, VP_WORDS};
 #[cfg(verus_keep_ghost)]
 use crate::dispatch::latch::spec::expiry;
@@ -148,6 +157,8 @@ use crate::switch::stage_b::hlt::completes;
 use crate::switch::stage_b::lemma_record_agrees_b;
 use crate::time;
 use crate::vps::Blocks;
+#[cfg(verus_keep_ghost)]
+use crate::vps::policy::spec::limits_ok;
 #[cfg(verus_only)]
 use crate::vps::regs::Loc;
 #[cfg(verus_only)]
@@ -545,11 +556,13 @@ impl<B: ControlBlock> Unhalted<B> {
 /// (`width`), and the root's TSC (`tsc`), as the vLAPIC took them; what the vLAPIC made of it
 /// (`outcome`); and the entries of the VP's history that the access's hold found and left
 /// (`apic::access::apply`), with the instance of the history of the lock that it held (`inst`), and
-/// the VP whose lock it is (`vp`). The run then completes the instruction from these: the record's
-/// guest becomes `spec::vlapic_access` of `rec`'s guest, the access, the outcome, `gpr` and `len`,
-/// and nothing else of the record changes (`vlapic_access`).
+/// the VP whose lock it is (`vp`); and the exit that the access is (`info`). The run then completes
+/// the instruction from these: the record's guest becomes `spec::vlapic_access` of `rec`'s guest,
+/// the access, the outcome, `gpr` and `len`, and nothing else of the record changes
+/// (`vlapic_access`).
 pub struct Accessed<B> {
     pub rec: Record<B>,
+    pub info: ExitInfo,
     pub access: Access,
     pub op: hv_spec::exit::ApicAccess,
     pub gpr: u8,
@@ -611,16 +624,50 @@ impl<B: ControlBlock> Accessed<B> {
     }
 }
 
+/// Access `access` to a stage B VP's vLAPIC, which is hv-spec's `op`, with the MOV's general
+/// register `gpr`, is the one that exit `e` is: a nested fault at the address of an access to the
+/// xAPIC page, in the fault's direction, of a read or a write rather than an instruction fetch,
+/// and otherwise the access to an APIC MSR or to CR8 that hv-virt's `apic_access` reads from `e`,
+/// with a MOV's register.
+pub open spec fn names(e: Exit, access: Access, op: hv_spec::exit::ApicAccess, gpr: u8) -> bool {
+    if access is PageRead || access is PageWrite {
+        e matches Exit::NestedFault { gpa, access: a, .. } && !a.execute && access == if a.write {
+            Access::PageWrite(gpa)
+        } else {
+            Access::PageRead(gpa)
+        }
+    } else {
+        &&& hv_virt::exit::spec::apic_access(e) == Some(op)
+        &&& e matches Exit::CrAccess { op: CrOp::Read { gpr: g }, .. } ==> g == gpr
+        &&& e matches Exit::CrAccess { op: CrOp::Write { gpr: g }, .. } ==> g == gpr
+    }
+}
+
+impl<B: ControlBlock> Accessed<B> {
+    /// The access is the one that the exit is (`names`), which the block that ran to it reports
+    /// (`ControlBlock::exit_report`, `Exit::described`) as `Processor::enter` ensures.
+    pub open spec fn named(self) -> bool {
+        &&& reports(self.info, self.rec.block.exit_report())
+        &&& self.info.exit.described(self.rec.block.exit_report())
+        &&& names(self.info.exit, self.access, self.op, self.gpr)
+    }
+}
+
 /// Right after a stage B VP's access to its vLAPIC, once the run completed the instruction, for the
-/// proofs (T5): the hold served the access as `accessed` says (`Accessed::ok`), which is hv-spec's
-/// `Exit::Apic` on the VP's model (`switch::stage_b::access::lemma_access_b`). Like `Host`'s hooks,
-/// it only requires, and it does nothing. It isn't one of them, though: Verus emits a `Host`
+/// proofs (T5): the hold served the access as `accessed` says (`Accessed::ok`), and it's the access
+/// that the VP's exit is, with its report (`Accessed::named`), which is hv-spec's
+/// `Exit::Apic` on the VP's model (`switch::stage_b::access::lemma_access_b`), from a record whose
+/// limits are those of its CPUID table (`vps::policy::spec::limits_ok`), as the parked record's
+/// that the dispatch ran were (`record::Record::parkable`), and which the run keeps. Like `Host`'s
+/// hooks, it only requires, and it does nothing. It isn't one of them, though: Verus emits a `Host`
 /// method's requires early, ahead of the VP port's specs, and this one reaches hv-spec's
 /// `exit::apic_allows`, whose callees would then move up in the SMT queries of the VP port's
 /// modules (`vps`), which are seed-sensitive (#2487).
 pub proof fn accessed<B: ControlBlock>(accessed: Accessed<B>)
     requires
         accessed.ok(),
+        accessed.named(),
+        limits_ok(accessed.rec.table(), accessed.rec.limits),
 {
 }
 
@@ -1026,11 +1073,14 @@ impl<B: ControlBlock> Exited<B> {
 /// Right before a VP's run returns the CPU to the root after an exit that it forwards, for the
 /// proofs (T7): the run left the VP as `exited` says (`Exited::ok`), and the backend reported the
 /// exit as hv-spec's report of it (`Exited::report`), which is hv-spec's `exit::to_root`
-/// (`switch::exited::lemma_exited_b`). Like `untaken`, it only requires, and it does nothing.
-pub proof fn exited<B: ControlBlock>(exited: Exited<B>)
+/// (`switch::exited::lemma_exited_b`), and it's the exit that the entry on `cpu` returned, as
+/// `Processor::enter` ensures of it (`returned`). Like `untaken`, it only requires, and it does
+/// nothing.
+pub proof fn exited<P: Processor>(cpu: P, exited: Exited<P::Block>)
     requires
         exited.ok(),
         reports(exited.info, exited.report()),
+        returned(cpu, exited.ran.block, exited.info),
 {
 }
 
@@ -1106,13 +1156,15 @@ impl<B: ControlBlock> Exited<B> {
 }
 
 /// Right before a VP's run returns the CPU to the root after an exit that shuts the VP down, for
-/// the proofs (T7): the run left the VP as `exited` says (`Exited::shut`), and the backend
-/// reported the exit as `Exited::report`, which is hv-spec's `exit::to_root` after a triple fault
-/// (`switch::shut`). Like `exited`, it only requires, and it does nothing.
-pub proof fn shut_down<B: ControlBlock>(exited: Exited<B>)
+/// the proofs (T7): the run left the VP as `exited` says (`Exited::shut`), and the backend reported
+/// the exit as `Exited::report`, which is hv-spec's `exit::to_root` after a triple fault
+/// (`switch::shut`), and it's the exit that the entry on `cpu` returned (`returned`). Like
+/// `exited`, it only requires, and it does nothing.
+pub proof fn shut_down<P: Processor>(cpu: P, exited: Exited<P::Block>)
     requires
         exited.shut(),
         reports(exited.info, exited.report()),
+        returned(cpu, exited.ran.block, exited.info),
 {
 }
 
@@ -1302,7 +1354,10 @@ proof fn lemma_answered_pic<B: ControlBlock>(
 /// `child_exits` say. An exception that the run served it injected (`Exited::injected`), which
 /// `switch::reflected` proves hv-spec's `reflect::reflected`, and any other exit it handled as its
 /// handler does, on CPUs that have SYSCFG if `syscfg`, as the host's backend has it
-/// (`Exited::effected`). Like `exited`, it only requires, and it does nothing.
+/// (`Exited::effected`). The CPUs have the XSAVE components that the VP's limits enable
+/// (`features_hosted`), and those limits are its CPUID table's (`vps::policy::spec::limits_ok`), as
+/// the parked record's that the dispatch ran were (`record::Record::parkable`): the run keeps both,
+/// which `switch::effected` reads. Like `exited`, it only requires, and it does nothing.
 pub proof fn handled_itself<B: ControlBlock>(
     exited: Exited<B>,
     served: Option<CallRegs>,
@@ -1319,6 +1374,8 @@ pub proof fn handled_itself<B: ControlBlock>(
         child_guest(exited.ran),
         determined(exited.ran.block.guest(), B::spec_fixed()),
         child_exits(exited.ran.block.guest()),
+        features_hosted(exited.ran),
+        limits_ok(exited.ran.table(), exited.ran.limits),
 {
 }
 
@@ -1486,12 +1543,15 @@ impl<B: ControlBlock> Halting<B> {
 
 /// Right before hv decides a stage B VP's halt at its HLT, for the proofs (T7): the run left the VP
 /// as `halting` says (`Halting::ok`), and the backend reported the exit as `Halting::report`, which
-/// is hv-spec's `exit::hlt_vp` (`switch::stage_b::halted::lemma_halted_b`). Like `untaken`, it
-/// only requires, and it does nothing.
+/// is hv-spec's `exit::hlt_vp` (`switch::stage_b::halted::lemma_halted_b`). The VP ran to the exit
+/// with the guest that hv keeps a ready block's (`record::spec::child_guest`), whose IA32_DEBUGCTL
+/// is 0. Like `untaken`, it only requires, and it does nothing.
 pub proof fn halting<B: ControlBlock>(halting: Halting<B>)
     requires
         halting.ok(),
         reports(halting.info, halting.report()),
+        halting.info.exit.described(halting.report()),
+        child_guest(halting.ran),
 {
 }
 
@@ -1543,6 +1603,11 @@ impl<'a, R, M: Records<R>, K: Kick> ApicBus<'a, R, M, K> {
         self.vp
     }
 
+    /// The sender, the VP that the dispatch runs.
+    pub open spec fn sender(&self) -> VpRef {
+        VpRef { partition: self.partition() as nat, index: self.vp() as nat }
+    }
+
     /// The CPU that runs the dispatch.
     pub closed spec fn cpu(&self) -> u64 {
         self.cpu
@@ -1573,11 +1638,15 @@ impl<'a, R, M: Records<R>, K: Kick> ApicBus<'a, R, M, K> {
         ensures
             r.0.key() == r.1,
             r.1 == self.key(),
+            vp_of(r.1 as nat) == self.sender(),
             r.0.cpus() == self.directory().cpus(),
             r.0.apic_id() == self.directory().history_id(self.partition() as nat, self.vp() as nat),
             r.0.instance_id() == self.directory().run_id(self.partition() as nat, self.vp() as nat),
             r.0.tag() == self.directory().tag(self.partition() as nat, self.vp() as nat),
     {
+        proof {
+            lemma_vp_of(self.partition as nat, self.vp as nat);
+        }
         (
             self.directory.slot(self.partition, self.vp as u64),
             self.directory.key(self.partition, self.vp as u64),
@@ -1663,6 +1732,14 @@ impl<'a, R, M: Records<R>, K: Kick> ApicBus<'a, R, M, K> {
     {
         self.vp
     }
+
+    /// The sender's partition (`HeldBus::partition`).
+    fn child(&self) -> (r: u64)
+        ensures
+            r == self.partition(),
+    {
+        self.partition
+    }
 }
 
 /// What a child's run needs from hv besides the processor: the VMM's inputs for the dispatch, the
@@ -1702,8 +1779,8 @@ pub trait Host<B: ControlBlock>: RawReader {
     /// rules `rules`, take (`dispatch::spec::msrs_take`), as DispatchVp's checks found them
     /// (`dispatch::invalid`). Where the backend's world switch loads some of
     /// `switch::SWITCHED_MSRS` from the VP's control block (SVM's VMLOAD: the SYSCALL MSRs and
-    /// KernelGsBase), it writes the record's values there, which changes nothing that hv-virt's
-    /// view of the block shows, nor the rest of the record.
+    /// KernelGsBase), it writes the record's values there. Of hv-virt's view of the block, that
+    /// changes only those (`Guest::syscall`), and nothing else of the record changes.
     fn enter(&mut self, rec: &mut Record<B>, rules: Ghost<MsrRules>)
         requires
             xstate_ok(*old(rec)),
@@ -1711,7 +1788,10 @@ pub trait Host<B: ControlBlock>: RawReader {
             msrs_take(*old(rec), rules@),
         ensures
             *final(rec) == (Record { block: final(rec).block, ..*old(rec) }),
-            final(rec).block.guest() == old(rec).block.guest(),
+            final(rec).block.guest() == (Guest {
+                syscall: final(rec).block.guest().syscall,
+                ..old(rec).block.guest()
+            }),
             final(rec).block.placement() == old(rec).block.placement(),
             old(rec).block.canonical() ==> final(rec).block.canonical(),
             forall|c: Caps| #[trigger] final(rec).block.filter_ok(c) == old(rec).block.filter_ok(c),
@@ -1779,18 +1859,28 @@ pub trait Host<B: ControlBlock>: RawReader {
     /// dispatch takes as AssertInterrupt would, or one that hv took and didn't deliver.
     fn assert(&mut self, e: Injection);
 
-    /// Before an entry of `block`, the VP's control block, whose nested root is `root`, on `cpu`, the
-    /// CPU that the run is on: makes the CPU's cached translations of the VP's partition current, as
-    /// the shootdown protocol requires. The CPU takes `root` as the partition's, the root whose
-    /// translations its flushes of the partition drop. Returns the token of that check, which the
-    /// entry uses up (`Processor::enter`), or none if the partition is closing.
-    fn refresh(&mut self, root: u64, block: Ghost<B>, cpu: Ghost<nat>) -> (check: Option<
-        Tracked<Refreshed>,
-    >)
+    /// Before an entry of `block`, the VP's control block, whose nested root is `root`, on the CPU
+    /// that the run is on, whose slot for its checks is `checks`: makes the CPU's cached translations of
+    /// the VP's partition, `p`, current, as the shootdown protocol requires. The CPU takes `root` as
+    /// the partition's, the root whose translations its flushes of the partition drop, and it is the
+    /// root of `p`'s own tables, as `own` says (T1, T4). Returns the token of that check, which the
+    /// entry uses up (`Processor::enter`), or none if the partition is closing. The token keeps the
+    /// slot borrowed, so the CPU makes no other check before it's used or dropped.
+    fn refresh<'a>(
+        &mut self,
+        p: u64,
+        root: u64,
+        block: Ghost<B>,
+        own: Tracked<&NestedRoot>,
+        checks: &'a mut CheckSlot,
+    ) -> (check: Option<Tracked<Refreshed<'a>>>)
         requires
             root == block@.guest().nested_root,
+            own@.partition() == p,
+            own@.root() == root,
         ensures
-            check matches Some(c) ==> c@.root() == root && c@.cpu() == cpu@,
+            *final(checks) == *old(checks),
+            check matches Some(c) ==> c@.root() == root && c@.cpu() == old(checks).cpu(),
     ;
 
     /// The partition's TSC offset now: what its VPs read as their TSC, less the host's. A call may
@@ -1902,8 +1992,9 @@ pub trait Host<B: ControlBlock>: RawReader {
     /// and for its watchdog. An entry that the gate held back (`Exit::Gated`) never left hv.
     fn exited(&mut self, info: &ExitInfo);
 
-    /// After an NMI exit, serves hv's cross-CPU requests, and pends an NMI that no request explains
-    /// for the root.
+    /// After an NMI's exit, whether the backend reported it as one or gave it up
+    /// (`Processor::given_up`), serves hv's cross-CPU requests, and pends an NMI that no request
+    /// explains for the root.
     fn nmi(&mut self);
 
     /// Before each plan, opens the CPU's entry gate if a kick closed it, and then looks whether hv
@@ -2297,6 +2388,7 @@ fn record<B: ControlBlock>(block: &mut B, r: Recorded)
         final(block).guest().filter == old(block).guest().filter,
         final(block).guest().activity == old(block).guest().activity,
         final(block).guest().vp_tag == old(block).guest().vp_tag,
+        final(block).guest().nested_root == old(block).guest().nested_root,
         forall|caps: Caps| ready(*old(block), caps) ==> #[trigger] ready(*final(block), caps),
 {
     let ghost before = *block;
@@ -2805,6 +2897,10 @@ fn vlapic_op(exit: Exit) -> (r: Option<(Access, u8)>)
             &&& !(access is PageRead || access is PageWrite)
         },
         exit matches Exit::Msr { msr, .. } ==> (r is Some <==> spec_apic_msr(msr)),
+        r matches Some((_, gpr)) ==> (exit matches Exit::CrAccess { op: CrOp::Read { gpr: g }, .. }
+            ==> g == gpr),
+        r matches Some((_, gpr)) ==> (exit matches Exit::CrAccess { op: CrOp::Write { gpr: g }, .. }
+            ==> g == gpr),
 {
     match exit {
         Exit::Msr { msr, write } => if !apic_msr(msr) {
@@ -2870,9 +2966,11 @@ fn complete_access<B: ControlBlock>(block: &mut B, access: Access, o: Outcome, g
 /// it served, for the proofs (`accessed`), and `last` takes the hold's last entry. A completed ICR,
 /// an xAPIC one for a store to the page and an x2APIC one otherwise, is sent on the same bus, the
 /// dispatch's, within its partition, after the sender's lock is free, and `last` then takes the
-/// send's last entry of the sender's side, if the send held it (`HeldBus::send_ipi`).
+/// send's last entry of the sender's side, if the send held it (`HeldBus::send_ipi`). `info` is the
+/// exit that the entry on `cpu` returned (`returned`), and an access to the xAPIC page is the
+/// instruction's own, not one of an event's delivery.
 #[allow(clippy::too_many_arguments, reason = "the VP, its bus, the access and its MOV, and its ghost state")]
-fn vlapic_access<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
+fn vlapic_access<P: Processor<Block = B>, B: ControlBlock, M: Records<Record<B>>, K: Kick>(
     rec: &mut Record<B>,
     bus: &HeldBus<'_, '_, Record<B>, M, K>,
     access: Access,
@@ -2881,23 +2979,31 @@ fn vlapic_access<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
     len: u8,
     store: u64,
     tsc: u64,
+    Ghost(info): Ghost<ExitInfo>,
+    Ghost(cpu): Ghost<P>,
     last: &mut Tracked<Option<LocalHistory::history>>,
 ) -> (r: (Outcome, Option<WakeSet>, Ghost<Option<Trace>>))
     requires
         gpr < 16,
+        reports(info, old(rec).block.exit_report()),
+        info.exit.described(old(rec).block.exit_report()),
+        returned(cpu, old(rec).block, info),
+        names(info.exit, access, op, gpr),
+        access is PageRead || access is PageWrite ==> info.interrupted is None,
         access matches Access::Read(msr) ==> spec_apic_msr(msr),
         access matches Access::Write(msr) ==> spec_apic_msr(msr),
         if access is PageRead || access is PageWrite {
             spec::page_op(old(rec).block.guest(), access, op, gpr, len, store)
         } else {
-            op == access_view(access)
+            op == access_view(access) && len == info.insn_len
         },
+        limits_ok(old(rec).table(), old(rec).limits),
     ensures
         *final(rec) == (Record { block: final(rec).block, ..*old(rec) }),
         final(rec).block.placement() == old(rec).block.placement(),
         old(rec).wf() ==> final(rec).wf(),
         final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
-        final(rec).block.guest().vp_tag == old(rec).block.guest().vp_tag,
+        final(rec).runs_as(*old(rec)),
         final(rec).block.guest() == spec::vlapic_access(
             old(rec).block.guest(),
             access,
@@ -2940,6 +3046,7 @@ fn vlapic_access<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
         accessed(
             Accessed {
                 rec: found,
+                info,
                 access,
                 op,
                 gpr,
@@ -3441,7 +3548,8 @@ pub(crate) fn stop_of(d: Halt) -> Option<Stop> {
 /// plan injects what woke it, and otherwise the stop that ends the run, which hv handled itself:
 /// hv's own return for a latched INIT or SIPI, the VMM's window exit, or `Stop::Halted`. It keeps a
 /// ready block ready, as `handle_exit` does, with the same frame, and `last` takes the last entry
-/// of its holds of the APIC side.
+/// of its holds of the APIC side. The VP ran to the exit with the guest that hv keeps a ready
+/// block's (`record::spec::child_guest`), which `halting` states.
 #[verifier::spinoff_prover]
 #[allow(clippy::too_many_arguments, reason = "the exit, the run's deliveries, and its ghost entry")]
 fn halt_exit<B: ControlBlock, H: Host<B>>(
@@ -3458,10 +3566,14 @@ fn halt_exit<B: ControlBlock, H: Host<B>>(
     requires
         old(rec).wf(),
         info.wf(),
+        len_fits(info.interrupted),
+        len_fits(held),
         reports(info, old(rec).block.exit_report()),
+        info.exit.described(old(rec).block.exit_report()),
         left matches Some(v) ==> 16 <= v,
         pic_from(entry, *old(rec), carried, left),
         bus.of_side(old(last)@),
+        child_guest(*old(rec)),
     ensures
         final(rec).wf(),
         final(rec).keeps_areas(*old(rec)),
@@ -4150,8 +4262,8 @@ proof fn lemma_effected_pic<B: ControlBlock>(
 /// as `concluded` says, with `held` the delivery that the entry held back, and `carried` the PIC's
 /// vector of a stage B VP's delivery, which a displaced event never goes back to (`reassert`,
 /// with `last` its side's last entry): a completion takes the delivery to redo that `keep` gives,
-/// after a flush of the VP's linear translations where it changed paging, and a fault sets
-/// RFLAGS.RF and becomes the delivery to redo. Its own function, so that `handle_exit`'s query
+/// after a flush of the VP's linear translations where it changed paging, so that the CPU holds none
+/// of them (`Processor::linear`, T6), and a fault sets RFLAGS.RF and becomes the delivery to redo. Its own function, so that `handle_exit`'s query
 /// sees only these ensures (#2774).
 #[allow(clippy::too_many_arguments, reason = "`handle_exit`'s, with the exit's handling")]
 fn settle_exit<P: Processor, H: Host<P::Block>>(
@@ -4167,6 +4279,8 @@ fn settle_exit<P: Processor, H: Host<P::Block>>(
 )
     requires
         old(rec).wf(),
+        len_fits(info.interrupted),
+        len_fits(held),
         !(h is Vmm),
         bus.of_side(old(last)@),
     ensures
@@ -4182,6 +4296,7 @@ fn settle_exit<P: Processor, H: Host<P::Block>>(
         ready(old(rec).block, old(cpu).caps()) ==> ready(final(rec).block, old(cpu).caps()),
         bus.of_side(final(last)@),
         concluded(*old(rec), *final(rec), info, held, h),
+        h is Paging ==> !final(cpu).linear().contains(final(rec).block.guest().vp_tag),
 {
     let ghost caps = cpu.caps();
     match h {
@@ -4375,6 +4490,7 @@ fn reflect_on<B: ControlBlock>(
 )
     requires
         old(rec).wf(),
+        info.wf(),
         info.exit is Exception,
         reflection(info, recorded_of(old(rec).block.guest()), false) matches Reflection::Inject {
             now: n,
@@ -4399,17 +4515,66 @@ fn reflect_on<B: ControlBlock>(
     }
 }
 
-/// Handles exit `info` of an entry that ran the child's VP of record `rec` on `cpu`, which `route`
-/// sends to `disposition`, with `held` the delivery that the entry held back, `carried` the PIC's
-/// vector of a stage B VP's delivery (`Pic::carried`), which the handling never gives to the
-/// vLAPIC, and `left` the PIC's vector in its run page (`Pic::left`), which a stage B VP's HLT
-/// reads (`halt_exit`), both as the entry's plan left them (`pic_from`, which `entry` witnesses),
-/// and `served` the registers of a VMCALL that hv serves (`fast::served`), and leaves in `read`
-/// what it read of the host to answer a synthetic MSR (`synthetic_exit`):
-/// hv handles the exit itself and the VP runs again (None), or the run stops, for the reason that
-/// it returns, and with whether hv handled this exit itself first. It keeps a ready block ready,
-/// so its caller, `finish_exit`, sees only these ensures of each exit's handling, and `last` takes
-/// the last entry of the handling's holds of a stage B VP's APIC side, if it holds the side.
+/// hv's handling of a child's MOV to or from a control register, from record `ran` to `mid` with
+/// result `h` (`serves`), and then to `rec` as `settle_exit` ends it (`concluded`), leaves the CPU,
+/// which may cache guest-linear translations under the VP tags `linear`, none of the VP's if the
+/// MOV turned paging on or off (`spec::paging_flushed`): `settle_exit` flushes where `h` asks for
+/// it, and `h` does there.
+proof fn lemma_paging<B: ControlBlock>(
+    ran: Record<B>,
+    mid: Record<B>,
+    rec: Record<B>,
+    info: ExitInfo,
+    held: Option<Injection>,
+    served: Option<CallRegs>,
+    read: HostRead,
+    syscfg: bool,
+    h: Handled,
+    linear: Set<u64>,
+)
+    requires
+        serves(ran, mid, info, served, read, syscfg, h),
+        concluded(mid, rec, info, held, h),
+        info.exit is CrAccess,
+        h is Paging ==> !linear.contains(rec.block.guest().vp_tag),
+    ensures
+        spec::paging_flushed(ran.block.guest(), rec.block.guest(), linear),
+{
+    reveal(serves);
+    reveal(concluded);
+    reveal(spec::paging_flushed);
+    B::lemma_fixed();
+    let (g, f0) = (ran.block.guest(), B::spec_fixed().cr0);
+    if let Exit::CrAccess { op: CrOp::Write { gpr }, .. } = info.exit {
+        let (value, cr0) = (spec::source(g, gpr), g.reg(Reg::Cr0));
+        let after = hv_hwspec::cr::cr0_after_mov(value);
+        assert(CHILD_CR0 == 0x6000_0000) by (compute_only);
+        assert(after & 0x8000_0000 == value & 0x8000_0000) by (bit_vector)
+            requires
+                after == (value & 0xe005_003fu64) | 0x10,
+        ;
+        assert(((after & !0x6000_0000u64) | f0) & 0x8000_0000 == after & 0x8000_0000)
+            by (bit_vector)
+            requires
+                f0 & !0x20u64 == 0,
+        ;
+        assert((value & (1u64 << 31u64) != 0) == (cr0 & (1u64 << 31u64) != 0) ==> value
+            & 0x8000_0000 == cr0 & 0x8000_0000) by (bit_vector);
+    }
+}
+
+/// Handles exit `info` that an entry of the child's VP of record `rec` on `cpu` returned, as
+/// `Processor::enter` ensures of it (`returned`), which `route` sends to `disposition`, with `held`
+/// the delivery that the entry held back, `carried` the PIC's vector of a stage B VP's delivery
+/// (`Pic::carried`), which the handling never gives to the vLAPIC, and `left` the PIC's vector in
+/// its run page (`Pic::left`), which a stage B VP's HLT reads (`halt_exit`), both as the entry's
+/// plan left them (`pic_from`, which `entry` witnesses), and `served` the registers of a VMCALL
+/// that hv serves (`fast::served`), and leaves in `read` what it read of the host to answer a
+/// synthetic MSR (`synthetic_exit`): hv handles the exit itself and the VP runs again (None), or
+/// the run stops, for the reason that it returns, and with whether hv handled this exit itself
+/// first. It keeps a ready block ready, so its caller, `finish_exit`, sees only these ensures of
+/// each exit's handling, and `last` takes the last entry of the handling's holds of a stage B VP's
+/// APIC side, if it holds the side.
 #[allow(clippy::too_many_arguments, reason = "the exit, its route, and the run's deliveries")]
 #[verifier::spinoff_prover]
 fn handle_exit<P: Processor, H: Host<P::Block>>(
@@ -4432,13 +4597,18 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
         old(rec).wf(),
         old(rec).areas::<H::Memory>(),
         info.wf(),
+        len_fits(info.interrupted),
+        len_fits(held),
         reports(info, old(rec).block.exit_report()),
+        returned(*old(cpu), old(rec).block, info),
         left matches Some(v) ==> 16 <= v,
         pic_from(entry, *old(rec), carried, left),
         *old(wake) == None,
         served matches Some(c) ==> fast::of_vmcall(c, old(rec).block.guest()),
         bus.of_side(old(last)@),
         handles(old(rec).block.guest(), old(rec).apic, disposition, info.exit),
+        ready(old(rec).block, old(cpu).caps()),
+        limits_ok(old(rec).table(), old(rec).limits),
     ensures
         *final(wake) != None ==> r == Some((Stop::Interrupted, true)),
         *final(wake) matches Some(w) ==> bits(w).contains(true),
@@ -4486,10 +4656,19 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
             final(read)@,
             <H::Memory as Blocks<P::Block>>::backend() == Backend::Svm,
         ),
+        serves_itself(old(rec).apic, disposition, info.exit) && info.exit is CrAccess
+            ==> spec::paging_flushed(
+            old(rec).block.guest(),
+            final(rec).block.guest(),
+            final(cpu).linear(),
+        ),
 {
     reveal(redone);
     // A stage B VP's HLT is hv's to complete and decide on.
     if let (Disposition::Handle, Exit::Hlt, true) = (disposition, info.exit, rec.apic) {
+        proof {
+            lemma_child_guest(*rec, cpu.caps());
+        }
         return halt_exit(rec, host, bus, info, held, carried, left, Ghost(entry), last);
     }
     let ghost caps = cpu.caps();
@@ -4521,7 +4700,7 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
                 None
             };
             let h = if let Some((access, gpr)) = apic {
-                let (outcome, receivers, _) = vlapic_access(
+                let (outcome, receivers, _) = vlapic_access::<P, _, _, _>(
                     rec,
                     bus,
                     access,
@@ -4530,6 +4709,8 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
                     info.insn_len,
                     0,
                     host.tsc(),
+                    Ghost(info),
+                    Ghost(*cpu),
                     last,
                 );
                 if let Some(w) = receivers {
@@ -4570,6 +4751,20 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
                 }
                 if apic is None {
                     lemma_effect(*old(rec), mid, *rec, info, held, served, read@, syscfg, h);
+                    if info.exit is CrAccess {
+                        lemma_paging(
+                            *old(rec),
+                            mid,
+                            *rec,
+                            info,
+                            held,
+                            served,
+                            read@,
+                            syscfg,
+                            h,
+                            cpu.linear(),
+                        );
+                    }
                 }
             }
         }
@@ -4634,14 +4829,14 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
     }
 }
 
-/// Handles exit `info` as `handle_exit` does, or a stage B VP's access to its xAPIC page as
-/// `page::page_exit` does, with its result, and then settles the run's PIC vectors `pic`, as the
-/// entry's plan left them (`pic_from`, which `entry` witnesses), which it returns: a vector that
-/// the handling displaced goes back to the run page (`Pic::handled`), and the record's PIC mark
-/// follows. If the run then returns the CPU to the root after an exit that it forwards, or goes on
-/// after one that it passed over, it states what the run left of the VP, for the proofs (`exited`,
-/// `went_on`). Its own function, so that `run`'s loop, whose proof it made too costly, doesn't see
-/// what such an exit leaves of the record (`redone`).
+/// Handles exit `info` that the entry returned (`returned`) as `handle_exit` does, or a stage B
+/// VP's access to its xAPIC page as `page::page_exit` does, with its result, and then settles the
+/// run's PIC vectors `pic`, as the entry's plan left them (`pic_from`, which `entry` witnesses),
+/// which it returns: a vector that the handling displaced goes back to the run page
+/// (`Pic::handled`), and the record's PIC mark follows. If the run then returns the CPU to the root
+/// after an exit that it forwards, or goes on after one that it passed over, it states what the run
+/// left of the VP, for the proofs (`exited`, `went_on`). Its own function, so that `run`'s loop,
+/// whose proof it made too costly, doesn't see what such an exit leaves of the record (`redone`).
 #[allow(clippy::too_many_arguments, reason = "`handle_exit`'s, with the run's PIC vectors")]
 #[verifier::spinoff_prover]
 fn finish_exit<P: Processor, H: Host<P::Block>>(
@@ -4662,8 +4857,10 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
         old(rec).wf(),
         old(rec).areas::<H::Memory>(),
         info.wf(),
+        len_fits(info.interrupted),
+        len_fits(held),
         reports(info, old(rec).block.exit_report()),
-        info.exit.described(old(rec).block.exit_report()),
+        returned(*old(cpu), old(rec).block, info),
         pic.wf(),
         pic_from(entry, *old(rec), pic.carried, pic.left),
         *old(wake) == None,
@@ -4671,6 +4868,8 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
         bus.of_side(old(last)@),
         handles(old(rec).block.guest(), old(rec).apic, disposition, info.exit),
         ready(old(rec).block, old(cpu).caps()),
+        features_hosted(*old(rec)),
+        limits_ok(old(rec).table(), old(rec).limits),
     ensures
         *final(wake) != None ==> r.0 == Some((Stop::Interrupted, true)),
         *final(wake) matches Some(w) ==> bits(w).contains(true),
@@ -4694,7 +4893,7 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
             (Stop::Interrupted, true),
         ) || r.0 == Some((Stop::Shutdown, false)),
 {
-    let ghost (ran, caps) = (*rec, cpu.caps());
+    let ghost (ran, caps, entered) = (*rec, cpu.caps(), *cpu);
     let ghost syscfg = <H::Memory as Blocks<P::Block>>::backend() == Backend::Svm;
     // A stage B VP's access to its xAPIC page, which hv serves if the vLAPIC claims the page.
     let page = if let (
@@ -4702,7 +4901,19 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
         Exit::NestedFault { gpa, access, final_translation: true, reserved: false, .. },
         true,
     ) = (disposition, info.exit, rec.apic) {
-        page::page_exit(rec, host, bus, info, gpa, access, held, pic.carried, wake, last)
+        page::page_exit::<P, _, _>(
+            rec,
+            host,
+            bus,
+            info,
+            gpa,
+            access,
+            held,
+            pic.carried,
+            wake,
+            Ghost(*cpu),
+            last,
+        )
     } else {
         None
     };
@@ -4735,7 +4946,7 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
             (_, false),
         ))) {
             lemma_redone(ran, handled, *rec, info, held);
-            exited(Exited { ran, rec: *rec, info, held });
+            exited(entered, Exited { ran, rec: *rec, info, held });
         }
         if passed(disposition) || (forwarded(disposition, info.exit) && forwards && r is None) {
             lemma_redone(ran, handled, *rec, info, held);
@@ -4743,7 +4954,7 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
         }
         if shuts(disposition, info.exit) && r is Some {
             lemma_shut_off(ran, handled, *rec, info, held);
-            shut_down(Exited { ran, rec: *rec, info, held });
+            shut_down(entered, Exited { ran, rec: *rec, info, held });
         }
         if serves_itself(ran.apic, disposition, info.exit) && (r is None || r == Some(
             (Stop::Interrupted, true),
@@ -4791,10 +5002,9 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
     offset: u64,
     Ghost(planning): Ghost<Planning<P::Block>>,
     Ghost(caps): Ghost<Caps>,
-    Ghost(ok): Ghost<bool>,
     Ghost(root): Ghost<u64>,
     Ghost(tag): Ghost<u64>,
-    Tracked(check): Tracked<Refreshed>,
+    Tracked(check): Tracked<Refreshed<'_>>,
 ) -> (r: Option<ExitInfo>)
     requires
         check.root() == root,
@@ -4807,7 +5017,7 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
         old(cpu).caps() == caps,
         caps.allows(old(block).guest().intercepts),
         old(block).guest().activity.enterable(caps),
-        ok ==> ready(*old(block), caps),
+        ready(*old(block), caps),
         planning.ok(),
         old(block).guest().nested_root == root,
         old(block).guest().vp_tag == tag,
@@ -4824,12 +5034,13 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
         final(block).guest().cr4_owned == old(block).guest().cr4_owned,
         final(block).guest().filter == old(block).guest().filter,
         final(block).guest().vp_tag == tag,
+        final(block).guest().nested_root == root,
         old(block).guest().activity != Activity::WaitForSipi ==> final(block).guest().activity
             != Activity::WaitForSipi,
-        ok ==> ready(*final(block), caps),
+        ready(*final(block), caps),
         r matches Some(info) ==> info.wf(),
         r matches Some(info) ==> reports(info, final(block).exit_report()),
-        r matches Some(info) ==> info.exit.described(final(block).exit_report()),
+        r matches Some(info) ==> returned(*final(cpu), *final(block), info),
         r matches Some(info) ==> final(block).guest().allows_exit(info.exit),
         r matches Some(info) ==> final(block).guest().cr_exit_ok(info.exit),
         r is None || !r->Some_0.exit.entered() ==> replanned(
@@ -4837,6 +5048,7 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
             final(block).guest(),
         ),
         r is Some && !r->Some_0.exit.entered() ==> r->Some_0.interrupted == p.inject,
+        r is Some && len_fits(p.inject) ==> len_fits(r->Some_0.interrupted),
 {
     reveal(replanned);
     let ghost top = *block;
@@ -4847,10 +5059,8 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
         // its view (`record::spec::checkable`).
         block.set_plan(Plan { inject: None, interrupt_window: false, nmi_window: false });
         proof {
-            if ok {
-                assert(ready(*block, caps)) by {
-                    proofs::lemma_planned(top, *block, caps);
-                }
+            assert(ready(*block, caps)) by {
+                proofs::lemma_planned(top, *block, caps);
             }
         }
         return None;
@@ -4868,18 +5078,14 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
     proof {
         assert(pre.guest().nested_root == root);
         assert(pre.guest().vp_tag == tag);
-        if ok {
-            assert(settled(pre, caps)) by {
-                proofs::lemma_planned(top, pre, caps);
-            }
+        assert(settled(pre, caps)) by {
+            proofs::lemma_planned(top, pre, caps);
         }
     }
     let info = cpu.enter(block, Tracked(check));
     proof {
-        if ok {
-            assert(ready(*block, caps)) by {
-                proofs::lemma_ran(pre, *block, caps);
-            }
+        assert(ready(*block, caps)) by {
+            proofs::lemma_ran(pre, *block, caps);
         }
     }
     Some(info)
@@ -4892,10 +5098,15 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
 /// the backend held it back (`Exit::Gated`), which never left hv, or a machine check failed it.
 /// Its delivery to redo is then the plan's injection, or else the entry's (`keep`, with `last`):
 /// the one that came back as interrupted, or else `held`, marked the PIC's if `carried` is. A
-/// refused or gated entry leaves the VP as the model's yielded one, as `entry` says (`requeue`). The host learns of every exit but the gate's (`Host::exited`). An exit leaves the
-/// record but for its control block as it was, and `entry` still names the PIC's vectors of the
-/// record, `carried` and `left` (`pic_from`). Its own function, so that `run`'s loop holds only
-/// this contract for the entry and the returns where it ran nothing (#2746).
+/// refused or gated entry leaves the VP as the model's yielded one, as `entry` says (`requeue`). A
+/// gated entry and a machine check stop the run only on the exit that the entry returned
+/// (`returned`). The host learns of every exit but the gate's (`Host::exited`). Where the backend
+/// gave up an NMI's or a machine check's exit (`Processor::given_up`), which `run` would see only as
+/// an unsupported one, the host takes the NMI (`Host::nmi`), and the machine check stops the run,
+/// and hv. An exit leaves the record but for its control block as it was, and `entry` still names
+/// the PIC's vectors of the record, `carried` and `left` (`pic_from`). Its own function, so that
+/// `run`'s loop holds only this contract for the entry and the returns where it ran nothing
+/// (#2746).
 #[allow(clippy::too_many_arguments, reason = "`enter_planned`'s, with the run's deliveries")]
 #[verifier::spinoff_prover]
 fn enter_run<P: Processor, H: Host<P::Block>>(
@@ -4910,10 +5121,9 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
     Ghost(planning): Ghost<Planning<P::Block>>,
     Ghost(entry): Ghost<Late<P::Block>>,
     Ghost(caps): Ghost<Caps>,
-    Ghost(ok): Ghost<bool>,
     Ghost(root): Ghost<u64>,
     Ghost(tag): Ghost<u64>,
-    Tracked(check): Tracked<Refreshed>,
+    Tracked(check): Tracked<Refreshed<'_>>,
     last: &mut Tracked<Option<LocalHistory::history>>,
 ) -> (r: Result<ExitInfo, Stop>)
     requires
@@ -4925,7 +5135,7 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
         old(cpu).caps() == caps,
         caps.allows(old(rec).block.guest().intercepts),
         old(rec).block.guest().activity.enterable(caps),
-        ok ==> ready(old(rec).block, caps),
+        ready(old(rec).block, caps),
         planning.ok(),
         old(rec).block.guest().nested_root == root,
         old(rec).block.guest().vp_tag == tag,
@@ -4934,6 +5144,7 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
         } else {
             None
         }),
+        len_fits(plan.inject),
         entry.of(*old(rec), plan.inject, carried is Some),
         pic_from(entry, *old(rec), carried, left),
         bus.of_side(old(last)@),
@@ -4952,17 +5163,26 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
         final(rec).block.placement().cpu == old(rec).block.placement().cpu,
         final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
         final(rec).block.guest().vp_tag == tag,
-        ok ==> ready(final(rec).block, caps),
+        final(rec).block.guest().nested_root == root,
+        ready(final(rec).block, caps),
         r matches Ok(info) ==> {
             &&& info.wf()
+            &&& len_fits(info.interrupted)
             &&& reports(info, final(rec).block.exit_report())
-            &&& info.exit.described(final(rec).block.exit_report())
+            &&& returned(*final(cpu), final(rec).block, info)
+            &&& final(cpu).gave_up_on() != Some(GivenUp::MachineCheck)
             &&& final(rec).redo == old(rec).redo
             &&& final(rec).redo_pic == old(rec).redo_pic
             &&& pic_from(entry, *final(rec), carried, left)
             &&& final(rec).block.guest().allows_exit(info.exit)
             &&& final(rec).block.guest().cr_exit_ok(info.exit)
         },
+        r == Err::<ExitInfo, Stop>(Stop::Interrupted) ==> exists|info: ExitInfo|
+            info.exit is Gated && #[trigger] returned(*final(cpu), final(rec).block, info),
+        r == Err::<ExitInfo, Stop>(Stop::MachineCheck) ==> exists|info: ExitInfo|
+            (info.exit == (Exit::MachineCheck { entry: true }) || final(cpu).gave_up_on() == Some(
+                GivenUp::MachineCheck,
+            )) && #[trigger] returned(*final(cpu), final(rec).block, info),
         bus.of_side(final(last)@),
 {
     let ghost planned = *rec;
@@ -4975,7 +5195,6 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
         offset,
         Ghost(planning),
         Ghost(caps),
-        Ghost(ok),
         Ghost(root),
         Ghost(tag),
         Tracked(check),
@@ -4989,16 +5208,35 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
     };
     // An entry that ran nothing displaces nothing: its injection comes back as interrupted
     // (`Processor::enter`), so the delivery to redo is the entry's, and the PIC's vectors stay.
+    let ghost exited = (*cpu, rec.block);
     if let Exit::Gated = info.exit {
         let redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last);
         requeue(rec, redo, carried.is_some(), Ghost(entry), Ghost(planned), Ghost(plan.inject));
+        proof {
+            assert(returned(exited.0, exited.1, info));
+        }
         return Err(Stop::Interrupted);
     }
     host.exited(&info);
+    match cpu.given_up() {
+        Some(GivenUp::Nmi) => host.nmi(),
+        Some(GivenUp::MachineCheck) => {
+            // hv stops, as after a machine check that the backend reports, so what the record holds
+            // no longer matters.
+            proof {
+                assert(returned(exited.0, exited.1, info));
+            }
+            return Err(Stop::MachineCheck);
+        },
+        None => {},
+    }
     if let Exit::MachineCheck { entry: true } = info.exit {
         // A machine check that failed the entry ran nothing either, and it stops hv.
         rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last);
         rec.redo_pic = carried.is_some();
+        proof {
+            assert(returned(exited.0, exited.1, info));
+        }
         return Err(Stop::MachineCheck);
     }
     proof {
@@ -5087,8 +5325,10 @@ pub fn run<P: Processor, H: Host<P::Block>>(
     bus: &HeldBus<'_, '_, Record<P::Block>, H::Memory, H::Kicks>,
     pic: Option<u8>,
     last: &mut Tracked<Option<LocalHistory::history>>,
+    checks: &mut CheckSlot,
 ) -> (r: (Stop, u32, bool, Option<u8>, Option<WakeSet>))
     requires
+        old(checks).cpu() == old(cpu).cpu(),
         old(rec).wf(),
         old(rec).areas::<H::Memory>(),
         old(cpu).current() == Some(old(rec).block.placement().id),
@@ -5097,6 +5337,9 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         pic matches Some(v) ==> 16 <= v,
         bus.of_side(old(last)@),
         checkable(*old(rec), old(cpu).caps()),
+        features_hosted(*old(rec)),
+        limits_ok(old(rec).table(), old(rec).limits),
+        old(rec).rooted(bus@.sender()),
     ensures
         r.4 is Some ==> r.0 is Interrupted && r.1 > 0 && r.2,
         r.4 matches Some(w) ==> bits(w).contains(true),
@@ -5120,7 +5363,6 @@ pub fn run<P: Processor, H: Host<P::Block>>(
     let ghost placement = rec.block.placement();
     let ghost intercepts = rec.block.guest().intercepts;
     let ghost caps = cpu.caps();
-    let ghost ok = ready(rec.block, caps);
     // The run's exits so far, all of which hv handled itself.
     let ghost mut exits: Seq<Exit> = Seq::empty();
     let mut handled: u32 = 0;
@@ -5135,6 +5377,8 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             kicked == (exits.len() > 0 && exits.last() is Nmi),
             rec.wf(),
             rec.keeps_areas(*old(rec)),
+            rec.rooted(bus@.sender()),
+            checks.cpu() == old(cpu).cpu(),
             rec.areas::<H::Memory>(),
             cpu.cpu() == old(cpu).cpu(),
             cpu.caps() == old(cpu).caps(),
@@ -5149,14 +5393,14 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             placement.cpu == Some(old(cpu).cpu()),
             intercepts == old(rec).block.guest().intercepts,
             caps == old(cpu).caps(),
-            ok == ready(old(rec).block, caps),
-            ok,
             ready(rec.block, caps),
             rec.limits == old(rec).limits,
             xcr0_ok(old(rec).xcr0, old(rec).limits.features) ==> xcr0_ok(
                 rec.xcr0,
                 old(rec).limits.features,
             ),
+            features_hosted(*rec),
+            limits_ok(rec.table(), rec.limits),
             pic.wf(),
             pic.carried == spec_pic_of(rec.redo, rec.redo_pic),
             bus.of_side(last@),
@@ -5176,7 +5420,13 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             return (Stop::Interrupted, handled, entered, pic.left, None);
         }
         let root = rec.block.nested_root();
-        let Some(Tracked(check)) = host.refresh(root, Ghost(rec.block), Ghost(cpu.cpu())) else {
+        let Some(Tracked(check)) = host.refresh(
+            bus.partition(),
+            root,
+            Ghost(rec.block),
+            Tracked(rec.root.borrow().tracked_borrow()),
+            checks,
+        ) else {
             proof {
                 unplanned(start, *rec, left, pic.left);
             }
@@ -5251,7 +5501,6 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             Ghost(planning),
             Ghost(entry),
             Ghost(caps),
-            Ghost(ok),
             Ghost(root),
             Ghost(old(rec).block.guest().vp_tag),
             Tracked(check),

@@ -22,8 +22,6 @@ use hv_abi_verus::hypercall::status;
 use hv_abi_verus::memory::Access;
 #[cfg(verus_only)]
 use hv_spec::abi::decode::{Inputs, decode, generic_failure, root_ram};
-#[cfg(verus_only)]
-use hv_spec::env::runs_settle;
 use hv_spec::hypercall::Output;
 #[cfg(verus_only)]
 use hv_spec::hypercall::{Call, Rep, StatsScope, valid};
@@ -35,6 +33,8 @@ use hv_spec::prim::{CpuId, VpRef};
 #[cfg(verus_only)]
 use hv_spec::state::TlbEntry;
 use hv_spec::state::{State, Vp};
+#[cfg(verus_only)]
+use hv_spec::system::lock::runs_settle;
 
 use crate::page::Page;
 use crate::vmcall::VmcallRegs;
@@ -442,7 +442,7 @@ pub trait VpCalls: Model {
     /// is `pre` with the VPs that other CPUs ran meanwhile as the call found them, since the call
     /// holds no VP that runs. The components' state after it is the state after it, or that state
     /// with the VPs that other CPUs run as the components last saw them, which keeps the invariant
-    /// (hv-spec's `env::runs_lag`): a call that finds its VP running fails, and leaves the
+    /// (hv-spec's `system::lock::runs_lag`): a call that finds its VP running fails, and leaves the
     /// components as they were. The call decodes from some copy of the other pages that it reads.
     /// It also returns its receivers' holds, which only a finalized child's AssertVirtualInterrupt
     /// (0303h) has. That call is instead hv-spec's execution of it with those holds
@@ -500,14 +500,25 @@ pub trait DiagCalls: Model {
             spec::log_read(self.log(), position, old(out)@, at as nat, final(out)@, r),
     ;
 
-    /// hv's counters.
-    fn hv_stats(&self) -> HvStats;
+    /// hv's counters, which count state `pre` (`spec::hv_counted`).
+    fn hv_stats(&self, pre: Ghost<State>) -> (stats: HvStats)
+        requires
+            self.refines(pre@),
+        ensures
+            spec::hv_counted(pre@, stats),
+    ;
 
     /// hv's VM exits by basic exit reason, from the root's VPs and from the children's.
     fn exit_stats(&self) -> ExitStats;
 
-    /// The census of the frames that hv's frame table covers, by owner.
-    fn frame_stats(&self) -> FrameStats;
+    /// The census of the frames that hv's frame table covers, by owner, in state `pre`
+    /// (`spec::frames_counted`).
+    fn frame_stats(&self, pre: Ghost<State>) -> (stats: FrameStats)
+        requires
+            self.refines(pre@),
+        ensures
+            spec::frames_counted(pre@, stats),
+    ;
 
     /// The counters of child `partition`.
     fn partition_stats(&self, pre: Ghost<State>, partition: u64) -> (r: Result<
@@ -523,7 +534,11 @@ pub trait DiagCalls: Model {
                     scope: StatsScope::Partition { partition: partition as nat },
                 };
                 match r {
-                    Ok(_) => valid(pre@, call),
+                    Ok(stats) => valid(pre@, call) && spec::partition_counted(
+                        pre@,
+                        partition as nat,
+                        stats,
+                    ),
                     Err(status) => spec::simple_failed(pre@, pre@, call, status),
                 }
             }),

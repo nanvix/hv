@@ -344,7 +344,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
     /// The frame of partition `p`'s EPT root table holds p's metadata if `p` is a child, since it's
     /// one of p's tables, and is one of hv's frames if `p` is the root.
-    proof fn lemma_root_frame(&self, p: PartitionId)
+    pub(in crate::partition) proof fn lemma_root_frame(&self, p: PartitionId)
         requires
             self.wf(),
             self.ept_partition(p),

@@ -3,7 +3,8 @@
 
 //! The switch of the soft registers (`vmcs::Soft`: CR2, DR0 to DR3, and DR6) around a guest's run,
 //! which no VM transition does (hv-hwspec's `regs`). At each of its entries, each guest finds its
-//! own values in them: what it left there, or what hv has set for it since (T6, `spec`).
+//! own values in them: what it left there, or what hv has set for it since (T6, `spec`). The same
+//! holds of the general registers but RSP, which the entry and exit stubs switch.
 //!
 //! The root's stay in the processor while it runs, and a child's go in before each of its entries
 //! and come out after it ran: the root's are saved at the first child entry after the root ran,
@@ -36,14 +37,17 @@ mod tests;
 verus! {
 
 /// A guest's run on a processor: what the guest found in each register as it entered, and what it
-/// left there as it exited, as `RegFile::held` gives them.
-pub struct Run {
+/// left there as it exited, as `RegFile::held` gives them; and what hv prepared for the entry. Of
+/// IA32_SPEC_CTRL, `left` is what the exit code saved, if hv switches the MSR.
+pub ghost struct Run {
     pub found: spec_fn(Reg) -> int,
     pub left: spec_fn(Reg) -> int,
+    pub prepared: Prepared<'static>,
 }
 
 /// A processor's register file, as hv uses it around a guest's run, and the run. hv reads and
-/// writes the soft registers in it with MOV. Of the other registers, the contracts say nothing.
+/// writes the soft registers in it with MOV, and the entry itself loads and saves the general ones.
+/// Of the other registers, the contracts say nothing.
 pub trait RegFile {
     /// What the processor holds in register `r`: its bits, as a number.
     spec fn held(&self, r: Reg) -> int;
@@ -93,9 +97,13 @@ pub trait RegFile {
     /// checks, and are here for that alone. If the guest ran, it found what the processor held in
     /// each soft register that no VM entry loads, and the processor holds what it left in each that
     /// no VM exit overwrites, which hv-hwspec's model of the transitions says (`spec::unswitched`).
+    /// In the general registers but RSP, it found `gprs`' values, and `gprs` then holds what it
+    /// left there: the trampoline loads them last before the entry, and saves them first after the
+    /// exit.
     /// An entry that the processor refuses comes back as an exit (SDM Vol. 3C §29.8), so it counts
     /// as the run of a guest that did nothing. A gated entry, and one whose VMX instruction fails,
-    /// make no transition.
+    /// make no transition. The run's record keeps `prepared`, and the IA32_SPEC_CTRL that the exit
+    /// code saved in `switch`, which is the guest's, if hv switches the MSR.
     ///
     /// # Safety
     ///
@@ -107,7 +115,7 @@ pub trait RegFile {
         gate: Option<&AtomicU32>,
         switch: &mut Switch,
         caps: &Caps,
-        Tracked(prepared): Tracked<Prepared>,
+        Tracked(prepared): Tracked<Prepared<'_>>,
     ) -> (e: Result<Entry, VmFail>)
         requires
             prepared.ok(launched),
@@ -116,6 +124,9 @@ pub trait RegFile {
             if e matches Ok(Entry::Exited) {
                 let run = final(self).runs().last();
                 &&& final(self).runs() == old(self).runs().push(run)
+                &&& run.prepared == prepared
+                &&& old(switch).spec_ctrl ==> (run.left)(spec::SPEC_CTRL)
+                    == final(switch).guest_spec_ctrl
                 &&& forall|r: Reg|
                     spec::soft(r) && spec::unswitched(r) ==> #[trigger] (run.found)(r) == old(
                         self,
@@ -123,6 +134,12 @@ pub trait RegFile {
                 &&& forall|r: Reg|
                     spec::soft(r) && spec::unswitched(r) ==> #[trigger] final(self).held(r) == (
                     run.left)(r)
+                &&& forall|r: Reg|
+                    spec::general(r) && spec::unswitched(r) ==> #[trigger] (run.found)(r)
+                        == spec::gpr(old(gprs).regs, r)
+                &&& forall|r: Reg|
+                    spec::general(r) && spec::unswitched(r) ==> #[trigger] (run.left)(r)
+                        == spec::gpr(final(gprs).regs, r)
             } else {
                 &&& final(self).runs() == old(self).runs()
                 &&& forall|r: Reg|
@@ -195,7 +212,7 @@ fn pick(mask: u8, bit: u8, keep: u64, from: u64) -> (v: u64)
 }
 
 /// `s` with the soft registers in `mask` (`vmcs::SOFT_*` bits) taken from `from`.
-pub(super) fn merge(s: Soft, from: &Soft, mask: u8) -> (m: Soft)
+fn merge(s: Soft, from: &Soft, mask: u8) -> (m: Soft)
     ensures
         forall|r: Reg|
             spec::soft(r) ==> #[trigger] spec::at(m, r) == if mask & spec::bit(r) != 0 {
@@ -218,7 +235,7 @@ pub(super) fn merge(s: Soft, from: &Soft, mask: u8) -> (m: Soft)
 
 /// Whether to write a soft register whose bit is `bit` to `want`: `mask` has the bit, and the
 /// processor holds something else (`now`), or hv doesn't know what it holds (`!known`).
-pub(super) fn stale(mask: u8, bit: u8, known: bool, now: u64, want: u64) -> (w: bool)
+fn stale(mask: u8, bit: u8, known: bool, now: u64, want: u64) -> (w: bool)
     ensures
         w == (mask & bit != 0 && (!known || now != want)),
     no_unwind
@@ -396,7 +413,8 @@ impl<R: RegFile> SoftSwitch<R> {
     /// Enters the guest of `vmcs`, the current VMCS's shadow, a child's if `child`, with its
     /// general and soft registers in the processor, and takes both back after it ran. An entry that
     /// didn't happen leaves them in `vmcs` as they were. `prepared` is what hv prepared for this
-    /// entry, of this shadow, on a processor with capabilities `caps`.
+    /// entry, of this shadow, on a processor with capabilities `caps`. A run's record says that it
+    /// was of this shadow, with this switch (`spec::ran_as`).
     ///
     /// # Safety
     ///
@@ -408,7 +426,7 @@ impl<R: RegFile> SoftSwitch<R> {
         gate: Option<&AtomicU32>,
         switch: &mut Switch,
         caps: &Caps,
-        Tracked(prepared): Tracked<Prepared>,
+        Tracked(prepared): Tracked<Prepared<'_>>,
     ) -> (e: Result<Entry, VmFail>)
         requires
             prepared.ok(old(vmcs).launched),
@@ -421,6 +439,13 @@ impl<R: RegFile> SoftSwitch<R> {
                     spec::own(*old(vmcs), child),
                     *final(self),
                     spec::own(*final(vmcs), child),
+                )
+                &&& spec::ran_as(
+                    final(self).runs().last(),
+                    *old(vmcs),
+                    child,
+                    *old(switch),
+                    *final(switch),
                 )
                 &&& *final(vmcs) == (Vmcs {
                     gprs: final(vmcs).gprs,

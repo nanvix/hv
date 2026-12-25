@@ -25,7 +25,7 @@ use hv_mm::frames::Frames;
 use hv_mm::region::{Region, RegionKind};
 use hv_mm::table::FrameTable;
 use hv_paging::mem::DirectMem;
-use hv_partition::ports::{HostRam, Stores, Vps};
+use hv_partition::ports::{CurrentRoot, HostRam, Stores, Vps};
 use hv_spec::prim::{Gfn, Mapping};
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Intercepts;
@@ -53,7 +53,7 @@ const RULES: MsrRules = MsrRules {
 };
 const CPU: u64 = 2;
 /// The root of the child's nested tables (SVM: its NPT), and the run pages of VPs 0 and 1.
-const NESTED_ROOT: u64 = 0x10_0000;
+const NESTED_ROOT: (u64, Tracked<CurrentRoot<'static>>) = (0x10_0000, Tracked::assume_new());
 const RUN_PAGES: [[u64; 2]; 2] = [[0x80, 0x81], [0x82, 0x83]];
 /// The RAM frames of the tests' physical memory, from frame 0.
 const FRAMES: u64 = 0x10;
@@ -262,10 +262,8 @@ fn vps(count: u32) -> (Port, &'static VpDirectory) {
     port.open(P);
     for i in 0..count {
         let run_page = RUN_PAGES[i as usize];
-        assert_eq!(
-            port.create(&mut frames, P, i, NESTED_ROOT, run_page, None),
-            Ok(())
-        );
+        let made = port.create(&mut frames, P, i, NESTED_ROOT, run_page, None);
+        assert!(made.is_ok());
     }
     (port, directory)
 }

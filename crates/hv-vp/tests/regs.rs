@@ -156,6 +156,7 @@ fn record(bv: u8) -> Record<Block> {
     let xsave = area.as_mut_ptr() as u64;
     Record::new(
         block,
+        Tracked::assume_new(),
         [0; 2],
         xsave,
         Tracked::assume_new(),
@@ -276,7 +277,7 @@ fn a_new_vp_reads_its_reset_state() {
     let rec = unsafe {
         build::<Block, Heap>(
             0x2000,
-            0x3000,
+            (0x3000, Tracked::assume_new()),
             true,
             1,
             5,

@@ -8,10 +8,11 @@
 use hv_hwspec::bits::{bits, mask};
 use hv_hwspec::vmx::exit_info::{
     EXIT_CPUID, EXIT_CR_ACCESS, EXIT_ENCLS, EXIT_EPT_MISCONFIG, EXIT_EPT_VIOLATION,
-    EXIT_EXTERNAL_INTERRUPT, EXIT_GETSEC, EXIT_HLT, EXIT_INIT, EXIT_INTERRUPT_WINDOW, EXIT_INVD,
-    EXIT_INVEPT, EXIT_INVVPID, EXIT_IO_INSTRUCTION, EXIT_MONITOR, EXIT_MWAIT, EXIT_NMI_WINDOW,
-    EXIT_PAUSE, EXIT_RDMSR, EXIT_RDPMC, EXIT_TRIPLE_FAULT, EXIT_VMCALL, EXIT_VMCLEAR, EXIT_VMXON,
-    EXIT_WBINVD, EXIT_WRMSR, EXIT_XSETBV,
+    EXIT_EXCEPTION_OR_NMI, EXIT_EXTERNAL_INTERRUPT, EXIT_GETSEC, EXIT_HLT, EXIT_INIT,
+    EXIT_INTERRUPT_WINDOW, EXIT_INVD, EXIT_INVEPT, EXIT_INVVPID, EXIT_IO_INSTRUCTION,
+    EXIT_MACHINE_CHECK, EXIT_MONITOR, EXIT_MWAIT, EXIT_NMI_WINDOW, EXIT_PAUSE,
+    EXIT_PREEMPTION_TIMER, EXIT_RDMSR, EXIT_RDPMC, EXIT_TRIPLE_FAULT, EXIT_VMCALL, EXIT_VMCLEAR,
+    EXIT_VMXON, EXIT_WBINVD, EXIT_WRMSR, EXIT_XSETBV,
 };
 use hv_spec::abi::field;
 use hv_spec::exit as model;
@@ -63,7 +64,7 @@ pub(super) proof fn lemma_qualification(q: u64)
 }
 
 /// The basic exit reasons that `Exit::described` reads (Appendix C).
-pub(super) proof fn lemma_reasons()
+pub(crate) proof fn lemma_reasons()
     ensures
         EXIT_EXTERNAL_INTERRUPT == 1 && EXIT_TRIPLE_FAULT == 2 && EXIT_INIT == 3
             && EXIT_INTERRUPT_WINDOW == 7 && EXIT_NMI_WINDOW == 8 && EXIT_CPUID == 10,
@@ -73,7 +74,10 @@ pub(super) proof fn lemma_reasons()
             && EXIT_MONITOR == 39 && EXIT_PAUSE == 40 && EXIT_EPT_VIOLATION == 48,
         EXIT_EPT_MISCONFIG == 49 && EXIT_INVEPT == 50 && EXIT_INVVPID == 53 && EXIT_WBINVD == 54
             && EXIT_XSETBV == 55 && EXIT_ENCLS == 60,
+        EXIT_EXCEPTION_OR_NMI == 0 && EXIT_MACHINE_CHECK == 41 && EXIT_PREEMPTION_TIMER == 52,
 {
+    assert(EXIT_EXCEPTION_OR_NMI == 0 && EXIT_MACHINE_CHECK == 41 && EXIT_PREEMPTION_TIMER == 52)
+        by (compute_only);
     assert(EXIT_EXTERNAL_INTERRUPT == 1 && EXIT_TRIPLE_FAULT == 2 && EXIT_INIT == 3
         && EXIT_INTERRUPT_WINDOW == 7 && EXIT_NMI_WINDOW == 8 && EXIT_CPUID == 10)
         by (compute_only);
@@ -83,6 +87,21 @@ pub(super) proof fn lemma_reasons()
         && EXIT_MONITOR == 39 && EXIT_PAUSE == 40 && EXIT_EPT_VIOLATION == 48) by (compute_only);
     assert(EXIT_EPT_MISCONFIG == 49 && EXIT_INVEPT == 50 && EXIT_INVVPID == 53 && EXIT_WBINVD == 54
         && EXIT_XSETBV == 55 && EXIT_ENCLS == 60) by (compute_only);
+}
+
+/// An exit `e` that ran the guest, with an NMI's or a machine check's report `m`, is that exit, or
+/// an unsupported one, of which `Exit::described` says nothing.
+pub(crate) proof fn lemma_acted_on(m: model::ExitInfo, e: Exit)
+    requires
+        e.described(m),
+        e.entered(),
+        e.wf(),
+        !(e is Unsupported),
+    ensures
+        Exit::Nmi.described(m) <==> e is Nmi,
+        (Exit::MachineCheck { entry: false }).described(m) <==> e is MachineCheck,
+{
+    lemma_reasons();
 }
 
 /// Every report `m` of exit `raw` (`run::spec::reported`) describes exit `e` where `raw`'s own

@@ -9,7 +9,7 @@ checks run on a development machine.
 
 | Workflow | Runs on | Jobs |
 |---|---|---|
-| `ci.yml` | Every pull request, whatever its base branch, and every push to `main`; on demand | `checks` (trust-report, lint, build, test, boot-smoke, exception-pf, vendor-refusal, missing-microcode, svm-probe, wrong-reads, svm-smoke, svm-guest, svm-root-smoke, svm-child-smoke, and hvloader, as steps), `verify` |
+| `ci.yml` | Every pull request, whatever its base branch, and every push to `main`; on demand | `checks` (trust-report, lint, build, test, boot-smoke, exception-pf, vendor-refusal, missing-microcode, cpus-outside-hv, svm-probe, wrong-reads, svm-smoke, svm-guest, svm-root-smoke, svm-child-smoke, and hvloader, as steps), `verify` |
 | `linux-artifacts.yml` | Pull requests that change `docker/`, `packaging/`, `images/`, `root/hvdrv/`, the root's tools (`root/hvctl/`, `root/hv-testvmm/`, `root/libhv/`), `crates/hv-abi/`, the `child-payload` scenario's payload and driver, `tools/versions.toml`, or the workflow, and pushes to `main` that change them; nightly at 04:37 UTC; on demand | `linux-artifacts` |
 | `verify-stability.yml` | Nightly at 05:23 UTC; on demand, with its crates, variants, and base | `stability`, five jobs, then `table`, one table of their proof margins, on demand beside those of the branch's base ([below](#a-branchs-proof-margins)) |
 | `fuzz.yml` | Nightly at 03:17 UTC; on demand | `fuzz`: every target in `fuzz/`, in turn ([testing](testing.md#fuzzing)) |
@@ -34,6 +34,7 @@ The checks of `ci.yml`, each a step of the `checks` job but Verus, which has a j
 | `exception-pf` | `cargo xtask qemu exception-pf --accel tcg` | The `exception-pf` scenario passes: hv's test-pf hook reads an address that no page table maps, and hv's exception report gives the page fault, the registers, RIP's physical address through hv's page tables, and the bytes at RIP, read twice ([crash diagnostics](architecture/crash-diagnostics.md#the-bytes-at-rip)). Blocking since its clean days on `main` (below) |
 | `vendor-refusal` | `cargo xtask qemu vendor-refusal --accel tcg` | The `vendor-refusal` scenario passes: on TCG's CPU model with the vendor `CentaurHauls`, which keeps SVM and nested paging, hv names the vendor and runs no root rather than take SVM, then stops as in `boot-smoke`. Blocking since its clean days on `main` (below) |
 | `missing-microcode` | `cargo xtask qemu missing-microcode --accel tcg`, then `missing-microcode-allowed` and `missing-microcode-cpu1` | The three scenarios pass: on two CPUs that list none of the fixes against speculation that hv needs, hv refuses to start, and names what each lacks; with `hv.toml`'s development-only `unsafe_missing_microcode`, it warns instead and goes on; and it refuses too where CPU 1 alone lacks one ([testing](testing.md)). Blocking since its clean days on `main` (below) |
+| `cpus-outside-hv` | `cargo xtask qemu firmware-loop --accel tcg`, then `too-many-cpus` | Both scenarios pass: hv's INIT stops a program that its test-firmware-loop hook wrote over the loop in which the firmware left the other processors, as the root could, and on 65 CPUs, one more than hv runs on, hv refuses to start ([testing](testing.md), #3107). Non-blocking until its first clean day on `main` (below) |
 | `svm-probe` | `cargo xtask qemu svm-probe --accel tcg` | The `svm-probe` scenario passes: the runner's QEMU runs a guest under SVM with nested paging under TCG, which M8's SVM scenarios need ([testing](testing.md)) |
 | `wrong-reads` | `cargo xtask qemu wrong-reads --accel tcg` | The `wrong-reads` scenario passes: the probe for the wrong reads under nested WHPX (#2590) runs for 10 seconds, with an L2 under SVM with nested paging on each of four CPUs, and ends with nothing read wrong ([testing](testing.md)). Blocking since its clean days on `main` (below) |
 | `svm-smoke` | `cargo xtask qemu svm-smoke --accel tcg` | The `svm-smoke` scenario passes: hv boots on four CPUs with SVM and nested paging and with 52-bit physical addresses, of which it uses the 48 that the root's NPT maps, and the SVM backend's stages pass as they land ([testing](testing.md)) |
@@ -54,8 +55,8 @@ tests, and verifies `hv-spec` alone; one that touches only `docs/` checks no pac
 instead when the diff includes an input that they all share: `Cargo.lock`, the workspace's `Cargo.toml`,
 `rust-toolchain.toml`, `tools/versions.toml`, `rustfmt.toml`, `clippy.toml`, `.cargo/`, `.github/`, or `xtask/`. That
 also happens when git can't compute the diff. `cargo fmt --check` always covers the workspace, and `trust-report`,
-`boot-smoke`, `exception-pf`, `vendor-refusal`, `missing-microcode`, the SVM scenarios, and `hvloader` always run in
-full. Pushes to `main`, runs on demand, and the nightly stability runs check everything.
+`boot-smoke`, `exception-pf`, `vendor-refusal`, `missing-microcode`, `cpus-outside-hv`, the SVM scenarios, and
+`hvloader` always run in full. Pushes to `main`, runs on demand, and the nightly stability runs check everything.
 
 The checks that build Rust share one job because hv shares the organization's 20 hosted job slots on GitHub Free,
 and under contention a job waits far longer for a runner than it runs: over a day of pull requests (2026-12-02), each
@@ -81,11 +82,12 @@ blocked since 2026-12-23 (#2734): every run on `main` that reached it since it l
 it. Of the runs that were cancelled by hand on 2026-12-23, one had passed it first, and the others hadn't reached it.
 `missing-microcode` started so on 2026-12-23 (#2794), its first clean day on `main`, and has blocked since 2026-12-24
 (#2734): every run on `main` that reached it since its scenarios last changed, on 2026-12-23, had passed all three.
+`cpus-outside-hv` starts so with #3107.
 Verus, the slowest check, keeps a job of its own.
 
 A pull request that changes only documentation (`docs/`, `LICENSE`, and Markdown files outside every cargo package,
 since rustdoc can include a package's own) skips `lint`, `build`, `test`, `boot-smoke`, `exception-pf`,
-`vendor-refusal`, `missing-microcode`, the SVM scenarios, `hvloader`, and the work of `verify`. Each
+`vendor-refusal`, `missing-microcode`, `cpus-outside-hv`, the SVM scenarios, `hvloader`, and the work of `verify`. Each
 job's first step after the checkout finds that out from the same diff, and the jobs then report success, so the
 required checks still appear. Nothing in `lint` applies to documentation today. `trust-report` always runs, because
 it reads `docs/TRUSTED.md`.
@@ -256,6 +258,8 @@ cargo xtask qemu vendor-refusal --accel tcg  # no root on another vendor's CPU w
 cargo xtask qemu missing-microcode --accel tcg  # hv refuses a CPU without the fixes, as in CI
 cargo xtask qemu missing-microcode-allowed --accel tcg
 cargo xtask qemu missing-microcode-cpu1 --accel tcg
+cargo xtask qemu firmware-loop --accel tcg  # no code of the root's outside hv, as in CI
+cargo xtask qemu too-many-cpus --accel tcg
 cargo xtask qemu svm-probe --accel tcg    # nested SVM under TCG, as in CI
 cargo xtask qemu wrong-reads --accel tcg  # the wrong-reads probe under TCG, as in CI
 cargo xtask qemu svm-smoke --accel tcg    # hv on four SVM CPUs under TCG, as in CI
@@ -404,6 +408,9 @@ jobs (#2335). `exception-ud`, whose report gives the bytes at RIP, read twice, j
 non-blocking (#2570), before any lane run of it; `ci.yml` runs `exception-pf`, whose report gives them too, under TCG.
 `svm-root-smoke-wide`, `svm-root-smoke` on a CPU with 52-bit physical addresses, joined the SVM list non-blocking
 (#2901).
+`too-many-cpus`, on 65 CPUs, one more than hv runs on, left the VMX list for `ci.yml` (#3107): a Xeon 8370C runner
+passed it, but on a Xeon 6975P-C one, KVM failed VM entries (`hardware error 0x7`) before hv started, in each of three
+boots ([run 51675053560](https://github.com/nanvix/hv/actions/runs/51675053560)).
 The scenarios with `hv.toml`'s `smt` set (#2399) joined non-blocking with it: `smp-smoke-smt-on`,
 `smp-smoke-smt-no-level`, and `vmx-root-payloads-smt-on` the VMX list, `svm-root-payloads-smt-on` the SVM list,
 `children-smt-on` the image list, and `svm-children-smt-on` the AMD jobs' image list, which `svm-smt-split` joined
@@ -458,9 +465,9 @@ with the root payloads, and 2026-12-24 for the other four. `svm-child-smoke` had
 closed on 2026-12-22.
 `child-linux-snapshot` and `svm-child-linux-snapshot` have blocked since 2026-12-24 too (#3014): that day's nightly, the
 first run on `main` that had them, passed them on every job of their vendor. It was their first clean day there.
-`child-linux-apic-timer`, `child-snapshots`, and their twins under SVM stay non-blocking: the first one's checks failed
-on slow Intel runners until the fix for #3013, so it waits for a clean day with that (#3014), and `child-snapshots`
-looks for its children's last lines, which can get lost when a child powers off (#3052).
+`child-linux-apic-timer`, `child-snapshots`, and their twins under SVM stay non-blocking until a clean day on `main`
+with two fixes of 2026-12-24 (#3014): the first one's checks failed on slow Intel runners (#3013), and `child-snapshots`
+looks for its children's last lines, which could get lost when a child powers off (#3052).
 
 
 The lane's `images` job builds the Linux images once per run, on any runner, before the other jobs start. It downloads

@@ -15,14 +15,14 @@ use hv_guest::memo::RawReader;
 use hv_guest::regs::Features;
 use hv_hypercall::page::Page;
 use hv_partition::ports::vps::CpuidEntry;
-use hv_partition::ports::{HostRam, Stores};
+use hv_partition::ports::{HostRam, NestedRoot, Stores};
 use hv_shootdown::partition::Kick;
 use hv_spec::prim::{Gfn, Mapping};
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Caps, Intercepts, Native, TimeBound};
 use hv_virt::event::Injection;
-use hv_virt::exit::{CrOp, Exit, ExitInfo, HANDLED_LIMIT};
-use hv_virt::flush::{Flush, Refreshed};
+use hv_virt::exit::{CrOp, Exit, ExitInfo, GivenUp, HANDLED_LIMIT};
+use hv_virt::flush::{CheckSlot, Flush, Refreshed, check_slot};
 use hv_virt::guest::{Activity, Reg, Segment};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
@@ -43,7 +43,7 @@ use hv_vp::tags::child_vp_tag;
 use hv_vp::vps::blocks::Blocks;
 use hv_vp::vps::policy::{Limits, RESET_LIMITS};
 use hv_vp::vps::xsave::{RESET_FEATURES, reset_area};
-use vstd::prelude::{Ghost, Map, Tracked, nat};
+use vstd::prelude::{Ghost, Map, Tracked};
 use vstd::raw_ptr::PointsTo;
 
 use mock::{Block, Cpu, IF, Run};
@@ -108,6 +108,7 @@ fn record() -> Record<Block> {
     let table: &'static mut CpuidTable = Box::leak(Box::new([empty; CPUID_ENTRIES]));
     Record::new(
         block(),
+        Tracked::assume_new(),
         [0; 2],
         area as *mut XsaveArea as u64,
         Tracked::assume_new(),
@@ -147,8 +148,8 @@ struct Hv<'a> {
     /// The NMI exits served.
     nmis: u32,
     closing: bool,
-    /// The nested roots that the run handed the shootdown protocol before its entries.
-    roots: Vec<u64>,
+    /// The partitions and nested roots that the run handed the shootdown protocol before its entries.
+    roots: Vec<(u64, u64)>,
     /// The nested tables now allow what faulted.
     widened: bool,
     /// An entry of the nested tables sets a reserved bit.
@@ -412,8 +413,15 @@ impl Host<Block> for Hv<'_> {
         }
     }
 
-    fn refresh(&mut self, root: u64, _: Ghost<Block>, _: Ghost<nat>) -> Option<Tracked<Refreshed>> {
-        self.roots.push(root);
+    fn refresh<'a>(
+        &mut self,
+        p: u64,
+        root: u64,
+        _: Ghost<Block>,
+        _: Tracked<&NestedRoot>,
+        _: &'a mut CheckSlot,
+    ) -> Option<Tracked<Refreshed<'a>>> {
+        self.roots.push((p, root));
         (!self.closing).then(Tracked::assume_new)
     }
 
@@ -588,6 +596,7 @@ fn run(cpu: &mut Cpu, rec: &mut Record<Block>, hv: &mut Hv) -> (Stop, u32, bool)
         &HeldBus::new(&bus, Ghost::assume_new(), Tracked::assume_new()),
         None,
         &mut Tracked::assume_new(),
+        &mut check_slot(Ghost::assume_new()),
     );
     assert_eq!(pic, None);
     assert_eq!(wake, None);
@@ -692,7 +701,7 @@ fn each_entry_hands_the_shootdown_protocol_the_root_that_it_runs_the_vp_under() 
     rec.block.set_translation(0x7000, CHILD_VP_TAG);
     let mut hv = Hv::default();
     assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
-    assert_eq!(hv.roots, [0x7000, 0x7000]);
+    assert_eq!(hv.roots, [(0, 0x7000), (0, 0x7000)]);
     assert_eq!(cpu.cached, [0x7000]);
 }
 
@@ -923,6 +932,21 @@ fn kicks_cant_keep_the_cpu_from_the_root() {
 }
 
 #[test]
+fn hv_acts_on_an_nmi_and_a_machine_check_whose_exit_the_backend_gave_up() {
+    for (gives_up, stop, nmis) in [
+        (None, Stop::Shutdown, 0),
+        (Some(GivenUp::Nmi), Stop::Shutdown, 1),
+        (Some(GivenUp::MachineCheck), Stop::MachineCheck, 0),
+    ] {
+        let (mut cpu, mut rec) = child([Run::exit(Exit::Unsupported { reason: u32::MAX }, 0)]);
+        cpu.gives_up = gives_up;
+        let mut hv = Hv::default();
+        assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, stop, "{gives_up:?}");
+        assert_eq!(hv.nmis, nmis, "{gives_up:?}");
+    }
+}
+
+#[test]
 fn a_held_back_entry_keeps_its_injection_for_the_next_dispatch() {
     let (mut cpu, mut rec) = child([Run::exit(Exit::Gated, 0), Run::exit(Exit::Hlt, 1)]);
     let mut hv = Hv {
@@ -1150,6 +1174,7 @@ fn run_b(
         &HeldBus::new(&bus, Ghost::assume_new(), Tracked::assume_new()),
         pic,
         &mut Tracked::assume_new(),
+        &mut check_slot(Ghost::assume_new()),
     );
     (stop, left)
 }
@@ -2911,7 +2936,15 @@ fn dispatch_in<'a>(
 ) -> Dispatched<Block, Heap> {
     hv.bus = Some(dir);
     let bus = hv.apic_bus(binding.cpu);
-    dispatch(cpu, binding, &bus, hv, RULES, Ghost::assume_new())
+    dispatch(
+        cpu,
+        binding,
+        &bus,
+        hv,
+        RULES,
+        Ghost::assume_new(),
+        &mut check_slot(Ghost::assume_new()),
+    )
 }
 
 /// What `look` sees in VP 0's record of `dir`, which it holds meanwhile.

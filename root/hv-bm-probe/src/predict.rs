@@ -33,22 +33,24 @@ pub const STOPPED: &str = "hv stops before this check";
 
 /// hv's refusal checks, in the order that hv runs them (docs/bare-metal.md, "Check ids"), each
 /// with whether its refusal stops hv, and why it's `unknown` if no area predicts it.
-const CHECKS: [(&str, bool, &str); 27] = [
+const CHECKS: [(&str, bool, &str); 28] = [
     ("bootinfo", true, REPLAY),
     ("locks-host-bridge", true, REPLAY),
     ("locks-closed", true, REPLAY),
     ("locks-smrr-tseg", true, REPLAY),
     ("acpi-tables", true, LATER),
+    ("acpi-wsmt", true, LATER),
     ("survey-smt", false, LATER),
-    ("survey-cpus", false, LATER),
+    ("survey-cpus", true, LATER),
     ("survey-tsc", true, LATER),
-    ("acpi-sleep", true, LATER),
     ("dmar-present", true, REPLAY),
     ("dmar-table", true, REPLAY),
     ("dmar-units", true, REPLAY),
     ("dmar-unit-count", true, REPLAY),
     ("dmar-unit-window", true, REPLAY),
+    ("acpi-sleep", true, LATER),
     ("frame-table", true, REPLAY),
+    ("x2apic", true, LATER),
     ("vtd-pool-reach", true, REPLAY),
     ("vtd-clflush", true, REPLAY),
     ("vtd-units", true, REPLAY),
@@ -58,7 +60,6 @@ const CHECKS: [(&str, bool, &str); 27] = [
     ("root-maxphyaddr", true, REPLAY),
     ("root-ept", true, REPLAY),
     ("acpi-root-view", false, LATER),
-    ("x2apic", true, LATER),
     ("locks-smrr-cpus", true, LATER),
     ("mitigations", true, LATER),
 ];

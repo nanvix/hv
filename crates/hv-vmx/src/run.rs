@@ -2,15 +2,17 @@
 // Licensed under the MIT License.
 
 //! Running a guest from a VMCS shadow on the processor that runs this code (SDM Vol. 3C Chapters
-//! 27 to 30), through hv-intrinsics' trusted wrappers: making the VMCS current, writing the
-//! shadow to it, entering the guest, and reading the exit and the guest state back.
+//! 27 to 30), through hv-intrinsics' trusted wrappers: writing the shadow to the current VMCS,
+//! entering the guest, and reading the exit and the guest state back.
 //!
 //! T8 holds at the hardware: `run` enters only with a shadow that passes
 //! `vm_entry_checks_pass`, and first writes every field that the check reads to the current VMCS.
-//! `write_fields` records its writes as it makes them (`put`), and the step that enters requires
+//! `write_fields` records its writes as it makes them (`record`), and the step that enters requires
 //! that record and uses it up (`Prepared`). So every entry of hv's passes the checks on what the
 //! VMCS then holds, whatever it held before in the fields that `run` doesn't write
-//! (`proofs::lemma_t8`).
+//! (`proofs::lemma_t8`). The record holds the CPU's check of the root that the VMCS's EPT pointer
+//! names (`Refreshed`, T4), which `write_fields` takes: so one check buys one write of the VMCS, and
+//! one entry.
 //! After the exit it reads the guest state back, so the shadow's guest state stays the one that
 //! the processor holds, and the next entry checks it again, but for the CR0 and CR4 bits that hv
 //! owns, which it puts back (`keep_owned`). The shadow's controls stay the caller's: they say how
@@ -27,20 +29,29 @@ use hv_hwspec::vmx::controls::VmcsControls;
 use hv_hwspec::vmx::guest::Segment;
 use hv_intrinsics::vmx::{self, Entry, Gprs, Switch, VmFail};
 use hv_intrinsics::{cr, dr};
+use hv_virt::flush::Refreshed;
 use vstd::prelude::*;
 
 use crate::caps::Caps;
-use crate::vmcs::{ENCLS_EXITING, Vmcs, field};
+#[cfg(verus_keep_ghost)]
+use crate::vmcs::spec::ept_pointer;
+use crate::vmcs::{Vmcs, field};
 
 #[cfg(verus_keep_ghost)]
 mod proofs;
+mod record;
 mod soft;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
 mod tests;
 
+use record::{Written, write_fields};
 use soft::RegFile;
+#[cfg(verus_keep_ghost)]
+pub(crate) use soft::proofs::lemma_put_back;
+#[cfg(verus_keep_ghost)]
+pub use soft::proofs::{lemma_loaded, lemma_own_again, lemma_own_elsewhere};
 #[cfg(verus_keep_ghost)]
 pub use soft::spec as soft_spec;
 pub use soft::{Run, SoftSwitch};
@@ -49,7 +60,7 @@ verus! {
 
 /// The soft registers of the processor that runs this code, and its VM entries, through
 /// hv-intrinsics. Trusted (docs/TRUSTED.md): its ghost state says what the processor holds, and what
-/// each guest found there and left.
+/// each guest found in its registers and left there.
 pub struct CpuRegFile {
     #[allow(dead_code)]
     held: Ghost<spec_fn(Reg) -> int>,
@@ -110,7 +121,7 @@ impl RegFile for CpuRegFile {
         gate: Option<&AtomicU32>,
         switch: &mut Switch,
         _caps: &Caps,
-        Tracked(_prepared): Tracked<Prepared>,
+        Tracked(_prepared): Tracked<Prepared<'_>>,
     ) -> Result<Entry, VmFail> {
         // SAFETY: as the caller guarantees.
         unsafe {
@@ -157,26 +168,6 @@ pub open spec fn nmi_cut_short(info: u32) -> bool {
     info & 0x8000_0000 != 0 && (info >> 8) & 7 == 2
 }
 
-/// Makes `vmcs` this processor's current VMCS, clear: VMCLEAR, then VMPTRLD (§27.11.3).
-///
-/// # Safety
-///
-/// The processor is in VMX root operation, and `vmcs.region` is a 4-KByte frame of hv's that
-/// starts with the VMCS revision identifier and isn't active on another processor.
-pub unsafe fn load(vmcs: &mut Vmcs) -> (r: Result<(), VmFail>)
-    ensures
-        !final(vmcs).launched,
-        final(vmcs).region == old(vmcs).region && final(vmcs).checked == old(vmcs).checked,
-{
-    vmcs.launched = false;
-    // SAFETY: the caller guarantees that the region is a VMCS region of hv's, inactive elsewhere;
-    // VMPTRLD then makes the clear VMCS current.
-    unsafe {
-        vmx::vmclear(vmcs.region)?;
-        vmx::vmptrld(vmcs.region)
-    }
-}
-
 /// The VM-instruction error number of the current VMCS, after a VMfailValid (§33.4).
 pub fn instruction_error() -> Result<u64, VmFail> {
     vmx::vmread(field::INSTRUCTION_ERROR)
@@ -188,90 +179,16 @@ pub fn instruction_info() -> Result<u64, VmFail> {
     vmx::vmread(field::EXIT_INSTRUCTION_INFO)
 }
 
-/// hv's record of its writes to the current VMCS, in a module of its own: only `put` adds a write
-/// to one, as it makes it, so nothing outside can make one up.
-mod record {
-    use super::*;
-
-    /// What the current VMCS holds, field by field: whatever it held at `begin`, and hv's writes
-    /// since (`put`). An entry uses it up (`Prepared`), since the run after it changes the VMCS.
-    pub tracked struct Writes {
-        #[allow(dead_code)]
-        ghost fields: Map<u32, u64>,
-    }
-
-    impl Writes {
-        /// The value of each field, by encoding.
-        pub closed spec fn fields(self) -> Map<u32, u64> {
-            self.fields
-        }
-
-        /// The record before hv's first write, of which hv knows nothing.
-        pub proof fn begin() -> (tracked w: Writes) {
-            Writes { fields: arbitrary() }
-        }
-    }
-
-    /// Writes `value` to the field of the current VMCS whose encoding is `encoding`, and adds the
-    /// write to its record, `w`.
-    ///
-    /// # Safety
-    ///
-    /// As for `run`.
-    pub unsafe fn put(Tracked(w): Tracked<Writes>, encoding: u32, value: u64) -> (r: Result<
-        Tracked<Writes>,
-        VmFail,
-    >)
-        ensures
-            r matches Ok(n) ==> n@.fields() == w.fields().insert(encoding, value),
-            r is Ok ==> vmx::wrote(encoding, value),
-    {
-        // SAFETY: the caller guarantees that the value is sound.
-        unsafe { vmx::vmwrite(encoding, value)? };
-        Ok(Tracked(Writes { fields: w.fields.insert(encoding, value) }))
-    }
-
-}
-
-use record::{Writes, put};
-
 /// One VM entry as hv prepared it (`run`), which the entry uses up: the record of hv's writes to the
-/// current VMCS; the processor's capabilities; the VMCS's shadow; whether its guest is a child's;
-/// and what the trampoline does around the guest's run. What an entry asks of them is
-/// `Prepared::ok`.
-pub tracked struct Prepared {
-    pub writes: Writes,
+/// current VMCS, with the CPU's check of the tables that the guest runs on; the processor's
+/// capabilities; the VMCS's shadow; whether its guest is a child's; and what the trampoline does
+/// around the guest's run. What an entry asks of them is `Prepared::ok`.
+pub tracked struct Prepared<'a> {
+    pub writes: Written<'a>,
     pub ghost caps: VmxCaps,
     pub ghost vmcs: Vmcs,
     pub ghost child: bool,
     pub ghost switch: Switch,
-}
-
-/// Writes guest segment register `s`, at index `index` in `field`'s order, to the current VMCS,
-/// after the writes `w`.
-///
-/// # Safety
-///
-/// As for `run`.
-unsafe fn write_segment(w: Tracked<Writes>, index: u32, s: &Segment) -> (r: Result<
-    Tracked<Writes>,
-    VmFail,
->)
-    requires
-        index < 8,
-    ensures
-        r matches Ok(n) ==> n@.fields() == spec::segment_writes(w@.fields(), index, *s),
-{
-    proof {
-        reveal(spec::segment_writes);
-    }
-    // SAFETY: the caller guarantees that the values are sound.
-    unsafe {
-        let w = put(w, field::GUEST_ES_SELECTOR + 2 * index, s.selector as u64)?;
-        let w = put(w, field::GUEST_ES_BASE + 2 * index, s.base)?;
-        let w = put(w, field::GUEST_ES_LIMIT + 2 * index, s.limit as u64)?;
-        put(w, field::GUEST_ES_ACCESS_RIGHTS + 2 * index, s.access_rights as u64)
-    }
 }
 
 /// Whether controls `c` use only VMCS fields that `write_fields` writes (`spec::fields_written`).
@@ -282,130 +199,8 @@ fn fields_written(c: &VmcsControls) -> (r: bool)
     c.pin & 0x40 == 0 && c.cr3_target_count == 0 && c.proc2 & 0x400 == 0
 }
 
-/// Writes every field of `v` to the current VMCS, after the writes `w` (`spec::writes`).
-///
-/// # Safety
-///
-/// As for `run`.
-unsafe fn write_fields(w: Tracked<Writes>, v: &Vmcs) -> (r: Result<Tracked<Writes>, VmFail>)
-    ensures
-        r matches Ok(n) ==> n@.fields() == spec::writes(w@.fields(), *v),
-{
-    proof {
-        reveal(spec::control_writes);
-        reveal(spec::host_writes);
-        reveal(spec::guest_writes);
-    }
-    let (c, h, g, u) = (&v.checked.controls, &v.checked.host, &v.checked.guest, &v.unchecked);
-    // SAFETY: the caller guarantees that the fields are sound.
-    unsafe {
-        let w = put(w, field::PIN_CONTROLS, c.pin as u64)?;
-        let w = put(w, field::PROC_CONTROLS, c.proc1 as u64)?;
-        let w = put(w, field::PROC_CONTROLS2, c.proc2 as u64)?;
-        let w = put(w, field::EXIT_CONTROLS, c.exit as u64)?;
-        let w = put(w, field::ENTRY_CONTROLS, c.entry as u64)?;
-        let w = put(w, field::CR3_TARGET_COUNT, c.cr3_target_count as u64)?;
-        let w = put(w, field::IO_BITMAP_A, c.io_bitmap_a)?;
-        let w = put(w, field::IO_BITMAP_B, c.io_bitmap_b)?;
-        let w = put(w, field::MSR_BITMAP, c.msr_bitmap)?;
-        let w = put(w, field::TSC_OFFSET, u.tsc_offset)?;
-        let w = put(w, field::VPID, c.vpid as u64)?;
-        let w = put(w, field::EPT_POINTER, c.eptp)?;
-        let w = put(w, field::EXIT_MSR_STORE_COUNT, c.exit_msr_store_count as u64)?;
-        let w = put(w, field::EXIT_MSR_LOAD_COUNT, c.exit_msr_load_count as u64)?;
-        let w = put(w, field::ENTRY_MSR_LOAD_COUNT, c.entry_msr_load_count as u64)?;
-        let w = put(w, field::ENTRY_INTERRUPTION_INFO, c.event as u64)?;
-        let w = put(w, field::ENTRY_EXCEPTION_ERROR_CODE, c.event_error_code as u64)?;
-        let w = put(w, field::ENTRY_INSTRUCTION_LENGTH, c.entry_instruction_length as u64)?;
-        let w = put(w, field::EXCEPTION_BITMAP, u.exception_bitmap as u64)?;
-        let w = put(w, field::PF_ERROR_CODE_MASK, u.pf_error_code_mask as u64)?;
-        let w = put(w, field::PF_ERROR_CODE_MATCH, u.pf_error_code_match as u64)?;
-        let w = put(w, field::CR0_GUEST_HOST_MASK, u.cr0_mask)?;
-        let w = put(w, field::CR0_READ_SHADOW, u.cr0_read_shadow)?;
-        let w = put(w, field::CR4_GUEST_HOST_MASK, u.cr4_mask)?;
-        let w = put(w, field::CR4_READ_SHADOW, u.cr4_read_shadow)?;
-        // With "use TSC scaling", the guest's TSC reads scale by the multiplier, which the check
-        // reads (§27.6.5). The field exists only where that control can be 1.
-        let w = if c.proc2 & 0x200_0000 != 0 {
-            put(w, field::TSC_MULTIPLIER, c.tsc_multiplier)?
-        } else {
-            w
-        };
-        // With "enable ENCLS exiting", ENCLS exits at the leaves whose bits the ENCLS-exiting
-        // bitmap sets (§27.6.16, §28.1.3): every leaf, as hv's bitmap sets them all. The field
-        // exists only where that control can be 1 (Appendix B.2.1).
-        let w = if c.proc2 & 0x8000 != 0 {
-            put(w, field::ENCLS_EXIT_BITMAP, ENCLS_EXITING)?
-        } else {
-            w
-        };
-        let w = put(w, field::HOST_CR0, h.cr0)?;
-        let w = put(w, field::HOST_CR3, h.cr3)?;
-        let w = put(w, field::HOST_CR4, h.cr4)?;
-        let w = put(w, field::HOST_RIP, h.rip)?;
-        let w = put(w, field::HOST_CS_SELECTOR, h.cs as u64)?;
-        let w = put(w, field::HOST_SS_SELECTOR, h.ss as u64)?;
-        let w = put(w, field::HOST_DS_SELECTOR, h.ds as u64)?;
-        let w = put(w, field::HOST_ES_SELECTOR, h.es as u64)?;
-        let w = put(w, field::HOST_FS_SELECTOR, h.fs as u64)?;
-        let w = put(w, field::HOST_GS_SELECTOR, h.gs as u64)?;
-        let w = put(w, field::HOST_TR_SELECTOR, h.tr as u64)?;
-        let w = put(w, field::HOST_FS_BASE, h.fs_base)?;
-        let w = put(w, field::HOST_GS_BASE, h.gs_base)?;
-        let w = put(w, field::HOST_TR_BASE, h.tr_base)?;
-        let w = put(w, field::HOST_GDTR_BASE, h.gdtr_base)?;
-        let w = put(w, field::HOST_IDTR_BASE, h.idtr_base)?;
-        let w = put(w, field::HOST_SYSENTER_CS, u.host_sysenter_cs as u64)?;
-        let w = put(w, field::HOST_SYSENTER_ESP, h.sysenter_esp)?;
-        let w = put(w, field::HOST_SYSENTER_EIP, h.sysenter_eip)?;
-        let w = put(w, field::HOST_PAT, h.pat)?;
-        let w = put(w, field::HOST_EFER, h.efer)?;
-        let w = put(w, field::GUEST_CR0, g.cr0)?;
-        let w = put(w, field::GUEST_CR3, g.cr3)?;
-        let w = put(w, field::GUEST_CR4, g.cr4)?;
-        let w = put(w, field::GUEST_DR7, g.dr7)?;
-        let w = put(w, field::GUEST_RSP, u.rsp)?;
-        let w = put(w, field::GUEST_RIP, g.rip)?;
-        let w = put(w, field::GUEST_RFLAGS, g.rflags)?;
-        let w = put(w, field::GUEST_GDTR_BASE, g.gdtr_base)?;
-        let w = put(w, field::GUEST_GDTR_LIMIT, g.gdtr_limit as u64)?;
-        let w = put(w, field::GUEST_IDTR_BASE, g.idtr_base)?;
-        let w = put(w, field::GUEST_IDTR_LIMIT, g.idtr_limit as u64)?;
-        let w = put(w, field::GUEST_DEBUGCTL, g.debugctl)?;
-        let w = put(w, field::GUEST_SYSENTER_CS, u.guest_sysenter_cs as u64)?;
-        let w = put(w, field::GUEST_SYSENTER_ESP, g.sysenter_esp)?;
-        let w = put(w, field::GUEST_SYSENTER_EIP, g.sysenter_eip)?;
-        let w = put(w, field::GUEST_PAT, g.pat)?;
-        let w = put(w, field::GUEST_EFER, g.efer)?;
-        let w = put(w, field::GUEST_ACTIVITY, g.activity as u64)?;
-        let w = put(w, field::GUEST_INTERRUPTIBILITY, g.interruptibility as u64)?;
-        let w = put(w, field::GUEST_PENDING_DEBUG, g.pending_debug)?;
-        let w = put(w, field::LINK_POINTER, g.link_pointer)?;
-        let w = put(w, field::GUEST_PDPTE0, g.pdpte0)?;
-        let w = put(w, field::GUEST_PDPTE1, g.pdpte1)?;
-        let w = put(w, field::GUEST_PDPTE2, g.pdpte2)?;
-        let w = put(w, field::GUEST_PDPTE3, g.pdpte3)?;
-        let w = write_segment(w, 0, &g.es)?;
-        let w = write_segment(w, 1, &g.cs)?;
-        let w = write_segment(w, 2, &g.ss)?;
-        let w = write_segment(w, 3, &g.ds)?;
-        let w = write_segment(w, 4, &g.fs)?;
-        let w = write_segment(w, 5, &g.gs)?;
-        let w = write_segment(w, 6, &g.ldtr)?;
-        let w = write_segment(w, 7, &g.tr)?;
-        // With "enable XSAVES/XRSTORS", XSAVES and XRSTORS exit only for the components that both
-        // IA32_XSS and the XSS-exiting bitmap enable (§27.6.20). The field exists only where that
-        // control can be 1.
-        if c.proc2 & 0x10_0000 != 0 {
-            put(w, field::XSS_EXIT_BITMAP, u.xss_exiting)
-        } else {
-            Ok(w)
-        }
-    }
-}
-
 /// Reads the field of the current VMCS whose encoding is `encoding`, and shows which field it was
-/// (`vmx::gave`): `put`'s counterpart.
+/// (`vmx::gave`): `record::put`'s counterpart.
 fn get(encoding: u32) -> (r: Result<u64, VmFail>)
     ensures
         r matches Ok(v) ==> vmx::gave(encoding, v),
@@ -580,9 +375,12 @@ fn keep_owned(vmcs: &mut Vmcs, cr0: u64, cr4: u64)
 /// loads the ones that hv set since the root last ran, after the root's own come back from a
 /// child's (module docs). A gated entry leaves the soft registers in `vmcs` as they were.
 ///
+/// `check` is the CPU's check that what it caches under the root that the shadow's EPT pointer names
+/// is current (T4). A run uses it up, whether or not the guest ran.
+///
 /// # Safety
 ///
-/// `vmcs` is this processor's current VMCS (`load`), its host state is this processor's
+/// `vmcs` is this processor's current VMCS (`Processor::load`), its host state is this processor's
 /// (`cpu::host_state`), so that the exit resumes hv, and its EPT and bitmaps give the guest only
 /// what it may use. The processor supports what `switch` turns on (`vmx::vmlaunch`). `soft` is
 /// this processor's.
@@ -593,7 +391,10 @@ pub unsafe fn run(
     switch: &mut Switch,
     soft: &mut SoftSwitch<CpuRegFile>,
     child: bool,
+    Tracked(check): Tracked<Refreshed<'_>>,
 ) -> (r: Result<Exit, NotRun>)
+    requires
+        old(vmcs).checked.controls.eptp == ept_pointer(check.root()),
     ensures
         spec::kept(*old(vmcs), *final(vmcs)),
         r is Ok ==> hv_hwspec::vmx::entry::vm_entry_checks_pass(
@@ -602,9 +403,15 @@ pub unsafe fn run(
             old(vmcs).launched,
             old(vmcs).launched,
         ),
+        r matches Err(NotRun::Invalid) ==> !(hv_hwspec::vmx::entry::vm_entry_checks_pass(
+            caps@,
+            old(vmcs).checked,
+            old(vmcs).launched,
+            old(vmcs).launched,
+        ) && spec::fields_written(old(vmcs).checked.controls)),
         r matches Err(NotRun::Gated) ==> *final(vmcs) == (Vmcs { soft_set: 0, ..*old(vmcs) }),
-        // T6 for the soft registers: a guest that ran found its own, and what it left is due to it
-        // next (`soft_spec::due`), and to one that didn't run, the same is still due.
+        // T6 for the soft and general registers: a guest that ran found its own, and what it left
+        // is due to it next (`soft_spec::due`), and to one that didn't run, the same is still due.
         soft_spec::switched(
             r,
             *old(soft),
@@ -621,8 +428,16 @@ pub unsafe fn run(
         ).checked.guest.cr4 & old(vmcs).unchecked.cr4_mask,
         r matches Ok(exit) && nmi_cut_short(exit.idt_vectoring_info)
             ==> final(vmcs).checked.guest.interruptibility & 8 == 0,
+        // The guest ran with this shadow and this switch, by the processor's record (T3, T6).
+        r is Ok ==> soft_spec::ran_as(
+            final(soft).runs().last(),
+            *old(vmcs),
+            child,
+            *old(switch),
+            *final(switch),
+        ),
         // The exit and the guest state are what VMREAD gave, each from its own field.
-        r matches Ok(exit) ==> spec::read(exit) && spec::read_back(*final(vmcs)),
+        r matches Ok(exit) ==> spec::read(exit) && spec::read_back(*final(vmcs), exit),
         // VMLAUNCH makes the VMCS launched, unless the entry fails (§29.8).
         r matches Ok(exit) ==> final(vmcs).launched == (old(vmcs).launched || exit.reason
             & 0x8000_0000 == 0),
@@ -635,12 +450,10 @@ pub unsafe fn run(
         return Err(NotRun::Invalid);
     }
     let (cr0, cr4) = (vmcs.checked.guest.cr0, vmcs.checked.guest.cr4);
-    let tracked begun = Writes::begin();
-    let ghost prior = begun.fields();
     // SAFETY: the caller guarantees that the VMCS is current, returns its exits to hv, and confines
     // the guest; the check above guarantees that the entry passes the modeled checks.
     let entered = unsafe {
-        let written = match write_fields(Tracked(begun), vmcs) {
+        let written = match write_fields(vmcs, Tracked(check)) {
             Ok(written) => written,
             Err(failed) => return Err(NotRun::Failed(failed)),
         };
@@ -653,7 +466,7 @@ pub unsafe fn run(
             switch: *switch,
         };
         proof {
-            proofs::lemma_prepared(prepared, prior);
+            proofs::lemma_prepared(prepared);
         }
         soft.enter_checked(vmcs, child, gate, switch, caps, Tracked(prepared))
     };
@@ -679,11 +492,10 @@ pub unsafe fn run(
         vmcs.checked.guest.interruptibility = intr & !8;
         proof {
             assert(intr & !8u32 & 8 == 0) by (bit_vector);
-            assert(intr & !8u32 & !8u32 == intr & !8u32) by (bit_vector);
         }
     }
     proof {
-        proofs::lemma_read_back(read, *vmcs);
+        proofs::lemma_read_back(read, *vmcs, exit);
     }
     Ok(exit)
 }

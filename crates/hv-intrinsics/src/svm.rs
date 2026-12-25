@@ -88,7 +88,7 @@ verus! {
 ///
 /// # Safety
 ///
-/// As for its caller, `vmrun`.
+/// As for its caller, `vmrun_guest`.
 #[verifier::external]
 // `#[unsafe(naked)]`, spelled so that verusfmt 0.7.4 can parse it.
 #[cfg_attr(all(), unsafe(naked))]
@@ -323,8 +323,8 @@ pub struct Gprs {
     pub regs: [u64; 16],
 }
 
-/// What `vmrun` does around a guest's run beside switching its general-purpose registers and the
-/// state that VMLOAD and VMSAVE move: the mitigations of speculative-execution attacks across
+/// What `vmrun_guest` does around a guest's run beside switching its general-purpose registers and
+/// the state that VMLOAD and VMSAVE move: the mitigations of speculative-execution attacks across
 /// VMRUN and #VMEXIT that hv chose for the processor and the guest, and the guest's IA32_DEBUGCTL.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -376,8 +376,9 @@ pub struct Kick<'a> {
 /// Runs the guest of the VMCB at physical address `vmcb`, with its general-purpose registers from
 /// `gprs` (§15.5), unless `gate` holds a value other than 0 (`None` for no gate), with the
 /// mitigations that `switch` turns on, and kicking this CPU itself with `kick` (`None` for no
-/// kick), as `svm_enter` describes. Returns `Gated` if the gate kept hv from entering, and
-/// otherwise `Exited` at the guest's next #VMEXIT (§15.6), with:
+/// kick), as `svm_enter` describes. The names of both are restricted (docs/TRUSTED.md). Returns
+/// `Gated` if the gate kept hv from entering, and otherwise `Exited` at the guest's next #VMEXIT
+/// (§15.6), with:
 /// - the guest's registers in `gprs`, but for RAX and RSP, which #VMEXIT saved in the VMCB;
 /// - the state that VMLOAD and VMSAVE move (§15.5.2) saved in the VMCB, and hv's loaded back from
 ///   the VMCB at `host`;
@@ -399,7 +400,9 @@ pub struct Kick<'a> {
 ///   trampoline's own CLGI then leaves as it is.
 /// - `vmcb` is the 4-KByte-aligned physical address of a VMCB whose controls and state keep the
 ///   guest within what it may use, and which no other CPU uses until this returns. With `kick`,
-///   its controls intercept NMIs.
+///   its controls intercept NMIs. If they intercept SMIs, all of the guest's port I/O exits: with
+///   an SMI pending that one of its I/O instructions raised, "the effect of executing STGI in the
+///   hypervisor is undefined" (§15.22.3).
 /// - `host` is the 4-KByte-aligned physical address of this CPU's host VMCB, which holds hv's
 ///   state as `vmsave` stored it on this CPU.
 /// - The processor supports what `switch` turns on: IA32_SPEC_CTRL, which holds
@@ -411,7 +414,7 @@ pub struct Kick<'a> {
 /// - With `kick`, the local APIC is in x2APIC mode, `kick.apic_id` is its x2APIC ID, and
 ///   `kick.flag` is the CPU's kick flag.
 #[verifier::external_body]
-pub unsafe fn vmrun(
+pub unsafe fn vmrun_guest(
     gprs: &mut Gprs,
     vmcb: u64,
     host: u64,
@@ -476,8 +479,8 @@ pub unsafe fn vmsave(vmcb: u64)
 ///
 /// # Safety
 ///
-/// EFER.SVME is set, and the caller reaches `vmrun` on every path from here, without waiting for
-/// anything that an NMI, an interrupt, or an SMI would bring.
+/// EFER.SVME is set, and the caller reaches `vmrun_guest` on every path from here, without waiting
+/// for anything that an NMI, an interrupt, or an SMI would bring.
 #[verifier::external_body]
 pub unsafe fn clgi()
     opens_invariants none

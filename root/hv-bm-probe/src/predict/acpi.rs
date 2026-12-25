@@ -3,9 +3,10 @@
 
 //! The ACPI checks that hv runs at boot, run by hv's own code over the ACPI regions that the probe
 //! reads, as hv reads them, and over the bootstrap processor's CPUID, in hv's order: the boot
-//! lookup of the tables that hv uses (`acpi-tables`); the survey of the CPUs (`survey-smt`,
-//! `survey-cpus`) and of the timers that calibrate the TSC (`survey-tsc`); the sleep registers that
-//! the root's port policy must police (`acpi-sleep`); and the root's ACPI view (`acpi-root-view`).
+//! lookup of the tables that hv uses (`acpi-tables`); what the firmware's WSMT promises of its SMI
+//! handlers (`acpi-wsmt`); the survey of the CPUs (`survey-smt`, `survey-cpus`) and of the timers
+//! that calibrate the TSC (`survey-tsc`); the sleep registers that the root's port policy must
+//! police (`acpi-sleep`); and the root's ACPI view (`acpi-root-view`).
 //! The bootstrap processor is the one that firmware boots, and hvloader and Linux with it: Linux's
 //! CPU 0.
 
@@ -21,6 +22,7 @@ use hv_acpi::root_view::{self, AcpiMemory, RootView};
 use hv_acpi::rsdp::Rsdp;
 use hv_acpi::rsdt::Rsdt;
 use hv_acpi::sleep::controls;
+use hv_acpi::wsmt;
 use hv_acpi::xsdt::Xsdt;
 use hv_boot::linux::NoRoot;
 use hv_smp::topology::{MAX_CPUS, More};
@@ -31,8 +33,9 @@ use crate::Ctx;
 use crate::acpi::{self, Regions};
 
 /// The checks that this area predicts, in hv's order.
-pub const IDS: [&str; 6] = [
+pub const IDS: [&str; 7] = [
     "acpi-tables",
+    "acpi-wsmt",
     "survey-smt",
     "survey-cpus",
     "survey-tsc",
@@ -62,7 +65,12 @@ pub fn checks(ctx: &Ctx) -> Result<Vec<Prediction>> {
             return Ok(stopped(vec![refusal]));
         }
     };
-    let mut predictions = vec![Prediction::pass(IDS[0], found(&tables))];
+    let mut predictions = vec![Prediction::pass(IDS[0], found(&tables)), smm(&tables)];
+    // hv asks for the firmware's word before it surveys the CPUs, so a refusal stands even where the
+    // probe can't read their CPUID.
+    if predictions[1].stops_hv() {
+        return Ok(stopped(predictions));
+    }
     let cpus = cpus_of(ctx, &tables.madt)?;
     let roots: Option<Vec<u32>> =
         (cpus.ids.as_ref()).map(|ids| ids.iter().copied().filter(|&id| cpus.root(id)).collect());
@@ -80,7 +88,7 @@ pub fn checks(ctx: &Ctx) -> Result<Vec<Prediction>> {
     }
     predictions.push(match &roots {
         Some(roots) => view(&regions, rsdp, tables.dmar, tables.ivrs, roots),
-        None => Prediction::unknown(IDS[5], cpus.unlisted()),
+        None => Prediction::unknown(IDS[6], cpus.unlisted()),
     });
     Ok(predictions)
 }
@@ -112,20 +120,29 @@ pub fn lookup_inputs(ctx: &Ctx) -> Result<std::result::Result<(Regions, u64), St
 fn found(tables: &Tables) -> String {
     let listed = |found: bool| if found { "listed" } else { "not listed" };
     format!(
-        "the MADT is listed, the FADT {}, the HPET {}, the DMAR {}, the IVRS {}, and the MCFG {}",
-        listed(tables.fadt.is_some()),
+        "the MADT and the FADT are listed, the HPET {}, the DMAR {}, the IVRS {}, the MCFG {}, and \
+         the WSMT {}",
         listed(tables.hpet.is_some()),
         listed(tables.dmar.is_some()),
         listed(tables.ivrs.is_some()),
         listed(tables.mcfg.is_some()),
+        listed(tables.wsmt.is_some()),
     )
+}
+
+/// `acpi-wsmt`: the firmware's WSMT vouches for its SMI handlers.
+fn smm(tables: &Tables) -> Prediction {
+    match wsmt::check(tables.wsmt) {
+        Ok(()) => Prediction::pass(IDS[1], "the firmware's WSMT has every flag that hv needs"),
+        Err(refusal) => Prediction::refuse(IDS[1], wsmt::Refused(refusal).to_string()),
+    }
 }
 
 /// `survey-smt`: CPUID gives the SMT level, and doesn't contradict itself on it.
 fn smt(cpus: &Cpus) -> Prediction {
     match cpus.thread_bits {
-        Ok(bits) => Prediction::pass(IDS[1], format!("a core's threads take {bits} ID bits")),
-        Err(why) => Prediction::refuse(IDS[1], why.to_string()),
+        Ok(bits) => Prediction::pass(IDS[2], format!("a core's threads take {bits} ID bits")),
+        Err(why) => Prediction::refuse(IDS[2], why.to_string()),
     }
 }
 
@@ -133,16 +150,16 @@ fn smt(cpus: &Cpus) -> Prediction {
 /// with SMT off.
 fn processors(cpus: &Cpus, roots: Option<&[u32]>) -> Prediction {
     let (Some(ids), Some(roots)) = (&cpus.ids, roots) else {
-        return Prediction::unknown(IDS[2], cpus.unlisted());
+        return Prediction::unknown(IDS[3], cpus.unlisted());
     };
     let (count, roots) = (ids.len(), roots.len());
     match cpus.more {
         0 => Prediction::pass(
-            IDS[2],
+            IDS[3],
             format!("hv runs on {count} CPUs, roots on {roots} with SMT off"),
         ),
         more => Prediction::refuse(
-            IDS[2],
+            IDS[3],
             More {
                 more,
                 max: MAX_CPUS,
@@ -169,14 +186,14 @@ fn calibration(ctx: &Ctx, tables: &Tables) -> Result<Prediction> {
     let nominal = match tsc::from_cpuid(denominator, numerator, crystal_hz, base[0]) {
         Reported::Exact(hz) => {
             return Ok(Prediction::pass(
-                IDS[3],
+                IDS[4],
                 format!("CPUID gives the TSC's frequency, {hz} Hz"),
             ));
         }
         Reported::Nominal(hz) => Some(hz),
         Reported::Nothing => None,
     };
-    let pm_timer = tables.fadt.as_ref().and_then(|fadt| fadt.pm_timer());
+    let pm_timer = tables.fadt.pm_timer();
     let hpet = tables.hpet.as_ref().and_then(Hpet::registers);
     let measured = if let Some(timer) = pm_timer {
         let port = timer.port;
@@ -189,37 +206,32 @@ fn calibration(ctx: &Ctx, tables: &Tables) -> Result<Prediction> {
     } else {
         return Ok(match nominal {
             Some(hz) => Prediction::pass(
-                IDS[3],
+                IDS[4],
                 format!("hv takes CPUID's base frequency for the TSC's, {hz} Hz"),
             ),
-            None => Prediction::refuse(IDS[3], Uncalibrated.to_string()),
+            None => Prediction::refuse(IDS[4], Uncalibrated.to_string()),
         });
     };
     Ok(match nominal {
         Some(hz) => Prediction::pass(
-            IDS[3],
+            IDS[4],
             format!("{measured}, or else takes CPUID's base frequency, {hz} Hz"),
         ),
-        None => Prediction::unknown(IDS[3], measured),
+        None => Prediction::unknown(IDS[4], measured),
     })
 }
 
 /// `acpi-sleep`: hv can police every sleep register that the FADT names.
 fn sleep(regions: &Regions, tables: &Tables) -> Prediction {
-    match tables
-        .fadt
-        .as_ref()
-        .map(|fadt| controls::find(regions, fadt))
-    {
-        None => Prediction::pass(IDS[4], "no FADT, so no sleep register"),
-        Some(Ok(controls)) if controls.s5.is_some() => {
-            Prediction::pass(IDS[4], "hv reads S5 sleep types from the DSDT's \\_S5_")
+    match controls::find(regions, &tables.fadt) {
+        Ok(controls) if controls.s5.is_some() => {
+            Prediction::pass(IDS[5], "hv reads S5 sleep types from the DSDT's \\_S5_")
         }
-        Some(Ok(_)) => Prediction::pass(
-            IDS[4],
+        Ok(_) => Prediction::pass(
+            IDS[5],
             "hv reads no S5 sleep types from the DSDT, so it drops every sleep request",
         ),
-        Some(Err(refusal)) => Prediction::refuse(IDS[4], refusal.to_string()),
+        Err(refusal) => Prediction::refuse(IDS[5], refusal.to_string()),
     }
 }
 
@@ -254,10 +266,10 @@ fn view(
     let mut kept = vec![empty; ranges];
     match build().and_then(|view| reserved::reserved(dmar, ivrs, &view, &mut kept)) {
         Ok(_) => Prediction::pass(
-            IDS[5],
+            IDS[6],
             format!("hv builds it for {} root vCPUs with SMT off", roots.len()),
         ),
-        Err(error) => Prediction::refuse(IDS[5], NoRoot(root_view::Refusal(error)).to_string()),
+        Err(error) => Prediction::refuse(IDS[6], NoRoot(root_view::Refusal(error)).to_string()),
     }
 }
 

@@ -24,22 +24,31 @@ use hv_hwspec::vmx::guest::{
     guest_pdptes_ok, guest_rip_rflags_ok, guest_segments_ok, guest_state_ok, pdpte_ok,
 };
 use hv_hwspec::vmx::host::{VmcsHost, host_state_ok};
+use hv_intrinsics::vmx::Switch;
 use hv_virt::block::ControlBlock;
 use hv_virt::block::spec::controls_wf;
 use hv_virt::caps::Caps as Shared;
 use hv_virt::event::Injection;
+use hv_virt::exit::spec::fits;
+use hv_virt::exit::{Exit, ExitInfo};
 use hv_virt::guest::proofs::lemma_regs;
 use hv_virt::guest::spec::{GuestState, cr0_switch};
 use hv_virt::guest::{Activity, Reg, Segment};
 use vstd::prelude::*;
 
 use super::spec::{
-    accepts, access_rights, apic_unvirtualized, child_kept, controls, controls_pass, cpu_ok, guest,
-    plain, unblocked,
+    accepts, access_rights, apic_unvirtualized, child_kept, controls, controls_pass, cpu_ok,
+    entry_ran, gave, gave_up_on, guest, holds_read, plain, ran_once, reached, readied, said,
+    soft_concluded, soft_switched, spec_ctrl_concluded, took, unblocked,
 };
 use crate::block::Block;
 use crate::block::spec::{canonical_controls, canonical_guest, canonical_rights};
 use crate::caps::spec::{narrowed, requirements_met};
+use crate::cpu::Cpu;
+use crate::cpu::spec::switch;
+use crate::processor::Gave;
+use crate::run;
+use crate::run::soft_spec::{own, ran, ran_as, switched, waits};
 use crate::view::spec as view;
 use crate::vmcs::spec::adopted;
 
@@ -807,17 +816,286 @@ pub(crate) proof fn lemma_same_regs(pre: Block, post: Block)
 
 /// A child's run whose guest state kept what `spec::child_kept` says, from block `pre` to block
 /// `post`, kept what hv-virt's `Processor::enter` promises of the view: IA32_DEBUGCTL gained no
-/// bit, and the guest isn't halted, or waiting for a SIPI, unless it was.
+/// bit, and the guest is active, or has the activity that it had.
 pub(crate) proof fn lemma_child_kept(pre: Block, post: Block)
     requires
         child_kept(pre.vmcs.checked.guest, post.vmcs.checked.guest),
     ensures
         post.guest().reg(Reg::DebugCtl) & !pre.guest().reg(Reg::DebugCtl) == 0,
-        pre.guest().activity != Activity::Halted ==> post.guest().activity != Activity::Halted,
-        pre.guest().activity != Activity::WaitForSipi ==> post.guest().activity
-            != Activity::WaitForSipi,
+        post.guest().activity == Activity::Active || post.guest().activity == pre.guest().activity,
 {
     lemma_regs(Reg::DebugCtl);
+}
+
+/// What an entry did with the registers that hv-vmx's code switches (`soft_switched`), from
+/// processor `p` and block `b` to processor `q` and block `c`: what its run did, with outcome
+/// `outcome`, from the block that `enter` prepared (`pre`) to the one that the run left (`after`),
+/// and what `Cpu::conclude` then handed back (`c`'s shadow) with exit `concluded`, which `enter`
+/// reports as `exit`.
+pub(crate) proof fn lemma_soft_switched(
+    p: Cpu,
+    b: Block,
+    q: Cpu,
+    c: Block,
+    pre: Block,
+    after: Block,
+    outcome: Result<run::Exit, run::NotRun>,
+    concluded: Exit,
+    exit: Exit,
+)
+    requires
+        own(pre.vmcs, pre.child) == own(b.vmcs, b.child),
+        c.child == b.child,
+        !(outcome matches Err(run::NotRun::Failed(_))),
+        switched(outcome, p.soft, own(pre.vmcs, pre.child), q.soft, own(after.vmcs, pre.child)),
+        soft_concluded(
+            own(pre.vmcs, pre.child),
+            own(after.vmcs, pre.child),
+            outcome,
+            own(c.vmcs, pre.child),
+            concluded,
+        ),
+        exit == concluded || exit is Unsupported && concluded.entered(),
+    ensures
+        soft_switched(p, b, q, c, exit),
+{
+    reveal(switched);
+    reveal(soft_concluded);
+    reveal(soft_switched);
+    let (g, a, h) = (own(pre.vmcs, pre.child), own(after.vmcs, pre.child), own(c.vmcs, pre.child));
+    if h != a {
+        run::lemma_put_back(p.soft, g, q.soft, a, h);
+    }
+}
+
+/// What `enter` records of an unsupported exit (`spec::gave`): the reason `g` that `conclude` gave
+/// of exit `info` with report `m`, from processor `p` and block `b`, or that hv refuses the access
+/// to a control register that `info` is (`exits::confirm_cr`), where that made exit `r`
+/// unsupported. Neither keeping the refusal in processor `q` nor the report and the reason in block
+/// `c` changes either.
+pub(crate) proof fn lemma_gave(
+    p: Cpu,
+    b: Block,
+    q: Cpu,
+    c: Block,
+    m: hv_spec::exit::ExitInfo,
+    g: Gave,
+    info: ExitInfo,
+    r: ExitInfo,
+)
+    requires
+        q == (Cpu { refused: q.refused, ..p }),
+        c == (Block { exit_report: c.exit_report, gave: c.gave, ..b }),
+        c.exit_report@ == m,
+        if r.exit is Unsupported && !(info.exit is Unsupported) {
+            c.gave@ matches Gave::Refused(e, _, _) && e == info.exit
+        } else {
+            c.gave@ == g
+        },
+        info.exit is Unsupported ==> gave(p, b, m, g),
+        info.exit is CrAccess ==> fits(b.guest(), info.exit),
+        info.exit.described(m),
+        r == info || (info.exit is CrAccess && !b.guest().cr_exit_ok(info.exit)
+            && r.exit is Unsupported),
+    ensures
+        r.exit is Unsupported ==> gave(q, c, c.exit_report@, c.gave@),
+{
+    reveal(gave);
+    assert(b.guest().regs =~= c.guest().regs);
+    assert(b.guest() == c.guest());
+    if r.exit is Unsupported && info.exit is Unsupported {
+        if let Gave::Unfit(v, s, _) = g {
+            let (x, y) = (
+                Block { vmcs: v, spec_ctrl: s, ..b },
+                Block { vmcs: v, spec_ctrl: s, ..c },
+            );
+            assert(x.guest().regs =~= y.guest().regs);
+            assert(x.guest() == y.guest());
+            assert(p.spec_valid(&x) == q.spec_valid(&y));
+        }
+        assert(gave(q, c, m, g));
+    } else if r.exit is Unsupported {
+        assert(gave(q, c, m, c.gave@));
+    }
+}
+
+/// How the processor took exit `info` with report `m` (`spec::took`), as `conclude` gave it for block
+/// `b`, `g`, stays how it took the exit `r` with which `enter` ends, once block `c` keeps it: `info`
+/// itself, or the unsupported exit that hv makes of an access to a control register that it refuses
+/// (`exits::confirm_cr`).
+pub(crate) proof fn lemma_took(
+    b: Block,
+    c: Block,
+    m: hv_spec::exit::ExitInfo,
+    g: Gave,
+    info: ExitInfo,
+    r: ExitInfo,
+)
+    requires
+        c == (Block { exit_report: c.exit_report, gave: c.gave, ..b }),
+        took(g, m, info, b),
+        if r.exit is Unsupported && !(info.exit is Unsupported) {
+            g matches Gave::Decoded(raw, v) ==> c.gave@ == Gave::Refused(info.exit, raw, v)
+        } else {
+            c.gave@ == g
+        },
+        r == info || (info.exit is CrAccess && r == (ExitInfo {
+            exit: Exit::Unsupported { reason: info.reason },
+            ..info
+        })),
+    ensures
+        took(c.gave@, m, r, c),
+{
+    reveal(took);
+    assert(b.guest().regs =~= c.guest().regs);
+    match g {
+        Gave::Decoded(raw, v) | Gave::Refused(_, raw, v) => lemma_holds_read(b, c, v, raw),
+        _ => {},
+    }
+}
+
+/// Block `c`, which is `b` with another report of its exit, holds what VMREADs gave in shadow `v`
+/// after exit `e` where `b` does (`spec::holds_read`).
+proof fn lemma_holds_read(b: Block, c: Block, v: crate::vmcs::Vmcs, e: run::Exit)
+    requires
+        c == (Block { exit_report: c.exit_report, gave: c.gave, ..b }),
+    ensures
+        holds_read(b, v, e) ==> holds_read(c, v, e),
+{
+    let (x, y) = (Block { vmcs: v, ..b }, Block { vmcs: v, ..c });
+    assert(b.guest().regs =~= c.guest().regs);
+    assert(x.guest().regs =~= y.guest().regs);
+}
+
+/// VMREADs gave the guest state of shadow `w` after exit `e` (`run::spec::read_back`) if they gave
+/// `v`'s, and it's the same.
+pub(crate) proof fn lemma_read_back_kept(v: crate::vmcs::Vmcs, w: crate::vmcs::Vmcs, e: run::Exit)
+    requires
+        w.checked.guest == v.checked.guest,
+        w.unchecked == v.unchecked,
+    ensures
+        run::spec::read_back(v, e) ==> run::spec::read_back(w, e),
+{
+    reveal(run::spec::guest_read);
+    reveal(run::spec::read_back);
+}
+
+/// The processor took no exit that `enter` reports, or one that it put the block back for
+/// (`spec::took`): `enter` ends with the unsupported exit of a put-back, `info`, for the reason `g`.
+pub(crate) proof fn lemma_took_put_back(
+    g: Gave,
+    m: hv_spec::exit::ExitInfo,
+    info: ExitInfo,
+    b: Block,
+)
+    requires
+        info.exit == (Exit::Unsupported { reason: u32::MAX }),
+        match g {
+            Gave::Invalid(_) => info.reason == 0,
+            Gave::Unfit(_, _, raw) | Gave::Unkept(_, _, raw) => run::spec::read(raw) && info.reason
+                == raw.reason,
+            _ => false,
+        },
+    ensures
+        took(g, m, info, b),
+{
+    reveal(took);
+}
+
+/// hv learns of each NMI's and each machine check's exit (`said`). `conclude` says that the entry of
+/// block `b` ended as `g` records, with report `m` and exit `info` (`took`), and `enter` reports exit
+/// `e`, and records the entry as `h`, as for `lemma_took`.
+pub(crate) proof fn lemma_said(
+    b: Block,
+    g: Gave,
+    m: hv_spec::exit::ExitInfo,
+    info: ExitInfo,
+    e: Exit,
+    h: Gave,
+)
+    requires
+        took(g, m, info, b),
+        info.exit.described(m),
+        info.wf(),
+        e == info.exit || info.exit is CrAccess && e is Unsupported,
+        if e is Unsupported && !(info.exit is Unsupported) {
+            g matches Gave::Decoded(raw, v) ==> h == Gave::Refused(info.exit, raw, v)
+        } else {
+            h == g
+        },
+    ensures
+        said(h, e, gave_up_on(g, e)),
+{
+    reveal(took);
+    if let Gave::Decoded(raw, _) = g {
+        // A machine check that failed the entry has basic reason 41, and the other two have 0.
+        assert(0x8000_0029u32 & 0xffff == 0x29) by (bit_vector);
+        crate::exits::proofs::lemma_reasons();
+        if raw.reason != 0x8000_0029 && !(info.exit is Unsupported) {
+            crate::exits::proofs::lemma_acted_on(m, info.exit);
+        }
+    }
+}
+
+/// What `Cpu::run` added to the processor's record (`ran_once`), from processor `p` and block `b` to
+/// `q` and `c`: what `run::run` says of its run, with outcome `outcome`, for the switch that the
+/// processor's mitigations ask for (`before`), which the run left as `after`.
+pub(crate) proof fn lemma_ran_once(
+    p: Cpu,
+    b: Block,
+    q: Cpu,
+    c: Block,
+    outcome: Result<run::Exit, run::NotRun>,
+    before: Switch,
+    after: Switch,
+)
+    requires
+        !(outcome matches Err(run::NotRun::Failed(_))),
+        switched(outcome, p.soft, own(b.vmcs, b.child), q.soft, own(c.vmcs, b.child)),
+        outcome is Ok ==> ran_as(q.soft.runs().last(), b.vmcs, b.child, before, after),
+        before == switch(p.spec_mitigations(), p.spec_host().ds, b.child, b.spec_ctrl),
+        c.spec_ctrl == after.guest_spec_ctrl,
+    ensures
+        ran_once(p, b, q, c, outcome),
+{
+    reveal(ran_once);
+    reveal(switched);
+    reveal(ran);
+    reveal(waits);
+}
+
+/// What an entry ran (`entry_ran`), from processor `p` and block `b` to `q` and `c`: what its run
+/// did, with outcome `outcome`, from the processor and the block that `enter` prepared (`m`, `pre`)
+/// to those that the run left (`n`, `after`), and what `Cpu::conclude` then handed back of
+/// IA32_SPEC_CTRL, with exit `concluded`, which `enter` reports as `exit`.
+pub(crate) proof fn lemma_entry_ran(
+    p: Cpu,
+    b: Block,
+    m: Cpu,
+    pre: Block,
+    n: Cpu,
+    after: Block,
+    q: Cpu,
+    c: Block,
+    outcome: Result<run::Exit, run::NotRun>,
+    concluded: Exit,
+    exit: Exit,
+)
+    requires
+        pre.vmcs == readied(p, b) && pre.child == b.child && pre.spec_ctrl == b.spec_ctrl,
+        m == (Cpu { cached: m.cached, ..p }),
+        ran_once(m, pre, n, after, outcome),
+        spec_ctrl_concluded(pre.spec_ctrl, after.spec_ctrl, outcome, c.spec_ctrl, concluded),
+        q.soft == n.soft,
+        exit == concluded || exit is Unsupported && concluded.entered(),
+    ensures
+        entry_ran(p, b, q, c, exit),
+{
+    reveal(ran_once);
+    reveal(entry_ran);
+    if outcome is Ok {
+        assert(q.soft.runs().len() == p.soft.runs().len() + 1);
+    }
 }
 
 /// Unblocking NMIs in guest state `g` where `planned` is an NMI's injection (`spec::unblocked`)

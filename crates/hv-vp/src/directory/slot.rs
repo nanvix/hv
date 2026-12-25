@@ -721,6 +721,7 @@ impl<R, M: Records<R>> Slot<R, M> {
     pub fn hold(&self, me: u64) -> (r: Result<Claim<R, M>, Observed>)
         ensures
             r matches Ok(c) ==> self.owns(c) && c.status() is Held && M::parked(
+                self.key(),
                 self.tag(),
                 c.record(),
             ) && c.sealed() is Some,
@@ -844,7 +845,7 @@ impl<R, M: Records<R>> Slot<R, M> {
     pub fn park(&self, claim: Claim<R, M>)
         requires
             self.owns(claim),
-            M::parked(self.tag(), claim.record()),
+            M::parked(self.key(), self.tag(), claim.record()),
             claim.sealed() is Some,
     {
         proof {
@@ -881,7 +882,7 @@ impl<R, M: Records<R>> Slot<R, M> {
     >)
         requires
             self.owns(claim),
-            M::parked(self.tag(), claim.record()),
+            M::parked(self.key(), self.tag(), claim.record()),
             claim.sealed() is None,
             mark@.instance_id() == self.apic_id(),
         ensures
@@ -931,7 +932,7 @@ impl<R, M: Records<R>> Slot<R, M> {
             c.frame() as nat == t@.value().0,
             c.record() == t@.value().1,
             c.words() == t@.words(),
-            M::parked(self.tag(), c.record()),
+            M::parked(self.key(), self.tag(), c.record()),
             c.sealed() is None,
     {
         proof {
@@ -1163,6 +1164,7 @@ impl<R, M: Records<R>> Slot<R, M> {
                 None,
                 spec::vp_receipt(r.1@, r.0),
             ),
+            send::spec::found_wf(r.1@),
     {
         let (lock, instance) = self.local();
         proof {

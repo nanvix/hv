@@ -23,6 +23,22 @@ fn all(spec_ctrl: Option<u64>) -> Mitigations {
     }
 }
 
+impl Cpu {
+    /// Processor `index`, as `enable` leaves it, with no mitigations, for the crate's unit tests.
+    pub(crate) fn enabled(index: u32) -> Cpu {
+        let c = cpu(Mitigations {
+            spec_ctrl: None,
+            clear_divider: false,
+            verw: false,
+            fill_rsb: false,
+            ibpb: false,
+            verw_selector: 0,
+        });
+        let asids = Pool::new(index, c.caps.svm().nasid - 1);
+        Cpu { asids, ..c }
+    }
+}
+
 /// A processor with mitigations `m`, as `Cpu::set_mitigations` leaves it, whose flush requests
 /// come in `request`.
 fn with_request(m: Mitigations, request: &'static AtomicBool) -> Cpu {
@@ -32,9 +48,11 @@ fn with_request(m: Mitigations, request: &'static AtomicBool) -> Cpu {
         caps,
         hsave: 0x1000,
         mitigations: m,
+        times_set: Ghost::assume_new(),
         asids,
         flush_request: request,
         r_init: true,
+        runs: Ghost::assume_new(),
     }
 }
 

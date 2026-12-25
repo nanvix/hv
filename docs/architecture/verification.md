@@ -144,12 +144,16 @@ root devices may DMA into it, and the VMMs can do zero-copy I/O. T3 allows this,
 **The boot preconditions.** hv establishes the global invariant at boot, and only on a platform that the hardware
 models describe. It refuses to start unless firmware closed the host bridge's registers, because the root could
 otherwise remap memory or move the IOMMU's registers underneath the models. It checks them on the Intel Core lines
-that its table of host bridges lists: MSR_BIOS_DONE's IA_UNTRUSTED, which keeps every host-bridge register
+that its table of host bridges lists: MSR_BIOS_DONE's IA_UNTRUSTED, which keeps the ones that place memory or an IOMMU
 read-only outside SMM, SMRR over TSEG on every CPU, and the lock bits that those lines still have. It refuses every
-other host bridge. hv also refuses to start unless VT-d supports draining and needs no write-buffer flushing
-(RWBF = 0), as the VT-d models assume, and it refuses units in caching mode (CM = 1), which may cache non-present
-entries ([boot](boot.md#vt-d-first)). QEMU's q35 machine has no such locks, so an explicit, documented dev-only
-override lets hv start there, without that guarantee.
+other host bridge. The models leave SMM out, so hv also refuses to start unless the firmware promises, in its ACPI
+table WSMT, that its SMI handlers reach no memory of hv's for the root (#3121). With another flag of that table, it has
+to promise that no software moves the registers that ACPI's fixed tables name, among them those at which hv polices the
+root's sleep requests (#3085). And hv refuses to start unless VT-d
+supports draining and needs no write-buffer flushing (RWBF = 0), as the VT-d models assume, and refuses units in
+caching mode (CM = 1), which may cache non-present entries ([boot](boot.md#vt-d-first)). QEMU's q35 machine has no such
+locks, and its firmware makes no such promise, so an explicit, documented dev-only override lets hv start there,
+without that guarantee.
 
 **Re-entering a guest (T8).** A VM exit saves guest state that the guest chose, so hv doesn't assume that it passes
 the entry checks again: the backend checks the saved state against an executable refinement of the entry checks, and
@@ -408,8 +412,9 @@ absent translation (CAP.CM clear, which hv requires). An AMD IOMMU may cache the
 (§2.1.3). A faulting walk only denies access, so the revealed frame is safe, but a device's DMA to it may keep
 faulting until the next invalidation. So the port says, per vendor, whether reveals drain (`REVEAL_DRAINS`):
 AMD-Vi's do, and VT-d's don't. Where they do, a call that reveals frames, a withdrawal or a deposit that undoes its
-hide, leaves a drain for the end of its reps, as a deposit's hides do, and a drain that fails stops hv. No proof
-depends on it, since it's about liveness, not isolation.
+hide, leaves a drain for the end of its reps, as a deposit's hides do, and a drain that fails stops hv. No theorem
+depends on it, since it's about liveness, not isolation, but the contracts of `Root::reveal_to_devices` and of `end_reps`
+ensure it (#3035).
 
 iommu-port built the port in five steps, with paging-ept and hypercall-core reviewing, and virt-arch on the design:
 the design (#2012), AMD-Vi's ghost registers (#2013), VT-d's side of the port in `hv-iommu` (#2014), the port generic

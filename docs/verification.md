@@ -352,7 +352,8 @@ selects: erased for plain builds, and through the Verus driver for verification,
   child's exits and calls took up to 66.7% while each proved every kind of exit or call in one query, and at most
   22.8% with each kind in a lemma of its own. What each kind's lemma takes counts as well: one that took the system
   invariant where it needed only the VP's existence, which the router gets once, took 28.96% rather than 16.84%
-  (#2691).
+  (#2691). The steps after a call count, too: hv-svm's `enter_once` had grown back to 69.8%, and takes 8.1% since
+  those after its run are in `Runner::conclude_run` (#3025).
 - **An invariant keeps its definitions' bodies out of the queries that don't change what they say:** a
   quantifier in an invariant fires in every query that assumes the invariant and holds a term that matches
   its trigger. hv-vp's port invariant said of every record `r` that `M::parked(r) ==
@@ -403,11 +404,12 @@ each call site against these contracts.
 T8's proof reaches the hardware through two facts that Verus can't check
 ([theorem-coverage.md](theorem-coverage.md), T8):
 
-- **Only the checked path executes VMWRITE, VMLAUNCH, and VMRESUME.** `cargo xtask trust-report` checks it:
-  only hv-intrinsics' wrappers and hv-vmx's `run`, the files that [TRUSTED.md](TRUSTED.md)'s restricted-names
-  table lists, may name the instructions, their wrappers, or the entry trampoline, and none of the code that it
-  checks may come from a file that it doesn't read, such as through `include!`. An instruction that assembly
-  encodes as raw bytes, and an assembly macro that a macro's metavariable names, escape the check, so review
+- **Only the checked path executes VMWRITE, VMLAUNCH, and VMRESUME, and it makes no other VMCS current in between.**
+  `cargo xtask trust-report` checks it: only hv-intrinsics' wrappers and hv-vmx's `run`, the files that
+  [TRUSTED.md](TRUSTED.md)'s restricted-names table lists, may name the instructions, their wrappers, or the entry
+  trampoline. `run`'s files may not name VMPTRLD, which hv-vmx's `Processor::load` executes. And none of the code
+  that the report checks may come from a file that it doesn't read, such as through `include!`. An instruction that
+  assembly encodes as raw bytes, and an assembly macro that a macro's metavariable names, escape the check, so review
   still covers those.
 - **The VMCS field encodings match the SDM's.** On 2026-12-03, at `main` 2f64bb3a, every encoding that hv
   uses matched Linux's `enum vmcs_field` (`arch/x86/include/asm/vmx.h`): the 87 in hv-vmx's `vmcs::field`,

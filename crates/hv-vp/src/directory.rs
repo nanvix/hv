@@ -89,10 +89,10 @@ pub trait Records<R> {
     /// The address at which hv reaches the frame at physical address `frame`, as a `T`.
     spec fn page<T>(frame: nat) -> *mut T;
 
-    /// `record` can be an idle VP's, in a slot whose VPs run under VP tag `tag`
-    /// (`slot::Slot::tag`): any CPU may load its control block (VMX: its VMCS is clear), which
-    /// carries that tag.
-    spec fn parked(tag: nat, record: R) -> bool;
+    /// `record` can be an idle VP's, in the slot of key `key` (`slot::Slot::key`), whose VPs run
+    /// under VP tag `tag` (`slot::Slot::tag`): any CPU may load its control block (VMX: its VMCS is
+    /// clear), which carries that tag and the root of the nested tables of the slot's partition.
+    spec fn parked(key: nat, tag: nat, record: R) -> bool;
 
     fn exec_page<T>(frame: u64) -> (p: *mut T)
         ensures

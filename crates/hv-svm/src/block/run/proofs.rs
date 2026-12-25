@@ -9,7 +9,7 @@
 
 use hv_hwspec::bits::bit;
 use hv_hwspec::svm::caps::SvmCaps;
-use hv_hwspec::svm::state::compared;
+use hv_hwspec::svm::state::{compared, rflags_held};
 use hv_hwspec::svm::vmrun::vmrun_checks_pass;
 use hv_intrinsics::svm::Switch;
 use hv_spec::theorems::t8_vm_entry_validity;
@@ -21,7 +21,8 @@ use vstd::prelude::*;
 
 use super::Prepared;
 use super::spec::{
-    Entry, alike, entry, made, passes, same, settled, settled_rflags, settled_segment,
+    Entry, alike, entry, made, passes, rflags_kept, same, settled, settled_rflags, settled_segment,
+    switched,
 };
 use crate::asid::proofs::lemma_tlb_control;
 use crate::asid::{Assigned, Slot};
@@ -39,13 +40,36 @@ use crate::vmcb::{Control, Save, Vmcb};
 
 verus! {
 
+/// The trampoline's switch for a run (`switched`) stays the same where the block changes neither whose
+/// it is nor the VP's IA32_SPEC_CTRL and IA32_DEBUGCTL, as hv's last steps before the VMRUN don't
+/// (`Block::advance_for_injection`, `Block::note_entry`).
+pub proof fn lemma_switched(cpu: Cpu, taken: Block, b: Block, armed: bool)
+    requires
+        b.placement() == taken.placement(),
+        b.spec_ctrl_view() == taken.spec_ctrl_view(),
+        b.virtualizes_spec_ctrl() == taken.virtualizes_spec_ctrl(),
+        b.guest().reg(Reg::DebugCtl) == taken.guest().reg(Reg::DebugCtl),
+    ensures
+        switched(cpu, b, armed) == switched(cpu, taken, armed),
+{
+    reveal(switched);
+}
+
 /// A VMRUN of block `b` on processor `cpu` is prepared (`Prepared::of`) with `r`, which the
 /// processor's pool gave for it, once hv composed it from `before`, which left `p.taken`
 /// (`Block::compose`), filled the trampoline's switch `s` (`Block::prepare_switch`), and wrote the
 /// RIP and the next RIP that it enters with, which left `b` (`Block::advance_for_injection`).
-pub proof fn lemma_prepared(p: Prepared, cpu: Cpu, r: Assigned, before: Block, b: Block, s: Switch)
+pub proof fn lemma_prepared(
+    p: Prepared<'_>,
+    cpu: Cpu,
+    r: Assigned,
+    before: Block,
+    b: Block,
+    s: Switch,
+)
     requires
         valid(cpu.spec_caps()@, p.taken),
+        b.canonical(),
         entered(cpu.spec_caps()@, p.taken) == entered(cpu.spec_caps()@, before),
         p.taken.page()@ == composed(
             cpu.spec_caps()@,
@@ -79,6 +103,7 @@ pub proof fn lemma_prepared(p: Prepared, cpu: Cpu, r: Assigned, before: Block, b
         }),
         r.tlb_control == cpu.spec_asids().spec_tlb_control(),
         r.generation == cpu.spec_asids().spec_generation(),
+        s == switched(cpu, b, p.armed),
         s.guest_debugctl & !DEBUGCTL_BTF == 0 && (p.armed ==> !s.debugctl),
     ensures
         p.of(cpu, b, s),
@@ -89,7 +114,7 @@ pub proof fn lemma_prepared(p: Prepared, cpu: Cpu, r: Assigned, before: Block, b
 /// T8 at the VMRUN: each that hv prepared (`Prepared::of`), as all of `Block::run_raw`'s are,
 /// passes VMRUN's checks as hv-hwspec models them, on the VMCB that it finds, and leaves every APIC
 /// feature off.
-pub proof fn lemma_prepared_passes(p: Prepared, cpu: Cpu, b: Block, s: Switch)
+pub proof fn lemma_prepared_passes(p: Prepared<'_>, cpu: Cpu, b: Block, s: Switch)
     requires
         p.of(cpu, b, s),
     ensures
@@ -110,20 +135,20 @@ pub proof fn lemma_prepared_passes(p: Prepared, cpu: Cpu, b: Block, s: Switch)
 /// `entered` (`spec::made`), as its precondition describes them (`Prepared::of`).
 ///
 /// hv executes VMRUN only in `run_raw`: hv-intrinsics' wrapper for it is unsafe, and `run_raw` alone
-/// calls it, which review checks, but for the guest of the SVM guest test (`test-svm`). Every block
-/// reaches the processor through `run_raw`, so this covers the root's and the children's alike,
-/// whoever builds them, and every VMRUN that a run makes again by itself. That a block passes the
-/// entry checks as a run starts is `Processor::enter`'s precondition: hv-vp proves it of a child's,
-/// and the root's run loop, trusted glue, checks its own. The rest of T8 rests on hv-hwspec's model
-/// of the checks being sound in one direction (provisionally approved), and on the trusted wrappers
-/// and trampoline in docs/TRUSTED.md. hv-spec's own part of T8 is that DispatchVp enters a VP only
-/// when hv can enter its state (`hv_spec::hypercall::vp::state_valid`).
+/// calls it, as the trust report checks, but for the guest of the SVM guest test (`test-svm`).
+/// Every block reaches the processor through `run_raw`, so this covers the root's and the
+/// children's alike, whoever builds them, and every VMRUN that a run makes again by itself. That a
+/// block passes the entry checks as a run starts is `Processor::enter`'s precondition: hv-vp proves
+/// it of a child's, and the root's run loop, trusted glue, checks its own. The rest of T8 rests on
+/// hv-hwspec's model of the checks being sound in one direction (provisionally approved), and on
+/// the trusted wrappers and trampoline in docs/TRUSTED.md. hv-spec's own part of T8 is that
+/// DispatchVp enters a VP only when hv can enter its state (`hv_spec::hypercall::vp::state_valid`).
 pub proof fn lemma_t8()
     ensures
         t8_vm_entry_validity(|e: Entry| made(e), |e: Entry| passes(e)),
 {
     assert forall|e: Entry| made(e) implies passes(e) by {
-        let (p, cpu, b, s) = choose|p: Prepared, cpu: Cpu, b: Block, s: Switch| #[trigger]
+        let (p, cpu, b, s) = choose|p: Prepared<'_>, cpu: Cpu, b: Block, s: Switch| #[trigger]
             p.of(cpu, b, s) && e == entry(cpu, b);
         lemma_prepared_passes(p, cpu, b, s);
     }
@@ -222,11 +247,16 @@ pub proof fn lemma_settled(s: Save)
 
 /// The RFLAGS that the run path settles on (`spec::settled_rflags`), with CR0 `cr0` and IA32_EFER
 /// `efer`, has its fixed bits' values (`rflags_fixed`), and VM only where it selects
-/// virtual-8086 mode (`vm_ok`).
+/// virtual-8086 mode (`vm_ok`). Every other bit is as the processor holds it, and VM too in
+/// protected mode outside long mode (`spec::rflags_kept`).
 pub proof fn lemma_settled_rflags(x: u64, cr0: u64, efer: u64)
     ensures
         rflags_fixed(settled_rflags(x, cr0, efer)),
         vm_ok(settled_rflags(x, cr0, efer), cr0, efer),
+        rflags_held(settled_rflags(x, cr0, efer)) & !0x2_0000u64 == rflags_held(x) & !0x2_0000u64,
+        bit(cr0, 0) && !bit(efer, 10) ==> rflags_held(settled_rflags(x, cr0, efer)) == rflags_held(
+            x,
+        ),
 {
     let f = (x & 0x3f_7fd5u64) | 2;
     assert((f & 0x3f_7fd5u64) | 2 == f) by (bit_vector)
@@ -238,6 +268,29 @@ pub proof fn lemma_settled_rflags(x: u64, cr0: u64, efer: u64)
         requires
             g == ((x & 0x3f_7fd5u64) | 2) & !0x2_0000u64,
     ;
+    assert(((x & 0x3f_7fd5u64) | 2) & 0x3f_7fd5u64 == x & 0x3f_7fd5u64) by (bit_vector);
+    assert((((x & 0x3f_7fd5u64) | 2) & !0x2_0000u64) & 0x3f_7fd5u64 & !0x2_0000u64 == x
+        & 0x3f_7fd5u64 & !0x2_0000u64) by (bit_vector);
+}
+
+/// Settling the state-save area that a run left in block `b` (`Block::settle`), which gives `a`,
+/// keeps RIP, DR6, and RFLAGS (`spec::rflags_kept`), of which `regs::settles` doesn't speak: hv-svm
+/// changes them itself around a run, but not there.
+pub proof fn lemma_settled_adjusted(b: Block, a: Block)
+    requires
+        a.page().save == settled(b.page().save),
+    ensures
+        a.guest().reg(Reg::Rip) == b.guest().reg(Reg::Rip),
+        a.guest().reg(Reg::Dr6) == b.guest().reg(Reg::Dr6),
+        rflags_kept(b.page().save, a.guest().reg(Reg::Rflags)),
+{
+    let s = b.page().save;
+    lemma_settled_rflags(s.rflags, s.cr0, s.efer);
+    lemma_reg(a, Reg::Rip);
+    lemma_reg(b, Reg::Rip);
+    lemma_reg(a, Reg::Dr6);
+    lemma_reg(b, Reg::Dr6);
+    lemma_reg(a, Reg::Rflags);
 }
 
 /// The CPL that the run path settles on (`spec::settled`) is the CPL field's two bits, or

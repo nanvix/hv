@@ -142,10 +142,11 @@ pub proof fn lemma_kept<B: ControlBlock>(before: B, after: B, caps: Caps)
 }
 
 /// A block that keeps a ready one's guest, canonical form, and filter is ready: what loading and
-/// clearing it do, and the host's switch.
+/// clearing it do, and the host's switch, which may write the SYSCALL MSRs that the block holds
+/// (`Host::enter`).
 pub proof fn lemma_same_guest<B: ControlBlock>(before: B, after: B, caps: Caps)
     requires
-        after.guest() == before.guest(),
+        after.guest() == (Guest { syscall: after.guest().syscall, ..before.guest() }),
         before.canonical() ==> after.canonical(),
         after.filter_ok(caps) == before.filter_ok(caps),
     ensures
@@ -169,8 +170,8 @@ pub proof fn lemma_set<B: ControlBlock>(before: B, after: B, caps: Caps, r: Reg,
 }
 
 /// Serving a stage B VP's access to its vLAPIC (`vlapic_access`) changes only registers and the
-/// interrupt shadow of its guest, so its record stays well formed, with the same intercepts and VP
-/// tag.
+/// interrupt shadow of its guest, so its record stays well formed, with the same intercepts, and
+/// its VP runs as before (`Record::runs_as`).
 pub proof fn lemma_vlapic_access<B: ControlBlock>(
     before: Record<B>,
     after: Record<B>,
@@ -186,7 +187,7 @@ pub proof fn lemma_vlapic_access<B: ControlBlock>(
     ensures
         before.wf() ==> after.wf(),
         after.block.guest().intercepts == before.block.guest().intercepts,
-        after.block.guest().vp_tag == before.block.guest().vp_tag,
+        after.runs_as(before),
 {
     reveal(vlapic_access);
 }

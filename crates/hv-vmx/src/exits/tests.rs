@@ -55,6 +55,25 @@ fn instruction_exits_carry_their_length() {
 }
 
 #[test]
+fn hv_acts_on_an_nmis_and_a_machine_checks_exit_even_if_it_gives_them_up() {
+    let acted_on = |reason, interruption_info| {
+        acted_on(&run::Exit {
+            interruption_info,
+            ..raw(reason, 0)
+        })
+    };
+    assert_eq!(acted_on(0, 0x8000_0202), Some(GivenUp::Nmi));
+    assert_eq!(acted_on(0, 0x8000_0312), Some(GivenUp::MachineCheck));
+    // Without the valid bit, another exception, and INT 18.
+    assert_eq!(acted_on(0, 0x202), None);
+    assert_eq!(acted_on(0, 0x8000_030e), None);
+    assert_eq!(acted_on(0, 0x8000_0412), None);
+    // Another exit's reason, and an entry that a machine check failed, which is always reported.
+    assert_eq!(acted_on(1, 0x8000_0202), None);
+    assert_eq!(acted_on(0x8000_0029, 0x8000_0312), None);
+}
+
+#[test]
 fn exits_that_the_controls_dont_enable_are_unsupported() {
     let mut block = block();
     // Nested VMX forces HLT exiting on.
@@ -77,6 +96,20 @@ fn exits_that_the_controls_dont_enable_are_unsupported() {
     );
     block.vmcs.checked.controls.proc2 |= 0x8000;
     assert_eq!(decode(&raw(60, 0), &block).exit, Exit::VirtInstruction);
+    // The VMX-preemption timer expires only once its control (pin-based bit 6) is on, and only for
+    // a guest that asked for a timer.
+    block.timer = Some(1);
+    assert_eq!(
+        decode(&raw(52, 0), &block).exit,
+        Exit::Unsupported { reason: 52 }
+    );
+    block.vmcs.checked.controls.pin |= 0x40;
+    assert_eq!(decode(&raw(52, 0), &block).exit, Exit::TimerExpired);
+    block.timer = None;
+    assert_eq!(
+        decode(&raw(52, 0), &block).exit,
+        Exit::Unsupported { reason: 52 }
+    );
     // A failed entry is never an exit of the guest's.
     let failed = Exit::Unsupported {
         reason: 0x8000_0021,

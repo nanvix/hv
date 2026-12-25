@@ -109,6 +109,9 @@ instructions as on VMX.
     an NMI window; it's taken before the IRET executes (Table 15-7), and the backend then steps the guest over the
     IRET, with the guest's exceptions intercepted for the step. If the IRET faults, the blocking and the IRET
     intercept stay, so the handler's IRET is caught too; a nested fault during the step leaves the IRET to run again.
+    Only the end of that step clears the blocking: `Processor::enter` promises that an NMI that the guest took, or
+    one that blocked NMIs at the entry, still blocks them at the exit unless the run stepped over an IRET
+    (`iret_ran`) or reports the NMI's delivery as interrupted (`processor::spec::ran_on`, #3037).
   - **The NMI window** opens once the guest can take an NMI: hv tracks no blocked NMI, no interrupt shadow holds,
     and no event is being delivered. VMX exits there before the guest's next instruction. The backend finds that
     point from the state that it enters the guest with, and checks again after each step:
@@ -240,6 +243,10 @@ instructions as on VMX.
     window then waits for that run's exit: an NMI is never lost and never goes ahead of the #DB;
   - with a delivery planned, a redelivery or the VMM's event 0, the backend discards every pending bit, enabled or
     not, as VMX's vectoring entry clears the whole field (§29.7.3), so that none waits for DR7 to enable it later;
+  - a breakpoint that DR7 doesn't enable is discarded with nothing planned too: no entry delivers it, and VMX's exit
+    clears it (§30.3.4). It goes at the entry, not at the end of the run, which can enter several times: a guest that
+    enabled the breakpoint in between would take a #DB that never happened. One difference stays: where a guest exits
+    in a MOV SS shadow right after the entry, VMX may keep the bit, and a VMM can read it back;
   - a software event's delivery in an interrupt shadow is unsupported, though: VMX's entry keeps the #DB where MOV SS
     made the shadow and discards it where STI did, and the view's one shadow bit can't tell them apart. INT1's, which
     hv redelivers as a software exception, is refused too, though VMX discards the #DB for it, a privileged software
@@ -457,8 +464,8 @@ processor model, and `o1` takes them from a cache model generic over the backend
   hv's tables: two physical memories that hold the current memory and read the dropped tables as not present let it
   write the same frames (`lemma_may_write_kept`, which is `lemma_translate_kept` under each root), so a run of writes
   that miss the tables is judged against the memory before it. hv-partition does so over a trace of such writes
-  (`cpus_wrote`, `lemma_cpus_wrote`), and `lemma_system_writes` takes a trace whose steps are such writes or devices'
-  writes (`hardware_writes`), which the run loop doesn't supply yet.
+  (`cpus_wrote`, `lemma_cpus_wrote`), and `lemma_system_writes` takes a trace whose steps are such writes, devices'
+  writes, or writes that miss every table (`memory_steps`), which the run loop doesn't supply yet (#3153).
 
 The invalidation protocol's steps keep their meaning. Each CPU's part of the protocol keeps the nested root that it
 took for each partition, the root of the block that it enters the partition with, under which its proofs show the

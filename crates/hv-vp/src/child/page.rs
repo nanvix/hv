@@ -17,9 +17,16 @@ use hv_hwspec::insn::Mode;
 use hv_hwspec::insn::mov::Mov;
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
+#[cfg(verus_keep_ghost)]
+use hv_virt::event::spec::len_fits;
+#[cfg(verus_keep_ghost)]
+use hv_virt::exit::Exit;
 use hv_virt::exit::ExitInfo;
 use hv_virt::guest::{Reg, Segment};
 use hv_virt::nested::Rights;
+use hv_virt::processor::Processor;
+#[cfg(verus_keep_ghost)]
+use hv_virt::processor::returned;
 use hv_vlapic::registers::Effect;
 
 use super::{HeldBus, Host, Stop, fetch, keep, vlapic_access};
@@ -35,6 +42,10 @@ use crate::record::Record;
 #[cfg(verus_keep_ghost)]
 use crate::record::spec::ready;
 use crate::root::hvctl::store_value;
+#[cfg(verus_keep_ghost)]
+use crate::switch::exited::reports;
+#[cfg(verus_keep_ghost)]
+use crate::vps::policy::spec::limits_ok;
 #[cfg(verus_keep_ghost)]
 use hv_virt::caps::Caps;
 
@@ -78,7 +89,7 @@ fn code_mode<B: ControlBlock>(block: &B) -> (m: Mode)
 /// without a stop of its own is `handle_exit`'s forwarded one (`redone`).
 #[verifier::spinoff_prover]
 #[allow(clippy::too_many_arguments, reason = "`handle_exit`'s, with the fault's address and rights")]
-pub(super) fn page_exit<B: ControlBlock, H: Host<B>>(
+pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
     rec: &mut Record<B>,
     host: &mut H,
     bus: &HeldBus<'_, '_, Record<B>, H::Memory, H::Kicks>,
@@ -88,13 +99,27 @@ pub(super) fn page_exit<B: ControlBlock, H: Host<B>>(
     held: Option<Injection>,
     carried: Option<u8>,
     wake: &mut Option<WakeSet>,
+    Ghost(cpu): Ghost<P>,
     last: &mut Tracked<Option<LocalHistory::history>>,
 ) -> (r: Option<Option<(Stop, bool)>>)
     requires
         old(rec).wf(),
         info.wf(),
+        info.exit matches Exit::NestedFault {
+            gpa: g,
+            access: a,
+            final_translation: true,
+            reserved: false,
+            ..
+        } && g == gpa && a == access,
+        reports(info, old(rec).block.exit_report()),
+        info.exit.described(old(rec).block.exit_report()),
+        returned(cpu, old(rec).block, info),
+        len_fits(info.interrupted),
+        len_fits(held),
         *old(wake) == None,
         bus.of_side(old(last)@),
+        limits_ok(old(rec).table(), old(rec).limits),
     ensures
         r is None ==> *final(rec) == *old(rec) && *final(wake) == None,
         *final(wake) != None ==> r == Some(Some((Stop::Interrupted, true))),
@@ -177,7 +202,7 @@ pub(super) fn page_exit<B: ControlBlock, H: Host<B>>(
         len: found.len as nat,
         insn: bytes@,
     };
-    let (outcome, receivers, _) = vlapic_access(
+    let (outcome, receivers, _) = vlapic_access::<P, _, _, _>(
         rec,
         bus,
         page,
@@ -186,6 +211,8 @@ pub(super) fn page_exit<B: ControlBlock, H: Host<B>>(
         found.len,
         store,
         host.tsc(),
+        Ghost(info),
+        Ghost(cpu),
         last,
     );
     rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last);

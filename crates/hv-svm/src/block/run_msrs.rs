@@ -37,6 +37,8 @@ use vstd::raw_ptr::ptr_ref;
 
 #[cfg(verus_only)]
 use super::entry::spec::{controls_ok, entered, spec_ctrl_ok, valid};
+#[cfg(verus_only)]
+use super::spec::maps_ok;
 use super::{Block, DEBUGCTL_BTF, page_mut};
 
 #[cfg(verus_keep_ghost)]
@@ -70,6 +72,7 @@ impl Block {
     /// changes.
     pub fn adopt_spec_ctrl(&mut self, virtualized: bool)
         ensures
+            final(self).spec_routed() == old(self).spec_routed(),
             final(self).virtualizes_spec_ctrl() == virtualized,
             final(self).spec_ctrl_view() == old(self).spec_ctrl_view(),
             final(self).spec_ctrl_bits() == old(self).spec_ctrl_bits(),
@@ -161,8 +164,8 @@ impl Block {
     /// exit as unsupported. It changes nothing else of the block.
     ///
     /// `switched` is `s.debugctl` as `prepare_switch` set it before the run, which the caller
-    /// carries across the run: the trampoline's contract (`vmrun`) says nothing of the flag after
-    /// it, and a run that switched nothing, a step's among them, takes nothing back.
+    /// carries across the run: the trampoline's contract (`vmrun_guest`) says nothing of the flag
+    /// after it, and a run that switched nothing, a step's among them, takes nothing back.
     pub fn conclude_switch(&mut self, s: &Switch, switched: bool) -> (ok: bool)
         ensures
             ok == (spec::taken(*old(self), *s) & !old(self).spec_ctrl_bits() == 0),
@@ -185,7 +188,10 @@ impl Block {
             final(self).spec_iret_step() == old(self).spec_iret_step(),
             forall|c: virt::Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
             old(self).exited() ==> final(self).exited(),
+            final(self).state() == old(self).state(),
     {
+        // The filter stays as it is, so this proof doesn't look into where its maps are.
+        hide(maps_ok);
         proof {
             use_type_invariant(&*self);
         }
@@ -201,7 +207,7 @@ impl Block {
         if ok && !self.controls.spec_ctrl_virtualized {
             self.controls.spec_ctrl = taken;
             proof {
-                assert(self.guest().regs =~= old(self).guest().regs);
+                super::proofs::lemma_controls_keep_regs(*old(self), *self);
             }
         }
         if ok && switched {

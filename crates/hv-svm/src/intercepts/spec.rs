@@ -6,8 +6,7 @@
 
 use hv_hwspec::bits::bit;
 use hv_hwspec::svm::exit::{
-    VMEXIT_INIT, VMEXIT_INTR, VMEXIT_IOIO, VMEXIT_MSR, VMEXIT_NMI, VMEXIT_SHUTDOWN, VMEXIT_SMI,
-    intercepted,
+    VMEXIT_INIT, VMEXIT_INTR, VMEXIT_IOIO, VMEXIT_MSR, VMEXIT_NMI, VMEXIT_SHUTDOWN, intercepted,
 };
 use hv_hwspec::svm::intercepts::{
     Instruction, Outcome, exception_exits, instruction_code, instruction_outcome, pause_may_exit,
@@ -115,11 +114,11 @@ pub open spec fn exits_by(c: Control, x: Intercepts) -> bool {
 
 /// A guest with controls `c` exits by what every VMCB intercepts (`ALWAYS3`, `ALWAYS4`), and by
 /// INVLPGB on a CPU that has it (`invlpgb`), by hv-hwspec's model: port I/O and MSR accesses where
-/// the permission maps say, SMIs (unless HWCR.SMMLOCK has the processor ignore that intercept,
-/// §15.13.3), physical INITs, shutdown events, and the instructions that no guest of hv's may run.
+/// the permission maps say, physical INITs, shutdown events, and the instructions that no guest of
+/// hv's may run.
 pub open spec fn always_exits(c: Control, invlpgb: bool) -> bool {
     &&& intercepted(c, VMEXIT_IOIO) && intercepted(c, VMEXIT_MSR)
-    &&& intercepted(c, VMEXIT_SMI) && intercepted(c, VMEXIT_INIT) && intercepted(c, VMEXIT_SHUTDOWN)
+    &&& intercepted(c, VMEXIT_INIT) && intercepted(c, VMEXIT_SHUTDOWN)
     &&& exits(c, Instruction::Cpuid) && exits(c, Instruction::Invd) && exits(c, Instruction::Xsetbv)
     &&& exits(c, Instruction::Icebp) && exits(c, Instruction::Rdpru)
     &&& exits(c, Instruction::Vmrun) && exits(c, Instruction::Vmmcall)

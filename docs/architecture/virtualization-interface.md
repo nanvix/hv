@@ -147,16 +147,33 @@ stateDiagram-v2
   guest runs, the backend abandons the entry. Nor does an entry that a machine check fails. Either way, the block
   stays as it was, its launch state included, except that the injection it planned comes back as the interrupted
   event;
-- a child's run sets no bit of its IA32_DEBUGCTL, doesn't halt a child that wasn't halted, and doesn't leave one
-  that wasn't waiting for a SIPI waiting: hv intercepts the first two, an INIT exits from a VMX guest, and an SVM
-  guest has no such state. The backend checks all three in the state that the exit saved. Should a check fail, it
-  puts back the state from before the entry and reports an unsupported exit;
+- a child's run sets no bit of its IA32_DEBUGCTL, and leaves the child in the activity that it had, or active: hv
+  intercepts writes of the MSR and HLT, a triple fault exits, an INIT exits from a VMX guest, and an SVM guest has no
+  activity but its block's. The backend checks both in the state that the exit saved. Should a check fail, it puts
+  back the state from before the entry and reports an unsupported exit, which shuts the VP down. By the SDM, only a
+  machine check that the CPU can't deliver to a VMX guest gets there: the guest's CR4.MCE is clear (Vol. 3A §7.15), or
+  an earlier machine check is still in progress (Vol. 3B §18.3.1.2). It puts the CPU in the shutdown state, which the
+  next NMI's exit saves;
+- an NMI's exit and a machine check's are reported as what they are, or the processor says that it gave the exit up
+  (`Processor::given_up`), as where the state that the exit saved fails a check. hv acts on both all the same: VMX's
+  exit consumes the NMI, so hv's handler still takes it, and a child's machine check stops hv. SVM's exit leaves the
+  NMI pending for hv's handler;
 - the CPU caches translations only under the tag of the block's nested tables, which the processor adds to the tags
   it tracks for the CPU;
 - the CPU virtualizes none of the guest's APIC: a block that passes the entry checks has each APIC virtualization
   feature off (VMX's TPR shadow, APIC-access, x2APIC, and APIC-register virtualization, virtual-interrupt delivery,
   posted interrupts, and IPI virtualization; SVM's AVIC and x2AVIC), so a child's APIC is only what hv makes of it
   through exits (`Processor::apic_unvirtualized`).
+
+**Which registers a backend switches.** A backend says of each of the processor's registers whether it keeps each
+guest's own value of it from run to run (`ControlBlock::switches`), or leaves it alone (`untouched`). Every backend
+switches those that hv leaves to it, and leaves alone XCR0, the XSAVE components but CET's, `TSC_AUX`, and
+`IA32_XSS`, so that hv-vp can switch them around a child's runs. SVM's switches the SYSCALL MSRs and
+`KERNEL_GS_BASE` too, and VMX's leaves them alone. SVM's claims nothing of CET's registers, since the APM doesn't
+say whether VMRUN loads them, and children don't have CET. What the processor's transitions switch is derived from
+hv-hwspec's model of them, and what the backend's own code switches is a list, so this says who is responsible for a
+register, and not that the switch happens ([state-switch
+obligations](partitions-and-world-switch.md#state-switch-obligations)).
 
 ## Exits and routing
 

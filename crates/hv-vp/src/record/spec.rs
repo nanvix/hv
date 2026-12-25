@@ -10,9 +10,10 @@ use hv_partition::ports::spec::cpuid_of;
 use hv_partition::ports::vps::TSC;
 use hv_spec::abi::apic::derived;
 use hv_spec::abi::decode::vp::known_register;
+use hv_spec::abi::registers::Table;
 use hv_spec::abi::xsave::XSAVE_REST;
 use hv_spec::abi::{reg, reg_value};
-use hv_spec::prim::Regs;
+use hv_spec::prim::{Regs, VpRef};
 use hv_spec::state::{Activity, Event, IrqSource, RunState, Vp};
 use hv_virt::block::ControlBlock;
 use hv_virt::block::spec::controls_wf;
@@ -27,8 +28,11 @@ use crate::apic::regs::fold::lemma_side_class;
 use crate::apic::regs::spec::side_regs;
 use crate::child::spec_delivery_ok;
 use crate::directory::Records;
+use crate::directory::spec::vp_of;
 use crate::exits::{MsrRules, OWNED_CR0, OWNED_CR4, msr_values_ok};
+use crate::switch::alike::redo_wf;
 use crate::switch::children_filter;
+use crate::vps::policy::spec::limits_ok;
 use crate::vps::regs::Loc;
 use crate::vps::regs::spec::{
     agrees, delivery, held, lemma_agrees, name_of, names, plain, segment_index, value,
@@ -65,8 +69,23 @@ impl<B: ControlBlock> Record<B> {
         &&& self.cpuid_len <= CPUID_ENTRIES
     }
 
-    /// The record reaches the same areas as `old`, whatever they hold now, and its VP runs under
-    /// the same VP tag (`directory::slot::Slot::tag`).
+    /// The record is VP `vp`'s, which runs on its partition's own nested tables: its control block
+    /// names their root, by the record's token of it, which is `vp`'s.
+    pub open spec fn rooted(&self, vp: VpRef) -> bool {
+        self.root@ matches Some(root) && root.vp() == vp && root.root()
+            == self.block.guest().nested_root
+    }
+
+    /// The record's VP runs as `old`'s does: under the same VP tag (`directory::slot::Slot::tag`),
+    /// on the same nested tables (`rooted`).
+    pub open spec fn runs_as(&self, old: Self) -> bool {
+        &&& self.block.guest().vp_tag == old.block.guest().vp_tag
+        &&& self.block.guest().nested_root == old.block.guest().nested_root
+        &&& self.root == old.root
+    }
+
+    /// The record reaches the same areas as `old`, whatever its XSAVE area holds now, with the same
+    /// CPUID entries (`table`), and its VP runs as `old`'s does (`runs_as`).
     pub open spec fn keeps_areas(&self, old: Self) -> bool {
         &&& self.xsave == old.xsave
         &&& self.xsave_perm@.ptr() == old.xsave_perm@.ptr()
@@ -75,15 +94,18 @@ impl<B: ControlBlock> Record<B> {
         &&& self.cpuid_len == old.cpuid_len
         &&& self.cpuid_perm@.ptr() == old.cpuid_perm@.ptr()
         &&& self.cpuid_perm@.is_init() == old.cpuid_perm@.is_init()
-        &&& self.block.guest().vp_tag == old.block.guest().vp_tag
+        &&& self.cpuid_perm@.value() == old.cpuid_perm@.value()
+        &&& self.runs_as(old)
     }
 
     /// The record holds a child's VP, which runs only with the intercepts that a child can't turn
     /// off, with hv owning the child's bits of CR0 and CR4, and exits only as hv's handling expects
-    /// (`child_exits`); its task priority fits CR8; and a stage B VP's control block never waits
+    /// (`child_exits`); its task priority fits CR8; a stage B VP's control block never waits
     /// for a SIPI, since its APIC side keeps that state, so the activity in which hv checks the
     /// record is the one in which DispatchVp checks its model (`hypercall::vp::entry_activity`,
-    /// `switch::stage_b::valid::lemma_refused_b`).
+    /// `switch::stage_b::valid::lemma_refused_b`); and its delivery to redo reads back from its
+    /// pending interruption (`switch::alike::redo_wf`), as the backends hand back only such
+    /// deliveries (hv-virt's `Processor::enter`).
     pub open spec fn wf(&self) -> bool {
         &&& self.block.placement().child
         &&& self.block.guest().intercepts.child_safe()
@@ -91,6 +113,7 @@ impl<B: ControlBlock> Record<B> {
         &&& child_exits(self.block.guest())
         &&& self.cr8 < 16
         &&& self.apic ==> self.block.guest().activity != Run::WaitForSipi
+        &&& redo_wf(self.redo)
     }
 
     /// The record is an idle VP's that CPUs with capabilities `caps` can run, and that
@@ -106,19 +129,30 @@ impl<B: ControlBlock> Record<B> {
     /// What `M` says of every parked record (`directory::Records::parked`): it's idle for CPUs with
     /// capabilities `caps`, it reaches its areas where `M` says, and its XSAVE state is one that
     /// the CPUs load (`vps::xsave::spec::xstate_ok`), for components that they support
-    /// (`features_hosted`), so that DispatchVp's switch loads it with no check of its own (T7).
+    /// (`features_hosted`), so that DispatchVp's switch loads it with no check of its own (T7); and
+    /// its limits are those of its CPUID table (`vps::policy::spec::limits_ok`), which a run keeps,
+    /// so that the run's statements give them (`child::handled_itself`, `child::accessed`).
     pub open spec fn parkable<M: Records<Self>>(&self, caps: Caps) -> bool {
         &&& self.idle(caps)
         &&& self.areas::<M>()
         &&& xstate_ok(*self)
         &&& features_hosted(*self)
+        &&& limits_ok(self.table(), self.limits)
     }
 
-    /// What `M` says of a record that a slot whose VPs run under VP tag `tag` parks
-    /// (`directory::Records::parked`): it's parkable, and its control block carries that tag.
-    pub open spec fn parked_under<M: Records<Self>>(&self, caps: Caps, tag: nat) -> bool {
+    /// The CPUID table of the record's VP: the results of the first `cpuid_len` entries of its
+    /// table's frame (`view`).
+    pub open spec fn table(&self) -> Table {
+        cpuid_of(self.cpuid_perm@.value()@.take(self.cpuid_len as int))
+    }
+
+    /// What `M` says of a record that the slot of key `k`, whose VPs run under VP tag `tag`, parks
+    /// (`directory::Records::parked`): it's parkable, its control block carries that tag, and its VP
+    /// is the slot's, and runs on its own partition's nested tables.
+    pub open spec fn parked_under<M: Records<Self>>(&self, caps: Caps, k: nat, tag: nat) -> bool {
         &&& self.parkable::<M>(caps)
         &&& self.block.guest().vp_tag == tag
+        &&& self.rooted(vp_of(k))
     }
 
     /// The VP that this record holds while it's parked, as hv-spec's model has it, with the
@@ -142,7 +176,7 @@ impl<B: ControlBlock> Record<B> {
             activity: self.block.guest().activity@,
             regs: held(*self, self.limits.features),
             events,
-            cpuid: cpuid_of(self.cpuid_perm@.value()@.take(self.cpuid_len as int)),
+            cpuid: self.table(),
             run_page: set![self.run_page[0] as nat, self.run_page[1] as nat],
             window: false,
         }

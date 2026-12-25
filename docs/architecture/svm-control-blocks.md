@@ -11,12 +11,24 @@ The backend reports what the interface's capabilities ask, from CPUID and the VM
   VMSAVE, CLGI, STGI, SKINIT, INVLPGA, and VMMCALL): every guest runs with EFER.SVME set, so an SVM instruction that
   a guest could run would act on the host's state, VMLOAD and VMSAVE through system-physical addresses. Every
   intercept that hv uses exists on every SVM CPU, so the intercepts that a child can't turn off map one to one.
-  Beyond the interface's intercepts, every VMCB also intercepts:
-  - SMIs, as KVM and Xen do, so SMM runs in hv's context once STGI lets the SMI in, rather than in guest mode,
-    which would rely on firmware's SMM handler coping with SVM guests. VMX's default treatment has no such exit.
-    The processor ignores the intercept where firmware has set HWCR.SMMLOCK (§15.13.3), as it usually does, so
-    there SMIs run in guest mode, as under any hypervisor on such a platform;
-  - RDPRU, which reads APERF and MPERF at any CPL, past the MSR policy, and which hv hides, as it hides MONITORX.
+  Beyond the interface's intercepts, every VMCB also intercepts RDPRU, which reads APERF and MPERF at any CPL, past
+  the MSR policy, and which hv hides, as it hides MONITORX.
+
+  A child's VMCB also intercepts SMIs, as KVM and Xen do, so SMM runs in hv's context once STGI lets the SMI in, rather
+  than in guest mode, where the firmware's handler would find the child's RIP and CR3, and might take the child's
+  addresses for the machine's. The root's VMCB doesn't (#3123), since most of the root's port I/O runs natively, and an
+  SMI that one of the guest's own I/O instructions raised mustn't be intercepted. One from outside the processor stays
+  pending after the exit, and "the effect of executing STGI in the hypervisor is undefined" then (§15.22.3). One that the
+  processor raises itself, for a port that the firmware traps, is gone (Table 15-14). A child's port I/O all exits
+  (hv-vp's `lemma_ports_exit`), so its SMIs come from elsewhere, such as from the root's I/O on another CPU. In the
+  root's context, a handler finds what it would find on bare metal, since the root's addresses are the machine's. VMX's
+  default treatment has no such exit for any guest. The processor ignores the intercept where firmware has set
+  HWCR.SMMLOCK (§15.13.3), as it usually does, so there a child's SMIs run in guest mode too, as under any hypervisor on
+  such a platform.
+
+  The manual leaves one case open: an INS of the root's whose store faults in hv's tables. It doesn't say whether the
+  processor has read the port by then. If it has, and the read raised an SMI, that SMI waits for STGI after the exit,
+  and hv can't prevent it.
 
   INVLPGB raises #UD in every guest, so that a guest's broadcast invalidation never reaches other CPUs' ASIDs. The
   VMCB's enable bit, which leaves INVLPGB and TLBSYNC disabled, works only on CPUs that can disable them for a guest
@@ -56,7 +68,8 @@ The backend reports what the interface's capabilities ask, from CPUID and the VM
 ## Control blocks
 
 The view is the interface's: registers, activity, blocking, the planned injection, windows, intercepts, the filter,
-CR0 and CR4 ownership, the TSC offset, the nested root, and the VP tag. The backend keeps a typed shadow of the VMCB,
+CR0 and CR4 ownership, the TSC offset, the nested root, the VP tag, and, on this backend alone, the SYSCALL MSRs and
+KernelGsBase (`Guest::syscall`), since the VMCB holds them. The backend keeps a typed shadow of the VMCB,
 checked as a whole before each entry, as the VMX backend keeps one of the VMCS. Seven parts of the view need more
 than a VMCB field:
 - **Registers that VMRUN doesn't load:** the general registers other than RAX and RSP, which the trampoline swaps;
@@ -64,7 +77,7 @@ than a VMCB field:
   CSTAR, SFMASK, and the SYSENTER MSRs), which the backend moves around each VMRUN; and DR0 to DR3, XCR0, IA32_XSS,
   and the other MSRs that no VMRUN switches, which are switched in software, as on VMX
   ([T6](svm-backend.md#open-points)). The run itself switches DR0 to DR3 for every block, the root's and a child's
-  (`Block::run_raw`): it writes the block's where the processor holds another value, and reads them back after the
+  (`Block::run`): it writes the block's where the processor holds another value, and reads them back after the
   #VMEXIT, which leaves DR7 with every breakpoint disabled while hv runs. A guest's DR7.GD survives the #VMEXIT, so
   the first of those reads raises a general-detect #DB before it runs, which hv's exception handler resumes
   ([open points](svm-backend.md#open-points)).
@@ -247,9 +260,9 @@ sequenceDiagram
   hv-svm's proof fails where one of these steps is missing, comes out of order, or serves two VMRUNs (T3, T4, #3021):
   the check that what the CPU caches of the partition is current; CLGI (`Cpu::hold_events`); the take of the CPU's
   flush request; the pool's ASID and TLB_CONTROL for the block's nested root (`Cpu::assign`); and the VMCB, composed
-  from a block that passes the entry checks. The check gives a token (hv-virt's
-  `Refreshed`): `enter`'s caller hands one for the first VMRUN, and before each later one, the re-entry hook
-  (below) makes the check and returns its token.
+  from a block that passes the entry checks. The check gives a token (hv-virt's `Refreshed`), which borrows the CPU's
+  slot for its checks until the VMRUN: `enter`'s caller hands one for the first VMRUN, and before each later one, the
+  re-entry hook (below) makes the check and returns its token, which borrows the slot on (`Loan`).
 - An entry that the run path makes again within one `enter`, after an exit that the interface doesn't see (an SMI, a
   step, or an instruction that the backend completes), first calls hv's re-entry hook (`Reentry::reenter`), which
   does the work that `enter`'s caller does before the first entry, and passes the gate check again. If either holds
@@ -290,7 +303,8 @@ sequenceDiagram
     the trampoline's read-back (`Block::conclude_switch`), and for a run that breaks it puts back the state from before
     the entry and reports an unsupported exit. A SHUTDOWN exit is the exception: its save area is undefined, so the
     backend reads nothing there and puts back the value from before the entry, with the rest of the state.
-  - **A child that wasn't halted doesn't come back halted,** since the view has no halted state.
+  - **A child comes back in the activity that it had:** the VMCB has no field for it, so the block keeps it, and a run
+    never writes it.
   - **Registers that aren't well-formed read 0,** since the view maps only the well-formed ones, as the VMX
     backend's does.
 
@@ -312,7 +326,7 @@ The backend decodes every exit code into the interface's normalized exits:
 | NPF | Nested fault, with whether the processor reports a reserved bit | No guest-linear address: NPF doesn't report one. The bit may be one of hv's tables' or the address's: hv's walk of its tables tells ([exits](exits-and-interrupts.md)) |
 | VMRUN, VMLOAD, VMSAVE, CLGI, STGI, SKINIT, INVLPGA, RDPRU, and INVLPGB | Virtualization instruction | hv injects #UD; RDPRU and INVLPGB join them as instructions that hv hides |
 | INIT, SHUTDOWN | Native INIT, triple fault | A native INIT fail-stops hv through #SX, where VMX drops it (the interface's Native INIT row): the INIT exit never reaches the backend, since the INIT stays pending until the trampoline's STGI, which turns it into the #SX ([entry and exit](#entry-and-exit)). SHUTDOWN leaves the save area undefined (§15.14.3), so the backend reads nothing from it: it puts back the state from before the entry, as for a refused VMRUN, and hv marks the VP shut down, as on VMX |
-| SMI | None | The backend takes it itself: STGI lets SMM run in hv's context, and the backend enters the guest again after another gate check |
+| SMI | None | Only a child's VMCB intercepts it ([capabilities](#capabilities)). The backend takes it itself: STGI lets SMM run in hv's context, and the backend enters the guest again after another gate check |
 | Anything else, VMEXIT_INVALID | Unsupported | T8 rules out VMEXIT_INVALID |
 
 Related: [the SVM backend](svm-backend.md),

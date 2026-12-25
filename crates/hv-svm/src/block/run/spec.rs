@@ -22,8 +22,10 @@ use vstd::prelude::*;
 use super::{Prepared, Snapshot};
 use crate::asid::Slot;
 use crate::block::entry::spec::{at_vmrun, valid};
+use crate::block::run_msrs::spec::{debugctl, guest_spec_ctrl};
 use crate::block::{Block, DEBUGCTL_BTF, SVME};
 use crate::cpu::Cpu;
+use crate::cpu::spec::{moves_spec_ctrl, switch};
 use crate::step::spec::vectors;
 use crate::view::spec::{normalized, segment_reg};
 use crate::vmcb::{Save, Segment, Vmcb};
@@ -34,7 +36,7 @@ verus! {
 /// EVENTINJDATA (178h) follows.
 pub spec const INT_DATA: int = 0x90;
 
-impl Prepared {
+impl Prepared<'_> {
     /// What a VMRUN of block `b` on processor `cpu`, with the trampoline's switch `s`, asks of what hv
     /// prepared:
     /// - `b` is the block that hv composed the VMRUN from, which passes the entry checks, with RIP
@@ -42,16 +44,16 @@ impl Prepared {
     ///   (`at_vmrun`): with the block's intercepts, hv's CR0 and CR4 bits among them, and
     ///   INVLPGB's where this processor has it, and the event that it injects (T3, T8). So the VMRUN
     ///   passes the checks (`proofs::lemma_prepared_passes`);
+    /// - `b` itself is in canonical form, so its VMCB names the maps of its own filter
+    ///   (`Block::is_canonical`, T3). `taken` can't stand for it there: the two agree in hv-virt's
+    ///   view, which leaves out where a filter's maps are;
     /// - the VMCB's ASID and TLB_CONTROL are what this processor's pool gave for this VMRUN, after a
     ///   take of this processor's flush request, as the pool stands now (T4): the ASID stands for the
     ///   VMCB's nested root and the block's VP tag, no flush has retired it, and TLB_CONTROL flushes
     ///   every ASID where the processor owes that;
     /// - the check that came first is this processor's, of that nested root;
-    /// - the trampoline's switch `s` loads an IA32_DEBUGCTL that every processor takes, with no bit
-    ///   but BTF, and none while a step is armed.
-    ///
-    /// It doesn't say that the VMCB names the maps of the block's own filter: that's the canonical
-    /// form's (`Block::is_canonical`), which `Processor::enter` doesn't require yet.
+    /// - the trampoline's switch `s` is this run's (`switched`, T6), and its IA32_DEBUGCTL is one that
+    ///   every processor takes, with no bit but BTF, and none while a step is armed.
     ///
     /// It's opaque, so that the run path hands it on without the composed VMCB's terms.
     #[verifier::opaque]
@@ -60,6 +62,7 @@ impl Prepared {
         let (v, invlpgb, step) = (b.page()@, caps.spec_invlpgb(), vectors(self.armed));
         self.permit.given() matches Some(r) && {
             &&& valid(caps@, self.taken)
+            &&& b.canonical()
             &&& v == at_vmrun(caps@, self.taken, invlpgb, step, r.asid, r.tlb_control)
             &&& b.guest() == self.taken.guest().with_reg(Reg::Rip, v.save.rip)
             &&& self.permit.cpu() == pool.spec_cpu()
@@ -73,8 +76,31 @@ impl Prepared {
             &&& r.generation == pool.spec_generation()
             &&& self.permit.check().root() == v.control.nested_cr3
             &&& self.permit.check().cpu() == pool.spec_cpu()
+            &&& s == switched(cpu, b, self.armed)
             &&& s.guest_debugctl & !DEBUGCTL_BTF == 0 && (self.armed ==> !s.debugctl)
         }
+    }
+}
+
+/// What the trampoline does around a run of block `b`'s guest on processor `cpu`, with a step over
+/// its next instruction if `armed` (T6): what the processor's mitigations ask, for a child's guest if
+/// the block is a child's (`cpu::spec::switch`), with the VP's IA32_SPEC_CTRL and IA32_DEBUGCTL,
+/// which the block gives (`Block::prepare_switch`). `Processor::enter` keeps the processor's
+/// `cpu::Setting`, so these are the mitigations that it had when hv called `enter`. It's opaque,
+/// since the run path only hands it on (`Runner::switch_for`, `proofs::lemma_switched`).
+#[verifier::opaque]
+pub open(crate) spec fn switched(cpu: Cpu, b: Block, armed: bool) -> Switch {
+    let s = switch(
+        cpu.spec_mitigations().mitigations,
+        moves_spec_ctrl(cpu.spec_caps()@),
+        b.placement().child,
+        b.spec_ctrl_view(),
+    );
+    Switch {
+        guest_spec_ctrl: guest_spec_ctrl(b, s.host_spec_ctrl),
+        guest_debugctl: debugctl(b, armed),
+        debugctl: debugctl(b, armed) != 0,
+        ..s
     }
 }
 
@@ -98,7 +124,7 @@ pub open spec fn entry(cpu: Cpu, b: Block) -> Entry {
 /// T8's `entered` for hv under SVM: the VMRUNs that hv executes, which are `Block::run_raw`'s, as
 /// its precondition (`Prepared::of`) describes them.
 pub open spec fn made(e: Entry) -> bool {
-    exists|p: Prepared, cpu: Cpu, b: Block, s: Switch| #[trigger]
+    exists|p: Prepared<'_>, cpu: Cpu, b: Block, s: Switch| #[trigger]
         p.of(cpu, b, s) && e == entry(cpu, b)
 }
 
@@ -279,6 +305,14 @@ pub open spec fn settled_rflags(x: u64, cr0: u64, efer: u64) -> u64 {
     } else {
         f & !0x2_0000u64
     }
+}
+
+/// RFLAGS `y`, as the run path keeps it (`settled_rflags`), is what the processor holds in it where
+/// the VMCB's state-save area is `s` (hv-hwspec's `rflags_held`), but for VM where the processor
+/// ignores it, outside protected mode or in long mode.
+pub open spec fn rflags_kept(s: Save, y: u64) -> bool {
+    &&& rflags_held(y) & !0x2_0000u64 == rflags_held(s.rflags) & !0x2_0000u64
+    &&& bit(s.cr0, 0) && !bit(s.efer, 10) ==> rflags_held(y) == rflags_held(s.rflags)
 }
 
 /// The bits of CR0 and CR4 that hv owns in guest `taken`, from before an entry, are in guest `g`,

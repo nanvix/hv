@@ -10,7 +10,7 @@
 //! - ends the entry's step (`step::finish`), whose catch goes where it would have gone without it;
 //! - takes the run path's own exits: the NMI of its kick for an NMI window, which is the window's
 //!   if it's open, and IRET's while hv tracks a blocked NMI, which it steps over (`step::arm`);
-//! - decodes the others (`exits::decode`), enters again after an SMI, and completes the
+//! - decodes the others (`exits::decode`), enters again after a child's SMI, and completes the
 //!   instructions that VMX would have run natively, raising or delivering what they would have
 //!   (`exits::insn`): a fault that the block intercepts is its exception exit, since EVENTINJ
 //!   skips the exception intercepts, and another goes to the guest.
@@ -32,6 +32,8 @@ use hv_hwspec::svm::exit::{rip_defined, save_defined};
 use hv_virt::block::ControlBlock;
 #[cfg(verus_keep_ghost)]
 use hv_virt::event::spec::cut_len as cut_len_spec;
+#[cfg(verus_keep_ghost)]
+use hv_virt::event::spec::len_fits;
 use hv_virt::event::{Injection, cut_len};
 use hv_virt::exit::{Exit, ExitInfo};
 #[cfg(verus_keep_ghost)]
@@ -48,8 +50,12 @@ use super::events::proofs::lemma_exit_vectoring;
 use super::events::spec::{exit_vectoring, rewinds, window_open};
 use crate::decode::decode;
 use crate::exits::cr::Access;
+#[cfg(verus_keep_ghost)]
+use crate::exits::decode::spec::decode as decode_spec;
 use crate::exits::decode::{Decoded, decode as decode_exit};
 use crate::exits::insn::Step;
+#[cfg(verus_keep_ghost)]
+use crate::exits::spec::handled;
 use crate::exits::{Handled, insn};
 use crate::processor::refused::{Refusal, Refused};
 use crate::step::{self, Armed, Finished};
@@ -90,9 +96,10 @@ pub enum Route {
 /// entry kicked its own CPU for an NMI window, and whether that window is open
 /// (`events::spec::window_open`); and, from the guest and the bytes at its RIP,
 /// what the backend makes of an intercepted instruction (`exits::insn::spec::step`), what hv does
-/// with an access to a control register (`exits::cr::spec::access`), ECX, which names an MSR, and
-/// whether the MSR's hook raises #GP(0) for the access (`exits::msr::spec::raises`). `route` alone
-/// writes it.
+/// with an access to a control register (`exits::cr::spec::access`), ECX, which names an MSR,
+/// whether the MSR's hook raises #GP(0) for the access (`exits::msr::spec::raises`), and the guest
+/// that `route` left (`guest`). `route` alone writes these, but at its start, the run clears the
+/// route and keeps the guest that it starts with in `guest`; the run's end goes in `end`.
 pub ghost struct Routed {
     pub code: u64,
     pub info1: u64,
@@ -104,7 +111,41 @@ pub ghost struct Routed {
     pub access: Access,
     pub ecx: u32,
     pub raised: bool,
+    // Plain builds compile the record, but leave out `hv_virt::guest::spec`.
+    #[cfg(verus_keep_ghost)]
+    pub guest: Guest,
     pub route: Route,
+    pub end: End,
+}
+
+/// How far the run that last entered the block got (`Routed::end`), for the exits that hv-svm
+/// makes itself (`processor::spec::made`). Each is written where the run gets there, and the
+/// reasons to give up only with their evidence (`Runner::give_up`).
+pub ghost enum End {
+    /// The run started (`Runner::run`) and routed no exit yet.
+    Started,
+    /// `route` routed an exit.
+    Routed,
+    /// The run gave up on the exit that `route` routed last, for this reason.
+    Refused(Refusal),
+    /// A VMRUN broke, with this exit code in the VMCB (`Ran::Broken`), as the run found it.
+    Broken(u64, Broke),
+    /// The run refused the guest's pending #DB, with this reason.
+    Debug(u32),
+    /// The gate held back a VMRUN (`Ran::Gated`), or hv's wiring didn't let the guest run again
+    /// (`Reentry::reenter`).
+    Held,
+}
+
+/// What the run found of a VMRUN that broke (`End::Broken`): its exit code alone, VMEXIT_SHUTDOWN
+/// or VMEXIT_INVALID (`Code`); the VP's IA32_SPEC_CTRL that the run left, `taken`, with a bit
+/// outside the block's, `bits` (`Block::conclude_switch`); or the guest's CR0 and CR4 that the run
+/// left, whose bits that hv owns (`cr0_mask`, `cr4_mask`) aren't as they were before it (`was_cr0`,
+/// `was_cr4`; `Block::settle`).
+pub ghost enum Broke {
+    Code,
+    SpecCtrl { taken: u64, bits: u64 },
+    Owned { cr0: u64, cr4: u64, was_cr0: u64, was_cr4: u64, cr0_mask: u64, cr4_mask: u64 },
 }
 
 impl Block {
@@ -168,6 +209,11 @@ impl Block {
         ensures
             spec::kept(*old(self), *final(self)),
             spec::routed(old(self).guest(), *final(self), r),
+            !(armed matches Some(a) && a.iret) ==> spec::holds_nmi(
+                spec::nmi_owed(old(self).guest()),
+                *final(self),
+                r,
+            ),
             r matches Route::Report(info) ==> final(self).exit_report() == info.exit.encoded(
                 spec::report(
                     exit_vectoring(
@@ -186,24 +232,30 @@ impl Block {
                     &&& spec::left(old(self).guest(), b.guest())
                     &&& b.efer_bits() == old(self).efer_bits()
                     &&& b.guest() == spec::exited(*old(self), armed)
-                    &&& final(self).spec_routed() == spec::read(
-                        b,
-                        (
-                            old(self).page().control.exit_code,
-                            old(self).page().control.exit_info1,
-                            old(self).page().control.exit_info2,
-                        ),
-                        bytes@,
-                        *caps,
-                        old(self).spec_kicked(),
-                        r,
-                    )
+                    &&& final(self).spec_routed() == (Routed {
+                        guest: final(self).guest(),
+                        ..spec::read(
+                            b,
+                            (
+                                old(self).page().control.exit_code,
+                                old(self).page().control.exit_info1,
+                                old(self).page().control.exit_info2,
+                            ),
+                            bytes@,
+                            *caps,
+                            old(self).spec_kicked(),
+                            r,
+                        )
+                    })
                 },
             r is Report ==> spec::stepped(*old(self), armed),
             r is Report ==> final(self).spec_routed().ecx == old(self).guest().reg(
                 Reg::Gpr(1),
             ) as u32,
             final(self).spec_routed().route == r,
+            final(self).spec_routed().guest == final(self).guest(),
+            final(self).spec_routed().end is Routed,
+            final(self).spec_routed().code == old(self).page().control.exit_code,
             r matches Route::Report(info) ==> spec::source(final(self).spec_routed(), info),
     {
         let ghost b0 = *self;
@@ -217,7 +269,7 @@ impl Block {
             b0.spec_kicked(),
             r,
         );
-        self.set_routed(Ghost(t));
+        self.set_routed(Ghost(Routed { guest: self.guest(), ..t }));
         proof {
             if r is Report {
                 assert(ran(b0.guest(), b1.guest()));
@@ -240,6 +292,11 @@ impl Block {
         ensures
             spec::kept(*old(self), *final(self)),
             spec::routed(old(self).guest(), *final(self), r.0),
+            !(armed matches Some(a) && a.iret) ==> spec::holds_nmi(
+                spec::nmi_owed(old(self).guest()),
+                *final(self),
+                r.0,
+            ),
             r.0 matches Route::Report(info) ==> final(self).exit_report() == info.exit.encoded(
                 spec::report(
                     exit_vectoring(
@@ -344,6 +401,9 @@ impl Block {
                 ),
                 x,
             ),
+            i matches Some(x) ==> (len_fits(old(self).guest().injection) ==> len_fits(x)),
+            i matches Some(x) ==> (spec::nmi_owed(old(self).guest())
+                ==> final(self).guest().nmi_blocked || x == Some(Injection::Nmi)),
             final(self).spec_kicked() == old(self).spec_kicked(),
     {
         let insn = if self.needs_insn(events) {
@@ -388,9 +448,15 @@ impl Block {
             ran(b0.guest(), old(self).guest()),
             bytes.len() <= 15,
             spec::vectors(v, i),
+            len_fits(b0.guest().injection) ==> len_fits(i),
         ensures
             spec::kept(*old(self), *final(self)),
             r matches Some(x) ==> spec::routed(b0.guest(), *final(self), x),
+            r matches Some(x) ==> spec::holds_nmi(
+                old(self).guest().nmi_blocked || i == Some(Injection::Nmi),
+                *final(self),
+                x,
+            ),
             r matches Some(Route::Report(info)) ==> final(self).exit_report() == info.exit.encoded(
                 spec::report(v, info.insn_len),
             ),
@@ -447,9 +513,15 @@ impl Block {
             ran(b0.guest(), old(self).guest()),
             bytes.len() <= 15,
             spec::vectors(v, i),
+            len_fits(b0.guest().injection) ==> len_fits(i),
         ensures
             spec::kept(*old(self), *final(self)),
             spec::routed(b0.guest(), *final(self), r),
+            spec::holds_nmi(
+                old(self).guest().nmi_blocked || i == Some(Injection::Nmi),
+                *final(self),
+                r,
+            ),
             r matches Route::Report(info) ==> final(self).exit_report() == info.exit.encoded(
                 spec::report(v, info.insn_len),
             ),
@@ -467,7 +539,7 @@ impl Block {
                     return Route::PutBack;
                 }
                 let ghost g1 = self.guest();
-                let (h, len) = insn::complete(self, caps, code, info1, info2, bytes);
+                let (h, len) = self.instruction(caps, exit, bytes);
                 proof {
                     if h is Completed {
                         proofs::lemma_ran_trans(b0.guest(), g1, self.guest());
@@ -509,13 +581,42 @@ impl Block {
         }
     }
 
+    /// Completes the instruction that exited as `exit`, whose bytes at RIP are `bytes`, on a
+    /// processor with capabilities `caps` (`exits::insn`): what hv made of it, which is never an NMI
+    /// window, and its length. A report that gives that (`spec::gave`) is the exit that the
+    /// processor took (`spec::found`). Its own function, so that `decoded`'s proof doesn't look into
+    /// the instructions' hooks.
+    fn instruction(&mut self, caps: &SvmCaps, exit: (u64, u64, u64), bytes: &[u8]) -> (r: (
+        Handled,
+        u8,
+    ))
+        requires
+            old(self).guest().injection is None,
+            bytes.len() <= 15,
+            decode_spec(exit.0, exit.1, exit.2, old(self).guest().reg(Reg::Dr6)) is Instruction,
+        ensures
+            handled(*old(self), *final(self), r.0),
+            r.0 matches Handled::Exit(e) ==> !(e is NmiWindow),
+            r.0 matches Handled::Deliver(e) ==> len_fits(Some(e)),
+            r.1 <= 15,
+            forall|info: ExitInfo, route: Route|
+                spec::gave(r.0, exit.0, r.1, info) ==> #[trigger] spec::found(
+                    spec::read(*old(self), exit, bytes@, *caps, false, route),
+                    info,
+                ),
+    {
+        insn::complete(self, caps, exit.0, exit.1, exit.2, bytes)
+    }
+
     /// Enters the guest again, with event `i` planned, where the exit interrupted its delivery or
     /// the backend raises it, and kicking for an NMI window only if `kick` (`Route::Again`).
     fn again(&mut self, Ghost(b0): Ghost<Block>, i: Option<Injection>, kick: bool) -> (r: Route)
         requires
             ran(b0.guest(), old(self).guest()),
+            len_fits(b0.guest().injection) ==> len_fits(i),
         ensures
             r == (Route::Again { kick }),
+            final(self).guest() == (Guest { injection: i, ..old(self).guest() }),
             spec::kept(*old(self), *final(self)),
             spec::routed(b0.guest(), *final(self), r),
     {
@@ -557,8 +658,11 @@ impl Block {
             i matches Some(Injection::Software { .. }) ==> len == cut_len_spec(i),
             spec::vectors(v, i),
             e is NmiWindow ==> window_open(old(self).guest()),
+            len_fits(b0.guest().injection) ==> len_fits(i),
         ensures
             r is Report || r is PutBack,
+            r matches Route::Report(info) ==> info.interrupted == i && (i != Some(Injection::Nmi)
+                ==> final(self).guest().nmi_blocked == old(self).guest().nmi_blocked),
             spec::kept(*old(self), *final(self)),
             spec::routed(b0.guest(), *final(self), r),
             r matches Route::Report(info) ==> final(self).exit_report() == info.exit.encoded(

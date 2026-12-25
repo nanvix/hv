@@ -34,17 +34,17 @@ use core::sync::atomic::AtomicU32;
 use hv_hwspec::svm::caps::SvmCaps;
 #[cfg(verus_only)]
 use hv_hwspec::svm::exit::save_defined;
-use hv_hwspec::svm::exit::{VMEXIT_INVALID, VMEXIT_SHUTDOWN};
+use hv_hwspec::svm::exit::{VMEXIT_EXCP0, VMEXIT_INVALID, VMEXIT_SHUTDOWN};
 use hv_intrinsics::svm::{Entry, Kick, Switch};
 #[cfg(verus_only)]
 use hv_virt::block::ControlBlock;
 #[cfg(verus_only)]
 use hv_virt::block::spec::Placement;
 use hv_virt::caps as virt;
-use hv_virt::exit::{Exit, ExitInfo};
+use hv_virt::exit::{Exit, ExitInfo, GivenUp};
 #[cfg(verus_only)]
 use hv_virt::flush::spec::{flushed, linear_flushed};
-use hv_virt::flush::{Flush, Refreshed};
+use hv_virt::flush::{Flush, Loan, Refreshed};
 #[cfg(verus_only)]
 use hv_virt::guest::Reg;
 #[cfg(verus_only)]
@@ -55,16 +55,29 @@ use hv_virt::processor::Processor;
 use vstd::prelude::*;
 
 use crate::asid::Assigned;
+#[cfg(verus_only)]
+use crate::asid::Pool;
 use crate::bits::bit;
 use crate::block::Block;
 #[cfg(verus_only)]
+use crate::block::DEBUGCTL_BTF;
+#[cfg(verus_only)]
 use crate::block::entry::spec::{accepts, apic_unvirtualized, controls_ok, entered, valid};
+#[cfg(verus_keep_ghost)]
+use crate::block::exit::Broke;
+use crate::block::exit::End;
 #[cfg(verus_only)]
-use crate::block::run::proofs::{lemma_prepared, lemma_same_of};
+use crate::block::exit::spec::found;
 #[cfg(verus_only)]
-use crate::block::run::spec::{holds, owned_kept, same};
+use crate::block::exit::{Route, Routed};
+#[cfg(verus_only)]
+use crate::block::run::proofs::{lemma_prepared, lemma_same_of, lemma_switched};
+#[cfg(verus_only)]
+use crate::block::run::spec::{holds, owned_kept, same, switched};
 use crate::block::run::{Prepared, Snapshot};
 use crate::caps::Caps;
+#[cfg(verus_only)]
+use crate::cpu::Setting;
 use crate::cpu::{Cpu, Mitigations, Paging};
 use crate::fetch::Port;
 use crate::step::{self, Armed};
@@ -83,7 +96,7 @@ verus! {
 
 /// A processor with SVM enabled, as the backend runs guests on it: the processor, hv's wiring for
 /// its runs, the block that hv loaded last, the nested roots under which the processor may cache
-/// translations, and what its VMRUNs take of hv (`svm::vmrun`).
+/// translations, and what its VMRUNs take of hv (`svm::vmrun_guest`).
 pub struct Runner<H> {
     pub(crate) cpu: Cpu,
     /// What hv's wiring gives the processor's runs, which hv may change between them.
@@ -95,6 +108,10 @@ pub struct Runner<H> {
     /// The VP tags under which the processor may cache guest-linear translations
     /// (`Processor::linear`).
     pub(crate) vp_tags: Ghost<Set<u64>>,
+    /// The processor's last entry stepped its guest over an IRET (`Processor::iret_ran`).
+    pub(crate) iret: Ghost<bool>,
+    /// The machine check's exit that the processor's last entry gave up (`Processor::given_up`).
+    pub(crate) given_up: Option<GivenUp>,
     /// The physical address of the processor's host VMCB, which holds hv's state.
     pub(crate) host: u64,
     /// The processor's gate, if it has one: its entries enter a guest only while it holds 0.
@@ -112,13 +129,16 @@ pub struct Runner<H> {
 /// And where the run ends unsupported after an exit that its pipeline took, what it knows of the
 /// exit (`refused`).
 pub trait Reentry {
-    /// Before a VMRUN that the run makes again by itself on its processor, `cpu`, of a block with
-    /// nested root `root`, the one that the run entered with: the processor's check that what it
-    /// caches under `root` is current, which that VMRUN uses up, or none where the guest may not run
-    /// again.
-    fn reenter(&mut self, root: Ghost<u64>, cpu: Ghost<nat>) -> (check: Option<Tracked<Refreshed>>)
+    /// Before a VMRUN that the run makes again by itself, of a block with the nested root that the
+    /// run entered with: the processor's check that what it caches under that root is current, which
+    /// that VMRUN uses up, or none where the guest may not run again. The check borrows the CPU's
+    /// slot (hv-virt's `CheckSlot`) until then, by `loan`, which the run has of its caller's check,
+    /// as are the root and the CPU.
+    fn reenter<'b>(&mut self, loan: &'b mut Loan<'_>) -> (check: Option<Tracked<Refreshed<'b>>>)
         ensures
-            check matches Some(c) ==> c@.root() == root@ && c@.cpu() == cpu@,
+            final(loan).root() == old(loan).root(),
+            final(loan).cpu() == old(loan).cpu(),
+            check matches Some(c) ==> c@.root() == old(loan).root() && c@.cpu() == old(loan).cpu(),
     ;
 
     /// Hears of an exit with which the run ends unsupported, `r`: one that it gives up on, right
@@ -173,9 +193,24 @@ impl<H> Runner<H> {
         self.vp_tags@
     }
 
+    /// `Processor::gave_up_on`.
+    pub open(crate) spec fn spec_gave_up_on(&self) -> Option<GivenUp> {
+        self.given_up
+    }
+
+    /// `Processor::iret_ran`.
+    pub open(crate) spec fn spec_iret(&self) -> bool {
+        self.iret@
+    }
+
     /// The processor's SVM capabilities (`Cpu::spec_caps`).
     pub open(crate) spec fn spec_caps(&self) -> Caps {
         self.cpu.spec_caps()
+    }
+
+    /// The processor's guest ASIDs (`Cpu::spec_asids`).
+    pub open(crate) spec fn spec_asids(&self) -> Pool {
+        self.cpu.spec_asids()
     }
 
     /// The physical address of the processor's host save area (`Cpu::spec_hsave`).
@@ -183,8 +218,9 @@ impl<H> Runner<H> {
         self.cpu.spec_hsave()
     }
 
-    /// The mitigations around the processor's guest runs (`Cpu::spec_mitigations`).
-    pub open(crate) spec fn spec_mitigations(&self) -> Mitigations {
+    /// The mitigations around the processor's guest runs, and how often hv has set them
+    /// (`Cpu::spec_mitigations`).
+    pub open(crate) spec fn spec_mitigations(&self) -> Setting {
         self.cpu.spec_mitigations()
     }
 
@@ -214,8 +250,8 @@ impl<H> Runner<H> {
     /// Processor `cpu`, with hv's wiring `wiring`, and no block loaded, whose runs return to hv's
     /// state in its host VMCB at physical address `host`, enter a guest only while its gate `gate`
     /// holds 0, if it has one, and kick it with `kick` for an NMI window, if hv gives one
-    /// (`svm::vmrun`). Its next VMRUN flushes every ASID, so that it caches nothing yet under any
-    /// nested root, as hv-virt sees it.
+    /// (`svm::vmrun_guest`). Its next VMRUN flushes every ASID (`Pool::flushed`), so that it caches
+    /// nothing yet under any nested root, as hv-virt sees it.
     ///
     /// # Safety
     ///
@@ -244,6 +280,7 @@ impl<H> Runner<H> {
             r.spec_current() is None,
             r.spec_cached() == Set::<u64>::empty(),
             r.spec_linear() == Set::<u64>::empty(),
+            r.spec_asids().flushed(Flush::All),
             r.spec_caps() == cpu.spec_caps(),
             r.spec_hsave() == cpu.spec_hsave(),
             r.spec_mitigations() == cpu.spec_mitigations(),
@@ -257,6 +294,8 @@ impl<H> Runner<H> {
             current: None,
             tags: Ghost(Set::empty()),
             vp_tags: Ghost(Set::empty()),
+            iret: Ghost(false),
+            given_up: None,
             host,
             gate,
             kick,
@@ -314,7 +353,10 @@ impl<H> Runner<H> {
             final(self).spec_linear() == old(self).spec_linear(),
             final(self).spec_caps() == old(self).spec_caps(),
             final(self).spec_hsave() == old(self).spec_hsave(),
-            final(self).spec_mitigations() == m,
+            final(self).spec_mitigations() == (Setting {
+                mitigations: m,
+                times: old(self).spec_mitigations().times + 1,
+            }),
             forall|b: Block| #[trigger] final(self).spec_valid(&b) == old(self).spec_valid(&b),
             forall|b: Block| #[trigger]
                 final(self).spec_controls_ok(&b) == old(self).spec_controls_ok(&b),
@@ -398,7 +440,8 @@ impl<H> Runner<H> {
     }
 
     /// `Processor::flush`: retires the processor's ASIDs that stand for what `f` names, at once
-    /// (`cpu::Cpu::flush`).
+    /// (`cpu::Cpu::flush`). It ensures that too (`Pool::flushed`), so that the record of what the
+    /// processor caches drops no tag without them.
     pub fn retire(&mut self, f: Flush)
         ensures
             final(self).id() == old(self).id(),
@@ -407,6 +450,7 @@ impl<H> Runner<H> {
             final(self).spec_current() == old(self).spec_current(),
             final(self).spec_cached() == flushed(old(self).spec_cached(), f),
             final(self).spec_linear() == linear_flushed(old(self).spec_linear(), f),
+            final(self).spec_asids().flushed(f),
             final(self).spec_mitigations() == old(self).spec_mitigations(),
             forall|b: Block| #[trigger] final(self).spec_valid(&b) == old(self).spec_valid(&b),
             forall|b: Block| #[trigger]
@@ -417,6 +461,25 @@ impl<H> Runner<H> {
         self.vp_tags = Ghost(linear_flushed(self.vp_tags@, f));
     }
 
+    /// What the trampoline does around a run of `block`, with step `armed` (`switched`): what the
+    /// processor's mitigations ask (`Cpu::switch`), with the VP's own values
+    /// (`Block::prepare_switch`).
+    fn switch_for(&self, block: &Block, armed: bool) -> (s: Switch)
+        requires
+            valid(self.cpu.spec_caps()@, *block),
+        ensures
+            s == switched(self.cpu, *block, armed),
+            s.guest_debugctl & !DEBUGCTL_BTF == 0,
+            armed ==> !s.debugctl,
+    {
+        let mut switch = self.cpu.switch(block.child(), block.spec_ctrl());
+        block.prepare_switch(self.cpu.caps().svm(), armed, &mut switch);
+        proof {
+            reveal(switched);
+        }
+        switch
+    }
+
     /// Steps 1 to 3 of `enter_once`, up to its VMRUN, with step `armed` and with a kick for an NMI
     /// window where `kicked`, after check `check`. It returns the block's ASID, the snapshot, the
     /// block that it holds, the trampoline's switch, whether the switch takes IA32_DEBUGCTL, and the
@@ -424,16 +487,17 @@ impl<H> Runner<H> {
     /// what the rest of `enter_once` reads of the entry, so that `enter_once`'s proof doesn't carry
     /// the composed VMCB's terms, which made its query costly.
     #[allow(clippy::type_complexity, reason = "what the rest of the entry reads of these steps")]
-    fn prepare_entry(
+    fn prepare_entry<'a>(
         &mut self,
         block: &mut Block,
         armed: bool,
         kicked: bool,
-        Tracked(check): Tracked<Refreshed>,
-    ) -> (r: (Assigned, Snapshot, Ghost<Block>, Switch, bool, Tracked<Prepared>))
+        Tracked(check): Tracked<Refreshed<'a>>,
+    ) -> (r: (Assigned, Snapshot, Ghost<Block>, Switch, bool, Tracked<Prepared<'a>>))
         requires
             old(self).spec_valid(old(block)),
             check.root() == old(block).guest().nested_root,
+            old(block).canonical(),
             check.cpu() == old(self).id(),
         ensures
             final(self).id() == old(self).id(),
@@ -447,6 +511,7 @@ impl<H> Runner<H> {
             forall|b: Block| #[trigger]
                 final(self).spec_controls_ok(&b) == old(self).spec_controls_ok(&b),
             final(self).kick == old(self).kick,
+            final(self).spec_iret() == old(self).spec_iret(),
             r.2@.guest() == old(block).guest(),
             r.2@.placement() == old(block).placement(),
             old(block).canonical() ==> r.2@.canonical(),
@@ -461,6 +526,10 @@ impl<H> Runner<H> {
             forall|c: virt::Caps| #[trigger] final(block).filter_ok(c) == r.2@.filter_ok(c),
             final(block).page().reserved_6e8 == r.2@.page().reserved_6e8,
             final(block).spec_iret_step() == r.2@.spec_iret_step(),
+            r.2@.spec_routed() == old(block).spec_routed(),
+            final(block).spec_routed() == old(block).spec_routed(),
+            r.2@.spec_ctrl_view() == old(block).spec_ctrl_view(),
+            final(block).spec_ctrl_view() == old(block).spec_ctrl_view(),
             r.4 == r.3.debugctl,
             armed ==> !r.4,
             r.5@.of(final(self).cpu, *final(block), r.3),
@@ -480,15 +549,15 @@ impl<H> Runner<H> {
         block.compose(caps, invlpgb, step::vectors(armed), a.asid, a.tlb_control);
         let snapshot = block.snapshot();
         let ghost taken = *block;
-        let mut switch = self.cpu.switch(block.child(), block.spec_ctrl());
-        block.prepare_switch(caps, armed, &mut switch);
-        // `vmrun` says nothing of the switch's flags after the run, so the exit takes back
+        let switch = self.switch_for(block, armed);
+        // `vmrun_guest` says nothing of the switch's flags after the run, so the exit takes back
         // IA32_DEBUGCTL only where this run switched it (`Block::conclude_switch`).
         let debugctl = switch.debugctl;
         block.advance_for_injection(caps);
         block.note_entry(kicked);
         let tracked prepared = Prepared { permit, taken, armed };
         proof {
+            lemma_switched(self.cpu, taken, *block, armed);
             lemma_prepared(prepared, self.cpu, a, before, *block, switch);
         }
         (a, snapshot, Ghost(taken), switch, debugctl, Tracked(prepared))
@@ -504,12 +573,7 @@ impl<H> Runner<H> {
     ///    software injection's instruction, and records the entry;
     /// 4. runs the guest (`Block::run`), and reports the VMRUN to the processor's ASIDs if it ran
     ///    past VMRUN's checks;
-    /// 5. puts the snapshot back where the run left nothing to keep (`Ran`), and then gives up the
-    ///    block's ASID, since the run may have cached translations, under it, of state that the
-    ///    put-back discards; otherwise it takes back the VP's IA32_SPEC_CTRL, and, where step 3
-    ///    switched IA32_DEBUGCTL, the clear of BTF that a #DB made there, and settles the save
-    ///    area. A step's run switches nothing (`Block::prepare_switch`), so its exit leaves the
-    ///    VP's IA32_DEBUGCTL as it was.
+    /// 5. puts the snapshot back after a gated entry, and ends any other run (`conclude_run`).
     ///
     /// It returns the snapshot from before the VMRUN, which the run path puts back where the exit's
     /// routing asks, and the block that it holds: as the caller left it, but for where the VP's
@@ -520,12 +584,13 @@ impl<H> Runner<H> {
         block: &mut Block,
         armed: Option<Armed>,
         kick: bool,
-        Tracked(check): Tracked<Refreshed>,
+        Tracked(check): Tracked<Refreshed<'_>>,
     ) -> (r: (Ran, Snapshot, Ghost<Block>))
         requires
             old(self).spec_valid(old(block)),
             old(block).guest().intercepts.nmi,
             check.root() == old(block).guest().nested_root,
+            old(block).canonical(),
             check.cpu() == old(self).id(),
         ensures
             final(self).id() == old(self).id(),
@@ -538,18 +603,21 @@ impl<H> Runner<H> {
             forall|b: Block| #[trigger] final(self).spec_valid(&b) == old(self).spec_valid(&b),
             forall|b: Block| #[trigger]
                 final(self).spec_controls_ok(&b) == old(self).spec_controls_ok(&b),
+            final(self).spec_iret() == old(self).spec_iret(),
             r.2@.guest() == old(block).guest(),
             r.2@.placement() == old(block).placement(),
             old(block).canonical() ==> r.2@.canonical(),
             forall|c: virt::Caps| #[trigger] r.2@.filter_ok(c) == old(block).filter_ok(c),
             final(self).spec_valid(&r.2@),
             r.2@.spec_iret_step() == old(block).spec_iret_step(),
+            r.2@.spec_ctrl_view() == old(block).spec_ctrl_view(),
             !(r.0 is Exited) ==> same(*final(block), r.2@),
             holds(r.1, r.2@),
             r.0 is Exited ==> {
                 &&& save_defined(final(block).page().control.exit_code)
                 &&& final(block).guest() == (Guest {
                     regs: final(block).guest().regs,
+                    syscall: final(block).guest().syscall,
                     ..r.2@.guest()
                 })
                 &&& owned_kept(final(block).guest(), r.2@.guest())
@@ -563,6 +631,17 @@ impl<H> Runner<H> {
                 block,
             ).guest().reg(Reg::DebugCtl),
             r.0 matches Ran::Broken(e) ==> e is TripleFault || e is Unsupported,
+            r.0 is Gated ==> final(block).spec_routed() == (Routed {
+                end: End::Held,
+                ..old(block).spec_routed()
+            }),
+            r.0 matches Ran::Broken(e) ==> {
+                &&& (final(block).spec_routed().end matches End::Broken(c, why) && spec::broke(
+                    c,
+                    why,
+                ) && (c == VMEXIT_SHUTDOWN ==> e is TripleFault) && (c != VMEXIT_SHUTDOWN ==> e
+                    == Exit::Unsupported { reason: c as u32 }))
+            },
             r.0 is Broken ==> final(block).asid_given_up(),
     {
         let kicked = kick && self.kick.is_some();
@@ -577,21 +656,24 @@ impl<H> Runner<H> {
         } else {
             None
         };
+        let ghost cpu = self.cpu;
         // SAFETY: SVM is on with this processor's host save area (`cpu::enable`), and hv runs with
         // RFLAGS.IF clear. The block's controls keep its guest within what hv gave it, with NMIs
-        // intercepted, and no other processor runs it. The host VMCB holds hv's state,
-        // IA32_DEBUGCTL holds 0, and the kick is this processor's (`Runner::new`). The processor
-        // supports what `set_mitigations` turned on. The block's IA32_DEBUGCTL sets no bit but BTF
-        // (`prepare_switch`), and its filter's MSRPM intercepts the guest's writes to the MSR
-        // whatever its policy decides (`Filter`'s invariant, `filter::spec::guarded`).
+        // intercepted, and no other processor runs it. They intercept SMIs for a child alone
+        // (`entry_vectors`), whose port I/O all exits (hv-vp's `lemma_ports_exit`). The host VMCB
+        // holds hv's state, IA32_DEBUGCTL holds 0, and the kick is this processor's
+        // (`Runner::new`). The processor supports what `set_mitigations` turned on. The block's
+        // IA32_DEBUGCTL sets no bit but BTF (`prepare_switch`), and its filter's MSRPM intercepts
+        // the guest's writes to the MSR whatever its policy decides (`Filter`'s invariant,
+        // `filter::spec::guarded`).
         let (e, Tracked(ran)) = unsafe {
-            block.run(self.host, self.gate, &mut switch, kick, &self.cpu, prepared)
+            block.run(self.host, self.gate, &mut switch, kick, &mut self.cpu, prepared)
         };
+        proof {
+            self.cpu.lemma_ran_since(&cpu);
+        }
         if let Entry::Gated = e {
-            block.put_back(&snapshot, Ghost(taken));
-            proof {
-                lemma_same_of(*block, taken);
-            }
+            put_back_at(block, &snapshot, Ghost(taken), Ghost(End::Held));
             return (Ran::Gated, snapshot, Ghost(taken));
         }
         let code = block.exit_code();
@@ -599,28 +681,149 @@ impl<H> Runner<H> {
         // (hv-hwspec's `svm::tlb::vmrun_tlb`), so the processor's ASIDs hear only of one that
         // passed them, and still owe a flush that they owed (`Cpu::exited`).
         self.cpu.exited(a, code, Tracked(ran.tracked_unwrap()));
+        let ended = Self::conclude_run(block, code, &switch, debugctl, &snapshot, Ghost(taken));
+        (ended, snapshot, Ghost(taken))
+    }
+
+    /// Step 5 of `enter_once` after a run of `block` that wasn't gated, which exited with code
+    /// `code`. The run came from block `taken`, which `snapshot` holds, with the trampoline's switch
+    /// `switch`, which took IA32_DEBUGCTL if `debugctl`. It puts the snapshot back where the run left
+    /// nothing to keep (`Ran`), and then gives up the block's ASID, since the run may have cached
+    /// translations, under it, of state that the put-back discards; otherwise it takes back the VP's
+    /// IA32_SPEC_CTRL, and, where step 3 switched IA32_DEBUGCTL, the clear of BTF that a #DB made
+    /// there, and settles the save area. A step's run switches nothing (`Block::prepare_switch`), so
+    /// its exit leaves the VP's IA32_DEBUGCTL as it was.
+    ///
+    /// Its contract says only what `enter_once` ensures of the block, so that `enter_once`'s query
+    /// doesn't carry the terms of these steps.
+    fn conclude_run(
+        block: &mut Block,
+        code: u64,
+        switch: &Switch,
+        debugctl: bool,
+        snapshot: &Snapshot,
+        Ghost(taken): Ghost<Block>,
+    ) -> (r: Ran)
+        requires
+            code == old(block).page().control.exit_code,
+            code != VMEXIT_SHUTDOWN ==> old(block).exited(),
+            holds(*snapshot, taken),
+            old(block).guest() == (Guest {
+                regs: old(block).guest().regs,
+                syscall: old(block).guest().syscall,
+                ..taken.guest()
+            }),
+            old(block).placement() == taken.placement(),
+            forall|c: virt::Caps| #[trigger] old(block).filter_ok(c) == taken.filter_ok(c),
+            old(block).page().reserved_6e8 == taken.page().reserved_6e8,
+            old(block).spec_iret_step() == taken.spec_iret_step(),
+        ensures
+            !(r is Gated),
+            r is Exited ==> {
+                &&& save_defined(final(block).page().control.exit_code)
+                &&& final(block).canonical()
+                &&& final(block).guest() == (Guest {
+                    regs: final(block).guest().regs,
+                    syscall: final(block).guest().syscall,
+                    ..taken.guest()
+                })
+                &&& owned_kept(final(block).guest(), taken.guest())
+                &&& !debugctl ==> final(block).guest().reg(Reg::DebugCtl) == old(block).guest().reg(
+                    Reg::DebugCtl,
+                )
+                &&& final(block).placement() == taken.placement()
+                &&& forall|c: virt::Caps| #[trigger] final(block).filter_ok(c) == taken.filter_ok(c)
+                &&& final(block).page().reserved_6e8 == taken.page().reserved_6e8
+                &&& final(block).spec_iret_step() == taken.spec_iret_step()
+            },
+            r matches Ran::Broken(e) ==> {
+                &&& e is TripleFault || e is Unsupported
+                &&& same(*final(block), taken)
+                &&& final(block).asid_given_up()
+                &&& (final(block).spec_routed().end matches End::Broken(c, why) && spec::broke(
+                    c,
+                    why,
+                ) && (c == VMEXIT_SHUTDOWN ==> e is TripleFault) && (c != VMEXIT_SHUTDOWN ==> e
+                    == Exit::Unsupported { reason: c as u32 }))
+            },
+    {
+        // What the run found of a VMRUN that broke (`spec::broke`).
+        let ghost mut why = Broke::Code;
         let broken = if code == VMEXIT_SHUTDOWN {
             Some(Exit::TripleFault)
-        } else if code == VMEXIT_INVALID || !block.conclude_switch(&switch, debugctl)
-            || !block.settle(&snapshot, Ghost(taken)) {
+        } else if code == VMEXIT_INVALID {
             Some(Exit::Unsupported { reason: code as u32 })
         } else {
-            None
+            let ghost exited = *block;
+            if !block.conclude_switch(switch, debugctl) {
+                proof {
+                    why =
+                    Broke::SpecCtrl {
+                        taken: crate::block::run_msrs::spec::taken(exited, *switch),
+                        bits: exited.spec_ctrl_bits(),
+                    };
+                }
+                Some(Exit::Unsupported { reason: code as u32 })
+            } else if !block.settle(snapshot, Ghost(taken)) {
+                proof {
+                    let (g, h) = (block.guest(), taken.guest());
+                    why =
+                    Broke::Owned {
+                        cr0: g.reg(Reg::Cr0),
+                        cr4: g.reg(Reg::Cr4),
+                        was_cr0: h.reg(Reg::Cr0),
+                        was_cr4: h.reg(Reg::Cr4),
+                        cr0_mask: h.cr0_owned.mask,
+                        cr4_mask: h.cr4_owned.mask,
+                    };
+                }
+                Some(Exit::Unsupported { reason: code as u32 })
+            } else {
+                None
+            }
         };
         match broken {
             Some(exit) => {
-                block.put_back(&snapshot, Ghost(taken));
-                proof {
-                    lemma_same_of(*block, taken);
-                }
+                put_back_at(block, snapshot, Ghost(taken), Ghost(End::Broken(code, why)));
                 // The run may have cached translations, under the ASID that it used, of state that
                 // the put-back discards, such as a CR3 that the guest loaded: the block's next
                 // entry takes a fresh ASID, which holds none of them.
                 block.give_up_asid();
-                (Ran::Broken(exit), snapshot, Ghost(taken))
+                Ran::Broken(exit)
             },
-            None => (Ran::Exited, snapshot, Ghost(taken)),
+            None => Ran::Exited,
         }
+    }
+}
+
+/// The machine check's exit that a run gave up which reports `info` (`spec::gave_up_on`): a run
+/// reports each exit that it gives up as unsupported, with the exit's code (`spec::gave_up`).
+fn gave_up_on(info: &ExitInfo) -> (r: Option<GivenUp>)
+    ensures
+        r == spec::gave_up_on(*info),
+{
+    if matches!(info.exit, Exit::Unsupported { .. }) && info.reason == VMEXIT_EXCP0 as u32 + 18 {
+        Some(GivenUp::MachineCheck)
+    } else {
+        None
+    }
+}
+
+/// Puts back the block as snapshot `s` holds it, `taken`, where the run ended (`Ran`), and
+/// records that end, `e` (`exit::End`).
+fn put_back_at(block: &mut Block, s: &Snapshot, Ghost(taken): Ghost<Block>, Ghost(e): Ghost<End>)
+    requires
+        holds(*s, taken),
+        old(block).placement() == taken.placement(),
+        old(block).page().reserved_6e8 == taken.page().reserved_6e8,
+    ensures
+        same(*final(block), taken),
+        final(block).spec_routed() == (Routed { end: e, ..old(block).spec_routed() }),
+{
+    block.set_end(Ghost(e));
+    block.put_back(s, Ghost(taken));
+    proof {
+        lemma_same_of(*block, taken);
     }
 }
 
@@ -653,8 +856,37 @@ impl<H: Port + Reentry> Processor for Runner<H> {
         self.spec_linear()
     }
 
+    open spec fn iret_ran(&self) -> bool {
+        self.spec_iret()
+    }
+
+    /// A machine check's exit that the last run gave up. Never an NMI's: its #VMEXIT leaves the NMI
+    /// pending until STGI, which gives it to hv's handler.
+    open spec fn gave_up_on(&self) -> Option<GivenUp> {
+        self.spec_gave_up_on()
+    }
+
+    fn given_up(&self) -> Option<GivenUp> {
+        self.given_up
+    }
+
     open spec fn valid(&self, block: &Block) -> bool {
         self.spec_valid(block)
+    }
+
+    /// As the run took the exit (`spec::took`), with a machine check's exit that it gave up kept
+    /// (`spec::gave_up_on`): the exit that it reports then has the machine check's exit code.
+    open spec fn took(&self, before: &Block, after: &Block, info: ExitInfo) -> bool {
+        &&& spec::took(*before, *after, info)
+        &&& self.spec_gave_up_on() == spec::gave_up_on(info)
+    }
+
+    /// The run's own reasons (`spec::gave_up`), or the exit that the run routed last, which
+    /// `exits::decode` or the instruction at RIP gave as unsupported (`found`).
+    open spec fn gave_up(&self, before: &Block, after: &Block, info: ExitInfo) -> bool {
+        let t = after.spec_routed();
+        ||| spec::gave_up(*after, info)
+        ||| t.route == Route::Report(info) && t.end is Routed && found(t, info)
     }
 
     /// The entry checks on the guest state (`block::entry::spec::accepts`), which, like
@@ -703,11 +935,17 @@ impl<H: Port + Reentry> Processor for Runner<H> {
         self.passes(block)
     }
 
-    fn load(&mut self, block: &mut Block) {
+    fn load(&mut self, block: &mut Block)
+        ensures
+            final(self).spec_mitigations() == old(self).spec_mitigations(),
+    {
         self.place(block)
     }
 
-    fn clear(&mut self, block: &mut Block) {
+    fn clear(&mut self, block: &mut Block)
+        ensures
+            final(self).spec_mitigations() == old(self).spec_mitigations(),
+    {
         self.release(block)
     }
 
@@ -716,13 +954,22 @@ impl<H: Port + Reentry> Processor for Runner<H> {
     /// block keeps hv-spec's report of the exit in VMX's form: for an exit that the run routed,
     /// the IDT-vectoring information that EXITINTINFO gives (`block::events::spec::exit_vectoring`),
     /// and the exit's instruction length, and for any other, the run's own (`ExitInfo::report`).
-    fn enter(&mut self, block: &mut Block, check: Tracked<Refreshed>) -> (info: ExitInfo) {
+    fn enter(&mut self, block: &mut Block, check: Tracked<Refreshed<'_>>) -> (info: ExitInfo)
+        ensures
+            final(self).spec_mitigations() == old(self).spec_mitigations(),
+    {
         self.tags = Ghost(self.tags@.insert(block.guest().nested_root));
         self.vp_tags = Ghost(self.vp_tags@.insert(block.guest().vp_tag));
-        self.run(block, check)
+        let info = self.run(block, check);
+        self.given_up = gave_up_on(&info);
+        info
     }
 
-    fn flush(&mut self, f: Flush) {
+    fn flush(&mut self, f: Flush)
+        ensures
+            final(self).spec_mitigations() == old(self).spec_mitigations(),
+            final(self).spec_asids().flushed(f),
+    {
         self.retire(f)
     }
 }

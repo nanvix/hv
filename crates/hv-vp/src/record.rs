@@ -8,6 +8,7 @@
 use vstd::prelude::*;
 use vstd::raw_ptr::PointsTo;
 
+use hv_partition::ports::NestedRoot;
 use hv_partition::ports::vps::CpuidEntry;
 #[cfg(verus_only)]
 use hv_virt::block::ControlBlock;
@@ -38,6 +39,10 @@ pub struct Record<B> {
     /// The VP's control block (VMX: its VMCS shadow, with the registers that the VMCS lacks; SVM:
     /// its VMCB, with the view's registers and bits that the VMCB lacks).
     pub block: B,
+    /// The VP's token of the root of its partition's nested tables, which the control block names,
+    /// from CreateVp until DeleteVp takes it (`take_root`): each entry shows it
+    /// (`child::Host::refresh`), and no slot parks a record without it (`rooted`).
+    pub root: Tracked<Option<NestedRoot>>,
     /// The delivery that the VP's next entry makes first: one that an exit interrupted, or an
     /// exception that hv reflects or raises (the ABI's pending-interruption register).
     pub redo: Option<Injection>,
@@ -69,10 +74,12 @@ pub struct Record<B> {
     pub run_page: [u64; 2],
     /// The VP's XCR0 (the ABI's XFEM).
     pub xcr0: u64,
-    /// The VP's values of the MSRs that its control block doesn't hold, which hv switches in
-    /// software, in `switch::SWITCHED_MSRS`'s order. Under SVM, hv's glue copies the SYSCALL MSRs
-    /// and KernelGsBase between this array and the VMCB, which VMLOAD and VMSAVE move, rather than
-    /// switching them with WRMSR and RDMSR.
+    /// The VP's values of the MSRs that hv switches around a dispatch's run, in
+    /// `switch::SWITCHED_MSRS`'s order. Under SVM, the control block holds the SYSCALL MSRs and
+    /// KernelGsBase too (`Guest::syscall`), for VMLOAD and VMSAVE to move: hv's glue copies them
+    /// there from this array before the run, and back after it, rather than switching them with
+    /// WRMSR and RDMSR. Between dispatches, this array has the VP's values, and the block's may be
+    /// old.
     pub msrs: [u64; 7],
     /// The VP's MTRRs, which its VMM emulates, so hv only keeps their values: IA32_MTRR_DEF_TYPE,
     /// the variable ranges' 8 bases, then their 8 masks, and the 11 fixed ranges, in the ABI's
@@ -103,14 +110,17 @@ pub struct Record<B> {
 }
 
 impl<B> Record<B> {
-    /// The record of a VP whose control block is `block`, with run page `run_page`, and the XSAVE
+    /// The record of a VP whose control block is `block`, with `root`, its token of the root of its
+    /// partition's nested tables, with run page `run_page`, and the XSAVE
     /// area and the CPUID table at physical addresses `xsave` and `cpuid`, which `xsave_perm` and
     /// `cpuid_perm` reach, in a stage B partition if `apic`. The VP has no delivery to redo and no
     /// pending event, a task priority of 0, no CPU that ran it, the reset values of XCR0, the
     /// switched MSRs, and the MTRRs, an empty CPUID table, with its limits, and no APIC side in the
     /// record.
+    #[allow(clippy::too_many_arguments, reason = "each area's address and permission")]
     pub fn new(
         block: B,
+        root: Tracked<NestedRoot>,
         run_page: [u64; 2],
         xsave: u64,
         xsave_perm: Tracked<PointsTo<XsaveArea>>,
@@ -120,6 +130,7 @@ impl<B> Record<B> {
     ) -> (r: Self)
         ensures
             r.block == block,
+            r.root@ == Some(root@),
             r.redo is None,
             !r.redo_pic,
             r.event0 == 0,
@@ -142,8 +153,10 @@ impl<B> Record<B> {
             broadcast use vstd::array::axiom_spec_array_fill_for_copy_type;
 
         }
+        let Tracked(root) = root;
         Record {
             block,
+            root: Tracked(Some(root)),
             redo: None,
             redo_pic: false,
             event0: 0,
@@ -170,6 +183,19 @@ impl<B> Record<B> {
             *final(self) == (Record { limits, ..*old(self) }),
     {
         self.limits = limits;
+    }
+
+    /// Takes the VP's token of the root of its nested tables out of the record, for DeleteVp to give
+    /// back: no slot parks the record after that (`rooted`), and no entry of it can show the token.
+    pub fn take_root(&mut self) -> (root: Tracked<NestedRoot>)
+        requires
+            old(self).root@ is Some,
+        ensures
+            old(self).root@ == Some(root@),
+            *final(self) == (Record { root: Tracked(None), ..*old(self) }),
+    {
+        let tracked root = self.root.borrow_mut().tracked_take();
+        Tracked(root)
     }
 
     /// Takes the VP's APIC side out of the record, as FinalizePartition does to move it into the

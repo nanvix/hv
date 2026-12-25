@@ -8,11 +8,17 @@ use hv_abi_verus::policy::{
     MSR_TSC_FREQUENCY, MSR_VP_INDEX,
 };
 use hv_hwspec::regs::*;
-use hv_hwspec::vmx::controls::VmcsControls;
+use hv_virt::block::ControlBlock;
+use hv_virt::block::spec::{CET_S, CET_U};
 use hv_virt::filter::FilterPolicy;
+use hv_virt::filter::spec::Filter;
 
 use super::spec::*;
-use super::{ChildFilter, IA32_SPEC_CTRL, IA32_XSS};
+use super::view::msr_slot;
+use super::{
+    ChildFilter, IA32_CSTAR, IA32_FMASK, IA32_KERNEL_GS_BASE, IA32_LSTAR, IA32_SPEC_CTRL,
+    IA32_STAR, IA32_TSC_AUX, IA32_XSS, SWITCHED_MSRS, children_filter,
+};
 use crate::child::mtrr::spec::answered;
 use crate::exits::IA32_PRED_CMD;
 
@@ -51,40 +57,74 @@ pub proof fn lemma_policy_exits(f: ChildFilter, i: int)
     }
 }
 
-/// Under hv's child controls, every register that a child reaches without an exit is switched on
-/// every world switch, by the VM transitions or by hv, whether or not hv switches IA32_SPEC_CTRL
-/// (`spec_ctrl`) (T6).
-pub proof fn lemma_switched(c: VmcsControls, r: Reg, spec_ctrl: bool)
+/// The list of `software_msr` and the array that hv's switch goes through, `SWITCHED_MSRS`, name
+/// the same MSRs, and a record keeps each one's value at its place in the array (`view::msr_slot`).
+pub proof fn lemma_switched_msrs()
+    ensures
+        forall|index: u32| #[trigger]
+            software_msr(index) ==> 0 <= msr_slot(index) < 7 && SWITCHED_MSRS@[msr_slot(index)]
+                == index,
+        forall|slot: int|
+            0 <= slot < 7 ==> software_msr(#[trigger] SWITCHED_MSRS@[slot]) && msr_slot(
+                SWITCHED_MSRS@[slot],
+            ) == slot,
+{
+    let m = SWITCHED_MSRS@;
+    assert(m[0] == IA32_STAR && m[1] == IA32_LSTAR && m[2] == IA32_CSTAR && m[3] == IA32_FMASK);
+    assert(m[4] == IA32_KERNEL_GS_BASE && m[5] == IA32_TSC_AUX && m[6] == IA32_XSS);
+}
+
+/// On either backend, every register that a child reaches without an exit is one that the backend
+/// or hv-vp switches, whether or not hv switches IA32_SPEC_CTRL (`spec_ctrl`) (T6).
+pub proof fn lemma_switched<B: ControlBlock>(r: Reg, spec_ctrl: bool)
     requires
-        child_controls(c),
         reachable(r, spec_ctrl),
     ensures
-        switched(c, r, spec_ctrl),
+        switched::<B>(r, spec_ctrl),
 {
+    B::lemma_switches(r, spec_ctrl);
+    lemma_switched_msrs();
 }
 
-/// hv's switches, in software and in the backend, and the VM transitions don't overlap, so hv never
-/// loads a register that the VM entry then overwrites, nor saves one that the exit already saved.
-pub proof fn lemma_disjoint(c: VmcsControls, r: Reg, spec_ctrl: bool)
+/// No register is both the backend's and hv-vp's, and the backend's entries and exits leave hv-vp's
+/// alone: the guest finds in them what hv-vp loaded, and hv-vp saves from them what the guest left.
+pub proof fn lemma_disjoint<B: ControlBlock>(r: Reg, spec_ctrl: bool)
     requires
-        child_controls(c),
-        software_switched(r) || backend_switched(r, spec_ctrl),
+        software_switched::<B>(r),
     ensures
-        !entry_loads(c, r),
-        !exit_saves(c, r),
+        B::untouched(r),
+        !B::switches(r, spec_ctrl),
 {
+    B::lemma_switches(r, spec_ctrl);
+    lemma_switched_msrs();
+    assert(!child_xstate(CET_U) && !child_xstate(CET_S)) by (compute);
 }
 
-/// Every MSR that a children's filter `f` lets a child access without an exit is switched on every
-/// world switch, under hv's child controls, with IA32_SPEC_CTRL switched as `f` says (T6).
-pub proof fn lemma_filter_switched(c: VmcsControls, f: ChildFilter, msr: u32, write: bool)
+/// Every MSR that a children's filter `f` lets a child access without an exit is one that the
+/// backend or hv-vp switches, on either backend, with IA32_SPEC_CTRL switched as `f` says (T6).
+/// It asks the filter itself, and not `ChildFilter::native`, which the filter is written with.
+pub proof fn lemma_filter_switched<B: ControlBlock>(f: ChildFilter, msr: u32, write: bool)
     requires
-        child_controls(c),
-        f.native(msr, write),
+        !(f.view().msr)(msr, write),
     ensures
-        switched(c, Reg::Msr(msr), f.spec_ctrl),
+        switched::<B>(Reg::Msr(msr), f.spec_ctrl),
 {
-    lemma_switched(c, Reg::Msr(msr), f.spec_ctrl);
+    lemma_switched::<B>(Reg::Msr(msr), f.spec_ctrl);
+}
+
+/// Every access of a child's to a port exits, whatever the port and the access's size, under each
+/// filter `f` that hv gives a child (`children_filter`). So no child reaches a device of the root's,
+/// or puts the machine to sleep, through a port by itself (T3): hv hands each access to the child's
+/// VMM (hv-virt's `route`). Every child's block has such a filter (`record::spec::child_exits`),
+/// and the processor exits by the block's filter (each backend's `lemma_filter_exits`).
+pub proof fn lemma_ports_exit(f: Filter, port: u16, size: u8)
+    requires
+        children_filter(f),
+    ensures
+        (f.port)(port),
+        f.port_io_exits(port, size),
+{
+    reveal(children_filter);
 }
 
 /// A child's reads and writes of the local APIC's MSRs (`apic_msr`) all exit, whether or not hv

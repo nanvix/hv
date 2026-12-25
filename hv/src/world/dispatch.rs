@@ -34,12 +34,13 @@ use hv_guest::regs::Features;
 use hv_hypercall::result;
 use hv_intrinsics::{cpu, msr};
 use hv_paging::nested::{MemType, Nested};
+use hv_partition::ports::NestedRoot;
 use hv_partition::root::msr::Vendor;
 use hv_smp::lock::{TicketLock, Unconstrained};
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
 use hv_virt::exit::{Exit, ExitInfo};
-use hv_virt::flush::Refreshed;
+use hv_virt::flush::{CheckSlot, Refreshed};
 use hv_virt::guest::{Activity, Reg};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
@@ -58,7 +59,7 @@ use hv_vp::switch::{
 };
 use hv_vp::vps::policy;
 use hv_vp::vps::{Paging, page, regs};
-use vstd::prelude::{Ghost, Tracked, nat};
+use vstd::prelude::{Ghost, Tracked};
 
 use super::fetch::ChildPort;
 use super::{Frames, Vps, Xsave, capacity, children, directory, xsave, xsave_same};
@@ -86,15 +87,16 @@ static BINDINGS: Bindings =
 /// Runs DispatchVp of VP `vp` of child `partition` from the root vCPU of `cpu`, whose control
 /// block `root` is current on `processor`, in backend `K`'s operation, and returns the call's RAX
 /// and outputs: RDX holds the outcome of a dispatch that ran the VP. `root` is current again when
-/// it returns.
+/// it returns. `checks` is the CPU's slot for its checks, the run loop's.
 pub fn dispatch_vp<K: RootBackend>(
     cpu: &'static PerCpu,
     processor: &mut K::Cpu,
     root: &mut K::Block,
     partition: u64,
     vp: u64,
+    checks: &mut CheckSlot,
 ) -> (u64, Option<(u64, u64)>) {
-    match run::<K>(cpu, processor, partition, vp) {
+    match run::<K>(cpu, processor, partition, vp, checks) {
         Ok(outcome) => {
             processor.load(root);
             (result::value(Status::SUCCESS, 0), Some((outcome.0, 0)))
@@ -110,6 +112,7 @@ fn run<K: RootBackend>(
     processor: &mut K::Cpu,
     partition: u64,
     vp: u64,
+    checks: &mut CheckSlot,
 ) -> Result<DispatchOutcome, Status> {
     let Some(vps) = directory::<K>() else {
         return Err(Status::INVALID_PARTITION_ID);
@@ -193,6 +196,7 @@ fn run<K: RootBackend>(
         &mut host,
         vps.msr_rules(),
         Ghost::assume_new(),
+        checks,
     );
     // SAFETY: the root's partition.
     unsafe { K::wire(processor, hv_vp::shootdown::ROOT) };
@@ -282,7 +286,7 @@ fn page_msr_in<K: RootBackend, D: VendorDomain>(
 
 // `Child::enter` and `leave` take `SWITCHED_MSRS`' first five as the SYSCALL MSRs and
 // KernelGsBase that a backend keeps in the VP's block (`Backend::SYSCALL_IN_BLOCK`), in the order
-// that `set_syscall_msrs` and `syscall_msrs` use (hv-svm's `syscall_view`).
+// that `set_syscall_msrs` and `syscall_msrs` use (hv-svm's `syscall_named`).
 const _: () = assert!(
     SWITCHED_MSRS[0] == IA32_STAR
         && SWITCHED_MSRS[1] == IA32_LSTAR
@@ -874,14 +878,20 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         self.slot.give(e, Tracked::assume_new());
     }
 
-    fn refresh(
+    fn refresh<'a>(
         &mut self,
+        p: u64,
         root: u64,
         _: Ghost<K::Block>,
-        _: Ghost<nat>,
-    ) -> Option<Tracked<Refreshed>> {
-        // hv-vp's run hands the nested root of the VP's block, which it enters next.
-        let check = shootdown::enter(self.partition, root);
+        _: Tracked<&NestedRoot>,
+        checks: &'a mut CheckSlot,
+    ) -> Option<Tracked<Refreshed<'a>>> {
+        // hv-vp's run hands its VP's partition, and the nested root of the VP's block, which it
+        // enters next. The partition fits: `run` found it below `capacity()`, which is at most
+        // `MAX_PARTITIONS`, 1_0000h. If it didn't, the VP wouldn't enter.
+        let check = u16::try_from(p)
+            .ok()
+            .and_then(|p| shootdown::enter(p, root, checks));
         self.entered = check.is_some().then_some(root);
         check
     }

@@ -25,7 +25,7 @@ use vstd::raw_ptr::ptr_ref;
 
 use super::{Block, DEBUGCTL_BTF, RFLAGS_HELD, SVME, page_mut};
 use crate::bits::bit;
-use crate::intercepts::{INVLPGB, Vectors};
+use crate::intercepts::{INVLPGB, SMI, Vectors};
 use crate::{checks, view};
 
 #[cfg(verus_keep_ghost)]
@@ -233,11 +233,16 @@ impl Block {
         let (cr0, cr4) = (self.reg(Reg::Cr0), self.reg(Reg::Cr4));
         let o = view::cr_intercepts(c.cr0_owned, c.cr4_owned, cr0, cr4);
         let w = self.window_intercepts();
+        let smi: u32 = if c.child {
+            SMI
+        } else {
+            0
+        };
         Vectors {
             cr: v.cr | o.0,
             dr: v.dr,
             exceptions: v.exceptions,
-            misc1: v.misc1 | o.1 | w.0,
+            misc1: v.misc1 | o.1 | w.0 | smi,
             misc2: v.misc2 | 1 | w.1,
             misc3: v.misc3,
         }
@@ -254,6 +259,7 @@ impl Block {
         requires
             old(self).virtualizes_spec_ctrl() == spec_ctrl_virt(*caps),
         ensures
+            final(self).spec_routed() == old(self).spec_routed(),
             final(self).page()@ == spec::composed(*caps, *old(self), invlpgb, step, asid, tlb),
             spec::entered(*caps, *final(self)) == spec::entered(*caps, *old(self)),
             spec::valid(*caps, *final(self)) == spec::valid(*caps, *old(self)),
@@ -313,6 +319,7 @@ impl Block {
         requires
             old(self).virtualizes_spec_ctrl() ==> w.spec_ctrl == old(self).spec_ctrl_view(),
         ensures
+            final(self).spec_routed() == old(self).spec_routed(),
             final(self).page()@ == (hv_hwspec::svm::vmcb::Vmcb {
                 control: hv_hwspec::svm::vmcb::Control {
                     intercept_cr: x.cr,

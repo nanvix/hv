@@ -10,13 +10,13 @@ use hv_spec::exit as model;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps;
 use hv_virt::event::Injection;
-use hv_virt::event::spec::{cut_len, interruption};
+use hv_virt::event::spec::{cut_len, interruption, len_fits};
 use hv_virt::exit::{Exit, ExitInfo};
 use hv_virt::guest::Reg;
 use hv_virt::guest::spec::{Guest, ran};
 use vstd::prelude::*;
 
-use super::{Route, Routed};
+use super::{End, Route, Routed};
 use crate::block::Block;
 use crate::block::complete::mode;
 use crate::block::events::spec::{exit_nmi_blocked, rewinds, rewound, window_open};
@@ -76,7 +76,9 @@ pub open spec fn kept(old: Block, new: Block) -> bool {
 /// handler runs yet. An NMI window that it reports is open (`events::spec::window_open`), as hv-vp
 /// needs before it injects the NMI. Its instruction length is one that hv-spec's report of it can give
 /// (`ExitInfo::reportable`), and the block keeps a report of it (`ControlBlock::exit_report`),
-/// which describes it in VMX's form (`Exit::described`).
+/// which describes it in VMX's form (`Exit::described`). Where the injection that `g` planned
+/// fits its length (hv-virt's `len_fits`), so does the event that a report hands back as
+/// interrupted, and the one that the plan injects at the next entry.
 pub open spec fn routed(g: Guest, new: Block, r: Route) -> bool {
     &&& !(r is PutBack) ==> ran(g, Guest { injection: None, ..new.guest() })
     &&& r matches Route::Report(info) ==> {
@@ -91,6 +93,26 @@ pub open spec fn routed(g: Guest, new: Block, r: Route) -> bool {
         &&& info.exit is NmiWindow ==> window_open(new.guest())
     }
     &&& r is Step ==> new.guest().injection is None
+    &&& len_fits(g.injection) ==> {
+        &&& r matches Route::Report(info) ==> len_fits(info.interrupted)
+        &&& r is Again ==> len_fits(new.guest().injection)
+    }
+}
+
+/// Guest `g` owes an IRET for an NMI: NMIs are blocked, or the plan delivers an NMI, whose
+/// delivery blocks them until its handler's IRET.
+pub open spec fn nmi_owed(g: Guest) -> bool {
+    g.nmi_blocked || g.injection == Some(Injection::Nmi)
+}
+
+/// Route `r`, which leaves block `new`, keeps the IRET that an NMI owed (`nmi_owed`) where `owed`:
+/// the view still owes it, unless the route puts back the state from before the entry, or reports
+/// the NMI's delivery as interrupted, which unblocks NMIs (`routed`). Only an IRET's step ends the
+/// blocking (`step::spec::finished`).
+pub open spec fn holds_nmi(owed: bool, new: Block, r: Route) -> bool {
+    owed && !(r is PutBack) && !(r matches Route::Report(info) && info.interrupted == Some(
+        Injection::Nmi,
+    )) ==> nmi_owed(new.guest())
 }
 
 /// Guest `g` holds what the exit left in guest `g0` (`Block::note_exit` and `step::finish`, for an
@@ -147,7 +169,7 @@ pub open spec fn stepped(b: Block, armed: Option<Armed>) -> bool {
 /// `exits::decode` reads, where `exits::insn` takes an intercepted instruction, what hv makes of
 /// the access to a control register that it takes to `exits::cr` (`cr::spec::cr_handled`'s), and
 /// ECX, which names the MSR that `exits::msr` takes, and whether its hook raises #GP(0) for it
-/// (`msr::spec::raises`).
+/// (`msr::spec::raises`). `route` then keeps the guest that it leaves in place of `b`'s (`guest`).
 pub open spec fn read(
     b: Block,
     exit: (u64, u64, u64),
@@ -184,7 +206,9 @@ pub open spec fn read(
             Step::Msr { write, .. } => raises(b, g.reg(Reg::Gpr(1)) as u32, write),
             _ => false,
         },
+        guest: g,
         route: r,
+        end: End::Routed,
     }
 }
 

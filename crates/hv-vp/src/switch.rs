@@ -1,25 +1,32 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The register state that hv switches in software at every world switch, beside what VM
-//! transitions switch themselves (docs/architecture/partitions-and-world-switch.md, "State-switch
+//! The register state that hv-vp switches in software at every world switch, beside what the
+//! backend switches (docs/architecture/partitions-and-world-switch.md, "State-switch
 //! obligations"; T6).
 //!
-//! A child reaches some registers without an exit. Every VM entry and exit switches part of them,
-//! and with hv's child controls, also DR7, IA32_DEBUGCTL, IA32_PAT, and IA32_EFER. The backend
-//! switches IA32_SPEC_CTRL at every entry and exit wherever the CPUs have it, and elsewhere the
-//! child's accesses to it exit; it also switches CR2, DR0 to DR3, and DR6, which no VM
-//! transition switches, between the root and a child and between children (hv-vmx's `run`). hv
-//! saves the rest when a run ends and loads the next partition's before it enters it: the general
-//! registers other than RSP, XCR0 and the XSAVE components that a child may use, and the MSRs
-//! below, which the child's MSR filter lets it access natively, or which its instructions use. The
-//! child's other registers stay out of its reach: accesses to CR8 and to the MSRs that its filter
-//! covers exit, the local APIC's among them (`proofs::lemma_apic_msrs_exit`), hv owns CR0.CD and
-//! CR0.NW, so the child reads them from its shadow, and CET, PT, LBR, the PMU, PKS, and user waits
-//! (WAITPKG, whose IA32_UMWAIT_CONTROL hv doesn't switch) stay hidden. `spec::switched` states the
-//! obligation, and `proofs::lemma_switched` proves that every register that a child reaches meets
-//! it. `view::lemma_loaded` proves that each such register holds the value that hv-spec's model of
-//! the VP gives it while the child runs (T6).
+//! A child reaches some registers without an exit (`spec::reachable`). Most of them are the
+//! backend's to switch at every entry and exit (hv-virt's `ControlBlock::switches`): the ones that
+//! the processor's transitions move, with the controls that hv enters with, and the ones that the
+//! backend's own code moves around them: the general registers, CR2, the debug registers, and
+//! IA32_DEBUGCTL, where the transitions leave them alone, and IA32_SPEC_CTRL, wherever the CPUs
+//! have it. Where they don't, the child's accesses to it exit.
+//!
+//! hv-vp switches the rest (`spec::software_switched`): it loads a child's before the child's first
+//! run of a dispatch, and saves them after the last. They are XCR0, the XSAVE components that a
+//! child may use, and the MSRs below, which the child's MSR filter lets it access natively, or which
+//! its instructions use, but not the SYSCALL MSRs and IA32_KERNEL_GS_BASE where the backend switches
+//! those, as SVM's does.
+//!
+//! The child's other registers stay out of its reach: accesses to CR8 and to the MSRs that its
+//! filter covers exit, the local APIC's among them (`proofs::lemma_apic_msrs_exit`), hv owns CR0.CD
+//! and CR0.NW, so the child reads them from its shadow, and CET, PT, LBR, the PMU, PKS, and user
+//! waits (WAITPKG, whose IA32_UMWAIT_CONTROL hv doesn't switch) stay hidden.
+//!
+//! `spec::switched` states the obligation, and `proofs::lemma_switched` proves, for either backend,
+//! that every register that a child reaches is the backend's or hv-vp's to switch. Whether each of
+//! them does so is a matter of its own contracts. `view::lemma_loaded` proves that hv's record of
+//! the VP holds, for each such register, the value that hv-spec's model of the VP gives it (T6).
 
 #[cfg(verus_keep_ghost)]
 pub mod alike;
@@ -164,7 +171,7 @@ pub fn area_header_ok(area: &XsaveArea, e: u64) -> (ok: bool)
 /// The children's intercept filter, which every child's control block shares: a child reads and
 /// writes natively only the MSRs that VM transitions, the backend, or hv's software switch save
 /// and load (`spec::reachable_msr`), other than IA32_XSS, and reads IA32_DEBUGCTL natively. Every
-/// other MSR access, and every port access, exits.
+/// other MSR access exits, and so does every port access (`proofs::lemma_ports_exit`).
 #[derive(Clone, Copy)]
 pub struct ChildFilter {
     /// Whether hv switches IA32_SPEC_CTRL at every entry and exit, which it does wherever the CPUs

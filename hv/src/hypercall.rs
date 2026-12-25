@@ -43,6 +43,7 @@ use hv_smp::lock::{Guard, TicketLock, Unconstrained};
 use hv_spec::state::State;
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
+use hv_virt::flush::CheckSlot;
 use hv_virt::guest::{Reg, Segment};
 use hv_vp::root as exits;
 use hv_vp::vps::Children;
@@ -375,17 +376,26 @@ fn bound_reps() {
 /// Runs the VMCALL that the root vCPU of `cpu`, whose control block is `block` and whose processor
 /// is `processor` under backend `K`, just exited with, of `len` bytes, with the partition table
 /// that `start` started, over the platform's IOMMUs (`amdvi`). Returns the exception to raise in
-/// the root instead, if any: #UD, for a VMCALL from the root's user mode.
+/// the root instead, if any: #UD, for a VMCALL from the root's user mode. A DispatchVp's entries
+/// take `checks`, the CPU's slot for its checks.
 pub fn vmcall<K: RootBackend>(
     cpu: &'static PerCpu,
     processor: &mut K::Cpu,
     block: &mut K::Block,
     len: u8,
+    checks: &mut CheckSlot,
 ) -> Option<Injection> {
     if amdvi() {
-        call::<K, _>(table::<K, AmdViDomain>(), cpu, processor, block, len)
+        call::<K, _>(
+            table::<K, AmdViDomain>(),
+            cpu,
+            processor,
+            block,
+            len,
+            checks,
+        )
     } else {
-        call::<K, _>(table::<K, VtdDomain>(), cpu, processor, block, len)
+        call::<K, _>(table::<K, VtdDomain>(), cpu, processor, block, len, checks)
     }
 }
 
@@ -396,6 +406,7 @@ fn call<K: RootBackend, T: Table>(
     processor: &mut K::Cpu,
     block: &mut K::Block,
     len: u8,
+    checks: &mut CheckSlot,
 ) -> Option<Injection> {
     let mut deadline = Deadline(read_tsc().saturating_add(REP_TICKS.load(Ordering::Relaxed)));
     let regs = VmcallRegs {
@@ -430,7 +441,8 @@ fn call<K: RootBackend, T: Table>(
         Return::Complete { rax, fast_out } => complete(block, len, rax, fast_out),
         Return::Continue { rcx } => block.set_reg(Reg::Gpr(1), rcx),
         Return::DispatchVp { partition, vp } => {
-            let (rax, fast_out) = world::dispatch_vp::<K>(cpu, processor, block, partition, vp);
+            let (rax, fast_out) =
+                world::dispatch_vp::<K>(cpu, processor, block, partition, vp, checks);
             complete(block, len, rax, fast_out);
         }
     }
@@ -652,7 +664,7 @@ impl<T: Table> DiagCalls for Components<T> {
         log::with_ring(|ring| ring.read(position, out, at))
     }
 
-    fn hv_stats(&self) -> HvStats {
+    fn hv_stats(&self, _pre: Ghost<State>) -> HvStats {
         let (partitions, pool_frames, pool_free) = self.table().counts();
         HvStats {
             partitions,
@@ -666,7 +678,7 @@ impl<T: Table> DiagCalls for Components<T> {
         stats::exits()
     }
 
-    fn frame_stats(&self) -> FrameStats {
+    fn frame_stats(&self, _pre: Ghost<State>) -> FrameStats {
         let census = self.table().census();
         FrameStats {
             frames: census.frames,

@@ -5,6 +5,7 @@
 //! area). It loads, enters, and clears control blocks, and drops the translations that the CPU
 //! caches.
 
+use hv_hwspec::regs::Reg as HwReg;
 use vstd::prelude::*;
 
 use crate::block::ControlBlock;
@@ -13,7 +14,11 @@ use crate::block::spec::{Placement, controls_wf};
 use crate::caps::Caps;
 #[cfg(verus_only)]
 use crate::event::Injection;
-use crate::exit::ExitInfo;
+#[cfg(verus_only)]
+use crate::event::spec::len_fits;
+#[cfg(verus_only)]
+use crate::exit::spec::unfit;
+use crate::exit::{ExitInfo, GivenUp};
 #[cfg(verus_only)]
 use crate::flush::spec::{flushed, linear_flushed};
 use crate::flush::{Flush, Refreshed};
@@ -25,6 +30,27 @@ use crate::guest::{Activity, Reg};
 use hv_spec::prim::CpuId;
 
 verus! {
+
+/// A run of a guest on a CPU, from an entry to the next exit, as the backend's record of its runs has
+/// it.
+pub ghost struct Run {
+    /// The view of the guest's control block (`ControlBlock::guest`) from which hv composed the entry.
+    /// Its RIP is still that of an instruction whose event the entry injects, though SVM's entry moves
+    /// past it.
+    // Plain builds compile the record, but leave out `guest::spec`.
+    #[cfg(verus_keep_ghost)]
+    pub guest: Guest,
+    /// What the guest found in each register as it entered, before any event that the entry injects,
+    /// as a number. The backend's contracts say of which registers, and on which of their bits: for
+    /// the others, any number stands here.
+    pub found: spec_fn(HwReg) -> int,
+    /// What the guest left in each register as it exited, as a number, in the same way, and only if
+    /// the exit defines it.
+    pub left: spec_fn(HwReg) -> int,
+    /// The address of the page fault that ended the run, if one did, which the guest finds in CR2 if
+    /// the backend hands it that fault.
+    pub fault: Option<u64>,
+}
 
 /// A CPU, as a backend runs guests on it.
 pub trait Processor {
@@ -57,11 +83,42 @@ pub trait Processor {
     /// removes what it names (`flush::spec::linear_flushed`).
     spec fn linear(&self) -> Set<u64>;
 
+    /// The CPU's last entry may have run an IRET of the guest's, which ends the blocking of NMIs
+    /// that an NMI's delivery set (`enter`). VMX: always, since its guests run IRET natively and
+    /// the processor tracks NMI blocking itself, which hv reads from the VMCS; SVM: the entry
+    /// stepped the guest over an IRET, which hv intercepts while it tracks a blocked NMI.
+    spec fn iret_ran(&self) -> bool;
+
+    /// What the exit of the CPU's last entry was, if the backend gave it up and hv acts on it all
+    /// the same (`GivenUp`): `enter` reported an unsupported exit, as where it put back the state
+    /// from before the entry. VMX: an NMI's or a machine check's; SVM: a machine check's, since an
+    /// NMI's #VMEXIT leaves the NMI pending until STGI, which gives it to hv's handler.
+    spec fn gave_up_on(&self) -> Option<GivenUp>;
+
     /// An entry of `block` on this CPU passes the backend's entry checks (T8; VMX: hv-hwspec's
     /// `vm_entry_checks_pass` for the CPU's capabilities, with VMLAUNCH or VMRESUME as the block's
     /// launch state says). No operation changes it for a block that it leaves alone, so a block
     /// checked once stays checked until something changes it.
     spec fn valid(&self, block: &Self::Block) -> bool;
+
+    /// The run on this CPU from block `before`, which left block `after`, reports exit `info`, and
+    /// keeps its report (`ControlBlock::exit_report`), as the processor took the exit (#3027):
+    /// - VMX: VMREADs of the VM-exit information fields gave the report, and `info` is the exit
+    ///   that the decoder took from them, a machine check that failed the entry, the gate's hold,
+    ///   or an unsupported exit (hv-vmx's `processor::spec::took`);
+    /// - SVM: the run's last exit is what the VMCB's EXITCODE, EXITINFO1, EXITINFO2, and DR6, and
+    ///   the instruction at RIP, decode to, or an exit that hv-svm makes itself, each for its
+    ///   reason (hv-svm's `processor::spec::took`).
+    ///
+    /// And an NMI's exit under VMX, and a machine check's, is reported as one, or the processor says
+    /// that it gave it up (`gave_up_on`).
+    spec fn took(&self, before: &Self::Block, after: &Self::Block, info: ExitInfo) -> bool;
+
+    /// Why the backend gave up the run on this CPU from block `before`, which left block `after`
+    /// with unsupported exit `info`: each backend lists its reasons, so that one that called every
+    /// exit unsupported would break `enter` (hv-vmx's `processor::spec::gave`, hv-svm's
+    /// `processor::spec::gave_up`).
+    spec fn gave_up(&self, before: &Self::Block, after: &Self::Block, info: ExitInfo) -> bool;
 
     /// The CPU virtualizes none of the local APIC for `block`'s guest when it enters the block
     /// here: it keeps no virtual TPR, APIC page, or APIC registers for the guest, and delivers it
@@ -234,10 +291,13 @@ pub trait Processor {
     /// the state that the exit saved and, should a check fail, puts back the guest state from
     /// before the entry and reports an unsupported exit. An exit that interrupts an NMI's delivery
     /// leaves NMIs unblocked, since no handler runs yet: the backend drops the blocking that the
-    /// processor set for that delivery (VMX), so that hv can deliver the NMI again. A child's run
-    /// sets no bit of its IA32_DEBUGCTL, doesn't halt it unless it was halted, and doesn't leave it
-    /// waiting for a SIPI unless it was waiting: an INIT exits from a VMX guest (SDM Vol. 3C
-    /// §28.2), and an SVM guest has no such state. The backend checks all three in the state that
+    /// processor set for that delivery (VMX), so that hv can deliver the NMI again. The other way
+    /// round, an NMI that the guest took, or one whose handler runs at the entry, keeps NMIs
+    /// blocked until an IRET of the guest's may have ended the blocking (`iret_ran`), so that no
+    /// NMI's handler runs nested in another's, as on bare metal. A child's run
+    /// sets no bit of its IA32_DEBUGCTL, and leaves it in the activity that it had, or active: its
+    /// HLT and its triple faults exit, as an INIT does from a VMX guest (SDM Vol. 3C §28.2), and an
+    /// SVM guest has no activity but the block's. The backend checks both in the state that
     /// the exit saved and, should a check fail, puts back the state from before the entry and
     /// reports an unsupported exit, as for the other checks. A backend may hold the entry back when
     /// hv has work for the CPU (`Exit::Gated`), and a machine check may fail it
@@ -249,9 +309,12 @@ pub trait Processor {
     /// other accesses itself. An access to CR8 exits only as a MOV, since LMSW and CLTS write only
     /// CR0, which VMX's backend checks too. The entry uses up `check`, the CPU's check that what it
     /// caches under the block's nested root is current (T4), so the next one needs a check of its own.
-    fn enter(&mut self, block: &mut Self::Block, check: Tracked<Refreshed>) -> (info: ExitInfo)
+    /// The block is in canonical form, before the entry and after it, so its control structure names
+    /// the permission maps of its own filter (T3).
+    fn enter(&mut self, block: &mut Self::Block, check: Tracked<Refreshed<'_>>) -> (info: ExitInfo)
         requires
             check@.root() == old(block).guest().nested_root,
+            old(block).canonical(),
             check@.cpu() == old(self).cpu(),
             old(self).current() == Some(old(block).placement().id),
             old(block).placement().cpu == Some(old(self).cpu()),
@@ -277,18 +340,24 @@ pub trait Processor {
                 &&& final(block).guest() == (Guest { injection: None, ..old(block).guest() })
                 &&& info.interrupted == old(block).guest().injection
             },
+            // The backend hands back no software event whose length doesn't fit its 4 bits:
+            // VMX's decoder takes the length of at most 15 bytes (`exits::event`), and SVM's run
+            // plans only such events, from EXITINTINFO with the decoded instruction's length
+            // (`block::events::interrupted`), or the injection that went in.
+            len_fits(old(block).guest().injection) ==> len_fits(info.interrupted),
             info.exit.entered() && info.interrupted == Some(Injection::Nmi)
                 ==> !final(block).guest().nmi_blocked,
+            (old(block).guest().nmi_blocked || old(block).guest().injection == Some(Injection::Nmi))
+                && info.interrupted != Some(Injection::Nmi) ==> final(block).guest().nmi_blocked
+                || final(self).iret_ran(),
             old(block).placement().child ==> final(block).guest().reg(Reg::DebugCtl) & !old(
                 block,
             ).guest().reg(Reg::DebugCtl) == 0,
-            old(block).placement().child && old(block).guest().activity != Activity::Halted
-                ==> final(block).guest().activity != Activity::Halted,
-            old(block).placement().child && old(block).guest().activity != Activity::WaitForSipi
-                ==> final(block).guest().activity != Activity::WaitForSipi,
+            old(block).placement().child ==> final(block).guest().activity == Activity::Active
+                || final(block).guest().activity == old(block).guest().activity,
             final(self).valid(final(block)),
             final(self).controls_ok(final(block)) == old(self).controls_ok(old(block)),
-            old(block).canonical() ==> final(block).canonical(),
+            final(block).canonical(),
             forall|c: Caps| #[trigger] final(block).filter_ok(c) == old(block).filter_ok(c),
             forall|b: Self::Block| #[trigger] final(self).valid(&b) == old(self).valid(&b),
             forall|b: Self::Block| #[trigger]
@@ -303,8 +372,23 @@ pub trait Processor {
             // handles itself reads them, in VMX's form (`Exit::described`, #2232): VMX's decoder
             // reads the exit from them (`exits::decode`), and SVM writes them (`Exit::encoded`).
             info.exit.described(final(block).exit_report()),
+            // It's the exit that the processor took (`took`), and an unsupported one has its
+            // reason: its report fits no other exit that the block allows (`unfit`), or the
+            // backend gave the run up (`gave_up`).
+            final(self).took(old(block), final(block), info),
+            info.exit is Unsupported ==> unfit(final(block).guest(), final(block).exit_report())
+                || final(self).gave_up(old(block), final(block), info),
+            // So hv takes no NMI twice: it gave up none that `Exit::Nmi` reports.
+            final(self).gave_up_on() is Some ==> info.exit is Unsupported,
             old(block).guest().allows_exit(info.exit),
             final(block).guest().cr_exit_ok(info.exit),
+    ;
+
+    /// What the last `enter` gave up that hv acts on all the same (`gave_up_on`). The caller gives an
+    /// NMI to hv's NMI handler, before anything unblocks NMIs, and stops hv for a machine check.
+    fn given_up(&self) -> (r: Option<GivenUp>)
+        ensures
+            r == self.gave_up_on(),
     ;
 
     /// Drops the translations that `f` names (VMX: INVEPT or INVVPID; SVM: ASID flushes).
@@ -320,6 +404,22 @@ pub trait Processor {
             forall|b: Self::Block| #[trigger]
                 final(self).controls_ok(&b) == old(self).controls_ok(&b),
     ;
+}
+
+/// Exit `info` is what `enter` returned on CPU `cpu`, of a run from some block that left block
+/// `after` (#3027): the report that `after` keeps describes it (`Exit::described`), the processor
+/// took it (`Processor::took`), and an unsupported one has its reason (`unfit`,
+/// `Processor::gave_up`). hv-vp requires it where it acts on the exit, so that it handles,
+/// forwards, or shuts a VP down only on the exit that `enter` returned.
+pub open spec fn returned<P: Processor>(cpu: P, after: P::Block, info: ExitInfo) -> bool {
+    &&& info.exit.described(after.exit_report())
+    &&& exists|before: P::Block|
+        #![trigger cpu.took(&before, &after, info)]
+        {
+            &&& cpu.took(&before, &after, info)
+            &&& info.exit is Unsupported ==> unfit(after.guest(), after.exit_report())
+                || cpu.gave_up(&before, &after, info)
+        }
 }
 
 } // verus!

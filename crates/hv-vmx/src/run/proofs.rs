@@ -24,11 +24,12 @@ use hv_intrinsics::vmx;
 use hv_spec::theorems::t8_vm_entry_validity;
 use vstd::prelude::*;
 
-use super::Prepared;
 use super::spec::{
-    Entry, control_writes, entered, fields_written, guest_read, guest_writes, host_writes, made,
-    passes, read_back, read_guest, segment_writes, unchecked_held, writes,
+    Entry, control_writes, entered, fields_written, guest_read, guest_writes, holds, host_writes,
+    made, passes, read_back, read_guest, segment_writes, unchecked_held, writes,
 };
+use super::{Exit, Prepared, nmi_cut_short};
+use crate::vmcs::spec::ept_pointer;
 use crate::vmcs::{Checked, ENCLS_EXITING, Vmcs, field};
 
 verus! {
@@ -287,14 +288,15 @@ pub proof fn lemma_encls_exits(prior: Map<u32, u64>, v: Vmcs, xss_exiting: u64, 
     lemma_encls_all_exit(entered(prior, v).controls, xss_exiting, eax);
 }
 
-/// An entry is prepared (`Prepared::ok`) once `write_fields` wrote its shadow over what the current
-/// VMCS held, `prior`, if the shadow's controls use only the fields that it writes, and the shadow
-/// passes the VM-entry checks.
-pub proof fn lemma_prepared(p: Prepared, prior: Map<u32, u64>)
+/// An entry is prepared (`Prepared::ok`) once the current VMCS holds its shadow (`write_fields`), if
+/// the shadow's controls use only the fields that hv writes, the shadow passes the VM-entry checks,
+/// and the CPU checked the root that its EPT pointer names.
+pub proof fn lemma_prepared(p: Prepared<'_>)
     requires
-        p.writes.fields() == writes(prior, p.vmcs),
+        holds(p.writes.fields(), p.vmcs),
         fields_written(p.vmcs.checked.controls),
         vm_entry_checks_pass(p.caps, p.vmcs.checked, p.vmcs.launched, p.vmcs.launched),
+        p.vmcs.checked.controls.eptp == ept_pointer(p.writes.check().root()),
     ensures
         p.ok(p.vmcs.launched),
 {
@@ -302,10 +304,10 @@ pub proof fn lemma_prepared(p: Prepared, prior: Map<u32, u64>)
 }
 
 /// A prepared entry (`Prepared::ok`) passes the VM-entry checks, and finds in the current VMCS what
-/// its shadow holds in every field: those that the checks read, the EPT pointer among them (T4), but
-/// for a TSC multiplier that the controls don't use, and those that hv writes and they don't read
-/// (`unchecked_held`).
-pub proof fn lemma_prepared_passes(p: Prepared, launched: bool)
+/// its shadow holds in every field: those that the checks read, but for a TSC multiplier that the
+/// controls don't use, and those that hv writes and they don't read (`unchecked_held`). So the
+/// processor runs the guest on the tables that the CPU checked (T4).
+pub proof fn lemma_prepared_passes(p: Prepared<'_>, launched: bool)
     requires
         p.ok(launched),
     ensures
@@ -318,6 +320,7 @@ pub proof fn lemma_prepared_passes(p: Prepared, launched: bool)
             ..p.vmcs.checked
         }),
         unchecked_held(p.writes.fields(), p.vmcs),
+        p.entry(launched).vmcs.controls.eptp == ept_pointer(p.writes.check().root()),
 {
     reveal(Prepared::ok);
     let prior = choose|prior: Map<u32, u64>| p.writes.fields() == #[trigger] writes(prior, p.vmcs);
@@ -330,10 +333,11 @@ pub proof fn lemma_prepared_passes(p: Prepared, launched: bool)
 /// as `entered` the entries with what the step that enters requires (`spec::made`).
 ///
 /// hv executes VMLAUNCH and VMRESUME only in that step, `CpuRegFile`'s `enter_checked`, and VMWRITE
-/// only in `put`, which alone adds to the record that the step requires, but for the trampoline's
-/// write of the host RSP, which no check reads. The trust report checks which files use
-/// hv-intrinsics' wrappers for them (docs/TRUSTED.md, "Restricted names"). Review checks that
-/// nothing else in `run`'s module does, and that `field`'s encodings are SDM Vol. 3D Appendix B's.
+/// only in `record::put`, which alone adds to the record that the step requires, but for the
+/// trampoline's write of the host RSP, which no check reads. The trust report checks which files use
+/// hv-intrinsics' wrappers for them, and for VMPTRLD, which none of `run`'s files names, so `run`
+/// makes no other VMCS current between its writes and the entry (docs/TRUSTED.md, "Restricted
+/// names"). Review checks that `field`'s encodings are SDM Vol. 3D Appendix B's.
 /// The checks' capabilities are those of the `Caps` that the step is given: a `Cpu`'s own, which
 /// `cpu::enter` read on that processor. Every VMCS reaches the processor through `run`, so this
 /// covers the root's VMCSs, the children's, and the APs' after INIT and SIPI alike, whoever builds
@@ -352,9 +356,10 @@ pub proof fn lemma_t8()
     }
 }
 
-/// What `run` reads back (`spec::read_back`): `read_guest`'s reads (`spec::read_guest`), in `read`,
-/// with the bits of CR0 and CR4 that hv owns put back, and blocking by NMI perhaps dropped, in `v`.
-pub proof fn lemma_read_back(read: Vmcs, v: Vmcs)
+/// What `run` reads back after exit `e` (`spec::read_back`): `read_guest`'s reads
+/// (`spec::read_guest`), in `read`, with the bits of CR0 and CR4 that hv owns put back, and blocking
+/// by NMI dropped where the exit cut an NMI's delivery short, in `v`.
+pub proof fn lemma_read_back(read: Vmcs, v: Vmcs, e: Exit)
     requires
         read_guest(read),
         v == (Vmcs {
@@ -373,11 +378,16 @@ pub proof fn lemma_read_back(read: Vmcs, v: Vmcs)
             & !v.unchecked.cr0_mask,
         v.checked.guest.cr4 & !v.unchecked.cr4_mask == read.checked.guest.cr4
             & !v.unchecked.cr4_mask,
-        v.checked.guest.interruptibility & !8u32 == read.checked.guest.interruptibility & !8u32,
+        v.checked.guest.interruptibility == if nmi_cut_short(e.idt_vectoring_info) {
+            read.checked.guest.interruptibility & !8u32
+        } else {
+            read.checked.guest.interruptibility
+        },
     ensures
-        read_back(v),
+        read_back(v, e),
 {
     reveal(guest_read);
+    reveal(read_back);
     let x = choose|x: u64| #[trigger]
         vmx::gave(field::GUEST_INTERRUPTIBILITY, x) && x as u32
             == read.checked.guest.interruptibility;

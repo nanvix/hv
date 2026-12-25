@@ -97,8 +97,8 @@ pub trait Backend: Sized + 'static {
 
     /// Writes a VP's SYSCALL MSRs and KernelGsBase, `msrs`, in `SWITCHED_MSRS` order, into its
     /// control block `block` for its next run, where the world switch loads them from there
-    /// (`SYSCALL_IN_BLOCK`), keeping everything that hv-virt's view of the block shows: its guest
-    /// state, placement, canonical form, and filter. Nothing elsewhere.
+    /// (`SYSCALL_IN_BLOCK`), keeping everything else that hv-virt's view of the block shows, and
+    /// its placement, canonical form, and filter. Nothing elsewhere.
     fn set_syscall_msrs(block: &mut Self::Block, msrs: [u64; 5]);
 
     /// A VP's SYSCALL MSRs and KernelGsBase, in `SWITCHED_MSRS` order, as its control block
@@ -136,12 +136,14 @@ pub trait Backend: Sized + 'static {
     /// exit left it to hv: VMX's VM exit consumes the NMI and leaves NMIs blocked, so it raises
     /// vector 2 (`root::reflect_nmi`); SVM's #VMEXIT leaves it pending, and STGI has delivered it
     /// to the handler already, so it does nothing. The root's loop, DispatchVp's glue, and the
-    /// child smoke test call it for each `Exit::Nmi`.
+    /// child smoke test call it for each `Exit::Nmi`, and the latter two also for each NMI's exit
+    /// that the processor gave up (`Processor::given_up`).
     ///
     /// # Safety
     ///
-    /// The CPU's last exit was `Exit::Nmi`. If that exit consumed the NMI, as VMX's does, leaving
-    /// NMIs blocked until an IRET, nothing has unblocked them since.
+    /// The CPU's last exit was an NMI's: `Exit::Nmi`, or one that the processor gave up. If that
+    /// exit consumed the NMI, as VMX's does, leaving NMIs blocked until an IRET, nothing has
+    /// unblocked them since.
     unsafe fn take_nmi();
 
     /// Hands processor `cpu` the partition whose blocks it runs from now on, `partition`, for what
@@ -331,8 +333,8 @@ impl Backend for Svm {
     /// §15.5.2), so the VMCB holds a VP's values.
     const SYSCALL_IN_BLOCK: bool = true;
 
-    /// Through hv-svm's verified `Block::set_syscall_msrs`, which keeps the view, the placement,
-    /// the canonical form, and the filter.
+    /// Through hv-svm's verified `Block::set_syscall_msrs`, which keeps the rest of the view, the
+    /// placement, the canonical form, and the filter.
     fn set_syscall_msrs(block: &mut hv_svm::block::Block, msrs: [u64; 5]) {
         block.set_syscall_msrs(msrs);
     }

@@ -201,6 +201,30 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
         &&& self.domain.kept_by(&new.domain)
     }
 
+    /// `new` is this VT-d after `next_fault` returned `r`: if unit `unit` recorded `fault`, hv
+    /// took it from one of that unit's records and cleared that record and no other
+    /// (`fault::spec::took`); the other units' faults, and every unit's if hv took no fault, are
+    /// as they were.
+    pub open spec fn took(&self, new: &Self, r: Option<DmaFault>) -> bool {
+        &&& new.units().len() == self.units().len()
+        &&& match r {
+            Some(DmaFault::Recorded { unit, fault }) => {
+                &&& unit < self.units().len()
+                &&& crate::fault::spec::took(
+                    self.units()[unit as int].faults(),
+                    new.units()[unit as int].faults(),
+                    Some(fault),
+                )
+                &&& forall|j: int|
+                    0 <= j < self.units().len() && j != unit ==> #[trigger] new.units()[j].faults()
+                        == self.units()[j].faults()
+            },
+            _ => forall|j: int|
+                0 <= j < self.units().len() ==> #[trigger] new.units()[j].faults()
+                    == self.units()[j].faults(),
+        }
+    }
+
     /// hv's VT-d with `tables`, below `limit`, which reference `domain`, built over the frames
     /// below `bound`, and no unit yet. The tables' frames came from the domain's allocator
     /// (`Domain::context_tables`).
@@ -472,6 +496,14 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             final(self).tables_contents() == old(self).tables_contents(),
             final(self).domain_contents() == old(self).domain_contents(),
             final(self).memory() == old(self).memory(),
+            crate::fault::spec::took(
+                old(self).units()[i as int].faults(),
+                final(self).units()[i as int].faults(),
+                fault,
+            ),
+            forall|j: int|
+                0 <= j < old(self).units().len() && j != i
+                    ==> #[trigger] final(self).units()[j].faults() == old(self).units()[j].faults(),
     {
         let ghost prev = self.units@;
         let mut unit = self.units.remove(i);
@@ -513,6 +545,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             final(self).memory() == old(self).memory(),
             old(self).kept_by(final(self)),
             like_units(old(self).units(), final(self).units()),
+            old(self).took(final(self), r),
     {
         proof {
             self.domain.lemma_kept_self();
@@ -541,6 +574,10 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
                     0 <= j < self.units@.len() ==> #[trigger] self.units@[j].spec_caps() == old(
                         self,
                     ).units@[j].spec_caps(),
+                forall|j: int|
+                    0 <= j < self.units@.len() ==> #[trigger] self.units@[j].faults() == old(
+                        self,
+                    ).units@[j].faults(),
                 forall|j: int|
                     0 <= j < self.units@.len() ==> {
                         &&& #[trigger] self.units@[j].wf()

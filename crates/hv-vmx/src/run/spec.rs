@@ -18,9 +18,11 @@ use hv_hwspec::vmx::guest::{Segment, VmcsGuest};
 use hv_hwspec::vmx::host::VmcsHost;
 use hv_intrinsics::vmx;
 use hv_spec::exit as model;
+use hv_virt::exit::{self as virt, GivenUp};
 use vstd::prelude::*;
 
-use super::{Exit, Prepared};
+use super::{Exit, Prepared, nmi_cut_short};
+use crate::vmcs::spec::ept_pointer;
 use crate::vmcs::{Checked, ENCLS_EXITING, Vmcs, field};
 
 verus! {
@@ -273,6 +275,12 @@ pub open spec fn passes(e: Entry) -> bool {
     vm_entry_checks_pass(e.caps, e.vmcs, e.launched, e.resume)
 }
 
+/// A current VMCS that holds `w` holds shadow `v`: hv wrote every field of it (`writes`), over
+/// whatever the VMCS held before.
+pub open spec fn holds(w: Map<u32, u64>, v: Vmcs) -> bool {
+    exists|prior: Map<u32, u64>| w == #[trigger] writes(prior, v)
+}
+
 /// A current VMCS that holds `w` has shadow `v`'s values in the fields that hv writes and no VM-entry
 /// check reads (`Unchecked`): hv's bits of CR0 and CR4 and what the guest reads there, and the
 /// exceptions that exit, among them (T3, T6).
@@ -299,22 +307,24 @@ pub open spec fn fields_written(c: VmcsControls) -> bool {
     c.pin & 0x40 == 0 && c.cr3_target_count == 0 && c.proc2 & 0x400 == 0
 }
 
-impl Prepared {
+impl Prepared<'_> {
     /// What an entry asks of what hv prepared for it, with VMRESUME if `launched` and VMLAUNCH
-    /// otherwise (T8):
-    /// - the current VMCS holds the shadow: hv wrote every field of it (`writes`), over whatever
-    ///   the VMCS held before (`prior`), and the shadow's controls use no other (`fields_written`);
+    /// otherwise (T4, T8):
+    /// - the current VMCS holds the shadow (`holds`), whose controls use no field that hv doesn't
+    ///   write (`fields_written`);
     /// - the shadow passes the VM-entry checks;
-    /// - the entry is VMRESUME if the shadow is launched, and VMLAUNCH if it's clear.
+    /// - the entry is VMRESUME if the shadow is launched, and VMLAUNCH if it's clear;
+    /// - the CPU's check, which the entry uses up, is of the root that the shadow's EPT pointer names.
     ///
     /// It's opaque, so that the switch of the soft registers hands it on without the terms of the
     /// writes and the checks.
     #[verifier::opaque]
     pub open spec fn ok(self, launched: bool) -> bool {
-        &&& exists|prior: Map<u32, u64>| self.writes.fields() == #[trigger] writes(prior, self.vmcs)
+        &&& holds(self.writes.fields(), self.vmcs)
         &&& fields_written(self.vmcs.checked.controls)
         &&& vm_entry_checks_pass(self.caps, self.vmcs.checked, launched, launched)
         &&& launched == self.vmcs.launched
+        &&& self.vmcs.checked.controls.eptp == ept_pointer(self.writes.check().root())
     }
 
     /// The VM entry that hv makes with this, VMRESUME if `launched` and VMLAUNCH otherwise: the
@@ -393,6 +403,18 @@ pub open spec fn report(raw: Exit) -> model::ExitInfo {
         idt_vectoring_error_code: raw.idt_vectoring_error_code as nat,
         guest_physical_address: raw.guest_physical as nat,
         guest_linear_address: raw.guest_linear as nat,
+    }
+}
+
+/// What exit `raw` is, of the exits on which hv acts even where it gives them up: an NMI's, or a
+/// machine check's, by its report (`Exit::described`).
+pub open spec fn acted_on(raw: Exit) -> Option<GivenUp> {
+    if virt::Exit::Nmi.described(report(raw)) {
+        Some(GivenUp::Nmi)
+    } else if (virt::Exit::MachineCheck { entry: false }).described(report(raw)) {
+        Some(GivenUp::MachineCheck)
+    } else {
+        None
     }
 }
 
@@ -476,18 +498,25 @@ pub open spec fn read_guest(v: Vmcs) -> bool {
     &&& gave32(field::GUEST_INTERRUPTIBILITY, v.checked.guest.interruptibility)
 }
 
-/// Shadow `v`'s guest state is what `run` reads back after an exit: what VMREAD gave
+/// Shadow `v`'s guest state is what `run` reads back after exit `e`: what VMREAD gave
 /// (`guest_read`), but for the bits of CR0 and CR4 that hv owns (`cr0_mask`, `cr4_mask`), which
-/// `run` puts back, and blocking by NMI (interruptibility bit 3), which it may drop.
-pub open spec fn read_back(v: Vmcs) -> bool {
+/// `run` puts back, and blocking by NMI (interruptibility bit 3), which it drops exactly where the
+/// exit cut an NMI's delivery short (`nmi_cut_short`).
+#[verifier::opaque]
+pub open spec fn read_back(v: Vmcs, e: Exit) -> bool {
     let g = v.checked.guest;
     let (m0, m4) = (v.unchecked.cr0_mask, v.unchecked.cr4_mask);
     &&& guest_read(v)
     &&& exists|x: u64| #[trigger] vmx::gave(field::GUEST_CR0, x) && g.cr0 & !m0 == x & !m0
     &&& exists|x: u64| #[trigger] vmx::gave(field::GUEST_CR4, x) && g.cr4 & !m4 == x & !m4
     &&& exists|x: u64| #[trigger]
-        vmx::gave(field::GUEST_INTERRUPTIBILITY, x) && g.interruptibility & !8u32 == x as u32
-            & !8u32
+        vmx::gave(field::GUEST_INTERRUPTIBILITY, x) && g.interruptibility == if nmi_cut_short(
+            e.idt_vectoring_info,
+        ) {
+            x as u32 & !8u32
+        } else {
+            x as u32
+        }
 }
 
 } // verus!
