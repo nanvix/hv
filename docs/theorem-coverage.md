@@ -1843,9 +1843,10 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
     nothing asks for the call. So no contract says that every return has a statement, and some have none (below), that
     each statement starts from the record that the last one left, or that the run returns its last step's stop. That the
     run is their sequence is argued in [composition](composition.md#transitions-and-the-abstraction).
-  - **DispatchVp's return to the root (#3031).** It's the glue's, and it differs from the model's in two places: hv
-    clears R8, which the model keeps, and a VP that hv refuses to enter in the run goes to the VMM as `EXIT`, with a
-    message, where the model's `Yield` returns `INTERRUPTED`. And some returns have no statement for the VP either. Two
+  - **DispatchVp's return to the root (#3031).** It's the glue's, and it differs from the model's in one place: hv
+    clears R8, which the model keeps. For a VP that hv refuses to enter in the run, hv-spec has an exit of its own
+    (`Exit::EntryRefused`), which returns `EXIT`, as hv does, but the run's lemmas still take it for `Yield`, which
+    returns `INTERRUPTED`. And some returns have no statement for the VP either. Two
     are common: a stage A VP's HLT, which hv completes before it forwards it, and the run's end right after a stage B
     VP's access to its vLAPIC, as when its IPI wakes a halted VP. There, only the access has a statement, as far as the
     vLAPIC goes (`child::accessed`). Others are rare, such as the run's end at the limit of handled exits right after a

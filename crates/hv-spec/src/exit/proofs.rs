@@ -632,7 +632,8 @@ pub proof fn lemma_exit(pre: State, post: State, cpu: CpuId, e: Exit, info: Exit
         | Exit::PortIo { .. }
         | Exit::Hlt
         | Exit::Deliverable
-        | Exit::Yield => {
+        | Exit::Yield
+        | Exit::EntryRefused => {
             lemma_to_root(pre, cpu, e, info);
         },
         Exit::StageBHlt { decision } => {

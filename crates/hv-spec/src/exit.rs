@@ -205,6 +205,10 @@ pub enum Exit {
     /// registers (the ABI's pending-interruption state, which that exit's `handled_effect` set)
     /// until the VMM dispatches the VP again.
     Yield,
+    /// hv's checks before a VM entry refuse the child's VP, so it doesn't run, and the CPU returns
+    /// to the root with a message for the VMM (`INVALID_VP_REGISTER_VALUE`). The VP stays as hv left
+    /// it, and a delivery that the entry was to make waits as its pending interruption.
+    EntryRefused,
 }
 
 /// What hv does with a stage B VP that is halted, or waits for a SIPI, when it would enter it: at
@@ -955,6 +959,11 @@ pub open spec fn exit(pre: State, post: State, cpu: CpuId, exit: Exit, info: Exi
         },
         Exit::Deliverable => v.partition != ROOT && post == to_root(pre, cpu, exit, info),
         Exit::Yield => v.partition != ROOT && post == to_root(pre, cpu, exit, info),
+        Exit::EntryRefused => {
+            &&& v.partition != ROOT
+            &&& refusable(pre, v)
+            &&& post == to_root(pre, cpu, exit, info)
+        },
         _ => post == handled(pre, v, exit, info),
     }
 }
@@ -1455,10 +1464,21 @@ pub open spec fn saved(exit: Exit, regs: Regs, info: ExitInfo) -> Regs {
     }
 }
 
+/// hv's checks before a VM entry may refuse child VP `v` of state `s`: the platform can't enter the
+/// VP in its state (`Platform::enterable`), or the VP has a pending interruption, which the entry
+/// was to deliver, and which the checks read too. It's opaque: no theorem reads it, and the proofs
+/// that unfold `exit` would split on its halves.
+#[verifier::opaque]
+pub open spec fn refusable(s: State, v: VpRef) -> bool {
+    let vp = s.vp(v);
+    ||| !s.platform.enterable.contains((vp.regs, vp.activity))
+    ||| field(reg_value(vp.regs, reg(register_name::PENDING_INTERRUPTION)) as nat, 0, 2) == 1
+}
+
 /// The child VP on `cpu` stops, and the CPU returns to its root VP, which resumes from
 /// DispatchVp with the exit message, past the VMCALL whose length the CPU kept (§4.4, §4.6). hv
-/// saves the VP's state (`saved`), except after a yield, which keeps the state that the handled
-/// exit left, and a triple fault shuts the VP down. Entering the root, the CPU flushes the root's
+/// saves the VP's state (`saved`), except after a yield or a refused entry, which keep the state that
+/// hv left, and a triple fault shuts the VP down. Entering the root, the CPU flushes the root's
 /// translations if its flushed generation is behind, since a deposit may have run meanwhile.
 pub open spec fn to_root(s: State, cpu: CpuId, exit: Exit, info: ExitInfo) -> State {
     let v = s.running(cpu);
@@ -1469,7 +1489,7 @@ pub open spec fn to_root(s: State, cpu: CpuId, exit: Exit, info: ExitInfo) -> St
     } else {
         s.vp(v).activity
     };
-    let regs = if exit is Yield {
+    let regs = if exit is Yield || exit is EntryRefused {
         s.vp(v).regs
     } else {
         saved(exit, s.vp(v).regs, info)
