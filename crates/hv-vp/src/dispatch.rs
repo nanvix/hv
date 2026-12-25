@@ -217,7 +217,8 @@ pub type Dispatched<B, M> = (
 /// the host's answer, rests on the code that threads them, as `dispatch`'s ghost code takes them:
 /// `found` right after `Slot::hold`, `inputs` from `Host::inputs`' answer, and `start` right
 /// before `Slot::run`, ahead of the block's load, the tag's flush, and the software state's switch,
-/// which keep the record but for what the block holds beyond its view.
+/// which keep the record but for what the block holds beyond its view, and the SYSCALL MSRs in it
+/// where the backend switches them (`Host::enter`).
 pub struct Seen<B> {
     pub found: Record<B>,
     pub inputs: Option<Inputs>,

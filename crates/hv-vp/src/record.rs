@@ -74,10 +74,12 @@ pub struct Record<B> {
     pub run_page: [u64; 2],
     /// The VP's XCR0 (the ABI's XFEM).
     pub xcr0: u64,
-    /// The VP's values of the MSRs that its control block doesn't hold, which hv switches in
-    /// software, in `switch::SWITCHED_MSRS`'s order. Under SVM, hv's glue copies the SYSCALL MSRs
-    /// and KernelGsBase between this array and the VMCB, which VMLOAD and VMSAVE move, rather than
-    /// switching them with WRMSR and RDMSR.
+    /// The VP's values of the MSRs that hv switches around a dispatch's run, in
+    /// `switch::SWITCHED_MSRS`'s order. Under SVM, the control block holds the SYSCALL MSRs and
+    /// KernelGsBase too (`Guest::syscall`), for VMLOAD and VMSAVE to move: hv's glue copies them
+    /// there from this array before the run, and back after it, rather than switching them with
+    /// WRMSR and RDMSR. Between dispatches, this array has the VP's values, and the block's may be
+    /// old.
     pub msrs: [u64; 7],
     /// The VP's MTRRs, which its VMM emulates, so hv only keeps their values: IA32_MTRR_DEF_TYPE,
     /// the variable ranges' 8 bases, then their 8 masks, and the 11 fixed ranges, in the ABI's
