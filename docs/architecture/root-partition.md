@@ -195,8 +195,9 @@ AMD's processors an INIT, which hv takes as #SX. hv's handler for it would run w
 lets the other CPUs go on, though an SMI may still come. So the exception's entry first waits until the access is over.
 hv then reports the exception, or, if it stopped meanwhile because a CPU didn't come, that alone.
 
-An SMI may also come for another reason, and then no CPU is held. hv assumes that the handler doesn't take the root's last
-command for a new one then ([threat model](../threat-model.md#assumptions)). The root's own SMI IPIs, hv drops.
+The root can raise SMIs in other ways, too, such as by a timer in the chipset, and then no CPU is held. hv assumes that
+the handler uses no processor's registers for those ([threat model](../threat-model.md#assumptions)). It drops the
+root's SMI IPIs, since the port still has the last command then, and a handler might take that for a new one.
 
 The handler finds the command in AL, the port in DX where that isn't B2h, and every other general-purpose register 0.
 hv drops what it leaves there, but for the value that an IN reads. So a driver of the root's that passes parameters in

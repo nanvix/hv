@@ -175,18 +175,24 @@ flowchart LR
   - **It changes only the general-purpose registers but RSP, and the status flags.** The memory where a processor saves
     its registers for SMM has RSP, RIP, and IA32_EFER, too, and a handler could write them, but hv's CPUs find their
     registers again by RSP.
-  - **No other SMI does that.** A handler takes its parameters from registers, or changes any, only for the SMI that an
-    access to the FADT's SMI command port raised. There's one exception: for a trapped IN, it puts the value into RAX of
-    the processor that executed it, and of no other. The root can raise SMIs in other ways, such as at another port that
-    the firmware traps, but on the chipsets that hv accepts, none is known to pass a command in registers.
-  - **An SMI that comes for another reason isn't taken for a command.** The command port keeps the last command's value.
-    A handler that took it for a new command then would run the command again, and could change the registers of a CPU
-    that hv doesn't hold. The root can raise such SMIs in three ways that hv leaves open (#3217): by the chipset's own
-    events, such as its software SMI timer (SMI_EN's SWSMI_TMR_EN); by its local APIC's LVT entries; and by a device's
-    interrupt message or an I/O APIC entry, since hv remaps no interrupts. A fourth, the root's SMI IPIs, hv drops. A
-    handler can tell, since the chipset notes whether a write to the port raised an SMI (SMI_STS's APM_STS, Intel's
-    631120 §4.2.6). EDK II's dispatcher for Intel's 600 series goes by that, and so does coreboot. A vendor's own
-    firmware is closed.
+  - **No other SMI does that.** A handler takes its parameters from registers, or changes any, only for the SMI of an
+    access that hv makes to the FADT's SMI command port. There's one exception: for a trapped IN, it puts the value
+    into RAX of the processor that executed it, and of no other. The root can raise SMIs in other ways, such as at
+    another port that the firmware traps, but on the chipsets that hv accepts, none is known to pass a command in
+    registers.
+  - **hv holds no CPU for the root's other SMIs (#3217).** It assumes that the handler takes nothing from a processor's
+    registers for them, and changes none, but for RAX at a trapped IN, as above. On the chipsets that hv accepts, we
+    know of no firmware that does otherwise, and no document rules it out. There are two kinds:
+    - **SMIs that no command caused,** such as one of the chipset's own timer (SMI_EN's SWSMI_TMR_EN), of a device's
+      interrupt message, of an I/O APIC entry, or, on Intel's processors, of a local APIC's LVT entry. The port still
+      has the last command then. A handler that took it for a new one would run it again, and could change hv's
+      registers. It can tell, since the chipset notes whether a write to the port raised an SMI (SMI_STS's APM_STS,
+      Intel's 631120 §4.2.6). EDK II's dispatcher for Intel's 600 series goes by that, and so does coreboot. The root's
+      SMI IPIs would be of this kind, too, but hv drops them.
+    - **Commands that come another way,** such as by the graphics device's register for SMIs, which has a function
+      number (SWSMI, Intel's 631122 §4.1.52), or by the chipset's for "passing commands from the OS to the SMI handler"
+      (TCO_DAT_IN, 631120 §32.1.2). On AMD's processors, an LVT entry's SMI is one, too: the processor itself accesses
+      the port, as the firmware set it up in an MSR that hv hides from the root (55898-B1 §2.1.14.1.3).
   - **An access raises one SMI, which comes soon, and everywhere.** It comes to every processor within 100 µs of the
     access, about as long as Linux's gsmi driver waits for one.
   - **The firmware has locked the chipset's switch for SMIs** (SMI_LOCK, which keeps GBL_SMI_EN set). hv doesn't check
