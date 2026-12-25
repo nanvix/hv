@@ -565,9 +565,10 @@ pub open(crate) spec fn run_of(p: Cpu, b: Block, v: Vmcs, run: Run) -> bool {
 
 /// What a run with outcome `outcome` added to the processor's record (`Cpu::run`), from processor
 /// `p` and block `b`, which `enter` prepared, to `q` and `c`: with an exit, one run, of the block's
-/// guest with its shadow (`run_of`), whose IA32_SPEC_CTRL the block then has, if hv switches the
-/// MSR, whose registers that the VM transitions switch its shadow does (`run::fields::ran`), and
-/// whose exit it is (`run::spec::exit_in`); and nothing otherwise.
+/// guest with its shadow (`run_of`), which found the block's IA32_SPEC_CTRL and left the one that
+/// the block then has, if hv switches the MSR, whose registers that the VM transitions switch its
+/// shadow has (`run::fields::ran`), and whose exit it is (`run::spec::exit_in`); and nothing
+/// otherwise.
 #[verifier::opaque]
 pub open(crate) spec fn ran_once(
     p: Cpu,
@@ -582,7 +583,10 @@ pub open(crate) spec fn ran_once(
             &&& q.soft.runs() == p.soft.runs().push(run)
             &&& exit == run::spec::exit_in(run.saved)
             &&& run_of(p, b, b.vmcs, run)
-            &&& p.spec_mitigations().spec_ctrl is Some ==> c.spec_ctrl == (run.left)(SPEC_CTRL)
+            &&& p.spec_mitigations().spec_ctrl is Some ==> {
+                &&& (run.found)(SPEC_CTRL) == b.spec_ctrl
+                &&& (run.left)(SPEC_CTRL) == c.spec_ctrl
+            }
             &&& fields::ran(run, b.vmcs, c.vmcs)
         },
         Err(_) => q.soft.runs() == p.soft.runs(),
@@ -704,8 +708,8 @@ pub open(crate) spec fn spec_ctrl_concluded(
 /// - the guest didn't run, as at each gated entry, and the block keeps its IA32_SPEC_CTRL;
 /// - or it ran once, by the processor's record: with the block's own shadow in the VMCS (`readied`),
 ///   as a child's exactly if the block is one, and with what the processor's mitigations ask around
-///   it (`run_of`). The block then has the IA32_SPEC_CTRL that the guest left, if hv switches the
-///   MSR, and the guest's next run finds that.
+///   it (`run_of`). If hv switches IA32_SPEC_CTRL, the guest found the block's value there, and the
+///   block then has the one that it left, which its next run finds.
 ///
 /// Where hv put the block back, or a machine check failed the entry, as `c` records (`undone`), the
 /// block has the IA32_SPEC_CTRL from before instead. Only a put-back's exit, unsupported with reason
@@ -722,7 +726,10 @@ pub open(crate) spec fn entry_ran(p: Cpu, b: Block, q: Cpu, c: Block, exit: Exit
         &&& !(exit is Gated)
         &&& q.soft.runs() == p.soft.runs().push(run)
         &&& run_of(p, b, readied(p, b), run)
-        &&& !back && p.spec_mitigations().spec_ctrl is Some ==> c.spec_ctrl == (run.left)(SPEC_CTRL)
+        &&& p.spec_mitigations().spec_ctrl is Some ==> {
+            &&& (run.found)(SPEC_CTRL) == b.spec_ctrl
+            &&& !back ==> (run.left)(SPEC_CTRL) == c.spec_ctrl
+        }
     }
 }
 
