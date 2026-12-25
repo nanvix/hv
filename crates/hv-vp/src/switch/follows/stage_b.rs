@@ -12,8 +12,10 @@ use super::spec::Leg;
 use crate::child::steps::Step;
 
 pub mod planned;
+pub mod work;
 
 use planned::{lemma_pic_back, lemma_planned, lemma_probed, lemma_untaken, lemma_yielded};
+use work::{lemma_accessed, lemma_halted};
 
 verus! {
 
@@ -32,6 +34,8 @@ pub(super) proof fn lemma_goes<B: ControlBlock>(leg: Leg<B>)
         Step::Untaken(_) => lemma_untaken(leg),
         Step::PicBack(_) => lemma_pic_back(leg),
         Step::Probed(_) => lemma_probed(leg),
+        Step::Accessed(_) => lemma_accessed(leg),
+        Step::Halted(..) => lemma_halted(leg),
         Step::Yield(..) => lemma_yielded(leg),
         _ => {
             reveal(Leg::given);
