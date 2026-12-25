@@ -37,6 +37,7 @@ use crate::block::entry::spec::{
 };
 use crate::block::spec::canonical_save;
 use crate::block::{Block, DEBUGCTL_BTF};
+use crate::cpu::spec::moves_spec_ctrl;
 use crate::cpu::{Cpu, Vmrun};
 use crate::step::spec::vectors;
 use crate::view::spec::{form, normalized, segment_reg};
@@ -89,7 +90,7 @@ pub proof fn lemma_entered_from(p: Prepared<'_>, cpu: Cpu, b: Block, s: Switch, 
     requires
         p.of(cpu, b, s),
         v.guest() == p.taken.guest(),
-        ran_on_own(cpu.spec_caps()@, b, a, v),
+        ran_on_own(cpu.on(), b, a, v),
     ensures
         entered_from(v, p.taken, p.armed),
         v.taken().vmcb.control == a.page()@.control,
@@ -172,6 +173,7 @@ pub proof fn lemma_prepared(
         }),
         r.tlb_control == cpu.spec_asids().spec_tlb_control(),
         r.generation == cpu.spec_asids().spec_generation(),
+        b.virtualizes_spec_ctrl() == moves_spec_ctrl(cpu.spec_caps()@),
         s == switched(cpu, b, p.armed),
         s.guest_debugctl & !DEBUGCTL_BTF == 0 && (p.armed ==> !s.debugctl),
     ensures
