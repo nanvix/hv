@@ -1161,22 +1161,36 @@ impl Processor for Cpu {
         (e.found)(r)
     }
 
-    open spec fn exact(r: HwReg) -> bool {
+    open spec fn left(e: run::Run, r: HwReg) -> int {
+        (e.left)(r)
+    }
+
+    /// Whether hv switches IA32_SPEC_CTRL (`Mitigations::spec_ctrl`).
+    type On = bool;
+
+    open spec fn runs_on(&self) -> bool {
+        self.spec_mitigations().spec_ctrl is Some
+    }
+
+    open spec fn exact(on: bool, r: HwReg) -> bool {
         fields::exact(r)
     }
 
     /// Always: a VM entry loads what the VMCS holds, and hv-vmx's code what the shadow does.
-    open spec fn loads(caps: VmxCaps, g: Guest, r: HwReg) -> bool {
+    open spec fn loads(on: bool, g: Guest, r: HwReg) -> bool {
         true
     }
 
     /// Never: `enter` makes one run at most.
-    open spec fn goes_on(caps: VmxCaps, e: run::Run, f: run::Run) -> bool {
+    open spec fn goes_on(on: bool, e: run::Run, f: run::Run) -> bool {
         false
     }
 
-    open spec fn takes(e: run::Run, g: Guest) -> bool {
+    open spec fn takes(on: bool, e: run::Run, g: Guest) -> bool {
         fields::takes(e, g)
+    }
+
+    proof fn lemma_exact(on: bool, g: Guest, r: HwReg) {
     }
 
     /// `enter`'s own contracts on the registers that hv-vmx's code and the VM transitions switch, with
@@ -1192,7 +1206,7 @@ impl Processor for Cpu {
         proofs::lemma_own(*cpu, *before, *self, *after, info);
     }
 
-    proof fn lemma_held(caps: VmxCaps, g: Guest, h: Guest, r: HwReg) {
+    proof fn lemma_held(on: bool, g: Guest, h: Guest, r: HwReg) {
         proofs::lemma_same_due(g, h, r);
     }
 

@@ -672,6 +672,7 @@ impl<P: Processor> Processor for Counted<'_, P> {
     type EntryCaps = P::EntryCaps;
 
     type Run = P::Run;
+    type On = P::On;
 
     fn capabilities(&self) -> Caps {
         self.inner.capabilities()

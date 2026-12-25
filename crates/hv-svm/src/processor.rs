@@ -1000,29 +1000,43 @@ impl<H: Port + Reentry> Processor for Runner<H> {
         (e.found)(r)
     }
 
-    open spec fn exact(r: HwReg) -> bool {
-        regs::covered(false, r)
+    open spec fn left(e: Run, r: HwReg) -> int {
+        (e.left)(r)
     }
 
-    open spec fn loads(caps: SvmCaps, g: Guest, r: HwReg) -> bool {
-        regs::loadable(caps, g, r)
+    type On = crate::cpu::On;
+
+    open spec fn runs_on(&self) -> On {
+        self.on()
     }
 
-    open spec fn goes_on(caps: SvmCaps, e: Run, f: Run) -> bool {
-        regs::continues(e, f.guest) && regs::finds(caps, f, f.guest)
+    open spec fn exact(on: On, r: HwReg) -> bool {
+        regs::covered(on.spec_ctrl, r)
     }
 
-    open spec fn takes(e: Run, g: Guest) -> bool {
-        regs::continues(e, g)
+    open spec fn loads(on: On, g: Guest, r: HwReg) -> bool {
+        regs::loadable(on.caps, g, r)
+    }
+
+    open spec fn goes_on(on: On, e: Run, f: Run) -> bool {
+        regs::continues(on, e, f.guest) && regs::finds(on, f, f.guest)
+    }
+
+    open spec fn takes(on: On, e: Run, g: Guest) -> bool {
+        regs::continues(on, e, g)
+    }
+
+    proof fn lemma_exact(on: On, g: Guest, r: HwReg) {
     }
 
     open spec fn own(&self, cpu: &Self, before: &Block, after: &Block, info: ExitInfo) -> bool {
-        spec::ends(*cpu, *self, *before, *after, info.exit, spec::routed_last(*after, info))
+        &&& spec::ends(*cpu, *self, *before, *after, info.exit, spec::routed_last(*after, info))
+        &&& spec::took(*before, *after, info)
     }
 
     proof fn lemma_own(&self, cpu: &Self, before: &Block, after: &Block, info: ExitInfo) {
         regs::proofs::lemma_own(
-            self.spec_entry_caps(),
+            self.on(),
             cpu.spec_runs(),
             self.spec_runs(),
             before.guest(),
@@ -1032,7 +1046,7 @@ impl<H: Port + Reentry> Processor for Runner<H> {
         );
     }
 
-    proof fn lemma_held(caps: SvmCaps, g: Guest, h: Guest, r: HwReg) {
+    proof fn lemma_held(on: On, g: Guest, h: Guest, r: HwReg) {
     }
 
     open spec fn iret_ran(&self) -> bool {
