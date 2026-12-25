@@ -1117,6 +1117,9 @@ hold, below).
     root, since XSAVEC may store zeros for them where no #MF is pending. That a VP finds none of the root's there rests
     on the CPU: an AMD CPU's XRSTOR always loads them only where CPUID Fn8000_0008_EBX[2] is 1, as from Zen 2 on, and hv
     runs no children on older ones on bare metal (`Enumerated::below_floor`).
+  - That hv-vp decodes the bytes that it fetched at a stage B VP's RIP, where it serves the VP's MOV to its xAPIC page
+    (`child::page`). The fetch says what its bytes are, and the run's step says that some bytes encode the MOV, but no
+    contract says that these are the same. So that rests on review and host tests (#3304).
   - What a guest finds in the bits of its general registers that its mode doesn't have: the contracts say nothing of
     them (hv-hwspec's `regs::gpr_held`). So what this page says of a guest's own registers is about the bits that its
     mode has. Outside 64-bit mode, both manuals leave bits 63:32 of each register undefined. Outside IA-32e mode,
