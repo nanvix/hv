@@ -33,6 +33,7 @@ use hv_hwspec::vmx::guest::Segment;
 use hv_intrinsics::vmx::{self, Entry, Gprs, Switch, VmFail};
 use hv_intrinsics::{cr, dr};
 use hv_virt::flush::Refreshed;
+use hv_virt::held::Held;
 use vstd::prelude::*;
 
 use crate::caps::Caps;
@@ -129,6 +130,7 @@ impl RegFile for CpuRegFile {
         switch: &mut Switch,
         _caps: &Caps,
         Tracked(_prepared): Tracked<Prepared<'_>>,
+        _held: &mut Tracked<Held>,
     ) -> (Result<Entry, VmFail>, Tracked<Option<Exited>>) {
         // SAFETY: as the caller guarantees.
         let e = unsafe {
@@ -385,7 +387,8 @@ fn keep_owned(vmcs: &mut Vmcs, cr0: u64, cr4: u64)
 /// child's (module docs). A gated entry leaves the soft registers in `vmcs` as they were.
 ///
 /// `check` is the CPU's check that what it caches under the root that the shadow's EPT pointer names
-/// is current (T4). A run uses it up, whether or not the guest ran.
+/// is current (T4). A run uses it up, whether or not the guest ran. `held` says what the processor
+/// holds in the registers that hv switches itself, which the guest finds, and then what it left.
 ///
 /// # Safety
 ///
@@ -401,6 +404,7 @@ pub unsafe fn run(
     soft: &mut SoftSwitch<CpuRegFile>,
     child: bool,
     Tracked(check): Tracked<Refreshed<'_>>,
+    held: &mut Tracked<Held>,
 ) -> (r: Result<Exit, NotRun>)
     requires
         old(vmcs).checked.controls.eptp == ept_pointer(check.root()),
@@ -428,6 +432,10 @@ pub unsafe fn run(
             *final(soft),
             soft_spec::own(*final(vmcs), child),
         ),
+        // And for the ones that hv switches itself: it found what the processor held there, and the
+        // processor holds what it left (`held::software`).
+        r is Ok ==> soft_spec::passed_on(final(soft).runs().last(), old(held)@, final(held)@),
+        r matches Err(e) ==> e is Failed || final(held)@ == old(held)@,
         // The guest leaves the CR0 and CR4 bits that hv owns.
         r is Ok ==> final(vmcs).checked.guest.cr0 & old(vmcs).unchecked.cr0_mask == old(
             vmcs,
@@ -483,7 +491,7 @@ pub unsafe fn run(
         proof {
             proofs::lemma_prepared(prepared);
         }
-        soft.enter_checked(vmcs, child, gate, switch, caps, Tracked(prepared))
+        soft.enter_checked(vmcs, child, gate, switch, caps, Tracked(prepared), held)
     };
     match entered {
         Ok(Entry::Exited) => {},

@@ -39,6 +39,7 @@ use hv_virt::block::spec::IA32_SPEC_CTRL;
 use hv_virt::exit::Exit;
 use hv_virt::guest::spec::{Guest, ran};
 use hv_virt::guest::{Reg, Segment as Name};
+use hv_virt::held::{Held, software};
 use vstd::prelude::*;
 
 use super::spec::unsaved;
@@ -493,12 +494,29 @@ pub open spec fn fault_of(e: Run) -> Option<u64> {
     fault(e.exit.exit_code, e.exit.exit_info2)
 }
 
+/// Register `r` is one that hv switches itself around a child's runs, and that hv-svm leaves alone
+/// (hv-virt's `held::software` and `ControlBlock::untouched`): XCR0, an XSAVE component, IA32_TSC_AUX,
+/// or IA32_XSS.
+pub open spec fn spared(r: HwReg) -> bool {
+    software(r) && Block::untouched(r)
+}
+
 /// The run that VMRUN `v` made.
 pub open spec fn run_of(v: Vmrun) -> Run {
     Run {
         guest: v.guest(),
-        found: |r: HwReg| held(v.found(), r),
-        left: |r: HwReg| held(v.left(), r),
+        found: |r: HwReg|
+            if spared(r) {
+                v.had().at(r)
+            } else {
+                held(v.found(), r)
+            },
+        left: |r: HwReg|
+            if spared(r) {
+                v.has().at(r)
+            } else {
+                held(v.left(), r)
+            },
         given: |n: u8| whole(v.given(), n),
         taken: |n: u8| whole(v.taken(), n),
         exit: v.taken().vmcb.control,
@@ -519,6 +537,25 @@ pub open spec fn finds(on: On, e: Run, g: Guest) -> bool {
 pub open spec fn takes(on: On, e: Run, g: Guest) -> bool {
     &&& forall|r: HwReg| covered(on.spec_ctrl, r) ==> #[trigger] (e.left)(r) == due(g, r)
     &&& forall|n: u8| n < 16 ==> #[trigger] (e.taken)(n) == g.reg(Reg::Gpr(n))
+}
+
+/// The processor had made the runs `was`, and has made `runs` since. In the registers that hv switches
+/// itself and hv-svm leaves alone (`spared`), the first of the new ones found what the processor held,
+/// `before`, and each later one what the one before it left; and what the last one left is what the
+/// processor holds, `after`. If there's no new one, it holds the same as before.
+#[verifier::opaque]
+pub open spec fn passes(was: Seq<Run>, runs: Seq<Run>, before: Held, after: Held) -> bool {
+    let n = was.len() as int;
+    &&& was.is_prefix_of(runs)
+    &&& runs.len() == n ==> after == before
+    &&& runs.len() > n ==> {
+        &&& forall|r: HwReg| spared(r) ==> #[trigger] (runs[n].found)(r) == before.at(r)
+        &&& forall|k: int, r: HwReg|
+            n < k < runs.len() && spared(r) ==> #[trigger] (runs[k].found)(r) == (runs[k - 1].left)(
+                r,
+            )
+        &&& forall|r: HwReg| spared(r) ==> #[trigger] after.at(r) == (runs.last().left)(r)
+    }
 }
 
 /// In RIP, RFLAGS, and DR6 (`in_vmcb`), the guest of run `e` found what the view has with which hv

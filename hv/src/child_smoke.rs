@@ -46,6 +46,7 @@ use hv_virt::event::Injection;
 use hv_virt::exit::{Exit, ExitInfo, GivenUp, HANDLED_LIMIT};
 use hv_virt::flush::{CheckSlot, Flush, Refreshed};
 use hv_virt::guest::{Owned, Reg, Segment};
+use hv_virt::held::Held;
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_vmx::block::Block;
@@ -373,9 +374,9 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
 
     fn took(&mut self) {}
 
-    fn enter(&mut self, _: &mut Record<K::Block>, _: Ghost<MsrRules>) {}
+    fn enter(&mut self, _: &mut Record<K::Block>, _: Ghost<MsrRules>, _: &mut Tracked<Held>) {}
 
-    fn leave(&mut self, _: &mut Record<K::Block>) {}
+    fn leave(&mut self, _: &mut Record<K::Block>, _: &mut Tracked<Held>) {}
 
     fn publish(&mut self, _: &Record<K::Block>) {}
 
@@ -507,11 +508,11 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
         }
     }
 
-    fn xsetbv(&mut self, _: u64) {
+    fn xsetbv(&mut self, _: u64, _: &mut Tracked<Held>) {
         stop::fatal(|| error!("child: the smoke's VPs set no XCR0"))
     }
 
-    fn clear_xss(&mut self) {
+    fn clear_xss(&mut self, _: &mut Tracked<Held>) {
         stop::fatal(|| error!("child: the smoke's VPs write no IA32_XSS"))
     }
 
@@ -690,8 +691,13 @@ impl<P: Processor> Processor for Counted<'_, P> {
         self.inner.clear(block);
     }
 
-    fn enter(&mut self, block: &mut P::Block, check: Tracked<Refreshed<'_>>) -> ExitInfo {
-        self.inner.enter(block, check)
+    fn enter(
+        &mut self,
+        block: &mut P::Block,
+        check: Tracked<Refreshed<'_>>,
+        held: &mut Tracked<Held>,
+    ) -> ExitInfo {
+        self.inner.enter(block, check, held)
     }
 
     fn given_up(&self) -> Option<GivenUp> {
@@ -731,6 +737,7 @@ fn go_vp<K: SmokeBackend>(
         directory.msr_rules(),
         Ghost::assume_new(),
         &mut hv_virt::flush::check_slot(Ghost::assume_new()),
+        &mut Tracked::assume_new(),
         &mut Tracked::assume_new(),
     );
     VP_FLUSHES.fetch_add(counted.vp_flushes, Ordering::Relaxed);
