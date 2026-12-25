@@ -107,7 +107,7 @@ the firmware promises up to three things, each with a flag:
 - **COMM_BUFFER_NESTED_PTR_PROTECTION:** it checks the pointers in those buffers in the same way.
 - **SYSTEM_RESOURCE_PROTECTION:** once an OS runs, no software can move RAM, the IOMMUs, PCI's configuration space, or
   the registers that ACPI's fixed tables name, and an address of any of these reaches it even if a device's BAR has
-  it, too.
+  it, too. Among those registers are PM1's, at whose ports hv polices the root's sleep requests (#3085).
 
 The flags leave open the SMIs that hardware raises, and what a handler writes outside memory, such as an IOMMU's
 registers or an MSR. hv assumes that no handler does that for the root ([threat model](../threat-model.md#assumptions)).
