@@ -217,6 +217,7 @@ pub open spec fn read(
         code,
         info1,
         info2,
+        control: b.page()@.control,
         dr6: g.reg(Reg::Dr6),
         kicked,
         window: window_open(g),

@@ -48,12 +48,14 @@ use vstd::prelude::*;
 use vstd::slice::slice_subrange;
 
 #[cfg(verus_only)]
-use super::proofs::{lemma_enterable, lemma_goes_in, lemma_holding, lemma_logged, lemma_looping};
+use super::proofs::{
+    lemma_enterable, lemma_goes_in, lemma_holding, lemma_logged, lemma_looping, lemma_recorded,
+};
 use super::refused::Refusal;
 #[cfg(verus_only)]
 use super::spec::{
     at_entry, broke, carries, child_kept, ends, enters, exited_from, gave_up, goes_in, holding,
-    looping, ran_on, reentered, run_left, same_runner, shadow_stepped,
+    looping, ran_on, reads_last, reentered, run_left, same_runner, shadow_stepped,
 };
 use super::{Ran, Reentry, Runner};
 use crate::block::Block;
@@ -385,6 +387,7 @@ impl<H: Port + Reentry> Runner<H> {
         requires
             old(block).spec_routed().end is Routed,
             old(block).spec_routed().code == code,
+            reads_last(r0, *self, old(block).spec_routed()),
             why is Route ==> old(block).spec_routed().route is PutBack,
             why is Checks ==> !self.spec_valid(old(block)),
             why is Kept ==> !child_kept(
@@ -436,6 +439,7 @@ impl<H: Port + Reentry> Runner<H> {
             let (caps, before, runs) = (self.spec_entry_caps(), r0.spec_runs(), self.spec_runs());
             let (g0, t) = (b0.guest(), taken.guest());
             let x = choose|x: Option<Guest>| #[trigger] ran_last(caps, before, runs, g0, t, x);
+            reveal(ran_last);
             lemma_same_regs(t, t);
             lemma_after(caps, before, runs, g0, t, x, t);
         }
@@ -491,6 +495,10 @@ impl<H: Port + Reentry> Runner<H> {
             final(block).spec_routed().guest == final(block).guest(),
             final(block).spec_routed().end is Routed,
             final(block).spec_routed().code == rc.1,
+            rc.1 == old(block).page().control.exit_code,
+            final(block).spec_routed().info1 == old(block).page().control.exit_info1,
+            final(block).spec_routed().info2 == old(block).page().control.exit_info2,
+            final(block).spec_routed().control == old(block).page()@.control,
             rc.0 matches Route::Report(info) ==> source(final(block).spec_routed(), info),
             final(block).placement() == old(block).placement(),
             old(block).canonical() ==> final(block).canonical(),
@@ -573,7 +581,6 @@ impl<H: Port + Reentry> Runner<H> {
                 taken.guest(),
                 Some(old(block).guest()),
             ),
-            self.spec_runs().last().fault == page_fault(*old(block)),
         ensures
             n matches Next::Done(info) ==> ran_on(r0, *self, b0, *final(block), info),
             n matches Next::Again { armed: a, .. } ==> {
@@ -588,6 +595,7 @@ impl<H: Port + Reentry> Runner<H> {
         let ghost left = block.guest();
         let (route, code, fetched, asked) = self.route_exit(block, armed, Ghost(taken), Ghost(b0));
         proof {
+            lemma_recorded(r0, *self, ran, taken, armed is Some, *old(block), *block);
             lemma_after(
                 self.spec_entry_caps(),
                 r0.spec_runs(),
@@ -769,6 +777,7 @@ impl<H: Port + Reentry> Runner<H> {
             reason == DEBUG_REFUSED && own_debug(old(block).guest()) is Refused || reason
                 == DEBUG_UNCHECKED && !self.spec_valid(old(block)),
             ends(r0, *self, b0, *old(block), Exit::Unsupported { reason }, false),
+            !(old(block).spec_routed().end is Broken),
         ensures
             ran_on(r0, *self, b0, *final(block), info),
     {
@@ -890,7 +899,6 @@ impl<H: Port + Reentry> Runner<H> {
         let ghost iret = self.iret@ || (armed matches Some(a) && a.iret);
         self.iret = Ghost(iret);
         let ghost (was, b) = (*self, *block);
-        let ghost g = b.guest();
         proof {
             lemma_enterable(r0, *old(self), b0, b, armed);
         }
@@ -901,7 +909,7 @@ impl<H: Port + Reentry> Runner<H> {
             if !(outcome is Exited) {
                 lemma_holding(r0, *self, b0, taken@, *block, armed);
             }
-            lemma_logged(r0, was, *self, b0, g, *block, outcome);
+            lemma_logged(r0, was, *self, b0, b, *block, outcome);
         }
         if let Ran::Exited = outcome {
             return self.after_exit(block, armed, start, &s, taken, ran, Ghost(r0), Ghost(b0));

@@ -1509,6 +1509,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         &&& self.entry(p, i).slot.owns(c)
         &&& M::parked(self.entry(p, i).slot.key(), self.entry(p, i).slot.tag(), c.record())
         &&& c.sealed() is Some
+        &&& c.words() is Some
     }
 
     closed spec fn parked_shut(&self, p: nat, i: nat) -> bool {

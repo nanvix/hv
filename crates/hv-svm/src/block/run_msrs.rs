@@ -195,6 +195,7 @@ impl Block {
             forall|c: virt::Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
             old(self).exited() ==> final(self).exited(),
             final(self).state() == old(self).state(),
+            final(self).spec_routed() == old(self).spec_routed(),
     {
         proof {
             use_type_invariant(&*self);
