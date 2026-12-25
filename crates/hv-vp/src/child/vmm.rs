@@ -16,9 +16,9 @@ use hv_virt::filter::FilterPolicy;
 use hv_virt::guest::Fixed;
 use hv_virt::guest::spec::Guest;
 
-use super::handles;
 use super::mtrr::spec::answered;
 use super::spec::{cr_access, handleable, host_handles, source, synthetic_msr};
+use super::{handles, routed};
 use crate::exits::{IA32_DEBUGCTL, OWNED_CR0, OWNED_CR4};
 use crate::record::spec::child_exits;
 use crate::switch::proofs::lemma_policy_exits;
@@ -90,7 +90,7 @@ pub proof fn lemma_cr_host(g: Guest, cr8: u8, cr: u8, op: CrOp, len: u8, fixed: 
 /// Exit `e` of a child's VP with guest `g`, whose record says whether it's a stage B VP's (`apic`),
 /// that its block lets it make, is one that `route` has hv handle only where hv handles it
 /// (`child::handles`), if a covered MSR is the vLAPIC's or one that a policy can hold
-/// (`child::covers`).
+/// (`child::covers`). And its disposition is `route`'s (`child::routed`).
 pub proof fn lemma_handles(
     g: Guest,
     apic: bool,
@@ -107,8 +107,10 @@ pub proof fn lemma_handles(
         )),
     ensures
         handles(g, apic, spec_route(e, false, covered, vmm_window, refused, apic), e),
+        routed(apic, spec_route(e, false, covered, vmm_window, refused, apic), e),
 {
     reveal(handles);
+    reveal(routed);
 }
 
 /// An exit that `d` has hv handle (`child::handles`), and that is none of an MSR access, a

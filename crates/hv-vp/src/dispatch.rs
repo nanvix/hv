@@ -45,6 +45,7 @@ use crate::apic::history::{LocalHistory, LocalView};
 use crate::apic::timer::deadline;
 #[cfg(verus_keep_ghost)]
 use crate::child::proofs::{lemma_same_guest, lemma_shut};
+use crate::child::steps::Steps;
 use crate::child::{
     ApicBus, HeldBus, Host, Stop, delivery_ok, run, stop_of, take_event, timer_now,
 };
@@ -640,7 +641,13 @@ fn run_held<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Bl
     }
     let (stop, handled, entered, untaken, wake) = match asleep {
         Some(stop) => (stop, 0, false, pic, None),
-        None => run(cpu, rec, host, bus, pic, &mut last, checks),
+        None => {
+            let mut steps: Ghost<Steps<P::Block>> = Ghost(arbitrary());
+            proof {
+                steps@ = Steps::begin(*rec, pic);
+            }
+            run(cpu, rec, host, bus, pic, &mut last, checks, &mut steps)
+        },
     };
     let stop = finish_run::<P, H, M>(cpu, rec, host, bus, stop, switched, Ghost(pre), last);
     rec.last_cpu = Some(binding.cpu);
