@@ -371,7 +371,7 @@ impl<B: ControlBlock> Leg<B> {
     }
 
     /// At the exit where the step starts, hv only read that the vLAPIC claims the page at which the VP
-    /// faulted, and did no access (`Own::Claimed`).
+    /// faulted, and did no access (`Own::Claimed`): the vLAPIC may no longer have claimed it by then.
     pub open spec fn claimed(self) -> bool {
         self.from.phase matches Phase::Exited { did, .. } && did.own is Claimed
     }
@@ -386,8 +386,8 @@ impl<B: ControlBlock> Leg<B> {
     ///   for an exception that shuts the VP down, or none for an exit after which the VP just runs on;
     ///   at a HLT, a due timer's `Expire` comes in between;
     /// - for the end of an exit for which hv did its work under a stage B VP's lock (`steps::finished`),
-    ///   none, `Exit::Yield` if the run ends there as hv's own return, or, where hv only knows that the
-    ///   vLAPIC claims the page, `Run`, since the VP makes its access again;
+    ///   none, `Exit::Yield` if the run ends there as hv's own return, or, where hv did no access to a page
+    ///   that the vLAPIC claimed (`claimed`), `Run`, since the VP makes its access again;
     /// - for hv's own return, `Exit::Yield`.
     #[verifier::opaque]
     pub open spec fn takes(self, t: State) -> bool {
@@ -503,7 +503,11 @@ impl<B: ControlBlock> Leg<B> {
                 &&& l.planned_a.quiet
             },
             Step::Untaken(_) | Step::Probed(_) => apic,
-            Step::Accessed(a) => apic && may_access(a, self.s, self.regs(kept(self.from))),
+            Step::Accessed(a) => apic && (a.outcome is Unclaimed || may_access(
+                a,
+                self.s,
+                self.regs(kept(self.from)),
+            )),
             Step::Halted(_, d) => apic && d.window == x.window,
             Step::Forwarded(e, _) => e.info.exit is Hlt || exists|t: State| #[trigger]
                 self.takes(t),
