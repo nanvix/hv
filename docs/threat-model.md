@@ -251,11 +251,11 @@ flowchart LR
 - **Merged root NMIs:** a root NMI that coincides with a kick is lost.
 - **iTLB multihit in the root:** on CPUs affected by it, the root's identity EPT keeps its large pages, so the root
   could lock up a CPU the way a child no longer can. That's denial of service by the root, which is out of scope.
-- **SGX in the root:** hv hides SGX from the root, and wherever the processor allows ENCLS exiting, no leaf of the
-  root's ENCLS runs: one that gets past ENCLS's own checks exits, and hv raises #UD (`perf-hardening`, #2400). On a
-  processor that doesn't, where firmware enabled SGX, a root that ignores its CPUID could still use it. The trap's
-  check on a processor that offers the control is physical, deferred to v2 (#2111): the nested setups that hv's
-  tests use deliver no ENCLS exit to hv.
+- **SGX:** hv hides SGX from the root and from children, and wherever the processor allows ENCLS exiting, no leaf of
+  a guest's ENCLS runs: one that gets past ENCLS's own checks exits, and hv raises #UD (#2400, #3194). On a processor
+  that doesn't, where firmware enabled SGX, a root that ignores its CPUID could still use it. A child could run ENCLS
+  there, too, but hv maps no enclave memory for it. The trap's check on a processor that offers the control is
+  physical, deferred to v2 (#2111): the nested setups that hv's tests use deliver no ENCLS exit to hv.
 - **SMT and caches:** with SMT enabled, isolation between siblings depends on the root's core scheduling. When one of
   a core's threads picks its next task, Linux picks for the core's other threads too, tasks with the same cookie, or
   idle; each VMM has a cookie of its own, so a core's threads run one partition's VMM, or the root's other tasks, at a

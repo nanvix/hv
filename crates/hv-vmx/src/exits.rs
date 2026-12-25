@@ -350,8 +350,8 @@ fn exit(raw: &run::Exit, block: &Block) -> (e: Exit)
         52 => when(c.pin & 0x40 != 0 && block.timer.is_some(), Exit::TimerExpired, unsupported),
         54 => when(c.proc2 & 0x40 != 0, Exit::Wbinvd, unsupported),
         55 => Exit::Xsetbv,
-        // ENCLS, which a root VP's VMCS intercepts where the processor allows it, and which hv
-        // refuses as it does the VMX instructions, with #UD.
+        // ENCLS, which hv's VMCSs intercept where the processor allows it, and which hv refuses as
+        // it does the VMX instructions, with #UD.
         60 => when(c.proc2 & 0x8000 != 0, Exit::VirtInstruction, unsupported),
         _ => unsupported,
     }

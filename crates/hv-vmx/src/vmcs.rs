@@ -157,10 +157,9 @@ pub struct Choice {
     pub idle_exits: bool,
     /// "IA-32e mode guest": the guest enters in IA-32e mode.
     pub ia32e: bool,
-    /// The VMCS is a root VP's. Its entries then take two secondary controls where the processor
-    /// allows them, which a child's leave off (`spec::optional`): user wait and pause, so that
-    /// TPAUSE, UMONITOR, and UMWAIT run natively (`caps::PROC2_USER_WAIT`), and ENCLS exiting, so
-    /// that every leaf of ENCLS exits and hv raises #UD (`caps::PROC2_ENCLS`).
+    /// The VMCS is a root VP's. Its entries then take user wait and pause where the processor
+    /// allows it, which a child's leave off (`spec::optional`), so that TPAUSE, UMONITOR, and
+    /// UMWAIT run natively (`caps::PROC2_USER_WAIT`).
     pub root_vp: bool,
     pub eptp: u64,
     pub vpid: u16,
@@ -183,9 +182,9 @@ const EXIT_ALWAYS: u64 = 0x3c_0204;
 
 const ENTRY_ALWAYS: u64 = 0xc004;
 
-/// The ENCLS-exiting bitmap of a VMCS that enables ENCLS exiting, as a root VP's does where the
-/// processor allows it (`caps::PROC2_ENCLS`): all ones, so that every leaf of ENCLS exits
-/// (§27.6.16, §28.1.3, hv-hwspec's `lemma_encls_all_exit`).
+/// The ENCLS-exiting bitmap of a VMCS that enables ENCLS exiting, as hv's do where the processor
+/// allows it (`caps::PROC2_ENCLS`): all ones, so that every leaf of ENCLS exits (§27.6.16,
+/// §28.1.3, hv-hwspec's `lemma_encls_all_exit`).
 pub const ENCLS_EXITING: u64 = u64::MAX;
 
 /// The controls of a VMCS that hv builds: the ones that the processor forces (the allowed
@@ -198,12 +197,12 @@ pub fn controls(caps: &Caps, choice: &Choice) -> (c: VmcsControls)
         c.pin & 0x28 == 0x28 && c.entry & 0xc004 == 0xc004 && c.event == 0,
         c.io_bitmap_a == choice.io_bitmap_a && c.io_bitmap_b == choice.io_bitmap_b,
         c.msr_bitmap == choice.msr_bitmap,
-        !choice.root_vp ==> c.proc2 & 0x0400_8000 == 0,
+        !choice.root_vp ==> c.proc2 & 0x0400_0000 == 0,
         c.ia32e_guest() == choice.ia32e,
 {
     let vmx = caps.vmx();
-    let optional = if choice.root_vp {
-        PROC2_NATIVE | PROC2_ENCLS
+    let optional = PROC2_ENCLS | if choice.root_vp {
+        PROC2_NATIVE
     } else {
         PROC2_NATIVE & !PROC2_USER_WAIT
     };
@@ -213,12 +212,12 @@ pub fn controls(caps: &Caps, choice: &Choice) -> (c: VmcsControls)
         let f = vmx.procbased2 & 0xffff_ffff;
         let a = vmx.procbased2 >> 32;
         if !choice.root_vp {
-            assert(optional & 0x0400_8000 == 0) by (bit_vector)
+            assert(optional & 0x0400_0000 == 0) by (bit_vector)
                 requires
-                    optional == 0x0410_1008u64 & !0x0400_0000u64,
+                    optional == 0x8000u64 | (0x0410_1008u64 & !0x0400_0000u64),
             ;
-            assert((f & !0xa2u64 == 0 && optional & 0x0400_8000 == 0) ==> (((f | 0xa2u64 | (optional
-                & a)) as u32) & 0x0400_8000u32 == 0)) by (bit_vector);
+            assert((f & !0xa2u64 == 0 && optional & 0x0400_0000 == 0) ==> (((f | 0xa2u64 | (optional
+                & a)) as u32) & 0x0400_0000u32 == 0)) by (bit_vector);
         }
     }
     let pin = PIN_ALWAYS | if choice.external_interrupts {
@@ -315,12 +314,11 @@ pub fn adopt(caps: &Caps, c: &VmcsControls, root: u64, tag: u64, root_vp: bool) 
     } else {
         0
     };
-    // A child's block keeps user wait and pause and ENCLS exiting off (`Block::new`), wherever it
-    // runs. The choice comes from the block rather than from `c`, which lacks them after an entry
-    // on a processor that doesn't allow them, so that the root's blocks get them back where it
-    // does.
-    let optional = if root_vp {
-        PROC2_NATIVE | PROC2_ENCLS
+    // A child's block keeps user wait and pause off (`Block::new`), wherever it runs. The choice
+    // comes from the block rather than from `c`, which lacks the control after an entry on a
+    // processor that doesn't allow it, so that the root's blocks get it back where it does.
+    let optional = PROC2_ENCLS | if root_vp {
+        PROC2_NATIVE
     } else {
         PROC2_NATIVE & !PROC2_USER_WAIT
     };
