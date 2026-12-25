@@ -300,7 +300,8 @@ sequenceDiagram
     the trampoline's read-back (`Block::conclude_switch`), and for a run that breaks it puts back the state from before
     the entry and reports an unsupported exit. A SHUTDOWN exit is the exception: its save area is undefined, so the
     backend reads nothing there and puts back the value from before the entry, with the rest of the state.
-  - **A child that wasn't halted doesn't come back halted,** since the view has no halted state.
+  - **A child comes back in the activity that it had:** the VMCB has no field for it, so the block keeps it, and a run
+    never writes it.
   - **Registers that aren't well-formed read 0,** since the view maps only the well-formed ones, as the VMX
     backend's does.
 

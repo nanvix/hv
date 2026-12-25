@@ -108,10 +108,13 @@ fn save(b: &Block) -> (s: Saved)
 }
 
 /// Whether a child's run, from guest state `before` to `after`, kept what hv-virt's `enter`
-/// promises of it (`spec::child_kept`): IA32_DEBUGCTL gained no bit, and the processor isn't
-/// halted, or waiting for a SIPI, unless it was. The last never fails on real hardware, since an
-/// INIT signal causes a VM exit rather than the wait-for-SIPI state (SDM Vol. 3C §28.2), but the
-/// backend checks it rather than trusting the hardware for it.
+/// promises of it (`spec::child_kept`): IA32_DEBUGCTL gained no bit, and the processor is in the
+/// activity state that it was entered in, or active. A child's HLT, a triple fault, and an INIT
+/// signal cause VM exits rather than another state (SDM Vol. 3C §28.1.3, §28.2). That leaves a
+/// machine check that the processor can't deliver, since the child's CR4.MCE is clear (Vol. 3A
+/// §7.15; Vol. 3C §29.9) or IA32_MCG_STATUS.MCIP is still set from an earlier one (Vol. 3B
+/// §18.3.1.2): the processor then enters the shutdown state, which the next NMI's exit saves
+/// (Vol. 3C §30.1, §30.3.4).
 fn child_kept(
     before: &hv_hwspec::vmx::guest::VmcsGuest,
     after: &hv_hwspec::vmx::guest::VmcsGuest,
@@ -119,8 +122,8 @@ fn child_kept(
     ensures
         r == spec::child_kept(*before, *after),
 {
-    after.debugctl & !before.debugctl == 0 && (before.activity == 1 || after.activity != 1) && (
-    before.activity == 3 || after.activity != 3)
+    after.debugctl & !before.debugctl == 0 && (after.activity == 0 || after.activity
+        == before.activity)
 }
 
 /// How `Cpu::enter` ended an entry, as the block records it (`Block::gave`): the exit that VMREADs
@@ -695,8 +698,9 @@ impl Cpu {
             Err(_) => None,
         };
         if let Some(info) = decoded {
-            // A child's run gives its IA32_DEBUGCTL no bit and doesn't halt it (hv-virt's
-            // `enter`): a state that breaks either goes back, as one that fails the checks does.
+            // A child's run gives its IA32_DEBUGCTL no bit, and neither halts it nor shuts it down
+            // (hv-virt's `enter`): a state that breaks either goes back, as one that fails the
+            // checks does.
             if !block.child || child_kept(&saved.guest, &block.vmcs.checked.guest) {
                 proof {
                     proofs::lemma_kept_view(prepared, post);
