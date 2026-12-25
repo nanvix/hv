@@ -891,7 +891,7 @@ The checks, in hv's order:
 | `dmar-units` | At least one unit, each on PCI segment 0, with a nonzero, 4-KByte-aligned register base that no other unit shares, and one unit with INCLUDE_PCI_ALL |
 | `dmar-unit-count` | At most 1024 units, the status words that one frame holds |
 | `dmar-unit-window` | Each unit's registers end inside the entry identity map |
-| `dmar-own-units` | On a host bridge that hv knows, the DMAR lists the units of the processor's own devices, where the registers that place these say that they are ([boot](architecture/boot.md)) |
+| `dmar-own-units` | On a host bridge that hv knows, the registers that place the processor's own VT-d units show the default one, and that of each device that's there, on, and the DMAR lists each, at a base of its own. [Boot](architecture/boot.md#vt-d-first) has the rules, and what hv does where the imaging unit's is off |
 | `acpi-sleep` | hv can police every sleep control that the FADT names: it names no sleep control register; its PM1 control blocks are I/O ports below 64 KiB, at bit offset 0, and at least 2 bytes long, and each block's older and newer field, where both name one, give the same port; and its SMI command port is below 64 KiB. Whether `\_S5_` is usable is no refusal, and goes in `detail` |
 | `frame-table` | hv's frame table over the memory map, hv's ranges from BootInfo, the RMRRs, and the units' registers, below the physical-address limit that CPUID gives, capped at the root EPT's width |
 | `x2apic` | The bootstrap processor has an x2APIC |
@@ -986,7 +986,7 @@ and its value (`u64`).
 
 | 13 | VT-d's own units | Readings of the registers that place the processor's own VT-d units, which hv compares the DMAR with, where hv's table knows the host bridge and its MCHBAR is on, and empty otherwise. In space 6: VTDPVC0BAR (5410h) and GFXVTBAR (5400h). In space 5: the IDs of the graphics (00:02.0) and of the imaging unit (00:05.0), and, where they're there, the graphics' own copy of its unit's base (C8h and CCh) and IPUVTDBAR (F0h and F4h), with the place that Intel's firmware code has for the latter, 7880h in space 6. On the 11th generation, also the IDs of the Thunderbolt ports (00:07.0 to 00:07.3), and the registers that place their units, 7888h to 78A0h in space 6. hv reads neither the graphics' copy nor 7880h: they show whether the sources agree |
 
-A native boot writes sections 2 to 6, 8 to 11, and 13, and a boot of hv writes them all. hv's link address and image
+A native boot writes sections 2 to 6 and 8 to 13, and a boot of hv writes them all. hv's link address and image
 size come from the build of hv that the replay runs against. Section 2 is the map that hv gets, and section 1's
 BootInfo locates it: writing the record may change the map, as the firmware's file system allocates, so hvloader
 reads the map again after each write, and writes the record again while the descriptors changed, three times at
@@ -1153,7 +1153,8 @@ The report holds:
   and run it again, is listed apart, as a test that went on: the next boot's run of it decides. For a boot of hv that
   stopped on a check's refusal, which the predictions find by hv's stop line, the report adds the facts that the
   check reads, from the records of the last probe before it: the host bridge's and the lock registers
-  (`hostbridge.json` and `locks.json`) for the locks' checks, `dmar.json` for the DMAR's, the parts of `acpi.json`
+  (`hostbridge.json` and `locks.json`) for the locks' checks, `dmar.json` for the DMAR's (and `hostbridge.json` for
+  `dmar-own-units`, whose registers `hv-bm-replay` prints from the boot's `bootinfo.bin`), the parts of `acpi.json`
   that the ACPI tables' checks read (`acpi-*` and `survey-cpus`), and `cpu.json` for `mitigations`. A stop that names
   no check that the predictions know gets a note instead. For a boot that hung, or whose end nothing explained
   (`unknown`), the report adds the platform watchdog's evidence: how the boot's hvloader armed the TCO

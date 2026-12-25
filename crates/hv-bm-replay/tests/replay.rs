@@ -803,14 +803,21 @@ fn own_units(platform: &Platform) -> (Verdict, bool, Option<String>) {
 
 #[test]
 fn compares_the_dmar_with_the_registers_that_the_record_shows() {
-    // The registers that hvloader read, for whoever reads the report.
     let mut listed = platform();
     listed.dmar = Some(dmar(&[drhd(0, 0xfed9_1000), drhd(1, 0xfed9_0000)]));
     graphics(&mut listed, 0xfed9_1000);
-    let read = "MCHBAR + 5410h reads 0xfed90001, MCHBAR + 5400h reads 0xfed91001, \
-                00:02.0 + 0h reads 0x46808086, 00:05.0 + 0h reads 0xffffffff";
-    let all = (Verdict::Pass, true, Some(read.to_owned()));
-    assert_eq!(own_units(&listed), all);
+    let detail = "the DMAR lists the units of the processor's own devices";
+    let pass = (Verdict::Pass, true, Some(detail.to_owned()));
+    assert_eq!(own_units(&listed), pass);
+    // A note has what hvloader read, on a refusal, too.
+    let mut left_out = platform();
+    graphics(&mut left_out, 0xfed9_1000);
+    let note = "the registers that place the processor's own VT-d units: MCHBAR + 5410h reads \
+                0xfed90001, MCHBAR + 5400h reads 0xfed91001, 00:02.0 + 0h reads 0x46808086, \
+                00:05.0 + 0h reads 0xffffffff";
+    for platform in [&listed, &left_out] {
+        assert!(replayed(platform).notes.iter().any(|found| found == note));
+    }
     // Where IPUVTDBAR says that the imaging unit's unit is off, hv takes the DMAR's word, if a scope
     // of its names 00:05.0.
     let mut word = platform();
@@ -823,13 +830,9 @@ fn compares_the_dmar_with_the_registers_that_the_record_shows() {
     unit.extend([1, 8, 0, 0, 0, 0, 5, 0]);
     let (unnamed, _, _) = own_units(&word);
     word.dmar = Some(dmar(&[unit, drhd(1, 0xfed9_0000)]));
-    let (named, _, detail) = own_units(&word);
-    assert_eq!((unnamed, named), (Verdict::Refuse, Verdict::Pass));
-    let detail = detail.unwrap();
-    assert!(
-        detail.starts_with("IPUVTDBAR reads 0x0, so hv takes the DMAR's word on"),
-        "{detail}"
-    );
+    let detail = "IPUVTDBAR reads 0x0, so hv takes the DMAR's word on the imaging unit's VT-d unit";
+    let named = (Verdict::Pass, true, Some(detail.to_owned()));
+    assert_eq!((unnamed, own_units(&word)), (Verdict::Refuse, named));
     // hvloader's record lacks the section if it's an older one's.
     let mut older = platform();
     older.bases.clear();

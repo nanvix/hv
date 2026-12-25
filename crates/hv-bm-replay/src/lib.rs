@@ -92,7 +92,8 @@ const CPUID_MTRR: u32 = 1 << 12;
 pub struct Replay {
     /// The checks, in hv's order, up to the first refusal, which stops hv.
     pub checks: Vec<Check>,
-    /// What the replay took on trust, or left out, because the record doesn't show it.
+    /// What the replay took on trust, or left out, because the record doesn't show it, and what the
+    /// registers read that place the processor's own VT-d units.
     pub notes: Vec<String>,
     /// The frame table's census, if hv builds its frame table.
     pub census: Option<Census>,
@@ -443,6 +444,13 @@ impl Replay {
         };
         let without_catch_all = flags & UnsafeSettings::VTD_WITHOUT_CATCH_ALL != 0;
         self.overridable(OWN_UNITS, compared, without_catch_all);
+        // The readings tell a DMAR that leaves out a unit from registers that aren't what hv expects.
+        let read = readings(record);
+        if !read.is_empty() {
+            self.note(&format!(
+                "the registers that place the processor's own VT-d units: {read}"
+            ));
+        }
     }
 
     /// Adds the check `id` with its `result`, and returns what it gives if it passes.
@@ -864,14 +872,13 @@ fn own_units(
             "MCHBAR's window lies above 4 GiB, and the entry identity map's end is BootInfo's"
                 .into(),
         )),
-        (Ok(None), Ok(_)) => Ok(((), Some(readings(record)))),
+        (Ok(None), Ok(_)) => {
+            let listed = "the DMAR lists the units of the processor's own devices";
+            Ok(((), Some(listed.into())))
+        }
         (Ok(Some(bar)), Ok(_)) => {
             let word = "so hv takes the DMAR's word on the imaging unit's VT-d unit";
-            let read = readings(record);
-            Ok((
-                (),
-                Some(format!("IPUVTDBAR reads {bar:#x}, {word}; {read}")),
-            ))
+            Ok(((), Some(format!("IPUVTDBAR reads {bar:#x}, {word}"))))
         }
     }
 }
@@ -916,7 +923,7 @@ impl Registers for Recorded<'_> {
     }
 }
 
-/// What the record's readings of these registers are, for the report.
+/// The record's readings of these registers, for whoever reads the replay.
 fn readings(record: &Record<'_>) -> String {
     let readings = (record
         .entries::<Reading>(Tag::VTD_BASES)
