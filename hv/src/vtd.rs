@@ -75,7 +75,7 @@ pub fn parse(table: Option<&[u8]>, identity_end: u64, unsafe_settings: UnsafeSet
 /// Compares `dmar` with the registers that place the processor's default unit and its graphics', as
 /// hv-boot's verified `units::check` decides, on a host bridge that hv knows. hv refuses to start
 /// where the DMAR leaves out the first, or the second if the graphics is there, or where one of
-/// these is off, unless `without_catch_all` lets it, with a warning.
+/// these is off, or both are at one base, unless `without_catch_all` lets it, with a warning.
 fn check_units(dmar: &Dmar, identity_end: u64, without_catch_all: bool) {
     if !locks::known() {
         info!("VT-d: host bridge unknown, so its units aren't compared with the DMAR's");
