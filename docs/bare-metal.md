@@ -891,6 +891,7 @@ The checks, in hv's order:
 | `dmar-units` | At least one unit, each on PCI segment 0, with a nonzero, 4-KByte-aligned register base that no other unit shares, and one unit with INCLUDE_PCI_ALL |
 | `dmar-unit-count` | At most 1024 units, the status words that one frame holds |
 | `dmar-unit-window` | Each unit's registers end inside the entry identity map |
+| `dmar-own-units` | On a host bridge that hv knows, the DMAR lists the units of the processor's own devices, where the registers that place these say that they are ([boot](architecture/boot.md)) |
 | `acpi-sleep` | hv can police every sleep control that the FADT names: it names no sleep control register; its PM1 control blocks are I/O ports below 64 KiB, at bit offset 0, and at least 2 bytes long, and each block's older and newer field, where both name one, give the same port; and its SMI command port is below 64 KiB. Whether `\_S5_` is usable is no refusal, and goes in `detail` |
 | `frame-table` | hv's frame table over the memory map, hv's ranges from BootInfo, the RMRRs, and the units' registers, below the physical-address limit that CPUID gives, capped at the root EPT's width |
 | `x2apic` | The bootstrap processor has an x2APIC |
@@ -913,8 +914,7 @@ capability block that doesn't lock; with `unsafe_vtd_without_catch_all`, it need
 about a DMAR that leaves out one of the processor's own units; and with
 `unsafe_missing_microcode`, it only warns of what the CPUs lack. hv's other stops depend on hv.toml and on what its boot
 pool has left, rather than on the machine, and have no id: the deposit pool's and the partition table's refusals, and the
-boot pool's running out for VT-d, hv's page tables, the CPUs' stacks, or the APs' trampoline. The refusal of a DMAR
-that leaves out a unit has none yet (#3122). Nor has the refusal of a
+boot pool's running out for VT-d, hv's page tables, the CPUs' stacks, or the APs' trampoline. Nor has the refusal of a
 processor that would stay outside hv ([boot](architecture/boot.md#every-processor-runs-hv)): only hv's boot shows whether
 each CPU comes online, in VMX operation or with SVM on.
 
@@ -957,11 +957,17 @@ the record once it holds every section that hvloader meant to write. A record wi
 couldn't write one of its sections, or it couldn't tell whether the machine has a DMAR: only its whole sections
 count, and a section that it lacks says nothing about the machine.
 
-Sections 5, 6, 9, 11 and 12 hold readings: 16-byte records of a register's space (`u32`: 1 for the host bridge's
-configuration space, at 00:00.0, through the legacy configuration ports; 2 for the MSRs; 3 for the platform
-watchdog's I/O registers, from TCOBASE; and 4 for the chipset's 32-bit registers in its root complex's register
-block, RCBA), its index there (`u32`: a doubleword's offset, the MSR's number, the offset from TCOBASE, or the
-offset in the register block), and its value (`u64`).
+Sections 5, 6, 9, 11, 12 and 13 hold readings: 16-byte records of a register's space and its index there (`u32` each),
+and its value (`u64`).
+
+| Space | Registers | Index |
+|---|---|---|
+| 1 | The host bridge's configuration space (00:00.0), through the legacy configuration ports | A doubleword's offset |
+| 2 | The MSRs | The MSR's number |
+| 3 | The platform watchdog's I/O registers | The offset from TCOBASE |
+| 4 | The chipset's 32-bit registers in its root complex's register block, RCBA | The offset in the block |
+| 5 | The configuration space of bus 0's other functions, through the same ports | The function's device in bits 15:11, its function in bits 10:8, and a doubleword's offset in bits 7:0 |
+| 6 | The 64-bit registers in the window that the host bridge's MCHBAR places | The offset in the window |
 
 | Tag | Section | Contents |
 |---|---|---|
@@ -978,7 +984,9 @@ offset in the register block), and its value (`u64`).
 | 11 | Watchdog | Readings of the platform watchdog's (the TCO's) registers as hvloader finds them, before it clears their status bits and arms the timer: TCO1_STS (04h), TCO2_STS (06h), and TCO1_CNT (08h) in space 3, and GCS (3410h) in space 4, the root complex's register block; no section without a TCO that hvloader finds. TCO2_STS's SECOND_TO_STS set means that the timer ran out a second time since something last cleared the bit, which resets the machine unless GCS's NO_REBOOT is set: firmware may leave the timer running with NO_REBOOT set, which sets the bit without a reset. So a reader can take the bit for the previous boot's watchdog reset only where this section's GCS has NO_REBOOT clear, and where the previous boot's section 12, if it has one, shows its timer armed |
 | 12 | Watchdog, armed | Readings of the TCO as hvloader left it once it armed the timer, or tried to, right before hand-over: TCO1_CNT (08h) and TCO_TMR (12h) in space 3, and GCS (3410h) in space 4. A boot that hvloader hands over has TCO1_CNT's TMR_HLT and GCS's NO_REBOOT clear, and TCO_TMR's low ten bits at the 2 to 1023 ticks that hvloader programmed and read back. hvloader writes the record before it arms the timer too, so a record with the end marker but without this section is of a boot that never got past arming it, or whose second write failed, which its `hvloader.log` may not tell: hvloader saves the log before it writes the record, and again only where it powers the machine off, as when arming fails, so a boot that goes on shows a failed write on the console only; no section without a TCO that hvloader finds |
 
-A native boot writes sections 2 to 6 and 8 to 11, and a boot of hv writes them all. hv's link address and image
+| 13 | VT-d's own units | Readings of the registers that place the processor's own VT-d units, which hv compares the DMAR with, where hv's table knows the host bridge and its MCHBAR is on, and empty otherwise. In space 6: VTDPVC0BAR (5410h) and GFXVTBAR (5400h). In space 5: the IDs of the graphics (00:02.0) and of the imaging unit (00:05.0), and, where they're there, the graphics' own copy of its unit's base (C8h and CCh) and IPUVTDBAR (F0h and F4h), with the place that Intel's firmware code has for the latter, 7880h in space 6. On the 11th generation, also the IDs of the Thunderbolt ports (00:07.0 to 00:07.3), and the registers that place their units, 7888h to 78A0h in space 6. hv reads neither the graphics' copy nor 7880h: they show whether the sources agree |
+
+A native boot writes sections 2 to 6, 8 to 11, and 13, and a boot of hv writes them all. hv's link address and image
 size come from the build of hv that the replay runs against. Section 2 is the map that hv gets, and section 1's
 BootInfo locates it: writing the record may change the map, as the firmware's file system allocates, so hvloader
 reads the map again after each write, and writes the record again while the descriptors changed, three times at

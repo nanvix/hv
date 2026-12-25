@@ -177,7 +177,8 @@ fn msr_record<'a>(
     writer.finish()
 }
 
-/// Writes VT-d's sections: a unit's registers at each of `units`, and a queue at each of `queues`.
+/// Writes VT-d's sections: a unit's registers at each of `units`, a queue at each of `queues`, and
+/// no reading of the processor's own units, whose host bridge hv doesn't know.
 fn vtd(writer: &mut Writer<'_>, units: &[u64], queues: &[u64]) {
     let units = units.iter().map(|&base| VtdUnit {
         base,
@@ -195,6 +196,7 @@ fn vtd(writer: &mut Writer<'_>, units: &[u64], queues: &[u64]) {
         queues.into_iter().try_for_each(|q| p.entry(&q))
     });
     section.unwrap();
+    writer.section(Tag::VTD_BASES, |_| Ok(())).unwrap();
 }
 
 /// A native boot's record, in `buffer`, with `dmar`, if any, and VT-d's sections of [`vtd`].
@@ -336,6 +338,7 @@ fn bootinfo_records_hold_the_dmars_units_in_its_order() {
         writer.section(Tag::DMAR, |p| p.put(&table)).unwrap();
         leaves(&mut writer, &[]);
         readings(&mut writer, &[], 64, true);
+        writer.section(Tag::VTD_BASES, |_| Ok(())).unwrap();
         check_record(writer.finish()).unwrap();
     }
 }

@@ -44,10 +44,10 @@ fn lists_hvs_checks_in_hvs_order() {
         "message": "CPUID doesn't give the SMT level: only the bootstrap processor runs a root vCPU",
     });
     assert_eq!(
-        (checks.len(), &checks[4], &checks[6], &checks[14]),
-        (28, &tables, &smt, &sleep)
+        (checks.len(), &checks[4], &checks[6], &checks[15]),
+        (29, &tables, &smt, &sleep)
     );
-    let stopped = (&checks[25]["id"], &checks[25]["detail"]);
+    let stopped = (&checks[26]["id"], &checks[26]["detail"]);
     assert_eq!(
         stopped,
         (
@@ -61,10 +61,10 @@ fn lists_hvs_checks_in_hvs_order() {
         "id": "x2apic", "verdict": "refuse", "stops": true, "detail": null,
         "message": "the processor has no x2APIC",
     });
-    let behind = [&checks[26], &checks[27]].map(|check| json!([check["id"], check["detail"]]));
+    let behind = [&checks[27], &checks[28]].map(|check| json!([check["id"], check["detail"]]));
     let stopped = ["locks-smrr-cpus", "mitigations"];
     let stopped = stopped.map(|id| json!([id, "hv stops before this check"]));
-    assert_eq!((&checks[16], &behind), (&x2apic, &stopped));
+    assert_eq!((&checks[17], &behind), (&x2apic, &stopped));
     let children = (
         &predict["children_on_every_cpu"],
         &predict["cpus_without_children"],
@@ -74,9 +74,9 @@ fn lists_hvs_checks_in_hvs_order() {
     let lines: Vec<_> = text.lines().collect();
     assert_eq!(
         (lines.len(), lines[0], lines[4]),
-        (28, "bootinfo unknown", "acpi-tables pass")
+        (29, "bootinfo unknown", "acpi-tables pass")
     );
-    assert_eq!(lines[14], format!("acpi-sleep refuse {line}"));
+    assert_eq!(lines[15], format!("acpi-sleep refuse {line}"));
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -94,7 +94,7 @@ fn writes_the_predictions_when_an_area_fails() {
     let why = "the probe's acpi predictions failed: /sys/firmware/efi/systab's ACPI20 isn't";
     assert!(error.starts_with(why), "{error}");
     let checks = json(&dir, "predict.json")["checks"].clone();
-    for check in [&checks[4], &checks[14]] {
+    for check in [&checks[4], &checks[15]] {
         assert_eq!(check["verdict"], "unknown");
         assert!(check["detail"].as_str().unwrap().starts_with(why));
     }
