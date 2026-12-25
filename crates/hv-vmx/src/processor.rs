@@ -53,6 +53,7 @@ use hv_virt::flush::{Flush, Refreshed};
 use hv_virt::guest::Reg;
 #[cfg(verus_only)]
 use hv_virt::guest::spec::{Guest, GuestState, ran};
+use hv_virt::held::Held;
 use hv_virt::processor::Processor;
 use vstd::prelude::*;
 
@@ -362,10 +363,12 @@ impl Cpu {
     /// unknown, so the processor stops there. `check` is the CPU's check of the tables that the guest
     /// runs on, which this uses up (T4). Of `run::run`'s contract, this one passes on only what
     /// `enter` needs, which keeps `enter`'s proof apart from the rest.
-    fn run(&mut self, block: &mut Block, check: Tracked<Refreshed<'_>>) -> (outcome: Result<
-        run::Exit,
-        run::NotRun,
-    >)
+    fn run(
+        &mut self,
+        block: &mut Block,
+        check: Tracked<Refreshed<'_>>,
+        held: &mut Tracked<Held>,
+    ) -> (outcome: Result<run::Exit, run::NotRun>)
         requires
             old(self).current == Some(old(block).vmcs.region),
             old(block).vmcs.checked.host == old(self).host,
@@ -396,6 +399,12 @@ impl Cpu {
                 final(self).soft,
                 own(final(block).vmcs, old(block).child),
             ),
+            run::soft_spec::passes(
+                old(self).spec_runs(),
+                final(self).spec_runs(),
+                old(held)@,
+                final(held)@,
+            ),
     {
         proof {
             use_type_invariant(&*self);
@@ -415,6 +424,7 @@ impl Cpu {
                 &mut self.soft,
                 block.child,
                 check,
+                held,
             )
         };
         block.spec_ctrl = switch.guest_spec_ctrl;
@@ -423,6 +433,15 @@ impl Cpu {
         }
         proof {
             proofs::lemma_ran_once(*old(self), *old(block), *self, *block, outcome, before, switch);
+            proofs::lemma_passes(
+                *old(self),
+                *old(block),
+                *self,
+                *block,
+                outcome,
+                old(held)@,
+                held@,
+            );
         }
         outcome
     }
@@ -1215,6 +1234,14 @@ impl Processor for Cpu {
         proofs::lemma_same_due(g, h, r);
     }
 
+    open spec fn passes(&self, cpu: &Self, before: Held, after: Held) -> bool {
+        run::soft_spec::passes(cpu.spec_runs(), self.spec_runs(), before, after)
+    }
+
+    proof fn lemma_passes(&self, cpu: &Self, before: Held, after: Held) {
+        reveal(run::soft_spec::passes);
+    }
+
     /// Always: a VMX guest runs IRET natively, and the processor tracks NMI blocking itself, which
     /// hv reads from the VMCS's interruptibility state at each exit.
     open spec fn iret_ran(&self) -> bool {
@@ -1362,7 +1389,12 @@ impl Processor for Cpu {
     }
 
     #[verifier::spinoff_prover]
-    fn enter(&mut self, block: &mut Block, check: Tracked<Refreshed<'_>>) -> (info: ExitInfo)
+    fn enter(
+        &mut self,
+        block: &mut Block,
+        check: Tracked<Refreshed<'_>>,
+        held: &mut Tracked<Held>,
+    ) -> (info: ExitInfo)
         ensures
             final(self).spec_mitigations() == old(self).spec_mitigations(),
             spec::entry_ran(*old(self), *old(block), *final(self), *final(block), info.exit),
@@ -1398,7 +1430,7 @@ impl Processor for Cpu {
             controls.entry_instruction_length,
         );
         let ghost entering = *self;
-        let ran = self.run(block, check);
+        let ran = self.run(block, check, held);
         let ghost (left, after) = (*self, *block);
         let (info, report, gave) = self.conclude(block, ran, saved, planned, Ghost(prepared));
         proof {

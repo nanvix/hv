@@ -35,6 +35,7 @@ use hv_virt::exit::{Exit, ExitInfo};
 use hv_virt::guest::proofs::lemma_regs;
 use hv_virt::guest::spec::{GuestState, cr0_switch};
 use hv_virt::guest::{Activity, Reg, Segment};
+use hv_virt::held::Held;
 use vstd::prelude::*;
 
 use super::spec::{
@@ -52,7 +53,8 @@ use crate::processor::Gave;
 use crate::run;
 use crate::run::fields::{self, child_due, due, held, kept, of};
 use crate::run::soft_spec::{
-    SPEC_CTRL, at, general, gpr, in_mode, own, put_back, ran, ran_as, soft, switched, waits,
+    SPEC_CTRL, at, general, gpr, in_mode, own, passed_on, passes, put_back, ran, ran_as, soft,
+    switched, waits,
 };
 use crate::view::spec as view;
 use crate::vmcs::spec::{adopted, code_switches, entered, transitions_switch};
@@ -1086,6 +1088,29 @@ pub(crate) proof fn lemma_ran_once(
     reveal(switched);
     reveal(ran);
     reveal(waits);
+}
+
+/// What `Cpu::run` did in the registers that hv switches itself (`passes`), from processor `p` to `q`,
+/// whose run (`ran_once`) had outcome `outcome`: what `run::run` says of what the processor held in
+/// them, `before`, and holds, `after`.
+pub(crate) proof fn lemma_passes(
+    p: Cpu,
+    b: Block,
+    q: Cpu,
+    c: Block,
+    outcome: Result<run::Exit, run::NotRun>,
+    before: Held,
+    after: Held,
+)
+    requires
+        ran_once(p, b, q, c, outcome),
+        outcome is Ok ==> passed_on(q.spec_runs().last(), before, after),
+        outcome is Err ==> after == before,
+    ensures
+        passes(p.spec_runs(), q.spec_runs(), before, after),
+{
+    reveal(ran_once);
+    reveal(passes);
 }
 
 /// What an entry ran (`entry_ran`), from processor `p` and block `b` to `q` and `c`: what its run

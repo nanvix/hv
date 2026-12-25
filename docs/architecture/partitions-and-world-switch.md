@@ -228,16 +228,15 @@ The backend also switches CR2, DR0 to DR3, and DR6, which no VM transition switc
 each of the child's entries and saves them after the exit, and the root gets its own back at its next entry. The VMX
 backend proves that each guest finds its own there, in the general registers, and in the registers that VM entries and
 exits switch: what it left, or what hv has set since. SVM's hardware switches CR2 and DR6 itself, and the SVM backend
-proves the same of every register that it switches, but for `DEBUGCTL`. It changes RIP, RFLAGS, and DR6 itself around a
-run, for the events that it injects, its single steps, and the instructions that it completes, and proves that this is
-exactly what each exit asks for. Of a general register, both backends speak of the bits that the guest's mode has. hv
-switches the rest that a child can reach in software: the other general registers, XCR0, the XSAVE components that a
-child may enable (x87, SSE, AVX, AVX-512, and PKRU), the syscall MSRs, `KERNEL_GS_BASE`, `TSC_AUX`, and `IA32_XSS`,
-which XSAVES and XRSTORS use. Each dispatch reads the MSRs and writes LSTAR and CSTAR always, since they hold the root's
-kernel addresses, and the others only where the CPU doesn't already hold their value, through hv-vp's verified
-`switch::msrs`, which proves that the CPU holds the VP's values as the VP runs and the root's after it; `leave` takes
-the VP's `IA32_XSS` from its record, since a child's accesses to it exit. XSETBV runs only where XCR0 holds another
-value.
+proves the same of every register that it switches. It changes RIP, RFLAGS, DR6, and `DEBUGCTL` itself around a run, for
+the events that it injects, its single steps, and the instructions that it completes, and proves that this is exactly
+what each exit asks for. Of a general register, both backends speak of the bits that the guest's mode has. hv switches
+the rest that a child can reach in software: the other general registers, XCR0, the XSAVE components that a child may
+enable (x87, SSE, AVX, AVX-512, and PKRU), the syscall MSRs, `KERNEL_GS_BASE`, `TSC_AUX`, and `IA32_XSS`, which XSAVES
+and XRSTORS use. Each dispatch reads the MSRs and writes LSTAR and CSTAR always, since they hold the root's kernel
+addresses, and the others only where the CPU doesn't already hold their value, through hv-vp's verified `switch::msrs`,
+which proves that the CPU holds the VP's values as the VP runs and the root's after it; `leave` takes the VP's
+`IA32_XSS` from its record, since a child's accesses to it exit. XSETBV runs only where XCR0 holds another value.
 Everything else that a child could reach exits or stays hidden: CR8, the MSRs that hv handles, and the features
 below.
 

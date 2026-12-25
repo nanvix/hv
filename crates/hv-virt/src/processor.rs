@@ -32,6 +32,9 @@ use crate::flush::{Flush, Refreshed};
 use crate::guest::spec::{Guest, GuestState, cr0_switch, ran};
 #[cfg(verus_only)]
 use crate::guest::{Activity, Reg};
+use crate::held::Held;
+#[cfg(verus_only)]
+use crate::held::{same, software};
 #[cfg(verus_only)]
 use hv_spec::prim::CpuId;
 
@@ -111,10 +114,11 @@ pub trait Processor {
     spec fn runs(&self) -> Seq<Self::Run>;
 
     /// What the guest of run `e` found in register `r` as it entered, before any event that the entry
-    /// injects, as a number in `ControlBlock::held`'s form.
+    /// injects, as a number in `ControlBlock::held`'s form. In one that hv switches itself and the
+    /// backend leaves alone, it's what the CPU held then, in `Held::at`'s form.
     spec fn found(e: Self::Run, r: HwReg) -> int;
 
-    /// What the guest of run `e` left in register `r` as it exited, as a number in the same form.
+    /// What the guest of run `e` left in register `r` as it exited, as a number in the same forms.
     spec fn left(e: Self::Run, r: HwReg) -> int;
 
     /// What of the CPU its guests' runs go by, beside the block (`exact`, `loads`, `goes_on`, `takes`):
@@ -243,6 +247,36 @@ pub trait Processor {
             Self::Block::held(g, r) == Self::Block::held(h, r),
             Self::loads(on, g, r) == Self::loads(on, h, r),
             r == HwReg::Msr(IA32_SPEC_CTRL) ==> Self::Block::held(g, r) == g.spec_ctrl,
+    ;
+
+    /// In the registers that hv switches itself (`held::software`), of which the backend leaves some
+    /// alone (`ControlBlock::untouched`), the runs that this CPU made since it was `cpu` found what it
+    /// held, `before`, and it holds what they left, `after` (T6). It's the backend's own statement, as
+    /// `own` is, and `lemma_passes` gives what the interface says of it.
+    spec fn passes(&self, cpu: &Self, before: Held, after: Held) -> bool;
+
+    /// What `passes` says of each such register that the backend leaves alone: the first run found what
+    /// the CPU held, each later one what the one before it left, and the CPU holds what the last one
+    /// left. If there was no run, the CPU holds the same as before.
+    proof fn lemma_passes(&self, cpu: &Self, before: Held, after: Held)
+        requires
+            self.passes(cpu, before, after),
+        ensures
+            cpu.runs().is_prefix_of(self.runs()),
+            self.runs().len() == cpu.runs().len() ==> same::<Self::Block>(before, after),
+            self.runs().len() > cpu.runs().len() ==> {
+                let n = cpu.runs().len() as int;
+                let runs = self.runs();
+                &&& forall|r: HwReg|
+                    software(r) && Self::Block::untouched(r) ==> #[trigger] Self::found(runs[n], r)
+                        == before.at(r)
+                &&& forall|k: int, r: HwReg|
+                    n < k < runs.len() && software(r) && Self::Block::untouched(r)
+                        ==> #[trigger] Self::found(runs[k], r) == Self::left(runs[k - 1], r)
+                &&& forall|r: HwReg|
+                    software(r) && Self::Block::untouched(r) ==> #[trigger] after.at(r)
+                        == Self::left(runs.last(), r)
+            },
     ;
 
     /// The CPU's last entry may have run an IRET of the guest's, which ends the blocking of NMIs
@@ -476,8 +510,14 @@ pub trait Processor {
     /// CR0, which VMX's backend checks too. The entry uses up `check`, the CPU's check that what it
     /// caches under the block's nested root is current (T4), so the next one needs a check of its own.
     /// The block is in canonical form, before the entry and after it, so its control structure names
-    /// the permission maps of its own filter (T3).
-    fn enter(&mut self, block: &mut Self::Block, check: Tracked<Refreshed<'_>>) -> (info: ExitInfo)
+    /// the permission maps of its own filter (T3). `held` says what the CPU holds in the registers that
+    /// hv switches itself, which the guest finds there, and then what it left.
+    fn enter(
+        &mut self,
+        block: &mut Self::Block,
+        check: Tracked<Refreshed<'_>>,
+        held: &mut Tracked<Held>,
+    ) -> (info: ExitInfo)
         requires
             check@.root() == old(block).guest().nested_root,
             old(block).canonical(),
@@ -551,6 +591,8 @@ pub trait Processor {
             final(block).guest().cr_exit_ok(info.exit),
             // The guest ran on its own registers (T6, `lemma_own`).
             final(self).own(old(self), old(block), final(block), info),
+            // And on what the CPU held in the registers that hv switches itself (T6, `lemma_passes`).
+            final(self).passes(old(self), old(held)@, final(held)@),
     ;
 
     /// What the last `enter` gave up that hv acts on all the same (`gave_up_on`). The caller gives an

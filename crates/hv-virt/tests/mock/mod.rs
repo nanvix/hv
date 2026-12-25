@@ -13,6 +13,7 @@ use hv_virt::exit::{CrOp, Exit, ExitInfo, GivenUp};
 use hv_virt::filter::FilterPolicy;
 use hv_virt::flush::{Flush, Refreshed};
 use hv_virt::guest::{Activity, CHILD_CR0, CHILD_CR4, Fixed, Owned, Reg, Segment};
+use hv_virt::held::Held;
 use hv_virt::processor::Processor;
 use hv_virt::reflect::DEBUG_CONDITIONS;
 use vstd::prelude::Tracked;
@@ -396,7 +397,12 @@ impl Processor for Cpu {
         }
     }
 
-    fn enter(&mut self, block: &mut Block, _: Tracked<Refreshed<'_>>) -> ExitInfo {
+    fn enter(
+        &mut self,
+        block: &mut Block,
+        _: Tracked<Refreshed<'_>>,
+        _: &mut Tracked<Held>,
+    ) -> ExitInfo {
         assert_eq!(
             self.current,
             Some(block.id),
