@@ -449,8 +449,8 @@ fn call<K: RootBackend, T: Table>(
 }
 
 /// Completes the root's VMCALL of `len` bytes in `block`: RAX gets `rax`, RDX the outcome of a
-/// DispatchVp that ran its VP, the one output that a call returns in a register, and RIP moves past
-/// the VMCALL. The other general registers stay, R8 among them.
+/// DispatchVp that succeeds, the one output that a call returns in a register, and RIP moves past the
+/// VMCALL. The other general registers stay, R8 among them.
 fn complete<B: ControlBlock>(block: &mut B, len: u8, rax: u64, rdx: Option<u64>) {
     block.set_reg(Reg::Gpr(0), rax);
     if let Some(rdx) = rdx {

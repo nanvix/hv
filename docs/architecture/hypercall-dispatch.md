@@ -27,7 +27,7 @@ flowchart TB
 
 - **The glue** is the only unverified step on the path, part of hv's wiring in the [trusted base](../TRUSTED.md).
   It reads the control word, the page addresses, and the caller's privilege level, gives the dispatcher the CPU's
-  own input and output buffers, and applies the result: a status and the reps completed, with a fast call's outputs
+  own input and output buffers, and applies the result: a status and the reps completed, with DispatchVp's outcome
   and RIP past the VMCALL, which completes it as the processor completes an instruction
   ([hypercall interface](hypercall-interface.md#calling-convention)); a new rep start index, with RIP left at the
   VMCALL, so that the root executes it again; or an invalid-opcode fault.
