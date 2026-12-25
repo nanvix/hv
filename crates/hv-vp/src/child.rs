@@ -191,8 +191,6 @@ pub enum Stop {
     /// The VP's control block fails the entry checks, or its guest is in 32-bit PAE paging mode,
     /// which v0 doesn't run (`dispatch::pae_paging`).
     Invalid,
-    /// hv can't enter the VP in its activity: it halted, and the backend has no halted state.
-    Idle,
     /// The child's nested tables are malformed, which hv's proofs rule out: hv resets the
     /// platform.
     Reset,
@@ -3259,6 +3257,7 @@ fn vlapic_access<P: Processor<Block = B>, B: ControlBlock, M: Records<Record<B>>
         final(rec).block.placement() == old(rec).block.placement(),
         old(rec).wf() ==> final(rec).wf(),
         final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
+        final(rec).block.guest().activity == old(rec).block.guest().activity,
         final(rec).runs_as(*old(rec)),
         final(rec).block.guest() == spec::vlapic_access(
             old(rec).block.guest(),
@@ -3939,6 +3938,7 @@ fn halt_exit<B: ControlBlock, H: Host<B>>(
         final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
         forall|caps: Caps| #[trigger] ready(old(rec).block, caps) ==> ready(final(rec).block, caps),
         final(rec).limits == old(rec).limits,
+        final(rec).block.guest().activity == old(rec).block.guest().activity,
         final(rec).xcr0 == old(rec).xcr0,
         bus.of_side(final(last)@),
 {
@@ -5093,6 +5093,7 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
         final(cpu).current() == old(cpu).current(),
         ready(old(rec).block, old(cpu).caps()) ==> ready(final(rec).block, old(cpu).caps()),
         final(rec).limits == old(rec).limits,
+        r is None ==> final(rec).block.guest().activity == old(rec).block.guest().activity,
         xcr0_ok(old(rec).xcr0, old(rec).limits.features) ==> xcr0_ok(
             final(rec).xcr0,
             old(rec).limits.features,
@@ -5295,6 +5296,7 @@ fn unserved_exit<B: ControlBlock, H: Host<B>>(
         final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
         ready(old(rec).block, caps) ==> ready(final(rec).block, caps),
         final(rec).limits == old(rec).limits,
+        r is None ==> final(rec).block.guest().activity == old(rec).block.guest().activity,
         final(rec).xcr0 == old(rec).xcr0,
         bus.of_side(final(last)@),
         forwarded(disposition, info.exit) || disposition is Deliver || disposition is Drop
@@ -5501,7 +5503,7 @@ proof fn exit_ended<P: Processor>(
         handled_itself(x);
         let s = steps.add(mid, b.back, after, Step::Served(x), to);
         if r is Some {
-            returned_early(s, rec, b.back, Stop::Interrupted, Reach::Unasked)
+            returned_early(s, rec, b.back, Reach::Unasked)
         } else {
             s
         }
@@ -5584,6 +5586,7 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
         final(cpu).current() == old(cpu).current(),
         ready(old(rec).block, old(cpu).caps()) ==> ready(final(rec).block, old(cpu).caps()),
         final(rec).limits == old(rec).limits,
+        r.0 is None ==> final(rec).block.guest().activity == old(rec).block.guest().activity,
         xcr0_ok(old(rec).xcr0, old(rec).limits.features) ==> xcr0_ok(
             final(rec).xcr0,
             old(rec).limits.features,
@@ -5716,7 +5719,7 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
         old(block).placement().cpu == Some(old(cpu).cpu()),
         old(cpu).caps() == caps,
         caps.allows(old(block).guest().intercepts),
-        old(block).guest().activity.enterable(caps),
+        old(block).guest().activity is Active,
         ready(*old(block), caps),
         planning.ok(),
         old(block).guest().nested_root == root,
@@ -5735,9 +5738,7 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
         final(block).guest().filter == old(block).guest().filter,
         final(block).guest().vp_tag == tag,
         final(block).guest().nested_root == root,
-        final(block).guest().activity is Active || final(block).guest().activity == old(
-            block,
-        ).guest().activity,
+        final(block).guest().activity is Active,
         ready(*final(block), caps),
         r matches Some(info) ==> info.wf(),
         r matches Some(info) ==> reports(info, final(block).exit_report()),
@@ -5846,7 +5847,7 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
         old(rec).block.placement().cpu == Some(old(cpu).cpu()),
         old(cpu).caps() == caps,
         caps.allows(old(rec).block.guest().intercepts),
-        old(rec).block.guest().activity.enterable(caps),
+        old(rec).block.guest().activity is Active,
         ready(old(rec).block, caps),
         planning.ok(),
         old(rec).block.guest().nested_root == root,
@@ -5876,6 +5877,7 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
         final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
         final(rec).block.guest().vp_tag == tag,
         final(rec).block.guest().nested_root == root,
+        final(rec).block.guest().activity is Active,
         ready(final(rec).block, caps),
         r matches Ok(info) ==> {
             &&& info.wf()
@@ -6009,32 +6011,31 @@ type EntryStart<'a, B> = (
     Tracked<Refreshed<'a>>,
 );
 
-/// What `run` does before each entry of the VP of record `rec` on `cpu`, whose slot for its checks is
-/// `checks`: it makes the CPU's cached translations current (`Host::refresh`), and plans the entry
-/// (`plan_entry`). Or the run ends here, as hv's own return, for the reason that it returns: the
-/// partition is closing, or hv can't enter the VP in its activity. A stage B VP's plan takes what it
-/// injects in its own hold (`plan_b`), and a slot that holds no APIC side, or a VP that isn't active,
-/// ends the run as hv's own return, too. So does a timer's deadline that hvdrv's timer would miss,
-/// so that hvdrv re-arms it at the deadline that the dispatch reports, with what the plan took
-/// waiting in the record (`requeue`): the record changes only there. The run's log, `calls`, has the
-/// calls that its steps ask for, as before. Its own function, so that `run`'s loop has one path for all
-/// of these returns, which took half of its proof (#3034).
+/// What `run` does before each entry of the VP of record `rec`, on the CPU whose slot for its checks
+/// is `checks`: it makes the CPU's cached translations current (`Host::refresh`), and plans the entry
+/// (`plan_entry`). Or the run ends here, as hv's own return, if the partition is closing. A stage B
+/// VP's plan takes what it injects in its own hold (`plan_b`), and a slot that holds no APIC side, or
+/// a VP that isn't active there, ends the run so, too. So does a timer's deadline that hvdrv's timer
+/// would miss, so that hvdrv re-arms it at the deadline that the dispatch reports, with what the plan
+/// took waiting in the record (`requeue`): the record changes only there. The run's log, `calls`, has
+/// the calls that its steps ask for, as before. Its own function, so that `run`'s loop has one path for
+/// all of these returns, which took half of its proof (#3034).
 #[allow(clippy::too_many_arguments, reason = "`run`'s, with the run's PIC vectors")]
 #[verifier::spinoff_prover]
-fn before_entry<'a, P: Processor, H: Host<P::Block>>(
-    cpu: &P,
-    rec: &mut Record<P::Block>,
+fn before_entry<'a, B: ControlBlock, H: Host<B>>(
+    rec: &mut Record<B>,
     host: &mut H,
-    bus: &HeldBus<'_, '_, Record<P::Block>, H::Memory, H::Kicks>,
+    bus: &HeldBus<'_, '_, Record<B>, H::Memory, H::Kicks>,
     pic: &mut Pic,
     last: &mut Tracked<Option<LocalHistory::history>>,
     checks: &'a mut CheckSlot,
-    steps: &mut Ghost<Steps<P::Block>>,
+    steps: &mut Ghost<Steps<B>>,
     calls: &mut Tracked<Calls>,
-) -> (r: Result<EntryStart<'a, P::Block>, Stop>)
+) -> (r: Result<EntryStart<'a, B>, Stop>)
     requires
         old(calls)@.made() == old(steps)@.calls(),
         old(rec).wf(),
+        old(rec).block.guest().activity is Active,
         old(rec).rooted(bus@.sender()),
         old(pic).wf(),
         old(pic).carried == spec_pic_of(old(rec).redo, old(rec).redo_pic),
@@ -6049,9 +6050,7 @@ fn before_entry<'a, P: Processor, H: Host<P::Block>>(
             ..*old(rec)
         }),
         r is Ok ==> *final(rec) == *old(rec),
-        r matches Err(stop) ==> stop is Interrupted || stop is Idle && !old(
-            rec,
-        ).block.guest().activity.enterable(cpu.caps()),
+        r matches Err(stop) ==> stop is Interrupted,
         final(pic).wf(),
         bus.of_side(final(last)@),
         final(steps)@.first() == old(steps)@.first(),
@@ -6075,7 +6074,6 @@ fn before_entry<'a, P: Processor, H: Host<P::Block>>(
             &&& entry@.of(*final(rec), plan.inject, final(pic).carried is Some)
             &&& check@.root() == final(rec).block.guest().nested_root
             &&& check@.cpu() == old(checks).cpu()
-            &&& final(rec).block.guest().activity.enterable(cpu.caps())
         },
 {
     // What the run's iteration starts from, which a return before the plan leaves (`unplanned`).
@@ -6092,19 +6090,11 @@ fn before_entry<'a, P: Processor, H: Host<P::Block>>(
     ) else {
         proof {
             unplanned(start, *rec, left, pic.left);
-            steps@ = returned_early(steps@, *rec, pic.left, Stop::Interrupted, Reach::Unasked);
+            steps@ = returned_early(steps@, *rec, pic.left, Reach::Unasked);
         }
         return Err(Stop::Interrupted);
     };
     let Tracked(check) = check;
-    if !rec.block.activity().enterable(cpu.capabilities()) {
-        proof {
-            unplanned(start, *rec, left, pic.left);
-            steps@ = returned_early(steps@, *rec, pic.left, Stop::Idle, Reach::Checked);
-            calls.borrow_mut().unused(check);
-        }
-        return Err(Stop::Idle);
-    }
     let Some((mine, windows, late, Ghost(planning), Ghost(entry))) = plan_entry(
         host,
         bus,
@@ -6115,7 +6105,7 @@ fn before_entry<'a, P: Processor, H: Host<P::Block>>(
     ) else {
         proof {
             unplanned(start, *rec, left, pic.left);
-            steps@ = returned_early(steps@, *rec, pic.left, Stop::Interrupted, Reach::Checked);
+            steps@ = returned_early(steps@, *rec, pic.left, Reach::Checked);
             calls.borrow_mut().unused(check);
         }
         return Err(Stop::Interrupted);
@@ -6138,27 +6128,25 @@ fn before_entry<'a, P: Processor, H: Host<P::Block>>(
     Ok((mine, windows, Ghost(planning), Ghost(entry), Tracked(check)))
 }
 
-/// Adds hv's own return out of an entry to `steps`, for the reason `stop`, with the VP as record
-/// `rec` and the run page's PIC vector `left` hold it, after hv got as far as `reach` with an entry.
+/// Adds hv's own return out of an entry to `steps`, with the VP as record `rec` and the run page's PIC
+/// vector `left` hold it, after hv got as far as `reach` with an entry.
 proof fn returned_early<B: ControlBlock>(
     steps: Steps<B>,
     rec: Record<B>,
     left: Option<u8>,
-    stop: Stop,
     reach: Reach,
 ) -> (r: Steps<B>)
     requires
         reach is Unasked || reach is Checked,
         steps.ends(rec, left, Phase::Out, None),
-        stop is Interrupted || stop is Idle && !(rec.block.guest().activity is Active),
     ensures
         r.first() == steps.first(),
-        r.calls() == Step::<B>::Yield(stop, reach).calls(steps.calls()),
+        r.calls() == Step::<B>::Yield(Stop::Interrupted, reach).calls(steps.calls()),
         !r.gated(),
-        r.ends(rec, left, Phase::Out, Some(stop)),
+        r.ends(rec, left, Phase::Out, Some(Stop::Interrupted)),
 {
     let to = Point { rec, left, phase: Phase::Out };
-    steps.add(rec, left, Phase::Out, Step::Yield(stop, reach), to)
+    steps.add(rec, left, Phase::Out, Step::Yield(Stop::Interrupted, reach), to)
 }
 
 /// Whether exit `exit`'s MSR is covered, as hv-spec's `exit::covers` has it: a stage B VP's
@@ -6179,12 +6167,14 @@ fn covers<B: ControlBlock, H: Host<B>>(host: &H, apic: bool, exit: Exit) -> (r: 
 
 /// Runs the child's VP of record `rec` on `cpu`, where its control block is current, until hv
 /// returns the CPU to the root, and says why, how many exits hv handled itself meanwhile, whether
-/// an entry ran the VP at all, which a closing partition, a block that fails the entry checks, a VP
-/// that can't be entered, a stage B VP's timer deadline that hvdrv's timer would miss, or a first
-/// entry that's gated or that a machine check fails prevents, and which of a stage B VP's PIC
-/// vectors its run page holds as the run ends. `pic` is the one that the run page holds as the run
-/// starts, which the run injects once the vLAPIC accepts the PIC's interrupts and the VP can take
-/// it, and which an exit's handling that displaces it gives back. It enters the VP at most
+/// an entry ran the VP at all, which a closing partition, a block that fails the entry checks, a
+/// stage B VP's timer deadline that hvdrv's timer would miss, or a first entry that's gated or that a
+/// machine check fails prevents, and which of a stage B VP's PIC vectors its run page holds as the run
+/// ends. `pic` is the one that the run page holds as the run starts, which the run injects once the
+/// vLAPIC accepts the PIC's interrupts and the VP can take it, and which an exit's handling that
+/// displaces it gives back. The VP is active as the run starts, and before each entry: an entry
+/// leaves it so (`Processor::enter`), and so does each exit after which the run goes on. It enters the
+/// VP at most
 /// `HANDLED_LIMIT` times, each time after the block passes the entry checks (T8) and only outside
 /// 32-bit PAE paging mode, whose page-directory pointers v0 doesn't load. It runs a checkable
 /// record, as DispatchVp's are, and keeps it checkable (T7, `record::spec::checkable`), so it
@@ -6225,6 +6215,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         pic matches Some(v) ==> 16 <= v,
         bus.of_side(old(last)@),
         checkable(*old(rec), old(cpu).caps()),
+        old(rec).block.guest().activity is Active,
         features_hosted(*old(rec)),
         limits_ok(old(rec).table(), old(rec).limits),
         old(rec).rooted(bus@.sender()),
@@ -6283,6 +6274,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             intercepts == old(rec).block.guest().intercepts,
             caps == old(cpu).caps(),
             ready(rec.block, caps),
+            rec.block.guest().activity is Active,
             rec.limits == old(rec).limits,
             xcr0_ok(old(rec).xcr0, old(rec).limits.features) ==> xcr0_ok(
                 rec.xcr0,
@@ -6299,7 +6291,6 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         // A stage B VP's entry as planned (`entry`), which an exit's handling takes the PIC's
         // vectors from (`pic_from`), and which a run that ends before the entry ran anything leaves.
         let (mine, windows, Ghost(planning), Ghost(entry), Tracked(check)) = match before_entry(
-            cpu,
             rec,
             host,
             bus,
@@ -6428,7 +6419,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         handled += 1;
         if handled == HANDLED_LIMIT {
             proof {
-                steps@ = returned_early(steps@, *rec, pic.left, Stop::Interrupted, Reach::Unasked);
+                steps@ = returned_early(steps@, *rec, pic.left, Reach::Unasked);
             }
             return (Stop::Interrupted, handled, true, pic.left, None);
         }

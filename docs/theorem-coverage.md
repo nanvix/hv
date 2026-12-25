@@ -1600,8 +1600,8 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
     (docs/TRUSTED.md): the snapshot that the plan read was quiet, the slot's ghost events are the model VP's, and none
     of them is the PIC's, since a stage A VP's events come from its VMM alone (#2783).
   - A run that returns the CPU to the root before it plans an entry, for a partition that's closing
-    (`Host::refresh`), a VP that the CPU can't enter, or a stage B VP whose plan finds no APIC side, a VP that isn't
-    active, or a latched INIT or SIPI (`apic::plan::plan_take`), leaves the record and the run page's PIC vector as
+    (`Host::refresh`), or a stage B VP whose plan finds no APIC side, a VP that isn't active there, or a latched INIT
+    or SIPI (`apic::plan::plan_take`), leaves the record and the run page's PIC vector as
     its iteration found them: the run states it at those returns (`child::unplanned`), from `plan_entry`'s and
     `plan_b`'s ensures. `switch::unplanned` proves that this leaves the VP as hv-spec's `Exit::Yield` does: the record
     holds the VP as `to_root` leaves it, its view in stage A (`lemma_unplanned_a`), and in stage B its model with that
