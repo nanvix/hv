@@ -340,11 +340,11 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   (#607), and the adapter from hv-partition's root port to hv-ept (#680); and the port policy, into which it copies what
   `sleep::controls::find` returns. That physical memory holds the filters' bitmaps and permission maps, the children's
   too, as hv filled them once at boot. The models: hv-hwspec's, and hv-boot's table of the host bridges. And that the
-  platform has no other way to sleep than the PM1 control registers and the SMI command port that the FADT names, and
-  that these are where it has them, and nowhere else: at other ports, hv would pass the root's sleep requests, and the
-  platform would wake up without hv. That no software moves them is what the firmware's WSMT promises, and hv's glue
-  refuses to start where it doesn't, unless `unsafe_unlocked_platform` lets it. hv doesn't check that they have no
-  second place when it starts ([threat model](threat-model.md#assumptions), #3085).
+  platform has no other way to sleep than PM1's control registers and the S4BIOS request at the SMI command port, and
+  that their ports are where the FADT has them, and nowhere else: at other ports, hv would pass the root's sleep
+  requests, and the platform would wake up without hv. That no software moves them is what the firmware's WSMT promises,
+  and hv's glue refuses to start where it doesn't, unless `unsafe_unlocked_platform` lets it. hv doesn't check that they
+  have no second place when it starts ([threat model](threat-model.md#assumptions), #3085).
 - **Open.**
   - v0's bare metal supports only the families with IA_UNTRUSTED (owner, 2026-12-04): no 6th to 10th generation, so
     the root policy that would deny the root's writes to their VT-d windows, MCHBAR, and PCIEXBAR isn't needed. The

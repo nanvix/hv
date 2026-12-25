@@ -341,12 +341,12 @@ Intel's processors, and under SVM on AMD's, where hv also owns EFER.SVME. The SV
 completion of the root's EFER accesses, which hv-svm proves to keep SVME set (`canonical_save`). The proof covers every
 platform that hv starts on: hv refuses to start where the firmware lists no FADT, which names the sleep registers, or
 two (#3046), and where a sleep register isn't a PM1 control register in I/O space. It polices firmware's S4BIOS request
-at the SMI command port, if the FADT names one. hv assumes that the platform has no other way to sleep than the PM1
-control registers and that port, and that they're where the FADT has them, and nowhere else. It requires the firmware's
-promise that no software moves them, unless the development-only `unsafe_unlocked_platform` lets it start without
-([threat model](../threat-model.md#assumptions), #3085). hv-vp proves what T3 needs of the ICR's emulation: no physical
-INIT or SIPI, and IPIs only to root vCPUs. It also proves that its dispatcher of the root's exits makes an MSR or port
-access only where those policies pass it, or hand it to hv's configuration lock (#3022).
+at the SMI command port, if the FADT names one. hv assumes that the platform has no other way to sleep than PM1's
+registers and that request, and that their ports are where the FADT has them, and nowhere else. It requires the
+firmware's promise that no software moves them, unless the development-only `unsafe_unlocked_platform` lets it start
+without ([threat model](../threat-model.md#assumptions), #3085). hv-vp proves what T3 needs of the ICR's emulation: no
+physical INIT or SIPI, and IPIs only to root vCPUs. It also proves that its dispatcher of the root's exits makes an MSR
+or port access only where those policies pass it, or hand it to hv's configuration lock (#3022).
 
 | Intercept | Why | Effect |
 |---|---|---|

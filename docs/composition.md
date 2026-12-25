@@ -71,9 +71,9 @@ that stays unproven; see each path's "Nothing checks".
     that the DSDT gives S5 there, and the FADT's SMI command port, if it names one, with its S4BIOS request. It takes
     those that ACPI has OSPM ignore, too, since a root needn't: the ones on a hardware-reduced platform, whose DSDT
     gives S5 no sleep type there, and the older field of a PM1 control block, which has to name the newer one's
-    register (#3046). hv assumes that the platform has no other way to sleep than the PM1 control registers and that
-    port, and that they're where the FADT has them, and nowhere else. It requires the firmware's promise that no
-    software moves them, unless the development-only `unsafe_unlocked_platform` lets it start without
+    register (#3046). hv assumes that the platform has no other way to sleep than PM1's registers and the S4BIOS
+    request, and that their ports are where the FADT has them, and nowhere else. It requires the firmware's promise that
+    no software moves them, unless the development-only `unsafe_unlocked_platform` lets it start without
     ([threat model](threat-model.md#assumptions), #3085). CR0.NW stays clear while
     the root runs (`cr0_clear`, #1287): hv never sets it for the root (#1277), and VM entries and exits leave CR0's CD
     and NW as they are (SDM Vol. 3C §27.3.2.1 for VM entries and §28.5.1 for VM exits), so the processor keeps hv's own,
@@ -891,8 +891,8 @@ and hv-svm's runner enters the block, as TRUSTED.md's rows for hv's SVM root and
 Nothing checks:
 - that nothing else in hv enters the root's block, beyond the review fact behind T8;
 - that the glue picks the right platform facts (FADT PM1 ports, `\_S5`), though they're parsed by verified code;
-- that the platform has no other way to sleep than the PM1 control registers and the SMI command port, and that these
-  are only where the FADT has them ([threat model](threat-model.md#assumptions), #3085);
+- that the platform has no other way to sleep than PM1's control registers and the S4BIOS request at the SMI command
+  port, and that their ports are only where the FADT has them ([threat model](threat-model.md#assumptions), #3085);
 - liveness: parked vCPUs and gate spins.
 
 ## The child run loop: DispatchVp
