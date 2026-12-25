@@ -243,6 +243,10 @@ instructions as on VMX.
     window then waits for that run's exit: an NMI is never lost and never goes ahead of the #DB;
   - with a delivery planned, a redelivery or the VMM's event 0, the backend discards every pending bit, enabled or
     not, as VMX's vectoring entry clears the whole field (§29.7.3), so that none waits for DR7 to enable it later;
+  - a breakpoint that DR7 doesn't enable is discarded with nothing planned too: no entry delivers it, and VMX's exit
+    clears it (§30.3.4). It goes at the entry, not at the end of the run, which can enter several times: a guest that
+    enabled the breakpoint in between would take a #DB that never happened. One difference stays: where a guest exits
+    in a MOV SS shadow right after the entry, VMX may keep the bit, and a VMM can read it back;
   - a software event's delivery in an interrupt shadow is unsupported, though: VMX's entry keeps the #DB where MOV SS
     made the shadow and discards it where STI did, and the view's one shadow bit can't tell them apart. INT1's, which
     hv redelivers as a software exception, is refused too, though VMX discards the #DB for it, a privileged software
