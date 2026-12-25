@@ -13,7 +13,10 @@ use vstd::prelude::*;
 
 use hv_spec::abi::apic::vlapic_names;
 use hv_spec::exit::flush::child_call;
-use hv_spec::exit::{ApicResult, Exit, ExitInfo as Report, Halt, Observed, handled, to_root};
+use hv_spec::exit::{
+    ApicAccess, ApicResult, Exit, ExitInfo as Report, Halt, Observed, cr8_source, eoi_broadcast,
+    handled, mov_rights, to_root,
+};
 use hv_spec::invariant::inv;
 use hv_spec::prim::{CpuId, ROOT, Regs, VpRef};
 use hv_spec::state::{Activity, Backend, Event, IrqSource, State, Vp};
@@ -25,15 +28,18 @@ use hv_virt::exit::Exit as HvExit;
 use hv_virt::exit::spec::model_exit;
 use hv_virt::guest::spec::Guest;
 
+use crate::apic::access::spec::{page_gpa, side_result};
+use crate::apic::halt::Halt as HvHalt;
 use crate::apic::history::LocalView;
 use crate::apic::plan::spec::{fresh, tied_view};
 use crate::apic::regs::spec::side_regs;
 use crate::child::steps::{Phase, Point, Step, Steps};
-use crate::child::{Served, requeued};
+use crate::child::{Accessed, Served, requeued, spec_is_pic, spec_keep};
 use crate::record::Record;
 use crate::switch::answered::answered_as;
 use crate::switch::effected::modeled;
 use crate::switch::flushed::flush_run;
+use crate::switch::halt::model_halt;
 use crate::switch::reflected::uncut;
 use crate::vps::regs::spec::held;
 
@@ -190,6 +196,34 @@ pub open spec fn leg<B: ControlBlock>(
     Leg { step, from: run.at(i as int), to, s, cpu, v, side }
 }
 
+/// The record that an exit at point `p` leaves before hv handles it: with the delivery to redo that it
+/// cut short, or else the one that its entry held back, marked the PIC's if it's the vector that the
+/// entry carried, as `child::steps::none_lost` has it.
+pub open spec fn kept<B: ControlBlock>(p: Point<B>) -> Record<B> {
+    match p.phase {
+        Phase::Exited { info, held, carried, .. } => {
+            let redo = spec_keep(info.interrupted, held);
+            Record { redo, redo_pic: spec_is_pic(redo, carried), ..p.rec }
+        },
+        _ => p.rec,
+    }
+}
+
+/// hv-spec's VP may make access `a` with the registers `regs`, as `stage_b::access::lemma_access_b`
+/// asks:
+/// - a MOV to CR8's operand, as hv read it, is the one that hv-spec reads (`exit::cr8_source`, #2784);
+/// - an access to the xAPIC page is the exit's, at an address that the VP's partition doesn't map for the
+///   MOV. hv asks its host for that (`Host::spurious`), and an answer is the host's word.
+pub open spec fn may_access<B: ControlBlock>(a: Accessed<B>, s: State, regs: Regs) -> bool {
+    let info = a.rec.block.exit_report();
+    &&& a.access is Cr8Write ==> a.operand == cr8_source(regs, info)
+    &&& a.op matches ApicAccess::Page { mov, .. } ==> {
+        let (gpa, m) = (info.guest_physical_address, s.aspace(a.vp.partition));
+        &&& gpa == page_gpa(a.access)
+        &&& !(m.contains_key(gpa / 4096) && mov_rights(mov).within(m[gpa / 4096].perms))
+    }
+}
+
 impl<B: ControlBlock> Leg<B> {
     /// The registers that the VP has once it ran to the ones that record `rec` holds, with its vLAPIC
     /// as its APIC side has it, which only hv changes.
@@ -337,9 +371,10 @@ impl<B: ControlBlock> Leg<B> {
     /// - for an event that goes back, `Untake`; for the PIC's, only where the run page takes it;
     /// - for an exit, `Run` to the registers that the record holds there, and hv-spec's own exit, two
     ///   for an exception that shuts the VP down, or none for an exit after which the VP just runs on;
+    ///   at a HLT, a due timer's `Expire` comes in between;
     /// - for hv's own return, `Exit::Yield`.
     ///
-    /// hv's work at a stage B VP's exits, and those exits, come next (#3034).
+    /// A stage B VP's exits come next (#3034), but for hv's work under the VP's lock.
     #[verifier::opaque]
     pub open spec fn takes(self, t: State) -> bool {
         let (s, cpu, apic) = (self.s, self.cpu, self.from.rec.apic);
@@ -359,6 +394,26 @@ impl<B: ControlBlock> Leg<B> {
                 next(s, t, SpecStep::Untake { cpu, event })
             } else {
                 t == s
+            },
+            Step::Accessed(a) => if a.outcome is Unclaimed {
+                t == s
+            } else {
+                let result = side_result(a.outcome, a.left.value()->Some_0);
+                let x = Exit::Apic { op: a.op, result, tsc: a.tsc as nat };
+                &&& self.runs(kept(self.from))
+                &&& self.exits(self.ran(kept(self.from)), t, x, a.rec.block.exit_report())
+            },
+            Step::Halted(h, d) => {
+                let (b, same) = (self.ran(h.kept()), d.read.key() == d.found.key());
+                let x = Exit::StageBHlt { decision: model_halt(d.decision->Some_0) };
+                &&& self.runs(h.kept())
+                &&& exists|m: State| #[trigger]
+                    self.expires(b, m, same, d.read.value()->Some_0) && self.exits(
+                        m,
+                        t,
+                        x,
+                        h.report(),
+                    )
             },
             Step::Passed(e) => self.runs(e.rec) && t == self.ran(e.rec),
             Step::Forwarded(e, _) => {
@@ -403,14 +458,16 @@ impl<B: ControlBlock> Leg<B> {
     /// - for a stage A VP's plan, the events that hv's snapshot read are the VP's pending ones, on the
     ///   word of hv's DispatchVp glue, and with the ones that hv gave back to its slot, which have no step
     ///   in the list yet (#3030); and no write cleared one while the snapshot read them (`quiet`);
+    /// - for an access to the vLAPIC, hv-spec's VP may make it (`may_access`, #2784);
+    /// - for a stage B VP's HLT, the window that the VMM asks for in the run page is hv-spec's;
     /// - for an exit that hv forwards or serves, but a stage A VP's HLT, hv-spec takes hv's exit, as
     ///   hv-virt's `lemma_route` says of hv's routing, with what hv read of the host as the model has it
     ///   (#3031, `answered_as`), and the platform's backend is the one of the host;
     /// - for a call that hv serves, the VP's XMM0 to XMM5 are still the ones from before the run (`serves`,
     ///   #3034). Past the first call where they aren't, nothing is said of the run yet.
     ///
-    /// Where hv stops the machine, nothing helps: hv-spec's steps end there. hv's
-    /// work at a stage B VP's exits, and those exits, come next (#3034).
+    /// Where hv stops the machine, nothing helps: hv-spec's steps end there. A
+    /// stage B VP's exits come next (#3034), but for hv's work under the VP's lock.
     #[verifier::opaque]
     pub open spec fn given(self) -> bool {
         let (x, apic) = (self.s.vp(self.v), self.from.rec.apic);
@@ -424,6 +481,8 @@ impl<B: ControlBlock> Leg<B> {
                 &&& l.planned_a.quiet
             },
             Step::Untaken(_) | Step::Probed(_) => apic,
+            Step::Accessed(a) => apic && may_access(a, self.s, self.regs(kept(self.from))),
+            Step::Halted(_, d) => apic && d.window == x.window,
             Step::Forwarded(e, _) => !apic && (e.info.exit is Hlt || exists|t: State| #[trigger]
                 self.takes(t)),
             Step::Served(y) => !apic && {
