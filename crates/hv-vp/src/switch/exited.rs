@@ -16,13 +16,16 @@
 //! hv takes back (`child::page`): hv completes the MOV, or has the VP make it again. If the run then
 //! returns, for a receiver that the access woke, an EOI that the vLAPIC broadcast, or the limit of
 //! handled exits, it states no `Exited`.
+//!
+//! A stage A VP's HLT goes to the root too, once hv completed it, which `exit::saved` does as well
+//! (`lemma_hlt_a`).
 
 use vstd::prelude::*;
 
 use hv_abi_verus::register::register_name as name;
 use hv_spec::abi::apic::vlapic_names;
 use hv_spec::abi::{past_vmcall, reg};
-use hv_spec::exit::{Exit, ExitInfo as Report, cut_short, saved, to_root};
+use hv_spec::exit::{Exit, ExitInfo as Report, cut_short, exit, saved, to_root};
 use hv_spec::prim::{CpuId, ROOT, Regs};
 use hv_spec::state::{RunState, State, Vp};
 use hv_virt::block::ControlBlock;
@@ -32,7 +35,9 @@ use hv_virt::exit::ExitInfo;
 use crate::apic::history::LocalView;
 use crate::child::{Exited, spec_keep};
 use crate::record::Record;
+use crate::record::spec::child_guest;
 use crate::switch::handled::lemma_redo;
+use crate::switch::stage_b::hlt::lemma_completed_held;
 use crate::switch::stage_b::side::models;
 use crate::vps::regs::proofs::{lemma_loc, lemma_origin_pic};
 use crate::vps::regs::spec::{held, interruption, names};
@@ -134,6 +139,47 @@ pub proof fn lemma_exited_a<B: ControlBlock>(s: State, cpu: CpuId, exited: Exite
     lemma_saved_same(x, s.vp(v).regs, m);
     let u = to_root(s, cpu, x, m);
     assert(u.vp(v) == Vp { run: RunState::Idle, window: false, ..s.vp(v) });
+}
+
+/// A stage A VP's run that returns the CPU to the root after the VP's HLT, as `exited` says
+/// (`child::Exited::halted`), from a state `s` whose VP on CPU `cpu` the model holds as the view of
+/// the record that hv completed the HLT from (`child::Exited::at`), whatever its run state and window
+/// request, is hv-spec's `Exit::Hlt`, which the backend reports as `exited.report()`: it leaves the
+/// VP as the view of the record that the run returns. hv completes the HLT as `exit::saved` does
+/// (`stage_b::hlt::lemma_completed_held`), from a guest whose IA32_DEBUGCTL is 0, as a child's always
+/// is (`record::spec::child_guest`).
+pub proof fn lemma_hlt_a<B: ControlBlock>(s: State, cpu: CpuId, exited: Exited<B>)
+    requires
+        exited.halted(),
+        child_guest(exited.ran),
+        reports(exited.info, exited.report()),
+        s.cpus.contains_key(cpu),
+        s.running(cpu).partition != ROOT,
+        !s.partitions[s.running(cpu).partition].apic,
+        ({
+            let vp = s.vp(s.running(cpu));
+            vp == Vp { run: vp.run, window: vp.window, ..exited.at().view(vp.events) }
+        }),
+    ensures
+        ({
+            let (v, m) = (s.running(cpu), exited.report());
+            let t = to_root(s, cpu, Exit::Hlt, m);
+            &&& exit(s, t, cpu, Exit::Hlt, m)
+            &&& t.vp(v) == exited.rec.view(s.vp(v).events)
+        }),
+{
+    let (v, m, at) = (s.running(cpu), exited.report(), exited.at());
+    reveal(Exited::halted);
+    lemma_held_saved(at, exited.info, exited.held, m);
+    lemma_saved_same(Exit::Hlt, s.vp(v).regs, m);
+    lemma_completed_held(at, exited.rec, exited.info.insn_len);
+    let t = to_root(s, cpu, Exit::Hlt, m);
+    assert(t.vp(v) == Vp {
+        run: RunState::Idle,
+        window: false,
+        regs: saved(Exit::Hlt, s.vp(v).regs, m),
+        ..s.vp(v)
+    });
 }
 
 /// A stage B VP's run that returns the CPU to the root after an exit that hv forwards, as `exited`
