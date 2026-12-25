@@ -9,9 +9,10 @@ use hv_hwspec::bits::bit;
 use hv_hwspec::svm::caps::SvmCaps;
 use hv_intrinsics::svm::Switch;
 use hv_virt::flush::Refreshed;
+use hv_virt::guest::spec::Guest;
 use vstd::prelude::*;
 
-use super::{Mitigations, Permit, Vmrun};
+use super::{Mitigations, Permit, State, Vmrun};
 use crate::asid::Assigned;
 
 verus! {
@@ -53,6 +54,28 @@ impl Vmrun {
     /// The code with which the VMRUN exited (EXITCODE).
     pub open(super) spec fn code(self) -> u64 {
         self.code
+    }
+
+    /// EXITINFO2 of its exit, which has the address of a page fault (§15.12.15).
+    pub open(super) spec fn info2(self) -> u64 {
+        self.info2
+    }
+
+    /// hv-virt's view of the block that hv composed the VMRUN from (`block::run::Prepared::taken`).
+    pub open(super) spec fn guest(self) -> Guest {
+        self.guest
+    }
+
+    /// What the guest found in the processor's registers as it entered, before any event that the
+    /// VMRUN injects, if the VMRUN passed its checks, so that the guest ran.
+    pub open(super) spec fn found(self) -> State {
+        self.found
+    }
+
+    /// What the guest left in them as it exited, if the exit defines that (hv-hwspec's
+    /// `svm::exit::save_defined`).
+    pub open(super) spec fn left(self) -> State {
+        self.left
     }
 }
 

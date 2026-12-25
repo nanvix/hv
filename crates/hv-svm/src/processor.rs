@@ -648,6 +648,7 @@ impl<H> Runner<H> {
         } else {
             None
         };
+        let ghost cpu = self.cpu;
         // SAFETY: SVM is on with this processor's host save area (`cpu::enable`), and hv runs with
         // RFLAGS.IF clear. The block's controls keep its guest within what hv gave it, with NMIs
         // intercepted, and no other processor runs it. They intercept SMIs for a child alone
@@ -658,8 +659,11 @@ impl<H> Runner<H> {
         // the guest's writes to the MSR whatever its policy decides (`Filter`'s invariant,
         // `filter::spec::guarded`).
         let (e, Tracked(ran)) = unsafe {
-            block.run(self.host, self.gate, &mut switch, kick, &self.cpu, prepared)
+            block.run(self.host, self.gate, &mut switch, kick, &mut self.cpu, prepared)
         };
+        proof {
+            self.cpu.lemma_ran_since(&cpu);
+        }
         if let Entry::Gated = e {
             put_back_at(block, &snapshot, Ghost(taken), Ghost(End::Held));
             return (Ran::Gated, snapshot, Ghost(taken));

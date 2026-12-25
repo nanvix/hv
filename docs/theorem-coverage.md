@@ -1058,12 +1058,16 @@ hold, below).
   keeps the record's limits and CPUID entries (`Record::keeps_areas`), and the run states them too.
 - **Not proved.**
   - **That a child runs on its own registers, and the root on its own again (#3026),** except, under VMX, for CR2, DR0
-    to DR3, DR6, and the general registers but RSP (above). The model leaves the world switch to hv, and hv's proofs
+    to DR3, DR6, and the general registers but RSP (above). Under SVM, hv-svm's `Block::run` proves it of a single VMRUN
+    (`block::run::regs::ran_on_own`): the guest finds in each register what its block holds, and the block then holds
+    what the guest left, if the exit defines that. This leaves out RIP, RFLAGS, DR6, and IA32_DEBUGCTL, which hv-svm
+    changes itself around a run, IA32_SPEC_CTRL, and what a guest finds in LSTAR, CSTAR, and KernelGsBase where the
+    block's address isn't canonical. The model leaves the world switch to hv, and hv's proofs
     stop at its own records (above): no contract says that the processor holds a record's values while the child runs,
     or the root's afterwards. hv-vp's run doesn't see what hv-vmx's entry ensures of those registers either, since
-    hv-virt's `Processor` can't say it. That rests on trusted code (below); on hv-vp's `dispatch`, hv-svm's `Runner`
-    and `Block::run`, and, for the registers that VMX's transitions switch, hv-vmx's `run`, which make the switch
-    without saying so in their contracts; on the run's calls that load a child's XCR0 and IA32_XSS and issue its IBPB
+    hv-virt's `Processor` can't say it. That rests on trusted code (below); on hv-vp's `dispatch`, hv-svm's `Runner`,
+    and, for the registers that VMX's transitions switch, hv-vmx's `run`, which make the switch without saying so in
+    their contracts; on the run's calls that load a child's XCR0 and IA32_XSS and issue its IBPB
     (`Host::xsetbv`, `clear_xss`, `ibpb`). So it rests on review, host tests, and the root payloads' `world` case.
   - What stands at the two ends of the mitigations, which #3025's contracts leave as it was. That hv's glue hands each
     CPU the mitigations that hv-vp chose, and that the trampoline does what its `Switch` says, is trusted. That
@@ -1079,10 +1083,10 @@ hold, below).
   both ways (approved); the general registers and the mitigations across VM entries and exits, IA32_SPEC_CTRL's switch
   among them, in both backends' entry and exit stubs, with every path out of hv-vmx's fenced (#665, #1309); what the
   MOVs of CR2, DR0 to DR3, and DR6 and a VM entry do to these registers and the general ones, under VMX (`CpuRegFile`,
-  #3017, #3026), and the MOVs of DR0 to DR3 under SVM (hv-svm's `DebugRegs`); and that VMREAD, VMWRITE, VMLOAD, and
-  VMSAVE do what they name. That nothing but the switch writes CR2, DR0 to DR3, or DR6 under VMX, or DR0 to DR3 under
-  SVM, while hv runs guests is a review fact, whose names the trust report confines (#3076). No such check covers the
-  others.
+  #3017, #3026), and the MOVs of DR0 to DR3 and a VMRUN under SVM (hv-svm's `DebugRegs` and `Block::run_raw`, #3026);
+  and that VMREAD, VMWRITE, VMLOAD, and VMSAVE do what they name. That nothing but the switch writes CR2, DR0 to DR3,
+  or DR6 under VMX, or DR0 to DR3 under SVM, while hv runs guests is a review fact, whose names the trust report
+  confines (#3076). No such check covers the others.
 - **Assumed.** All CPUs share 5-level paging and their CPUID features. The XSAVE layout of the state that hv switches
   for children is checked instead: a CPU that enumerates it differently from the boot CPU runs no children
   (`world::xsave_same`, #774). Microarchitectural channels are out of scope: against them, SMT stays off unless
