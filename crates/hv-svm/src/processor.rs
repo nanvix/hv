@@ -518,6 +518,7 @@ impl<H> Runner<H> {
             final(block).spec_iret_step() == r.2@.spec_iret_step(),
             r.2@.spec_routed() == old(block).spec_routed(),
             final(block).spec_routed() == old(block).spec_routed(),
+            r.2@.spec_ctrl_view() == old(block).spec_ctrl_view(),
             final(block).spec_ctrl_view() == old(block).spec_ctrl_view(),
             r.4 == r.3.debugctl,
             armed ==> !r.4,
@@ -599,6 +600,7 @@ impl<H> Runner<H> {
             forall|c: virt::Caps| #[trigger] r.2@.filter_ok(c) == old(block).filter_ok(c),
             final(self).spec_valid(&r.2@),
             r.2@.spec_iret_step() == old(block).spec_iret_step(),
+            r.2@.spec_ctrl_view() == old(block).spec_ctrl_view(),
             !(r.0 is Exited) ==> same(*final(block), r.2@),
             holds(r.1, r.2@),
             r.0 is Exited ==> {

@@ -5,18 +5,16 @@ extern crate std;
 
 use std::boxed::Box;
 
-use core::sync::atomic::AtomicBool;
 use hv_hwspec::svm::exit::VMEXIT_HLT;
 use hv_virt::block::ControlBlock;
 use hv_virt::guest::{Owned, Reg, Segment as Name};
 use vstd::prelude::{Ghost, Tracked};
 
-use crate::asid::{Assigned, Pool};
+use crate::asid::Assigned;
 use crate::block::{Block, GuestBits};
-use crate::caps::discover;
-use crate::cpu::{Cpu, Mitigations};
+use crate::cpu::Cpu;
 use crate::filter::{Filter, Maps};
-use crate::fixtures::{KEPT, NPT};
+use crate::fixtures::KEPT;
 use crate::vmcb::{Segment, Vmcb};
 
 /// A block in 64-bit mode at RIP 0x1000, over a VMCB that the test leaks, and the VMCB.
@@ -175,30 +173,6 @@ fn settle_tells_whether_a_run_kept_the_bits_of_cr0_that_hv_owns() {
     assert!(!b.settle(&s, Ghost::assume_new()));
 }
 
-/// Processor 0, as `cpu::enable` leaves it, with no mitigations.
-fn cpu() -> Cpu {
-    static NONE: AtomicBool = AtomicBool::new(false);
-    let caps = discover(&NPT).unwrap();
-    let asids = Pool::new(0, caps.svm().nasid - 1);
-    let mitigations = Mitigations {
-        spec_ctrl: None,
-        clear_divider: false,
-        verw: false,
-        fill_rsb: false,
-        ibpb: false,
-        verw_selector: 0,
-    };
-    Cpu {
-        caps,
-        hsave: 0x1000,
-        mitigations,
-        times_set: Ghost::assume_new(),
-        asids,
-        flush_request: &NONE,
-        r_init: true,
-    }
-}
-
 /// What `cpu` gives block `b`'s next VMRUN.
 fn assign(b: &mut Block, cpu: &mut Cpu) -> Assigned {
     b.assign_asid(cpu, Tracked::assume_new())
@@ -207,7 +181,7 @@ fn assign(b: &mut Block, cpu: &mut Cpu) -> Assigned {
 #[test]
 fn a_block_that_asked_for_a_fresh_asid_takes_one_once() {
     let (mut b, _) = block();
-    let mut cpu = cpu();
+    let mut cpu = Cpu::enabled(0);
     let first = assign(&mut b, &mut cpu);
     cpu.exited(first, VMEXIT_HLT, Tracked::assume_new());
     assert_eq!(assign(&mut b, &mut cpu).asid, first.asid);
@@ -222,7 +196,7 @@ fn a_block_that_asked_for_a_fresh_asid_takes_one_once() {
 #[test]
 fn a_block_that_gave_up_its_asid_takes_a_fresh_one() {
     let (mut b, _) = block();
-    let mut cpu = cpu();
+    let mut cpu = Cpu::enabled(0);
     let first = assign(&mut b, &mut cpu);
     cpu.exited(first, VMEXIT_HLT, Tracked::assume_new());
     // A run that the run path put back may have cached translations of the discarded state.

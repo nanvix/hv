@@ -116,9 +116,11 @@ pub ghost struct Setting {
 pub struct Cpu {
     pub(crate) caps: Caps,
     pub(crate) hsave: u64,
-    pub(crate) mitigations: Mitigations,
+    // Private, as its count is, so that nothing outside this module changes either without
+    // `set_mitigations`.
+    mitigations: Mitigations,
     /// How often hv has set `mitigations` (`Setting::times`).
-    pub(crate) times_set: Ghost<nat>,
+    times_set: Ghost<nat>,
     pub(crate) asids: Pool,
     pub(crate) flush_request: &'static AtomicBool,
     pub(crate) r_init: bool,
