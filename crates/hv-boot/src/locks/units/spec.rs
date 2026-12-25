@@ -3,8 +3,8 @@
 
 //! When a DMAR lists every VT-d unit of the host bridge's that it must.
 use super::{
-    ABSENT, ENABLE, GFXVTBAR, GRAPHICS, HOST_BRIDGE, IMAGING, IPUVTDBAR, MCHBAR, Registers,
-    UNIT_BASE, VTDPVC0BAR, WINDOW_BASE,
+    ABSENT, ENABLE, GFXVTBAR, GRAPHICS, HOST_BRIDGE, MCHBAR, Registers, UNIT_BASE, VTDPVC0BAR,
+    WINDOW_BASE,
 };
 use vstd::prelude::*;
 
@@ -37,13 +37,12 @@ pub open spec fn listed(bar: u64, units: Seq<u64>) -> bool {
     bar & ENABLE != 0 && units.contains(bar & UNIT_BASE)
 }
 
-/// The DMAR, whose units' registers are at `units`, lists the unit of every device that's there:
-/// the default unit; the graphics', if there's a graphics; and the imaging unit's, if there's one.
+/// The DMAR, whose units' registers are at `units`, lists the default unit, and the graphics' if
+/// there's a graphics.
 pub open spec fn complete<R: Registers>(regs: &R, units: Seq<u64>) -> bool {
     &&& mchbar(regs) & ENABLE != 0
     &&& listed(register(regs, VTDPVC0BAR), units)
     &&& there(regs, GRAPHICS) ==> listed(register(regs, GFXVTBAR), units)
-    &&& there(regs, IMAGING) ==> listed(quadword(regs, IMAGING, IPUVTDBAR), units)
 }
 
 } // verus!

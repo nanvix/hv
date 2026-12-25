@@ -240,11 +240,11 @@ fn says_each_refusal_as_hvs_log_does() {
         ),
         (
             Refusal::UnitOff {
-                unit: Unit::Imaging,
+                unit: Unit::Default,
                 bar: 0,
             },
-            "nothing translates the DMA of the imaging unit (00:05.0): IPUVTDBAR reads 0x0, so its \
-             VT-d unit is off",
+            "nothing translates the DMA of the devices without a VT-d unit of their own: VTDPVC0BAR \
+             reads 0x0, so its VT-d unit is off",
         ),
         (
             Refusal::UnitLeftOut {

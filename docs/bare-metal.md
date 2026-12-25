@@ -134,7 +134,7 @@ holds:
 
 Unlike the QEMU scenarios' `hv.toml`, the image's has no development-only setting: it never sets
 `unsafe_vtd_without_catch_all`, `unsafe_unlocked_platform`, or `unsafe_missing_microcode`, so hv refuses a DMAR without
-a catch-all VT-d unit, or without the unit of one of the processor's own devices,
+a catch-all VT-d unit, or without the processor's default unit or its graphics',
 a platform whose lock bits it can't check or whose firmware doesn't vouch for its SMI handlers,
 and a CPU that's known to lack a fix against speculation, as it must on real hardware
 ([what hv refuses](#what-hv-refuses-on-bare-metal)).
@@ -271,14 +271,14 @@ The refusals that real firmware may trip:
 - **No catch-all VT-d unit.** One DRHD must have INCLUDE_PCI_ALL set, since a device that no unit lists would do
   DMA without translation. QEMU's DMAR lists its devices instead, which is why only QEMU scenarios set the
   development-only override; never set it on a test machine.
-- **A VT-d unit that the DMAR leaves out.** The processor's graphics and its imaging unit each have a VT-d unit of their
-  own, which the catch-all doesn't replace. hv reads from the processor where the firmware placed these two and the
-  default unit, and starts only if the DMAR lists each one whose device is there, and it's on
+- **A VT-d unit that the DMAR leaves out.** The processor's graphics has a VT-d unit of its own, which the catch-all
+  doesn't replace. hv reads from the processor where the firmware placed that one and the default one. It starts only if
+  the DMAR lists the default unit, and the graphics' if the graphics is there, and if these are on
   ([boot](architecture/boot.md#vt-d-first), #3122).
   - **The symptom** is `hv refuses to start: nothing translates the DMA of the graphics (00:02.0): the DMAR leaves out
     GFXVTBAR's VT-d unit, at 0xfed90000`, or `…: GFXVTBAR reads 0x0, so its VT-d unit is off`. Where hv can't read the
     registers at all, it's `hv refuses to start: hv can't tell where the host bridge's VT-d units are: MCHBAR reads …`.
-  - **What helps:** VT-d turned on in the firmware's setup for the graphics, too, or the device turned off there, or
+  - **What helps:** VT-d turned on in the firmware's setup for the graphics, too, or the graphics turned off there, or
     newer firmware. Never set `unsafe_vtd_without_catch_all`, which makes this refusal a warning, on a test machine.
 - **Platform lock bits.** Before it hands over, firmware must set MSR_BIOS_DONE's IA_UNTRUSTED on every thread,
   leave SMRR valid over TSEG on every CPU, and set the host bridge's lock bits. hv checks them on the host bridges
@@ -900,7 +900,7 @@ The root's three checks run only when hv's VMX discovery accepts the processor: 
 pass. A test machine's hv.toml never sets the development-only overrides: with `unsafe_unlocked_platform`, hv only
 warns about the locks' checks, about SMI handlers that the firmware doesn't vouch for, and about an AMD IOMMU's
 capability block that doesn't lock; with `unsafe_vtd_without_catch_all`, it needs no catch-all unit, and only warns
-about a DMAR that leaves out the unit of one of the processor's own devices; and with
+about a DMAR that leaves out the processor's default unit or its graphics'; and with
 `unsafe_missing_microcode`, it only warns of what the CPUs lack. hv's other stops depend on hv.toml and on what its boot
 pool has left, rather than on the machine, and have no id: the deposit pool's and the partition table's refusals, and the
 boot pool's running out for VT-d, hv's page tables, the CPUs' stacks, or the APs' trampoline. The refusal of a DMAR

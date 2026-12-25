@@ -9,8 +9,9 @@
 //! If the DMAR left one out, the DMA of the device behind it would reach all of memory, and the
 //! table alone can't show that. Nor does its catch-all unit help with the graphics. The datasheets'
 //! volume 1 has "two Intel VT-d DMA remap engines": the graphics', and a default one, which "covers
-//! all devices except iGFX" (631121, page 30; 655258, 34; 743844, 37). The imaging unit has its
-//! own, too. So [`check`] compares the DMAR with the registers that place these units.
+//! all devices except iGFX" (631121, page 30; 655258, 34; 743844, 37). So [`check`] compares the
+//! DMAR with the registers that place these two. The imaging unit and the processor's Thunderbolt
+//! ports have units, too, as laptops' DMARs show. hv doesn't compare these yet (#3122).
 //!
 //! Volume 2 gives the registers, among them the "Graphics Intel VT remap engine registers
 //! (GFXVTBAR)" and the "PEG/DMI VC0 Intel VT remap engine registers (VTDPVC0BAR)": 631122, page 45,
@@ -34,14 +35,12 @@ mod tests;
 verus! {
 
 /// The functions whose registers hv reads, on bus 0, each by its device in bits 7:3 and its
-/// function in bits 2:0: the host bridge, 00:00.0; the graphics, 00:02.0; and the imaging unit,
-/// 00:05.0. One that firmware turned off is "not visible" (DEVEN's D2EN and D5EN: 631122, pages 73
-/// to 75; 655259, 47 to 49; 710723, 76 to 78; 743846, 63 to 65).
+/// function in bits 2:0: the host bridge, 00:00.0, and the graphics, 00:02.0, which is "disabled
+/// and hidden" if firmware turned it off (DEVEN's D2EN: 631122, pages 73 and 75; 655259, 47 and 49;
+/// 710723, 76 and 78; 743846, 63 and 65).
 pub const HOST_BRIDGE: u8 = 0x00;
 
 pub const GRAPHICS: u8 = 0x10;
-
-pub const IMAGING: u8 = 0x28;
 
 /// The vendor ID that hv reads where there's no function.
 pub const ABSENT: u16 = 0xffff;
@@ -64,14 +63,8 @@ pub const GFXVTBAR: u64 = 0x5400;
 /// 743846, 104.)
 pub const VTDPVC0BAR: u64 = 0x5410;
 
-/// IPUVTDBAR, in the imaging unit's configuration space, its upper half in the next doubleword:
-/// that of the imaging unit's. (631122, pages 485 and 486; 710723, 738 and 739.) The S lines have
-/// the imaging unit, too (655258, page 53; 743844, pages 56 and 223), but their volume 2 gives none
-/// of its registers. hv takes them to be the H line's.
-pub const IPUVTDBAR: u8 = 0xf0;
-
-/// What each of these three gives: the base (bits 41:12, of which the 11th generation has 38:12),
-/// and whether the unit's registers are there at all (bit 0).
+/// What each of these two gives: the base (bits 41:12, of which the 11th generation has 38:12), and
+/// whether the unit's registers are there at all (bit 0).
 pub const UNIT_BASE: u64 = 0x3ff_ffff_f000;
 
 pub const ENABLE: u64 = 1 << 0;
@@ -116,7 +109,6 @@ pub enum Unit {
     /// Every device that has no unit of its own.
     Default,
     Graphics,
-    Imaging,
 }
 
 impl Unit {
@@ -125,13 +117,12 @@ impl Unit {
         match self {
             Unit::Default => ("the devices without a VT-d unit of their own", "VTDPVC0BAR"),
             Unit::Graphics => ("the graphics (00:02.0)", "GFXVTBAR"),
-            Unit::Imaging => ("the imaging unit (00:05.0)", "IPUVTDBAR"),
         }
     }
 }
 
-/// Checks that the DMAR, whose units' registers are at `units`, lists the unit of every device
-/// that's there, on a host bridge that hv knows.
+/// Checks that the DMAR, whose units' registers are at `units`, lists the default unit, and the
+/// graphics' if the graphics is there, on a host bridge that hv knows.
 pub fn check<R: Registers>(regs: &R, units: &[u64]) -> (r: Result<(), Refusal>)
     ensures
         r is Ok ==> spec::complete(regs, units@),
@@ -140,9 +131,6 @@ pub fn check<R: Registers>(regs: &R, units: &[u64]) -> (r: Result<(), Refusal>)
     listed(Unit::Default, regs.memory(window + VTDPVC0BAR), units)?;
     if there(regs, GRAPHICS) {
         listed(Unit::Graphics, regs.memory(window + GFXVTBAR), units)?;
-    }
-    if there(regs, IMAGING) {
-        listed(Unit::Imaging, quadword(regs, IMAGING, IPUVTDBAR), units)?;
     }
     Ok(())
 }

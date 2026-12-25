@@ -10,10 +10,10 @@ use super::{Refusal, Registers, Unit, check};
 const WINDOW: u64 = 0xfedc_0000;
 const DEFAULT: u64 = 0xfed9_1000;
 const GRAPHICS: u64 = 0xfed9_0000;
-const IMAGING: u64 = 0xfed9_2000;
 
-/// The units that a complete DMAR lists, in some order.
-const LISTED: [u64; 3] = [GRAPHICS, IMAGING, DEFAULT];
+/// The units of a laptop's DMAR: a Thunderbolt port's, the graphics', the imaging unit's, and the
+/// default one.
+const LISTED: [u64; 4] = [0xfed8_4000, GRAPHICS, 0xfed9_2000, DEFAULT];
 
 /// The functions that are there, what the registers read, and the end of the memory that hv reads.
 struct Machine {
@@ -21,7 +21,6 @@ struct Machine {
     mchbar: u64,
     gfxvtbar: u64,
     vtdpvc0bar: u64,
-    ipuvtdbar: u64,
     end: u64,
 }
 
@@ -38,8 +37,6 @@ impl Registers for Machine {
             (_, 0) => 0x9a14_8086,
             (0x00, 0x48) => self.mchbar as u32,
             (0x00, 0x4c) => (self.mchbar >> 32) as u32,
-            (0x28, 0xf0) => self.ipuvtdbar as u32,
-            (0x28, 0xf4) => (self.ipuvtdbar >> 32) as u32,
             _ => panic!("read {offset:#x} of {function:#x}"),
         }
     }
@@ -53,22 +50,21 @@ impl Registers for Machine {
     }
 }
 
-/// A laptop with the graphics and the imaging unit, and every unit on.
+/// A laptop with its graphics, and both units on.
 fn laptop() -> Machine {
     Machine {
-        functions: vec![0x00, 0x10, 0x28],
+        functions: vec![0x00, 0x10],
         mchbar: WINDOW | 1,
         gfxvtbar: GRAPHICS | 1,
         vtdpvc0bar: DEFAULT | 1,
-        ipuvtdbar: IMAGING | 1,
         end: 1 << 32,
     }
 }
 
 #[test]
-fn takes_a_dmar_that_lists_the_unit_of_each_device_that_is_there() {
+fn takes_a_dmar_that_lists_both_units() {
     assert_eq!(check(&laptop(), &LISTED), Ok(()));
-    // Neither device is there, so neither needs its unit, not even one that's on.
+    // Where the graphics isn't there, its unit doesn't matter, not even one that's on.
     let desktop = Machine {
         functions: vec![0x00],
         ..laptop()
@@ -78,11 +74,7 @@ fn takes_a_dmar_that_lists_the_unit_of_each_device_that_is_there() {
 
 #[test]
 fn refuses_a_dmar_that_leaves_a_unit_out() {
-    for (unit, base) in [
-        (Unit::Default, DEFAULT),
-        (Unit::Graphics, GRAPHICS),
-        (Unit::Imaging, IMAGING),
-    ] {
+    for (unit, base) in [(Unit::Default, DEFAULT), (Unit::Graphics, GRAPHICS)] {
         let units: Vec<u64> = LISTED.into_iter().filter(|other| *other != base).collect();
         let refusal = Refusal::UnitLeftOut { unit, at: base };
         assert_eq!(check(&laptop(), &units), Err(refusal));
@@ -99,20 +91,19 @@ fn refuses_a_dmar_that_leaves_a_unit_out() {
 
 #[test]
 fn refuses_a_unit_that_is_off_though_its_device_is_there() {
-    for unit in [Unit::Default, Unit::Graphics, Unit::Imaging] {
-        let mut machine = laptop();
-        let bar = match unit {
-            Unit::Default => &mut machine.vtdpvc0bar,
-            Unit::Graphics => &mut machine.gfxvtbar,
-            Unit::Imaging => &mut machine.ipuvtdbar,
-        };
-        *bar &= !1;
-        let bar = *bar;
-        assert_eq!(
-            check(&machine, &LISTED),
-            Err(Refusal::UnitOff { unit, bar })
-        );
-    }
+    let refusal = |unit, bar| Err(Refusal::UnitOff { unit, bar });
+    let gfxvtbar = GRAPHICS;
+    let off = Machine {
+        gfxvtbar,
+        ..laptop()
+    };
+    assert_eq!(check(&off, &LISTED), refusal(Unit::Graphics, GRAPHICS));
+    let vtdpvc0bar = 0;
+    let off = Machine {
+        vtdpvc0bar,
+        ..laptop()
+    };
+    assert_eq!(check(&off, &LISTED), refusal(Unit::Default, 0));
 }
 
 #[test]
