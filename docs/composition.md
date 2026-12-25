@@ -412,7 +412,8 @@ that stays unproven; see each path's "Nothing checks".
   4. the exit that returns the CPU to the root, with the exit message.
 
   The T7 refinement of its steps is on main (#2231): each hold, exit and return of the run is the model's step for the
-  VP where the run's code states it, but for the return where hv refuses the VP's entry (#3031), given four
+  VP where the run's code states it, but for two returns (#3031): where hv refuses the VP's entry, and where it shuts
+  down a VP whose XSAVE area XRSTORS wouldn't take. It's given four
   premises, which the paragraph below names where it takes them. The run returns its own steps, each from where the one
   before it ended, a stage B VP's holds at an exit among them (`child::steps::Steps`), and the dispatch hands them on.
   hv-vp proves that hv-spec's go along with them, whatever comes from elsewhere in between, under premises that it
@@ -1026,13 +1027,13 @@ Nothing checks:
 - that the switch happens at all: the glue's `enter` has no postcondition, and only the `world` case tests it. Under
   VMX, CR2, DR0 to DR3, DR6, the general registers, IA32_SPEC_CTRL, and the ones that VM transitions switch are the
   backend's, whose entry says that they switch (#3017, #3026). Under SVM, so are all that it switches but four (T6),
-  among them the SYSCALL MSRs and KernelGsBase, which the glue copies into the block and back. But hv-virt's
-  `Processor::enter` doesn't pass that on (#3026).
-  #1013 (on main, over #912's map from a parked VP's record to hv-spec's model of the VP) states what the switch
-  must load, `loaded`, and proves that it is the model's VP for every register that a child reaches and the model
-  holds, given `record::spec::determined`, which every parked record has. IA32_SPEC_CTRL and IA32_DEBUGCTL, which the
-  model doesn't hold, must hold the VP's own values, which #1013 states against the record. A postcondition of `enter`
-  that it loads `loaded` would close that, with those two MSRs' values as a separate part of it;
+  among them the SYSCALL MSRs and KernelGsBase, which the glue copies into the block and back. hv-virt's
+  `Processor::enter` says so, too, for a child, but hv-vp's run doesn't take that up yet (#3026). #1013 (on main, over
+  #912's map from a parked VP's record to hv-spec's model of the VP) states what the switch must load, `loaded`, and
+  proves that it is the model's VP for every register that a child reaches and the model holds, given
+  `record::spec::determined`, which every parked record has. IA32_SPEC_CTRL and IA32_DEBUGCTL, which the model doesn't
+  hold, must hold the VP's own values, which #1013 states against the record. A postcondition of `enter` that it loads
+  `loaded` would close that, with those two MSRs' values as a separate part of it;
 - the capabilities assumption above;
 - the watchdog's calls and `park_if_stopping` (#1093) in the child loop's `entering` and `exited` hooks, and hv's
   NMI handler that its `nmi` hook runs, which #774's glue makes, with the child loop's `Stop::MachineCheck` sending
