@@ -5,7 +5,9 @@
 
 use hv_hwspec::svm::caps::SvmCaps;
 use hv_hwspec::svm::delivery::interrupt_shadow;
-use hv_hwspec::svm::exit::{VMEXIT_EXCP0, VMEXIT_INTR, VMEXIT_IRET, VMEXIT_NMI, VMEXIT_SMI};
+use hv_hwspec::svm::exit::{
+    VMEXIT_EXCP0, VMEXIT_INTR, VMEXIT_IOIO, VMEXIT_IRET, VMEXIT_NMI, VMEXIT_SMI,
+};
 use hv_spec::exit as model;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps;
@@ -20,7 +22,7 @@ use super::{End, Route, Routed};
 use crate::block::Block;
 use crate::block::complete::mode;
 use crate::block::events::spec::{
-    exit_interrupted, exit_nmi_blocked, rewinds, rewound, window_open,
+    exit_interrupted, exit_nmi_blocked, needs_insn, rewinds, rewound, window_open,
 };
 use crate::block::run::regs::fault;
 use crate::decode as insn;
@@ -30,12 +32,27 @@ use crate::exits::cr::spec::{access, done as cr_done, operand, regs};
 use crate::exits::decode::Decoded;
 use crate::exits::decode::spec::decode;
 use crate::exits::insn::Step;
-use crate::exits::insn::spec::{instruction, step};
+use crate::exits::insn::spec::{instruction, next_len, step};
 use crate::exits::msr::spec::{done as msr_done, raises};
 use crate::step::spec::{armed as stepping_over, finished, outcome, stepping};
 use crate::step::{Armed, BS, Finished, TF};
 
 verus! {
+
+/// Whether `Block::route` reads the bytes at the guest's RIP after block `b`'s exit
+/// (`Block::needs_bytes`): for a software event whose delivery the exit interrupted
+/// (`events::spec::needs_insn`), at an IRET's exit, or for an instruction that hv decodes, but not a
+/// one-byte IN or OUT.
+pub open spec fn needs_bytes(b: Block) -> bool {
+    let (c, g) = (b.page().control, b.guest());
+    let next = next_len(mode(g), g.reg(Reg::Rip), c.exit_info2);
+    c.exit_code != VMEXIT_EXCP0 + 8 && {
+        ||| needs_insn(g, b.entry_rip(), b.page().save.rip, c.exit_int_info)
+        ||| c.exit_code == VMEXIT_IRET
+        ||| decode(c.exit_code, c.exit_info1, c.exit_info2, g.reg(Reg::Dr6)) is Instruction && !(
+        c.exit_code == VMEXIT_IOIO && next == 1)
+    }
+}
 
 /// hv-spec's report of an exit, of an instruction of `len` bytes, with VMX's IDT-vectoring
 /// information and error code `v`: what `exit::cut_short` and hv-virt's `ExitInfo::reports` read of

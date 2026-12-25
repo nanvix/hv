@@ -32,6 +32,8 @@
 
 use core::sync::atomic::AtomicU32;
 #[cfg(verus_only)]
+use hv_hwspec::linear;
+#[cfg(verus_only)]
 use hv_hwspec::regs::Reg as HwReg;
 use hv_hwspec::svm::caps::SvmCaps;
 #[cfg(verus_only)]
@@ -94,10 +96,12 @@ use crate::caps::Caps;
 use crate::cpu::{Cpu, Mitigations, Paging, Permit, Vmrun};
 #[cfg(verus_only)]
 use crate::cpu::{On, Run, Setting};
+#[cfg(verus_only)]
+use crate::fetch;
 use crate::fetch::Port;
 use crate::step::{self, Armed};
 #[cfg(verus_only)]
-use chain::Chain;
+use chain::{At, Chain};
 use refused::Refused;
 
 #[cfg(verus_keep_ghost)]
@@ -139,6 +143,17 @@ pub struct Runner<H> {
     pub(crate) kick: Option<Kick<'static>>,
     /// The processor's paging features, through which a guest's instruction fetch translates.
     pub(crate) paging: Paging,
+}
+
+impl<H: Port> Runner<H> {
+    /// The processor by now, with what it fetches through hv's wiring (`fetch::spec::fetches`).
+    pub open(crate) spec fn at(&self) -> At {
+        At {
+            on: self.on(),
+            fetches: fetch::spec::fetches::<H>(self.spec_paging()),
+            runs: self.spec_runs().len(),
+        }
+    }
 }
 
 /// What hv's wiring does around the entries that `Processor::enter` makes again by itself, after an
@@ -251,6 +266,11 @@ impl<H> Runner<H> {
     /// (`Cpu::spec_mitigations`).
     pub open(crate) spec fn spec_mitigations(&self) -> Setting {
         self.cpu.spec_mitigations()
+    }
+
+    /// The processor's paging features (`Paging::spec_features`).
+    pub open(crate) spec fn spec_paging(&self) -> linear::Features {
+        self.paging.spec_features()
     }
 
     /// `Processor::valid`: the entry checks on `block` for the processor's capabilities. A
@@ -539,6 +559,7 @@ impl<H> Runner<H> {
             final(self).spec_cached() == old(self).spec_cached(),
             final(self).spec_linear() == old(self).spec_linear(),
             final(self).spec_mitigations() == old(self).spec_mitigations(),
+            final(self).spec_paging() == old(self).spec_paging(),
             final(self).cpu.spec_runs() == old(self).cpu.spec_runs(),
             forall|b: Block| #[trigger] final(self).spec_valid(&b) == old(self).spec_valid(&b),
             forall|b: Block| #[trigger]
@@ -610,6 +631,7 @@ impl<H> Runner<H> {
             final(self).spec_cached() == old(self).spec_cached(),
             final(self).spec_linear() == old(self).spec_linear(),
             final(self).spec_mitigations() == old(self).spec_mitigations(),
+            final(self).spec_paging() == old(self).spec_paging(),
             final(self).spec_runs() == old(self).spec_runs(),
             forall|b: Block| #[trigger] final(self).spec_valid(&b) == old(self).spec_valid(&b),
             forall|b: Block| #[trigger]
@@ -705,6 +727,7 @@ impl<H> Runner<H> {
             final(self).spec_cached() == old(self).spec_cached(),
             final(self).spec_linear() == old(self).spec_linear(),
             final(self).spec_mitigations() == old(self).spec_mitigations(),
+            final(self).spec_paging() == old(self).spec_paging(),
             // What the guest found in the processor's registers, and what the block holds of what it
             // left there (T6).
             spec::logged(*old(self), *final(self), old(block).guest(), armed, *final(block), r.0),

@@ -29,7 +29,7 @@ use hv_svm::fetch::{Partition, Port};
 use hv_svm::processor::Reentry;
 use hv_svm::processor::refused::{Cause, Refusal, Refused};
 use hv_virt::flush::{Loan, Refreshed};
-use vstd::prelude::Tracked;
+use vstd::prelude::{Ghost, Tracked, nat};
 
 use crate::exception::Bytes;
 use crate::log::error;
@@ -214,7 +214,11 @@ impl Wiring {
             return Err("the wiring isn't the root's");
         }
         let root = RootPort::nested_root().ok_or("hv hasn't built the root's tables")?;
-        let partition = Partition { port: self, root };
+        let partition = Partition {
+            port: self,
+            root,
+            when: Ghost::assume_new(),
+        };
         Ok(hv_guest::memo::fetch(
             &partition,
             &mut Memo::new(),
@@ -454,7 +458,7 @@ impl Port for Wiring {
     /// read (`unread`), and keeps each read in its ring of the last ones (`reads`); and a child's
     /// while DispatchVp runs one of the child's VPs (`Backend::wire`), through `ChildPort`, at the
     /// nested root of the block that runs.
-    fn read_u64(&self, root: u64, gpa: GuestPhysAddr) -> Option<u64> {
+    fn read_u64(&self, root: u64, gpa: GuestPhysAddr, _: Ghost<nat>) -> Option<u64> {
         if self.partition == hv_vp::shootdown::ROOT {
             let word = RootPort.read(root, gpa);
             self.unread.set(word.err().map(|why| (gpa, why)));

@@ -50,12 +50,11 @@ use vstd::slice::slice_subrange;
 
 #[cfg(verus_only)]
 use super::chain::{
-    Chain, called_off, lemma_begins, lemma_closes, lemma_routes, lemma_stops, routes,
+    At, Chain, called_off, lemma_begins, lemma_closes, lemma_routes, lemma_stops, routes, tells,
 };
 #[cfg(verus_only)]
 use super::proofs::{
-    lemma_enterable, lemma_goes_in, lemma_holding, lemma_in_chain, lemma_logged, lemma_looping,
-    lemma_recorded,
+    lemma_enterable, lemma_holding, lemma_in_chain, lemma_logged, lemma_looping, lemma_recorded,
 };
 use super::refused::Refusal;
 #[cfg(verus_only)]
@@ -72,7 +71,7 @@ use crate::block::exit::Route;
 #[cfg(verus_only)]
 use crate::block::exit::proofs::{lemma_ran_allows, lemma_ran_trans};
 #[cfg(verus_only)]
-use crate::block::exit::spec::{holds_nmi, nmi_owed, page_fault, source};
+use crate::block::exit::spec::{holds_nmi, needs_bytes, nmi_owed, page_fault, source};
 #[cfg(verus_only)]
 use crate::block::exit::{End, Routed};
 use crate::block::run::Snapshot;
@@ -176,13 +175,19 @@ spec fn routed_from(b0: Block, b: Block, r: Route) -> bool {
 impl<H: Port + Reentry> Runner<H> {
     /// The bytes at the guest's RIP if `asked`, as the exit pipeline asks for them
     /// (`Block::needs_bytes`), as the guest's own fetch could read them through hv's wiring, and
-    /// none otherwise.
+    /// none otherwise (`At::decodes`).
     fn bytes(&self, block: &Block, asked: bool) -> (f: Fetched)
+        requires
+            asked == needs_bytes(*block),
         ensures
             f.len <= MAX_INSTRUCTION_LEN,
+            self.at().decodes(*block, f.bytes@.subrange(0, f.len as int)),
     {
+        proof {
+            reveal(At::decodes);
+        }
         if asked {
-            fetch::fetch(block, &self.wiring, self.paging.features())
+            fetch::fetch(block, &self.wiring, self.paging.features(), &self.cpu)
         } else {
             Fetched { bytes: [0u8;MAX_INSTRUCTION_LEN], len: 0 }
         }
@@ -207,16 +212,17 @@ impl<H: Port + Reentry> Runner<H> {
             final(block).guest().nmi_blocked == old(block).guest().nmi_blocked,
             final(block).spec_routed() == old(block).spec_routed(),
             match a {
-                Some(s) => shadow_stepped(old(block).guest(), final(block).guest(), s),
+                Some(s) => shadow_stepped(self.at(), old(block).guest(), final(block).guest(), s),
                 None => final(block).guest() == old(block).guest(),
             },
     {
-        let f = fetch::fetch(block, &self.wiring, self.paging.features());
+        let f = fetch::fetch(block, &self.wiring, self.paging.features(), &self.cpu);
         let a = step::arm(block, slice_subrange(&f.bytes, 0, f.len), false);
         proof {
             let g = old(block).guest();
             lemma_adjusted(g, arbitrary(), *block, 0);
             lemma_same_regs(g, g);
+            assert(self.at().fetched(g, f.bytes@.subrange(0, f.len as int)));
         }
         // A step changes the guest's TF and DR6.BS, which VMRUN's checks don't read.
         if !self.passes(block) {
@@ -474,7 +480,7 @@ impl<H: Port + Reentry> Runner<H> {
                 final(block).guest(),
             ),
             rc.0 is Report ==> adjusts(old(block).guest(), final(block).guest()),
-            routes(self.spec_entry_caps(), *old(block), armed, rc.0, final(block).guest()),
+            routes(self.at(), *old(block), armed, rc.0, final(block).guest()),
             len_fits(taken.guest().injection) ==> {
                 &&& rc.0 matches Route::Report(info) ==> len_fits(info.interrupted)
                 &&& rc.0 is Again ==> len_fits(final(block).guest().injection)
@@ -527,6 +533,7 @@ impl<H: Port + Reentry> Runner<H> {
                 );
             }
             if let Route::Report(info) = route {
+                reveal(tells);
                 assert(Guest { injection: None, ..ex }.allows_exit(info.exit));
             }
         }
@@ -555,9 +562,8 @@ impl<H: Port + Reentry> Runner<H> {
     ) -> (n: Next)
         requires
             looping(r0, *self, b0, taken, armed),
-            // By its own record, the processor's last VMRUN had the guest and the step that hv-svm
-            // may go in with (#3167), and it's that VMRUN's exit that the block holds (#3027).
-            goes_in(b0, taken, armed),
+            // By its own record, the processor's last VMRUN had this guest and step, and it's that
+            // VMRUN's exit that the block holds (#3027).
             exited_from(*self, ran, taken, armed is Some, *old(block)),
             child_kept(start.child, start.debugctl, start.activity, taken.guest()),
             start.child == b0.placement().child,
@@ -586,7 +592,7 @@ impl<H: Port + Reentry> Runner<H> {
                 &&& carries(r0, *self, b0, *final(block))
                 &&& child_kept(start.child, start.debugctl, start.activity, final(block).guest())
                 &&& reentered(*final(block))
-                &&& goes_in(b0, *final(block), a)
+                &&& goes_in(self.at(), b0, *final(block), a)
             },
     {
         let rip = block.exit_rip();
@@ -862,7 +868,7 @@ impl<H: Port + Reentry> Runner<H> {
             start.debugctl == b0.guest().reg(Reg::DebugCtl),
             start.activity == b0.guest().activity,
             holds(*first, b0),
-            goes_in(b0, *old(block), armed),
+            goes_in(old(self).at(), b0, *old(block), armed),
             again ==> reentered(*old(block)),
             !again ==> !reentered(*old(block)),
             check.root() == b0.guest().nested_root,
@@ -877,7 +883,7 @@ impl<H: Port + Reentry> Runner<H> {
                 &&& carries(r0, *final(self), b0, *final(block))
                 &&& child_kept(start.child, start.debugctl, start.activity, final(block).guest())
                 &&& reentered(*final(block))
-                &&& goes_in(b0, *final(block), a)
+                &&& goes_in(final(self).at(), b0, *final(block), a)
             },
             passes(old(self).spec_runs(), final(self).spec_runs(), old(held)@, final(held)@),
     {
@@ -897,7 +903,6 @@ impl<H: Port + Reentry> Runner<H> {
         }
         let (outcome, s, taken, ran) = self.enter_once(block, armed, kick, Tracked(check), held);
         proof {
-            lemma_goes_in(b0, b, taken@, armed);
             lemma_looping(r0, *old(self), *self, b0, b, taken@, armed);
             if !(outcome is Exited) {
                 lemma_holding(r0, *self, b0, taken@, *block, armed);
@@ -1037,7 +1042,7 @@ impl<H: Port + Reentry> Runner<H> {
                 again ==> reentered(*block),
                 !again ==> !reentered(*block),
                 !again ==> armed is None,
-                goes_in(b0, *block, armed),
+                goes_in(self.at(), b0, *block, armed),
                 loan.root() == b0.guest().nested_root,
                 loan.cpu() == self.id(),
                 !again ==> loan.fresh(),

@@ -13,6 +13,8 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use hv_guest::regs::Features;
+#[cfg(verus_keep_ghost)]
+use hv_hwspec::linear;
 use hv_hwspec::svm::caps::SvmCaps;
 #[cfg(verus_only)]
 use hv_hwspec::svm::exit::VMEXIT_INVALID;
@@ -664,11 +666,17 @@ impl Paging {
         Paging { features: features() }
     }
 
+    /// The features, in specifications.
+    pub closed spec fn spec_features(&self) -> linear::Features {
+        self.features@
+    }
+
     /// The features, which are well formed, and AMD's.
     pub fn features(&self) -> (f: &Features)
         ensures
             f.wf(),
             f.amd,
+            f@ == self.spec_features(),
     {
         proof {
             use_type_invariant(self);

@@ -7,8 +7,10 @@
 //! says exactly what it is: the guest of each VMRUN is the one that the exit before it gives
 //! (`follows`), the first one's is the one with which `enter` started, and the view that `enter`
 //! leaves is the one that its last exit gives, or the one at whose entry it ended
-//! (`Chain::closes`). It leaves open only what the record of a run doesn't have (`gives`,
-//! `enters_as`). hv-svm makes these changes to the four, and no other:
+//! (`Chain::closes`). It leaves open only what hv keeps beside a guest's view (`gives`). Where the
+//! exit's fields don't name the instruction, hv reads it from the bytes at RIP, and this says which:
+//! the ones that it fetched there since the guest's last run (`At`). hv-svm makes these changes to
+//! the four, and no other:
 //!
 //! - **A software event's RIP.** INT n, INT3, INTO, and ICEBP's #DB push the RIP past their
 //!   instruction, so the VMRUN that injects one enters there (`injected_rip`). If the exit cut the
@@ -48,46 +50,86 @@ use super::Runner;
 use super::spec::{at_entry, goes_in, holds_exit, shadow_stepped};
 use crate::block::Block;
 use crate::block::events::spec::debug_taken;
-use crate::block::exit::spec::{cut, exited, reported, stepped, taken_back};
+use crate::block::exit::spec::{
+    cut, exited, needs_bytes, read, reported, source, stepped, taken_back,
+};
 use crate::block::exit::{End, Route};
 use crate::block::run::regs::{finds_debugctl, keeps_debugctl};
 use crate::cpu::{On, Run};
+use crate::fetch::Port;
+use crate::fetch::spec::Fetches;
 use crate::step::Armed;
 use crate::step::spec::disarmed;
 
 verus! {
 
-/// Guest `y` is exactly the one that the exit of run `e` gives, over which hv stepped the guest
-/// with `a`, if at all, where the exit pipeline of processor `on` takes the exit back into the
-/// guest as `r` (`block::exit::spec::taken_back`).
-///
-/// That reads more than the run's record has: the bytes at RIP, where the exit's fields don't name
-/// the instruction, or, of a software event that the exit cut short, its length; and what hv keeps
-/// beside the guest's view, which is whether the entry kicked its own CPU, whose guest it is, and
-/// the bits of IA32_EFER that the guest may set. This leaves those open, and `Block::route`'s
-/// contract has them. It also leaves open what `holds_exit` does: the bits of CR0, DR6, and DR7
-/// that read as fixed values, and IA32_SPEC_CTRL where hv doesn't switch it.
-pub open spec fn gives(on: On, e: Run, a: Option<Armed>, r: Route, y: Guest) -> bool {
-    exists|b: Block, bytes: Seq<u8>|
-        holds_exit(on, e, b) && keeps_debugctl(e, a, b.guest()) && #[trigger] taken_back(
-            b,
-            a,
-            bytes,
-            on.caps,
-            r,
-            y,
-        )
+/// Processor `on` once it has made `runs` runs of guests, and before the next one, with what it has
+/// fetched (`fetches`).
+pub ghost struct At {
+    pub on: On,
+    pub fetches: Fetches,
+    pub runs: nat,
 }
 
-/// The event that report `info` hands back as cut short, if any, is the one whose delivery block
-/// `b`'s exit cut short (`block::exit::spec::cut`), with its instruction's length if it's a
-/// software event: the planned one, if it never got that far, and otherwise EXITINTINFO's. That
-/// one's length hv-svm reads from the bytes at RIP, which the run's record doesn't have: this says
-/// only that some bytes give it.
-pub open spec fn cut_short(b: Block, info: ExitInfo) -> bool {
+impl At {
+    /// hv has fetched `bytes` at the RIP of the guest in view `g`, since the processor's last run of
+    /// a guest (`fetch::spec::fetched_at`).
+    pub open spec fn fetched(self, g: Guest, bytes: Seq<u8>) -> bool {
+        (self.fetches)(self.runs, g, bytes)
+    }
+
+    /// hv decodes `bytes` after block `b`'s exit, the one of the processor's last run: what it has
+    /// fetched for that, or none if the exit needs none (`block::exit::spec::needs_bytes`).
+    #[verifier::opaque]
+    pub open spec fn decodes(self, b: Block, bytes: Seq<u8>) -> bool {
+        if needs_bytes(b) {
+            self.fetched(b.guest(), bytes)
+        } else {
+            bytes.len() == 0
+        }
+    }
+}
+
+/// Guest `y` is exactly the one that the exit of run `e` gives, over which hv stepped the guest
+/// with `a`, if at all, where the exit pipeline of processor `at` takes the exit back into the
+/// guest as `r` (`block::exit::spec::taken_back`), by the bytes that it fetched (`At::decodes`).
+///
+/// That reads more than the run's record has: what hv keeps beside the guest's view, which is
+/// whether the entry kicked its own CPU, whose guest it is, and the bits of IA32_EFER that the guest
+/// may set. This leaves those open, and `Block::route`'s contract has them. It also leaves open what
+/// `holds_exit` does: the bits of CR0, DR6, and DR7 that read as fixed values, and IA32_SPEC_CTRL
+/// where hv doesn't switch it.
+pub open spec fn gives(at: At, e: Run, a: Option<Armed>, r: Route, y: Guest) -> bool {
+    exists|b: Block, bytes: Seq<u8>|
+        holds_exit(at.on, e, b) && keeps_debugctl(e, a, b.guest()) && at.decodes(b, bytes)
+            && #[trigger] taken_back(b, a, bytes, at.on.caps, r, y)
+}
+
+/// Report `info` says of block `b`'s exit, over which hv stepped the guest with `a`, if at all, what
+/// the exit's fields give, with the bytes `bytes` at RIP: the exit itself, of the guest that it left
+/// (`block::exit::spec::source`), and the event whose delivery it cut short, if any (`cut`), with
+/// its instruction's length if it's a software event. That's the planned one, if it never got that
+/// far, and otherwise EXITINTINFO's.
+#[verifier::opaque]
+pub open spec fn tells(
+    caps: SvmCaps,
+    b: Block,
+    a: Option<Armed>,
+    bytes: Seq<u8>,
+    info: ExitInfo,
+) -> bool {
+    let c = b.page().control;
+    let exit = (c.exit_code, c.exit_info1, c.exit_info2);
     &&& info.reportable()
-    &&& exists|bytes: Seq<u8>|
-        info.interrupted == #[trigger] cut(b, b.page().control.exit_int_info, bytes)
+    &&& info.interrupted == cut(b, c.exit_int_info, bytes)
+    &&& exists|d: Block|
+        {
+            &&& d.guest() == exited(b, a) && d.efer_bits() == b.efer_bits()
+            &&& source(
+                #[trigger] read(d, exit, bytes, caps, b.spec_kicked(), Route::Report(info)),
+                info,
+            )
+        }
 }
 
 /// Report `info` hands back event `i`, which was to go in, if any, with its instruction's length if
@@ -97,42 +139,40 @@ pub open spec fn hands_back(info: ExitInfo, i: Option<Injection>) -> bool {
 }
 
 /// What `Block::route` promises of guest `y`, which it leaves with route `r` after block `b`'s
-/// exit, over which hv stepped the guest with `a`, if at all: exactly the one that goes back in
-/// (`taken_back`), or that the exit left, where it reports it (`reported`), with the event that the
-/// exit cut short (`cut_short`), which unblocks the guest's NMIs if it's an NMI. Of one that hv
-/// puts back, it promises nothing.
-pub open spec fn routes(caps: SvmCaps, b: Block, a: Option<Armed>, r: Route, y: Guest) -> bool {
-    match r {
-        Route::PutBack => true,
-        Route::Report(info) => {
-            &&& stepped(b, a) && cut_short(b, info)
-            &&& reported(exited(b, a), info.interrupted, y)
-        },
-        _ => exists|bytes: Seq<u8>| #[trigger] taken_back(b, a, bytes, caps, r, y),
-    }
+/// exit, the one of the last run of processor `at`, over which hv stepped the guest with `a`, if at
+/// all, by the bytes that hv fetched (`At::decodes`): exactly the one that goes back in
+/// (`taken_back`), or that the exit left, where it reports it (`reported`, `tells`), with the
+/// guest's NMIs unblocked if the exit cut one short. Of one that hv puts back, it promises nothing.
+pub open spec fn routes(at: At, b: Block, a: Option<Armed>, r: Route, y: Guest) -> bool {
+    r is PutBack || exists|bytes: Seq<u8>| #[trigger]
+        at.decodes(b, bytes) && match r {
+            Route::Report(info) => {
+                &&& stepped(b, a) && tells(at.on.caps, b, a, bytes, info)
+                &&& reported(exited(b, a), info.interrupted, y)
+            },
+            _ => taken_back(b, a, bytes, at.on.caps, r, y),
+        }
 }
 
-/// Guest `t` is the one with which hv enters, with step `a`, if any, where the exit pipeline left
-/// guest `y` with route `r`, or where the `enter` started with it (`None`), as `spec::goes_in`
-/// says:
+/// Guest `t` is the one with which hv enters on processor `at`, with step `a`, if any, where the
+/// exit pipeline left guest `y` with route `r`, or where the `enter` started with it (`None`), as
+/// `spec::goes_in` says:
 /// - after an IRET's exit, `y` itself, which the pipeline has set up for its step over the IRET;
 /// - otherwise, `y` with its pending #DB taken (`debug_taken`), as hv steps it over the instruction
 ///   in its interrupt shadow, if it does (`spec::shadow_stepped`).
-///
-/// Which instruction that is, hv reads from the bytes at RIP, which the run's record doesn't have:
-/// this says only that some bytes give the step.
-pub open spec fn enters_as(y: Guest, r: Option<Route>, t: Guest, a: Option<Armed>) -> bool {
+pub open spec fn enters_as(at: At, y: Guest, r: Option<Route>, t: Guest, a: Option<Armed>) -> bool {
     match (r, a) {
         (Some(Route::Step(s)), _) => a == Some(s) && t == y,
-        (_, Some(s)) => shadow_stepped(debug_taken(y), t, s),
+        (_, Some(s)) => shadow_stepped(at, debug_taken(y), t, s),
         (_, None) => t == debug_taken(y),
     }
 }
 
 /// Guest `t`, with which hv entered with step `s`, if any, is exactly the one that the exit of run
-/// `e` gives, over which hv stepped the guest with `a`, if at all.
-pub open spec fn follows(on: On, e: Run, a: Option<Armed>, t: Guest, s: Option<Armed>) -> bool {
-    exists|r: Route, y: Guest| #[trigger] gives(on, e, a, r, y) && enters_as(y, Some(r), t, s)
+/// `e` gives, the last one that processor `at` had made, over which hv stepped the guest with `a`,
+/// if at all.
+pub open spec fn follows(at: At, e: Run, a: Option<Armed>, t: Guest, s: Option<Armed>) -> bool {
+    exists|r: Route, y: Guest| #[trigger] gives(at, e, a, r, y) && enters_as(at, y, Some(r), t, s)
 }
 
 /// Guest `t`, which was to go in with step `a`, if any, as hv leaves it where the `enter` ends
@@ -167,10 +207,12 @@ pub open spec fn last_route(b: Block) -> Option<Route> {
     }
 }
 
-/// The VMRUNs of one `Processor::enter`: the processor, the runs that it had made when the `enter`
-/// started, all that it has made by now, and the guest with which the `enter` started.
+/// The VMRUNs of one `Processor::enter`: the processor, with what it fetches (`At`), the runs that
+/// it had made when the `enter` started, all that it has made by now, and the guest with which the
+/// `enter` started.
 pub ghost struct Chain {
     pub on: On,
+    pub fetches: Fetches,
     pub before: Seq<Run>,
     pub runs: Seq<Run>,
     pub start: Guest,
@@ -178,8 +220,19 @@ pub ghost struct Chain {
 
 impl Chain {
     /// The `enter` that started with runner `r0` and block `b0`, at runner `r`.
-    pub open spec fn of<H>(r0: Runner<H>, r: Runner<H>, b0: Block) -> Chain {
-        Chain { on: r.on(), before: r0.spec_runs(), runs: r.spec_runs(), start: b0.guest() }
+    pub open spec fn of<H: Port>(r0: Runner<H>, r: Runner<H>, b0: Block) -> Chain {
+        let (on, fetches) = (r.on(), r.at().fetches);
+        Chain { on, fetches, before: r0.spec_runs(), runs: r.spec_runs(), start: b0.guest() }
+    }
+
+    /// The processor once it had made `i` runs.
+    pub open spec fn at(self, i: int) -> At {
+        At { on: self.on, fetches: self.fetches, runs: i as nat }
+    }
+
+    /// The processor by now.
+    pub open spec fn now(self) -> At {
+        self.at(self.runs.len() as int)
     }
 
     /// hv stepped the guest in each of the `enter`'s runs as `steps` says, or not at all: the first
@@ -190,10 +243,10 @@ impl Chain {
         let (n, runs) = (self.before.len() as int, self.runs);
         &&& self.before.is_prefix_of(runs)
         &&& steps.len() == runs.len() - n
-        &&& steps.len() > 0 ==> enters_as(self.start, None, runs[n].guest, steps[0])
+        &&& steps.len() > 0 ==> enters_as(self.at(n), self.start, None, runs[n].guest, steps[0])
         &&& forall|k: int|
             0 < k < steps.len() ==> #[trigger] follows(
-                self.on,
+                self.at(n + k),
                 runs[n + k - 1],
                 steps[k - 1],
                 runs[n + k].guest,
@@ -208,7 +261,13 @@ impl Chain {
     pub open spec fn awaits(self, r: Option<Route>, y: Guest) -> bool {
         exists|steps: Seq<Option<Armed>>| #[trigger]
             self.linked(steps) && match r {
-                Some(r) => steps.len() > 0 && gives(self.on, self.runs.last(), steps.last(), r, y),
+                Some(r) => steps.len() > 0 && gives(
+                    self.now(),
+                    self.runs.last(),
+                    steps.last(),
+                    r,
+                    y,
+                ),
                 None => steps.len() == 0 && y == self.start,
             }
     }
@@ -228,7 +287,8 @@ impl Chain {
         if put_back(end) {
             self.went_in(a) && t == self.runs.last().guest
         } else {
-            exists|r: Option<Route>, y: Guest| #[trigger] self.awaits(r, y) && enters_as(y, r, t, a)
+            exists|r: Option<Route>, y: Guest| #[trigger]
+                self.awaits(r, y) && enters_as(self.now(), y, r, t, a)
         }
     }
 
@@ -238,15 +298,16 @@ impl Chain {
     /// - if the gate held it back before anything ran, the one with which it started;
     /// - otherwise the one at whose entry it ended (`stops`, `called_off`).
     ///
-    /// In the first, `info` has the event whose delivery the exit cut short (`cut_short`), and in
-    /// the last two, the one that was to go in (`hands_back`), which `g` no longer has.
+    /// In the first, `info` has what that exit gives, with the event whose delivery it cut short
+    /// (`tells`), and in the last two, the event that was to go in (`hands_back`), which `g` no
+    /// longer has.
     #[verifier::opaque]
     pub open spec fn closes(self, g: Guest, info: ExitInfo, end: End, reported_last: bool) -> bool {
         if reported_last {
             exists|a: Option<Armed>, b: Block| #[trigger]
                 self.went_in(a) && #[trigger] holds_exit(self.on, self.runs.last(), b)
                     && keeps_debugctl(self.runs.last(), a, b.guest()) && routes(
-                    self.on.caps,
+                    self.now(),
                     b,
                     a,
                     Route::Report(info),
@@ -279,9 +340,9 @@ pub proof fn lemma_begins(e: Chain)
 pub proof fn lemma_stops(e: Chain, b0: Block, b: Block, a: Option<Armed>)
     requires
         e.awaits(last_route(b), b.spec_routed().guest),
-        goes_in(b0, b, a) || a is None && at_entry(b0, b),
+        goes_in(e.now(), b0, b, a) || a is None && at_entry(b0, b),
     ensures
-        enters_as(b.spec_routed().guest, last_route(b), b.guest(), a),
+        enters_as(e.now(), b.spec_routed().guest, last_route(b), b.guest(), a),
         forall|end: End| !put_back(end) ==> #[trigger] e.stops(b.guest(), a, end),
 {
     reveal(Chain::stops);
@@ -293,7 +354,7 @@ pub proof fn lemma_went_in(e: Chain, f: Chain, r: Option<Route>, y: Guest, a: Op
     requires
         e.awaits(r, y),
         f == (Chain { runs: e.runs.push(f.runs.last()), ..e }),
-        enters_as(y, r, f.runs.last().guest, a),
+        enters_as(e.now(), y, r, f.runs.last().guest, a),
         finds_debugctl(f.runs.last(), a),
     ensures
         f.went_in(a),
@@ -305,22 +366,28 @@ pub proof fn lemma_went_in(e: Chain, f: Chain, r: Option<Route>, y: Guest, a: Op
     let (n, runs, next) = (e.before.len() as int, e.runs, f.runs);
     let steps = choose|steps: Seq<Option<Armed>>| #[trigger]
         e.linked(steps) && match r {
-            Some(r) => steps.len() > 0 && gives(e.on, runs.last(), steps.last(), r, y),
+            Some(r) => steps.len() > 0 && gives(e.now(), runs.last(), steps.last(), r, y),
             None => steps.len() == 0 && y == e.start,
         };
     let more = steps.push(a);
     assert(next.subrange(0, n) =~= runs.subrange(0, n));
     assert forall|k: int| 0 < k < more.len() implies #[trigger] follows(
-        e.on,
+        f.at(n + k),
         next[n + k - 1],
         more[k - 1],
         next[n + k].guest,
         more[k],
     ) by {
         if k < steps.len() {
-            assert(follows(e.on, runs[n + k - 1], steps[k - 1], runs[n + k].guest, steps[k]));
+            assert(follows(
+                e.at(n + k),
+                runs[n + k - 1],
+                steps[k - 1],
+                runs[n + k].guest,
+                steps[k],
+            ));
         } else {
-            assert(gives(e.on, runs.last(), steps.last(), r->0, y));
+            assert(gives(e.now(), runs.last(), steps.last(), r->0, y));
         }
     }
     assert forall|k: int| 0 <= k < more.len() implies #[trigger] finds_debugctl(
@@ -342,7 +409,7 @@ pub proof fn lemma_routes(e: Chain, a: Option<Armed>, b: Block, r: Route, y: Gue
         e.went_in(a),
         holds_exit(e.on, e.runs.last(), b),
         keeps_debugctl(e.runs.last(), a, b.guest()),
-        routes(e.on.caps, b, a, r, y),
+        routes(e.now(), b, a, r, y),
     ensures
         r is Again || r is Step ==> e.awaits(Some(r), y),
         r matches Route::Report(info) ==> e.closes(y, info, End::Routed, true),
@@ -353,7 +420,7 @@ pub proof fn lemma_routes(e: Chain, a: Option<Armed>, b: Block, r: Route, y: Gue
     reveal(Chain::stops);
     reveal(Chain::closes);
     if r is Again || r is Step {
-        assert(gives(e.on, e.runs.last(), a, r, y));
+        assert(gives(e.now(), e.runs.last(), a, r, y));
     }
 }
 

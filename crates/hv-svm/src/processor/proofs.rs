@@ -40,6 +40,7 @@ use crate::block::run::regs::{
 use crate::block::run::spec::{adjusted_kept, beside_kept, formed, owned_kept, same};
 use crate::block::run_msrs::spec::debugctl_taken;
 use crate::cpu::Vmrun;
+use crate::fetch::Port;
 use crate::step::Armed;
 use crate::step::spec::disarmed;
 
@@ -196,7 +197,7 @@ pub(super) proof fn lemma_once<H>(
 /// which it makes one VMRUN more (`logged`), which ended as `ended`, with runner `r` and block `b`:
 /// where the guest didn't run, or its run left nothing to keep, so that the block is as it was, the
 /// `enter` can end there; and otherwise that run is its last so far (`ran_last`).
-pub(super) proof fn lemma_logged<H>(
+pub(super) proof fn lemma_logged<H: Port>(
     r0: Runner<H>,
     was: Runner<H>,
     r: Runner<H>,
@@ -279,7 +280,7 @@ pub(super) proof fn lemma_recorded<H>(
 /// The same of what the `enter` carries of the exits (`Chain`): the VMRUN of block `b`'s guest,
 /// with step `armed`, if any, is one that the run may make (`goes_in`), and hv ended it as `ended`,
 /// with block `c`.
-pub(super) proof fn lemma_in_chain<H>(
+pub(super) proof fn lemma_in_chain<H: Port>(
     r0: Runner<H>,
     was: Runner<H>,
     r: Runner<H>,
@@ -292,7 +293,8 @@ pub(super) proof fn lemma_in_chain<H>(
     requires
         carries(r0, was, b0, b),
         r.on() == was.on(),
-        goes_in(b0, b, armed),
+        r.spec_paging() == was.spec_paging(),
+        goes_in(was.at(), b0, b, armed),
         logged(was, r, b.guest(), armed, c, ended),
         ended is Gated ==> c.spec_routed().end is Held,
     ensures
@@ -328,18 +330,6 @@ pub proof fn lemma_debug_taken(g0: Guest, g: Guest, h: Guest)
 {
     assert(h.reg(Reg::Cr0) == g.reg(Reg::Cr0) && h.reg(Reg::Cr4) == g.reg(Reg::Cr4));
     assert(h.reg(Reg::DebugCtl) == g.reg(Reg::DebugCtl));
-}
-
-/// What goes in at a VMRUN of the run (`goes_in`) is the guest of block `b` and its last route's
-/// record, so block `c`, which has the same, goes in as `b` does.
-pub(super) proof fn lemma_goes_in(b0: Block, b: Block, c: Block, armed: Option<Armed>)
-    requires
-        goes_in(b0, b, armed),
-        c.guest() == b.guest(),
-        c.spec_routed() == b.spec_routed(),
-    ensures
-        goes_in(b0, c, armed),
-{
 }
 
 /// At an entry of the run from runner `r0` and block `b0` (`looping`), the runner and the block have
@@ -383,6 +373,7 @@ pub(super) proof fn lemma_looping<H>(
         q.spec_cached() == p.spec_cached(),
         q.spec_linear() == p.spec_linear(),
         q.spec_mitigations() == p.spec_mitigations(),
+        q.spec_paging() == p.spec_paging(),
         p.spec_iret() ==> q.spec_iret(),
         q.spec_valid(&c),
         c.guest() == b.guest(),
