@@ -1049,16 +1049,16 @@ hold, below).
     checks (`Checks`) or loses what a child's guest keeps (`Kept`), or as a reported exit that didn't enter
     (`NotEntered`), with that evidence on `Runner::give_up`'s contract, since the put-back discards that state; a broken
     VMRUN's has the code in the VMCB and what broke it (`End::Broken`, `processor::spec::broke`): the code, the VP's
-    IA32_SPEC_CTRL that it left, or the bits of CR0 and CR4 that hv owns; a refused #DB's reason is `own_debug`'s
-    refusal or the failed checks (`End::Debug`); and hv's NMI and the gate's hold need the run to have been held
-    (`End::Held`), which only the gate's `Ran::Gated` and hv's wiring's `Reentry::reenter` record, the gate's hold only
-    with no route back into the guest (`reentered`), so that a hold at a reentry reports hv's NMI rather than discarding
-    what the guest ran. `Processor::gave_up` adds the unsupported exit that `exits::decode` found and `route` reported.
-    `route`'s own `PutBack` has no finer reason: it is the safe side, where the exit pipeline doesn't take the exit. An
-    exit that `route` reports leaves the block with exactly the guest that the exit left, once what hv-svm's entry did
-    to RIP, RFLAGS.TF, and DR6.BS is undone (`block::exit::spec::exited`), but for the blocking of NMIs, which ends
-    where the exit cut an NMI's delivery short (`reported`, #3201). An exit that `route` takes back into the guest
-    without a report is one that hv finishes itself, and `route` says exactly which guest goes back in
+    IA32_SPEC_CTRL that it left, or the bits of CR0 and CR4 that hv owns; one that ends the run once it has taken a
+    pending #DB needs the block to fail the checks then (`End::Debug`); and hv's NMI and the gate's hold need the run to
+    have been held (`End::Held`), which only the gate's `Ran::Gated` and hv's wiring's `Reentry::reenter` record, the
+    gate's hold only with no route back into the guest (`reentered`), so that a hold at a reentry reports hv's NMI
+    rather than discarding what the guest ran. `Processor::gave_up` adds the unsupported exit that `exits::decode` found
+    and `route` reported. `route`'s own `PutBack` has no finer reason: it is the safe side, where the exit pipeline
+    doesn't take the exit. An exit that `route` reports leaves the block with exactly the guest that the exit left, once
+    what hv-svm's entry did to RIP, RFLAGS.TF, and DR6.BS is undone (`block::exit::spec::exited`), but for the blocking
+    of NMIs, which ends where the exit cut an NMI's delivery short (`reported`, #3201). An exit that `route` takes back
+    into the guest without a report is one that hv finishes itself, and `route` says exactly which guest goes back in
     (`block::exit::spec::taken_back`, #3167). It's hv's own: the NMI by which hv kicks its own CPU for an NMI window,
     IRET's while hv tracks a blocked NMI, or one that only a step of hv's caught. Or it's an SMI's, which only a child
     takes, or that of an instruction that hv completes, or that raises an exception or an event for the next entry to
@@ -1950,7 +1950,7 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
 
 | What's proved | The statement |
 |---|---|
-| The entry checks decide exactly what hv-hwspec's models of VMX's and SVM's decide. Under SVM, a block must also have a view that the VMCB can hold, and an IA32_SPEC_CTRL within its bits | hv-vmx `checks::vm_entry_checks_pass`, `Vmcs::check`; hv-svm `checks::vmrun_checks_pass`, `Block::check`, `block::entry::spec::valid` |
+| The entry checks decide exactly what hv-hwspec's models of VMX's and SVM's decide. Under SVM, a block must also have a view that the VMCB can hold, no #DB pending in an interrupt shadow that an entry would deliver, and an IA32_SPEC_CTRL within its bits | hv-vmx `checks::vm_entry_checks_pass`, `Vmcs::check`; hv-svm `checks::vmrun_checks_pass`, `Block::check`, `block::entry::spec::valid` |
 | Under SVM, the VMCB that hv-svm composes for an entry (`at_vmrun`) passes VMRUN's checks exactly where the one that the block's check reads (`entered`) does, given an ASID that the CPU has, and a TLB_CONTROL of 0 or 1 | hv-svm `Block::compose`, `block::entry::proofs::lemma_composed_checks` |
 | A child's VP enters only with a block that passed them. So does the root, given that its run loop, trusted glue, checks first, as `enter` requires; under VMX, `run` checks again | hv-virt `Processor::enter`, `Processor::check`; hv-vp `child::enter_planned`; hv-svm `Runner::enter_once` |
 | hv-vmx's `run` rechecks its shadow of the VMCS, and its record of the writes has every field that the checks read, with the shadow's values | hv-vmx `run::run`, `run::record::write_fields`, `run::proofs::lemma_entered_passes` |

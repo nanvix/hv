@@ -292,11 +292,10 @@ pub open spec fn at_entry(b0: Block, b: Block) -> bool {
 }
 
 /// The entry at which the run stopped (`at_entry`) goes ahead: no pending #DB ends the run there
-/// instead, as one does that the block intercepts, or that hv-svm refuses (`own_debug`). It asks
-/// the record's guest, which still has the #DB that the run took since.
+/// instead, as one does that the block intercepts (`own_debug`). It asks the record's guest, which
+/// still has the #DB that the run took since.
 pub open spec fn enters(b0: Block, b: Block) -> bool {
-    let debug = own_debug(b.spec_routed().guest);
-    at_entry(b0, b) && !(debug is Intercepted) && !(debug is Refused)
+    at_entry(b0, b) && !(own_debug(b.spec_routed().guest) is Intercepted)
 }
 
 /// Guest `h` is guest `g` as step `a` runs it over one instruction (`step::arm`), not the IRET that
@@ -371,9 +370,8 @@ pub open spec fn reentered(b: Block) -> bool {
 ///   reported an exit that didn't enter (`NotEntered`);
 /// - where a VMRUN broke (`End::Broken`, `broke`), with the code that it left in the VMCB: a
 ///   triple fault for VMEXIT_SHUTDOWN, and an unsupported exit otherwise;
-/// - with reason 0, where it refused the guest's pending #DB (`End::Debug`), under an interrupt
-///   shadow (#DB's exception code, 41h), or for a block that fails the entry checks once the #DB is
-///   taken (VMEXIT_INVALID's code).
+/// - with reason 0, where the block failed the entry checks once the guest's pending #DB was taken
+///   (`End::Debug`): an unsupported exit with VMEXIT_INVALID's code.
 pub open spec fn gave_up(b: Block, info: ExitInfo) -> bool {
     let t = b.spec_routed();
     match t.end {
@@ -390,10 +388,7 @@ pub open spec fn gave_up(b: Block, info: ExitInfo) -> bool {
             &&& code == VMEXIT_SHUTDOWN ==> info.exit is TripleFault
             &&& code != VMEXIT_SHUTDOWN ==> info.exit == (Exit::Unsupported { reason: code as u32 })
         },
-        End::Debug(reason) => {
-            &&& reason == 0x41 || reason == u32::MAX
-            &&& info.reason == 0 && info.exit == (Exit::Unsupported { reason })
-        },
+        End::Debug => info.reason == 0 && info.exit == (Exit::Unsupported { reason: u32::MAX }),
         _ => false,
     }
 }
