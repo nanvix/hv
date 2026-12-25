@@ -31,6 +31,9 @@ use crate::handler::DiagCalls;
 use crate::page::spec::le_bytes;
 use crate::page::{self, Page};
 
+#[cfg(verus_keep_ghost)]
+mod proofs;
+
 verus! {
 
 /// The size of LogRead's output header, after which the log's bytes start.
@@ -74,6 +77,9 @@ pub fn run<H: DiagCalls>(h: &H, pre: Ghost<State>, rcx: u64, input: &Page, outpu
     if control::code(rcx) == call_code::LOG_READ.0 {
         log_read(h, pre, Ghost(rcx), input, output)
     } else {
+        proof {
+            reveal(crate::call::spec::stats_ran);
+        }
         stats(h, pre, Ghost(rcx), input, output)
     }
 }
@@ -142,19 +148,7 @@ fn stats<H: DiagCalls>(
         hv_spec::abi::code(rcx as nat) == call_code::STATS.0,
     ensures
         r.1 <= PAGE_SIZE,
-        forall|i: Inputs|
-            i.rcx == rcx && i.page == input@ ==> {
-                &&& crate::call::spec::simple_ran(pre@, pre@, #[trigger] decode(i), r.0, r.2@)
-                &&& crate::call::spec::simple_wrote(
-                    pre@,
-                    i,
-                    decode(i),
-                    r.0,
-                    r.2@,
-                    final(output)@,
-                    r.1 as nat,
-                )
-            },
+        crate::call::spec::stats_ran(pre@, rcx, input@, r.0, r.2@, final(output)@, r.1 as nat),
         r.0 == status::SUCCESS ==> crate::call::spec::stats_output(pre@, input@, final(output)@),
 {
     let bytes = Ghost(Output::Bytes { bytes: Seq::empty() });
@@ -164,7 +158,7 @@ fn stats<H: DiagCalls>(
         page::read_u32(input, 12),
     );
     proof {
-        hv_spec::env::proofs::lemma_pool_moves_refl(pre@);
+        proofs::lemma_stats_ran(pre@, rcx, input@, bytes@);
     }
     if scope == stats_scope::HV.0 && partition == 0 && index == 0 {
         let stats = h.hv_stats(pre);
