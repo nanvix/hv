@@ -283,9 +283,12 @@ that stays unproven; see each path's "Nothing checks".
   (`env::received`) is proved: for what the VMM sends, a fixed vector (`apic::send::proofs::lemma_owned_fixed`) or an
   NMI (`directory::slot::addressed::proofs::lemma_nmi`), and for another VP's IPI, in every delivery mode
   (`directory::ipi::model::lemma_delivered`, #3135). So each delivery of an ICR that a VP sends is the model's `Ipi`
-  step at that receiver, of the kind that the ICR names (`lemma_sent`), given that the model's VP has the side that the
-  delivery's hold found. A VP that the model has as the lemmas on its own holds take it
-  (`switch::stage_b::side::models`) has that side, and the step keeps it so (`lemma_models_kept`).
+  step at that receiver, of the kind that the ICR names (`lemma_sent`), given that the sender runs on the sending CPU in
+  the model's state then, and that the model's receiver has the side that the delivery's hold found. A VP that the model
+  has as the lemmas on its own holds take it (`switch::stage_b::side::models`) has that side, and the step keeps it so
+  (`lemma_models_kept`). That the sender runs then is argued here, not proved: a run's IPIs name the VP whose slot its
+  dispatch holds (`child::HeldBus`), and the run sends them only between DispatchVp's step and the exit that ends the
+  dispatch.
   A stage B VP's access to its vLAPIC (hv-vp's `apic::access::apply`) is its exit step (`Apic`),
   which linearizes in its hold: a write at its write of the history, and a read or a fault, which write none, at the
   hold's read of the side. hv-vp proves the access against the model (`switch::stage_b::access::lemma_access_b`,
