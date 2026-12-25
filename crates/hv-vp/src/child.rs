@@ -1104,17 +1104,35 @@ pub open spec fn shuts(d: Disposition, e: Exit) -> bool {
     &&& (e is TripleFault || e is Unsupported)
 }
 
-/// Where the run goes after exit `e`, which disposition `d` routes and hv doesn't handle itself, as
-/// `r` says (`unserved_exit`): it ends with a shutdown at an exit that shuts the VP down (`shuts`),
-/// and at any other that `d` returns to the root, but perhaps a nested fault, which the partition's
-/// tables may no longer cause; it ends for a reason that stops hv where `d` resets the machine; and
-/// it goes on after one of hv's own windows, and an INIT.
-pub open spec fn leads(d: Disposition, e: Exit, r: Option<(Stop, bool)>) -> bool {
+/// The run may end for `stop` at exit `info`, which `route` returns to the root, and which doesn't
+/// shut the VP down: as hv's own return at an external interrupt and an NMI, which are the CPU's, and
+/// at every other with the exit itself, for the VMM. A nested fault may also stop hv, for malformed
+/// tables, or, if `apic`, end the run as hv's own return, so that a stage B VP makes the access to its
+/// xAPIC page again (`page::page_exit`).
+pub open spec fn handed(apic: bool, info: ExitInfo, stop: Stop) -> bool {
+    match info.exit {
+        Exit::ExternalInterrupt | Exit::Nmi => stop is Interrupted,
+        Exit::NestedFault { .. } => stop == Stop::Exit(info) || stop is Reset || apic
+            && stop is Interrupted,
+        _ => stop == Stop::Exit(info),
+    }
+}
+
+/// Where the run goes after exit `info`, which disposition `d` routes and hv doesn't handle itself,
+/// as `r` says (`unserved_exit`): it ends with a shutdown at an exit that shuts the VP down
+/// (`shuts`), and for the exit's own reason at any other that `d` returns to the root (`handed`), but
+/// perhaps a nested fault, which the partition's tables may no longer cause; it ends for a reason
+/// that stops hv where `d` resets the machine; and it goes on after one of hv's own windows, and an
+/// INIT.
+pub open spec fn leads(d: Disposition, info: ExitInfo, r: Option<(Stop, bool)>) -> bool {
     match d {
-        Disposition::ToRoot => if shuts(d, e) {
+        Disposition::ToRoot => if shuts(d, info.exit) {
             r == Some((Stop::Shutdown, false))
         } else {
-            r is Some || e is NestedFault
+            match r {
+                Some((stop, _)) => handed(false, info, stop),
+                None => info.exit is NestedFault,
+            }
         },
         Disposition::Reset => r matches Some((Stop::MachineCheck | Stop::Reset, _)),
         Disposition::Deliver | Disposition::Drop => r is None,
@@ -4661,7 +4679,7 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
         ),
         bus.of_side(final(last)@),
         forwarded(disposition, info.exit) ==> redone(*old(rec), *final(rec), info, held),
-        leads(disposition, info.exit, r),
+        leads(disposition, info, r),
         shuts(disposition, info.exit) ==> shut_off(*old(rec), *final(rec), info, held),
         serves_itself(old(rec).apic, disposition, info.exit) && (r is None || r == Some(
             (Stop::Interrupted, true),
@@ -4835,7 +4853,7 @@ fn unserved_exit<B: ControlBlock, H: Host<B>>(
         final(rec).xcr0 == old(rec).xcr0,
         bus.of_side(final(last)@),
         forwarded(disposition, info.exit) ==> redone(*old(rec), *final(rec), info, held),
-        leads(disposition, info.exit, r),
+        leads(disposition, info, r),
         shuts(disposition, info.exit) ==> shut_off(*old(rec), *final(rec), info, held),
 {
     reveal(redone);

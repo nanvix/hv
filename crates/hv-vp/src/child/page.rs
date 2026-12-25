@@ -132,7 +132,13 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
         final(rec).limits == old(rec).limits,
         final(rec).xcr0 == old(rec).xcr0,
         bus.of_side(final(last)@),
-        r matches Some(Some((_, false))) ==> redone(*old(rec), *final(rec), info, held),
+        r matches Some(Some((stop, true))) ==> stop is Interrupted || stop is ApicEoi,
+        r matches Some(Some((stop, false))) ==> stop is Interrupted && redone(
+            *old(rec),
+            *final(rec),
+            info,
+            held,
+        ),
 {
     reveal(redone);
     // A fault of an event's delivery isn't the instruction's access.
