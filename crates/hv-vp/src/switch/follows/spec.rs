@@ -19,7 +19,7 @@ use hv_spec::state::{Activity, Event, IrqSource, State, Vp};
 use hv_spec::system::{Step as SpecStep, beside, next, runs};
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
-use hv_virt::event::spec::{delivers, without_pic};
+use hv_virt::event::spec::delivers;
 use hv_virt::exit::Exit as HvExit;
 use hv_virt::exit::spec::model_exit;
 use hv_virt::guest::spec::Guest;
@@ -316,7 +316,7 @@ impl<B: ControlBlock> Leg<B> {
     /// that:
     /// - for a stage A VP's plan, the events that hv's snapshot read are the VP's pending ones, on the
     ///   word of hv's DispatchVp glue, and with the ones that hv gave back to its slot, which have no step
-    ///   in the list yet (#3030);
+    ///   in the list yet (#3030); and no write cleared one while the snapshot read them (`quiet`);
     /// - for an exit that hv forwards, hv-spec takes hv's exit, as hv-virt's `lemma_route` says of hv's
     ///   routing (#3031).
     ///
@@ -333,7 +333,6 @@ impl<B: ControlBlock> Leg<B> {
             Step::Planned(l) => !apic && {
                 &&& x.events == l.planned_a.words.events
                 &&& l.planned_a.quiet
-                &&& without_pic(x.events)
             },
             Step::Forwarded(e, _) => !apic && !(e.info.exit is Hlt) && exists|t: State| #[trigger]
                 self.takes(t),
