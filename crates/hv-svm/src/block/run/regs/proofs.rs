@@ -12,6 +12,7 @@ use hv_hwspec::bits::bit;
 use hv_hwspec::svm::regs::{vmrun_loads, vmrun_segment};
 use hv_hwspec::svm::state::{observed, segment_loaded, vmrun_cpl};
 use hv_virt::guest::spec::GuestState;
+use hv_virt::held::keeps;
 
 use super::*;
 use crate::asid::spec::{must_flush, paging};
@@ -27,6 +28,8 @@ use crate::block::run::proofs::{lemma_reg, lemma_settled_cpl};
 use crate::block::run::spec::{adjusted_kept, settled, switch_kept, switched};
 use crate::block::spec::{segment, segment_attributes, vmrun_switches, with_dpl};
 use crate::cpu::Cpu;
+use crate::filter::proofs::lookup::lemma_msr_filter;
+use crate::intercepts::proofs::exits::lemma_vmrun;
 use crate::step::Armed;
 use crate::step::spec::{disarmed, finished, outcome, stepping};
 use crate::view::spec::{attributes, form, normalized};
@@ -1007,6 +1010,46 @@ pub proof fn lemma_spared(spec_ctrl: bool, r: HwReg)
         covered(spec_ctrl, r) || in_vmcb(r) ==> !spared(r),
 {
     Block::lemma_switches(r, spec_ctrl);
+}
+
+/// A call that made VMRUN `v`, or none, of what hv prepared from block `b` on processor `cpu`
+/// (`Prepared`) left what the processor held in XCR0, and in IA32_XSS if the block's filter has the
+/// guest's writes of it exit: every VMCB of hv's has XSETBV exit, and an MSR access where the
+/// filter says so (T3).
+pub(crate) proof fn lemma_unwritten(
+    p: Prepared<'_>,
+    cpu: Cpu,
+    b: Block,
+    s: Switch,
+    v: Option<Vmrun>,
+    before: Held,
+    after: Held,
+)
+    requires
+        p.of(cpu, b, s),
+        passed_on(v, before, after),
+        v matches Some(v) ==> v.code() == VMEXIT_INVALID || unwritten(b, v),
+    ensures
+        keeps(before, after, (b.guest().filter.msr)(IA32_XSS, true)),
+{
+    reveal(Prepared::of);
+    let (r, invlpgb) = (p.permit.given()->0, cpu.spec_caps().spec_invlpgb());
+    lemma_vmrun(cpu.spec_caps()@, p.taken, invlpgb, p.armed, r.asid, r.tlb_control);
+    let c = b.page()@.control;
+    if (b.guest().filter.msr)(IA32_XSS, true) {
+        assert forall|pm: PhysMem| #[trigger] b.msrpm_in_memory(pm) implies msr_exits(
+            pm,
+            c,
+            IA32_XSS,
+            true,
+        ) by {
+            lemma_msr_filter(pm, c, b.controls.filter);
+        }
+    }
+    assert(spared(HwReg::Xcr0) && spared(HwReg::Msr(IA32_XSS))) by {
+        Block::lemma_switches(HwReg::Xcr0, false);
+        Block::lemma_switches(HwReg::Msr(IA32_XSS), false);
+    }
 }
 
 /// What a processor holds in the registers that hv switches itself stays while it makes no run

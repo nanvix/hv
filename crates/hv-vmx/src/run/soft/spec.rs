@@ -7,13 +7,16 @@
 //! the same is due to it again, but for the root's soft registers (`put_back`); or it didn't run,
 //! and the same still is (`waits`). And what a guest ran with (`ran_as`).
 
+use hv_hwspec::addr::PhysMem;
 use hv_hwspec::regs::{Mode, Reg, entry_loads, exit_overwrites, gpr_held};
 use hv_hwspec::vmx::controls::VmcsControls;
+use hv_hwspec::vmx::exits::msr_access_exits;
 use hv_intrinsics::vmx::Switch;
 use hv_virt::held::{Held, software};
 use vstd::prelude::*;
 
 use super::{RegFile, Run, SoftSwitch};
+use crate::filter::Filter;
 use crate::run::{Exit, NotRun};
 use crate::vmcs::spec::code_switches;
 use crate::vmcs::{SOFT_CR2, SOFT_DR0, SOFT_DR1, SOFT_DR2, SOFT_DR3, SOFT_DR6, Soft, Vmcs};
@@ -148,6 +151,13 @@ pub open spec fn loaded<R: RegFile>(regs: R, r: Reg, v: u64) -> u64 {
     } else {
         v
     }
+}
+
+/// A guest that runs with controls `c` and filter `f` exits at each of its writes of MSR `msr`, by
+/// hv-hwspec's model (`vmx::exits`, T3), in any physical memory that holds the filter's MSR bitmap,
+/// as the processor's does (`Filter::msr_in_memory`).
+pub open spec fn writes_exit(c: VmcsControls, f: Filter, msr: u32) -> bool {
+    forall|pm: PhysMem| #[trigger] f.msr_in_memory(pm) ==> msr_access_exits(pm, c, msr, true)
 }
 
 /// Processor `b` fixes the same of DR6's bits as `a` does, as one processor always does.
