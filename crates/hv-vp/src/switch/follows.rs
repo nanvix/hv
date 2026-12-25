@@ -15,7 +15,8 @@
 //! hv-spec's `Run` lets a running VP's registers be any. So between an entry and its exit, the
 //! model's registers are open, and the exit's step starts with the VP's `Run` to the ones that the
 //! record holds there (`spec::Leg::ran`), but for the XSAVE area and the MSRs that hv switches in
-//! software, which the CPU holds during the run (`live`). That the processor leaves those is #3026's.
+//! software, which the CPU holds during the run (`live`). The registers that this VP has are the
+//! ones on which the CPU runs the child (T6, `finds::run`).
 //!
 //! A stage B VP's APIC side isn't in its record, and the other CPUs write it, too. Each step of the run
 //! that holds the VP's lock finds a side and leaves one, and hv-spec's steps for it lead from the one to
