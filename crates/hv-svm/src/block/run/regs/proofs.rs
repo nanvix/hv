@@ -550,6 +550,46 @@ pub(in crate::block) proof fn lemma_ran_on_own(
     lemma_in_vmcb(caps, b, a, s, t, v);
 }
 
+/// And of IA32_DEBUGCTL (`ran_debugctl`): hv prepared the trampoline's switch for it
+/// (`Prepared::of`), from which the trampoline loads the MSR, and in which it saves it again.
+pub(in crate::block) proof fn lemma_ran_debugctl(
+    p: Prepared<'_>,
+    cpu: Cpu,
+    b: Block,
+    a: Block,
+    s: Switch,
+    t: Switch,
+    v: Vmrun,
+)
+    requires
+        p.of(cpu, b, s),
+        switch_kept(s, t),
+        v.code() != VMEXIT_INVALID ==> found(
+            cpu.spec_caps()@,
+            b.page()@,
+            b.gprs@,
+            b.dr@,
+            s,
+            v.found(),
+        ),
+        save_defined(v.code()) ==> left(
+            cpu.spec_caps()@,
+            b.page()@,
+            a.page()@,
+            a.gprs@,
+            a.dr@,
+            t,
+            v.left(),
+        ),
+    ensures
+        ran_debugctl(b, p.armed, s, t, v),
+{
+    reveal(Prepared::of);
+    reveal(switched);
+    reveal(found);
+    reveal(left);
+}
+
 /// In RIP, RFLAGS, and DR6, a VMRUN's guest finds what the VMCB holds (`found`), which then holds
 /// what the guest left there (`left`).
 proof fn lemma_in_vmcb(caps: SvmCaps, b: Block, a: Block, s: Switch, t: Switch, v: Vmrun)

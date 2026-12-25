@@ -406,7 +406,8 @@ fn keep_owned(vmcs: &mut Vmcs, cr0: u64, cr4: u64)
 /// names is current (T4). A run uses it up, whether or not the guest ran. `held` says what the
 /// processor holds in the registers that hv switches itself, which the guest finds, and then what
 /// it left. That's what it found in XCR0, and in IA32_XSS where the shadow's controls make its
-/// writes of that MSR exit, with the MSR bitmap of `filter`, the guest's (`soft_spec::writes_exit`).
+/// writes of that MSR exit, with the MSR bitmap of `filter`, the guest's
+/// (`soft_spec::writes_exit`).
 ///
 /// # Safety
 ///
