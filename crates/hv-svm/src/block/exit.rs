@@ -133,8 +133,8 @@ pub ghost enum End {
     Refused(Refusal),
     /// A VMRUN broke, with this exit code in the VMCB (`Ran::Broken`), as the run found it.
     Broken(u64, Broke),
-    /// The run refused the guest's pending #DB, with this reason.
-    Debug(u32),
+    /// The block failed the entry checks once the run had taken the guest's pending #DB.
+    Debug,
     /// The gate held back a VMRUN (`Ran::Gated`), or hv's wiring didn't let the guest run again
     /// (`Reentry::reenter`).
     Held,
@@ -204,9 +204,10 @@ impl Block {
     /// back where the exit cut a delivery short, and as the end of the entry's step leaves it
     /// (`spec::exited`), which keeps the registers but for RIP, TF and DR6.BS (`spec::left`), with
     /// the block's own bits of IA32_EFER (`Block::efer_bits`). An exit that it reports ends the
-    /// entry's step, and isn't the step's own (`spec::stepped`), and it leaves exactly the guest that
-    /// the exit left (`spec::reported`). An exit that it takes back into the guest is one that it may,
-    /// and it leaves exactly the guest that goes back in (`spec::taken_back`).
+    /// entry's step, and isn't the step's own (`spec::stepped`), it leaves exactly the guest that the
+    /// exit left (`spec::reported`), and its report hands back exactly the event that the exit cut
+    /// short (`spec::cut`). An exit that it takes back into the guest is one that it may, and it leaves
+    /// exactly the guest that goes back in (`spec::taken_back`).
     pub fn route(&mut self, caps: &SvmCaps, armed: Option<Armed>, bytes: &[u8]) -> (r: Route)
         requires
             save_defined(old(self).page().control.exit_code),
@@ -263,6 +264,11 @@ impl Block {
                 final(self).guest(),
             ),
             r is Report ==> spec::stepped(*old(self), armed),
+            r matches Route::Report(info) ==> info.interrupted == spec::cut(
+                *old(self),
+                old(self).page().control.exit_int_info,
+                bytes@,
+            ),
             r matches Route::Report(info) ==> spec::reported(
                 spec::exited(*old(self), armed),
                 info.interrupted,
@@ -343,6 +349,11 @@ impl Block {
                 final(self).guest(),
             ),
             r.0 is Report ==> spec::stepped(*old(self), armed),
+            r.0 matches Route::Report(info) ==> info.interrupted == spec::cut(
+                *old(self),
+                old(self).page().control.exit_int_info,
+                bytes@,
+            ),
             r.0 matches Route::Report(info) ==> spec::reported(
                 spec::exited(*old(self), armed),
                 info.interrupted,
@@ -454,6 +465,7 @@ impl Block {
                 r,
             ),
             r is Report ==> f is Exit,
+            r matches Route::Report(info) ==> info.interrupted == i,
             r matches Route::Report(info) ==> spec::reported(
                 old(self).guest(),
                 info.interrupted,
@@ -580,6 +592,7 @@ impl Block {
             r matches Some(Route::Report(info)) ==> final(self).exit_report() == info.exit.encoded(
                 spec::report(v, info.insn_len),
             ),
+            r matches Some(Route::Report(info)) ==> info.interrupted == i,
             r matches Some(Route::Report(info)) ==> spec::reported(
                 old(self).guest(),
                 info.interrupted,
@@ -652,6 +665,7 @@ impl Block {
             r matches Route::Report(info) ==> final(self).exit_report() == info.exit.encoded(
                 spec::report(v, info.insn_len),
             ),
+            r matches Route::Report(info) ==> info.interrupted == i,
             r matches Route::Report(info) ==> spec::found(
                 spec::read(*old(self), exit, bytes@, *caps, false, r),
                 info,

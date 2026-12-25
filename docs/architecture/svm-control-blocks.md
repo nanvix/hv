@@ -162,13 +162,11 @@ the view, too, need more than a VMCB field:
   natively, as the root does, resumes past its HLT after the exit that woke it.
 - **Pending debug exceptions:** the VMCB has no field for them either, so the block keeps them beside it
   (`Reg::PendingDebug`), and the backend delivers a pending #DB itself, before any event that it holds back
-  ([events](svm-events-and-paging.md#events-without-virtual-nmis)). A VP state that plans a software event's
-  delivery in an interrupt shadow while a #DB is pending is unsupported: whether VMX's entry keeps that #DB depends
-  on whether MOV SS or STI made the shadow, which the view's one bit doesn't say. So is a #DB pending in an interrupt
-  shadow with nothing planned, which VMX's entry holds for an instruction under MOV SS and delivers at once under STI.
-  Where the block intercepts #DB, the backend reports a pending #DB as its #DB exit, without an entry, as VMX's entry
-  exits on it. A #DB that the processor holds after MOV SS is a residual there too: an exit that cuts short the next
-  software interrupt's delivery loses it.
+  ([events](svm-events-and-paging.md#events-without-virtual-nmis)). The entry checks refuse a #DB that is pending in an
+  interrupt shadow: when it comes depends on whether MOV SS or STI made the shadow, which the view's one bit doesn't
+  say. Where the block intercepts #DB, the backend reports a pending #DB as its #DB exit, without an entry, as VMX's
+  entry exits on it. A #DB that the processor holds after MOV SS is a residual there too: an exit that cuts short the
+  next software interrupt's delivery loses it.
 - **The intercept filter:** the MSR permission map (two bits per MSR, over three ranges) and the I/O permission map,
   which a partition's blocks share, as VMX's bitmaps are shared. The map's third range, C001_0000h to C001_1FFFh,
   holds AMD's system MSRs, VM_CR and VM_HSAVE_PA among them. VMX's bitmaps don't cover it, so every access there
@@ -268,7 +266,8 @@ sequenceDiagram
 - The processor keeps a record of its runs, as a ghost (`Cpu::spec_runs`), to which only the trusted VMRUN adds: the
   view of the guest's block, and what the guest found in the processor's registers and left there. So
   `Processor::enter` says of each VMRUN that it makes that the guest ran on its own registers, with the controls that
-  hv gave it (T3, T6, #3026; `block::run::regs`).
+  hv gave it (T3, T6, #3026; `block::run::regs`), and exactly which guest went in, by the exit before it
+  (`processor::chain`).
 - An entry that the run path makes again within one `enter`, after an exit that the interface doesn't see (an SMI, a
   step, or an instruction that the backend completes), first calls hv's re-entry hook (`Reentry::reenter`), which
   does the work that `enter`'s caller does before the first entry, and passes the gate check again. If either holds
@@ -290,14 +289,15 @@ sequenceDiagram
   failed the entry: the #MC goes first, an interrupt or NMI whose delivery it cut short waits, and an exception is
   discarded, since its instruction runs again (#1542). One that cut short the delivery of a double fault or of
   another machine check would shut the processor down, so hv resets the platform instead.
-- The entry checks (T8) are exact against the model of VMRUN's consistency checks, as VMX's are against its
-  VM-entry checks, and also refuse what the backend couldn't load or give back as written: the view's bits that the
-  VMCB can't hold, segment limits that no descriptor can express, non-canonical bases that VMRUN and VMLOAD would
-  load otherwise, attribute bits that the processor doesn't observe in any form but the one that the backend fills,
-  and an SS.DPL other than the CPL that VMRUN forces ([control blocks](#control-blocks)). VMX's checks refuse nearly
-  all of these too. So every state that the backend accepts reads back after an exit that ran nothing. A refused
-  VMRUN rewrites the VMCB's save area (the probe saw a changed RIP), so the backend puts back the state from before
-  the entry, as for any failed check.
+- The entry checks (T8) are exact against the model of VMRUN's consistency checks, as VMX's are against its VM-entry
+  checks, and also refuse what the backend couldn't load or give back as written: the view's bits that the VMCB can't
+  hold, segment limits that no descriptor can express, non-canonical bases that VMRUN and VMLOAD would load otherwise,
+  attribute bits that the processor doesn't observe in any form but the one that the backend fills, and an SS.DPL other
+  than the CPL that VMRUN forces ([control blocks](#control-blocks)). VMX's checks refuse nearly all of these too. So
+  every state that the backend accepts reads back after an exit that ran nothing. They also refuse a #DB pending in an
+  interrupt shadow, which the backend couldn't deliver at the right time
+  ([events](svm-events-and-paging.md#events-without-virtual-nmis)). A refused VMRUN rewrites the VMCB's save area (the
+  probe saw a changed RIP), so the backend puts back the state from before the entry, as for any failed check.
 - What the interface's entry promises of a child's run holds as on VMX:
   - **Its IA32_DEBUGCTL gains no bit.** The guest's writes to the MSR exit, and the backend completes one that the
     policy lets run natively only where it gives the VP no bit, and takes only BTF's clear from the trampoline's

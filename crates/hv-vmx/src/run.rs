@@ -207,6 +207,11 @@ fn fields_written(c: &VmcsControls) -> (r: bool)
     c.pin & 0x40 == 0 && c.cr3_target_count == 0 && c.proc2 & 0x400 == 0
 }
 
+/// Where the child of hv's child smoke test spins for hv to refuse what an exit saved there: in that
+/// test's builds, `read_field` gives it a halted activity state.
+#[cfg(feature = "test-child")]
+pub const SMOKE_HALT: u64 = 0x15a;
+
 /// Reads the field of the current VMCS whose encoding is `encoding`, as the last VM exit left it,
 /// which `x` says. Trusted (docs/TRUSTED.md).
 #[verifier::external_body]
@@ -214,6 +219,11 @@ fn read_field(encoding: u32, Tracked(x): Tracked<&Exited>) -> (r: Result<u64, Vm
     ensures
         r matches Ok(v) ==> v == x.fields()[encoding] && vmx::gave(encoding, v),
 {
+    // The child smoke test's builds only: no processor saves a halted child, whose HLT exits.
+    #[cfg(feature = "test-child")]
+    if encoding == field::GUEST_ACTIVITY && vmx::vmread(field::GUEST_RIP) == Ok(SMOKE_HALT) {
+        return Ok(1);
+    }
     vmx::vmread(encoding)
 }
 
