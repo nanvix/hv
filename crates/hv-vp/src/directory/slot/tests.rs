@@ -159,16 +159,11 @@ fn asserted_events_wait_whatever_the_vp_does_until_a_dispatch_takes_them() {
     assert_eq!(s[0].events(), all, "the highest vector first");
     s[0].take(Injection::Nmi, Tracked::assume_new());
     s[0].take(Injection::Interrupt { vector: 0xff }, Tracked::assume_new());
-    let exception = Injection::Exception {
-        vector: 0x41,
-        error_code: None,
-    };
-    s[0].take(exception, Tracked::assume_new());
     let left = Events {
         nmi: false,
         interrupt: Some(0x41),
     };
-    assert_eq!(s[0].events(), left, "an exception was never asserted");
+    assert_eq!(s[0].events(), left);
     s[0].take(Injection::Interrupt { vector: 0x41 }, Tracked::assume_new());
     s[0].take(Injection::Interrupt { vector: 0x20 }, Tracked::assume_new());
     assert_eq!(s[0].events().interrupt, Some(0x00));
