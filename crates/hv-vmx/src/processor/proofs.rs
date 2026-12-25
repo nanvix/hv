@@ -753,6 +753,7 @@ pub(crate) proof fn lemma_put_back(pre: Block, post: Block)
         post.timer == pre.timer,
         post.nested_root == pre.nested_root,
         post.vp_tag == pre.vp_tag,
+        post.spec_ctrl == pre.spec_ctrl,
     ensures
         post.guest() == (hv_virt::guest::spec::Guest { injection: None, ..pre.guest() }),
 {
