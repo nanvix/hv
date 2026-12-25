@@ -413,6 +413,8 @@ pub open spec fn goes_back(
 /// back into the guest as `r` instead of reporting it, and `left` is exactly the guest that goes back
 /// in (`goes_back`): from block `b`, whose guest is the one that the exit left (`exited`), and with no
 /// event to deliver but the one that the exit cut short (`cut`), or one that the exit itself gives.
+/// It leaves open whether the next entry kicks its own CPU (`Route::Again`'s `kick`), on which only
+/// the time of an NMI window's report depends.
 #[verifier::opaque]
 pub open spec fn taken_back(
     b0: Block,

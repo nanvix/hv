@@ -713,6 +713,12 @@ impl Block {
             ),
             r.0 is Raise || r.0 is Deliver ==> spec::insn_back(*old(self), exit, bytes@, *caps)
                 == spec::planned(old(self).guest(), r.0),
+            r.0 is Exit || r.0 is Unsupported ==> spec::insn_back(
+                *old(self),
+                exit,
+                bytes@,
+                *caps,
+            ) is None,
             r.1 <= 15,
             forall|info: ExitInfo, route: Route|
                 spec::gave(r.0, exit.0, r.1, info) ==> #[trigger] spec::found(
