@@ -24,12 +24,12 @@ use hv_guest::translate::{self, Mapping};
 use hv_guest::translation::Fault;
 use hv_hwspec::addr::GuestPhysAddr;
 use hv_paging::npt::Npt;
-use hv_svm::cpu::Paging;
-use hv_svm::fetch::{Partition, Port};
+use hv_svm::cpu::{Cpu, Paging};
+use hv_svm::fetch::Port;
 use hv_svm::processor::Reentry;
 use hv_svm::processor::refused::{Cause, Refusal, Refused};
 use hv_virt::flush::{Loan, Refreshed};
-use vstd::prelude::{Ghost, Tracked, nat};
+use vstd::prelude::Tracked;
 
 use crate::exception::Bytes;
 use crate::log::error;
@@ -214,13 +214,8 @@ impl Wiring {
             return Err("the wiring isn't the root's");
         }
         let root = RootPort::nested_root().ok_or("hv hasn't built the root's tables")?;
-        let partition = Partition {
-            port: self,
-            root,
-            when: Ghost::assume_new(),
-        };
         Ok(hv_guest::memo::fetch(
-            &partition,
+            &Reread { wiring: self, root },
             &mut Memo::new(),
             v.paging.features(),
             &v.regs,
@@ -451,14 +446,32 @@ impl fmt::Display for Listed<'_> {
     }
 }
 
+/// The port's words at nested root `root`, for `Wiring::refetch`, which has no `Cpu` at hand.
+struct Reread<'a> {
+    wiring: &'a Wiring,
+    root: u64,
+}
+
+impl RawReader for Reread<'_> {
+    fn read(&self, gpa: GuestPhysAddr) -> Option<u64> {
+        self.wiring.read_word(self.root, gpa)
+    }
+}
+
 impl Port for Wiring {
+    fn read_u64(&self, root: u64, gpa: GuestPhysAddr, _: &Cpu) -> Option<u64> {
+        self.read_word(root, gpa)
+    }
+}
+
+impl Wiring {
     /// The memory of the partition whose blocks run (`partition`): the root's where the root's
     /// block runs, through `RootPort`, which reads only at the root's identity NPT's root and gives
     /// no word elsewhere, and says why it refuses a word, which the wiring keeps until the next
     /// read (`unread`), and keeps each read in its ring of the last ones (`reads`); and a child's
     /// while DispatchVp runs one of the child's VPs (`Backend::wire`), through `ChildPort`, at the
     /// nested root of the block that runs.
-    fn read_u64(&self, root: u64, gpa: GuestPhysAddr, _: Ghost<nat>) -> Option<u64> {
+    fn read_word(&self, root: u64, gpa: GuestPhysAddr) -> Option<u64> {
         if self.partition == hv_vp::shootdown::ROOT {
             let word = RootPort.read(root, gpa);
             self.unread.set(word.err().map(|why| (gpa, why)));

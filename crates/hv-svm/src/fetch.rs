@@ -57,19 +57,21 @@ pub trait Port {
     spec fn stable(&self) -> bool;
 
     /// Whether a port of this type may have returned `value` for the word at `gpa` of the partition
-    /// whose nested root is `root`, to a read that its caller dated `when`: only the type's own name
-    /// for what its ports returned (`RawReader::word`). By it, `Processor::enter` says which bytes
-    /// hv-svm decoded, and since when it had them (`spec::fetched_at`).
-    spec fn word(root: u64, gpa: GuestPhysAddr, when: nat, value: u64) -> bool;
+    /// whose nested root is `root`, to a read on a processor that had made `runs` runs of guests by
+    /// then: only the type's own name for what its ports returned (`RawReader::word`). By it,
+    /// `Processor::enter` says which bytes hv-svm decoded, and since when it had them
+    /// (`spec::fetched_at`).
+    spec fn word(root: u64, gpa: GuestPhysAddr, runs: nat, value: u64) -> bool;
 
     /// Reads the 8 bytes at `gpa`, which is 8-byte aligned, of the partition whose nested root is
-    /// `root`. The date `when` is the caller's own, and the port has no use for it.
-    fn read_u64(&self, root: u64, gpa: GuestPhysAddr, when: Ghost<nat>) -> (v: Option<u64>)
+    /// `root`, on processor `cpu`. The port has no use for `cpu`: it's there for its count of runs
+    /// (`Cpu::spec_runs`), which only a run moves, so that no read passes for a later one.
+    fn read_u64(&self, root: u64, gpa: GuestPhysAddr, cpu: &Cpu) -> (v: Option<u64>)
         requires
             gpa & 7 == 0,
         ensures
             self.stable() ==> (v is Some <==> self.readable(root, gpa)),
-            v matches Some(x) ==> Self::word(root, gpa, when@, x),
+            v matches Some(x) ==> Self::word(root, gpa, cpu.spec_runs().len(), x),
     ;
 }
 
@@ -90,12 +92,12 @@ pub fn readable_type(memtype: Option<MemType>) -> (r: bool)
     }
 }
 
-/// hv-guest's raw reader of one partition's guest-physical memory: `port` at nested root `root`,
-/// with each read dated `when`.
+/// hv-guest's raw reader of one partition's guest-physical memory: `port` at nested root `root`, on
+/// processor `cpu`.
 pub struct Partition<'a, P: Port> {
     pub port: &'a P,
     pub root: u64,
-    pub when: Ghost<nat>,
+    pub cpu: &'a Cpu,
 }
 
 impl<'a, P: Port> RawReader for Partition<'a, P> {
@@ -108,11 +110,11 @@ impl<'a, P: Port> RawReader for Partition<'a, P> {
     }
 
     open spec fn word(&self, gpa: u64, value: u64) -> bool {
-        P::word(self.root, gpa, self.when@, value)
+        P::word(self.root, gpa, self.cpu.spec_runs().len(), value)
     }
 
     fn read(&self, gpa: u64) -> (value: Option<u64>) {
-        self.port.read_u64(self.root, gpa, self.when)
+        self.port.read_u64(self.root, gpa, self.cpu)
     }
 }
 
@@ -120,9 +122,8 @@ impl<'a, P: Port> RawReader for Partition<'a, P> {
 /// on processor `cpu`, which has `features`: for an instruction fetch at the view's CPL, through
 /// the guest's segmentation and paging, over `port` at the block's nested root. They stop at the
 /// first byte that hv can't fetch, as hv-guest's do. A new memo reads each word once, the PDPTEs
-/// too, so the bytes are those of one memory, the memo's, which has what the port returned to reads
-/// at this date: how many runs of guests `cpu` has made (`spec::fetched_at`).
-#[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+/// too, so the bytes are those of one memory, the memo's, which has what the port returned since the
+/// last run of a guest that `cpu` made (`spec::fetched_at`).
 pub fn fetch<P: Port>(block: &Block, port: &P, features: &Features, cpu: &Cpu) -> (r: Fetched)
     requires
         features.wf(),
@@ -135,8 +136,7 @@ pub fn fetch<P: Port>(block: &Block, port: &P, features: &Features, cpu: &Cpu) -
             r.bytes@.subrange(0, r.len as int),
         ),
 {
-    let when = Ghost(cpu.spec_runs().len());
-    let partition = Partition { port, root: block.nested_root(), when };
+    let partition = Partition { port, root: block.nested_root(), cpu };
     let mut memo = Memo::new();
     let regs = regs(block, &partition, &mut memo);
     let cs = code_segment(block);

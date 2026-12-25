@@ -1275,9 +1275,9 @@ returns, under the premises that stand below, under "Not proved", "Trusted", and
   which, by its code, reads each word once, and a memo takes a live reader's readability, which an unmap can race, from
   that read too (#2066), guest-pt-walker; hv-svm's fetch, its PDPTE loads included, and hv-vp's `child::fetch`
   read through one, so their bytes are the model's for the memo's memory, and their ports promise nothing about
-  what they read (#2066). hv-svm's names each word that it returned, with the date of the read, so that
-  `Processor::enter` says which fetch's bytes hv-svm decoded (#3287). A walk reads at most one word that holds 0
-  (#1140), and a walk that
+  what they read (#2066). hv-svm's names each word that it returned, with how many runs of guests the processor had
+  made by then, so that `Processor::enter` says which fetch's bytes hv-svm decoded (#3287). A walk reads at most one
+  word that holds 0 (#1140), and a walk that
   reports no unreadable word read only words that the child could read (#1194), vp-regs, as TranslateGva's result
   needs. The diagnostics calls' statuses and the lengths of their outputs, proved one call per function, so that the
   dispatcher's proof stays within its budget as hv-spec's state grows (#1113), hypercall-core. Stats' scopes, its exits

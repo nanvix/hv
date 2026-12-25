@@ -10,6 +10,7 @@
 
 use hv_hwspec::addr::GuestPhysAddr;
 use hv_svm::block::{Block, GuestBits};
+use hv_svm::cpu::Cpu;
 use hv_svm::fetch::Port;
 use hv_svm::filter::{Filter, Maps};
 use hv_svm::processor::refused::Refused;
@@ -20,7 +21,7 @@ use hv_virt::flush::{Loan, Refreshed};
 use hv_virt::guest::{CHILD_CR0, Reg};
 use hv_vp::vps::blocks::RESET_CR0;
 use hv_vp::vps::regs::reset;
-use vstd::prelude::{Ghost, Tracked, nat};
+use vstd::prelude::Tracked;
 
 use super::{CODE, FILTER, PAGES, PML4, SmokeBackend, Vps, page};
 use crate::backend::Svm;
@@ -51,7 +52,7 @@ impl Port for SmokeWiring {
     /// The word at `gpa` that the child's nested tables map, if `root` is theirs: a walk of the
     /// tables, which map only 4-KByte pages, all in hv's image, and translate only the 48 bits of
     /// guest-physical address that their four levels hold. None at any other root or address.
-    fn read_u64(&self, root: u64, gpa: GuestPhysAddr, _: Ghost<nat>) -> Option<u64> {
+    fn read_u64(&self, root: u64, gpa: GuestPhysAddr, _: &Cpu) -> Option<u64> {
         if root != page(PML4) || gpa & 7 != 0 || gpa >> 48 != 0 {
             return None;
         }

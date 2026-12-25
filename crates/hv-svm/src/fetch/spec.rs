@@ -124,15 +124,15 @@ pub open spec fn instruction<M: GpaReader>(
     )
 }
 
-/// hv fetched `bytes` at the CS:RIP of the guest in view `g`, once its processor had made `when`
-/// runs of guests: what the guest's own fetch would take there (`instruction`), with the
-/// processor's paging features `features`, of one memory, each of whose words a port of type `P`
-/// returned to a read at that date (`Port::word`). That says nothing of the word at which the bytes
-/// stop, which the port refused.
+/// hv fetched `bytes` at the CS:RIP of the guest in view `g`, once its processor had made `runs`
+/// runs of guests, and before the next one: what the guest's own fetch would take there
+/// (`instruction`), with the processor's paging features `features`, of one memory, each of whose
+/// words a port of type `P` returned then (`Port::word`). That says nothing of the word at which the
+/// bytes stop, which the port refused.
 #[verifier::opaque]
 pub open spec fn fetched_at<P: Port>(
     features: Features,
-    when: nat,
+    runs: nat,
     g: Guest,
     bytes: Seq<u8>,
 ) -> bool {
@@ -140,7 +140,7 @@ pub open spec fn fetched_at<P: Port>(
         {
             &&& #[trigger] instruction(&memo, features, g, r)
             &&& forall|gpa: u64| #[trigger]
-                memo.entry(gpa) matches Some(Some(v)) ==> P::word(g.nested_root, gpa, when, v)
+                memo.entry(gpa) matches Some(Some(v)) ==> P::word(g.nested_root, gpa, runs, v)
             &&& bytes == r.bytes@.subrange(0, r.len as int)
         }
 }
@@ -152,7 +152,7 @@ pub type Fetches = spec_fn(nat, Guest, Seq<u8>) -> bool;
 /// hv's fetches through ports of type `P`, on a processor with paging features `features`
 /// (`fetched_at`).
 pub open spec fn fetches<P: Port>(features: Features) -> Fetches {
-    |when: nat, g: Guest, bytes: Seq<u8>| fetched_at::<P>(features, when, g, bytes)
+    |runs: nat, g: Guest, bytes: Seq<u8>| fetched_at::<P>(features, runs, g, bytes)
 }
 
 } // verus!

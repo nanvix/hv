@@ -13,7 +13,7 @@ use hv_paging::nested::{MemType, Nested, Rights};
 use hv_paging::npt::{Attrs, Npt};
 use hv_virt::block::ControlBlock;
 use hv_virt::guest::{Reg, Segment};
-use vstd::prelude::{Ghost, Tracked, nat};
+use vstd::prelude::Tracked;
 
 use super::{Port, readable_type};
 use crate::block::{Block, GuestBits};
@@ -79,7 +79,7 @@ impl Memory {
 }
 
 impl Port for Memory {
-    fn read_u64(&self, root: u64, gpa: u64, _: Ghost<nat>) -> Option<u64> {
+    fn read_u64(&self, root: u64, gpa: u64, _: &Cpu) -> Option<u64> {
         assert_eq!(root, ROOT);
         assert_eq!(gpa & 7, 0);
         *self.reads.borrow_mut().entry(gpa).or_insert(0) += 1;
