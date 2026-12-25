@@ -110,7 +110,7 @@ impl Gop {
         ensures
             final(self).wf(),
             on == spec::has_room(size as int, width as int, height as int, stride as int),
-            on ==> final(self).spec_is_on() && final(self).spec_pixels() <= size / 4,
+            on ==> final(self).spec_is_on() && final(self).spec_pixels() == stride * height,
             on ==> final(self)@ == spec::screen(width as int, height as int),
             on ==> final(self).spec_format() == (stride, color) && final(self).spec_filled(0),
             !on ==> *final(self) == *old(self),
