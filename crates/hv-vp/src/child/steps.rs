@@ -727,6 +727,20 @@ impl<B: ControlBlock> Steps<B> {
         Steps { start: Point { rec, left, phase: Phase::Out }, steps: Seq::empty() }
     }
 
+    /// Steps `r`, which are these with `step` added, ask for the calls of these and then the step's, and
+    /// their last step is `step`. Apart from `add`, so that its query doesn't unfold the calls.
+    proof fn lemma_calls(self, r: Self, step: Step<B>, to: Point<B>)
+        requires
+            r.steps == self.steps.push((step, to)),
+            r.start == self.start,
+        ensures
+            r.calls() == step.calls(self.calls()),
+            r.gated() == (step matches Step::Yield(_, Reach::Gated)),
+    {
+        hide(Step::calls);
+        assert(r.steps.drop_last() =~= self.steps);
+    }
+
     /// Adds `step`, which leads from the point where the run is, with record `rec`, vector `left`, and
     /// phase `phase`, to point `to`, as the step's fact says (`Step::ok`).
     pub proof fn add(
@@ -754,8 +768,10 @@ impl<B: ControlBlock> Steps<B> {
     {
         hide(Step::ok);
         hide(Step::calls);
+        hide(Steps::calls);
+        hide(Steps::gated);
         let r = Steps { start: self.start, steps: self.steps.push((step, to)) };
-        assert(r.steps.drop_last() =~= self.steps);
+        self.lemma_calls(r, step, to);
         assert forall|i: int| 0 <= i < r.steps.len() implies {
             &&& (#[trigger] r.steps[i]).0.ok(r.at(i), r.steps[i].1)
             &&& i + 1 < r.steps.len() ==> r.steps[i].0.stop() is None

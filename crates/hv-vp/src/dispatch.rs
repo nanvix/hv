@@ -616,7 +616,7 @@ fn run_loaded<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::
         r.3@ is None <==> asleep is Some,
         r.3@ matches Some(n) ==> n.of(start, pic, r.0, r.1, *final(rec)),
         final(calls)@.made() == ran::calls(r.3@),
-        r.3@ matches Some(n) ==> n.steps.gated() ==> held_back::<P>(),
+        r.3@ matches Some(n) ==> n.steps.gated() ==> held_back::<P>(n.end.block),
 {
     let mut last = last;
     let ghost first = *rec;
@@ -712,7 +712,7 @@ fn run_held<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Bl
         r.0.3@ is None <==> asleep is Some,
         r.0.3@ matches Some(n) ==> n.of(*old(rec), pic, r.0.0, r.0.1, *final(rec)),
         final(calls)@.made() == ran::calls(r.0.3@),
-        r.0.3@ matches Some(n) ==> n.steps.gated() ==> held_back::<P>(),
+        r.0.3@ matches Some(n) ==> n.steps.gated() ==> held_back::<P>(n.end.block),
 {
     let ghost caps = cpu.caps();
     // A checkable record stays checkable through the run: loading and clearing the block keep
@@ -864,7 +864,8 @@ fn end_run<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Blo
 /// back as they left it (`Ran::ok`, `end_run`). `checks` is the CPU's slot for its checks before
 /// each entry (`Host::refresh`), which its caller lends it, and `calls` an empty log, which has, at the
 /// end, exactly the calls of the host that the run's steps ask for (`ran::calls`). Where the run's last
-/// step says that the gate held an entry back, so does the entry's own exit (`child::held_back`).
+/// step says that the gate held an entry back, the run ended with the block of such an entry
+/// (`child::held_back`).
 // Its own prover, so that the module's other queries don't crowd its own (#3036).
 #[allow(clippy::too_many_arguments, reason = "the CPU, the VP, and what the glue lends the dispatch")]
 #[verifier::spinoff_prover]
@@ -908,7 +909,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
         r.2@ is None ==> final(calls)@.made() == Seq::<Call>::empty(),
         r.2@ matches Some(s) ==> {
             &&& final(calls)@.made() == ran::calls(s.ran)
-            &&& s.ran matches Some(n) ==> n.steps.gated() ==> held_back::<P>()
+            &&& s.ran matches Some(n) ==> n.steps.gated() ==> held_back::<P>(n.end.block)
             &&& spec::made(s)
             &&& r.0 matches Err(f) ==> spec::refusal(old(cpu), s, rules) == Some(f)
             &&& r.0 is Ok ==> spec::refusal(old(cpu), s, rules) is None && spec::started(s)

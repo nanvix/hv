@@ -98,7 +98,7 @@ impl<B: ControlBlock> Ran<B> {
             saved(end, shown, left, lost),
         ensures
             r.of(start, pic, reported(stop, lost), untaken, left),
-            r.steps == steps,
+            r.steps == steps && r.end == end,
     {
         reveal(Ran::ok);
         Ran { steps, end, pic: untaken, stop, shown, lost, left }

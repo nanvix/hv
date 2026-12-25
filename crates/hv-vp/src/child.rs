@@ -5803,7 +5803,7 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
         },
         final(steps)@.first() == old(steps)@.first(),
         final(calls)@.made() == final(steps)@.calls(),
-        final(steps)@.gated() ==> held_back::<P>(),
+        final(steps)@.gated() ==> held_back::<P>(final(rec).block),
         r matches Ok(info) ==> {
             &&& final(steps)@.at_exit(*final(rec), left, info, held, carried)
             &&& final(steps)@.did() == Did::nothing()
@@ -5903,12 +5903,11 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
     Ok(info)
 }
 
-/// The gate held back an entry on a CPU of the backend `P` (`Exit::Gated`). Only `Processor::enter`
-/// says that it returned an exit (`returned`), so a function that shows this made such an entry, or
-/// called one that did.
-pub open spec fn held_back<P: Processor>() -> bool {
-    exists|cpu: P, block: P::Block, info: ExitInfo|
-        info.exit is Gated && #[trigger] returned(cpu, block, info)
+/// Block `block` is as an entry left it that the gate held back (`Exit::Gated`). Only
+/// `Processor::enter` says that it returned an exit with a block (`returned`), so a run that ends with
+/// such a block made that entry.
+pub open spec fn held_back<P: Processor>(block: P::Block) -> bool {
+    exists|cpu: P, info: ExitInfo| info.exit is Gated && #[trigger] returned(cpu, block, info)
 }
 
 /// What an entry of `run` starts from (`before_entry`): the entry's plan, the windows that the VMM
@@ -6109,8 +6108,8 @@ fn covers<B: ControlBlock, H: Host<B>>(host: &H, apic: bool, exit: Exit) -> (r: 
 /// never the `ApicBus` itself (`HeldBus`). The run leaves in `last` the last entry of the side's
 /// history that its holds of the side found or wrote, which its dispatch's read of the TPR's class
 /// then comes at or after (`Host::shown`), or `last` as it was if it holds the side in none. Its log,
-/// `calls`, has exactly the calls of the host that its steps ask for (`Steps::calls`), and where its
-/// last step says that the gate held the entry back (`Steps::gated`), the entry's own exit says so, too
+/// `calls`, has exactly the calls of the host that its steps ask for (`Steps::calls`). Where its last
+/// step says that the gate held the entry back (`Steps::gated`), it leaves the block of such an entry
 /// (`held_back`).
 #[allow(clippy::too_many_arguments, reason = "the VP, its dispatch's state, and its steps")]
 #[verifier::spinoff_prover]
@@ -6145,7 +6144,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         final(steps)@.first() == old(steps)@.first(),
         final(steps)@.ends(*final(rec), r.3, Phase::Out, Some(r.0)),
         final(calls)@.made() == final(steps)@.calls(),
-        final(steps)@.gated() ==> held_back::<P>(),
+        final(steps)@.gated() ==> held_back::<P>(final(rec).block),
         r.4 is Some ==> r.0 is Interrupted && r.1 > 0 && r.2,
         r.4 matches Some(w) ==> bits(w).contains(true),
         final(rec).wf(),
