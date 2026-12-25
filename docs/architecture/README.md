@@ -108,7 +108,7 @@ verified, except those marked trusted (see [verification](verification.md)).
 | Partitions | Partition lifecycle and per-partition policies; the root's policies; the [hv-ctl device](hv-ctl.md)'s model | `hv-partition` |
 | Hypercalls | Dispatcher, privilege checks, input and output copies | `hv-hypercall` |
 | SMP | Locks, per-CPU mailboxes, IPIs (NMI kicks, AP start-up); the CPUs that hv runs on, and which of them run root vCPUs; TSC calibration | `hv-smp` |
-| Consoles | Serial and GOP output (trusted, output-only); the log ring | `hv-console` |
+| Consoles | Serial output (trusted, output-only); the text console on the framebuffer, of which only the store is trusted; the log ring | `hv-console` |
 | Instruction wrappers (trusted) | Specified wrappers for VMX, MSR, port I/O, CR, and XSAVE instructions | `hv-intrinsics` |
 | Shared ABI | Hypercall ABI and boot protocol in plain Rust, shared with the loader and the root; its view for verified crates (type specifications and checked constants) | `hv-abi`, `hv-abi-verus` |
 | Specifications | Trusted hardware models; the abstract model, theorems, and ABI semantics | `hv-hwspec`, `hv-spec` |

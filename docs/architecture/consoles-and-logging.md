@@ -76,7 +76,7 @@ log ring only.
 answer, about a microsecond over PCIe, or for a timeout if the device doesn't answer. A store waits for neither. So
 the console keeps the text in hv's own image, one byte per character. To scroll, it moves the text there, and draws
 only the characters that changed. It has room for 32,768 characters, enough for the 240 by 135 of a 3840×2160 screen;
-on a bigger screen, it uses the upper rows.
+on a bigger screen, it uses the upper rows. Verus proves that each store goes to a pixel of the screen.
 
 ## Log flow
 
@@ -114,9 +114,10 @@ how many it missed. Writes to the ring are verified: afterwards, the ring holds 
 
 ## Trust
 
-The serial and GOP drivers are output-only and part of the trusted base ([verification](verification.md)). hv
-writes to them but never parses input from them, so no device can feed data into hv through a console. The log
-ring leaves hv only through `LogRead`, which goes through the verified hypercall dispatcher.
+The serial driver and the store to the framebuffer are part of the trusted base ([verification](verification.md)).
+Both are output-only: hv writes to these devices but never parses input from them, so no device can feed data into hv
+through a console. The log ring leaves hv only through `LogRead`, which goes through the verified hypercall
+dispatcher.
 
 ## Design rationale
 

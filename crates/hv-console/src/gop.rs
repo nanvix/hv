@@ -8,10 +8,15 @@
 //! wraps at the right edge, and a line feed on the bottom row scrolls the screen up by a row.
 //!
 //! The console keeps the text in its own memory and never loads from the framebuffer
-//! (`gop/pixels.rs`): to scroll, it moves the text, and draws only the characters that changed.
+//! (`gop/pixels.rs`): to scroll, it moves the text, and draws only the characters that changed. Verus
+//! proves that every store goes to a pixel of the screen, within the framebuffer's bytes.
 
 mod font;
 mod pixels;
+#[cfg(verus_keep_ghost)]
+mod proofs;
+#[cfg(verus_keep_ghost)]
+pub mod spec;
 #[cfg(test)]
 mod tests;
 
@@ -52,10 +57,12 @@ pub struct Gop {
     background: u32,
 }
 
-#[verifier::external]
 impl Gop {
     /// A console without a screen, which draws nothing until [`Self::start`] gives it one.
-    pub const fn off() -> Self {
+    pub const fn off() -> (gop: Self)
+        ensures
+            gop.wf(),
+    {
         Self {
             // SAFETY: there are no pixels.
             pixels: unsafe { Pixels::new(core::ptr::null_mut(), 0) },
@@ -94,7 +101,13 @@ impl Gop {
         height: usize,
         stride: usize,
         color: u32,
-    ) -> bool {
+    ) -> (on: bool)
+        requires
+            old(self).wf(),
+        ensures
+            final(self).wf(),
+            on ==> final(self).spec_pixels() <= size / 4,
+    {
         let Some(pixels) = stride.checked_mul(height) else {
             return false;
         };
@@ -110,6 +123,15 @@ impl Gop {
         };
         if rows == 0 {
             return false;
+        }
+        proof {
+            proofs::lemma_grid(
+                width as int,
+                height as int,
+                stride as int,
+                columns as int,
+                rows as int,
+            );
         }
         self.size = pixels;
         self.stride = stride;
@@ -135,18 +157,36 @@ impl Gop {
     /// after the console's owner handed it over (see [`Self::start`]): it repaints every pixel, over
     /// whatever the other user drew. If that user still draws, its pixels may show over the
     /// console's.
-    pub fn restart(&mut self, background: u32) {
+    pub fn restart(&mut self, background: u32)
+        requires
+            old(self).wf(),
+        ensures
+            final(self).wf(),
+            final(self).spec_pixels() == old(self).spec_pixels(),
+    {
         self.clear(background);
     }
 
     /// Writes `bytes` as text. A line feed starts a new line, and every other byte that isn't
     /// printable ASCII shows as `?`.
-    pub fn write(&mut self, bytes: &[u8]) {
+    pub fn write(&mut self, bytes: &[u8])
+        requires
+            old(self).wf(),
+        ensures
+            final(self).wf(),
+            final(self).spec_pixels() == old(self).spec_pixels(),
+    {
         if self.rows == 0 {
             return;
         }
         let mut i = 0;
-        while i < bytes.len() {
+        while i < bytes.len()
+            invariant
+                self.wf(),
+                self.rows > 0,
+                self.size == old(self).size,
+            decreases bytes@.len() - i,
+        {
             self.put(bytes[i]);
             i += 1;
         }
@@ -162,33 +202,67 @@ impl Gop {
     /// Writes `bytes` as text on the current row, as [`write`](Self::write) does, but drops what
     /// doesn't fit on the row instead of wrapping it, so it scrolls nothing away. A line feed ends
     /// the text.
-    pub fn write_clipped(&mut self, bytes: &[u8]) {
+    pub fn write_clipped(&mut self, bytes: &[u8])
+        requires
+            old(self).wf(),
+        ensures
+            final(self).wf(),
+            final(self).spec_pixels() == old(self).spec_pixels(),
+    {
         let mut i = 0;
-        while i < bytes.len() && self.column < self.columns && bytes[i] != b'\n' {
+        while i < bytes.len() && self.column < self.columns && bytes[i] != b'\n'
+            invariant
+                self.wf(),
+                self.size == old(self).size,
+            decreases bytes@.len() - i,
+        {
             self.put(bytes[i]);
             i += 1;
         }
     }
 
     /// Clears the whole screen to `background`, and starts over at the top left.
-    fn clear(&mut self, background: u32) {
+    fn clear(&mut self, background: u32)
+        requires
+            old(self).wf(),
+        ensures
+            final(self).wf(),
+            final(self).spec_pixels() == old(self).spec_pixels(),
+    {
         self.background = background;
         self.row = 0;
         self.column = 0;
         let mut cell = 0;
-        while cell < CELLS {
+        while cell < CELLS
+            invariant
+                self.wf(),
+                self.size == old(self).size,
+            decreases CELLS - cell,
+        {
             self.cells[cell] = b' ';
             cell += 1;
         }
         let mut at = 0;
-        while at < self.size {
+        while at < self.size
+            invariant
+                self.wf(),
+                self.size == old(self).size,
+            decreases self.size - at,
+        {
             self.pixels.store(at, background);
             at += 1;
         }
     }
 
     /// Writes `byte`.
-    fn put(&mut self, byte: u8) {
+    fn put(&mut self, byte: u8)
+        requires
+            old(self).wf(),
+            old(self).rows > 0,
+        ensures
+            final(self).wf(),
+            final(self).same_grid(*old(self)),
+    {
         if byte == b'\n' {
             self.new_line();
             return;
@@ -202,7 +276,15 @@ impl Gop {
     }
 
     /// Starts the next row, for which the screen scrolls up by a row if there's none.
-    fn new_line(&mut self) {
+    fn new_line(&mut self)
+        requires
+            old(self).wf(),
+            old(self).rows > 0,
+        ensures
+            final(self).wf(),
+            final(self).same_grid(*old(self)),
+            final(self).column == 0,
+    {
         self.column = 0;
         if self.row + 1 < self.rows {
             self.row += 1;
@@ -213,12 +295,37 @@ impl Gop {
 
     /// Moves every row up by one and clears the bottom row. It draws only the cells whose character
     /// changes.
-    fn scroll(&mut self) {
+    fn scroll(&mut self)
+        requires
+            old(self).wf(),
+        ensures
+            final(self).wf(),
+            final(self).same_but_text(*old(self)),
+    {
         let mut row = 0;
-        while row < self.rows {
+        while row < self.rows
+            invariant
+                self.wf(),
+                self.same_but_text(*old(self)),
+            decreases self.rows - row,
+        {
+            proof {
+                proofs::lemma_row(row as int, self.rows as int, self.columns as int);
+            }
             let start = row * self.columns;
             let mut column = 0;
-            while column < self.columns {
+            while column < self.columns
+                invariant
+                    row < self.rows,
+                    start == row * self.columns,
+                    (row + 1) * self.columns == start + self.columns,
+                    (row + 1) * self.columns <= self.rows * self.columns,
+                    (row + 2) * self.columns == start + 2 * self.columns,
+                    row + 1 < self.rows ==> (row + 2) * self.columns <= self.rows * self.columns,
+                    self.wf(),
+                    self.same_but_text(*old(self)),
+                decreases self.columns - column,
+            {
                 let byte = if row + 1 < self.rows {
                     self.cells[start + self.columns + column]
                 } else {
@@ -233,7 +340,18 @@ impl Gop {
 
     /// Puts the character `byte` in the cell at `row` and `column`, and draws it unless the cell
     /// shows it already.
-    fn set(&mut self, row: usize, column: usize, byte: u8) {
+    fn set(&mut self, row: usize, column: usize, byte: u8)
+        requires
+            old(self).wf(),
+            row < old(self).rows,
+            column < old(self).columns,
+        ensures
+            final(self).wf(),
+            final(self).same_but_text(*old(self)),
+    {
+        proof {
+            proofs::lemma_row(row as int, self.rows as int, self.columns as int);
+        }
         let cell = row * self.columns + column;
         if self.cells[cell] != byte {
             self.cells[cell] = byte;
@@ -242,14 +360,41 @@ impl Gop {
     }
 
     /// Draws the character `byte` in the cell at `row` and `column`, which holds it.
-    fn draw(&mut self, row: usize, column: usize, byte: u8) {
+    fn draw(&mut self, row: usize, column: usize, byte: u8)
+        requires
+            old(self).wf(),
+            row < old(self).rows,
+            column < old(self).columns,
+        ensures
+            final(self).wf(),
+            *final(self) == (Gop { pixels: final(self).pixels, ..*old(self) }),
+    {
         let glyph = font::glyph(byte);
         let mut y = 0;
-        while y < CELL {
+        while y < CELL
+            invariant
+                row < self.rows,
+                column < self.columns,
+                self.wf(),
+                *self == (Gop { pixels: self.pixels, ..*old(self) }),
+            decreases CELL - y,
+        {
+            proof {
+                proofs::lemma_offset(*self, row as int, column as int, y as int);
+            }
             let bits = glyph[y / SCALE];
             let line = (row * CELL + y) * self.stride + column * CELL;
             let mut x = 0;
-            while x < CELL {
+            while x < CELL
+                invariant
+                    y < CELL,
+                    row < self.rows,
+                    column < self.columns,
+                    line + CELL <= self.size,
+                    self.wf(),
+                    *self == (Gop { pixels: self.pixels, ..*old(self) }),
+                decreases CELL - x,
+            {
                 let lit = (bits >> ((x / SCALE) as u8)) & 1 != 0;
                 let pixel = if lit {
                     self.color
