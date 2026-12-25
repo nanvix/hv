@@ -299,7 +299,9 @@ How each case is handled:
 - **In a child:** the child's exception bitmap includes #MC.
   hv-virt decodes an exception exit for vector 18, and exit reason 41 ("VM-entry failure due to machine-check
   event"), as a machine-check exit, which goes neither to the child nor to its VMM: the child's run stops hv
-  through the fatal path, with the partition and the VP in the report, followed by the machine-check registers.
+  through the fatal path, with the partition and the VP in the report, followed by the machine-check registers. So
+  it does where the state that the exit saved fails hv's checks, which is likely after a machine check: the backend
+  gives such an exit up, and tells the run what it was (`Processor::given_up`, #3184).
 - **At a VM entry to the root:** exit reason 41 means that the
   entry failed, so the root didn't run. hv injects #MC into the root, without an error code, so its handler sees it
   as on bare metal, ahead of the event that the failed entry was to inject: an NMI or an interrupt waits, and an

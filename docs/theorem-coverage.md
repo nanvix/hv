@@ -1015,7 +1015,9 @@ hold, below).
     last three, `enter` puts the block back and gives the unsupported exit whose payload is `u32::MAX`, with the exit
     reason of the exit that the processor took, or 0 where no exit reached it. An exit that reports a machine check
     during the entry is that machine check, never an unsupported exit, and keeps only its basic exit reason, since the
-    entry left the guest as it was; an exit with any other reason ran the guest (`Exit::entered`).
+    entry left the guest as it was; an exit with any other reason ran the guest (`Exit::entered`). An NMI's exit, and a
+    machine check's, is reported as one, or the processor says that it gave it up (`processor::spec::said`, #3184), so
+    that hv's run acts on it all the same.
   - **SVM.** The report is the exit that the VMCB's fields decode to, not the one that hv decoded
     (`processor::spec::took`, #3098): the exit that `Block::route` routed last in this run, from EXITCODE, EXITINFO1,
     EXITINFO2, and DR6 by `exits::decode`'s contract, against hv-hwspec's `svm::exit`, or from the instruction at RIP
@@ -1042,7 +1044,8 @@ hold, below).
     `Reentry::reenter` record, the gate's hold only with no route back into the guest (`reentered`), so that a hold
     at a reentry reports hv's NMI rather than discarding what the guest ran. `Processor::gave_up` adds the unsupported
     exit that `exits::decode` found and `route` reported. `route`'s own `PutBack` has no finer reason: it is the
-    safe side, where the exit pipeline doesn't take the exit.
+    safe side, where the exit pipeline doesn't take the exit. An exit that the run gives up on keeps its code, so the
+    processor says where it was a machine check's (`processor::spec::gave_up_on`, #3184).
 
   Some of it holds by construction. hv-vmx's predicate says what a VMREAD of each field gave, not that it was this
   run's, and its `Invalid`, `Unfit`, and `Unkept` name states that the code records, so `gave` says that some such
@@ -1883,6 +1886,7 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
 | A completed instruction leaves RFLAGS.RF clear, and pending the single-step trap that the processor would raise | hv-vp `root::complete` |
 | A MOV to CR0 or LMSW that hv applies for the root leaves a state that the checks accept, given that the completed instruction's state is one, and under SVM, that CR3 is below 4 GiB | hv-vp `root::proofs::lemma_cr0_accepted`, `lemma_cr0_valid`; hv-virt `Processor::lemma_cr0_switch` |
 | An entry of a child leaves it in the activity that it had, or active, so an active child never comes back halted or shut down, and gives its IA32_DEBUGCTL no new bit | hv-virt `Processor::enter` |
+| hv's run knows of each NMI that an exit consumed, and of each machine check's exit: the backend reports the exit as one, or says that it gave it up. SVM's exits consume no NMI | hv-vmx `processor::spec::said`, hv-svm `processor::spec::gave_up_on`, both through `Processor::took`; hv-virt `Processor::given_up` |
 | The states that the model lets DispatchVp enter are the set that hv-vp defines from the backend's entry checks, given the children's shared capabilities. T7's table says where hv-vp's checks fail | hv-partition `spec::represents`; hv-vp `vps::Children::new`, `record::spec::enterable` |
 | DispatchVp's check refuses a VP exactly where it's in 32-bit PAE paging mode, fails the entry checks, would start with a delivery that VM entry can't make, or has switched MSRs that the CPUs wouldn't take | hv-vp `dispatch::invalid`, `dispatch::spec::checks_fail` |
 
