@@ -4773,62 +4773,109 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
         }
         None
     } else {
-        rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last);
-        match disposition {
-            // If a kick sent the NMI, what it came for was there first. So the run finds it before
-            // its next entry, as it does an NMI that hv then owes the root (`run`).
-            Disposition::Nmi => {
-                host.nmi();
-                None
-            },
-            Disposition::ToRoot => match info.exit {
-                Exit::ExternalInterrupt => Some((Stop::Interrupted, false)),
-                Exit::NestedFault { gpa, access, reserved, .. } => {
-                    if reserved && host.malformed(gpa) {
-                        Some((Stop::Reset, false))
-                    } else if !reserved && host.spurious(gpa, access) {
-                        None
-                    } else {
-                        Some((Stop::Exit(info), false))
-                    }
-                },
-                Exit::Hlt => {
-                    let ghost b = rec.block;
-                    complete(&mut rec.block, info.insn_len);
-                    proof {
-                        if ok {
-                            assert(ready(rec.block, caps)) by {
-                                proofs::lemma_completed(b, rec.block, caps, info.insn_len);
-                            }
-                        }
-                    }
-                    Some((Stop::Exit(info), false))
-                },
-                Exit::TripleFault | Exit::Unsupported { .. } => {
-                    let ghost b = rec.block;
-                    rec.block.set_activity(Activity::Shutdown);
-                    proof {
-                        if ok {
-                            assert(ready(rec.block, caps)) by {
-                                proofs::lemma_shut(b, rec.block, caps);
-                            }
-                        }
-                        reveal(shut_off);
-                    }
-                    Some((Stop::Shutdown, false))
-                },
-                _ => Some((Stop::Exit(info), false)),
-            },
-            Disposition::Reset => {
-                if let Exit::MachineCheck { .. } = info.exit {
-                    Some((Stop::MachineCheck, false))
-                } else {
+        unserved_exit(rec, host, bus, info, disposition, held, carried, last, Ghost(caps))
+    }
+}
+
+/// Handles exit `info` for `handle_exit`, whose parameters and result it has, where `route` doesn't
+/// have hv handle it itself (`disposition`). hv keeps the delivery to redo (`keep`), and the run
+/// stops: for the root, with the VP shut down, or to stop the machine. Or the VP runs again (None):
+/// after an NMI, one of hv's own windows, an INIT, or a nested fault that the partition's tables no
+/// longer cause. Its own function, so that `handle_exit`'s proof has one path for all of these exits
+/// (#3034).
+#[allow(clippy::too_many_arguments, reason = "`handle_exit`'s")]
+fn unserved_exit<B: ControlBlock, H: Host<B>>(
+    rec: &mut Record<B>,
+    host: &mut H,
+    bus: &HeldBus<'_, '_, Record<B>, H::Memory, H::Kicks>,
+    info: ExitInfo,
+    disposition: Disposition,
+    held: Option<Injection>,
+    carried: Option<u8>,
+    last: &mut Tracked<Option<LocalHistory::history>>,
+    Ghost(caps): Ghost<Caps>,
+) -> (r: Option<(Stop, bool)>)
+    requires
+        !(disposition is Handle),
+        old(rec).wf(),
+        info.wf(),
+        len_fits(info.interrupted),
+        len_fits(held),
+        bus.of_side(old(last)@),
+    ensures
+        final(rec).wf(),
+        final(rec).keeps_areas(*old(rec)),
+        final(rec).block.placement() == old(rec).block.placement(),
+        final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
+        ready(old(rec).block, caps) ==> ready(final(rec).block, caps),
+        final(rec).limits == old(rec).limits,
+        final(rec).xcr0 == old(rec).xcr0,
+        bus.of_side(final(last)@),
+        forwarded(disposition, info.exit) || passed(disposition) ==> redone(
+            *old(rec),
+            *final(rec),
+            info,
+            held,
+        ),
+        shuts(disposition, info.exit) ==> shut_off(*old(rec), *final(rec), info, held),
+{
+    reveal(redone);
+    let ghost ok = ready(rec.block, caps);
+    rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last);
+    match disposition {
+        // If a kick sent the NMI, what it came for was there first. So the run finds it before
+        // its next entry, as it does an NMI that hv then owes the root (`run`).
+        Disposition::Nmi => {
+            host.nmi();
+            None
+        },
+        Disposition::ToRoot => match info.exit {
+            Exit::ExternalInterrupt => Some((Stop::Interrupted, false)),
+            Exit::NestedFault { gpa, access, reserved, .. } => {
+                if reserved && host.malformed(gpa) {
                     Some((Stop::Reset, false))
+                } else if !reserved && host.spurious(gpa, access) {
+                    None
+                } else {
+                    Some((Stop::Exit(info), false))
                 }
             },
-            Disposition::Deliver | Disposition::Drop => None,
+            Exit::Hlt => {
+                let ghost b = rec.block;
+                complete(&mut rec.block, info.insn_len);
+                proof {
+                    if ok {
+                        assert(ready(rec.block, caps)) by {
+                            proofs::lemma_completed(b, rec.block, caps, info.insn_len);
+                        }
+                    }
+                }
+                Some((Stop::Exit(info), false))
+            },
+            Exit::TripleFault | Exit::Unsupported { .. } => {
+                let ghost b = rec.block;
+                rec.block.set_activity(Activity::Shutdown);
+                proof {
+                    if ok {
+                        assert(ready(rec.block, caps)) by {
+                            proofs::lemma_shut(b, rec.block, caps);
+                        }
+                    }
+                    reveal(shut_off);
+                }
+                Some((Stop::Shutdown, false))
+            },
             _ => Some((Stop::Exit(info), false)),
-        }
+        },
+        Disposition::Reset => {
+            if let Exit::MachineCheck { .. } = info.exit {
+                Some((Stop::MachineCheck, false))
+            } else {
+                Some((Stop::Reset, false))
+            }
+        },
+        Disposition::Deliver | Disposition::Drop => None,
+        _ => Some((Stop::Exit(info), false)),
     }
 }
 
