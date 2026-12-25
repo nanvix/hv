@@ -9,7 +9,8 @@
 //! each of the run's (`spec::Leg::takes`), one after the other, whatever the other CPUs, the root,
 //! and the devices do in between, and whatever IPIs the VP itself sent (`spec::between`). Each leads
 //! to a state that holds the VP as the list's next point does, and after the run's last step, the VP
-//! is idle, as the record that the run returns holds it (`spec::follows`, `lemma_run`).
+//! is idle, as the record that the run returns holds it (`spec::follows`, `lemma_run`). Where hv's work
+//! for an exit ends the run before that, the rest of the list keeps that record (`tail::lemma_tail`).
 //!
 //! hv-spec's `Run` lets a running VP's registers be any. So between an entry and its exit, the
 //! model's registers are open, and the exit's step starts with the VP's `Run` to the ones that the
@@ -44,6 +45,7 @@ pub mod served;
 pub mod side;
 pub mod spec;
 pub mod stage_b;
+pub mod tail;
 
 use exits::{lemma_forwarded, lemma_passed, lemma_reflected, lemma_shut};
 use planned::{lemma_no_step, lemma_planned, lemma_yielded};

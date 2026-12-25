@@ -524,7 +524,8 @@ impl<B: ControlBlock> Leg<B> {
 
     /// hv-spec's steps return the CPU to the root: the run ends with this step, or hv's work for the exit
     /// called for a stop (`Own::Ends`), so that hv-spec's VP stops already, and the rest of the run only
-    /// returns: at a HLT that doesn't wake the VP, and at an EOI that goes to the VMM's IOAPIC.
+    /// returns (`super::tail::lemma_tail`): at a HLT that doesn't wake the VP, and at an EOI that goes to
+    /// the VMM's IOAPIC.
     pub open spec fn ends(self) -> bool {
         self.step.stop() is Some || (self.to.phase matches Phase::Exited { did, .. }
             && did.own is Ends)
