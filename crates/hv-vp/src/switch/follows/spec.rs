@@ -219,6 +219,20 @@ impl<B: ControlBlock> Leg<B> {
         next(b, t, SpecStep::Exit { cpu: self.cpu, exit: x, info: m })
     }
 
+    /// hv-spec's `Expire` of the VP's timer leads from `a` to `b`, and leaves the VP the APIC side `l`,
+    /// or no step, if the timer wasn't due (`same`).
+    pub open spec fn expires(self, a: State, b: State, same: bool, l: LocalView) -> bool {
+        if same {
+            b == a
+        } else {
+            next(
+                a,
+                b,
+                SpecStep::Expire { vp: self.v, apic: l.apic, deadline: l.deadline, count: l.count },
+            )
+        }
+    }
+
     /// hv-spec's `Inject` of an event that `i` delivers, the PIC's if `pic`, leads from `a` to `b`, or
     /// no step, if there's none.
     pub open spec fn injects(self, a: State, b: State, i: Option<Injection>, pic: bool) -> bool {
@@ -316,26 +330,36 @@ impl<B: ControlBlock> Leg<B> {
     }
 
     /// hv-spec's own steps for the run's step lead from `s` to `t`:
-    /// - for a plan, `Inject` of the event that it took fresh, if any;
-    /// - for the VP's run to its exit, none: its `Run` is the exit's;
-    /// - for the end of an exit's handling, none;
+    /// - for a plan, a due timer's `Expire`, for a stage B VP, and `Inject` of the event that it took
+    ///   fresh, if any;
+    /// - for the VP's run to its exit, none: its `Run` is the exit's; and none where hv only looks
+    ///   whether the vLAPIC claims a page;
+    /// - for an event that goes back, `Untake`; for the PIC's, only where the run page takes it;
     /// - for an exit, `Run` to the registers that the record holds there, and hv-spec's own exit, two
     ///   for an exception that shuts the VP down, or none for an exit after which the VP just runs on;
     /// - for hv's own return, `Exit::Yield`.
     ///
-    /// A stage B VP's steps come next (#3034).
+    /// hv's work at a stage B VP's exits, and those exits, come next (#3034).
     #[verifier::opaque]
     pub open spec fn takes(self, t: State) -> bool {
         let (s, cpu, apic) = (self.s, self.cpu, self.from.rec.apic);
         match self.step {
-            Step::Planned(l) => !apic && self.injects(
-                s,
-                t,
-                fresh(l.planned_a.redo, l.planned_a.inject),
-                false,
-            ),
-            Step::Ran(_) => t == s,
-            Step::PicBack(_) => !apic && t == s,
+            Step::Planned(l) => if apic {
+                let (p, i) = (l.planned, fresh(l.planned.redo, l.planned.plan.inject));
+                exists|m: State| #[trigger]
+                    self.expires(s, m, p.same, p.before) && self.injects(m, t, i, p.from)
+            } else {
+                self.injects(s, t, fresh(l.planned_a.redo, l.planned_a.inject), false)
+            },
+            Step::Ran(_) | Step::Probed(_) => t == s,
+            Step::Untaken(u) => next(s, t, SpecStep::Untake { cpu, event: u.event }),
+            Step::PicBack(b) => if apic && b.displaced() && (b.left is None || b.left
+                == b.carried) {
+                let event = Event { source: IrqSource::Pic, vector: b.carried->Some_0 as nat };
+                next(s, t, SpecStep::Untake { cpu, event })
+            } else {
+                t == s
+            },
             Step::Passed(e) => self.runs(e.rec) && t == self.ran(e.rec),
             Step::Forwarded(e, _) => {
                 let (b, m) = (self.ran(e.at()), e.report());
@@ -385,8 +409,8 @@ impl<B: ControlBlock> Leg<B> {
     /// - for a call that hv serves, the VP's XMM0 to XMM5 are still the ones from before the run (`serves`,
     ///   #3034). Past the first call where they aren't, nothing is said of the run yet.
     ///
-    /// Where hv stops the machine, nothing helps: hv-spec's steps end there. A
-    /// stage B VP's steps come next (#3034).
+    /// Where hv stops the machine, nothing helps: hv-spec's steps end there. hv's
+    /// work at a stage B VP's exits, and those exits, come next (#3034).
     #[verifier::opaque]
     pub open spec fn given(self) -> bool {
         let (x, apic) = (self.s.vp(self.v), self.from.rec.apic);
@@ -394,19 +418,19 @@ impl<B: ControlBlock> Leg<B> {
         &&& self.side matches Some(l) ==> sided(x, l, self.from.left)
         &&& self.found() == self.side && self.locked() == self.v
         &&& match self.step {
-            Step::Ran(_) => true,
-            Step::Planned(l) => !apic && {
+            Step::Ran(_) | Step::PicBack(_) | Step::Yield(..) => true,
+            Step::Planned(l) => apic || {
                 &&& x.events == l.planned_a.words.events
                 &&& l.planned_a.quiet
             },
+            Step::Untaken(_) | Step::Probed(_) => apic,
             Step::Forwarded(e, _) => !apic && (e.info.exit is Hlt || exists|t: State| #[trigger]
                 self.takes(t)),
             Step::Served(y) => !apic && {
                 &&& y.syscfg == (self.s.platform.backend == Backend::Svm)
                 &&& exists|t: State| #[trigger] self.takes(t)
             },
-            Step::PicBack(_) | Step::Passed(_) => !apic,
-            Step::Shut(_) | Step::Reflected(_) | Step::Yield(..) => !apic,
+            Step::Passed(_) | Step::Shut(_) | Step::Reflected(_) => !apic,
             _ => false,
         }
     }

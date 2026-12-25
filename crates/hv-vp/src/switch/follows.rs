@@ -24,7 +24,8 @@
 //! the hold found: the deliveries of the other CPUs, in the order in which they took the VP's lock,
 //! are hv-spec's steps from elsewhere, which docs/composition.md argues.
 //!
-//! So far, that covers a stage A VP's run. The lemmas for a stage B VP's steps come next (#3034).
+//! So far, that covers a stage A VP's run, and of a stage B VP's, the plans, the events that go back, and
+//! hv's own returns. The lemmas for its exits, and for hv's work there, come next (#3034).
 
 use vstd::prelude::*;
 
@@ -43,7 +44,9 @@ use crate::record::Record;
 pub mod exits;
 pub mod planned;
 pub mod served;
+pub mod side;
 pub mod spec;
+pub mod stage_b;
 
 use exits::{lemma_forwarded, lemma_passed, lemma_reflected, lemma_shut};
 use planned::{lemma_no_step, lemma_planned, lemma_yielded};
@@ -85,9 +88,7 @@ proof fn lemma_goes<B: ControlBlock>(leg: Leg<B>)
 {
     match leg.step {
         Step::Ran(_) => lemma_no_step(leg),
-        _ if leg.from.rec.apic => {
-            reveal(Leg::given);
-        },
+        _ if leg.from.rec.apic => stage_b::lemma_goes(leg),
         Step::Planned(_) => lemma_planned(leg),
         Step::PicBack(_) => lemma_no_step(leg),
         Step::Passed(_) => lemma_passed(leg),
@@ -96,7 +97,12 @@ proof fn lemma_goes<B: ControlBlock>(leg: Leg<B>)
         Step::Reflected(_) => lemma_reflected(leg),
         Step::Served(_) => lemma_served(leg),
         Step::Yield(..) => lemma_yielded(leg),
-        _ => {
+        Step::Untaken(_)
+        | Step::Probed(_)
+        | Step::Accessed(_)
+        | Step::Halted(..)
+        | Step::Finished(_)
+        | Step::Halt(..) => {
             reveal(Leg::given);
         },
     }
