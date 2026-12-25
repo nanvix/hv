@@ -234,7 +234,11 @@ impl<B: ControlBlock> Leg<B> {
     /// The VP `x`, idle, is as the run's end leaves it: as the record holds it, in stage A with its
     /// pending events, and in stage B with the APIC side that the step left, and the run page's PIC
     /// vector, but shut down where the exit shut it down, which the side doesn't say. For an EOI's end,
-    /// nothing is said of the registers (#2784).
+    /// nothing is said of the registers outside the vLAPIC (#2784).
+    ///
+    /// The record's XSAVE area and switched MSRs are the ones from before the run. The VP changes them
+    /// without an exit, and the host saves them only after the run (`dispatch::ran::saved`), so the next
+    /// dispatch doesn't start where this run ends yet (#3034).
     pub open spec fn end(self, x: Vp) -> bool {
         match self.left() {
             None => x == self.to.rec.view(x.events),
@@ -243,7 +247,7 @@ impl<B: ControlBlock> Leg<B> {
                 if self.step is Shut || self.step is Reflected {
                     x == Vp { activity: Activity::Shutdown, ..y }
                 } else if self.step is Accessed {
-                    sided(x, l, self.to.left)
+                    x == Vp { regs: x.regs, ..y } && sided(x, l, self.to.left)
                 } else {
                     x == y
                 }
