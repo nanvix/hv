@@ -11,7 +11,9 @@
 //! volume 1 has "two Intel VT-d DMA remap engines": the graphics', and a default one, which "covers
 //! all devices except iGFX" (631121, page 30; 655258, 34; 743844, 37). So [`check`] compares the
 //! DMAR with the registers that place these two. The imaging unit and the processor's Thunderbolt
-//! ports can have units, too, as laptops' DMARs show. hv doesn't compare these yet (#3122).
+//! ports can have units, too, as laptops' DMARs show. hv doesn't compare these yet (#3122). Only
+//! the ME's accesses to its own stolen memory go through no unit ("VCm transactions will not go
+//! through VTd remap tables": 631122, page 55; 655259, 36; 710723, 59; 743846, 52).
 //!
 //! Volume 2 gives the registers, among them the "Graphics Intel VT remap engine registers
 //! (GFXVTBAR)" and the "PEG/DMI VC0 Intel VT remap engine registers (VTDPVC0BAR)": 631122, page 45,
