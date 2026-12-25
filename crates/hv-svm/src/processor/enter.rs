@@ -13,8 +13,8 @@
 //! routes it (`Block::route`), with the bytes at the guest's RIP where it asks for them, fetched
 //! through hv's wiring (`fetch::fetch`). The run ends:
 //! - with an exit that the block allows, once the block passes the entry checks again, and a
-//!   child's IA32_DEBUGCTL has gained no bit and the child isn't halted, or waiting for a SIPI,
-//!   unless it was;
+//!   child's IA32_DEBUGCTL has gained no bit and the child is active, or has the activity that it
+//!   had;
 //! - with the gate's hold before anything ran (`Exit::Gated`), or as hv's NMI (`Exit::Nmi`, reason
 //!   0) where the gate or the wiring held back a VMRUN after the guest ran: hv's work comes first;
 //! - with a triple fault or an unsupported exit, with the block put back as it was before its last
@@ -119,14 +119,15 @@ impl Start {
         proof {
             hv_virt::guest::proofs::lemma_regs(Reg::DebugCtl);
         }
-        let a = block.activity();
-        !self.child || (block.reg(Reg::DebugCtl) & !self.debugctl == 0 && (
-        matches!(
-            self.activity,
-            Activity::Halted,
-        )
-            || !matches!(a, Activity::Halted)) && (matches!(self.activity, Activity::WaitForSipi)
-            || !matches!(a, Activity::WaitForSipi)))
+        let active_or_same =
+            matches!(
+            (self.activity, block.activity()),
+            (_, Activity::Active)
+                | (Activity::Halted, Activity::Halted)
+                | (Activity::WaitForSipi, Activity::WaitForSipi)
+                | (Activity::Shutdown, Activity::Shutdown)
+        );
+        !self.child || (block.reg(Reg::DebugCtl) & !self.debugctl == 0 && active_or_same)
     }
 }
 

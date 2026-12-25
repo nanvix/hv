@@ -20,7 +20,7 @@ use crate::block::events::spec::window_intercepts;
 use crate::filter::proofs::lookup::lemma_filter;
 use crate::filter::spec::keeps;
 use crate::intercepts::spec::flag;
-use crate::intercepts::{HLT, INTR, NMI, PAUSE, RDPMC};
+use crate::intercepts::{HLT, INTR, NMI, PAUSE, RDPMC, SMI};
 use crate::view::spec::cr_intercepts;
 
 verus! {
@@ -36,16 +36,17 @@ proof fn lemma_maps_on(caps: SvmCaps, b: Block, invlpgb: bool, step: (u32, u32),
     let g = b.guest();
     let x = g.intercepts;
     let w = at_vmrun(caps, b, invlpgb, step, asid, tlb).control.intercept_misc1;
-    let (events, instructions, owned, windows, stepped) = (
+    let (events, instructions, owned, windows, smi, stepped) = (
         flag(x.external_interrupt, INTR) | flag(x.nmi, NMI),
         flag(x.rdpmc, RDPMC) | flag(x.pause, PAUSE) | flag(x.hlt, HLT),
         cr_intercepts(g.cr0_owned, g.cr4_owned, g.reg(Reg::Cr0), g.reg(Reg::Cr4)).1,
         window_intercepts(g, b.spec_iret_step()).0,
+        flag(b.placement().child, SMI),
         step.1,
     );
     assert((w as u64) & (1u64 << 27u64) != 0 && (w as u64) & (1u64 << 28u64) != 0) by (bit_vector)
         requires
-            w == (((0x9c44_000c | events | instructions) | owned) | windows) | stepped,
+            w == ((((0x9c44_0008 | events | instructions) | owned) | windows) | smi) | stepped,
     ;
 }
 

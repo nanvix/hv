@@ -46,10 +46,10 @@ pub(super) proof fn lemma_vectors(x: Intercepts, invlpgb: bool)
         &&& (w & 0x8000 != 0) == (c != 0)
         &&& (w & 0x80_0000 != 0) == (d != 0)
         &&& (w & 0x100_0000 != 0) == (e != 0)
-        &&& w & 0x9c44_000c == 0x9c44_000c
+        &&& w & 0x9c44_0008 == 0x9c44_0008
     }) by (bit_vector)
         requires
-            w == 0x9c44_000c | (a | b) | (c | d | e),
+            w == 0x9c44_0008 | (a | b) | (c | d | e),
             a == 0 || a == 0x1,
             b == 0 || b == 0x2,
             c == 0 || c == 0x8000,

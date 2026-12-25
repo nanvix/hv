@@ -816,15 +816,13 @@ pub(crate) proof fn lemma_same_regs(pre: Block, post: Block)
 
 /// A child's run whose guest state kept what `spec::child_kept` says, from block `pre` to block
 /// `post`, kept what hv-virt's `Processor::enter` promises of the view: IA32_DEBUGCTL gained no
-/// bit, and the guest isn't halted, or waiting for a SIPI, unless it was.
+/// bit, and the guest is active, or has the activity that it had.
 pub(crate) proof fn lemma_child_kept(pre: Block, post: Block)
     requires
         child_kept(pre.vmcs.checked.guest, post.vmcs.checked.guest),
     ensures
         post.guest().reg(Reg::DebugCtl) & !pre.guest().reg(Reg::DebugCtl) == 0,
-        pre.guest().activity != Activity::Halted ==> post.guest().activity != Activity::Halted,
-        pre.guest().activity != Activity::WaitForSipi ==> post.guest().activity
-            != Activity::WaitForSipi,
+        post.guest().activity == Activity::Active || post.guest().activity == pre.guest().activity,
 {
     lemma_regs(Reg::DebugCtl);
 }

@@ -222,7 +222,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 | Each table that hv takes is the first with its signature that the firmware's root table lists, the XSDT where the RSDP gives one, and hv does without one only if the root table lists none. hv doesn't do without a MADT or a FADT, and the FADT, the DMAR, and the IVRS that it takes are the only ones that the root table lists, as is the MCFG beside an IVRS | hv-acpi `lookup::tables`, `root_view::find`, `root_view::single` |
 | hv answers each MSR access of the root's that exits as that description says, given that the IA32_XSS states which hv's glue passes in are ones that the root's CPUID shows | hv-partition `root::proofs::lemma_handled` |
 | A run keeps the intercepts, the filters, and the bits of CR0 and CR4 that hv owns, in hv's block | hv-virt `Processor::enter` (`guest::spec::ran`) |
-| Under SVM, by hv-hwspec's model of what a VMCB's intercepts catch, the VMCB that an entry of a block has to have (`block::entry::spec::at_vmrun`, which each VMRUN requires, below) makes the guest exit by the block's intercepts and no other of hv-virt's, by those that every VMCB sets, at IRET where hv waits for the end of NMI blocking, and at each access to CR0 and CR4 that hv's ownership of their bits needs, so that no write of the guest's changes a bit that hv owns; during a step, by physical interrupts and every exception too | hv-svm `intercepts::proofs::exits::lemma_vmrun`, `lemma_owned_kept` |
+| Under SVM, by hv-hwspec's model of what a VMCB's intercepts catch, the VMCB that an entry of a block has to have (`block::entry::spec::at_vmrun`, which each VMRUN requires, below) makes the guest exit by the block's intercepts and no other of hv-virt's, by those that every VMCB sets, by SMIs if it's a child and only then (#3123), at IRET where hv waits for the end of NMI blocking, and at each access to CR0 and CR4 that hv's ownership of their bits needs, so that no write of the guest's changes a bit that hv owns; during a step, by physical interrupts and every exception too | hv-svm `intercepts::proofs::exits::lemma_vmrun`, `lemma_owned_kept` |
 | hv-svm's decoder finds an instruction exactly where the bytes start with one that hv-hwspec's model covers | hv-svm `decode::decode` |
 | Under SVM, each VMRUN of a block, the root's or a child's, finds the VMCB that hv composed from that block, which passed the entry checks: the block's intercepts and nested root, hv's intercepts for its own bits of CR0 and CR4, and INVLPGB's where the CPU has it. It also names the maps of the block's own filter, since each entry is with a canonical block (below) | hv-svm `Block::run_raw`'s precondition (`block::run::spec::Prepared::of`, `block::entry::spec::at_vmrun`), `Block::is_canonical` |
 | Under VMX, each VM entry of a block, the root's or a child's, finds the VMCS that hv wrote from that block's own shadow, which passed the entry checks: the block's intercepts and nested root, and the masks and read shadows for hv's own bits of CR0 and CR4, with this CPU's host state and the controls with which the block enters on it. Where the block is in canonical form, it also names the bitmaps of the block's own filter | hv-vmx's `Processor::enter` (`processor::spec::entry_ran`, `readied`), by the processor's record of its runs (`run::Run`), which the trusted `RegFile::enter_checked` keeps; `Block::is_canonical` |
@@ -606,7 +606,8 @@ hold, below).
     the root partition and of the DispatchVp glue link the block that a CPU enters to its partition's EPT root: the
     root's run loop enters the CPU's own root vCPU, whose nested root is the root EPT's, and DispatchVp's `refresh`
     enters the dispatched VP of the child that it names, whose nested root is that child's EPT root (above), which the
-    child keeps while it lives.
+    child keeps while it lives. The rows on the traces also vouch for the caches' steps while no CPU holds the lock,
+    each of which has a lemma of its own, and for the CPUs' caches being empty when the run loop starts (#3179).
 - **Not proved.**
   - What no contract says of an entry is review's: that hv's glue makes no second slot for a CPU's checks, of which the
     trust report shows every maker (`check_slot`, in [TRUSTED.md](TRUSTED.md#restricted-names)), as it shows that only
@@ -623,7 +624,8 @@ hold, below).
   and hv's run loop through a hold. The last one says what changes hv-spec's state, during a hold and between two, and
   how each CPU came to be in its partition at a hold's end (#3054). Which VPs run then, and in what state, follows from
   hv-spec's steps. INVEPT of a root's context, in hv's EPT invalidation glue, and the adapters to hv-ept and hv-iommu.
-  And hv-hwspec's models of the TLBs and the IOMMUs.
+  And hv-hwspec's models of the TLBs and the IOMMUs. The rows on the caches speak of the time while no CPU holds the
+  lock, too (#3179).
 - **Open.**
   - What else the run loop's induction takes, world-switch. H1 and the two timeline premises stay hypotheses. What other
     CPUs' fills read during a call needs no software walk of a child's EPT by hv to span an acknowledgment of an unmap's
@@ -1008,11 +1010,11 @@ hold, below).
     (`processor::Gave`, `processor::spec::gave`, #3116): an access to a control register that the block allows but hv
     doesn't take, with the reason and LMSW source that the decoder read; a shadow that fails the entry checks or uses a
     field that `run::run` doesn't write; a saved state that isn't in hv-virt's form or fails the checks; or a child's
-    run that set a bit of its IA32_DEBUGCTL or halted it. For the last three, `enter` puts the block back and gives
-    the unsupported exit whose payload is `u32::MAX`, with the exit reason of the exit that the processor took, or 0
-    where no exit reached it. An exit that reports a machine check during the entry is that machine check, never an
-    unsupported exit, and keeps only its basic exit reason, since the entry left the guest as it was; an exit with any
-    other reason ran the guest (`Exit::entered`).
+    run that set a bit of its IA32_DEBUGCTL, halted it, or shut it down. For the last three, `enter` puts the block
+    back and gives the unsupported exit whose payload is `u32::MAX`, with the exit reason of the exit that the
+    processor took, or 0 where no exit reached it. An exit that reports a machine check during the entry is that
+    machine check, never an unsupported exit, and keeps only its basic exit reason, since the entry left the guest as
+    it was; an exit with any other reason ran the guest (`Exit::entered`).
   - **SVM.** The report is the exit that the VMCB's fields decode to, not the one that hv decoded
     (`processor::spec::took`, #3098): the exit that `Block::route` routed last in this run, from EXITCODE, EXITINFO1,
     EXITINFO2, and DR6 by `exits::decode`'s contract, against hv-hwspec's `svm::exit`, or from the instruction at RIP
@@ -1882,7 +1884,7 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
 | hv-vmx's check for the CPUs that run guests passes only one whose entry capabilities are the bootstrap processor's, once both have narrowed their IA32_DEBUGCTL bits to ones that both have | hv-vmx `caps::Caps::same_entry_caps`, `narrow_debugctl`, `caps::proofs::lemma_narrowed` |
 | A completed instruction leaves RFLAGS.RF clear, and pending the single-step trap that the processor would raise | hv-vp `root::complete` |
 | A MOV to CR0 or LMSW that hv applies for the root leaves a state that the checks accept, given that the completed instruction's state is one, and under SVM, that CR3 is below 4 GiB | hv-vp `root::proofs::lemma_cr0_accepted`, `lemma_cr0_valid`; hv-virt `Processor::lemma_cr0_switch` |
-| An entry of a child leaves its control block neither halted nor waiting for a SIPI unless it was, and gives its IA32_DEBUGCTL no new bit | hv-virt `Processor::enter` |
+| An entry of a child leaves it in the activity that it had, or active, so an active child never comes back halted or shut down, and gives its IA32_DEBUGCTL no new bit | hv-virt `Processor::enter` |
 | The states that the model lets DispatchVp enter are the set that hv-vp defines from the backend's entry checks, given the children's shared capabilities. T7's table says where hv-vp's checks fail | hv-partition `spec::represents`; hv-vp `vps::Children::new`, `record::spec::enterable` |
 | DispatchVp's check refuses a VP exactly where it's in 32-bit PAE paging mode, fails the entry checks, would start with a delivery that VM entry can't make, or has switched MSRs that the CPUs wouldn't take | hv-vp `dispatch::invalid`, `dispatch::spec::checks_fail` |
 
@@ -1948,9 +1950,9 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
   `Processor::lemma_cr0_switch`, which hv-vmx and hv-svm prove, #2389): the exit comes at CPL 0 (`Guest::cr_exit_ok`),
   the CPUs' IA32_VMX_CR0_FIXED1 lets MP, EM, TS, WP, and AM be 1, as discovery requires, and, under SVM, CR3 is below 4
   GiB where the switch leaves IA-32e mode (#2563). What an entry of a child keeps (#1282), vmx-enable: hv-virt's
-  `Processor::enter` now promises that a child's IA32_DEBUGCTL gains no bit, and that a child whose control block wasn't
-  halted isn't halted there after the entry, and (#2231) that one that wasn't waiting for a SIPI isn't waiting after it.
-  hv-vmx and hv-svm check all three at every exit, in the state that the exit saved; should a check fail, it puts back
+  `Processor::enter` now promises that a child's IA32_DEBUGCTL gains no bit, and that a child comes back active, or in
+  the activity that its control block had before the entry (#2231, #3034).
+  hv-vmx and hv-svm check both at every exit, in the state that the exit saved; should a check fail, it puts back
   the state from before the entry and reports an unsupported exit. `ControlBlock::lemma_absent` adds that a register
   that isn't well-formed reads 0, which hv-vmx proves of its view. A new VP's control block, as CreateVp builds it, is
   in real mode at hv-virt's view, which is #965's premise for a new VP (#931), vp-regs. A child VP's control block,
@@ -2270,8 +2272,9 @@ What M8 proves of SVM and AMD-Vi is in the theorems' own tables.
     map (#1346), the MSR map, which intercepts the range of SVM's and AMD's system MSRs, and EFER, whatever the policy
     says (#1347), and the filter that control blocks point at, proved to be the one that hv-virt asks for (#1348), all
     on main. So are a VMCB's intercept vectors, built from hv-virt's intercepts, with the intercepts that every VMCB
-    sets (SMIs, INIT, CPUID, the SVM instructions, RDPRU, and others), verified to intercept exactly what hv-virt's
-    intercepts say (#1372), with INVLPGB's on the CPUs that have it (#1407). Both are proved against hv-hwspec's model
+    sets (INIT, CPUID, the SVM instructions, RDPRU, and others) and SMIs' for a child alone (#3123), verified to
+    intercept exactly what hv-virt's intercepts say (#1372), with INVLPGB's on the CPUs that have it (#1407). Both are
+    proved against hv-hwspec's model
     of what a VMCB's intercepts catch, the permission maps' lookups included (#1406, #1469, hwspec; #3058). The root's
     CPUID view hides SVM and SKINIT, the instructions that no control block lets a guest run (MONITORX, INVLPGB,
     TLBSYNC, and RDPRU), memory encryption, AMD's features that work only through MSRs that the root's policy denies,
