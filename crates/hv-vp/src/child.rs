@@ -5301,9 +5301,13 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
             reflected_shut(e);
             step = Step::Reflected(e);
         }
-        // Those are the root's. If `route` gives a child's exit one, `factless` says what it needs.
+        // Those two are the root's: if `route` gives a child's exit one, `factless` says what it needs.
+        // And it sends a stage B VP's HLT to hv.
 
         assert(!(disposition is Nmi || disposition is Hypercall)) by {
+            reveal(routed);
+        }
+        assert(disposition is ToRoot && info.exit is Hlt ==> !ran.apic) by {
             reveal(routed);
         }
         let (mid, did, carried) = (steps@.rec(), steps@.did(), before.carried);
