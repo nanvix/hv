@@ -309,8 +309,10 @@ pub open spec fn enters(b0: Block, b: Block) -> bool {
 }
 
 /// Guest `h` is guest `g` as step `a` runs it over one instruction (`step::arm`), not the IRET that
-/// ends a blocked NMI: the one in the guest's interrupt shadow, for its NMI window.
+/// ends a blocked NMI: the one in the guest's interrupt shadow, for its NMI window
+/// (`window_at_entry`).
 pub open spec fn shadow_stepped(g: Guest, h: Guest, a: Armed) -> bool {
+    &&& window_at_entry(g) is Shadow
     &&& h == stepping(g)
     &&& exists|bytes: Seq<u8>| #[trigger] stepping_over(g, bytes, false) == Some(a)
 }

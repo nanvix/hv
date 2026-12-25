@@ -65,7 +65,7 @@ use super::spec::{
 use super::{Ran, Reentry, Runner};
 use crate::block::Block;
 #[cfg(verus_only)]
-use crate::block::events::spec::own_debug;
+use crate::block::events::spec::{own_debug, window_at_entry};
 use crate::block::events::{OwnDebug, Window};
 use crate::block::exit::Route;
 #[cfg(verus_only)]
@@ -196,7 +196,7 @@ impl<H: Port + Reentry> Runner<H> {
     /// step may run it (`step::arm`), with the bytes at RIP fetched through hv's wiring.
     fn shadow_step(&self, block: &mut Block) -> (a: Option<Armed>)
         requires
-            old(block).guest().injection is None,
+            window_at_entry(old(block).guest()) is Shadow,
             self.spec_valid(old(block)),
         ensures
             final(block).guest().injection is None,

@@ -15,18 +15,21 @@
 //!   delivery short, with the guest still there, RIP goes back to the instruction (`rewinds`), from
 //!   which hv delivers the event again, or the fault that the delivery raised.
 //! - **A step's TF and BS.** hv runs the guest over one instruction with TF set and DR6.BS clear
-//!   (`stepping`). After the exit, TF is the guest's own again, or what the instruction loaded
-//!   there (POPF, IRET, SYSRET), and BS is as it was, unless the trap was the guest's own, too
-//!   (`step::spec::finished`). If hv calls the step off, both are as they were (`disarmed`).
-//! - **IA32_DEBUGCTL's BTF,** without which a step runs (`finds_debugctl`): after the step, it's the
-//!   guest's own again. In the guest's other runs, a #DB that it takes clears it, and hv takes that
-//!   over (`keeps_debugctl`).
+//!   (`stepping`): over the IRET at which it exited, or over the instruction in its interrupt
+//!   shadow, for its NMI window (`enters_as`). After the exit, TF is the guest's own again, or what
+//!   the instruction loaded there (POPF, IRET, SYSRET), and BS is as it was, unless the trap was
+//!   the guest's own, too (`step::spec::finished`). If hv calls the step off, both are as they were
+//!   (`disarmed`).
+//! - **IA32_DEBUGCTL's BTF,** without which a step runs (`finds_debugctl`): after the step, it's
+//!   the guest's own again. In the guest's other runs, a #DB that it takes clears it, and hv takes
+//!   that over (`keeps_debugctl`).
 //! - **A pending #DB,** such as the single-step trap that the guest is due after an instruction
 //!   which hv completed while TF was set. When hv delivers it, DR6 has its conditions
 //!   (`debug_taken`).
 //! - **A completed instruction,** the one that the exit names by its code, its EXITINFO, and the
-//!   bytes at RIP (`block::exit::spec::insn_back`): RIP goes past it, RFLAGS.RF is clear, and if
-//!   TF is set, the single-step #DB is left pending (`completed`). A WRMSR may write IA32_DEBUGCTL.
+//!   bytes at RIP (`block::exit::spec::insn_back`): RIP goes past it, RFLAGS.RF is clear, and if TF
+//!   is set and BTF isn't, the single-step #DB is left pending (`completed`). A WRMSR may write
+//!   IA32_DEBUGCTL.
 //!
 //! After an intercepted #DF, the APM leaves RIP undefined (§15.12.9), and hv puts the guest back as
 //! it went in. IA32_SPEC_CTRL isn't here where hv doesn't switch it (`cpu::On`), since no guest
@@ -180,9 +183,9 @@ impl Chain {
     }
 
     /// hv stepped the guest in each of the `enter`'s runs as `steps` says, or not at all: the first
-    /// guest that went in is the one with which the `enter` started (`enters_as`), each later one is
-    /// the one that the exit before it gave (`follows`), and each found its own IA32_DEBUGCTL, but
-    /// for BTF in a step (`finds_debugctl`).
+    /// guest that went in is the one with which the `enter` started (`enters_as`), each later one
+    /// is the one that the exit before it gave (`follows`), and each found its own IA32_DEBUGCTL,
+    /// but for BTF in a step (`finds_debugctl`).
     pub open spec fn linked(self, steps: Seq<Option<Armed>>) -> bool {
         let (n, runs) = (self.before.len() as int, self.runs);
         &&& self.before.is_prefix_of(runs)
