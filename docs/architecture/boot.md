@@ -25,12 +25,12 @@ thread per core. Each partition's slot costs boot-time memory and shootdown stat
 of being ignored. Three more settings are for development platforms only and weaken hv's protections:
 `unsafe_vtd_without_catch_all = true` lets hv start when no VT-d unit is the catch-all ([VT-d first](#vt-d-first)),
 as on QEMU; `unsafe_unlocked_platform = true` lets it start when it can't tell that firmware closed the
-platform's lock bits, as on QEMU's q35, which has none, when the firmware doesn't vouch for its SMI handlers, as
-QEMU's doesn't ([VT-d first](#vt-d-first)), or when an AMD IOMMU's capability block doesn't lock, as QEMU's doesn't
-([AMD-Vi first](#amd-vi-first)); and `unsafe_missing_microcode = true` lets it start on a CPU that's known to lack a
-fix against a speculation vulnerability, as where an outer hypervisor hides the CPU's fixes
-([below](#starting-hvs-cpus)). They're off by default, and hv logs a warning on every boot with each, whatever the log
-level.
+platform's lock bits, as on QEMU's q35, which has none, when it left on a CPU feature that writes memory by itself,
+when it doesn't vouch for its SMI handlers, as QEMU's doesn't ([VT-d first](#vt-d-first)), or when an AMD IOMMU's
+capability block doesn't lock, as QEMU's doesn't ([AMD-Vi first](#amd-vi-first)); and
+`unsafe_missing_microcode = true` lets it start on a CPU that's known to lack a fix against a speculation
+vulnerability, as where an outer hypervisor hides the CPU's fixes ([below](#starting-hvs-cpus)). They're off by
+default, and hv logs a warning on every boot with each, whatever the log level.
 
 ## End-to-end sequence
 
@@ -48,14 +48,14 @@ sequenceDiagram
     L->>FW: ExitBootServices
     L->>B: jump to hv with BootInfo
     Note over B: own stack, GDT, TSS, and IDT<br/>consoles and log ring
-    Note over B: validate BootInfo<br/>refuse to start if a lock bit is open<br/>find the ACPI tables, and refuse to start if the firmware doesn't vouch for its SMI handlers<br/>parse ACPI (DMAR first), build the frame table with the RMRR and ACPI regions reserved<br/>x2APIC mode
+    Note over B: validate BootInfo<br/>refuse to start if a CPU feature that writes memory by itself is on, or a lock bit is open<br/>find the ACPI tables, and refuse to start if the firmware doesn't vouch for its SMI handlers<br/>parse ACPI (DMAR first), build the frame table with the RMRR and ACPI regions reserved<br/>x2APIC mode
     B->>A: INIT, to every other processor, out of the firmware's loop
     B->>IO: root identity domain on every DRHD (or take over firmware's VT-d)
     Note over B,IO: from here on, hv's memory is DMA-protected
     Note over B: the root's backend, by the CPU's vendor (VMX on Intel's, SVM on AMD's)<br/>the root's EPT, or its NPT under SVM<br/>the root kernel's boot setup, on the entry identity map
     Note over B: own page tables<br/>VMXON or SVM
     B->>A: SIPI, SIPI, through the trampoline, to every thread
-    Note over A: per-CPU setup, with machine checks enabled<br/>x2APIC mode, VMXON or SVM<br/>SMT siblings park in hv for good, unless SMT is on
+    Note over A: per-CPU setup, with machine checks enabled<br/>stay offline if a feature that writes memory by itself is on<br/>x2APIC mode, VMXON or SVM<br/>SMT siblings park in hv for good, unless SMT is on
     Note over B: refuse to start if a processor stays outside hv, or lacks a fix against speculation that hv needs<br/>finish the root partition
     B->>A: root partition ready
     Note over A: park in hv as root vCPU i, until its SIPI
@@ -93,6 +93,45 @@ can read, and which is 30000H at reset, in the root's memory (SDM Vol. 3C §34.4
 firmware set SMM up there. hv refuses to start if a lock is open, if SMRR doesn't cover TSEG
 on every CPU, or if it doesn't know the host bridge, as on other Intel lines, servers, and AMD platforms, unless the
 development-only `unsafe_unlocked_platform` says otherwise.
+
+hv also checks, on each CPU before it enters VMX operation, that firmware left off four features with which Intel's
+processors write memory by themselves, where a register of their own says (`locks::writers`, #3158). EPT doesn't confine
+these writes: they go to physical addresses, or, with PEBS, go on after a VM exit, where no EPT applies.
+
+| Feature | What it writes | It's on while |
+|---|---|---|
+| Processor Trace | Its packets, at physical addresses | TraceEn is set, bit 0 of IA32_RTIT_CTL (570H) |
+| The hardware feedback interface | A table about the package's processors, at a physical address | Bit 0 of IA32_HW_FEEDBACK_CONFIG (17D1H) is set |
+| PEBS | Samples from the performance counters, at a linear address | IA32_PEBS_ENABLE (3F1H) isn't 0 |
+| Remote Action Requests | Its answer to another processor's request, such as for a TLB flush, at a physical address | Bit 31 of MSR_RAR_CONTROL (EDH) is set |
+
+An INIT leaves these registers as firmware set them (SDM Vol. 3A §12.1). If firmware left one of the features on, the
+processor would go on writing where firmware told it to, in memory that's hv's, the root's, or a child's by then. Only
+PEBS stops at an INIT (Vol. 3B §20.4.9), which the bootstrap processor doesn't get. So hv reads the register of each
+feature that the CPU's CPUID doesn't rule out, where one that the CPU doesn't have counts as off, and refuses to start
+where a feature is on, with a message that names the CPU and the feature. An AP on which one is on stays offline.
+`unsafe_unlocked_platform` turns this refusal into a warning, too.
+
+EDK2 has a debugging option that turns Processor Trace on at boot, and leaves it on
+([ProcTrace.c](https://github.com/tianocore/edk2/blob/master/UefiCpuPkg/Library/CpuCommonFeaturesLib/ProcTrace.c)). It's
+off by default. We know of no firmware that leaves another one of the four on. No guest of hv's can turn one on
+([root partition](root-partition.md#cpuid-policy)).
+
+hv only reads the registers. To turn the feedback interface off by itself, it would have to know when the processor
+has really stopped writing. Three features like these four have no check:
+
+- **BTS**, the debug store's other user, needs none: hv clears IA32_DEBUGCTL, which turns it on, as it finds out each
+  CPU's VMX capabilities.
+- **Architectural PEBS**, a newer form, isn't turned on in 3F1H, but in each counter's own MSR. No processor of the
+  lines above has it, and a line that does needs a check of its own first.
+- **Event traces** go to the Trace Hub's registers, not to memory, at the address that firmware sets in
+  MSR_TRACE_HUB_STH_ACPIBAR_BASE (80H). The SDM doesn't list that register for the lines above, only for the 7th and 8th
+  generations and for Core Ultra 7 (Vol. 4, Tables 2-41 and 2-53).
+
+Remote Action Requests came with the 4th generation Xeon Scalable processors, where hv starts only with the override. A
+processor announces them in IA32_CORE_CAPABILITIES, but Intel's sources disagree on the bit: the white paper on them
+(341431) has bit 1 set, and by the SDM (Vol. 4, Table 2-52), that bit reads as 0 on those very processors. So hv reads
+EDH wherever CPUID lists IA32_CORE_CAPABILITIES, whatever that MSR says.
 
 Next, hv finds the firmware's ACPI tables, and asks for the firmware's word on its SMI handlers (#3121). They run above
 hv, with all of memory in reach, and the root calls them, through the SMI command port. One that takes an address from
@@ -634,8 +673,9 @@ So once hv has started the APs, it refuses to go on unless:
   CPUs.
 
 hv-smp's verified `startup::check` decides it, from what the bootstrap processor finds in the CPUs' data, and gives an
-`AllInHv`. What the root's vCPUs share holds one (`root::share`), so there's no root without it. The SMRR check comes
-first, so an AP whose SMRR differs is refused for that.
+`AllInHv`. What the root's vCPUs share holds one (`root::share`), so there's no root without it. What each AP checks of
+itself comes first ([above](#vt-d-first)): an AP whose SMRR differs is refused for that, as is one on which firmware
+left on a feature that writes memory by itself.
 
 That the MADT marks every processor that can run code, now or later, is the firmware's word
 ([threat model](../threat-model.md#assumptions)). If the firmware started one without marking it, hv's INIT leaves the

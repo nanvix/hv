@@ -278,6 +278,12 @@ The refusals that real firmware may trip:
   TSEG, …`, or `hv refuses to start: CPU N's SMRR differs from the bootstrap processor's`; or `hv refuses to
   start: hv doesn't know the lock bits of host bridge VVVV:DDDD` for any other host bridge. The development-only
   `unsafe_unlocked_platform` is for QEMU, whose q35 has no such locks; never set it on a test machine.
+- **A CPU feature that writes memory by itself.** Firmware must leave Processor Trace, the hardware feedback interface,
+  PEBS, and Remote Action Requests off on every CPU: the processor would go on writing where firmware told it to
+  ([boot](architecture/boot.md#vt-d-first), #3158). The symptom is `hv refuses to start: firmware left NAME on, with
+  which CPU N writes memory by itself: …`. For Processor Trace, look for an item of that name among the setup's CPU
+  settings, and switch it off: EDK2 has a debugging option that leaves it on. We know of no firmware that leaves another
+  one on. Linux doesn't show what firmware left: its own driver turns the hardware feedback interface on.
 - **SMI handlers that the firmware doesn't vouch for.** The root calls the firmware's SMI handlers, which run above hv
   with all of memory in reach, so hv starts only where the firmware promises that they check what they're asked for: its
   ACPI table WSMT sets all three flags, FIXED_COMM_BUFFERS, COMM_BUFFER_NESTED_PTR_PROTECTION, and
@@ -901,13 +907,15 @@ The checks, in hv's order:
 
 The root's three checks run only when hv's VMX discovery accepts the processor: otherwise hv runs no root, and they
 pass. A test machine's hv.toml never sets the development-only overrides: with `unsafe_unlocked_platform`, hv only
-warns about the locks' checks, about SMI handlers that the firmware doesn't vouch for, and about an AMD IOMMU's
-capability block that doesn't lock; with `unsafe_vtd_without_catch_all`, it needs no catch-all unit; and with
-`unsafe_missing_microcode`, it only warns of what the CPUs lack. hv's other stops depend on hv.toml and on what its boot
-pool has left, rather than on the machine, and have no id: the deposit pool's and the partition table's refusals, and the
-boot pool's running out for VT-d, hv's page tables, the CPUs' stacks, or the APs' trampoline. Nor has the refusal of a
-processor that would stay outside hv ([boot](architecture/boot.md#every-processor-runs-hv)): only hv's boot shows whether
-each CPU comes online, in VMX operation or with SVM on.
+warns about the locks' checks, about a CPU feature that firmware left on and that writes memory by itself, about SMI
+handlers that the firmware doesn't vouch for, and about an AMD IOMMU's capability block that doesn't lock; with
+`unsafe_vtd_without_catch_all`, it needs no catch-all unit; and with `unsafe_missing_microcode`, it only warns of what
+the CPUs lack. hv's other stops depend on hv.toml and on what its boot pool has left, rather than on the machine, and
+have no id: the deposit pool's and the partition table's refusals, and the boot pool's running out for VT-d, hv's page
+tables, the CPUs' stacks, or the APs' trampoline. Nor has the refusal of a processor that would stay outside hv
+([boot](architecture/boot.md#every-processor-runs-hv)): only hv's boot shows whether each CPU comes online, in VMX
+operation or with SVM on. And the refusal of a CPU feature that writes memory by itself has none, since Linux, under
+which the probe runs, may have turned one on itself.
 
 The probe predicts which CPUs run root vCPUs with SMT off, as on every stick that xtask builds: it reads no `hv.toml`,
 and none there sets `smt`. `survey-cpus`' count of root vCPUs, in its `detail`, and `acpi-root-view` go by that. An

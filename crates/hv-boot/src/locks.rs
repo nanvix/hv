@@ -13,6 +13,9 @@
 //! is hv's hardware model of the platform's locks (docs/TRUSTED.md). hv refuses to start on any
 //! other host bridge, unless hv.toml's development-only override lets it.
 //!
+//! Firmware must also have left off, on every CPU, the features with which a processor writes memory
+//! by itself, which [`writers`] lists: `check_writers` says which one, if any, is on.
+//!
 //! `check_known`, `check_closed`, and `check_smrr` make hv's decisions in the order that hv's boot
 //! takes them, and a [`Refusal`] says why hv refuses, in the words of hv's log, so that tools that
 //! predict hv's refusals off the machine print hv's own lines.
@@ -26,6 +29,9 @@ pub mod spec;
 pub mod table;
 #[cfg(test)]
 mod tests;
+pub mod writers;
+
+use writers::{Feature, WRITERS, Writer};
 
 verus! {
 
@@ -172,7 +178,29 @@ pub fn smrr_covers(base: u64, mask: u64, start: u64, end: u64) -> (r: bool)
     }
 }
 
-/// Why hv refuses to start on the platform's locks.
+/// Whether the processor may have `writer`'s feature, from `max`, its highest basic CPUID leaf, and
+/// `leaf`, the EAX, EBX, ECX, and EDX of `writer`'s leaf.
+pub fn may_have(writer: &Writer, max: u32, leaf: &[u32; 4]) -> (r: bool)
+    ensures
+        r == spec::may_have(*writer, max, leaf@),
+{
+    writer.leaf <= max && (leaf[0] & writer.needs[0] != 0 || leaf[1] & writer.needs[1] != 0
+        || leaf[2] & writer.needs[2] != 0 || leaf[3] & writer.needs[3] != 0)
+}
+
+/// Whether `value`, what `writer`'s MSR reads, has the feature on. Nothing turns it on where the CPU
+/// doesn't have the feature or the MSR (`None`).
+pub fn on(writer: &Writer, value: Option<u64>) -> (r: bool)
+    ensures
+        r == spec::on(*writer, value),
+{
+    match value {
+        Some(value) => value & writer.on != 0,
+        None => false,
+    }
+}
+
+/// Why hv refuses to start on what firmware left.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     /// hv doesn't know the locks of the host bridge with these PCI vendor and device IDs.
@@ -185,6 +213,9 @@ pub enum Refusal {
     Smrr { base: Option<u64>, mask: Option<u64>, start: u64, end: u64 },
     /// The SMRR of the CPU that hv numbers `index` isn't the bootstrap processor's.
     CpuSmrr { index: u32 },
+    /// Firmware left `writer`'s feature on, on the CPU that hv numbers `index`: its MSR reads
+    /// `value`.
+    Writes { index: u32, writer: Writer, value: Option<u64> },
 }
 
 /// A refusal as hv's log says it, after `hv: error: `: "hv refuses to start: ", then why.
@@ -247,6 +278,31 @@ pub fn check_smrr(base: Option<u64>, mask: Option<u64>, tsegmb: u32, bgsm: u32) 
     }
 }
 
+/// Checks that firmware left every feature of [`WRITERS`] off on the CPU that hv numbers `index`,
+/// from `values`, what the MSR of each reads there, in order (`on`): if not, hv refuses with the
+/// first that's on.
+pub fn check_writers(index: u32, values: &[Option<u64>; 4]) -> (r: Result<(), Refusal>)
+    ensures
+        r is Ok <==> forall|i: int| 0 <= i < 4 ==> !#[trigger] spec::on(WRITERS@[i], values@[i]),
+        r matches Err(refusal) ==> exists|i: int|
+            0 <= i < 4 && #[trigger] spec::on(WRITERS@[i], values@[i]) && refusal == (
+            Refusal::Writes { index, writer: WRITERS@[i], value: values@[i] }),
+{
+    let mut i = 0;
+    while i < 4
+        invariant
+            i <= 4,
+            forall|j: int| 0 <= j < i ==> !#[trigger] spec::on(WRITERS@[j], values@[j]),
+        decreases 4 - i,
+    {
+        if on(&WRITERS[i], values[i]) {
+            return Err(Refusal::Writes { index, writer: WRITERS[i], value: values[i] });
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
 /// Says why hv refuses to start, for its log. Verus has no model of `core::fmt`, so it skips this
 /// (docs/TRUSTED.md).
 #[verifier::external]
@@ -296,6 +352,20 @@ impl fmt::Display for Refusal {
             },
             Refusal::CpuSmrr { index } => {
                 write!(f, "CPU {index}'s SMRR differs from the bootstrap processor's")
+            },
+            Refusal::Writes { index, writer, value } => {
+                let (feature, msr) = match writer.feature {
+                    Feature::ProcessorTrace => ("Processor Trace", "IA32_RTIT_CTL"),
+                    Feature::HardwareFeedback => (
+                        "the hardware feedback interface",
+                        "IA32_HW_FEEDBACK_CONFIG",
+                    ),
+                    Feature::Pebs => ("PEBS", "IA32_PEBS_ENABLE"),
+                    Feature::RemoteActionRequests => ("Remote Action Requests", "MSR_RAR_CONTROL"),
+                };
+                write!(f, "firmware left {feature} on, with which CPU {index} writes memory by ")?;
+                write!(f, "itself: {msr} (MSR {:#x}) ", writer.msr)?;
+                reading(f, value)
             },
         }
     }

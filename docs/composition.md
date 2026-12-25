@@ -720,7 +720,7 @@ sequenceDiagram
     B->>B: copy BootInfo, GDT and TSS, IDT, CR4.MCE, CR0.CD and NW clear
     B->>V: hv-boot: validate BootInfo, the memory map, and the command line
     B->>V: hv-boot's bump allocator under hv-smp's ticket lock: the boot pool
-    B->>V: hv-boot: check the host bridge's locks
+    B->>V: hv-boot: check that no CPU feature that writes memory by itself is on, then the host bridge's locks
     B->>V: hv-acpi: RSDP, MADT, FADT, HPET, WSMT, and the DMAR, or the IVRS and the MCFG, on the entry identity map
     B->>V: hv-acpi: check that the firmware vouches for its SMI handlers, by its WSMT
     B->>V: hv-smp: CPU roles (topology), TSC calibration
@@ -731,6 +731,7 @@ sequenceDiagram
     B->>V: hv-vmx: discover the capabilities, VMXON (cpu::enter), or hv-svm: enable SVM (cpu::enable)
     B->>A: SIPI, SIPI, through the trampoline
     A->>A: hv's page tables, own stacks, IDT, GS base
+    A->>V: hv-boot: the same check of the AP's features
     A->>V: hv-vmx: VMXON (cpu::enter), or hv-svm: enable SVM (cpu::enable)
     A-->>B: online
     B->>V: hv-smp: every processor of the MADT runs hv (startup::check)
@@ -747,6 +748,7 @@ sequenceDiagram
 | BootInfo | `hv_boot::info`, `hv_boot::regions`, `hv_boot::map` | Reads only inside the entry identity map; passes the physical-address limit from CPUID and hv's extent from the linker script; stops hv on an invalid record | TRUSTED: BootInfo validation glue; boot-smoke |
 | Boot memory | `hv_boot::bump`, `hv_smp::lock` | The pool is the validated layout's; frames come only from it; nothing is freed | TRUSTED: boot memory; review |
 | Platform locks | `hv_boot::locks::config_address`, `hv_boot::locks::first_open`, the table's `known` (#1264), and `smrr_range` and `smrr_covers` (#1265) | Only the bootstrap processor runs, after the boot pool is up, since the readings go into a heap vector; reads the host bridge's IDs and locks through CONFIG_ADDRESS and CONFIG_DATA and `msr::try_read`, where an absent MSR counts as open; refuses to start while a lock is open or the host bridge is unknown, unless the development-only override is set | TRUSTED: hv's platform lock check; platform-locks, boot-smoke |
+| CPU features that write memory by themselves | `hv_boot::locks::may_have`, `hv_boot::locks::check_writers` | Each CPU runs it on itself, on hv's IDT and before VMXON: it reads the MSR of each feature that its CPUID doesn't rule out with `msr::try_read`, where an absent MSR counts as off; hv refuses to start where one is on, unless the development-only override is set, and an AP with one on stays offline (#3158) | TRUSTED: hv's platform lock check; boot-smoke |
 | ACPI | `hv_acpi`'s lookup and its RSDP, MADT, FADT, HPET, DMAR, IVRS, MCFG and WSMT parsers | Reads firmware tables only from the memory map's ACPI regions; nothing that points into them outlives the switch off the entry identity map | TRUSTED: ACPI lookup; boot-smoke |
 | SMI handlers | `hv_acpi::wsmt::check` | Checks what the lookup took from the firmware's WSMTs, before it uses any other table; refuses to start where the firmware doesn't vouch for its SMI handlers, unless the development-only override is set | TRUSTED: hv's platform lock check; boot-smoke |
 | CPUs and the TSC | `hv_smp::topology`, `hv_smp::tsc`, and `hv_acpi`'s `Fadt::pm_timer` and `Hpet::registers` | Lists the CPUs from the MADT before any AP starts; reads the timers while the identity map holds them | TRUSTED: per-CPU data, TSC calibration; smp-smoke |

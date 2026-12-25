@@ -4,9 +4,10 @@
 use alloc::format;
 
 use super::table::{INTEL, LOCKS, known};
+use super::writers::WRITERS;
 use super::{
-    Name, Refusal, Refused, check_closed, check_known, check_smrr, closed, config_address,
-    first_open, smrr_covers, smrr_range, tseg,
+    Name, Refusal, Refused, check_closed, check_known, check_smrr, check_writers, closed,
+    config_address, first_open, may_have, smrr_covers, smrr_range, tseg,
 };
 
 /// TSEG at 0x7b00_0000, 8 MiB below BGSM: what firmware's SMRR must cover.
@@ -185,6 +186,44 @@ fn refuses_an_smrr_that_doesnt_cover_tseg() {
 }
 
 #[test]
+fn a_processor_may_have_only_the_writers_that_cpuid_allows() {
+    // Leaf 7's EBX bit 25, leaf 6's EAX bit 19, leaf 1's EDX bit 21, and leaf 7's EDX bit 30.
+    let bits = [
+        [0, 0x0200_0000, 0, 0],
+        [0x0008_0000, 0, 0, 0],
+        [0, 0, 0, 0x0020_0000],
+        [0, 0, 0, 0x4000_0000],
+    ];
+    for (writer, leaf) in WRITERS.iter().zip(bits) {
+        assert!(may_have(writer, writer.leaf, &leaf), "{writer:?}");
+        // Every other bit of the leaf, and a processor whose leaves end before it.
+        let others = leaf.map(|register: u32| !register);
+        assert!(!may_have(writer, writer.leaf, &others), "{writer:?}");
+        assert!(!may_have(writer, writer.leaf - 1, &leaf), "{writer:?}");
+    }
+}
+
+#[test]
+fn refuses_a_cpu_on_which_firmware_left_a_writer_on() {
+    // Without the features, and with them off but every bit set that doesn't turn one on.
+    assert_eq!(check_writers(0, &[None; 4]), Ok(()));
+    let off = [Some(!1), Some(!1), Some(0), Some(!0x8000_0000)];
+    assert_eq!(check_writers(0, &off), Ok(()));
+    // TraceEn, the feedback interface's enable bit, PEBS on the first general-purpose and the first
+    // fixed counter, and RAR's enable bit.
+    for (at, bit) in [(0, 1), (1, 1), (2, 1), (2, 1 << 32), (3, 1 << 31)] {
+        let mut values = [Some(0); 4];
+        values[at] = Some(bit);
+        let refusal = Refusal::Writes {
+            index: 3,
+            writer: WRITERS[at],
+            value: Some(bit),
+        };
+        assert_eq!(check_writers(3, &values), Err(refusal));
+    }
+}
+
+#[test]
 fn says_each_refusal_as_hvs_log_does() {
     let pavpc = LOCKS[index(Name::Pavpc)];
     let bios_done = LOCKS[index(Name::BiosDone)];
@@ -229,6 +268,42 @@ fn says_each_refusal_as_hvs_log_does() {
         (
             Refusal::CpuSmrr { index: 3 },
             "CPU 3's SMRR differs from the bootstrap processor's",
+        ),
+        (
+            Refusal::Writes {
+                index: 3,
+                writer: WRITERS[0],
+                value: Some(0x2001),
+            },
+            "firmware left Processor Trace on, with which CPU 3 writes memory by itself: \
+             IA32_RTIT_CTL (MSR 0x570) reads 0x2001",
+        ),
+        (
+            Refusal::Writes {
+                index: 0,
+                writer: WRITERS[1],
+                value: Some(0x3),
+            },
+            "firmware left the hardware feedback interface on, with which CPU 0 writes memory by \
+             itself: IA32_HW_FEEDBACK_CONFIG (MSR 0x17d1) reads 0x3",
+        ),
+        (
+            Refusal::Writes {
+                index: 1,
+                writer: WRITERS[2],
+                value: Some(0x1),
+            },
+            "firmware left PEBS on, with which CPU 1 writes memory by itself: IA32_PEBS_ENABLE \
+             (MSR 0x3f1) reads 0x1",
+        ),
+        (
+            Refusal::Writes {
+                index: 2,
+                writer: WRITERS[3],
+                value: Some(0x8000_0000),
+            },
+            "firmware left Remote Action Requests on, with which CPU 2 writes memory by itself: \
+             MSR_RAR_CONTROL (MSR 0xed) reads 0x80000000",
         ),
     ];
     for (refusal, line) in cases {
