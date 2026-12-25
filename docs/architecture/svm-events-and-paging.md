@@ -253,9 +253,9 @@ instructions as on VMX.
     #DB at once, or discards it for that delivery (§29.7.3). The view's one shadow bit doesn't say which. This check
     reads the guest's state alone, as the interface asks, so it also refuses the #DB where the next entry wouldn't
     deliver it: before a hardware exception's or INT1's delivery, which would discard it under either shadow, and for a
-    stage B VP that's asleep, which DispatchVp checks as if it entered it. Only a VMM's SetVpRegisters builds that
-    state: nothing is pending while the guest runs, and hv's completions, which leave a single step pending, end the
-    shadow;
+    stage B VP that's asleep, or that has an INIT latched, which would clear it: DispatchVp's check comes first. Only a
+    VMM's SetVpRegisters builds that state: nothing is pending while the guest runs, and hv's completions, which leave
+    a single step pending, end the shadow;
   - **A residual:** a #DB that the processor itself holds after MOV SS or POP SS, for a breakpoint on the load, is
     lost where an exit cuts short the delivery of the software interrupt that follows it (CVE-2018-8897's sequence):
     the VMCB doesn't hold it, and the APM doesn't say that it survives the #VMEXIT, so the backend can't see it. VMX
