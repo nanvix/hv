@@ -400,7 +400,7 @@ impl<B: ControlBlock> Leg<B> {
             } else {
                 self.injects(s, t, fresh(l.planned_a.redo, l.planned_a.inject), false)
             },
-            Step::Ran | Step::Probed(_) => t == s,
+            Step::Ran(_) | Step::Probed(_) => t == s,
             Step::Untaken(u) => next(s, t, SpecStep::Untake { cpu, event: u.event }),
             Step::PicBack(b) => if apic && b.displaced() && (b.left is None || b.left
                 == b.carried) {
@@ -467,7 +467,7 @@ impl<B: ControlBlock> Leg<B> {
             } else {
                 exists|m: Report| #[trigger] self.exits(s, t, Exit::Yield, m)
             },
-            Step::Halt(_) => false,
+            Step::Halt(..) => false,
         }
     }
 
@@ -516,9 +516,9 @@ impl<B: ControlBlock> Leg<B> {
                 ||| woken(self.from)
                 ||| holds(self.s, self.v, self.to.rec)
             },
-            Step::Ran | Step::PicBack(_) | Step::Passed(_) => true,
+            Step::Ran(_) | Step::PicBack(_) | Step::Passed(_) => true,
             Step::Shut(_) | Step::Reflected(_) | Step::Yield(..) => true,
-            Step::Halt(_) => false,
+            Step::Halt(..) => false,
         }
     }
 

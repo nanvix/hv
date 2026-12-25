@@ -84,7 +84,7 @@ proof fn lemma_goes<B: ControlBlock>(leg: Leg<B>)
         leg.goes(),
 {
     match leg.step {
-        Step::Ran => lemma_no_step(leg),
+        Step::Ran(_) => lemma_no_step(leg),
         _ if leg.from.rec.apic => stage_b::lemma_goes(leg),
         Step::Planned(_) => lemma_planned(leg),
         Step::PicBack(_) => lemma_no_step(leg),
@@ -99,7 +99,7 @@ proof fn lemma_goes<B: ControlBlock>(leg: Leg<B>)
         | Step::Accessed(_)
         | Step::Halted(..)
         | Step::Finished(_)
-        | Step::Halt(_) => {
+        | Step::Halt(..) => {
             reveal(Leg::given);
         },
     }

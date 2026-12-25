@@ -256,7 +256,7 @@ impl Block {
                 ..old(self).guest()
             }),
             final(self).guest().reg(Reg::DebugCtl) == old(self).guest().reg(Reg::DebugCtl),
-            final(self).guest().reg(Reg::PendingDebug) == old(self).guest().reg(Reg::PendingDebug),
+            spec::beside_kept(old(self).guest(), final(self).guest()),
             final(self).placement() == old(self).placement(),
             forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
             final(self).entry_rip() == old(self).entry_rip(),

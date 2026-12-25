@@ -12,7 +12,9 @@ use vstd::prelude::*;
 
 use crate::block::ControlBlock;
 #[cfg(verus_only)]
-use crate::block::spec::{IA32_CSTAR, IA32_KERNEL_GS_BASE, IA32_LSTAR, Placement, controls_wf};
+use crate::block::spec::{
+    IA32_CSTAR, IA32_KERNEL_GS_BASE, IA32_LSTAR, IA32_SPEC_CTRL, Placement, controls_wf,
+};
 use crate::caps::Caps;
 #[cfg(verus_only)]
 use crate::event::Injection;
@@ -116,12 +118,15 @@ pub trait Processor {
     spec fn left(e: Self::Run, r: HwReg) -> int;
 
     /// What of the CPU its guests' runs go by, beside the block (`exact`, `loads`, `goes_on`, `takes`):
-    /// whether hv switches IA32_SPEC_CTRL there (`ControlBlock::switches`), and, under SVM, the CPU's
+    /// whether hv switches IA32_SPEC_CTRL there (`switches_spec_ctrl`), and, under SVM, the CPU's
     /// capabilities, for its linear-address width.
     type On;
 
     /// No operation of this trait changes it.
     spec fn runs_on(&self) -> Self::On;
+
+    /// hv switches IA32_SPEC_CTRL on a CPU `on` (`ControlBlock::switches`).
+    spec fn switches_spec_ctrl(on: Self::On) -> bool;
 
     /// `enter` says of register `r`, on a CPU `on`, what a child finds and leaves there (`lemma_own`):
     /// of all that the backend switches (`ControlBlock::switches`), but for the few that
@@ -145,13 +150,14 @@ pub trait Processor {
     spec fn takes(on: Self::On, e: Self::Run, g: Guest) -> bool;
 
     /// Which registers `exact` and `loads` have, on either backend. `exact` has only ones that the backend
-    /// switches, and each of them but IA32_SPEC_CTRL, DR6, RIP, RFLAGS, and IA32_DEBUGCTL, of which it
-    /// may have some. `loads` has every register but LSTAR, CSTAR, and KernelGsBase, and may have these.
+    /// switches on a CPU `on`, IA32_SPEC_CTRL where hv switches it there (`switches_spec_ctrl`), and each
+    /// of them but DR6, RIP, RFLAGS, and IA32_DEBUGCTL, of which it may have some. `loads` has every
+    /// register but LSTAR, CSTAR, and KernelGsBase, and may have these.
     proof fn lemma_exact(on: Self::On, g: Guest, r: HwReg)
         ensures
-            Self::exact(on, r) ==> Self::Block::switches(r, true),
-            Self::Block::switches(r, false) && !(r is Rip || r is Rflags || r == HwReg::Dr(6) || r
-                == HwReg::Msr(IA32_DEBUGCTL)) ==> Self::exact(on, r),
+            Self::exact(on, r) ==> Self::Block::switches(r, Self::switches_spec_ctrl(on)),
+            Self::Block::switches(r, Self::switches_spec_ctrl(on)) && !(r is Rip || r is Rflags || r
+                == HwReg::Dr(6) || r == HwReg::Msr(IA32_DEBUGCTL)) ==> Self::exact(on, r),
             r == HwReg::Msr(IA32_LSTAR) || r == HwReg::Msr(IA32_CSTAR) || r == HwReg::Msr(
                 IA32_KERNEL_GS_BASE,
             ) || Self::loads(on, g, r),
@@ -229,13 +235,14 @@ pub trait Processor {
 
     /// What a CPU holds while a guest runs on its own registers (`ControlBlock::held`), and which of
     /// them its entries load (`loads`), goes by the guest's registers alone, not by what else hv sees
-    /// in its block. So no other guest's value is in it.
+    /// in its block. So no other guest's value is in it. In IA32_SPEC_CTRL, it's the view's own value.
     proof fn lemma_held(on: Self::On, g: Guest, h: Guest, r: HwReg)
         requires
             g.regs == h.regs && g.syscall == h.syscall && g.spec_ctrl == h.spec_ctrl,
         ensures
             Self::Block::held(g, r) == Self::Block::held(h, r),
             Self::loads(on, g, r) == Self::loads(on, h, r),
+            r == HwReg::Msr(IA32_SPEC_CTRL) ==> Self::Block::held(g, r) == g.spec_ctrl,
     ;
 
     /// The CPU's last entry may have run an IRET of the guest's, which ends the blocking of NMIs
