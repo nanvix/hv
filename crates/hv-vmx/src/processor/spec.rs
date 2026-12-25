@@ -323,12 +323,15 @@ pub open(crate) spec fn gave(cpu: Cpu, b: Block, m: model::ExitInfo, g: Gave) ->
     }
 }
 
-/// Block `b` holds the guest state that VMREADs gave in shadow `v` (`run::spec::read_back`):
-/// hv-virt sees in it the registers, the activity, and the blocking that it sees in `v`. `Cpu::take`
-/// only puts that state in the form that hv-virt's view reads, which the view doesn't show.
-pub open(crate) spec fn holds_read(b: Block, v: Vmcs) -> bool {
+/// Block `b` holds the guest state that VMREADs gave in shadow `v` after exit `e`
+/// (`run::spec::read_back`): hv-virt sees in it the registers, the activity, and the blocking that it
+/// sees in `v`, whose bits of CR0 and CR4 that hv owns are the block's. `Cpu::take` only puts that
+/// state in the form that hv-virt's view reads, which the view doesn't show.
+pub open(crate) spec fn holds_read(b: Block, v: Vmcs, e: run::Exit) -> bool {
     let (g, h) = (b.guest(), Block { vmcs: v, ..b }.guest());
-    &&& run::spec::read_back(v)
+    &&& run::spec::read_back(v, e)
+    &&& v.unchecked.cr0_mask == b.vmcs.unchecked.cr0_mask
+    &&& v.unchecked.cr4_mask == b.vmcs.unchecked.cr4_mask
     &&& g.regs == h.regs
     &&& g.activity == h.activity && g.shadow == h.shadow && g.nmi_blocked == h.nmi_blocked
 }
@@ -354,7 +357,7 @@ pub open(crate) spec fn took(g: Gave, m: model::ExitInfo, info: ExitInfo, b: Blo
         Gave::Decoded(raw, v) => run::spec::read(raw) && if raw.reason == 0x8000_0029 {
             info.exit == (Exit::MachineCheck { entry: true }) && info.reason == raw.reason
         } else {
-            &&& holds_read(b, v)
+            &&& holds_read(b, v, raw)
             &&& m == run::spec::report(raw)
             &&& !(info.exit is Unsupported) ==> !declined(raw, b)
             &&& info.exit matches Exit::Msr { msr, .. } ==> msr == b.guest().reg(Reg::Gpr(1)) as u32
@@ -370,7 +373,7 @@ pub open(crate) spec fn took(g: Gave, m: model::ExitInfo, info: ExitInfo, b: Blo
         },
         Gave::Refused(e, raw, v) => {
             &&& run::spec::read(raw)
-            &&& holds_read(b, v)
+            &&& holds_read(b, v, raw)
             &&& m == run::spec::report(raw)
             &&& info.reason == raw.reason
             &&& info.exit == (Exit::Unsupported { reason: raw.reason })

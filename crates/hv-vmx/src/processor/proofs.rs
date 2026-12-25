@@ -949,32 +949,32 @@ pub(crate) proof fn lemma_took(
     reveal(took);
     assert(b.guest().regs =~= c.guest().regs);
     match g {
-        Gave::Decoded(_, v) | Gave::Refused(_, _, v) => lemma_holds_read(b, c, v),
+        Gave::Decoded(raw, v) | Gave::Refused(_, raw, v) => lemma_holds_read(b, c, v, raw),
         _ => {},
     }
 }
 
 /// Block `c`, which is `b` with another report of its exit, holds what VMREADs gave in shadow `v`
-/// where `b` does (`spec::holds_read`).
-proof fn lemma_holds_read(b: Block, c: Block, v: crate::vmcs::Vmcs)
+/// after exit `e` where `b` does (`spec::holds_read`).
+proof fn lemma_holds_read(b: Block, c: Block, v: crate::vmcs::Vmcs, e: run::Exit)
     requires
         c == (Block { exit_report: c.exit_report, gave: c.gave, ..b }),
     ensures
-        holds_read(b, v) ==> holds_read(c, v),
+        holds_read(b, v, e) ==> holds_read(c, v, e),
 {
     let (x, y) = (Block { vmcs: v, ..b }, Block { vmcs: v, ..c });
     assert(b.guest().regs =~= c.guest().regs);
     assert(x.guest().regs =~= y.guest().regs);
 }
 
-/// VMREADs gave the guest state of shadow `w` (`run::spec::read_back`) if they gave `v`'s, and it's
-/// the same.
-pub(crate) proof fn lemma_read_back_kept(v: crate::vmcs::Vmcs, w: crate::vmcs::Vmcs)
+/// VMREADs gave the guest state of shadow `w` after exit `e` (`run::spec::read_back`) if they gave
+/// `v`'s, and it's the same.
+pub(crate) proof fn lemma_read_back_kept(v: crate::vmcs::Vmcs, w: crate::vmcs::Vmcs, e: run::Exit)
     requires
         w.checked.guest == v.checked.guest,
         w.unchecked == v.unchecked,
     ensures
-        run::spec::read_back(v) ==> run::spec::read_back(w),
+        run::spec::read_back(v, e) ==> run::spec::read_back(w, e),
 {
     reveal(run::spec::guest_read);
     reveal(run::spec::read_back);

@@ -24,11 +24,11 @@ use hv_intrinsics::vmx;
 use hv_spec::theorems::t8_vm_entry_validity;
 use vstd::prelude::*;
 
-use super::Prepared;
 use super::spec::{
     Entry, control_writes, entered, fields_written, guest_read, guest_writes, holds, host_writes,
     made, passes, read_back, read_guest, segment_writes, unchecked_held, writes,
 };
+use super::{Exit, Prepared, nmi_cut_short};
 use crate::vmcs::spec::ept_pointer;
 use crate::vmcs::{Checked, ENCLS_EXITING, Vmcs, field};
 
@@ -356,9 +356,10 @@ pub proof fn lemma_t8()
     }
 }
 
-/// What `run` reads back (`spec::read_back`): `read_guest`'s reads (`spec::read_guest`), in `read`,
-/// with the bits of CR0 and CR4 that hv owns put back, and blocking by NMI perhaps dropped, in `v`.
-pub proof fn lemma_read_back(read: Vmcs, v: Vmcs)
+/// What `run` reads back after exit `e` (`spec::read_back`): `read_guest`'s reads
+/// (`spec::read_guest`), in `read`, with the bits of CR0 and CR4 that hv owns put back, and blocking
+/// by NMI dropped where the exit cut an NMI's delivery short, in `v`.
+pub proof fn lemma_read_back(read: Vmcs, v: Vmcs, e: Exit)
     requires
         read_guest(read),
         v == (Vmcs {
@@ -377,9 +378,13 @@ pub proof fn lemma_read_back(read: Vmcs, v: Vmcs)
             & !v.unchecked.cr0_mask,
         v.checked.guest.cr4 & !v.unchecked.cr4_mask == read.checked.guest.cr4
             & !v.unchecked.cr4_mask,
-        v.checked.guest.interruptibility & !8u32 == read.checked.guest.interruptibility & !8u32,
+        v.checked.guest.interruptibility == if nmi_cut_short(e.idt_vectoring_info) {
+            read.checked.guest.interruptibility & !8u32
+        } else {
+            read.checked.guest.interruptibility
+        },
     ensures
-        read_back(v),
+        read_back(v, e),
 {
     reveal(guest_read);
     reveal(read_back);

@@ -437,7 +437,7 @@ pub unsafe fn run(
             *final(switch),
         ),
         // The exit and the guest state are what VMREAD gave, each from its own field.
-        r matches Ok(exit) ==> spec::read(exit) && spec::read_back(*final(vmcs)),
+        r matches Ok(exit) ==> spec::read(exit) && spec::read_back(*final(vmcs), exit),
         // VMLAUNCH makes the VMCS launched, unless the entry fails (§29.8).
         r matches Ok(exit) ==> final(vmcs).launched == (old(vmcs).launched || exit.reason
             & 0x8000_0000 == 0),
@@ -492,11 +492,10 @@ pub unsafe fn run(
         vmcs.checked.guest.interruptibility = intr & !8;
         proof {
             assert(intr & !8u32 & 8 == 0) by (bit_vector);
-            assert(intr & !8u32 & !8u32 == intr & !8u32) by (bit_vector);
         }
     }
     proof {
-        proofs::lemma_read_back(read, *vmcs);
+        proofs::lemma_read_back(read, *vmcs, exit);
     }
     Ok(exit)
 }
