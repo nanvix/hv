@@ -5,11 +5,12 @@
 
 use vstd::prelude::*;
 
-use hv_spec::exit::{Exit, ExitInfo as Report, handled, to_root};
+use hv_spec::exit::{ApicResult, Exit, ExitInfo as Report, handled, to_root};
 use hv_spec::prim::{CpuId, ROOT, VpRef};
 use hv_spec::state::{State, Vp};
 use hv_spec::system::{Step as SpecStep, next};
 use hv_virt::block::ControlBlock;
+use hv_virt::exit::spec::model_exit;
 use hv_virt::exit::{Disposition, Exit as HvExit};
 
 use super::planned::lemma_sound;
@@ -17,7 +18,7 @@ use super::spec::{Leg, at, holds, is_exit, runs_child};
 use crate::child::steps::{Point, Step, exited};
 use crate::child::{Exited, Stop, forwarded};
 use crate::record::Record;
-use crate::switch::exited::lemma_exited_a;
+use crate::switch::exited::{lemma_exited_a, lemma_hlt_a};
 use crate::switch::reflected::{lemma_reflected_a, uncut};
 use crate::switch::shut::lemma_shut_a;
 use crate::switch::unplanned::lemma_unplanned_a;
@@ -123,7 +124,72 @@ pub(super) proof fn lemma_forwards(e: HvExit, apic: bool, x: Exit)
 {
 }
 
-/// An exit that hv forwards but a HLT: the VP's `Run`, and hv-spec's exit of hv's to the root
+/// hv-spec's exit of a stage A VP's HLT is `Exit::Hlt`: `Exit::StageBHlt` is a stage B VP's.
+proof fn lemma_hlt_exit<B: ControlBlock>(
+    leg: Leg<B>,
+    b: State,
+    t: State,
+    e: HvExit,
+    x: Exit,
+    m: Report,
+)
+    requires
+        runs_child(b, leg.cpu, leg.v, false),
+        e is Hlt,
+        is_exit(e, false, x),
+        leg.exits(b, t, x, m),
+    ensures
+        x == Exit::Hlt,
+{
+    reveal(Leg::exits);
+}
+
+/// A stage A VP's HLT, which hv completes before it forwards it: the VP's `Run`, and hv-spec's
+/// `Exit::Hlt` to the root (`exited::lemma_hlt_a`).
+proof fn lemma_hlt<B: ControlBlock>(leg: Leg<B>, e: Exited<B>, stop: Stop)
+    requires
+        leg.starts(),
+        leg.given(),
+        !leg.from.rec.apic,
+        leg.step == Step::Forwarded(e, stop),
+        e.info.exit is Hlt,
+    ensures
+        leg.goes(),
+{
+    reveal(Leg::takes);
+    let (b, m, cpu) = (leg.ran(e.at()), e.report(), leg.cpu);
+    let (vp, end) = (b.vp(leg.v), to_root(b, cpu, Exit::Hlt, m));
+    lemma_at_exit(leg, e, e.at());
+    assert(vp == Vp { run: vp.run, window: vp.window, ..e.at().view(vp.events) });
+    lemma_hlt_a(b, cpu, e);
+    assert(leg.exits(b, end, Exit::Hlt, m)) by {
+        reveal(Leg::exits);
+    }
+    assert(is_exit(e.info.exit, false, Exit::Hlt)) by {
+        assert(model_exit(
+            e.info.exit,
+            arbitrary(),
+            false,
+            true,
+            false,
+            false,
+            Seq::empty(),
+            false,
+            None,
+            ApicResult::Fault,
+            0,
+            arbitrary(),
+        ) == Some(Exit::Hlt));
+    }
+    assert(leg.takes(end));
+    assert forall|t: State| #[trigger] leg.takes(t) implies leg.leads(t) by {
+        let x = choose|x: Exit| #[trigger]
+            leg.exits(b, t, x, m) && is_exit(e.info.exit, false, x) && t == to_root(b, cpu, x, m);
+        lemma_hlt_exit(leg, b, t, e.info.exit, x, m);
+    }
+}
+
+/// Any other exit that hv forwards: the VP's `Run`, and hv-spec's exit of hv's to the root
 /// (`exited::lemma_exited_a`), or hv's own return for an entry that the backend held back.
 proof fn lemma_onward<B: ControlBlock>(leg: Leg<B>, e: Exited<B>, stop: Stop)
     requires
@@ -158,7 +224,7 @@ proof fn lemma_onward<B: ControlBlock>(leg: Leg<B>, e: Exited<B>, stop: Stop)
     }
 }
 
-/// An exit that hv forwards (`lemma_onward`). A HLT has none yet.
+/// An exit that hv forwards (`lemma_hlt`, `lemma_onward`).
 pub(super) proof fn lemma_forwarded<B: ControlBlock>(leg: Leg<B>)
     requires
         leg.starts(),
@@ -169,10 +235,11 @@ pub(super) proof fn lemma_forwarded<B: ControlBlock>(leg: Leg<B>)
         leg.goes(),
 {
     let (e, stop) = (leg.step->Forwarded_0, leg.step->Forwarded_1);
-    assert(!(e.info.exit is Hlt)) by {
-        reveal(Leg::given);
+    if e.info.exit is Hlt {
+        lemma_hlt(leg, e, stop);
+    } else {
+        lemma_onward(leg, e, stop);
     }
-    lemma_onward(leg, e, stop);
 }
 
 /// An exit that shuts the VP down: the VP's `Run`, and hv-spec's triple fault

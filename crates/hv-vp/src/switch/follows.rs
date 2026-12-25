@@ -24,8 +24,7 @@
 //! the hold found: the deliveries of the other CPUs, in the order in which they took the VP's lock,
 //! are hv-spec's steps from elsewhere, which docs/composition.md argues.
 //!
-//! So far, that covers a stage A VP's run up to a HLT, or an exit that hv serves itself. The lemmas for
-//! those exits, and for a stage B VP's steps, come next (#3034).
+//! So far, that covers a stage A VP's run. The lemmas for a stage B VP's steps come next (#3034).
 
 use vstd::prelude::*;
 
@@ -43,10 +42,12 @@ use crate::record::Record;
 
 pub mod exits;
 pub mod planned;
+pub mod served;
 pub mod spec;
 
 use exits::{lemma_forwarded, lemma_passed, lemma_reflected, lemma_shut};
 use planned::{lemma_no_step, lemma_planned, lemma_yielded};
+use served::lemma_served;
 use spec::{Leg, at, between, follows, leg, sided, sound};
 
 verus! {
@@ -93,6 +94,7 @@ proof fn lemma_goes<B: ControlBlock>(leg: Leg<B>)
         Step::Forwarded(..) => lemma_forwarded(leg),
         Step::Shut(_) => lemma_shut(leg),
         Step::Reflected(_) => lemma_reflected(leg),
+        Step::Served(_) => lemma_served(leg),
         Step::Yield(..) => lemma_yielded(leg),
         _ => {
             reveal(Leg::given);
