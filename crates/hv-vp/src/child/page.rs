@@ -101,7 +101,13 @@ pub(super) fn page_exit<B: ControlBlock, H: Host<B>>(
     requires
         old(rec).wf(),
         info.wf(),
-        info.exit matches Exit::NestedFault { gpa: g, access: a, .. } && g == gpa && a == access,
+        info.exit matches Exit::NestedFault {
+            gpa: g,
+            access: a,
+            final_translation: true,
+            reserved: false,
+            ..
+        } && g == gpa && a == access,
         reports(info, old(rec).block.exit_report()),
         info.exit.described(old(rec).block.exit_report()),
         len_fits(info.interrupted),
