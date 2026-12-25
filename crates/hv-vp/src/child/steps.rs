@@ -177,12 +177,11 @@ pub enum Step<B> {
     /// hv served the exit itself (`Served::ok`), and the VP runs on: hv-spec's `exit::handled`
     /// (`switch::served`, `switch::answered`, `switch::effected`).
     Served(Served<B>),
-    /// hv returns the CPU to the root on its own, for this reason, idle only for a VP that isn't active,
-    /// with the VP as it was, and with what the entry was to inject if hv planned one that ran nothing:
-    /// hv-spec's `Exit::Yield` (`switch::unplanned`), if hv was interrupted. The root reads the others
-    /// as an exit: an idle VP's as its halt, and an entry that the entry checks refuse
-    /// (`Stop::Invalid`) as an invalid state (#3031). That they refused it is `child::enter_planned`'s code.
-    /// `Reach` says how far hv got with an entry before.
+    /// hv returns the CPU to the root on its own, for this reason, with the VP as it was, and with what
+    /// the entry was to inject if hv planned one that ran nothing: hv-spec's `Exit::Yield`
+    /// (`switch::unplanned`), if hv was interrupted. The root reads an entry that the entry checks refuse
+    /// (`Stop::Invalid`) as an exit, for the VP's invalid state (#3031). That they refused it is
+    /// `child::enter_planned`'s code. `Reach` says how far hv got with an entry before.
     Yield(Stop, Reach),
     /// hv stops the machine, for this reason (`halts`), so the VP no longer matters.
     Halt(Stop),
@@ -278,9 +277,7 @@ impl<B: ControlBlock> Step<B> {
             },
             Step::Yield(stop, reach) => {
                 &&& (reach is Planned || reach is Gated) == from.phase is Planned
-                &&& stop is Interrupted || stop is Idle || stop is Invalid
-                &&& stop is Idle ==> !(from.rec.block.guest().activity is Active)
-                &&& stop is Invalid ==> from.phase is Planned
+                &&& stop is Interrupted || stop is Invalid && from.phase is Planned
                 &&& yielded(from, to)
             },
             Step::Halt(stop) => halts(stop, from),
