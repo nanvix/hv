@@ -180,7 +180,8 @@ pub enum Step<B> {
     /// with the VP as it was, and with what the entry was to inject if hv planned one that ran nothing:
     /// hv-spec's `Exit::Yield` (`switch::unplanned`), if hv was interrupted. The root reads the others
     /// as an exit: an idle VP's as its halt, and an entry that the entry checks refuse
-    /// (`Stop::Invalid`) as an invalid state (#3031). `Reach` says how far hv got with an entry before.
+    /// (`Stop::Invalid`) as an invalid state (#3031). That they refused it is `child::enter_planned`'s code.
+    /// `Reach` says how far hv got with an entry before.
     Yield(Stop, Reach),
     /// hv stops the machine, for this reason (`halts`), so the VP no longer matters.
     Halt(Stop),
@@ -284,27 +285,29 @@ impl<B: ControlBlock> Step<B> {
 }
 
 /// hv planned an entry at point `from`, which it leaves at `to`, as `l` says (`Late::of`,
-/// `pic_from`): from the record and, in stage B, the run page's vector of `from`, with the injection
-/// and the PIC's vectors that the plan leaves. It changes neither the record nor, in stage A, the
-/// run page's vector.
+/// `pic_from`): from the record and, in stage B, the run page's vector of `from`, with the plan's
+/// injection, and the PIC's vectors that the plan leaves. It changes neither the record nor, in stage
+/// A, the run page's vector.
 pub open spec fn planned<B: ControlBlock>(l: Late<B>, from: Point<B>, to: Point<B>) -> bool {
     &&& from.phase is Out
     &&& to.rec == from.rec
     &&& to.phase matches Phase::Planned { inject, carried } && {
         &&& l.of(from.rec, inject, carried is Some)
         &&& pic_from(l, from.rec, carried, to.left)
-    }
-    &&& if from.rec.apic {
-        l.planned.rec == from.rec && l.planned.pic == from.left
-    } else {
-        l.planned_a.rec == from.rec && to.left == from.left
+        &&& if from.rec.apic {
+            &&& l.planned.rec == from.rec && l.planned.pic == from.left
+            &&& l.planned.plan.inject == inject
+        } else {
+            &&& l.planned_a.rec == from.rec && to.left == from.left
+            &&& l.planned_a.inject == inject
+        }
     }
 }
 
-/// The entry that hv planned at point `from` ran the VP to its exit, at point `to`, which the control
-/// block reports as hv-spec reads it (`reports`, `Exit::described`): the record's control block alone
-/// changed; the VP was active before and after, for hv-spec; the entry held back
-/// the delivery to redo unless the plan injected one; and the PIC's vectors stayed.
+/// The entry that hv planned at point `from` ran the VP (`Exit::entered`) to its exit, at point `to`,
+/// which the control block reports as hv-spec reads it (`reports`, `Exit::described`): the record's
+/// control block alone changed; the VP was active before and after, for hv-spec; the entry held back the
+/// delivery to redo unless the plan injected one; and the PIC's vectors stayed.
 pub open spec fn ran<B: ControlBlock>(from: Point<B>, to: Point<B>) -> bool {
     &&& from.phase matches Phase::Planned { inject, carried } && to.phase matches Phase::Exited {
         info,
@@ -314,6 +317,7 @@ pub open spec fn ran<B: ControlBlock>(from: Point<B>, to: Point<B>) -> bool {
     } && {
         let report = to.rec.block.exit_report();
         &&& info.wf() && reports(info, report) && info.exit.described(report)
+        &&& info.exit.entered()
         &&& did == Did::nothing()
         &&& held == if inject is None {
             from.rec.redo
@@ -374,15 +378,15 @@ pub open spec fn displaced(
     cut_back.union(held_back)
 }
 
-/// What hv redoes after an exit, `redo`, is no NMI or external interrupt but the one that the exit left:
-/// the one that it cut short, `cut`, or else the one that its entry held back, `held` (`spec_keep`). hv
-/// makes only exceptions itself.
+/// What hv redoes after an exit, `redo`, is the delivery that the exit left: the one that it cut short,
+/// `cut`, or else the one that its entry held back, `held` (`spec_keep`). Or it's an exception, the only
+/// event that hv makes itself.
 pub open spec fn redoes(
     redo: Option<Injection>,
     cut: Option<Injection>,
     held: Option<Injection>,
 ) -> bool {
-    redo matches Some(e) ==> (e is Nmi || e is Interrupt) ==> redo == spec_keep(cut, held)
+    redo matches Some(e) ==> !(e is Exception) ==> redo == spec_keep(cut, held)
 }
 
 /// The exit at point `from`, after which hv redoes `redo`, lost no delivery, and hv made none up: it gave

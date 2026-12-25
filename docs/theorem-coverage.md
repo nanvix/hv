@@ -1851,8 +1851,8 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
     run page has no room (`none_lost`). A stage A VP's event that goes back to its slot has no step yet (#3030). That
     the run writes the VP's APIC side in no hold without a step is the code's. hv has one such hold, for an IPI that the
     VP sends itself (`HeldBus::send_ipi`), and its step is the receiver's (#3135). Nor does the list say that hv sends
-    the IPI that an access to the ICR asks for. That the run is hv-spec's steps is argued in
-    [composition](composition.md#transitions-and-the-abstraction).
+    the IPI that an access to the ICR asks for, or why hv leaves an access to a page that the vLAPIC claims to the VMM.
+    That the run is hv-spec's steps is argued in [composition](composition.md#transitions-and-the-abstraction).
   - **DispatchVp's return to the root (#3031).** It's the glue's, and it differs from the model's in one place: a VP that
     hv refuses to enter in the run goes to the VMM as `EXIT`, with a
     message, where the model's `Yield` returns `INTERRUPTED`. And some returns have no statement for the VP either. Two
@@ -1881,7 +1881,8 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
     well formed (`Record::wf`), as every parked record is. `dispatch::model::lemma_dispatch_b` says the same for a
     stage B VP, whose latches the dispatch applies in its hold to the APIC side that it saw (`dispatch::Seen::side`,
     `dispatch::latch::spec::latched_as`), given also that the model's APIC side is that side, which the glue vouches
-    for. Neither lemma says yet that hv's decision that the VP sleeps (`Seen::sleeps`) is hv-spec's `sleeps`.
+    for. Neither lemma says yet that hv's decision that the VP sleeps (`Seen::sleeps`) is hv-spec's `sleeps`, and
+    `Seen` doesn't say which record the dispatch parks of a VP that sleeps.
   - **What hv reads and writes of the root's and the children's pages (#3033).** A call's step is proved for hv's copies
     of the root's pages, and so is that the dispatcher copies them in and out (`RootPages::copy_in`, `copy_out`), on the
     hypercall glue's word that its copies read and reach those frames. Also proved: that turning a fast path's page on
