@@ -100,8 +100,8 @@ pub open(crate) spec fn switched(cpu: Cpu, b: Block, armed: bool) -> Switch {
     );
     Switch {
         guest_spec_ctrl: guest_spec_ctrl(b, s.host_spec_ctrl),
-        guest_debugctl: debugctl(b, armed),
-        debugctl: debugctl(b, armed) != 0,
+        guest_debugctl: debugctl(b.guest(), armed),
+        debugctl: debugctl(b.guest(), armed) != 0,
         ..s
     }
 }

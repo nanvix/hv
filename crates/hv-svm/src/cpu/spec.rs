@@ -2,10 +2,11 @@
 // Licensed under the MIT License.
 
 //! The trampoline's switch for a run on a processor, from the processor's mitigations, and that hv
-//! wrote its own IA32_SPEC_CTRL there first; a VMRUN's permit, as far as the processor's steps before
-//! the VMRUN have filled it in; and what the VMRUN then gives back.
+//! wrote its own IA32_SPEC_CTRL and IA32_DEBUGCTL there first; a VMRUN's permit, as far as the
+//! processor's steps before the VMRUN have filled it in; and what the VMRUN then gives back.
 
 use hv_hwspec::bits::bit;
+use hv_hwspec::regs::IA32_DEBUGCTL;
 use hv_hwspec::svm::caps::SvmCaps;
 use hv_intrinsics::msr::Written;
 use hv_intrinsics::svm::Switch;
@@ -29,6 +30,14 @@ verus! {
 /// the run started is the trampoline's part.
 pub open spec fn wrote(w: Option<Written>, value: Option<u64>) -> bool {
     value matches Some(v) ==> (w matches Some(w) && w.msr() == IA32_SPEC_CTRL && w.value() == v)
+}
+
+/// Record `w` is of a write of 0 to IA32_DEBUGCTL, hv's own value (`enable`). A run whose switch
+/// doesn't take the MSR has the guest run with it, a step's among them (`run_msrs`). That the
+/// processor still holds it as the run starts is the trampoline's part, which puts it back after a
+/// run that had the guest's (docs/TRUSTED.md).
+pub open spec fn cleared(w: Written) -> bool {
+    w.msr() == IA32_DEBUGCTL && w.value() == 0
 }
 
 impl<'a> Permit<'a> {
