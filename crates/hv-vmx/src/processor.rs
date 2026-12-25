@@ -45,7 +45,7 @@ use hv_virt::event::{Injection, cut_len};
 use hv_virt::exit::proofs::lemma_report;
 #[cfg(verus_only)]
 use hv_virt::exit::spec::fits;
-use hv_virt::exit::{Exit, ExitInfo};
+use hv_virt::exit::{Exit, ExitInfo, GivenUp};
 use hv_virt::flush::{Flush, Refreshed};
 #[cfg(verus_only)]
 use hv_virt::guest::Reg;
@@ -150,6 +150,14 @@ impl Cpu {
     /// `Processor::cpu`.
     pub open(crate) spec fn id(&self) -> nat {
         self.index as nat
+    }
+
+    /// `Processor::gave_up_on`.
+    pub open(crate) spec fn spec_gave_up_on(&self) -> Option<GivenUp> {
+        match self.refused {
+            Some(r) => run::spec::acted_on(r.exit),
+            None => None,
+        }
     }
 
     /// `Processor::caps`.
@@ -529,6 +537,10 @@ impl Cpu {
             ),
         ensures
             spec::took(r.2@, r.1@, r.0, *final(block)),
+            spec::reached(r.2@) == (match outcome {
+                Ok(exit) => Some(exit),
+                Err(_) => None,
+            }),
             r.0.exit is Unsupported ==> spec::gave(*self, *final(block), r.1@, r.2@),
             r.0.exit is CrAccess ==> fits(final(block).guest(), r.0.exit),
             spec::concluded(prepared, *final(block), r.0),
@@ -637,6 +649,10 @@ impl Cpu {
             ),
         ensures
             spec::took(r.2@, r.1@, r.0, *final(block)),
+            spec::reached(r.2@) == (match outcome {
+                Ok(exit) => Some(exit),
+                Err(_) => None,
+            }),
             r.0.exit is Unsupported ==> spec::gave(*self, *final(block), r.1@, r.2@),
             r.0.exit is CrAccess ==> fits(final(block).guest(), r.0.exit),
             spec::concluded(prepared, *final(block), r.0),
@@ -905,6 +921,14 @@ impl Cpu {
     fn keep_refused(&mut self, ran: Result<run::Exit, run::NotRun>, info: &ExitInfo, r: &ExitInfo)
         ensures
             *final(self) == (Cpu { refused: final(self).refused, ..*old(self) }),
+            final(self).spec_gave_up_on() == (if r.exit is Unsupported {
+                match ran {
+                    Ok(exit) => run::spec::acted_on(exit),
+                    Err(_) => None,
+                }
+            } else {
+                None
+            }),
     {
         proof {
             use_type_invariant(&*self);
@@ -946,6 +970,8 @@ impl Cpu {
     )
         requires
             *self == (Cpu { refused: self.refused, ..cpu }),
+            self.spec_gave_up_on() == spec::gave_up_on(gave@, r.exit),
+            info.wf(),
             info.exit is Unsupported ==> spec::gave(cpu, *old(block), report@, gave@),
             info.exit is CrAccess ==> fits(old(block).guest(), info.exit),
             info.exit.described(report@),
@@ -954,6 +980,7 @@ impl Cpu {
                 == (ExitInfo { exit: Exit::Unsupported { reason: info.reason }, ..*info })),
         ensures
             spec::took(final(block).gave@, final(block).exit_report@, *r, *final(block)),
+            spec::said(final(block).gave@, r.exit, self.spec_gave_up_on()),
             *final(block) == (Block {
                 exit_report: final(block).exit_report,
                 gave: final(block).gave,
@@ -980,6 +1007,7 @@ impl Cpu {
         proof {
             proofs::lemma_gave(cpu, *old(block), *self, *block, report@, gave@, *info, *r);
             proofs::lemma_took(*old(block), *block, report@, gave@, *info, *r);
+            proofs::lemma_said(*old(block), gave@, report@, *info, r.exit, block.gave@);
         }
     }
 
@@ -1004,8 +1032,13 @@ impl Cpu {
             info.exit is CrAccess ==> fits(old(block).guest(), info.exit),
             info.exit is Unsupported ==> spec::gave(*old(self), *old(block), report@, gave@),
             spec::took(gave@, report@, info, *old(block)),
+            spec::reached(gave@) == (match ran {
+                Ok(exit) => Some(exit),
+                Err(_) => None,
+            }),
         ensures
             *final(self) == (Cpu { refused: final(self).refused, ..*old(self) }),
+            final(self).spec_gave_up_on() is Some ==> r.exit is Unsupported,
             *final(block) == (Block {
                 exit_report: final(block).exit_report,
                 gave: final(block).gave,
@@ -1025,6 +1058,7 @@ impl Cpu {
                 final(block).gave@,
             ),
             spec::took(final(block).gave@, final(block).exit_report@, r, *final(block)),
+            spec::said(final(block).gave@, r.exit, final(self).spec_gave_up_on()),
     {
         // The decoder checked the controls; an access to CR0 or CR4 must also be one that exits.
         let r = exits::confirm_cr(info, block);
@@ -1082,13 +1116,27 @@ impl Processor for Cpu {
         true
     }
 
+    /// What the exit is that the processor keeps of an entry that ended unsupported (`refused`).
+    open spec fn gave_up_on(&self) -> Option<GivenUp> {
+        self.spec_gave_up_on()
+    }
+
+    fn given_up(&self) -> Option<GivenUp> {
+        match &self.refused {
+            Some(refused) => exits::acted_on(&refused.exit),
+            None => None,
+        }
+    }
+
     open spec fn valid(&self, block: &Block) -> bool {
         self.spec_valid(block)
     }
 
-    /// As the block records how `enter` ended the entry (`spec::took`).
+    /// As the block records how `enter` ended the entry (`spec::took`), with an NMI's and a machine
+    /// check's exit reported as one, or given up (`spec::said`).
     open spec fn took(&self, before: &Block, after: &Block, info: ExitInfo) -> bool {
-        spec::took(after.spec_gave(), after.exit_report(), info, *after)
+        &&& spec::took(after.spec_gave(), after.exit_report(), info, *after)
+        &&& spec::said(after.spec_gave(), info.exit, self.spec_gave_up_on())
     }
 
     /// The reason that the block records (`spec::gave`).

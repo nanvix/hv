@@ -38,8 +38,8 @@ use vstd::prelude::*;
 
 use super::spec::{
     accepts, access_rights, apic_unvirtualized, child_kept, controls, controls_pass, cpu_ok,
-    entry_ran, gave, guest, holds_read, plain, ran_once, readied, soft_concluded, soft_switched,
-    spec_ctrl_concluded, took, unblocked,
+    entry_ran, gave, gave_up_on, guest, holds_read, plain, ran_once, reached, readied, said,
+    soft_concluded, soft_switched, spec_ctrl_concluded, took, unblocked,
 };
 use crate::block::Block;
 use crate::block::spec::{canonical_controls, canonical_guest, canonical_rights};
@@ -1000,6 +1000,41 @@ pub(crate) proof fn lemma_took_put_back(
         took(g, m, info, b),
 {
     reveal(took);
+}
+
+/// hv learns of each NMI's and each machine check's exit (`said`). `conclude` says that the entry of
+/// block `b` ended as `g` records, with report `m` and exit `info` (`took`), and `enter` reports exit
+/// `e`, and records the entry as `h`, as for `lemma_took`.
+pub(crate) proof fn lemma_said(
+    b: Block,
+    g: Gave,
+    m: hv_spec::exit::ExitInfo,
+    info: ExitInfo,
+    e: Exit,
+    h: Gave,
+)
+    requires
+        took(g, m, info, b),
+        info.exit.described(m),
+        info.wf(),
+        e == info.exit || info.exit is CrAccess && e is Unsupported,
+        if e is Unsupported && !(info.exit is Unsupported) {
+            g matches Gave::Decoded(raw, v) ==> h == Gave::Refused(info.exit, raw, v)
+        } else {
+            h == g
+        },
+    ensures
+        said(h, e, gave_up_on(g, e)),
+{
+    reveal(took);
+    if let Gave::Decoded(raw, _) = g {
+        // A machine check that failed the entry has basic reason 41, and the other two have 0.
+        assert(0x8000_0029u32 & 0xffff == 0x29) by (bit_vector);
+        crate::exits::proofs::lemma_reasons();
+        if raw.reason != 0x8000_0029 && !(info.exit is Unsupported) {
+            crate::exits::proofs::lemma_acted_on(m, info.exit);
+        }
+    }
 }
 
 /// What `Cpu::run` added to the processor's record (`ran_once`), from processor `p` and block `b` to

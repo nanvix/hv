@@ -55,6 +55,25 @@ fn instruction_exits_carry_their_length() {
 }
 
 #[test]
+fn hv_acts_on_an_nmis_and_a_machine_checks_exit_even_if_it_gives_them_up() {
+    let acted_on = |reason, interruption_info| {
+        acted_on(&run::Exit {
+            interruption_info,
+            ..raw(reason, 0)
+        })
+    };
+    assert_eq!(acted_on(0, 0x8000_0202), Some(GivenUp::Nmi));
+    assert_eq!(acted_on(0, 0x8000_0312), Some(GivenUp::MachineCheck));
+    // Without the valid bit, another exception, and INT 18.
+    assert_eq!(acted_on(0, 0x202), None);
+    assert_eq!(acted_on(0, 0x8000_030e), None);
+    assert_eq!(acted_on(0, 0x8000_0412), None);
+    // Another exit's reason, and an entry that a machine check failed, which is always reported.
+    assert_eq!(acted_on(1, 0x8000_0202), None);
+    assert_eq!(acted_on(0x8000_0029, 0x8000_0312), None);
+}
+
+#[test]
 fn exits_that_the_controls_dont_enable_are_unsupported() {
     let mut block = block();
     // Nested VMX forces HLT exiting on.

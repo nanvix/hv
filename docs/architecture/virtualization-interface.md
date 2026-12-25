@@ -154,6 +154,10 @@ stateDiagram-v2
   machine check that the CPU can't deliver to a VMX guest gets there: the guest's CR4.MCE is clear (Vol. 3A §7.15), or
   an earlier machine check is still in progress (Vol. 3B §18.3.1.2). It puts the CPU in the shutdown state, which the
   next NMI's exit saves;
+- an NMI's exit and a machine check's are reported as what they are, or the processor says that it gave the exit up
+  (`Processor::given_up`), as where the state that the exit saved fails a check. hv acts on both all the same: VMX's
+  exit consumes the NMI, so hv's handler still takes it, and a child's machine check stops hv. SVM's exit leaves the
+  NMI pending for hv's handler;
 - the CPU caches translations only under the tag of the block's nested tables, which the processor adds to the tags
   it tracks for the CPU;
 - the CPU virtualizes none of the guest's APIC: a block that passes the entry checks has each APIC virtualization

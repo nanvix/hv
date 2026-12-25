@@ -9,7 +9,7 @@ use std::collections::VecDeque;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Caps, Intercepts};
 use hv_virt::event::{Injection, Interruptibility, Plan};
-use hv_virt::exit::{CrOp, Exit, ExitInfo};
+use hv_virt::exit::{CrOp, Exit, ExitInfo, GivenUp};
 use hv_virt::filter::FilterPolicy;
 use hv_virt::flush::{Flush, Refreshed};
 use hv_virt::guest::{Activity, CHILD_CR0, CHILD_CR4, Fixed, Owned, Reg, Segment};
@@ -330,6 +330,9 @@ pub struct Cpu {
     /// The entry checks fail for a control block whose RIP is this one, as for a state that a VM
     /// entry refuses.
     pub invalid_rip: Option<u64>,
+    /// What the script's unsupported exits are, if the CPU gave them up.
+    pub gives_up: Option<GivenUp>,
+    given_up: Option<GivenUp>,
     script: VecDeque<Run>,
 }
 
@@ -344,6 +347,8 @@ impl Cpu {
             vp_flushes: Vec::new(),
             flushes: Vec::new(),
             invalid_rip: None,
+            gives_up: None,
+            given_up: None,
             script: VecDeque::new(),
         }
     }
@@ -413,6 +418,10 @@ impl Processor for Cpu {
             "an exit that the controls disable"
         );
         assert!(well_formed(&run.exit), "a malformed exit");
+        self.given_up = match run.exit.exit {
+            Exit::Unsupported { .. } => self.gives_up,
+            _ => None,
+        };
         if !self.cached.contains(&block.nested_root) {
             self.cached.push(block.nested_root);
         }
@@ -475,6 +484,10 @@ impl Processor for Cpu {
         assert!(block.valid(), "a run that leaves the block invalid");
         block.launched = true;
         run.exit
+    }
+
+    fn given_up(&self) -> Option<GivenUp> {
+        self.given_up
     }
 
     fn flush(&mut self, f: Flush) {
