@@ -263,11 +263,12 @@ impl<B: ControlBlock> Step<B> {
         }
     }
 
-    /// The run's calls of its host, which were `made`, with the ones that hv has to make for the step
-    /// (`super::calls`): each entry that hv planned has its check, whose token goes unused if hv then
-    /// doesn't make the entry, and the read of the VMM's windows that its plan opens; each entry that hv makes tells the host first, and each exit that
-    /// reached the processor tells it after (`entered`); an NMI's exit, which hv forwards, goes to hv's
-    /// NMI handler; and an exit that hv served has the calls that it asks for (`own::spec::calls`).
+    /// The run's calls of its host, which were `made`, with the ones that hv has to make for the
+    /// step (`super::calls`): each entry that hv planned has its check, whose token goes unused if
+    /// hv then doesn't make the entry, and the read of the VMM's windows that its plan opens; each
+    /// entry that hv makes tells the host first, and each exit that reached the processor tells it
+    /// after (`entered`); an NMI's exit, which hv forwards, goes to hv's NMI handler; and an exit
+    /// that hv served has the calls that it asks for (`own::spec::calls`).
     pub open spec fn calls(self, made: Seq<Call>) -> Seq<Call> {
         match self {
             Step::Planned(_, w) => made.push(Call::Refresh).push(Call::Windows(w)),

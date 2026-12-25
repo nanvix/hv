@@ -3593,12 +3593,13 @@ pub(crate) fn timer_now<B: ControlBlock, H: Host<B>>(host: &H) -> (now: Now)
 /// expires the timer first if it's due now (`timer_now`), for the VP whose slot holds the lock
 /// (`apic::LocalPred::vp`); the run page's vector goes if the plan injects it, which makes it the
 /// PIC's delivery that the entry carries (`Pic::carried`). It returns the plan, whether the vLAPIC
-/// accepts the PIC's interrupts, which the VMM's interrupt window waits for, whether the run ends before the entry so that
-/// hvdrv re-arms its timer at the timer's deadline as the hold left it (`apic::timer::rearms`), and
-/// what the run planned the entry from (T5), or `None` for a slot that holds no APIC side, which a
-/// dispatch never finds (`crate::apic`), a VP that isn't active, which a run never plans for
-/// (`apic::halt`), or one with a latched INIT or SIPI, which its next dispatch applies: the run
-/// then ends as hv's own return, with the VP as it was. `last` takes the hold's last entry.
+/// accepts the PIC's interrupts, which the VMM's interrupt window waits for, whether the run ends
+/// before the entry so that hvdrv re-arms its timer at the timer's deadline as the hold left it
+/// (`apic::timer::rearms`), and what the run planned the entry from (T5), or `None` for a slot that
+/// holds no APIC side, which a dispatch never finds (`crate::apic`), a VP that isn't active, which
+/// a run never plans for (`apic::halt`), or one with a latched INIT or SIPI, which its next
+/// dispatch applies: the run then ends as hv's own return, with the VP as it was. `last` takes the
+/// hold's last entry.
 fn plan_b<B: ControlBlock, H: Host<B>>(
     host: &H,
     bus: &HeldBus<'_, '_, Record<B>, H::Memory, H::Kicks>,
@@ -5822,14 +5823,14 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
 /// block then passes the entry checks (T8), outside 32-bit PAE paging mode, after the host's
 /// `entering`. It returns the entry's exit, or none, with no injection planned, where the checks
 /// fail. An entry that ran nothing, refused or held back, changes only the guest's plan and TSC
-/// offset (`replanned`), and gives the plan's injection back as interrupted. The entry runs the VP
-/// under the nested root `root` and the VP tag `tag` that the block held before, which the plan's
-/// setters keep: `run` passes the tag that it started with, so each of its entries runs under it. A
-/// ready block stays ready (`record::spec::ready`). Its own function, so that `run`'s loop doesn't
-/// carry these steps, with which an assertion of the entry's tag made the loop's proof unstable
-/// (#2602). The entry uses up `check`, the CPU's check of what it caches under `root`
-/// (`Host::refresh`), or the run's log, `calls`, takes it as unused. The log takes the host's
-/// `entering` where the VP enters.
+/// offset (`replanned`), leaves the plan's windows in the block, and gives the plan's injection
+/// back as interrupted. The entry runs the VP under the nested root `root` and the VP tag `tag`
+/// that the block held before, which the plan's setters keep: `run` passes the tag that it started
+/// with, so each of its entries runs under it. A ready block stays ready (`record::spec::ready`).
+/// Its own function, so that `run`'s loop doesn't carry these steps, with which an assertion of the
+/// entry's tag made the loop's proof unstable (#2602). The entry uses up `check`, the CPU's check
+/// of what it caches under `root` (`Host::refresh`), or the run's log, `calls`, takes it as unused.
+/// The log takes the host's `entering` where the VP enters.
 #[allow(clippy::too_many_arguments, reason = "the entry's plan and offset, and its ghost facts")]
 #[verifier::spinoff_prover]
 #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
@@ -5888,6 +5889,10 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
             final(block).guest(),
         ),
         r is Some && !r->Some_0.exit.entered() ==> r->Some_0.interrupted == p.inject,
+        r is Some && !r->Some_0.exit.entered() ==> {
+            &&& final(block).guest().interrupt_window == p.interrupt_window
+            &&& final(block).guest().nmi_window == p.nmi_window
+        },
         r is Some && len_fits(p.inject) ==> len_fits(r->Some_0.interrupted),
         final(calls)@.made() == old(calls)@.made().push(
             if r is None {
@@ -6148,9 +6153,10 @@ pub open spec fn held_back<P: Processor>(block: P::Block) -> bool {
     exists|cpu: P, info: ExitInfo| info.exit is Gated && #[trigger] returned(cpu, block, info)
 }
 
-/// What an entry of `run` starts from (`before_entry`): hv's own plan for the entry, the VMM's windows
-/// that the entry may open with it (`steps::opening`), the witnesses of the plan and of the entry that it leaves (`plan_entry`), and the CPU's
-/// check of what it caches under the VP's nested root (`Host::refresh`).
+/// What an entry of `run` starts from (`before_entry`): hv's own plan for the entry, the VMM's
+/// windows that the entry may open with it (`steps::opening`), the witnesses of the plan and of the
+/// entry that it leaves (`plan_entry`), and the CPU's check of what it caches under the VP's nested
+/// root (`Host::refresh`).
 type EntryStart<'a, B> = (
     Plan,
     Windows,
