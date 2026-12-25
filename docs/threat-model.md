@@ -80,7 +80,11 @@ flowchart LR
   hv's, and where its caller says, it writes neither an IOMMU's register nor an MSR. hv can't check that. The firmware
   can promise the part on memory, for the SMIs that software raises, in the ACPI table WSMT, and hv refuses to start
   where it doesn't (#3121). The rest is hv's assumption alone: Microsoft's guidance counts MMIO among what a handler may
-  reach for its caller, and doesn't mention MSRs.
+  reach for its caller, and doesn't mention MSRs. An SMI can also come while hv or a guest runs, whoever raises it. hv
+  assumes that a handler leaves each register that an SMI doesn't save, and that hv or a guest goes on with, as it
+  finds it: CR2, DR0 to DR3, XCR0, the registers that XSAVE manages, and the MSRs that hv switches, such as
+  IA32_SPEC_CTRL and IA32_DEBUGCTL. Both manuals ask that of a handler for what they list (APM Vol. 2 §10.3.5, SDM
+  Vol. 3C §34.4.1).
 - VT-d units on a processor that isn't Intel's are emulated, as QEMU's are, and read hv's tables coherently, through
   the host's caches: the order of CLFLUSH that hv relies on for units that don't snoop is Intel's
   ([boot](architecture/boot.md#amd-vi-first)). hv starts on such a processor only with the development-only

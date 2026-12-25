@@ -487,7 +487,7 @@ impl Cpu {
         }
         proof {
             assert(0u32 & 0x8000_0000 == 0) by (bit_vector);
-            proofs::lemma_put_back(prepared, *block);
+            proofs::lemma_put_back(prepared, *block, None);
         }
     }
 
@@ -541,6 +541,9 @@ impl Cpu {
                 Ok(exit) => Some(exit),
                 Err(_) => None,
             }),
+            spec::read_with(r.2@) matches Some(v) ==> v.checked.guest == old(
+                block,
+            ).vmcs.checked.guest && v.unchecked == old(block).vmcs.unchecked,
             r.0.exit is Unsupported ==> spec::gave(*self, *final(block), r.1@, r.2@),
             r.0.exit is CrAccess ==> fits(final(block).guest(), r.0.exit),
             spec::concluded(prepared, *final(block), r.0),
@@ -550,6 +553,7 @@ impl Cpu {
                 outcome,
                 final(block).spec_ctrl,
                 r.0.exit,
+                r.2@,
             ),
             spec::soft_concluded(
                 own(prepared.vmcs, prepared.child),
@@ -557,6 +561,16 @@ impl Cpu {
                 outcome,
                 own(final(block).vmcs, prepared.child),
                 r.0.exit,
+                r.2@,
+            ),
+            spec::fields_concluded(
+                prepared.guest(),
+                old(block).vmcs,
+                outcome,
+                final(block).guest(),
+                final(block).vmcs,
+                r.0.interrupted,
+                r.2@,
             ),
             self.spec_valid(final(block)),
             r.0.reports(r.1@),
@@ -564,6 +578,7 @@ impl Cpu {
     {
         proof {
             reveal(spec::soft_concluded);
+            reveal(spec::fields_concluded);
             reveal(spec::took);
         }
         let ghost entered = *block;
@@ -653,6 +668,9 @@ impl Cpu {
                 Ok(exit) => Some(exit),
                 Err(_) => None,
             }),
+            spec::read_with(r.2@) matches Some(v) ==> v.checked.guest == old(
+                block,
+            ).vmcs.checked.guest && v.unchecked == old(block).vmcs.unchecked,
             r.0.exit is Unsupported ==> spec::gave(*self, *final(block), r.1@, r.2@),
             r.0.exit is CrAccess ==> fits(final(block).guest(), r.0.exit),
             spec::concluded(prepared, *final(block), r.0),
@@ -662,6 +680,7 @@ impl Cpu {
                 outcome,
                 final(block).spec_ctrl,
                 r.0.exit,
+                r.2@,
             ),
             spec::soft_concluded(
                 own(prepared.vmcs, prepared.child),
@@ -669,6 +688,16 @@ impl Cpu {
                 outcome,
                 own(final(block).vmcs, prepared.child),
                 r.0.exit,
+                r.2@,
+            ),
+            spec::fields_concluded(
+                prepared.guest(),
+                old(block).vmcs,
+                outcome,
+                final(block).guest(),
+                final(block).vmcs,
+                r.0.interrupted,
+                r.2@,
             ),
             self.spec_valid(final(block)),
             r.0.reports(r.1@),
@@ -676,6 +705,7 @@ impl Cpu {
     {
         proof {
             reveal(spec::soft_concluded);
+            reveal(spec::fields_concluded);
             reveal(spec::gave);
         }
         let ghost entered = *block;
@@ -724,6 +754,8 @@ impl Cpu {
                     if prepared.child {
                         proofs::lemma_child_kept(prepared, *block);
                     }
+                    run::fields::lemma_same(entered.vmcs, post.vmcs);
+                    run::fields::lemma_same_trans(entered.vmcs, post.vmcs, block.vmcs);
                 }
                 return (info, Ghost(report), Ghost(gave));
             }
@@ -735,6 +767,7 @@ impl Cpu {
         let info = self.restore(block, saved, planned, reason, Ghost(prepared), Ghost(entered));
         proof {
             lemma_report(info);
+            proofs::lemma_put_back(prepared, *block, planned);
             proofs::lemma_took_put_back(gave, info.report(), info, *block);
             if let Gave::Unfit(v, s, _) = gave {
                 assert(Block { vmcs: v, spec_ctrl: s, ..*block } == taken);
@@ -869,6 +902,7 @@ impl Cpu {
             }),
             r matches Some(info) ==> {
                 &&& final(block).guest() == old(block).guest()
+                &&& run::fields::same(old(block).vmcs, final(block).vmcs)
                 &&& self.spec_valid(final(block))
                 &&& crate::block::spec::canonical_guest(final(block).vmcs.checked.guest)
                 &&& info.wf()
@@ -906,6 +940,7 @@ impl Cpu {
         if crate::block::canonicalize(&mut block.vmcs.checked.guest) && self.passes(block) {
             proof {
                 assert(block.guest().regs =~= decoded.guest().regs);
+                run::fields::lemma_canonicalized(decoded.vmcs, block.vmcs);
                 let read = Block { vmcs: decoded.vmcs, ..*block };
                 assert(read.guest().regs =~= decoded.guest().regs);
             }
@@ -981,6 +1016,7 @@ impl Cpu {
         ensures
             spec::took(final(block).gave@, final(block).exit_report@, *r, *final(block)),
             spec::said(final(block).gave@, r.exit, self.spec_gave_up_on()),
+            spec::same_end(gave@, final(block).gave@),
             *final(block) == (Block {
                 exit_report: final(block).exit_report,
                 gave: final(block).gave,
@@ -1047,7 +1083,8 @@ impl Cpu {
             final(block).guest() == old(block).guest(),
             final(block).guest().cr_exit_ok(r.exit),
             r == (ExitInfo { exit: r.exit, ..info }),
-            r.exit == info.exit || r.exit is Unsupported && info.exit.entered(),
+            r.exit == info.exit || r.exit is Unsupported && info.exit is CrAccess,
+            spec::same_end(gave@, final(block).gave@),
             r.wf(),
             r.reports(final(block).exit_report@),
             r.exit.described(final(block).exit_report@),
@@ -1261,6 +1298,14 @@ impl Processor for Cpu {
         ensures
             final(self).spec_mitigations() == old(self).spec_mitigations(),
             spec::entry_ran(*old(self), *old(block), *final(self), *final(block), info.exit),
+            spec::fields_switched(
+                *old(self),
+                *old(block),
+                *final(self),
+                *final(block),
+                info.interrupted,
+            ),
+            spec::recorded(*old(self), *final(self), *final(block)),
             spec::soft_switched(*old(self), *old(block), *final(self), *final(block), info.exit),
             // An unsupported exit has its reason (`spec::gave`), which the block keeps.
             info.exit is Unsupported ==> spec::gave(
@@ -1311,6 +1356,7 @@ impl Processor for Cpu {
                 ran,
                 info.exit,
                 r.exit,
+                gave@,
             );
             proofs::lemma_entry_ran(
                 *old(self),
@@ -1323,7 +1369,8 @@ impl Processor for Cpu {
                 *block,
                 ran,
                 info.exit,
-                r.exit,
+                r,
+                gave@,
             );
         }
         r

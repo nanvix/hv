@@ -8,6 +8,7 @@
 //! (`Processor::lemma_controls_ok`); the APIC features that a block's controls leave off
 //! (`apic_unvirtualized`); and what an entry's last step hands back (`concluded`).
 
+use hv_hwspec::regs::Reg as HwReg;
 use hv_hwspec::vmx::caps::VmxCaps;
 use hv_hwspec::vmx::controls::{VmcsControls, controls_modeled, controls_ok};
 use hv_hwspec::vmx::entry::vm_entry_checks_pass;
@@ -35,8 +36,9 @@ use crate::offer::spec::offer;
 use crate::processor::Gave;
 use crate::run;
 use crate::run::Run;
-use crate::run::soft_spec::{Own, SPEC_CTRL, one_entry, own, ran as soft_ran, waits};
-use crate::vmcs::spec::adopted;
+use crate::run::fields::{self, due, kept};
+use crate::run::soft_spec::{Own, SPEC_CTRL, own, put_back, ran as soft_ran, waits};
+use crate::vmcs::spec::{adopted, transitions_switch};
 use crate::vmcs::{Checked, Unchecked, Vmcs};
 
 verus! {
@@ -402,6 +404,23 @@ pub open spec fn reached(g: Gave) -> Option<run::Exit> {
     }
 }
 
+/// The shadow of the guest state that the decoder read with that exit, if it read it.
+pub open spec fn read_with(g: Gave) -> Option<Vmcs> {
+    match g {
+        Gave::Decoded(_, v) | Gave::Refused(_, _, v) => Some(v),
+        _ => None,
+    }
+}
+
+/// Records `g` and `h` say the same of how an entry ended: whether hv put the block back (`undone`),
+/// and with which exit, and which guest state, the run came back. hv only refuses the exit in one of
+/// them (`Gave::Refused`), or in neither.
+pub open(crate) spec fn same_end(g: Gave, h: Gave) -> bool {
+    &&& undone(h) == undone(g)
+    &&& reached(h) == reached(g)
+    &&& read_with(h) == read_with(g)
+}
+
 /// What the entry that ended as `g` records gave up, where it reports exit `e`, of the exits on
 /// which hv acts all the same: the exit that reached the processor, where `e` is unsupported.
 pub open spec fn gave_up_on(g: Gave, e: Exit) -> Option<GivenUp> {
@@ -449,10 +468,25 @@ pub open(crate) spec fn run_kept(
     }
 }
 
+/// An entry that ended as `g` records (`Block::gave`) hands the block back with all its registers from
+/// before: the guest didn't run, since the gate held the entry back or the shadow failed the checks;
+/// or a machine check failed the entry (basic exit reason 41 with bit 31); or the guest ran, and hv
+/// put the block back (`Cpu::restore`). After every other, the block has what the guest left.
+/// `soft_switched`, `fields_switched`, and `entry_ran` all go by this, so hv never hands back some
+/// registers from before the entry and others that the guest left, but for the root's soft ones,
+/// which stay in the processor as the root left them (`run::soft_spec::put_back`).
+pub open(crate) spec fn undone(g: Gave) -> bool {
+    match g {
+        Gave::Decoded(raw, _) => raw.reason == 0x8000_0029,
+        Gave::Refused(_, _, _) => false,
+        Gave::Held | Gave::Invalid(_) | Gave::Unfit(_, _, _) | Gave::Unkept(_, _, _) => true,
+    }
+}
+
 /// What `Cpu::conclude` hands back of the registers that hv-vmx's code switches (`h`), after a run
 /// with outcome `outcome` that left `a` of the ones that `enter` prepared (`g`), with exit `exit`:
-/// the ones that the run left, or, only where the guest didn't run or the exit is unsupported, the
-/// ones that `enter` prepared.
+/// the ones that `enter` prepared, where the entry ended so (`undone`, by `gave`), and otherwise the
+/// ones that the run left.
 #[verifier::opaque]
 pub open(crate) spec fn soft_concluded(
     g: Own,
@@ -460,10 +494,14 @@ pub open(crate) spec fn soft_concluded(
     outcome: Result<run::Exit, run::NotRun>,
     h: Own,
     exit: Exit,
+    gave: Gave,
 ) -> bool {
     &&& exit is Gated ==> outcome == Err::<run::Exit, _>(run::NotRun::Gated)
-    &&& exit.entered() && !(exit is Unsupported) ==> outcome is Ok && h == a
-    &&& h == a || h == (Own { soft: g.soft, gprs: g.gprs, ..a })
+    &&& if undone(gave) {
+        h == (Own { soft: g.soft, gprs: g.gprs, ..a })
+    } else {
+        outcome is Ok && h == a
+    }
 }
 
 /// What an entry did with the registers that hv-vmx's code switches, CR2, DR0 to DR3, DR6, and the
@@ -481,12 +519,12 @@ pub open(crate) spec fn soft_concluded(
 #[verifier::opaque]
 pub open(crate) spec fn soft_switched(p: Cpu, b: Block, q: Cpu, c: Block, exit: Exit) -> bool {
     let (s, g, t, h) = (p.soft, own(b.vmcs, b.child), q.soft, own(c.vmcs, c.child));
-    if exit is Gated {
-        waits(s, g, t, h)
-    } else if exit.entered() && !(exit is Unsupported) {
-        soft_ran(s, g, t, h)
+    if exit is Gated || t.runs() == s.runs() {
+        undone(c.spec_gave()) && waits(s, g, t, h)
+    } else if undone(c.spec_gave()) {
+        put_back(s, g, t, h)
     } else {
-        one_entry(s, g, t, h)
+        soft_ran(s, g, t, h)
     }
 }
 
@@ -528,7 +566,8 @@ pub open(crate) spec fn run_of(p: Cpu, b: Block, v: Vmcs, run: Run) -> bool {
 /// What a run with outcome `outcome` added to the processor's record (`Cpu::run`), from processor
 /// `p` and block `b`, which `enter` prepared, to `q` and `c`: with an exit, one run, of the block's
 /// guest with its shadow (`run_of`), whose IA32_SPEC_CTRL the block then has, if hv switches the
-/// MSR; and nothing otherwise.
+/// MSR, whose registers that the VM transitions switch its shadow does (`run::fields::ran`), and
+/// whose exit it is (`run::spec::exit_in`); and nothing otherwise.
 #[verifier::opaque]
 pub open(crate) spec fn ran_once(
     p: Cpu,
@@ -538,29 +577,126 @@ pub open(crate) spec fn ran_once(
     outcome: Result<run::Exit, run::NotRun>,
 ) -> bool {
     let run = q.soft.runs().last();
-    if outcome is Ok {
-        &&& q.soft.runs() == p.soft.runs().push(run)
-        &&& run_of(p, b, b.vmcs, run)
-        &&& p.spec_mitigations().spec_ctrl is Some ==> c.spec_ctrl == (run.left)(SPEC_CTRL)
+    match outcome {
+        Ok(exit) => {
+            &&& q.soft.runs() == p.soft.runs().push(run)
+            &&& exit == run::spec::exit_in(run.saved)
+            &&& run_of(p, b, b.vmcs, run)
+            &&& p.spec_mitigations().spec_ctrl is Some ==> c.spec_ctrl == (run.left)(SPEC_CTRL)
+            &&& fields::ran(run, b.vmcs, c.vmcs)
+        },
+        Err(_) => q.soft.runs() == p.soft.runs(),
+    }
+}
+
+/// What `Cpu::conclude` hands back, in a block with view `h` and shadow `w`, after a run with outcome
+/// `outcome` that left shadow `a` where `enter` had prepared a block with view `g`: that guest, with
+/// the event that the entry planned as the exit's interrupted one, `interrupted`, where the entry
+/// ended so (`undone`, by `gave`; `handed_back`); and otherwise what the run left in the registers
+/// that the VM transitions switch (`run::fields::held`).
+#[verifier::opaque]
+pub open(crate) spec fn fields_concluded(
+    g: Guest,
+    a: Vmcs,
+    outcome: Result<run::Exit, run::NotRun>,
+    h: Guest,
+    w: Vmcs,
+    interrupted: Option<Injection>,
+    gave: Gave,
+) -> bool {
+    if undone(gave) {
+        handed_back(g, h, interrupted)
     } else {
-        q.soft.runs() == p.soft.runs()
+        outcome is Ok && fields::same(a, w)
+    }
+}
+
+/// hv-virt sees in view `h` the guest of view `g` again, whole: its registers, its activity, and what
+/// blocks events. Only the event that `g` was to inject is out of it, for hv to deliver again, since
+/// the exit reports it as interrupted, `interrupted`. If that's an NMI, `h` may have NMIs unblocked,
+/// since the NMI's handler doesn't run yet (`unblocked`).
+pub open(crate) spec fn handed_back(g: Guest, h: Guest, interrupted: Option<Injection>) -> bool {
+    &&& interrupted == g.injection
+    &&& h == (Guest { injection: None, nmi_blocked: h.nmi_blocked, ..g })
+    &&& h.nmi_blocked == g.nmi_blocked || interrupted == Some(Injection::Nmi) && !h.nmi_blocked
+}
+
+/// What an entry did with the registers that the VM transitions switch
+/// (`vmcs::spec::transitions_switch`), by hv-virt's view of the block (`run::fields::due`, T6),
+/// from processor `p` and block `b` to `q` and `c`, with `interrupted` as the exit's interrupted event:
+/// - the guest didn't run, and hv hands it back as it was (`handed_back`);
+/// - or it ran once, by the processor's record, in the mode that its view has, and found what was
+///   due to it, before any event that the entry injects; and what it left is due to it next, in the
+///   mode in which it exited, but for the bits of CR0 and CR4 that hv owns (`run::fields::kept`);
+/// - or it ran so, and hv put the block back, or a machine check failed the entry, as `c` records
+///   (`undone`), so that hv hands the guest back as it was, too.
+#[verifier::opaque]
+pub open(crate) spec fn fields_switched(
+    p: Cpu,
+    b: Block,
+    q: Cpu,
+    c: Block,
+    interrupted: Option<Injection>,
+) -> bool {
+    let (g, h, run) = (b.guest(), c.guest(), q.soft.runs().last());
+    if q.soft.runs() == p.soft.runs() {
+        undone(c.spec_gave()) && handed_back(g, h, interrupted)
+    } else {
+        &&& q.soft.runs() == p.soft.runs().push(run)
+        &&& run.entered_in() == g.mode()
+        &&& forall|r: HwReg| transitions_switch(r) ==> #[trigger] (run.found)(r) == due(g, r)
+        &&& if undone(c.spec_gave()) {
+            handed_back(g, h, interrupted)
+        } else {
+            &&& run.exited_in == h.mode()
+            &&& forall|r: HwReg|
+                transitions_switch(r) ==> kept(
+                    (g.cr0_owned.mask, g.cr4_owned.mask),
+                    r,
+                    #[trigger] (run.left)(r),
+                    due(h, r),
+                )
+        }
+    }
+}
+
+/// What block `c` records of an entry from processor `p` to `q` (`Block::gave`) is of the entry's own
+/// run, by the processor's record of it (`Run::saved`, T6, #3027). The exit that reached the
+/// processor (`reached`) is what the VMCS reported as this run's exit left it
+/// (`run::spec::exit_in`). And the guest state that the decoder read with it, which `c` holds (`took`),
+/// is the one that this exit saved, each field as a whole (`run::fields::holds_left`). If no exit
+/// reached it, the guest didn't run.
+#[verifier::opaque]
+pub open(crate) spec fn recorded(p: Cpu, q: Cpu, c: Block) -> bool {
+    let run = q.soft.runs().last();
+    match reached(c.spec_gave()) {
+        Some(raw) => {
+            &&& q.soft.runs() == p.soft.runs().push(run)
+            &&& raw == run::spec::exit_in(run.saved)
+            &&& read_with(c.spec_gave()) matches Some(v) ==> fields::holds_left(run.saved, v)
+        },
+        None => q.soft.runs() == p.soft.runs(),
     }
 }
 
 /// What `Cpu::conclude` hands back of the guest's IA32_SPEC_CTRL (`h`), after a run with outcome
-/// `outcome` that left `a` where `enter` had prepared `g`, with exit `exit`: what the run left, or,
-/// only where the guest didn't run or the exit is unsupported, what `enter` prepared.
+/// `outcome` that left `a` where `enter` had prepared `g`, with exit `exit`: what `enter` prepared,
+/// where the entry ended so (`undone`, by `gave`), which only a put-back's exit and one that never
+/// entered show, and otherwise what the run left.
 pub open(crate) spec fn spec_ctrl_concluded(
     g: u64,
     a: u64,
     outcome: Result<run::Exit, run::NotRun>,
     h: u64,
     exit: Exit,
+    gave: Gave,
 ) -> bool {
     &&& exit is Gated ==> outcome == Err::<run::Exit, _>(run::NotRun::Gated)
-    &&& exit.entered() && !(exit is Unsupported) ==> outcome is Ok && h == a
-    &&& outcome is Err ==> h == g
-    &&& h == a || h == g
+    &&& if undone(gave) {
+        h == g && (exit == (Exit::Unsupported { reason: u32::MAX }) || !exit.entered())
+    } else {
+        outcome is Ok && h == a
+    }
 }
 
 /// What an entry of block `b` on processor `p` ran (T3, T6, T8), which left `q` and `c`, with exit
@@ -571,19 +707,22 @@ pub open(crate) spec fn spec_ctrl_concluded(
 ///   it (`run_of`). The block then has the IA32_SPEC_CTRL that the guest left, if hv switches the
 ///   MSR, and the guest's next run finds that.
 ///
-/// Where hv put the block back, which only an unsupported exit and an entry that a machine check
-/// failed can show, the block has the IA32_SPEC_CTRL from before instead.
+/// Where hv put the block back, or a machine check failed the entry, as `c` records (`undone`), the
+/// block has the IA32_SPEC_CTRL from before instead. Only a put-back's exit, unsupported with reason
+/// `u32::MAX`, and one that never entered show that.
 #[verifier::opaque]
 pub open(crate) spec fn entry_ran(p: Cpu, b: Block, q: Cpu, c: Block, exit: Exit) -> bool {
     let run = q.soft.runs().last();
-    let back = c.spec_ctrl == b.spec_ctrl && (exit is Unsupported || !exit.entered());
-    if q.soft.runs() == p.soft.runs() {
+    let back = undone(c.spec_gave());
+    &&& back ==> c.spec_ctrl == b.spec_ctrl && (exit == (Exit::Unsupported { reason: u32::MAX })
+        || !exit.entered())
+    &&& if q.soft.runs() == p.soft.runs() {
         back
     } else {
         &&& !(exit is Gated)
         &&& q.soft.runs() == p.soft.runs().push(run)
         &&& run_of(p, b, readied(p, b), run)
-        &&& p.spec_mitigations().spec_ctrl is Some ==> back || c.spec_ctrl == (run.left)(SPEC_CTRL)
+        &&& !back && p.spec_mitigations().spec_ctrl is Some ==> c.spec_ctrl == (run.left)(SPEC_CTRL)
     }
 }
 

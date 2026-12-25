@@ -21,8 +21,6 @@ use vstd::prelude::*;
 use vstd::rwlock::RwLock;
 
 #[cfg(verus_only)]
-use hv_abi_verus::register::register_name as name;
-#[cfg(verus_only)]
 use hv_spec::state::{Event, IrqSource};
 use hv_virt::block::ControlBlock;
 use hv_virt::event::debug_pending;
@@ -30,8 +28,6 @@ use hv_virt::guest::Reg;
 use hv_virt::processor::Processor;
 
 use super::invalid;
-#[cfg(verus_keep_ghost)]
-use super::model::lemma_redo_some;
 #[cfg(verus_keep_ghost)]
 use super::spec::checks_fail;
 use crate::apic::halt::{Halt, Waiting, decide};
@@ -55,15 +51,7 @@ use crate::child::{Decided, Latched, both_pending};
 use crate::directory::Records;
 use crate::exits::MsrRules;
 use crate::exits::cpuid::signature;
-#[cfg(verus_only)]
-use crate::inputs::lemma_kept_trans;
 use crate::record::Record;
-#[cfg(verus_keep_ghost)]
-use crate::signal::child::proofs::{
-    lemma_init_held, lemma_init_name, lemma_start_held, lemma_start_names,
-};
-#[cfg(verus_keep_ghost)]
-use crate::signal::child::spec::{INITS, init_name, none_init};
 use crate::signal::child::{init, restore, save, start};
 #[cfg(verus_keep_ghost)]
 use crate::switch::halt::{lemma_decided, waiting};
@@ -72,10 +60,12 @@ use crate::switch::latch::lemma_latched_ok;
 #[cfg(verus_only)]
 use crate::vps::regs::Loc;
 #[cfg(verus_only)]
-use crate::vps::regs::spec::{at, kept, loc, placed};
+use crate::vps::regs::spec::{at, kept, placed};
 #[cfg(verus_keep_ghost)]
 use crate::vps::xsave::spec::xstate_ok;
 
+#[cfg(verus_keep_ghost)]
+mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 
@@ -404,54 +394,28 @@ fn latch_record<P: Processor, M: Records<Record<P::Block>>>(
         kept(*old(rec), r.2@),
         both_pending(r.2@) ==> both_pending(*old(rec)),
 {
-    proof {
-        reveal(spec::latched_regs);
-    }
     let ghost taken = *rec;
     let ghost mut mid = *rec;
     if !inits && starts.is_none() {
+        proof {
+            proofs::lemma_latched_record(taken, taken, taken, inits, starts);
+        }
         return (false, Ghost(mid), Ghost(taken));
     }
     let saved = save::<P::Block, M>(rec);
     if inits {
         let signature = signature::<P::Block, M>(rec);
         init::<P::Block, M>(rec, signature);
-        proof {
-            lemma_init_held(taken, *rec, signature as nat);
-            // INIT clears the delivery to redo.
-            lemma_init_name(42, 0, 0);
-            assert(init_name(42) == name::PENDING_INTERRUPTION.0);
-            assert(at(*rec, loc(init_name(42) as nat)) == 0);
-            lemma_redo_some(rec.redo);
-            assert(0u64 & 1 == 0) by (bit_vector);
-        }
     }
     proof {
         mid = *rec;
     }
     if let Some(vector) = starts {
         start::<P::Block, M>(rec, vector);
-        proof {
-            lemma_start_held(mid, *rec, vector as nat);
-            lemma_kept_trans(taken, mid, *rec);
-            // A SIPI writes CS and RIP, which INIT writes too.
-            lemma_start_names();
-            assert forall|m: Loc|
-                #![trigger at(*rec, m)]
-                placed(m) && none_init(m, 0, INITS) implies at(*rec, m) == at(taken, m) by {
-                assert(m != loc(init_name(19) as nat) && m != loc(init_name(16) as nat));
-            }
-            // and keeps the delivery to redo and the pending exception event.
-            assert(at(*rec, Loc::Pending) == at(mid, Loc::Pending));
-            assert(at(*rec, Loc::Event) == at(mid, Loc::Event));
-            lemma_redo_some(mid.redo);
-            lemma_redo_some(rec.redo);
-        }
     }
     let ghost latched = *rec;
     proof {
-        assert(!inits ==> mid == taken);
-        assert(both_pending(latched) ==> both_pending(taken));
+        proofs::lemma_latched_record(taken, mid, latched, inits, starts);
     }
     if invalid(cpu, rec, rules) {
         restore::<P::Block, M>(rec, &saved, Ghost(taken));

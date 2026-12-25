@@ -217,4 +217,28 @@ pub open spec fn read_as(
     )
 }
 
+/// The PIC's vector in the run page of a VP that a dispatch saw as `s`, where its run starts: the one
+/// that the VMM asks to inject into a stage B VP, since a stage A VP's slot gets it at once
+/// (`super::take_injection`).
+pub open spec fn page_pic<B: ControlBlock>(s: Seen<B>) -> Option<u8> {
+    match s.inputs {
+        Some(i) if s.start.apic => pic_of(i.event),
+        _ => None,
+    }
+}
+
+/// What a dispatch made of a VP that it saw as `s`, why it refuses it, and what its run starts from,
+/// don't depend on what the run did (`Seen::ran`), which comes later.
+pub(crate) proof fn lemma_ran<P: Processor>(cpu: &P, s: Seen<P::Block>, rules: MsrRules)
+    ensures
+        ({
+            let before = Seen { ran: None, ..s };
+            &&& made(s) == made(before)
+            &&& refusal(cpu, s, rules) == refusal(cpu, before, rules)
+            &&& started(s) == started(before)
+            &&& page_pic(s) == page_pic(before)
+        }),
+{
+}
+
 } // verus!

@@ -32,8 +32,8 @@ use hv_spec::prim::CpuId;
 verus! {
 
 /// A run of a guest on a CPU, from an entry to the next exit, as the backend's record of its runs has
-/// it.
-pub ghost struct Run {
+/// it. `E` is the backend's own form of what the processor reports of an exit.
+pub ghost struct Run<E> {
     /// The view of the guest's control block (`ControlBlock::guest`) from which hv composed the entry.
     /// Its RIP is still that of an instruction whose event the entry injects, though SVM's entry moves
     /// past it.
@@ -47,9 +47,14 @@ pub ghost struct Run {
     /// What the guest left in each register as it exited, as a number, in the same way, and only if
     /// the exit defines it.
     pub left: spec_fn(HwReg) -> int,
-    /// The address of the page fault that ended the run, if one did, which the guest finds in CR2 if
-    /// the backend hands it that fault.
-    pub fault: Option<u64>,
+    /// What hv handed over for the entry in each general register, by its number: all 64 bits,
+    /// whatever the guest's mode has of them. `found` speaks only of the ones that it has
+    /// (hv-hwspec's `regs::gpr_held`).
+    pub given: spec_fn(u8) -> u64,
+    /// What hv got back in them after the exit, in the same way.
+    pub taken: spec_fn(u8) -> u64,
+    /// What the processor reported of the exit that ended the run.
+    pub exit: E,
 }
 
 /// A CPU, as a backend runs guests on it.

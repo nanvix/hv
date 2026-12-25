@@ -350,8 +350,8 @@ selects: erased for plain builds, and through the Verus driver for verification,
   22.9% to 23.4% under seeds 0 to 3 and `-V spinoff-all` once the entry and its three returns for an entry that
   ran nothing went to a function of their own, `enter_run` (#2746). It had grown back to 28.8%, and takes
   15.3% since its four returns before an entry are in `before_entry`, which takes 6.3% (#3034). A `match`'s
-  arms count like returns: with one more ensures, on where each exit leads the run, `child::handle_exit` took
-  48.7%, and 7.7% once the exits that hv doesn't handle itself were in `unserved_exit` (#3034). A lemma routes
+  arms count like returns: `child::handle_exit` took 29.5%, and 12.1% once the exits that hv doesn't handle
+  itself were in `unserved_exit`, which takes 3.7% (#3211). A lemma routes
   too: hv-spec's T6 lemmas over a child's exits and calls took up to 66.7% while each proved every kind of
   exit or call in one query, and at most 22.8% with each kind in a lemma of its own. What each kind's lemma
   takes counts as well: one that took the system invariant where it needed only the VP's existence, which the

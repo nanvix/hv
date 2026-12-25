@@ -277,7 +277,8 @@ through QEMU's debug-exit port with success and the log lines that its layer's o
      Its VMX twin, `child-azurelinux`, stays off the Intel jobs' list, since its firmware fails in DXE there
      ([CI](../ci.md#the-kvm-lane)). `svm-child-linux`, `svm-child-linux-smp`, and `svm-child-linux-hv1` (#2912),
      `svm-child-azurelinux-xapic` (#2918), and `svm-child-linux-apic-timer` (#2803) are in the AMD jobs' image list too.
-     The first three have blocked since 2026-12-24 (#2734), and the other two stay non-blocking, for #2108 and #3014.
+     The first three have blocked since 2026-12-24 (#2734), and the last one since 2026-12-25 (#3014), while
+     `svm-child-azurelinux-xapic` stays non-blocking for #2108 too.
      `svm-child-payload` hasn't run there yet, though its Linux root gets its timer there since #2144.
 - **TLB behavior:** TCG flushes its TLB at every VMRUN, so CI can't catch a missing flush: a remap's deferred flush
   shows only where translations stay cached across VMRUNs, and under TCG the NPT stage checks the mapping alone. The

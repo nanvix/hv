@@ -51,6 +51,7 @@ use hv_virt::processor::Processor;
 use hv_vmx::block::Block;
 use hv_vmx::cpu::{Cpu, Region};
 use hv_vmx::filter::{Bitmaps, Filter};
+use hv_vp::child::calls::Calls;
 use hv_vp::child::{ApicBus, Events, Host, Stop, Windows};
 use hv_vp::directory::events::Entry;
 use hv_vp::directory::rearm::RearmCpus;
@@ -411,6 +412,7 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
         _: Ghost<K::Block>,
         _: Tracked<&NestedRoot>,
         _: &'a mut CheckSlot,
+        _: &mut Tracked<Calls>,
     ) -> Option<Tracked<Refreshed<'a>>> {
         Some(Tracked::assume_new())
     }
@@ -522,7 +524,7 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
         stop::fatal(|| error!("child: the smoke's VPs access no IA32_PRED_CMD"))
     }
 
-    fn ibpb(&mut self) {
+    fn ibpb(&mut self, _: &mut Tracked<Calls>) {
         stop::fatal(|| error!("child: the smoke's VPs write no IA32_PRED_CMD"))
     }
 }
@@ -731,6 +733,7 @@ fn go_vp<K: SmokeBackend>(
         directory.msr_rules(),
         Ghost::assume_new(),
         &mut hv_virt::flush::check_slot(Ghost::assume_new()),
+        &mut Tracked::assume_new(),
     );
     VP_FLUSHES.fetch_add(counted.vp_flushes, Ordering::Relaxed);
     if let Some(claim) = shut {

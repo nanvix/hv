@@ -35,7 +35,8 @@ use hv_vlapic::regs::VERSION;
 use hv_vp::apic::access::{self, Access, apply};
 use hv_vp::apic::send::{Pend, Sender};
 use hv_vp::apic::{Local, store};
-use hv_vp::directory::slot::Observed;
+use hv_vp::child::Events;
+use hv_vp::directory::slot::{Observed, Slot};
 use hv_vp::directory::{Directory, Phase, Records};
 use hv_vp::exits::MsrRules;
 use hv_vp::record::Record;
@@ -919,6 +920,17 @@ fn a_setup_nmi_follows_the_addressed_vps_side_through_finalize() {
     on_side(directory, 1, |l| assert!(l.nmi));
 }
 
+/// The events asserted for a slot's VP (`Slot::snapshot`), whose seal plain builds erase.
+trait Asserted {
+    fn events(&self) -> Events;
+}
+
+impl<R, M: Records<R>> Asserted for Slot<R, M> {
+    fn events(&self) -> Events {
+        self.snapshot(Tracked::assume_new()).0
+    }
+}
+
 /// The held events' registers that stand for `vectors`.
 fn held(vectors: &[u32]) -> (u128, u128) {
     vectors.iter().fold((0, 0), |(low, high), &v| match v {
@@ -942,8 +954,12 @@ fn a_stage_a_vps_held_events_read_and_write_in_its_slot() {
     port.finalize(P);
     // What a dispatch takes is gone at the port's next hold.
     let run = slot.run(slot.hold(CPU).unwrap(), CPU);
-    slot.take(Injection::Nmi, Tracked::assume_new());
-    slot.take(Injection::Interrupt { vector: 255 }, Tracked::assume_new());
+    slot.take(Injection::Nmi, Tracked::assume_new(), Tracked::assume_new());
+    slot.take(
+        Injection::Interrupt { vector: 255 },
+        Tracked::assume_new(),
+        Tracked::assume_new(),
+    );
     slot.park(run);
     assert!(port.hold(P, 0, ME).is_ok());
     let (low, high) = held(&vectors[1..8]);

@@ -5,7 +5,7 @@
 //! (`enter`).
 
 use hv_hwspec::svm::caps::{SvmCaps, np};
-use hv_hwspec::svm::exit::{VMEXIT_EXCP0, VMEXIT_INVALID, VMEXIT_SHUTDOWN};
+use hv_hwspec::svm::exit::{VMEXIT_EXCP0, VMEXIT_INVALID, VMEXIT_SHUTDOWN, save_defined};
 use hv_virt::block::ControlBlock;
 use hv_virt::block::spec::Placement;
 use hv_virt::caps::Caps;
@@ -16,12 +16,15 @@ use hv_virt::guest::spec::{Guest, ran};
 use hv_virt::guest::{Activity, Reg};
 use vstd::prelude::*;
 
-use super::Runner;
+use super::{Ran, Runner};
 use crate::block::Block;
 use crate::block::events::Window;
-use crate::block::events::spec::{debug_taken, own_debug, window_at_entry};
+use crate::block::events::spec::{debug_taken, injected_rip, own_debug, window_at_entry};
 use crate::block::exit::spec::{nmi_owed, source};
-use crate::block::exit::{Broke, End, Route};
+use crate::block::exit::{Broke, End, Route, Routed};
+use crate::block::run::regs::{carried, ended, keeps_left, ran_once, run_of, takes};
+use crate::block::run::spec::{entered_from, owned_kept};
+use crate::cpu::{Run, Vmrun};
 use crate::exits::decode::Decoded;
 use crate::exits::decode::spec::{debug_conditions, decode};
 use crate::step::Armed;
@@ -69,7 +72,8 @@ pub open spec fn same_runner<H>(r0: Runner<H>, r: Runner<H>) -> bool {
 /// that the run routed takes from EXITINTINFO (`block::exit::spec::report`), with the exit's own
 /// fields in VMX's form (hv-virt's `Exit::encoded`). An NMI that `b0` owed an IRET for
 /// (`nmi_owed`) still blocks NMIs in `b`, unless its delivery is reported as interrupted or the run
-/// stepped over an IRET (`Runner::spec_iret`).
+/// stepped over an IRET (`Runner::spec_iret`). In each VMRUN that `enter` made, the guest ran on its
+/// own registers (`ends`).
 pub open spec fn ran_on<H>(
     r0: Runner<H>,
     r: Runner<H>,
@@ -108,14 +112,119 @@ pub open spec fn ran_on<H>(
     &&& b0.guest().allows_exit(info.exit)
     &&& b.guest().cr_exit_ok(info.exit)
     &&& took(b0, b, info)
+    &&& ends(r0, r, b0, b, info.exit, routed_last(b, info))
+}
+
+/// The guest ran on its own registers in each VMRUN that `enter` made (T6; `block::run::regs`),
+/// from runner `r0` and block `b0` to `r` and `b`, with exit `exit`, which is the last VMRUN's if
+/// `reported`: the first found what was due to the guest, each later one what the one before it
+/// left, and what the last one left is due next, but for the instructions that hv-svm completed and
+/// the page faults that it handed over in between, or for a put-back where hv gives up (`ended`).
+/// And the exit that `b` has a record of is the last VMRUN's (`recorded`).
+pub open spec fn ends<H>(
+    r0: Runner<H>,
+    r: Runner<H>,
+    b0: Block,
+    b: Block,
+    exit: Exit,
+    reported: bool,
+) -> bool {
+    &&& ended(
+        r.spec_entry_caps(),
+        r0.spec_runs(),
+        r.spec_runs(),
+        b0.guest(),
+        b.guest(),
+        exit,
+        reported,
+    )
+    &&& recorded(r0, r, b)
+}
+
+/// Route record `t` has the exit of the last run that the processor made since `enter` started with
+/// runner `r0`, by its own record of its runs, if it made one (#3027): its code and its information,
+/// and the VMCB's control area as a whole, with EXITINTINFO and the interrupt shadow.
+pub open spec fn reads_last<H>(r0: Runner<H>, r: Runner<H>, t: Routed) -> bool {
+    let e = r.spec_runs().last().exit;
+    r.spec_runs().len() > r0.spec_runs().len() ==> {
+        &&& t.control == e
+        &&& t.code == e.exit_code && t.info1 == e.exit_info1 && t.info2 == e.exit_info2
+    }
+}
+
+/// The exit that block `b` has a record of at the end of an `enter` that started with runner `r0` is
+/// the one of the last VMRUN that it made: the exit that the exit pipeline routed last
+/// (`reads_last`), and there was one if the run gave up on it; or, where a VMRUN broke, that one's
+/// code. Where that is VMEXIT_INVALID, the processor refused the VMRUN, so that it was no run, and no
+/// record has it. This says then that no run followed the exit that the pipeline routed last.
+pub open spec fn recorded<H>(r0: Runner<H>, r: Runner<H>, b: Block) -> bool {
+    let (t, ran) = (b.spec_routed(), r.spec_runs().len() > r0.spec_runs().len());
+    match t.end {
+        End::Broken(code, _) if code != VMEXIT_INVALID => ran && r.spec_runs().last().exit.exit_code
+            == code,
+        End::Refused(_) => ran && reads_last(r0, r, t),
+        _ => reads_last(r0, r, t),
+    }
+}
+
+/// Block `b` holds the exit of run `e`, as `Runner::enter_once` hands it on: what the processor
+/// reported of the exit (`Run::exit`); what the guest left in each register, on the bits that the
+/// register holds (`takes`, `keeps_left`), with the rest of its view as it went in, the pending
+/// debug exceptions among it, which only the block has; and the RIP at which it entered, with the
+/// one that goes back in its place if the exit cut a software event's delivery short. It leaves the
+/// registers' other bits open, and IA32_DEBUGCTL and IA32_SPEC_CTRL (#3026).
+pub open spec fn holds_exit(e: Run, b: Block) -> bool {
+    let g = b.guest();
+    &&& e.exit == b.page()@.control
+    &&& g == (Guest { regs: g.regs, syscall: g.syscall, spec_ctrl: g.spec_ctrl, ..e.guest })
+    &&& takes(e, g) && keeps_left(e, g)
+    &&& g.reg(Reg::PendingDebug) == e.guest.reg(Reg::PendingDebug)
+    &&& b.entry_rip() == injected_rip(e.guest) && b.rewind_rip() == e.guest.reg(Reg::Rip)
+}
+
+/// What one VMRUN of a guest with view `g` (`Runner::enter_once`) adds to the runs that the
+/// processor has made (`Cpu::spec_runs`), from runner `r0` to runner `r` and block `b`, by how it
+/// ended, `ran`: nothing if the guest didn't run, since the gate held the VMRUN back or its checks
+/// refused it, and otherwise its run, in which the guest found what it was due, and, where hv keeps
+/// it (`Ran::Exited`), after which `b` holds what it left (`ran_once`), and the exit itself
+/// (`holds_exit`). Where the VMRUN broke, `b`'s record has the exit's code.
+#[verifier::opaque]
+pub open spec fn logged<H>(r0: Runner<H>, r: Runner<H>, g: Guest, b: Block, ran: Ran) -> bool {
+    let (caps, before, runs) = (r.spec_entry_caps(), r0.spec_runs(), r.spec_runs());
+    match ran {
+        Ran::Gated => runs == before,
+        Ran::Exited => ran_once(caps, before, runs, g, Some(b.guest())) && holds_exit(
+            runs.last(),
+            b,
+        ),
+        Ran::Broken(_) => b.spec_routed().end matches End::Broken(code, _) && if code
+            == VMEXIT_INVALID {
+            runs == before
+        } else {
+            ran_once(caps, before, runs, g, None) && runs.last().exit.exit_code == code
+        },
+    }
+}
+
+/// What an `enter` carries of that at each of its entries of block `b` on runner `r` (`carried`),
+/// from its start with runner `r0` and block `b0`, and that `b`'s last route is of the last run's
+/// exit (`reads_last`).
+pub open spec fn carries<H>(r0: Runner<H>, r: Runner<H>, b0: Block, b: Block) -> bool {
+    &&& carried(r.spec_entry_caps(), r0.spec_runs(), r.spec_runs(), b0.guest(), b.guest())
+    &&& reads_last(r0, r, b.spec_routed())
+}
+
+/// Exit `info`, with which a run left block `b`, is the exit that the exit pipeline routed last,
+/// which was the last VMRUN's (`recorded`), rather than one that hv-svm makes itself (`made`).
+pub open spec fn routed_last(b: Block, info: ExitInfo) -> bool {
+    b.spec_routed().route == Route::Report(info) && b.spec_routed().end is Routed
 }
 
 /// The run from block `b0` that left block `b` reports exit `info` for a reason (#3027): it's
 /// the exit that the exit pipeline routed last, in this run, which the VMCB's fields and the
 /// instruction at RIP gave (`block::exit::spec::source`), or one that hv-svm makes itself (`made`).
 pub open spec fn took(b0: Block, b: Block, info: ExitInfo) -> bool {
-    let t = b.spec_routed();
-    ||| t.route == Route::Report(info) && t.end is Routed && source(t, info)
+    ||| routed_last(b, info) && source(b.spec_routed(), info)
     ||| made(b0, b, info)
 }
 
@@ -212,6 +321,39 @@ pub open spec fn goes_in(b0: Block, b: Block, armed: Option<Armed>) -> bool {
     }
 }
 
+/// By its record `v`, the last VMRUN of runner `r`'s processor entered block `taken`, with a step's
+/// intercepts exactly if `armed` (`entered_from`), and block `b` holds the exit that it took, with
+/// its code and what it reports (#3027).
+pub open spec fn exited_from<H>(
+    r: Runner<H>,
+    v: Vmrun,
+    taken: Block,
+    armed: bool,
+    b: Block,
+) -> bool {
+    &&& entered_from(v, taken, armed)
+    &&& r.spec_runs().last() == run_of(v)
+    &&& v.taken().vmcb.control == b.page()@.control
+}
+
+/// Block `b` differs from `taken` only in what a run of its guest may change, after an exit that
+/// defines that (`save_defined`): the guest's registers, but for the bits of CR0 and CR4 that hv
+/// owns, its syscall MSRs, and its IA32_SPEC_CTRL. That the first two are what the guest left,
+/// `logged` says.
+pub open spec fn run_left(taken: Block, b: Block) -> bool {
+    &&& save_defined(b.page().control.exit_code)
+    &&& b.guest() == (Guest {
+        regs: b.guest().regs,
+        syscall: b.guest().syscall,
+        spec_ctrl: b.guest().spec_ctrl,
+        ..taken.guest()
+    })
+    &&& owned_kept(b.guest(), taken.guest())
+    &&& b.placement() == taken.placement()
+    &&& taken.canonical() ==> b.canonical()
+    &&& forall|c: Caps| #[trigger] b.filter_ok(c) == taken.filter_ok(c)
+}
+
 /// The exit pipeline routed the last exit that it took from block `b`'s guest back into the guest
 /// (`Route::Again`, `Route::Step`).
 pub open spec fn reentered(b: Block) -> bool {
@@ -289,6 +431,24 @@ pub open spec fn looping<H>(
     &&& forall|c: Caps| #[trigger] b.filter_ok(c) == b0.filter_ok(c)
     &&& b0.guest().intercepts.nmi
     &&& r0.spec_valid(&b0)
+}
+
+/// What the run keeps of block `b` where nothing since its last entry is to be kept, so that it can
+/// end there (`enter::Runner::held`), from the start of `enter` with runner `r0` and block `b0`:
+/// what it keeps at its entries (`looping`), but for the entry checks, with a child's guest as
+/// hv-virt's interface promises it (`child_kept`).
+pub open spec fn holding<H>(r0: Runner<H>, r: Runner<H>, b0: Block, b: Block) -> bool {
+    let (g0, g) = (b0.guest(), b.guest());
+    &&& same_runner(r0, r)
+    &&& r0.spec_valid(&b0)
+    &&& g0.intercepts.nmi
+    &&& b.placement() == b0.placement()
+    &&& ran(g0, Guest { injection: None, ..g })
+    &&& b0.canonical() ==> b.canonical()
+    &&& forall|c: Caps| #[trigger] b.filter_ok(c) == b0.filter_ok(c)
+    &&& child_kept(b0.placement().child, g0.reg(Reg::DebugCtl), g0.activity, g)
+    &&& len_fits(g0.injection) ==> len_fits(g.injection)
+    &&& nmi_owed(g0) ==> nmi_owed(g) || r.spec_iret()
 }
 
 } // verus!

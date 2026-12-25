@@ -407,7 +407,7 @@ pub(super) proof fn lemma_rejected(
         s.0 != status::SUCCESS.0,
         s.0 != status::INSUFFICIENT_MEMORY.0,
         s.0 != status::INSUFFICIENT_BUFFER.0,
-        ret == (Return::Complete { rax: ret->rax, fast_out: None }),
+        ret is Complete,
         ret->rax as nat == abi::result_value(crate::result::spec::status(s), reps as nat),
     ensures
         handled(pre, pre, cpu, regs, page, out_page, ret, model(Holds::empty())),
@@ -436,7 +436,7 @@ pub(super) proof fn lemma_vp_handled(
     requires
         runs_settle(pre, r.4@, cpu),
         vp_single(cpu, regs, input, output, r) || vp_scanned(cpu, regs, input, output, r),
-        ret == (Return::Complete { rax: ret->rax, fast_out: None }),
+        ret is Complete,
         ret->rax as nat == abi::result_value(crate::result::spec::status(r.0), 0),
     ensures
         handled(pre, r.2@, cpu, regs, input, output, ret, model(r.6@)),
@@ -464,7 +464,7 @@ proof fn lemma_vp_single(
     requires
         runs_settle(pre, r.4@, cpu),
         vp_single(cpu, regs, input, output, r),
-        ret == (Return::Complete { rax: ret->rax, fast_out: None }),
+        ret is Complete,
         ret->rax as nat == abi::result_value(crate::result::spec::status(r.0), 0),
     ensures
         handled(pre, r.2@, cpu, regs, input, output, ret, model(r.6@)),
@@ -502,7 +502,7 @@ proof fn lemma_vp_scanned(
     requires
         runs_settle(pre, r.4@, cpu),
         vp_scanned(cpu, regs, input, output, r),
-        ret == (Return::Complete { rax: ret->rax, fast_out: None }),
+        ret is Complete,
         ret->rax as nat == abi::result_value(crate::result::spec::status(r.0), 0),
     ensures
         handled(pre, r.2@, cpu, regs, input, output, ret, model(r.6@)),
