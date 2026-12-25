@@ -20,7 +20,7 @@ use hv_vp::mitigation::{
 const BOOT_INFO: u64 = 0x160_0000;
 
 /// The checks, in hv's order.
-const CHECKS: [&str; 19] = [
+const CHECKS: [&str; 20] = [
     "bootinfo",
     "locks-host-bridge",
     "locks-closed",
@@ -30,6 +30,7 @@ const CHECKS: [&str; 19] = [
     "dmar-units",
     "dmar-unit-count",
     "dmar-unit-window",
+    "dmar-own-units",
     "frame-table",
     "vtd-pool-reach",
     "vtd-clflush",
@@ -52,6 +53,7 @@ struct Platform {
     cpuid: Vec<Cpuid>,
     vmx: Vec<Reading>,
     locks: Vec<Reading>,
+    bases: Vec<Reading>,
     mtrrs: Vec<Reading>,
     vtd: Vec<VtdUnit>,
     queues: Vec<VtdQueue>,
@@ -62,7 +64,8 @@ struct Platform {
 /// RAM up to 128 MiB, and an ACPI table above it. Its physical addresses are 39 bits wide, and its
 /// DMAR has a unit that catches every device, QEMU's, and an RMRR of 1 MiB in RAM at 64 MiB. Its
 /// host bridge is one whose locks hv knows, with every lock closed, and SMRR covers its TSEG, 8 MiB
-/// at 0x7b800000. Its processor has the fixes against speculation that it needs, as far as it says.
+/// at 0x7b800000. The unit is that host bridge's default one, and the processor has neither graphics
+/// nor an imaging unit. It has the fixes against speculation that it needs, as far as it says.
 fn platform() -> Platform {
     let map: Vec<u8> = [
         (7, 0, 0x9f),
@@ -143,6 +146,12 @@ fn platform() -> Platform {
             value: RDCL_NO | IBRS_ALL | MDS_NO | TAA_NO | MMIO_NO,
         }],
         locks: locks(),
+        bases: vec![
+            base(Reading::MCHBAR, 0x5410, 0xfed9_0001),
+            base(Reading::MCHBAR, 0x5400, 0),
+            base(Reading::CONFIG, GRAPHICS, 0xffff_ffff),
+            base(Reading::CONFIG, IMAGING, 0xffff_ffff),
+        ],
         mtrrs: vec![Reading {
             space: Reading::MSR,
             index: 0xfe,
@@ -151,6 +160,25 @@ fn platform() -> Platform {
         vtd: vec![unit(0xfed9_0000)],
         queues: Vec::new(),
     }
+}
+
+/// The indices of the IDs of the graphics, 00:02.0, and of the imaging unit, 00:05.0.
+const GRAPHICS: u32 = Reading::config(0x10, 0);
+const IMAGING: u32 = Reading::config(0x28, 0);
+
+/// The reading of a register that places a VT-d unit, at `index` in `space`.
+fn base(space: u32, index: u32, value: u64) -> Reading {
+    Reading {
+        space,
+        index,
+        value,
+    }
+}
+
+/// Gives `platform` graphics, whose VT-d unit's registers are at `at`.
+fn graphics(platform: &mut Platform, at: u64) {
+    platform.bases[1].value = at | 1;
+    platform.bases[2].value = 0x4680_8086;
 }
 
 /// The registers of QEMU's VT-d unit (hv-iommu's fixtures) at `base`, with translation and queued
@@ -171,6 +199,8 @@ fn unit(base: u64) -> VtdUnit {
 fn locks() -> Vec<Reading> {
     let config = [
         (0x00, 0x4610_8086),
+        (0x48, 0xfedc_0001),
+        (0x4c, 0),
         (0x50, 1),
         (0x58, 1 << 2),
         (0x5c, 1),
@@ -292,6 +322,12 @@ fn replayed(platform: &Platform) -> Replay {
     let locks = &platform.locks;
     writer
         .section(Tag::LOCKS, |p| locks.iter().try_for_each(|e| p.entry(e)))
+        .unwrap();
+    let bases = &platform.bases;
+    writer
+        .section(Tag::VTD_BASES, |p| {
+            bases.iter().try_for_each(|e| p.entry(e))
+        })
         .unwrap();
     let mtrrs = &platform.mtrrs;
     writer
@@ -488,7 +524,7 @@ type Change = fn(&mut Platform);
 
 #[test]
 fn stops_at_the_refusal_that_hv_logs() {
-    let cases: [(Change, &str, &str); 22] = [
+    let cases: [(Change, &str, &str); 23] = [
         (
             |p| p.boot.entry.stack.base = 0x9_f000,
             "bootinfo",
@@ -585,6 +621,12 @@ fn stops_at_the_refusal_that_hv_logs() {
             |p| p.dmar = Some(dmar(&[drhd(1, 0x1_0000_0000)])),
             "dmar-unit-window",
             "hv refuses to start: the VT-d unit at 0x100000000 lies beyond the entry identity map",
+        ),
+        (
+            |p| graphics(p, 0xfed9_1000),
+            "dmar-own-units",
+            "hv refuses to start: nothing translates the DMA of the graphics (00:02.0): the DMAR \
+             leaves out GFXVTBAR's VT-d unit, at 0xfed91000",
         ),
         (
             |p| {
@@ -747,6 +789,79 @@ fn decides_what_a_record_shows() {
     let window = (replay.checks.iter()).find(|check| check.id == "dmar-unit-window");
     let window = window.map(|check| (check.verdict, check.message.as_deref()));
     assert_eq!(window, Some((Verdict::Refuse, None)));
+}
+
+/// The verdict on the processor's own VT-d units in `platform`'s record, whether hv stops if it
+/// refuses them, and the detail.
+fn own_units(platform: &Platform) -> (Verdict, bool, Option<String>) {
+    let checks = replayed(platform).checks;
+    let check = checks
+        .into_iter()
+        .find(|check| check.id == "dmar-own-units");
+    check.map(|c| (c.verdict, c.stops, c.detail)).unwrap()
+}
+
+#[test]
+fn compares_the_dmar_with_the_registers_that_the_record_shows() {
+    let mut listed = platform();
+    listed.dmar = Some(dmar(&[drhd(0, 0xfed9_1000), drhd(1, 0xfed9_0000)]));
+    graphics(&mut listed, 0xfed9_1000);
+    let detail = "the DMAR lists the units of the processor's own devices";
+    let pass = (Verdict::Pass, true, Some(detail.to_owned()));
+    assert_eq!(own_units(&listed), pass);
+    // A note has what hvloader read, on a refusal, too.
+    let mut left_out = platform();
+    graphics(&mut left_out, 0xfed9_1000);
+    let note = "the registers that place the processor's own VT-d units: MCHBAR + 5410h reads \
+                0xfed90001, MCHBAR + 5400h reads 0xfed91001, 00:02.0 + 0h reads 0x46808086, \
+                00:05.0 + 0h reads 0xffffffff";
+    for platform in [&listed, &left_out] {
+        assert!(replayed(platform).notes.iter().any(|found| found == note));
+    }
+    // Where IPUVTDBAR says that the imaging unit's unit is off, hv takes the DMAR's word, if a scope
+    // of its names 00:05.0.
+    let mut word = platform();
+    word.bases[3].value = 0x465d_8086;
+    for offset in [0xf0, 0xf4] {
+        (word.bases).push(base(Reading::CONFIG, IMAGING + offset, 0));
+    }
+    let mut unit = drhd(0, 0xfed9_2000);
+    unit[2] = 24;
+    unit.extend([1, 8, 0, 0, 0, 0, 5, 0]);
+    let (unnamed, _, _) = own_units(&word);
+    word.dmar = Some(dmar(&[unit, drhd(1, 0xfed9_0000)]));
+    let detail = "IPUVTDBAR reads 0x0, so hv takes the DMAR's word on the imaging unit's VT-d unit";
+    let named = (Verdict::Pass, true, Some(detail.to_owned()));
+    assert_eq!((unnamed, own_units(&word)), (Verdict::Refuse, named));
+    // hvloader's record lacks the section if it's an older one's.
+    let mut older = platform();
+    older.bases.clear();
+    let why = "the record lacks MCHBAR + 5410h, which hv reads";
+    let unknown = |why: &str| (Verdict::Unknown, true, Some(why.to_owned()));
+    assert_eq!(own_units(&older), unknown(why));
+    // A native boot's record can't say whether the entry identity map reaches a window above 4 GiB.
+    let mut high = platform();
+    high.native = true;
+    set(&mut high, Reading::HOST_BRIDGE, 0x4c, 1);
+    let why = "MCHBAR's window lies above 4 GiB, and the entry identity map's end is BootInfo's";
+    assert_eq!(own_units(&high), unknown(why));
+    // With the graphics' unit left out, hv refuses wherever that map ends, but its line varies.
+    graphics(&mut high, 0xfed9_1000);
+    let refused = replayed(&high).checks.pop().unwrap();
+    let found = (refused.id, refused.verdict, refused.stops, refused.message);
+    let stops = ("dmar-own-units", Verdict::Refuse, true, None);
+    assert_eq!(found, stops);
+    let detail = refused.detail.unwrap();
+    let line = "hv logs: hv refuses to start: nothing translates the DMA of the graphics";
+    assert!(detail.contains(line), "{detail}");
+    // Under hv.toml's unsafe_vtd_without_catch_all, hv only warns.
+    let mut allowed = platform();
+    allowed.boot.unsafe_settings.flags = UnsafeSettings::VTD_WITHOUT_CATCH_ALL;
+    graphics(&mut allowed, 0xfed9_1000);
+    let warning = "VT-d: nothing translates the DMA of the graphics (00:02.0): the DMAR leaves out \
+                   GFXVTBAR's VT-d unit, at 0xfed91000";
+    let warned = (Verdict::Refuse, false, Some(warning.to_owned()));
+    assert_eq!(own_units(&allowed), warned);
 }
 
 #[test]

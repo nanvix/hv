@@ -4,10 +4,10 @@
 //! The replay over records that hvloader wrote under QEMU, with TCG on q35 and intel-iommu: the
 //! first boot of hv in the oneshot scenario, and a native boot. Each record is whole, with its end
 //! marker: BootInfo, the memory map, the DMAR, CPUID, the VMX and lock readings, the root's command
-//! line, VT-d's units, the MTRRs, VT-d's queues, and the watchdog, of which a native boot records
-//! no BootInfo and no command line. Under TCG, the processor has no VMX, and q35's host bridge is
-//! one whose locks hv doesn't know. Re-record the files when BootInfo's layout or hvloader's
-//! sections change.
+//! line, VT-d's units, the MTRRs, VT-d's queues, the watchdog, and the processor's own VT-d units,
+//! of which a native boot records no BootInfo and no command line. Under TCG, the processor has no
+//! VMX, and q35's host bridge is one whose locks and VT-d units hv doesn't know, so the last
+//! section is empty. Re-record the files when BootInfo's layout or hvloader's sections change.
 
 use hv_bm_format::bootinfo::Record;
 use hv_bm_replay::{Census, Replay, Verdict, replay};
@@ -40,6 +40,7 @@ fn replays_a_boot_of_hv_under_qemu() {
         ("dmar-units", Pass),
         ("dmar-unit-count", Pass),
         ("dmar-unit-window", Pass),
+        ("dmar-own-units", Pass),
         ("frame-table", Pass),
         ("vtd-pool-reach", Pass),
         ("vtd-clflush", Pass),
@@ -60,13 +61,13 @@ fn replays_a_boot_of_hv_under_qemu() {
     let census = Census {
         frames: 0x1000_0000,
         span: 0x10_0000,
-        hv: 0x657b,
-        root: 0x1_9449,
+        hv: 0x659c,
+        root: 0x1_9428,
         reserved: 0xffe_063c,
         bound: 0x10_0000,
         pool: PoolSize {
-            capacity: 0x651,
-            bytes: 0x328f,
+            capacity: 0x650,
+            bytes: 0x3287,
         },
     };
     assert_eq!(replay.census, Some(census));
