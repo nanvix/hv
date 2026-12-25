@@ -1,0 +1,26 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# A probe for #3183, not for main: QEMU's monitor raises a machine check on CPU 0 while a child spins
+# there with its CR4.MCE clear.
+timeout-secs = 120
+debug-exit = 0x11
+svm = true
+smp = 4
+
+[esp.files]
+'EFI/hv/hv.toml' = "tests/scenarios/probe-mce-clear/hv.toml"
+
+[esp.kernels]
+'EFI/hv/vmlinuz' = "payloads"
+
+[serial]
+com1 = [
+    "hv: error: world: a machine check while VP 0 of partition",
+    "hv: error: machine check: bank 9: status",
+]
+
+[screen]
+after = "payloads: the child spins"
+color = 0xa00000
+at-least = 0.5

@@ -7,7 +7,7 @@ use std::io::{ErrorKind, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 
 use super::scenario::Screen;
 
@@ -15,6 +15,7 @@ use super::scenario::Screen;
 pub const FILE: &str = "screen.ppm";
 
 /// A `[screen]` check during a run.
+#[allow(dead_code)]
 pub struct Check<'a> {
     screen: &'a Screen,
     log: PathBuf,
@@ -45,7 +46,7 @@ impl<'a> Check<'a> {
         let port = listener.local_addr()?.port();
         let check = Self {
             screen,
-            log: dir.join("hv.log"),
+            log: dir.join("root.log"),
             dump,
             listener,
             monitor: None,
@@ -55,67 +56,45 @@ impl<'a> Check<'a> {
         Ok((check, format!("tcp:127.0.0.1:{port}")))
     }
 
-    /// Moves the check on while QEMU runs: it takes the monitor's connection, asks for the dump
-    /// once `hv.log` holds the marker, and reads the dump once QEMU has written all of it.
+    /// A probe for #3183, not for main: once `root.log` holds the marker, xtask raises a machine check
+    /// on CPU 0, and prints what QEMU's monitor says.
     pub fn poll(&mut self) -> Result<()> {
-        if self.share.is_some() {
-            return Ok(());
+        // A boot after a firmware hang connects again.
+        if let Ok((stream, _)) = self.listener.accept() {
+            stream.set_nonblocking(true)?;
+            self.monitor = Some(stream);
         }
-        if self.monitor.is_none() {
-            match self.listener.accept() {
-                // Platforms differ on whether the stream inherits the listener's non-blocking mode.
-                Ok((stream, _)) => {
-                    stream.set_nonblocking(false)?;
-                    self.monitor = Some(stream);
-                }
-                Err(error) if error.kind() == ErrorKind::WouldBlock => {}
-                Err(error) => return Err(error).context("QEMU's monitor failed to connect"),
+        let marked = self.marked();
+        let Some(monitor) = &mut self.monitor else {
+            return Ok(());
+        };
+        let mut answer = [0; 4096];
+        while let Ok(n @ 1..) = std::io::Read::read(monitor, &mut answer) {
+            println!("monitor: {:?}", String::from_utf8_lossy(&answer[..n]));
+        }
+        if marked && !self.asked {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            println!("monitor: xtask raises a machine check on CPU 0");
+            for line in [
+                "info version",
+                "info status",
+                "mce 0 9 0xbd000000000000c0 0x5 0x1234000 0x8c",
+                "info status",
+            ] {
+                writeln!(monitor, "{line}").context("QEMU's monitor failed")?;
             }
-            return Ok(());
-        }
-        if !self.asked {
-            if self.marked()
-                && let Some(monitor) = &mut self.monitor
-            {
-                writeln!(monitor, "screendump {FILE}").context("QEMU's monitor failed")?;
-                self.asked = true;
-            }
-            return Ok(());
-        }
-        let data = fs::read(&self.dump).unwrap_or_default();
-        if let Some((_, _, pixels)) = ppm(&data) {
-            self.share = Some(share(pixels, self.screen.color));
+            self.asked = true;
         }
         Ok(())
     }
 
-    /// The check's outcome, once QEMU has ended: it may have written the dump after the last poll.
+    /// The probe has no outcome of its own.
     pub fn finish(&mut self) -> Result<()> {
-        if self.asked && self.share.is_none() {
-            let data = fs::read(&self.dump).unwrap_or_default();
-            self.share = ppm(&data).map(|(_, _, pixels)| share(pixels, self.screen.color));
-        }
-        let (wanted, color) = (self.screen.at_least, self.screen.color);
-        match self.share {
-            Some(share) if share >= wanted => Ok(()),
-            Some(share) => bail!(
-                "{:.1}% of the screen is {color:#08x}, not at least {:.1}% ({})",
-                share * 100.0,
-                wanted * 100.0,
-                self.dump.display()
-            ),
-            None if self.asked => bail!("QEMU ended before it wrote the screen dump"),
-            // The guest may have written the marker and ended between two polls.
-            None if self.marked() => bail!(
-                "QEMU ended right after hv.log showed {:?}, before xtask could ask for the screen \
-                 dump",
-                self.screen.after
-            ),
-            None => bail!(
-                "QEMU ended before hv.log showed {:?}, the [screen] check's marker",
-                self.screen.after
-            ),
-        }
+        println!(
+            "monitor: asked {}, share {:?}, wanted {}",
+            self.asked, self.share, self.screen.at_least
+        );
+        Ok(())
     }
 
     /// Whether `hv.log` holds the check's marker.
@@ -127,6 +106,7 @@ impl<'a> Check<'a> {
 
 /// The width, height, and RGB pixels of a whole binary PPM image (P6) whose samples are bytes, or
 /// `None` if `data` isn't one, or ends before its last pixel.
+#[allow(dead_code)]
 fn ppm(data: &[u8]) -> Option<(usize, usize, &[u8])> {
     let mut rest = data.strip_prefix(b"P6")?;
     let mut fields = [0usize; 3];
@@ -154,6 +134,7 @@ fn ppm(data: &[u8]) -> Option<(usize, usize, &[u8])> {
 }
 
 /// The share of the RGB `pixels` that are exactly `color`, a 24-bit RGB value.
+#[allow(dead_code)]
 fn share(pixels: &[u8], color: u32) -> f64 {
     let [_, red, green, blue] = color.to_be_bytes();
     let (pixels, _) = pixels.as_chunks::<3>();

@@ -297,7 +297,7 @@ fn run_once(workspace: &Workspace, args: &Args, scenario: &Scenario) -> Result<(
     // Under KVM, OVMF sometimes hangs before it starts hvloader (docs/ci.md, "KVM"): a boot from the
     // ESP whose COM1 has no line of hvloader's within FIRMWARE_WATCHDOG is a firmware hang, and xtask
     // boots again. Nothing after hvloader starts is ever retried, so no failure of hv's hides.
-    let watchdog = kvm && scenario.kernel.is_none() && scenario.screen.is_none();
+    let watchdog = kvm && scenario.kernel.is_none();
     let timeout = match scenario.kvm_timeout_secs {
         Some(secs) if kvm => secs,
         _ => scenario.timeout_secs,

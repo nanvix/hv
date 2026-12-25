@@ -350,6 +350,9 @@ pub fn run(h: &mut Harness) {
     }
     let (child, built, vp1) = setup(h);
     if let Some(child) = child.filter(|_| built) {
+        if let Some(how) = crate::cmdline::value(h.boot().cmdline, b"mce") {
+            return mce(h, child, how);
+        }
         exit_to_vmm(h, child);
         interrupt(h, child);
         soft_registers(h, child);
@@ -371,6 +374,38 @@ pub fn run(h: &mut Harness) {
     }
     if let Some(child) = child {
         teardown(h, child, vp1);
+    }
+}
+
+/// A probe for #3183, not for main: the VP spins in real mode with its CR4.MCE set, if `how` is
+/// `set`, or else clear, and the root with its own set, until the machine check that QEMU's monitor
+/// raises ends the run, or an exit reaches the VMM.
+fn mce(h: &mut Harness, child: u64, how: &[u8]) {
+    const MCE: u64 = 1 << 6;
+    // SAFETY: the payload's IDT handles every exception.
+    unsafe { core::arch::asm!("mov cr4, {}", in(reg) x86::cr4() | MCE, options(nostack)) };
+    let cr4 = if how == b"set" { MCE } else { 0 };
+    let ready = own_exits::enter(child, false)
+        && set_register(child, RegisterName::CR4, cr4) == Status::SUCCESS;
+    RUN.set_rip(LOOP.0 as u64);
+    let first = dispatch(child, 0);
+    crate::println!(
+        "payloads: the child spins ({ready}, {first:x?}), its CR4 {:x?}, the root's {:#x}",
+        register(child, RegisterName::CR4),
+        x86::cr4()
+    );
+    let mut runs = 1_u64;
+    loop {
+        let outcome = dispatch(child, 0);
+        runs += 1;
+        if outcome != Ok(DispatchOutcome::INTERRUPTED) {
+            crate::println!(
+                "payloads: dispatch {runs} ended with {outcome:x?}, message {:#x}",
+                RUN.control().message.header.kind.0
+            );
+            h.check("a machine check in the child stops hv", false);
+            return;
+        }
     }
 }
 
