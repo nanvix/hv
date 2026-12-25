@@ -37,8 +37,8 @@ use hv_virt::event::spec::len_fits;
 use hv_virt::event::{Injection, cut_len};
 use hv_virt::exit::{Exit, ExitInfo};
 #[cfg(verus_keep_ghost)]
-use hv_virt::guest::spec::ran;
-use hv_virt::guest::{Guest, Reg, Segment};
+use hv_virt::guest::spec::{Guest, ran};
+use hv_virt::guest::{Reg, Segment};
 use vstd::prelude::*;
 use vstd::raw_ptr::ptr_ref;
 
@@ -107,6 +107,8 @@ pub ghost struct Routed {
     pub access: Access,
     pub ecx: u32,
     pub raised: bool,
+    // Plain builds compile the record, but leave out `hv_virt::guest::spec`.
+    #[cfg(verus_keep_ghost)]
     pub guest: Guest,
     pub route: Route,
     pub end: End,
