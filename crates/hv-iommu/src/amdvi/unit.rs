@@ -112,6 +112,10 @@ pub open spec fn ready(hw: Hw) -> bool {
 pub struct Regs<B: Bus> {
     bus: B,
     efr_sup: bool,
+    /// The control register as hv wrote it last, which `restart_events` repeats. Once the root
+    /// runs, hv doesn't read the register for it: the root can move a device's BAR over the
+    /// IOMMU's registers, and then the device may answer (docs/threat-model.md).
+    control: u64,
     // Only ghost code reads the model, and plain builds erase it.
     #[allow(dead_code)]
     hw: Ghost<Hw>,
@@ -171,7 +175,7 @@ impl<B: Bus> Regs<B> {
             regs.hw().submitted.len() == 0,
             regs.hw().finished == Set::<int>::empty(),
     {
-        Regs { bus, efr_sup, hw: Ghost::assume_new(), evt_heads: Ghost::assume_new() }
+        Regs { bus, efr_sup, control: 0, hw: Ghost::assume_new(), evt_heads: Ghost::assume_new() }
     }
 
     /// Reads what the Extended Feature Registers report, or 0 for both where the IOMMU has none:
@@ -264,14 +268,13 @@ impl<B: Bus> Regs<B> {
             final(self).hw() == old(self).hw(),
             final(self).evt_heads() == old(self).evt_heads(),
     {
-        let control = self.bus.read64(CONTROL);
-        self.bus.write64(CONTROL, control & !EVENT_LOG_EN);
+        self.bus.write64(CONTROL, self.control & !EVENT_LOG_EN);
         let mut polls = 0;
         while polls < RESTART_POLLS && self.bus.read64(STATUS) & EVENT_LOG_RUN != 0 {
             polls += 1;
         }
         self.bus.write64(STATUS, EVENT_OVERFLOW);
-        self.bus.write64(CONTROL, control)
+        self.bus.write64(CONTROL, self.control)
     }
 
     /// Quiesces an IOMMU that isn't on, as §2.4's and §2.5's restart procedures do: writes the
@@ -293,7 +296,8 @@ impl<B: Bus> Regs<B> {
                 ..old(self).hw()
             }),
     {
-        self.bus.write64(CONTROL, self.bus.read64(CONTROL) & !ENABLES);
+        self.control = self.bus.read64(CONTROL) & !ENABLES;
+        self.bus.write64(CONTROL, self.control);
         let mut polls = 0;
         while polls < QUIESCE_POLLS {
             if self.bus.read64(STATUS) & RUNS == 0 {
@@ -397,7 +401,8 @@ impl<B: Bus> Regs<B> {
                 ..old(self).hw()
             }),
     {
-        self.bus.write64(CONTROL, control_on(self.bus.read64(CONTROL)))
+        self.control = control_on(self.bus.read64(CONTROL));
+        self.bus.write64(CONTROL, self.control)
     }
 
     /// Writes the command buffer's tail pointer register (MMIO 2008h): hands the IOMMU the
