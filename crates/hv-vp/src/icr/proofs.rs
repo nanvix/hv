@@ -151,7 +151,7 @@ proof fn lemma_deliveries_kind(cpus: Seq<Option<u32>>, sender: u32, icr: u64, n:
     requires
         cpus_wf(cpus),
         n <= cpus.len(),
-        icr_delivery_mode(icr) is Some,
+        !dropped(icr),
     ensures
         forall|k: int|
             0 <= k < deliveries(cpus, sender, icr, n).len() ==> of_kind(
@@ -191,8 +191,8 @@ proof fn lemma_deliveries_kind(cpus: Seq<Option<u32>>, sender: u32, icr: u64, n:
 
 /// Everything that hv does for a write to the root's ICR is of the IPI's kind: INIT signals for
 /// an INIT, SIPI signals with its vector for a SIPI, and physical IPIs with the root's delivery
-/// mode and vector, and no reserved bit set, for a fixed IPI, an SMI, or an NMI. So the root never
-/// sends INIT or SIPI to a CPU itself.
+/// mode and vector, and no reserved bit set, for a fixed IPI or an NMI. So the root never sends
+/// INIT, SIPI, or an SMI to a CPU itself.
 pub proof fn lemma_kind(cpus: Seq<Option<u32>>, sender: nat, icr: u64)
     requires
         cpus_wf(cpus),
@@ -204,7 +204,7 @@ pub proof fn lemma_kind(cpus: Seq<Option<u32>>, sender: nat, icr: u64)
                 #[trigger] effects(cpus, sender, icr)[k],
             ),
 {
-    if icr_reserved_clear(icr) && icr_delivery_mode(icr) is Some && !init_deassert(icr) {
+    if icr_reserved_clear(icr) && !dropped(icr) {
         lemma_deliveries_kind(cpus, cpus[sender as int]->0, icr, cpus.len());
     }
 }
@@ -266,7 +266,7 @@ proof fn lemma_deliveries_reached(cpus: Seq<Option<u32>>, sender: u32, icr: u64,
     }
 }
 
-/// The physical IPIs that hv sends for the root's fixed IPI, SMI, or NMI address x2APIC ID `t`
+/// The physical IPIs that hv sends for the root's fixed IPI or NMI address x2APIC ID `t`
 /// once if a root vCPU has ID `t` and the root's IPI addresses it, and never otherwise: in
 /// particular, never a CPU without a root vCPU, such as a parked SMT sibling. This holds for every
 /// destination form: physical, x2APIC cluster logical, the shorthands, and broadcasts.
@@ -447,8 +447,8 @@ proof fn lemma_reached_at(es: Seq<Effect>, sender: u32, j: int, t: u32)
     }
 }
 
-/// The IPIs that hv sends for a root ICR write meet hv-spec's `ipi_confined` (T3): only fixed IPIs,
-/// SMIs, and NMIs, and only to the x2APIC IDs of root vCPUs, never to a parked SMT sibling.
+/// The IPIs that hv sends for a root ICR write meet hv-spec's `ipi_confined` (T3): only fixed IPIs
+/// and NMIs, and only to the x2APIC IDs of root vCPUs, never to a parked SMT sibling.
 pub proof fn lemma_confined(cpus: Seq<Option<u32>>, sender: nat, icr: u64)
     requires
         cpus_wf(cpus),

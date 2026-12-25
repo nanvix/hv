@@ -179,6 +179,14 @@ flowchart LR
     access to the FADT's SMI command port raised. There's one exception: for a trapped IN, it puts the value into RAX of
     the processor that executed it, and of no other. The root can raise SMIs in other ways, such as at another port that
     the firmware traps, but on the chipsets that hv accepts, none is known to pass a command in registers.
+  - **An SMI that comes for another reason isn't taken for a command.** The command port keeps the last command's value.
+    A handler that took it for a new command then would run the command again, and could change the registers of a CPU
+    that hv doesn't hold. The root can raise such SMIs in three ways that hv leaves open (#3217): by the chipset's own
+    events, such as its software SMI timer (SMI_EN's SWSMI_TMR_EN); by its local APIC's LVT entries; and by a device's
+    interrupt message or an I/O APIC entry, since hv remaps no interrupts. A fourth, the root's SMI IPIs, hv drops. A
+    handler can tell, since the chipset notes whether a write to the port raised an SMI (SMI_STS's APM_STS, Intel's
+    631120 §4.2.6). EDK II's dispatcher for Intel's 600 series goes by that, and so does coreboot. A vendor's own
+    firmware is closed.
   - **An access raises one SMI, which comes soon, and everywhere.** It comes to every processor within 100 µs of the
     access, about as long as Linux's gsmi driver waits for one.
   - **The firmware has locked the chipset's switch for SMIs** (SMI_LOCK, which keeps GBL_SMI_EN set). hv doesn't check
