@@ -41,14 +41,14 @@ drew, in the mode that GOP reported, which the root's generic framebuffer driver
 stopped the other CPUs ([crash diagnostics](crash-diagnostics.md#stopping-the-other-cpus)), so the root's vCPUs draw
 no more, unless one of them didn't stop; the serial console and the persistent log region have the report regardless.
 
-The panic screen comes last, so that once the root has the screen, a graphics device that is slow or broken delays only
-the reset: by then, the report is in the log ring and, written back to memory, in the persistent log region. hv clears
-the whole screen, not only the rows that it needs, since the root's picture would otherwise stay around the report.
-That's one store per pixel: by estimate, 0.1 to 0.2 s for 1920×1080. The root may have changed the mode, moved the
-framebuffer, or switched the device off by then. hv doesn't find out: it stores at the address that GOP reported, in
-that mode. The panic screen is then garbled or missing, and the stores go to whatever device answers there now, but
-never to hv's memory: BootInfo validation keeps the address out of RAM, and the IOMMU keeps the device out of hv's
-memory.
+The panic screen comes last, and the report's records draw nothing before it, so that a graphics device that is slow or
+broken delays only the reset: by then, the report is in the log ring and, written back to memory, in the persistent log
+region. hv clears the whole screen, not only the rows that it needs, since the root's picture would otherwise stay
+around the report. That's one store per pixel: by estimate, 0.1 to 0.2 s for 1920×1080. The root may have changed the
+mode, moved the framebuffer, or switched the device off by then. hv doesn't find out: it stores at the address that GOP
+reported, in that mode. The panic screen is then garbled or missing, and the stores go to whatever device answers there
+now, but never to hv's memory: BootInfo validation keeps the address out of RAM, and the IOMMU keeps the device out of
+hv's memory.
 
 Then hv stops the platform explicitly: it waits the panic delay when it has drawn a panic screen
 ([crash diagnostics](crash-diagnostics.md#the-panic-screen)), and then resets through the chipset's reset
@@ -63,7 +63,7 @@ would hang the VM instead of resetting it.
 
 ## The GOP text console
 
-From the moment BootInfo is valid until it starts the root, hv draws every record on the GOP framebuffer, in the
+From the moment BootInfo is valid until it starts the root, hv draws its records on the GOP framebuffer, in the
 mode that the firmware left active: the 8x8 glyphs of the public-domain font8x8, at twice their size, white on
 black. Text wraps at the right edge, the screen scrolls up at the bottom, and bytes that aren't printable ASCII
 show as `?`. The console checks that the framebuffer's scan lines fit in the memory that GOP reported before it
@@ -106,7 +106,9 @@ region.
 
 Each record is one line of text: `hv: <message>`, with the level after the prefix for every level but `info`.
 The levels are error, warning, info, debug, and trace, and the log level in `hv.toml` drops the more verbose
-records. Every record goes to every console and to the log ring.
+records. Every record goes to every console and to the log ring, but the screen gets a fatal error's report only as
+the panic screen. It gets every other record last, once the persistent log region has it, written back to memory: a
+graphics device that's slow, or takes no more stores, can't cost the next boot that record.
 
 The log ring holds a byte stream, not a table of records. It keeps the stream's last 64 KiB, overwriting the
 oldest bytes, and counts every byte ever written, so a reader that asks for bytes the ring no longer holds learns
