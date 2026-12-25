@@ -8,6 +8,7 @@
 //! (`Processor::lemma_controls_ok`); the APIC features that a block's controls leave off
 //! (`apic_unvirtualized`); and what an entry's last step hands back (`concluded`).
 
+use hv_hwspec::regs::Reg as HwReg;
 use hv_hwspec::vmx::caps::VmxCaps;
 use hv_hwspec::vmx::controls::{VmcsControls, controls_modeled, controls_ok};
 use hv_hwspec::vmx::entry::vm_entry_checks_pass;
@@ -35,8 +36,9 @@ use crate::offer::spec::offer;
 use crate::processor::Gave;
 use crate::run;
 use crate::run::Run;
+use crate::run::fields::{self, due, kept};
 use crate::run::soft_spec::{Own, SPEC_CTRL, one_entry, own, ran as soft_ran, waits};
-use crate::vmcs::spec::adopted;
+use crate::vmcs::spec::{adopted, transitions_switch};
 use crate::vmcs::{Checked, Unchecked, Vmcs};
 
 verus! {
@@ -528,7 +530,8 @@ pub open(crate) spec fn run_of(p: Cpu, b: Block, v: Vmcs, run: Run) -> bool {
 /// What a run with outcome `outcome` added to the processor's record (`Cpu::run`), from processor
 /// `p` and block `b`, which `enter` prepared, to `q` and `c`: with an exit, one run, of the block's
 /// guest with its shadow (`run_of`), whose IA32_SPEC_CTRL the block then has, if hv switches the
-/// MSR; and nothing otherwise.
+/// MSR, and whose registers that the VM transitions switch its shadow does (`run::fields::ran`);
+/// and nothing otherwise.
 #[verifier::opaque]
 pub open(crate) spec fn ran_once(
     p: Cpu,
@@ -542,8 +545,67 @@ pub open(crate) spec fn ran_once(
         &&& q.soft.runs() == p.soft.runs().push(run)
         &&& run_of(p, b, b.vmcs, run)
         &&& p.spec_mitigations().spec_ctrl is Some ==> c.spec_ctrl == (run.left)(SPEC_CTRL)
+        &&& fields::ran(run, b.vmcs, c.vmcs)
     } else {
         q.soft.runs() == p.soft.runs()
+    }
+}
+
+/// What `Cpu::conclude` hands back of the registers that the VM transitions switch
+/// (`run::fields::held`), in shadow `h`, after a run with outcome `outcome` that left shadow `a`
+/// where `enter` had prepared `g`, with exit `exit`: what the run left, or, only where the guest
+/// didn't run or the exit is unsupported, what `enter` prepared.
+#[verifier::opaque]
+pub open(crate) spec fn fields_concluded(
+    g: Vmcs,
+    a: Vmcs,
+    outcome: Result<run::Exit, run::NotRun>,
+    h: Vmcs,
+    exit: Exit,
+) -> bool {
+    &&& exit.entered() && !(exit is Unsupported) ==> outcome is Ok && fields::same(a, h)
+    &&& outcome is Err ==> fields::same(g, h)
+    &&& fields::same(a, h) || fields::same(g, h)
+}
+
+/// Views `g` and `h` hold the same for their guest in every register that the VM transitions switch
+/// (`run::fields::due`), and as a whole of RSP, and have it in the same mode.
+pub open(crate) spec fn same_due(g: Guest, h: Guest) -> bool {
+    &&& forall|r: HwReg| transitions_switch(r) ==> #[trigger] due(h, r) == due(g, r)
+    &&& h.reg(Reg::Gpr(4)) == g.reg(Reg::Gpr(4))
+    &&& h.mode() == g.mode()
+}
+
+/// What an entry did with the registers that the VM transitions switch
+/// (`vmcs::spec::transitions_switch`), by hv-virt's view of the block (`run::fields::due`, T6),
+/// from processor `p` and block `b` to `q` and `c`, with exit `exit`:
+/// - the guest didn't run, and the same is due to it (`same_due`);
+/// - or it ran once, by the processor's record, in the mode that its view has, and found what was
+///   due to it, before any event that the entry injects; and what it left is due to it next, in the
+///   mode in which it exited, but for the bits of CR0 and CR4 that hv owns (`run::fields::kept`);
+/// - or it ran so, and hv put the block back, which only an unsupported exit and an entry that a
+///   machine check failed can show, so that the same is due to it again.
+#[verifier::opaque]
+pub open(crate) spec fn fields_switched(p: Cpu, b: Block, q: Cpu, c: Block, exit: Exit) -> bool {
+    let (g, h, run) = (b.guest(), c.guest(), q.soft.runs().last());
+    if q.soft.runs() == p.soft.runs() {
+        same_due(g, h)
+    } else {
+        &&& run.entered_in() == g.mode()
+        &&& forall|r: HwReg| transitions_switch(r) ==> #[trigger] (run.found)(r) == due(g, r)
+        &&& {
+            ||| {
+                &&& run.exited_in == h.mode()
+                &&& forall|r: HwReg|
+                    transitions_switch(r) ==> kept(
+                        (g.cr0_owned.mask, g.cr4_owned.mask),
+                        r,
+                        #[trigger] (run.left)(r),
+                        due(h, r),
+                    )
+            }
+            ||| same_due(g, h) && (exit is Unsupported || !exit.entered())
+        }
     }
 }
 

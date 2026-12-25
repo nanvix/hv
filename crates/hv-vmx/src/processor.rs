@@ -558,12 +558,20 @@ impl Cpu {
                 own(final(block).vmcs, prepared.child),
                 r.0.exit,
             ),
+            spec::fields_concluded(
+                prepared.vmcs,
+                old(block).vmcs,
+                outcome,
+                final(block).vmcs,
+                r.0.exit,
+            ),
             self.spec_valid(final(block)),
             r.0.reports(r.1@),
             r.0.exit.described(r.1@),
     {
         proof {
             reveal(spec::soft_concluded);
+            reveal(spec::fields_concluded);
             reveal(spec::took);
         }
         let ghost entered = *block;
@@ -594,6 +602,7 @@ impl Cpu {
                 let ghost d = prepared.guest().reg(Reg::DebugCtl);
                 assert(d & !d == 0) by (bit_vector);
                 lemma_report(info);
+                run::fields::lemma_same(prepared.vmcs, block.vmcs);
             }
             return (info, Ghost(info.report()), Ghost(held));
         }
@@ -670,12 +679,20 @@ impl Cpu {
                 own(final(block).vmcs, prepared.child),
                 r.0.exit,
             ),
+            spec::fields_concluded(
+                prepared.vmcs,
+                old(block).vmcs,
+                outcome,
+                final(block).vmcs,
+                r.0.exit,
+            ),
             self.spec_valid(final(block)),
             r.0.reports(r.1@),
             r.0.exit.described(r.1@),
     {
         proof {
             reveal(spec::soft_concluded);
+            reveal(spec::fields_concluded);
             reveal(spec::gave);
         }
         let ghost entered = *block;
@@ -724,6 +741,8 @@ impl Cpu {
                     if prepared.child {
                         proofs::lemma_child_kept(prepared, *block);
                     }
+                    run::fields::lemma_same(entered.vmcs, post.vmcs);
+                    run::fields::lemma_same_trans(entered.vmcs, post.vmcs, block.vmcs);
                 }
                 return (info, Ghost(report), Ghost(gave));
             }
@@ -735,6 +754,7 @@ impl Cpu {
         let info = self.restore(block, saved, planned, reason, Ghost(prepared), Ghost(entered));
         proof {
             lemma_report(info);
+            run::fields::lemma_same(prepared.vmcs, block.vmcs);
             proofs::lemma_took_put_back(gave, info.report(), info, *block);
             if let Gave::Unfit(v, s, _) = gave {
                 assert(Block { vmcs: v, spec_ctrl: s, ..*block } == taken);
@@ -869,6 +889,7 @@ impl Cpu {
             }),
             r matches Some(info) ==> {
                 &&& final(block).guest() == old(block).guest()
+                &&& run::fields::same(old(block).vmcs, final(block).vmcs)
                 &&& self.spec_valid(final(block))
                 &&& crate::block::spec::canonical_guest(final(block).vmcs.checked.guest)
                 &&& info.wf()
@@ -906,6 +927,7 @@ impl Cpu {
         if crate::block::canonicalize(&mut block.vmcs.checked.guest) && self.passes(block) {
             proof {
                 assert(block.guest().regs =~= decoded.guest().regs);
+                run::fields::lemma_canonicalized(decoded.vmcs, block.vmcs);
                 let read = Block { vmcs: decoded.vmcs, ..*block };
                 assert(read.guest().regs =~= decoded.guest().regs);
             }
@@ -1261,6 +1283,7 @@ impl Processor for Cpu {
         ensures
             final(self).spec_mitigations() == old(self).spec_mitigations(),
             spec::entry_ran(*old(self), *old(block), *final(self), *final(block), info.exit),
+            spec::fields_switched(*old(self), *old(block), *final(self), *final(block), info.exit),
             spec::soft_switched(*old(self), *old(block), *final(self), *final(block), info.exit),
             // An unsupported exit has its reason (`spec::gave`), which the block keeps.
             info.exit is Unsupported ==> spec::gave(

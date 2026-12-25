@@ -14,6 +14,7 @@
 //! (`lemma_apic_unvirtualized`).
 
 use hv_hwspec::bits::{bit, mask};
+use hv_hwspec::regs::{IA32_EFER, Reg as HwReg};
 use hv_hwspec::vmx::caps::{VmxCaps, allowed_settings};
 use hv_hwspec::vmx::controls::{
     VmcsControls, controls_allowed, controls_modeled, event_injection_ok, execution_controls_ok,
@@ -38,8 +39,9 @@ use vstd::prelude::*;
 
 use super::spec::{
     accepts, access_rights, apic_unvirtualized, child_kept, controls, controls_pass, cpu_ok,
-    entry_ran, gave, gave_up_on, guest, holds_read, plain, ran_once, reached, readied, said,
-    soft_concluded, soft_switched, spec_ctrl_concluded, took, unblocked,
+    entry_ran, fields_concluded, fields_switched, gave, gave_up_on, guest, holds_read, plain,
+    ran_once, reached, readied, said, same_due, soft_concluded, soft_switched, spec_ctrl_concluded,
+    took, unblocked,
 };
 use crate::block::Block;
 use crate::block::spec::{canonical_controls, canonical_guest, canonical_rights};
@@ -48,9 +50,10 @@ use crate::cpu::Cpu;
 use crate::cpu::spec::switch;
 use crate::processor::Gave;
 use crate::run;
+use crate::run::fields::{self, due, held, kept, of};
 use crate::run::soft_spec::{own, ran, ran_as, switched, waits};
 use crate::view::spec as view;
-use crate::vmcs::spec::adopted;
+use crate::vmcs::spec::{adopted, entered, transitions_switch};
 
 pub mod exits;
 
@@ -1053,6 +1056,7 @@ pub(crate) proof fn lemma_ran_once(
         !(outcome matches Err(run::NotRun::Failed(_))),
         switched(outcome, p.soft, own(b.vmcs, b.child), q.soft, own(c.vmcs, b.child)),
         outcome is Ok ==> ran_as(q.soft.runs().last(), b.vmcs, b.child, before, after),
+        outcome is Ok ==> fields::ran(q.soft.runs().last(), b.vmcs, c.vmcs),
         before == switch(p.spec_mitigations(), p.spec_host().ds, b.child, b.spec_ctrl),
         c.spec_ctrl == after.guest_spec_ctrl,
     ensures
@@ -1067,7 +1071,8 @@ pub(crate) proof fn lemma_ran_once(
 /// What an entry ran (`entry_ran`), from processor `p` and block `b` to `q` and `c`: what its run
 /// did, with outcome `outcome`, from the processor and the block that `enter` prepared (`m`, `pre`)
 /// to those that the run left (`n`, `after`), and what `Cpu::conclude` then handed back of
-/// IA32_SPEC_CTRL, with exit `concluded`, which `enter` reports as `exit`.
+/// IA32_SPEC_CTRL, with exit `concluded`, which `enter` reports as `exit`. And what the entry did
+/// with the registers that the VM transitions switch (`fields_switched`).
 pub(crate) proof fn lemma_entry_ran(
     p: Cpu,
     b: Block,
@@ -1086,15 +1091,130 @@ pub(crate) proof fn lemma_entry_ran(
         m == (Cpu { cached: m.cached, ..p }),
         ran_once(m, pre, n, after, outcome),
         spec_ctrl_concluded(pre.spec_ctrl, after.spec_ctrl, outcome, c.spec_ctrl, concluded),
+        fields_concluded(pre.vmcs, after.vmcs, outcome, c.vmcs, concluded),
         q.soft == n.soft,
         exit == concluded || exit is Unsupported && concluded.entered(),
+        canonical_guest(b.vmcs.checked.guest),
+        canonical_guest(c.vmcs.checked.guest),
     ensures
         entry_ran(p, b, q, c, exit),
+        fields_switched(p, b, q, c, exit),
 {
     reveal(ran_once);
     reveal(entry_ran);
     if outcome is Ok {
         assert(q.soft.runs().len() == p.soft.runs().len() + 1);
+    }
+    lemma_fields_switched(p, b, m, pre, n, after, q, c, outcome, concluded, exit);
+}
+
+/// The same is due to the guests of blocks whose shadows hold the same (`run::fields::same`).
+proof fn lemma_same_due(b: Block, c: Block)
+    requires
+        fields::same(b.vmcs, c.vmcs),
+        canonical_guest(b.vmcs.checked.guest),
+        canonical_guest(c.vmcs.checked.guest),
+    ensures
+        same_due(b.guest(), c.guest()),
+{
+    reveal(fields::same);
+    let e = lemma_some_entry();
+    assert forall|r: HwReg| transitions_switch(r) implies #[trigger] due(c.guest(), r) == due(
+        b.guest(),
+        r,
+    ) by {
+        fields::lemma_view(b, e, r);
+        fields::lemma_view(c, e, r);
+        assert(held(of(c.vmcs), r) == held(of(b.vmcs), r));
+    }
+    lemma_regs(Reg::Gpr(4));
+    fields::lemma_view_mode(b);
+    fields::lemma_view_mode(c);
+    let r = HwReg::Msr(IA32_EFER);
+    assert(held(of(c.vmcs), r) == held(of(b.vmcs), r));
+    assert(fields::mode(e, c.vmcs.checked.guest) == fields::mode(e, b.vmcs.checked.guest));
+}
+
+/// Some controls that hv enters with, with which the transitions switch what they do with all of
+/// them.
+proof fn lemma_some_entry() -> (e: VmcsControls)
+    ensures
+        e.entry_load_efer() && e.save_efer(),
+        forall|r: HwReg| transitions_switch(r) ==> #[trigger] fields::moved(e, r),
+{
+    let e = view::in_mode(adopted(arbitrary(), arbitrary(), 0, 0, true), 0);
+    assert(entered(e));
+    crate::vmcs::proofs::lemma_entered(e);
+    e
+}
+
+/// What an entry did with the registers that the VM transitions switch (`fields_switched`), by the
+/// same steps as `lemma_entry_ran`'s.
+proof fn lemma_fields_switched(
+    p: Cpu,
+    b: Block,
+    m: Cpu,
+    pre: Block,
+    n: Cpu,
+    after: Block,
+    q: Cpu,
+    c: Block,
+    outcome: Result<run::Exit, run::NotRun>,
+    concluded: Exit,
+    exit: Exit,
+)
+    requires
+        pre.vmcs == readied(p, b),
+        m == (Cpu { cached: m.cached, ..p }),
+        ran_once(m, pre, n, after, outcome),
+        fields_concluded(pre.vmcs, after.vmcs, outcome, c.vmcs, concluded),
+        q.soft == n.soft,
+        exit == concluded || exit is Unsupported && concluded.entered(),
+        canonical_guest(b.vmcs.checked.guest),
+        canonical_guest(c.vmcs.checked.guest),
+    ensures
+        fields_switched(p, b, q, c, exit),
+{
+    reveal(ran_once);
+    reveal(fields_concluded);
+    reveal(fields_switched);
+    fields::lemma_same(b.vmcs, pre.vmcs);
+    if fields::same(pre.vmcs, c.vmcs) {
+        fields::lemma_same_trans(b.vmcs, pre.vmcs, c.vmcs);
+        lemma_same_due(b, c);
+    }
+    if outcome is Ok {
+        let run = q.soft.runs().last();
+        let e = pre.vmcs.checked.controls;
+        assert(q.soft.runs().len() == p.soft.runs().len() + 1);
+        crate::vmcs::proofs::lemma_entry_controls(&p, &b);
+        crate::vmcs::proofs::lemma_entered(e);
+        fields::lemma_written(run.prepared, pre.vmcs.launched);
+        fields::lemma_view_mode(b);
+        reveal(fields::ran);
+        assert forall|r: HwReg| transitions_switch(r) implies #[trigger] (run.found)(r) == due(
+            b.guest(),
+            r,
+        ) by {
+            assert(fields::moved(e, r));
+            fields::lemma_view(b, e, r);
+        }
+        if fields::same(after.vmcs, c.vmcs) {
+            reveal(fields::same);
+            fields::lemma_view_mode(c);
+            let x = HwReg::Msr(IA32_EFER);
+            assert(held(of(c.vmcs), x) == held(of(after.vmcs), x));
+            assert forall|r: HwReg| transitions_switch(r) implies kept(
+                (b.guest().cr0_owned.mask, b.guest().cr4_owned.mask),
+                r,
+                #[trigger] (run.left)(r),
+                due(c.guest(), r),
+            ) by {
+                assert(fields::moved(e, r));
+                fields::lemma_view(c, e, r);
+                assert(held(of(c.vmcs), r) == held(of(after.vmcs), r));
+            }
+        }
     }
 }
 
