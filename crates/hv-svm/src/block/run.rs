@@ -262,29 +262,83 @@ impl Block {
         // writes them nowhere else.
         let mut debug = unsafe { DebugRegs::new() };
         debug.load(&self.dr);
+        // SAFETY: the caller's. `debug` is this processor's, as above.
+        let (e, ran) = unsafe {
+            self.run_loaded(&mut debug, host, gate, switch, kick, cpu, Tracked(prepared))
+        };
+        proof {
+            if e is Exited {
+                proofs::lemma_run_kept(*old(self), *self);
+            } else {
+                assert(self.guest().regs =~= old(self).guest().regs);
+            }
+        }
+        (e, ran)
+    }
+
+    /// The VMRUN of `run`, once the processor holds the block's DR0 to DR3 (`debug`): it hands the
+    /// block's general registers over, and takes back what the guest left in them and in DR0 to DR3.
+    /// It proves what `run` says of the registers, and `run` proves what the block keeps
+    /// (`proofs::lemma_run_kept`), so that neither query carries the other's terms.
+    ///
+    /// # Safety
+    ///
+    /// As `run`'s. `debug` is this processor's.
+    #[allow(clippy::too_many_arguments, reason = "the VMRUN's, its registers, and what it uses up")]
+    unsafe fn run_loaded(
+        &mut self,
+        debug: &mut DebugRegs,
+        host: u64,
+        gate: Option<&AtomicU32>,
+        switch: &mut Switch,
+        kick: Option<&Kick<'_>>,
+        cpu: &mut Cpu,
+        Tracked(prepared): Tracked<Prepared<'_>>,
+    ) -> (r: (Entry, Tracked<Option<Vmrun>>))
+        requires
+            prepared.of(*old(cpu), *old(self), *old(switch)),
+            old(debug).held() == old(self).dr@,
+        ensures
+            *final(self) == (Block {
+                perm: final(self).perm,
+                gprs: final(self).gprs,
+                dr: final(self).dr,
+                ..*old(self)
+            }),
+            r.0 is Gated ==> {
+                &&& final(self).page() == old(self).page()
+                &&& final(self).gprs == old(self).gprs
+                &&& final(self).dr == old(self).dr
+            },
+            r.0 is Exited ==> spec::run_frame(old(self).page(), final(self).page()),
+            r.0 is Exited ==> (r.1@ matches Some(v) && {
+                &&& v.cpu() == prepared.permit.cpu()
+                &&& prepared.permit.given() == Some(v.with())
+                &&& v.code() == final(self).page().control.exit_code
+                &&& v.info2() == final(self).page().control.exit_info2
+                &&& v.guest() == prepared.taken.guest()
+                &&& final(cpu).spec_runs() == if v.code() == VMEXIT_INVALID {
+                    old(cpu).spec_runs()
+                } else {
+                    old(cpu).spec_runs().push(regs::run_of(v))
+                }
+                &&& regs::ran_on_own(old(cpu).spec_caps()@, *old(self), *final(self), v)
+            }),
+            r.0 is Gated ==> r.1@ is None && final(cpu).spec_runs() == old(cpu).spec_runs(),
+            final(cpu).ran_since(old(cpu)),
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
         let mut gprs = Gprs { regs: self.gprs };
         // SAFETY: the caller's.
         let (e, ran) = unsafe {
-            self.run_raw(&mut gprs, &mut debug, host, gate, switch, kick, cpu, Tracked(prepared))
+            self.run_raw(&mut gprs, debug, host, gate, switch, kick, cpu, Tracked(prepared))
         };
         if let Entry::Exited = e {
             self.gprs = gprs.regs;
             self.dr = debug.save();
-        }
-        proof {
-            proofs::lemma_reg(*self, Reg::DebugCtl);
-            proofs::lemma_reg(*old(self), Reg::DebugCtl);
-            let (b, a) = (old(self).page()@, self.page()@);
-            if e is Exited {
-                // #VMEXIT keeps the TSC offset, nCR3, the maps' addresses, and the other controls
-                // that `exited` reads, after a shutdown too (`switch_frame`, `shutdown_frame`).
-                assert(a.control.tsc_offset == b.control.tsc_offset);
-                assert(a.control.nested_cr3 == b.control.nested_cr3);
-                assert(a.control.iopm_base_pa == b.control.iopm_base_pa);
-                assert(a.control.msrpm_base_pa == b.control.msrpm_base_pa);
-                assert(a.control.nested_control == b.control.nested_control);
-                assert(a.control.virtualization_extensions == b.control.virtualization_extensions);
-                assert(a.control.vmcb_clean == b.control.vmcb_clean);
+            proof {
                 regs::proofs::lemma_ran_on_own(
                     prepared,
                     *old(cpu),
@@ -293,8 +347,6 @@ impl Block {
                     *old(switch),
                     ran@->0,
                 );
-            } else {
-                assert(self.guest().regs =~= old(self).guest().regs);
             }
         }
         (e, ran)

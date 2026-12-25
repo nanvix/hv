@@ -356,6 +356,13 @@ selects: erased for plain builds, and through the Verus driver for verification,
   router gets once, took 28.96% rather than 16.84% (#2691). The steps after a call count, too: hv-svm's
   `enter_once` had grown back to 69.8%, and takes 8.1% since those after its run are in `Runner::conclude_run`
   (#3025).
+- **Where to split a query is worth a trial:** the goals needn't be what costs. hv-vp's
+  `answered::lemma_flush_regs` took 50.0%, and each of its two goals alone, one for each stage, 40.7% and 54.4%.
+  What cost was to find in one query what hv-spec's steps do to the VP's registers, and what hv's return does to
+  the record's. With the first in a lemma of its own (`flushed::lemma_flush_returns`, 14.8%), it takes 4.0%. And
+  half a split can cost more than none: with what a run keeps of its block in a lemma, hv-svm's `Block::run` went
+  from 47.2% to 72.5%, and with the registers' part in a function of its own as well, it takes 9.7% (#3020). To
+  compare several splits in one run, put each into a copy of the function beside it.
 - **An invariant keeps its definitions' bodies out of the queries that don't change what they say:** a
   quantifier in an invariant fires in every query that assumes the invariant and holds a term that matches
   its trigger. hv-vp's port invariant said of every record `r` that `M::parked(r) ==
