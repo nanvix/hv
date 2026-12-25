@@ -365,7 +365,10 @@ impl Cpu {
                 final(self).spec_controls_ok(&b) == old(self).spec_controls_ok(&b),
             !(outcome matches Err(run::NotRun::Failed(_))),
             // VMREADs gave the exit and the guest state.
-            outcome matches Ok(e) ==> run::spec::read(e) && run::spec::read_back(final(block).vmcs),
+            outcome matches Ok(e) ==> run::spec::read(e) && run::spec::read_back(
+                final(block).vmcs,
+                e,
+            ),
             outcome matches Err(run::NotRun::Invalid) ==> spec::gave(
                 *final(self),
                 *old(block),
@@ -514,7 +517,10 @@ impl Cpu {
             saved.soft == prepared.vmcs.soft,
             saved.spec_ctrl == prepared.spec_ctrl,
             planned == prepared.guest().injection,
-            outcome matches Ok(e) ==> run::spec::read(e) && run::spec::read_back(old(block).vmcs),
+            outcome matches Ok(e) ==> run::spec::read(e) && run::spec::read_back(
+                old(block).vmcs,
+                e,
+            ),
             outcome matches Err(run::NotRun::Invalid) ==> spec::gave(
                 *self,
                 prepared,
@@ -619,7 +625,10 @@ impl Cpu {
             saved.soft == prepared.vmcs.soft,
             saved.spec_ctrl == prepared.spec_ctrl,
             planned == prepared.guest().injection,
-            outcome matches Ok(e) ==> run::spec::read(e) && run::spec::read_back(old(block).vmcs),
+            outcome matches Ok(e) ==> run::spec::read(e) && run::spec::read_back(
+                old(block).vmcs,
+                e,
+            ),
             outcome matches Err(run::NotRun::Invalid) ==> spec::gave(
                 *self,
                 prepared,
@@ -677,7 +686,7 @@ impl Cpu {
                     report = run::spec::report(exit);
                     gave = Gave::Decoded(exit, post.vmcs);
                     raw = exit;
-                    proofs::lemma_read_back_kept(entered.vmcs, post.vmcs);
+                    proofs::lemma_read_back_kept(entered.vmcs, post.vmcs, exit);
                 }
                 let decoded = self.take(&exit, block);
                 proof {
@@ -834,7 +843,7 @@ impl Cpu {
         requires
             raw.reason != 0x8000_0029,
             run::spec::read(*raw),
-            run::spec::read_back(old(block).vmcs),
+            run::spec::read_back(old(block).vmcs, *raw),
         ensures
             final(block).vmcs.checked.controls == old(block).vmcs.checked.controls,
             final(block).vmcs.checked.host == old(block).vmcs.checked.host,
