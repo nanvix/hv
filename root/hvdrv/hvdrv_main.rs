@@ -26,6 +26,7 @@ mod uapi;
 #[cfg_attr(hvdrv_fake, path = "tests/fake_hv.rs")]
 mod cpu;
 
+mod beat;
 mod bytes;
 mod cookies;
 mod cores;
