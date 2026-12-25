@@ -9,7 +9,7 @@ checks run on a development machine.
 
 | Workflow | Runs on | Jobs |
 |---|---|---|
-| `ci.yml` | Every pull request, whatever its base branch, and every push to `main`; on demand | `checks` (trust-report, lint, build, test, boot-smoke, exception-pf, vendor-refusal, missing-microcode, cpus-outside-hv, svm-probe, wrong-reads, svm-smoke, svm-guest, svm-root-smoke, svm-child-smoke, and hvloader, as steps), `verify` |
+| `ci.yml` | Every pull request, whatever its base branch, and every push to `main`; on demand | `checks` (trust-report, lint, build, test, boot-smoke, exception-pf, vendor-refusal, missing-microcode, cpus-outside-hv, smi-native, svm-probe, wrong-reads, svm-smoke, svm-guest, svm-root-smoke, svm-child-smoke, and hvloader, as steps), `verify` |
 | `linux-artifacts.yml` | Pull requests that change `docker/`, `packaging/`, `images/`, `root/hvdrv/`, the root's tools (`root/hvctl/`, `root/hv-testvmm/`, `root/libhv/`), `crates/hv-abi/`, the `child-payload` scenario's payload and driver, `tools/versions.toml`, or the workflow, and pushes to `main` that change them; nightly at 04:37 UTC; on demand | `linux-artifacts` |
 | `verify-stability.yml` | Nightly at 05:23 UTC; on demand, with its crates, variants, and base | `stability`, five jobs, then `table`, one table of their proof margins, on demand beside those of the branch's base ([below](#a-branchs-proof-margins)) |
 | `fuzz.yml` | Nightly at 03:17 UTC; on demand | `fuzz`: every target in `fuzz/`, in turn ([testing](testing.md#fuzzing)) |
@@ -35,6 +35,7 @@ The checks of `ci.yml`, each a step of the `checks` job but Verus, which has a j
 | `vendor-refusal` | `cargo xtask qemu vendor-refusal --accel tcg` | The `vendor-refusal` scenario passes: on TCG's CPU model with the vendor `CentaurHauls`, which keeps SVM and nested paging, hv names the vendor and runs no root rather than take SVM, then stops as in `boot-smoke`. Blocking since its clean days on `main` (below) |
 | `missing-microcode` | `cargo xtask qemu missing-microcode --accel tcg`, then `missing-microcode-allowed` and `missing-microcode-cpu1` | The three scenarios pass: on two CPUs that list none of the fixes against speculation that hv needs, hv refuses to start, and names what each lacks; with `hv.toml`'s development-only `unsafe_missing_microcode`, it warns instead and goes on; and it refuses too where CPU 1 alone lacks one ([testing](testing.md)). Blocking since its clean days on `main` (below) |
 | `cpus-outside-hv` | `cargo xtask qemu firmware-loop --accel tcg`, then `too-many-cpus` | Both scenarios pass: hv's INIT stops a program that its test-firmware-loop hook wrote over the loop in which the firmware left the other processors, as the root could, and on 65 CPUs, one more than hv runs on, hv refuses to start ([testing](testing.md), #3107). Non-blocking until its first clean day on `main` (below) |
+| `smi-native` | `cargo xtask qemu smi-native --accel tcg` | The `smi-native` scenario passes: without hv, an SMI handler of the root test payloads' own changes the registers of the CPU that wrote to the SMI command port, or of another one, and each finds what it changed ([testing](testing.md), #3123). Non-blocking until its first clean day on `main` (below) |
 | `svm-probe` | `cargo xtask qemu svm-probe --accel tcg` | The `svm-probe` scenario passes: the runner's QEMU runs a guest under SVM with nested paging under TCG, which M8's SVM scenarios need ([testing](testing.md)) |
 | `wrong-reads` | `cargo xtask qemu wrong-reads --accel tcg` | The `wrong-reads` scenario passes: the probe for the wrong reads under nested WHPX (#2590) runs for 10 seconds, with an L2 under SVM with nested paging on each of four CPUs, and ends with nothing read wrong ([testing](testing.md)). Blocking since its clean days on `main` (below) |
 | `svm-smoke` | `cargo xtask qemu svm-smoke --accel tcg` | The `svm-smoke` scenario passes: hv boots on four CPUs with SVM and nested paging and with 52-bit physical addresses, of which it uses the 48 that the root's NPT maps, and the SVM backend's stages pass as they land ([testing](testing.md)) |
@@ -55,8 +56,9 @@ tests, and verifies `hv-spec` alone; one that touches only `docs/` checks no pac
 instead when the diff includes an input that they all share: `Cargo.lock`, the workspace's `Cargo.toml`,
 `rust-toolchain.toml`, `tools/versions.toml`, `rustfmt.toml`, `clippy.toml`, `.cargo/`, `.github/`, or `xtask/`. That
 also happens when git can't compute the diff. `cargo fmt --check` always covers the workspace, and `trust-report`,
-`boot-smoke`, `exception-pf`, `vendor-refusal`, `missing-microcode`, `cpus-outside-hv`, the SVM scenarios, and
-`hvloader` always run in full. Pushes to `main`, runs on demand, and the nightly stability runs check everything.
+`boot-smoke`, `exception-pf`, `vendor-refusal`, `missing-microcode`, `cpus-outside-hv`, `smi-native`, the SVM
+scenarios, and `hvloader` always run in full. Pushes to `main`, runs on demand, and the nightly stability runs check
+everything.
 
 The checks that build Rust share one job because hv shares the organization's 20 hosted job slots on GitHub Free,
 and under contention a job waits far longer for a runner than it runs: over a day of pull requests (2026-12-02), each

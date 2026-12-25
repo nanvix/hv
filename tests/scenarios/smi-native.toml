@@ -1,0 +1,26 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The root test payloads' smi case natively, without hv, for its baseline: the payload puts an SMI
+# handler of its own into SMM, which changes the registers of the CPU that writes to the SMI command
+# port, or of another one, and each finds what it changed. QEMU's qboot boots the payload, since
+# SeaBIOS, which boots payloads-native, takes SMM over itself.
+timeout-secs = 120
+debug-exit = 0x20
+smp = 4
+qemu-args = ["-bios", "qboot.rom"]
+
+[kernel]
+package = "payloads"
+cmdline = "env=native smi"
+
+[serial]
+com2 = [
+    "payloads: booted through PVH",
+    "PASS: smi: QEMU has each command reach every CPU",
+    "PASS: smi: 100 commands from cpu 1 change the BSP's registers as often",
+    "PASS: smi: cpu 0 finds the handler's answer in 15 registers and CF",
+    "PASS: smi: cpu 3 finds the handler's answer in 15 registers and CF",
+    "PASS: smi: every CPU's handler came to each command",
+    "payloads: passed",
+]
