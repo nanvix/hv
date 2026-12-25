@@ -37,10 +37,12 @@ mod tests;
 verus! {
 
 /// A guest's run on a processor: what the guest found in each register as it entered, and what it
-/// left there as it exited, as `RegFile::held` gives them.
-pub struct Run {
+/// left there as it exited, as `RegFile::held` gives them; and what hv prepared for the entry. Of
+/// IA32_SPEC_CTRL, `left` is what the exit code saved, if hv switches the MSR.
+pub ghost struct Run {
     pub found: spec_fn(Reg) -> int,
     pub left: spec_fn(Reg) -> int,
+    pub prepared: Prepared<'static>,
 }
 
 /// A processor's register file, as hv uses it around a guest's run, and the run. hv reads and
@@ -100,7 +102,8 @@ pub trait RegFile {
     /// exit.
     /// An entry that the processor refuses comes back as an exit (SDM Vol. 3C §29.8), so it counts
     /// as the run of a guest that did nothing. A gated entry, and one whose VMX instruction fails,
-    /// make no transition.
+    /// make no transition. The run's record keeps `prepared`, and the IA32_SPEC_CTRL that the exit
+    /// code saved in `switch`, which is the guest's, if hv switches the MSR.
     ///
     /// # Safety
     ///
@@ -121,6 +124,9 @@ pub trait RegFile {
             if e matches Ok(Entry::Exited) {
                 let run = final(self).runs().last();
                 &&& final(self).runs() == old(self).runs().push(run)
+                &&& run.prepared == prepared
+                &&& old(switch).spec_ctrl ==> (run.left)(spec::SPEC_CTRL)
+                    == final(switch).guest_spec_ctrl
                 &&& forall|r: Reg|
                     spec::soft(r) && spec::unswitched(r) ==> #[trigger] (run.found)(r) == old(
                         self,
@@ -407,7 +413,8 @@ impl<R: RegFile> SoftSwitch<R> {
     /// Enters the guest of `vmcs`, the current VMCS's shadow, a child's if `child`, with its
     /// general and soft registers in the processor, and takes both back after it ran. An entry that
     /// didn't happen leaves them in `vmcs` as they were. `prepared` is what hv prepared for this
-    /// entry, of this shadow, on a processor with capabilities `caps`.
+    /// entry, of this shadow, on a processor with capabilities `caps`. A run's record says that it
+    /// was of this shadow, with this switch (`spec::ran_as`).
     ///
     /// # Safety
     ///
@@ -432,6 +439,13 @@ impl<R: RegFile> SoftSwitch<R> {
                     spec::own(*old(vmcs), child),
                     *final(self),
                     spec::own(*final(vmcs), child),
+                )
+                &&& spec::ran_as(
+                    final(self).runs().last(),
+                    *old(vmcs),
+                    child,
+                    *old(switch),
+                    *final(switch),
                 )
                 &&& *final(vmcs) == (Vmcs {
                     gprs: final(vmcs).gprs,
