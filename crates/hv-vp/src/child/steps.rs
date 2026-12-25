@@ -180,6 +180,12 @@ pub open spec fn exited<B: ControlBlock>(e: Exited<B>, from: Point<B>, to: Point
     &&& to.phase is Out
 }
 
+/// Exit `e` may be a stage B VP's access to its xAPIC page, which `page::page_exit` takes: a nested
+/// fault of the final translation, without a reserved bit in the tables.
+pub open spec fn may_be_page(e: Exit) -> bool {
+    e matches Exit::NestedFault { final_translation: true, reserved: false, .. }
+}
+
 /// The exits without a fact: exit `e`, which `route` sent to `d`, a stage B VP's if `apic`, after
 /// which the run goes on, or ends for `stop`. Any other exit needs one, or `finish_exit`'s proof fails.
 /// So whoever adds an exit, or routes one elsewhere, states what hv's handling leaves of the VP, or
@@ -193,7 +199,7 @@ pub open spec fn exited<B: ControlBlock>(e: Exited<B>, from: Point<B>, to: Point
 pub open spec fn factless(apic: bool, d: Disposition, e: Exit, stop: Option<Stop>) -> bool {
     match d {
         Disposition::ToRoot => e is Hlt && stop is Some || e is NestedFault && (stop is None || apic
-            && (stop matches Some(Stop::Interrupted | Stop::ApicEoi { .. }))),
+            && may_be_page(e) && (stop matches Some(Stop::Interrupted | Stop::ApicEoi { .. }))),
         Disposition::Handle => apic && (e is Hlt || apic_access(e) is Some),
         Disposition::Deliver | Disposition::Drop => stop is None,
         _ => false,

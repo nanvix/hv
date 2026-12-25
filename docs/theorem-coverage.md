@@ -1203,7 +1203,7 @@ hold, below).
 | AssertVirtualInterrupt's scan is one step of the model for each VP that it visits, and gives what the rule for setup gives if nothing changes meanwhile | hv-spec `hypercall::interrupt::scan::proofs::lemma_execution`, `lemma_stable_results`, `lemma_stable_effect`; hv-partition `Partitions::virtual_interrupt_call` |
 | Fast paths: a child's calls and MSR accesses leave the VP's registers as the model does, given the glue's word on what hv reads of the host | hv-vp `child::call::proofs::lemma_call_agrees`, `switch::answered::lemma_own_regs`, `lemma_own_msr`; `switch::msr_exit::lemma_mtrr_read`, `lemma_mtrr_written` |
 | Fast paths' pages: hv's writes go to no other frame, and leave the page that hv-spec says, with some scale in the reference TSC page | hv-partition `Vps::write_hypercall_page`, `set_page_msrs`, by `ports::spec::hypercall_frame`, `tsc_frame`; hv-spec `abi::pages::proofs::lemma_hypercall_stores`, `lemma_tsc_stores` |
-| A child's run returns its steps: each starts from the record, and the run page's PIC vector, where the one before it ended, and holds the fact that a lemma below takes, or names the exit as one without a fact (#3031); and the run ends with its last step's stop | hv-vp `child::run`, `child::steps::Steps::ends`, `Step::ok`, `factless` |
+| A child's run returns its steps: each starts from the record, and the run page's PIC vector, where the one before it ended, and holds the fact that a lemma below takes, or names the exit as one without a fact (#3031); and the run ends with its last step's stop, which is the exit's own where hv forwards it | hv-vp `child::run`, `child::steps::Steps::ends`, `Step::ok`, `factless`, `child::handed` |
 | A run that ends before an entry, or at one that ran nothing, leaves the VP as `Yield` does | hv-vp `switch::unplanned::lemma_unplanned_a`, `lemma_unplanned_b`, `lemma_late_a`; `switch::stage_b::early::lemma_late_b` |
 | A forwarded exit but a stage A VP's HLT, and a shutdown, leave it as `to_root` does | hv-vp `switch::exited::lemma_exited_a`, `lemma_exited_b`; `switch::shut::lemma_shut_a`, `lemma_shut_b` |
 | A stage B VP's HLT leaves it as `StageBHlt` does, from a record whose IA32_DEBUGCTL is 0, as the run states | hv-vp `switch::stage_b::halted::lemma_halted_b`, `child::halting` |
@@ -1844,8 +1844,8 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
     handling: a stage B VP's access to its vLAPIC, its halt, and the events that go back to where they came from
     (`child::accessed`, `halting`, `untaken`, `pic_back`). That the run is hv-spec's steps is argued in
     [composition](composition.md#transitions-and-the-abstraction).
-  - **DispatchVp's return to the root (#3031).** It's the glue's, and it differs from the model's in two places: hv
-    clears R8, which the model keeps, and a VP that hv refuses to enter in the run goes to the VMM as `EXIT`, with a
+  - **DispatchVp's return to the root (#3031).** It's the glue's, and it differs from the model's in one place: a VP that
+    hv refuses to enter in the run goes to the VMM as `EXIT`, with a
     message, where the model's `Yield` returns `INTERRUPTED`. And some returns have no statement for the VP either. Two
     are common: a stage A VP's HLT, which hv completes before it forwards it, and the run's end right after a stage B
     VP's access to its vLAPIC, as when its IPI wakes a halted VP. There, only the access has a statement, as far as the
