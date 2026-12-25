@@ -76,6 +76,8 @@ pub mod returned;
 #[cfg(verus_keep_ghost)]
 pub mod served;
 #[cfg(verus_keep_ghost)]
+pub mod serving;
+#[cfg(verus_keep_ghost)]
 pub mod shut;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
