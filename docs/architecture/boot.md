@@ -156,8 +156,9 @@ the DMA of the devices without their own (`hv_boot::locks::units`, a hardware mo
   00:05.0 is there, and each of these must be on, at a base of its own. Otherwise hv refuses to start, or only warns
   under the same override.
 - **Where IPUVTDBAR says that the unit is off,** hv can't tell whether firmware just left the register alone. So it
-  takes the DMAR's word, with a warning, if one of the DMAR's units names 00:05.0 and isn't another device's, and
-  refuses otherwise. Public reports show one laptop model whose DMAR names no unit for the imaging unit that it has.
+  takes the DMAR's word, with a warning, if one of the DMAR's units names 00:05.0 and isn't the unit of another device
+  that's there, and refuses otherwise. Public reports show one laptop model whose DMAR names no unit for the imaging
+  unit that it has.
 - **The Thunderbolt ports,** 00:07.0 to 00:07.3 on the 11th generation: for each one that's there, its own unit must be
   on, and in the DMAR. The port's device ID tells hv which of the four registers is its unit's. Its function number
   doesn't: where the first port is off, firmware gives its number to another. hv refuses a port whose ID it doesn't
