@@ -435,6 +435,11 @@ flowchart TD
     R --> L
 ```
 
+One wait looks like a hang. An SMI that comes between hv's INIT to the other processors and the last AP's start may hold
+hv for two seconds, and then each AP that starts, where the firmware's SMI handler waits for processors that take no SMI
+yet ([boot](architecture/boot.md#starting-hvs-cpus)). On 32 threads that's about a minute, in which hv logs nothing. If
+the firmware started a processor that the MADT doesn't mark as enabled, every later SMI may take two seconds.
+
 Nothing hangs for good:
 
 - each step has a timeout, after which the runner stops its test and reboots for a retry or the next step;
@@ -873,6 +878,7 @@ The checks, in hv's order:
 | `dmar-unit-window` | Each unit's registers end inside the entry identity map |
 | `acpi-sleep` | hv can police every sleep control that the FADT names: it names no sleep control register; its PM1 control blocks are I/O ports below 64 KiB, at bit offset 0, and at least 2 bytes long, and each block's older and newer field, where both name one, give the same port; and its SMI command port is below 64 KiB. Whether `\_S5_` is usable is no refusal, and goes in `detail` |
 | `frame-table` | hv's frame table over the memory map, hv's ranges from BootInfo, the RMRRs, and the units' registers, below the physical-address limit that CPUID gives, capped at the root EPT's width |
+| `x2apic` | The bootstrap processor has an x2APIC |
 | `vtd-pool-reach` | The DMAR's host address width is at least 12 bits and covers the boot pool |
 | `vtd-clflush` | The bootstrap processor has CLFLUSH |
 | `vtd-units` | Before hv touches a unit, each one fits the identity domain: a host address width of 12 to 52 bits that covers the domain's tables, 4-level tables, the domain's page sizes, and a guest address width (MGAW) that covers the frames below the domain's bound |
@@ -882,7 +888,6 @@ The checks, in hv's order:
 | `root-maxphyaddr` | The processor's MAXPHYADDR (CPUID.80000008H:EAX[7:0]) is 32 to 52 bits, as the root's MTRRs need |
 | `root-ept` | The root's EPT covers the frame table, and its tables fit in the boot pool |
 | `acpi-root-view` | The root's ACPI view: every table that the XSDT and the RSDT list, and the FADT's DSDT and FACS, are valid; the view and its reserved ranges fit hv's limits; the DMAR's RMRRs are page-aligned, and the IVRS's IVMD ranges end before the address space's last page; and each root vCPU's x2APIC ID is below 255. hv logs the same line for the root kernel's own problems, which no check predicts |
-| `x2apic` | The bootstrap processor has an x2APIC |
 | `locks-smrr-cpus` | Each AP's IA32_SMRR_PHYSBASE and IA32_SMRR_PHYSMASK equal the bootstrap processor's |
 | `mitigations` | No CPU is known to lack a fix against speculation that it needs. The replay sees the bootstrap processor alone, so it never passes the check, and gives hv's message only where no other CPU could change it. On AMD's CPUs, what only hv's own writes find leaves it `unknown`, or a refusal without its message. The probe reads the CPUs under Linux, with the microcode that Linux loaded, if any, where hv loads none: the stick's initramfs has none for Intel's CPUs, but AMD's for AMD's, on which the probe may pass what hv refuses |
 

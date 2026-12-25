@@ -34,6 +34,7 @@ use hv_iommu::refusal;
 use hv_mm::table::FrameTable;
 use hv_mm::table::iommu::{Reserved, Unit, register_bytes};
 use hv_paging::mem::{ContiguousAlloc, TableMem};
+use hv_smp::startup::InitSent;
 use vstd::prelude::Ghost;
 
 use crate::log::{error, info, warning};
@@ -301,8 +302,10 @@ fn log_firmware(device_id: u16, regs: &Regs<Mmio>) {
 /// domain's bound (`bound`) that the table doesn't give hv, and that aren't the root's page of all
 /// ones, `ones`. It refuses an IOMMU that reports the vIOMMU without a vIOMMU block in its function
 /// (`start::check`). The tables, the device table, and the IOMMUs' command buffers, event logs, and
-/// completion stores come from the boot pool, which the IOMMUs reach.
+/// completion stores come from the boot pool, which the IOMMUs reach. hv has `_sent` its INIT first,
+/// as for VT-d (`vtd::start`).
 pub fn start(
+    _sent: InitSent,
     iommus: &Iommus,
     table: &FrameTable,
     settings: UnsafeSettings,

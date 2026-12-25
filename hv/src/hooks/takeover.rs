@@ -13,14 +13,22 @@ use hv_iommu::regs::{Bus, GSTS, Mmio, QIE, TE};
 #[cfg(feature = "test-queue-stays-on")]
 use hv_iommu::regs::{IQA, IQT};
 use hv_mm::table::FrameTable;
+use hv_smp::startup::InitSent;
 
 use crate::log::info;
 use crate::vtd::{self, Dmar, Vtd};
 
 /// Logs whether each unit that `dmar` describes translates and runs a queue, and then takes the
 /// units over from `vtd` with new tables and queues, through the path that takes them over from
-/// firmware, with the memory map's `regions`.
-pub fn retake(vtd: &mut Vtd, dmar: &Dmar, table: &FrameTable, regions: &[Region], pool: Frames) {
+/// firmware, with the memory map's `regions`, and with the INIT that hv `sent`.
+pub fn retake(
+    vtd: &mut Vtd,
+    sent: InitSent,
+    dmar: &Dmar,
+    table: &FrameTable,
+    regions: &[Region],
+    pool: Frames,
+) {
     for window in &dmar.windows {
         let base = window.base;
         // SAFETY: test hook: the unit's registers are on the entry identity map, and reading
@@ -34,7 +42,7 @@ pub fn retake(vtd: &mut Vtd, dmar: &Dmar, table: &FrameTable, regions: &[Region]
         #[cfg(feature = "test-queue-stays-on")]
         end_without_a_wait(base);
     }
-    *vtd = vtd::start(dmar, table, regions, pool);
+    *vtd = vtd::start(sent, dmar, table, regions, pool);
 }
 
 /// Submits a global IOTLB invalidation with no wait after it to the queue of the unit whose

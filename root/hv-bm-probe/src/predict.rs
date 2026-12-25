@@ -50,6 +50,7 @@ const CHECKS: [(&str, bool, &str); 28] = [
     ("dmar-unit-window", true, REPLAY),
     ("acpi-sleep", true, LATER),
     ("frame-table", true, REPLAY),
+    ("x2apic", true, LATER),
     ("vtd-pool-reach", true, REPLAY),
     ("vtd-clflush", true, REPLAY),
     ("vtd-units", true, REPLAY),
@@ -59,7 +60,6 @@ const CHECKS: [(&str, bool, &str); 28] = [
     ("root-maxphyaddr", true, REPLAY),
     ("root-ept", true, REPLAY),
     ("acpi-root-view", false, LATER),
-    ("x2apic", true, LATER),
     ("locks-smrr-cpus", true, LATER),
     ("mitigations", true, LATER),
 ];

@@ -47,7 +47,7 @@ fn lists_hvs_checks_in_hvs_order() {
         (checks.len(), &checks[4], &checks[6], &checks[14]),
         (28, &tables, &smt, &sleep)
     );
-    let stopped = (&checks[24]["id"], &checks[24]["detail"]);
+    let stopped = (&checks[25]["id"], &checks[25]["detail"]);
     assert_eq!(
         stopped,
         (
@@ -64,7 +64,7 @@ fn lists_hvs_checks_in_hvs_order() {
     let behind = [&checks[26], &checks[27]].map(|check| json!([check["id"], check["detail"]]));
     let stopped = ["locks-smrr-cpus", "mitigations"];
     let stopped = stopped.map(|id| json!([id, "hv stops before this check"]));
-    assert_eq!((&checks[25], &behind), (&x2apic, &stopped));
+    assert_eq!((&checks[16], &behind), (&x2apic, &stopped));
     let children = (
         &predict["children_on_every_cpu"],
         &predict["cpus_without_children"],

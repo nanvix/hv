@@ -1,28 +1,31 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Starting the APs (docs/architecture/boot.md). The bootstrap processor starts each listed AP in
-//! turn with INIT, a start-up IPI, and another one (SDM Vol. 3A §11.4.4.1), through the trampoline,
-//! and waits for it to come online. Every AP, SMT siblings included, sets itself up with machine
-//! checks enabled where the processor has them, since the trampoline takes CR4 over from the
-//! bootstrap processor: a broadcast machine check that finds CR4.MCE clear on any thread shuts the
-//! machine down. One whose SMRR isn't the bootstrap processor's stays offline (`locks`). Then it
-//! parks. If one stays offline, for whatever reason, hv refuses to start (`check_cpus`), so each
-//! that runs a root vCPU runs `root::run`, and no processor stays outside hv.
+//! Starting the APs (docs/architecture/boot.md, "Starting hv's CPUs"), with the SDM's INIT and two
+//! start-up IPIs (Vol. 3A §11.4.4.1). The INIT goes to every other processor at once, before the
+//! IOMMUs let devices reach the root's memory, where the firmware left these processors in a loop
+//! (`init_others`). Later, the bootstrap processor starts each listed AP in turn, through the
+//! trampoline, and waits for it to come online.
 //!
-//! An AP claims its start once it has left the trampoline, and the bootstrap processor gives up on
-//! an AP that doesn't claim it in time, with the same atomic exchange. So exactly one of them
-//! wins: either the AP runs, or it gets INIT, which stops it before the next AP reuses the
-//! trampoline. An AP enters VMX root operation, or enables SVM, before it comes online.
+//! Every AP, SMT siblings included, sets itself up with machine checks enabled where the processor
+//! has them, since the trampoline takes CR4 over from the bootstrap processor: a broadcast machine
+//! check that finds CR4.MCE clear on any thread shuts the machine down. It enters VMX root
+//! operation, or enables SVM, before it comes online. Then it parks.
+//!
+//! If one stays offline, for whatever reason, such as an SMRR other than the bootstrap processor's
+//! (`locks`), hv refuses to start (`check_cpus`). So each that runs a root vCPU runs `root::run`, no
+//! processor stays outside hv, and no AP reuses the trampoline while another may be in it.
 
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::Ordering;
 
 use hv_intrinsics::cpu;
+use hv_smp::startup::{self, InitSent};
 use hv_smp::x2apic::Icr;
 
 use crate::backend::{self, Svm, Vmx};
 #[cfg(feature = "test-child")]
 use crate::child_smoke;
+use crate::log::error;
 use crate::percpu::{self, PerCpu, Role};
 #[cfg(feature = "test-shootdown")]
 use crate::shootdown_smoke;
@@ -33,73 +36,62 @@ use crate::trampoline::Trampoline;
 use crate::vmx_smoke;
 use crate::{apic, idt, locks, mitigation, paging, root, sipi, stacks, svm, tsc, vmx};
 
-/// The delays after INIT and after each start-up IPI (SDM Vol. 3A §11.4.4.1), and how long an AP
-/// gets to claim its start, in microseconds.
+/// The delays after INIT and after each start-up IPI (SDM Vol. 3A §11.4.4.1), in microseconds.
 const INIT_DELAY_US: u64 = 10_000;
 const STARTUP_DELAY_US: u64 = 200;
-const CLAIM_TIMEOUT_US: u64 = 1_000_000;
 
-/// How long an AP that claimed its start gets to set itself up and come online, in microseconds.
-/// On hardware an AP's setup takes milliseconds at most, so this bound only matters for one that
-/// started and then hung, which stays offline either way: the bootstrap processor just waits
-/// longer before it goes on. An emulator such as QEMU's TCG on a busy host runs that setup far
-/// slower, and one second left some APs behind.
+/// How long an AP gets to come online, in microseconds. On hardware its setup takes milliseconds,
+/// but an SMI that waited for its start comes first, and firmware may take two seconds for it
+/// (docs/architecture/boot.md, "Starting hv's CPUs"). An emulator such as QEMU's TCG on a busy host
+/// runs the setup far slower, too: one second left some APs behind.
 const ONLINE_TIMEOUT_US: u64 = 10_000_000;
 
-/// The index of the AP that is starting, until it claims its start or the bootstrap processor
-/// gives up on it.
-static STARTING: AtomicU32 = AtomicU32::new(NONE);
-const NONE: u32 = u32::MAX;
+/// Sends every other processor an INIT, listed or not, and gives it the time to take it (SDM Vol.
+/// 3A §11.4.4.1): it leaves the firmware's loop, and waits for a start-up IPI. The loop is in the
+/// root's memory, which a device could still write once the IOMMUs keep it out of hv's, so they
+/// come up only afterwards. The bootstrap processor calls this once, with its x2APIC enabled and
+/// the TSC calibrated.
+pub fn init_others() -> InitSent {
+    let sent = startup::init_others(apic::send);
+    tsc::delay(INIT_DELAY_US);
+    sent
+}
 
-/// Starts the listed APs through `trampoline`, one at a time, each on its own stack. Each one that
-/// comes online sets its `online` flag.
+/// Starts the listed APs through `trampoline`, one at a time, each on its own stack, once
+/// `init_others` has `sent` its INIT. Each one that comes online sets its `online` flag. If one
+/// doesn't in time, it may still be in the trampoline, so this starts no other: `check_cpus` then
+/// stops hv.
 ///
 /// # Safety
 ///
 /// The bootstrap processor calls this once, after it listed the CPUs and set itself up, and the
 /// startup page tables that the trampoline gives the APs, which map the CPUs' stacks, stay in
-/// place, mapping what they map now, until every AP has moved onto hv's page tables or got INIT.
-pub unsafe fn start(trampoline: &Trampoline) {
+/// place, mapping what they map now, until every AP has moved onto hv's page tables.
+pub unsafe fn start(trampoline: &Trampoline, sent: InitSent) {
     for cpu in percpu::cpus().iter().skip(1) {
-        // SAFETY: the previous AP left the trampoline or got INIT, so none runs it, and
+        // SAFETY: every AP before this one is online, so none runs the trampoline, and
         // `stacks::top` gives the page-aligned top of this AP's own stack, in hv's stack region,
         // which the startup tables reach through the upper half that they share.
         unsafe { trampoline.prepare(ap_main, cpu, stacks::top(cpu.index)) };
-        STARTING.store(cpu.index, Ordering::Relaxed);
-        apic::send(Icr::init(cpu.apic_id));
-        tsc::delay(INIT_DELAY_US);
         for _ in 0..2 {
-            apic::send(Icr::startup(cpu.apic_id, trampoline.vector()));
+            apic::send(Icr::startup(sent, cpu.apic_id, trampoline.vector()));
             tsc::delay(STARTUP_DELAY_US);
         }
-        let claimed = || STARTING.load(Ordering::Acquire) != cpu.index;
-        if !tsc::wait(CLAIM_TIMEOUT_US, claimed) && settle(cpu.index) {
-            apic::send(Icr::init(cpu.apic_id));
-            tsc::delay(INIT_DELAY_US);
-        } else {
-            tsc::wait(ONLINE_TIMEOUT_US, || cpu.online.load(Ordering::Acquire));
+        if !tsc::wait(ONLINE_TIMEOUT_US, || cpu.online.load(Ordering::Acquire)) {
+            error!(
+                "CPU {} (x2APIC ID {}) didn't come online in time, so hv starts no other",
+                cpu.index, cpu.apic_id
+            );
+            return;
         }
     }
 }
 
-/// Settles the start of the AP whose index is `index`, unless it's settled already: the AP
-/// settles it once it has left the trampoline, and the bootstrap processor when it gives up on
-/// the AP. Returns whether this call settled it.
-fn settle(index: u32) -> bool {
-    STARTING
-        .compare_exchange(index, NONE, Ordering::AcqRel, Ordering::Acquire)
-        .is_ok()
-}
-
-/// An AP's entry from the trampoline: it claims its start, moves onto hv's page tables, whose root
-/// is `root`, sets itself up, comes online, and parks. Until it moves, the startup page tables map
-/// only hv's image and the direct map. A CPU that runs a root vCPU runs it instead of parking
-/// (`root::run`), and the vCPU waits for the root to start it.
+/// An AP's entry from the trampoline: it moves onto hv's page tables, whose root is `root`, sets
+/// itself up, comes online, and parks. Until it moves, the startup page tables map only hv's image
+/// and the direct map. A CPU that runs a root vCPU runs it instead of parking (`root::run`), and
+/// the vCPU waits for the root to start it.
 extern "C" fn ap_main(cpu: &'static PerCpu, root: u64) -> ! {
-    if !settle(cpu.index) {
-        // The bootstrap processor gave up on this AP, and its INIT is on the way.
-        park();
-    }
     paging::enter(root);
     // SAFETY: the bootstrap processor listed `cpu` for this AP, which starts only once, and hv's
     // page tables map its stacks for good.
