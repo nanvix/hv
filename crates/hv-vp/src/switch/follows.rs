@@ -12,11 +12,10 @@
 //! returns holds it (`spec::follows`, `lemma_run`).
 //!
 //! hv-spec's `Run` lets a running VP's registers be any. So between an entry and its exit, the
-//! model's registers are open, and the exit's step will start with the VP's `Run` to the ones that
-//! the record holds there. That the processor leaves those is #3026's.
+//! model's registers are open, and the exit's step starts with the VP's `Run` to the ones that the
+//! record holds there (`spec::Leg::ran`). That the processor leaves those is #3026's.
 //!
-//! What hv-spec's steps need and the list doesn't say is a premise by name (`spec::Leg::given`). It's
-//! false at an exit so far, so hv-spec follows a run up to its first one (#3034).
+//! What hv-spec's steps need and the list doesn't say is a premise by name (`spec::Leg::given`).
 
 use vstd::prelude::*;
 
@@ -31,9 +30,11 @@ use crate::child::Stop;
 use crate::child::steps::{Phase, Point, Step, Steps};
 use crate::record::Record;
 
+pub mod exits;
 pub mod planned;
 pub mod spec;
 
+use exits::{lemma_forwarded, lemma_passed, lemma_reflected, lemma_shut};
 use planned::{lemma_no_step, lemma_planned, lemma_yielded};
 use spec::{Leg, at, between, follows, leg, sound};
 
@@ -75,6 +76,10 @@ proof fn lemma_goes<B: ControlBlock>(leg: Leg<B>)
     match leg.step {
         Step::Planned(_) => lemma_planned(leg),
         Step::Ran | Step::PicBack(_) => lemma_no_step(leg),
+        Step::Passed(_) => lemma_passed(leg),
+        Step::Forwarded(..) => lemma_forwarded(leg),
+        Step::Shut(_) => lemma_shut(leg),
+        Step::Reflected(_) => lemma_reflected(leg),
         Step::Yield(_) => lemma_yielded(leg),
         _ => {
             reveal(Leg::given);
