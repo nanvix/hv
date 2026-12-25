@@ -113,9 +113,9 @@ pub open spec fn cpus_wrote<C: CacheModel>(
 }
 
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
-    /// Between calls, writes that miss every table that hardware walks (`misses`) keep what
-    /// physical memory holds of each EPT, as a processor of cache model `C` reads it: no table is
-    /// dropped and unreleased, since the quarantine is empty while no invalidation is pending.
+    /// Between calls, writes that miss every table of hv's that hardware walks (`misses`) keep
+    /// what physical memory holds of each EPT, as a processor of cache model `C` reads it: no table
+    /// is dropped and unreleased, since the quarantine is empty while no invalidation is pending.
     pub proof fn lemma_missed_ept_writes<C: CacheModel>(&self, pm: PhysMem, pm2: PhysMem)
         requires
             self.wf(),

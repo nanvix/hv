@@ -18,8 +18,8 @@
 //!   for its partition's root, as the guest's fills need;
 //! - a CPU's fill of its cache (`lemma_system_fill`) or eviction from it (`lemma_system_evict`);
 //! - a trace of memory's changes: guests' and devices' writes, each judged by its hardware model
-//!   at the memory of its time, and writes that miss every table that hardware walks, such as hv's
-//!   own (`lemma_system_writes`);
+//!   at the memory of its time, and writes that miss every table of hv's that hardware walks, such
+//!   as those of hv's in its own memory (`lemma_system_writes`);
 //! - an IOMMU's fill of its caches (`lemma_system_unit_fill`) or eviction from them
 //!   (`lemma_system_unit_evict`).
 //!

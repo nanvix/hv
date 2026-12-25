@@ -355,14 +355,14 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     tables (`lemma_may_write_kept`). So hv-partition derives `guests_wrote`, over the cache model's `may_write`, from a
     trace of the CPUs' write steps, each judged at the memory of its time (`cpus_wrote`, `lemma_cpus_wrote`, #2384),
     and `lemma_system_writes` takes a trace of memory's changes (`memory_steps`): hardware's writes, and any that miss
-    every table that hardware walks. So the models are what's left to trust once a trusted row says that memory changes
-    in no other way, which none does yet (#3153). Walks that resume below cached entries are `svm::tlb`'s: a cached
-    guest entry is a `LinearCached` mapping, which `svm_may_access` gates (#1454's scope), and the nested walks' writes,
-    resumed ones included, are #1826's (`npt_walk_may_write`), on main too. On VMX, `guest_writes` holds while Intel PT
-    doesn't trace a guest, neither BTS nor PEBS runs, and the guest can't program the hardware feedback interface. hv
-    keeps all of them from guests: the root's MSRs for them are sealed (above) and its IA32_XSS keeps PT's state clear;
-    a child never sees PT, reaches natively only the MSRs on T6's list of those that a world switch has to switch, and
-    keeps its IA32_DEBUGCTL at 0 (T6).
+    every table of the EPTs, the NPTs and the IOMMUs. So the models are what's left to trust once a trusted row says
+    that memory changes in no other way, which none does yet (#3153). Walks that resume below cached entries are
+    `svm::tlb`'s: a cached guest entry is a `LinearCached` mapping, which `svm_may_access` gates (#1454's scope), and
+    the nested walks' writes, resumed ones included, are #1826's (`npt_walk_may_write`), on main too. On VMX,
+    `guest_writes` holds while Intel PT doesn't trace a guest, neither BTS nor PEBS runs, and the guest can't program
+    the hardware feedback interface. hv keeps all of them from guests: the root's MSRs for them are sealed (above) and
+    its IA32_XSS keeps PT's state clear; a child never sees PT, reaches natively only the MSRs on T6's list of those
+    that a world switch has to switch, and keeps its IA32_DEBUGCTL at 0 (T6).
   - Under SVM, a run on AMD's hardware. What T3's SVM side asks of hv is on main (above): EFER.SVME kept hv's, which
     svm-root-smoke checks under TCG in CI and under nested SVM in the KVM lane, and the root's memory types under
     AMD's TOP_MEM2 default, whose override never applies under QEMU or WHPX. Both wait for a run on an AMD machine,
@@ -622,14 +622,15 @@ hold, below).
   - What else the run loop's induction takes, world-switch. H1 and the two timeline premises stay hypotheses. What other
     CPUs' fills read during a call needs no software walk of a child's EPT by hv to span an acknowledgment of an unmap's
     wait, which the walk's shootdown hold-off gives (`shootdown::withheld`, #929, world-switch). Physical memory changes
-    only by the writes that a model allows; for guests' writes and their walks', hv-partition derives it from the
-    hardware models: over a trace of the CPUs' write steps, each one CPU's write as its model relates it, which may
-    change several words, from its first memory to its last (`lemma_cpus_wrote`), and over a trace that includes
-    devices' writes, and any that miss every table, step by step (`lemma_system_writes`), which nothing supplies yet
-    (#3153). The IOMMUs' caches and DMA in flight at takeover, which each unit's trace through a hold takes at its start
-    (`unit_ok` and `pending_ok`, premises of `lemma_pending_hold` and `lemma_complete`), rest on boot's traces, the
-    units' in-order completion of the queue's descriptors, `Regs::new`'s handover assumption, and the threat model's
-    boot-time DMA assumption until every unit translates with hv's tables ([composition](composition.md#tlb-fills)).
+    only by the writes that a model allows, or that miss every table of the EPTs, the NPTs and the IOMMUs; for guests'
+    writes and their walks', hv-partition derives it from the hardware models: over a trace of the CPUs' write steps,
+    each one CPU's write as its model relates it, which may change several words, from its first memory to its last
+    (`lemma_cpus_wrote`), and over a trace that includes devices' writes, and any that miss every table, step by step
+    (`lemma_system_writes`), which nothing supplies yet (#3153). The IOMMUs' caches and DMA in flight at takeover, which
+    each unit's trace through a hold takes at its start (`unit_ok` and `pending_ok`, premises of `lemma_pending_hold`
+    and `lemma_complete`), rest on boot's traces, the units' in-order completion of the queue's descriptors,
+    `Regs::new`'s handover assumption, and the threat model's boot-time DMA assumption until every unit translates with
+    hv's tables ([composition](composition.md#tlb-fills)).
   - VPIDs: hv-spec has no guest-linear translations, so the rule for flushing a VP's VPID is checked against the
     interface's model only. hv-virt's `Processor::linear` tracks, exactly as `cached` does for nested roots, the VP tags
     under which each CPU may cache guest-linear translations, which hv-vmx, hv-svm, and the tests' mock keep;

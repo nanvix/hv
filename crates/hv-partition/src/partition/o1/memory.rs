@@ -1,7 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! What physical memory holds of every table that hardware walks, between calls: each EPT's
+//! What physical memory holds of every table of hv's that hardware walks, between calls: each EPT's
 //! current memory (`mem_ok`, for T4's O1) and the IOMMUs' tables (what hv-iommu's DMA lemmas read).
 //!
 //! Between calls no table is dropped and unreleased. So writes that miss those tables (`misses`)
@@ -122,16 +122,16 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             i < self.domain().units() ==> #[trigger] self.domain().dma_ok(pm, i, caches(i))
     }
 
-    /// Frame `f` holds a table that hardware walks between calls: one of the root's EPT or of a
-    /// child's, or one of the IOMMUs'.
+    /// Frame `f` holds a table of hv's that hardware walks between calls: one of the root's EPT or
+    /// of a child's, or one of the IOMMUs'.
     pub open(super) spec fn walked(&self, f: Frame) -> bool {
         ||| self.root.ept.tables().contains(f)
         ||| exists|p: PartitionId| #[trigger] self.table_frames(p).contains(f)
         ||| self.domain().tables().contains(f)
     }
 
-    /// Whether physical memory `pm2` differs from `pm` only in frames that hold no table that
-    /// hardware walks.
+    /// Whether physical memory `pm2` differs from `pm` only in frames that hold no table of hv's
+    /// that hardware walks.
     pub open(super) spec fn misses(&self, pm: PhysMem, pm2: PhysMem) -> bool {
         forall|a: PhysAddr| #[trigger] pm2(a) != pm(a) ==> !self.walked(frame_number(a) as nat)
     }
@@ -139,9 +139,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// Whether physical memory `pm2` can follow `pm` between calls, through one change of either
     /// kind:
     /// - one step of hardware's writes, as the hardware models say at `pm` (`hardware_write`);
-    /// - writes that miss every table that hardware walks (`misses`), whoever makes them: hv, in
-    ///   its own memory; a processor by itself, such as its save of a guest's state at an exit; or
-    ///   an IOMMU by itself, such as an event in its log.
+    /// - writes that miss every table of hv's that hardware walks (`misses`), whoever makes them:
+    ///   hv, in its own memory; a processor by itself, such as its save of a guest's state at an
+    ///   exit; or an IOMMU by itself, such as an event in its log.
     pub open(super) spec fn memory_step<C: CacheModel>(
         &self,
         st: State,
@@ -318,9 +318,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
 }
 
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
-    /// Between calls, a frame that isn't one of hv's holds no table that hardware walks: a child's
-    /// EPT tables are in its pool frames, which hold its metadata, and the root's and the IOMMUs'
-    /// in their reserves, which the table's invariant keeps in hv's own memory.
+    /// Between calls, a frame that isn't one of hv's holds no table of hv's that hardware walks: a
+    /// child's EPT tables are in its pool frames, which hold its metadata, and the root's and the
+    /// IOMMUs' in their reserves, which the table's invariant keeps in hv's own memory.
     pub proof fn lemma_unowned(&self, st: State, f: Frame)
         requires
             self.refines(st),
@@ -341,8 +341,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
     }
 
-    /// Between calls, writes that miss every table that hardware walks keep `memory_ok`: what a
-    /// processor of cache model `C` reads of each EPT, with no table dropped and unreleased
+    /// Between calls, writes that miss every table of hv's that hardware walks keep `memory_ok`:
+    /// what a processor of cache model `C` reads of each EPT, with no table dropped and unreleased
     /// (`lemma_missed_ept_writes`), what the IOMMUs read of their tables, and each IOMMU's
     /// invariant, which reads memory only through those (`lemma_dma_framed`).
     pub proof fn lemma_missed_writes<C: CacheModel>(
