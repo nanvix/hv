@@ -424,8 +424,8 @@ pub unsafe fn run(cpu: &PerCpu) {
         apic_id: cpu.apic_id,
     };
     // SAFETY: SVM is on with this CPU's host save area, and hv runs with RFLAGS.IF clear; the
-    // guest's VMCB keeps it to its code page, intercepts NMIs, and is this CPU's own; the host
-    // VMCB holds hv's state from `vmsave`; `mitigations` found what `switch` turns on;
+    // guest's VMCB keeps it to its code page, intercepts NMIs and no SMIs, and is this CPU's own; the
+    // host VMCB holds hv's state from `vmsave`; `mitigations` found what `switch` turns on;
     // IA32_DEBUGCTL holds 0, since `svm::start` cleared it (`hv_svm::cpu::enable`) and only the
     // trampoline writes it afterwards, putting 0 back, and the maps make the guest's writes to it
     // exit, as they make every MSR access but IA32_SPEC_CTRL's; and the kick is this CPU's, in

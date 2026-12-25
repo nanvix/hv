@@ -25,9 +25,9 @@ fn word(bits: &[u32]) -> u32 {
 #[test]
 fn every_vmcb_intercepts_what_no_guest_may_run() {
     let v = Vectors::of(NONE, true);
-    // 00Ch: SMI (2), INIT (3), CPUID (18), INVD (22), INVLPGA (26), IOIO_PROT (27), MSR_PROT
-    // (28), and shutdown (31).
-    assert_eq!(v.misc1, word(&[2, 3, 18, 22, 26, 27, 28, 31]));
+    // 00Ch: INIT (3), CPUID (18), INVD (22), INVLPGA (26), IOIO_PROT (27), MSR_PROT (28), and
+    // shutdown (31).
+    assert_eq!(v.misc1, word(&[3, 18, 22, 26, 27, 28, 31]));
     // 010h: VMRUN to SKINIT (0 to 6), ICEBP (8), XSETBV (13), and RDPRU (14).
     assert_eq!(v.misc2, word(&[0, 1, 2, 3, 4, 5, 6, 8, 13, 14]));
     // 014h: INVLPGB (0).

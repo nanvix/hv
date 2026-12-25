@@ -37,8 +37,8 @@ pub enum Decoded {
     Exit(Exit),
     /// Fetches the intercepted instruction's bytes, and decodes it (V8e).
     Instruction,
-    /// Enters the guest again, after a gate check: the exit was an SMI, which SMM took in hv's
-    /// context once GIF was set again.
+    /// Enters the guest again, after a gate check: the exit was an SMI, which only a child's VMCB
+    /// intercepts, and which SMM took in hv's context once GIF was set again.
     Again,
 }
 

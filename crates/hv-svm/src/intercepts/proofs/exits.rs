@@ -9,6 +9,7 @@
 
 use hv_hwspec::bits::bit;
 use hv_hwspec::svm::caps::SvmCaps;
+use hv_hwspec::svm::exit::{VMEXIT_SMI, intercepted};
 use hv_hwspec::svm::intercepts::{Instruction, exception_exits, intercepts_modeled};
 use hv_hwspec::svm::vmcb::Control;
 use hv_virt::block::ControlBlock;
@@ -40,9 +41,10 @@ pub open spec fn nmi_waits(b: Block) -> bool {
 /// Controls `c` whose vectors are `x`'s (`spec::vectors`), and what an entry adds to them, make a
 /// guest exit by exactly the intercepts of `x`, and by what every VMCB intercepts, by hv-hwspec's
 /// model, which covers them (`intercepts_modeled`). An entry adds the intercepts of CR0's and
-/// CR4's accesses `cr`, those of the selective CR0 write, of VINTR, and of IRET `events`, INVLPGB's
-/// where the CPU has it (`invlpgb`), and, for a step (`armed`), those of physical interrupts and of
-/// every exception that has one (`step::spec::vectors`), by which the guest exits then too.
+/// CR4's accesses `cr`, those of the selective CR0 write, of VINTR, of IRET, and of SMIs `events`,
+/// INVLPGB's where the CPU has it (`invlpgb`), and, for a step (`armed`), those of physical
+/// interrupts and of every exception that has one (`step::spec::vectors`), by which the guest exits
+/// then too.
 proof fn lemma_exits(c: Control, x: Intercepts, invlpgb: bool, armed: bool, cr: u32, events: u32)
     requires
         ({
@@ -50,7 +52,7 @@ proof fn lemma_exits(c: Control, x: Intercepts, invlpgb: bool, armed: bool, cr: 
             &&& c.intercept_cr == v.cr | cr && cr & 0x11_0011 == cr
             &&& c.intercept_exceptions == v.exceptions | flag(armed, !RESERVED_VECTORS)
             &&& c.intercept_misc1 == v.misc1 | events | flag(armed, INTR)
-            &&& events & 0x10_0030 == events
+            &&& events & 0x10_0034 == events
             &&& c.intercept_misc2 == v.misc2 | 1
             &&& c.intercept_misc3 == v.misc3 | flag(invlpgb, INVLPGB)
         }),
@@ -65,13 +67,14 @@ proof fn lemma_exits(c: Control, x: Intercepts, invlpgb: bool, armed: bool, cr: 
         ),
         always_exits(c, invlpgb),
         exits_if(c, Instruction::Iret, events & IRET != 0),
+        intercepted(c, VMEXIT_SMI) == (events & SMI != 0),
         intercepts_modeled(c, invlpgb),
 {
     assert(INTR == 0x1 && NMI == 0x2 && RDPMC == 0x8000 && PAUSE == 0x80_0000 && HLT == 0x100_0000)
         by (compute_only);
     assert(WBINVD == 0x200 && MONITOR == 0x400 && MWAIT == 0x800) by (compute_only);
-    assert(CR8_READ | CR8_WRITE == 0x100_0100 && RESERVED_VECTORS == 0x204 && IRET == 0x10_0000)
-        by (compute_only);
+    assert(CR8_READ | CR8_WRITE == 0x100_0100 && RESERVED_VECTORS == 0x204) by (compute_only);
+    assert(IRET == 0x10_0000 && SMI == 0x4) by (compute_only);
     let (w, a, b, d, e, f, g) = (
         c.intercept_misc1,
         flag(x.external_interrupt, INTR),
@@ -88,20 +91,21 @@ proof fn lemma_exits(c: Control, x: Intercepts, invlpgb: bool, armed: bool, cr: 
         &&& (w & (1u64 << 15u64) != 0) == (d != 0)
         &&& (w & (1u64 << 23u64) != 0) == (e != 0)
         &&& (w & (1u64 << 24u64) != 0) == (f != 0)
-        &&& w & (1u64 << 2u64) != 0 && w & (1u64 << 3u64) != 0 && w & (1u64 << 18u64) != 0
-        &&& w & (1u64 << 22u64) != 0 && w & (1u64 << 26u64) != 0 && w & (1u64 << 27u64) != 0
-        &&& w & (1u64 << 28u64) != 0 && w & (1u64 << 31u64) != 0
+        &&& w & (1u64 << 3u64) != 0 && w & (1u64 << 18u64) != 0 && w & (1u64 << 22u64) != 0
+        &&& w & (1u64 << 26u64) != 0 && w & (1u64 << 27u64) != 0 && w & (1u64 << 28u64) != 0
+        &&& w & (1u64 << 31u64) != 0
         &&& (w & (1u64 << 20u64) != 0) == (events & 0x10_0000 != 0)
+        &&& (w & (1u64 << 2u64) != 0) == (events & 0x4 != 0)
     }) by (bit_vector)
         requires
-            w == 0x9c44_000c | (a | b) | (d | e | f) | events | g,
+            w == 0x9c44_0008 | (a | b) | (d | e | f) | events | g,
             a == 0 || a == 0x1,
             b == 0 || b == 0x2,
             d == 0 || d == 0x8000,
             e == 0 || e == 0x80_0000,
             f == 0 || f == 0x100_0000,
             g == 0 || g == 0x1,
-            events & 0x10_0030 == events,
+            events & 0x10_0034 == events,
     ;
     let (w, a, b, d) = (
         c.intercept_misc2,
@@ -336,10 +340,11 @@ proof fn lemma_added(b: Block)
 
 /// By hv-hwspec's model, under the VMCB with which VMRUN enters block `b`, for a step or not
 /// (`armed`), the guest exits by exactly hv-virt's intercepts that the block has (during a step, by
-/// physical interrupts and by every exception too), by what every VMCB intercepts, at IRET where hv
-/// waits for the end of NMI blocking (`nmi_waits`), and at every access to CR0 and CR4 that hv's
-/// ownership of their bits needs, while the registers hold these bits as they did at the entry,
-/// whatever the guest does to the others (`v0`, `v4`). They do for the whole run
+/// physical interrupts and by every exception too), by what every VMCB intercepts, by SMIs exactly
+/// where the guest is a child (unless HWCR.SMMLOCK has the processor ignore that intercept,
+/// §15.13.3), at IRET where hv waits for the end of NMI blocking (`nmi_waits`), and at every access to
+/// CR0 and CR4 that hv's ownership of their bits needs, while the registers hold these bits as they
+/// did at the entry, whatever the guest does to the others (`v0`, `v4`). They do for the whole run
 /// (`lemma_owned_kept`).
 pub proof fn lemma_vmrun(caps: SvmCaps, b: Block, invlpgb: bool, armed: bool, asid: u32, tlb: u8)
     ensures
@@ -355,6 +360,7 @@ pub proof fn lemma_vmrun(caps: SvmCaps, b: Block, invlpgb: bool, armed: bool, as
                 },
             )
             &&& always_exits(c, invlpgb)
+            &&& intercepted(c, VMEXIT_SMI) == b.placement().child
             &&& exits_if(c, Instruction::Iret, nmi_waits(b))
             &&& forall|v0: u64, v4: u64|
                 {
@@ -371,11 +377,29 @@ pub proof fn lemma_vmrun(caps: SvmCaps, b: Block, invlpgb: bool, armed: bool, as
     let o = cr_intercepts(g.cr0_owned, g.cr4_owned, g.reg(Reg::Cr0), g.reg(Reg::Cr4));
     let w = window_intercepts(g, b.spec_iret_step());
     lemma_added(b);
-    let (m1, m2, o1, w0, s) = (v.misc1, v.misc2, o.1, w.0, flag(armed, INTR));
-    assert((m1 | o1 | w0) | s == m1 | (o1 | w0) | s && m2 | 1 | 0 == m2 | 1) by (bit_vector);
-    lemma_exits(c, g.intercepts, invlpgb, armed, o.0, o.1 | w.0);
+    let (m1, m2, o1, w0, i, s) = (
+        v.misc1,
+        v.misc2,
+        o.1,
+        w.0,
+        flag(b.placement().child, SMI),
+        flag(armed, INTR),
+    );
+    assert(SMI == 0x4 && IRET == 0x10_0000) by (compute_only);
+    assert((m1 | o1 | w0 | i) | s == m1 | (o1 | w0 | i) | s && m2 | 1 | 0 == m2 | 1)
+        by (bit_vector);
+    assert({
+        &&& (o1 | w0 | i) & 0x10_0034 == (o1 | w0 | i)
+        &&& (o1 | w0 | i) & 0x10_0000 == (o1 | w0) & 0x10_0000
+        &&& ((o1 | w0 | i) & 0x4 != 0) == (i != 0)
+    }) by (bit_vector)
+        requires
+            (o1 | w0) & 0x10_0030 == o1 | w0,
+            i == 0 || i == 0x4,
+    ;
+    lemma_exits(c, g.intercepts, invlpgb, armed, o.0, o.1 | w.0 | i);
     let (cr, o0) = (v.cr, o.0);
-    assert((cr | o0) & o0 == o0 && ((m1 | o1 | w0) | s) & o1 == o1) by (bit_vector);
+    assert((cr | o0) & o0 == o0 && ((m1 | o1 | w0 | i) | s) & o1 == o1) by (bit_vector);
     let (cr0, cr4, r0, r4) = (g.cr0_owned, g.cr4_owned, g.reg(Reg::Cr0), g.reg(Reg::Cr4));
     assert forall|v0: u64, v4: u64|
         v0 & cr0.mask == r0 & cr0.mask && v4 & cr4.mask == r4

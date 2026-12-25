@@ -22,8 +22,8 @@ use vstd::prelude::*;
 use crate::block::events::spec::{virtual_interrupt, window_intercepts};
 use crate::block::spec::frame_ok;
 use crate::block::{Block, SVME};
-use crate::intercepts::spec::vectors;
-use crate::intercepts::{IRET, VINTR};
+use crate::intercepts::spec::{flag, vectors};
+use crate::intercepts::{IRET, SMI, VINTR};
 use crate::view::spec::{attributes, cr_intercepts, vmcb_attributes};
 
 use super::spec::*;
@@ -203,10 +203,11 @@ pub proof fn lemma_apic_unvirtualized(caps: SvmCaps, b: Block)
         } else {
             0
         };
-        assert(entered(caps, b).control.intercept_misc1 == x.misc1 | o.1 | (VINTR | iret));
+        let smi = flag(b.placement().child, SMI);
+        assert(entered(caps, b).control.intercept_misc1 == x.misc1 | o.1 | (VINTR | iret) | smi);
         let (p, i) = (x.misc1 | o.1, iret);
         assert(VINTR == 0x10u32) by (compute_only);
-        assert((p | (0x10u32 | i)) & 0x10u32 != 0) by (bit_vector);
+        assert((p | (0x10u32 | i) | smi) & 0x10u32 != 0) by (bit_vector);
     }
 }
 
