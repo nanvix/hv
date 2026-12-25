@@ -13,6 +13,8 @@
 //! - `child`: the payload is the kernel of one of hv's children, under OpenVMM, so it runs a child's
 //!   cases in place of the root's, and then powers the machine off. `child=resets` and
 //!   `child=rounds` run a case for a child on two VPs or more instead, the second one without end.
+//! - `smi`: on QEMU's Q35, run the case that puts an SMI handler of its own into SMM, in place of the
+//!   root's cases.
 //! - `nested`: with `env=hv`, hv runs under another hypervisor that forces MWAIT and MONITOR exits,
 //!   as QEMU's WHPX does, so hv hides MONITOR and MWAIT from the root. `nested=kvm` instead: hv
 //!   runs under KVM, which forces neither, so hv leaves their leaf to the root. The cpuid case, the
@@ -55,6 +57,8 @@ pub struct Options {
     pub chain: bool,
     /// The child's cases to run in place of the root's, before the machine powers off, if any.
     pub child: Option<&'static [Case]>,
+    /// Whether to run the case that takes SMM over in place of the root's.
+    pub smi: bool,
 }
 
 impl Options {
@@ -64,10 +68,13 @@ impl Options {
             console: console::DEFAULT,
             chain: false,
             child: None,
+            smi: false,
         };
         for word in cmdline.split(u8::is_ascii_whitespace) {
             if word == b"chain" {
                 options.chain = true;
+            } else if word == b"smi" {
+                options.smi = true;
             } else if word == b"child" {
                 options.child = Some(cases::CHILD);
             } else if let Some(cases) = word.strip_prefix(b"child=") {

@@ -64,7 +64,7 @@ pub(super) proof fn lemma_qualification(q: u64)
 }
 
 /// The basic exit reasons that `Exit::described` reads (Appendix C).
-pub(super) proof fn lemma_reasons()
+pub(crate) proof fn lemma_reasons()
     ensures
         EXIT_EXTERNAL_INTERRUPT == 1 && EXIT_TRIPLE_FAULT == 2 && EXIT_INIT == 3
             && EXIT_INTERRUPT_WINDOW == 7 && EXIT_NMI_WINDOW == 8 && EXIT_CPUID == 10,
@@ -87,6 +87,21 @@ pub(super) proof fn lemma_reasons()
         && EXIT_MONITOR == 39 && EXIT_PAUSE == 40 && EXIT_EPT_VIOLATION == 48) by (compute_only);
     assert(EXIT_EPT_MISCONFIG == 49 && EXIT_INVEPT == 50 && EXIT_INVVPID == 53 && EXIT_WBINVD == 54
         && EXIT_XSETBV == 55 && EXIT_ENCLS == 60) by (compute_only);
+}
+
+/// An exit `e` that ran the guest, with an NMI's or a machine check's report `m`, is that exit, or
+/// an unsupported one, of which `Exit::described` says nothing.
+pub(crate) proof fn lemma_acted_on(m: model::ExitInfo, e: Exit)
+    requires
+        e.described(m),
+        e.entered(),
+        e.wf(),
+        !(e is Unsupported),
+    ensures
+        Exit::Nmi.described(m) <==> e is Nmi,
+        (Exit::MachineCheck { entry: false }).described(m) <==> e is MachineCheck,
+{
+    lemma_reasons();
 }
 
 /// Every report `m` of exit `raw` (`run::spec::reported`) describes exit `e` where `raw`'s own

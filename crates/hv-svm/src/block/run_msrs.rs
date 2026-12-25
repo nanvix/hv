@@ -37,6 +37,8 @@ use vstd::raw_ptr::ptr_ref;
 
 #[cfg(verus_only)]
 use super::entry::spec::{controls_ok, entered, spec_ctrl_ok, valid};
+#[cfg(verus_only)]
+use super::spec::maps_ok;
 use super::{Block, DEBUGCTL_BTF, page_mut};
 
 #[cfg(verus_keep_ghost)]
@@ -188,6 +190,8 @@ impl Block {
             old(self).exited() ==> final(self).exited(),
             final(self).state() == old(self).state(),
     {
+        // The filter stays as it is, so this proof doesn't look into where its maps are.
+        hide(maps_ok);
         proof {
             use_type_invariant(&*self);
         }
@@ -203,7 +207,7 @@ impl Block {
         if ok && !self.controls.spec_ctrl_virtualized {
             self.controls.spec_ctrl = taken;
             proof {
-                assert(self.guest().regs =~= old(self).guest().regs);
+                super::proofs::lemma_controls_keep_regs(*old(self), *self);
             }
         }
         if ok && switched {
