@@ -292,7 +292,12 @@ impl<B: ControlBlock> Step<B> {
         &&& match self {
             Step::Planned(l) => planned(l, from, to),
             Step::Ran => ran(from, to),
-            Step::Untaken(u) => u.ok() && gave_back(u.injection, u.carried, from, to),
+            Step::Untaken(u) => u.ok() && from.rec.apic && gave_back(
+                u.injection,
+                u.carried,
+                from,
+                to,
+            ),
             Step::Given(g) => g.ok() && !from.rec.apic && gave_back(
                 g.injection,
                 g.carried,
@@ -857,11 +862,12 @@ impl<B: ControlBlock> Steps<B> {
         r
     }
 
-    /// Adds that hv gave back the delivery that `u` says, at an exit whose entry carried the PIC's vector
-    /// that `u` names.
+    /// Adds that hv gave back to a stage B VP's APIC side the delivery that `u` says, at an exit whose
+    /// entry carried the PIC's vector that `u` names.
     pub proof fn untake(self, u: Untaken) -> (r: Self)
         requires
             u.ok(),
+            self.rec().apic,
             self.exiting(u.carried),
         ensures
             r.still(self, u.carried),
