@@ -316,25 +316,27 @@ pub open(crate) spec fn gave(cpu: Cpu, b: Block, m: model::ExitInfo, g: Gave) ->
         },
         Gave::Invalid(v) => !(vm_entry_checks_pass(cpu.caps@, v.checked, v.launched, v.launched)
             && run::spec::fields_written(v.checked.controls)),
-        Gave::Unfit(v, s) => !(canonical_guest(v.checked.guest) && cpu.spec_valid(
+        Gave::Unfit(v, s, _) => !(canonical_guest(v.checked.guest) && cpu.spec_valid(
             &Block { vmcs: v, spec_ctrl: s, ..b },
         )),
-        Gave::Unkept(before, after) => b.child && !child_kept(before, after),
+        Gave::Unkept(before, after, _) => b.child && !child_kept(before, after),
     }
 }
 
 /// Exit `info`, with report `m`, is the one that the processor took, as `enter` recorded how the
 /// entry ended (`g`, `Block::gave`): VMREADs of the VM-exit information fields gave exit `raw`
 /// (`run::spec::read`), whose report `m` is, and which the decoder took `info` from, as
-/// `exits::decode` takes it: with that exit reason; never a held-back one, nor one that the decoder
-/// `declined` (which `Processor::took` says, as it needs the block); unsupported where the
-/// IDT-vectoring information is valid but names no event that the decoder reads; a nested fault
-/// never `reserved`, with a linear address exactly where the qualification's bit 7 says that it's
-/// valid; and an LMSW with the source in the qualification's bits 31:16. Or hv refused it as an
-/// access to a control register, with the exit reason and LMSW source that the decoder read; or,
-/// where `raw`'s exit reason is a machine check that failed the entry (basic reason 41 with bit
-/// 31), it's that machine check, with that reason; the gate held the entry back; or `enter` put
-/// the block back, with an unsupported exit.
+/// `exits::decode` takes it: with that exit reason; one that ran the guest (`Exit::entered`); never
+/// one that the decoder `declined` (which `Processor::took` says, as it needs the block);
+/// unsupported where the IDT-vectoring information is valid but names no event that the decoder
+/// reads; a nested fault never `reserved`, with a linear address exactly where the qualification's
+/// bit 7 says that it's valid; and an LMSW with the source in the qualification's bits 31:16. Or hv
+/// refused it as an access to a control register, with the exit reason and LMSW source that the
+/// decoder read; or, where `raw`'s exit reason is a machine check that failed the entry (basic
+/// reason 41 with bit 31), it's that machine check, with that reason; the gate held the entry back;
+/// or `enter` put the block back, with the unsupported exit whose payload is `u32::MAX` and the
+/// exit reason of the exit that the processor took (`Unfit`, `Unkept`), or 0 where no exit reached
+/// it (`Invalid`).
 pub open spec fn took(g: Gave, m: model::ExitInfo, info: ExitInfo) -> bool {
     match g {
         Gave::Decoded(raw) => run::spec::read(raw) && if raw.reason == 0x8000_0029 {
@@ -343,7 +345,7 @@ pub open spec fn took(g: Gave, m: model::ExitInfo, info: ExitInfo) -> bool {
             &&& m == run::spec::report(raw)
             &&& info.reason == raw.reason
             &&& info.exit is Unsupported ==> info.exit == (Exit::Unsupported { reason: raw.reason })
-            &&& !(info.exit is Gated)
+            &&& info.exit.entered()
             &&& info.exit matches Exit::NestedFault { linear, reserved, .. } ==> !reserved && (
             linear is Some == (raw.qualification & 0x80 != 0))
             &&& info.exit matches Exit::CrAccess { op: CrOp::Lmsw { source }, .. } ==> source == ((
@@ -360,7 +362,13 @@ pub open spec fn took(g: Gave, m: model::ExitInfo, info: ExitInfo) -> bool {
             raw.qualification >> 16) & 0xffff) as u16
         },
         Gave::Held => info.exit is Gated,
-        _ => info.exit is Unsupported,
+        Gave::Invalid(_) => info.exit == (Exit::Unsupported { reason: u32::MAX }) && info.reason
+            == 0,
+        Gave::Unfit(_, _, raw) | Gave::Unkept(_, _, raw) => {
+            &&& run::spec::read(raw)
+            &&& info.exit == (Exit::Unsupported { reason: u32::MAX })
+            &&& info.reason == raw.reason
+        },
     }
 }
 

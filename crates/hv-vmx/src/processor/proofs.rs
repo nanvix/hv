@@ -903,7 +903,7 @@ pub(crate) proof fn lemma_gave(
     assert(b.guest().regs =~= c.guest().regs);
     assert(b.guest() == c.guest());
     if r.exit is Unsupported && info.exit is Unsupported {
-        if let Gave::Unfit(v, s) = g {
+        if let Gave::Unfit(v, s, _) = g {
             let (x, y) = (
                 Block { vmcs: v, spec_ctrl: s, ..b },
                 Block { vmcs: v, spec_ctrl: s, ..c },

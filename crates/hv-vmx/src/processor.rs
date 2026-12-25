@@ -137,10 +137,12 @@ pub ghost enum Gave {
     Refused(Exit, run::Exit),
     /// `run::run` didn't run shadow `v`, which `enter` prepared (`run::NotRun::Invalid`).
     Invalid(vmcs::Vmcs),
-    /// The shadow `v` and IA32_SPEC_CTRL `s` that the exit left, which `take` checked, don't pass.
-    Unfit(vmcs::Vmcs, u64),
-    /// A child's run left its guest state `after` from `before` (`child_kept`).
-    Unkept(hv_hwspec::vmx::guest::VmcsGuest, hv_hwspec::vmx::guest::VmcsGuest),
+    /// The shadow `v` and IA32_SPEC_CTRL `s` that exit `raw` left, which `take` checked, don't
+    /// pass.
+    Unfit(vmcs::Vmcs, u64, run::Exit),
+    /// A child's run, which ended with exit `raw`, left its guest state `after` from `before`
+    /// (`child_kept`).
+    Unkept(hv_hwspec::vmx::guest::VmcsGuest, hv_hwspec::vmx::guest::VmcsGuest, run::Exit),
 }
 
 impl Cpu {
@@ -653,17 +655,20 @@ impl Cpu {
         let ghost mut report = arbitrary();
         // Why the entry gives up, if it does.
         let ghost mut gave = Gave::Invalid(prepared.vmcs);
+        // The exit that reached the processor, if one did.
+        let ghost mut raw = arbitrary();
         let decoded = match outcome {
             Ok(exit) => {
                 reason = exit.reason;
                 proof {
                     report = run::spec::report(exit);
                     gave = Gave::Decoded(exit);
+                    raw = exit;
                 }
                 let decoded = self.take(&exit, block);
                 proof {
                     if decoded is None {
-                        gave = Gave::Unfit(block.vmcs, block.spec_ctrl);
+                        gave = Gave::Unfit(block.vmcs, block.spec_ctrl, raw);
                     }
                 }
                 decoded
@@ -683,14 +688,14 @@ impl Cpu {
                 return (info, Ghost(report), Ghost(gave));
             }
             proof {
-                gave = Gave::Unkept(saved.guest, block.vmcs.checked.guest);
+                gave = Gave::Unkept(saved.guest, block.vmcs.checked.guest, raw);
             }
         }
         let ghost taken = *block;
         let info = self.restore(block, saved, planned, reason, Ghost(prepared), Ghost(entered));
         proof {
             lemma_report(info);
-            if let Gave::Unfit(v, s) = gave {
+            if let Gave::Unfit(v, s, _) = gave {
                 assert(Block { vmcs: v, spec_ctrl: s, ..*block } == taken);
             }
         }
