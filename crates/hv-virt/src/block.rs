@@ -107,6 +107,13 @@ pub trait ControlBlock {
     /// but for the few that docs/theorem-coverage.md names (T6, #3017, #3026).
     spec fn switches(r: HwReg, spec_ctrl: bool) -> bool;
 
+    /// What the processor holds in register `r`, one that the backend switches, while the guest that hv
+    /// sees as `g` runs on its own registers (T6): the guest's value, as a number, in the form that the
+    /// backend's entries and exits move, and, of a general register, on the bits that the guest's mode
+    /// has. It goes by `g`'s registers alone (`Processor::lemma_held`). It's for a child: under VMX,
+    /// the root's CR2 and debug registers stay in the processor, and its block doesn't hold them.
+    spec fn held(g: Guest, r: HwReg) -> int;
+
     /// Whether the backend's entries and exits leave the processor's register `r` alone: the guest
     /// finds in it what the processor held when hv called `Processor::enter`, and after the exit
     /// the processor holds what the guest left. So hv can switch `r` around the runs of a block,

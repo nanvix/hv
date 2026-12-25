@@ -120,7 +120,8 @@ pub open spec fn ran_on<H>(
 /// `reported`: the first found what was due to the guest, each later one what the one before it
 /// left, and what the last one left is due next, but for the instructions that hv-svm completed and
 /// the page faults that it handed over in between, or for a put-back where hv gives up (`ended`).
-/// And the exit that `b` has a record of is the last VMRUN's (`recorded`).
+/// And the exit that `b` has a record of is the last VMRUN's (`recorded`). An `enter` that the gate held
+/// back made none.
 pub open spec fn ends<H>(
     r0: Runner<H>,
     r: Runner<H>,
@@ -131,6 +132,7 @@ pub open spec fn ends<H>(
 ) -> bool {
     &&& ended(r.on(), r0.spec_runs(), r.spec_runs(), b0.guest(), b.guest(), exit, reported)
     &&& recorded(r0, r, b)
+    &&& exit is Gated ==> r.spec_runs() == r0.spec_runs()
 }
 
 /// Route record `t` has the exit of the last run that the processor made since `enter` started with

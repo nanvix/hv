@@ -31,6 +31,8 @@
 //! puts the block back as it was before the VMRUN where the run left nothing to keep.
 
 use core::sync::atomic::AtomicU32;
+#[cfg(verus_only)]
+use hv_hwspec::regs::Reg as HwReg;
 use hv_hwspec::svm::caps::SvmCaps;
 #[cfg(verus_only)]
 use hv_hwspec::svm::caps::spec_ctrl_virt;
@@ -81,7 +83,7 @@ use crate::block::run::proofs::{
 #[cfg(verus_only)]
 use crate::block::run::regs::proofs::lemma_settles_but;
 #[cfg(verus_only)]
-use crate::block::run::regs::{handed, settles};
+use crate::block::run::regs::{self, handed, settles};
 #[cfg(verus_only)]
 use crate::block::run::spec::{adjusted_kept, formed, holds, owned_kept, same, switched};
 use crate::block::run::{Prepared, Snapshot};
@@ -987,6 +989,65 @@ impl<H: Port + Reentry> Processor for Runner<H> {
 
     open spec fn linear(&self) -> Set<u64> {
         self.spec_linear()
+    }
+
+    type Run = crate::cpu::Run;
+
+    open spec fn runs(&self) -> Seq<Run> {
+        self.spec_runs()
+    }
+
+    open spec fn found(e: Run, r: HwReg) -> int {
+        (e.found)(r)
+    }
+
+    open spec fn left(e: Run, r: HwReg) -> int {
+        (e.left)(r)
+    }
+
+    type On = crate::cpu::On;
+
+    open spec fn runs_on(&self) -> On {
+        self.on()
+    }
+
+    open spec fn exact(on: On, r: HwReg) -> bool {
+        regs::covered(on.spec_ctrl, r)
+    }
+
+    open spec fn loads(on: On, g: Guest, r: HwReg) -> bool {
+        regs::loadable(on.caps, g, r)
+    }
+
+    open spec fn goes_on(on: On, e: Run, f: Run) -> bool {
+        regs::continues(on, e, f.guest) && regs::finds(on, f, f.guest)
+    }
+
+    open spec fn takes(on: On, e: Run, g: Guest) -> bool {
+        regs::continues(on, e, g)
+    }
+
+    proof fn lemma_exact(on: On, g: Guest, r: HwReg) {
+    }
+
+    open spec fn own(&self, cpu: &Self, before: &Block, after: &Block, info: ExitInfo) -> bool {
+        &&& spec::ends(*cpu, *self, *before, *after, info.exit, spec::routed_last(*after, info))
+        &&& spec::took(*before, *after, info)
+    }
+
+    proof fn lemma_own(&self, cpu: &Self, before: &Block, after: &Block, info: ExitInfo) {
+        regs::proofs::lemma_own(
+            self.on(),
+            cpu.spec_runs(),
+            self.spec_runs(),
+            before.guest(),
+            after.guest(),
+            info.exit,
+            spec::routed_last(*after, info),
+        );
+    }
+
+    proof fn lemma_held(on: On, g: Guest, h: Guest, r: HwReg) {
     }
 
     open spec fn iret_ran(&self) -> bool {
