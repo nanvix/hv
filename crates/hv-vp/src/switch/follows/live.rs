@@ -11,8 +11,8 @@
 //!
 //! hv's handling of an exit neither reads the old ones nor writes them: it answers a call from the XMMs
 //! that it reads from the CPU, and an access to IA32_XSS or XCR0, which exits, from the record, which
-//! keeps those two current. So each step's fact holds for the records with the CPU's part, too
-//! (`lemma_live`), and hv-spec follows the run with it.
+//! keeps those two current. A stage B VP's accesses to CR8 go to its APIC side. So each step's fact holds for
+//! the records with the CPU's part, too (`lemma_live`), and hv-spec follows the run with it.
 
 use vstd::prelude::*;
 
@@ -22,6 +22,7 @@ use hv_spec::state::Event;
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
 use hv_virt::exit::ExitInfo;
+use hv_virt::exit::spec::apic_access;
 use hv_virt::guest::Reg;
 
 use super::spec::kept;
@@ -46,9 +47,21 @@ verus! {
 /// what `rec` has from before the run: the XSAVE area, and the switched MSRs but IA32_XSS. Under SVM, the
 /// VP's control block has the SYSCALL MSRs and IA32_KERNEL_GS_BASE during the run (`Guest::syscall`), but
 /// hv-spec's registers are read from the record's (`vps::regs::spec::held`), so `c` stands for them, too.
+/// And it does for a stage B VP's CR8: that's the class of the TPR in the VP's APIC side, which the record gets
+/// only after the run (`dispatch::ran::saved`).
 pub open spec fn live<B>(rec: Record<B>, c: Record<B>) -> Record<B> {
     let (m, x) = (c.msrs, rec.msrs);
-    Record { xsave_perm: c.xsave_perm, msrs: [m[0], m[1], m[2], m[3], m[4], m[5], x[6]], ..rec }
+    let cr8 = if rec.apic {
+        c.cr8
+    } else {
+        rec.cr8
+    };
+    Record {
+        xsave_perm: c.xsave_perm,
+        msrs: [m[0], m[1], m[2], m[3], m[4], m[5], x[6]],
+        cr8,
+        ..rec
+    }
 }
 
 /// Point `p` of a run, where the CPU holds `c` of the VP.
@@ -119,6 +132,8 @@ pub(super) proof fn lemma_live_own<B>(rec: Record<B>)
 
 /// What the CPU holds of the VP replaces what it held before.
 pub(super) proof fn lemma_live_over<B>(rec: Record<B>, a: Record<B>, to: Record<B>, b: Record<B>)
+    requires
+        rec.apic == to.apic,
     ensures
         live(live(rec, a), live(to, b)) == live(rec, b),
 {
@@ -128,8 +143,7 @@ pub(super) proof fn lemma_live_over<B>(rec: Record<B>, a: Record<B>, to: Record<
 }
 
 /// Where the host saves what the CPU holds at the run's end (`Host::leave`, `dispatch::ran::saved`), and
-/// IA32_XSS is still the record's, the run's last record with it is the one that the host saved, but for
-/// a stage B VP's CR8, which its APIC side gives.
+/// IA32_XSS is still the record's, the run's last record with it is the one that the host saved.
 pub proof fn lemma_live_shown<B: ControlBlock>(
     end: Record<B>,
     shown: Record<B>,
@@ -140,17 +154,15 @@ pub proof fn lemma_live_shown<B: ControlBlock>(
         saved(end, shown, left, lost),
         shown.msrs[6] == end.msrs[6],
     ensures
-        live(end, shown) == (Record { cr8: end.cr8, ..shown }),
-        !end.apic ==> live(end, shown) == shown,
+        live(end, shown) == shown,
 {
     reveal(saved);
     assert(live(end, shown).msrs@ =~= shown.msrs@);
     assert(live(end, shown).msrs =~= shown.msrs);
 }
 
-/// The record that hv leaves at an exit (`spec::kept`) keeps what the CPU holds of the VP. So where hv's work
-/// for the exit ended the run, `tail::lemma_tail` gives the record that the run returns with it, too.
-pub proof fn lemma_live_kept<B: ControlBlock>(p: Point<B>, c: Record<B>)
+/// The record that hv leaves at an exit (`spec::kept`) keeps what the CPU holds of the VP.
+pub(super) proof fn lemma_live_kept<B: ControlBlock>(p: Point<B>, c: Record<B>)
     ensures
         kept(live_point(p, c)) == live(kept(p), c),
 {
@@ -201,7 +213,7 @@ proof fn lemma_live_plan<B: ControlBlock>(
     }
 }
 
-/// `lemma_live` for a plan, whose windows depend on the VP's CR8 and its delivery to redo alone.
+/// `lemma_live` for a plan. Its windows read only the record's delivery to redo and a stage A VP's CR8.
 proof fn lemma_live_planned<B: ControlBlock>(
     l: Late<B>,
     w: Windows,
@@ -271,6 +283,7 @@ proof fn lemma_live_handled<B: ControlBlock>(
 )
     requires
         serves(before, after, x.exited.info, x.calls, x.read, x.syscfg, h),
+        before.apic ==> apic_access(x.exited.info.exit) is None,
     ensures
         serves(live(before, c), live(after, c), x.exited.info, x.calls, x.read, x.syscfg, h),
 {
@@ -294,6 +307,7 @@ proof fn lemma_live_handled<B: ControlBlock>(
 proof fn lemma_live_effected<B: ControlBlock>(x: Served<B>, c: Record<B>)
     requires
         x.exited.effected(x.calls, x.read, x.syscfg),
+        x.exited.ran.apic ==> apic_access(x.exited.info.exit) is None,
     ensures
         live_exit(x.exited, c).effected(x.calls, x.read, x.syscfg),
 {
@@ -318,6 +332,7 @@ proof fn lemma_live_effected<B: ControlBlock>(x: Served<B>, c: Record<B>)
 proof fn lemma_live_served<B: ControlBlock>(x: Served<B>, c: Record<B>)
     requires
         x.ok(),
+        x.exited.ran.apic ==> apic_access(x.exited.info.exit) is None,
     ensures
         (Served { exited: live_exit(x.exited, c), ..x }).ok(),
 {

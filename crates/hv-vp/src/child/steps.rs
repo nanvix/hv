@@ -217,9 +217,9 @@ pub enum Step<B> {
     /// the entries that the hold of its lock found and left.
     Untaken(Untaken),
     /// The exit's handling gave back to a stage A VP's slot an event that it displaced (`Given::ok`):
-    /// hv-spec's `Untake`, with the entries of the slot's event words that the write found and left
-    /// (`HeldBus::give`), as the DispatchVp glue's TRUSTED row ties the slot's events to the model
-    /// VP's.
+    /// hv-spec's `Untake` (`switch::follows::planned::lemma_given`), with the entries of the slot's event
+    /// words that the write found and left (`HeldBus::give`), as the DispatchVp glue's TRUSTED row ties the
+    /// slot's events to the model VP's.
     Given(Given),
     /// The exit's handling ended, with the PIC's vector that the entry carried back in the run page
     /// where it displaced that (`PicBack::ok`): hv-spec's `Untake` of the PIC's event, or nothing
@@ -264,7 +264,7 @@ pub enum Step<B> {
     /// hv finished the exit, a stage B VP's HLT or its access to its vLAPIC, whose work it did before
     /// (`finished`), and the run goes on, or ends for this reason. hv-spec's step for the exit is the work's:
     /// it has the return to the root that the work calls for, and the #GP(0) of an access that faults, which
-    /// hv raises only here. Where the VP makes its access again, hv-spec takes no step. hv's own return
+    /// hv raises only here. Where the VP makes its access again, hv-spec takes the VP's `Run`. hv's own return
     /// after the work, for the receivers of the VP's IPI, or from a slot that holds no APIC side, is
     /// hv-spec's `Exit::Yield` (hv-virt's `lemma_yield`).
     Finished(Option<Stop>),

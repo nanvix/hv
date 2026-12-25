@@ -1873,16 +1873,17 @@ that stand below, under "Not proved", "Trusted", and "Open".
     APIC side that hv-spec's steps left, which [composition](composition.md#transitions-and-the-abstraction) argues
     (#2820). On the word of hv's DispatchVp glue, it also takes that hv finds a stage A VP's pending events in its
     slot, for a plan and where an event goes back, and that hv read the window that the VMM asks for as the model has
-    it, at a stage B VP's HLT. The list has
-    the steps in the middle of a stage B VP's exit: an access to its vLAPIC, its halt, and its events that go back, of
-    which it loses none but a PIC vector for which its run page has no room (`none_lost`). That the run writes the VP's
-    APIC side in no hold without a step is the code's. hv has one such hold, for an IPI that the VP sends itself
+    it, at a stage B VP's HLT. The list has the steps in the middle of an exit, too: a stage B VP's access to its
+    vLAPIC and its halt, and the events that go back, of which a run loses none but a PIC vector for which its run
+    page has no room (`none_lost`). That the run writes a stage A VP's slot, and a stage B VP's APIC side, nowhere but
+    in its steps is the code's. hv has one such write of the side without a step, for an IPI that the VP sends itself
     (`HeldBus::send_ipi`), and its step is the receiver's (#3135). Nor does the list say that hv sends the IPI that an
     access to the ICR asks for, or why hv leaves an access to a page that the vLAPIC claims to the VMM. hv-spec's
     delivery of an IPI (`Step::Ipi`) asks for no such access either: that hv sends no other is in the contract of hv's
     send (`Directory::send_ipi`). Where hv's work for an exit ends the run, at a HLT after which a stage B VP sleeps and
     at an EOI for the VMM, hv-spec's VP is idle from there on. What the run returns is still that VP, given that the
-    exit cut no delivery short (`tail::lemma_tail`). Processors report none for such an exit, but no contract says so.
+    exit cut no delivery short (`tail::lemma_tail`, `lemma_returned`). Processors report none for such an exit, but no
+    contract says so.
     hv switches a VP's XSAVE area and some of its MSRs in software, so while the VP runs, the CPU has them, and the
     run's record has the ones from before the run. The lemma takes what the CPU holds in their place, whatever it is
     (`follows::live`). That the host loads it before the run, reads a call's XMMs from it, and saves it after the run,
