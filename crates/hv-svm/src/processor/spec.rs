@@ -23,7 +23,7 @@ use crate::block::events::spec::{debug_taken, injected_rip, own_debug, window_at
 use crate::block::exit::spec::{nmi_owed, source};
 use crate::block::exit::{Broke, End, Route, Routed};
 use crate::block::run::regs::{carried, ended, keeps_left, ran_once, run_of, takes};
-use crate::block::run::spec::{entered_from, owned_kept};
+use crate::block::run::spec::{beside_kept, entered_from, formed, owned_kept};
 use crate::cpu::{On, Run, Vmrun};
 use crate::exits::decode::Decoded;
 use crate::exits::decode::spec::{debug_conditions, decode};
@@ -120,7 +120,8 @@ pub open spec fn ran_on<H>(
 /// `reported`: the first found what was due to the guest, each later one what the one before it
 /// left, and what the last one left is due next, but for the instructions that hv-svm completed and
 /// the page faults that it handed over in between, or for a put-back where hv gives up (`ended`).
-/// And the exit that `b` has a record of is the last VMRUN's (`recorded`).
+/// And the exit that `b` has a record of is the last VMRUN's (`recorded`). An `enter` that the gate held
+/// back made none.
 pub open spec fn ends<H>(
     r0: Runner<H>,
     r: Runner<H>,
@@ -131,6 +132,7 @@ pub open spec fn ends<H>(
 ) -> bool {
     &&& ended(r.on(), r0.spec_runs(), r.spec_runs(), b0.guest(), b.guest(), exit, reported)
     &&& recorded(r0, r, b)
+    &&& exit is Gated ==> r.spec_runs() == r0.spec_runs()
 }
 
 /// Route record `t` has the exit of the last run that the processor made since `enter` started with
@@ -161,17 +163,19 @@ pub open spec fn recorded<H>(r0: Runner<H>, r: Runner<H>, b: Block) -> bool {
 
 /// Block `b` holds the exit of run `e`, which processor `on` made, as `Runner::enter_once` hands it
 /// on: what the processor reported of the exit (`Run::exit`); what the guest left in each register,
-/// on the bits that the register holds (`takes`, `keeps_left`), with the rest of its view as it went
-/// in, the pending debug exceptions among it, which only the block has; and the RIP at which it
-/// entered, with the one that goes back in its place if the exit cut a software event's delivery
-/// short. It leaves the registers' other bits open, IA32_DEBUGCTL, and IA32_SPEC_CTRL where hv
-/// doesn't switch it (#3026).
+/// on the bits that the register holds (`takes`, `keeps_left`), with hv's forms of the others
+/// (`formed`), with the rest of its view as it went in, and with what only the block has of it
+/// (`beside_kept`); and the RIP at which it entered, with the one that goes back in its place if
+/// the exit cut a software event's delivery short. It leaves open the bits of CR0, DR6, and DR7
+/// that read as fixed values, which are as the processor saved them, IA32_DEBUGCTL, and
+/// IA32_SPEC_CTRL where hv doesn't switch it (#3026).
 pub open spec fn holds_exit(on: On, e: Run, b: Block) -> bool {
     let g = b.guest();
     &&& e.exit == b.page()@.control
     &&& g == (Guest { regs: g.regs, syscall: g.syscall, spec_ctrl: g.spec_ctrl, ..e.guest })
     &&& takes(on, e, g) && keeps_left(e, g)
-    &&& g.reg(Reg::PendingDebug) == e.guest.reg(Reg::PendingDebug)
+    &&& beside_kept(e.guest, g)
+    &&& formed(b)
     &&& b.entry_rip() == injected_rip(e.guest) && b.rewind_rip() == e.guest.reg(Reg::Rip)
 }
 

@@ -61,6 +61,8 @@ use crate::inputs::{Inputs, event_ok, restore, take};
 #[cfg(verus_only)]
 use crate::inputs::{lemma_kept_idle, lemma_kept_same, lemma_kept_trans, lemma_undoes_same, took};
 #[cfg(verus_only)]
+use crate::record::proofs::lemma_active;
+#[cfg(verus_only)]
 use crate::record::spec::{checkable, lemma_derived_cr8, ready};
 use crate::record::{Record, XsaveArea};
 use crate::switch::area_header_ok;
@@ -603,6 +605,7 @@ fn run_loaded<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::
         features_hosted(*old(rec)),
         limits_ok(old(rec).table(), old(rec).limits),
         old(rec).rooted(bus@.sender()),
+        old(rec).block.guest().activity is Active,
         pic matches Some(v) ==> 16 <= v,
         bus.of_side(old(last)@),
     ensures
@@ -690,6 +693,7 @@ fn run_held<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Bl
         old(checks).cpu() == old(cpu).cpu(),
         old(rec).parkable::<M>(old(cpu).caps()),
         old(rec).rooted(bus@.sender()),
+        old(rec).block.guest().activity is Active,
         asleep is None ==> msrs_take(*old(rec), rules),
         // What the flush rule reads (`Binding::stale`) is as the dispatch found it, but for the
         // VP's last CPU, which a latched INIT drops.
@@ -1133,6 +1137,10 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
         return (Err(refused), None, Ghost(seen));
     }
     let mut claim = slot.run(claim, binding.cpu);
+    proof {
+        // The dispatch found the VP not shut down, and kept its activity since.
+        lemma_active(claim.record(), caps);
+    }
     let (end, deadline) = run_held::<P, H, M>(
         cpu,
         binding,

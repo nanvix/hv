@@ -31,6 +31,8 @@
 //! puts the block back as it was before the VMRUN where the run left nothing to keep.
 
 use core::sync::atomic::AtomicU32;
+#[cfg(verus_only)]
+use hv_hwspec::regs::Reg as HwReg;
 use hv_hwspec::svm::caps::SvmCaps;
 #[cfg(verus_only)]
 use hv_hwspec::svm::caps::spec_ctrl_virt;
@@ -81,9 +83,9 @@ use crate::block::run::proofs::{
 #[cfg(verus_only)]
 use crate::block::run::regs::proofs::lemma_settles_but;
 #[cfg(verus_only)]
-use crate::block::run::regs::{handed, settles};
+use crate::block::run::regs::{self, handed, settles};
 #[cfg(verus_only)]
-use crate::block::run::spec::{adjusted_kept, holds, owned_kept, same, switched};
+use crate::block::run::spec::{adjusted_kept, formed, holds, owned_kept, same, switched};
 use crate::block::run::{Prepared, Snapshot};
 use crate::caps::Caps;
 use crate::cpu::{Cpu, Mitigations, Paging, Permit, Vmrun};
@@ -804,7 +806,7 @@ impl<H> Runner<H> {
     /// #DB made there, and settles the save area. A step's run switches nothing
     /// (`Block::prepare_switch`), so its exit leaves the VP's IA32_DEBUGCTL as it was. What hv-svm
     /// changes itself around a run stays as the guest left it (`adjusted_kept`), and so does where
-    /// RIP goes back to.
+    /// RIP goes back to, and the save area has hv's forms (`formed`).
     ///
     /// Its contract says only what `enter_once` ensures of the block, so that `enter_once`'s query
     /// doesn't carry the terms of these steps.
@@ -846,6 +848,7 @@ impl<H> Runner<H> {
                 })
                 &&& settles(handed(*old(block), *switch), final(block).guest())
                 &&& adjusted_kept(*old(block), final(block).guest())
+                &&& formed(*final(block))
                 &&& final(block).entry_rip() == old(block).entry_rip()
                 &&& final(block).rewind_rip() == old(block).rewind_rip()
                 &&& owned_kept(final(block).guest(), taken.guest())
@@ -986,6 +989,65 @@ impl<H: Port + Reentry> Processor for Runner<H> {
 
     open spec fn linear(&self) -> Set<u64> {
         self.spec_linear()
+    }
+
+    type Run = crate::cpu::Run;
+
+    open spec fn runs(&self) -> Seq<Run> {
+        self.spec_runs()
+    }
+
+    open spec fn found(e: Run, r: HwReg) -> int {
+        (e.found)(r)
+    }
+
+    open spec fn left(e: Run, r: HwReg) -> int {
+        (e.left)(r)
+    }
+
+    type On = crate::cpu::On;
+
+    open spec fn runs_on(&self) -> On {
+        self.on()
+    }
+
+    open spec fn exact(on: On, r: HwReg) -> bool {
+        regs::covered(on.spec_ctrl, r)
+    }
+
+    open spec fn loads(on: On, g: Guest, r: HwReg) -> bool {
+        regs::loadable(on.caps, g, r)
+    }
+
+    open spec fn goes_on(on: On, e: Run, f: Run) -> bool {
+        regs::continues(on, e, f.guest) && regs::finds(on, f, f.guest)
+    }
+
+    open spec fn takes(on: On, e: Run, g: Guest) -> bool {
+        regs::continues(on, e, g)
+    }
+
+    proof fn lemma_exact(on: On, g: Guest, r: HwReg) {
+    }
+
+    open spec fn own(&self, cpu: &Self, before: &Block, after: &Block, info: ExitInfo) -> bool {
+        &&& spec::ends(*cpu, *self, *before, *after, info.exit, spec::routed_last(*after, info))
+        &&& spec::took(*before, *after, info)
+    }
+
+    proof fn lemma_own(&self, cpu: &Self, before: &Block, after: &Block, info: ExitInfo) {
+        regs::proofs::lemma_own(
+            self.on(),
+            cpu.spec_runs(),
+            self.spec_runs(),
+            before.guest(),
+            after.guest(),
+            info.exit,
+            spec::routed_last(*after, info),
+        );
+    }
+
+    proof fn lemma_held(on: On, g: Guest, h: Guest, r: HwReg) {
     }
 
     open spec fn iret_ran(&self) -> bool {
