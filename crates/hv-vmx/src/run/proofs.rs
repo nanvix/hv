@@ -382,6 +382,7 @@ pub proof fn lemma_read_back(read: Vmcs, v: Vmcs)
         read_back(v),
 {
     reveal(guest_read);
+    reveal(read_back);
     let x = choose|x: u64| #[trigger]
         vmx::gave(field::GUEST_INTERRUPTIBILITY, x) && x as u32
             == read.checked.guest.interruptibility;

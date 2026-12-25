@@ -488,6 +488,7 @@ pub open spec fn read_guest(v: Vmcs) -> bool {
 /// Shadow `v`'s guest state is what `run` reads back after an exit: what VMREAD gave
 /// (`guest_read`), but for the bits of CR0 and CR4 that hv owns (`cr0_mask`, `cr4_mask`), which
 /// `run` puts back, and blocking by NMI (interruptibility bit 3), which it may drop.
+#[verifier::opaque]
 pub open spec fn read_back(v: Vmcs) -> bool {
     let g = v.checked.guest;
     let (m0, m4) = (v.unchecked.cr0_mask, v.unchecked.cr4_mask);
