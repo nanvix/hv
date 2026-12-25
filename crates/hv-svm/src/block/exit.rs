@@ -96,9 +96,10 @@ pub enum Route {
 /// entry kicked its own CPU for an NMI window, and whether that window is open
 /// (`events::spec::window_open`); and, from the guest and the bytes at its RIP,
 /// what the backend makes of an intercepted instruction (`exits::insn::spec::step`), what hv does
-/// with an access to a control register (`exits::cr::spec::access`), ECX, which names an MSR, and
-/// whether the MSR's hook raises #GP(0) for the access (`exits::msr::spec::raises`). `route` alone
-/// writes these, and the run clears the route at its start; the run's end goes in `end`.
+/// with an access to a control register (`exits::cr::spec::access`), ECX, which names an MSR,
+/// whether the MSR's hook raises #GP(0) for the access (`exits::msr::spec::raises`), and the guest
+/// that `route` left (`guest`). `route` alone writes these, but at its start, the run clears the
+/// route and keeps the guest that it starts with in `guest`; the run's end goes in `end`.
 pub ghost struct Routed {
     pub code: u64,
     pub info1: u64,
@@ -110,6 +111,9 @@ pub ghost struct Routed {
     pub access: Access,
     pub ecx: u32,
     pub raised: bool,
+    // Plain builds compile the record, but leave out `hv_virt::guest::spec`.
+    #[cfg(verus_keep_ghost)]
+    pub guest: Guest,
     pub route: Route,
     pub end: End,
 }
@@ -228,24 +232,28 @@ impl Block {
                     &&& spec::left(old(self).guest(), b.guest())
                     &&& b.efer_bits() == old(self).efer_bits()
                     &&& b.guest() == spec::exited(*old(self), armed)
-                    &&& final(self).spec_routed() == spec::read(
-                        b,
-                        (
-                            old(self).page().control.exit_code,
-                            old(self).page().control.exit_info1,
-                            old(self).page().control.exit_info2,
-                        ),
-                        bytes@,
-                        *caps,
-                        old(self).spec_kicked(),
-                        r,
-                    )
+                    &&& final(self).spec_routed() == (Routed {
+                        guest: final(self).guest(),
+                        ..spec::read(
+                            b,
+                            (
+                                old(self).page().control.exit_code,
+                                old(self).page().control.exit_info1,
+                                old(self).page().control.exit_info2,
+                            ),
+                            bytes@,
+                            *caps,
+                            old(self).spec_kicked(),
+                            r,
+                        )
+                    })
                 },
             r is Report ==> spec::stepped(*old(self), armed),
             r is Report ==> final(self).spec_routed().ecx == old(self).guest().reg(
                 Reg::Gpr(1),
             ) as u32,
             final(self).spec_routed().route == r,
+            final(self).spec_routed().guest == final(self).guest(),
             final(self).spec_routed().end is Routed,
             final(self).spec_routed().code == old(self).page().control.exit_code,
             r matches Route::Report(info) ==> spec::source(final(self).spec_routed(), info),
@@ -261,7 +269,7 @@ impl Block {
             b0.spec_kicked(),
             r,
         );
-        self.set_routed(Ghost(t));
+        self.set_routed(Ghost(Routed { guest: self.guest(), ..t }));
         proof {
             if r is Report {
                 assert(ran(b0.guest(), b1.guest()));

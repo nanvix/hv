@@ -940,6 +940,7 @@ impl Block {
         self.controls.nmi_blocked = nmi_blocked;
         proof {
             assert(self.guest().regs =~= old(self).guest().regs);
+            assert(self.guest() == (Guest { nmi_blocked, ..old(self).guest() }));
         }
     }
 }
