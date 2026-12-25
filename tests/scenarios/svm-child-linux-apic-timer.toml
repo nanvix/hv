@@ -6,7 +6,7 @@
 # child-linux-apic-timer, with the Azure Linux root under SVM in hv's default build, as in
 # svm-child-linux.
 #
-# It runs under WHPX on an AMD host, and in the KVM lane's AMD jobs' image list, non-blocking.
+# It runs under WHPX on an AMD host, and in the KVM lane's AMD jobs' image list.
 timeout-secs = 600
 # As in child-linux.
 kvm-timeout-secs = 900

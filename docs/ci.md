@@ -467,9 +467,14 @@ with the root payloads, and 2026-12-24 for the other four. `svm-child-smoke` had
 closed on 2026-12-22.
 `child-linux-snapshot` and `svm-child-linux-snapshot` have blocked since 2026-12-24 too (#3014): that day's nightly, the
 first run on `main` that had them, passed them on every job of their vendor. It was their first clean day there.
-`child-linux-apic-timer`, `child-snapshots`, and their twins under SVM stay non-blocking until a clean day on `main`
-with two fixes of 2026-12-24 (#3014): the first one's checks failed on slow Intel runners (#3013), and `child-snapshots`
-looks for its children's last lines, which could get lost when a child powers off (#3052).
+`child-linux-apic-timer`, `child-snapshots`, `svm-child-linux-apic-timer`, and `svm-child-snapshots` have blocked since
+2026-12-25 (#3014). A dispatch on `main` that morning, run 51741145200, was the first run there with two fixes of the
+day before, and passed them on every job of their vendor: a Xeon 8573C and a 6973P-C one, and two EPYC 9V74, a 7763, and
+a 9V45 one. The fixes are #3062, for the timer pair's checks, which had failed on slow Intel runners (#3013), and #3059,
+for a child's last line, which could get lost when it powers off (#3052). Their first clean day on `main` was
+2026-12-24, but for `child-linux-apic-timer`, which failed on a Xeon 6975P-C in that day's nightly, before the fixes:
+its first was 2026-12-25. The dispatch drew no 6975P-C, but with #3062's checks, the scenario had passed all 81 of its
+boots there in lane runs 51607633481 and 51629556594.
 
 
 The lane's `images` job builds the Linux images once per run, on any runner, before the other jobs start. It downloads
