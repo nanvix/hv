@@ -38,6 +38,12 @@ impl<'a> Permit<'a> {
     pub open(super) spec fn given(self) -> Option<Assigned> {
         self.given
     }
+
+    /// The processor caches nothing under the ASID that its pool gave for the VMRUN, as that enters
+    /// the guest (`asid::Pool::fresh`).
+    pub open(super) spec fn fresh(self) -> bool {
+        self.fresh
+    }
 }
 
 impl Vmrun {

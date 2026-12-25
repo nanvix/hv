@@ -364,7 +364,7 @@ impl<H: Port + Reentry> Runner<H> {
         block.set_end(Ghost(End::Refused(why)));
         // The run may have cached translations, under the ASID that it used, of state that the
         // put-back discards, such as a CR3 that the guest loaded: the block's next entry takes a
-        // fresh ASID, which holds none of them. The put-back leaves the ASID alone.
+        // fresh ASID, which holds none of them. The put-back leaves it given up.
         block.give_up_asid();
         block.put_back(s, Ghost(taken));
         proof {

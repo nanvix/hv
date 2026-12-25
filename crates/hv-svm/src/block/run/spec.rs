@@ -223,12 +223,13 @@ pub open(super) spec fn holds(s: Snapshot, b: Block) -> bool {
     &&& s.controls == b.controls
 }
 
-/// Blocks `a` and `b` hold the same state: the same VMCB, at the same address, and the same values
+/// Block `a` holds the same state as `b`: the same VMCB, at the same address, and the same values
 /// beside it. Only the permissions that reach their VMCBs (`proofs::lemma_same`) and their ASIDs
-/// (`Block::give_up_asid`) may differ.
+/// (`Block::give_up_asid`) may differ, and `a`'s suits the guest if `b`'s does.
 pub open(super) spec fn same(a: Block, b: Block) -> bool {
     &&& alike(a, b)
     &&& a.page().reserved_6e8 == b.page().reserved_6e8
+    &&& b.asid_suits() ==> a.asid_suits()
 }
 
 /// Blocks `a` and `b` hold the same state but, maybe, the bytes after the VMCB's state-save area,

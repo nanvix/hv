@@ -148,9 +148,10 @@ pub trait ControlBlock {
     /// reserved bits of the access rights and the descriptor-table limits, the XSS-exiting bitmap
     /// from whether the VP is a child's, and the page-fault error-code mask and match, both 0). And
     /// the controls name the maps of the block's own filter (VMX: its I/O and MSR bitmaps; SVM: its
-    /// two permission maps), so that the processor exits where the filter says. Every operation
-    /// keeps all of it, so the entry checks on a canonical block's guest read only its view
-    /// (`Processor::lemma_valid_splits`).
+    /// two permission maps), so that the processor exits where the filter says. And under SVM, the
+    /// block keeps no ASID under which the processor may cache what hv has to flush since it changed
+    /// the guest's paging registers. Every operation keeps all of it, so the entry checks on a
+    /// canonical block's guest read only its view (`Processor::lemma_valid_splits`).
     spec fn canonical(&self) -> bool;
 
     /// Every register of the view fits its width (`Reg::fits`), as the setters and the backend's
