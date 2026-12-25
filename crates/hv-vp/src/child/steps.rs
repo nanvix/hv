@@ -926,14 +926,17 @@ impl<B: ControlBlock> Steps<B> {
             )
     }
 
-    /// Each step's fact holds from the point where the one before it ended, and no step but the last
-    /// one ends the run.
+    /// Step `i`'s fact holds from the point where the one before it ended, and it ends the run only if
+    /// it's the last one.
+    spec fn step_ok(self, i: int) -> bool {
+        &&& self.steps[i].0.ok(self.at(i), self.steps[i].1)
+        &&& i + 1 < self.steps.len() ==> self.steps[i].0.stop() is None
+    }
+
+    /// Each step is right (`step_ok`). It has a name as the trigger, so that a query with many steps in it
+    /// looks only at the ones that it asks for.
     spec fn ok(self) -> bool {
-        forall|i: int|
-            0 <= i < self.steps.len() ==> {
-                &&& (#[trigger] self.steps[i]).0.ok(self.at(i), self.steps[i].1)
-                &&& i + 1 < self.steps.len() ==> self.steps[i].0.stop() is None
-            }
+        forall|i: int| 0 <= i < self.steps.len() ==> #[trigger] self.step_ok(i)
     }
 
     /// The run's steps are right (`Steps::ok`), and lead to the point with record `rec`, the run
@@ -1022,13 +1025,10 @@ impl<B: ControlBlock> Steps<B> {
     {
         hide(Step::ok);
         let r = Steps { start: self.start, steps: self.steps.push((step, to)) };
-        assert forall|i: int| 0 <= i < r.steps.len() implies {
-            &&& (#[trigger] r.steps[i]).0.ok(r.at(i), r.steps[i].1)
-            &&& i + 1 < r.steps.len() ==> r.steps[i].0.stop() is None
-        } by {
+        assert forall|i: int| 0 <= i < r.steps.len() implies #[trigger] r.step_ok(i) by {
             assert(r.at(i) == self.at(i));
             if i < self.steps.len() {
-                assert(self.steps[i] == r.steps[i]);
+                assert(self.step_ok(i));
             }
         }
         r
@@ -1090,6 +1090,15 @@ impl<B: ControlBlock> Steps<B> {
                     &&& i + 1 == self.steps.len() ==> step.stop() == stop
                 },
     {
+        assert forall|i: int| 0 <= i < self.steps.len() implies {
+            let (step, to) = #[trigger] self.steps[i];
+            &&& step.ok(self.at(i), to)
+            &&& self.at(i + 1) == to
+            &&& i + 1 < self.steps.len() ==> step.stop() is None
+            &&& i + 1 == self.steps.len() ==> step.stop() == stop
+        } by {
+            assert(self.step_ok(i));
+        }
     }
 
     /// Adds that hv gave back to a stage B VP's APIC side the delivery that `u` says, at an exit whose
