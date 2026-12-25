@@ -14,9 +14,9 @@
 //! Four registers are left out there, which hv-svm itself changes around a guest's runs
 //! (`adjusted`), and IA32_SPEC_CTRL on a processor where hv doesn't switch it (`cpu::On`), since no
 //! guest reaches it there. Of three of the four, RIP, RFLAGS, and DR6 (`in_vmcb`), this says what
-//! each run's guest found and left, too (`finds_composed`, `keeps_left`), but not how hv-svm changes
-//! them between two runs. The interrupt shadow, which VMRUN loads and #VMEXIT saves as well, is no
-//! register: hv-virt's view has it apart.
+//! each run's guest found and left, too (`finds_composed`, `keeps_left`), and `processor::chain`
+//! how hv-svm changes them between two runs. The interrupt shadow, which VMRUN loads and #VMEXIT
+//! saves as well, is no register: hv-virt's view has it apart.
 
 use hv_hwspec::bits::bit;
 use hv_hwspec::insn::Insn;
