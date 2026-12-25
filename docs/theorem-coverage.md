@@ -1211,7 +1211,7 @@ hold, below).
 | A child's run returns its steps: each starts from the record, and the run page's PIC vector, where the one before it ended, and holds the fact that a lemma below takes, or names the exit as one without a fact (#3031); and the run ends with its last step's stop, which is the exit's own where hv forwards it, but for a stage B VP's nested fault, which may also end as hv's own return (#3034) | hv-vp `child::run`, `child::steps::Steps::ends`, `Step::ok`, `factless`, `child::handed` |
 | A dispatch hands on its run's steps: they start from the record that its checks left, once loaded, and the run page's vector, and end at the record that it hands back or parks, but for what the host saves, and the vector that the run page gets; and it reports the run's stop, or a shutdown for a VP whose XSAVE area hv lost, since XRSTORS wouldn't take it | hv-vp `dispatch::dispatch`, `end_run`, `dispatch::ran::Ran::ok`, `loaded`, `saved`, `reported` |
 | A run that ends before an entry, or at one that ran nothing, leaves the VP as `Yield` does | hv-vp `switch::unplanned::lemma_unplanned_a`, `lemma_unplanned_b`, `lemma_late_a`; `switch::stage_b::early::lemma_late_b` |
-| A forwarded exit, a stage A VP's HLT among them, and a shutdown, leave it as `to_root` does | hv-vp `switch::exited::lemma_exited_a`, `lemma_exited_b`, `lemma_hlt_a`; `switch::shut::lemma_shut_a`, `lemma_shut_b` |
+| A forwarded exit, a stage A VP's HLT among them (from a record whose IA32_DEBUGCTL is 0, as the run states), and a shutdown, leave it as `to_root` does | hv-vp `switch::exited::lemma_exited_a`, `lemma_exited_b`, `lemma_hlt_a`; `switch::shut::lemma_shut_a`, `lemma_shut_b` |
 | A stage B VP's HLT leaves it as `StageBHlt` does, from a record whose IA32_DEBUGCTL is 0, as the run states | hv-vp `switch::stage_b::halted::lemma_halted_b`, `child::halting` |
 | An exit that hv serves itself leaves the VP as `handled` or the exit's own step does, and never goes to the VMM, from a record with `features_hosted` and `limits_ok`, as the run states | hv-vp `switch::served::lemma_served_a`, `lemma_served_b`; `switch::own::lemma_answered_a`, `lemma_answered_b`; for a reflected exception, `switch::reflected::lemma_reflected_a`, `lemma_reflected_b`, `lemma_injected_a`, `lemma_injected_b`; `child::handle_exit` |
 | A flush, once hv waited, leaves the VP as `fast_call`, other CPUs' steps, and `FlushDone` do, given that the ends of the wait are the model's (#2820) | hv-vp `switch::flushed::lemma_flushed_a`, `lemma_flushed_b`, and `Directory::flush` for why each wait ended; hv-spec `system::proofs::elsewhere::lemma_runs_stay` |
@@ -1857,11 +1857,12 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
     [composition](composition.md#transitions-and-the-abstraction).
   - **DispatchVp's return to the root (#3031).** It's the glue's, and it differs from the model's in one place: a VP
     that hv refuses to enter in the run goes to the VMM as `EXIT`, with a message, where the model's `Yield` returns
-    `INTERRUPTED`. And two common returns have no statement for the VP either: the run's end right after a stage B VP's
-    access to its vLAPIC, as when its IPI wakes a halted VP, and right after its HLT, when it sleeps. There, only what
-    hv does at its hold of the VP's lock has one (`child::accessed`, for the vLAPIC alone, and `child::halting`). A rare
-    one has a statement, but no step of the model's: a run that `dispatch::finish_run` makes a shutdown, since XRSTORS
-    wouldn't take the XSAVE area that it left (`dispatch::ran::Ran::lost`).
+    `INTERRUPTED`. And after two common exits, the proofs tell what becomes of the VP's deliveries, but not what else hv
+    leaves of it, whether the run then ends or goes on (`child::steps::factless`): a stage B VP's HLT, and its access to
+    its vLAPIC, as when its IPI wakes a halted VP. Only the halt and the access themselves have a statement
+    (`child::halting`, `child::accessed`), the access as far as the vLAPIC goes. A rare return has a statement, but no
+    step of the model's: a run that `dispatch::finish_run` makes a shutdown, since XRSTORS wouldn't take the XSAVE area
+    that it left (`dispatch::ran::Ran::lost`).
   - **What DispatchVp's contract leaves open (#3032).** `lemma_refused` says what the checks of
     a VP's registers decide. That the dispatch makes each one is in its contracts: `dispatch::invalid` refuses exactly
     where one fails (`dispatch::spec::checks_fail`), and `Host::enter` requires switched MSRs that the CPUs take

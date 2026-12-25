@@ -150,9 +150,11 @@ pub proof fn lemma_exited_a<B: ControlBlock>(s: State, cpu: CpuId, exited: Exite
 /// is (`record::spec::child_guest`).
 pub proof fn lemma_hlt_a<B: ControlBlock>(s: State, cpu: CpuId, exited: Exited<B>)
     requires
+        exited.info.exit is Hlt,
         exited.halted(),
         child_guest(exited.ran),
         reports(exited.info, exited.report()),
+        exited.info.exit.described(exited.report()),
         s.cpus.contains_key(cpu),
         s.running(cpu).partition != ROOT,
         !s.partitions[s.running(cpu).partition].apic,

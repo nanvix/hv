@@ -1280,9 +1280,9 @@ pub open spec fn halts_out(d: Disposition, e: Exit) -> bool {
 
 impl<B: ControlBlock> Exited<B> {
     /// hv completed the VP's HLT (`switch::stage_b::hlt::completes`) from the record that the exit
-    /// left, with the delivery to redo that `keep` gives (`Exited::at`), and changed nothing else.
-    /// So the record holds the VP as hv-spec's `exit::to_root` leaves it after a stage A VP's HLT
-    /// (`switch::exited::lemma_hlt_a`). Opaque, as `ok` is.
+    /// left, with the delivery to redo that `keep` gives and the run's PIC mark (`Exited::at`), and
+    /// changed nothing else. So the record holds the VP as hv-spec's `exit::to_root` leaves it after a
+    /// stage A VP's HLT (`switch::exited::lemma_hlt_a`). Opaque, as `ok` is.
     #[verifier::opaque]
     pub open spec fn halted(self) -> bool {
         completes(self.at(), self.rec, self.info.insn_len)
@@ -1297,6 +1297,7 @@ impl<B: ControlBlock> Exited<B> {
 /// (`returned`). Like `exited`, it only requires, and it does nothing.
 pub proof fn halted_out<P: Processor>(cpu: P, exited: Exited<P::Block>)
     requires
+        exited.info.exit is Hlt,
         exited.halted(),
         child_guest(exited.ran),
         reports(exited.info, exited.report()),
