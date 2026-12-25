@@ -176,10 +176,8 @@ flowchart LR
     its registers for SMM has RSP, RIP, and IA32_EFER, too, and a handler could write them, but hv's CPUs find their
     registers again by RSP.
   - **No other SMI does that.** A handler takes its parameters from registers, or changes any, only for the SMI of an
-    access that hv makes to the FADT's SMI command port. There's one exception: for a trapped IN, it puts the value
-    into RAX of the processor that executed it, and of no other. The root can raise SMIs in other ways, such as at
-    another port that the firmware traps, but on the chipsets that hv accepts, none is known to pass a command in
-    registers.
+    access that hv makes to the FADT's SMI command port. There's one exception: for an IN at another port that the
+    firmware traps, it puts the value into RAX of the processor that executed it, and of no other.
   - **hv holds no CPU for the root's other SMIs (#3217).** It assumes that the handler takes nothing from a processor's
     registers for them, and changes none, but for RAX at a trapped IN, as above. On the chipsets that hv accepts, we
     know of no firmware that does otherwise, and no document rules it out. There are two kinds:

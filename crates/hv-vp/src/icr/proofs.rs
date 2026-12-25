@@ -447,8 +447,8 @@ proof fn lemma_reached_at(es: Seq<Effect>, sender: u32, j: int, t: u32)
     }
 }
 
-/// The IPIs that hv sends for a root ICR write meet hv-spec's `ipi_confined` (T3): only fixed IPIs
-/// and NMIs, and only to the x2APIC IDs of root vCPUs, never to a parked SMT sibling.
+/// The IPIs that hv sends for a root ICR write meet hv-spec's `ipi_confined` (T3): no INIT and no
+/// SIPI, and only to the x2APIC IDs of root vCPUs, never to a parked SMT sibling.
 pub proof fn lemma_confined(cpus: Seq<Option<u32>>, sender: nat, icr: u64)
     requires
         cpus_wf(cpus),

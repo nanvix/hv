@@ -88,7 +88,6 @@ fn sipi_all_excluding_self_skips_the_siblings() {
 #[test]
 fn physical_ipi_to_a_root_vcpu_is_sent_unchanged() {
     assert_eq!(emulate(0, 0xfb | to(2)), vec![Done::Send(0xfb | to(2))]);
-
     assert_eq!(emulate(4, 0xc030 | to(2)), vec![Done::Send(0xc030 | to(2))]);
 }
 
