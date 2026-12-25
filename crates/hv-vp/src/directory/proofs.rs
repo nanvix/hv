@@ -4,8 +4,10 @@
 use vstd::arithmetic::div_mod::lemma_fundamental_div_mod_converse;
 use vstd::prelude::*;
 
+use hv_spec::prim::VpRef;
+
 use super::MAX_VPS;
-use super::spec::{key, partition_of};
+use super::spec::{key, vp_of};
 
 verus! {
 
@@ -21,14 +23,14 @@ pub proof fn lemma_key_parts(p: nat, i: nat)
     lemma_fundamental_div_mod_converse(key(p, i) as int, MAX_VPS as int, p as int, i as int);
 }
 
-/// The slot of VP `i` of partition `p` is one of `p`'s (`spec::partition_of`).
-pub proof fn lemma_partition_of(p: nat, i: nat)
+/// The slot whose key is VP `i`'s of partition `p` is that VP's (`spec::vp_of`).
+pub proof fn lemma_vp_of(p: nat, i: nat)
     requires
         i < MAX_VPS,
     ensures
-        partition_of(key(p, i)) == p,
+        vp_of(key(p, i)) == (VpRef { partition: p, index: i }),
 {
-    reveal(partition_of);
+    reveal(vp_of);
     lemma_key_parts(p, i);
 }
 

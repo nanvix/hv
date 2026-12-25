@@ -2,7 +2,6 @@
 // Licensed under the MIT License.
 
 use hv_abi_verus::register::register_name as name;
-use hv_spec::env::{runs_lag, runs_settle};
 use hv_spec::exit::time::{tsc_page_gfn, tsc_page_mapped};
 use hv_spec::exit::{page_gfn, page_mapped};
 use hv_spec::hypercall::Call;
@@ -11,6 +10,7 @@ use hv_spec::hypercall::vp::{
 };
 use hv_spec::prim::{CpuId, Frame, RegId, Regs, VpRef};
 use hv_spec::state::{Activity, CpuidKey, FrameState, Partition, Phase, State, Vp};
+use hv_spec::system::lock::{runs_lag, runs_settle};
 use vstd::prelude::*;
 
 use super::page::dirty_name;

@@ -26,6 +26,8 @@ use hv_spec::abi::decode::vp::known_register;
 use hv_spec::abi::host_cpuid;
 #[cfg(verus_only)]
 use hv_spec::abi::xsave::area_size;
+#[cfg(verus_only)]
+use hv_spec::prim::VpRef;
 use hv_spec::state::Vp;
 use hv_virt::block::ControlBlock;
 #[cfg(verus_only)]
@@ -870,7 +872,7 @@ pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     requires
         nested_root.0 % 4096 == 0,
         nested_root.0 >> M::caps().phys_width == 0,
-        nested_root.1@.partition() == p,
+        nested_root.1@.vp() == (VpRef { partition: p as nat, index: i as nat }),
         nested_root.1@.root() == nested_root.0,
         i < MAX_VPS,
         xsave_perm@.ptr() == M::page::<XsaveArea>(xsave as nat),
@@ -881,7 +883,7 @@ pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         r.idle(M::caps()),
         r.areas::<M>(),
         r.block.guest().vp_tag == spec_child_vp_tag(own, p as nat, i as nat),
-        r.rooted(p as nat),
+        r.rooted(VpRef { partition: p as nat, index: i as nat }),
         forall|j: nat| j != i ==> #[trigger] spec_own_vp_tag(p as nat, j) != r.block.guest().vp_tag,
         r.last_cpu is None,
         r.run_page == run_page,

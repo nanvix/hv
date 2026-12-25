@@ -31,8 +31,6 @@ use hv_spec::abi::held;
 #[cfg(verus_only)]
 use hv_spec::env::proofs::lemma_runs_settle_refl;
 #[cfg(verus_only)]
-use hv_spec::env::runs_settle;
-#[cfg(verus_only)]
 use hv_spec::exit::keeps_page;
 #[cfg(verus_only)]
 use hv_spec::exit::time::{keeps_tsc_page, rate as spec_rate};
@@ -50,6 +48,8 @@ use hv_spec::prim::Regs;
 use hv_spec::prim::{RegId, VpRef};
 #[cfg(verus_only)]
 use hv_spec::state::{Event, Vp};
+#[cfg(verus_only)]
+use hv_spec::system::lock::runs_settle;
 #[cfg(verus_only)]
 use page::dirty_name;
 use page::{DIRTY_MAX, dirty_fields};
@@ -207,7 +207,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
         // The child's field alone, not `child_at`, since the token borrows it until the VP has it.
         let space = &self.children[i].as_ref().unwrap().space;
-        let nested_root = CurrentRoot::of(space, &self.frames, i as u16);
+        let nested_root = CurrentRoot::of(space, &self.frames, i as u16, index);
         proof {
             // The root table lies below its space's bound, which every child's space shares, and
             // which the VP directory's nested roots may reach (the table's `wf`).
@@ -308,7 +308,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
         let ghost before = *self;
         match self.vps.delete(&mut self.frames, i as u16, index, me) {
-            Ok(()) => {
+            // The VP's token of the child's root ends here, and so do its entries.
+            Ok(_) => {
                 proof {
                     proofs::lemma_deleted(before, *self, pre@, v);
                 }

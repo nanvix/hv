@@ -677,7 +677,8 @@ sequenceDiagram
     B->>V: hv-boot: validate BootInfo, the memory map, and the command line
     B->>V: hv-boot's bump allocator under hv-smp's ticket lock: the boot pool
     B->>V: hv-boot: check the host bridge's locks
-    B->>V: hv-acpi: RSDP, MADT, FADT, HPET, and the DMAR, or the IVRS and the MCFG, on the entry identity map
+    B->>V: hv-acpi: RSDP, MADT, FADT, HPET, WSMT, and the DMAR, or the IVRS and the MCFG, on the entry identity map
+    B->>V: hv-acpi: check that the firmware vouches for its SMI handlers, by its WSMT
     B->>V: hv-smp: CPU roles (topology), TSC calibration
     B->>V: hv-boot and hv-acpi: the root kernel's boot setup, on the entry identity map (#742)
     B->>V: hv-paging: build hv's page tables
@@ -701,7 +702,8 @@ sequenceDiagram
 | BootInfo | `hv_boot::info`, `hv_boot::regions`, `hv_boot::map` | Reads only inside the entry identity map; passes the physical-address limit from CPUID and hv's extent from the linker script; stops hv on an invalid record | TRUSTED: BootInfo validation glue; boot-smoke |
 | Boot memory | `hv_boot::bump`, `hv_smp::lock` | The pool is the validated layout's; frames come only from it; nothing is freed | TRUSTED: boot memory; review |
 | Platform locks | `hv_boot::locks::config_address`, `hv_boot::locks::first_open`, the table's `known` (#1264), and `smrr_range` and `smrr_covers` (#1265) | Only the bootstrap processor runs, after the boot pool is up, since the readings go into a heap vector; reads the host bridge's IDs and locks through CONFIG_ADDRESS and CONFIG_DATA and `msr::try_read`, where an absent MSR counts as open; refuses to start while a lock is open or the host bridge is unknown, unless the development-only override is set | TRUSTED: hv's platform lock check; platform-locks, boot-smoke |
-| ACPI | `hv_acpi`'s lookup and its RSDP, MADT, FADT, HPET, DMAR, IVRS and MCFG parsers | Reads firmware tables only from the memory map's ACPI regions; nothing that points into them outlives the switch off the entry identity map | TRUSTED: ACPI lookup; boot-smoke |
+| ACPI | `hv_acpi`'s lookup and its RSDP, MADT, FADT, HPET, DMAR, IVRS, MCFG and WSMT parsers | Reads firmware tables only from the memory map's ACPI regions; nothing that points into them outlives the switch off the entry identity map | TRUSTED: ACPI lookup; boot-smoke |
+| SMI handlers | `hv_acpi::wsmt::check` | Checks what the lookup took from the firmware's WSMTs, before it uses any other table; refuses to start where the firmware doesn't vouch for its SMI handlers, unless the development-only override is set | TRUSTED: hv's platform lock check; boot-smoke |
 | CPUs and the TSC | `hv_smp::topology`, `hv_smp::tsc`, and `hv_acpi`'s `Fadt::pm_timer` and `Hpet::registers` | Lists the CPUs from the MADT before any AP starts; reads the timers while the identity map holds them | TRUSTED: per-CPU data, TSC calibration; smp-smoke |
 | hv's address space | `hv_paging::hv`'s builder | Describes hv's image by parts at its link addresses, each with its own rights and the page below the boot stack left out; the boot pool, the persistent log and the framebuffer at their identity addresses; and RAM and the ACPI tables in the direct map, which leaves out the image, so nothing maps hv's code writable. Maps the CPUs' stacks above guard pages. Each CPU, the APs included, writes hv's PAT as it loads CR3 (`enter`): entries 0 to 3 keep their power-up types, and entries 4 and 5 hold WC and WP for NPT's leaves (#1343); hv's own mappings use only entries 0 and 3 | TRUSTED: page-table glue, stacks; boot-smoke, the page-fault scenario; hv-paging's test that hv's mappings use only PAT entries 0 and 3, and exception-gp, which reads the PAT back |
 | x2APIC | `hv_smp::x2apic`'s ICR encodings | x2APIC mode before the first IPI | TRUSTED: x2APIC driver; boot-smoke |

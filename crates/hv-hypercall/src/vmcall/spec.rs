@@ -10,7 +10,7 @@ use hv_abi_verus::hypercall::PAGE_SIZE;
 use hv_abi_verus::register::register_name;
 use hv_spec::abi;
 use hv_spec::abi::encode::{failure_output_page, output_page, rep_element};
-use hv_spec::env::{pool_moves, runs_settle};
+use hv_spec::env::{self, pool_moves};
 use hv_spec::hypercall::interrupt::scan::Hold;
 use hv_spec::hypercall::interrupt::scan::spec::execution;
 use hv_spec::hypercall::rep::{after_reps, rep_needs_memory, rep_valid, reps_succeed};
@@ -20,6 +20,7 @@ use hv_spec::hypercall::{
 };
 use hv_spec::prim::{CpuId, Regs, VpIndex};
 use hv_spec::state::{Cpu, State, TlbEntry};
+use hv_spec::system::lock::runs_settle;
 
 use super::{Return, VmcallRegs};
 use crate::control::{Decoded, Form};
@@ -117,7 +118,7 @@ pub open spec fn scan_ran(
         #![trigger returned(end, cpu, outcome, len)]
         {
             &&& execution(pre, returned(end, cpu, outcome, len), cpu, hc, outcome, len, holds)
-            &&& runs_settle(
+            &&& env::runs_settle(
                 returned(end, cpu, outcome, len),
                 returned(post, cpu, outcome, len),
                 cpu,
@@ -224,17 +225,18 @@ pub open spec fn scan_handled_in(
 }
 
 /// The root's VMCALL from CPU `cpu` was handled from `pre`, the state as hv holds it under its
-/// lock, to `post`, the state as hv holds it after, with its receivers' holds `holds`, which only
-/// a finalized child's AssertVirtualInterrupt (0303h) has, and T7 takes
+/// lock, to `post`, the state as hv holds it after, with its receivers' holds `holds`, which only a
+/// finalized child's AssertVirtualInterrupt (0303h) has, and T7 takes
 /// (`hv_spec::theorems::t7_hypercall_correctness`):
 /// - with no holds, as `handled_in` says, in the state that the call found, to the state `after`
 ///   it, which is `post`, or from which other CPUs' runs reach `post`, as T7 has them
-///   (`hv_spec::env::runs_settle`). The calls that read no VP find `pre` itself, and leave `post`;
-///   a VP call that finds its VP running fails in a state where it runs, and leaves `pre`, which
-///   lags behind that state only in the VPs that other CPUs run (`hv_spec::env::runs_lag`);
+///   (`hv_spec::system::lock::runs_settle`). The calls that read no VP find `pre` itself, and leave
+///   `post`; a VP call that finds its VP running fails in a state where it runs, and leaves `pre`,
+///   which lags behind that state only in the VPs that other CPUs run
+///   (`hv_spec::system::lock::runs_lag`);
 /// - or as `scan_handled_in` says, in the state that the call found, with those holds, possibly
-///   none: hv-spec's execution of the call, from whose end other CPUs' runs reach `post`. That
-///   form says what the call did only if `cpu` runs the root at CPL 0
+///   none: hv-spec's execution of the call, from whose end other CPUs' runs reach `post`. That form
+///   says what the call did only if `cpu` runs the root at CPL 0
 ///   (`hv_spec::hypercall::root_caller`), as `lemma_t7`, its one user, requires (`scan_ran`).
 ///
 /// The state that the call found is `pre` with the VPs that other CPUs ran meanwhile as they were
