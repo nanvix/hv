@@ -401,7 +401,7 @@ pub unsafe fn run(cpu: &PerCpu) {
     // SAFETY: SVM is on, and the host VMCB is this CPU's own page, which nothing else uses.
     unsafe { svm::vmsave(host_pa) };
     // SAFETY: the guest VMCB is this CPU's own, which the processor reads and writes only while
-    // `svm::vmrun` runs.
+    // `svm::vmrun_guest` runs.
     let vmcb = || unsafe { &mut *guest };
     prepare(vmcb());
     let mut gprs = Gprs { regs: [0; 16] };
@@ -431,7 +431,7 @@ pub unsafe fn run(cpu: &PerCpu) {
     // exit, as they make every MSR access but IA32_SPEC_CTRL's; and the kick is this CPU's, in
     // x2APIC mode.
     let mut enter = |gate: Option<&AtomicU32>, kick: Option<&Kick>| unsafe {
-        svm::vmrun(&mut gprs, guest_pa, host_pa, gate, &mut switch, kick)
+        svm::vmrun_guest(&mut gprs, guest_pa, host_pa, gate, &mut switch, kick)
     };
     let gated = enter(Some(&closed), None);
     let kicked = enter(Some(&open), Some(&kick));
@@ -448,7 +448,7 @@ pub unsafe fn run(cpu: &PerCpu) {
     let spec_entry = |gprs: &mut Gprs, switch: &mut Switch| {
         // SAFETY: as for `enter`'s entries; the guest's code also reads and writes
         // IA32_SPEC_CTRL, with values that the CPU takes.
-        let e = unsafe { svm::vmrun(gprs, guest_pa, host_pa, None, switch, None) };
+        let e = unsafe { svm::vmrun_guest(gprs, guest_pa, host_pa, None, switch, None) };
         // SAFETY: as in `mitigations`.
         let now = unsafe { msr::try_read(IA32_SPEC_CTRL) };
         let exited = e == Entry::Exited && vmcb().control.exit_code == EXIT_VMMCALL;
@@ -508,7 +508,7 @@ pub unsafe fn run(cpu: &PerCpu) {
     vmcb().save.rip = VMMCALL_RIP;
     // SAFETY: as for `enter`'s entries; IA32_DEBUGCTL takes BTF, an architectural bit (APM Vol. 2
     // §13.1.1.6), and only the trampoline writes it, putting hv's 0 back.
-    let last = unsafe { svm::vmrun(&mut gprs, guest_pa, host_pa, None, &mut switch, None) };
+    let last = unsafe { svm::vmrun_guest(&mut gprs, guest_pa, host_pa, None, &mut switch, None) };
     // SAFETY: as in `mitigations`; reading IA32_DEBUGCTL changes nothing.
     let debugctl_after = unsafe { msr::try_read(IA32_DEBUGCTL) };
     let debugctl = last == Entry::Exited

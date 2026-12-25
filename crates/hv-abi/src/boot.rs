@@ -326,8 +326,10 @@ impl UnsafeSettings {
     /// `unsafe_unlocked_platform` in `hv.toml`: hv starts even if it can't tell that firmware
     /// closed the platform's lock bits, on a host bridge whose locks it doesn't know or with a lock
     /// left open. Then the root may remap memory around hv, or write SMM code, which runs above
-    /// hv. QEMU's q35 has none of these locks. hv also takes an AMD IOMMU whose capability block
-    /// doesn't lock, with Enable clear after hv writes it, as on QEMU's AMD IOMMU.
+    /// hv. QEMU's q35 has none of these locks. hv also starts where the firmware doesn't vouch for
+    /// its SMI handlers, through which the root may then reach hv's memory: OVMF's WSMT, if it has
+    /// one, lacks a flag. And it takes an AMD IOMMU whose capability block doesn't lock, with
+    /// Enable clear after hv writes it, as on QEMU's AMD IOMMU.
     pub const UNLOCKED_PLATFORM: u32 = 1 << 1;
     /// `unsafe_missing_microcode` in `hv.toml`: hv starts even on a CPU that's known to lack a fix
     /// against a speculation vulnerability that affects it, most of which only microcode brings.

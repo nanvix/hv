@@ -21,6 +21,8 @@ use vstd::prelude::*;
 use vstd::rwlock::RwLock;
 
 #[cfg(verus_only)]
+use hv_abi_verus::register::register_name as name;
+#[cfg(verus_only)]
 use hv_spec::state::{Event, IrqSource};
 use hv_virt::block::ControlBlock;
 use hv_virt::event::debug_pending;
@@ -28,6 +30,8 @@ use hv_virt::guest::Reg;
 use hv_virt::processor::Processor;
 
 use super::invalid;
+#[cfg(verus_keep_ghost)]
+use super::model::lemma_redo_some;
 #[cfg(verus_keep_ghost)]
 use super::spec::checks_fail;
 use crate::apic::halt::{Halt, Waiting, decide};
@@ -44,10 +48,10 @@ use crate::apic::send::proofs::lemma_nmi_tied;
 use crate::apic::timer::Now;
 use crate::apic::{Activity, LocalCell, LocalPred};
 #[cfg(verus_only)]
-use crate::apic::{lemma_sourced, tied, view_of};
+use crate::apic::{Local, lemma_sourced, tied, view_of};
 use crate::child::Host;
 #[cfg(verus_keep_ghost)]
-use crate::child::{Decided, Latched};
+use crate::child::{Decided, Latched, both_pending};
 use crate::directory::Records;
 use crate::exits::MsrRules;
 use crate::exits::cpuid::signature;
@@ -55,7 +59,9 @@ use crate::exits::cpuid::signature;
 use crate::inputs::lemma_kept_trans;
 use crate::record::Record;
 #[cfg(verus_keep_ghost)]
-use crate::signal::child::proofs::{lemma_init_held, lemma_start_held, lemma_start_names};
+use crate::signal::child::proofs::{
+    lemma_init_held, lemma_init_name, lemma_start_held, lemma_start_names,
+};
 #[cfg(verus_keep_ghost)]
 use crate::signal::child::spec::{INITS, init_name, none_init};
 use crate::signal::child::{init, restore, save, start};
@@ -146,6 +152,7 @@ pub fn latch_hold<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>
         r.2@.0.instance_id() == instance@.id(),
         r.2@.1.instance_id() == instance@.id(),
         r.2@.2.instance_id() == instance@.id(),
+        r.2@.1.value() matches Some(l) ==> spec::latched_as(*old(rec), l, nmi, pic, r.3@),
         r.0 is None ==> {
             &&& forall|m: Loc|
                 #![trigger at(*final(rec), m)]
@@ -246,6 +253,27 @@ pub fn latch_hold<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>
         starts,
         rules,
     );
+    // The latches apply to the side with the run page's NMI pended, which the hold writes only if
+    // the record that they give passes the checks, and is hv-spec's application either way.
+    let ghost nmi_event = Event { source: IrqSource::Vmm, vector: 2 };
+    let ghost pended = if nmi {
+        Local { nmi: true, events: Ghost(read.events@.insert(nmi_event)), ..read }
+    } else {
+        read
+    };
+    proof {
+        let pre = view_of(Some(read))->Some_0;
+        lemma_tied_view(read);
+        if nmi {
+            lemma_vector_latches(pre.events, nmi_event);
+            lemma_nmi_tied(pre, IrqSource::Vmm);
+            lemma_tied_kept(read, pended);
+        }
+        lemma_latched_ok(taken, mid, latched, pended, pic);
+        assert(view_of(Some(pended))->Some_0 == crate::apic::halt::spec::pended(pre, nmi));
+        reveal(spec::latched_as);
+        assert(spec::latched_as(taken, pre, nmi, pic, latched));
+    }
     if refused {
         let tracked last = instance.borrow().observe(&clock);
         handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
@@ -256,17 +284,18 @@ pub fn latch_hold<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>
 
     if nmi {
         let ghost pre = view_of(Some(l))->Some_0;
-        let ghost e = Event { source: IrqSource::Vmm, vector: 2 };
         l.nmi = true;
         l.events = Ghost(l.events@.insert(Event { source: IrqSource::Vmm, vector: 2 }));
         proof {
-            lemma_inserted_sourced(pre.events, e, vp.partition);
-            lemma_vector_latches(pre.events, e);
+            lemma_inserted_sourced(pre.events, nmi_event, vp.partition);
+            lemma_vector_latches(pre.events, nmi_event);
             lemma_nmi_tied(pre, IrqSource::Vmm);
             lemma_tied_kept(read, l);
         }
     }
-    let ghost pended = l;
+    proof {
+        assert(l == pended);
+    }
     let ghost apic = view_of(Some(l))->Some_0;
     proof {
         assert(apic == crate::apic::halt::spec::pended(view_of(Some(read))->Some_0, nmi));
@@ -277,7 +306,6 @@ pub fn latch_hold<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>
         assert forall|e: Event| #[trigger] l.events@.contains(e) implies pended.events@.contains(e)
             || crate::apic::from_child(e, p) by {}
         lemma_sourced(pended.events@, l.events@, p);
-        lemma_latched_ok(taken, mid, *rec, pended, pic);
         host.latched(Latched { rec: taken, apic, pic, latched: *rec, applied: applied(apic) });
         l.vlapic.lemma_wf();
         lemma_latched(l);
@@ -344,8 +372,11 @@ pub fn latch_hold<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>
 /// DispatchVp checks its state, with MSR rules `rules` (`super::invalid`). It returns whether the
 /// record fails the checks, in which case it puts back what INIT and the SIPI replaced
 /// (`signal::child::restore`), the record between INIT and the SIPI, and the record that they
-/// give, which it checked. The record comes to it passing them, so one that it keeps passes them
-/// too (`super::spec::checks_fail`).
+/// give, which it checked, whose registers are hv-spec's for INIT and the SIPI
+/// (`spec::latched_regs`) either way. The record comes to it passing them, so one that it keeps
+/// passes them too (`super::spec::checks_fail`), and with no delivery to redo alongside a pending
+/// exception event (`child::both_pending`), which INIT and the SIPI don't make, so the record that
+/// they give has none either: INIT clears the delivery, and a SIPI keeps it and the event.
 fn latch_record<P: Processor, M: Records<Record<P::Block>>>(
     cpu: &P,
     rec: &mut Record<P::Block>,
@@ -369,7 +400,9 @@ fn latch_record<P: Processor, M: Records<Record<P::Block>>>(
                 placed(m) ==> at(*final(rec), m) == at(*old(rec), m)
             &&& final(rec).redo_pic == old(rec).redo_pic
         },
-        !r.0 ==> spec::latched_regs(*old(rec), r.1@, *final(rec), inits, starts),
+        spec::latched_regs(*old(rec), r.1@, r.2@, inits, starts),
+        kept(*old(rec), r.2@),
+        both_pending(r.2@) ==> both_pending(*old(rec)),
 {
     proof {
         reveal(spec::latched_regs);
@@ -385,6 +418,12 @@ fn latch_record<P: Processor, M: Records<Record<P::Block>>>(
         init::<P::Block, M>(rec, signature);
         proof {
             lemma_init_held(taken, *rec, signature as nat);
+            // INIT clears the delivery to redo.
+            lemma_init_name(42, 0, 0);
+            assert(init_name(42) == name::PENDING_INTERRUPTION.0);
+            assert(at(*rec, loc(init_name(42) as nat)) == 0);
+            lemma_redo_some(rec.redo);
+            assert(0u64 & 1 == 0) by (bit_vector);
         }
     }
     proof {
@@ -402,9 +441,18 @@ fn latch_record<P: Processor, M: Records<Record<P::Block>>>(
                 placed(m) && none_init(m, 0, INITS) implies at(*rec, m) == at(taken, m) by {
                 assert(m != loc(init_name(19) as nat) && m != loc(init_name(16) as nat));
             }
+            // and keeps the delivery to redo and the pending exception event.
+            assert(at(*rec, Loc::Pending) == at(mid, Loc::Pending));
+            assert(at(*rec, Loc::Event) == at(mid, Loc::Event));
+            lemma_redo_some(mid.redo);
+            lemma_redo_some(rec.redo);
         }
     }
     let ghost latched = *rec;
+    proof {
+        assert(!inits ==> mid == taken);
+        assert(both_pending(latched) ==> both_pending(taken));
+    }
     if invalid(cpu, rec, rules) {
         restore::<P::Block, M>(rec, &saved, Ghost(taken));
         return (true, Ghost(mid), Ghost(latched));

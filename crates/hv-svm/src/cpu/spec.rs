@@ -16,9 +16,9 @@ use crate::asid::Assigned;
 
 verus! {
 
-impl Permit {
+impl<'a> Permit<'a> {
     /// The check that came first.
-    pub open(super) spec fn check(self) -> Refreshed {
+    pub open(super) spec fn check(self) -> Refreshed<'a> {
         self.check
     }
 

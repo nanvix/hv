@@ -1,26 +1,37 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! That no VM transition switches the soft registers, by hv-hwspec's model, what the switch's
-//! contracts build on, what they add up to over several entries (`lemma_own_again`) and on another
-//! processor (`lemma_own_elsewhere`), and what's due to a guest whose block hv puts back
+//! That no VM transition switches the registers that hv-vmx's code does, by hv-hwspec's model, what
+//! the switch's contracts build on, what they add up to over several entries (`lemma_own_again`) and
+//! on another processor (`lemma_own_elsewhere`), and what's due to a guest whose block hv puts back
 //! (`lemma_put_back`).
 
 use hv_hwspec::regs::Reg;
 use vstd::prelude::*;
 
-use super::spec::{Own, bit, due, one_entry, others_keep, put_back, ran, soft, unswitched, waits};
+use super::spec::{
+    Own, bit, covered, due, one_entry, others_keep, put_back, ran, soft, unswitched, waits,
+};
 use super::{RegFile, SoftSwitch};
 use crate::vmcs::SOFT_ALL;
 
 verus! {
 
-/// No VM transition loads or overwrites a soft register, whatever the VMCS's controls: hv-hwspec's
-/// `entry_loads` and `exit_overwrites` name none of them. So hv must switch them itself, and what
-/// a guest finds in them, or leaves there, is what the processor holds around its run.
+/// No VM transition loads or overwrites a register that hv-vmx's code switches, whatever the VMCS's
+/// controls: hv-hwspec's `entry_loads` and `exit_overwrites` name none of them. So hv must switch
+/// them itself, and what a guest finds in them, or leaves there, is what the processor holds right
+/// around its run.
 pub proof fn lemma_unswitched()
     ensures
-        forall|r: Reg| #[trigger] soft(r) ==> unswitched(r),
+        forall|r: Reg| #[trigger] covered(r) ==> unswitched(r),
+{
+}
+
+/// What the processor holds in soft register `r` once hv has loaded `v` into it is `v` itself, but
+/// for DR6, of which the processor fixes some bits (`RegFile::dr6`).
+pub proof fn lemma_loaded<R: RegFile>(s: SoftSwitch<R>, r: Reg, v: u64)
+    ensures
+        r != Reg::Dr(6) ==> s.loaded(r, v) == v,
 {
 }
 
@@ -49,7 +60,8 @@ proof fn lemma_due_stays<R: RegFile>(switches: Seq<SoftSwitch<R>>, o: Seq<Own>, 
                 p[i],
             ),
     ensures
-        forall|r: Reg| soft(r) ==> #[trigger] due(switches.last(), g, r) == due(switches[0], g, r),
+        forall|r: Reg|
+            covered(r) ==> #[trigger] due(switches.last(), g, r) == due(switches[0], g, r),
     decreases o.len(),
 {
     if o.len() > 0 {
@@ -65,10 +77,11 @@ proof fn lemma_due_stays<R: RegFile>(switches: Seq<SoftSwitch<R>>, o: Seq<Own>, 
     }
 }
 
-/// A guest finds in the soft registers what it left there, however many entries other guests had in
-/// between (T6): guest `g` ran and left `h`, then guest `o[i]` had entry `i`, for each `i`, and then
-/// the first guest ran again. `switches` are the processor's, after the first run and after each of
-/// these entries, `before` is the one before them, and `after` the one after them.
+/// A guest finds in the registers that hv-vmx's code switches what it left there, however many
+/// entries other guests had in between (T6): guest `g` ran and left `h`, then guest `o[i]` had
+/// entry `i`, for each `i`, and then the first guest ran again. `switches` are the processor's,
+/// after the first run and after each of these entries, `before` is the one before them, and `after`
+/// the one after them.
 pub proof fn lemma_own_again<R: RegFile>(
     before: SoftSwitch<R>,
     switches: Seq<SoftSwitch<R>>,
@@ -93,18 +106,18 @@ pub proof fn lemma_own_again<R: RegFile>(
         ran(switches.last(), h, after, again),
     ensures
         forall|r: Reg|
-            soft(r) ==> #[trigger] (after.runs().last().found)(r) == (
+            covered(r) ==> #[trigger] (after.runs().last().found)(r) == (
             switches[0].runs().last().left)(r),
 {
     reveal(ran);
     lemma_due_stays(switches, o, p, h);
-    assert forall|r: Reg| soft(r) implies #[trigger] (after.runs().last().found)(r) == (
+    assert forall|r: Reg| covered(r) implies #[trigger] (after.runs().last().found)(r) == (
     switches[0].runs().last().left)(r) by {
         assert(due(switches.last(), h, r) == due(switches[0], h, r));
     }
 }
 
-/// A child finds in the soft registers what it left there, though it runs next on another processor
+/// A child finds in the same registers what it left there, though it runs next on another processor
 /// (T6): it ran on the processor of `here` and left `h`, and then it runs on the one of `there`,
 /// whatever ran on either in between. The two processors fix the same of DR6's bits.
 pub proof fn lemma_own_elsewhere<R: RegFile>(
@@ -121,7 +134,7 @@ pub proof fn lemma_own_elsewhere<R: RegFile>(
         forall|v: u64| #[trigger] there[0].loaded(Reg::Dr(6), v) == here[1].loaded(Reg::Dr(6), v),
     ensures
         forall|r: Reg|
-            soft(r) ==> #[trigger] (there[1].runs().last().found)(r) == (
+            covered(r) ==> #[trigger] (there[1].runs().last().found)(r) == (
             here[1].runs().last().left)(r),
 {
     reveal(ran);
@@ -135,10 +148,9 @@ pub(crate) proof fn lemma_waits<R: RegFile>(s: SoftSwitch<R>, g: Own)
     reveal(waits);
 }
 
-/// What an entry did with the soft registers, from switch `s` and guest `g` to switch `t` and guest
-/// `a`, as hv hands the guest back (`h`) once it has put back what `g`'s shadow held: a guest that
-/// didn't run still waits; a child that ran was put back; and the root's run stands, since the
-/// root's own stay in the processor.
+/// What an entry did, from switch `s` and guest `g` to switch `t` and guest `a`, as hv hands the
+/// guest back (`h`) once it has put back what `g`'s shadow held of its registers: a guest that
+/// didn't run still waits, and one that ran was put back.
 pub(crate) proof fn lemma_put_back<R: RegFile>(
     s: SoftSwitch<R>,
     g: Own,
@@ -147,14 +159,10 @@ pub(crate) proof fn lemma_put_back<R: RegFile>(
     h: Own,
 )
     requires
-        h == (Own { soft: g.soft, ..a }),
+        h == (Own { soft: g.soft, gprs: g.gprs, ..a }),
     ensures
         waits(s, g, t, a) ==> waits(s, g, t, h),
-        ran(s, g, t, a) ==> if g.child {
-            put_back(s, g, t, h)
-        } else {
-            ran(s, g, t, h)
-        },
+        ran(s, g, t, a) ==> put_back(s, g, t, h),
 {
     reveal(waits);
     reveal(ran);

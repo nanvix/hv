@@ -286,7 +286,8 @@ pub proof fn lemma_side_moved<B: ControlBlock, M: Records<Record<B>> + Blocks<B>
     requires
         parks_parkable::<B, M>(),
     ensures
-        forall|t: nat| #[trigger] M::parked(t, Record { side, ..rec }) == M::parked(t, rec),
+        forall|k: nat, t: nat| #[trigger]
+            M::parked(k, t, Record { side, ..rec }) == M::parked(k, t, rec),
 {
     reveal(parks_parkable);
 }
@@ -297,7 +298,8 @@ pub proof fn lemma_parked<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(re
     requires
         parks_parkable::<B, M>(),
     ensures
-        forall|t: nat| #[trigger] M::parked(t, rec) == rec.parked_under::<M>(M::caps(), t),
+        forall|k: nat, t: nat| #[trigger]
+            M::parked(k, t, rec) == rec.parked_under::<M>(M::caps(), k, t),
 {
     reveal(parks_parkable);
 }

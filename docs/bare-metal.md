@@ -17,9 +17,10 @@ The bring-up checklist for running hv on real hardware. It follows PLAN.md §3.3
 > to 10th generation part (owner decision, 2026-12-04).
 >
 > On `main`, hv checks the platform's lock bits on the host bridges that its table knows, and refuses any other
-> host bridge (#1257, #1262, #1264, #1265; [what hv refuses](#what-hv-refuses-on-bare-metal)). It brings VT-d up
-> and applies its VT-d refusals, boots the root (`root-linux-boot`, #742), and has crash diagnostics' runtime
-> (`crash-diagnostics`, #866): the panic screen, its delay, and the replay of the previous boot's log.
+> host bridge (#1257, #1262, #1264, #1265; [what hv refuses](#what-hv-refuses-on-bare-metal)). It asks for the
+> firmware's word on its SMI handlers (#3121). It brings VT-d up and applies its VT-d refusals, boots the root
+> (`root-linux-boot`, #742), and has crash diagnostics' runtime (`crash-diagnostics`, #866): the panic screen, its
+> delay, and the replay of the previous boot's log.
 
 ## Safety rules
 
@@ -133,8 +134,9 @@ holds:
 
 Unlike the QEMU scenarios' `hv.toml`, the image's has no development-only setting: it never sets
 `unsafe_vtd_without_catch_all`, `unsafe_unlocked_platform`, or `unsafe_missing_microcode`, so hv refuses a DMAR without
-a catch-all VT-d unit, a platform whose lock bits it can't check, and a CPU that's known to lack a fix against
-speculation, as it must on real hardware ([what hv refuses](#what-hv-refuses-on-bare-metal)).
+a catch-all VT-d unit, a platform whose lock bits it can't check or whose firmware doesn't vouch for its SMI handlers,
+and a CPU that's known to lack a fix against speculation, as it must on real hardware
+([what hv refuses](#what-hv-refuses-on-bare-metal)).
 
 The root never brings an internal disk up (rule 6):
 
@@ -194,6 +196,9 @@ logs that the alternate GPT header isn't at the end of the disk, and firmware us
       the register locked, which the firmware does when VT-x is on. Record the TXT setting too.
 - [ ] VT-d on (Intel VT for Directed I/O). Firmware lists the VT-d units in the ACPI DMAR table only when it's on,
       and hv protects its memory from device DMA with them before it builds anything that it relies on.
+- [ ] The SMI handlers' protection on, where the firmware has a setting for it, such as "SMM Security Mitigation" on
+      Dell's machines. hv starts only where the firmware vouches for its SMI handlers
+      ([what hv refuses](#what-hv-refuses-on-bare-metal), which says how to look).
 - [ ] On an AMD machine (#2073), SVM and the IOMMU on, in place of VT-x and VT-d. The same stick runs the root under
       SVM, which hv picks by the processor's vendor, over AMD-Vi, whose IOMMUs firmware lists in the ACPI IVRS table.
 - [ ] Memory encryption off: Intel's Total Memory Encryption (TME, or TME-MK with several keys), or on an AMD machine
@@ -273,6 +278,27 @@ The refusals that real firmware may trip:
   TSEG, …`, or `hv refuses to start: CPU N's SMRR differs from the bootstrap processor's`; or `hv refuses to
   start: hv doesn't know the lock bits of host bridge VVVV:DDDD` for any other host bridge. The development-only
   `unsafe_unlocked_platform` is for QEMU, whose q35 has no such locks; never set it on a test machine.
+- **SMI handlers that the firmware doesn't vouch for.** The root calls the firmware's SMI handlers, which run above hv
+  with all of memory in reach, so hv starts only where the firmware promises that they check what they're asked for: its
+  ACPI table WSMT sets all three flags, FIXED_COMM_BUFFERS, COMM_BUFFER_NESTED_PTR_PROTECTION, and
+  SYSTEM_RESOURCE_PROTECTION ([threat model](threat-model.md#assumptions), #3121). Where the firmware lists two, each
+  must.
+  - **To look before hv is installed,** run this as root under Linux. It prints `00000007` for each WSMT with all three
+    flags, and an error where the firmware lists none:
+
+    ```bash
+    for table in /sys/firmware/acpi/tables/WSMT*; do od -An -tx4 -j36 -N4 "$table"; done
+    ```
+
+  - **The symptom** is `hv refuses to start: the firmware doesn't vouch for its SMI handlers: it lists no WSMT`, or
+    `…: its WSMT's flags, 0x4, lack FIXED_COMM_BUFFERS, COMM_BUFFER_NESTED_PTR_PROTECTION`, which names each flag that's
+    missing.
+  - **What helps:** the firmware's setting for it, if it has one, such as Dell's "SMM Security Mitigation", or newer
+    firmware. The development-only `unsafe_unlocked_platform` is for QEMU, whose firmware makes no such promise; never
+    set it on a test machine.
+  - **How common it is:** of the 89 machines with a chipset of the 11th to 14th generations in
+    [linuxhw/ACPI](https://github.com/linuxhw/ACPI), 75 have all three flags, among them all nine desktops of the 12th
+    to 14th generations; 6 have only the third, 6 none, and 2 no WSMT. Some of HP's list two, each with all three.
 - **A CPU without a fix against speculation.** hv refuses to start on a CPU that's known to lack what its mitigations
   need there ([speculation mitigations](architecture/partitions-and-world-switch.md#speculation-mitigations)), most of
   which microcode brings. The symptom is `hv refuses to start: CPU N lacks …; hv loads no microcode, so only newer
@@ -280,6 +306,16 @@ The refusals that real firmware may trip:
   what it lacks. Update the firmware (BIOS), which loads its own microcode before hvloader starts: hv loads none, and
   drops the root's loads, so a newer microcode package in the root changes nothing. The development-only
   `unsafe_missing_microcode` is for test setups whose outer hypervisor hides the fixes; never set it on a test machine.
+- **A processor outside hv.** Every enabled processor in the MADT must run hv, the SMT siblings that hv parks among
+  them, since the root could run code of its own on one that doesn't
+  ([boot](architecture/boot.md#every-processor-runs-hv)). hv runs on 64 at most. The symptom is `hv refuses to start:
+  the firmware lists N more processors than the 64 that hv runs on: switch SMT off in the firmware, or some cores`; or
+  `hv refuses to start: the root could run code outside hv on the processor with x2APIC ID N, which didn't come online`,
+  or `…, which has neither VMX nor SVM on, …`, as where firmware leaves VT-x off on one thread alone, and then an
+  earlier line of hv's says why (`vmx: CPU N: unusable: …`). hv also refuses a processor that the platform can turn on
+  later: `hv refuses to start: the firmware lists a processor that can be turned on later, …`. Of the 662 machines in
+  [linuxhw/ACPI](https://github.com/linuxhw/ACPI), two list more than 64 processors: Intel servers, whose host bridges
+  hv refuses anyway (#3107).
 - **Other VT-d limits:** a DMAR without units, a unit outside PCI segment 0 (v0 drives
   segment 0 alone, which rules out multi-segment servers), or register bases that are 0, not 4-KByte-aligned, or
   shared by two units; a unit that can't drain reads and writes or that needs write-buffer flushing (RWBF); a unit
@@ -401,6 +437,11 @@ flowchart TD
     D -- "none left, or a limit reached" --> E["pack the bundle; power off"]
     R --> L
 ```
+
+One wait looks like a hang. An SMI that comes between hv's INIT to the other processors and the last AP's start may hold
+hv for two seconds, and then each AP that starts, where the firmware's SMI handler waits for processors that take no SMI
+yet ([boot](architecture/boot.md#starting-hvs-cpus)). On 32 threads that's about a minute, in which hv logs nothing. If
+the firmware started a processor that the MADT doesn't mark as enabled, every later SMI may take two seconds.
 
 Nothing hangs for good:
 
@@ -812,8 +853,8 @@ abridged here:
   it needs BootInfo, which only a boot of hv's record holds, as the frame table's does, or only the hardware decides
   it, as whether a unit turns firmware's invalidation queue off. `vtd-domain-pool` is also `unknown` where the
   identity domain's tables would take more than 256 MiB on the replay's host. `detail` says why.
-- `stops` says whether the check's refusal stops hv. Each one does but three: after `survey-smt`'s and
-  `survey-cpus`', hv runs on with fewer root vCPUs or CPUs, and after `acpi-root-view`'s, without a root.
+- `stops` says whether the check's refusal stops hv. Each one does but two: after `survey-smt`'s, hv runs on with
+  fewer root vCPUs, and after `acpi-root-view`'s, without a root.
 - `message` is the line that hv would log, after `hv: error: `, or null where it would log nothing or where the
   records can't say which line, as `detail` says.
 - `children_on_every_cpu` says whether every CPU enumerates the same IA32_SPEC_CTRL controls as the bootstrap
@@ -828,17 +869,19 @@ The checks, in hv's order:
 | `locks-host-bridge` | hv's lock table knows the host bridge (00:00.0) by its vendor and device IDs |
 | `locks-closed` | Firmware closed every lock that the table lists for that host bridge, both the configuration-space bits and the MSRs, read on the bootstrap processor. An MSR whose RDMSR faults counts as open |
 | `locks-smrr-tseg` | The bootstrap processor's SMRR is valid and covers TSEG (TSEGMB up to BGSM) |
-| `acpi-tables` | hv's boot lookup: the RSDP, the root table (the XSDT, else the RSDT), and each table that it lists lie whole in the ACPI regions and sum to zero; the firmware lists a MADT and a FADT, and no second FADT, DMAR, or IVRS, nor a second MCFG beside an IVRS; and the MADT, FADT, and HPET parse |
+| `acpi-tables` | hv's boot lookup: the RSDP, the root table (the XSDT, else the RSDT), and each table that it lists lie whole in the ACPI regions and sum to zero; the firmware lists a MADT and a FADT, and no second FADT, DMAR, or IVRS, nor a second MCFG beside an IVRS; and the MADT, FADT, HPET, and each WSMT parse |
+| `acpi-wsmt` | The firmware vouches for its SMI handlers: it lists a WSMT, and each one that it lists has all three flags |
 | `survey-smt` | CPUID leaf 0BH gives the SMT level, with bits enough for the threads that it counts in a core, and leaves 1FH and 80000026H give the same or are empty. Otherwise, only the bootstrap processor runs a root vCPU, and hv's line says whether no leaf gives the level or CPUID contradicts itself on it |
-| `survey-cpus` | The MADT's enabled processors, each ID counted once, are at most as many as hv runs on. Past that, hv leaves the others out |
+| `survey-cpus` | The MADT's enabled processors, each ID counted once, are at most as many as hv runs on |
 | `survey-tsc` | CPUID, the FADT's PM timer, or the HPET gives the TSC's frequency |
-| `acpi-sleep` | hv can police every sleep control that the FADT names: its PM1 control blocks are I/O ports below 64 KiB, at bit offset 0, and at least 2 bytes long, and each block's older and newer field, where both name one, give the same port; its sleep control register, if it names one, is the first or second byte of PM1a's, and the platform isn't hardware-reduced; and its SMI command port is below 64 KiB. Whether `\_S5_` is usable is no refusal, and goes in `detail` |
 | `dmar-present` | The firmware lists a DMAR |
 | `dmar-table` | The DMAR parses |
 | `dmar-units` | At least one unit, each on PCI segment 0, with a nonzero, 4-KByte-aligned register base that no other unit shares, and one unit with INCLUDE_PCI_ALL |
 | `dmar-unit-count` | At most 1024 units, the status words that one frame holds |
 | `dmar-unit-window` | Each unit's registers end inside the entry identity map |
+| `acpi-sleep` | hv can police every sleep control that the FADT names: its PM1 control blocks are I/O ports below 64 KiB, at bit offset 0, and at least 2 bytes long, and each block's older and newer field, where both name one, give the same port; its sleep control register, if it names one, is the first or second byte of PM1a's, and the platform isn't hardware-reduced; and its SMI command port is below 64 KiB. Whether `\_S5_` is usable is no refusal, and goes in `detail` |
 | `frame-table` | hv's frame table over the memory map, hv's ranges from BootInfo, the RMRRs, and the units' registers, below the physical-address limit that CPUID gives, capped at the root EPT's width |
+| `x2apic` | The bootstrap processor has an x2APIC |
 | `vtd-pool-reach` | The DMAR's host address width is at least 12 bits and covers the boot pool |
 | `vtd-clflush` | The bootstrap processor has CLFLUSH |
 | `vtd-units` | Before hv touches a unit, each one fits the identity domain: a host address width of 12 to 52 bits that covers the domain's tables, 4-level tables, the domain's page sizes, and a guest address width (MGAW) that covers the frames below the domain's bound |
@@ -848,17 +891,18 @@ The checks, in hv's order:
 | `root-maxphyaddr` | The processor's MAXPHYADDR (CPUID.80000008H:EAX[7:0]) is 32 to 52 bits, as the root's MTRRs need |
 | `root-ept` | The root's EPT covers the frame table, and its tables fit in the boot pool |
 | `acpi-root-view` | The root's ACPI view: every table that the XSDT and the RSDT list, and the FADT's DSDT and FACS, are valid; the view and its reserved ranges fit hv's limits; the DMAR's RMRRs are page-aligned, and the IVRS's IVMD ranges end before the address space's last page; and each root vCPU's x2APIC ID is below 255. hv logs the same line for the root kernel's own problems, which no check predicts |
-| `x2apic` | The bootstrap processor has an x2APIC |
 | `locks-smrr-cpus` | Each AP's IA32_SMRR_PHYSBASE and IA32_SMRR_PHYSMASK equal the bootstrap processor's |
 | `mitigations` | No CPU is known to lack a fix against speculation that it needs. The replay sees the bootstrap processor alone, so it never passes the check, and gives hv's message only where no other CPU could change it. On AMD's CPUs, what only hv's own writes find leaves it `unknown`, or a refusal without its message. The probe reads the CPUs under Linux, with the microcode that Linux loaded, if any, where hv loads none: the stick's initramfs has none for Intel's CPUs, but AMD's for AMD's, on which the probe may pass what hv refuses |
 
 The root's three checks run only when hv's VMX discovery accepts the processor: otherwise hv runs no root, and they
 pass. A test machine's hv.toml never sets the development-only overrides: with `unsafe_unlocked_platform`, hv only
-warns about the locks' checks and an AMD IOMMU's capability block that doesn't lock; with
-`unsafe_vtd_without_catch_all`, it needs no catch-all unit; and with `unsafe_missing_microcode`, it only warns of what
-the CPUs lack. hv's other stops depend on hv.toml and on what its boot pool has left, rather than on the machine, and
-have no id: the deposit pool's and the partition table's refusals, and the boot pool's running out for VT-d, hv's page
-tables, the CPUs' stacks, or the APs' trampoline.
+warns about the locks' checks, about SMI handlers that the firmware doesn't vouch for, and about an AMD IOMMU's
+capability block that doesn't lock; with `unsafe_vtd_without_catch_all`, it needs no catch-all unit; and with
+`unsafe_missing_microcode`, it only warns of what the CPUs lack. hv's other stops depend on hv.toml and on what its boot
+pool has left, rather than on the machine, and have no id: the deposit pool's and the partition table's refusals, and the
+boot pool's running out for VT-d, hv's page tables, the CPUs' stacks, or the APs' trampoline. Nor has the refusal of a
+processor that would stay outside hv ([boot](architecture/boot.md#every-processor-runs-hv)): only hv's boot shows whether
+each CPU comes online, in VMX operation or with SVM on.
 
 The probe predicts which CPUs run root vCPUs with SMT off, as on every stick that xtask builds: it reads no `hv.toml`,
 and none there sets `smt`. `survey-cpus`' count of root vCPUs, in its `detail`, and `acpi-root-view` go by that. An

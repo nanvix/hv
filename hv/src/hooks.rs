@@ -4,8 +4,9 @@
 //! Test hooks, which scenarios build hv with as cargo features: each one raises an exception,
 //! panics, or hangs on purpose, so that a scenario checks hv's exception path or its crash
 //! diagnostics end to end; takes VT-d over again, so that a scenario checks the path that takes it
-//! over from firmware; or aims a device's DMA at hv's memory, so that a scenario checks that VT-d
-//! stops it.
+//! over from firmware; aims a device's DMA at hv's memory, so that a scenario checks that VT-d
+//! stops it; or runs a program of the root's on the processors that the firmware left in a loop, so
+//! that a scenario checks that hv's INIT stops it.
 
 #[cfg(any(
     feature = "test-ud",
@@ -21,6 +22,8 @@ use core::sync::atomic::Ordering;
 
 #[cfg(feature = "test-dma")]
 pub mod dma;
+#[cfg(feature = "test-firmware-loop")]
+pub mod firmware_loop;
 #[cfg(feature = "test-takeover")]
 pub mod takeover;
 

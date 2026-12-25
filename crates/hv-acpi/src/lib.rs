@@ -6,10 +6,10 @@
 //! Every parser is a pure function over a byte slice that the caller maps from physical memory. Verus
 //! proves that the parsers never read outside the slice and can't panic or overflow, and the `spec`
 //! submodule of each table describes the table's layout (ACPI 6.5, the VT-d specification for the
-//! DMAR, and AMD's IOMMU specification for the IVRS): every parser returns exactly the values that
-//! layout places in the bytes. Decoding isn't
-//! validation, though, and each parser's documentation says what it checks: `SdtHeader::parse`, for
-//! one, decodes the header of any slice that holds one, whatever its `Length` and checksum say.
+//! DMAR, AMD's IOMMU specification for the IVRS, and Microsoft's for the WSMT): every parser
+//! returns exactly the values that layout places in the bytes. Decoding isn't validation, though,
+//! and each parser's documentation says what it checks: `SdtHeader::parse`, for one, decodes the
+//! header of any slice that holds one, whatever its `Length` and checksum say.
 #![cfg_attr(not(test), no_std)]
 
 pub mod bytes;
@@ -32,6 +32,7 @@ pub mod srat;
 #[cfg(test)]
 mod testing;
 mod write;
+pub mod wsmt;
 pub mod xsdt;
 
 use vstd::prelude::*;

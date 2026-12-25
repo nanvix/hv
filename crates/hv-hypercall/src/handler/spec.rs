@@ -13,7 +13,7 @@ use hv_abi_verus::diag::{FrameStats, HvStats, PartitionStats};
 use hv_abi_verus::hypercall::Status;
 use hv_abi_verus::memory::Access;
 use hv_spec::abi::decode::{Inputs, decode};
-use hv_spec::env::{pool_moves, runs_lag};
+use hv_spec::env::pool_moves;
 use hv_spec::hypercall::interrupt::scan;
 use hv_spec::hypercall::rep::{rep_effect, rep_needs_memory, rep_valid};
 use hv_spec::hypercall::{
@@ -21,6 +21,7 @@ use hv_spec::hypercall::{
 };
 use hv_spec::prim::{Frame, Mapping, PartitionId, Perms, ROOT, VpIndex};
 use hv_spec::state::{FrameState, State};
+use hv_spec::system::lock::runs_lag;
 
 use super::{Holds, VpCallResult};
 use crate::call::spec::{simple_ran, simple_wrote};
@@ -39,12 +40,12 @@ pub open spec fn model(h: Holds) -> Map<VpIndex, scan::Hold> {
 }
 
 /// The VP call of the VMCALL with registers `regs` and hv's copy of its input page `input`, from
-/// CPU `cpu`, which returned `r` (as `VpCalls::vp_call` returns it) and left `output` in hv's output
-/// buffer, ran as one call, with no holds: as hv-spec decodes it in the state that it ran in, from
-/// there to the state after it, which is the components' state after it, or which that state lags
-/// behind only in the VPs that other CPUs run, as the components last saw them, while it keeps the
-/// invariant (hv-spec's `env::runs_lag`), and `output` holds its output as hv-spec encodes it. It's
-/// opaque, as `vp_scanned` is.
+/// CPU `cpu`, which returned `r` (as `VpCalls::vp_call` returns it) and left `output` in hv's
+/// output buffer, ran as one call, with no holds: as hv-spec decodes it in the state that it ran
+/// in, from there to the state after it, which is the components' state after it, or which that
+/// state lags behind only in the VPs that other CPUs run, as the components last saw them, while it
+/// keeps the invariant (hv-spec's `system::lock::runs_lag`), and `output` holds its output as
+/// hv-spec encodes it. It's opaque, as `vp_scanned` is.
 #[verifier::opaque]
 pub open spec fn vp_single(
     cpu: nat,

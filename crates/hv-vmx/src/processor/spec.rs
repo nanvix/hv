@@ -10,13 +10,16 @@
 
 use hv_hwspec::vmx::caps::VmxCaps;
 use hv_hwspec::vmx::controls::{VmcsControls, controls_modeled, controls_ok};
+use hv_hwspec::vmx::entry::vm_entry_checks_pass;
 use hv_hwspec::vmx::guest::{Segment as Descriptor, VmcsGuest, guest_modeled, guest_state_ok};
 use hv_hwspec::vmx::host::{VmcsHost, host_state_ok};
+use hv_spec::exit as model;
 use hv_virt::block::ControlBlock;
 use hv_virt::block::spec::Placement;
 use hv_virt::caps::{Caps as Shared, Intercepts};
 use hv_virt::event::Injection;
 use hv_virt::event::spec::len_fits;
+use hv_virt::exit::spec::{fits, unfit};
 use hv_virt::exit::{Exit, ExitInfo};
 use hv_virt::guest::spec::{Guest, GuestState, ran};
 use hv_virt::guest::{Activity, Reg, Segment};
@@ -26,7 +29,9 @@ use crate::block::Block;
 use crate::block::spec::{canonical_guest, soft_same};
 use crate::caps::spec::requirements_met;
 use crate::cpu::Cpu;
+use crate::exits::declined;
 use crate::offer::spec::offer;
+use crate::processor::Gave;
 use crate::run;
 use crate::run::soft_spec::{Own, one_entry, own, ran as soft_ran, waits};
 use crate::vmcs::spec::adopted;
@@ -279,6 +284,42 @@ pub open(crate) spec fn concluded(prepared: Block, block: Block, info: ExitInfo)
     &&& prepared.guest().allows_exit(info.exit)
 }
 
+/// Reason `g` holds of an unsupported exit that processor `cpu` reported as `m` and handed back
+/// with block `b`:
+/// - the report fits none of the exits that `b` allows (`unfit`), or is one that the decoder
+///   declines (`exits::declined`);
+/// - it fits an access to CR0, CR4, or CR8 that `b` allows but that hv doesn't take
+///   (`Guest::cr_exit_ok`);
+/// - the shadow that `enter` prepared fails the entry checks, or uses a field that `run::run`
+///   doesn't write (`run::spec::fields_written`), so that the guest didn't run;
+/// - the guest state that the exit saved isn't in the form that hv-virt's view reads
+///   (`canonical_guest`), or fails the entry checks here, in `b` with the shadow and
+///   IA32_SPEC_CTRL that the run left;
+/// - or a child's run set a bit of its IA32_DEBUGCTL, or halted it (`child_kept`).
+///
+/// Each of the last three puts `b` back as `enter` prepared it (`Cpu::restore`).
+#[verifier::opaque]
+pub open(crate) spec fn gave(cpu: Cpu, b: Block, m: model::ExitInfo, g: Gave) -> bool {
+    match g {
+        Gave::Decoded(raw) => m == run::spec::report(raw) && (unfit(b.guest(), m) || declined(
+            raw,
+            b,
+        )),
+        Gave::Refused(e) => {
+            &&& e is CrAccess
+            &&& e.described(m)
+            &&& fits(b.guest(), e)
+            &&& !b.guest().cr_exit_ok(e)
+        },
+        Gave::Invalid(v) => !(vm_entry_checks_pass(cpu.caps@, v.checked, v.launched, v.launched)
+            && run::spec::fields_written(v.checked.controls)),
+        Gave::Unfit(v, s) => !(canonical_guest(v.checked.guest) && cpu.spec_valid(
+            &Block { vmcs: v, spec_ctrl: s, ..b },
+        )),
+        Gave::Unkept(before, after) => b.child && !child_kept(before, after),
+    }
+}
+
 /// What a run with outcome `outcome` keeps of the block that `enter` prepared (`b`), which it
 /// leaves as `c` (`Cpu::run`): all but the shadow and the guest's IA32_SPEC_CTRL; of the shadow,
 /// what `run::run` keeps; and, where the guest ran, the bits of CR0 and CR4 that hv owns, and no
@@ -299,10 +340,10 @@ pub open(crate) spec fn run_kept(
     }
 }
 
-/// What `Cpu::conclude` hands back of the soft registers (`h`), after a run with outcome `outcome`
-/// that left `a` of the ones that `enter` prepared (`g`), with exit `exit`: the ones that the run
-/// left, or, only where the guest didn't run or the exit is unsupported, the ones that `enter`
-/// prepared.
+/// What `Cpu::conclude` hands back of the registers that hv-vmx's code switches (`h`), after a run
+/// with outcome `outcome` that left `a` of the ones that `enter` prepared (`g`), with exit `exit`:
+/// the ones that the run left, or, only where the guest didn't run or the exit is unsupported, the
+/// ones that `enter` prepared.
 #[verifier::opaque]
 pub open(crate) spec fn soft_concluded(
     g: Own,
@@ -313,17 +354,19 @@ pub open(crate) spec fn soft_concluded(
 ) -> bool {
     &&& exit is Gated ==> outcome == Err::<run::Exit, _>(run::NotRun::Gated)
     &&& exit.entered() && !(exit is Unsupported) ==> outcome is Ok && h == a
-    &&& h == a || h == (Own { soft: g.soft, ..a })
+    &&& h == a || h == (Own { soft: g.soft, gprs: g.gprs, ..a })
 }
 
-/// What an entry did with the soft registers, CR2, DR0 to DR3, and DR6 (T6), from processor `p` and
-/// block `b` to processor `q` and block `c`, with exit `exit`:
+/// What an entry did with the registers that hv-vmx's code switches, CR2, DR0 to DR3, DR6, and the
+/// general ones but RSP (`run::soft_spec::covered`, T6), from processor `p` and block `b` to
+/// processor `q` and block `c`, with exit `exit`:
 /// - the guest didn't run, and the same registers are still due to it (`waits`), as at each gated
 ///   entry;
 /// - or it ran, found the ones that were due to it, and what it left is due to it next (`ran`), as
 ///   at each exit of its own;
 /// - or it ran, found the ones that were due to it, and hv put its block back, so that the same
-///   ones are due to it again (`put_back`).
+///   ones are due to it again, but for the root's soft ones, which are as the root left them
+///   (`put_back`).
 ///
 /// On every path, what's due to every other guest is as it was (`run::soft_spec::others_keep`).
 #[verifier::opaque]
@@ -338,12 +381,13 @@ pub open(crate) spec fn soft_switched(p: Cpu, b: Block, q: Cpu, c: Block, exit: 
     }
 }
 
-/// Processor `q` holds what `p` does in the soft registers, and the root's own are the same.
+/// Processor `q` holds what `p` does in the soft registers, and the root's own are the same. So
+/// what's due to each guest is as it was, by its block (`run::soft_spec::due`).
 pub open(crate) spec fn soft_held(p: Cpu, q: Cpu) -> bool {
     q.soft == p.soft
 }
 
-/// As `soft_held`, and the same soft registers are due to block `c`'s guest as to `b`'s.
+/// As `soft_held`, and the same registers are due to block `c`'s guest as to `b`'s.
 pub open(crate) spec fn soft_kept(p: Cpu, b: Block, q: Cpu, c: Block) -> bool {
     soft_held(p, q) && soft_same(b, c)
 }

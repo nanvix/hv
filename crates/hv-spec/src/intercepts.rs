@@ -104,10 +104,11 @@ pub struct RootIntercepts {
     /// The PM1 control registers, whose ports exit (`policed`): hv drops the writes that request
     /// a sleep state other than S5 (`refused`).
     pub pm1: Seq<Pm1>,
-    /// The PM1 control registers are the platform's only sleep registers: hv refuses to start on a
-    /// PM1 control register outside I/O space, on a hardware-reduced platform's sleep control
-    /// register, and on any other one, unless it's the first or second byte of a PM1 control
-    /// register that has the same sleep type for S5, so that `sleeps` covers it.
+    /// The PM1 control registers are the platform's only sleep registers, which hv assumes. Of those
+    /// that the FADT names, it refuses to start on a PM1 control register outside I/O space, on a
+    /// hardware-reduced platform's sleep control register, and on any other one, unless it's the
+    /// first or second byte of a PM1 control register that has the same sleep type for S5, so that
+    /// `sleeps` covers it.
     pub pm1_only: bool,
     /// The FADT's SMI command port, or 0 if it has none, and its S4BIOS_REQ.
     pub smi_cmd: nat,

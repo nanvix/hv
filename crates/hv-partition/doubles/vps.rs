@@ -26,10 +26,10 @@ use hv_hypercall::page::Page;
 use hv_mm::frames::Frames;
 use hv_partition::partition::Phase;
 use hv_partition::ports::vps::*;
-use hv_partition::ports::{AddressSpace, NoMemory, Stores};
+use hv_partition::ports::{AddressSpace, CurrentRoot, NestedRoot, NoMemory, Stores};
 use hv_spec::prim::{Gfn, Mapping};
 use hv_spec::state::{Receipt, Vp};
-use vstd::prelude::{Ghost, Map, Seq, nat};
+use vstd::prelude::{Ghost, Map, Seq, Tracked, nat};
 
 /// What CreateVp records of a VP: the pool frames that hold its control block, registers, and
 /// XSAVE area, and the root of its child's nested tables.
@@ -283,10 +283,10 @@ impl Vps for Directory {
         frames: &mut Frames,
         p: u16,
         i: u32,
-        nested_root: u64,
+        nested_root: (u64, Tracked<CurrentRoot<'_>>),
         run_page: [u64; 2],
         apic: Option<u64>,
-    ) -> Result<(), NoMemory> {
+    ) -> Result<(), (NoMemory, Tracked<NestedRoot>)> {
         assert_eq!(self.phases.get(&p), Some(&Phase::Setup));
         assert!(i < MAX_VPS && !self.exists(p, i) && run_page[0] != run_page[1]);
         let mut taken = Vec::new();
@@ -297,7 +297,7 @@ impl Vps for Directory {
                     for frame in taken {
                         frames.release(frame, p).unwrap();
                     }
-                    return Err(NoMemory);
+                    return Err((NoMemory, Tracked::assume_new()));
                 }
             }
         }
@@ -315,13 +315,19 @@ impl Vps for Directory {
             (p, i),
             Record {
                 frames: taken,
-                nested_root,
+                nested_root: nested_root.0,
             },
         );
         Ok(())
     }
 
-    fn delete(&mut self, frames: &mut Frames, p: u16, i: u32, me: u32) -> Result<(), Running> {
+    fn delete(
+        &mut self,
+        frames: &mut Frames,
+        p: u16,
+        i: u32,
+        me: u32,
+    ) -> Result<Tracked<NestedRoot>, Running> {
         if let Some(&cpu) = self.running.get(&(p, i)) {
             assert_eq!(self.phases.get(&p), Some(&Phase::Finalized));
             assert_ne!(cpu, me);
@@ -343,7 +349,7 @@ impl Vps for Directory {
                 frames.release(frame, p).unwrap();
             }
         }
-        Ok(())
+        Ok(Tracked::assume_new())
     }
 
     fn hold(&mut self, p: u16, i: u32, me: u32) -> Result<(), Running> {
