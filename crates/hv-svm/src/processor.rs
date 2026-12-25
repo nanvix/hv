@@ -85,7 +85,7 @@ use crate::block::run::regs::proofs::lemma_settles_but;
 #[cfg(verus_only)]
 use crate::block::run::regs::{self, handed, settles};
 #[cfg(verus_only)]
-use crate::block::run::spec::{adjusted_kept, holds, owned_kept, same, switched};
+use crate::block::run::spec::{adjusted_kept, formed, holds, owned_kept, same, switched};
 use crate::block::run::{Prepared, Snapshot};
 use crate::caps::Caps;
 use crate::cpu::{Cpu, Mitigations, Paging, Permit, Vmrun};
@@ -93,8 +93,12 @@ use crate::cpu::{Cpu, Mitigations, Paging, Permit, Vmrun};
 use crate::cpu::{On, Run, Setting};
 use crate::fetch::Port;
 use crate::step::{self, Armed};
+#[cfg(verus_only)]
+use chain::Chain;
 use refused::Refused;
 
+#[cfg(verus_keep_ghost)]
+pub mod chain;
 mod enter;
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
@@ -806,7 +810,7 @@ impl<H> Runner<H> {
     /// #DB made there, and settles the save area. A step's run switches nothing
     /// (`Block::prepare_switch`), so its exit leaves the VP's IA32_DEBUGCTL as it was. What hv-svm
     /// changes itself around a run stays as the guest left it (`adjusted_kept`), and so does where
-    /// RIP goes back to.
+    /// RIP goes back to, and the save area has hv's forms (`formed`).
     ///
     /// Its contract says only what `enter_once` ensures of the block, so that `enter_once`'s query
     /// doesn't carry the terms of these steps.
@@ -848,6 +852,7 @@ impl<H> Runner<H> {
                 })
                 &&& settles(handed(*old(block), *switch), final(block).guest())
                 &&& adjusted_kept(*old(block), final(block).guest())
+                &&& formed(*final(block))
                 &&& final(block).entry_rip() == old(block).entry_rip()
                 &&& final(block).rewind_rip() == old(block).rewind_rip()
                 &&& owned_kept(final(block).guest(), taken.guest())
@@ -1154,7 +1159,8 @@ impl<H: Port + Reentry> Processor for Runner<H> {
     ///
     /// In each VMRUN, the guest runs on its own registers (T6): the first finds what's due to the
     /// guest by the block's view, each later one what the one before it left, and what the last one
-    /// left is due next, but for what hv-svm changes in between (`spec::ends`).
+    /// left is due next, but for what hv-svm changes in between (`spec::ends`). What it changes
+    /// there, RIP, RFLAGS, and DR6 included, is exactly what each exit asks for (`Chain::closes`).
     fn enter(&mut self, block: &mut Block, check: Tracked<Refreshed<'_>>) -> (info: ExitInfo)
         ensures
             final(self).spec_mitigations() == old(self).spec_mitigations(),
@@ -1164,6 +1170,12 @@ impl<H: Port + Reentry> Processor for Runner<H> {
                 *old(block),
                 *final(block),
                 info.exit,
+                spec::routed_last(*final(block), info),
+            ),
+            Chain::of(*old(self), *final(self), *old(block)).closes(
+                final(block).guest(),
+                info,
+                final(block).spec_routed().end,
                 spec::routed_last(*final(block), info),
             ),
     {

@@ -3,14 +3,14 @@
 
 //! A child runs on its own registers, in each entry of its run (T6, #3026).
 //!
-//! The run's steps have its entries that ran the VP (`steps::Steps::entries`): the VP's guest as hv's
-//! record had it before the entry, and as it has it after, and how many runs of the guest the CPU made
-//! in between. The CPU has its own record of all the runs of guests that it made
+//! The run's steps have its entries that ran the VP (`steps::Steps::entries`): the VP's guest as the
+//! control block in hv's record had it before the entry, and as it has it after, and how many runs of
+//! the guest the CPU made in between. The CPU has its own record of all the runs of guests that it made
 //! (`Processor::runs`), which only `Processor::enter` adds to. `all_on_own` puts the two side by side:
 //! what the CPU's record gained since the run began is these entries' runs, in their order, and none
 //! else. And each entry is as hv-virt's `Processor::lemma_own` says of a child's (`on_own`): its guest
-//! found what the record has for it in every register that the backend switches, but for the few that
-//! docs/theorem-coverage.md names, and at the guest's own exit, the record has what it left there.
+//! found what the block has for it in every register that the backend switches, but for the few that
+//! docs/theorem-coverage.md names, and at the guest's own exit, the block has what it left there.
 //!
 //! So a run can't enter the VP on another VP's registers, or lose what the VP left. No entry is missing
 //! from its steps, and its steps have no exit of the guest's own that no run of the guest made.
