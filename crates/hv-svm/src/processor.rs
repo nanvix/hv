@@ -54,8 +54,6 @@ use hv_virt::guest::spec::Guest;
 #[cfg(verus_only)]
 use hv_virt::guest::spec::GuestState;
 use hv_virt::processor::Processor;
-#[cfg(verus_only)]
-use hv_virt::processor::Run;
 use vstd::prelude::*;
 
 use crate::asid::Assigned;
@@ -84,9 +82,9 @@ use crate::block::run::regs::{adjusts, settles};
 use crate::block::run::spec::{holds, owned_kept, same, switched};
 use crate::block::run::{Prepared, Snapshot};
 use crate::caps::Caps;
-#[cfg(verus_only)]
-use crate::cpu::Setting;
 use crate::cpu::{Cpu, Mitigations, Paging, Permit, Vmrun};
+#[cfg(verus_only)]
+use crate::cpu::{Run, Setting};
 use crate::fetch::Port;
 use crate::step::{self, Armed};
 use refused::Refused;

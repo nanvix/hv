@@ -21,7 +21,6 @@ use hv_intrinsics::svm::{Switch, clgi};
 use hv_virt::flush::{Flush, Refreshed};
 #[cfg(verus_keep_ghost)]
 use hv_virt::guest::spec::Guest;
-use hv_virt::processor::Run;
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
@@ -160,6 +159,10 @@ pub tracked struct Permit<'a> {
     #[allow(dead_code)]
     ghost fresh: bool,
 }
+
+/// A run of a guest, whose exit the processor reported in the VMCB's control area, which is as the exit
+/// left it: EXITCODE, EXITINFO1, EXITINFO2, EXITINTINFO, and the interrupt shadow among its fields.
+pub type Run = hv_virt::processor::Run<hv_hwspec::svm::vmcb::Control>;
 
 /// The registers of a guest that a processor holds: the ones that SVM's world switches move, and
 /// the ones that hv's own code does around them.

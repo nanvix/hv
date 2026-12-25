@@ -104,6 +104,9 @@ pub ghost struct Routed {
     pub code: u64,
     pub info1: u64,
     pub info2: u64,
+    /// The VMCB's control area as the exit left it, of which `route` reads EXITINTINFO and the
+    /// interrupt shadow, too.
+    pub control: hv_hwspec::svm::vmcb::Control,
     pub dr6: u64,
     pub kicked: bool,
     pub window: bool,
@@ -236,6 +239,7 @@ impl Block {
                     &&& b.guest() == spec::exited(*old(self), armed)
                     &&& final(self).spec_routed() == (Routed {
                         guest: final(self).guest(),
+                        control: old(self).page()@.control,
                         ..spec::read(
                             b,
                             (
@@ -273,6 +277,7 @@ impl Block {
             final(self).spec_routed().code == old(self).page().control.exit_code,
             final(self).spec_routed().info1 == old(self).page().control.exit_info1,
             final(self).spec_routed().info2 == old(self).page().control.exit_info2,
+            final(self).spec_routed().control == old(self).page()@.control,
             r matches Route::Report(info) ==> spec::source(final(self).spec_routed(), info),
     {
         let ghost b0 = *self;
@@ -286,7 +291,7 @@ impl Block {
             b0.spec_kicked(),
             r,
         );
-        self.set_routed(Ghost(Routed { guest: self.guest(), ..t }));
+        self.set_routed(Ghost(Routed { guest: self.guest(), control: b0.page()@.control, ..t }));
         proof {
             if r is Report {
                 assert(ran(b0.guest(), b1.guest()));

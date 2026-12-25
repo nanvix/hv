@@ -141,23 +141,29 @@ pub open spec fn ends<H>(
     &&& recorded(r0, r, b)
 }
 
-/// What route record `t` has of its exit is what the processor reported of its last run since `enter`
-/// started with runner `r0`, by its own record of its runs, if it made one (#3027).
+/// Route record `t` has the exit of the last run that the processor made since `enter` started with
+/// runner `r0`, by its own record of its runs, if it made one (#3027): its code and its information,
+/// and the VMCB's control area as a whole, with EXITINTINFO and the interrupt shadow.
 pub open spec fn reads_last<H>(r0: Runner<H>, r: Runner<H>, t: Routed) -> bool {
     let e = r.spec_runs().last().exit;
-    r.spec_runs().len() > r0.spec_runs().len() ==> t.code == e[0] && t.info1 == e[1] && t.info2
-        == e[2]
+    r.spec_runs().len() > r0.spec_runs().len() ==> {
+        &&& t.control == e
+        &&& t.code == e.exit_code && t.info1 == e.exit_info1 && t.info2 == e.exit_info2
+    }
 }
 
 /// The exit that block `b` has a record of at the end of an `enter` that started with runner `r0` is
-/// the last VMRUN's: the one that the exit pipeline routed last (`reads_last`), or, where a VMRUN
-/// broke, that one's code. A VMRUN that broke with VMEXIT_INVALID is one that the processor refused,
-/// so it was no run, and the last run is still the one whose exit the pipeline routed last.
+/// the one of the last VMRUN that it made: the exit that the exit pipeline routed last
+/// (`reads_last`), and there was one if the run gave up on it; or, where a VMRUN broke, that one's
+/// code. Where that is VMEXIT_INVALID, the processor refused the VMRUN, so that it was no run, and no
+/// record has it. This says then that no run followed the exit that the pipeline routed last.
 pub open spec fn recorded<H>(r0: Runner<H>, r: Runner<H>, b: Block) -> bool {
-    match b.spec_routed().end {
-        End::Broken(code, _) if code != VMEXIT_INVALID => r.spec_runs().len() > r0.spec_runs().len()
-            && r.spec_runs().last().exit[0] == code,
-        _ => reads_last(r0, r, b.spec_routed()),
+    let (t, ran) = (b.spec_routed(), r.spec_runs().len() > r0.spec_runs().len());
+    match t.end {
+        End::Broken(code, _) if code != VMEXIT_INVALID => ran && r.spec_runs().last().exit.exit_code
+            == code,
+        End::Refused(_) => ran && reads_last(r0, r, t),
+        _ => reads_last(r0, r, t),
     }
 }
 
@@ -177,7 +183,7 @@ pub open spec fn logged<H>(r0: Runner<H>, r: Runner<H>, g: Guest, b: Block, ran:
             == VMEXIT_INVALID {
             runs == before
         } else {
-            ran_once(caps, before, runs, g, None) && runs.last().exit[0] == code
+            ran_once(caps, before, runs, g, None) && runs.last().exit.exit_code == code
         },
     }
 }

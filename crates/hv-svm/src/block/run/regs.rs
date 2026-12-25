@@ -33,12 +33,11 @@ use hv_virt::block::ControlBlock;
 use hv_virt::exit::Exit;
 use hv_virt::guest::spec::{Guest, ran};
 use hv_virt::guest::{Reg, Segment as Name};
-use hv_virt::processor::Run;
 use vstd::prelude::*;
 
 use super::spec::unsaved;
 use crate::block::{Block, SVME};
-use crate::cpu::{State, Vmrun};
+use crate::cpu::{Run, State, Vmrun};
 use crate::exits::cr::spec::done as cr_done;
 use crate::exits::msr::spec as msr;
 use crate::view::spec::vmcb_attributes;
@@ -390,13 +389,7 @@ pub open spec fn fault(code: u64, info2: u64) -> Option<u64> {
 
 /// The page fault that ended run `e`, by its address, if one did (`fault`).
 pub open spec fn fault_of(e: Run) -> Option<u64> {
-    fault(e.exit[0], e.exit[2])
-}
-
-/// What a VMCB with control area `c` reports of its last exit: EXITCODE, EXITINFO1, EXITINFO2, and
-/// EXITINTINFO.
-pub open spec fn exit_in(c: model::Control) -> Seq<u64> {
-    seq![c.exit_code, c.exit_info1, c.exit_info2, c.exit_int_info]
+    fault(e.exit.exit_code, e.exit.exit_info2)
 }
 
 /// The run that VMRUN `v` made.
@@ -407,7 +400,7 @@ pub open spec fn run_of(v: Vmrun) -> Run {
         left: |r: HwReg| held(v.left(), r),
         given: |n: u8| whole(v.given(), n),
         taken: |n: u8| whole(v.taken(), n),
-        exit: exit_in(v.taken().vmcb.control),
+        exit: v.taken().vmcb.control,
     }
 }
 

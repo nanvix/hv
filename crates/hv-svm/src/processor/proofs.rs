@@ -202,16 +202,15 @@ pub(super) proof fn lemma_logged<H>(
         p.guest(),
     );
     lemma_same_regs(g, g);
+    reveal(ran_once);
     if ended is Exited {
         lemma_ran(caps, before, runs, next, b0.guest(), g, Some(b.guest()));
     } else if next == runs {
         lemma_carried(caps, before, runs, b0.guest(), g, g);
-        // So the guest didn't run: a VMRUN whose guest did is one run more.
-        reveal(ran_once);
     } else {
         lemma_ran(caps, before, runs, next, b0.guest(), g, None);
-        lemma_after(caps, before, next, b0.guest(), g, None, g);
         reveal(ran_last);
+        lemma_after(caps, before, next, b0.guest(), g, None, g);
     }
 }
 
@@ -233,6 +232,7 @@ pub(super) proof fn lemma_recorded<H>(
         b.spec_routed().code == a.page().control.exit_code,
         b.spec_routed().info1 == a.page().control.exit_info1,
         b.spec_routed().info2 == a.page().control.exit_info2,
+        b.spec_routed().control == a.page()@.control,
     ensures
         reads_last(r0, r, b.spec_routed()),
         fault_of(r.spec_runs().last()) == page_fault(a),

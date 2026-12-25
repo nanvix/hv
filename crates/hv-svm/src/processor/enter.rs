@@ -439,6 +439,7 @@ impl<H: Port + Reentry> Runner<H> {
             let (caps, before, runs) = (self.spec_entry_caps(), r0.spec_runs(), self.spec_runs());
             let (g0, t) = (b0.guest(), taken.guest());
             let x = choose|x: Option<Guest>| #[trigger] ran_last(caps, before, runs, g0, t, x);
+            reveal(ran_last);
             lemma_same_regs(t, t);
             lemma_after(caps, before, runs, g0, t, x, t);
         }
@@ -496,6 +497,7 @@ impl<H: Port + Reentry> Runner<H> {
             rc.1 == old(block).page().control.exit_code,
             final(block).spec_routed().info1 == old(block).page().control.exit_info1,
             final(block).spec_routed().info2 == old(block).page().control.exit_info2,
+            final(block).spec_routed().control == old(block).page()@.control,
             rc.0 matches Route::Report(info) ==> source(final(block).spec_routed(), info),
             final(block).placement() == old(block).placement(),
             old(block).canonical() ==> final(block).canonical(),

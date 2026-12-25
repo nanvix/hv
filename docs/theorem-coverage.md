@@ -1067,10 +1067,12 @@ hold, below).
   failed its check, not that it was this run's. hv-svm's `End::Held` comes from control flow, since the gate isn't
   modeled. Only `Block::route` and the run's start write hv-svm's record of its run (`block::exit::Routed`), but for its
   `end`, which the run writes where it stops (`Block::set_end`). That's a review fact, since a false record of anything
-  but the exit would verify. The exit in it is proved to be the last VMRUN's, whose own record has the EXITCODE,
-  EXITINFO1, and EXITINFO2 that the processor reported (hv-virt's `Run::exit`): the one that `route` read last, or,
-  where a VMRUN broke, the code in `End::Broken` (`processor::spec::recorded`, #3026). That VMREAD and VMRUN do what
-  they name is trusted (below).
+  but the exit would verify. The exit in it is proved to be the one of the last VMRUN that this `Processor::enter` made,
+  whose own record has the VMCB's control area as the VMRUN left it (hv-virt's `Run::exit`): the exit that `route` read
+  last, with its EXITCODE, EXITINFO1, EXITINFO2, and EXITINTINFO and the interrupt shadow, or, where a VMRUN broke, the
+  code in `End::Broken` (`processor::spec::recorded`, #3026). Only VMEXIT_INVALID there rests on the code: a VMRUN that
+  the processor refused is no run, so no record has it. By T8, hv makes no VMRUN that hv-hwspec's checks refuse. That
+  VMREAD and VMRUN do what they name is trusted (below).
 
   hv-spec's exit itself is hv-virt's `model_exit`'s (`switch::effected::modeled`). Of the record's facts that the
   proof takes, the run states `child_guest`, `determined` and `child_exits` (`child::handled_itself`); the two others,
