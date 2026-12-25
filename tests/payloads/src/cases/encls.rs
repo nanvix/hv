@@ -60,6 +60,14 @@ pub fn run(h: &mut Harness) {
     }
 }
 
+/// Whether the root's ENCLS exits to hv, by hv's count around one at leaf 62. Whatever the
+/// instruction raises, only an exit adds to the count.
+pub(super) fn exits() -> bool {
+    let before = root_encls_exits();
+    let _ = catch::encls(UndefinedEnclsLeaf::SIXTY_TWO);
+    before.is_ok_and(|before| root_encls_exits() == Ok(before + 1))
+}
+
 /// hv's count of the root's ENCLS exits: the first of its exit reason's two words in Stats' exits
 /// scope.
 fn root_encls_exits() -> Result<u64, Status> {

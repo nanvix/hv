@@ -92,9 +92,8 @@ impl Block {
     /// placeholder: every entry writes the entering processor's host state. `child` tells whether
     /// the VP is a child's, for good: hv-virt then enters it only with the exits that every child
     /// needs, and its VMCS keeps TPAUSE, UMONITOR, and UMWAIT from running natively
-    /// (`caps::PROC2_USER_WAIT`), its XSAVES and XRSTORS from reaching the supervisor state that
-    /// IA32_XSS enables (`Unchecked::xss_exiting`), and its ENCLS from exiting
-    /// (`caps::PROC2_ENCLS`).
+    /// (`caps::PROC2_USER_WAIT`), and its XSAVES and XRSTORS from reaching the supervisor state
+    /// that IA32_XSS enables (`Unchecked::xss_exiting`).
     ///
     /// # Safety
     ///
