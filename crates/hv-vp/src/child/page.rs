@@ -29,6 +29,9 @@ use hv_virt::processor::Processor;
 use hv_virt::processor::returned;
 use hv_vlapic::registers::Effect;
 
+use super::steps::Steps;
+#[cfg(verus_keep_ghost)]
+use super::steps::displaced;
 use super::{HeldBus, Host, Stop, fetch, keep, vlapic_access};
 #[cfg(verus_keep_ghost)]
 use super::{redone, spec};
@@ -86,7 +89,8 @@ fn code_mode<B: ControlBlock>(block: &B) -> (m: Mode)
 /// The delivery to redo is `held`: the exit cut no delivery short, since `handle_exit` takes a
 /// fault that did, so nothing is displaced. It keeps `handle_exit`'s frame of the record, and
 /// `last` takes the last entry of its holds of the APIC side. A run that it ends for the root
-/// without a stop of its own is `handle_exit`'s forwarded one (`redone`).
+/// without a stop of its own is `handle_exit`'s forwarded one (`redone`). The access is the run's
+/// next step (`steps`), with the run page's PIC vector `left`.
 #[verifier::spinoff_prover]
 #[allow(clippy::too_many_arguments, reason = "`handle_exit`'s, with the fault's address and rights")]
 pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
@@ -101,9 +105,12 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
     wake: &mut Option<WakeSet>,
     Ghost(cpu): Ghost<P>,
     last: &mut Tracked<Option<LocalHistory::history>>,
+    steps: &mut Ghost<Steps<B>>,
+    Ghost(left): Ghost<Option<u8>>,
 ) -> (r: Option<Option<(Stop, bool)>>)
     requires
         old(rec).wf(),
+        old(rec).apic,
         info.wf(),
         info.exit matches Exit::NestedFault {
             gpa: g,
@@ -120,7 +127,18 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
         *old(wake) == None,
         bus.of_side(old(last)@),
         limits_ok(old(rec).table(), old(rec).limits),
+        old(steps)@.at_exit(*old(rec), left, info, held, carried),
     ensures
+        final(steps)@.first() == old(steps)@.first(),
+        final(steps)@.at_exit(final(steps)@.rec(), left, info, held, carried),
+        r is None ==> final(steps)@.did() == old(steps)@.did(),
+        r is Some ==> final(steps)@.gave(
+            old(steps)@,
+            true,
+            displaced(info.interrupted, held, carried, final(rec).redo),
+        ),
+        final(steps)@.rec().apic == old(rec).apic,
+        r is None || (r matches Some(Some((_, false)))) ==> final(steps)@.rec() == *old(rec),
         r is None ==> *final(rec) == *old(rec) && *final(wake) == None,
         *final(wake) != None ==> r == Some(Some((Stop::Interrupted, true))),
         *final(wake) matches Some(w) ==> bits(w).contains(true),
@@ -166,7 +184,7 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
         },
         // The run ends as hv's own return, and the VP makes the access again.
         Outcome::Gone => {
-            rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last);
+            rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last, steps);
             return Some(Some((Stop::Interrupted, false)));
         },
         _ => return None,
@@ -190,7 +208,7 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
         Mov::StoreImm { size, imm } => (false, size, 0, imm),
     };
     if load == access.write {
-        rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last);
+        rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last, steps);
         return Some(None);
     }
     if size != 4 || !gpa.is_multiple_of(16) || gpa.is_multiple_of(4096) {
@@ -220,8 +238,10 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
         Ghost(info),
         Ghost(cpu),
         last,
+        steps,
+        Ghost((left, held, carried)),
     );
-    rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last);
+    rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last, steps);
     if let Some(w) = receivers {
         *wake = Some(w);
         return Some(Some((Stop::Interrupted, true)));
