@@ -152,6 +152,16 @@ The `dma` case runs only on a machine with QEMU's `edu` device, as in `root-dma-
 a page of the root's to another by the device's DMA, then deposits the second page and aims a DMA
 read and a DMA write at it: VT-d blocks both, and the case finds hv's report of each fault in hv's
 log. Once withdrawn, the page takes the device's DMA again.
+The `smi` case runs alone, with `smi` on the command line, since it takes system management mode (SMM)
+over: on QEMU's Q35, and only where the firmware leaves SMM alone, as QEMU's qboot does, and OVMF
+where `cargo xtask qemu` boots it. It gives each CPU an SMI handler of its own, and has QEMU send the SMI of each
+write to the SMI command port to every CPU, as a real chipset does. The handlers wait for each other, and then
+those of the CPUs that the case names add 1 to 15 of their registers and complement CF, as a firmware's handler
+answers in registers. Natively, as `smi-native` runs it, that's what a CPU finds: its answer, when it gives
+a command itself, and as many changes as there were commands, when another CPU gives them. As a control, the
+case first has the handler change nothing. It also gives commands in the other widths, and reads the port.
+Under hv, no command may change another CPU's registers, which are hv's while that CPU runs hv. hv breaks
+there today (#3123).
 
 ## As a child's kernel
 
@@ -194,6 +204,7 @@ With `child=resets` and `child=rounds`, the payload runs a case for a child on t
 | `chain` | Booted through PVH, boot the PVH loader's first module, the payload's own flat image, through the Linux boot protocol, as hv's root loader would, but a page below 18 MiB, off its alignment, instead of running the cases. The payload that boots moves itself up, and runs them |
 | `child` | Run a child's cases in place of the root's, and then power off ([above](#as-a-childs-kernel)). `child=resets` or `child=rounds`: run that case for a child on two VPs or more |
 | `nested` | With `env=hv`: hv runs under another hypervisor, as in QEMU, where it hides MONITOR and MWAIT from the root |
+| `smi` | On QEMU's Q35: run the `smi` case alone, in place of the root's |
 | `partitions=<n>` | With `env=hv`: the partition cap, the root's included, that hv.toml gives hv, which hv's limits leaf reports (default 256, hv.toml's) |
 
 The payload ignores every other word.

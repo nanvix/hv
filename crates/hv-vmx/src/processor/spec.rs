@@ -20,7 +20,7 @@ use hv_virt::caps::{Caps as Shared, Intercepts};
 use hv_virt::event::Injection;
 use hv_virt::event::spec::len_fits;
 use hv_virt::exit::spec::{fits, unfit};
-use hv_virt::exit::{CrOp, Exit, ExitInfo};
+use hv_virt::exit::{CrOp, Exit, ExitInfo, GivenUp};
 use hv_virt::guest::spec::{Guest, GuestState, ran};
 use hv_virt::guest::{Activity, Reg, Segment};
 use vstd::prelude::*;
@@ -303,12 +303,12 @@ pub open(crate) spec fn concluded(prepared: Block, block: Block, info: ExitInfo)
 #[verifier::opaque]
 pub open(crate) spec fn gave(cpu: Cpu, b: Block, m: model::ExitInfo, g: Gave) -> bool {
     match g {
-        Gave::Decoded(raw) => m == run::spec::report(raw) && (unfit(b.guest(), m) || declined(
+        Gave::Decoded(raw, _) => m == run::spec::report(raw) && (unfit(b.guest(), m) || declined(
             raw,
             b,
         )),
         Gave::Held => false,
-        Gave::Refused(e, _) => {
+        Gave::Refused(e, _, _) => {
             &&& e is CrAccess
             &&& e.described(m)
             &&& fits(b.guest(), e)
@@ -323,26 +323,44 @@ pub open(crate) spec fn gave(cpu: Cpu, b: Block, m: model::ExitInfo, g: Gave) ->
     }
 }
 
-/// Exit `info`, with report `m`, is the one that the processor took, as `enter` recorded how the
-/// entry ended (`g`, `Block::gave`): VMREADs of the VM-exit information fields gave exit `raw`
-/// (`run::spec::read`), whose report `m` is, and which the decoder took `info` from, as
-/// `exits::decode` takes it: with that exit reason; one that ran the guest (`Exit::entered`); never
-/// one that the decoder `declined` (which `Processor::took` says, as it needs the block);
-/// unsupported where the IDT-vectoring information is valid but names no event that the decoder
-/// reads; a nested fault never `reserved`, with a linear address exactly where the qualification's
-/// bit 7 says that it's valid; and an LMSW with the source in the qualification's bits 31:16. Or hv
-/// refused it as an access to a control register, with the exit reason and LMSW source that the
-/// decoder read; or, where `raw`'s exit reason is a machine check that failed the entry (basic
-/// reason 41 with bit 31), it's that machine check, with that reason; the gate held the entry back;
-/// or `enter` put the block back, with the unsupported exit whose payload is `u32::MAX` and the
-/// exit reason of the exit that the processor took (`Unfit`, `Unkept`), or 0 where no exit reached
-/// it (`Invalid`).
-pub open spec fn took(g: Gave, m: model::ExitInfo, info: ExitInfo) -> bool {
+/// Block `b` holds the guest state that VMREADs gave in shadow `v` after exit `e`
+/// (`run::spec::read_back`): hv-virt sees in it the registers, the activity, and the blocking that it
+/// sees in `v`, whose bits of CR0 and CR4 that hv owns are the block's. `Cpu::take` only puts that
+/// state in the form that hv-virt's view reads, which the view doesn't show.
+pub open(crate) spec fn holds_read(b: Block, v: Vmcs, e: run::Exit) -> bool {
+    let (g, h) = (b.guest(), Block { vmcs: v, ..b }.guest());
+    &&& run::spec::read_back(v, e)
+    &&& v.unchecked.cr0_mask == b.vmcs.unchecked.cr0_mask
+    &&& v.unchecked.cr4_mask == b.vmcs.unchecked.cr4_mask
+    &&& g.regs == h.regs
+    &&& g.activity == h.activity && g.shadow == h.shadow && g.nmi_blocked == h.nmi_blocked
+}
+
+/// Exit `info`, with report `m`, with which `enter` left block `b`, is the one that the processor
+/// took, as `enter` recorded how the entry ended (`g`, `Block::gave`): VMREADs of the VM-exit
+/// information fields gave exit `raw` (`run::spec::read`), whose report `m` is, and those of the
+/// guest-state fields the guest state that `b` holds (`holds_read`), and the decoder took `info`
+/// from both, as `exits::decode` takes it: with that exit reason; one that ran the guest
+/// (`Exit::entered`); never one that the decoder `declined`; unsupported where the IDT-vectoring
+/// information is valid but names no event that the decoder reads; a nested fault never `reserved`,
+/// with a linear address exactly where the qualification's bit 7 says that it's valid; an MSR exit
+/// with the MSR that the saved ECX names; and an LMSW with the source in the qualification's bits
+/// 31:16. Or hv refused it as an access to a control register, with the exit reason and LMSW source
+/// that the decoder read, and that guest state; or, where `raw`'s exit reason is a machine check
+/// that failed the entry (basic reason 41 with bit 31), it's that machine check, with that reason;
+/// the gate held the entry back; or `enter` put the block back, with the unsupported exit whose
+/// payload is `u32::MAX` and the exit reason of the exit that the processor took (`Unfit`,
+/// `Unkept`), or 0 where no exit reached it (`Invalid`). It's opaque, since `enter` only hands it on.
+#[verifier::opaque]
+pub open(crate) spec fn took(g: Gave, m: model::ExitInfo, info: ExitInfo, b: Block) -> bool {
     match g {
-        Gave::Decoded(raw) => run::spec::read(raw) && if raw.reason == 0x8000_0029 {
+        Gave::Decoded(raw, v) => run::spec::read(raw) && if raw.reason == 0x8000_0029 {
             info.exit == (Exit::MachineCheck { entry: true }) && info.reason == raw.reason
         } else {
+            &&& holds_read(b, v, raw)
             &&& m == run::spec::report(raw)
+            &&& !(info.exit is Unsupported) ==> !declined(raw, b)
+            &&& info.exit matches Exit::Msr { msr, .. } ==> msr == b.guest().reg(Reg::Gpr(1)) as u32
             &&& info.reason == raw.reason
             &&& info.exit is Unsupported ==> info.exit == (Exit::Unsupported { reason: raw.reason })
             &&& info.exit.entered()
@@ -353,8 +371,9 @@ pub open spec fn took(g: Gave, m: model::ExitInfo, info: ExitInfo) -> bool {
             &&& raw.idt_vectoring_info & 0x8000_0000 != 0 ==> info.interrupted is Some
                 || info.exit is Unsupported
         },
-        Gave::Refused(e, raw) => {
+        Gave::Refused(e, raw, v) => {
             &&& run::spec::read(raw)
+            &&& holds_read(b, v, raw)
             &&& m == run::spec::report(raw)
             &&& info.reason == raw.reason
             &&& info.exit == (Exit::Unsupported { reason: raw.reason })
@@ -370,6 +389,44 @@ pub open spec fn took(g: Gave, m: model::ExitInfo, info: ExitInfo) -> bool {
             &&& info.reason == raw.reason
         },
     }
+}
+
+/// The exit that reached the processor in an entry that ended as `g` records, if one did.
+pub open spec fn reached(g: Gave) -> Option<run::Exit> {
+    match g {
+        Gave::Decoded(raw, _)
+        | Gave::Refused(_, raw, _)
+        | Gave::Unfit(_, _, raw)
+        | Gave::Unkept(_, _, raw) => Some(raw),
+        Gave::Held | Gave::Invalid(_) => None,
+    }
+}
+
+/// What the entry that ended as `g` records gave up, where it reports exit `e`, of the exits on
+/// which hv acts all the same: the exit that reached the processor, where `e` is unsupported.
+pub open spec fn gave_up_on(g: Gave, e: Exit) -> Option<GivenUp> {
+    if e is Unsupported {
+        match reached(g) {
+            Some(raw) => run::spec::acted_on(raw),
+            None => None,
+        }
+    } else {
+        None
+    }
+}
+
+/// hv learns of each NMI's and each machine check's exit, and of no other as one: the exit that
+/// reached the processor, as `g` records it, is what `enter`'s exit `e` says, or what it says that
+/// it gave up, `up` (`Processor::gave_up_on`). A machine check that failed the entry is `e` itself.
+pub open spec fn said(g: Gave, e: Exit, up: Option<GivenUp>) -> bool {
+    (match reached(g) {
+        Some(raw) => run::spec::acted_on(raw),
+        None => None,
+    }) == (match e {
+        Exit::Nmi => Some(GivenUp::Nmi),
+        Exit::MachineCheck { entry: false } => Some(GivenUp::MachineCheck),
+        _ => up,
+    })
 }
 
 /// What a run with outcome `outcome` keeps of the block that `enter` prepared (`b`), which it

@@ -18,9 +18,10 @@ use hv_hwspec::vmx::guest::{Segment, VmcsGuest};
 use hv_hwspec::vmx::host::VmcsHost;
 use hv_intrinsics::vmx;
 use hv_spec::exit as model;
+use hv_virt::exit::{self as virt, GivenUp};
 use vstd::prelude::*;
 
-use super::{Exit, Prepared};
+use super::{Exit, Prepared, nmi_cut_short};
 use crate::vmcs::spec::ept_pointer;
 use crate::vmcs::{Checked, ENCLS_EXITING, Vmcs, field};
 
@@ -405,6 +406,18 @@ pub open spec fn report(raw: Exit) -> model::ExitInfo {
     }
 }
 
+/// What exit `raw` is, of the exits on which hv acts even where it gives them up: an NMI's, or a
+/// machine check's, by its report (`Exit::described`).
+pub open spec fn acted_on(raw: Exit) -> Option<GivenUp> {
+    if virt::Exit::Nmi.described(report(raw)) {
+        Some(GivenUp::Nmi)
+    } else if (virt::Exit::MachineCheck { entry: false }).described(report(raw)) {
+        Some(GivenUp::MachineCheck)
+    } else {
+        None
+    }
+}
+
 /// A VMREAD of the field with encoding `f` gave a value whose low 32 bits are `x`: what hv keeps
 /// of a field of 32 bits, whose value VMREAD zero-extends (SDM Vol. 2B, VMREAD).
 pub open spec fn gave32(f: u32, x: u32) -> bool {
@@ -485,18 +498,25 @@ pub open spec fn read_guest(v: Vmcs) -> bool {
     &&& gave32(field::GUEST_INTERRUPTIBILITY, v.checked.guest.interruptibility)
 }
 
-/// Shadow `v`'s guest state is what `run` reads back after an exit: what VMREAD gave
+/// Shadow `v`'s guest state is what `run` reads back after exit `e`: what VMREAD gave
 /// (`guest_read`), but for the bits of CR0 and CR4 that hv owns (`cr0_mask`, `cr4_mask`), which
-/// `run` puts back, and blocking by NMI (interruptibility bit 3), which it may drop.
-pub open spec fn read_back(v: Vmcs) -> bool {
+/// `run` puts back, and blocking by NMI (interruptibility bit 3), which it drops exactly where the
+/// exit cut an NMI's delivery short (`nmi_cut_short`).
+#[verifier::opaque]
+pub open spec fn read_back(v: Vmcs, e: Exit) -> bool {
     let g = v.checked.guest;
     let (m0, m4) = (v.unchecked.cr0_mask, v.unchecked.cr4_mask);
     &&& guest_read(v)
     &&& exists|x: u64| #[trigger] vmx::gave(field::GUEST_CR0, x) && g.cr0 & !m0 == x & !m0
     &&& exists|x: u64| #[trigger] vmx::gave(field::GUEST_CR4, x) && g.cr4 & !m4 == x & !m4
     &&& exists|x: u64| #[trigger]
-        vmx::gave(field::GUEST_INTERRUPTIBILITY, x) && g.interruptibility & !8u32 == x as u32
-            & !8u32
+        vmx::gave(field::GUEST_INTERRUPTIBILITY, x) && g.interruptibility == if nmi_cut_short(
+            e.idt_vectoring_info,
+        ) {
+            x as u32 & !8u32
+        } else {
+            x as u32
+        }
 }
 
 } // verus!

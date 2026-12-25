@@ -34,14 +34,14 @@ use core::sync::atomic::AtomicU32;
 use hv_hwspec::svm::caps::SvmCaps;
 #[cfg(verus_only)]
 use hv_hwspec::svm::exit::save_defined;
-use hv_hwspec::svm::exit::{VMEXIT_INVALID, VMEXIT_SHUTDOWN};
+use hv_hwspec::svm::exit::{VMEXIT_EXCP0, VMEXIT_INVALID, VMEXIT_SHUTDOWN};
 use hv_intrinsics::svm::{Entry, Kick, Switch};
 #[cfg(verus_only)]
 use hv_virt::block::ControlBlock;
 #[cfg(verus_only)]
 use hv_virt::block::spec::Placement;
 use hv_virt::caps as virt;
-use hv_virt::exit::{Exit, ExitInfo};
+use hv_virt::exit::{Exit, ExitInfo, GivenUp};
 #[cfg(verus_only)]
 use hv_virt::flush::spec::{flushed, linear_flushed};
 use hv_virt::flush::{Flush, Loan, Refreshed};
@@ -110,6 +110,8 @@ pub struct Runner<H> {
     pub(crate) vp_tags: Ghost<Set<u64>>,
     /// The processor's last entry stepped its guest over an IRET (`Processor::iret_ran`).
     pub(crate) iret: Ghost<bool>,
+    /// The machine check's exit that the processor's last entry gave up (`Processor::given_up`).
+    pub(crate) given_up: Option<GivenUp>,
     /// The physical address of the processor's host VMCB, which holds hv's state.
     pub(crate) host: u64,
     /// The processor's gate, if it has one: its entries enter a guest only while it holds 0.
@@ -189,6 +191,11 @@ impl<H> Runner<H> {
     /// `Processor::linear`.
     pub open(crate) spec fn spec_linear(&self) -> Set<u64> {
         self.vp_tags@
+    }
+
+    /// `Processor::gave_up_on`.
+    pub open(crate) spec fn spec_gave_up_on(&self) -> Option<GivenUp> {
+        self.given_up
     }
 
     /// `Processor::iret_ran`.
@@ -288,6 +295,7 @@ impl<H> Runner<H> {
             tags: Ghost(Set::empty()),
             vp_tags: Ghost(Set::empty()),
             iret: Ghost(false),
+            given_up: None,
             host,
             gate,
             kick,
@@ -648,17 +656,22 @@ impl<H> Runner<H> {
         } else {
             None
         };
+        let ghost cpu = self.cpu;
         // SAFETY: SVM is on with this processor's host save area (`cpu::enable`), and hv runs with
         // RFLAGS.IF clear. The block's controls keep its guest within what hv gave it, with NMIs
         // intercepted, and no other processor runs it. They intercept SMIs for a child alone
-        // (`entry_vectors`), whose port I/O all exits (hv-vp's `ChildFilter`). The host VMCB holds
-        // hv's state, IA32_DEBUGCTL holds 0, and the kick is this processor's (`Runner::new`). The
-        // processor supports what `set_mitigations` turned on. The block's IA32_DEBUGCTL sets no
-        // bit but BTF (`prepare_switch`), and its filter's MSRPM intercepts the guest's writes to
-        // the MSR whatever its policy decides (`Filter`'s invariant, `filter::spec::guarded`).
+        // (`entry_vectors`), whose port I/O all exits (hv-vp's `lemma_ports_exit`). The host VMCB
+        // holds hv's state, IA32_DEBUGCTL holds 0, and the kick is this processor's
+        // (`Runner::new`). The processor supports what `set_mitigations` turned on. The block's
+        // IA32_DEBUGCTL sets no bit but BTF (`prepare_switch`), and its filter's MSRPM intercepts
+        // the guest's writes to the MSR whatever its policy decides (`Filter`'s invariant,
+        // `filter::spec::guarded`).
         let (e, Tracked(ran)) = unsafe {
-            block.run(self.host, self.gate, &mut switch, kick, &self.cpu, prepared)
+            block.run(self.host, self.gate, &mut switch, kick, &mut self.cpu, prepared)
         };
+        proof {
+            self.cpu.lemma_ran_since(&cpu);
+        }
         if let Entry::Gated = e {
             put_back_at(block, &snapshot, Ghost(taken), Ghost(End::Held));
             return (Ran::Gated, snapshot, Ghost(taken));
@@ -783,6 +796,19 @@ impl<H> Runner<H> {
     }
 }
 
+/// The machine check's exit that a run gave up which reports `info` (`spec::gave_up_on`): a run
+/// reports each exit that it gives up as unsupported, with the exit's code (`spec::gave_up`).
+fn gave_up_on(info: &ExitInfo) -> (r: Option<GivenUp>)
+    ensures
+        r == spec::gave_up_on(*info),
+{
+    if matches!(info.exit, Exit::Unsupported { .. }) && info.reason == VMEXIT_EXCP0 as u32 + 18 {
+        Some(GivenUp::MachineCheck)
+    } else {
+        None
+    }
+}
+
 /// Puts back the block as snapshot `s` holds it, `taken`, where the run ended (`Ran`), and
 /// records that end, `e` (`exit::End`).
 fn put_back_at(block: &mut Block, s: &Snapshot, Ghost(taken): Ghost<Block>, Ghost(e): Ghost<End>)
@@ -834,12 +860,25 @@ impl<H: Port + Reentry> Processor for Runner<H> {
         self.spec_iret()
     }
 
+    /// A machine check's exit that the last run gave up. Never an NMI's: its #VMEXIT leaves the NMI
+    /// pending until STGI, which gives it to hv's handler.
+    open spec fn gave_up_on(&self) -> Option<GivenUp> {
+        self.spec_gave_up_on()
+    }
+
+    fn given_up(&self) -> Option<GivenUp> {
+        self.given_up
+    }
+
     open spec fn valid(&self, block: &Block) -> bool {
         self.spec_valid(block)
     }
 
+    /// As the run took the exit (`spec::took`), with a machine check's exit that it gave up kept
+    /// (`spec::gave_up_on`): the exit that it reports then has the machine check's exit code.
     open spec fn took(&self, before: &Block, after: &Block, info: ExitInfo) -> bool {
-        spec::took(*before, *after, info)
+        &&& spec::took(*before, *after, info)
+        &&& self.spec_gave_up_on() == spec::gave_up_on(info)
     }
 
     /// The run's own reasons (`spec::gave_up`), or the exit that the run routed last, which
@@ -921,7 +960,9 @@ impl<H: Port + Reentry> Processor for Runner<H> {
     {
         self.tags = Ghost(self.tags@.insert(block.guest().nested_root));
         self.vp_tags = Ghost(self.vp_tags@.insert(block.guest().vp_tag));
-        self.run(block, check)
+        let info = self.run(block, check);
+        self.given_up = gave_up_on(&info);
+        info
     }
 
     fn flush(&mut self, f: Flush)

@@ -59,7 +59,7 @@ use hv_virt::event::spec::{
     above_cr8 as above_cr8_spec, agrees, chosen, debug_pending as debug_pending_spec, len_fits,
 };
 use hv_virt::event::{Injection, Interruptibility, Plan, above_cr8, debug_pending, plan};
-use hv_virt::exit::{CrOp, Disposition, Exit, ExitInfo, HANDLED_LIMIT, route};
+use hv_virt::exit::{CrOp, Disposition, Exit, ExitInfo, GivenUp, HANDLED_LIMIT, route};
 use hv_virt::flush::{CheckSlot, Flush, Refreshed};
 #[cfg(verus_keep_ghost)]
 use hv_virt::guest::spec::Guest;
@@ -1949,8 +1949,9 @@ pub trait Host<B: ControlBlock>: RawReader {
     /// and for its watchdog. An entry that the gate held back (`Exit::Gated`) never left hv.
     fn exited(&mut self, info: &ExitInfo);
 
-    /// After an NMI exit, serves hv's cross-CPU requests, and pends an NMI that no request explains
-    /// for the root.
+    /// After an NMI's exit, whether the backend reported it as one or gave it up
+    /// (`Processor::given_up`), serves hv's cross-CPU requests, and pends an NMI that no request
+    /// explains for the root.
     fn nmi(&mut self);
 
     /// The partition's MSR policy covers `msr`: hv handles its accesses, rather than the VMM. Only
@@ -5036,10 +5037,13 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
 /// the one that came back as interrupted, or else `held`, marked the PIC's if `carried` is. A
 /// refused or gated entry leaves the VP as the model's yielded one, as `entry` says (`requeue`). A
 /// gated entry and a machine check stop the run only on the exit that the entry returned
-/// (`returned`). The host learns of every exit but the gate's (`Host::exited`). An exit leaves the
-/// record but for its control block as it was, and `entry` still names the PIC's vectors of the
-/// record, `carried` and `left` (`pic_from`). Its own function, so that `run`'s loop holds only
-/// this contract for the entry and the returns where it ran nothing (#2746).
+/// (`returned`). The host learns of every exit but the gate's (`Host::exited`). Where the backend
+/// gave up an NMI's or a machine check's exit (`Processor::given_up`), which `run` would see only as
+/// an unsupported one, the host takes the NMI (`Host::nmi`), and the machine check stops the run,
+/// and hv. An exit leaves the record but for its control block as it was, and `entry` still names
+/// the PIC's vectors of the record, `carried` and `left` (`pic_from`). Its own function, so that
+/// `run`'s loop holds only this contract for the entry and the returns where it ran nothing
+/// (#2746).
 #[allow(clippy::too_many_arguments, reason = "`enter_planned`'s, with the run's deliveries")]
 #[verifier::spinoff_prover]
 fn enter_run<P: Processor, H: Host<P::Block>>(
@@ -5103,6 +5107,7 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
             &&& len_fits(info.interrupted)
             &&& reports(info, final(rec).block.exit_report())
             &&& returned(*final(cpu), final(rec).block, info)
+            &&& final(cpu).gave_up_on() != Some(GivenUp::MachineCheck)
             &&& final(rec).redo == old(rec).redo
             &&& final(rec).redo_pic == old(rec).redo_pic
             &&& pic_from(entry, *final(rec), carried, left)
@@ -5112,11 +5117,9 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
         r == Err::<ExitInfo, Stop>(Stop::Interrupted) ==> exists|info: ExitInfo|
             info.exit is Gated && #[trigger] returned(*final(cpu), final(rec).block, info),
         r == Err::<ExitInfo, Stop>(Stop::MachineCheck) ==> exists|info: ExitInfo|
-            info.exit == (Exit::MachineCheck { entry: true }) && #[trigger] returned(
-                *final(cpu),
-                final(rec).block,
-                info,
-            ),
+            (info.exit == (Exit::MachineCheck { entry: true }) || final(cpu).gave_up_on() == Some(
+                GivenUp::MachineCheck,
+            )) && #[trigger] returned(*final(cpu), final(rec).block, info),
         bus.of_side(final(last)@),
 {
     let ghost planned = *rec;
@@ -5152,6 +5155,18 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
         return Err(Stop::Interrupted);
     }
     host.exited(&info);
+    match cpu.given_up() {
+        Some(GivenUp::Nmi) => host.nmi(),
+        Some(GivenUp::MachineCheck) => {
+            // hv stops, as after a machine check that the backend reports, so what the record holds
+            // no longer matters.
+            proof {
+                assert(returned(exited.0, exited.1, info));
+            }
+            return Err(Stop::MachineCheck);
+        },
+        None => {},
+    }
     if let Exit::MachineCheck { entry: true } = info.exit {
         // A machine check that failed the entry ran nothing either, and it stops hv.
         rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last);

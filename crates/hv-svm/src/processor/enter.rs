@@ -583,7 +583,7 @@ impl<H: Port + Reentry> Runner<H> {
     /// exit, where the block intercepts the #DB, with its exit (`debug_exit`), or where the block
     /// fails the entry checks after the #DB is taken, which changes only DR6, the pending debug
     /// exceptions, and the planned event, so that the run goes on otherwise with what it keeps at
-    /// each entry (`spec::looping`).
+    /// each entry (`spec::looping`), and with nothing pending.
     #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
     #[verifier::spinoff_prover]
     fn take_debug(
@@ -616,6 +616,7 @@ impl<H: Port + Reentry> Runner<H> {
                 b0,
                 *final(block),
             ),
+            end is None ==> final(block).guest().reg(Reg::PendingDebug) == 0,
     {
         let ghost g = block.guest();
         let debug = block.take_debug();

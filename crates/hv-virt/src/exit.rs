@@ -122,6 +122,20 @@ pub enum CrOp {
     Lmsw { source: u16 },
 }
 
+/// An exit that a backend gave up, on which hv acts all the same (`Processor::given_up`). `enter`
+/// reports an unsupported exit in its place. No other exit needs more than that: a physical
+/// interrupt stays pending, hv drops an INIT's exit (`route`), and hv's proofs rule out the exit of
+/// a malformed nested table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GivenUp {
+    /// An NMI's exit that consumed the NMI: hv's NMI handler still has to take it, as after
+    /// `Exit::Nmi`.
+    Nmi,
+    /// A machine check's exit: hv stops, as after `Exit::MachineCheck`. The state that such an exit
+    /// saved is the likeliest to be bad.
+    MachineCheck,
+}
+
 /// An exit and what the backend saved with it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExitInfo {

@@ -136,12 +136,14 @@ pub trait Backend: Sized + 'static {
     /// exit left it to hv: VMX's VM exit consumes the NMI and leaves NMIs blocked, so it raises
     /// vector 2 (`root::reflect_nmi`); SVM's #VMEXIT leaves it pending, and STGI has delivered it
     /// to the handler already, so it does nothing. The root's loop, DispatchVp's glue, and the
-    /// child smoke test call it for each `Exit::Nmi`.
+    /// child smoke test call it for each `Exit::Nmi`, and the latter two also for each NMI's exit
+    /// that the processor gave up (`Processor::given_up`).
     ///
     /// # Safety
     ///
-    /// The CPU's last exit was `Exit::Nmi`. If that exit consumed the NMI, as VMX's does, leaving
-    /// NMIs blocked until an IRET, nothing has unblocked them since.
+    /// The CPU's last exit was an NMI's: `Exit::Nmi`, or one that the processor gave up. If that
+    /// exit consumed the NMI, as VMX's does, leaving NMIs blocked until an IRET, nothing has
+    /// unblocked them since.
     unsafe fn take_nmi();
 
     /// Hands processor `cpu` the partition whose blocks it runs from now on, `partition`, for what
