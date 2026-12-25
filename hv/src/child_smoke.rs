@@ -17,8 +17,11 @@
 //! last the first VP again with an interrupt waiting, which ends the run with an external-interrupt
 //! exit before any CPUID, and stays for the root. That last return counts the flushes of the VP's
 //! tag that it took: none under VMX, whose VPs take VPIDs of their own, since the VP last ran on
-//! the same CPU. The test is generic over the backend that runs the child (`SmokeBackend`), and
-//! checks its exits by kind, since their reason codes are the backend's.
+//! the same CPU. At the end, under VMX, another CPU kicks this one while the first VP runs, and
+//! hv-vmx, in this test's builds, takes the child for halted in the state that the kick's exit
+//! saves: hv must refuse that state and give the exit up, and still take the kick (`give_up`). The
+//! test is generic over the backend that runs the child (`SmokeBackend`), and checks its exits by
+//! kind, since their reason codes are the backend's.
 //!
 //! That's its run under VMX. Under SVM (`svm`, the `svm-child-smoke` scenario), a guest runs only
 //! with hv's mitigations, which the bootstrap processor shares once the APs are online, too late
@@ -52,6 +55,7 @@ use hv_virt::processor::Processor;
 use hv_vmx::block::Block;
 use hv_vmx::cpu::{Cpu, Region};
 use hv_vmx::filter::{Bitmaps, Filter};
+use hv_vmx::run::SMOKE_HALT;
 use hv_vp::child::calls::Calls;
 use hv_vp::child::{ApicBus, Events, Host, Stop, Windows};
 use hv_vp::directory::events::Entry;
@@ -74,7 +78,7 @@ use crate::backend::{Backend, Vmx};
 use crate::log::{error, info};
 use crate::percpu::PerCpu;
 use crate::vmx::physical;
-use crate::{apic, smp, stop};
+use crate::{apic, percpu, smp, stop, tsc};
 
 /// A 4-KByte page of the child's setup.
 #[repr(C, align(4096))]
@@ -155,6 +159,11 @@ static BUILT: AtomicBool = AtomicBool::new(false);
 
 /// The child's code, at the start of its page: OUT E9h, AL; HLT; then CPUID in a loop.
 const CHILD_CODE: [u8; 7] = [0xe6, 0xe9, 0xf4, 0x0f, 0xa2, 0xeb, 0xfc];
+
+/// Where the first VP runs for `give_up`, and its code there: MOV AX, 1; then, at `SMOKE_HALT`,
+/// JMP $.
+const SPIN_IP: u64 = SMOKE_HALT - 3;
+const SPIN_CODE: [u8; 5] = [0xb8, 0x01, 0x00, 0xeb, 0xfe];
 
 /// Where the second VP's code and its interrupt table are in the code page. Its stack ends at the
 /// page's end.
@@ -562,6 +571,8 @@ fn build<K: SmokeBackend>(processor: &K::Processor) {
     // SAFETY: as above.
     let bytes = unsafe { &mut *(&raw mut (*pages)[CODE]).cast::<[u8; 4096]>() };
     bytes[..CHILD_CODE.len()].copy_from_slice(&CHILD_CODE);
+    let at = SPIN_IP as usize;
+    bytes[at..at + SPIN_CODE.len()].copy_from_slice(&SPIN_CODE);
     let at = LOOP_IP as usize;
     bytes[at..at + LOOP_CODE.len()].copy_from_slice(&LOOP_CODE);
     let entry = (CODE_GPA + LOOP_IVT + 4) as u32;
@@ -664,7 +675,8 @@ fn directory<K: SmokeBackend>() -> &'static Directory<Record<K::Block>, Image> {
 
 /// What a dispatch did: why hv stopped, how many CPUIDs hv answered, the kind of the last exit that
 /// reached the processor, if any did, whether its last entry ran the VP, which then exited for
-/// an exception, and how many times it flushed a VP's tag (VMX: INVVPID).
+/// an exception, how many times it flushed a VP's tag (VMX: INVVPID), what its last entry gave up,
+/// and the RIP of a VP that shut down.
 #[derive(Clone, Copy, Debug)]
 struct Ran {
     stop: Stop,
@@ -672,6 +684,8 @@ struct Ran {
     last: Option<Exit>,
     by_exception: bool,
     vp_flushes: u32,
+    given_up: Option<GivenUp>,
+    shut_at: Option<u64>,
 }
 
 /// The flushes of VP tags that the test's dispatches made, on every CPU.
@@ -758,10 +772,11 @@ fn go_vp<K: SmokeBackend>(
         &mut Tracked::assume_new(),
     );
     VP_FLUSHES.fetch_add(counted.vp_flushes, Ordering::Relaxed);
-    if let Some(claim) = shut {
+    let shut_at = shut.map(|claim| {
+        let rip = claim.get().block.reg(Reg::Rip);
         let _token = slot.park_shut(claim, Tracked::assume_new());
-        stop::fatal(|| error!("child: CPU {index}: the VP shut down"));
-    }
+        rip
+    });
     match outcome {
         Ok(stop) => Ran {
             stop,
@@ -770,6 +785,8 @@ fn go_vp<K: SmokeBackend>(
             by_exception: host.entries == host.exits
                 && matches!(host.last, Some(Exit::Exception { .. })),
             vp_flushes: counted.vp_flushes,
+            given_up: counted.given_up(),
+            shut_at,
         },
         Err(refused) => stop::fatal(|| error!("child: CPU {index}: refused: {refused:?}")),
     }
@@ -1062,4 +1079,89 @@ fn loop_runs<K: SmokeBackend>(index: u32, processor: &mut K::Processor, binding:
         "child: CPU {index}: a #DB delivery loop returned to the root {LOOP_RUNS} times, after \
          {deliveries} deliveries"
     );
+}
+
+/// How long CPU 1 gets to say that hv took its kicks, in microseconds: far longer than a busy host
+/// leaves a vCPU waiting.
+const KICK_US: u64 = 10_000_000;
+
+/// Whether the bootstrap processor wants CPU 1's kicks (`give_up`).
+static WANTED: AtomicBool = AtomicBool::new(false);
+
+/// Whether hv has taken all of CPU 1's kicks, and it sends no more.
+static TAKEN: AtomicBool = AtomicBool::new(false);
+
+/// CPU 1's part in `give_up`, once it's online: it kicks the bootstrap processor while that wants
+/// it, and waits each time until hv has taken the kick.
+pub fn kick(cpu: &PerCpu) {
+    if cpu.index != 1 {
+        return;
+    }
+    while !WANTED.load(Ordering::Acquire) {
+        hv_intrinsics::cpu::pause();
+    }
+    while WANTED.load(Ordering::Acquire) {
+        // Far longer than the bootstrap processor takes to enter the child, which spins at once.
+        tsc::delay(1_000);
+        smp::send(&percpu::cpus()[0], smp::kind::PING);
+    }
+    TAKEN.store(true, Ordering::Release);
+}
+
+/// Has hv give up the exit of a kick's NMI on `cpu`, the bootstrap processor (#3249): the child spins
+/// at `SMOKE_HALT`, CPU 1 kicks this CPU, and hv-vmx reads a halted child from the state that the
+/// kick's exit saves. No child of hv's halts, since its HLT exits, so hv-vmx refuses that state
+/// (`child_kept`) and puts back the one from before the entry, and hv shuts the VP down. The exit
+/// consumed the NMI, so hv must still take the kick, or no other would reach the CPU. Under SVM, an
+/// NMI's exit leaves the NMI pending, so this is for VMX alone.
+///
+/// # Safety
+///
+/// As for `migrate`.
+pub unsafe fn give_up(cpu: &PerCpu) {
+    // SAFETY: as the caller guarantees.
+    unsafe { on::<Vmx>(cpu, given_up_runs) };
+}
+
+/// `give_up`'s dispatches, on the CPU with index `index`, `processor`, which `binding` describes.
+fn given_up_runs(index: u32, processor: &mut Cpu, binding: &mut Binding) {
+    // SAFETY: the local APIC is in x2APIC mode, where this is an MSR.
+    let priority = unsafe { msr::read(apic::TPR_MSR) };
+    // SAFETY: as above. This priority holds back the interrupt that waits for the root (`interrupt`),
+    // which would end the run first, and hv needs no other here.
+    unsafe { msr::write(apic::TPR_MSR, 0xf0) };
+    WANTED.store(true, Ordering::Release);
+    let slot = directory::<Vmx>().slot(0, 0);
+    let mut tries = 0;
+    let ran = loop {
+        let Ok(mut vp) = slot.hold(u64::from(index)) else {
+            stop::fatal(|| error!("child: the VP isn't idle"));
+        };
+        vp.get_mut().block.set_reg(Reg::Rip, SPIN_IP);
+        slot.park(vp);
+        let ran = go::<Vmx>(index, processor, binding);
+        // A kick that comes before the child spins ends the run as any NMI does: try again.
+        tries += 1;
+        if ran.stop != Stop::Interrupted || tries == 16 {
+            break ran;
+        }
+    };
+    WANTED.store(false, Ordering::Release);
+    // SAFETY: as above, and this is the priority that the CPU had.
+    unsafe { msr::write(apic::TPR_MSR, priority) };
+    // The VP is back where it entered, not where the exit found it.
+    if ran.stop != Stop::Shutdown
+        || ran.given_up != Some(GivenUp::Nmi)
+        || ran.shut_at != Some(SPIN_IP)
+    {
+        stop::fatal(|| error!("child: CPU {index}: {ran:?}, where a kick finds the child halted"));
+    }
+    info!(
+        "child: CPU {index}: hv gave up an NMI's exit, which saved a halted child, and shut the VP \
+         down"
+    );
+    if !tsc::wait(KICK_US, || TAKEN.load(Ordering::Acquire)) {
+        stop::fatal(|| error!("child: CPU {index}: that NMI was a kick, and hv lost it"));
+    }
+    info!("child: CPU {index}: that NMI was a kick, and hv took it");
 }
