@@ -921,19 +921,19 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         self.armed
     }
 
-    fn entering(&mut self) {
+    fn entering(&mut self, _: &mut Tracked<Calls>) {
         // Once another CPU has reported a fatal error, no CPU enters a partition again (`stop`).
         stop::park_if_stopping();
         watchdog::leave();
     }
 
-    fn exited(&mut self, info: &ExitInfo) {
+    fn exited(&mut self, info: &ExitInfo, _: &mut Tracked<Calls>) {
         watchdog::enter();
         watchdog::check();
         stats::exit(false, K::stats_reason(info));
     }
 
-    fn nmi(&mut self) {
+    fn nmi(&mut self, _: &mut Tracked<Calls>) {
         // SAFETY: the run calls it right after the NMI's exit. Where that exit consumed the NMI, as
         // VMX's does, nothing since has run an IRET, so NMIs are still blocked. hv's NMI handler,
         // which takes the NMI, stops the CPU for good right after it takes the kick if another CPU

@@ -47,6 +47,8 @@ pub mod flushed;
 #[cfg(verus_keep_ghost)]
 pub mod follows;
 #[cfg(verus_keep_ghost)]
+pub mod forwarded;
+#[cfg(verus_keep_ghost)]
 pub mod halt;
 #[cfg(verus_keep_ghost)]
 pub mod handled;

@@ -47,7 +47,7 @@ pub(super) proof fn lemma_goes<B: ControlBlock>(leg: Leg<B>)
         Step::Served(_) => lemma_served(leg),
         Step::Finished(_) => lemma_finished(leg),
         Step::Yield(..) => lemma_yielded(leg),
-        Step::Ran | Step::Halt(_) => {
+        Step::Ran(_) | Step::Halt(..) => {
             reveal(Leg::given);
         },
     }
