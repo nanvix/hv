@@ -116,9 +116,15 @@ pub trait ControlBlock {
     spec fn untouched(r: HwReg) -> bool;
 
     /// Whether the backend switches the SYSCALL MSRs and IA32_KERNEL_GS_BASE (`spec::syscall_msr`),
-    /// whose values the block then holds, or leaves them alone. SVM's VMLOAD and VMSAVE move them,
-    /// and no transition of VMX's does.
+    /// whose values the block then holds (`Guest::syscall`), or leaves them alone. SVM's VMLOAD and
+    /// VMSAVE move them, and no transition of VMX's does.
     spec fn switches_syscall() -> bool;
+
+    /// The block holds these MSRs exactly where the backend switches them.
+    proof fn lemma_syscall(&self)
+        ensures
+            self.guest().syscall is Some == Self::switches_syscall(),
+    ;
 
     /// Every backend switches the registers that hv leaves to it (`spec::backend_switched`), and
     /// leaves alone the ones that hv switches around a child's runs (`spec::backend_untouched`). It

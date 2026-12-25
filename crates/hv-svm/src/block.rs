@@ -840,17 +840,13 @@ impl Block {
     /// (`exits::msrs_loadable`).
     pub fn syscall_msrs(&self) -> (m: [u64; 5])
         ensures
-            m@ == self.syscall_view(),
+            Some(spec::syscall_named(m@)) == self.guest().syscall,
     {
         proof {
             use_type_invariant(self);
         }
         let s = &ptr_ref(self.vmcb, Tracked(self.perm.borrow())).save;
-        let m = [s.star, s.lstar, s.cstar, s.sfmask & 0xffff_ffff, s.kernel_gs_base];
-        proof {
-            assert(m@ =~= self.syscall_view());
-        }
-        m
+        [s.star, s.lstar, s.cstar, s.sfmask & 0xffff_ffff, s.kernel_gs_base]
     }
 
     /// Sets the VP's SYSCALL MSRs to `m` (`syscall_msrs`), which the block's next run loads through
@@ -861,8 +857,10 @@ impl Block {
     /// block holds stays as it was.
     pub fn set_syscall_msrs(&mut self, m: [u64; 5])
         ensures
-            final(self).syscall_view() == m@.update(3, m@[3] & 0xffff_ffff),
-            final(self).guest() == old(self).guest(),
+            final(self).guest() == (Guest {
+                syscall: Some(spec::syscall_named(m@.update(3, m@[3] & 0xffff_ffff))),
+                ..old(self).guest()
+            }),
             final(self).placement() == old(self).placement(),
             old(self).canonical() ==> final(self).canonical(),
             forall|c: virt::Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
@@ -882,7 +880,6 @@ impl Block {
         p.save.kernel_gs_base = m[4];
         proof {
             assert(self.guest().regs =~= old(self).guest().regs);
-            assert(self.syscall_view() =~= m@.update(3, m@[3] & 0xffff_ffff));
         }
     }
 
@@ -1143,6 +1140,9 @@ impl ControlBlock for Block {
     /// The VMCB holds them (`syscall_view`), for VMLOAD to load and VMSAVE to save.
     open spec fn switches_syscall() -> bool {
         true
+    }
+
+    proof fn lemma_syscall(&self) {
     }
 
     proof fn lemma_switches(r: HwReg, spec_ctrl: bool) {

@@ -1736,8 +1736,8 @@ pub trait Host<B: ControlBlock>: RawReader {
     /// rules `rules`, take (`dispatch::spec::msrs_take`), as DispatchVp's checks found them
     /// (`dispatch::invalid`). Where the backend's world switch loads some of
     /// `switch::SWITCHED_MSRS` from the VP's control block (SVM's VMLOAD: the SYSCALL MSRs and
-    /// KernelGsBase), it writes the record's values there, which changes nothing that hv-virt's
-    /// view of the block shows, nor the rest of the record.
+    /// KernelGsBase), it writes the record's values there. Of hv-virt's view of the block, that
+    /// changes only those (`Guest::syscall`), and nothing else of the record changes.
     fn enter(&mut self, rec: &mut Record<B>, rules: Ghost<MsrRules>)
         requires
             xstate_ok(*old(rec)),
@@ -1745,7 +1745,10 @@ pub trait Host<B: ControlBlock>: RawReader {
             msrs_take(*old(rec), rules@),
         ensures
             *final(rec) == (Record { block: final(rec).block, ..*old(rec) }),
-            final(rec).block.guest() == old(rec).block.guest(),
+            final(rec).block.guest() == (Guest {
+                syscall: final(rec).block.guest().syscall,
+                ..old(rec).block.guest()
+            }),
             final(rec).block.placement() == old(rec).block.placement(),
             old(rec).block.canonical() ==> final(rec).block.canonical(),
             forall|c: Caps| #[trigger] final(rec).block.filter_ok(c) == old(rec).block.filter_ok(c),

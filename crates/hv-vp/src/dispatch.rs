@@ -217,7 +217,8 @@ pub type Dispatched<B, M> = (
 /// the host's answer, rests on the code that threads them, as `dispatch`'s ghost code takes them:
 /// `found` right after `Slot::hold`, `inputs` from `Host::inputs`' answer, and `start` right
 /// before `Slot::run`, ahead of the block's load, the tag's flush, and the software state's switch,
-/// which keep the record but for what the block holds beyond its view.
+/// which keep the record but for what the block holds beyond its view, and the SYSCALL MSRs in it
+/// where the backend switches them (`Host::enter`).
 pub struct Seen<B> {
     pub found: Record<B>,
     pub inputs: Option<Inputs>,
@@ -595,8 +596,8 @@ fn run_held<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Bl
     let mut last = last;
     let ghost caps = cpu.caps();
     // A checkable record stays checkable through the run: loading and clearing the block keep
-    // its guest state, canonical form, and filter, the host's switch keeps the block, and the
-    // run keeps it checkable (`child::run`).
+    // its guest state, canonical form, and filter, the host's switch changes only the SYSCALL MSRs
+    // in it, if any, and the run keeps it checkable (`child::run`).
     let ghost parked = rec.block;
     cpu.load(&mut rec.block);
     proof {
@@ -624,7 +625,7 @@ fn run_held<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Bl
     // VMM's fields keep it so (`inputs::take`). So the host's switch loads it unchecked. Its
     // switched MSRs passed the checks (`invalid`), as a stage B VP's latched record's did
     // (`latch::latch_hold`), and taking the event keeps them, so WRMSR takes them. It
-    // keeps the record but for what the block holds beyond its view, so a checkable record
+    // keeps the record but for the SYSCALL MSRs that the block may hold, so a checkable record
     // stays checkable. A stage B VP that sleeps never enters, so hv switches none of its
     // state, which saves a spurious wake the XSAVE switch and the mitigations' IBPB.
     let switched = asleep.is_none();

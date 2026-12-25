@@ -97,8 +97,8 @@ pub trait Backend: Sized + 'static {
 
     /// Writes a VP's SYSCALL MSRs and KernelGsBase, `msrs`, in `SWITCHED_MSRS` order, into its
     /// control block `block` for its next run, where the world switch loads them from there
-    /// (`SYSCALL_IN_BLOCK`), keeping everything that hv-virt's view of the block shows: its guest
-    /// state, placement, canonical form, and filter. Nothing elsewhere.
+    /// (`SYSCALL_IN_BLOCK`), keeping everything else that hv-virt's view of the block shows, and
+    /// its placement, canonical form, and filter. Nothing elsewhere.
     fn set_syscall_msrs(block: &mut Self::Block, msrs: [u64; 5]);
 
     /// A VP's SYSCALL MSRs and KernelGsBase, in `SWITCHED_MSRS` order, as its control block
@@ -331,8 +331,8 @@ impl Backend for Svm {
     /// §15.5.2), so the VMCB holds a VP's values.
     const SYSCALL_IN_BLOCK: bool = true;
 
-    /// Through hv-svm's verified `Block::set_syscall_msrs`, which keeps the view, the placement,
-    /// the canonical form, and the filter.
+    /// Through hv-svm's verified `Block::set_syscall_msrs`, which keeps the rest of the view, the
+    /// placement, the canonical form, and the filter.
     fn set_syscall_msrs(block: &mut hv_svm::block::Block, msrs: [u64; 5]) {
         block.set_syscall_msrs(msrs);
     }

@@ -142,10 +142,11 @@ pub proof fn lemma_kept<B: ControlBlock>(before: B, after: B, caps: Caps)
 }
 
 /// A block that keeps a ready one's guest, canonical form, and filter is ready: what loading and
-/// clearing it do, and the host's switch.
+/// clearing it do, and the host's switch, which may write the SYSCALL MSRs that the block holds
+/// (`Host::enter`).
 pub proof fn lemma_same_guest<B: ControlBlock>(before: B, after: B, caps: Caps)
     requires
-        after.guest() == before.guest(),
+        after.guest() == (Guest { syscall: after.guest().syscall, ..before.guest() }),
         before.canonical() ==> after.canonical(),
         after.filter_ok(caps) == before.filter_ok(caps),
     ensures

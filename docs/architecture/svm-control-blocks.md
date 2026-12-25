@@ -67,7 +67,8 @@ The backend reports what the interface's capabilities ask, from CPUID and the VM
 ## Control blocks
 
 The view is the interface's: registers, activity, blocking, the planned injection, windows, intercepts, the filter,
-CR0 and CR4 ownership, the TSC offset, the nested root, and the VP tag. The backend keeps a typed shadow of the VMCB,
+CR0 and CR4 ownership, the TSC offset, the nested root, the VP tag, and, on this backend alone, the SYSCALL MSRs and
+KernelGsBase (`Guest::syscall`), since the VMCB holds them. The backend keeps a typed shadow of the VMCB,
 checked as a whole before each entry, as the VMX backend keeps one of the VMCS. Seven parts of the view need more
 than a VMCB field:
 - **Registers that VMRUN doesn't load:** the general registers other than RAX and RSP, which the trampoline swaps;

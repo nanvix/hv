@@ -939,8 +939,7 @@ impl Block {
         self.controls.iret_step = false;
         self.controls.nmi_blocked = nmi_blocked;
         proof {
-            assert(self.guest().regs =~= old(self).guest().regs);
-            assert(self.guest() == (Guest { nmi_blocked, ..old(self).guest() }));
+            super::proofs::lemma_controls_keep_regs(*old(self), *self);
         }
     }
 }
