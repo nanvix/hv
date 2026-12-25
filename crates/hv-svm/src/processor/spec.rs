@@ -23,7 +23,7 @@ use crate::block::events::spec::{debug_taken, injected_rip, own_debug, window_at
 use crate::block::exit::spec::{nmi_owed, source};
 use crate::block::exit::{Broke, End, Route, Routed};
 use crate::block::run::regs::{carried, ended, keeps_left, ran_once, run_of, takes};
-use crate::block::run::spec::{entered_from, owned_kept};
+use crate::block::run::spec::{beside_kept, entered_from, owned_kept};
 use crate::cpu::{Run, Vmrun};
 use crate::exits::decode::Decoded;
 use crate::exits::decode::spec::{debug_conditions, decode};
@@ -169,16 +169,17 @@ pub open spec fn recorded<H>(r0: Runner<H>, r: Runner<H>, b: Block) -> bool {
 
 /// Block `b` holds the exit of run `e`, as `Runner::enter_once` hands it on: what the processor
 /// reported of the exit (`Run::exit`); what the guest left in each register, on the bits that the
-/// register holds (`takes`, `keeps_left`), with the rest of its view as it went in, the pending
-/// debug exceptions among it, which only the block has; and the RIP at which it entered, with the
-/// one that goes back in its place if the exit cut a software event's delivery short. It leaves the
-/// registers' other bits open, and IA32_DEBUGCTL and IA32_SPEC_CTRL (#3026).
+/// register holds (`takes`, `keeps_left`), with the rest of its view as it went in, and with what
+/// only the block has of it (`beside_kept`); and the RIP at which it entered, with the one that
+/// goes back in its place if the exit cut a software event's delivery short. It leaves open the
+/// bits of CR0, DR6, and DR7 that read as fixed values, which are as the processor saved them,
+/// IA32_DEBUGCTL, and IA32_SPEC_CTRL (#3026).
 pub open spec fn holds_exit(e: Run, b: Block) -> bool {
     let g = b.guest();
     &&& e.exit == b.page()@.control
     &&& g == (Guest { regs: g.regs, syscall: g.syscall, spec_ctrl: g.spec_ctrl, ..e.guest })
     &&& takes(e, g) && keeps_left(e, g)
-    &&& g.reg(Reg::PendingDebug) == e.guest.reg(Reg::PendingDebug)
+    &&& beside_kept(e.guest, g)
     &&& b.entry_rip() == injected_rip(e.guest) && b.rewind_rip() == e.guest.reg(Reg::Rip)
 }
 
