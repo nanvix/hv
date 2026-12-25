@@ -28,8 +28,8 @@ use super::spec::kept;
 use crate::child::own::spec::effect as own_effect;
 use crate::child::steps::{Phase, Point, Step, Steps, none_lost, planned};
 use crate::child::{
-    Accessed, Exited, HaltHeld, Halting, Handled, Late, Planned, PlannedB, Served, answers,
-    concluded, pic_from, reflected_off, reflected_on, serves,
+    Accessed, Exited, HaltHeld, Halting, Handled, Late, Planned, PlannedB, Served, Windows,
+    answers, concluded, pic_from, reflected_off, reflected_on, serves,
 };
 use crate::dispatch::ran::saved;
 use crate::exits::cpuid::child_cpuid;
@@ -74,7 +74,7 @@ pub open spec fn live_plan<B>(l: Late<B>, c: Record<B>) -> Late<B> {
 /// Step `step` of a run, where the CPU holds `c` of the VP: with that in each record that it has.
 pub open spec fn live_step<B>(step: Step<B>, c: Record<B>) -> Step<B> {
     match step {
-        Step::Planned(l) => Step::Planned(live_plan(l, c)),
+        Step::Planned(l, w) => Step::Planned(live_plan(l, c), w),
         Step::Accessed(a) => Step::Accessed(Accessed { rec: live(a.rec, c), ..a }),
         Step::Halted(h, d) => Step::Halted(
             Halting { ran: live(h.ran, c), rec: live(h.rec, c), ..h },
@@ -201,15 +201,21 @@ proof fn lemma_live_plan<B: ControlBlock>(
     }
 }
 
-/// `lemma_live` for a plan.
-proof fn lemma_live_planned<B: ControlBlock>(l: Late<B>, from: Point<B>, to: Point<B>, c: Record<B>)
+/// `lemma_live` for a plan, whose windows depend on the VP's CR8 and its delivery to redo alone.
+proof fn lemma_live_planned<B: ControlBlock>(
+    l: Late<B>,
+    w: Windows,
+    from: Point<B>,
+    to: Point<B>,
+    c: Record<B>,
+)
     requires
-        planned(l, from, to),
+        planned(l, w, from, to),
     ensures
-        planned(live_plan(l, c), live_point(from, c), live_point(to, c)),
+        planned(live_plan(l, c), w, live_point(from, c), live_point(to, c)),
 {
-    if let Phase::Planned { inject, carried } = to.phase {
-        lemma_live_plan(l, from.rec, inject, carried is Some, c);
+    if let Phase::Planned { plan, carried } = to.phase {
+        lemma_live_plan(l, from.rec, plan.inject, carried is Some, c);
         reveal(pic_from);
     }
 }
@@ -373,7 +379,7 @@ pub(super) proof fn lemma_live<B: ControlBlock>(
         live_step(step, c).ok(live_point(from, c), live_point(to, c)),
 {
     match step {
-        Step::Planned(l) => lemma_live_planned(l, from, to, c),
+        Step::Planned(l, w) => lemma_live_planned(l, w, from, to, c),
         Step::Served(x) => lemma_live_serves(x, from, to, c),
         Step::Passed(_) | Step::Forwarded(..) | Step::Shut(_) | Step::Reflected(_) => {
             lemma_live_exit(step, from, to, c);

@@ -58,6 +58,7 @@ pub(super) proof fn lemma_at_exit<B: ControlBlock>(leg: Leg<B>, e: Exited<B>, re
                 regs: held(rec, rec.limits.features),
                 ..e.ran.view(vp.events)
             }
+            &&& vp.events == leg.s.vp(leg.v).events
             &&& b.platform == leg.s.platform
         }),
         !e.ran.apic,

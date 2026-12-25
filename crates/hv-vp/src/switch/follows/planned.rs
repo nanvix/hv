@@ -1,20 +1,21 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! hv-spec's steps for an entry's plan, the VP's run to its exit, and hv's own returns (`super`).
+//! hv-spec's steps for an entry's plan, the VP's run to its exit, an event that goes back to a stage A VP's
+//! slot, and hv's own returns (`super`).
 
 use vstd::prelude::*;
 
 use hv_spec::exit::{Exit, ExitInfo as Report, to_root};
 use hv_spec::prim::ROOT;
-use hv_spec::state::{Event, State};
+use hv_spec::state::{Event, State, Vp};
 use hv_spec::system::proofs::lemma_next;
 use hv_spec::system::{Step as SpecStep, next};
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
 use hv_virt::event::spec::{after_inject, delivers, without_pic};
 
-use super::spec::{Leg, at, holds, runs_child, sound};
+use super::spec::{Leg, at, holds, runs_child, sound, vmms};
 use crate::apic::plan::spec::fresh;
 use crate::child::steps::{Phase, Step, yielded};
 use crate::child::{Late, replanned, requeued};
@@ -51,7 +52,7 @@ proof fn lemma_vmms<B: ControlBlock>(l: Late<B>)
 /// (`switch::unplanned::lemma_late_a`).
 proof fn lemma_plan_steps<B: ControlBlock>(leg: Leg<B>, l: Late<B>)
     requires
-        leg.step == Step::Planned(l),
+        leg.step is Planned && leg.step->Planned_0 == l,
         leg.starts(),
         leg.given(),
         !leg.from.rec.apic,
@@ -61,7 +62,7 @@ proof fn lemma_plan_steps<B: ControlBlock>(leg: Leg<B>, l: Late<B>)
     let (s, cpu, v, a) = (leg.s, leg.cpu, leg.v, l.planned_a);
     let i = fresh(a.redo, a.inject);
     assert(l.ok_a() && runs_child(s, cpu, v, false) && holds(s, v, a.rec) && s.vp(v).events
-        == a.words.events && a.quiet) by {
+        == a.words.events) by {
         reveal(at);
         reveal(Leg::given);
         reveal(Late::of);
@@ -85,10 +86,10 @@ proof fn lemma_plan_steps<B: ControlBlock>(leg: Leg<B>, l: Late<B>)
 
 /// Where hv-spec's step for a plan leads to `t`, it leads to the plan's injection as the VP's pending
 /// interruption: `Inject`, whichever event delivers the injection (`stage_b::inject::lemma_queued`),
-/// or no step for a plan that took nothing fresh.
+/// or no step for a plan that took nothing fresh. The VP keeps its other events.
 proof fn lemma_plan_leads<B: ControlBlock>(leg: Leg<B>, l: Late<B>, t: State)
     requires
-        leg.step == Step::Planned(l),
+        leg.step is Planned && leg.step->Planned_0 == l,
         leg.starts(),
         leg.given(),
         !leg.from.rec.apic,
@@ -117,6 +118,7 @@ proof fn lemma_plan_leads<B: ControlBlock>(leg: Leg<B>, l: Late<B>, t: State)
             let queued = Record { redo: Some(i), redo_pic: false, ..a.rec };
             lemma_queued(a.rec, a.rec.limits.features, i, e);
             assert(holds(t, v, queued));
+            assert(t.vp(v).events =~= a.words.events.remove(vmms(i)));
             lemma_replanned_view_a(queued, l.rec, t.vp(v).events);
         },
         None => lemma_replanned_view_a(a.rec, l.rec, t.vp(v).events),
@@ -138,6 +140,64 @@ pub(super) proof fn lemma_planned<B: ControlBlock>(leg: Leg<B>)
     assert forall|t: State| #[trigger] leg.takes(t) implies leg.leads(t) by {
         lemma_plan_leads(leg, l, t);
     }
+}
+
+/// hv reads a stage A VP's slot for a plan at one time, where hv-spec's `Inject` comes (`Leg::pending`), and
+/// takes the event that the plan injects fresh from the slot in a later write (`child::Planned::taken`). What
+/// that write leaves there is what the `Inject` leaves the VP (`Leg::leaves`), with the events that other CPUs
+/// asserted in between, which are hv-spec's steps from elsewhere after the `Inject`. The same event, asserted
+/// again in between, goes with the first: hv-spec takes that AssertInterrupt before the `Inject`, where it
+/// changes nothing.
+pub proof fn lemma_taken<B: ControlBlock>(leg: Leg<B>)
+    requires
+        leg.step is Planned,
+        leg.step.ok(leg.from, leg.to),
+        !leg.from.rec.apic,
+    ensures
+        ({
+            let a = leg.step->Planned_0.planned_a;
+            &&& a.taken is Some == fresh(a.redo, a.inject) is Some
+            &&& a.taken matches Some((found, left)) ==> left.value().events == leg.leaves().union(
+                found.value().events.difference(leg.pending()),
+            )
+        }),
+{
+    reveal(Late::of);
+    reveal(Late::ok_a);
+    let a = leg.step->Planned_0.planned_a;
+    if let Some((found, left)) = a.taken {
+        let i = a.inject->Some_0;
+        if let Injection::Interrupt { vector } = i {
+            assert(vectors(a.words.words).contains(vector as nat));
+        }
+        assert(a.words.events.contains(vmms(i)));
+        assert(left.value().events =~= leg.leaves().union(
+            found.value().events.difference(leg.pending()),
+        ));
+    }
+}
+
+/// An event that goes back to a stage A VP's slot: hv-spec's `Untake` of the VMM's event, which leaves the
+/// VP the events that hv's write left in the slot (`child::Given::ok`), and nothing else changed.
+pub(super) proof fn lemma_given<B: ControlBlock>(leg: Leg<B>)
+    requires
+        leg.starts(),
+        leg.given(),
+        !leg.from.rec.apic,
+        leg.step is Given,
+    ensures
+        leg.goes(),
+{
+    reveal(at);
+    reveal(Leg::given);
+    reveal(Leg::takes);
+    let e = vmms(leg.step->Given_0.injection);
+    let x = leg.s.vp(leg.v);
+    let end = leg.s.with_vp(leg.v, Vp { events: x.events.insert(e), ..x });
+    let step = SpecStep::Untake { cpu: leg.cpu, event: e };
+    assert(next(leg.s, end, step));
+    lemma_sound(leg.s, end, step);
+    assert(leg.takes(end));
 }
 
 /// A VP's run to its exit, whose `Run` is the exit's, and the end of an exit's handling in stage A: no
@@ -171,7 +231,7 @@ proof fn lemma_kept<B: ControlBlock>(leg: Leg<B>)
     reveal(at);
     reveal(replanned);
     let rec = match leg.from.phase {
-        Phase::Planned { inject, carried } => requeued(leg.from.rec, inject, carried is Some),
+        Phase::Planned { plan, carried } => requeued(leg.from.rec, plan.inject, carried is Some),
         _ => leg.from.rec,
     };
     lemma_replanned_view_a(rec, leg.to.rec, leg.s.vp(leg.v).events);
