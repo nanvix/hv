@@ -202,7 +202,8 @@ flowchart LR
   - **A processor that comes back from SMM still blocks NMIs** if it did before, so that a CPU stays in hv's NMI
     handler. Intel's manual says so (SDM Vol. 3C §34.8, §34.14.2), and so do AMD's for its processors (56214-B0 §2.1.12.1.7,
     and those of other families): "NMI masking is restored to the state it was in before entering SMM".
-  - **A handler leaves the other registers alone** that an SMI doesn't save: CR2, DR0 to DR3, and the vector registers.
+  - **A handler leaves the other registers that an SMI doesn't save as it finds them:** CR2, DR0 to DR3, and the x87
+    and vector registers.
 - The boot medium and hvloader are authentic: there's no Secure Boot signing or measured launch for hv yet.
 - The trusted base in [TRUSTED.md](TRUSTED.md) is correct, as are Verus, Z3, rustc, and the linker.
 - The root is configured as planned: no NMI watchdog at first, and s2idle as its only sleep state. How its VMMs start
