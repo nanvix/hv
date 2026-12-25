@@ -416,10 +416,14 @@ that stays unproven; see each path's "Nothing checks".
   down a VP whose XSAVE area XRSTORS wouldn't take. It's given four
   premises, which the paragraph below names where it takes them. The run returns its own steps, each from where the one
   before it ended, a stage B VP's holds at an exit among them (`child::steps::Steps`), and the dispatch hands them on.
-  That hv-spec's go along with them is argued here (#3034). Two of the premises have an issue under #2033: the
-  cross-CPU part of a flush
-  wait's end and of a stage B VP's events during it (#2820), and the registers that a stage B VP's vLAPIC access
-  completes (#2784). The third, the registers of the exits that hv serves itself, `switch::effected` proves from the
+  hv-vp proves that hv-spec's go along with them, whatever comes from elsewhere in between, under premises that it
+  names (`switch::follows::lemma_run`, `spec::Leg::given`). One of these is argued here: that each hold of a stage B
+  VP's lock found the APIC side that hv-spec's steps left. The side's history orders the holds. The run's own are its
+  steps, but for an IPI that the VP sent itself, and every other one that writes the side while the VP runs is a
+  delivery, which is hv-spec's step at this VP (`apic::send`, above). Of the four, two have an issue under #2033: the
+  cross-CPU part of a flush wait's end, and of a stage B VP's events during it and between the run's other steps
+  (#2820), and the registers that a stage B VP's vLAPIC access completes (#2784).
+  The third, the registers of the exits that hv serves itself, `switch::effected` proves from the
   backends' report of the exit, which `Processor::enter` ensures and the run states (#2787). The fourth, under which
   `switch::answered` proves the registers of the exits that take steps of their own, rests on the word of hv's
   DispatchVp glue since #2938, but for a stage B flush's part, which is #2820's.
@@ -475,8 +479,8 @@ that stays unproven; see each path's "Nothing checks".
   (`child::handled_itself`, #2787), and given two facts that every parked record has, and that the run states too
   (`features_hosted`, `limits_ok`, #3078). For the steps of their own, `switch::answered` proves that premise from what
   the run's code states, under narrower premises that it names: that hv's exit and what hv read of the host are the
-  model's (`answered_as`): to answer a synthetic MSR, and a call's input and XMMs, which are the ones that `Host::leave`
-  saves (`child::HostRead`, `switch::answered::saved`); and that a stage B flush's caller's registers, at the call and
+  model's (`answered_as`): to answer a synthetic MSR, and a call's input and XMMs, which are the ones that the CPU
+  holds (`child::HostRead`, `switch::follows::live`); and that a stage B flush's caller's registers, at the call and
   at the wait's end, are the ones that the exit left the record with but for its APIC side, which the receipts below may
   change (#2938). hv-spec proves that the steps in between keep the flush's reps and a stage A caller's registers
   (`system::keeps_wait`). From what hv read, it proves that an RDMSR reads the model's value, that hv refuses exactly
@@ -1022,27 +1026,27 @@ its VMCB and gives hv-svm's fetch the child's memory.
 Nothing checks:
 - that the switch happens at all: the glue's `enter` has no postcondition, and only the `world` case tests it. Under
   VMX, CR2, DR0 to DR3, DR6, the general registers, IA32_SPEC_CTRL, and the ones that VM transitions switch are the
-  backend's, whose entry says that they switch (#3017, #3026). Under SVM, so are all that it switches but
-  IA32_DEBUGCTL (T6), among them the SYSCALL MSRs and KernelGsBase, which the glue copies into the block and back.
-  hv-virt's `Processor::enter` says so, too, for a child, of each of these but DR6, and under SVM, RIP and RFLAGS.
-  hv-vp's run doesn't take that up yet (#3026). #1013 (on main, over #912's map from a parked VP's record to hv-spec's
-  model of the VP) states what the switch must load, `loaded`, and proves that it is the model's VP for every register
-  that a child reaches and the model holds, given `record::spec::determined`, which every parked record has.
-  IA32_SPEC_CTRL and IA32_DEBUGCTL, which the model doesn't hold, must hold the VP's own values, which #1013 states
-  against the record. A postcondition of `enter` that it loads `loaded` would close that, with those two MSRs' values
-  as a separate part of it;
+  backend's, whose entry says that they switch (#3017, #3026). Under SVM, so are all that it switches but IA32_DEBUGCTL
+  (T6), among them the SYSCALL MSRs and KernelGsBase, which the glue copies into the block and back. hv-virt's
+  `Processor::enter` says so, too, for a child, of each of these but DR6, and under SVM, RIP and RFLAGS. hv-vp's
+  dispatch says it of each entry of its VP, against the block in its record of the VP (`child::runs`, #3026). #1013 (on
+  main, over #912's map from a parked VP's record to hv-spec's model of the VP) states what the switch must load,
+  `loaded`, and proves that it is the model's VP for every register that a child reaches and the model holds, given
+  `record::spec::determined`, which every parked record has. IA32_SPEC_CTRL and IA32_DEBUGCTL, which the model doesn't
+  hold, must hold the VP's own values, which #1013 states against the record. A postcondition of the glue's `enter` that
+  it loads `loaded` would close that, with those two MSRs' values as a separate part of it;
 - the capabilities assumption above;
 - the watchdog's calls and `park_if_stopping` (#1093) in the child loop's `entering` and `exited` hooks, and hv's
   NMI handler that its `nmi` hook runs, which #774's glue makes, with the child loop's `Stop::MachineCheck` sending
   #MC to the fatal path (#1035) and the exits counted: review only;
-- that a child's run is hv-spec's steps in order (#3034), that DispatchVp returns to the root as the model's step does
-  (#3031), and of a dispatch, that the records that it saw are the VP's own, that its VP sleeps where the model's does,
-  and that the run checks for 32-bit PAE paging before each entry (#3032): code and review, as
+- that DispatchVp returns to the root as the model's step does (#3031), and of a dispatch, that the records that it saw
+  are the VP's own, that its VP sleeps where the model's does, and that the run checks for 32-bit PAE paging before each
+  entry (#3032): code and review, as
   [theorem coverage](theorem-coverage.md#t7-hypercall-correctness) says;
 - the premises of the T7 refinement of the run's steps, which is on main and builds on #912's mapping too (#2231): that
   what hv reads of the host for the exits that take steps of their own is the model's, which hv's DispatchVp glue
-  promises (#2938), the cross-CPU part of a flush wait's end and of a stage B VP's events and registers during it
-  (#2820), and the registers that a stage B VP's vLAPIC access completes (#2784).
+  promises (#2938), the cross-CPU part of a flush wait's end, and of a stage B VP's events and registers during it and
+  between the run's other steps (#2820), and the registers that a stage B VP's vLAPIC access completes (#2784).
 
 ## Hypercall entry
 

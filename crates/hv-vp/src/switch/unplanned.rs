@@ -21,7 +21,7 @@ use hv_spec::state::{Event, RunState, State, Vp};
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
 use hv_virt::event::proofs::lemma_plan_injects_first;
-use hv_virt::event::spec::{after_inject, without_pic};
+use hv_virt::event::spec::{after_inject, delivers, without_pic};
 
 use crate::apic::history::LocalView;
 use crate::apic::plan::spec::fresh;
@@ -92,7 +92,11 @@ pub proof fn lemma_unplanned_b<B: ControlBlock>(
 /// Records that differ only in a control block whose guest took another plan and TSC offset
 /// (`child::replanned`), and in their PIC mark, hold the same stage A VP: the VP's view reads none
 /// of those (`vps::regs::spec::origin`).
-proof fn lemma_replanned_view_a<B: ControlBlock>(a: Record<B>, b: Record<B>, events: Set<Event>)
+pub(super) proof fn lemma_replanned_view_a<B: ControlBlock>(
+    a: Record<B>,
+    b: Record<B>,
+    events: Set<Event>,
+)
     requires
         !a.apic,
         b == (Record { block: b.block, redo_pic: b.redo_pic, ..a }),
@@ -138,7 +142,7 @@ pub proof fn lemma_late_a<B: ControlBlock>(s: State, cpu: CpuId, late: Late<B>, 
             } else {
                 s
             };
-            &&& fresh(a.redo, a.inject) is Some ==> inject(s, t, cpu, e)
+            &&& fresh(a.redo, a.inject) matches Some(i) ==> inject(s, t, cpu, e) && delivers(i, e)
             &&& exit(t, to_root(t, cpu, Exit::Yield, info), cpu, Exit::Yield, info)
             &&& to_root(t, cpu, Exit::Yield, info).vp(v) == late.rec.view(t.vp(v).events)
         }),
