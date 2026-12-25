@@ -36,9 +36,9 @@ use vstd::prelude::*;
 use vstd::raw_ptr::ptr_ref;
 
 #[cfg(verus_only)]
-use super::entry::spec::{controls_ok, entered, spec_ctrl_ok, valid};
+use super::Controls;
 #[cfg(verus_only)]
-use super::spec::maps_ok;
+use super::entry::spec::{controls_ok, entered, spec_ctrl_ok, valid};
 use super::{Block, DEBUGCTL_BTF, page_mut};
 
 #[cfg(verus_keep_ghost)]
@@ -190,30 +190,54 @@ impl Block {
             old(self).exited() ==> final(self).exited(),
             final(self).state() == old(self).state(),
     {
-        // The filter stays as it is, so this proof doesn't look into where its maps are.
-        hide(maps_ok);
         proof {
             use_type_invariant(&*self);
         }
-        let bits = self.controls.spec_ctrl_bits;
-        let taken = if self.controls.spec_ctrl_virtualized {
-            self.spec_ctrl()
-        } else if s.spec_ctrl {
-            s.guest_spec_ctrl
-        } else {
-            self.controls.spec_ctrl
-        };
-        let ok = taken & !bits == 0;
+        let taken = self.taken_spec_ctrl(s);
+        let ok = taken & !self.controls.spec_ctrl_bits == 0;
         if ok && !self.controls.spec_ctrl_virtualized {
-            self.controls.spec_ctrl = taken;
-            proof {
-                super::proofs::lemma_controls_keep_regs(*old(self), *self);
-            }
+            self.take_spec_ctrl(taken);
         }
         if ok && switched {
             self.take_btf_clear(s.guest_debugctl);
         }
         ok
+    }
+
+    /// The VP's IA32_SPEC_CTRL as the block's run through switch `s` left it (`spec::taken`).
+    fn taken_spec_ctrl(&self, s: &Switch) -> (v: u64)
+        ensures
+            v == spec::taken(*self, *s),
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        if self.controls.spec_ctrl_virtualized {
+            self.spec_ctrl()
+        } else if s.spec_ctrl {
+            s.guest_spec_ctrl
+        } else {
+            self.controls.spec_ctrl
+        }
+    }
+
+    /// Makes `v` the value beside the VMCB, which is the VP's IA32_SPEC_CTRL where the processor
+    /// doesn't virtualize the MSR, and changes nothing else of the block.
+    fn take_spec_ctrl(&mut self, v: u64)
+        ensures
+            *final(self) == (Block {
+                controls: Controls { spec_ctrl: v, ..old(self).controls },
+                ..*old(self)
+            }),
+            final(self).guest() == old(self).guest(),
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.controls.spec_ctrl = v;
+        proof {
+            super::proofs::lemma_controls_keep_regs(*old(self), *self);
+        }
     }
 
     /// Clears BTF in the VP's IA32_DEBUGCTL where `read`, the value that the trampoline read back,
