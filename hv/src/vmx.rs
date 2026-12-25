@@ -187,12 +187,12 @@ pub unsafe fn share(cpus: &[PerCpu]) {
         None => {}
     }
     // The CPUs that run guests have the bootstrap processor's capabilities that VM-entry checks
-    // depend on, whether they allow ENCLS exiting among them, which the root's entries then set.
+    // depend on, whether they allow ENCLS exiting among them, which every entry then sets.
     if let (Some(_), Some(bsp)) = (met, bsp) {
         if bsp.caps().encls_exiting() {
-            info!("vmx: the root's ENCLS is set to exit at every leaf, with #UD from hv");
+            info!("vmx: every guest's ENCLS is set to exit at every leaf, with #UD from hv");
         } else {
-            info!("vmx: the root's ENCLS runs natively: the CPUs don't allow ENCLS exiting");
+            info!("vmx: every guest's ENCLS runs natively: the CPUs don't allow ENCLS exiting");
         }
         info!("vmx: the root may set {debugctl:#x} of IA32_DEBUGCTL, which these CPUs take");
     }

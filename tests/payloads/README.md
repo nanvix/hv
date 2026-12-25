@@ -52,10 +52,10 @@ intercept ENCLS, each exits to hv, which raises #UD. A native #UD, from a proces
 looks the same, so the case counts hv's ENCLS exits in Stats' exits scope too, and skips, saying
 so, where none comes, as under KVM's nested VMX. The skip's reason says whether ENCLS raised #UD,
 as a processor without SGX1 does, or ran past its #UD checks without an exit. hv's boot line
-`vmx: the root's ENCLS ...` on COM1 says whether hv intercepts ENCLS: where it does, on a processor
-with SGX1, the case must pass, and a skip there is a regression. A processor that offers the
-control without SGX1 raises #UD before the exit, and the case skips with the first reason: hv hides
-SGX from the root's CPUID, so the case can't check SGX1 itself.
+`vmx: every guest's ENCLS ...` on COM1 says whether hv intercepts ENCLS: where it does, on a
+processor with SGX1, the case must pass, and a skip there is a regression. A processor that offers
+the control without SGX1 raises #UD before the exit, and the case skips with the first reason: hv
+hides SGX from the root's CPUID, so the case can't check SGX1 itself.
 The `world` case runs a child's VP through DispatchVp. Part of it, `world/own_exits.rs`, has the VP
 run the instructions that hv answers itself, and reads from Stats' exits scope whether each one
 exited to hv, so that a check of hv can be told from a check of the processor; its table says who
@@ -65,9 +65,11 @@ completes. WHPX's nested VMX forces MONITOR's and MWAIT's exits, so there the tw
 answer, but not that hv asked for the exits, and their lines say so. WBINVD and PAUSE complete, in
 hv or below it, as the platform decides, and the check's line says which. MONITORX and MWAITX, on
 AMD's processors, raise #UD, from hv, which counts no exit for them, or from a processor without
-them. GETSEC's #UD is the processor's own, without an exit. MONITOR's and MWAIT's checks skip where
-the two raise #UD without an exit and the root's CPUID doesn't list MONITOR, as on a processor that
-lacks them or whose firmware turned them off.
+them. GETSEC's #UD is the processor's own, without an exit. ENCLS must exit once and raise #UD
+wherever the root's exits, which the check tries in the same boot. Elsewhere the processor answers
+the VP itself, with #UD or #GP, and the check skips. MONITOR's and MWAIT's checks skip where the two
+raise #UD without an exit and the root's CPUID doesn't list MONITOR, as on a processor that lacks
+them or whose firmware turned them off.
 The `zeroing` case fills pages with a pattern, deposits them into an empty pool, has a child take
 some of them for its tables and give them back, and checks that every page it withdraws reads
 back as zeros, whether it held a table or hv never used it.
