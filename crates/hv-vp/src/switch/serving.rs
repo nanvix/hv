@@ -8,11 +8,11 @@
 //!
 //! As for those, hv-spec allows some of these exits only for a reason, which hv's run asks its host for
 //! (`grounds`). The answer is the host's word, and that the run goes by it is the run's code (#3292). For
-//! a call that hv serves, hv-spec also wants the VP to wait for no flush already, which is the run's code
-//! alone (`unwaiting`, #2820). hv-virt's `lemma_route` gives the step for the exits that hv-spec's
+//! a call that hv serves, hv-spec also wants the VP to wait for no flush already, which holds all along a
+//! run (`follows::spec::runs_child`). hv-virt's `lemma_route` gives the step for the exits that hv-spec's
 //! `exit::handled` takes (`lemma_handled`). The ones that hv answers have a step of their own
 //! (`lemma_answered`): CPUID, a synthetic MSR, and a call that hv fails. A call that flushes takes more
-//! than one step, since hv waits for its targets (`flushes`), which no lemma here gives (#2820).
+//! than one step, since hv waits for its targets (`flushes`): `follows::served` gives those.
 
 use vstd::prelude::*;
 
@@ -27,6 +27,7 @@ use hv_spec::hypercall::child_code;
 use hv_spec::hypercall::fast_path::page_msrs;
 use hv_spec::prim::{CpuId, ROOT, VpRef};
 use hv_spec::state::{State, Vp};
+use hv_spec::system::waits;
 use hv_virt::block::ControlBlock;
 use hv_virt::exit::proofs::lemma_route;
 use hv_virt::exit::spec::model_exit;
@@ -92,14 +93,6 @@ pub open spec fn answers<B: ControlBlock>(x: Served<B>) -> bool {
 pub open spec fn flushes<B: ControlBlock>(s: State, v: VpRef, x: Served<B>) -> bool {
     &&& x.exited.info.exit is Hypercall && x.calls is Some
     &&& child_call(s.vp(v).regs, x.read.input) is Flush
-}
-
-/// VP `v` of state `s` waits for no flush already, if its exit, which `x` says, is a call that hv
-/// serves. hv ends each flush before the VP runs on: that's the run's code, and not the host's word
-/// (#2820).
-pub open spec fn unwaiting<B: ControlBlock>(s: State, v: VpRef, x: Served<B>) -> bool {
-    x.exited.info.exit is Hypercall && x.calls is Some
-        ==> !s.partitions[v.partition].flushes.contains_key(v.index)
 }
 
 /// The hypercall page's MSRs are the two that hv answers.
@@ -182,7 +175,7 @@ pub proof fn lemma_answered<B: ControlBlock>(s: State, cpu: CpuId, x: Served<B>,
         serves_itself(x.exited.ran.apic, Disposition::Handle, x.exited.info.exit),
         grounds(s, cpu, x),
         answers(x),
-        unwaiting(s, s.running(cpu), x),
+        !waits(s, s.running(cpu)),
         !flushes(s, s.running(cpu), x),
     ensures
         exit(s, r.1, cpu, r.0, m),

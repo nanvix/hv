@@ -23,7 +23,7 @@ use hv_spec::exit::{
 use hv_spec::invariant::inv;
 use hv_spec::prim::{CpuId, ROOT, Regs, VpRef};
 use hv_spec::state::{Activity, Backend, Event, IrqSource, State, Vp};
-use hv_spec::system::{Step as SpecStep, beside, next, runs};
+use hv_spec::system::{Step as SpecStep, beside, next, runs, waits};
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
 use hv_virt::event::spec::delivers;
@@ -57,13 +57,19 @@ pub open spec fn sound(s: State) -> bool {
 
 /// CPU `cpu` runs child VP `v`, of a partition in stage B if `apic`, and in stage A otherwise, in
 /// state `s`, which meets hv-spec's invariant.
-pub open spec fn runs_child(s: State, cpu: CpuId, v: VpRef, apic: bool) -> bool {
+pub open spec fn on_child(s: State, cpu: CpuId, v: VpRef, apic: bool) -> bool {
     &&& sound(s)
     &&& s.cpus.contains_key(cpu)
     &&& s.cpus[cpu].mode is Child
     &&& s.running(cpu) == v
     &&& v.partition != ROOT
     &&& s.partitions[v.partition].apic == apic
+}
+
+/// `on_child`, and the VP waits for no remote flush of its own: hv ends each one within the step of the
+/// run that began it, and no other step begins one (`system::keeps_wait`).
+pub open spec fn runs_child(s: State, cpu: CpuId, v: VpRef, apic: bool) -> bool {
+    on_child(s, cpu, v, apic) && !waits(s, v)
 }
 
 /// State `s` holds VP `v` as record `rec` does, but for its registers, whatever its run state and its
@@ -520,10 +526,6 @@ impl<B: ControlBlock> Leg<B> {
     ///   the run (`switch::serving::grounds`): the policy covers the MSR, or has the call, and what hv read
     ///   of the host to answer it is the model's, on the word of hv's DispatchVp glue. The platform's
     ///   backend is the one of the host;
-    /// - for a call that hv serves, the VP waits for no flush already (`switch::serving::unwaiting`): hv
-    ///   ends each one before the VP runs on, which is the run's code, and not the host's word (#2820);
-    /// - for a call that flushes, hv-spec has steps from elsewhere while hv waits for its targets, and they
-    ///   lead to where the wait ends (#2820);
     /// - for the end of a stage B VP's exit for which hv did its work, but a HLT, the record that hv leaves
     ///   holds the VP as hv-spec's `Exit::Apic` left it, with the registers that the access completes
     ///   (#2784).
@@ -549,11 +551,8 @@ impl<B: ControlBlock> Leg<B> {
                 e.info.exit,
             ),
             Step::Served(y) => {
-                let b = self.ran(y.exited.at());
                 &&& y.syscfg == (self.s.platform.backend == Backend::Svm)
-                &&& serving::grounds(b, self.cpu, y)
-                &&& serving::unwaiting(b, self.v, y)
-                &&& serving::flushes(b, self.v, y) ==> exists|t: State| #[trigger] self.takes(t)
+                &&& serving::grounds(self.ran(y.exited.at()), self.cpu, y)
             },
             Step::Finished(_) => {
                 ||| self.claimed()
@@ -616,11 +615,12 @@ impl<B: ControlBlock> Leg<B> {
 
     /// State `t` holds the VP as the point that the run's step leads to does, in stage A with the pending
     /// events that the step leaves (`leaves`), and in stage B with the APIC side that it left, or if the run
-    /// ends there, idle, as the run's end has it. An exit that hv serves itself may be a flush, during whose
-    /// wait the events and the side change, so nothing is said of them.
+    /// ends there, idle, as the run's end has it, and waiting for no flush, as the VP's next run wants it. An
+    /// exit that hv serves itself may be a flush, during whose wait the events and the side change, so nothing
+    /// is said of them.
     pub open spec fn leads(self, t: State) -> bool {
         if self.ends() {
-            self.end(t.vp(self.v))
+            self.end(t.vp(self.v)) && !waits(t, self.v)
         } else {
             &&& at(t, self.cpu, self.v, self.to)
             &&& !(self.step is Served) ==> match self.left() {

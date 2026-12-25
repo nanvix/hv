@@ -7,18 +7,21 @@
 
 use vstd::prelude::*;
 
+use hv_spec::exit::flush::{child_call, fast_call, flush_done};
 use hv_spec::exit::{Exit, ExitInfo as Report, exit, handled};
+use hv_spec::invariant::inv;
 use hv_spec::prim::ROOT;
 use hv_spec::state::{Backend, State};
 use hv_spec::system::proofs::elsewhere::lemma_runs_stay;
+use hv_spec::system::proofs::elsewhere::wait::lemma_wait_ends;
 use hv_spec::system::proofs::lemma_runs_inv;
-use hv_spec::system::{Step as SpecStep, keeps_wait, stays};
+use hv_spec::system::{Step as SpecStep, keeps_wait, stays, waits};
 use hv_virt::block::ControlBlock;
 use hv_virt::exit::Exit as HvExit;
 
 use super::exits::{lemma_at_exit, lemma_exits, lemma_out};
 use super::planned::lemma_sound;
-use super::spec::{Leg, Way, holds, runs_child, sound};
+use super::spec::{Leg, Way, holds, on_child, runs_child, sided, sound};
 use crate::apic::history::LocalView;
 use crate::child::steps::Step;
 use crate::child::{Exited, Served};
@@ -30,7 +33,7 @@ use crate::switch::own::{
 };
 use crate::switch::reflected::lemma_injected_a;
 use crate::switch::served::lemma_served_a;
-use crate::switch::serving::{self, answers, flushes, grounds, unwaiting};
+use crate::switch::serving::{self, answers, flushes, grounds};
 
 verus! {
 
@@ -39,9 +42,64 @@ pub open spec fn is_served<B: ControlBlock>(leg: Leg<B>, x: Served<B>) -> bool {
     leg.step == Step::Served(x) && leg.starts()
 }
 
+/// hv-spec allows a flush's `fast_call` where the VP `v` that CPU `cpu` runs in `b` made the call, for whose
+/// exit, `x`, `b` has the grounds. It leaves the VP as it is, waiting for its targets.
+proof fn lemma_begins<B: ControlBlock>(leg: Leg<B>, x: Served<B>, b: State, m: Report) -> (c: State)
+    requires
+        runs_child(b, leg.cpu, leg.v, leg.from.rec.apic),
+        grounds(b, leg.cpu, x),
+        flushes(b, leg.v, x),
+    ensures
+        leg.exits(b, c, Exit::FastCall { input: x.read.input }, m),
+        on_child(c, leg.cpu, leg.v, leg.from.rec.apic),
+        waits(c, leg.v),
+        c.vp(leg.v) == b.vp(leg.v),
+{
+    let input = x.read.input;
+    let c = fast_call(b, leg.v, child_call(b.vp(leg.v).regs, input), m);
+    assert(leg.exits(b, c, Exit::FastCall { input }, m)) by {
+        reveal(Leg::exits);
+    }
+    lemma_own_runs(leg, b, c, Exit::FastCall { input }, m);
+    c
+}
+
+/// hv-spec has the steps for a call that flushes, in both stages, once the VP ran to it: its `fast_call`,
+/// steps from elsewhere after which the flush can complete (`elsewhere::wait::lemma_wait_ends`), and
+/// `FlushDone`. That these are the steps that came while hv waited isn't said (#2820).
+proof fn lemma_flushes<B: ControlBlock>(leg: Leg<B>, x: Served<B>) -> (r: (Way, State))
+    requires
+        is_served(leg, x),
+        runs_child(leg.ran(x.exited.at()), leg.cpu, leg.v, leg.from.rec.apic),
+        grounds(leg.ran(x.exited.at()), leg.cpu, x),
+        flushes(leg.ran(x.exited.at()), leg.v, x),
+        leg.side is Some == x.exited.ran.apic,
+        leg.side matches Some(l) ==> sided(leg.ran(x.exited.at()).vp(leg.v), l, leg.from.left),
+    ensures
+        leg.serves(x, leg.ran(x.exited.at()), r.1, r.0),
+{
+    let (b, m, cpu, v) = (leg.ran(x.exited.at()), x.exited.report(), leg.cpu, leg.v);
+    let input = x.read.input;
+    let c = lemma_begins(leg, x, b, m);
+    assert(inv(b) && inv(c)) by {
+        reveal(sound);
+    }
+    let (others, w) = lemma_wait_ends(c, cpu);
+    let t = flush_done(w, v, m);
+    assert(exit(w, t, cpu, Exit::FlushDone, m));
+    assert(flush_run(b, c, others, w, t, cpu, input, m, m)) by {
+        reveal(Leg::exits);
+    }
+    let way = Way::Flush { input, begun: c, others, waited: w, side: leg.side };
+    assert(leg.serves(x, b, t, way)) by {
+        reveal(Leg::serves);
+    }
+    (way, t)
+}
+
 /// hv-spec has a step for an exit that hv serves itself, in both stages, once the VP ran to it, if its
-/// state has the grounds for it, and its VP waits for no flush already (`switch::serving`), but for a
-/// call that flushes.
+/// state has the grounds for it (`switch::serving`), or for a call that flushes, the steps of a flush
+/// (`lemma_flushes`).
 pub(super) proof fn lemma_serves<B: ControlBlock>(leg: Leg<B>, x: Served<B>)
     requires
         is_served(leg, x),
@@ -49,13 +107,15 @@ pub(super) proof fn lemma_serves<B: ControlBlock>(leg: Leg<B>, x: Served<B>)
         leg.runs(x.exited.at()),
         runs_child(leg.ran(x.exited.at()), leg.cpu, leg.v, leg.from.rec.apic),
         grounds(leg.ran(x.exited.at()), leg.cpu, x),
-        unwaiting(leg.ran(x.exited.at()), leg.v, x),
-        !flushes(leg.ran(x.exited.at()), leg.v, x),
+        leg.side is Some == x.exited.ran.apic,
+        leg.side matches Some(l) ==> sided(leg.ran(x.exited.at()).vp(leg.v), l, leg.from.left),
     ensures
         exists|t: State| #[trigger] leg.takes(t),
 {
     let (b, m) = (leg.ran(x.exited.at()), x.exited.report());
-    let (way, t) = if answers(x) {
+    let (way, t) = if flushes(b, leg.v, x) {
+        lemma_flushes(leg, x)
+    } else if answers(x) {
         let (y, t) = serving::lemma_answered(b, leg.cpu, x, m);
         assert(leg.exits(b, t, y, m)) by {
             reveal(Leg::exits);
@@ -114,7 +174,8 @@ pub(super) proof fn lemma_handled_runs<B: ControlBlock>(
     lemma_sound(b, t, SpecStep::Exit { cpu: leg.cpu, exit: x, info: m });
 }
 
-/// An exit that hv answers with an hv-spec step of its own leaves the VP running on its CPU.
+/// An exit that hv answers with an hv-spec step of its own leaves the VP running on its CPU, waiting for a
+/// flush only if it's a call that flushes.
 pub(super) proof fn lemma_own_runs<B: ControlBlock>(
     leg: Leg<B>,
     b: State,
@@ -127,8 +188,12 @@ pub(super) proof fn lemma_own_runs<B: ControlBlock>(
         leg.exits(b, t, x, m),
         own_step(b, leg.cpu, x),
     ensures
-        runs_child(t, leg.cpu, leg.v, leg.from.rec.apic),
+        on_child(t, leg.cpu, leg.v, leg.from.rec.apic),
         stays(b, t, leg.cpu),
+        waits(t, leg.v) == (x matches Exit::FastCall { input } && child_call(
+            b.vp(leg.v).regs,
+            input,
+        ) is Flush),
 {
     reveal(Leg::exits);
     lemma_sound(b, t, SpecStep::Exit { cpu: leg.cpu, exit: x, info: m });
@@ -166,7 +231,7 @@ pub(super) proof fn lemma_flush_runs<B: ControlBlock>(
         reveal(sound);
         lemma_runs_stay(c, others, w, cpu);
     }
-    assert(runs_child(w, cpu, leg.v, leg.from.rec.apic));
+    assert(on_child(w, cpu, leg.v, leg.from.rec.apic));
     assert(leg.exits(w, t, Exit::FlushDone, m));
     lemma_sound(w, t, SpecStep::Exit { cpu, exit: Exit::FlushDone, info: m });
     lemma_flush_done(w, t, cpu, m);
@@ -301,14 +366,10 @@ pub(super) proof fn lemma_served<B: ControlBlock>(leg: Leg<B>)
         assert({
             &&& x.syscfg == (leg.s.platform.backend == Backend::Svm)
             &&& grounds(b, leg.cpu, x)
-            &&& unwaiting(b, leg.v, x)
-            &&& flushes(b, leg.v, x) ==> exists|t: State| #[trigger] leg.takes(t)
         }) by {
             reveal(Leg::given);
         }
-        if !flushes(b, leg.v, x) {
-            lemma_serves(leg, x);
-        }
+        lemma_serves(leg, x);
         assert forall|t: State| #[trigger] leg.takes(t) implies leg.leads(t) by {
             assert(exists|way: Way| #[trigger] leg.serves(x, b, t, way)) by {
                 reveal(Leg::takes);

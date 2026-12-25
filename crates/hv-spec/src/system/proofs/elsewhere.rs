@@ -27,6 +27,7 @@ use crate::system::proofs::lemma_next;
 use crate::system::*;
 
 pub mod calls;
+pub mod wait;
 
 verus! {
 

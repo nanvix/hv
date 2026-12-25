@@ -405,14 +405,11 @@ pub(in crate::switch::follows) proof fn lemma_served<B: ControlBlock>(leg: Leg<B
         assert({
             &&& x.syscfg == (leg.s.platform.backend == Backend::Svm)
             &&& serving::grounds(b, leg.cpu, x)
-            &&& serving::unwaiting(b, leg.v, x)
-            &&& serving::flushes(b, leg.v, x) ==> exists|t: State| #[trigger] leg.takes(t)
         }) by {
             reveal(Leg::given);
         }
-        if !serving::flushes(b, leg.v, x) {
-            lemma_serves(leg, x);
-        }
+        lemma_modeled(b, leg.v, x.exited.at(), leg.side->Some_0, leg.from.left);
+        lemma_serves(leg, x);
         assert forall|t: State| #[trigger] leg.takes(t) implies leg.leads(t) by {
             assert(exists|way: Way| #[trigger] leg.serves(x, b, t, way)) by {
                 reveal(Leg::takes);

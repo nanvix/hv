@@ -164,17 +164,24 @@ pub open spec fn stays(s: State, t: State, cpu: CpuId) -> bool {
     &&& t.vp(v) == Vp { regs: t.vp(v).regs, events: t.vp(v).events, ..s.vp(v) }
 }
 
+/// VP `v` of `s` waits for a remote flush of its own (`exit::flush`): its `fast_call` began one, which no
+/// `FlushDone` ended yet.
+pub open spec fn waits(s: State, v: VpRef) -> bool {
+    s.partitions[v.partition].flushes.contains_key(v.index)
+}
+
 /// From `s` to `t`, the remote flush that the VP on CPU `cpu` waits for in `s`, if any, stays,
-/// with its reps, the VP's partition keeps its stage, a stage A VP keeps its registers, and a stage B
-/// VP all but its vLAPIC's (`abi::apic::vlapic_names`), as the steps `beside` it leave the VP
-/// (`proofs::elsewhere::lemma_runs_stay`): only the VP's own `FlushDone` ends its flush, the other
-/// VPs' entries only drop its targets (`exit::flush::fresh`), and only a stage B VP's receipts and
-/// timer change its registers from elsewhere (`env::received`, `exit::expired`), which write its
-/// vLAPIC's.
+/// with its reps, and none begins, the VP's partition keeps its stage, a stage A VP keeps its registers,
+/// and a stage B VP all but its vLAPIC's (`abi::apic::vlapic_names`), as the steps `beside` it leave the VP
+/// (`proofs::elsewhere::lemma_runs_stay`): only the VP's own call begins its flush, and only its own
+/// `FlushDone` ends it, the other VPs' entries only drop its targets (`exit::flush::fresh`), and only a
+/// stage B VP's receipts and timer change its registers from elsewhere (`env::received`,
+/// `exit::expired`), which write its vLAPIC's.
 pub open spec fn keeps_wait(s: State, t: State, cpu: CpuId) -> bool {
     let v = s.running(cpu);
     let (a, b) = (s.partitions[v.partition].flushes, t.partitions[v.partition].flushes);
-    &&& a.contains_key(v.index) ==> b.contains_key(v.index) && b[v.index].reps == a[v.index].reps
+    &&& waits(t, v) == waits(s, v)
+    &&& waits(s, v) ==> b[v.index].reps == a[v.index].reps
     &&& t.partitions[v.partition].apic == s.partitions[v.partition].apic
     &&& !s.partitions[v.partition].apic ==> t.vp(v).regs == s.vp(v).regs
     &&& s.partitions[v.partition].apic ==> t.vp(v).regs.remove_keys(vlapic_names()) == s.vp(
