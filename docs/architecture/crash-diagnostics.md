@@ -290,18 +290,31 @@ errors to the root is to be revisited on the bare-metal test machine.
 How each case is handled:
 
 - **In hv.** Each CPU sets CR4.MCE once hv's IDT handles #MC, which runs on its own IST stack, where CPUID reports
-  machine-check exceptions (CPUID.01H:EDX[7]); without them, hv leaves CR4.MCE clear and logs a warning. The
-  exception handler reports the frame as for any exception, then the machine-check registers: IA32_MCG_STATUS, the
-  bank count from IA32_MCG_CAP, and each bank whose IA32_MCi_STATUS holds an error, with its IA32_MCi_ADDR and
-  IA32_MCi_MISC when the status says that they hold values. It reads them only if CPUID reports the machine-check
-  architecture. A scenario checks the report: a test hook runs the #MC handler as a machine check would, though no
-  bank holds an error.
+  machine-check exceptions (CPUID.01H:EDX[7]); without them, hv leaves CR4.MCE clear and logs a warning, and under
+  VMX it runs no guests, since a child runs with the bit set (hv-vmx's `Missing::FixedBits`). The exception handler
+  reports the frame as for any exception, then the machine-check registers: IA32_MCG_STATUS, the bank count from
+  IA32_MCG_CAP, and each bank whose IA32_MCi_STATUS holds an error, with its IA32_MCi_ADDR and IA32_MCi_MISC when the
+  status says that they hold values. It reads them only if CPUID reports the machine-check architecture. A scenario
+  checks the report: a test hook runs the #MC handler as a machine check would, though no bank holds an error.
 - **In a child:** the child's exception bitmap includes #MC.
   hv-virt decodes an exception exit for vector 18, and exit reason 41 ("VM-entry failure due to machine-check
   event"), as a machine-check exit, which goes neither to the child nor to its VMM: the child's run stops hv
   through the fatal path, with the partition and the VP in the report, followed by the machine-check registers. So
   it does where the state that the exit saved fails hv's checks, which is likelier than after any other exit: the
   backend gives such an exit up, and tells the run what it was (`Processor::given_up`, #3184).
+  - **The child's CR4.MCE:** where the bit is clear, an Intel CPU shuts down instead of raising #MC (SDM Vol. 3A
+    §7.15), and some of AMD's report a shutdown, as for a triple fault (APM Vol. 2 §15.12.18). hv creates each VP with
+    the bit clear, and the child can clear it at any time. So hv keeps it set in the CR4 that a child runs with,
+    whatever the child writes, and the child reads back its own value
+    ([obligations](partitions-and-world-switch.md#state-switch-obligations), #3183).
+  - **What's left:** a machine check while the CPU's IA32_MCG_STATUS.MCIP is set shuts the CPU down, whatever CR4.MCE
+    says (SDM Vol. 3B §18.3.1.2). The CPU sets MCIP as it raises #MC, and the handler clears it once it's done. hv
+    runs no child after a child's machine check, so a child meets this only where the root left MCIP set after a
+    machine check of its own.
+  - **What tests it:** `child-machine-check` and `svm-child-machine-check`, in which QEMU raises a machine check while
+    a child runs with its own bit clear ([testing](../testing.md)). QEMU and KVM decide there what the machine check
+    does, by the CR4 that the child runs with, so only a real CPU can show that it exits to hv
+    ([bring-up](../bare-metal.md#bring-up)).
 - **At a VM entry to the root:** exit reason 41 means that the
   entry failed, so the root didn't run. hv injects #MC into the root, without an error code, so its handler sees it
   as on bare metal, ahead of the event that the failed entry was to inject: an NMI or an interrupt waits, and an
