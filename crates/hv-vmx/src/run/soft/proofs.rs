@@ -7,6 +7,7 @@
 //! (`lemma_put_back`).
 
 use hv_hwspec::regs::{Mode, Reg};
+use hv_intrinsics::msr::switched;
 use hv_virt::held::software;
 use vstd::prelude::*;
 
@@ -26,6 +27,14 @@ pub proof fn lemma_unswitched()
     ensures
         forall|r: Reg| #[trigger] covered(r) ==> unswitched(r),
         forall|r: Reg| #[trigger] software(r) ==> unswitched(r),
+{
+}
+
+/// The MSRs that hv switches itself, as a token tells of them (`held::software`), are the ones that
+/// verified code can't write (hv-intrinsics' `msr::switched`).
+pub proof fn lemma_unwritten(msr: u32)
+    ensures
+        switched(msr) == software(Reg::Msr(msr)),
 {
 }
 

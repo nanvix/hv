@@ -40,6 +40,7 @@ use hv_vp::exits::{IA32_PRED_CMD, MsrRules};
 use hv_vp::inputs::{Inputs, MAX_FIELDS};
 use hv_vp::record::{CPUID_ENTRIES, CpuidTable, Record, XsaveArea};
 use hv_vp::switch::IA32_XSS;
+use hv_vp::switch::held::RootHeld;
 use hv_vp::tags::child_vp_tag;
 use hv_vp::vps::blocks::Blocks;
 use hv_vp::vps::policy::{Limits, RESET_LIMITS};
@@ -343,12 +344,18 @@ impl Host<Block> for Hv<'_> {
         self.took += 1;
     }
 
-    fn enter(&mut self, _: &mut Record<Block>, _: Ghost<MsrRules>, _: &mut Tracked<Held>) {
+    fn enter(
+        &mut self,
+        _: &mut Record<Block>,
+        _: Ghost<MsrRules>,
+        _: &mut Tracked<Held>,
+        _: &mut Tracked<RootHeld>,
+    ) {
         assert_eq!(self.entered, self.left, "a run switches in once");
         self.entered += 1;
     }
 
-    fn leave(&mut self, rec: &mut Record<Block>, _: &mut Tracked<Held>) {
+    fn leave(&mut self, rec: &mut Record<Block>, _: &mut Tracked<Held>, _: &mut Tracked<RootHeld>) {
         self.left += 1;
         self.cr8s.push(rec.cr8);
         if self.garbles {
@@ -2745,6 +2752,7 @@ fn dispatch_in<'a>(
         RULES,
         Ghost::assume_new(),
         &mut check_slot(Ghost::assume_new()),
+        &mut Tracked::assume_new(),
         &mut Tracked::assume_new(),
         &mut Tracked::assume_new(),
     );

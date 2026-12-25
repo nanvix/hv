@@ -156,7 +156,7 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
         r matches Some(None) ==> final(rec).block.guest().activity == old(
             rec,
         ).block.guest().activity,
-        final(rec).xcr0 == old(rec).xcr0,
+        final(rec).xcr0 == old(rec).xcr0 && final(rec).msrs == old(rec).msrs,
         bus.of_side(final(last)@),
         r matches Some(Some((stop, true))) ==> stop is Interrupted || stop is ApicEoi,
         r matches Some(Some((stop, false))) ==> stop is Interrupted && redone(
