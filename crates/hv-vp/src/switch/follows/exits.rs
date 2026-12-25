@@ -1,0 +1,234 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! hv-spec's steps for the exits that hv forwards, passes over, or shuts the VP down at (`super`).
+
+use vstd::prelude::*;
+
+use hv_spec::exit::{Exit, ExitInfo as Report, handled, to_root};
+use hv_spec::prim::{CpuId, ROOT, VpRef};
+use hv_spec::state::{State, Vp};
+use hv_spec::system::{Step as SpecStep, next};
+use hv_virt::block::ControlBlock;
+use hv_virt::exit::{Disposition, Exit as HvExit};
+
+use super::planned::lemma_sound;
+use super::spec::{Leg, at, holds, is_exit, runs_child};
+use crate::child::steps::{Point, Step, exited};
+use crate::child::{Exited, Stop, forwarded};
+use crate::record::Record;
+use crate::switch::exited::lemma_exited_a;
+use crate::switch::reflected::{lemma_reflected_a, uncut};
+use crate::switch::shut::lemma_shut_a;
+use crate::switch::unplanned::lemma_unplanned_a;
+use crate::vps::regs::spec::held;
+
+verus! {
+
+/// Point `to`, out of an entry, holds the VP that CPU `cpu` runs in `t` as its record does.
+pub(super) proof fn lemma_out<B: ControlBlock>(t: State, cpu: CpuId, v: VpRef, to: Point<B>)
+    requires
+        runs_child(t, cpu, v, to.rec.apic),
+        holds(t, v, to.rec),
+        to.phase is Out,
+    ensures
+        at(t, cpu, v, to),
+{
+    reveal(at);
+}
+
+/// At exit `e`'s point, hv-spec holds a stage A VP as the record that the exit left (`ran`) does, but
+/// for its registers, and the VP can run to the registers that any record `rec` holds (`Leg::ran`).
+pub(super) proof fn lemma_at_exit<B: ControlBlock>(leg: Leg<B>, e: Exited<B>, rec: Record<B>)
+    requires
+        leg.starts(),
+        leg.given(),
+        !leg.from.rec.apic,
+        exited(e, leg.from, leg.to),
+    ensures
+        leg.runs(rec),
+        ({
+            let b = leg.ran(rec);
+            let vp = b.vp(leg.v);
+            &&& runs_child(b, leg.cpu, leg.v, false)
+            &&& vp == Vp {
+                run: vp.run,
+                window: vp.window,
+                regs: held(rec, rec.limits.features),
+                ..e.ran.view(vp.events)
+            }
+            &&& b.platform == leg.s.platform
+        }),
+        !e.ran.apic,
+        leg.side is None,
+{
+    reveal(at);
+    reveal(Leg::given);
+    reveal(Leg::runs);
+    let step = SpecStep::Run { cpu: leg.cpu, regs: held(rec, rec.limits.features) };
+    assert(next(leg.s, leg.ran(rec), step));
+    lemma_sound(leg.s, leg.ran(rec), step);
+}
+
+/// hv-spec's triple fault leads to the root (`exit::to_root`), and its `Exit::Local`, which an
+/// exception that hv reflects is, to `exit::handled`.
+pub(super) proof fn lemma_exits<B: ControlBlock>(
+    leg: Leg<B>,
+    b: State,
+    t: State,
+    x: Exit,
+    m: Report,
+)
+    requires
+        b.cpus.contains_key(leg.cpu),
+        b.running(leg.cpu) == leg.v,
+        leg.v.partition != ROOT,
+        x is TripleFault || x is Local,
+    ensures
+        leg.exits(b, t, x, m) == (t == if x is Local {
+            handled(b, leg.v, x, m)
+        } else {
+            to_root(b, leg.cpu, x, m)
+        }),
+{
+    reveal(Leg::exits);
+}
+
+/// An exit after which the VP just runs on: the VP ran to the registers that the record holds then.
+pub(super) proof fn lemma_passed<B: ControlBlock>(leg: Leg<B>)
+    requires
+        leg.starts(),
+        leg.given(),
+        !leg.from.rec.apic,
+        leg.step is Passed,
+    ensures
+        leg.goes(),
+{
+    reveal(Leg::takes);
+    reveal(Exited::ok);
+    let e = leg.step->Passed_0;
+    lemma_at_exit(leg, e, e.rec);
+    lemma_out(leg.ran(e.rec), leg.cpu, leg.v, leg.to);
+    assert(leg.takes(leg.ran(e.rec)));
+}
+
+/// hv-spec's exit of hv's, where hv forwards it as it is, is none that hv-spec's `exit::to_root`
+/// completes or shuts the VP down for.
+pub(super) proof fn lemma_forwards(e: HvExit, apic: bool, x: Exit)
+    requires
+        is_exit(e, apic, x),
+        forwarded(Disposition::ToRoot, e),
+    ensures
+        !(x is Hlt || x is TripleFault),
+{
+}
+
+/// An exit that hv forwards but a HLT: the VP's `Run`, and hv-spec's exit of hv's to the root
+/// (`exited::lemma_exited_a`), or hv's own return for an entry that the backend held back.
+proof fn lemma_onward<B: ControlBlock>(leg: Leg<B>, e: Exited<B>, stop: Stop)
+    requires
+        leg.starts(),
+        leg.given(),
+        !leg.from.rec.apic,
+        leg.step == Step::Forwarded(e, stop),
+        !(e.info.exit is Hlt),
+    ensures
+        leg.goes(),
+{
+    reveal(Leg::given);
+    reveal(Leg::takes);
+    let (b, m, cpu) = (leg.ran(e.rec), e.report(), leg.cpu);
+    lemma_at_exit(leg, e, e.rec);
+    assert(e.at() == e.rec) by {
+        reveal(Exited::ok);
+    }
+    assert forall|t: State| #[trigger] leg.takes(t) implies leg.leads(t) by {
+        let x = choose|x: Exit| #[trigger]
+            leg.exits(b, t, x, m) && is_exit(e.info.exit, false, x) && t == to_root(b, cpu, x, m);
+        lemma_forwards(e.info.exit, false, x);
+        let vp = b.vp(leg.v);
+        assert(vp == Vp { run: vp.run, window: vp.window, ..e.rec.view(vp.events) }) by {
+            reveal(Exited::ok);
+        }
+        if x is Yield {
+            lemma_unplanned_a(b, cpu, e.rec, m);
+        } else {
+            lemma_exited_a(b, cpu, e, x);
+        }
+    }
+}
+
+/// An exit that hv forwards (`lemma_onward`). A HLT has none yet.
+pub(super) proof fn lemma_forwarded<B: ControlBlock>(leg: Leg<B>)
+    requires
+        leg.starts(),
+        leg.given(),
+        !leg.from.rec.apic,
+        leg.step is Forwarded,
+    ensures
+        leg.goes(),
+{
+    let (e, stop) = (leg.step->Forwarded_0, leg.step->Forwarded_1);
+    assert(!(e.info.exit is Hlt)) by {
+        reveal(Leg::given);
+    }
+    lemma_onward(leg, e, stop);
+}
+
+/// An exit that shuts the VP down: the VP's `Run`, and hv-spec's triple fault
+/// (`shut::lemma_shut_a`).
+pub(super) proof fn lemma_shut<B: ControlBlock>(leg: Leg<B>)
+    requires
+        leg.starts(),
+        leg.given(),
+        !leg.from.rec.apic,
+        leg.step is Shut,
+    ensures
+        leg.goes(),
+{
+    let e = leg.step->Shut_0;
+    let (b, x, m) = (leg.ran(e.rec), Exit::TripleFault, e.report());
+    let vp = b.vp(leg.v);
+    lemma_at_exit(leg, e, e.rec);
+    assert(vp == Vp {
+        run: vp.run,
+        window: vp.window,
+        activity: vp.activity,
+        ..e.rec.view(vp.events)
+    }) by {
+        reveal(Exited::shut);
+    }
+    lemma_shut_a(b, leg.cpu, e);
+    assert forall|t: State| #[trigger] leg.takes(t) == (t == to_root(b, leg.cpu, x, m)) by {
+        reveal(Leg::takes);
+        lemma_exits(leg, b, t, x, m);
+    }
+    assert(leg.takes(to_root(b, leg.cpu, x, m)));
+}
+
+/// An exception that hv reflects and that shuts the VP down: the VP's `Run`, the exception's
+/// `exit::handled`, and hv-spec's triple fault (`reflected::lemma_reflected_a`).
+pub(super) proof fn lemma_reflected<B: ControlBlock>(leg: Leg<B>)
+    requires
+        leg.starts(),
+        leg.given(),
+        !leg.from.rec.apic,
+        leg.step is Reflected,
+    ensures
+        leg.goes(),
+{
+    let e = leg.step->Reflected_0;
+    let (b, m) = (leg.ran(e.ran), e.report());
+    let u = handled(b, leg.v, Exit::Local, m);
+    let end = to_root(u, leg.cpu, Exit::TripleFault, uncut(m));
+    lemma_at_exit(leg, e, e.ran);
+    lemma_reflected_a(b, leg.cpu, e, m);
+    assert forall|t: State| #[trigger] leg.takes(t) == (t == end) by {
+        reveal(Leg::takes);
+        lemma_exits(leg, b, u, Exit::Local, m);
+        lemma_exits(leg, u, t, Exit::TripleFault, uncut(m));
+    }
+    assert(leg.takes(end));
+}
+
+} // verus!
