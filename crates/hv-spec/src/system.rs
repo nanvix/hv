@@ -147,13 +147,15 @@ pub open spec fn elsewhere(step: Step, cpu: CpuId) -> bool {
 
 /// Step `step` may come between two steps of the VP on CPU `cpu`: it's `elsewhere`, or an IPI, which
 /// the VP may have sent itself. A stage B VP's ICR write sends one, and each receiver's delivery is a
-/// step after the write's (`exit::apic_served`).
+/// step after the write's (`exit::apic_served`). `Step::Ipi` asks for no write, so this takes an IPI
+/// that the VP never asked for, too: that hv sends what an ICR asks for, and nothing else, is hv-vp's
+/// to prove (its `Directory::sent`).
 pub open spec fn beside(step: Step, cpu: CpuId) -> bool {
     elsewhere(step, cpu) || step is Ipi
 }
 
 /// From `s` to `t`, CPU `cpu` keeps its mode, so it runs the same VP, and that VP changes only in
-/// its registers and its pending events, as the steps `elsewhere` leave a child VP that waits in hv
+/// its registers and its pending events, as the steps `beside` it leave a child VP that waits in hv
 /// (`proofs::elsewhere::lemma_runs_stay`): an IPI or an interrupt may reach it meanwhile.
 pub open spec fn stays(s: State, t: State, cpu: CpuId) -> bool {
     let v = s.running(cpu);

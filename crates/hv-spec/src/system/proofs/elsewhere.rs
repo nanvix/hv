@@ -7,11 +7,13 @@
 //! and the caches' and the pool's. Only the VP's own steps change its run state, activity, run
 //! page, CPUID table or window request, and only the CPU's own exits change its mode: the other
 //! CPUs' VPs are other VPs (`invariant::inv_vps`), and the root's calls act on idle VPs, on
-//! partitions in setup, or on the VP's events, through `AssertInterrupt` (`calls`). A run of such
-//! steps keeps the VP too (`lemma_runs_stay`), as T7 needs for the steps that come between a child's
-//! flush and its completion, and keeps the flush, with its reps, and a stage A VP's registers
-//! (`system::keeps_wait`): the other VPs' flushes add waits of their own, and their entries and
-//! completions only drop targets.
+//! partitions in setup, or on the VP's events, through `AssertInterrupt` (`calls`). An IPI that the
+//! VP sent itself keeps it, too (`system::beside`): each receiver's delivery is a step after the send,
+//! and changes only the receiver's pending events and vLAPIC, also where that's the VP itself. A run
+//! of such steps keeps the VP too (`lemma_runs_stay`), as T7 needs for the steps that come between two
+//! of a child's run, or between its flush and the completion, and keeps the flush, with its reps, and
+//! the VP's registers, but a stage B VP's vLAPIC (`system::keeps_wait`): the other VPs' flushes add
+//! waits of their own, and their entries and completions only drop targets.
 use vstd::prelude::*;
 
 use crate::abi::apic::{APIC_IRR0, base, count, deadline, regs_of, vlapic_names, written_regs};
