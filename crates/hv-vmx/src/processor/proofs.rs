@@ -41,7 +41,7 @@ use super::spec::{
     accepts, access_rights, apic_unvirtualized, child_kept, controls, controls_pass, cpu_ok,
     entry_ran, fields_concluded, fields_switched, gave, gave_up_on, guest, holds_read, plain,
     ran_once, reached, readied, said, same_due, soft_concluded, soft_switched, spec_ctrl_concluded,
-    took, unblocked,
+    took, unblocked, undone,
 };
 use crate::block::Block;
 use crate::block::spec::{canonical_controls, canonical_guest, canonical_rights};
@@ -834,7 +834,7 @@ pub(crate) proof fn lemma_child_kept(pre: Block, post: Block)
 /// processor `p` and block `b` to processor `q` and block `c`: what its run did, with outcome
 /// `outcome`, from the block that `enter` prepared (`pre`) to the one that the run left (`after`),
 /// and what `Cpu::conclude` then handed back (`c`'s shadow) with exit `concluded`, which `enter`
-/// reports as `exit`.
+/// reports as `exit`, where the entry ended as `ended` records.
 pub(crate) proof fn lemma_soft_switched(
     p: Cpu,
     b: Block,
@@ -845,6 +845,7 @@ pub(crate) proof fn lemma_soft_switched(
     outcome: Result<run::Exit, run::NotRun>,
     concluded: Exit,
     exit: Exit,
+    ended: Gave,
 )
     requires
         own(pre.vmcs, pre.child) == own(b.vmcs, b.child),
@@ -857,7 +858,9 @@ pub(crate) proof fn lemma_soft_switched(
             outcome,
             own(c.vmcs, pre.child),
             concluded,
+            ended,
         ),
+        undone(c.spec_gave()) == undone(ended),
         exit == concluded || exit is Unsupported && concluded.entered(),
     ensures
         soft_switched(p, b, q, c, exit),
@@ -865,8 +868,13 @@ pub(crate) proof fn lemma_soft_switched(
     reveal(switched);
     reveal(soft_concluded);
     reveal(soft_switched);
+    reveal(ran);
+    reveal(waits);
     let (g, a, h) = (own(pre.vmcs, pre.child), own(after.vmcs, pre.child), own(c.vmcs, pre.child));
-    if h != a {
+    if outcome is Ok {
+        assert(q.soft.runs().len() == p.soft.runs().len() + 1);
+    }
+    if undone(ended) {
         run::lemma_put_back(p.soft, g, q.soft, a, h);
     }
 }
@@ -948,6 +956,7 @@ pub(crate) proof fn lemma_took(
         })),
     ensures
         took(c.gave@, m, r, c),
+        undone(c.gave@) == undone(g),
 {
     reveal(took);
     assert(b.guest().regs =~= c.guest().regs);
@@ -1071,8 +1080,9 @@ pub(crate) proof fn lemma_ran_once(
 /// What an entry ran (`entry_ran`), from processor `p` and block `b` to `q` and `c`: what its run
 /// did, with outcome `outcome`, from the processor and the block that `enter` prepared (`m`, `pre`)
 /// to those that the run left (`n`, `after`), and what `Cpu::conclude` then handed back of
-/// IA32_SPEC_CTRL, with exit `concluded`, which `enter` reports as `exit`. And what the entry did
-/// with the registers that the VM transitions switch (`fields_switched`).
+/// IA32_SPEC_CTRL, with exit `concluded`, which `enter` reports as `exit`, where the entry ended as
+/// `ended` records. And what the entry did with the registers that the VM transitions switch
+/// (`fields_switched`).
 pub(crate) proof fn lemma_entry_ran(
     p: Cpu,
     b: Block,
@@ -1085,27 +1095,29 @@ pub(crate) proof fn lemma_entry_ran(
     outcome: Result<run::Exit, run::NotRun>,
     concluded: Exit,
     exit: Exit,
+    ended: Gave,
 )
     requires
         pre.vmcs == readied(p, b) && pre.child == b.child && pre.spec_ctrl == b.spec_ctrl,
         m == (Cpu { cached: m.cached, ..p }),
         ran_once(m, pre, n, after, outcome),
-        spec_ctrl_concluded(pre.spec_ctrl, after.spec_ctrl, outcome, c.spec_ctrl, concluded),
-        fields_concluded(pre.vmcs, after.vmcs, outcome, c.vmcs, concluded),
+        spec_ctrl_concluded(pre.spec_ctrl, after.spec_ctrl, outcome, c.spec_ctrl, concluded, ended),
+        fields_concluded(pre.vmcs, after.vmcs, outcome, c.vmcs, ended),
+        undone(c.spec_gave()) == undone(ended),
         q.soft == n.soft,
-        exit == concluded || exit is Unsupported && concluded.entered(),
+        exit == concluded || exit is Unsupported && concluded is CrAccess,
         canonical_guest(b.vmcs.checked.guest),
         canonical_guest(c.vmcs.checked.guest),
     ensures
         entry_ran(p, b, q, c, exit),
-        fields_switched(p, b, q, c, exit),
+        fields_switched(p, b, q, c),
 {
     reveal(ran_once);
     reveal(entry_ran);
     if outcome is Ok {
         assert(q.soft.runs().len() == p.soft.runs().len() + 1);
     }
-    lemma_fields_switched(p, b, m, pre, n, after, q, c, outcome, concluded, exit);
+    lemma_fields_switched(p, b, m, pre, n, after, q, c, outcome, ended);
 }
 
 /// The same is due to the guests of blocks whose shadows hold the same (`run::fields::same`).
@@ -1160,20 +1172,19 @@ proof fn lemma_fields_switched(
     q: Cpu,
     c: Block,
     outcome: Result<run::Exit, run::NotRun>,
-    concluded: Exit,
-    exit: Exit,
+    ended: Gave,
 )
     requires
         pre.vmcs == readied(p, b),
         m == (Cpu { cached: m.cached, ..p }),
         ran_once(m, pre, n, after, outcome),
-        fields_concluded(pre.vmcs, after.vmcs, outcome, c.vmcs, concluded),
+        fields_concluded(pre.vmcs, after.vmcs, outcome, c.vmcs, ended),
+        undone(c.spec_gave()) == undone(ended),
         q.soft == n.soft,
-        exit == concluded || exit is Unsupported && concluded.entered(),
         canonical_guest(b.vmcs.checked.guest),
         canonical_guest(c.vmcs.checked.guest),
     ensures
-        fields_switched(p, b, q, c, exit),
+        fields_switched(p, b, q, c),
 {
     reveal(ran_once);
     reveal(fields_concluded);

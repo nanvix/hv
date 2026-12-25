@@ -550,6 +550,7 @@ impl Cpu {
                 outcome,
                 final(block).spec_ctrl,
                 r.0.exit,
+                r.2@,
             ),
             spec::soft_concluded(
                 own(prepared.vmcs, prepared.child),
@@ -557,13 +558,14 @@ impl Cpu {
                 outcome,
                 own(final(block).vmcs, prepared.child),
                 r.0.exit,
+                r.2@,
             ),
             spec::fields_concluded(
                 prepared.vmcs,
                 old(block).vmcs,
                 outcome,
                 final(block).vmcs,
-                r.0.exit,
+                r.2@,
             ),
             self.spec_valid(final(block)),
             r.0.reports(r.1@),
@@ -671,6 +673,7 @@ impl Cpu {
                 outcome,
                 final(block).spec_ctrl,
                 r.0.exit,
+                r.2@,
             ),
             spec::soft_concluded(
                 own(prepared.vmcs, prepared.child),
@@ -678,13 +681,14 @@ impl Cpu {
                 outcome,
                 own(final(block).vmcs, prepared.child),
                 r.0.exit,
+                r.2@,
             ),
             spec::fields_concluded(
                 prepared.vmcs,
                 old(block).vmcs,
                 outcome,
                 final(block).vmcs,
-                r.0.exit,
+                r.2@,
             ),
             self.spec_valid(final(block)),
             r.0.reports(r.1@),
@@ -1003,6 +1007,7 @@ impl Cpu {
         ensures
             spec::took(final(block).gave@, final(block).exit_report@, *r, *final(block)),
             spec::said(final(block).gave@, r.exit, self.spec_gave_up_on()),
+            spec::undone(final(block).gave@) == spec::undone(gave@),
             *final(block) == (Block {
                 exit_report: final(block).exit_report,
                 gave: final(block).gave,
@@ -1069,7 +1074,8 @@ impl Cpu {
             final(block).guest() == old(block).guest(),
             final(block).guest().cr_exit_ok(r.exit),
             r == (ExitInfo { exit: r.exit, ..info }),
-            r.exit == info.exit || r.exit is Unsupported && info.exit.entered(),
+            r.exit == info.exit || r.exit is Unsupported && info.exit is CrAccess,
+            spec::undone(final(block).gave@) == spec::undone(gave@),
             r.wf(),
             r.reports(final(block).exit_report@),
             r.exit.described(final(block).exit_report@),
@@ -1283,7 +1289,7 @@ impl Processor for Cpu {
         ensures
             final(self).spec_mitigations() == old(self).spec_mitigations(),
             spec::entry_ran(*old(self), *old(block), *final(self), *final(block), info.exit),
-            spec::fields_switched(*old(self), *old(block), *final(self), *final(block), info.exit),
+            spec::fields_switched(*old(self), *old(block), *final(self), *final(block)),
             spec::soft_switched(*old(self), *old(block), *final(self), *final(block), info.exit),
             // An unsupported exit has its reason (`spec::gave`), which the block keeps.
             info.exit is Unsupported ==> spec::gave(
@@ -1334,6 +1340,7 @@ impl Processor for Cpu {
                 ran,
                 info.exit,
                 r.exit,
+                gave@,
             );
             proofs::lemma_entry_ran(
                 *old(self),
@@ -1347,6 +1354,7 @@ impl Processor for Cpu {
                 ran,
                 info.exit,
                 r.exit,
+                gave@,
             );
         }
         r

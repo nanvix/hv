@@ -63,9 +63,11 @@ pub spec const CR0_LOADED: u64 = 0x8005_002f;
 
 /// Segment register `s` as one number: its base `base`, limit `limit`, selector `selector`, and
 /// attributes `attributes`, as hv-virt's view has them. Of one that isn't usable, whose P (bit 7) is
-/// clear in the view, it has only what the transitions keep (§29.3.2.2, §30.3.2): its selector, that
-/// it isn't usable, and SS's DPL (bits 6:5), the CPL. They leave the rest undefined, which no
-/// instruction observes, but for FS's and GS's bases, which are MSRs too, with numbers of their own.
+/// clear in the view, it has only its selector, that it isn't usable, and SS's DPL (bits 6:5), the
+/// CPL. The transitions leave the rest undefined (§29.3.2.2, §30.3.2), which no instruction
+/// observes, but for FS's and GS's bases, which are MSRs too, with numbers of their own, and for
+/// CS's base, limit, L, D, and G. But hv enters no guest with an unusable CS, since the entry checks
+/// want its P set (§29.3.1.2).
 pub open spec fn segment_number(
     s: SegmentReg,
     selector: u16,
