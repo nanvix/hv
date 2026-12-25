@@ -82,7 +82,8 @@ pub open spec fn guest_of<B: ControlBlock>(regs: Regs, spec_ctrl: u64) -> Guest 
 /// which hv says what a guest finds (`Processor::found`):
 /// - in one that hv switches itself (`software_switched`), the model's value, or, for an XSAVE
 ///   component, what XRSTOR loads of the model's XSAVE state (`held::component`);
-/// - in one that the backend switches, what an entry loads for the VP's guest (`guest_of`).
+/// - in one that the backend switches, what an entry loads for the VP's guest (`guest_of`): in CR0
+///   and CR4, with the bits that hv owns as hv sets them (`reg_of`).
 ///
 /// Three things aren't in the model's registers. Two are from hv's record `rec` of the VP: which
 /// XSAVE components its CPUID enables, and its IA32_SPEC_CTRL. And IA32_DEBUGCTL is 0 for every child

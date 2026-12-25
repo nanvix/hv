@@ -303,7 +303,8 @@ pub proof fn lemma_count<P: Processor>(
 
 /// What a run's entry `k` did, by itself: its runs come right after the ones of the entries before
 /// it (`count`), it found what these left, but for the XCR0 and the IA32_XSS that hv set in
-/// between, and the child ran on its own registers in each (`on_own`).
+/// between, and the child ran on its own registers in each (`on_own`). If the CPU held the record's
+/// XCR0 and IA32_XSS as the run began, it does before the entry and after it.
 pub proof fn lemma_entry<P: Processor>(
     on: P::On,
     start: (Seq<P::Run>, Switched),
@@ -319,7 +320,7 @@ pub proof fn lemma_entry<P: Processor>(
             let (n, e) = (start.0.len() + count(entries.take(k)), entries[k]);
             &&& n + e.made.runs <= runs.len()
             &&& last(start.1, entries.take(k)).reloads::<P::Block>(found(e))
-            &&& start.1.current() ==> found(e).current()
+            &&& start.1.current() ==> found(e).current() && left(e).current()
             &&& on_own::<P>(
                 on,
                 n as int,
@@ -337,6 +338,12 @@ pub proof fn lemma_entry<P: Processor>(
     assert(entries.take(k + 1).drop_last() =~= entries.take(k));
     if start.1.current() {
         lemma_last_current::<P>(on, start, runs.take(n), entries.take(k));
+        lemma_last_current::<P>(
+            on,
+            start,
+            runs.take(n + entries[k].made.runs),
+            entries.take(k + 1),
+        );
     }
 }
 

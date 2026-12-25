@@ -1042,9 +1042,9 @@ Nothing checks:
   SVM, all that it switches, among them the SYSCALL MSRs and KernelGsBase, which the glue copies into the block and
   back. The backend's entry says that they switch, on the contracts of its own trusted stubs (#3017), and hv-virt's
   `Processor::enter` says so, too, for a child, of each of these but DR6, and under SVM, RIP, RFLAGS, and IA32_DEBUGCTL.
-  From the two, hv-vp proves that a child runs on the registers of hv-spec's VP, but for those few, and for
-  IA32_SPEC_CTRL and IA32_DEBUGCTL, which the model doesn't hold, and which are the VP's own in its record (T6,
-  `switch::finds::run::lemma_finds`);
+  From the two, hv-vp proves that a child runs on the registers of hv-spec's VP, but for those few, the bits of CR0 and
+  CR4 that hv owns, and IA32_SPEC_CTRL and IA32_DEBUGCTL, which the model doesn't hold, and which are the VP's own in its
+  record (T6, `switch::finds::run::lemma_finds`);
 - the capabilities assumption above;
 - the watchdog's calls and `park_if_stopping` (#1093) in the child loop's `entering` and `exited` hooks, and hv's
   NMI handler that its `nmi` hook runs, which #774's glue makes, with the child loop's `Stop::MachineCheck` sending

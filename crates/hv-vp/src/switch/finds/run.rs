@@ -13,7 +13,8 @@
 //! While the VP runs, only the CPU has its XSAVE state and the MSRs that hv switches in software,
 //! so T7 has a record stand for what the CPU holds after each of the VP's runs to an exit
 //! (`follows::live`), whichever it is. Here, it's one that has what the CPU held there (`mirrors`),
-//! as hv's host would save it (`child::Host::leave`). That there's one is a premise.
+//! as hv's host would save it (`child::Host::leave`). That there's one is a premise. The run's own
+//! record always has the VP's XCR0 and IA32_XSS, and that the CPU holds these is proved.
 //!
 //! The proof goes along the run's steps (`lasts`). Between two entries, hv changes neither what the
 //! CPU holds of the VP nor what the record has of it, but for the XCR0 and the IA32_XSS that an
@@ -35,7 +36,7 @@ use hv_virt::processor::Processor;
 
 use super::{ends, finds, goes_on, leaves, lemma_runs, same_regs, stays};
 use crate::child::own::spec::effect as own_effect;
-use crate::child::runs::{count, found, last, lemma_count, lemma_entry};
+use crate::child::runs::{count, found, last, left, lemma_count, lemma_entry};
 use crate::child::spec::vlapic_access;
 use crate::child::steps::{Phase, Point, Step, Steps};
 use crate::child::{Exited, Handled, Served, Stop, concluded, reflected_on, requeued, serves};
@@ -60,13 +61,28 @@ pub open spec fn made<B: ControlBlock>(run: Steps<B>, i: nat) -> nat {
 
 /// `after` has a record of what the CPU held of the VP after each of its runs to an exit, as the
 /// host would save it there (`child::Host::leave`): with it, the run's record there has what the
-/// CPU held (`held::stands`).
+/// CPU held (`mirrored`).
 pub open spec fn mirrors<B: ControlBlock>(run: Steps<B>, after: spec_fn(nat) -> Record<B>) -> bool {
     forall|i: nat|
-        i < run.steps.len() ==> (#[trigger] run.steps[i as int].0 matches Step::Ran(m) ==> stands(
-            point(run, after, i + 1).rec,
+        i < run.steps.len() ==> (#[trigger] run.steps[i as int].0 matches Step::Ran(m) ==> mirrored(
             m.has,
+            point(run, after, i + 1).rec,
         ))
+}
+
+/// Record `rec` has what the CPU holds of its VP, `held`, as `held::stands` says it, but for XCR0
+/// and IA32_XSS (`has_all`). Under SVM, the VP's control block has the record's SYSCALL MSRs.
+pub open spec fn mirrored<B: ControlBlock>(held: Held, rec: Record<B>) -> bool {
+    &&& has_all(held, rec)
+    &&& B::switches_syscall() ==> rec.block.guest().syscall == Some(syscalls(rec))
+}
+
+/// The CPU holds, `held`, what record `rec` has in each register that hv switches itself and the
+/// record has, but for XCR0 and IA32_XSS.
+pub open spec fn has_all<B: ControlBlock>(held: Held, rec: Record<B>) -> bool {
+    forall|r: HwReg|
+        software_switched::<B>(r) && recorded(rec, r) && !(r is Xcr0) && r != HwReg::Msr(IA32_XSS)
+            ==> #[trigger] held.at(r) == due(rec, r)
 }
 
 /// An exit that hv serves itself changes neither what the VP's CPUID enables nor the SYSCALL MSRs
@@ -140,26 +156,15 @@ proof fn lemma_frames<B: ControlBlock>(step: Step<B>, from: Point<B>, to: Point<
 
 /// What the last entry before point `i` of a run left in the CPU, or the CPU held as the run began,
 /// `start`, is what the run's record there has, with what the CPU held after the VP's runs, `after`
-/// (`follows::spec::point`): in each register that hv switches itself and the record has, but for
-/// XCR0 and IA32_XSS, which hv may have set since, in the CPU and in the record alike. And under
-/// SVM, the VP's control block has the record's SYSCALL MSRs.
+/// (`follows::spec::point`), but for XCR0 and IA32_XSS, which hv may have set since, in the CPU and
+/// in the record alike (`mirrored`).
 spec fn lasts<B: ControlBlock>(
     run: Steps<B>,
     after: spec_fn(nat) -> Record<B>,
     start: Switched,
     i: nat,
 ) -> bool {
-    let (l, rec) = (last(start, run.upto(i as int).entries()), point(run, after, i).rec);
-    &&& has_all(l.held, rec)
-    &&& B::switches_syscall() ==> rec.block.guest().syscall == Some(syscalls(rec))
-}
-
-/// The CPU holds, `held`, what record `rec` has in each register that hv switches itself and the
-/// record has, but for XCR0 and IA32_XSS.
-spec fn has_all<B: ControlBlock>(held: Held, rec: Record<B>) -> bool {
-    forall|r: HwReg|
-        software_switched::<B>(r) && recorded(rec, r) && !(r is Xcr0) && r != HwReg::Msr(IA32_XSS)
-            ==> #[trigger] held.at(r) == due(rec, r)
+    mirrored(last(start, run.upto(i as int).entries()).held, point(run, after, i).rec)
 }
 
 /// Record `b`, whose XSAVE area, of the same components, and whose MSRs but IA32_XSS are record
@@ -235,17 +240,16 @@ proof fn lemma_lasts<B: ControlBlock>(
     }
 }
 
-/// Where hv makes an entry, the CPU holds, `now`, what record `rec` has in each register that hv
-/// switches itself (`stands`): it held that but for XCR0 and IA32_XSS after the entry before,
-/// `before` (`has_all`), since then hv set at most these two (`Switched::reloads`), and the CPU
-/// holds the record's of both (`Switched::current`).
+/// Where hv makes an entry, and where one ends, the CPU holds, `now`, what record `rec` has in each
+/// register that hv switches itself (`stands`): it held that but for XCR0 and IA32_XSS after the
+/// last entry, `before` (`mirrored`), since then hv set at most these two (`Switched::reloads`),
+/// and the CPU holds the record's of both (`Switched::current`).
 proof fn lemma_stands<B: ControlBlock>(before: Switched, now: Switched, rec: Record<B>)
     requires
-        has_all(before.held, rec),
+        mirrored(before.held, rec),
         before.reloads::<B>(now),
         now.current(),
         now.xcr0 == rec.xcr0 && now.xss == rec.msrs[6],
-        B::switches_syscall() ==> rec.block.guest().syscall == Some(syscalls(rec)),
     ensures
         stands(rec, now.held),
 {
@@ -404,7 +408,7 @@ pub proof fn lemma_finds<P: Processor>(
     let mine = runs.take(n + e.made.runs);
     let (a, b) = (point(run, after, i).rec, point(run, after, i + 1).rec);
     lemma_stands(last(from, before), found(e), a);
-    assert(stands(b, e.made.has));
+    lemma_stands(left(e), left(e), b);
     lemma_runs::<P>(on, n, mine, (e.made.had, e.made.has), a, b, e.exit);
     assert(to.drop_last() =~= before);
     assert forall|k: int| n < k < n + e.made.runs implies goes_on::<P>(
