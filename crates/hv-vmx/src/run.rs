@@ -299,10 +299,10 @@ fn read_guest(v: &mut Vmcs, Tracked(x): Tracked<&Exited>) -> (r: Result<(), VmFa
 }
 
 /// Reads what the last VM exit reported from the current VMCS, each field from its own
-/// (`spec::read`).
+/// (`spec::read`), as the exit left it (`spec::exit_in`).
 fn read_exit(Tracked(x): Tracked<&Exited>) -> (r: Result<Exit, VmFail>)
     ensures
-        r matches Ok(e) ==> spec::read(e),
+        r matches Ok(e) ==> spec::read(e) && e == spec::exit_in(x.fields()),
 {
     Ok(
         Exit {
@@ -446,8 +446,11 @@ pub unsafe fn run(
             *final(switch),
         ),
         // T6 for the registers that the VM transitions switch: the guest found what the shadow held,
-        // and the shadow now holds what it left, but for the bits of CR0 and CR4 that hv owns.
+        // and the shadow now holds what it left, but for the bits of CR0 and CR4 that hv owns. It
+        // holds the rest of the guest state that this run's exit saved, too, and the exit is what
+        // the VMCS reported then (#3027).
         r is Ok ==> fields::ran(final(soft).runs().last(), *old(vmcs), *final(vmcs)),
+        r matches Ok(exit) ==> exit == spec::exit_in(final(soft).runs().last().saved),
         // The exit and the guest state are what VMREAD gave, each from its own field.
         r matches Ok(exit) ==> spec::read(exit) && spec::read_back(*final(vmcs), exit),
         // VMLAUNCH makes the VMCS launched, unless the entry fails (§29.8).
