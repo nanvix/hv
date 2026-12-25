@@ -524,10 +524,10 @@ that stays unproven; see each path's "Nothing checks".
   DeleteVp, the register and state calls, TranslateGva, and another DispatchVp. In the model's state, the VP runs from
   DispatchVp's step, which comes before the mark, until the exit that ends the dispatch, which hv may decide before it
   parks the slot. From then on, the VP is idle there, and so it is all along where it's a stage B VP that sleeps, which
-  the dispatch never enters (`vp::halt_now`). So the model has no step in which such a call fails. hv's return from it
-  is the root VP's own `Run`, which changes only that VP's registers and needs no lock (hv-spec's `system::lock`,
-  #3054). T7 has such a call fail in a state in which the VP runs, one that other CPUs' runs reach (hv-partition's
-  `hold_failed`).
+  the dispatch never enters (`vp::halt_now`). In these two cases, the model has no step in which the call fails. hv's
+  return from it is the root VP's own `Run`, which changes only that VP's registers and needs no lock (hv-spec's
+  `system::lock`, #3054). T7 has the call fail in a state in which the VP runs, one that other CPUs' runs reach
+  (hv-partition's `hold_failed`).
 - **Kicks** aren't transitions of their own. The mailbox requests that a kick serves, such as a shootdown's flush,
   belong to the transition of the call that posted them.
 
