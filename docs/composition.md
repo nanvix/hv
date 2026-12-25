@@ -429,11 +429,11 @@ that stays unproven; see each path's "Nothing checks".
   names (`switch::follows::lemma_run`, `spec::Leg::given`). One of these is argued here: that each hold of a stage B
   VP's lock found the APIC side that hv-spec's steps left. The side's history orders the holds. The run's own are its
   steps, but for an IPI that the VP sent itself, and every other one that writes the side while the VP runs is a
-  delivery, which is hv-spec's step at this VP (`apic::send`, above). In stage A, each plan has one: that the events
+  delivery, which is hv-spec's step at this VP (`apic::send`, above). In stage A, each plan has two: that the events
   that hv read in the VP's slot are pending, on the word of hv's DispatchVp glue, and that none that came in since
   goes before the one that hv injects. The run's own writes there are its steps, too, and every other one while the VP
-  runs is an AssertInterrupt. Of the four, two have an issue under #2033: the cross-CPU part of
-  a flush wait's end, and of a stage B VP's events during it and between the run's other steps
+  runs is an AssertInterrupt. Of the four premises that the run's steps are given, two have an issue under #2033: the
+  cross-CPU part of a flush wait's end, and of a stage B VP's events during it and between the run's other steps
   (#2820), and the registers that a stage B VP's vLAPIC access completes (#2784).
   The third, the registers of the exits that hv serves itself, `switch::effected` proves from the
   backends' report of the exit, which `Processor::enter` ensures and the run states (#2787). The fourth, under which
@@ -1059,10 +1059,15 @@ Nothing checks:
   a dispatch, that the records that it saw are the VP's own, that its VP sleeps where the model's does, and that the run
   checks for 32-bit PAE paging before each entry (#3032). All of this is code and review, as
   [theorem coverage](theorem-coverage.md#t7-hypercall-correctness) says;
+- that a child's run writes its VP's events only in its steps, but for an IPI that the VP sends itself, hands the VMM
+  the exit of a window that the VMM asked for, and forwards, serves, or refuses an exit by what its host answered of
+  that exit (#3292). This is the run's code: review checks it, and hv-vp's run tests, in part;
 - the premises of the T7 refinement of the run's steps, which is on main and builds on #912's mapping too (#2231): that
   what hv reads of the host for the exits that take steps of their own is the model's, which hv's DispatchVp glue
   promises (#2938), the cross-CPU part of a flush wait's end, and of a stage B VP's events and registers during it and
-  between the run's other steps (#2820), and the registers that a stage B VP's vLAPIC access completes (#2784).
+  between the run's other steps, and that a VP whose call hv serves waits for no flush already (#2820), that no event
+  that came in since hv read a stage A VP's slot goes before the one that hv injects (#3293), and the registers that a
+  stage B VP's vLAPIC access completes (#2784).
 
 ## Hypercall entry
 
