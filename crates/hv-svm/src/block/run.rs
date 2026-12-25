@@ -55,6 +55,8 @@ mod debug;
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
 #[cfg(verus_keep_ghost)]
+pub mod regs;
+#[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
 mod tests;
@@ -171,7 +173,11 @@ impl Block {
             prepared.of(*cpu, *old(self), *old(switch)),
         ensures
             final(self).spec_routed() == old(self).spec_routed(),
-            final(self).guest() == (Guest { regs: final(self).guest().regs, ..old(self).guest() }),
+            final(self).guest() == (Guest {
+                regs: final(self).guest().regs,
+                syscall: final(self).guest().syscall,
+                ..old(self).guest()
+            }),
             final(self).guest().reg(Reg::DebugCtl) == old(self).guest().reg(Reg::DebugCtl),
             final(self).placement() == old(self).placement(),
             forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
@@ -332,6 +338,12 @@ impl Block {
             final(self).virtualizes_spec_ctrl() == old(self).virtualizes_spec_ctrl(),
             final(self).asid_flush_requested() == old(self).asid_flush_requested(),
             ok == spec::owned_kept(final(self).guest(), taken.guest()),
+            // What the guest is due next is what the run left it (T6), and of the registers that
+            // hv-svm changes itself around a run, this changes none.
+            regs::settles(old(self).state(), final(self).guest()),
+            final(self).guest().reg(Reg::Rip) == old(self).guest().reg(Reg::Rip),
+            final(self).guest().reg(Reg::Dr6) == old(self).guest().reg(Reg::Dr6),
+            spec::rflags_kept(old(self).page().save, final(self).guest().reg(Reg::Rflags)),
     {
         proof {
             use_type_invariant(&*self);
@@ -346,6 +358,8 @@ impl Block {
         let (cr0, cr4) = (s.controls.cr0_owned.mask, s.controls.cr4_owned.mask);
         let ok = (save.cr0 ^ s.save.cr0) & cr0 == 0 && (save.cr4 ^ s.save.cr4) & cr4 == 0;
         proof {
+            regs::proofs::lemma_settles(*old(self), *self);
+            proofs::lemma_settled_adjusted(*old(self), *self);
             proofs::lemma_settled(old(self).page().save);
             let o = old(self).page().save;
             proofs::lemma_settled_rflags(o.rflags, o.cr0, o.efer);

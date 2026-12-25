@@ -260,6 +260,7 @@ impl Block {
         let u = self.vmcs.unchecked;
         Guest {
             regs: Map::new(regs(), |r: Reg| self.reg_view(r)),
+            syscall: None,
             activity: view::activity(g.activity),
             shadow: view::shadow(g.interruptibility),
             nmi_blocked: view::nmi_blocked(g.interruptibility),

@@ -9,10 +9,11 @@ use hv_hwspec::init::cet_msr;
 use hv_hwspec::regs::{IA32_DEBUGCTL, Reg as HwReg};
 use hv_hwspec::svm::regs::{vmexit_overwrites, vmload_loads, vmrun_loads};
 use hv_virt::block::spec::{CET_S, CET_U, IA32_SPEC_CTRL, Placement};
-use hv_virt::guest::spec::{Guest, regs};
+use hv_virt::guest::spec::{Guest, SyscallMsrs, regs};
 use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
 
+use crate::cpu::State;
 use crate::view::spec::{attributes, vmcb_attributes};
 use crate::vmcb::spec::{reserved_clear, zero};
 use crate::vmcb::{Save, Segment, Vmcb};
@@ -20,6 +21,12 @@ use crate::vmcb::{Save, Segment, Vmcb};
 use super::{Block, NP_ENABLE, Part, SVME};
 
 verus! {
+
+/// MSRs `m`, in hv-vp's `switch::SWITCHED_MSRS` order, by name: STAR, LSTAR, CSTAR, SFMASK, and
+/// KernelGsBase.
+pub open spec fn syscall_named(m: Seq<u64>) -> SyscallMsrs {
+    SyscallMsrs { star: m[0], lstar: m[1], cstar: m[2], fmask: m[3], kernel_gs_base: m[4] }
+}
 
 impl Block {
     /// The permission reaches the VMCB, which holds a value.
@@ -38,12 +45,13 @@ impl Block {
         self.perm@.value()
     }
 
-    /// hv-virt's view of the block (`ControlBlock::guest`): the registers (`reg_view`), the TSC
-    /// offset and the nested root in the VMCB, and the rest beside it.
+    /// hv-virt's view of the block (`ControlBlock::guest`): the registers (`reg_view`,
+    /// `syscall_view`), the TSC offset and the nested root in the VMCB, and the rest beside it.
     pub open(super) spec fn guest_view(&self) -> Guest {
         let c = self.controls;
         Guest {
             regs: Map::new(regs(), |r: Reg| self.reg_view(r)),
+            syscall: Some(self.syscall_view()),
             activity: c.activity,
             shadow: c.shadow,
             nmi_blocked: c.nmi_blocked,
@@ -150,13 +158,18 @@ impl Block {
         self.controls.spec_ctrl_bits
     }
 
-    /// The VP's SYSCALL MSRs, in hv-vp's `switch::SWITCHED_MSRS` order: STAR, LSTAR, CSTAR, SFMASK,
-    /// and KernelGsBase, which the VMCB holds for VMLOAD to load and VMSAVE to save (§15.5.2), as
-    /// the registers hold them: SFMASK's bits 31:0, the only ones that the register has and that
-    /// VMSAVE keeps (hv-hwspec's `svm::state::vmsave_agree`).
-    pub open(super) spec fn syscall_view(&self) -> Seq<u64> {
+    /// The VP's SYSCALL MSRs and KernelGsBase, which the VMCB holds for VMLOAD to load and VMSAVE to
+    /// save (§15.5.2), as the registers hold them: SFMASK's bits 31:0, the only ones that the
+    /// register has and that VMSAVE keeps (hv-hwspec's `svm::state::vmsave_agree`).
+    pub open(super) spec fn syscall_view(&self) -> SyscallMsrs {
         let s = self.page().save;
-        seq![s.star, s.lstar, s.cstar, s.sfmask & 0xffff_ffff, s.kernel_gs_base]
+        SyscallMsrs {
+            star: s.star,
+            lstar: s.lstar,
+            cstar: s.cstar,
+            fmask: s.sfmask & 0xffff_ffff,
+            kernel_gs_base: s.kernel_gs_base,
+        }
     }
 
     /// The block's next entry is to use a fresh ASID (`Block::flush_asid_on_entry`).
@@ -173,6 +186,12 @@ impl Block {
     /// The guest's RIP as the block's last entry loaded it (`Block::note_entry`).
     pub open(super) spec fn entry_rip(&self) -> u64 {
         self.controls.entry_rip
+    }
+
+    /// The guest's registers as the block holds them for a processor: the VMCB's, and the general
+    /// registers and DR0 to DR3 beside it (`run::regs::held`, T6).
+    pub open(super) spec fn state(&self) -> State {
+        State { vmcb: self.page()@, gprs: self.gprs@, debug: self.dr@ }
     }
 
     /// What `exit::route` read of the last exit that it routed, and the route (`exit::Routed`).

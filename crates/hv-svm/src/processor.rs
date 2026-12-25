@@ -609,6 +609,7 @@ impl<H> Runner<H> {
                 &&& save_defined(final(block).page().control.exit_code)
                 &&& final(block).guest() == (Guest {
                     regs: final(block).guest().regs,
+                    syscall: final(block).guest().syscall,
                     ..r.2@.guest()
                 })
                 &&& owned_kept(final(block).guest(), r.2@.guest())
@@ -695,7 +696,11 @@ impl<H> Runner<H> {
             code == old(block).page().control.exit_code,
             code != VMEXIT_SHUTDOWN ==> old(block).exited(),
             holds(*snapshot, taken),
-            old(block).guest() == (Guest { regs: old(block).guest().regs, ..taken.guest() }),
+            old(block).guest() == (Guest {
+                regs: old(block).guest().regs,
+                syscall: old(block).guest().syscall,
+                ..taken.guest()
+            }),
             old(block).placement() == taken.placement(),
             forall|c: virt::Caps| #[trigger] old(block).filter_ok(c) == taken.filter_ok(c),
             old(block).page().reserved_6e8 == taken.page().reserved_6e8,
@@ -707,6 +712,7 @@ impl<H> Runner<H> {
                 &&& final(block).canonical()
                 &&& final(block).guest() == (Guest {
                     regs: final(block).guest().regs,
+                    syscall: final(block).guest().syscall,
                     ..taken.guest()
                 })
                 &&& owned_kept(final(block).guest(), taken.guest())

@@ -286,7 +286,7 @@ fn page_msr_in<K: RootBackend, D: VendorDomain>(
 
 // `Child::enter` and `leave` take `SWITCHED_MSRS`' first five as the SYSCALL MSRs and
 // KernelGsBase that a backend keeps in the VP's block (`Backend::SYSCALL_IN_BLOCK`), in the order
-// that `set_syscall_msrs` and `syscall_msrs` use (hv-svm's `syscall_view`).
+// that `set_syscall_msrs` and `syscall_msrs` use (hv-svm's `syscall_named`).
 const _: () = assert!(
     SWITCHED_MSRS[0] == IA32_STAR
         && SWITCHED_MSRS[1] == IA32_LSTAR

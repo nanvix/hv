@@ -807,6 +807,9 @@ impl ControlBlock for Block {
         false
     }
 
+    proof fn lemma_syscall(&self) {
+    }
+
     proof fn lemma_switches(r: HwReg, spec_ctrl: bool) {
         vmcs::proofs::lemma_switches(r, spec_ctrl);
     }

@@ -229,12 +229,11 @@ pub open spec fn accepts(caps: VmxCaps, s: GuestState) -> bool {
 }
 
 /// What hv-virt's `Processor::enter` promises of a child's run, on its guest state before the run
-/// (`before`) and after it (`after`): IA32_DEBUGCTL gains no bit, and the processor isn't in the
-/// HLT activity state (1), or the wait-for-SIPI one (3), unless it was.
+/// (`before`) and after it (`after`): IA32_DEBUGCTL gains no bit, and the processor is active (0),
+/// or in the activity state that it was in.
 pub open spec fn child_kept(before: VmcsGuest, after: VmcsGuest) -> bool {
     &&& after.debugctl & !before.debugctl == 0
-    &&& before.activity != 1 ==> after.activity != 1
-    &&& before.activity != 3 ==> after.activity != 3
+    &&& after.activity == 0 || after.activity == before.activity
 }
 
 /// Guest state `g`, with no blocking by NMI (interruptibility bit 3) where `planned` is an NMI's
@@ -266,10 +265,8 @@ pub open(crate) spec fn concluded(prepared: Block, block: Block, info: ExitInfo)
         ==> !block.guest().nmi_blocked
     &&& prepared.child ==> block.guest().reg(Reg::DebugCtl) & !prepared.guest().reg(Reg::DebugCtl)
         == 0
-    &&& prepared.child && prepared.guest().activity != Activity::Halted ==> block.guest().activity
-        != Activity::Halted
-    &&& prepared.child && prepared.guest().activity != Activity::WaitForSipi
-        ==> block.guest().activity != Activity::WaitForSipi
+    &&& prepared.child ==> block.guest().activity == Activity::Active || block.guest().activity
+        == prepared.guest().activity
     &&& block.vmcs.checked.controls == (VmcsControls {
         event: 0,
         event_error_code: 0,
@@ -298,7 +295,7 @@ pub open(crate) spec fn concluded(prepared: Block, block: Block, info: ExitInfo)
 /// - the guest state that the exit saved isn't in the form that hv-virt's view reads
 ///   (`canonical_guest`), or fails the entry checks here, in `b` with the shadow and
 ///   IA32_SPEC_CTRL that the run left;
-/// - or a child's run set a bit of its IA32_DEBUGCTL, or halted it (`child_kept`).
+/// - or a child's run set a bit of its IA32_DEBUGCTL, halted it, or shut it down (`child_kept`).
 ///
 /// Each of the last three puts `b` back as `enter` prepared it (`Cpu::restore`). `Invalid`,
 /// `Unfit`, and `Unkept` name states that the code records, so `gave` says that some such state

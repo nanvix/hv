@@ -430,8 +430,8 @@ impl Processor for Cpu {
                 ..run.exit
             };
         }
-        let halted = block.activity == Activity::Halted;
-        block.entered.push(block.activity);
+        let activity = block.activity;
+        block.entered.push(activity);
         let injected = block.injection.take();
         block.injected.extend(injected);
         block.activity = Activity::Active;
@@ -461,8 +461,8 @@ impl Processor for Cpu {
             "an access to CR0 that exits outside CPL 0"
         );
         assert!(
-            !block.child || halted || block.activity != Activity::Halted,
-            "a run that halts a child"
+            !block.child || block.activity == Activity::Active || block.activity == activity,
+            "a run that halts a child, or shuts it down"
         );
         // Delivering an NMI blocks NMIs until its handler returns, and the backend drops that
         // blocking when an exit cut the delivery short.
