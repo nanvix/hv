@@ -3,12 +3,13 @@
 
 //! What two blocks that hold the same state share (`spec::same`): every view that hv-virt, the
 //! entry checks, and the events and exit layers read, so that a block put back (`Block::put_back`)
-//! reads as it did when its snapshot was taken; the forms in which the run path keeps what a
-//! run left (`spec::settled`); and what makes a VMRUN prepared (`Prepared::of`), which then passes
-//! VMRUN's checks (T8).
+//! reads as it did when its snapshot was taken; what a run keeps of a block (`lemma_run_kept`), and
+//! the forms in which the run path keeps what it left (`spec::settled`); and what makes a VMRUN
+//! prepared (`Prepared::of`), which then passes VMRUN's checks (T8).
 
 use hv_hwspec::bits::bit;
 use hv_hwspec::svm::caps::SvmCaps;
+use hv_hwspec::svm::exit::VMEXIT_SHUTDOWN;
 use hv_hwspec::svm::state::{compared, rflags_held};
 use hv_hwspec::svm::vmrun::vmrun_checks_pass;
 use hv_intrinsics::svm::Switch;
@@ -16,13 +17,14 @@ use hv_spec::theorems::t8_vm_entry_validity;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps;
 use hv_virt::guest::proofs::lemma_regs;
+use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
 
 use super::Prepared;
 use super::spec::{
-    Entry, alike, entry, made, passes, rflags_kept, same, settled, settled_rflags, settled_segment,
-    switched,
+    Entry, alike, entry, made, passes, rflags_kept, run_frame, same, settled, settled_rflags,
+    settled_segment, switched,
 };
 use crate::asid::proofs::lemma_tlb_control;
 use crate::asid::{Assigned, Slot};
@@ -39,6 +41,33 @@ use crate::vmcb::spec::zero;
 use crate::vmcb::{Control, Save, Vmcb};
 
 verus! {
+
+/// What a run keeps of block `a`, which holds `b` after it (`Block::run`): only the VMCB changed,
+/// within `run_frame`, and the general registers and DR0 to DR3 beside it. #VMEXIT keeps the TSC
+/// offset, nCR3, the maps' addresses, and the other controls that `exited` reads, after a shutdown
+/// too (`switch_frame`, `shutdown_frame`).
+pub(super) proof fn lemma_run_kept(a: Block, b: Block)
+    requires
+        b == (Block { perm: b.perm, gprs: b.gprs, dr: b.dr, ..a }),
+        run_frame(a.page(), b.page()),
+    ensures
+        b.guest() == (Guest { regs: b.guest().regs, syscall: b.guest().syscall, ..a.guest() }),
+        b.guest().reg(Reg::DebugCtl) == a.guest().reg(Reg::DebugCtl),
+        b.placement() == a.placement(),
+        forall|c: Caps| #[trigger] b.filter_ok(c) == a.filter_ok(c),
+        a.canonical() && b.page().control.exit_code != VMEXIT_SHUTDOWN ==> b.exited(),
+{
+    lemma_reg(b, Reg::DebugCtl);
+    lemma_reg(a, Reg::DebugCtl);
+    let (x, y) = (a.page()@, b.page()@);
+    assert(y.control.tsc_offset == x.control.tsc_offset);
+    assert(y.control.nested_cr3 == x.control.nested_cr3);
+    assert(y.control.iopm_base_pa == x.control.iopm_base_pa);
+    assert(y.control.msrpm_base_pa == x.control.msrpm_base_pa);
+    assert(y.control.nested_control == x.control.nested_control);
+    assert(y.control.virtualization_extensions == x.control.virtualization_extensions);
+    assert(y.control.vmcb_clean == x.control.vmcb_clean);
+}
 
 /// The trampoline's switch for a run (`switched`) stays the same where the block changes neither whose
 /// it is nor the VP's IA32_SPEC_CTRL and IA32_DEBUGCTL, as hv's last steps before the VMRUN don't
