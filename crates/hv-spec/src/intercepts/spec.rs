@@ -279,8 +279,9 @@ pub struct PhysicalIpi {
 /// writes, where `root` holds the x2APIC IDs of the processors that run root vCPUs: none is an
 /// INIT or a SIPI, which could start a processor outside hv's control, and each reaches only
 /// processors in `root`, never a parked SMT sibling. hv turns the root's INITs and SIPIs into
-/// signals to root vCPUs instead (`exit::Exit::Init` and `exit::Exit::Sipi`); an SMI goes to the
-/// firmware's SMM handler.
+/// signals to root vCPUs instead (`exit::Exit::Init` and `exit::Exit::Sipi`). This allows an SMI,
+/// which only runs the firmware's handler, but hv sends none for the root (hv-vp's
+/// `icr::proofs::lemma_kind`).
 pub open spec fn ipi_confined(sends: Seq<PhysicalIpi>, root: spec_fn(nat) -> bool) -> bool {
     forall|k: int|
         #![trigger sends[k]]
