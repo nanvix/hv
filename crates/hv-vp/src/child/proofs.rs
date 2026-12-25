@@ -9,7 +9,9 @@
 
 use vstd::prelude::*;
 
-use hv_hwspec::cr::{cr0_after_mov, mov_to_cr0_faults};
+use hv_hwspec::cr::{cr0_after_mov, cr4_supported, mov_to_cr0_faults, mov_to_cr4_faults};
+use hv_spec::exit::handled::cr::proofs::lemma_cr4_settable;
+use hv_spec::exit::handled::cr::{CR4_REFUSED, child_cr4_features};
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps;
 use hv_virt::exit::CrOp;
@@ -23,6 +25,7 @@ use crate::exits::{OWNED_CR0, OWNED_CR4};
 use crate::record::Record;
 use crate::record::spec::{ready, settled};
 use crate::root::spec::{completed, cr_state};
+use crate::vps::regs::proofs::lemma_cr4_written;
 use crate::vps::xsave::spec::xcr0_ok;
 
 verus! {
@@ -89,6 +92,21 @@ proof fn lemma_cr4(x: u64, y: u64, s: u64, t: u64, f: u64)
             y & 0x1_0388_6000u64 == x & 0x1_0388_6000u64,
             x == (((x & !0x1_0388_6000u64) | (s & 0x1_0388_6000u64)) & !0x1_0388_6000u64) | f,
             f & !0x2000u64 == 0,
+    ;
+}
+
+/// A CR4 `value` that a child's MOV may set (hv-spec's `child_cr4_features`) sets none of the bits
+/// that hv owns, whose features hv hides (`lemma_cr4_settable`).
+pub proof fn lemma_cr4_taken(value: u64)
+    ensures
+        value & !cr4_supported(child_cr4_features()) == 0 ==> value & OWNED_CR4 == 0,
+{
+    let settable = cr4_supported(child_cr4_features());
+    lemma_cr4_settable();
+    assert(OWNED_CR4 == 0x1_0388_6000 && CR4_REFUSED == 0x1_0388_6000) by (compute_only);
+    assert(value & !settable == 0 ==> value & 0x1_0388_6000u64 == 0) by (bit_vector)
+        requires
+            settable & 0x1_0388_6000u64 == 0,
     ;
 }
 
@@ -242,9 +260,8 @@ pub proof fn lemma_ran<B: ControlBlock>(before: B, after: B, caps: Caps)
 }
 
 /// The run's handling of a control-register access keeps a ready block ready (`spec::cr_access`):
-/// a CR8 access at most sets a general register and completes the instruction, and a CR0 write
-/// sets CR0's bits that hv owns as hv sets them, with their shadow, and CR4's ownership as every
-/// child's block has it.
+/// a CR8 access at most sets a general register and completes the instruction, and a write of CR0
+/// or CR4 sets the register's bits that hv owns as hv sets them, with their shadow.
 pub proof fn lemma_cr_access<B: ControlBlock>(
     before: B,
     after: B,
@@ -268,9 +285,13 @@ pub proof fn lemma_cr_access<B: ControlBlock>(
     B::lemma_fixed();
     match op {
         CrOp::Write { gpr } => {
-            if cr == 0 && !mov_to_cr0_faults(cr_state(g), source(g, gpr)) {
-                lemma_cr0_set(cr0_after_mov(source(g, gpr)), f.cr0);
-                lemma_cr4(g.reg(Reg::Cr4), g.reg(Reg::Cr4), g.cr4_owned.shadow, 0, f.cr4);
+            let value = source(g, gpr);
+            if cr == 0 && !mov_to_cr0_faults(cr_state(g), value) {
+                lemma_cr0_set(cr0_after_mov(value), f.cr0);
+            }
+            if cr == 4 && !mov_to_cr4_faults(child_cr4_features(), cr_state(g), value) {
+                lemma_cr4_taken(value);
+                lemma_cr4_written(value, f.cr4);
             }
         },
         _ => {},

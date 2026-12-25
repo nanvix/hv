@@ -662,9 +662,9 @@ hold, below).
     flush in `flush_stale`'s contract, so dropping one there fails verification. The shared tag's condition, another
     VP's run since, is the guests' correctness rather than T4's isolation: a partition's VPs share its EPT, so a VP that
     skipped that flush would see another VP's guest-linear translations. The run's own flush of the VP's tag drops the
-    tag from `linear`. For a CR0 write that switches paging, `child::handle_exit`'s contract says so
-    (`child::spec::paging_flushed`). For a flush call that names the caller, `child::settle_exit`'s does, but that the
-    call asks for it is tested code. A VP keeps its tag for
+    tag from `linear`. For a CR0 write that switches paging, and a CR4 write that exits and changes the register,
+    `child::handle_exit`'s contract says so (`child::spec::paging_flushed`). For a flush call that names the caller,
+    `child::settle_exit`'s does, but that the call asks for it is tested code. A VP keeps its tag for
     its life, which is proven: each VP slot has its VP's tag for good, CreateVp gives a new VP its slot's tag, and the
     slots' run-owner protocol parks and hands out a VP's record only under it (`directory::Records::parked`), which
     DispatchVp's run keeps through each iteration of its loop (`Record::keeps_areas`) and asserts of each entry: the
@@ -858,13 +858,13 @@ hold, below).
 | On either backend, each register that hv-vp lists as one that a child reaches without an exit (`switch::spec::reachable`), and each MSR that the children's filter lets through, is the backend's to switch (hv-virt's `ControlBlock::switches`) or hv-vp's, and the backend leaves hv-vp's alone (`untouched`). A backend's claim takes what the processor's transitions switch from hv-hwspec's model, for any controls that hv enters with, and has a list of what its own code switches. VMLOAD and VMSAVE count among SVM's transitions, though the trampoline has to run them. So this says who has to switch a register, and not that they do (#3026), but for the ones that the next row names | hv-vp `switch::proofs::lemma_switched`, `lemma_disjoint`; for the MSRs, `lemma_filter_switched`, and `lemma_switched_msrs` for the array that hv-vp's switch goes through; the claims: `ControlBlock::lemma_switches`, which hv-vmx and hv-svm prove |
 | Under VMX, a guest that enters finds in CR2, DR0 to DR3, DR6, and the general registers but RSP what's due to it: what it left there, or what hv has set in its block since. What it leaves is due to it next, and what's due to every other guest stays as it was, given that each CPU runs one root vCPU, which docs/TRUSTED.md's row "hv's root partition" vouches for. So it finds what it left however many entries other guests had in between, and a child also on another processor, if that one fixes the same bits of DR6. A gated entry leaves the same due, and so does a block that hv puts back, but for the root's CR2 and debug registers, which stay as the root left them. This takes the contracts of the trusted `CpuRegFile`, which say what the MOVs, the entry and exit stubs, and the VM entry do to these registers | hv-vmx's `Processor::enter` (`processor::spec::soft_switched`, over `run::soft_spec`'s `due`, `ran`, `waits`, and `put_back`), `load`, `clear`, and `flush` (`soft_kept`, `soft_held`), `Block::set_reg` (`soft_assigned`), and the block's other setters (`soft_same`); `run::soft::proofs::lemma_own_again`, `lemma_own_elsewhere`, `lemma_unswitched` |
 | Every child's control block has the children's filter, and T3's table says that the processor exits exactly where a block's filter says | hv-vp `record::spec::child_exits`, in `Record::wf`; hv-vmx `Bitmaps::fill`, `Block::new`; hv-svm `Maps::fill`; each backend's `lemma_filter_exits` |
-| At an exit that reaches past a child's registers, hv takes only a value that the VP's CPUID and the CPU allow | hv-vp `child::own::handle` (`own::spec::effect`); `exits::xsetbv`, `mov_to_cr0`, `pred_cmd`, `loadable`, `msrs_loadable` |
+| At an exit that reaches past a child's registers, hv takes only a value that the VP's CPUID and the CPU allow | hv-vp `child::own::handle` (`own::spec::effect`); `exits::xsetbv`, `mov_to_cr0`, `mov_to_cr4`, `pred_cmd`, `loadable`, `msrs_loadable` |
 | hv chooses the mitigations that each CPU's enumeration calls for, and the CPUs that its checks let run children are the model's, given that boot's record takes them from the same enumerations (`Enumerations::of`) | hv-vp `mitigation`: `Enumerated::choose`, `SpecCtrl::shared`, `fits`, `covers`, `Enumerated::runs_children`; `dispatch::cpus::proofs::lemma_child_cpus`, `lemma_unavailable` |
 | Each run of a guest gets what its CPU's mitigations ask, as they were when hv called `Processor::enter`, which hv's glue handed over (`Cpu::set_mitigations`): the switch of IA32_SPEC_CTRL between hv's value and the VP's, and for a child only, the others. A child's block counts as a child's at every entry, and the root's never does. Under SVM, that and the VP's value are the block's at its VMRUN, as T3 has it. Under VMX, the block then keeps the IA32_SPEC_CTRL that the guest left, for the VP's next run. What the trampoline does with its `Switch` is trusted (below) | hv-vmx's `Processor::enter` (`processor::spec::entry_ran`, `run_of`), `Cpu::switch`; hv-svm `Block::run_raw`'s precondition (`block::run::spec::switched`, in `Prepared::of`), `Runner::switch_for`, `cpu::Setting`; in both, `cpu::spec::switch` |
 | On AMD's CPUs, by hv-hwspec's models of speculation, with the mitigations that hv chooses, and where hv names no gap (`Enumerated::gaps`, `srso_window`): a guest's training steers no indirect branch of hv's after the trampoline; a child's training mistargets none of hv's steps after the exit's IBPB; no return of hv's after the trampoline goes where the child, or its training, pushed; a child can't infer through TSA what the host left; and hv's steps after the trampoline don't run ahead of its LFENCE. Given that the CPU is as hv enumerated it, and keeps the settings that hv wrote and read back (`mitigation::spec::runs`), that hv's IA32_SPEC_CTRL sets IBRS only where the CPU can hold it, as `SpecCtrl::shared` ensures of the CPUs that have the MSR (#3053), and that the trampoline runs the steps that its row in TRUSTED.md gives | hv-vp `mitigation::proofs`: `lemma_branch_target`, `lemma_btc`, `lemma_return`, `lemma_srso`, `lemma_tsa`, `lemma_lfence`, `lemma_gaps` |
 | On the same terms, after DispatchVp's IBPB at a partition change, the first guest's training steers no indirect branch of the next guest's and mistargets none of its steps, and no return of the next guest's goes where a child, or its training, pushed | hv-vp `mitigation::proofs`: `lemma_change_steer`, `lemma_change_btc`, `lemma_change_return`, `lemma_change_srso` |
 | A child's record holds its VP's registers in the model, given `record::spec::determined`, which every parked record has, and a running one at each of its entries and exits: hv owns its bits of CR0 and CR4, and they are as hv sets them. Records with the same view plan the same, as a record's invariant has its event to redo well formed (`redo_wf`): a software event's length is below 16, which a run keeps, as each backend hands back an event of such a length if the one that went in had one | hv-vp `switch::view::lemma_loaded`; `switch::alike::lemma_same_view`, `lemma_same_plan`; stage B: `switch::stage_b::lemma_same_plan_b`; hv-vp `Record::wf`, which a child's run (`child::finish_exit` and the other exit handlers) and `vps::regs::write` keep; hv-virt `Processor::enter`'s `len_fits` postcondition, proved by hv-vmx's `exits::decode` and hv-svm's `processor::enter` |
-| hv owns a child's CR0.PG, and a MOV to CR0 that switches paging leaves the registers that hv-hwspec's model gives. hv then drops what the CPU holds of the VP's guest-linear translations, at least where the MOV would | hv-vp `child_exits`, `exits::mov_to_cr0`, `switch::cr_exit::lemma_cr0_written`; `child::handle_exit` (`child::spec::paging_flushed`) |
+| hv owns a child's CR0.PG, and a MOV to CR0 that switches paging, or one to CR4 that exits, leaves the registers that hv-hwspec's model gives. hv then drops what the CPU holds of the VP's guest-linear translations, at least where the MOV would | hv-vp `child_exits`, `exits::mov_to_cr0`, `mov_to_cr4`, `switch::cr_exit::lemma_cr0_written`, `lemma_cr4_written`; `child::handle_exit` (`child::spec::paging_flushed`) |
 | A child's IA32_DEBUGCTL stays 0 | hv-vp `record::spec::determined`, which the run's loop keeps; `exits::write_debugctl`, `switch::msr_exit::lemma_debugctl`; hv-virt `Processor::enter` |
 | A child's CPUID, its control-register accesses, and its accesses to reference time's MSRs are answered as the model answers them, given what the glue reads of the TSC | hv-vp `exits::cpuid::lemma_cpuid_result`, `switch::cpuid::lemma_cpuid_return`; `switch::cr_exit::lemma_cr8_read`, `lemma_cr8_written`, `lemma_cr0_written`, `lemma_cr_refused`; `child::read_only_value`, `switch::answered::lemma_own_regs`; hv-partition `Partitions::write_page_msr` |
 | A finalized AssertVirtualInterrupt's return follows from the VPs as its scan's visits find them | hv-spec `lemma_t6_scan_returned`, `interrupt::scan::reads::lemma_execution_scan`; hv-hypercall `lemma_t7` |
@@ -968,12 +968,14 @@ hold, below).
   double fault, or a shutdown with no pending interruption (`reflect::proofs::lemma_shutdown`). `exit::handled::msr`
   defines XSETBV and the MSRs that hv serves itself (DEBUGCTL, SPEC_CTRL, XSS, PRED_CMD, MTRRCAP, SYSCFG, and the
   MTRRs), accepting a write by SetVpRegisters' rules over the VP's CPUID view (`msr::proofs::lemma_xsetbv_valid`).
-  `exit::handled::cr` defines the CR accesses that exit: CR8's for a stage A VP, MOV to CR0 by hv-hwspec's `cr` model,
-  and MOV to CR4 of a bit that hv refuses, which no CPUID table allows (`cr::proofs::lemma_refused_disallowed`). hv-vp's
-  `switch::effected` proves that the registers that hv's run leaves for each such exit (`child::Exited::effected`)
-  are the ones that `handled_effect` gives (`lemma_effected_regs`), over the record and over its stage B model, from
-  the lemmas of `switch::msr_exit`, `xsave_exit`, `cr_exit` and `handled` below; `switch::reflect_exit` proves the
-  reflected exceptions' (below), and `switch::answered` the exits that take steps of their own.
+  `exit::handled::cr` defines the CR accesses that exit: CR8's for a stage A VP, and MOV to CR0 and CR4 by hv-hwspec's
+  `cr` model, for CR4 with the features that hv offers children and its CPUs have (`cr::child_cr4_features`), so that hv
+  refuses each bit whose feature it hides, which no CPUID table allows either (`cr::proofs::lemma_cr4_settable`,
+  `lemma_refused_disallowed`). hv-vp's `switch::effected` proves that the registers that hv's run leaves for each such
+  exit (`child::Exited::effected`) are the ones that `handled_effect` gives (`lemma_effected_regs`), over the record and
+  over its stage B model, from the lemmas of `switch::msr_exit`, `xsave_exit`, `cr_exit` and `handled` below;
+  `switch::reflect_exit` proves the reflected exceptions' (below), and `switch::answered` the exits that take steps of
+  their own.
   The proof takes the backend's report of the exit as hv-spec reads it, in VMX's format (#2232): the exit's basic
   exit reason and, where the exit has them, its qualification's fields, its interruption information and error code,
   and its guest-physical and guest-linear addresses (hv-virt's `Exit::described`). **The exit that hv handles,
@@ -1692,12 +1694,13 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
     against hv-spec's `cr_effect`: a MOV from CR8 writes the record's task priority to the general register and
     completes (`lemma_cr8_read`), a MOV to CR8 of a value below 16 sets it and completes (`lemma_cr8_written`), a
     MOV to CR0 where the processor doesn't fault completes and then sets CR0, as the child reads it, and IA32_EFER
-    (`lemma_cr0_written`), the accesses that hv refuses with #GP(0), a MOV to CR8 of 16 or more, to CR0 where the
-    processor faults and to CR4 that sets a bit that hv owns, are `raised` (`lemma_cr_refused`), and the accesses
-    that hv leaves to the VMM are `redo` (`lemma_cr_vmm`). hv decides a MOV to CR0 from CR0 and CR4 as the child
-    runs with them, and hv-spec from them as the child reads them; under `record::spec::determined`, the bits that
-    `mov_to_cr0_faults` reads agree. The lemmas take the records that the handler goes through, which `switch::effected`
-    takes from what the run states, and a stage B VP's accesses to CR8 are its vLAPIC's, so CR8's
+    (`lemma_cr0_written`), one to CR4 completes and then sets CR4, as the child reads it (`lemma_cr4_written`), the
+    accesses that hv refuses with #GP(0), a MOV to CR8 of 16 or more, and to CR0 or CR4 where the processor faults,
+    for CR4 without the features that hv hides, are `raised` (`lemma_cr_refused`), and the accesses that hv leaves to
+    the VMM are `redo` (`lemma_cr_vmm`). hv decides a MOV to CR0 or CR4 from CR0 and CR4 as the child runs with them,
+    and hv-spec from them as the child reads them; under `record::spec::determined`, the bits that `mov_to_cr0_faults`
+    and `mov_to_cr4_faults` read agree. The lemmas take the records that the handler goes through, which
+    `switch::effected` takes from what the run states, and a stage B VP's accesses to CR8 are its vLAPIC's, so CR8's
     lemmas hold over the record's registers alone. `switch::effected` composes these lemmas with what the run states of
     each exit that hv handles itself (`child::Exited::effected`): the record that the handler leaves
     (`child::serves`), lifted to the one that the exit left, gives the registers that `handled_effect` gives, over

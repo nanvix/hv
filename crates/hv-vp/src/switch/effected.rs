@@ -51,7 +51,7 @@ use crate::record::Record;
 use crate::record::spec::{child_exits, child_guest, determined};
 use crate::root::spec::edx_eax;
 use crate::switch::cr_exit::{
-    lemma_cr_refused, lemma_cr0_written, lemma_cr8_read, lemma_cr8_written,
+    lemma_cr_refused, lemma_cr0_written, lemma_cr4_written, lemma_cr8_read, lemma_cr8_written,
 };
 use crate::switch::exited::{cut_held, lemma_held_saved, reports};
 use crate::switch::handled::{lemma_completed, lemma_raised};
@@ -673,7 +673,12 @@ pub proof fn lemma_cr<B: ControlBlock>(
                 } else {
                     let b = choose|b: B| #[trigger]
                         crate::child::spec::completed_to(ran.block, b, len);
-                    lemma_cr0_written(at, Record { block: b, ..at }, rec, gpr, len, m, l, pic);
+                    let done = Record { block: b, ..at };
+                    if cr == 0 {
+                        lemma_cr0_written(at, done, rec, gpr, len, m, l, pic);
+                    } else {
+                        lemma_cr4_written(at, done, rec, gpr, len, m, l, pic);
+                    }
                 }
             },
             _ => {},

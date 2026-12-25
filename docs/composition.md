@@ -523,8 +523,9 @@ that stays unproven; see each path's "Nothing checks".
   `lemma_xss_written`). `switch::cr_exit` proves hv's handler of the accesses to the control registers that exit
   hv-spec's `cr_effect`: a MOV from CR8 and one to it of a value below 16 complete with the task priority read or set
   (`lemma_cr8_read`, `lemma_cr8_written`), a MOV to CR0 where the processor doesn't fault completes and sets CR0 and
-  IA32_EFER (`lemma_cr0_written`), the accesses that hv refuses with #GP(0) are `raised` (`lemma_cr_refused`), and
-  those that hv leaves to the VMM are `redo` (`lemma_cr_vmm`), given the records that the handler goes through.
+  IA32_EFER (`lemma_cr0_written`), and one to CR4 completes and sets CR4 (`lemma_cr4_written`), the accesses that hv
+  refuses with #GP(0) are `raised` (`lemma_cr_refused`), and those that hv leaves to the VMM are `redo`
+  (`lemma_cr_vmm`), given the records that the handler goes through.
   `switch::effected` composes these lemmas with what the run states of each exit that hv handles itself
   (`child::Exited::effected`) into the registers that `handled_effect` gives (`lemma_effected_regs`), for hv-spec's
   exit as hv-virt's `model_exit` gives it, given that the backend's report gives its exit reason and qualification
