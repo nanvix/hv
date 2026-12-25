@@ -18,7 +18,8 @@ fn records() -> BTreeMap<String, Value> {
         (
             "acpi.json",
             json!({ "format": 1, "fadt": { "hw_reduced": false }, "facs": null,
-                    "madt": { "processors": [{ "uid": 0 }, { "uid": 1 }] }, "tables": [] }),
+                    "madt": { "processors": [{ "uid": 0 }, { "uid": 1 }] }, "tables": [],
+                    "wsmt": [{ "flags": "0x4" }] }),
         ),
     ]
     .map(|(path, record)| (path.to_owned(), record))
@@ -39,6 +40,9 @@ fn shows_what_the_stopping_check_reads() {
     let sleep = facts("acpi-sleep", &records).unwrap();
     let shown = "\"facs\": null\n\"fadt\": {\"hw_reduced\":false}\n";
     assert_eq!(sleep, [("acpi.json", Some(shown.to_owned()))]);
+    let wsmt = facts("acpi-wsmt", &records).unwrap();
+    let shown = "\"wsmt\": [\n  {\"flags\":\"0x4\"}\n]\n";
+    assert_eq!(wsmt, [("acpi.json", Some(shown.to_owned()))]);
     // hv's table lookup parses the FADT and the MADT too.
     let tables = facts("acpi-tables", &records).unwrap();
     let shown = "\"fadt\": {\"hw_reduced\":false}\n\"madt\": {\"processors\":[{\"uid\":0},{\"uid\":1}]}\n\

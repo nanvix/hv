@@ -62,7 +62,7 @@ pub proof fn lemma_runs_lag(view: State, actual: State, cpu: CpuId)
 
 /// Changing VP `v` in what `vp_alike` leaves out keeps what the lock guards, unless `v`'s partition
 /// is a child in setup.
-proof fn lemma_vp_alike(s: State, v: VpRef, x: Vp)
+pub proof fn lemma_vp_alike(s: State, v: VpRef, x: Vp)
     requires
         s.has_vp(v),
         vp_alike(s.vp(v), x),
