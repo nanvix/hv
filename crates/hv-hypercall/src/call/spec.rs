@@ -91,10 +91,11 @@ pub open spec fn log_output(
         }
 }
 
-/// Stats with control word `rcx` and input page `input` ran in state `s` as hv-spec has it: it
-/// returned status `st` and output `out`, and left `length` bytes of output in hv's output buffer
-/// `page` (`simple_ran`, `simple_wrote`). It's opaque, so that `diag::stats`, which proves the
-/// counts (`stats_output`), carries it whole: `diag::proofs::lemma_stats_ran` proves it.
+/// Stats with control word `rcx` and input page `input` ran in state `s` as hv-spec has it, with
+/// status `st` and output `out` (`simple_ran`, `simple_wrote`). That says nothing of hv's output
+/// buffer `page`, or of the `length` that hv copies from it: hv-spec leaves Stats' output open, and
+/// the counts are in `stats_output`. It's opaque, so that `call::diag::stats`, which proves the
+/// counts, carries it whole: `call::diag::proofs::lemma_stats_ran` proves it.
 #[verifier::opaque]
 pub(super) open spec fn stats_ran(
     s: State,
