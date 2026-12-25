@@ -103,7 +103,9 @@ const LATE: u64 = 0x4554_414c;
 /// [`HALT`] in its RAX, and its dispatches until then in its RCX. By then, hvdrv's timer for the next
 /// tick is the only one that can wake its thread: the VP set its last deadline just a fiftieth of a
 /// period ahead, so a timer for that one has fired, though late, since the CPU's TSC is faster than
-/// the fake hv says.
+/// the fake hv says. If it passes before the run page has it, as where the VP's thread is held up,
+/// hvdrv sees a gap of two periods, and two of those in a row are a slower pace. So the VP then sets
+/// its deadlines at once again, for three more ticks that count.
 const TICK: u64 = 0x4b43_4954;
 const TICKS: u8 = 20;
 /// 10 us, at the fake hv's 1 GHz.
@@ -591,14 +593,18 @@ impl Vp {
                 )
             };
             let crossed = self.deadline.wrapping_sub(armed) <= NEAR;
-            let known = told == self.deadline && self.paced == 2 && late < period / 4;
+            let told = told == self.deadline;
+            let known = told && self.paced == 2 && late < period / 4;
             let periods = late / period + 1;
             self.deadline += periods * period;
-            self.paced = if periods == 1 {
+            self.paced = if told && periods == 1 {
                 2.min(self.paced + 1)
             } else {
                 0
             };
+            if !told {
+                self.ticks = self.ticks.min(TICKS - 4);
+            }
             if known && !crossed {
                 if armed == 0 || self.deadline.wrapping_sub(armed) > NEAR {
                     // SAFETY: As above.
