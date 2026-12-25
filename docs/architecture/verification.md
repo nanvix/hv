@@ -144,7 +144,7 @@ root devices may DMA into it, and the VMMs can do zero-copy I/O. T3 allows this,
 **The boot preconditions.** hv establishes the global invariant at boot, and only on a platform that the hardware
 models describe. It refuses to start unless firmware closed the host bridge's registers, because the root could
 otherwise remap memory or move the IOMMU's registers underneath the models. It checks them on the Intel Core lines
-that its table of host bridges lists: MSR_BIOS_DONE's IA_UNTRUSTED, which keeps every host-bridge register
+that its table of host bridges lists: MSR_BIOS_DONE's IA_UNTRUSTED, which keeps the ones that place memory or an IOMMU
 read-only outside SMM, SMRR over TSEG on every CPU, and the lock bits that those lines still have. It refuses every
 other host bridge. The models leave SMM out, so hv also refuses to start unless the firmware promises, in its ACPI
 table WSMT, that its SMI handlers reach no memory of hv's for the root (#3121). And it refuses to start unless VT-d
