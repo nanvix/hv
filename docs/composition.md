@@ -277,13 +277,16 @@ that stays unproven; see each path's "Nothing checks".
   INIT or SIPI latches (hv-spec's `env::latch`): an INIT drops a latched SIPI and latches unless one is, and a SIPI
   latches unless one is; an INIT level de-assert makes no step. `pend`'s contract says what each delivery does to the
   side (`apic::send::spec::observed` and `pends`). That the receiver is then as the model's receipt leaves it
-  (`env::received`) is proved for what the VMM sends, a fixed vector (`apic::send::proofs::lemma_owned_fixed`) or an
-  NMI (`directory::slot::addressed::proofs::lemma_nmi`). For another VP's IPI, no lemma says so. A stage B VP's access
-  to its vLAPIC (hv-vp's
-  `apic::access::apply`) is its exit step (`Apic`), which
-  linearizes in its hold: a write at its write of the history, and a read or a fault, which write none, at the hold's
-  read of the side. hv-vp proves the access against the model (`switch::stage_b::access::lemma_access_b`, #2664), as
-  far as the vLAPIC goes; the registers that the instruction's completion writes are open (#2784). The
+  (`env::received`) is proved: for what the VMM sends, a fixed vector (`apic::send::proofs::lemma_owned_fixed`) or an
+  NMI (`directory::slot::addressed::proofs::lemma_nmi`), and for another VP's IPI, in every delivery mode
+  (`directory::ipi::model::lemma_delivered`, #3135). So each delivery of an ICR that a VP sends is the model's `Ipi`
+  step at that receiver, of the kind that the ICR names (`lemma_sent`), given that the model's VP has the side that the
+  delivery's hold found. A VP that the model has as the lemmas on its own holds take it
+  (`switch::stage_b::side::models`) has that side, and the step keeps it so (`lemma_models_kept`).
+  A stage B VP's access to its vLAPIC (hv-vp's `apic::access::apply`) is its exit step (`Apic`),
+  which linearizes in its hold: a write at its write of the history, and a read or a fault, which write none, at the
+  hold's read of the side. hv-vp proves the access against the model (`switch::stage_b::access::lemma_access_b`,
+  #2664), as far as the vLAPIC goes; the registers that the instruction's completion writes are open (#2784). The
   run completes the instruction or raises #GP once it released the lock; until then the
   completion stays pending, unobservable, since only the dispatch reaches a running VP's registers. The VP port
   marks a stage B VP's side with the pending events that its view takes, and the side's activity, at each of its

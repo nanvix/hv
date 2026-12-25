@@ -849,12 +849,16 @@ impl Vlapic {
 
     /// A fixed interrupt with `vector` that the VMM asserts for its device models, level-triggered
     /// if `level` holds. An illegal vector raises the error interrupt. A globally disabled vLAPIC
-    /// takes nothing; a software-disabled one drops legal vectors even if already pending.
+    /// takes nothing; a software-disabled one drops legal vectors even if already pending, and an
+    /// illegal one, whose error it records, requests nothing there: its IRR and TMR stay.
     pub fn assert_fixed(&mut self, vector: u8, level: bool)
         ensures
             final(self)@.0 == old(self)@.0,
             final(self)@.2 == old(self)@.2,
             vector >= 16 && !software_enabled(old(self)@.1.ints) ==> final(self)@ == old(self)@,
+            !software_enabled(old(self)@.1.ints) ==> final(self)@.1.ints.irr == old(
+                self,
+            )@.1.ints.irr && final(self)@.1.ints.tmr == old(self)@.1.ints.tmr,
             !(apic_mode(old(self)@.0) is XApic || apic_mode(old(self)@.0) is X2Apic)
                 ==> final(self)@ == old(self)@,
             (apic_mode(old(self)@.0) is XApic || apic_mode(old(self)@.0) is X2Apic) ==> exists|
