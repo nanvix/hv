@@ -1058,8 +1058,8 @@ Nothing checks:
   a dispatch, that the records that it saw are the VP's own, that its VP sleeps where the model's does, and that the run
   checks for 32-bit PAE paging before each entry (#3032). All of this is code and review, as
   [theorem coverage](theorem-coverage.md#t7-hypercall-correctness) says;
-- that a child's run writes its VP's events only in its steps, but for an IPI that the VP sends itself, hands the VMM
-  the exit of a window that the VMM asked for, and forwards, serves, or refuses an exit by what its host answered of
+- that a child's run writes its VP's events only in its steps, but for an IPI that the VP sends itself,
+  and forwards, serves, or refuses an exit by what its host answered of
   that exit (#3292). This is the run's code: review checks it, and hv-vp's run tests, in part;
 - the premises of the T7 refinement of the run's steps, which is on main and builds on #912's mapping too (#2231): that
   what hv reads of the host for the exits that take steps of their own is the model's, which hv's DispatchVp glue
