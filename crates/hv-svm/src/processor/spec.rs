@@ -22,6 +22,9 @@ use crate::block::events::Window;
 use crate::block::events::spec::{debug_taken, own_debug, window_at_entry};
 use crate::block::exit::spec::{nmi_owed, source};
 use crate::block::exit::{Broke, End, Route};
+use crate::block::run::regs::run_of;
+use crate::block::run::spec::entered_from;
+use crate::cpu::Vmrun;
 use crate::exits::decode::Decoded;
 use crate::exits::decode::spec::{debug_conditions, decode};
 use crate::step::Armed;
@@ -212,6 +215,21 @@ pub open spec fn goes_in(b0: Block, b: Block, armed: Option<Armed>) -> bool {
     }
 }
 
+/// By its record `v`, the last VMRUN of runner `r`'s processor entered block `taken`, with a step's
+/// intercepts exactly if `armed` (`entered_from`), and block `b` holds the exit that it took, with
+/// its code and what it reports (#3027).
+pub open spec fn exited_from<H>(
+    r: Runner<H>,
+    v: Vmrun,
+    taken: Block,
+    armed: bool,
+    b: Block,
+) -> bool {
+    &&& entered_from(v, taken, armed)
+    &&& r.spec_runs().last() == run_of(v)
+    &&& v.taken().vmcb.control == b.page()@.control
+}
+
 /// The exit pipeline routed the last exit that it took from block `b`'s guest back into the guest
 /// (`Route::Again`, `Route::Step`).
 pub open spec fn reentered(b: Block) -> bool {
@@ -289,6 +307,24 @@ pub open spec fn looping<H>(
     &&& forall|c: Caps| #[trigger] b.filter_ok(c) == b0.filter_ok(c)
     &&& b0.guest().intercepts.nmi
     &&& r0.spec_valid(&b0)
+}
+
+/// What the run keeps of block `b` where nothing since its last entry is to be kept, so that it can
+/// end there (`enter::Runner::held`), from the start of `enter` with runner `r0` and block `b0`:
+/// what it keeps at its entries (`looping`), but for the entry checks, with a child's guest as
+/// hv-virt's interface promises it (`child_kept`).
+pub open spec fn holding<H>(r0: Runner<H>, r: Runner<H>, b0: Block, b: Block) -> bool {
+    let (g0, g) = (b0.guest(), b.guest());
+    &&& same_runner(r0, r)
+    &&& r0.spec_valid(&b0)
+    &&& g0.intercepts.nmi
+    &&& b.placement() == b0.placement()
+    &&& ran(g0, Guest { injection: None, ..g })
+    &&& b0.canonical() ==> b.canonical()
+    &&& forall|c: Caps| #[trigger] b.filter_ok(c) == b0.filter_ok(c)
+    &&& child_kept(b0.placement().child, g0.reg(Reg::DebugCtl), g0.activity, g)
+    &&& len_fits(g0.injection) ==> len_fits(g.injection)
+    &&& nmi_owed(g0) ==> nmi_owed(g) || r.spec_iret()
 }
 
 } // verus!

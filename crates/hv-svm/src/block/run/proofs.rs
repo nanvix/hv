@@ -22,19 +22,20 @@ use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
 
 use super::Prepared;
+use super::regs::ran_on_own;
 use super::spec::{
-    Entry, alike, entry, made, passes, rflags_kept, run_frame, same, settled, settled_rflags,
-    settled_segment, switched,
+    Entry, alike, entered_from, entry, made, passes, rflags_kept, run_frame, same, settled,
+    settled_rflags, settled_segment, switched,
 };
 use crate::asid::proofs::lemma_tlb_control;
 use crate::asid::{Assigned, Slot};
 use crate::block::entry::proofs::{lemma_apic_unvirtualized_at_vmrun, lemma_composed_checks};
 use crate::block::entry::spec::{
-    apic_unvirtualized, composed, controls_ok, entered, rflags_fixed, valid, vm_ok,
+    apic_unvirtualized, at_vmrun, composed, controls_ok, entered, rflags_fixed, valid, vm_ok,
 };
 use crate::block::spec::canonical_save;
 use crate::block::{Block, DEBUGCTL_BTF};
-use crate::cpu::Cpu;
+use crate::cpu::{Cpu, Vmrun};
 use crate::step::spec::vectors;
 use crate::view::spec::{form, normalized, segment_reg};
 use crate::vmcb::spec::zero;
@@ -67,6 +68,32 @@ pub(super) proof fn lemma_run_kept(a: Block, b: Block)
     assert(y.control.nested_control == x.control.nested_control);
     assert(y.control.virtualization_extensions == x.control.virtualization_extensions);
     assert(y.control.vmcb_clean == x.control.vmcb_clean);
+}
+
+/// The VMRUN of a block `b` that hv prepared as `p` says, which left `a` and whose record is `v`
+/// (`Block::run`), entered the block that hv composed it from, with the step's intercepts that `p`
+/// has, and `a` holds the control area that the VMRUN's exit left.
+pub proof fn lemma_entered_from(p: Prepared<'_>, cpu: Cpu, b: Block, s: Switch, a: Block, v: Vmrun)
+    requires
+        p.of(cpu, b, s),
+        v.guest() == p.taken.guest(),
+        ran_on_own(cpu.spec_caps()@, b, a, v),
+    ensures
+        entered_from(v, p.taken, p.armed),
+        v.taken().vmcb.control == a.page()@.control,
+{
+    reveal(Prepared::of);
+    reveal(ran_on_own);
+    reveal(entered_from);
+    let (caps, r) = (cpu.spec_caps(), p.permit.given()->0);
+    assert(v.given().vmcb == at_vmrun(
+        caps@,
+        p.taken,
+        caps.spec_invlpgb(),
+        vectors(p.armed),
+        r.asid,
+        r.tlb_control,
+    ));
 }
 
 /// The trampoline's switch for a run (`switched`) stays the same where the block changes neither whose

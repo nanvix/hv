@@ -54,6 +54,8 @@ use hv_virt::guest::spec::Guest;
 #[cfg(verus_only)]
 use hv_virt::guest::spec::GuestState;
 use hv_virt::processor::Processor;
+#[cfg(verus_only)]
+use hv_virt::processor::Run;
 use vstd::prelude::*;
 
 use crate::asid::Assigned;
@@ -73,14 +75,16 @@ use crate::block::exit::spec::found;
 #[cfg(verus_only)]
 use crate::block::exit::{Route, Routed};
 #[cfg(verus_only)]
-use crate::block::run::proofs::{lemma_prepared, lemma_same_of, lemma_switched};
+use crate::block::run::proofs::{
+    lemma_entered_from, lemma_prepared, lemma_same_of, lemma_switched,
+};
 #[cfg(verus_only)]
 use crate::block::run::spec::{holds, owned_kept, same, switched};
 use crate::block::run::{Prepared, Snapshot};
 use crate::caps::Caps;
 #[cfg(verus_only)]
 use crate::cpu::Setting;
-use crate::cpu::{Cpu, Mitigations, Paging, Permit};
+use crate::cpu::{Cpu, Mitigations, Paging, Permit, Vmrun};
 use crate::fetch::Port;
 use crate::step::{self, Armed};
 use refused::Refused;
@@ -203,6 +207,11 @@ impl<H> Runner<H> {
     /// `Processor::iret_ran`.
     pub open(crate) spec fn spec_iret(&self) -> bool {
         self.iret@
+    }
+
+    /// The runs of guests that the processor has made (`Cpu::spec_runs`).
+    pub open(crate) spec fn spec_runs(&self) -> Seq<Run> {
+        self.cpu.spec_runs()
     }
 
     /// The processor's SVM capabilities (`Cpu::spec_caps`).
@@ -593,6 +602,8 @@ impl<H> Runner<H> {
             r.4 == r.3.debugctl,
             armed ==> !r.4,
             r.5@.of(final(self).cpu, *final(block), r.3),
+            r.5@.taken == r.2@ && r.5@.armed == armed,
+            final(self).spec_runs() == old(self).spec_runs(),
             r.5@.permit.given() == Some(r.0),
             r.5@.permit.cpu() == final(self).cpu.spec_asids().spec_cpu(),
     {
@@ -631,15 +642,17 @@ impl<H> Runner<H> {
     ///
     /// It returns the snapshot from before the VMRUN, which the run path puts back where the exit's
     /// routing asks, and the block that it holds: as the caller left it, but for where the VP's
-    /// IA32_SPEC_CTRL lives, its ASID, and the entry's words. `check` is the check that comes before
-    /// the VMRUN, which uses it up.
+    /// IA32_SPEC_CTRL lives, its ASID, and the entry's words. After an exit, it returns the VMRUN's
+    /// own record, too, by which the VMRUN entered that block, with a step's intercepts exactly
+    /// where `armed` is one, and `block` holds that VMRUN's exit (`spec::exited_from`). `check` is
+    /// the check that comes before the VMRUN, which uses it up.
     pub fn enter_once(
         &mut self,
         block: &mut Block,
         armed: Option<Armed>,
         kick: bool,
         Tracked(check): Tracked<Refreshed<'_>>,
-    ) -> (r: (Ran, Snapshot, Ghost<Block>))
+    ) -> (r: (Ran, Snapshot, Ghost<Block>, Ghost<Vmrun>))
         requires
             old(self).spec_valid(old(block)),
             old(block).guest().intercepts.nmi,
@@ -664,7 +677,15 @@ impl<H> Runner<H> {
             forall|c: virt::Caps| #[trigger] r.2@.filter_ok(c) == old(block).filter_ok(c),
             final(self).spec_valid(&r.2@),
             r.2@.spec_iret_step() == old(block).spec_iret_step(),
+            r.2@.spec_routed() == old(block).spec_routed(),
             r.2@.spec_ctrl_view() == old(block).spec_ctrl_view(),
+            r.0 is Exited ==> spec::exited_from(
+                *final(self),
+                r.3@,
+                r.2@,
+                armed is Some,
+                *final(block),
+            ),
             !(r.0 is Exited) ==> same(*final(block), r.2@),
             holds(r.1, r.2@),
             r.0 is Exited ==> {
@@ -711,6 +732,7 @@ impl<H> Runner<H> {
             None
         };
         let ghost cpu = self.cpu;
+        let ghost (p, at, s) = (prepared@, *block, switch);
         // SAFETY: SVM is on with this processor's host save area (`cpu::enable`), and hv runs with
         // RFLAGS.IF clear. The block's controls keep its guest within what hv gave it, with NMIs
         // intercepted, and no other processor runs it. They intercept SMIs for a child alone
@@ -728,15 +750,19 @@ impl<H> Runner<H> {
         }
         if let Entry::Gated = e {
             put_back_at(block, &snapshot, Ghost(taken), Ghost(End::Held));
-            return (Ran::Gated, snapshot, Ghost(taken));
+            return (Ran::Gated, snapshot, Ghost(taken), Ghost(arbitrary()));
         }
         let code = block.exit_code();
+        let ghost v = ran->0;
+        proof {
+            lemma_entered_from(p, cpu, at, s, *block, v);
+        }
         // A VMRUN that its checks refused isn't counted on to have carried out TLB_CONTROL
         // (hv-hwspec's `svm::tlb::vmrun_tlb`), so the processor's ASIDs hear only of one that
         // passed them, and still owe a flush that they owed (`Cpu::exited`).
         self.cpu.exited(a, code, Tracked(ran.tracked_unwrap()));
         let ended = Self::conclude_run(block, code, &switch, debugctl, &snapshot, Ghost(taken));
-        (ended, snapshot, Ghost(taken))
+        (ended, snapshot, Ghost(taken), Ghost(v))
     }
 
     /// Step 5 of `enter_once` after a run of `block` that wasn't gated, which exited with code
@@ -774,7 +800,9 @@ impl<H> Runner<H> {
         ensures
             !(r is Gated),
             r is Exited ==> {
+                &&& code != VMEXIT_INVALID
                 &&& save_defined(final(block).page().control.exit_code)
+                &&& final(block).page()@.control == old(block).page()@.control
                 &&& final(block).canonical()
                 &&& final(block).guest() == (Guest {
                     regs: final(block).guest().regs,
