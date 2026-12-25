@@ -415,7 +415,9 @@ that stays unproven; see each path's "Nothing checks".
   VP where the run's code states it, which leaves out some returns, such as a stage A VP's HLT (#3031), given four
   premises, which the paragraph below names where it takes them. The run returns its own steps, each from where the one
   before it ended, a stage B VP's holds at an exit among them (`child::steps::Steps`), and the dispatch hands them on.
-  That hv-spec's go along with them is argued here (#3034). Two of the premises have an issue under #2033: the
+  For a stage A VP, hv-vp proves that hv-spec's go along with them, whatever comes from elsewhere in between, up to the
+  run's first exit so far (`switch::follows::lemma_run`). The rest is argued here (#3034). Two of the premises have an
+  issue under #2033: the
   cross-CPU part of a flush
   wait's end and of a stage B VP's events during it (#2820), and the registers that a stage B VP's vLAPIC access
   completes (#2784). The third, the registers of the exits that hv serves itself, `switch::effected` proves from the
