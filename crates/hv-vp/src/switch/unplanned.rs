@@ -115,11 +115,10 @@ pub(super) proof fn lemma_replanned_view_a<B: ControlBlock>(
 /// the planned record's view, whatever its run state and window request, is hv-spec's
 /// `Exit::Yield`, with any report `info`, right after the injection of the event `e` that the plan
 /// took fresh (hv-virt's `lemma_plan_injects_first`), or after nothing for a redelivery or a plan
-/// that took nothing. The fresh injection rests on the links of T5's stage A plan: the snapshot
-/// that the plan read was quiet, the slot's ghost events are the model VP's pending events, and
-/// none of them is the PIC's. The record that the run leaves holds the VP as the yield leaves it,
-/// its view: the event waits as the delivery to redo, as hv-spec's `exit::injected` queues it
-/// (`stage_b::inject::lemma_queued`).
+/// that took nothing. The fresh injection rests on the links of T5's stage A plan: the slot's
+/// ghost events are the model VP's pending events, and none of them is the PIC's. The record that
+/// the run leaves holds the VP as the yield leaves it, its view: the event waits as the delivery
+/// to redo, as hv-spec's `exit::injected` queues it (`stage_b::inject::lemma_queued`).
 pub proof fn lemma_late_a<B: ControlBlock>(s: State, cpu: CpuId, late: Late<B>, info: Report) -> (e:
     Event)
     requires
@@ -131,7 +130,6 @@ pub proof fn lemma_late_a<B: ControlBlock>(s: State, cpu: CpuId, late: Late<B>, 
             let (vp, a) = (s.vp(s.running(cpu)), late.planned_a);
             &&& vp == Vp { run: vp.run, window: vp.window, ..a.rec.view(vp.events) }
             &&& vp.events == a.words.events
-            &&& a.quiet
             &&& without_pic(vp.events)
         }),
     ensures

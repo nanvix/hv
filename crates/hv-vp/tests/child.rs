@@ -30,8 +30,7 @@ use hv_virt::processor::Processor;
 use hv_virt::reflect::RFLAGS_RF;
 use hv_vp::apic::{Activity as Side, Local, store};
 use hv_vp::child::calls::Calls;
-use hv_vp::child::{ApicBus, Events, HeldBus, Host, Stop, Windows, delivery_ok, take_event};
-use hv_vp::directory::events::Entry;
+use hv_vp::child::{ApicBus, HeldBus, Host, Stop, Windows, delivery_ok, take_event};
 use hv_vp::directory::interrupt::Fixed;
 use hv_vp::directory::rearm::RearmCpus;
 use hv_vp::directory::slot::{Observed, Slot, Stats};
@@ -141,12 +140,10 @@ fn own_tag(i: u64) -> u64 {
     CHILD_VP_TAG + 1 + i
 }
 
-/// hv's side of a run: the VP's asserted events and its VMM's windows, and handlers that complete
-/// XSETBV and raise #GP for RDPMC.
+/// hv's side of a run: its VMM's windows, and handlers that complete XSETBV and raise #GP for
+/// RDPMC. The VP's asserted events are its slot's (`give`, `events`).
 #[derive(Default)]
 struct Hv<'a> {
-    nmi: bool,
-    vectors: Vec<u8>,
     windows: Option<Windows>,
     /// The NMI exits served.
     nmis: u32,
@@ -293,6 +290,28 @@ impl<'a> Hv<'a> {
     fn held_slot(&self) -> &'a Slot<Record<Block>, Heap> {
         self.parts().0.slot(0, u64::from(self.vp))
     }
+
+    /// Asserts `e`, an NMI or an external interrupt, in that slot's event words.
+    fn give(&self, e: Injection) {
+        self.held_slot().give(e, Tracked::assume_new());
+    }
+
+    /// The events asserted in that slot's event words: whether an NMI is, and the vectors of the
+    /// external interrupts that are, from the highest.
+    fn events(&self) -> (bool, Vec<u8>) {
+        let slot = self.held_slot();
+        let nmi = slot.snapshot(Tracked::assume_new()).0.nmi;
+        let mut vectors = Vec::new();
+        while let Some(vector) = slot.snapshot(Tracked::assume_new()).0.interrupt {
+            let e = Injection::Interrupt { vector };
+            slot.take(e, Tracked::assume_new(), Tracked::assume_new());
+            vectors.push(vector);
+        }
+        for &vector in &vectors {
+            self.give(Injection::Interrupt { vector });
+        }
+        (nmi, vectors)
+    }
 }
 
 /// The partition's memory, by 8-byte word: its RAM (`ram`), and nothing above it.
@@ -369,14 +388,6 @@ impl Host<Block> for Hv<'_> {
         }
     }
 
-    fn events(&mut self) -> (Events, Tracked<(Entry, Entry, Entry)>) {
-        let events = Events {
-            nmi: self.nmi,
-            interrupt: self.vectors.iter().copied().max(),
-        };
-        (events, Tracked::assume_new())
-    }
-
     fn windows(&self) -> Windows {
         self.windows.unwrap_or(Windows {
             interrupt: false,
@@ -385,23 +396,8 @@ impl Host<Block> for Hv<'_> {
         })
     }
 
-    fn take(&mut self, e: Injection) {
-        match e {
-            Injection::Nmi => self.nmi = false,
-            Injection::Interrupt { vector } => self.vectors.retain(|&v| v != vector),
-            _ => panic!("hv takes only asserted events"),
-        }
-    }
-
-    fn assert(&mut self, e: Injection) {
-        match e {
-            Injection::Nmi => self.nmi = true,
-            Injection::Interrupt { vector } if !self.vectors.contains(&vector) => {
-                self.vectors.push(vector)
-            }
-            Injection::Interrupt { .. } => {}
-            _ => panic!("hv asserts only NMIs and interrupts"),
-        }
+    fn asked(&self, _: &mut Tracked<Calls>) -> Windows {
+        self.windows()
     }
 
     fn refresh<'a>(
@@ -763,13 +759,11 @@ fn hv_acts_on_an_nmi_and_a_machine_check_whose_exit_the_backend_gave_up() {
 #[test]
 fn a_held_back_entry_keeps_its_injection_for_the_next_dispatch() {
     let (mut cpu, mut rec) = child([Run::exit(Exit::Gated, 0), Run::exit(Exit::Hlt, 1)]);
-    let mut hv = Hv {
-        vectors: vec![0x30],
-        ..Hv::default()
-    };
+    let mut hv = Hv::default();
     let interrupt = Injection::Interrupt { vector: 0x30 };
+    hv.give(interrupt);
     assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, Stop::Interrupted);
-    assert_eq!((rec.redo, hv.vectors.len()), (Some(interrupt), 0));
+    assert_eq!((rec.redo, hv.events()), (Some(interrupt), (false, vec![])));
     assert!(rec.block.injected.is_empty());
     assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
     assert_eq!(
@@ -834,10 +828,7 @@ fn an_exception_that_cut_an_interrupt_short_asserts_it_again() {
         vector: 1,
         error_code: None,
     };
-    assert_eq!(
-        (rec.redo, hv.vectors.as_slice()),
-        (Some(db), [0x30].as_slice())
-    );
+    assert_eq!((rec.redo, hv.events()), (Some(db), (false, vec![0x30])));
     assert_ne!(
         rec.block.reg(Reg::Dr6) & 0x4000,
         0,
@@ -875,7 +866,6 @@ fn read<R>(hv: &Hv, f: impl FnOnce(&Local) -> R) -> R {
 fn a_stage_b_vp_plans_from_its_apic_side_and_takes_in_the_same_hold() {
     let (mut cpu, mut rec) = child([Run::exit(IO, 1)]);
     let mut hv = Hv {
-        vectors: vec![0x60],
         windows: Some(Windows {
             interrupt: true,
             class: 0,
@@ -883,6 +873,7 @@ fn a_stage_b_vp_plans_from_its_apic_side_and_takes_in_the_same_hold() {
         }),
         ..Hv::default()
     };
+    hv.give(Injection::Interrupt { vector: 0x60 });
     stage_b(&mut rec, &hv, Some(x2apic(&[0x30, 0x51])));
     assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
     let vector = Injection::Interrupt { vector: 0x51 };
@@ -891,7 +882,11 @@ fn a_stage_b_vp_plans_from_its_apic_side_and_takes_in_the_same_hold() {
         [vector].as_slice(),
         "the vLAPIC's highest vector, not the slot's words"
     );
-    assert_eq!(hv.vectors, [0x60], "the slot's words stay a stage A VP's");
+    assert_eq!(
+        hv.events().1,
+        [0x60],
+        "the slot's words stay a stage A VP's"
+    );
     read(&hv, |l| {
         // 51H is in service, and 30H, of a lower class, waits in the IRR.
         assert_eq!(l.vlapic.rdmsr(0x812), Some(1 << 17));
@@ -911,7 +906,7 @@ fn an_exception_that_cut_a_stage_b_vector_short_gives_it_back_to_the_vlapic() {
     let mut hv = Hv::default();
     stage_b(&mut rec, &hv, Some(x2apic(&[0x51])));
     assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, Stop::Interrupted);
-    assert!(hv.vectors.is_empty(), "not to the slot's words");
+    assert!(hv.events().1.is_empty(), "not to the slot's words");
     read(&hv, |l| {
         assert_eq!(l.vlapic.rdmsr(0x812), Some(0), "out of service");
         assert_eq!(l.vlapic.pending(), Some(0x51), "and requested again");
@@ -2345,9 +2340,9 @@ fn hv_enters_neither_a_closing_partition_nor_an_invalid_block() {
     let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
     let mut hv = Hv {
         closing: true,
-        vectors: vec![0x30],
         ..Hv::default()
     };
+    hv.give(Injection::Interrupt { vector: 0x30 });
     assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, Stop::Interrupted);
     hv.closing = false;
     rec.block.set_reg(Reg::Rip, 0x8000_0000_0000);
@@ -2396,13 +2391,11 @@ fn cr8_holds_an_asserted_interrupt_back_until_the_child_lowers_it() {
     let interrupt = Injection::Interrupt { vector: 0x41 };
     let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
     rec.cr8 = 5;
-    let mut hv = Hv {
-        vectors: vec![0x41],
-        ..Hv::default()
-    };
+    let mut hv = Hv::default();
+    hv.give(interrupt);
     assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
     assert!(rec.block.injected.is_empty());
-    assert_eq!(hv.vectors, [0x41], "the interrupt stays asserted");
+    assert_eq!(hv.events().1, [0x41], "the interrupt stays asserted");
     assert!(
         !rec.block.interrupt_window,
         "the window would open at once, whatever CR8 is"
@@ -2414,31 +2407,28 @@ fn cr8_holds_an_asserted_interrupt_back_until_the_child_lowers_it() {
         assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
         assert_eq!(rec.block.injected, injected, "CR8 {cr8}");
     }
-    assert!(hv.vectors.is_empty());
+    assert!(hv.events().1.is_empty());
 }
 
 #[test]
 fn an_interrupt_that_cr8_holds_back_keeps_nothing_else_waiting() {
     let (mut cpu, mut rec) = child([]);
     rec.cr8 = 5;
-    let mut hv = Hv {
-        vectors: vec![0x41],
-        ..Hv::default()
-    };
+    let mut hv = Hv::default();
+    hv.give(Injection::Interrupt { vector: 0x41 });
     // An NMI goes past it, then an interrupt of a higher class, and then a delivery that an exit cut
     // short, whose class doesn't matter.
     let [above, under_way] = [0x61, 0x31].map(|vector| Injection::Interrupt { vector });
     for event in [Injection::Nmi, above, under_way] {
         match event {
-            Injection::Nmi => hv.nmi = true,
-            Injection::Interrupt { vector: 0x61 } => hv.vectors.push(0x61),
+            Injection::Nmi | Injection::Interrupt { vector: 0x61 } => hv.give(event),
             _ => rec.redo = Some(event),
         }
         rec.block.injected.clear();
         cpu.script([Run::exit(Exit::Hlt, 1)]);
         assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
         assert_eq!(rec.block.injected, [event]);
-        assert_eq!(hv.vectors, [0x41]);
+        assert_eq!(hv.events(), (false, vec![0x41]));
     }
     // The VMM gets its window for an interrupt of a higher class, and for its PIC's, of class 0.
     for class in [6, 0] {
@@ -2454,7 +2444,7 @@ fn an_interrupt_that_cr8_holds_back_keeps_nothing_else_waiting() {
             "class {class}"
         );
     }
-    assert_eq!(hv.vectors, [0x41]);
+    assert_eq!(hv.events(), (false, vec![0x41]));
 }
 
 #[test]
@@ -2466,7 +2456,6 @@ fn hvs_own_window_delivers_its_event_before_the_vmm_sees_one() {
     let (mut cpu, mut rec) = child([opened, Run::exit(Exit::Hlt, 1)]);
     rec.block.set_reg(Reg::Rflags, 2);
     let mut hv = Hv {
-        vectors: vec![0x30],
         windows: Some(Windows {
             interrupt: true,
             class: 0,
@@ -2474,6 +2463,7 @@ fn hvs_own_window_delivers_its_event_before_the_vmm_sees_one() {
         }),
         ..Hv::default()
     };
+    hv.give(Injection::Interrupt { vector: 0x30 });
     assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
     assert_eq!(rec.block.injected, [Injection::Interrupt { vector: 0x30 }]);
 }
@@ -2523,17 +2513,15 @@ fn a_pending_single_step_trap_goes_before_an_asserted_interrupt() {
     let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
     rec.block.set_reg(Reg::Rflags, 0x100 | IF | 2);
     rec.block.set_reg(Reg::PendingDebug, 0x10);
-    let mut hv = Hv {
-        vectors: vec![0x30],
-        ..Hv::default()
-    };
+    let mut hv = Hv::default();
+    hv.give(Injection::Interrupt { vector: 0x30 });
     assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
     assert!(
         rec.block.injected.is_empty(),
         "nothing fresh before the trap"
     );
     assert!(rec.block.interrupt_window, "the interrupt's window");
-    assert_eq!(hv.vectors, [0x30], "the interrupt stays asserted");
+    assert_eq!(hv.events().1, [0x30], "the interrupt stays asserted");
 }
 
 #[test]
@@ -3430,7 +3418,7 @@ fn a_dispatch_takes_the_run_pages_event_as_its_vps_stage_says() {
         );
         assert_eq!(held(&dir, |rec| rec.block.injected.clone()), injected);
         assert_eq!(hv.pics, [pic], "{event:?}");
-        assert!(!hv.nmi && hv.vectors.is_empty(), "not in the slot's words");
+        assert_eq!(hv.events(), (false, vec![]), "not in the slot's words");
         read(&hv, |l| assert!(!l.nmi && l.vlapic.pending().is_none()));
     }
     // An event that the run page can't ask for refuses the dispatch, which takes nothing.
@@ -3451,7 +3439,7 @@ fn a_dispatch_takes_the_run_pages_event_as_its_vps_stage_says() {
             go_with(&mut cpu, &mut binding, &dir, &mut hv),
             Err(Refusal::Inputs)
         );
-        assert_eq!((hv.took, hv.vectors.len(), hv.pics.len()), (0, 0, 0));
+        assert_eq!((hv.took, hv.events().1.len(), hv.pics.len()), (0, 0, 0));
     }
 }
 
