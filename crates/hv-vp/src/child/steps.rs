@@ -761,6 +761,30 @@ impl<B: ControlBlock> Steps<B> {
         assert(r.steps.drop_last() =~= self.steps);
     }
 
+    /// Steps `r`, which are these with `step` added, have each step's fact, as these do, since the run
+    /// goes on after these. Apart from `add`, so that its query takes it as it is (`ok`).
+    proof fn lemma_ok(self, r: Self, step: Step<B>, to: Point<B>)
+        requires
+            self.ok(),
+            self.steps.len() > 0 ==> self.steps.last().0.stop() is None,
+            r.steps == self.steps.push((step, to)),
+            r.start == self.start,
+            step.ok(self.at(self.steps.len() as int), to),
+        ensures
+            r.ok(),
+    {
+        hide(Step::ok);
+        assert forall|i: int| 0 <= i < r.steps.len() implies {
+            &&& (#[trigger] r.steps[i]).0.ok(r.at(i), r.steps[i].1)
+            &&& i + 1 < r.steps.len() ==> r.steps[i].0.stop() is None
+        } by {
+            assert(r.at(i) == self.at(i));
+            if i < self.steps.len() {
+                assert(self.steps[i] == r.steps[i]);
+            }
+        }
+    }
+
     /// Adds `step`, which leads from the point where the run is, with record `rec`, vector `left`, and
     /// phase `phase`, to point `to`, as the step's fact says (`Step::ok`).
     pub proof fn add(
@@ -788,19 +812,12 @@ impl<B: ControlBlock> Steps<B> {
     {
         hide(Step::ok);
         hide(Step::calls);
+        hide(Steps::ok);
         hide(Steps::calls);
         hide(Steps::gated);
         let r = Steps { start: self.start, steps: self.steps.push((step, to)) };
         self.lemma_calls(r, step, to);
-        assert forall|i: int| 0 <= i < r.steps.len() implies {
-            &&& (#[trigger] r.steps[i]).0.ok(r.at(i), r.steps[i].1)
-            &&& i + 1 < r.steps.len() ==> r.steps[i].0.stop() is None
-        } by {
-            assert(r.at(i) == self.at(i));
-            if i < self.steps.len() {
-                assert(self.steps[i] == r.steps[i]);
-            }
-        }
+        self.lemma_ok(r, step, to);
         r
     }
 
