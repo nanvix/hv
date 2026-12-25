@@ -50,8 +50,12 @@ use super::events::proofs::lemma_exit_vectoring;
 use super::events::spec::{exit_vectoring, rewinds, window_open};
 use crate::decode::decode;
 use crate::exits::cr::Access;
+#[cfg(verus_keep_ghost)]
+use crate::exits::decode::spec::decode as decode_spec;
 use crate::exits::decode::{Decoded, decode as decode_exit};
 use crate::exits::insn::Step;
+#[cfg(verus_keep_ghost)]
+use crate::exits::spec::handled;
 use crate::exits::{Handled, insn};
 use crate::processor::refused::{Refusal, Refused};
 use crate::step::{self, Armed, Finished};
@@ -527,7 +531,7 @@ impl Block {
                     return Route::PutBack;
                 }
                 let ghost g1 = self.guest();
-                let (h, len) = insn::complete(self, caps, code, info1, info2, bytes);
+                let (h, len) = self.instruction(caps, exit, bytes);
                 proof {
                     if h is Completed {
                         proofs::lemma_ran_trans(b0.guest(), g1, self.guest());
@@ -567,6 +571,33 @@ impl Block {
                 }
             },
         }
+    }
+
+    /// Completes the instruction that exited as `exit`, whose bytes at RIP are `bytes`, on a
+    /// processor with capabilities `caps` (`exits::insn`): what hv made of it, which is never an NMI
+    /// window, and its length. A report that gives that (`spec::gave`) is the exit that the
+    /// processor took (`spec::found`). Its own function, so that `decoded`'s proof doesn't look into
+    /// the instructions' hooks.
+    fn instruction(&mut self, caps: &SvmCaps, exit: (u64, u64, u64), bytes: &[u8]) -> (r: (
+        Handled,
+        u8,
+    ))
+        requires
+            old(self).guest().injection is None,
+            bytes.len() <= 15,
+            decode_spec(exit.0, exit.1, exit.2, old(self).guest().reg(Reg::Dr6)) is Instruction,
+        ensures
+            handled(*old(self), *final(self), r.0),
+            r.0 matches Handled::Exit(e) ==> !(e is NmiWindow),
+            r.0 matches Handled::Deliver(e) ==> len_fits(Some(e)),
+            r.1 <= 15,
+            forall|info: ExitInfo, route: Route|
+                spec::gave(r.0, exit.0, r.1, info) ==> #[trigger] spec::found(
+                    spec::read(*old(self), exit, bytes@, *caps, false, route),
+                    info,
+                ),
+    {
+        insn::complete(self, caps, exit.0, exit.1, exit.2, bytes)
     }
 
     /// Enters the guest again, with event `i` planned, where the exit interrupted its delivery or
