@@ -45,7 +45,7 @@ pub proof fn lemma_alike_sym(s: State, t: State)
 }
 
 /// The other CPUs' runs while a CPU holds the lock keep what it guards.
-proof fn lemma_settle_alike(view: State, actual: State, cpu: CpuId)
+pub proof fn lemma_settle_alike(view: State, actual: State, cpu: CpuId)
     requires
         runs_settle(view, actual, cpu),
     ensures
@@ -350,6 +350,7 @@ pub proof fn lemma_vmcall_alike(
             guarded_alike(s, t) && inv(t)
         },
     ensures
+        pool_moves(t, State { frames: after.frames, ..t }),
         guarded_alike(post, State { frames: after.frames, ..t }),
         inv(State { frames: after.frames, ..t }),
 {
