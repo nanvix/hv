@@ -21,7 +21,7 @@ use hv_spec::prim::{Gfn, Mapping};
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Caps, Intercepts, Native, TimeBound};
 use hv_virt::event::Injection;
-use hv_virt::exit::{CrOp, Exit, ExitInfo, HANDLED_LIMIT};
+use hv_virt::exit::{CrOp, Exit, ExitInfo, GivenUp, HANDLED_LIMIT};
 use hv_virt::flush::{CheckSlot, Flush, Refreshed, check_slot};
 use hv_virt::guest::{Activity, Reg, Segment};
 use hv_virt::nested::Rights;
@@ -727,6 +727,21 @@ fn physical_interrupts_and_nmis_return_to_the_root() {
     assert_eq!(hv.nmis, 0);
     assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, Stop::Interrupted);
     assert_eq!(hv.nmis, 1, "hv serves its requests after an NMI exit");
+}
+
+#[test]
+fn hv_acts_on_an_nmi_and_a_machine_check_whose_exit_the_backend_gave_up() {
+    for (gives_up, stop, nmis) in [
+        (None, Stop::Shutdown, 0),
+        (Some(GivenUp::Nmi), Stop::Shutdown, 1),
+        (Some(GivenUp::MachineCheck), Stop::MachineCheck, 0),
+    ] {
+        let (mut cpu, mut rec) = child([Run::exit(Exit::Unsupported { reason: u32::MAX }, 0)]);
+        cpu.gives_up = gives_up;
+        let mut hv = Hv::default();
+        assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, stop, "{gives_up:?}");
+        assert_eq!(hv.nmis, nmis, "{gives_up:?}");
+    }
 }
 
 #[test]
