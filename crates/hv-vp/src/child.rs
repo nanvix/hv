@@ -1108,7 +1108,7 @@ pub open spec fn shuts(d: Disposition, e: Exit) -> bool {
 /// shut the VP down: as hv's own return at an external interrupt and an NMI, which are the CPU's, and
 /// at every other with the exit itself, for the VMM. A nested fault may also stop hv, for malformed
 /// tables, or, if `apic`, end the run as hv's own return, so that a stage B VP makes the access to its
-/// xAPIC page again (`page::page_exit`).
+/// xAPIC page again (`page::page_exit`), which nothing here shows yet (#3034).
 pub open spec fn handed(apic: bool, info: ExitInfo, stop: Stop) -> bool {
     match info.exit {
         Exit::ExternalInterrupt | Exit::Nmi => stop is Interrupted,
