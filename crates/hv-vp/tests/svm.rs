@@ -78,6 +78,10 @@ impl ControlBlock for SvmBlock {
         }
     }
 
+    fn syscall_in_block() -> bool {
+        true
+    }
+
     fn reg(&self, r: Reg) -> u64 {
         self.0.reg(r)
     }

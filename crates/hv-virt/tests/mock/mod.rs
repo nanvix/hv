@@ -191,6 +191,10 @@ impl ControlBlock for Block {
         }
     }
 
+    fn syscall_in_block() -> bool {
+        false
+    }
+
     fn reg(&self, r: Reg) -> u64 {
         assert!(r.wf());
         self.regs

@@ -1211,6 +1211,10 @@ impl ControlBlock for Block {
         true
     }
 
+    fn syscall_in_block() -> (r: bool) {
+        true
+    }
+
     proof fn lemma_syscall(&self) {
     }
 

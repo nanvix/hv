@@ -77,8 +77,8 @@ pub open spec fn reachable(r: Reg, spec_ctrl: bool) -> bool {
 
 /// The first place in `SWITCHED_MSRS` that hv-vp has to switch around the runs of a child of
 /// backend `B`: 0, or the place after the SYSCALL MSRs and IA32_KERNEL_GS_BASE where the backend
-/// switches those (`ControlBlock::switches_syscall`). `msrs::enter` and `msrs::leave` start where
-/// hv's DispatchVp glue tells them to, and nothing ties that place to this one yet (#3026).
+/// switches those (`ControlBlock::switches_syscall`). hv's DispatchVp glue has `msrs::enter` and
+/// `msrs::leave` start there (`msrs::first`).
 pub open spec fn first_msr<B: ControlBlock>() -> int {
     if B::switches_syscall() {
         5
