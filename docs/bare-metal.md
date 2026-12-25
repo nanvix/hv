@@ -134,9 +134,10 @@ holds:
 
 Unlike the QEMU scenarios' `hv.toml`, the image's has no development-only setting: it never sets
 `unsafe_vtd_without_catch_all`, `unsafe_unlocked_platform`, or `unsafe_missing_microcode`, so hv refuses a DMAR without
-a catch-all VT-d unit or without the unit of one of the processor's own devices, a platform whose lock bits it can't
-check or whose firmware doesn't vouch for its SMI handlers, and a CPU that's known to lack a fix against speculation, as
-it must on real hardware ([what hv refuses](#what-hv-refuses-on-bare-metal)).
+a catch-all VT-d unit, or without the unit of one of the processor's own devices,
+a platform whose lock bits it can't check or whose firmware doesn't vouch for its SMI handlers,
+and a CPU that's known to lack a fix against speculation, as it must on real hardware
+([what hv refuses](#what-hv-refuses-on-bare-metal)).
 
 The root never brings an internal disk up (rule 6):
 
@@ -275,11 +276,10 @@ The refusals that real firmware may trip:
   default unit, and starts only if the DMAR lists each one whose device is there, and it's on
   ([boot](architecture/boot.md#vt-d-first), #3122).
   - **The symptom** is `hv refuses to start: nothing translates the DMA of the graphics (00:02.0): the DMAR leaves out
-    its VT-d unit, at 0xfed90000`, or `…: its VT-d unit is off, as GFXVTBAR reads 0x0`. Where hv can't read the
+    GFXVTBAR's VT-d unit, at 0xfed90000`, or `…: GFXVTBAR reads 0x0, so its VT-d unit is off`. Where hv can't read the
     registers at all, it's `hv refuses to start: hv can't tell where the host bridge's VT-d units are: MCHBAR reads …`.
   - **What helps:** VT-d turned on in the firmware's setup for the graphics, too, or the device turned off there, or
-    newer firmware. Never set `unsafe_vtd_without_catch_all`, which turns this refusal into a warning, on a test
-    machine.
+    newer firmware. Never set `unsafe_vtd_without_catch_all`, which makes this refusal a warning, on a test machine.
 - **Platform lock bits.** Before it hands over, firmware must set MSR_BIOS_DONE's IA_UNTRUSTED on every thread,
   leave SMRR valid over TSEG on every CPU, and set the host bridge's lock bits. hv checks them on the host bridges
   that its table knows: the 11th generation Intel Core's UP3, UP4, and H35 lines, the 12th generation's S and H
@@ -897,16 +897,16 @@ The checks, in hv's order:
 | `mitigations` | No CPU is known to lack a fix against speculation that it needs. The replay sees the bootstrap processor alone, so it never passes the check, and gives hv's message only where no other CPU could change it. On AMD's CPUs, what only hv's own writes find leaves it `unknown`, or a refusal without its message. The probe reads the CPUs under Linux, with the microcode that Linux loaded, if any, where hv loads none: the stick's initramfs has none for Intel's CPUs, but AMD's for AMD's, on which the probe may pass what hv refuses |
 
 The root's three checks run only when hv's VMX discovery accepts the processor: otherwise hv runs no root, and they
-pass. A test machine's hv.toml never sets the development-only overrides: with `unsafe_unlocked_platform`, hv only warns
-about the locks' checks, about SMI handlers that the firmware doesn't vouch for, and about an AMD IOMMU's capability
-block that doesn't lock; with `unsafe_vtd_without_catch_all`, it needs no catch-all unit, and only warns about a DMAR
-that leaves out the unit of one of the processor's own devices; and with `unsafe_missing_microcode`, it only warns of
-what the CPUs lack. hv's other stops depend on hv.toml and on what its boot pool has left, rather than on the machine,
-and have no id: the deposit pool's and the partition table's refusals, and the boot pool's running out for VT-d, hv's
-page tables, the CPUs' stacks, or the APs' trampoline. The refusal of a DMAR that leaves out a unit has none yet
-(#3122). Nor has the refusal of a processor that would stay outside hv
-([boot](architecture/boot.md#every-processor-runs-hv)): only hv's boot shows whether each CPU comes online, in VMX
-operation or with SVM on.
+pass. A test machine's hv.toml never sets the development-only overrides: with `unsafe_unlocked_platform`, hv only
+warns about the locks' checks, about SMI handlers that the firmware doesn't vouch for, and about an AMD IOMMU's
+capability block that doesn't lock; with `unsafe_vtd_without_catch_all`, it needs no catch-all unit, and only warns
+about a DMAR that leaves out the unit of one of the processor's own devices; and with
+`unsafe_missing_microcode`, it only warns of what the CPUs lack. hv's other stops depend on hv.toml and on what its boot
+pool has left, rather than on the machine, and have no id: the deposit pool's and the partition table's refusals, and the
+boot pool's running out for VT-d, hv's page tables, the CPUs' stacks, or the APs' trampoline. The refusal of a DMAR
+that leaves out a unit has none yet (#3122). Nor has the refusal of a
+processor that would stay outside hv ([boot](architecture/boot.md#every-processor-runs-hv)): only hv's boot shows whether
+each CPU comes online, in VMX operation or with SVM on.
 
 The probe predicts which CPUs run root vCPUs with SMT off, as on every stick that xtask builds: it reads no `hv.toml`,
 and none there sets `smt`. `survey-cpus`' count of root vCPUs, in its `detail`, and `acpi-root-view` go by that. An

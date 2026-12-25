@@ -116,17 +116,12 @@ pub enum Unit {
 }
 
 impl Unit {
-    /// What hv's log calls the devices behind the unit, the unit itself, and the register that
-    /// places it.
-    pub fn names(self) -> (&'static str, &'static str, &'static str) {
+    /// What hv's log calls the devices behind the unit, and the register that places it.
+    pub fn names(self) -> (&'static str, &'static str) {
         match self {
-            Unit::Default => (
-                "the devices without a VT-d unit of their own",
-                "the default VT-d unit",
-                "VTDPVC0BAR",
-            ),
-            Unit::Graphics => ("the graphics (00:02.0)", "its VT-d unit", "GFXVTBAR"),
-            Unit::Imaging => ("the imaging unit (00:05.0)", "its VT-d unit", "IPUVTDBAR"),
+            Unit::Default => ("the devices without a VT-d unit of their own", "VTDPVC0BAR"),
+            Unit::Graphics => ("the graphics (00:02.0)", "GFXVTBAR"),
+            Unit::Imaging => ("the imaging unit (00:05.0)", "IPUVTDBAR"),
         }
     }
 }

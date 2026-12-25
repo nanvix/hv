@@ -190,8 +190,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     these runs hv (above), and never touches any others. If the firmware started one without marking it, it waits in a
     loop of the firmware's, in memory that the root may write, so the root could have it run its own code outside hv.
     The model and these proofs know only the CPUs on hv's list.
-  - That the DMAR lists the VT-d unit of each of the processor's Thunderbolt ports (#3122). hv can't compare these, since
-    no datasheet gives the registers that place them.
+  - That the DMAR lists the VT-d unit of each of the processor's Thunderbolt ports (#3122). hv can't compare these,
+    since no datasheet gives the registers that place them.
 - **Trusted.** That the root runs on its own EPT or NPT, by its run loop ([T4](#t4-unmap-and-tlb-safety)). hv-iommu's
   mapped frames are tied to the model's frame states by hv's root-domain adapters, which are trusted wiring: VT-d's, on
   main since #678 (hypercall-core), and AMD-Vi's, since A8d (#2037). The boot inputs come from trusted wiring (hv-early,
@@ -2468,13 +2468,13 @@ What M8 proves of SVM and AMD-Vi is in the theorems' own tables.
   return that it didn't cover (#2231): one premise is proven since (#2770), two are narrower (#2774, #2789), and the
   return is covered (#2783); the plan for T6's handled exits (#2232); the starting state's premises (#2525, #2531); and
   T8's premise under SVM, that CR3 is below 4 GiB when the root leaves long mode (#2389, #2563).
-- **VT-d covers every device** (owner decision, which hv enforces at boot, #795). hv refuses a platform with no DMAR,
-  one where no remapping unit is a catch-all, and, on the host bridges that it knows, one whose DMAR leaves out the unit
-  of the graphics, of the imaging unit, or of the other devices (#3122), unless hv.toml sets an override that waives the
-  last two. With the override, a device behind none of the DMAR's units may DMA anywhere, so the DMA sides of T2 and T3
-  don't hold for it; QEMU's IOMMU lists its devices explicitly, so the QEMU scenarios set it. A catch-all covers only
-  its own PCI segment, and hv can't check the units of the processor's Thunderbolt ports, so that every device sits
-  behind some unit remains an assumption about the platform.
+- **VT-d covers every device** (owner decision, which hv enforces at boot, #795). hv refuses a platform with no
+  DMAR, one where no remapping unit is a catch-all, and, on a host bridge that it knows, one that leaves out the unit of
+  the graphics, of the imaging unit, or of the other devices (#3122), unless hv.toml sets an
+  override that waives the last two. With the override, a device behind none of the DMAR's units
+  may DMA anywhere, so the DMA sides of T2 and T3 don't hold for it; QEMU's IOMMU lists its devices explicitly, so
+  the QEMU scenarios set it. A catch-all covers only its own PCI segment, and hv can't check the units of Thunderbolt's
+  ports, so that every device sits behind some unit remains an assumption about the platform.
 - **Before VT-d is on.** The theorems' DMA sides hold from the moment hv enables VT-d, which hv's design does first
   at boot. hv-iommu's takeover of a unit that firmware left on, which keeps translation on throughout, is on main
   (#360, #366), with the verified bring-up (#450, #451), and main's hv enables VT-d at boot with it (#544,

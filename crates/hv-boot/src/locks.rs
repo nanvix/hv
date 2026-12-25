@@ -316,14 +316,15 @@ impl fmt::Display for Refusal {
                 reading(f, Some(mchbar))
             },
             Refusal::UnitOff { unit, bar } => {
-                let (devices, its, register) = unit.names();
-                write!(f, "nothing translates the DMA of {devices}: {its} is off, as {register} ")?;
-                reading(f, Some(bar))
+                let (devices, register) = unit.names();
+                write!(f, "nothing translates the DMA of {devices}: {register} ")?;
+                reading(f, Some(bar))?;
+                f.write_str(", so its VT-d unit is off")
             },
             Refusal::UnitLeftOut { unit, base } => {
-                let (devices, its, _) = unit.names();
-                write!(f, "nothing translates the DMA of {devices}: the DMAR leaves out {its}, ")?;
-                write!(f, "at {base:#x}")
+                let (devices, register) = unit.names();
+                write!(f, "nothing translates the DMA of {devices}: the DMAR leaves out ")?;
+                write!(f, "{register}'s VT-d unit, at {base:#x}")
             },
         }
     }

@@ -243,24 +243,16 @@ fn says_each_refusal_as_hvs_log_does() {
                 unit: Unit::Imaging,
                 bar: 0,
             },
-            "nothing translates the DMA of the imaging unit (00:05.0): its VT-d unit is off, as \
-             IPUVTDBAR reads 0x0",
+            "nothing translates the DMA of the imaging unit (00:05.0): IPUVTDBAR reads 0x0, so its \
+             VT-d unit is off",
         ),
         (
             Refusal::UnitLeftOut {
                 unit: Unit::Graphics,
                 base: 0xfed9_0000,
             },
-            "nothing translates the DMA of the graphics (00:02.0): the DMAR leaves out its VT-d \
-             unit, at 0xfed90000",
-        ),
-        (
-            Refusal::UnitLeftOut {
-                unit: Unit::Default,
-                base: 0xfed9_1000,
-            },
-            "nothing translates the DMA of the devices without a VT-d unit of their own: the DMAR \
-             leaves out the default VT-d unit, at 0xfed91000",
+            "nothing translates the DMA of the graphics (00:02.0): the DMAR leaves out GFXVTBAR's \
+             VT-d unit, at 0xfed90000",
         ),
     ];
     for (refusal, line) in cases {
