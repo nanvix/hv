@@ -109,13 +109,13 @@ impl Vmrun {
         self.taken
     }
 
-    /// What the processor held in the registers that hv switches itself (`hv_virt::held`) as the guest
-    /// entered, if it ran.
+    /// What the processor held as the guest entered, if it ran, in the registers that hv switches
+    /// itself and hv-svm leaves alone (`block::run::regs::spared`). Of the others, it tells nothing.
     pub open(super) spec fn had(self) -> Held {
         self.had
     }
 
-    /// What the processor held in them as the guest exited, if it ran.
+    /// What the processor held in the same registers as the guest exited, if it ran.
     pub open(super) spec fn has(self) -> Held {
         self.has
     }

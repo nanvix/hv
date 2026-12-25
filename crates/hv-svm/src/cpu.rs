@@ -200,9 +200,9 @@ pub ghost struct On {
 /// guest found in the processor's registers as it entered, before any event that the VMRUN injects,
 /// and left there as it exited (T6). And, as a whole, what hv handed over for the VMRUN and what it
 /// got back, whatever the guest's mode has of it. And what the processor held, as the guest entered
-/// and as it exited, in the registers that hv switches itself (`Held`). No two processors are the
-/// same `cpu`: that's `enable`'s safety condition, and hv's bring-up gives each its own index
-/// (docs/TRUSTED.md, "hv's SVM bring-up").
+/// and as it exited, in the registers that hv switches itself and hv-svm leaves alone
+/// (`block::run::regs::spared`). No two processors are the same `cpu`: that's `enable`'s safety
+/// condition, and hv's bring-up gives each its own index (docs/TRUSTED.md, "hv's SVM bring-up").
 pub tracked struct Vmrun {
     // Only ghost code reads them, and plain builds erase ghost code.
     #[allow(dead_code)]

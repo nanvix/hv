@@ -39,7 +39,7 @@ use hv_virt::block::spec::IA32_SPEC_CTRL;
 use hv_virt::exit::Exit;
 use hv_virt::guest::spec::{Guest, ran};
 use hv_virt::guest::{Reg, Segment as Name};
-use hv_virt::held::{Held, software};
+use hv_virt::held::{Held, same, software};
 use vstd::prelude::*;
 
 use super::spec::unsaved;
@@ -539,6 +539,19 @@ pub open spec fn takes(on: On, e: Run, g: Guest) -> bool {
     &&& forall|n: u8| n < 16 ==> #[trigger] (e.taken)(n) == g.reg(Reg::Gpr(n))
 }
 
+/// A call that made VMRUN `v`, or none, passed on what the processor held in the registers that hv
+/// switches itself and hv-svm leaves alone (`spared`): the guest found what the processor held there,
+/// `before`, and the processor holds what it left, `after`. If no guest ran, it holds the same as before.
+pub open spec fn passed_on(v: Option<Vmrun>, before: Held, after: Held) -> bool {
+    match v {
+        Some(v) if v.code() != VMEXIT_INVALID => {
+            &&& same::<Block>(before, v.had())
+            &&& same::<Block>(v.has(), after)
+        },
+        _ => same::<Block>(before, after),
+    }
+}
+
 /// The processor had made the runs `was`, and has made `runs` since. In the registers that hv switches
 /// itself and hv-svm leaves alone (`spared`), the first of the new ones found what the processor held,
 /// `before`, and each later one what the one before it left; and what the last one left is what the
@@ -547,7 +560,7 @@ pub open spec fn takes(on: On, e: Run, g: Guest) -> bool {
 pub open spec fn passes(was: Seq<Run>, runs: Seq<Run>, before: Held, after: Held) -> bool {
     let n = was.len() as int;
     &&& was.is_prefix_of(runs)
-    &&& runs.len() == n ==> after == before
+    &&& runs.len() == n ==> same::<Block>(before, after)
     &&& runs.len() > n ==> {
         &&& forall|r: HwReg| spared(r) ==> #[trigger] (runs[n].found)(r) == before.at(r)
         &&& forall|k: int, r: HwReg|

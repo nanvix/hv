@@ -305,6 +305,7 @@ fn spec_entry(index: u32, vmx: &Cpu, vmcs: &mut Vmcs, switch: &mut Switch) {
             &mut soft_switch(),
             false,
             Tracked::assume_new(),
+            &mut Tracked::assume_new(),
         )
     } {
         Ok(exit) if exit.reason == EXIT_VMCALL => {
@@ -449,6 +450,7 @@ fn enter(index: u32, vmx: &Cpu, vmcs: &mut Vmcs, reason: u32) -> Exit {
             &mut soft_switch(),
             false,
             Tracked::assume_new(),
+            &mut Tracked::assume_new(),
         )
     } {
         Ok(exit) if exit.reason == reason => {

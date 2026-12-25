@@ -1025,7 +1025,7 @@ impl<H: Port + Reentry> Runner<H> {
             assert(d & !d == 0) by (bit_vector);
             lemma_started(self.on(), self.spec_runs(), b0.guest());
             lemma_begins(Chain::of(r0, *self, b0));
-            lemma_passes_none(self.spec_runs(), held@);
+            lemma_passes_none(self.spec_runs(), held@, held@);
         }
         // The guest's pending debug exception goes in first, before the window's choice at the
         // first entry (`take_debug`). A gate's hold before anything ran puts back `first`, which

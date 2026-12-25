@@ -396,6 +396,7 @@ fn keep_owned(vmcs: &mut Vmcs, cr0: u64, cr4: u64)
 /// (`cpu::host_state`), so that the exit resumes hv, and its EPT and bitmaps give the guest only
 /// what it may use. The processor supports what `switch` turns on (`vmx::vmlaunch`). `soft` is
 /// this processor's.
+#[allow(clippy::too_many_arguments, reason = "the entry's, what it uses up, and the processor's token")]
 pub unsafe fn run(
     caps: &Caps,
     vmcs: &mut Vmcs,

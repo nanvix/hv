@@ -971,9 +971,11 @@ pub proof fn lemma_spared(spec_ctrl: bool, r: HwReg)
 
 /// What a processor holds in the registers that hv switches itself stays while it makes no run
 /// (`passes`).
-pub proof fn lemma_passes_none(runs: Seq<Run>, held: Held)
+pub proof fn lemma_passes_none(runs: Seq<Run>, before: Held, after: Held)
+    requires
+        same::<Block>(before, after),
     ensures
-        passes(runs, runs, held, held),
+        passes(runs, runs, before, after),
 {
     reveal(passes);
 }
@@ -987,12 +989,7 @@ pub proof fn lemma_passes_once(was: Seq<Run>, runs: Seq<Run>, v: Vmrun, before: 
         } else {
             was.push(run_of(v))
         },
-        v.had() == before,
-        after == if v.code() == VMEXIT_INVALID {
-            before
-        } else {
-            v.has()
-        },
+        passed_on(Some(v), before, after),
     ensures
         passes(was, runs, before, after),
 {

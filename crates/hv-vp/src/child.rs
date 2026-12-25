@@ -4806,6 +4806,7 @@ fn settle_exit<P: Processor, H: Host<P::Block>>(
 /// None goes to the VMM, as `handles` says (`vmm::lemma_host_handles`). The run's log, `calls`, has
 /// every call that the exit asks for (`own::spec::calls`). Its own function, so that `handle_exit`'s
 /// query sees only this function's frame of the record and its `!(h is Vmm)` (#2483).
+#[allow(clippy::too_many_arguments, reason = "`handle_exit`'s, but for what only it uses")]
 fn served_exit<B: ControlBlock, H: Host<B>>(
     rec: &mut Record<B>,
     host: &mut H,

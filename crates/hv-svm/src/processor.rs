@@ -786,7 +786,7 @@ impl<H> Runner<H> {
                 reveal(spec::logged);
             }
             proof {
-                regs::proofs::lemma_passes_none(self.spec_runs(), held@);
+                regs::proofs::lemma_passes_none(self.spec_runs(), old(held)@, held@);
             }
             return (Ran::Gated, snapshot, Ghost(taken), Ghost(arbitrary()));
         }

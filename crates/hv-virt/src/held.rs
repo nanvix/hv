@@ -38,7 +38,8 @@ pub open spec fn software(r: Reg) -> bool {
     }
 }
 
-/// What a CPU holds in the registers that hv switches itself (`software`).
+/// What a CPU holds in the registers that hv switches itself (`software`) and that its backend leaves
+/// alone. Of the ones that the backend moves, it tells nothing (`same`).
 pub tracked struct Held {
     // Only ghost code reads it, and plain builds erase ghost code.
     #[allow(dead_code)]
@@ -51,6 +52,14 @@ impl Held {
     pub closed spec fn at(self, r: Reg) -> int {
         (self.regs)(r)
     }
+}
+
+/// Tokens `a` and `b` say the same of each register that hv switches itself and backend `B` leaves alone.
+pub open spec fn same<B: ControlBlock>(a: Held, b: Held) -> bool {
+    forall|r: Reg|
+        #![trigger a.at(r)]
+        #![trigger b.at(r)]
+        software(r) && B::untouched(r) ==> a.at(r) == b.at(r)
 }
 
 /// Every backend leaves alone each register that hv switches itself, but for the SYSCALL MSRs and

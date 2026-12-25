@@ -157,11 +157,11 @@ impl Block {
             *final(self) == (Block { perm: final(self).perm, ..*old(self) }),
             final(self).perm@.ptr() == old(self).perm@.ptr(),
             final(self).perm@.is_init(),
+            regs::passed_on(r.1@, old(held)@, final(held)@),
             r.0 is Gated ==> {
                 &&& final(self).page() == old(self).page()
                 &&& final(cpu).spec_runs() == old(cpu).spec_runs()
                 &&& r.1@ is None
-                &&& final(held)@ == old(held)@
             },
             r.0 is Exited ==> spec::run_frame(old(self).page(), final(self).page()),
             r.0 is Exited ==> (r.1@ matches Some(v) && {
@@ -174,12 +174,6 @@ impl Block {
                     old(cpu).spec_runs()
                 } else {
                     old(cpu).spec_runs().push(regs::run_of(v))
-                }
-                &&& v.had() == old(held)@
-                &&& final(held)@ == if v.code() == VMEXIT_INVALID {
-                    old(held)@
-                } else {
-                    v.has()
                 }
                 &&& v.code() != VMEXIT_INVALID ==> regs::found(
                     old(cpu).spec_caps()@,
@@ -249,6 +243,7 @@ impl Block {
     ///
     /// As `vmrun_guest`'s, for the block's VMCB at its physical address, with `host` this
     /// processor's host VMCB.
+    #[allow(clippy::too_many_arguments, reason = "the VMRUN's, what it uses up, and the processor's token")]
     pub(crate) unsafe fn run(
         &mut self,
         host: u64,
@@ -295,18 +290,12 @@ impl Block {
                 } else {
                     old(cpu).spec_runs().push(regs::run_of(v))
                 }
-                &&& v.had() == old(held)@
-                &&& final(held)@ == if v.code() == VMEXIT_INVALID {
-                    old(held)@
-                } else {
-                    v.has()
-                }
                 &&& regs::ran_on_own(old(cpu).on(), *old(self), *final(self), v)
                 &&& v.taken() == regs::handed(*final(self), *final(switch))
                 &&& final(self).spec_suits() == paging(v.left().vmcb.save)
             }),
             r.0 is Gated ==> r.1@ is None && final(cpu).spec_runs() == old(cpu).spec_runs(),
-            r.0 is Gated ==> final(held)@ == old(held)@,
+            regs::passed_on(r.1@, old(held)@, final(held)@),
             final(cpu).ran_since(old(cpu)),
             old(self).canonical() && !(r.0 is Exited && !save_defined(
                 final(self).page().control.exit_code,
@@ -385,18 +374,12 @@ impl Block {
                 } else {
                     old(cpu).spec_runs().push(regs::run_of(v))
                 }
-                &&& v.had() == old(held)@
-                &&& final(held)@ == if v.code() == VMEXIT_INVALID {
-                    old(held)@
-                } else {
-                    v.has()
-                }
                 &&& regs::ran_on_own(old(cpu).on(), *old(self), *final(self), v)
                 &&& v.taken() == regs::handed(*final(self), *final(switch))
                 &&& final(self).spec_suits() == paging(v.left().vmcb.save)
             }),
             r.0 is Gated ==> r.1@ is None && final(cpu).spec_runs() == old(cpu).spec_runs(),
-            r.0 is Gated ==> final(held)@ == old(held)@,
+            regs::passed_on(r.1@, old(held)@, final(held)@),
             final(cpu).ran_since(old(cpu)),
     {
         proof {

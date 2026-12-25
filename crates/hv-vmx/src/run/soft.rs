@@ -147,6 +147,7 @@ pub trait RegFile {
     /// # Safety
     ///
     /// As for `vmx::vmlaunch`.
+    #[allow(clippy::too_many_arguments, reason = "the entry's, what it uses up, and the processor's token")]
     unsafe fn enter_checked(
         &mut self,
         launched: bool,
@@ -484,6 +485,7 @@ impl<R: RegFile> SoftSwitch<R> {
     /// # Safety
     ///
     /// As for `vmx::vmlaunch`.
+    #[allow(clippy::too_many_arguments, reason = "the entry's, what it uses up, and the processor's token")]
     pub(super) unsafe fn enter_checked(
         &mut self,
         vmcs: &mut Vmcs,

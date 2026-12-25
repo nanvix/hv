@@ -34,7 +34,7 @@ use crate::guest::spec::{Guest, GuestState, cr0_switch, ran};
 use crate::guest::{Activity, Reg};
 use crate::held::Held;
 #[cfg(verus_only)]
-use crate::held::software;
+use crate::held::{same, software};
 #[cfg(verus_only)]
 use hv_spec::prim::CpuId;
 
@@ -263,7 +263,7 @@ pub trait Processor {
             self.passes(cpu, before, after),
         ensures
             cpu.runs().is_prefix_of(self.runs()),
-            self.runs().len() == cpu.runs().len() ==> after == before,
+            self.runs().len() == cpu.runs().len() ==> same::<Self::Block>(before, after),
             self.runs().len() > cpu.runs().len() ==> {
                 let n = cpu.runs().len() as int;
                 let runs = self.runs();
