@@ -54,8 +54,10 @@ const CALL_US: u64 = 60_000_000;
 static IDS: [AtomicU32; CPUS] = [const { AtomicU32::new(0) }; CPUS];
 /// What each CPU's last [`answer`] found: its registers after the command, and CF.
 static ANSWERS: [[AtomicU64; 17]; CPUS] = [const { [const { AtomicU64::new(0) }; 17] }; CPUS];
-/// How many APs are about to give their [`commands`], once the BSP watches.
+/// How many APs are about to give their [`commands`], or their [`signals`], once the BSP watches.
 static READY: AtomicU32 = AtomicU32::new(0);
+/// How many rounds of start-up IPIs [`signals`] has sent while the commands came.
+static SIGNALS: AtomicU32 = AtomicU32::new(0);
 /// How many APs have yet to give all their [`commands`].
 static CALLERS: AtomicU32 = AtomicU32::new(0);
 
@@ -231,10 +233,15 @@ fn others_registers(h: &mut Harness, callers: &[usize], change: bool) -> bool {
 fn between_kicks(h: &mut Harness) -> bool {
     handler::expect(changed_cpus(h));
     let runs = handler::runs();
+    SIGNALS.store(0, Ordering::Release);
     let (done, registers) = watch(&[1], &[(2, signals)]);
+    let rounds = SIGNALS.load(Ordering::Acquire);
+    let unchanged = registers == pattern() && finds_only_commands(&[1]);
     h.check(
-        format_args!("{COMMANDS} commands get through while hv kicks the CPUs all the time"),
-        done && came_to(runs, COMMANDS) && registers == pattern() && finds_only_commands(&[1]),
+        format_args!(
+            "{COMMANDS} commands get through while hv kicks the CPUs all the time ({rounds} rounds)"
+        ),
+        done && rounds > 0 && came_to(runs, COMMANDS) && unchanged,
     );
     done
 }
@@ -247,8 +254,8 @@ fn watch(callers: &[usize], beside: &[(usize, fn())]) -> (bool, Registers) {
     let mailbox = handler::mailbox();
     mailbox.stop.store(0, Ordering::Release);
     READY.store(0, Ordering::Release);
-    let count = callers.len() as u32;
-    CALLERS.store(count, Ordering::Release);
+    CALLERS.store(callers.len() as u32, Ordering::Release);
+    let count = (callers.len() + beside.len()) as u32;
     let calls = || {
         let commands = callers.iter().map(|&n| (n, commands as fn()));
         commands.chain(beside.iter().copied())
@@ -364,11 +371,13 @@ fn widths(h: &mut Harness) {
     if !both {
         return;
     }
-    // KVM passes the second byte on to the command port, and TCG doesn't: this one only has to get
-    // through hv.
-    given(Width::Above);
+    // KVM passes on what is for the command port, and TCG doesn't: these only have to get through hv.
+    given(Width::PortBelow);
+    given(Width::TwoBelow);
+    // SAFETY: as for the reads above, and nothing decodes the two ports below.
+    let _ = unsafe { [x86::inw(port - 1).into(), x86::inl(port - 2)] };
     h.check(
-        "a command as the second byte of a word, at the port below, gets through",
+        "commands and reads that begin below the port get through",
         handler::settled(),
     );
 }
@@ -437,16 +446,22 @@ fn commands() {
     }
 }
 
-/// Sends the other CPUs start-up IPIs, one after the other, until the BSP stops. They run, so they
-/// ignore them, but hv kicks the CPU for each.
+/// Sends the other CPUs start-up IPIs, in rounds, until the BSP stops. The first round comes before
+/// the commands. The CPUs run, so they ignore the IPIs, but hv kicks the CPU for each.
 fn signals() {
-    let stop = &handler::mailbox().stop;
-    while stop.load(Ordering::Acquire) == 0 {
+    let mailbox = handler::mailbox();
+    let mut ready = false;
+    while mailbox.stop.load(Ordering::Acquire) == 0 {
         for n in [0, 1, 3] {
             // SAFETY: a CPU that runs ignores a start-up IPI.
             if unsafe { apic::send(IDS[n].load(Ordering::Relaxed), SIPI) }.is_err() {
                 return;
             }
+        }
+        SIGNALS.fetch_add(mailbox.watching.load(Ordering::Acquire), Ordering::Release);
+        if !ready {
+            READY.fetch_add(1, Ordering::Release);
+            ready = true;
         }
     }
 }

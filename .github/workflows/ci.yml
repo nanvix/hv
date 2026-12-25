@@ -202,8 +202,8 @@ jobs:
         run: cargo xtask qemu svm-root-smoke --accel tcg
         env:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
-      # The same case with the root payloads as hv's root, under SVM: the firmware's SMI handler changes
-      # no register that hv or the root goes on with, whichever CPU calls it (#3123).
+      # smi-native's case with the root payloads as hv's root, under SVM: the firmware's SMI handler
+      # changes no register that hv or the root goes on with, whichever CPU calls it (#3123).
       - name: svm-root-smi
         id: svm-root-smi
         if: ${{ !cancelled() && steps.changes.outputs.code == 'true' }}
