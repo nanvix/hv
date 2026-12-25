@@ -25,8 +25,10 @@ use crate::vps::regs::spec::{area, at, kept, loc, placed};
 
 verus! {
 
-/// INIT, if `inits`, and then the SIPI of vector `starts`, if any, took record `taken` to `mid` and
-/// then to `after`, as `signal::child::init` and `start` ensure. So the registers are hv-spec's
+/// INIT, if `inits`, with the signature that `taken`'s CPUID table gives, and then the SIPI of
+/// vector `starts`, if any, took record `taken` to `mid` and then to `after`, as
+/// `signal::child::init` and `start` ensure, and `taken`'s XSAVE area is large enough for its
+/// components, as `vps::xsave::spec::xstate_ok` says. So the registers are hv-spec's
 /// (`latched_regs`), and `after` keeps what a register write keeps (`kept`) and every place that
 /// INIT doesn't write. It has both a delivery to redo and a pending exception event only if `taken`
 /// has: INIT clears the delivery, and a SIPI keeps the two.
