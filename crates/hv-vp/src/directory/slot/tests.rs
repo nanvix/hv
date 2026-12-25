@@ -29,7 +29,8 @@ trait Asserted {
 
 impl<R, M: Records<R>> Asserted for Slot<R, M> {
     fn events(&self) -> Events {
-        self.snapshot(Tracked::assume_new()).0
+        self.snapshot(Tracked::assume_new(), Tracked::assume_new())
+            .0
     }
 }
 

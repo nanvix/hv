@@ -36,11 +36,13 @@ use hv_spec::state::{Event, IrqSource};
 use hv_virt::event::Injection;
 use hv_vlapic::vlapic::Destination;
 
+#[cfg(verus_only)]
+use super::events::proofs::{lemma_covers, lemma_events_grown, lemma_has};
 use super::events::protocol::EventProtocol;
 #[cfg(verus_only)]
 use super::events::protocol::Seal;
 #[cfg(verus_only)]
-use super::events::spec::{gave, reports, shows, standing, took, vector_of};
+use super::events::spec::{covers, gave, has, reports, shows, standing, took, vector_of};
 use super::events::{Entry, EventWords, NMI, interrupt, locate};
 use super::protocol::RunProtocol;
 #[cfg(verus_only)]
@@ -1342,12 +1344,15 @@ impl<R, M: Records<R>> Slot<R, M> {
     /// call returns show them as a dispatch plans its entry from them (`shows`). The caller has the
     /// seal of the slot's event words, `seal`, unsealed (`take_unsealed`), so no write clears bits
     /// during the call: only `take` does, with the same seal, which counts those writes
-    /// (`super::events::protocol`).
-    pub fn snapshot(&self, Tracked(seal): Tracked<&EventProtocol::seal>) -> (r: (
-        Events,
-        Tracked<Entry>,
-    ))
+    /// (`super::events::protocol`). So the entry has every event of an earlier one, `prev`, from
+    /// which no write cleared bits either.
+    pub fn snapshot(
+        &self,
+        prev: Tracked<Option<Entry>>,
+        Tracked(seal): Tracked<&EventProtocol::seal>,
+    ) -> (r: (Events, Tracked<Entry>))
         requires
+            prev@ matches Some(p) ==> p.instance_id() == self.events_id(),
             seal.instance_id() == self.events_id(),
             seal.value() is Open,
         ensures
@@ -1356,9 +1361,54 @@ impl<R, M: Records<R>> Slot<R, M> {
             r.1@.value().clears == seal.value()->clears,
             reports(r.1@.value().words, r.0.nmi, r.0.interrupt),
             shows(r.1@.value(), r.0.nmi, r.0.interrupt),
+            prev@ matches Some(p) ==> standing(p.value()) && p.value().clears
+                == seal.value()->clears ==> p.value().events.subset_of(r.1@.value().events),
     {
-        let (words, seen) = self.events.snapshot(Tracked(seal));
+        let ghost first = prev@;
+        let (words, seen) = self.events.snapshot(prev, Tracked(seal));
+        proof {
+            if let Some(p) = first {
+                if standing(p.value()) && p.value().clears == seal.value()->clears {
+                    lemma_events_grown(p.value(), seen@.value());
+                }
+            }
+        }
         (Events { nmi: words[NMI] != 0, interrupt: interrupt(&words) }, seen)
+    }
+
+    /// A second look at the events asserted for the slot's VP, after `prev`, the history's entry for
+    /// a write that left the words, with one read of each word (`EventWords::reread`): whether an
+    /// NMI was, and the highest vector of the external interrupts that were, with the entry for the
+    /// last read, which has those events (`has`). With the seal of the slot's event words, `seal`,
+    /// unsealed, as `snapshot` has it, the events that it returns go no lower than any of `prev`'s,
+    /// if no write cleared bits since (`covers`).
+    pub fn reread(&self, prev: Tracked<Entry>, Tracked(seal): Tracked<&EventProtocol::seal>) -> (r:
+        (Events, Tracked<Entry>))
+        requires
+            prev@.instance_id() == self.events_id(),
+            seal.instance_id() == self.events_id(),
+            seal.value() is Open,
+        ensures
+            r.1@.instance_id() == self.events_id(),
+            standing(r.1@.value()),
+            r.1@.value().clears == seal.value()->clears,
+            has(r.1@.value(), r.0.nmi, r.0.interrupt),
+            standing(prev@.value()) && prev@.value().clears == seal.value()->clears ==> covers(
+                prev@.value(),
+                r.0.nmi,
+                r.0.interrupt,
+            ),
+    {
+        let ghost p = prev@;
+        let (words, read) = self.events.reread(prev, Tracked(seal));
+        let interrupt = interrupt(&words);
+        proof {
+            lemma_has(words@, read@.value(), interrupt);
+            if standing(p.value()) && p.value().clears == seal.value()->clears {
+                lemma_covers(p.value(), words@, interrupt);
+            }
+        }
+        (Events { nmi: words[NMI] != 0, interrupt }, read)
     }
 
     /// Takes `e`, an NMI or an external interrupt that `snapshot` reported, which a dispatch injects,
@@ -1385,6 +1435,7 @@ impl<R, M: Records<R>> Slot<R, M> {
             final(seal).value() == (Seal::Open { clears: old(seal).value()->clears + 1 }),
             r@.0.instance_id() == self.events_id(),
             took(r@.0, r@.1, vector_of(e)),
+            r@.1.value().clears == final(seal).value()->clears,
             planned.value().clears == old(seal).value()->clears
                 ==> planned.value().events.subset_of(r@.0.value().events),
     {
