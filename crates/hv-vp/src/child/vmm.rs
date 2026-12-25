@@ -89,8 +89,8 @@ pub proof fn lemma_cr_host(g: Guest, cr8: u8, cr: u8, op: CrOp, len: u8, fixed: 
 
 /// Exit `e` of a child's VP with guest `g`, whose record says whether it's a stage B VP's (`apic`),
 /// that its block lets it make, is one that `route` has hv handle only where hv handles it
-/// (`child::handles`), if a covered MSR is the vLAPIC's or one that a policy can hold
-/// (`child::covers`). And its disposition is `route`'s (`child::routed`).
+/// (`child::handles`), if a covered MSR is the vLAPIC's or one that a policy can hold, and the
+/// vLAPIC's are covered (`child::covers`). And its disposition is `route`'s (`child::routed`).
 pub proof fn lemma_handles(
     g: Guest,
     apic: bool,
@@ -105,6 +105,7 @@ pub proof fn lemma_handles(
         covered ==> (e matches Exit::Msr { msr, .. } ==> (apic && apic_msr(msr)) || handleable(
             msr,
         )),
+        apic && (e matches Exit::Msr { msr, .. } && apic_msr(msr)) ==> covered,
     ensures
         handles(g, apic, spec_route(e, false, covered, vmm_window, refused, apic), e),
         routed(apic, spec_route(e, false, covered, vmm_window, refused, apic), e),

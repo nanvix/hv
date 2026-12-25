@@ -1208,7 +1208,7 @@ hold, below).
 | AssertVirtualInterrupt's scan is one step of the model for each VP that it visits, and gives what the rule for setup gives if nothing changes meanwhile | hv-spec `hypercall::interrupt::scan::proofs::lemma_execution`, `lemma_stable_results`, `lemma_stable_effect`; hv-partition `Partitions::virtual_interrupt_call` |
 | Fast paths: a child's calls and MSR accesses leave the VP's registers as the model does, given the glue's word on what hv reads of the host | hv-vp `child::call::proofs::lemma_call_agrees`, `switch::answered::lemma_own_regs`, `lemma_own_msr`; `switch::msr_exit::lemma_mtrr_read`, `lemma_mtrr_written` |
 | Fast paths' pages: hv's writes go to no other frame, and leave the page that hv-spec says, with some scale in the reference TSC page | hv-partition `Vps::write_hypercall_page`, `set_page_msrs`, by `ports::spec::hypercall_frame`, `tsc_frame`; hv-spec `abi::pages::proofs::lemma_hypercall_stores`, `lemma_tsc_stores` |
-| A child's run returns its steps: each starts from the record, and the run page's PIC vector, where the one before it ended, and holds the fact that a lemma below takes, or names the exit as one without a fact (#3031); and the run ends with its last step's stop, which is the exit's own where hv forwards it, but for a stage B VP's nested fault, which may also end as hv's own return (#3034) | hv-vp `child::run`, `child::steps::Steps::ends`, `Step::ok`, `factless`, `child::handed` |
+| A child's run returns its steps: each starts from the record, and the run page's PIC vector, where the one before it ended, and holds the fact that a lemma below takes, or names the exit as one without a fact (#3031); and the run ends with its last step's stop, which is the exit's own where hv forwards it, and the one that hv's work for the exit calls for, once it's done: a stage B VP's HLT, or an EOI that its vLAPIC broadcasts | hv-vp `child::run`, `child::steps::Steps::ends`, `Step::ok`, `Own`, `factless`, `child::handed` |
 | A dispatch hands on its run's steps: they start from the record that its checks left, once loaded, and the run page's vector, and end at the record that it hands back or parks, but for what the host saves, and the vector that the run page gets; and it reports the run's stop, or a shutdown for a VP whose XSAVE area hv lost, since XRSTORS wouldn't take it | hv-vp `dispatch::dispatch`, `end_run`, `dispatch::ran::Ran::ok`, `loaded`, `saved`, `reported` |
 | A run that ends before an entry, or at one that ran nothing, leaves the VP as `Yield` does | hv-vp `switch::unplanned::lemma_unplanned_a`, `lemma_unplanned_b`, `lemma_late_a`; `switch::stage_b::early::lemma_late_b` |
 | A forwarded exit, a stage A VP's HLT among them (from a record whose IA32_DEBUGCTL is 0, as the run states), and a shutdown, leave it as `to_root` does | hv-vp `switch::exited::lemma_exited_a`, `lemma_exited_b`, `lemma_hlt_a`; `switch::shut::lemma_shut_a`, `lemma_shut_b` |
@@ -1853,8 +1853,8 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
     run page has no room (`none_lost`). A stage A VP's event that goes back to its slot has no step yet (#3030). That
     the run writes the VP's APIC side in no hold without a step is the code's. hv has one such hold, for an IPI that the
     VP sends itself (`HeldBus::send_ipi`), and its step is the receiver's (#3135). Nor does the list say that hv sends
-    the IPI that an access to the ICR asks for. That the run is hv-spec's steps is argued in
-    [composition](composition.md#transitions-and-the-abstraction).
+    the IPI that an access to the ICR asks for, or why hv leaves an access to a page that the vLAPIC claims to the VMM.
+    That the run is hv-spec's steps is argued in [composition](composition.md#transitions-and-the-abstraction).
   - **DispatchVp's return to the root (#3031).** It's the glue's, and it differs from the model's in one place: a VP
     that hv refuses to enter in the run goes to the VMM as `EXIT`, with a message, where the model's `Yield` returns
     `INTERRUPTED`. And after two common exits, the proofs tell what becomes of the VP's deliveries, but not what else hv
@@ -1883,7 +1883,8 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
     well formed (`Record::wf`), as every parked record is. `dispatch::model::lemma_dispatch_b` says the same for a
     stage B VP, whose latches the dispatch applies in its hold to the APIC side that it saw (`dispatch::Seen::side`,
     `dispatch::latch::spec::latched_as`), given also that the model's APIC side is that side, which the glue vouches
-    for. Neither lemma says yet that hv's decision that the VP sleeps (`Seen::sleeps`) is hv-spec's `sleeps`.
+    for. Neither lemma says yet that hv's decision that the VP sleeps (`Seen::sleeps`) is hv-spec's `sleeps`, and
+    `Seen` doesn't say which record the dispatch parks of a VP that sleeps.
   - **What hv reads and writes of the root's and the children's pages (#3033).** A call's step is proved for hv's copies
     of the root's pages, and so is that the dispatcher copies them in and out (`RootPages::copy_in`, `copy_out`), on the
     hypercall glue's word that its copies read and reach those frames. Also proved: that turning a fast path's page on

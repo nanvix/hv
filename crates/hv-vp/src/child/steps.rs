@@ -30,12 +30,14 @@ use hv_virt::exit::{Disposition, ExitInfo};
 #[cfg(verus_keep_ghost)]
 use hv_virt::exit::{Exit, spec::apic_access};
 
-use super::{Accessed, Exited, HaltHeld, Halting, Late, PicBack, Served, Stop, Untaken};
+use super::{Accessed, Exited, HaltHeld, Halting, Late, PicBack, Probed, Served, Stop, Untaken};
 #[cfg(verus_keep_ghost)]
 use super::{
-    fatal, forwarded, halts_out, handed, pic_from, replanned, requeued, routed, shuts, spec,
-    spec_is_pic, spec_keep,
+    after_access, fatal, forwarded, halts_out, handed, pic_from, replanned, requeued, routed,
+    serves_itself, shuts, spec, spec_is_pic, spec_keep,
 };
+#[cfg(verus_keep_ghost)]
+use crate::apic::access::Access;
 use crate::record::Record;
 #[cfg(verus_keep_ghost)]
 use crate::record::spec::child_guest;
@@ -68,12 +70,52 @@ pub struct Did {
     pub back: Set<Injection>,
     /// The PIC's vectors went where they belong (`Step::PicBack`), given this delivery to redo.
     pub pic: Option<Option<Injection>>,
+    /// Its work for the exit under a stage B VP's lock, which it does once.
+    pub own: Own,
+}
+
+/// What hv did for an exit under a stage B VP's lock (`Did::own`).
+pub enum Own {
+    /// Nothing.
+    Not,
+    /// It read that the vLAPIC claims the xAPIC page at which the VP faulted (`Step::Probed`).
+    Claimed,
+    /// It did the VP's access to its vLAPIC, or completed its HLT and decided on it (`Step::Accessed`,
+    /// `Step::Halted`), and the VP may run on.
+    Done,
+    /// It did that, or found no APIC side to do it on, and the run ends for this stop (`Step::ok`).
+    Ends(Stop),
+}
+
+impl Own {
+    /// hv did the work, which calls for `stop`, if any.
+    pub open spec fn done(stop: Option<Stop>) -> Own {
+        match stop {
+            Some(s) => Own::Ends(s),
+            None => Own::Done,
+        }
+    }
+
+    /// The work is still to do, if the exit has any.
+    pub open spec fn undone(self) -> bool {
+        self is Not || self is Claimed
+    }
+
+    /// The work is still to do, and hv may do it as access `a`: one to the xAPIC page only once hv read
+    /// that the vLAPIC claims the page. If it no longer does by then, the VP makes the access again.
+    pub open spec fn allows(self, a: Access) -> bool {
+        if a is PageRead || a is PageWrite {
+            self is Claimed
+        } else {
+            self.undone()
+        }
+    }
 }
 
 impl Did {
     /// Nothing yet, as where an exit's handling starts.
     pub open spec fn nothing() -> Did {
-        Did { back: Set::empty(), pic: None }
+        Did { back: Set::empty(), pic: None, own: Own::Not }
     }
 }
 
@@ -104,6 +146,9 @@ pub enum Step<B> {
     /// where it displaced that (`PicBack::ok`): hv-spec's `Untake` of the PIC's event, or nothing
     /// (`switch::stage_b::untake::lemma_pic_back_b`).
     PicBack(PicBack),
+    /// hv read whether a stage B VP's vLAPIC claims the page at which the VP faulted (`Probed::ok`): no
+    /// step of hv-spec's.
+    Probed(Probed),
     /// hv served the exit, a stage B VP's access to its vLAPIC (`Accessed::ok`): hv-spec's
     /// `Exit::Apic`, as far as the vLAPIC goes (`switch::stage_b::access::lemma_access_b`).
     Accessed(Accessed<B>),
@@ -132,7 +177,7 @@ pub enum Step<B> {
     /// with the VP as it was, and with what the entry was to inject if hv planned one that ran nothing:
     /// hv-spec's `Exit::Yield` (`switch::unplanned`), if hv was interrupted. The root reads the others
     /// as an exit: an idle VP's as its halt, and an entry that the entry checks refuse
-    /// (`Stop::Invalid`) as an invalid state (#3031).
+    /// (`Stop::Invalid`) as an invalid state (#3031). That they refused it is `child::enter_planned`'s code.
     Yield(Stop),
     /// hv stops the machine, for this reason (`halts`), so the VP no longer matters.
     Halt(Stop),
@@ -146,35 +191,52 @@ impl<B: ControlBlock> Step<B> {
     pub open spec fn stop(self) -> Option<Stop> {
         match self {
             Step::Planned(_) | Step::Ran | Step::Passed(_) | Step::Served(_) => None,
-            Step::Untaken(_) | Step::PicBack(_) | Step::Accessed(_) | Step::Halted(..) => None,
+            Step::Untaken(_) | Step::PicBack(_) | Step::Probed(_) => None,
+            Step::Accessed(_) | Step::Halted(..) => None,
             Step::Shut(_) | Step::Reflected(_) => Some(Stop::Shutdown),
             Step::Forwarded(_, stop) | Step::Yield(stop) | Step::Halt(stop) => Some(stop),
             Step::Unstated(_, stop) => stop,
         }
     }
 
-    /// The step's fact, where it leads from point `from` to point `to`.
+    /// The step's fact, where it leads from point `from` to point `to`. Where hv's work for an exit
+    /// called for a stop (`Own::Ends`), the exit's own step ends the run for it.
     pub open spec fn ok(self, from: Point<B>, to: Point<B>) -> bool {
         let root = Disposition::ToRoot;
-        match self {
+        &&& from.phase matches Phase::Exited { did: Did { own: Own::Ends(due), .. }, .. }
+            ==> to.phase is Exited || self.stop() == Some(due)
+        &&& match self {
             Step::Planned(l) => planned(l, from, to),
             Step::Ran => ran(from, to),
             Step::Untaken(u) => u.ok() && gave_back(u, from, to),
             Step::PicBack(b) => b.ok() && pic_back(b, from, to),
+            Step::Probed(p) => p.ok() && probed(p, from, to),
             Step::Accessed(a) => a.ok() && accessed(a, from, to),
             Step::Halted(h, d) => h.ok() && halted(h, d, from, to),
             Step::Passed(e) => e.ok() && exited(e, from, to) && passes(e.info.exit),
             Step::Forwarded(e, stop) => {
-                &&& exited(e, from, to) && handed(from.rec.apic, e.info, stop)
+                &&& exited(e, from, to) && routed(from.rec.apic, root, e.info.exit)
                 &&& if halts_out(root, e.info.exit) {
-                    e.halted() && child_guest(e.ran) && !from.rec.apic
+                    e.halted() && child_guest(e.ran) && !from.rec.apic && handed(e.info, stop)
                 } else {
-                    e.ok() && forwarded(root, e.info.exit)
+                    &&& e.ok() && forwarded(root, e.info.exit)
+                    &&& handed(e.info, stop) || (from.phase matches Phase::Exited { did, .. }
+                        && did.own == Own::Ends(Stop::Interrupted))
                 }
             },
-            Step::Shut(e) => e.shut() && exited(e, from, to) && shuts(root, e.info.exit),
-            Step::Reflected(e) => e.reflected() && exited(e, from, to),
-            Step::Served(s) => s.ok() && exited(s.exited, from, to),
+            Step::Shut(e) => {
+                &&& e.shut() && exited(e, from, to)
+                &&& shuts(root, e.info.exit) && routed(from.rec.apic, root, e.info.exit)
+            },
+            Step::Reflected(e) => {
+                &&& e.reflected() && exited(e, from, to)
+                &&& routed(from.rec.apic, Disposition::Handle, e.info.exit)
+            },
+            Step::Served(s) => {
+                &&& s.ok() && exited(s.exited, from, to)
+                &&& serves_itself(from.rec.apic, Disposition::Handle, s.exited.info.exit)
+                &&& routed(from.rec.apic, Disposition::Handle, s.exited.info.exit)
+            },
             Step::Yield(stop) => {
                 &&& stop is Interrupted || stop is Idle || stop is Invalid
                 &&& stop is Idle ==> !(from.rec.block.guest().activity is Active)
@@ -188,26 +250,29 @@ impl<B: ControlBlock> Step<B> {
 }
 
 /// hv planned an entry at point `from`, which it leaves at `to`, as `l` says (`Late::of`,
-/// `pic_from`): from the record and, in stage B, the run page's vector of `from`, with the injection
-/// and the PIC's vectors that the plan leaves. It changes neither the record nor, in stage A, the
-/// run page's vector.
+/// `pic_from`): from the record and, in stage B, the run page's vector of `from`, with the plan's
+/// injection, and the PIC's vectors that the plan leaves. It changes neither the record nor, in stage
+/// A, the run page's vector.
 pub open spec fn planned<B: ControlBlock>(l: Late<B>, from: Point<B>, to: Point<B>) -> bool {
     &&& from.phase is Out
     &&& to.rec == from.rec
     &&& to.phase matches Phase::Planned { inject, carried } && {
         &&& l.of(from.rec, inject, carried is Some)
         &&& pic_from(l, from.rec, carried, to.left)
-    }
-    &&& if from.rec.apic {
-        l.planned.rec == from.rec && l.planned.pic == from.left
-    } else {
-        l.planned_a.rec == from.rec && to.left == from.left
+        &&& if from.rec.apic {
+            &&& l.planned.rec == from.rec && l.planned.pic == from.left
+            &&& l.planned.plan.inject == inject
+        } else {
+            &&& l.planned_a.rec == from.rec && to.left == from.left
+            &&& l.planned_a.inject == inject
+        }
     }
 }
 
-/// The entry that hv planned at point `from` ran the VP to its exit, at point `to`: the record's
-/// control block alone changed; the VP was active before and after, for hv-spec; the entry held back
-/// the delivery to redo unless the plan injected one; and the PIC's vectors stayed.
+/// The entry that hv planned at point `from` ran the VP (`Exit::entered`) to its exit, at point `to`,
+/// which the control block reports as hv-spec reads it (`reports`, `Exit::described`): the record's
+/// control block alone changed; the VP was active before and after, for hv-spec; the entry held back the
+/// delivery to redo unless the plan injected one; and the PIC's vectors stayed.
 pub open spec fn ran<B: ControlBlock>(from: Point<B>, to: Point<B>) -> bool {
     &&& from.phase matches Phase::Planned { inject, carried } && to.phase matches Phase::Exited {
         info,
@@ -215,6 +280,9 @@ pub open spec fn ran<B: ControlBlock>(from: Point<B>, to: Point<B>) -> bool {
         carried: c,
         did,
     } && {
+        let report = to.rec.block.exit_report();
+        &&& info.wf() && reports(info, report) && info.exit.described(report)
+        &&& info.exit.entered()
         &&& did == Did::nothing()
         &&& held == if inject is None {
             from.rec.redo
@@ -275,15 +343,15 @@ pub open spec fn displaced(
     cut_back.union(held_back)
 }
 
-/// What hv redoes after an exit, `redo`, is no NMI or external interrupt but the one that the exit left:
-/// the one that it cut short, `cut`, or else the one that its entry held back, `held` (`spec_keep`). hv
-/// makes only exceptions itself.
+/// What hv redoes after an exit, `redo`, is the delivery that the exit left: the one that it cut short,
+/// `cut`, or else the one that its entry held back, `held` (`spec_keep`). Or it's an exception, the only
+/// event that hv makes itself.
 pub open spec fn redoes(
     redo: Option<Injection>,
     cut: Option<Injection>,
     held: Option<Injection>,
 ) -> bool {
-    redo matches Some(e) ==> (e is Nmi || e is Interrupt) ==> redo == spec_keep(cut, held)
+    redo matches Some(e) ==> !(e is Exception) ==> redo == spec_keep(cut, held)
 }
 
 /// The exit at point `from`, after which hv redoes `redo`, lost no delivery, and hv made none up: it gave
@@ -314,17 +382,35 @@ pub open spec fn pic_back<B: ControlBlock>(b: PicBack, from: Point<B>, to: Point
     &&& to == Point { left: b.back, phase: to.phase, ..from }
 }
 
+/// hv read, as `p` says, whether the vLAPIC of a stage B VP claims the page at which the VP faulted at
+/// the exit at point `from`, and changed nothing. A slot without an APIC side ends the run.
+pub open spec fn probed<B: ControlBlock>(p: Probed, from: Point<B>, to: Point<B>) -> bool {
+    &&& from.rec.apic
+    &&& from.phase matches Phase::Exited { info, held, carried, did } && {
+        &&& may_be_page(info.exit)
+        &&& info.exit->NestedFault_gpa == p.gpa
+        &&& did.own is Not
+        &&& to.phase == Phase::Exited { info, held, carried, did: Did { own: p.own(), ..did } }
+    }
+    &&& to == Point { phase: to.phase, ..from }
+}
+
 /// Access `a` is the exit of a stage B VP at point `from` (`Accessed::named`), from the record that
 /// the entry left, and hv completed its instruction at `to` (`spec::vlapic_access`), and changed
-/// nothing else.
+/// nothing else. hv does it once, and it calls for the stop that `after_access` says.
 pub open spec fn accessed<B: ControlBlock>(a: Accessed<B>, from: Point<B>, to: Point<B>) -> bool {
     &&& from.rec.apic
-    &&& from.phase matches Phase::Exited { info, .. } && a.info == info
+    &&& from.phase matches Phase::Exited { info, held, carried, did } && {
+        let own = Own::done(after_access(a.outcome));
+        &&& a.info == info
+        &&& did.own.allows(a.access)
+        &&& to.phase == Phase::Exited { info, held, carried, did: Did { own, ..did } }
+    }
     &&& a.named()
     &&& a.access is PageRead || a.access is PageWrite || a.len == a.info.insn_len
     &&& a.rec == from.rec
     &&& limits_ok(a.rec.table(), a.rec.limits)
-    &&& to == Point { rec: Record { block: to.rec.block, ..from.rec }, ..from }
+    &&& to == Point { rec: Record { block: to.rec.block, ..from.rec }, phase: to.phase, ..from }
     &&& to.rec.block.guest() == spec::vlapic_access(
         a.rec.block.guest(),
         a.access,
@@ -336,6 +422,7 @@ pub open spec fn accessed<B: ControlBlock>(a: Accessed<B>, from: Point<B>, to: P
 
 /// The exit at point `from` is a stage B VP's HLT, which hv completed at `to` as `h` says, from the
 /// record that the entry left, and on which hv decided as `d` says, with the run page's PIC vector.
+/// hv does it once, and it calls for the decision's stop (`HaltHeld::stop`).
 pub open spec fn halted<B: ControlBlock>(
     h: Halting<B>,
     d: HaltHeld,
@@ -343,21 +430,34 @@ pub open spec fn halted<B: ControlBlock>(
     to: Point<B>,
 ) -> bool {
     &&& from.rec.apic
-    &&& from.phase matches Phase::Exited { info, held, .. } && h.info == info && h.held == held
+    &&& from.phase matches Phase::Exited { info, held, carried, did } && {
+        &&& h.info == info && h.held == held
+        &&& did.own.undone()
+        &&& to.phase == Phase::Exited {
+            info,
+            held,
+            carried,
+            did: Did { own: Own::done(d.stop()), ..did },
+        }
+    }
     &&& h.info.exit is Hlt
     &&& h.ran == from.rec
     &&& reports(h.info, h.report())
     &&& h.info.exit.described(h.report())
     &&& child_guest(h.ran)
-    &&& to == Point { rec: h.rec, ..from }
+    &&& to == Point { rec: h.rec, phase: to.phase, ..from }
     &&& d.ok(h.rec, from.left)
 }
 
 /// Exit `e` is the one at point `from`, with the record that the entry left and the delivery that
 /// it held back, and the block's report describes it for hv-spec (`reports`, `Exit::described`). hv
-/// leaves the VP at `to` with the record that `e` says, and loses no delivery (`none_lost`).
+/// leaves the VP at `to` with the record that `e` says, and loses no delivery (`none_lost`). hv didn't
+/// do the exit's work before (`Own::Done`), so this is all that it did.
 pub open spec fn exited<B: ControlBlock>(e: Exited<B>, from: Point<B>, to: Point<B>) -> bool {
-    &&& from.phase matches Phase::Exited { info, held, .. } && e.info == info && e.held == held
+    &&& from.phase matches Phase::Exited { info, held, did, .. } && {
+        &&& e.info == info && e.held == held
+        &&& !(did.own is Done)
+    }
     &&& e.info.wf() && reports(e.info, e.report()) && e.info.exit.described(e.report())
     &&& none_lost(from, e.rec.redo)
     &&& e.ran == from.rec
@@ -396,19 +496,29 @@ pub open spec fn factless(apic: bool, d: Disposition, e: Exit, stop: Option<Stop
 }
 
 /// hv handled the exit at point `from`, which `route` sent to `d` (`routed`), and of which no fact is
-/// stated (`factless`), and leaves the VP at `to`. Only its deliveries are told: none is lost
-/// (`none_lost`), a stage B VP's run redoes none but one that the exit left (`redoes`), and the PIC's
-/// vector stays.
+/// stated (`factless`), and leaves the VP at `to`. Told of it are:
+/// - its deliveries: none is lost (`none_lost`), a stage B VP's run redoes none but one that the exit
+///   left (`redoes`), and the PIC's vector stays;
+/// - that hv did a stage B VP's access or HLT, or knows why the VP makes its access again: the vLAPIC
+///   claims the page (`Own`);
+/// - and why the run ends, if it does: for the stop that hv's work called for (`Step::ok`), or as hv's own
+///   return after it, so that the CPU wakes the receivers of the VP's IPI.
 pub open spec fn unstated<B: ControlBlock>(
     d: Disposition,
     stop: Option<Stop>,
     from: Point<B>,
     to: Point<B>,
 ) -> bool {
-    &&& from.phase matches Phase::Exited { info, held, .. } && {
+    &&& from.phase matches Phase::Exited { info, held, did, .. } && {
         &&& routed(from.rec.apic, d, info.exit)
         &&& factless(from.rec.apic, d, info.exit, stop)
         &&& from.rec.apic ==> redoes(to.rec.redo, info.interrupted, held)
+        &&& match did.own {
+            Own::Ends(_) => true,
+            Own::Done => stop matches Some(s) ==> s is Interrupted,
+            Own::Claimed => stop is None,
+            Own::Not => false,
+        }
     }
     &&& none_lost(from, to.rec.redo)
     &&& to.left == from.left
@@ -483,6 +593,17 @@ impl<B: ControlBlock> Steps<B> {
         &&& apic ==> self.did().back =~= old.did().back.union(events)
     }
 
+    /// The run goes on after the exit where it is (`r` is none), or ends there with `r`'s stop, as hv's work
+    /// for the exit has it (`Own`, `unstated`).
+    pub open spec fn heeds(self, r: Option<(Stop, bool)>) -> bool {
+        match self.did().own {
+            Own::Ends(due) => r matches Some((stop, _)) && stop == due,
+            Own::Done => r matches Some((stop, _)) ==> stop is Interrupted,
+            Own::Claimed => r is None,
+            Own::Not => false,
+        }
+    }
+
     /// The run is at an exit whose entry carried the PIC's vector `carried`.
     pub closed spec fn exiting(self, carried: Option<u8>) -> bool {
         let p = self.at(self.steps.len() as int);
@@ -511,6 +632,7 @@ impl<B: ControlBlock> Steps<B> {
         &&& self.exiting(carried)
         &&& self.first() == old.first()
         &&& self.rec() == old.rec()
+        &&& self.did().own == old.did().own
         &&& forall|rec: Record<B>, left: Option<u8>, info: ExitInfo, held: Option<Injection>|
          #[trigger]
             old.at_exit(rec, left, info, held, carried) ==> self.at_exit(
