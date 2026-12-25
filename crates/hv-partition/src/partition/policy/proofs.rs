@@ -243,7 +243,7 @@ pub(super) proof fn lemma_has_bits(s: State, x: u64)
 }
 
 /// Fast path `f`'s synthetic MSRs are the two of its hv-abi list, `pair`.
-proof fn lemma_msr_pair(f: nat, pair: [u32; 2])
+pub(in crate::partition) proof fn lemma_msr_pair(f: nat, pair: [u32; 2])
     requires
         msrs(f) == pair@.map_values(|m: u32| m as nat).to_set(),
     ensures
