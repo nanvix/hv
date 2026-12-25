@@ -53,7 +53,7 @@ use crate::child::{
     ApicBus, HeldBus, Host, Stop, delivery_ok, run, stop_of, take_event, timer_now,
 };
 #[cfg(verus_keep_ghost)]
-use crate::child::{LatchRefused, Refused, Shown, Unhalted, held_back};
+use crate::child::{LatchRefused, Refused, Shown, Unhalted, held_back, turned_away};
 use crate::directory::Records;
 use crate::directory::slot::{Claim, Observed, Slot};
 use crate::exits::{MsrRules, msrs_loadable};
@@ -552,6 +552,7 @@ fn flush_stale<P: Processor>(
     ensures
         final(cpu).cpu() == old(cpu).cpu(),
         final(cpu).caps() == old(cpu).caps(),
+        final(cpu).entry_caps() == old(cpu).entry_caps(),
         final(cpu).runs_on() == old(cpu).runs_on(),
         final(cpu).runs() == old(cpu).runs(),
         final(cpu).current() == old(cpu).current(),
@@ -626,6 +627,10 @@ fn run_loaded<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::
         final(cpu).runs_on() == old(cpu).runs_on(),
         ran::on_own::<P>(old(cpu).runs_on(), old(cpu).runs(), final(cpu).runs(), r.3@),
         r.3@ matches Some(n) ==> n.steps.gated() ==> held_back::<P>(n.end.block),
+        r.3@ matches Some(n) ==> n.steps.refused() ==> turned_away::<P>(
+            old(cpu).entry_caps(),
+            n.end,
+        ),
 {
     let mut last = last;
     let ghost first = *rec;
@@ -726,6 +731,10 @@ fn run_held<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Bl
         final(cpu).runs_on() == old(cpu).runs_on(),
         ran::on_own::<P>(old(cpu).runs_on(), old(cpu).runs(), final(cpu).runs(), r.0.3@),
         r.0.3@ matches Some(n) ==> n.steps.gated() ==> held_back::<P>(n.end.block),
+        r.0.3@ matches Some(n) ==> n.steps.refused() ==> turned_away::<P>(
+            old(cpu).entry_caps(),
+            n.end,
+        ),
 {
     let ghost caps = cpu.caps();
     // A checkable record stays checkable through the run: loading and clearing the block keep
@@ -878,8 +887,9 @@ fn end_run<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Blo
 /// each entry (`Host::refresh`), which its caller lends it, and `calls` an empty log, which has, at the
 /// end, exactly the calls of the host that the run's steps ask for (`ran::calls`). Where the run's last
 /// step says that the gate held an entry back, the run ended with the block of such an entry
-/// (`child::held_back`). The runs of guests that the CPU made for the dispatch are the ones of its run's
-/// entries, and in each the VP ran on its own registers (`ran::on_own`, T6).
+/// (`child::held_back`), and at a refused one, the VP is one that hv's checks don't admit
+/// (`child::turned_away`). The runs of guests that the CPU made for the dispatch are the ones of
+/// its run's entries, and in each the VP ran on its own registers (`ran::on_own`, T6).
 // Its own prover, so that the module's other queries don't crowd its own (#3036).
 #[allow(clippy::too_many_arguments, reason = "the CPU, the VP, and what the glue lends the dispatch")]
 #[verifier::spinoff_prover]
@@ -927,6 +937,10 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
             &&& final(calls)@.made() == ran::calls(s.ran)
             &&& ran::on_own::<P>(old(cpu).runs_on(), old(cpu).runs(), final(cpu).runs(), s.ran)
             &&& s.ran matches Some(n) ==> n.steps.gated() ==> held_back::<P>(n.end.block)
+            &&& s.ran matches Some(n) ==> n.steps.refused() ==> turned_away::<P>(
+                old(cpu).entry_caps(),
+                n.end,
+            )
             &&& spec::made(s)
             &&& r.0 matches Err(f) ==> spec::refusal(old(cpu), s, rules) == Some(f)
             &&& r.0 is Ok ==> spec::refusal(old(cpu), s, rules) is None && spec::started(s)

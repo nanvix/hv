@@ -13,8 +13,9 @@
 //! hold the VP as the yield leaves it (`lemma_late_b`, T7). An entry that ran nothing, refused or
 //! gated, leaves the VP the same way: it changes only the block's plan and TSC offset
 //! (`child::replanned`), which the VP's model doesn't read (`lemma_replanned_view`), and gives the
-//! plan's injection back to requeue. An exit's handling takes the PIC's vector that the record's
-//! delivery to redo carries once the plan's injection is in (`lemma_late_carries`).
+//! plan's injection back to requeue. Where hv's checks refused it, the return is hv-spec's
+//! `Exit::EntryRefused` instead (`crate::switch::refused`). An exit's handling takes the PIC's vector
+//! that the record's delivery to redo carries once the plan's injection is in (`lemma_late_carries`).
 
 use vstd::prelude::*;
 

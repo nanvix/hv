@@ -51,7 +51,7 @@ pub mod tail;
 
 use exits::{lemma_forwarded, lemma_passed, lemma_reflected, lemma_shut};
 use live::{lemma_live, lemma_live_over, lemma_live_own, live, live_point, on_cpu};
-use planned::{lemma_no_step, lemma_planned, lemma_yielded};
+use planned::{lemma_no_step, lemma_planned, lemma_refused, lemma_yielded};
 use served::lemma_served;
 use spec::{Leg, at, between, follows, leg, point, sided, sound};
 
@@ -99,6 +99,7 @@ proof fn lemma_goes<B: ControlBlock>(leg: Leg<B>)
         Step::Reflected(_) => lemma_reflected(leg),
         Step::Served(_) => lemma_served(leg),
         Step::Yield(..) => lemma_yielded(leg),
+        Step::Refused => lemma_refused(leg),
         Step::Untaken(_)
         | Step::Probed(_)
         | Step::Accessed(_)

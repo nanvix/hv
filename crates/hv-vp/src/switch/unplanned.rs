@@ -11,7 +11,8 @@
 //! its model with that APIC side and vector (`lemma_unplanned_b`), its PIC mark included. A stage A
 //! VP's run that ends at an entry that ran nothing, refused or gated, leaves its record as the yield
 //! leaves the VP right after the injection of what the plan took fresh (`lemma_late_a`), as a
-//! stage B VP's does (`stage_b::early::lemma_late_b`).
+//! stage B VP's does (`stage_b::early::lemma_late_b`). Where hv's checks refused the entry, the
+//! return itself is hv-spec's `Exit::EntryRefused`, which leaves the VP the same way (`super::refused`).
 
 use vstd::prelude::*;
 

@@ -2,13 +2,13 @@
 // Licensed under the MIT License.
 
 //! hv-spec's steps for a stage B VP's plan, for an event that goes back, for a hold that only looks
-//! whether the vLAPIC claims a page, and for hv's own returns (`super`).
+//! whether the vLAPIC claims a page, for hv's own returns, and for an entry that hv refused (`super`).
 
 use vstd::prelude::*;
 
 use hv_spec::abi::apic::{isr_regs, vlapic_names};
 use hv_spec::exit::{
-    Exit, ExitInfo as Report, exit, expired, injected, to_root, untaken, untaken_regs,
+    Exit, ExitInfo as Report, exit, expired, injected, refusable, to_root, untaken, untaken_regs,
 };
 use hv_spec::prim::CpuId;
 use hv_spec::state::proofs::lemma_running;
@@ -17,16 +17,17 @@ use hv_spec::system::{Step as SpecStep, next};
 use hv_virt::block::ControlBlock;
 use hv_virt::event::spec::{after_inject, delivers};
 
-use super::super::planned::{lemma_sound, lemma_yield};
+use super::super::planned::{lemma_refusal, lemma_sound, lemma_yield};
 use super::super::side::{lemma_modeled, lemma_models, lemma_reads};
 use super::super::spec::{Leg, at, holds, runs_child, sided, sound};
 use crate::apic::history::LocalView;
 use crate::apic::plan::spec::{fresh, tied_view};
 use crate::apic::regs::spec::side_regs;
 use crate::apic::untake::proofs::lemma_untake_tied;
-use crate::child::steps::{Phase, Step};
+use crate::child::steps::{Phase, Step, yielded};
 use crate::child::{Late, PlannedB, pic_from, replanned, requeued, spec_is_pic};
 use crate::record::Record;
+use crate::switch::refused::lemma_refused_b;
 use crate::switch::stage_b::early::{lemma_late_b, lemma_replanned_view};
 use crate::switch::stage_b::expire::lemma_expire_b;
 use crate::switch::stage_b::side::{lemma_vlapic_regs_wf, models};
@@ -283,17 +284,20 @@ pub(in crate::switch::follows) proof fn lemma_probed<B: ControlBlock>(leg: Leg<B
     }
 }
 
-/// hv's own return (`unplanned::lemma_unplanned_b`).
-pub(in crate::switch::follows) proof fn lemma_yielded<B: ControlBlock>(leg: Leg<B>)
+/// Where hv returns the CPU to the root on its own, or after its checks refused the entry, hv-spec holds
+/// the VP as the record that the run returns does (`requeued`), with the APIC side and the run page's
+/// PIC vector as they were.
+proof fn lemma_kept<B: ControlBlock>(leg: Leg<B>)
     requires
         leg.starts(),
         leg.given(),
         leg.from.rec.apic,
-        leg.step is Yield,
+        yielded(leg.from, leg.to),
     ensures
-        leg.goes(),
+        runs_child(leg.s, leg.cpu, leg.v, true),
+        leg.side matches Some(l) && models(leg.s.vp(leg.v), leg.to.rec, l, leg.from.left),
 {
-    let (s, cpu, v, first) = (leg.s, leg.cpu, leg.v, arbitrary());
+    let (s, cpu, v) = (leg.s, leg.cpu, leg.v);
     let (l, pic) = (leg.side->Some_0, leg.from.left);
     let rec = match leg.from.phase {
         Phase::Planned { inject, carried } => requeued(leg.from.rec, inject, carried is Some),
@@ -312,6 +316,21 @@ pub(in crate::switch::follows) proof fn lemma_yielded<B: ControlBlock>(leg: Leg<
         reveal(replanned);
     }
     lemma_replanned_view(rec, leg.to.rec, l, pic);
+}
+
+/// hv's own return (`lemma_kept`, `unplanned::lemma_unplanned_b`).
+pub(in crate::switch::follows) proof fn lemma_yielded<B: ControlBlock>(leg: Leg<B>)
+    requires
+        leg.starts(),
+        leg.given(),
+        leg.from.rec.apic,
+        leg.step is Yield,
+    ensures
+        leg.goes(),
+{
+    let (s, cpu, first) = (leg.s, leg.cpu, arbitrary());
+    let (l, pic) = (leg.side->Some_0, leg.from.left);
+    lemma_kept(leg);
     assert forall|t: State| #[trigger] leg.takes(t) implies leg.leads(t) by {
         let m = choose|m: Report| #[trigger] leg.exits(s, t, Exit::Yield, m);
         assert(leg.exits(s, t, Exit::Yield, m)) by {
@@ -322,6 +341,37 @@ pub(in crate::switch::follows) proof fn lemma_yielded<B: ControlBlock>(leg: Leg<
     }
     let t = to_root(s, cpu, Exit::Yield, first);
     lemma_yield(leg, t, first);
+    assert(leg.takes(t)) by {
+        reveal(Leg::takes);
+    }
+}
+
+/// hv's return where its checks refused the entry (`lemma_kept`, `refused::lemma_refused_b`).
+pub(in crate::switch::follows) proof fn lemma_refused<B: ControlBlock>(leg: Leg<B>)
+    requires
+        leg.starts(),
+        leg.given(),
+        leg.from.rec.apic,
+        leg.step is Refused,
+    ensures
+        leg.goes(),
+{
+    let (s, cpu, first) = (leg.s, leg.cpu, arbitrary());
+    let (l, pic) = (leg.side->Some_0, leg.from.left);
+    lemma_kept(leg);
+    assert(refusable(s, leg.v)) by {
+        reveal(Leg::given);
+    }
+    assert forall|t: State| #[trigger] leg.takes(t) implies leg.leads(t) by {
+        let m = choose|m: Report| #[trigger] leg.exits(s, t, Exit::EntryRefused, m);
+        assert(leg.exits(s, t, Exit::EntryRefused, m)) by {
+            reveal(Leg::takes);
+        }
+        lemma_refusal(leg, t, m);
+        lemma_refused_b(s, cpu, leg.to.rec, l, pic, m);
+    }
+    let t = to_root(s, cpu, Exit::EntryRefused, first);
+    lemma_refusal(leg, t, first);
     assert(leg.takes(t)) by {
         reveal(Leg::takes);
     }
