@@ -24,7 +24,7 @@ use vstd::prelude::*;
 use crate::block::Block;
 use crate::cpu::Cpu;
 use crate::filter::Filter;
-use crate::filter::proofs::lookup::{lemma_filter, lemma_msr_exits};
+use crate::filter::proofs::lookup::{lemma_filter, lemma_msr_filter};
 use crate::run::soft_spec::writes_exit;
 use crate::view::spec as view;
 
@@ -94,7 +94,7 @@ pub(crate) proof fn lemma_writes_exit(c: VmcsControls, f: Filter, msr: u32)
         msr,
         true,
     ) by {
-        lemma_msr_exits(pm, c, f.io@, f.msr@, msr, true);
+        lemma_msr_filter(pm, c, f);
     }
 }
 

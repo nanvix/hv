@@ -119,6 +119,23 @@ pub proof fn lemma_port_exits(
     }
 }
 
+/// A guest's access to an MSR exits exactly where filter `f` says, as in `lemma_filter`: `pm` needs
+/// to hold only the MSR bitmap for that.
+pub proof fn lemma_msr_filter(pm: PhysMem, c: VmcsControls, f: Filter)
+    requires
+        c.msr_bitmaps(),
+        c.msr_bitmap == f.msr_pa(),
+        f.msr_in_memory(pm),
+    ensures
+        forall|m: u32, write: bool| #[trigger]
+            msr_access_exits(pm, c, m, write) == (f@.msr)(m, write),
+{
+    assert forall|m: u32, write: bool| #[trigger]
+        msr_access_exits(pm, c, m, write) == (f@.msr)(m, write) by {
+        lemma_msr_exits(pm, c, f.io@, f.msr@, m, write);
+    }
+}
+
 /// An access of a guest exits exactly where filter `f` says, under controls `c` that turn the I/O
 /// bitmaps and the MSR bitmap on and name `f`'s, in physical memory `pm` that holds them there: so
 /// `f`'s view says what the processor does.
@@ -138,10 +155,7 @@ pub proof fn lemma_filter(pm: PhysMem, c: VmcsControls, f: Filter)
                 size as u64,
             ) == f@.port_io_exits(port, size),
 {
-    assert forall|m: u32, write: bool| #[trigger]
-        msr_access_exits(pm, c, m, write) == (f@.msr)(m, write) by {
-        lemma_msr_exits(pm, c, f.io@, f.msr@, m, write);
-    }
+    lemma_msr_filter(pm, c, f);
     assert forall|port: u16, size: u8|
         size == 1 || size == 2 || size == 4 implies #[trigger] io_access_exits(
         pm,

@@ -28,7 +28,7 @@ use crate::block::run::proofs::{lemma_reg, lemma_settled_cpl};
 use crate::block::run::spec::{adjusted_kept, settled, switch_kept, switched};
 use crate::block::spec::{segment, segment_attributes, vmrun_switches, with_dpl};
 use crate::cpu::Cpu;
-use crate::filter::proofs::lookup::lemma_msr_exits;
+use crate::filter::proofs::lookup::lemma_msr_filter;
 use crate::intercepts::proofs::exits::lemma_vmrun;
 use crate::step::Armed;
 use crate::step::spec::{disarmed, finished, outcome, stepping};
@@ -1043,8 +1043,7 @@ pub(crate) proof fn lemma_unwritten(
             IA32_XSS,
             true,
         ) by {
-            let f = b.controls.filter;
-            lemma_msr_exits(pm, c, f.io@, f.msr@, f.kept, IA32_XSS, true);
+            lemma_msr_filter(pm, c, b.controls.filter);
         }
     }
     assert(spared(HwReg::Xcr0) && spared(HwReg::Msr(IA32_XSS))) by {
