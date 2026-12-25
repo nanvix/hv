@@ -134,7 +134,7 @@ use crate::switch::halt::{lemma_decided, model_halt, waiting};
 #[cfg(verus_keep_ghost)]
 use crate::switch::inject::lemma_record_agrees;
 #[cfg(verus_keep_ghost)]
-use crate::switch::spec::apic_msr as spec_apic_msr;
+use crate::switch::spec::{apic_msr as spec_apic_msr, spec_ctrl_apart};
 #[cfg(verus_keep_ghost)]
 use crate::switch::stage_b::early::lemma_late_carries;
 #[cfg(verus_keep_ghost)]
@@ -5868,6 +5868,7 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
         old(block).placement().cpu == Some(old(cpu).cpu()),
         old(cpu).caps() == caps,
         caps.allows(old(block).guest().intercepts),
+        spec_ctrl_apart::<P>(old(block).guest().filter, old(cpu).runs_on()),
         old(block).guest().activity is Active,
         ready(*old(block), caps),
         planning.ok(),
@@ -5952,6 +5953,10 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
     proof {
         assert(pre.guest().nested_root == root);
         assert(pre.guest().vp_tag == tag);
+        assert(pre.guest().filter.reaches(IA32_SPEC_CTRL) ==> P::switches_spec_ctrl(cpu.runs_on()))
+            by {
+            reveal(spec_ctrl_apart);
+        }
         assert(settled(pre, caps)) by {
             proofs::lemma_planned(top, pre, caps);
         }
@@ -6021,6 +6026,7 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
         old(rec).block.placement().cpu == Some(old(cpu).cpu()),
         old(cpu).caps() == caps,
         caps.allows(old(rec).block.guest().intercepts),
+        spec_ctrl_apart::<P>(old(rec).block.guest().filter, old(cpu).runs_on()),
         old(rec).block.guest().activity is Active,
         ready(old(rec).block, caps),
         planning.ok(),
@@ -6050,6 +6056,7 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
         final(rec).block.placement().id == old(rec).block.placement().id,
         final(rec).block.placement().cpu == old(rec).block.placement().cpu,
         final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
+        final(rec).block.guest().filter == old(rec).block.guest().filter,
         final(rec).block.guest().vp_tag == tag,
         final(rec).block.guest().nested_root == root,
         final(rec).block.guest().activity is Active,
@@ -6410,6 +6417,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         old(cpu).current() == Some(old(rec).block.placement().id),
         old(rec).block.placement().cpu == Some(old(cpu).cpu()),
         old(cpu).caps().allows(old(rec).block.guest().intercepts),
+        spec_ctrl_apart::<P>(old(rec).block.guest().filter, old(cpu).runs_on()),
         pic matches Some(v) ==> 16 <= v,
         bus.of_side(old(last)@),
         checkable(*old(rec), old(cpu).caps()),
@@ -6467,6 +6475,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             handled < HANDLED_LIMIT,
             rec.wf(),
             rec.keeps_areas(*old(rec)),
+            spec_ctrl_apart::<P>(old(rec).block.guest().filter, cpu.runs_on()),
             rec.rooted(bus@.sender()),
             checks.cpu() == old(cpu).cpu(),
             rec.areas::<H::Memory>(),

@@ -212,6 +212,10 @@ impl<B> Records<Record<B>> for Image {
 /// answer, which asks hv's CPUs only for the XSAVE components beyond SSE that the VP enables, and
 /// the smoke's VPs keep XCR0 and IA32_XSS at reset, so every call here is a bug.
 impl<B: ControlBlock> Blocks<B> for Image {
+    fn child_filter() -> ChildFilter {
+        stop::fatal(|| error!("child: the smoke dispatches no VP"))
+    }
+
     unsafe fn fresh(_: u64) -> B {
         stop::fatal(|| error!("child: the smoke builds its blocks itself"))
     }
@@ -691,6 +695,10 @@ impl<P: Processor> Processor for Counted<'_, P> {
 
     fn capabilities(&self) -> Caps {
         self.inner.capabilities()
+    }
+
+    fn spec_ctrl_switched(&self) -> bool {
+        self.inner.spec_ctrl_switched()
     }
 
     fn check(&self, block: &P::Block) -> bool {
