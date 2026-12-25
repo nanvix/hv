@@ -2009,14 +2009,16 @@ pub trait Host<B: ControlBlock>: RawReader {
     ///
     /// The CPU, which held `regs` in the registers that hv switches itself, then holds the VP's in each
     /// that hv has to switch for this backend (`switch::held::switched_in`), and the host keeps the root's
-    /// for `leave`, as the token that comes back says.
+    /// for `leave`, in the one place that it has for it, as `root` says.
     fn enter(
         &mut self,
         rec: &mut Record<B>,
         rules: Ghost<MsrRules>,
         regs: &mut Tracked<Held>,
-    ) -> (saved: Tracked<RootHeld>)
+        root: &mut Tracked<RootHeld>,
+    )
         requires
+            old(root)@.root() is None,
             xstate_ok(*old(rec)),
             features_hosted(*old(rec)),
             msrs_take(*old(rec), rules@),
@@ -2030,7 +2032,7 @@ pub trait Host<B: ControlBlock>: RawReader {
             old(rec).block.canonical() ==> final(rec).block.canonical(),
             forall|c: Caps| #[trigger] final(rec).block.filter_ok(c) == old(rec).block.filter_ok(c),
             switched_in(*old(rec), *final(rec), final(regs)@),
-            saved@.root() == old(regs)@,
+            final(root)@.root() == Some(old(regs)@),
     ;
 
     /// Saves the state of the VP of record `rec` that hv switches in software, and switches the
@@ -2039,8 +2041,11 @@ pub trait Host<B: ControlBlock>: RawReader {
     ///
     /// The record then has what the CPU held, `regs`, in the registers that hv has to switch for this
     /// backend, but for XCR0 and IA32_XSS, of which it has the VP's already
-    /// (`switch::held::switched_out`). And the CPU holds in them what the host kept in `enter`, `saved`.
-    fn leave(&mut self, rec: &mut Record<B>, regs: &mut Tracked<Held>, saved: Tracked<RootHeld>)
+    /// (`switch::held::switched_out`). And the CPU holds in them what the host kept in `enter`, as `root`
+    /// said.
+    fn leave(&mut self, rec: &mut Record<B>, regs: &mut Tracked<Held>, root: &mut Tracked<RootHeld>)
+        requires
+            old(root)@.root() is Some,
         ensures
             *final(rec) == (Record {
                 msrs: final(rec).msrs,
@@ -2049,7 +2054,8 @@ pub trait Host<B: ControlBlock>: RawReader {
             }),
             final(rec).keeps_areas(*old(rec)),
             switched_out(*old(rec), *final(rec), old(regs)@),
-            given_back::<B>(saved@.root(), final(regs)@),
+            given_back::<B>(old(root)@.root()->Some_0, final(regs)@),
+            final(root)@.root() is None,
     ;
 
     /// Writes the register page and the exit message's registers from the record `rec` of a stage

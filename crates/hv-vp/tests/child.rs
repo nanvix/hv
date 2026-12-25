@@ -328,13 +328,13 @@ impl Host<Block> for Hv<'_> {
         _: &mut Record<Block>,
         _: Ghost<MsrRules>,
         _: &mut Tracked<Held>,
-    ) -> Tracked<RootHeld> {
+        _: &mut Tracked<RootHeld>,
+    ) {
         assert_eq!(self.entered, self.left, "a run switches in once");
         self.entered += 1;
-        Tracked::assume_new()
     }
 
-    fn leave(&mut self, rec: &mut Record<Block>, _: &mut Tracked<Held>, _: Tracked<RootHeld>) {
+    fn leave(&mut self, rec: &mut Record<Block>, _: &mut Tracked<Held>, _: &mut Tracked<RootHeld>) {
         self.left += 1;
         self.cr8s.push(rec.cr8);
         if self.garbles {
@@ -2758,6 +2758,7 @@ fn dispatch_in<'a>(
         RULES,
         Ghost::assume_new(),
         &mut check_slot(Ghost::assume_new()),
+        &mut Tracked::assume_new(),
         &mut Tracked::assume_new(),
         &mut Tracked::assume_new(),
     )

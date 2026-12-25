@@ -495,7 +495,8 @@ each names its owners here:
   those CPUs, as Linux does for itself (the policies item, below). And XRSTOR always restores x87's error pointers,
   the addresses of its last instruction and operand, only where CPUID Fn8000_0008_EBX[2] is 1 (APM Vol. 2 rev. 3.46
   §11.5.10), as it is on Zen2 (AMD's PPR 55803). Without it, a child could find the root's there, but hv runs no
-  children on older CPUs on bare metal (hv-vp's `Enumerated::below_floor`).
+  children on older CPUs on bare metal (hv-vp's `Enumerated::below_floor`). With it, XSAVEC stores zeros for them where
+  no #MF is pending, so a child, or the root after it, may find zeros there.
 - **A guest's DR7.GD, smp-bringup:** no VMCB intercepts a debug-register access, so a guest may set DR7.GD natively,
   and #VMEXIT keeps it while it disables DR7's breakpoints (`hv_hwspec::svm::regs`). hv's first access of a debug
   register after the exit, in the run's switch of DR0 to DR3, then raises a general-detect #DB before it runs, which

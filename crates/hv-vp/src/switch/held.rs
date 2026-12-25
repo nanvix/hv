@@ -34,27 +34,28 @@ use crate::record::Record;
 
 verus! {
 
-/// What the CPU held in the registers that hv switches itself before `child::Host::enter` loaded a
-/// VP's, the root's, which the host keeps for `leave`. Only `enter` gives one, and `leave` takes it, so
-/// the root gets its own back.
+/// What a dispatch's host keeps of the root's, in the registers that hv switches itself, while the CPU
+/// holds a VP's there. The host has one place for it, so each dispatch has one of these, which says that
+/// it's empty: `child::Host::enter` fills it, and `leave` gives the root its own back from it. So no
+/// second `enter` can have the host keep the VP's in place of the root's.
 pub tracked struct RootHeld {
     // Only ghost code reads it, and plain builds erase ghost code.
     #[allow(dead_code)]
-    ghost root: Held,
+    ghost root: Option<Held>,
 }
 
 impl RootHeld {
-    /// What the CPU held.
-    pub closed spec fn root(self) -> Held {
+    /// What the CPU held before `enter`, if the host keeps it.
+    pub closed spec fn root(self) -> Option<Held> {
         self.root
     }
 }
 
 /// What XRSTOR leaves in XSAVE component `i` from an area with components `e`, whose state the model has
-/// as `state` (`view::loaded`): a number that stands for the component's state, in `Held`'s form. No
-/// proof needs to know it, only that it goes by these: `state` has each byte of the area that XRSTOR
-/// reads but XCOMP_BV's, which `e` fixes (hv-spec's `xsave::rest`), and a component that `state`'s
-/// XSTATE_BV lacks gets its initial configuration.
+/// as `state` (`view::loaded`): a number that stands for the component's state, as XSAVEC would store it,
+/// in `Held`'s form. No proof needs to know it, only that it goes by these: `state` has each byte of the
+/// area that XRSTOR reads but XCOMP_BV's, which `e` fixes (hv-spec's `xsave::rest`), and a component
+/// that `state`'s XSTATE_BV lacks gets its initial configuration.
 pub uninterp spec fn component(e: u64, state: Seq<int>, i: u8) -> int;
 
 /// What the CPU must hold in register `r`, one that hv-vp and its host switch, for the VP of record

@@ -382,11 +382,17 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
         _: &mut Record<K::Block>,
         _: Ghost<MsrRules>,
         _: &mut Tracked<Held>,
-    ) -> Tracked<RootHeld> {
-        Tracked::assume_new()
+        _: &mut Tracked<RootHeld>,
+    ) {
     }
 
-    fn leave(&mut self, _: &mut Record<K::Block>, _: &mut Tracked<Held>, _: Tracked<RootHeld>) {}
+    fn leave(
+        &mut self,
+        _: &mut Record<K::Block>,
+        _: &mut Tracked<Held>,
+        _: &mut Tracked<RootHeld>,
+    ) {
+    }
 
     fn publish(&mut self, _: &Record<K::Block>) {}
 
@@ -747,6 +753,7 @@ fn go_vp<K: SmokeBackend>(
         directory.msr_rules(),
         Ghost::assume_new(),
         &mut hv_virt::flush::check_slot(Ghost::assume_new()),
+        &mut Tracked::assume_new(),
         &mut Tracked::assume_new(),
         &mut Tracked::assume_new(),
     );
