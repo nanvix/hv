@@ -34,13 +34,12 @@ use super::spec_keep;
 use super::steps::Steps;
 #[cfg(verus_keep_ghost)]
 use super::steps::{Did, Own, Phase, Point, Step, displaced};
-use super::{HeldBus, Host, Stop, fetch, keep, vlapic_access};
+use super::{HeldBus, Host, Last, Stop, fetch, keep, vlapic_access};
 #[cfg(verus_keep_ghost)]
 use super::{Probed, redone, spec};
 #[cfg(verus_keep_ghost)]
 use crate::apic::access::spec::spec_page_index;
 use crate::apic::access::{Access, Outcome, apply};
-use crate::apic::history::LocalHistory;
 #[cfg(verus_only)]
 use crate::directory::ipi::spec::bits;
 use crate::record::Record;
@@ -106,7 +105,7 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
     carried: Option<u8>,
     wake: &mut Option<WakeSet>,
     Ghost(cpu): Ghost<P>,
-    last: &mut Tracked<Option<LocalHistory::history>>,
+    last: &mut Tracked<Last>,
     steps: &mut Ghost<Steps<B>>,
     Ghost(left): Ghost<Option<u8>>,
 ) -> (r: Option<Option<(Stop, bool)>>)
@@ -205,7 +204,9 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
             Point { rec: *rec, left, phase: after },
         );
     }
-    *last = Tracked(Some(entries.1));
+    proof {
+        last.borrow_mut().side = Some(entries.1);
+    }
     match probe {
         // Tables that now allow the access leave it to `handle_exit`, which runs the VP again.
         Outcome::Read(_) => if host.spurious(gpa, access) {

@@ -50,7 +50,7 @@ use crate::child::calls::Calls;
 use crate::child::proofs::{lemma_same_guest, lemma_shut};
 use crate::child::steps::Steps;
 use crate::child::{
-    ApicBus, HeldBus, Host, Stop, delivery_ok, run, stop_of, take_event, timer_now,
+    ApicBus, HeldBus, Host, Last, Stop, delivery_ok, run, stop_of, take_event, timer_now,
 };
 #[cfg(verus_keep_ghost)]
 use crate::child::{LatchRefused, Refused, Shown, Unhalted, held_back};
@@ -298,7 +298,7 @@ fn run_page_deadline<B: ControlBlock, H: Host<B>>(
 fn shown_cr8<B: ControlBlock, H: Host<B>>(
     bus: &HeldBus<'_, '_, Record<B>, H::Memory, H::Kicks>,
     rec: &Record<B>,
-    Tracked(last): Tracked<&Option<LocalHistory::history>>,
+    Tracked(last): Tracked<&Last>,
 ) -> (r: (u8, Ghost<(LocalHistory::history, InstanceId)>))
     requires
         bus.of_side(*last),
@@ -309,13 +309,13 @@ fn shown_cr8<B: ControlBlock, H: Host<B>>(
             rec: (Record { cr8: r.0, ..*rec }),
             seen: r.1@.0,
             inst: r.1@.1,
-            last: *last,
+            last: last.side,
         }).ok(),
 {
     let ghost mut seen: (LocalHistory::history, InstanceId) = arbitrary();
     let cr8 = if rec.apic {
         let (lock, instance) = bus.local();
-        let (class, Tracked(entry)) = crate::apic::regs::cr8(lock, instance, Tracked(last));
+        let (class, Tracked(entry)) = crate::apic::regs::cr8(lock, instance, Tracked(&last.side));
         proof {
             seen = (entry, instance@.id());
         }
@@ -357,11 +357,11 @@ fn show_record<B: ControlBlock, H: Host<B>>(
     host: &mut H,
     bus: &HeldBus<'_, '_, Record<B>, H::Memory, H::Kicks>,
     switched: bool,
-    Tracked(last): Tracked<Option<LocalHistory::history>>,
+    Tracked(last): Tracked<&Last>,
 )
     requires
         old(rec).cr8 < 16,
-        bus.of_side(last),
+        bus.of_side(*last),
     ensures
         *final(rec) == (Record {
             cr8: final(rec).cr8,
@@ -373,10 +373,10 @@ fn show_record<B: ControlBlock, H: Host<B>>(
         final(rec).cr8 < 16,
         !old(rec).apic ==> final(rec).cr8 == old(rec).cr8,
 {
-    let (cr8, Ghost(seen)) = shown_cr8::<B, H>(bus, rec, Tracked(&last));
+    let (cr8, Ghost(seen)) = shown_cr8::<B, H>(bus, rec, Tracked(last));
     rec.cr8 = cr8;
     proof {
-        host.shown(Shown { rec: *rec, seen: seen.0, inst: seen.1, last });
+        host.shown(Shown { rec: *rec, seen: seen.0, inst: seen.1, last: last.side });
     }
     if switched {
         host.leave(rec);
@@ -454,7 +454,7 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     stop: Stop,
     switched: bool,
     Ghost(pre): Ghost<Record<P::Block>>,
-    Tracked(last): Tracked<Option<LocalHistory::history>>,
+    Tracked(last): Tracked<&Last>,
 ) -> (r: Finished<P::Block>)
     requires
         old(rec).wf(),
@@ -468,7 +468,7 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         xcr0_ok(old(rec).xcr0, old(rec).limits.features),
         features_hosted(*old(rec)),
         limits_ok(old(rec).table(), old(rec).limits),
-        bus.of_side(last),
+        bus.of_side(*last),
     ensures
         final(cpu).cpu() == old(cpu).cpu(),
         final(cpu).caps() == old(cpu).caps(),
@@ -584,7 +584,7 @@ fn run_loaded<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::
     bus: &HeldBus<'_, '_, Record<P::Block>, M, H::Kicks>,
     asleep: Option<Stop>,
     pic: Option<u8>,
-    last: Tracked<Option<LocalHistory::history>>,
+    last: &mut Tracked<Last>,
     checks: &mut CheckSlot,
     Ghost(start): Ghost<Record<P::Block>>,
     calls: &mut Tracked<Calls>,
@@ -604,7 +604,7 @@ fn run_loaded<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::
         limits_ok(old(rec).table(), old(rec).limits),
         old(rec).rooted(bus@.sender()),
         pic matches Some(v) ==> 16 <= v,
-        bus.of_side(last@),
+        bus.of_side(old(last)@),
     ensures
         final(cpu).cpu() == old(cpu).cpu(),
         final(cpu).caps() == old(cpu).caps(),
@@ -617,13 +617,13 @@ fn run_loaded<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::
         r.3@ matches Some(n) ==> n.of(start, pic, r.0, r.1, *final(rec)),
         final(calls)@.made() == ran::calls(r.3@),
         r.3@ matches Some(n) ==> n.steps.gated() ==> held_back::<P>(n.end.block),
+        bus.of_side(final(last)@),
 {
-    let mut last = last;
     let ghost first = *rec;
     let mut steps: Ghost<Steps<P::Block>> = Ghost(Steps::begin(first, pic));
     let (stop, handled, entered, untaken, wake) = match asleep {
         Some(stop) => (stop, 0, false, pic, None),
-        None => run(cpu, rec, host, bus, pic, &mut last, checks, &mut steps, calls),
+        None => run(cpu, rec, host, bus, pic, last, checks, &mut steps, calls),
     };
     let ghost (end, ended) = (*rec, stop);
     let (stop, Ghost(shown)) = finish_run::<P, H, M>(
@@ -634,7 +634,7 @@ fn run_loaded<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::
         stop,
         asleep.is_none(),
         Ghost(first),
-        last,
+        Tracked(last.borrow()),
     );
     let ghost left = *rec;
     rec.last_cpu = Some(binding.cpu);
@@ -678,7 +678,7 @@ fn run_held<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Bl
     rules: MsrRules,
     asleep: Option<Stop>,
     pic: Option<u8>,
-    last: Tracked<Option<LocalHistory::history>>,
+    last: &mut Tracked<Last>,
     Ghost(inited): Ghost<bool>,
     Ghost(found): Ghost<(Option<u64>, Option<u64>)>,
     checks: &mut CheckSlot,
@@ -700,7 +700,7 @@ fn run_held<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Bl
         },
         binding.last == found.1,
         pic matches Some(v) ==> 16 <= v,
-        bus.of_side(last@),
+        bus.of_side(old(last)@),
     ensures
         final(cpu).cpu() == old(cpu).cpu(),
         final(cpu).caps() == old(cpu).caps(),
@@ -713,6 +713,7 @@ fn run_held<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Bl
         r.0.3@ matches Some(n) ==> n.of(*old(rec), pic, r.0.0, r.0.1, *final(rec)),
         final(calls)@.made() == ran::calls(r.0.3@),
         r.0.3@ matches Some(n) ==> n.steps.gated() ==> held_back::<P>(n.end.block),
+        bus.of_side(final(last)@),
 {
     let ghost caps = cpu.caps();
     // A checkable record stays checkable through the run: loading and clearing the block keep
@@ -965,8 +966,8 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
     let ghost mut side_seen: Option<LocalView> = None;
     // The last entry of the VP's APIC history that the dispatch's holds of the side found or wrote,
     // which the run's holds then replace, and which the dispatch's read of the TPR's class comes at
-    // or after (`Host::shown`).
-    let mut last: Tracked<Option<LocalHistory::history>> = Tracked(None);
+    // or after (`Host::shown`), with the event words' seal, which the run writes the words with.
+    let mut last = Tracked(Last { side: None, words });
     let refusal = {
         let rec = claim.get_mut();
         if let Activity::Shutdown = rec.block.activity() {
@@ -1043,7 +1044,9 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
                                 match hold.0 {
                                     Some(d) => {
                                         let Tracked(entries) = hold.2;
-                                        last = Tracked(Some(entries.2));
+                                        proof {
+                                            last.borrow_mut().side = Some(entries.2);
+                                        }
                                         asleep =
                                         match d {
                                             Some(d) => stop_of(d),
@@ -1115,7 +1118,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
     }
     if let Some(refused) = refusal {
         claim.put_seal(Tracked(seal));
-        claim.put_words(Tracked(words));
+        claim.put_words(Tracked(last.get().words));
         if let Refusal::Shutdown = refused {
             return (Err(refused), Some(slot.run(claim, binding.cpu)), Ghost(seen));
         }
@@ -1141,7 +1144,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
         rules,
         asleep,
         pic,
-        last,
+        &mut last,
         Ghost(inited),
         Ghost((found.last_cpu, old(binding).last)),
         checks,
@@ -1153,7 +1156,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
         spec::lemma_ran(old(cpu), seen->Some_0, rules);
     }
     claim.put_seal(Tracked(seal));
-    claim.put_words(Tracked(words));
+    claim.put_words(Tracked(last.get().words));
     binding.last = Some(key);
     let shut = end_run::<P, H, M>(slot, claim, host, end, deadline);
     (Ok(stop), shut, Ghost(seen))

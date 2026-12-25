@@ -167,7 +167,7 @@ pub mod steps;
 #[cfg(verus_keep_ghost)]
 mod vmm;
 
-pub use held::HeldBus;
+pub use held::{HeldBus, Last};
 
 use call::CallRegs;
 #[cfg(verus_keep_ghost)]
@@ -1861,6 +1861,10 @@ impl<'a, R, M: Records<R>, K: Kick> ApicBus<'a, R, M, K> {
             r.0.cpus() == self.directory().cpus(),
             r.0.apic_id() == self.directory().history_id(self.partition() as nat, self.vp() as nat),
             r.0.instance_id() == self.directory().run_id(self.partition() as nat, self.vp() as nat),
+            r.0.events_id() == self.directory().events_id(
+                self.partition() as nat,
+                self.vp() as nat,
+            ),
             r.0.tag() == self.directory().tag(self.partition() as nat, self.vp() as nat),
     {
         proof {
@@ -2484,7 +2488,7 @@ fn give_back<B: ControlBlock, H: Host<B>>(
     apic: bool,
     carried: Option<u8>,
     e: Injection,
-    last: &mut Tracked<Option<LocalHistory::history>>,
+    last: &mut Tracked<Last>,
     steps: &mut Ghost<Steps<B>>,
 )
     requires
@@ -2521,7 +2525,9 @@ fn give_back<B: ControlBlock, H: Host<B>>(
             untaken(u);
             steps@ = steps@.untake(u);
         }
-        *last = Tracked(Some(entries.1));
+        proof {
+            last.borrow_mut().side = Some(entries.1);
+        }
     }
 }
 
@@ -2549,7 +2555,7 @@ fn keep<B: ControlBlock, H: Host<B>>(
     carried: Option<u8>,
     interrupted: Option<Injection>,
     held: Option<Injection>,
-    last: &mut Tracked<Option<LocalHistory::history>>,
+    last: &mut Tracked<Last>,
     steps: &mut Ghost<Steps<B>>,
 ) -> (r: Option<Injection>)
     requires
@@ -2582,7 +2588,7 @@ fn reassert<B: ControlBlock, H: Host<B>>(
     apic: bool,
     carried: Option<u8>,
     e: Option<Injection>,
-    last: &mut Tracked<Option<LocalHistory::history>>,
+    last: &mut Tracked<Last>,
     steps: &mut Ghost<Steps<B>>,
 )
     requires
@@ -3228,7 +3234,7 @@ fn vlapic_access<P: Processor<Block = B>, B: ControlBlock, M: Records<Record<B>>
     tsc: u64,
     Ghost(info): Ghost<ExitInfo>,
     Ghost(cpu): Ghost<P>,
-    last: &mut Tracked<Option<LocalHistory::history>>,
+    last: &mut Tracked<Last>,
     steps: &mut Ghost<Steps<B>>,
     Ghost(at): Ghost<(Option<u8>, Option<Injection>, Option<u8>)>,
 ) -> (r: (Outcome, Option<WakeSet>, Ghost<Option<Trace>>))
@@ -3250,6 +3256,7 @@ fn vlapic_access<P: Processor<Block = B>, B: ControlBlock, M: Records<Record<B>>
         limits_ok(old(rec).table(), old(rec).limits),
         old(steps)@.at_exit(*old(rec), at.0, info, at.1, at.2),
         old(steps)@.did().own.allows(access),
+        bus.of_side(old(last)@),
     ensures
         final(steps)@.quiet_since(old(steps)@),
         final(steps)@.at_exit(*final(rec), at.0, info, at.1, at.2),
@@ -3323,7 +3330,9 @@ fn vlapic_access<P: Processor<Block = B>, B: ControlBlock, M: Records<Record<B>>
         let to = Point { rec: *rec, left: at.0, phase: after };
         steps@ = steps@.add(found, at.0, phase, Step::Accessed(a), to);
     }
-    *last = Tracked(Some(entries.1));
+    proof {
+        last.borrow_mut().side = Some(entries.1);
+    }
     if let Outcome::Written(Effect::Ipi(icr)) = o {
         let x2apic = !matches!(access, Access::PageWrite(_));
         let (wake, Ghost(trace)) = bus.send_ipi(icr, x2apic, last);
@@ -3552,6 +3561,7 @@ pub(crate) fn timer_now<B: ControlBlock, H: Host<B>>(host: &H) -> (now: Now)
 /// dispatch never finds (`crate::apic`), a VP that isn't active, which a run never plans for
 /// (`apic::halt`), or one with a latched INIT or SIPI, which its next dispatch applies: the run
 /// then ends as hv's own return, with the VP as it was. `last` takes the hold's last entry.
+#[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
 fn plan_b<B: ControlBlock, H: Host<B>>(
     host: &H,
     bus: &HeldBus<'_, '_, Record<B>, H::Memory, H::Kicks>,
@@ -3559,7 +3569,7 @@ fn plan_b<B: ControlBlock, H: Host<B>>(
     state: Interruptibility,
     debug: bool,
     pic: &mut Pic,
-    last: &mut Tracked<Option<LocalHistory::history>>,
+    last: &mut Tracked<Last>,
 ) -> (r: Option<(Plan, Windows, bool, Ghost<PlannedB<B>>)>)
     requires
         state == rec.block.guest().interruptibility(),
@@ -3568,6 +3578,7 @@ fn plan_b<B: ControlBlock, H: Host<B>>(
             rec.block.guest().reg(Reg::Dr7),
         ),
         old(pic).wf(),
+        bus.of_side(old(last)@),
     ensures
         final(pic).wf(),
         r is None ==> *final(pic) == *old(pic),
@@ -3598,7 +3609,9 @@ fn plan_b<B: ControlBlock, H: Host<B>>(
         left,
         Some(now),
     );
-    *last = Tracked(Some(entries.2));
+    proof {
+        last.borrow_mut().side = Some(entries.2);
+    }
     let t = match r {
         None => {
             return None;
@@ -3654,7 +3667,7 @@ fn plan_entry<B: ControlBlock, H: Host<B>>(
     bus: &HeldBus<'_, '_, Record<B>, H::Memory, H::Kicks>,
     rec: &Record<B>,
     pic: &mut Pic,
-    last: &mut Tracked<Option<LocalHistory::history>>,
+    last: &mut Tracked<Last>,
     steps: &mut Ghost<Steps<B>>,
 ) -> (r: Option<EntryPlan<B>>)
     requires
@@ -3777,6 +3790,7 @@ proof fn planned<B: ControlBlock>(
 /// runs, active or woken. A dispatch decides in the hold in which it applies the VP's latches
 /// instead (`dispatch::latch`). `last` takes the hold's last entry. It also returns what the hold
 /// did, for the proofs, at a HLT (`HaltHeld::ok`).
+#[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
 pub(crate) fn halt<B: ControlBlock, H: Host<B>>(
     host: &H,
     bus: &HeldBus<'_, '_, Record<B>, H::Memory, H::Kicks>,
@@ -3784,10 +3798,11 @@ pub(crate) fn halt<B: ControlBlock, H: Host<B>>(
     nmi: bool,
     halting: bool,
     pic: Option<u8>,
-    last: &mut Tracked<Option<LocalHistory::history>>,
+    last: &mut Tracked<Last>,
 ) -> (r: (Option<Stop>, Ghost<HaltHeld>))
     requires
         pic matches Some(v) ==> 16 <= v,
+        bus.of_side(old(last)@),
     ensures
         bus.of_side(final(last)@),
         halting && !nmi ==> r.1@.ok(*rec, pic) && r.0 == r.1@.stop(),
@@ -3830,7 +3845,9 @@ pub(crate) fn halt<B: ControlBlock, H: Host<B>>(
     proof {
         reveal(HaltHeld::ok);
     }
-    *last = Tracked(Some(entries.2));
+    proof {
+        last.borrow_mut().side = Some(entries.2);
+    }
     match r {
         None => (Some(Stop::Interrupted), Ghost(held)),
         Some(None) => (None, Ghost(held)),
@@ -3904,7 +3921,7 @@ fn halt_exit<B: ControlBlock, H: Host<B>>(
     carried: Option<u8>,
     left: Option<u8>,
     Ghost(entry): Ghost<Late<B>>,
-    last: &mut Tracked<Option<LocalHistory::history>>,
+    last: &mut Tracked<Last>,
     steps: &mut Ghost<Steps<B>>,
 ) -> (r: Option<(Stop, bool)>)
     requires
@@ -4663,7 +4680,7 @@ fn settle_exit<P: Processor, H: Host<P::Block>>(
     held: Option<Injection>,
     carried: Option<u8>,
     h: Handled,
-    last: &mut Tracked<Option<LocalHistory::history>>,
+    last: &mut Tracked<Last>,
     steps: &mut Ghost<Steps<P::Block>>,
 )
     requires
@@ -5044,7 +5061,7 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
     served: Option<CallRegs>,
     read: &mut Ghost<HostRead>,
     wake: &mut Option<WakeSet>,
-    last: &mut Tracked<Option<LocalHistory::history>>,
+    last: &mut Tracked<Last>,
     steps: &mut Ghost<Steps<P::Block>>,
     calls: &mut Tracked<Calls>,
 ) -> (r: Option<(Stop, bool)>)
@@ -5270,7 +5287,7 @@ fn unserved_exit<B: ControlBlock, H: Host<B>>(
     disposition: Disposition,
     held: Option<Injection>,
     carried: Option<u8>,
-    last: &mut Tracked<Option<LocalHistory::history>>,
+    last: &mut Tracked<Last>,
     Ghost(caps): Ghost<Caps>,
     steps: &mut Ghost<Steps<B>>,
 ) -> (r: Option<(Stop, bool)>)
@@ -5547,7 +5564,7 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
     Ghost(entry): Ghost<Late<P::Block>>,
     served: Option<CallRegs>,
     wake: &mut Option<WakeSet>,
-    last: &mut Tracked<Option<LocalHistory::history>>,
+    last: &mut Tracked<Last>,
     steps: &mut Ghost<Steps<P::Block>>,
     calls: &mut Tracked<Calls>,
 ) -> (r: (Option<(Stop, bool)>, Pic))
@@ -5832,7 +5849,7 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
     Ghost(root): Ghost<u64>,
     Ghost(tag): Ghost<u64>,
     Tracked(check): Tracked<Refreshed<'_>>,
-    last: &mut Tracked<Option<LocalHistory::history>>,
+    last: &mut Tracked<Last>,
     steps: &mut Ghost<Steps<P::Block>>,
     calls: &mut Tracked<Calls>,
 ) -> (r: Result<ExitInfo, Stop>)
@@ -6027,7 +6044,7 @@ fn before_entry<'a, P: Processor, H: Host<P::Block>>(
     host: &mut H,
     bus: &HeldBus<'_, '_, Record<P::Block>, H::Memory, H::Kicks>,
     pic: &mut Pic,
-    last: &mut Tracked<Option<LocalHistory::history>>,
+    last: &mut Tracked<Last>,
     checks: &'a mut CheckSlot,
     steps: &mut Ghost<Steps<P::Block>>,
     calls: &mut Tracked<Calls>,
@@ -6207,7 +6224,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
     host: &mut H,
     bus: &HeldBus<'_, '_, Record<P::Block>, H::Memory, H::Kicks>,
     pic: Option<u8>,
-    last: &mut Tracked<Option<LocalHistory::history>>,
+    last: &mut Tracked<Last>,
     checks: &mut CheckSlot,
     steps: &mut Ghost<Steps<P::Block>>,
     calls: &mut Tracked<Calls>,
