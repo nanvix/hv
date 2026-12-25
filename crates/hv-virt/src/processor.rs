@@ -47,6 +47,12 @@ pub ghost struct Run {
     /// What the guest left in each register as it exited, as a number, in the same way, and only if
     /// the exit defines it.
     pub left: spec_fn(HwReg) -> int,
+    /// What hv handed over for the entry in each general register, by its number: all 64 bits,
+    /// whatever the guest's mode has of them. `found` speaks only of the ones that it has
+    /// (hv-hwspec's `regs::gpr_held`).
+    pub given: spec_fn(u8) -> u64,
+    /// What hv got back in them after the exit, in the same way.
+    pub taken: spec_fn(u8) -> u64,
     /// The address of the page fault that ended the run, if one did, which the guest finds in CR2 if
     /// the backend hands it that fault.
     pub fault: Option<u64>,
