@@ -172,7 +172,7 @@ pub open spec fn segment(m: Map<u32, u64>, index: u32) -> Segment {
 
 /// The fields that VM-entry checks read, as a VMCS with contents `m`, by encoding, holds them. A
 /// 16-bit or 32-bit field keeps the low bits of the 64-bit operand that VMWRITE wrote to it (SDM
-/// Vol. 2B, VMWRITE), and the model's field has that width.
+/// Vol. 3C §33.3, VMWRITE), and the model's field has that width.
 pub open spec fn decode(m: Map<u32, u64>) -> Checked {
     Checked {
         controls: VmcsControls {
@@ -419,7 +419,7 @@ pub open spec fn acted_on(raw: Exit) -> Option<GivenUp> {
 }
 
 /// A VMREAD of the field with encoding `f` gave a value whose low 32 bits are `x`: what hv keeps
-/// of a field of 32 bits, whose value VMREAD zero-extends (SDM Vol. 2B, VMREAD).
+/// of a field of 32 bits, whose value VMREAD zero-extends (SDM Vol. 3C §33.3).
 pub open spec fn gave32(f: u32, x: u32) -> bool {
     exists|v: u64| #[trigger] vmx::gave(f, v) && v as u32 == x
 }
