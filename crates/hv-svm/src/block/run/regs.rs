@@ -1,18 +1,16 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! What a guest's registers hold under SVM (T6): in a processor, or in the guest's block, as the
-//! VMCB's format and the registers beside the VMCB give it (`held`); and what the guest must find
-//! in each at its next entry, by hv-virt's view of its block (`due`). The view gives what the block
-//! holds (`proofs::lemma_view`). So the guest of each VMRUN runs on its own registers
-//! (`ran_on_own`), from what hv-hwspec's model says that the VMRUN does with the block (`found`,
-//! `left`): it finds what the block holds for it, and the block then holds what it left. Of a
-//! general register, that's the part that the guest's mode has at that point, as the rest is
-//! undefined there (hv-hwspec's `regs::gpr_held`). And what hv keeps of the state that a run left
-//! is due to the guest as the run left it (`settles`). From there to the next VMRUN, or to the exit
-//! that hv sees, hv-svm changes only registers that it takes for itself (`adjusts`), and does at
-//! most one thing for the guest: an instruction that it completes, or a page fault that it hands on
-//! (`followed`). That this holds for every VMRUN of an entry is still open (#3026).
+//! That a guest runs on its own registers under SVM (T6): what the processor holds in each as a
+//! VMRUN enters the guest and as its #VMEXIT comes (`held`), from what hv-hwspec's model says that
+//! the VMRUN does with the block (`found`, `left`); what the guest is due in each, from hv-virt's
+//! view of its block (`due`); and what one `Processor::enter` does over its VMRUNs, of which it may
+//! make several, or none (`carried`, `ended`): the first finds what's due to the guest, each later
+//! one what the one before it left, but for the one thing that hv-svm may do for the guest in
+//! between (`followed`), and what the last one left is due next. Of a general register, that's the
+//! part that the guest's mode has at each point, as the rest is undefined there (hv-hwspec's
+//! `regs::gpr_held`), while hv's own part, what it hands over and takes back, is about all of it.
+//! That hv-svm's runner keeps to that at each VMRUN is still open (#3026).
 //!
 //! Four registers are left out, which hv-svm itself changes around a guest's runs (`adjusted`), and
 //! IA32_SPEC_CTRL (#3025). So is the interrupt shadow, which VMRUN loads and #VMEXIT saves too, but
@@ -33,7 +31,8 @@ use hv_hwspec::svm::state::{
 use hv_hwspec::svm::vmcb as model;
 use hv_hwspec::svm::vmrun::{long_mode, mode};
 use hv_virt::block::ControlBlock;
-use hv_virt::guest::spec::Guest;
+use hv_virt::exit::Exit;
+use hv_virt::guest::spec::{Guest, ran};
 use hv_virt::guest::{Reg, Segment as Name};
 use hv_virt::processor::Run;
 use vstd::prelude::*;
@@ -396,7 +395,137 @@ pub open spec fn run_of(v: Vmrun) -> Run {
         guest: v.guest(),
         found: |r: HwReg| held(v.found(), r),
         left: |r: HwReg| held(v.left(), r),
+        given: |n: u8| whole(v.given(), n),
+        taken: |n: u8| whole(v.taken(), n),
         fault: fault(v.code(), v.info2()),
+    }
+}
+
+/// Run `e` gave guest `g` its own registers, on a processor with capabilities `caps`: the guest found
+/// what it's due in each that the processor can load (`loadable`), and hv handed over all that `g`
+/// has of each general register, whatever the guest's mode has of it.
+pub open spec fn finds(caps: SvmCaps, e: Run, g: Guest) -> bool {
+    &&& forall|r: HwReg| covered(r) && loadable(caps, g, r) ==> #[trigger] (e.found)(r) == due(g, r)
+    &&& forall|n: u8| n < 16 ==> #[trigger] (e.given)(n) == g.reg(Reg::Gpr(n))
+}
+
+/// hv took what the guest of run `e` left into view `g`: what it left in each register, and of each
+/// general one, all that hv got back.
+pub open spec fn takes(e: Run, g: Guest) -> bool {
+    &&& forall|r: HwReg| covered(r) ==> #[trigger] (e.left)(r) == due(g, r)
+    &&& forall|n: u8| n < 16 ==> #[trigger] (e.taken)(n) == g.reg(Reg::Gpr(n))
+}
+
+/// hv enters the guest of run `e` again with view `h`, or has it exit so: hv took what the guest
+/// left, and did at most one thing for it (`followed`). That it's what the run's exit asks for,
+/// `exit::spec::taken_back` says.
+pub open spec fn continues(e: Run, h: Guest) -> bool {
+    exists|g: Guest| takes(e, g) && #[trigger] followed(e.fault, g, h)
+}
+
+/// A processor with capabilities `caps` that had made the runs `before` made one more, which gives
+/// `runs`, in which hv entered the guest with view `t` (`Runner::enter_once`): the guest found what
+/// it was due, and hv took what it left into view `x`, if the exit defines that.
+#[verifier::opaque]
+pub open spec fn ran_once(
+    caps: SvmCaps,
+    before: Seq<Run>,
+    runs: Seq<Run>,
+    t: Guest,
+    x: Option<Guest>,
+) -> bool {
+    &&& runs == before.push(runs.last())
+    &&& runs.last().guest == t
+    &&& finds(caps, runs.last(), t)
+    &&& x matches Some(x) ==> takes(runs.last(), x)
+}
+
+/// An `enter` that started with view `g0` made run `e`, on a processor with capabilities `caps`: hv
+/// entered the guest with a view of its block whose controls are the ones that `enter` started with,
+/// since only what the guest's runs change differs (hv-virt's `ran`), and the event that hv plans for
+/// each entry; and the guest found in each register what was due to it by that view.
+pub open spec fn ran_own(caps: SvmCaps, g0: Guest, e: Run) -> bool {
+    &&& ran(g0, Guest { injection: None, ..e.guest })
+    &&& finds(caps, e, e.guest)
+}
+
+/// The guest that one `enter` started with view `g0`, where the processor had made the runs
+/// `before`, ran on its own registers, and with its own controls, in each of the runs that the
+/// processor made since, which gives `runs` (`ran_own`), on a processor with capabilities `caps`:
+/// hv entered the first with `g0` itself, but for the registers that it takes for itself
+/// (`adjusts`), and each later one with what the one before it left (`continues`).
+#[verifier::opaque]
+pub open spec fn linked(caps: SvmCaps, before: Seq<Run>, runs: Seq<Run>, g0: Guest) -> bool {
+    let n = before.len();
+    &&& before.is_prefix_of(runs)
+    &&& forall|k: int| n <= k < runs.len() ==> #[trigger] ran_own(caps, g0, runs[k])
+    &&& n < runs.len() ==> adjusts(g0, runs[n as int].guest)
+    &&& forall|k: int| n < k < runs.len() ==> #[trigger] continues(runs[k - 1], runs[k].guest)
+}
+
+/// At an entry of an `enter` (`linked`), view `g` follows from what its last run left (`continues`),
+/// or from `g0`, with which it started, if none ran yet.
+#[verifier::opaque]
+pub open spec fn carried(
+    caps: SvmCaps,
+    before: Seq<Run>,
+    runs: Seq<Run>,
+    g0: Guest,
+    g: Guest,
+) -> bool {
+    &&& linked(caps, before, runs, g0)
+    &&& if runs.len() == before.len() {
+        adjusts(g0, g)
+    } else {
+        continues(runs.last(), g)
+    }
+}
+
+/// After a run of an `enter` (`linked`), its last so far: the guest entered it with view `t`, and hv
+/// took what it left into view `x`, if the exit defines that (`ran_once`).
+#[verifier::opaque]
+pub open spec fn ran_last(
+    caps: SvmCaps,
+    before: Seq<Run>,
+    runs: Seq<Run>,
+    g0: Guest,
+    t: Guest,
+    x: Option<Guest>,
+) -> bool {
+    &&& linked(caps, before, runs, g0)
+    &&& before.len() < runs.len()
+    &&& runs.last().guest == t
+    &&& x matches Some(x) ==> takes(runs.last(), x)
+}
+
+/// An `enter` (`linked`) returned exit `exit`, and left view `g`:
+/// - if it made no run, the same is due to the guest as before, and the exit is no run's;
+/// - if it did, what the last one left is due to the guest next, as `carried` has it, and exactly
+///   that if hv sees the last run's exit with what the guest left (`reported`), and completed no
+///   instruction since;
+/// - or nothing that the last one left is kept, since its exit, a shutdown, doesn't define it, or
+///   since hv gave up on the exit. The `enter` then ends with a triple fault or an unsupported
+///   exit, and hv put the block back as that run entered it, so that what that run found is due to
+///   the guest again.
+#[verifier::opaque]
+pub open spec fn ended(
+    caps: SvmCaps,
+    before: Seq<Run>,
+    runs: Seq<Run>,
+    g0: Guest,
+    g: Guest,
+    exit: Exit,
+    reported: bool,
+) -> bool {
+    &&& linked(caps, before, runs, g0)
+    &&& if runs.len() == before.len() {
+        !reported && adjusts(g0, g)
+    } else {
+        ||| continues(runs.last(), g) && (reported ==> takes(runs.last(), g))
+        ||| !reported && (exit is TripleFault || exit is Unsupported) && adjusts(
+            runs.last().guest,
+            g,
+        )
     }
 }
 
