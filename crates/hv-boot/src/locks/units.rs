@@ -32,8 +32,8 @@ verus! {
 
 /// The functions whose registers hv reads, on bus 0, each by its device in bits 7:3 and its
 /// function in bits 2:0: the host bridge, 00:00.0; the graphics, 00:02.0; and the imaging unit,
-/// 00:05.0. One that firmware turned off is "not visible" (DEVEN's D2EN and D5EN: 631122, pages 74
-/// and 75; 655259, 48 and 49; 710723, 77 and 78; 743846, 64 and 65).
+/// 00:05.0. One that firmware turned off is "not visible" (DEVEN's D2EN and D5EN: 631122, pages 73
+/// to 75; 655259, 47 to 49; 710723, 76 to 78; 743846, 63 to 65).
 pub const HOST_BRIDGE: u8 = 0x00;
 
 pub const GRAPHICS: u8 = 0x10;
@@ -54,7 +54,7 @@ pub const WINDOW_BASE: u64 = 0x3ff_fffe_0000;
 pub const WINDOW: u64 = 0x2_0000;
 
 /// GFXVTBAR, in the window: the base of the registers of the graphics' unit. (631122, page 206;
-/// 655259, 87; 710723, 116; 743846, 103.)
+/// 655259, 87; 710723, 116; 743846, 103 and 104.)
 pub const GFXVTBAR: u64 = 0x5400;
 
 /// VTDPVC0BAR, in the window: that of the default unit. (631122, page 208; 655259, 88; 710723, 117;
