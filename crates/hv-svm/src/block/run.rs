@@ -108,12 +108,12 @@ impl Block {
     /// processor's ASIDs (`Cpu::exited`), and a gated entry gives none.
     ///
     /// The record also says from which view of the block hv composed the VMRUN, what the guest found
-    /// in the processor's registers, if it ran, and what it left there, if the exit defines that
-    /// (`regs::found`, `regs::left`): the VMCB's, by hv-hwspec's model of SVM's world switches; the
-    /// general registers but RAX and RSP in `gprs`, which the trampoline loads and saves; and DR0 to
-    /// DR3 in `debug`, which stay in the processor. If the guest ran, the VMRUN adds its run to the
-    /// processor's (`Cpu::spec_runs`), so that no run is missing there. `cpu` is there for these
-    /// alone.
+    /// in the processor's registers, if it ran, before any event that the VMRUN injects, and what it
+    /// left there, if the exit defines that (`regs::found`, `regs::left`): the VMCB's, by hv-hwspec's
+    /// model of SVM's world switches; the general registers but RAX and RSP in `gprs`, which the
+    /// trampoline loads and saves; and DR0 to DR3 in `debug`, which stay in the processor. If the
+    /// guest ran, the VMRUN adds its run to the processor's (`Cpu::spec_runs`), so that no run is
+    /// missing there. `cpu` is there for these alone.
     ///
     /// # Safety
     ///
@@ -149,6 +149,7 @@ impl Block {
                 &&& v.cpu() == prepared.permit.cpu()
                 &&& prepared.permit.given() == Some(v.with())
                 &&& v.code() == final(self).page().control.exit_code
+                &&& v.info2() == final(self).page().control.exit_info2
                 &&& v.guest() == prepared.taken.guest()
                 &&& final(cpu).spec_runs() == if v.code() == VMEXIT_INVALID {
                     old(cpu).spec_runs()
@@ -183,7 +184,8 @@ impl Block {
     /// before the VMRUN and takes back after it (`debug`), since no VM transition switches them. So
     /// the guest finds in each register what the block holds for it, and the block then holds what
     /// the guest left (`regs::ran_on_own`), but where hv-svm changes a register itself
-    /// (`regs::adjusted`).
+    /// (`regs::adjusted`), and in LSTAR, CSTAR, and KernelGsBase where the block holds an address that
+    /// isn't canonical (`regs::loadable`).
     ///
     /// The VMCB holds what `spec::run_frame` allows, the view's registers change, but for
     /// IA32_DEBUGCTL, which only the exit's take-back changes (`conclude_switch`), and nothing else
@@ -234,6 +236,7 @@ impl Block {
                 &&& v.cpu() == prepared.permit.cpu()
                 &&& prepared.permit.given() == Some(v.with())
                 &&& v.code() == final(self).page().control.exit_code
+                &&& v.info2() == final(self).page().control.exit_info2
                 &&& v.guest() == prepared.taken.guest()
                 &&& final(cpu).spec_runs() == if v.code() == VMEXIT_INVALID {
                     old(cpu).spec_runs()

@@ -56,13 +56,18 @@ impl Vmrun {
         self.code
     }
 
+    /// EXITINFO2 of its exit, which has the address of a page fault (§15.12.15).
+    pub open(super) spec fn info2(self) -> u64 {
+        self.info2
+    }
+
     /// hv-virt's view of the block that hv composed the VMRUN from (`block::run::Prepared::taken`).
     pub open(super) spec fn guest(self) -> Guest {
         self.guest
     }
 
-    /// What the guest found in the processor's registers as it entered, if the VMRUN passed its
-    /// checks, so that the guest ran.
+    /// What the guest found in the processor's registers as it entered, before any event that the
+    /// VMRUN injects, if the VMRUN passed its checks, so that the guest ran.
     pub open(super) spec fn found(self) -> State {
         self.found
     }

@@ -19,7 +19,7 @@ use hv_hwspec::regs::{
     IA32_SYSENTER_EIP, IA32_SYSENTER_ESP, Reg as HwReg, SegmentReg,
 };
 use hv_hwspec::svm::caps::{SvmCaps, canonical};
-use hv_hwspec::svm::exit::{VMEXIT_INVALID, save_defined};
+use hv_hwspec::svm::exit::{VMEXIT_EXCP0, VMEXIT_INVALID, save_defined};
 use hv_hwspec::svm::regs::{CSTAR, KERNEL_GS_BASE, LSTAR, SFMASK, STAR};
 use hv_hwspec::svm::state::{
     base_held, compared, cr0_held, dr6_held, dr7_held, rflags_held, vmexit_written, vmload_loaded,
@@ -55,7 +55,7 @@ pub spec const NW_CD: u64 = 0x6000_0000;
 ///
 /// hv-svm writes other registers only for the guest: where it completes one of its instructions, RIP,
 /// RFLAGS.RF, and what the instruction writes (`exits::insn::complete`: general registers, CR0, CR4,
-/// or IA32_EFER); and CR2, for a page fault that its step caught (`step::finish`).
+/// IA32_EFER, or IA32_DEBUGCTL); and CR2, for a page fault that its step caught (`step::finish`).
 pub open spec fn adjusted(r: HwReg) -> bool {
     r is Rip || r is Rflags || r == HwReg::Dr(6) || r == HwReg::Msr(IA32_DEBUGCTL)
 }
@@ -251,9 +251,10 @@ pub open spec fn loadable(caps: SvmCaps, g: Guest, r: HwReg) -> bool {
         ==> canonical(caps, due(g, r) as u64)
 }
 
-/// The guest whose VMCB was `v` at the VMRUN found state `g` as it entered, on a processor with
-/// capabilities `caps`, where hv handed the trampoline the general registers `gprs`, and the
-/// processor held `debug` in DR0 to DR3:
+/// The guest whose VMCB was `v` at the VMRUN found state `g` as it entered, before the VMRUN
+/// delivered the event that it injects, if any (§15.20), on a processor with capabilities `caps`,
+/// where hv handed the trampoline the general registers `gprs`, and the processor held `debug` in
+/// DR0 to DR3:
 /// - what VMRUN loads from the VMCB (§15.5.1), and what the trampoline's VMLOAD does (§15.5.2);
 /// - the general registers but RAX and RSP, which are the VMCB's, as the trampoline loads them;
 /// - DR0 to DR3, which none of these loads, as they were.
@@ -291,8 +292,8 @@ pub open spec fn left(
 
 /// The guest of block `b`, as hv composed it for VMRUN `v`, ran on its own registers, on a processor
 /// with capabilities `caps`, and block `a` holds what it left (`Block::run`): if the guest ran, it
-/// found what it's due by the block's view, and if the exit defines what it left, that is what `a`
-/// holds.
+/// found what it's due by the block's view, in each register that VMLOAD loads as it is (`loadable`),
+/// and if the exit defines what it left, that is what `a` holds.
 #[verifier::opaque]
 pub open spec fn ran_on_own(caps: SvmCaps, b: Block, a: Block, v: Vmrun) -> bool {
     &&& v.code() != VMEXIT_INVALID ==> forall|r: HwReg|
@@ -311,12 +312,23 @@ pub open spec fn settles(s: State, g: Guest) -> bool {
     forall|r: HwReg| covered(r) ==> #[trigger] due(g, r) == held(s, r)
 }
 
+/// The address of the page fault that an exit with code `code` and EXITINFO2 `info2` reports, if it's
+/// a page fault's (§15.12.15).
+pub open spec fn fault(code: u64, info2: u64) -> Option<u64> {
+    if code == VMEXIT_EXCP0 + 14 {
+        Some(info2)
+    } else {
+        None
+    }
+}
+
 /// The run that VMRUN `v` made.
 pub open spec fn run_of(v: Vmrun) -> Run {
     Run {
         guest: v.guest(),
         found: |r: HwReg| held(v.found(), r),
         left: |r: HwReg| held(v.left(), r),
+        fault: fault(v.code(), v.info2()),
     }
 }
 

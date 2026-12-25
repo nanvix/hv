@@ -1056,9 +1056,9 @@ hold, below).
     to DR3, DR6, and the general registers but RSP (above). The model leaves the world switch to hv, and hv's proofs
     stop at its own records (above): no contract says that the processor holds a record's values while the child runs,
     or the root's afterwards. hv-vp's run doesn't see what hv-vmx's entry ensures of those registers either, since
-    hv-virt's `Processor` can't say it. That rests on trusted code (below); on hv-vp's `dispatch`, hv-svm's `Runner`
-    and `Block::run`, and, for the registers that VMX's transitions switch, hv-vmx's `run`, which make the switch
-    without saying so in their contracts; on the run's calls that load a child's XCR0 and IA32_XSS and issue its IBPB
+    hv-virt's `Processor` can't say it. That rests on trusted code (below); on hv-vp's `dispatch`, hv-svm's `Runner`,
+    and, for the registers that VMX's transitions switch, hv-vmx's `run`, which make the switch without saying so in
+    their contracts; on the run's calls that load a child's XCR0 and IA32_XSS and issue its IBPB
     (`Host::xsetbv`, `clear_xss`, `ibpb`). So it rests on review, host tests, and the root payloads' `world` case.
   - What stands at the two ends of the mitigations, which #3025's contracts leave as it was. That hv's glue hands each
     CPU the mitigations that hv-vp chose, and that the trampoline does what its `Switch` says, is trusted. That

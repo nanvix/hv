@@ -38,10 +38,16 @@ pub ghost struct Run {
     // Plain builds compile the record, but leave out `guest::spec`.
     #[cfg(verus_keep_ghost)]
     pub guest: Guest,
-    /// What the guest found in each register as it entered, as a number.
+    /// What the guest found in each register as it entered, before any event that the entry injects,
+    /// as a number. The backend's contracts say of which registers, and on which of their bits: for
+    /// the others, any number stands here.
     pub found: spec_fn(HwReg) -> int,
-    /// What the guest left in each register as it exited, as a number.
+    /// What the guest left in each register as it exited, as a number, in the same way, and only if
+    /// the exit defines it.
     pub left: spec_fn(HwReg) -> int,
+    /// The address of the page fault that ended the run, if one did, which the guest finds in CR2 if
+    /// the backend hands it that fault.
+    pub fault: Option<u64>,
 }
 
 /// A CPU, as a backend runs guests on it.

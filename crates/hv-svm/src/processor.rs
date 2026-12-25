@@ -655,9 +655,13 @@ impl<H> Runner<H> {
         // supports what `set_mitigations` turned on. The block's IA32_DEBUGCTL sets no bit but BTF
         // (`prepare_switch`), and its filter's MSRPM intercepts the guest's writes to the MSR
         // whatever its policy decides (`Filter`'s invariant, `filter::spec::guarded`).
+        let ghost cpu = self.cpu;
         let (e, Tracked(ran)) = unsafe {
             block.run(self.host, self.gate, &mut switch, kick, &mut self.cpu, prepared)
         };
+        proof {
+            self.cpu.lemma_ran_since(&cpu);
+        }
         if let Entry::Gated = e {
             put_back_at(block, &snapshot, Ghost(taken), Ghost(End::Held));
             return (Ran::Gated, snapshot, Ghost(taken));

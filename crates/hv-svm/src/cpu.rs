@@ -171,11 +171,11 @@ pub ghost struct State {
 }
 
 /// A VMRUN that processor `cpu` made (T4), which only the VMRUN itself gives (`Block::run_raw`), and
-/// which that processor's ASIDs hear of once (`Cpu::exited`): what it ran with, the code with which
-/// it exited, hv-virt's view of the block that hv composed it from, and what its guest found in the
-/// processor's registers as it entered, and left there as it exited (T6). No two processors are the
-/// same `cpu`: that's `enable`'s safety condition, and hv's bring-up gives each its own index
-/// (docs/TRUSTED.md, "hv's SVM bring-up").
+/// which that processor's ASIDs hear of once (`Cpu::exited`): what it ran with, the code and the
+/// EXITINFO2 with which it exited, hv-virt's view of the block that hv composed it from, and what its
+/// guest found in the processor's registers as it entered, before any event that the VMRUN injects,
+/// and left there as it exited (T6). No two processors are the same `cpu`: that's `enable`'s safety
+/// condition, and hv's bring-up gives each its own index (docs/TRUSTED.md, "hv's SVM bring-up").
 pub tracked struct Vmrun {
     // Only ghost code reads them, and plain builds erase ghost code.
     #[allow(dead_code)]
@@ -184,6 +184,8 @@ pub tracked struct Vmrun {
     ghost with: Assigned,
     #[allow(dead_code)]
     ghost code: u64,
+    #[allow(dead_code)]
+    ghost info2: u64,
     // Plain builds leave out `hv_virt::guest::spec`.
     #[cfg(verus_keep_ghost)]
     ghost guest: Guest,
@@ -227,12 +229,22 @@ impl Cpu {
         self.runs@
     }
 
-    /// The processor is as `old` was, but for the runs that it has made since (`spec_runs`).
-    pub open spec fn ran_since(&self, old: &Cpu) -> bool {
-        &&& self.spec_caps() == old.spec_caps()
-        &&& self.spec_hsave() == old.spec_hsave()
-        &&& self.spec_mitigations() == old.spec_mitigations()
-        &&& self.spec_asids() == old.spec_asids()
+    /// The processor is as `old` was, but for the runs that it has made since (`spec_runs`): the same
+    /// cell for its flush requests among the rest, in which hv's NMI handler may ask at any time.
+    pub closed spec fn ran_since(&self, old: &Cpu) -> bool {
+        *self == (Cpu { runs: self.runs, ..*old })
+    }
+
+    /// What `ran_since` says of what hv's contracts read of a processor.
+    pub proof fn lemma_ran_since(&self, old: &Cpu)
+        requires
+            self.ran_since(old),
+        ensures
+            self.spec_caps() == old.spec_caps(),
+            self.spec_hsave() == old.spec_hsave(),
+            self.spec_mitigations() == old.spec_mitigations(),
+            self.spec_asids() == old.spec_asids(),
+    {
     }
 
     /// hv's index of the processor, which its guest ASIDs are for (`enable`).
@@ -757,6 +769,7 @@ pub unsafe fn enable(hsave: u64, index: u32, flush_request: &'static AtomicBool)
             &&& hv_hwspec::svm::enable::hsave_pa_ok(cpu.spec_caps()@, hsave)
             &&& cpu.spec_asids().spec_cpu() == index
             &&& cpu.spec_asids().owed()
+            &&& cpu.spec_runs() == Seq::<Run>::empty()
         },
 {
     // SAFETY: the caller guarantees that the processor runs on hv's IDT.
