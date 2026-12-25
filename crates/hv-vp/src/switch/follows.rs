@@ -40,6 +40,7 @@ use crate::child::steps::{Phase, Point, Step, Steps};
 use crate::record::Record;
 
 pub mod exits;
+pub mod live;
 pub mod planned;
 pub mod served;
 pub mod side;
