@@ -120,6 +120,17 @@ pub proof fn lemma_filter_switched<B: ControlBlock>(f: ChildFilter, msr: u32, wr
     lemma_switched::<B>(Reg::Msr(msr), f.spec_ctrl);
 }
 
+/// A child's writes of IA32_XSS exit, under each filter `f` that hv gives a child
+/// (`children_filter`).
+pub proof fn lemma_xss_exits(f: Filter)
+    requires
+        children_filter(f),
+    ensures
+        (f.msr)(IA32_XSS, true),
+{
+    reveal(children_filter);
+}
+
 /// Every access of a child's to a port exits, whatever the port and the access's size, under each
 /// filter `f` that hv gives a child (`children_filter`). So no child reaches a device of the root's,
 /// or puts the machine to sleep, through a port by itself (T3): hv hands each access to the child's

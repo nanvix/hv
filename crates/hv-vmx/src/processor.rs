@@ -39,6 +39,8 @@ use hv_intrinsics::vmx::{vmclear, vmptrld};
 use hv_spec::exit as model;
 #[cfg(verus_only)]
 use hv_virt::block::ControlBlock;
+#[cfg(verus_only)]
+use hv_virt::block::spec::IA32_XSS;
 use hv_virt::caps::Caps as Shared;
 #[cfg(verus_only)]
 use hv_virt::event::spec::len_fits;
@@ -54,6 +56,8 @@ use hv_virt::guest::Reg;
 #[cfg(verus_only)]
 use hv_virt::guest::spec::{Guest, GuestState, ran};
 use hv_virt::held::Held;
+#[cfg(verus_only)]
+use hv_virt::held::keeps;
 use hv_virt::processor::Processor;
 use vstd::prelude::*;
 
@@ -362,7 +366,8 @@ impl Cpu {
     /// instruction that fails although the shadow passed the checks leaves the VMCS's launch state
     /// unknown, so the processor stops there. `check` is the CPU's check of the tables that the guest
     /// runs on, which this uses up (T4). Of `run::run`'s contract, this one passes on only what
-    /// `enter` needs, which keeps `enter`'s proof apart from the rest.
+    /// `enter` needs, which keeps `enter`'s proof apart from the rest. The guest's writes of an MSR
+    /// exit by its block's filter, whose bitmaps the controls that `ready` wrote name.
     fn run(
         &mut self,
         block: &mut Block,
@@ -373,6 +378,9 @@ impl Cpu {
             old(self).current == Some(old(block).vmcs.region),
             old(block).vmcs.checked.host == old(self).host,
             old(block).vmcs.checked.controls.eptp == vmcs::spec::ept_pointer(check@.root()),
+            old(block).vmcs.checked.controls.io_bitmaps(),
+            old(block).vmcs.checked.controls.msr_bitmaps(),
+            old(block).filter.named_by(old(block).vmcs.checked.controls),
         ensures
             *final(self) == (Cpu { soft: final(self).soft, ..*old(self) }),
             forall|b: Block| #[trigger] final(self).spec_valid(&b) == old(self).spec_valid(&b),
@@ -405,6 +413,7 @@ impl Cpu {
                 old(held)@,
                 final(held)@,
             ),
+            keeps(old(held)@, final(held)@, (old(block).guest().filter.msr)(IA32_XSS, true)),
     {
         proof {
             use_type_invariant(&*self);
@@ -419,6 +428,7 @@ impl Cpu {
             run::run(
                 &self.caps,
                 &mut block.vmcs,
+                &block.filter,
                 self.gate,
                 &mut switch,
                 &mut self.soft,
@@ -432,6 +442,10 @@ impl Cpu {
             stall();
         }
         proof {
+            if (old(block).guest().filter.msr)(IA32_XSS, true) {
+                let c = old(block).vmcs.checked.controls;
+                proofs::exits::lemma_writes_exit(c, old(block).filter, IA32_XSS);
+            }
             proofs::lemma_ran_once(*old(self), *old(block), *self, *block, outcome, before, switch);
             proofs::lemma_passes(
                 *old(self),
@@ -1421,6 +1435,9 @@ impl Processor for Cpu {
         }
         let ghost entered = block.vmcs.checked.controls;
         self.ready(block);
+        proof {
+            proofs::exits::lemma_bitmaps_on(*self, *old(block));
+        }
         let ghost prepared = *block;
         let saved = save(block);
         let controls = &block.vmcs.checked.controls;

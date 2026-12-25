@@ -33,6 +33,8 @@ use hv_hwspec::svm::exit::save_defined;
 use hv_hwspec::svm::exit::{VMEXIT_EXCP0, VMEXIT_SHUTDOWN};
 use hv_virt::block::ControlBlock;
 #[cfg(verus_only)]
+use hv_virt::block::spec::IA32_XSS;
+#[cfg(verus_only)]
 use hv_virt::caps::Caps;
 #[cfg(verus_only)]
 use hv_virt::event::spec::len_fits;
@@ -45,6 +47,8 @@ use hv_virt::flush::{Loan, Refreshed};
 use hv_virt::guest::spec::{Guest, ran};
 use hv_virt::guest::{Activity, Reg};
 use hv_virt::held::Held;
+#[cfg(verus_only)]
+use hv_virt::held::keeps;
 use vstd::prelude::*;
 use vstd::slice::slice_subrange;
 
@@ -880,6 +884,7 @@ impl<H: Port + Reentry> Runner<H> {
                 &&& goes_in(b0, *final(block), a)
             },
             passes(old(self).spec_runs(), final(self).spec_runs(), old(held)@, final(held)@),
+            keeps(old(held)@, final(held)@, (b0.guest().filter.msr)(IA32_XSS, true)),
     {
         // Every way out of here returns what a callee promises of the run (`ran_on`, `looping`) and
         // of the next VMRUN (`goes_in`) as it is, and lemmas carry them over this one.
@@ -989,6 +994,7 @@ impl<H: Port + Reentry> Runner<H> {
         ensures
             ran_on(*old(self), *final(self), *old(block), *final(block), info),
             passes(old(self).spec_runs(), final(self).spec_runs(), old(held)@, final(held)@),
+            keeps(old(held)@, final(held)@, (old(block).guest().filter.msr)(IA32_XSS, true)),
     {
         let ghost (r0, b0) = (*self, *block);
         self.iret = Ghost(false);
@@ -1044,6 +1050,7 @@ impl<H: Port + Reentry> Runner<H> {
                 carries(r0, *self, b0, *block),
                 !again ==> self.spec_runs() == r0.spec_runs(),
                 passes(r0.spec_runs(), self.spec_runs(), old(held)@, held@),
+                keeps(old(held)@, held@, (b0.guest().filter.msr)(IA32_XSS, true)),
         {
             let ghost (runs, now) = (self.spec_runs(), held@);
             proof {

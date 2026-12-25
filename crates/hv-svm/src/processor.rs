@@ -43,7 +43,7 @@ use hv_intrinsics::svm::{Entry, Kick, Switch};
 #[cfg(verus_only)]
 use hv_virt::block::ControlBlock;
 #[cfg(verus_only)]
-use hv_virt::block::spec::Placement;
+use hv_virt::block::spec::{IA32_XSS, Placement};
 use hv_virt::caps as virt;
 use hv_virt::exit::{Exit, ExitInfo, GivenUp};
 #[cfg(verus_only)]
@@ -56,6 +56,8 @@ use hv_virt::guest::spec::Guest;
 #[cfg(verus_only)]
 use hv_virt::guest::spec::GuestState;
 use hv_virt::held::Held;
+#[cfg(verus_only)]
+use hv_virt::held::keeps;
 use hv_virt::processor::Processor;
 use vstd::prelude::*;
 
@@ -709,6 +711,7 @@ impl<H> Runner<H> {
             // left there (T6).
             spec::logged(*old(self), *final(self), old(block).guest(), armed, *final(block), r.0),
             regs::passes(old(self).spec_runs(), final(self).spec_runs(), old(held)@, final(held)@),
+            keeps(old(held)@, final(held)@, (old(block).guest().filter.msr)(IA32_XSS, true)),
             final(self).spec_iret() == old(self).spec_iret(),
             r.2@.guest() == old(block).guest(),
             r.2@.placement() == old(block).placement(),
