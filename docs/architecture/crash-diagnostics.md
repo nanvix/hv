@@ -309,8 +309,8 @@ How each case is handled:
     ([obligations](partitions-and-world-switch.md#state-switch-obligations), #3183).
   - **What's left:** a machine check while the CPU's IA32_MCG_STATUS.MCIP is set shuts the CPU down, whatever CR4.MCE
     says (SDM Vol. 3B §18.3.1.2). The CPU sets MCIP as it raises #MC, and the handler clears it once it's done. hv
-    runs no child after a child's machine check, so a child meets this only where the root left MCIP set after a
-    machine check of its own.
+    runs no child after a child's machine check, so a child meets this only where the root has left MCIP set, as after
+    a machine check of its own.
   - **What tests it:** `child-machine-check` and `svm-child-machine-check`, in which QEMU raises a machine check while
     a child runs with its own bit clear ([testing](../testing.md)). QEMU and KVM decide there what the machine check
     does, by the CR4 that the child runs with, so only a real CPU can show that it exits to hv

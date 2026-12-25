@@ -425,6 +425,10 @@ fn a_monitor_command_has_a_marker_and_one_line() {
             "one line",
         ),
         (
+            "[monitor]\nafter = \"x\"\ncommand = \"nmi\\rquit\"",
+            "one line",
+        ),
+        (
             &format!("{screen}[monitor]\nafter = \"x\"\ncommand = \"nmi\""),
             "takes one command",
         ),

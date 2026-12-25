@@ -575,8 +575,9 @@ impl Scenario {
         }
         if let Some(monitor) = &scenario.monitor {
             ensure!(!monitor.after.is_empty(), "[monitor] after can't be empty");
+            // The monitor ends a command at either character.
             ensure!(
-                monitor.command.lines().count() == 1 && !monitor.command.ends_with('\n'),
+                !monitor.command.is_empty() && !monitor.command.contains(['\n', '\r']),
                 "[monitor] command is one line"
             );
             ensure!(
