@@ -2734,9 +2734,9 @@ fn go_with<'a>(
 }
 
 /// Dispatches VP `hv.vp` of partition 0 of `dir` on `cpu`: on an APIC bus that names `dir`, as
-/// `hv`'s bus does from then on, and the CPU that `binding` describes. The host hears of the stop that
-/// the dispatch returns, for which it writes the VMM's message, and of none if the dispatch refuses the
-/// VP.
+/// `hv`'s bus does from then on, and the CPU that `binding` describes. The host hears once of the stop
+/// that the dispatch returns, for which it writes the VMM's message, and of none if the dispatch refuses
+/// the VP.
 fn dispatch_in<'a>(
     cpu: &mut Cpu,
     binding: &mut Binding,
@@ -2756,10 +2756,8 @@ fn dispatch_in<'a>(
         &mut check_slot(Ghost::assume_new()),
         &mut Tracked::assume_new(),
     );
-    assert_eq!(
-        hv.stops.get(before).copied(),
-        dispatched.0.as_ref().ok().copied()
-    );
+    let ended = dispatched.0.as_ref().ok().copied();
+    assert_eq!(hv.stops[before..], *ended.as_slice());
     dispatched
 }
 

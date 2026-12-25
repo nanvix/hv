@@ -1035,10 +1035,11 @@ Nothing checks:
 - the watchdog's calls and `park_if_stopping` (#1093) in the child loop's `entering` and `exited` hooks, and hv's
   NMI handler that its `nmi` hook runs, which #774's glue makes, with the child loop's `Stop::MachineCheck` sending
   #MC to the fatal path (#1035) and the exits counted: review only;
-- that a child's run is hv-spec's steps in order (#3034), that DispatchVp returns to the root as the model's step does
-  where hv refuses the VP's entry (#3031), and of a dispatch, that the records that it saw are the VP's own, that its VP
-  sleeps where the model's does, and that the run checks for 32-bit PAE paging before each entry (#3032): code and
-  review, as [theorem coverage](theorem-coverage.md#t7-hypercall-correctness) says;
+- that a child's run is hv-spec's steps in order (#3034), and that DispatchVp returns to the root as the model's step
+  does in two cases (#3031): where hv shuts down a VP whose XSAVE area XRSTORS wouldn't take, and where it refuses the
+  VP's entry, whose outcome differs from the model's. And of a dispatch, that the records that it saw are the VP's own,
+  that its VP sleeps where the model's does, and that the run checks for 32-bit PAE paging before each entry (#3032).
+  All of this is code and review, as [theorem coverage](theorem-coverage.md#t7-hypercall-correctness) says;
 - the premises of the T7 refinement of the run's steps, which is on main and builds on #912's mapping too (#2231): that
   what hv reads of the host for the exits that take steps of their own is the model's, which hv's DispatchVp glue
   promises (#2938), the cross-CPU part of a flush wait's end and of a stage B VP's events and registers during it
