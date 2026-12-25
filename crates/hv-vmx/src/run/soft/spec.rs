@@ -25,13 +25,17 @@ pub spec const SPEC_CTRL: Reg = Reg::Msr(0x48);
 
 /// Run `run` was of shadow `v`'s guest, a child's if `child`, as hv has to prepare one
 /// (`Prepared::ok`), with `before` as the entry and exit code's switch, which the run left as
-/// `after`: with the IA32_SPEC_CTRL that the guest left, if hv switches the MSR.
+/// `after`. If hv switches IA32_SPEC_CTRL, the guest found there the value that `before` has for
+/// it, and left the one that `after` has.
 pub open spec fn ran_as(run: Run, v: Vmcs, child: bool, before: Switch, after: Switch) -> bool {
     &&& run.prepared.ok(v.launched)
     &&& run.prepared.vmcs == v
     &&& run.prepared.child == child
     &&& run.prepared.switch == before
-    &&& before.spec_ctrl ==> (run.left)(SPEC_CTRL) == after.guest_spec_ctrl
+    &&& before.spec_ctrl ==> {
+        &&& (run.found)(SPEC_CTRL) == before.guest_spec_ctrl
+        &&& (run.left)(SPEC_CTRL) == after.guest_spec_ctrl
+    }
 }
 
 /// Register `r` is a soft one (`vmcs::Soft`): CR2, DR0 to DR3, or DR6.
