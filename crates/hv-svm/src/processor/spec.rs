@@ -40,12 +40,11 @@ pub open spec fn usable(caps: SvmCaps) -> bool {
 
 /// Guest `g`, a child's if `child`, keeps what the interface promises of a child's run since a
 /// start with IA32_DEBUGCTL `debugctl` and activity `activity`: the MSR has gained no bit, and the
-/// guest isn't halted, or waiting for a SIPI, unless it was.
+/// guest is active, or still has that activity.
 pub open spec fn child_kept(child: bool, debugctl: u64, activity: Activity, g: Guest) -> bool {
     child ==> {
         &&& g.reg(Reg::DebugCtl) & !debugctl == 0
-        &&& activity == Activity::Halted || g.activity != Activity::Halted
-        &&& activity == Activity::WaitForSipi || g.activity != Activity::WaitForSipi
+        &&& g.activity == Activity::Active || g.activity == activity
     }
 }
 

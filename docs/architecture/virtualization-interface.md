@@ -147,10 +147,12 @@ stateDiagram-v2
   guest runs, the backend abandons the entry. Nor does an entry that a machine check fails. Either way, the block
   stays as it was, its launch state included, except that the injection it planned comes back as the interrupted
   event;
-- a child's run sets no bit of its IA32_DEBUGCTL, doesn't halt a child that wasn't halted, and doesn't leave one
-  that wasn't waiting for a SIPI waiting: hv intercepts the first two, an INIT exits from a VMX guest, and an SVM
-  guest has no such state. The backend checks all three in the state that the exit saved. Should a check fail, it
-  puts back the state from before the entry and reports an unsupported exit;
+- a child's run sets no bit of its IA32_DEBUGCTL, and leaves the child in the activity that it had, or active: hv
+  intercepts writes of the MSR and HLT, a triple fault exits, an INIT exits from a VMX guest, and an SVM guest has no
+  activity but its block's. The backend checks both in the state that the exit saved. Should a check fail, it puts
+  back the state from before the entry and reports an unsupported exit, which shuts the VP down. The SDM has one way
+  there: a machine check while a VMX guest's CR4.MCE is clear puts the CPU in the shutdown state (Vol. 3A §7.15),
+  which the next NMI's exit saves;
 - the CPU caches translations only under the tag of the block's nested tables, which the processor adds to the tags
   it tracks for the CPU;
 - the CPU virtualizes none of the guest's APIC: a block that passes the entry checks has each APIC virtualization

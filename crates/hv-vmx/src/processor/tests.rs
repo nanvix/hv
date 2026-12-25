@@ -35,6 +35,13 @@ fn a_childs_run_that_halts_it_is_refused() {
 }
 
 #[test]
+fn a_childs_run_that_shuts_it_down_is_refused() {
+    // Activity state 2 is shutdown.
+    assert!(!child_kept(&guest(0, 0), &guest(0, 2)));
+    assert!(!child_kept(&guest(0, 1), &guest(0, 2)));
+}
+
+#[test]
 fn a_childs_run_that_leaves_it_waiting_for_a_sipi_is_refused() {
     // Activity state 3 is wait-for-SIPI.
     assert!(!child_kept(&guest(0, 0), &guest(0, 3)));

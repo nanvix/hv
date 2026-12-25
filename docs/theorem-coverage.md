@@ -1008,11 +1008,11 @@ hold, below).
     (`processor::Gave`, `processor::spec::gave`, #3116): an access to a control register that the block allows but hv
     doesn't take, with the reason and LMSW source that the decoder read; a shadow that fails the entry checks or uses a
     field that `run::run` doesn't write; a saved state that isn't in hv-virt's form or fails the checks; or a child's
-    run that set a bit of its IA32_DEBUGCTL or halted it. For the last three, `enter` puts the block back and gives
-    the unsupported exit whose payload is `u32::MAX`, with the exit reason of the exit that the processor took, or 0
-    where no exit reached it. An exit that reports a machine check during the entry is that machine check, never an
-    unsupported exit, and keeps only its basic exit reason, since the entry left the guest as it was; an exit with any
-    other reason ran the guest (`Exit::entered`).
+    run that set a bit of its IA32_DEBUGCTL, halted it, or shut it down. For the last three, `enter` puts the block
+    back and gives the unsupported exit whose payload is `u32::MAX`, with the exit reason of the exit that the
+    processor took, or 0 where no exit reached it. An exit that reports a machine check during the entry is that
+    machine check, never an unsupported exit, and keeps only its basic exit reason, since the entry left the guest as
+    it was; an exit with any other reason ran the guest (`Exit::entered`).
   - **SVM.** The report is the exit that the VMCB's fields decode to, not the one that hv decoded
     (`processor::spec::took`, #3098): the exit that `Block::route` routed last in this run, from EXITCODE, EXITINFO1,
     EXITINFO2, and DR6 by `exits::decode`'s contract, against hv-hwspec's `svm::exit`, or from the instruction at RIP
@@ -1882,7 +1882,7 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
 | hv-vmx's check for the CPUs that run guests passes only one whose entry capabilities are the bootstrap processor's, once both have narrowed their IA32_DEBUGCTL bits to ones that both have | hv-vmx `caps::Caps::same_entry_caps`, `narrow_debugctl`, `caps::proofs::lemma_narrowed` |
 | A completed instruction leaves RFLAGS.RF clear, and pending the single-step trap that the processor would raise | hv-vp `root::complete` |
 | A MOV to CR0 or LMSW that hv applies for the root leaves a state that the checks accept, given that the completed instruction's state is one, and under SVM, that CR3 is below 4 GiB | hv-vp `root::proofs::lemma_cr0_accepted`, `lemma_cr0_valid`; hv-virt `Processor::lemma_cr0_switch` |
-| An entry of a child leaves its control block neither halted nor waiting for a SIPI unless it was, and gives its IA32_DEBUGCTL no new bit | hv-virt `Processor::enter` |
+| An entry of a child leaves it in the activity that it had, or active, so an active child never comes back halted or shut down, and gives its IA32_DEBUGCTL no new bit | hv-virt `Processor::enter` |
 | The states that the model lets DispatchVp enter are the set that hv-vp defines from the backend's entry checks, given the children's shared capabilities. T7's table says where hv-vp's checks fail | hv-partition `spec::represents`; hv-vp `vps::Children::new`, `record::spec::enterable` |
 | DispatchVp's check refuses a VP exactly where it's in 32-bit PAE paging mode, fails the entry checks, would start with a delivery that VM entry can't make, or has switched MSRs that the CPUs wouldn't take | hv-vp `dispatch::invalid`, `dispatch::spec::checks_fail` |
 
@@ -1948,9 +1948,9 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
   `Processor::lemma_cr0_switch`, which hv-vmx and hv-svm prove, #2389): the exit comes at CPL 0 (`Guest::cr_exit_ok`),
   the CPUs' IA32_VMX_CR0_FIXED1 lets MP, EM, TS, WP, and AM be 1, as discovery requires, and, under SVM, CR3 is below 4
   GiB where the switch leaves IA-32e mode (#2563). What an entry of a child keeps (#1282), vmx-enable: hv-virt's
-  `Processor::enter` now promises that a child's IA32_DEBUGCTL gains no bit, and that a child whose control block wasn't
-  halted isn't halted there after the entry, and (#2231) that one that wasn't waiting for a SIPI isn't waiting after it.
-  hv-vmx and hv-svm check all three at every exit, in the state that the exit saved; should a check fail, it puts back
+  `Processor::enter` now promises that a child's IA32_DEBUGCTL gains no bit, and that a child comes back active, or in
+  the activity that its control block had before the entry (#2231, #3034).
+  hv-vmx and hv-svm check both at every exit, in the state that the exit saved; should a check fail, it puts back
   the state from before the entry and reports an unsupported exit. `ControlBlock::lemma_absent` adds that a register
   that isn't well-formed reads 0, which hv-vmx proves of its view. A new VP's control block, as CreateVp builds it, is
   in real mode at hv-virt's view, which is #965's premise for a new VP (#931), vp-regs. A child VP's control block,

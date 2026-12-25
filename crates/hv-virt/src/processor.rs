@@ -264,9 +264,9 @@ pub trait Processor {
     /// round, an NMI that the guest took, or one whose handler runs at the entry, keeps NMIs
     /// blocked until an IRET of the guest's may have ended the blocking (`iret_ran`), so that no
     /// NMI's handler runs nested in another's, as on bare metal. A child's run
-    /// sets no bit of its IA32_DEBUGCTL, doesn't halt it unless it was halted, and doesn't leave it
-    /// waiting for a SIPI unless it was waiting: an INIT exits from a VMX guest (SDM Vol. 3C
-    /// §28.2), and an SVM guest has no such state. The backend checks all three in the state that
+    /// sets no bit of its IA32_DEBUGCTL, and leaves it in the activity that it had, or active: its
+    /// HLT and its triple faults exit, as an INIT does from a VMX guest (SDM Vol. 3C §28.2), and an
+    /// SVM guest has no activity but the block's. The backend checks both in the state that
     /// the exit saved and, should a check fail, puts back the state from before the entry and
     /// reports an unsupported exit, as for the other checks. A backend may hold the entry back when
     /// hv has work for the CPU (`Exit::Gated`), and a machine check may fail it
@@ -322,10 +322,8 @@ pub trait Processor {
             old(block).placement().child ==> final(block).guest().reg(Reg::DebugCtl) & !old(
                 block,
             ).guest().reg(Reg::DebugCtl) == 0,
-            old(block).placement().child && old(block).guest().activity != Activity::Halted
-                ==> final(block).guest().activity != Activity::Halted,
-            old(block).placement().child && old(block).guest().activity != Activity::WaitForSipi
-                ==> final(block).guest().activity != Activity::WaitForSipi,
+            old(block).placement().child ==> final(block).guest().activity == Activity::Active
+                || final(block).guest().activity == old(block).guest().activity,
             final(self).valid(final(block)),
             final(self).controls_ok(final(block)) == old(self).controls_ok(old(block)),
             final(block).canonical(),
