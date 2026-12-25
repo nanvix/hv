@@ -28,6 +28,7 @@ use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_virt::reflect::RFLAGS_RF;
 use hv_vp::apic::{Activity as Side, Local, store};
+use hv_vp::child::calls::Calls;
 use hv_vp::child::{ApicBus, Events, HeldBus, Host, Stop, Windows, delivery_ok, take_event};
 use hv_vp::directory::events::Entry;
 use hv_vp::directory::interrupt::Fixed;
@@ -399,6 +400,7 @@ impl Host<Block> for Hv<'_> {
         _: Ghost<Block>,
         _: Tracked<&NestedRoot>,
         _: &'a mut CheckSlot,
+        _: &mut Tracked<Calls>,
     ) -> Option<Tracked<Refreshed<'a>>> {
         self.roots.push((p, root));
         (!self.closing).then(Tracked::assume_new)
@@ -543,7 +545,7 @@ impl Host<Block> for Hv<'_> {
         self.has_ibpb
     }
 
-    fn ibpb(&mut self) {
+    fn ibpb(&mut self, _: &mut Tracked<Calls>) {
         self.ibpbs += 1;
     }
 }
@@ -564,6 +566,7 @@ fn run(cpu: &mut Cpu, rec: &mut Record<Block>, hv: &mut Hv) -> (Stop, u32, bool)
         &mut Tracked::assume_new(),
         &mut check_slot(Ghost::assume_new()),
         &mut Ghost::assume_new(),
+        &mut Tracked::assume_new(),
     );
     assert_eq!(pic, None);
     assert_eq!(wake, None);
@@ -975,6 +978,7 @@ fn run_b(
         &mut Tracked::assume_new(),
         &mut check_slot(Ghost::assume_new()),
         &mut Ghost::assume_new(),
+        &mut Tracked::assume_new(),
     );
     (stop, left)
 }
@@ -2744,6 +2748,7 @@ fn dispatch_in<'a>(
         RULES,
         Ghost::assume_new(),
         &mut check_slot(Ghost::assume_new()),
+        &mut Tracked::assume_new(),
     )
 }
 

@@ -341,6 +341,16 @@ pub open spec fn rflags_kept(s: Save, y: u64) -> bool {
     &&& bit(s.cr0, 0) && !bit(s.efer, 10) ==> rflags_held(y) == rflags_held(s.rflags)
 }
 
+/// Guest `g` still has what block `b` holds, after a run, of what hv-svm itself changes around a
+/// run: RIP, RFLAGS (`rflags_kept`), DR6, and the pending debug exceptions, which only the block
+/// has.
+pub open spec fn adjusted_kept(b: Block, g: Guest) -> bool {
+    let h = b.guest();
+    &&& g.reg(Reg::Rip) == h.reg(Reg::Rip) && g.reg(Reg::Dr6) == h.reg(Reg::Dr6)
+    &&& rflags_kept(b.page().save, g.reg(Reg::Rflags))
+    &&& g.reg(Reg::PendingDebug) == h.reg(Reg::PendingDebug)
+}
+
 /// The bits of CR0 and CR4 that hv owns in guest `taken`, from before an entry, are in guest `g`,
 /// after its run, as `taken` held them, as hv-virt's `ran` asks: the guest can't change them
 /// without an exit.

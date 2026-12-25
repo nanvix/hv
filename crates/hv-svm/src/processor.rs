@@ -65,6 +65,8 @@ use crate::block::Block;
 use crate::block::DEBUGCTL_BTF;
 #[cfg(verus_only)]
 use crate::block::entry::spec::{accepts, apic_unvirtualized, controls_ok, entered, valid};
+#[cfg(verus_only)]
+use crate::block::events::spec::injected_rip;
 #[cfg(verus_keep_ghost)]
 use crate::block::exit::Broke;
 use crate::block::exit::End;
@@ -79,9 +81,9 @@ use crate::block::run::proofs::{
 #[cfg(verus_only)]
 use crate::block::run::regs::proofs::lemma_settles_but;
 #[cfg(verus_only)]
-use crate::block::run::regs::{adjusts, handed, settles};
+use crate::block::run::regs::{handed, settles};
 #[cfg(verus_only)]
-use crate::block::run::spec::{holds, owned_kept, same, switched};
+use crate::block::run::spec::{adjusted_kept, holds, owned_kept, same, switched};
 use crate::block::run::{Prepared, Snapshot};
 use crate::caps::Caps;
 use crate::cpu::{Cpu, Mitigations, Paging, Permit, Vmrun};
@@ -612,9 +614,11 @@ impl<H> Runner<H> {
             final(self).spec_valid(&r.2@),
             r.2@.spec_iret_step() == old(block).spec_iret_step(),
             holds(r.1, r.2@),
-            final(block).guest() == (Guest { regs: final(block).guest().regs, ..r.2@.guest() }),
-            final(block).guest().reg(Reg::DebugCtl) == r.2@.guest().reg(Reg::DebugCtl),
-            adjusts(r.2@.guest(), final(block).guest()),
+            // The VMRUN enters past a software event's instruction, and the block keeps where RIP
+            // goes back to if the exit cuts the delivery short.
+            final(block).guest() == r.2@.guest().with_reg(Reg::Rip, injected_rip(r.2@.guest())),
+            final(block).entry_rip() == injected_rip(r.2@.guest()),
+            final(block).rewind_rip() == r.2@.guest().reg(Reg::Rip),
             final(block).placement() == r.2@.placement(),
             r.2@.canonical() ==> final(block).canonical(),
             forall|c: virt::Caps| #[trigger] final(block).filter_ok(c) == r.2@.filter_ok(c),
@@ -792,13 +796,15 @@ impl<H> Runner<H> {
     }
 
     /// Step 5 of `enter_once` after a run of `block` that wasn't gated, which exited with code
-    /// `code`. The run came from block `taken`, which `snapshot` holds, with the trampoline's switch
-    /// `switch`, which took IA32_DEBUGCTL if `debugctl`. It puts the snapshot back where the run left
-    /// nothing to keep (`Ran`), and then gives up the block's ASID, since the run may have cached
-    /// translations, under it, of state that the put-back discards; otherwise it takes back the VP's
-    /// IA32_SPEC_CTRL, and, where step 3 switched IA32_DEBUGCTL, the clear of BTF that a #DB made
-    /// there, and settles the save area. A step's run switches nothing (`Block::prepare_switch`), so
-    /// its exit leaves the VP's IA32_DEBUGCTL as it was.
+    /// `code`. The run came from block `taken`, which `snapshot` holds, with the trampoline's
+    /// switch `switch`, which took IA32_DEBUGCTL if `debugctl`. It puts the snapshot back where the
+    /// run left nothing to keep (`Ran`), and then gives up the block's ASID, since the run may have
+    /// cached translations, under it, of state that the put-back discards; otherwise it takes back
+    /// the VP's IA32_SPEC_CTRL, and, where step 3 switched IA32_DEBUGCTL, the clear of BTF that a
+    /// #DB made there, and settles the save area. A step's run switches nothing
+    /// (`Block::prepare_switch`), so its exit leaves the VP's IA32_DEBUGCTL as it was. What hv-svm
+    /// changes itself around a run stays as the guest left it (`adjusted_kept`), and so does where
+    /// RIP goes back to.
     ///
     /// Its contract says only what `enter_once` ensures of the block, so that `enter_once`'s query
     /// doesn't carry the terms of these steps.
@@ -839,6 +845,9 @@ impl<H> Runner<H> {
                     ..taken.guest()
                 })
                 &&& settles(handed(*old(block), *switch), final(block).guest())
+                &&& adjusted_kept(*old(block), final(block).guest())
+                &&& final(block).entry_rip() == old(block).entry_rip()
+                &&& final(block).rewind_rip() == old(block).rewind_rip()
                 &&& owned_kept(final(block).guest(), taken.guest())
                 &&& !debugctl ==> final(block).guest().reg(Reg::DebugCtl) == old(block).guest().reg(
                     Reg::DebugCtl,

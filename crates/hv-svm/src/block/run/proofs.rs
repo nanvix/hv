@@ -25,7 +25,7 @@ use super::Prepared;
 use super::regs::proofs::lemma_advanced;
 use super::regs::{adjusts, ran_on_own};
 use super::spec::{
-    Entry, alike, entered_from, entry, made, passes, rflags_kept, run_frame, same, settled,
+    Entry, adjusted_kept, alike, entered_from, entry, made, passes, run_frame, same, settled,
     settled_rflags, settled_segment, switched,
 };
 use crate::asid::proofs::{lemma_must_flush, lemma_tlb_control};
@@ -64,12 +64,15 @@ pub(super) proof fn lemma_run_kept(a: Block, b: Block)
             ..a.guest()
         }),
         b.guest().reg(Reg::DebugCtl) == a.guest().reg(Reg::DebugCtl),
+        b.guest().reg(Reg::PendingDebug) == a.guest().reg(Reg::PendingDebug),
         b.placement() == a.placement(),
         forall|c: Caps| #[trigger] b.filter_ok(c) == a.filter_ok(c),
         a.canonical() && save_defined(b.page().control.exit_code) ==> b.exited(),
 {
     lemma_reg(b, Reg::DebugCtl);
     lemma_reg(a, Reg::DebugCtl);
+    lemma_reg(b, Reg::PendingDebug);
+    lemma_reg(a, Reg::PendingDebug);
     let (x, y) = (a.page()@, b.page()@);
     assert(y.control.tsc_offset == x.control.tsc_offset);
     assert(y.control.nested_cr3 == x.control.nested_cr3);
@@ -344,15 +347,14 @@ pub proof fn lemma_settled_rflags(x: u64, cr0: u64, efer: u64)
 }
 
 /// Settling the state-save area that a run left in block `b` (`Block::settle`), which gives `a`,
-/// keeps RIP, DR6, and RFLAGS (`spec::rflags_kept`), of which `regs::settles` doesn't speak: hv-svm
-/// changes them itself around a run, but not there.
+/// keeps what hv-svm changes itself around a run (`spec::adjusted_kept`), of which `regs::settles`
+/// doesn't speak.
 pub proof fn lemma_settled_adjusted(b: Block, a: Block)
     requires
         a.page().save == settled(b.page().save),
+        a.reg_view(Reg::PendingDebug) == b.reg_view(Reg::PendingDebug),
     ensures
-        a.guest().reg(Reg::Rip) == b.guest().reg(Reg::Rip),
-        a.guest().reg(Reg::Dr6) == b.guest().reg(Reg::Dr6),
-        rflags_kept(b.page().save, a.guest().reg(Reg::Rflags)),
+        adjusted_kept(b, a.guest()),
 {
     let s = b.page().save;
     lemma_settled_rflags(s.rflags, s.cr0, s.efer);
@@ -361,6 +363,8 @@ pub proof fn lemma_settled_adjusted(b: Block, a: Block)
     lemma_reg(a, Reg::Dr6);
     lemma_reg(b, Reg::Dr6);
     lemma_reg(a, Reg::Rflags);
+    lemma_reg(a, Reg::PendingDebug);
+    lemma_reg(b, Reg::PendingDebug);
 }
 
 /// Settling the state-save area that a run left in block `b` (`Block::settle`), which gives `a`, leaves

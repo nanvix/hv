@@ -397,6 +397,7 @@ pub fn apply(
         r.1@.0.value() is None <==> r.1@.1.value() is None,
         r.0 is Written ==> r.1@.1.key() == r.1@.0.key() + 1,
         !(r.0 is Written) ==> r.1@.1 == r.1@.0,
+        access is Read || access is Cr8Read || access is PageRead ==> r.1@.1 == r.1@.0,
         r.1@.0.value() is Some ==> applies(
             r.1@.0.value()->Some_0,
             r.1@.1.value()->Some_0,
