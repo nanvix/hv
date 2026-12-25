@@ -411,8 +411,9 @@ that stays unproven; see each path's "Nothing checks".
 
   The T7 refinement of its steps is on main (#2231): each hold, exit and return of the run is the model's step for the
   VP where the run's code states it, which leaves out some returns, such as a stage A VP's HLT (#3031), given four
-  premises, which the paragraph below names where it takes them. That the run is the sequence of these steps is argued
-  here, and no contract says it (#3034). Two of the premises have an issue under #2033: the cross-CPU part of a flush
+  premises, which the paragraph below names where it takes them. The run returns its own steps, each from where the one
+  before it ended (`child::steps::Steps`). That hv-spec's go along with them, and with the holds in between, is argued
+  here (#3034). Two of the premises have an issue under #2033: the cross-CPU part of a flush
   wait's end and of a stage B VP's events during it (#2820), and the registers that a stage B VP's vLAPIC access
   completes (#2784). The third, the registers of the exits that hv serves itself, `switch::effected` proves from the
   backends' report of the exit, which `Processor::enter` ensures and the run states (#2787). The fourth, under which
@@ -1024,7 +1025,7 @@ Nothing checks:
 - the watchdog's calls and `park_if_stopping` (#1093) in the child loop's `entering` and `exited` hooks, and hv's
   NMI handler that its `nmi` hook runs, which #774's glue makes, with the child loop's `Stop::MachineCheck` sending
   #MC to the fatal path (#1035) and the exits counted: review only;
-- that a child's run is the sequence of its steps (#3034), that DispatchVp returns to the root as the model's step does
+- that a child's run is hv-spec's steps in order (#3034), that DispatchVp returns to the root as the model's step does
   (#3031), and of a dispatch, that the records that it saw are the VP's own, that its VP sleeps where the model's does,
   and that the run checks for 32-bit PAE paging before each entry (#3032): code and review, as
   [theorem coverage](theorem-coverage.md#t7-hypercall-correctness) says;
