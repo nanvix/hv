@@ -8,8 +8,8 @@
 //!   its flush of it (`lemma_system_flush`), its enter (`lemma_system_enter`), and the two halves
 //!   of a purge (`lemma_system_begin_purge`, `lemma_system_purge`). Each changes only that CPU's
 //!   protocol state and cache (`lemma_system_cpu`).
-//! - Between its publish and its enter, and during the refresh before each re-entry, a CPU runs
-//!   hv: `system_ok` asks only its protocol state.
+//! - Between its publish and its enter, and during a refresh, before a re-entry or for an NMI, a
+//!   CPU runs hv: `system_ok` asks only its protocol state.
 //! - What happens without the table's lock (`lemma_system_unlocked`): a VP's run, an exit that hv
 //!   handles, an injection, an IPI, and the two steps of hv-spec's that switch a CPU, a dispatch's
 //!   DispatchVp step, to the child, and the exit that ends it, to the root. From each of those to
@@ -268,11 +268,14 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// CPU `c` enters partition `p`, having read generation `g` of it and flushed it at `g` or
-    /// later (`lemma_cpu_enter`). hv-spec has `c` run a VP of `p` already: at a dispatch's first
-    /// enter, since DispatchVp's step; at each re-entry; and as `c` enters the root again, since
-    /// the exit that ended its dispatch (`lemma_system_unlocked`). The machine is then in `st` with
-    /// c's cache the protocol's (`settle`), and c's context from then on, `ctxs2(c)`, names p's
-    /// pointer.
+    /// later (`lemma_cpu_enter`). The machine is then in `st` with each CPU's cache the protocol's
+    /// where the CPU is inside the partition that hv-spec has it run (`settle`):
+    /// - before an entry, that's `p`: at a dispatch's first enter, since DispatchVp's step; at each
+    ///   re-entry; and as `c` enters the root again, since the exit that ended its dispatch
+    ///   (`lemma_system_unlocked`). Then c's context, `ctxs2(c)`, names p's pointer;
+    /// - an NMI's refresh enters the partition that `c` publishes, which may be another one: the
+    ///   root's, after DispatchVp's step, or the child's, after that exit. hv runs on after it, so
+    ///   nothing is asked of c's context (`running_ok`).
     pub proof fn lemma_system_enter<C: CacheModel>(
         &self,
         st: State,
@@ -291,8 +294,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     )
         requires
             self.system_ok::<C>(st, s, tlbs, ctxs, pm, caches, caps, eptp),
-            st.cpus.contains_key(c),
-            st.running(c).partition == p,
+            s.local.contains_key(c),
             s.local[c].phase == (Phase::Checked { p, g }),
             s.local[c].flushed_gen(p) >= g,
             s2.local == s.local.insert(
@@ -306,7 +308,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             protocol_ok(s2),
             self.agrees(s2),
             forall|d: CpuId| d != c ==> #[trigger] ctxs2(d) == ctxs(d),
-            C::ptr(ctxs2(c)) == eptp(p),
+            st.cpus.contains_key(c) && st.running(c).partition == p ==> C::ptr(ctxs2(c)) == eptp(p),
         ensures
             self.system_ok::<C>(
                 settle(st, s2, self.history()),
@@ -320,12 +322,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             ),
     {
         let st2 = settle(st, s2, self.history());
-        // The partition that `c` runs is the root, or a live child.
-        assert(self.running_ok::<C>(st, s, ctxs, eptp, c));
-        assert(self.ept_partition(p)) by {
-            assert(st.partitions.contains_key(p));
-            assert(self.unrun(st).partitions.contains_key(p));
-        }
+        // The partition that `c` enters is the root, or a live child.
+        self.lemma_running(self.unrun(st), s2, c, p);
         // The other CPUs' caches are the protocol's already, or stay as they are.
         assert forall|d: CpuId| #[trigger] st.cpus.contains_key(d) implies s2.local.contains_key(d)
             && (d != c ==> st2.cpus[d] == st.cpus[d]) by {
