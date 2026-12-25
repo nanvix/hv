@@ -47,14 +47,15 @@ mod tests;
 #[cfg(verus_only)]
 use proofs::{
     lemma_after_refl, lemma_after_trans, lemma_cleared, lemma_collected, lemma_count_full,
-    lemma_count_grown, lemma_highest, lemma_none, lemma_within_order,
+    lemma_count_grown, lemma_highest, lemma_none, lemma_took, lemma_within_order,
 };
 use protocol::EventProtocol;
 #[cfg(verus_only)]
 use protocol::{Seal, within};
 #[cfg(verus_only)]
 use spec::{
-    ALL, after, collected, count, place, quiet, standing, storable, vectors, with_set, with_stored,
+    ALL, after, collected, count, gave, next, place, quiet, standing, storable, took, vectors,
+    with_cleared, with_set, with_stored,
 };
 
 verus! {
@@ -214,14 +215,15 @@ impl EventWord {
     }
 
     /// Sets the bits of `bits`, the place of event `e`, which joins the words' events, as one write
-    /// of a dispatch's that `clock` counts: the words' seal, `seal`, is open.
+    /// of a dispatch's that `clock` counts: the words' seal, `seal`, is open. Returns the history's
+    /// entries for the words that the write found and left.
     fn give(
         &self,
         bits: u64,
         Ghost(e): Ghost<Event>,
         Tracked(clock): Tracked<&ClockInvariant>,
         Tracked(seal): Tracked<&EventProtocol::seal>,
-    )
+    ) -> (r: Tracked<(Entry, Entry)>)
         requires
             clock.constant() == self.instance_id(),
             clock.namespace() == CLOCK,
@@ -230,16 +232,24 @@ impl EventWord {
             place(e.vector) == (self.index() as int, bits),
             seal.instance_id() == self.instance_id(),
             seal.value() is Open,
+        ensures
+            r@.0.instance_id() == self.instance_id(),
+            next(r@.0, r@.1),
+            standing(r@.0.value()),
+            standing(r@.1.value()),
+            r@.1.value() == with_set(r@.0.value(), self.index() as int, bits, e),
     {
         proof {
             use_type_invariant(self);
         }
         let tracked credit = create_open_invariant_credit();
+        let tracked mut seen: Option<(Entry, Entry)> = None;
         atomic_with_ghost!(
             &self.value => fetch_or(bits);
             ghost g => {
                 open_atomic_invariant_in_proof!(credit => clock => ticks => {
-                    let tracked (mut time, mut now, _) = ticks;
+                    let tracked (mut time, mut now, found) = ticks;
+                    self.instance.borrow().latest(found.key(), &time, &now, &found);
                     let tracked (Tracked(word), Tracked(latest)) = self.instance.borrow().give(
                         self.index@,
                         bits,
@@ -249,11 +259,14 @@ impl EventWord {
                         &mut now,
                         seal,
                     );
+                    self.instance.borrow().latest(latest.key(), &time, &now, &latest);
                     g = word;
+                    seen = Some((found, latest));
                     ticks = (time, now, latest);
                 });
             }
         );
+        Tracked(seen.tracked_unwrap())
     }
 
     /// Makes the sealed word hold `v`, as one write of the VP port's that `clock` counts and `mark`
@@ -327,13 +340,13 @@ impl EventWord {
 
     /// Clears the bits of `bits`, as one write of a dispatch's that `clock` counts, and so does the
     /// words' seal, `seal`, which is open: every event whose place they clear leaves the words'
-    /// events.
+    /// events. Returns the history's entries for the words that the write found and left.
     fn unset(
         &self,
         bits: u64,
         Tracked(clock): Tracked<&ClockInvariant>,
         Tracked(seal): Tracked<&mut EventProtocol::seal>,
-    )
+    ) -> (r: Tracked<(Entry, Entry)>)
         requires
             clock.constant() == self.instance_id(),
             clock.namespace() == CLOCK,
@@ -342,16 +355,23 @@ impl EventWord {
         ensures
             final(seal).instance_id() == self.instance_id(),
             final(seal).value() == (Seal::Open { clears: old(seal).value()->clears + 1 }),
+            r@.0.instance_id() == self.instance_id(),
+            next(r@.0, r@.1),
+            standing(r@.0.value()),
+            standing(r@.1.value()),
+            r@.1.value() == with_cleared(r@.0.value(), self.index() as int, bits),
     {
         proof {
             use_type_invariant(self);
         }
         let tracked credit = create_open_invariant_credit();
+        let tracked mut seen: Option<(Entry, Entry)> = None;
         atomic_with_ghost!(
             &self.value => fetch_and(!bits);
             ghost g => {
                 open_atomic_invariant_in_proof!(credit => clock => ticks => {
-                    let tracked (mut time, mut now, _) = ticks;
+                    let tracked (mut time, mut now, found) = ticks;
+                    self.instance.borrow().latest(found.key(), &time, &now, &found);
                     let tracked (Tracked(word), Tracked(latest)) = self.instance.borrow().unset(
                         self.index@,
                         bits,
@@ -360,11 +380,14 @@ impl EventWord {
                         &mut now,
                         &mut *seal,
                     );
+                    self.instance.borrow().latest(latest.key(), &time, &now, &latest);
                     g = word;
+                    seen = Some((found, latest));
                     ticks = (time, now, latest);
                 });
             }
         );
+        Tracked(seen.tracked_unwrap())
     }
 
     /// The word, as one read finds it, with the history's entry for the time of the read, which
@@ -572,20 +595,24 @@ impl EventWords {
         );
     }
 
-    /// As `set`, but a dispatch's write, for which the words' seal, `seal`, is open.
+    /// As `set`, but a dispatch's write, for which the words' seal, `seal`, is open. Returns the
+    /// history's entries for the words that it found and left (`gave`).
     pub fn give(
         &self,
         i: usize,
         bits: u64,
         Ghost(v): Ghost<nat>,
         Tracked(seal): Tracked<&EventProtocol::seal>,
-    )
+    ) -> (r: Tracked<(Entry, Entry)>)
         requires
             i < WORDS,
             v < 256,
             place(v) == (i as int, bits),
             seal.instance_id() == self.instance_id(),
             seal.value() is Open,
+        ensures
+            r@.0.instance_id() == self.instance_id(),
+            gave(r@.0, r@.1, v),
     {
         proof {
             use_type_invariant(self);
@@ -595,25 +622,40 @@ impl EventWords {
             Ghost(Event { source: IrqSource::Vmm, vector: v }),
             Tracked(self.clock.borrow()),
             Tracked(seal),
-        );
+        )
     }
 
-    /// Clears the bits of `bits` in word `i`, as one write of a dispatch's, for which the words'
-    /// seal, `seal`, is open, and which it counts: every event whose place they clear leaves the
-    /// words' events.
-    pub fn unset(&self, i: usize, bits: u64, Tracked(seal): Tracked<&mut EventProtocol::seal>)
+    /// Clears the bits of `bits` in word `i`, the place of vector `v`, as one write of a dispatch's,
+    /// for which the words' seal, `seal`, is open, and which it counts: every event with the vector
+    /// leaves the words' events. Returns the history's entries for the words that it found and left
+    /// (`took`).
+    pub fn unset(
+        &self,
+        i: usize,
+        bits: u64,
+        Ghost(v): Ghost<nat>,
+        Tracked(seal): Tracked<&mut EventProtocol::seal>,
+    ) -> (r: Tracked<(Entry, Entry)>)
         requires
             i < WORDS,
+            v < 256,
+            place(v) == (i as int, bits),
             old(seal).instance_id() == self.instance_id(),
             old(seal).value() is Open,
         ensures
             final(seal).instance_id() == self.instance_id(),
             final(seal).value() == (Seal::Open { clears: old(seal).value()->clears + 1 }),
+            r@.0.instance_id() == self.instance_id(),
+            took(r@.0, r@.1, v),
     {
         proof {
             use_type_invariant(self);
         }
-        self.words[i].unset(bits, Tracked(self.clock.borrow()), Tracked(seal));
+        let r = self.words[i].unset(bits, Tracked(self.clock.borrow()), Tracked(&mut *seal));
+        proof {
+            lemma_took(r@.0.value(), v);
+        }
+        r
     }
 
     /// Seals the words with `seal`, and marks them with the VP port's `mark` as they are now: until

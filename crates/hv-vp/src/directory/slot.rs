@@ -24,6 +24,7 @@ use hv_intrinsics::cpu::pause;
 use vstd::arithmetic::div_mod::{lemma_fundamental_div_mod, lemma_mod_pos_bound};
 use vstd::atomic_ghost::AtomicU64;
 use vstd::atomic_with_ghost;
+use vstd::pervasive::unreached;
 use vstd::prelude::*;
 use vstd::raw_ptr::{PointsTo, ptr_mut_ref, ptr_ref};
 use vstd::rwlock::RwLock;
@@ -37,7 +38,9 @@ use hv_vlapic::vlapic::Destination;
 
 use super::events::protocol::EventProtocol;
 #[cfg(verus_only)]
-use super::events::spec::{after, quiet, reports, shows, standing};
+use super::events::protocol::Seal;
+#[cfg(verus_only)]
+use super::events::spec::{after, gave, quiet, reports, shows, standing, took, vector_of};
 use super::events::{Entry, EventWords, NMI, interrupt, locate};
 use super::protocol::RunProtocol;
 #[cfg(verus_only)]
@@ -593,6 +596,20 @@ impl<R, M: Records<R>> Claim<R, M> {
     {
         let ptr = M::exec_page::<R>(self.frame);
         ptr_mut_ref(ptr, Tracked(self.record.borrow_mut()))
+    }
+}
+
+/// The vector of `e`, as hv-spec numbers events: 2 for the NMI.
+fn vector(e: Injection) -> (v: u8)
+    requires
+        e is Nmi || e is Interrupt,
+    ensures
+        v as nat == vector_of(e),
+{
+    match e {
+        Injection::Nmi => 2,
+        Injection::Interrupt { vector } => vector,
+        _ => unreached(),
     }
 }
 
@@ -1298,22 +1315,25 @@ impl<R, M: Records<R>> Slot<R, M> {
         self.events.set(i, bits, Ghost(vector as nat), Tracked(mark));
     }
 
-    /// Asserts `e`, the event that the VP's run page asks hv to inject, for a dispatch of the
-    /// slot's VP, which has the seal of the slot's event words, `seal`, unsealed (`take_unsealed`):
-    /// it waits until a dispatch injects it. An external interrupt with vector 2 asserts an NMI, as
-    /// with `assert`.
-    pub fn give(&self, e: Injection, Tracked(seal): Tracked<&EventProtocol::seal>)
+    /// Asserts `e`, an NMI or an external interrupt, for a dispatch of the slot's VP, which has the
+    /// seal of the slot's event words, `seal`, unsealed (`take_unsealed`): the run page's event, or
+    /// one that an exit displaced. It waits until a dispatch injects it. An external interrupt with
+    /// vector 2 asserts an NMI, as with `assert`. Returns the history's entries for the words that
+    /// it found and left: only this event joined them (`gave`).
+    pub fn give(&self, e: Injection, Tracked(seal): Tracked<&EventProtocol::seal>) -> (r: Tracked<
+        (Entry, Entry),
+    >)
         requires
+            e is Nmi || e is Interrupt,
             seal.instance_id() == self.events_id(),
             seal.value() is Open,
+        ensures
+            r@.0.instance_id() == self.events_id(),
+            gave(r@.0, r@.1, vector_of(e)),
     {
-        let vector = match e {
-            Injection::Nmi => 2,
-            Injection::Interrupt { vector } => vector,
-            _ => return,
-        };
+        let vector = vector(e);
         let (i, bits) = locate(vector);
-        self.events.give(i, bits, Ghost(vector as nat), Tracked(seal));
+        self.events.give(i, bits, Ghost(vector as nat), Tracked(seal))
     }
 
     /// The events asserted for the slot's VP, as they all were at one time during the call
@@ -1343,26 +1363,27 @@ impl<R, M: Records<R>> Slot<R, M> {
         (Events { nmi: words[NMI] != 0, interrupt: interrupt(&words) }, seen)
     }
 
-    /// Takes `e`, an event that `events` reported, which a dispatch injects, with the unsealed seal
-    /// of the slot's event words, `seal`, as `give` has it: no event with its vector is asserted
-    /// any more. An external interrupt with vector 2 takes the NMI, as hv-spec numbers events, the
-    /// NMI as vector 2: `events` never reports one, as nothing asserts it.
-    pub fn take(&self, e: Injection, Tracked(seal): Tracked<&mut EventProtocol::seal>)
+    /// Takes `e`, an NMI or an external interrupt that `events` reported, which a dispatch injects,
+    /// with the unsealed seal of the slot's event words, `seal`, as `give` has it: no event with its
+    /// vector is asserted any more. An external interrupt with vector 2 takes the NMI, as hv-spec
+    /// numbers events, the NMI as vector 2: `events` never reports one, as nothing asserts it.
+    /// Returns the history's entries for the words that it found and left: only this event left them
+    /// (`took`).
+    pub fn take(&self, e: Injection, Tracked(seal): Tracked<&mut EventProtocol::seal>) -> (r:
+        Tracked<(Entry, Entry)>)
         requires
+            e is Nmi || e is Interrupt,
             old(seal).instance_id() == self.events_id(),
             old(seal).value() is Open,
         ensures
             final(seal).instance_id() == self.events_id(),
-            final(seal).value() is Open,
+            final(seal).value() == (Seal::Open { clears: old(seal).value()->clears + 1 }),
+            r@.0.instance_id() == self.events_id(),
+            took(r@.0, r@.1, vector_of(e)),
     {
-        match e {
-            Injection::Nmi => self.events.unset(NMI, 1, Tracked(seal)),
-            Injection::Interrupt { vector } => {
-                let (i, bits) = locate(vector);
-                self.events.unset(i, bits, Tracked(seal));
-            },
-            _ => {},
-        }
+        let vector = vector(e);
+        let (i, bits) = locate(vector);
+        self.events.unset(i, bits, Ghost(vector as nat), Tracked(seal))
     }
 }
 
