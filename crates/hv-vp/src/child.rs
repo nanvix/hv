@@ -1329,6 +1329,70 @@ proof fn lemma_shut_off<B: ControlBlock>(
     reveal(Exited::shut);
 }
 
+/// hv forwards exit `e`, which disposition `d` routes, once it completed the instruction: a stage A
+/// VP's HLT, since `route` has hv handle a stage B VP's (`halt_exit`).
+pub open spec fn halts_out(d: Disposition, e: Exit) -> bool {
+    d is ToRoot && e is Hlt
+}
+
+impl<B: ControlBlock> Exited<B> {
+    /// hv completed the VP's HLT (`switch::stage_b::hlt::completes`) from the record that the exit
+    /// left, with the delivery to redo that `keep` gives and the run's PIC mark (`Exited::at`), and
+    /// changed nothing else. So the record holds the VP as hv-spec's `exit::to_root` leaves it after a
+    /// stage A VP's HLT (`switch::exited::lemma_hlt_a`). Opaque, as `ok` is.
+    #[verifier::opaque]
+    pub open spec fn halted(self) -> bool {
+        completes(self.at(), self.rec, self.info.insn_len)
+    }
+}
+
+/// Right before a stage A VP's run returns the CPU to the root after the VP's HLT, for the proofs
+/// (T7): the run left the VP as `exited` says (`Exited::halted`), from a record with the guest that hv
+/// keeps a ready block's, whose IA32_DEBUGCTL is 0 (`record::spec::child_guest`), and the backend
+/// reported the exit as `Exited::report`, which is hv-spec's `exit::to_root` after a HLT
+/// (`switch::exited::lemma_hlt_a`), and it's the exit that the entry on `cpu` returned
+/// (`returned`). Like `exited`, it only requires, and it does nothing.
+pub proof fn halted_out<P: Processor>(cpu: P, exited: Exited<P::Block>)
+    requires
+        exited.info.exit is Hlt,
+        exited.halted(),
+        child_guest(exited.ran),
+        reports(exited.info, exited.report()),
+        returned(cpu, exited.ran.block, exited.info),
+{
+}
+
+/// `handle_exit` completed a stage A VP's HLT (`halts_out`), from `ran` to `rec`, as it completes a
+/// stage B VP's (`Halting::ok`), and changed nothing else. Opaque, as `redone` is.
+#[verifier::opaque]
+pub open spec fn halted_off<B: ControlBlock>(
+    ran: Record<B>,
+    rec: Record<B>,
+    info: ExitInfo,
+    held: Option<Injection>,
+) -> bool {
+    (Halting { ran, rec, info, held }).ok()
+}
+
+/// A record in which `handle_exit` completed the VP's HLT (`halted_off`), and that the run then gave
+/// only a new PIC mark, is the one that `halted_out` requires.
+proof fn lemma_halted_off<B: ControlBlock>(
+    ran: Record<B>,
+    handled_rec: Record<B>,
+    rec: Record<B>,
+    info: ExitInfo,
+    held: Option<Injection>,
+)
+    requires
+        halted_off(ran, handled_rec, info, held),
+        rec == (Record { redo_pic: rec.redo_pic, ..handled_rec }),
+    ensures
+        (Exited { ran, rec, info, held }).halted(),
+{
+    reveal(halted_off);
+    reveal(Exited::halted);
+}
+
 /// What a record's view holds besides the VP's registers and pending events (`Record::view`) is the
 /// same in records `a` and `b`, and so is the VP's stage: the guest's activity, the CPUID table's
 /// entries that the VP sees, and the run page's frames.
@@ -4906,10 +4970,10 @@ proof fn lemma_paging<B: ControlBlock>(
 /// What hv leaves of exit `e`, which disposition `d` routes and `handle_exit` handled: `e` has the
 /// record that the VP ran to the exit with, and the one that the handling left, and the run goes on, or
 /// ends as `r` says. Each kind of exit has its own: one that hv forwards, or has nothing to do for
-/// (`redone`), one that shuts the VP down (`shut_off`), an exception that hv reflects, and one that hv
-/// serves itself (`serves_itself`), with the call registers `served`, what hv read of the host, `read`,
-/// and whether the CPUs have SYSCFG, `syscfg`. Of a stage B VP's HLT and its accesses to its vLAPIC, it
-/// says only what hv redoes (`steps::redoes`).
+/// (`redone`), one that shuts the VP down (`shut_off`), a stage A VP's HLT (`halted_off`), an exception
+/// that hv reflects, and one that hv serves itself (`serves_itself`), with the call registers `served`,
+/// what hv read of the host, `read`, and whether the CPUs have SYSCFG, `syscfg`. Of a stage B VP's HLT
+/// and its accesses to its vLAPIC, it says only what hv redoes (`steps::redoes`).
 /// The run's calls of its host were `log.0` at the exit, and are `log.1` now: only an exit that hv
 /// serves itself may ask for more (`own::spec::calls`). Opaque, so that `finish_exit` passes it on to
 /// `exit_ended`, which goes through the kinds.
@@ -4928,6 +4992,7 @@ pub open spec fn handled_as<B: ControlBlock>(
     &&& leads(d, e.info, r)
     &&& forwarded(d, x) || d is Deliver || d is Drop ==> redone(e.ran, e.rec, e.info, e.held)
     &&& shuts(d, x) ==> shut_off(e.ran, e.rec, e.info, e.held)
+    &&& halts_out(d, x) ==> halted_off(e.ran, e.rec, e.info, e.held)
     &&& d is Handle && !serves_itself(e.ran.apic, d, x) ==> redoes(
         e.rec.redo,
         e.info.interrupted,
@@ -5236,6 +5301,7 @@ fn unserved_exit<B: ControlBlock, H: Host<B>>(
             ==> redone(*old(rec), *final(rec), info, held),
         leads(disposition, info, r),
         shuts(disposition, info.exit) ==> shut_off(*old(rec), *final(rec), info, held),
+        halts_out(disposition, info.exit) ==> halted_off(*old(rec), *final(rec), info, held),
 {
     reveal(redone);
     let ghost ok = ready(rec.block, caps);
@@ -5265,6 +5331,7 @@ fn unserved_exit<B: ControlBlock, H: Host<B>>(
                             proofs::lemma_completed(b, rec.block, caps, info.insn_len);
                         }
                     }
+                    reveal(halted_off);
                 }
                 Some((Stop::Exit(info), false))
             },
@@ -5405,6 +5472,15 @@ proof fn exit_ended<P: Processor>(
         lemma_shut_off(ran, handled, rec, info, held);
         shut_down(cpu, e);
         steps.add(mid, b.back, after, Step::Shut(e), to)
+    } else if halts_out(d, info.exit) {
+        // `route` has hv handle a stage B VP's HLT.
+        assert(!ran.apic) by {
+            reveal(routed);
+        }
+        lemma_halted_off(ran, handled, rec, info, held);
+        lemma_child_guest(ran, cpu.caps());
+        halted_out(cpu, e);
+        steps.add(mid, b.back, after, Step::Forwarded(e, stop->Some_0), to)
     } else if own && r == Some((Stop::Shutdown, false)) {
         lemma_reflected_off(ran, handled, rec, info, held);
         reflected_shut(e);
@@ -5429,16 +5505,12 @@ proof fn exit_ended<P: Processor>(
             s
         }
     } else {
-        // `route` stops the machine for a child's exit only where that's `fatal`, sends a stage B VP's HLT
-        // to hv, and gives no exit to `Nmi` or `Hypercall`, which are the root's. If it did, `factless`
-        // says what that would need.
+        // `route` stops the machine for a child's exit only where that's `fatal`, and gives none to
+        // `Nmi` or `Hypercall`, which are the root's. If it did, `factless` says what that would need.
         assert(d is Reset ==> info.exit is MachineCheck || info.exit is NestedMisconfig) by {
             reveal(routed);
         }
         assert(!(d is Nmi || d is Hypercall)) by {
-            reveal(routed);
-        }
-        assert(d is ToRoot && info.exit is Hlt ==> !ran.apic) by {
             reveal(routed);
         }
         let step = if stop matches Some(s) && fatal(info.exit, s) {

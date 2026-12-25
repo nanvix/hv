@@ -37,8 +37,8 @@ use super::own;
 use super::{Accessed, Exited, HaltHeld, Halting, Late, PicBack, Probed, Served, Stop, Untaken};
 #[cfg(verus_keep_ghost)]
 use super::{
-    after_access, fatal, forwarded, handed, pic_from, replanned, requeued, routed, serves_itself,
-    shuts, spec, spec_is_pic, spec_keep,
+    after_access, fatal, forwarded, halts_out, handed, pic_from, replanned, requeued, routed,
+    serves_itself, shuts, spec, spec_is_pic, spec_keep,
 };
 #[cfg(verus_keep_ghost)]
 use crate::apic::access::Access;
@@ -163,8 +163,9 @@ pub enum Step<B> {
     /// hv has nothing to do for the VP at the exit (`passes`), so the VP runs on as the exit left it
     /// (`Exited::ok`): no step of hv-spec's.
     Passed(Exited<B>),
-    /// hv forwards the exit (`Exited::ok`), and returns the CPU to the root for this reason, which is
-    /// the exit's own (`handed`): hv-spec's `exit::to_root` (`switch::exited`).
+    /// hv forwards the exit (`Exited::ok`), a stage A VP's HLT once it completed it (`Exited::halted`),
+    /// and returns the CPU to the root for this reason, which is the exit's own (`handed`): hv-spec's
+    /// `exit::to_root` (`switch::exited`).
     Forwarded(Exited<B>, Stop),
     /// The exit shut the VP down (`Exited::shut`), and hv returns the CPU to the root: hv-spec's
     /// `exit::to_root` after a triple fault (`switch::shut`).
@@ -253,10 +254,14 @@ impl<B: ControlBlock> Step<B> {
             Step::Halted(h, d) => h.ok() && halted(h, d, from, to),
             Step::Passed(e) => e.ok() && exited(e, from, to) && passes(e.info.exit),
             Step::Forwarded(e, stop) => {
-                &&& e.ok() && exited(e, from, to)
-                &&& forwarded(root, e.info.exit) && routed(from.rec.apic, root, e.info.exit)
-                &&& handed(e.info, stop) || (from.phase matches Phase::Exited { did, .. } && did.own
-                    == Own::Ends(Stop::Interrupted))
+                &&& exited(e, from, to) && routed(from.rec.apic, root, e.info.exit)
+                &&& if halts_out(root, e.info.exit) {
+                    e.halted() && child_guest(e.ran) && !from.rec.apic && handed(e.info, stop)
+                } else {
+                    &&& e.ok() && forwarded(root, e.info.exit)
+                    &&& handed(e.info, stop) || (from.phase matches Phase::Exited { did, .. }
+                        && did.own == Own::Ends(Stop::Interrupted))
+                }
             },
             Step::Shut(e) => {
                 &&& e.shut() && exited(e, from, to)
@@ -516,15 +521,15 @@ pub open spec fn passes(e: Exit) -> bool {
 /// The exits without a fact: exit `e`, which `route` sent to `d`, a stage B VP's if `apic`, after
 /// which the run goes on, or ends for `stop`. Any other exit needs one, or `finish_exit`'s proof fails.
 /// So whoever adds an exit, or routes one elsewhere, states what hv's handling leaves of the VP, or
-/// adds it here with the reason (#3031):
-/// - A stage A VP's HLT: hv completes it before it forwards it, and `Exited::ok` has no completion.
-/// - A stage B VP's HLT, and its access to its vLAPIC, by an MSR, by CR8, or in its xAPIC page
-///   (`page::page_exit`): `Step::Halted` and `Step::Accessed` say what hv does at its holds of the
-///   VP's lock, but nothing states what's left of the VP where the handling ends.
+/// adds it here with the reason (#3031): a stage B VP's HLT, and its access to its vLAPIC, by an MSR, by
+/// CR8, or in its xAPIC page (`page::page_exit`). `Step::Halted` and `Step::Accessed` say what hv does at
+/// its holds of the VP's lock, but nothing states what's left of the VP where the handling ends.
 pub open spec fn factless(apic: bool, d: Disposition, e: Exit, stop: Option<Stop>) -> bool {
     match d {
-        Disposition::ToRoot => e is Hlt && stop is Some || apic && may_be_page(e) && (stop is None
-            || (stop matches Some(Stop::Interrupted | Stop::ApicEoi { .. }))),
+        Disposition::ToRoot => apic && may_be_page(e) && (stop is None || (stop matches Some(
+            Stop::Interrupted
+            | Stop::ApicEoi { .. },
+        ))),
         Disposition::Handle => apic && (e is Hlt || apic_access(e) is Some),
         _ => false,
     }
@@ -537,8 +542,7 @@ pub open spec fn factless(apic: bool, d: Disposition, e: Exit, stop: Option<Stop
 /// - that hv did a stage B VP's access or HLT, or knows why the VP makes its access again: the vLAPIC
 ///   claims the page (`Own`);
 /// - and why the run ends, if it does: for the stop that hv's work called for (`Step::ok`), or as hv's own
-///   return after it, so that the CPU wakes the receivers of the VP's IPI. A stage A VP's HLT ends it as
-///   itself (`handed`).
+///   return after it, so that the CPU wakes the receivers of the VP's IPI.
 pub open spec fn unstated<B: ControlBlock>(
     d: Disposition,
     stop: Option<Stop>,
@@ -553,7 +557,7 @@ pub open spec fn unstated<B: ControlBlock>(
             Own::Ends(_) => true,
             Own::Done => stop matches Some(s) ==> s is Interrupted,
             Own::Claimed => stop is None,
-            Own::Not => d is ToRoot && (stop matches Some(s) && handed(info, s)),
+            Own::Not => false,
         }
     }
     &&& none_lost(from, to.rec.redo)
