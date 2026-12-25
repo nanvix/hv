@@ -135,24 +135,24 @@ pub(super) proof fn lemma_once<H>(
         } else {
             r0.spec_runs().push(run_of(v))
         },
-        ran_on_own(r.spec_entry_caps(), entered, a, v),
+        ran_on_own(r.on(), entered, a, v),
         v.guest() == t,
         v.taken().vmcb.control.exit_code == v.code(),
         adjusts(t, entered.guest()),
         match ran {
             Ran::Gated => false,
             Ran::Broken(_) => b.spec_routed().end matches End::Broken(code, _) && code == v.code(),
-            Ran::Exited => save_defined(v.code()) && settles(a.state(), b.guest()),
+            Ran::Exited => save_defined(v.code()) && settles(v.taken(), b.guest()),
         },
     ensures
         logged(r0, r, t, b, ran),
 {
     reveal(logged);
     if v.code() != VMEXIT_INVALID {
-        lemma_ran_once(r.spec_entry_caps(), r0.spec_runs(), entered, a, v, t);
+        lemma_ran_once(r.on(), r0.spec_runs(), entered, a, v, t);
     }
     if ran is Exited {
-        lemma_taken(r.spec_entry_caps(), r0.spec_runs(), entered, a, v, t, b.guest());
+        lemma_taken(r.on(), r0.spec_runs(), entered, a, v, t, b.guest());
     }
 }
 
