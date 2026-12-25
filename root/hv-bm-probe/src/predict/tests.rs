@@ -6,7 +6,9 @@ use std::fs;
 use serde_json::json;
 
 use super::collect;
-use crate::acpi::tests::{NVS_REGION, TABLES_REGION, firmware, fixtures, machine, poke};
+use crate::acpi::tests::{
+    MADT, NVS_REGION, TABLES_REGION, firmware, fixtures, machine, poke, vouch,
+};
 use crate::testing::{ctx, file, json, scratch};
 
 /// predict.json lists hv's checks in hv's order: each that an area predicts, with hv's line where
@@ -16,6 +18,7 @@ fn lists_hvs_checks_in_hvs_order() {
     let dir = scratch("predict");
     machine(&dir, "q35");
     firmware(&dir, "q35", &[TABLES_REGION, NVS_REGION]);
+    vouch(&dir, MADT);
     // PM1_CNT_LEN 1, where hv reads the FADT.
     let mut fadt = fs::read(fixtures("q35").join("FACP.dat")).unwrap();
     fadt[89] = 1;
@@ -28,7 +31,7 @@ fn lists_hvs_checks_in_hvs_order() {
     let predict = json(&dir, "predict.json");
     let checks = predict["checks"].as_array().unwrap();
     let detail = "the MADT and the FADT are listed, the HPET listed, the DMAR not listed, the IVRS \
-                  not listed, and the MCFG listed";
+                  not listed, the MCFG listed, and the WSMT listed";
     let tables = json!({
         "id": "acpi-tables", "verdict": "pass", "stops": true, "message": null, "detail": detail,
     });
@@ -41,10 +44,10 @@ fn lists_hvs_checks_in_hvs_order() {
         "message": "CPUID doesn't give the SMT level: only the bootstrap processor runs a root vCPU",
     });
     assert_eq!(
-        (checks.len(), &checks[4], &checks[5], &checks[8]),
-        (27, &tables, &smt, &sleep)
+        (checks.len(), &checks[4], &checks[6], &checks[9]),
+        (28, &tables, &smt, &sleep)
     );
-    let stopped = (&checks[24]["id"], &checks[24]["detail"]);
+    let stopped = (&checks[25]["id"], &checks[25]["detail"]);
     assert_eq!(
         stopped,
         (
@@ -58,10 +61,10 @@ fn lists_hvs_checks_in_hvs_order() {
         "id": "x2apic", "verdict": "refuse", "stops": true, "detail": null,
         "message": "the processor has no x2APIC",
     });
-    let behind = [&checks[25], &checks[26]].map(|check| json!([check["id"], check["detail"]]));
+    let behind = [&checks[26], &checks[27]].map(|check| json!([check["id"], check["detail"]]));
     let stopped = ["locks-smrr-cpus", "mitigations"];
     let stopped = stopped.map(|id| json!([id, "hv stops before this check"]));
-    assert_eq!((&checks[15], &behind), (&x2apic, &stopped));
+    assert_eq!((&checks[16], &behind), (&x2apic, &stopped));
     let children = (
         &predict["children_on_every_cpu"],
         &predict["cpus_without_children"],
@@ -71,9 +74,9 @@ fn lists_hvs_checks_in_hvs_order() {
     let lines: Vec<_> = text.lines().collect();
     assert_eq!(
         (lines.len(), lines[0], lines[4]),
-        (27, "bootinfo unknown", "acpi-tables pass")
+        (28, "bootinfo unknown", "acpi-tables pass")
     );
-    assert_eq!(lines[8], format!("acpi-sleep refuse {line}"));
+    assert_eq!(lines[9], format!("acpi-sleep refuse {line}"));
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -91,7 +94,7 @@ fn writes_the_predictions_when_an_area_fails() {
     let why = "the probe's acpi predictions failed: /sys/firmware/efi/systab's ACPI20 isn't";
     assert!(error.starts_with(why), "{error}");
     let checks = json(&dir, "predict.json")["checks"].clone();
-    for check in [&checks[4], &checks[8]] {
+    for check in [&checks[4], &checks[9]] {
         assert_eq!(check["verdict"], "unknown");
         assert!(check["detail"].as_str().unwrap().starts_with(why));
     }

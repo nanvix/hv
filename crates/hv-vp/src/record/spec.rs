@@ -13,7 +13,7 @@ use hv_spec::abi::decode::vp::known_register;
 use hv_spec::abi::registers::Table;
 use hv_spec::abi::xsave::XSAVE_REST;
 use hv_spec::abi::{reg, reg_value};
-use hv_spec::prim::Regs;
+use hv_spec::prim::{Regs, VpRef};
 use hv_spec::state::{Activity, Event, IrqSource, RunState, Vp};
 use hv_virt::block::ControlBlock;
 use hv_virt::block::spec::controls_wf;
@@ -28,7 +28,7 @@ use crate::apic::regs::fold::lemma_side_class;
 use crate::apic::regs::spec::side_regs;
 use crate::child::spec_delivery_ok;
 use crate::directory::Records;
-use crate::directory::spec::partition_of;
+use crate::directory::spec::vp_of;
 use crate::exits::{MsrRules, OWNED_CR0, OWNED_CR4, msr_values_ok};
 use crate::switch::alike::redo_wf;
 use crate::switch::children_filter;
@@ -69,11 +69,11 @@ impl<B: ControlBlock> Record<B> {
         &&& self.cpuid_len <= CPUID_ENTRIES
     }
 
-    /// The record's VP runs on partition `p`'s own nested tables: its control block names their
-    /// root, by the record's token of it.
-    pub open spec fn rooted(&self, p: nat) -> bool {
-        &&& self.root@.partition() == p
-        &&& self.root@.root() == self.block.guest().nested_root
+    /// The record is VP `vp`'s, which runs on its partition's own nested tables: its control block
+    /// names their root, by the record's token of it, which is `vp`'s.
+    pub open spec fn rooted(&self, vp: VpRef) -> bool {
+        self.root@ matches Some(root) && root.vp() == vp && root.root()
+            == self.block.guest().nested_root
     }
 
     /// The record's VP runs as `old`'s does: under the same VP tag (`directory::slot::Slot::tag`),
@@ -148,11 +148,11 @@ impl<B: ControlBlock> Record<B> {
 
     /// What `M` says of a record that the slot of key `k`, whose VPs run under VP tag `tag`, parks
     /// (`directory::Records::parked`): it's parkable, its control block carries that tag, and its VP
-    /// runs on its own partition's nested tables, the slot's.
+    /// is the slot's, and runs on its own partition's nested tables.
     pub open spec fn parked_under<M: Records<Self>>(&self, caps: Caps, k: nat, tag: nat) -> bool {
         &&& self.parkable::<M>(caps)
         &&& self.block.guest().vp_tag == tag
-        &&& self.rooted(partition_of(k))
+        &&& self.rooted(vp_of(k))
     }
 
     /// The VP that this record holds while it's parked, as hv-spec's model has it, with the
