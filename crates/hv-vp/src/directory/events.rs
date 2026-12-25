@@ -51,7 +51,7 @@ use proofs::{
 };
 use protocol::EventProtocol;
 #[cfg(verus_only)]
-use protocol::within;
+use protocol::{Seal, within};
 #[cfg(verus_only)]
 use spec::{
     ALL, after, collected, count, place, quiet, standing, storable, vectors, with_set, with_stored,
@@ -214,13 +214,13 @@ impl EventWord {
     }
 
     /// Sets the bits of `bits`, the place of event `e`, which joins the words' events, as one write
-    /// of a dispatch's that `clock` counts: the words' seal, `seal`, isn't set.
+    /// of a dispatch's that `clock` counts: the words' seal, `seal`, is open.
     fn give(
         &self,
         bits: u64,
         Ghost(e): Ghost<Event>,
         Tracked(clock): Tracked<&ClockInvariant>,
-        Tracked(seal): Tracked<&EventProtocol::sealed>,
+        Tracked(seal): Tracked<&EventProtocol::seal>,
     )
         requires
             clock.constant() == self.instance_id(),
@@ -229,7 +229,7 @@ impl EventWord {
             e.vector < 256,
             place(e.vector) == (self.index() as int, bits),
             seal.instance_id() == self.instance_id(),
-            !seal.value(),
+            seal.value() is Open,
     {
         proof {
             use_type_invariant(self);
@@ -263,7 +263,7 @@ impl EventWord {
         v: u64,
         Tracked(clock): Tracked<&ClockInvariant>,
         Tracked(mark): Tracked<&mut EventProtocol::mark>,
-        Tracked(seal): Tracked<&EventProtocol::sealed>,
+        Tracked(seal): Tracked<&EventProtocol::seal>,
     )
         requires
             clock.constant() == self.instance_id(),
@@ -271,7 +271,7 @@ impl EventWord {
             storable(self.index() as int, v),
             old(mark).instance_id() == self.instance_id(),
             seal.instance_id() == self.instance_id(),
-            seal.value(),
+            seal.value() is Shut,
         ensures
             final(mark).instance_id() == self.instance_id(),
             final(mark).value() == with_stored(old(mark).value(), self.index() as int, v),
@@ -305,12 +305,12 @@ impl EventWord {
     fn held(
         &self,
         Tracked(mark): Tracked<&EventProtocol::mark>,
-        Tracked(seal): Tracked<&EventProtocol::sealed>,
+        Tracked(seal): Tracked<&EventProtocol::seal>,
     ) -> (v: u64)
         requires
             mark.instance_id() == self.instance_id(),
             seal.instance_id() == self.instance_id(),
-            seal.value(),
+            seal.value() is Shut,
         ensures
             v == mark.value().words[self.index() as int],
     {
@@ -325,19 +325,23 @@ impl EventWord {
         )
     }
 
-    /// Clears the bits of `bits`, as one write of a dispatch's that `clock` counts: every event
-    /// whose place they clear leaves the words' events. The words' seal, `seal`, isn't set.
+    /// Clears the bits of `bits`, as one write of a dispatch's that `clock` counts, and so does the
+    /// words' seal, `seal`, which is open: every event whose place they clear leaves the words'
+    /// events.
     fn unset(
         &self,
         bits: u64,
         Tracked(clock): Tracked<&ClockInvariant>,
-        Tracked(seal): Tracked<&EventProtocol::sealed>,
+        Tracked(seal): Tracked<&mut EventProtocol::seal>,
     )
         requires
             clock.constant() == self.instance_id(),
             clock.namespace() == CLOCK,
-            seal.instance_id() == self.instance_id(),
-            !seal.value(),
+            old(seal).instance_id() == self.instance_id(),
+            old(seal).value() is Open,
+        ensures
+            final(seal).instance_id() == self.instance_id(),
+            final(seal).value() == (Seal::Open { clears: old(seal).value()->clears + 1 }),
     {
         proof {
             use_type_invariant(self);
@@ -354,7 +358,7 @@ impl EventWord {
                         g,
                         &mut time,
                         &mut now,
-                        seal,
+                        &mut *seal,
                     );
                     g = word;
                     ticks = (time, now, latest);
@@ -479,7 +483,7 @@ impl EventWords {
     }
 
     /// The words of no event, with the VP port's mark of them, and their seal.
-    pub(crate) fn new() -> (r: (Self, Tracked<EventProtocol::mark>, Tracked<EventProtocol::sealed>))
+    pub(crate) fn new() -> (r: (Self, Tracked<EventProtocol::mark>, Tracked<EventProtocol::seal>))
         ensures
             r.1@.instance_id() == r.0.instance_id(),
             r.2@.instance_id() == r.0.instance_id(),
@@ -568,20 +572,20 @@ impl EventWords {
         );
     }
 
-    /// As `set`, but a dispatch's write, for which the words' seal, `seal`, isn't set.
+    /// As `set`, but a dispatch's write, for which the words' seal, `seal`, is open.
     pub fn give(
         &self,
         i: usize,
         bits: u64,
         Ghost(v): Ghost<nat>,
-        Tracked(seal): Tracked<&EventProtocol::sealed>,
+        Tracked(seal): Tracked<&EventProtocol::seal>,
     )
         requires
             i < WORDS,
             v < 256,
             place(v) == (i as int, bits),
             seal.instance_id() == self.instance_id(),
-            !seal.value(),
+            seal.value() is Open,
     {
         proof {
             use_type_invariant(self);
@@ -595,12 +599,16 @@ impl EventWords {
     }
 
     /// Clears the bits of `bits` in word `i`, as one write of a dispatch's, for which the words'
-    /// seal, `seal`, isn't set: every event whose place they clear leaves the words' events.
-    pub fn unset(&self, i: usize, bits: u64, Tracked(seal): Tracked<&EventProtocol::sealed>)
+    /// seal, `seal`, is open, and which it counts: every event whose place they clear leaves the
+    /// words' events.
+    pub fn unset(&self, i: usize, bits: u64, Tracked(seal): Tracked<&mut EventProtocol::seal>)
         requires
             i < WORDS,
-            seal.instance_id() == self.instance_id(),
-            !seal.value(),
+            old(seal).instance_id() == self.instance_id(),
+            old(seal).value() is Open,
+        ensures
+            final(seal).instance_id() == self.instance_id(),
+            final(seal).value() == (Seal::Open { clears: old(seal).value()->clears + 1 }),
     {
         proof {
             use_type_invariant(self);
@@ -614,7 +622,7 @@ impl EventWords {
     pub fn look(
         &self,
         Tracked(mark): Tracked<&mut EventProtocol::mark>,
-        Tracked(seal): Tracked<&mut EventProtocol::sealed>,
+        Tracked(seal): Tracked<&mut EventProtocol::seal>,
     )
         requires
             old(mark).instance_id() == self.instance_id(),
@@ -622,7 +630,7 @@ impl EventWords {
         ensures
             final(mark).instance_id() == self.instance_id(),
             final(seal).instance_id() == self.instance_id(),
-            final(seal).value(),
+            final(seal).value() is Shut,
             standing(final(mark).value()),
     {
         proof {
@@ -641,16 +649,24 @@ impl EventWords {
     }
 
     /// Unseals the words with `seal`, for a dispatch's writes.
-    pub fn unseal(&self, Tracked(seal): Tracked<&mut EventProtocol::sealed>)
+    pub fn unseal(&self, Tracked(seal): Tracked<&mut EventProtocol::seal>)
         requires
             old(seal).instance_id() == self.instance_id(),
         ensures
             final(seal).instance_id() == self.instance_id(),
-            !final(seal).value(),
+            final(seal).value() is Open,
     {
         proof {
             use_type_invariant(self);
-            self.instance.borrow().unseal(&mut *seal);
+        }
+        let tracked credit = create_open_invariant_credit();
+        proof {
+            let tracked clock = self.clock.borrow();
+            open_atomic_invariant_in_proof!(credit => clock => ticks => {
+                let tracked (time, now, latest) = ticks;
+                self.instance.borrow().unseal(&now, &mut *seal);
+                ticks = (time, now, latest);
+            });
         }
     }
 
@@ -661,14 +677,14 @@ impl EventWords {
         i: usize,
         v: u64,
         Tracked(mark): Tracked<&mut EventProtocol::mark>,
-        Tracked(seal): Tracked<&EventProtocol::sealed>,
+        Tracked(seal): Tracked<&EventProtocol::seal>,
     )
         requires
             i < WORDS,
             storable(i as int, v),
             old(mark).instance_id() == self.instance_id(),
             seal.instance_id() == self.instance_id(),
-            seal.value(),
+            seal.value() is Shut,
         ensures
             final(mark).instance_id() == self.instance_id(),
             final(mark).value() == with_stored(old(mark).value(), i as int, v),
@@ -683,12 +699,12 @@ impl EventWords {
     pub fn clear(
         &self,
         Tracked(mark): Tracked<&mut EventProtocol::mark>,
-        Tracked(seal): Tracked<&EventProtocol::sealed>,
+        Tracked(seal): Tracked<&EventProtocol::seal>,
     )
         requires
             old(mark).instance_id() == self.instance_id(),
             seal.instance_id() == self.instance_id(),
-            seal.value(),
+            seal.value() is Shut,
         ensures
             final(mark).instance_id() == self.instance_id(),
             final(mark).value().events == Set::<Event>::empty(),
@@ -704,7 +720,7 @@ impl EventWords {
                 self.wf(),
                 mark.instance_id() == self.instance_id(),
                 seal.instance_id() == self.instance_id(),
-                seal.value(),
+                seal.value() is Shut,
                 forall|e: Event| #[trigger]
                     mark.value().events.contains(e) ==> i <= place(e.vector).0 < WORDS,
             decreases WORDS - i,
@@ -726,12 +742,12 @@ impl EventWords {
     pub fn held(
         &self,
         Tracked(mark): Tracked<&EventProtocol::mark>,
-        Tracked(seal): Tracked<&EventProtocol::sealed>,
+        Tracked(seal): Tracked<&EventProtocol::seal>,
     ) -> (words: [u64; WORDS])
         requires
             mark.instance_id() == self.instance_id(),
             seal.instance_id() == self.instance_id(),
-            seal.value(),
+            seal.value() is Shut,
         ensures
             words@ == mark.value().words,
             standing(mark.value()),
