@@ -172,8 +172,8 @@ that stays unproven; see each path's "Nothing checks".
   `Pic::handled` ensures it): the PIC's vector goes back only as the run page's only one, as hv-spec's `Untake` puts
   the PIC's event back only as the VP's only one, with an external interrupt's vector (`pic_lone`). An `Untake` right
   after the event's injection can always put it back (`invariant::pic::lemma_untake_pic`). hv-vp proves that a stage B
-  VP's run gives back each one, and no other, but a PIC vector where its VMM left another one in the run page
-  (`child::steps::none_lost`, #3034), and stage B's
+  VP's run gives back each one by its steps, and no other, but a PIC vector where its VMM left another one in the run
+  page (`child::steps::none_lost`, #3034), and stage B's
   take-backs against the model (#2665): `give_back`'s is `Untake` on the VP's model
   (`switch::stage_b::untake::lemma_untake_b`), the PIC's give-back is `Untake` of the PIC's event where the run page
   held none or the same vector, and the PIC's drop is no step (`lemma_pic_back_b`), and a displaced redo goes back as

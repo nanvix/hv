@@ -354,8 +354,9 @@ pub open spec fn may_be_page(e: Exit) -> bool {
 }
 
 /// Exit `e` is one for which hv may have nothing to do, so that the VP just runs on: one of hv's own
-/// windows, an INIT, or a nested fault that the partition's tables no longer cause, as the host says
-/// (`Host::spurious`), which nothing here shows (#3031).
+/// windows, an INIT, or a nested fault that the partition's tables no longer cause. Nothing here shows
+/// that they don't, which is the host's word (`Host::spurious`), nor that a window is hv's own, and not
+/// one that the VMM asked for (#3036).
 pub open spec fn passes(e: Exit) -> bool {
     e is InterruptWindow || e is NmiWindow || e is TimerExpired || e is Init || e is NestedFault
 }
