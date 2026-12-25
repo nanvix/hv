@@ -16,7 +16,11 @@
 # processor (docs/PLAN.md section 4.4). The test's dispatches flush VPIDs 6 times in all, once
 # wherever a VP runs on a CPU where it didn't run last: the first VP's first runs on each of the 4
 # CPUs and its return to the bootstrap processor after them, and the second VP's first run. So
-# the line fails if the count counts nothing. It needs VT-x, so it runs only on WHPX.
+# the line fails if the count counts nothing. At the very end, CPU 1 kicks the bootstrap processor
+# while the first VP runs, and hv-vmx, in this test's builds, reads a halted child from the state
+# that the kick's exit saves. hv must refuse that state, give the exit up, and shut the VP down, and
+# still take the kick, or no other would reach the CPU (#3249). It needs VT-x, so it runs only on
+# WHPX.
 timeout-secs = 120
 debug-exit = 0x10
 vmx = true
@@ -41,4 +45,6 @@ com1 = [
     "hv: child: CPU 0: a #DB delivery loop returned to the root 3 times, after ",
     "hv: child: CPU 0: a physical interrupt ended the run, and waits for the root",
     "hv: child: CPU 0: the first VP's return here flushed its VP tag 0 times; the test's dispatches flushed VP tags 6 times",
+    "hv: child: CPU 0: hv gave up an NMI's exit, which saved a halted child, and shut the VP down",
+    "hv: child: CPU 0: that NMI was a kick, and hv took it",
 ]
