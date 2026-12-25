@@ -3,8 +3,9 @@
 
 //! When a DMAR lists every VT-d unit of the host bridge's that it must.
 use super::{
-    ABSENT, ELEVENTH, ENABLE, GFXVTBAR, GRAPHICS, HOST_BRIDGE, IMAGING, IPUVTDBAR, MCHBAR, PORTS,
-    Registers, TBTBAR, THUNDERBOLT, UNIT_BASE, VTDPVC0BAR, WINDOW_BASE,
+    ABSENT, ELEVENTH, ENABLE, GFXVTBAR, GRAPHICS, HOST_BRIDGE, IMAGING, IPUVTDBAR, LENGTH, MCHBAR,
+    PCIEXBAR, PORTS, Registers, TBTBAR, THUNDERBOLT, TWO_SEGMENTS, UNIT_BASE, VTDPVC0BAR,
+    WINDOW_BASE,
 };
 use vstd::prelude::*;
 
@@ -32,43 +33,50 @@ pub open spec fn register<R: Registers>(regs: &R, offset: u64) -> u64 {
     regs.spec_memory(((mchbar(regs) & WINDOW_BASE) + offset) as u64)
 }
 
-/// How many of the first `n` Thunderbolt ports are there.
-pub open spec fn ports<R: Registers>(regs: &R, n: int) -> int
+/// Which of the Thunderbolt ports TBT_PCIe0 to TBT_PCIe3 has the IDs `ids`, if one has.
+pub open spec fn port(ids: u32) -> Option<u8> {
+    match ids {
+        0x9a23_8086 => Some(0),
+        0x9a25_8086 => Some(1),
+        0x9a27_8086 => Some(2),
+        0x9a29_8086 => Some(3),
+        _ => None,
+    }
+}
+
+/// The register that places the unit of the Thunderbolt port at function `i`, if hv knows the port.
+pub open spec fn port_bar<R: Registers>(regs: &R, i: int) -> Option<u64> {
+    match port(regs.spec_config((THUNDERBOLT + i) as u8, 0)) {
+        Some(n) => Some(register(regs, (TBTBAR + 8 * n) as u64)),
+        None => None,
+    }
+}
+
+/// hv knows the Thunderbolt port at function `i`, if one is there, and the port's unit is on.
+pub open spec fn port_on<R: Registers>(regs: &R, i: int) -> bool {
+    there(regs, (THUNDERBOLT + i) as u8) ==> {
+        &&& port_bar(regs, i) matches Some(bar)
+        &&& bar & ENABLE != 0
+    }
+}
+
+/// All Thunderbolt ports are in PCI segment 0, so that hv finds each one that's there, and each
+/// one's unit is on.
+pub open spec fn ports_on<R: Registers>(regs: &R) -> bool {
+    &&& regs.spec_config(HOST_BRIDGE, PCIEXBAR) & LENGTH < TWO_SEGMENTS
+    &&& forall|i: int| 0 <= i < PORTS ==> #[trigger] port_on(regs, i)
+}
+
+/// The bases of the units of the Thunderbolt ports that are there, of the first `n` functions.
+pub open spec fn ports_units<R: Registers>(regs: &R, n: int) -> Seq<u64>
     decreases n,
 {
     if n <= 0 {
-        0
+        seq![]
     } else if there(regs, (THUNDERBOLT + n - 1) as u8) {
-        ports(regs, n - 1) + 1
+        ports_units(regs, n - 1).push(port_bar(regs, n - 1)->0 & UNIT_BASE)
     } else {
-        ports(regs, n - 1)
-    }
-}
-
-/// The register that places the unit `i` of the Thunderbolt ports'.
-pub open spec fn port<R: Registers>(regs: &R, i: int) -> u64 {
-    register(regs, (TBTBAR + 8 * i) as u64)
-}
-
-/// The bases of those of the first `n` of the Thunderbolt ports' units that are on.
-pub open spec fn on<R: Registers>(regs: &R, n: int) -> Seq<u64>
-    decreases n,
-{
-    if n <= 0 {
-        seq![]
-    } else if port(regs, n - 1) & ENABLE != 0 {
-        on(regs, n - 1).push(port(regs, n - 1) & UNIT_BASE)
-    } else {
-        on(regs, n - 1)
-    }
-}
-
-/// Those of all four, if a Thunderbolt port is there.
-pub open spec fn ports_units<R: Registers>(regs: &R) -> Seq<u64> {
-    if ports(regs, PORTS as int) > 0 {
-        on(regs, PORTS as int)
-    } else {
-        seq![]
+        ports_units(regs, n - 1)
     }
 }
 
@@ -76,10 +84,20 @@ pub open spec fn eleventh<R: Registers>(regs: &R) -> bool {
     regs.spec_config(HOST_BRIDGE, 0) >> 24 == ELEVENTH
 }
 
-/// The bases that the registers give for the units of the devices that are there: the default
-/// unit; the graphics'; those of the Thunderbolt ports that are on, on the 11th generation; and the
-/// imaging unit's, if it's on.
-pub open spec fn bases<R: Registers>(regs: &R) -> Seq<u64> {
+/// The base of the imaging unit's unit: IPUVTDBAR's, or, if that says that the unit is off, the one
+/// of the unit that names the imaging unit in the DMAR, `named`.
+pub open spec fn imaging<R: Registers>(regs: &R, named: Option<u64>) -> Option<u64> {
+    let bar = quadword(regs, IMAGING, IPUVTDBAR);
+    if bar & ENABLE != 0 {
+        Some(bar & UNIT_BASE)
+    } else {
+        named
+    }
+}
+
+/// The bases of the units of the devices that are there: the default unit's; the graphics'; those
+/// of the Thunderbolt ports, on the 11th generation; and the imaging unit's.
+pub open spec fn bases<R: Registers>(regs: &R, named: Option<u64>) -> Seq<u64> {
     let bases = seq![register(regs, VTDPVC0BAR) & UNIT_BASE];
     let bases = if there(regs, GRAPHICS) {
         bases.push(register(regs, GFXVTBAR) & UNIT_BASE)
@@ -87,13 +105,12 @@ pub open spec fn bases<R: Registers>(regs: &R) -> Seq<u64> {
         bases
     };
     let bases = if eleventh(regs) {
-        bases + ports_units(regs)
+        bases + ports_units(regs, PORTS as int)
     } else {
         bases
     };
-    let ipuvtdbar = quadword(regs, IMAGING, IPUVTDBAR);
-    if there(regs, IMAGING) && ipuvtdbar & ENABLE != 0 {
-        bases.push(ipuvtdbar & UNIT_BASE)
+    if there(regs, IMAGING) {
+        bases.push(imaging(regs, named)->0)
     } else {
         bases
     }
@@ -106,17 +123,16 @@ pub open spec fn apart(bases: Seq<u64>, units: Seq<u64>) -> bool {
 }
 
 /// The DMAR, whose units' registers are at `units`, lists the unit of every device that has one and
-/// is there, each at its own base. All of these are on: the default one; the graphics'; on the 11th
-/// generation, at least as many of the Thunderbolt ports' as ports are there; and the imaging
-/// unit's, or else the DMAR names the imaging unit as a device that one of its units translates
-/// (`named`).
-pub open spec fn complete<R: Registers>(regs: &R, units: Seq<u64>, named: bool) -> bool {
+/// is there, each at its own base. The registers say that each of these is on: the default one; the
+/// graphics'; that of each of the 11th generation's Thunderbolt ports; and the imaging unit's, or
+/// else the DMAR names the imaging unit as a device of its unit at `named`.
+pub open spec fn complete<R: Registers>(regs: &R, units: Seq<u64>, named: Option<u64>) -> bool {
     &&& mchbar(regs) & ENABLE != 0
     &&& register(regs, VTDPVC0BAR) & ENABLE != 0
     &&& there(regs, GRAPHICS) ==> register(regs, GFXVTBAR) & ENABLE != 0
-    &&& eleventh(regs) ==> ports(regs, PORTS as int) <= on(regs, PORTS as int).len()
-    &&& there(regs, IMAGING) ==> quadword(regs, IMAGING, IPUVTDBAR) & ENABLE != 0 || named
-    &&& apart(bases(regs), units)
+    &&& eleventh(regs) ==> ports_on(regs)
+    &&& there(regs, IMAGING) ==> imaging(regs, named) is Some
+    &&& apart(bases(regs, named), units)
 }
 
 } // verus!

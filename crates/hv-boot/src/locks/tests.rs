@@ -259,12 +259,22 @@ fn says_each_refusal_as_hvs_log_does() {
                 unit: Unit::Thunderbolt(3),
                 at: 0xfed9_1000,
             },
-            "MCHBAR + 78A0h places a second VT-d unit at 0xfed91000",
+            "the VT-d unit of the Thunderbolt port TBT_PCIe3 is at 0xfed91000, and so is another one",
         ),
         (
-            Refusal::PortWithoutUnit { ports: 2, on: 1 },
-            "nothing translates the DMA of a Thunderbolt port (00:07.0 to 00:07.3): 2 are there, \
-             with 1 of their VT-d units on",
+            Refusal::SecondSegment {
+                pciexbar: 0xc000_0007,
+            },
+            "hv can't tell where the Thunderbolt ports are: PCIEXBAR reads 0xc0000007, with room for \
+             a second PCI segment",
+        ),
+        (
+            Refusal::UnknownPort {
+                function: 1,
+                vendor: 0x8086,
+                device: 0x9a2d,
+            },
+            "hv doesn't know the VT-d unit of the Thunderbolt port at 00:07.1, 8086:9a2d",
         ),
     ];
     for (refusal, line) in cases {

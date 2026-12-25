@@ -47,15 +47,17 @@ fn scoped(mut structure: Vec<u8>, kind: u8, bus: u8, path: &[(u8, u8)]) -> Vec<u
 }
 
 #[test]
-fn finds_the_functions_that_a_unit_names() {
+fn finds_the_unit_that_names_a_function() {
     // The imaging unit, 00:05.0, on a unit that names another function first.
     let unit = scoped(drhd(0, 0, 0xfed9_2000), 1, 0, &[(2, 0)]);
     let table = dmar(&[
         drhd(INCLUDE_PCI_ALL, 0, 0xfed9_1000),
         scoped(unit, 1, 0, &[(5, 0)]),
     ]);
-    assert!(names(&table, 5 << 3) && names(&table, 2 << 3));
-    assert!(!names(&table, 5 << 3 | 1) && !names(&table, 0));
+    assert_eq!(unit_of(&table, 5 << 3), Some(0xfed9_2000));
+    assert_eq!(unit_of(&table, 2 << 3), Some(0xfed9_2000));
+    assert_eq!(unit_of(&table, 5 << 3 | 1), None);
+    assert_eq!(unit_of(&table, 0), None);
     // An RMRR's device, a bridge with everything behind it, a device behind a bridge, and one on
     // another bus don't count, and neither does a DMAR that doesn't parse.
     let unit = |kind, bus, path: &[_]| dmar(&[scoped(drhd(0, 0, 0xfed9_2000), kind, bus, path)]);
@@ -66,7 +68,7 @@ fn finds_the_functions_that_a_unit_names() {
         unit(1, 1, &[(5, 0)]),
         unit(1, 0, &[(5, 0)])[..70].to_vec(),
     ] {
-        assert!(!names(&table, 5 << 3));
+        assert_eq!(unit_of(&table, 5 << 3), None);
     }
 }
 

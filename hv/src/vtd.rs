@@ -68,17 +68,17 @@ pub fn parse(table: Option<&[u8]>, identity_end: u64, unsafe_settings: UnsafeSet
     for rmrr in &dmar.rmrrs {
         info!("DMAR reserves {:#x}..={:#x}", rmrr.base, rmrr.last);
     }
-    let named = table.is_some_and(|table| dmar::names(table, IMAGING));
+    let named = table.and_then(|table| dmar::unit_of(table, IMAGING));
     check_units(&dmar, named, identity_end, without_catch_all);
     dmar
 }
 
 /// Compares `dmar` with the registers that place the processor's own units, as hv-boot's verified
-/// `units::check` decides, on a host bridge that hv knows. `named` says whether the DMAR names the
-/// imaging unit. hv refuses to start where the DMAR leaves out the unit of a device that's there,
-/// where one of these is off, or where hv can't tell where they are, unless `without_catch_all`
-/// lets it, with a warning.
-fn check_units(dmar: &Dmar, named: bool, identity_end: u64, without_catch_all: bool) {
+/// `units::check` decides, on a host bridge that hv knows. `named` is the base of the unit that
+/// names the imaging unit in the DMAR, if one does. hv refuses to start where the DMAR leaves out
+/// the unit of a device that's there, where one of these is off, or where hv can't tell where they
+/// are, unless `without_catch_all` lets it, with a warning.
+fn check_units(dmar: &Dmar, named: Option<u64>, identity_end: u64, without_catch_all: bool) {
     if !locks::known() {
         info!("VT-d: host bridge unknown, so its units aren't compared with the DMAR's");
         return;

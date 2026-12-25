@@ -199,10 +199,14 @@ pub enum Refusal {
     /// The DMAR leaves out `unit`, whose registers are `at` this address, though there's a device
     /// behind it.
     UnitLeftOut { unit: Unit, at: u64 },
-    /// `unit`'s register gives `at`, where another's has its unit already.
+    /// `unit`'s registers are `at` this address, and so are those of another device's unit.
     UnitsShareBase { unit: Unit, at: u64 },
-    /// `ports` of the processor's Thunderbolt ports are there, but only `on` of their units are on.
-    PortWithoutUnit { ports: usize, on: usize },
+    /// PCIEXBAR, which reads `pciexbar`, has room for a second PCI segment, where the processor's
+    /// Thunderbolt ports may be.
+    SecondSegment { pciexbar: u32 },
+    /// The Thunderbolt port at this function of 00:07 has IDs that hv doesn't know, so it can't
+    /// tell which unit is the port's.
+    UnknownPort { function: u8, vendor: u16, device: u16 },
 }
 
 /// A refusal as hv's log says it, after `hv: error: `: "hv refuses to start: ", then why.
@@ -331,13 +335,17 @@ impl fmt::Display for Refusal {
                 write!(f, "{register}'s VT-d unit, at {at:#x}")
             },
             Refusal::UnitsShareBase { unit, at } => {
-                let (_, register) = unit.names();
-                write!(f, "{register} places a second VT-d unit at {at:#x}")
+                let (devices, _) = unit.names();
+                write!(f, "the VT-d unit of {devices} is at {at:#x}, and so is another one")
             },
-            Refusal::PortWithoutUnit { ports, on } => {
-                let (devices, _) = Unit::Thunderbolt(0).names();
-                write!(f, "nothing translates the DMA of {devices}: {ports} are there, ")?;
-                write!(f, "with {on} of their VT-d units on")
+            Refusal::SecondSegment { pciexbar } => {
+                f.write_str("hv can't tell where the Thunderbolt ports are: PCIEXBAR ")?;
+                reading(f, Some(pciexbar.into()))?;
+                f.write_str(", with room for a second PCI segment")
+            },
+            Refusal::UnknownPort { function, vendor, device } => {
+                write!(f, "hv doesn't know the VT-d unit of the Thunderbolt port at ")?;
+                write!(f, "00:07.{function}, {vendor:04x}:{device:04x}")
             },
         }
     }

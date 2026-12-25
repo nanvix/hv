@@ -75,23 +75,24 @@ pub open spec fn is_function(s: DeviceScope, function: u8) -> bool {
     &&& s.path.spec_items() == seq![PathEntry { device: function >> 3, function: function & 7 }]
 }
 
-/// Remapping structure `s` is a unit that names `function` of bus 0.
-pub open spec fn lists(s: RemappingStructure, function: u8) -> bool {
-    s matches RemappingStructure::Drhd(d) && exists|j: int|
+/// Remapping structure `s` is a unit with its registers at `base` that names `function` of bus 0.
+pub open spec fn lists(s: RemappingStructure, base: u64, function: u8) -> bool {
+    s matches RemappingStructure::Drhd(d) && d.register_base == base && exists|j: int|
         0 <= j < d.scopes.spec_items().len() && is_function(
             #[trigger] d.scopes.spec_items()[j],
             function,
         )
 }
 
-/// The valid DMAR at the start of `bytes` has a unit that names `function` of bus 0.
-pub open spec fn names(bytes: Seq<u8>, function: u8) -> bool {
+/// The valid DMAR at the start of `bytes` has a unit with its registers at `base` that names
+/// `function` of bus 0.
+pub open spec fn names(bytes: Seq<u8>, base: u64, function: u8) -> bool {
     exists|t: &[u8], i: int|
         {
             &&& table_at(bytes) == Some(t@)
             &&& valid_dmar(t@)
             &&& 0 <= i < structures(t).len()
-            &&& #[trigger] lists(structures(t)[i], function)
+            &&& #[trigger] lists(structures(t)[i], base, function)
         }
 }
 

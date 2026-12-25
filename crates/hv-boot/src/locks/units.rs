@@ -28,7 +28,10 @@
 //! Once firmware is done, software only reads the registers that the datasheets have ("BIOS RW, SMM
 //! R, OS R"), and so it is with those that turn the devices on (DEVEN, and TCSS_DEVEN for the
 //! Thunderbolt ports). That no software moves the ports' units, either, is the firmware's word, in
-//! the WSMT (docs/architecture/boot.md). So the root can't change what hv found.
+//! the WSMT (docs/architecture/boot.md). So the root can't change what hv found. It can only hide
+//! the ports through the processor's mailbox, and bring back the ones that it hid, as coreboot's
+//! ACPI code did until its commit 354a54ac84: "Save current TCSS DEVEN value and clear it", and
+//! "Restore to previously saved value of TCSS DEVEN".
 
 use alloc::vec::Vec;
 
@@ -55,8 +58,8 @@ pub const GRAPHICS: u8 = 0x10;
 /// 631122, page 74; 655259, 48; 710723, 77; 743846, 64).
 pub const IMAGING: u8 = 0x28;
 
-/// The first of the processor's Thunderbolt ports, 00:07.0 to 00:07.3, and how many there can be.
-/// Firmware turns each one on or off (TCSS_DEVEN: 631122, pages 211 and 212).
+/// The first of the functions that the processor's Thunderbolt ports have, 00:07.0 to 00:07.3, and
+/// how many there are. Firmware turns each port on or off (TCSS_DEVEN: 631122, pages 211 and 212).
 pub const THUNDERBOLT: u8 = 0x38;
 
 pub const PORTS: u8 = 4;
@@ -74,6 +77,18 @@ pub const WINDOW_BASE: u64 = 0x3ff_fffe_0000;
 /// The window's size, 128 KiB.
 pub const WINDOW: u64 = 0x2_0000;
 
+/// PCIEXBAR, in the host bridge's configuration space, and its LENGTH (bits 3:1): how much memory
+/// the PCI functions' configuration spaces take. Each PCI segment takes 256 MB, so below 3, there's
+/// room for one, and from 3 on, 512 MB, for more (631122, pages 78 and 79). The 11th generation's
+/// firmware can put the Thunderbolt ports in segment 1, where hv wouldn't find them: "When Enabled
+/// all the TBT PCIe RP are located at Segment1" (`PcieMultipleSegmentEnabled` in the same
+/// `FspmUpd.h`, "DEPRECATED" from the 12th on).
+pub const PCIEXBAR: u8 = 0x60;
+
+pub const LENGTH: u32 = 7 << 1;
+
+pub const TWO_SEGMENTS: u32 = 3 << 1;
+
 /// GFXVTBAR, in the window: the base of the registers of the graphics' unit. (631122, page 206;
 /// 655259, 87; 710723, 116; 743846, 103 and 104.)
 pub const GFXVTBAR: u64 = 0x5400;
@@ -89,11 +104,9 @@ pub const VTDPVC0BAR: u64 = 0x5410;
 pub const IPUVTDBAR: u8 = 0xf0;
 
 /// The first of four registers in the window that place the units of the 11th generation's
-/// Thunderbolt ports, a quadword each. No datasheet has them, but Intel's own firmware code does:
-/// "HW UNIT4 for iTBT PCIE0" to "HW UNIT7 for iTBT PCIE3" (Slim Bootloader's
-/// `Silicon/TigerlakePkg/Include/Register/VtdRegs.h`, at commit 18dfcfcee). A port's function
-/// number doesn't tell which one is its unit's: where the first port is off, firmware gives its
-/// number to another, since PCI wants a function 0.
+/// Thunderbolt ports, a quadword each, in the order of `port`. No datasheet has them, but Intel's
+/// own firmware code does: "HW UNIT4 for iTBT PCIE0" to "HW UNIT7 for iTBT PCIE3" (Slim
+/// Bootloader's `Silicon/TigerlakePkg/Include/Register/VtdRegs.h`, at commit 18dfcfcee).
 pub const TBTBAR: u64 = 0x7888;
 
 /// The upper byte of the device IDs of the 11th generation's host bridges.
@@ -146,7 +159,7 @@ pub enum Unit {
     Default,
     Graphics,
     Imaging,
-    /// A Thunderbolt port, by its unit's place among the four registers at `TBTBAR`.
+    /// A Thunderbolt port, as `port` counts them.
     Thunderbolt(u8),
 }
 
@@ -157,25 +170,19 @@ impl Unit {
             Unit::Default => ("the devices without a VT-d unit of their own", "VTDPVC0BAR"),
             Unit::Graphics => ("the graphics (00:02.0)", "GFXVTBAR"),
             Unit::Imaging => ("the imaging unit (00:05.0)", "IPUVTDBAR"),
-            Unit::Thunderbolt(i) => (
-                "a Thunderbolt port (00:07.0 to 00:07.3)",
-                match i {
-                    0 => "MCHBAR + 7888h",
-                    1 => "MCHBAR + 7890h",
-                    2 => "MCHBAR + 7898h",
-                    _ => "MCHBAR + 78A0h",
-                },
-            ),
+            Unit::Thunderbolt(0) => ("the Thunderbolt port TBT_PCIe0", "MCHBAR + 7888h"),
+            Unit::Thunderbolt(1) => ("the Thunderbolt port TBT_PCIe1", "MCHBAR + 7890h"),
+            Unit::Thunderbolt(2) => ("the Thunderbolt port TBT_PCIe2", "MCHBAR + 7898h"),
+            Unit::Thunderbolt(_) => ("the Thunderbolt port TBT_PCIe3", "MCHBAR + 78A0h"),
         }
     }
 }
 
 /// Checks that the DMAR, whose units' registers are at `units`, lists the unit of every device
-/// that has one and is there, each at its own base, on a host bridge that hv knows. `named` says
-/// whether the DMAR names the imaging unit as a device that one of its units translates. That's
-/// enough for hv where IPUVTDBAR says that the imaging unit's is off, and `check` then returns what
-/// IPUVTDBAR reads.
-pub fn check<R: Registers>(regs: &R, units: &[u64], named: bool) -> (r: Result<
+/// that has one and is there, each at its own base, on a host bridge that hv knows. `named` is the
+/// base of the unit that names the imaging unit in the DMAR, if one does. Where IPUVTDBAR says that
+/// the imaging unit's is off, `check` takes that one, and returns what IPUVTDBAR reads.
+pub fn check<R: Registers>(regs: &R, units: &[u64], named: Option<u64>) -> (r: Result<
     Option<u64>,
     Refusal,
 >)
@@ -184,9 +191,11 @@ pub fn check<R: Registers>(regs: &R, units: &[u64], named: bool) -> (r: Result<
 {
     let window = window(regs)?;
     let mut found: Vec<u64> = Vec::new();
-    take(Unit::Default, regs.memory(window + VTDPVC0BAR), units, &mut found)?;
+    let unit = Unit::Default;
+    take(unit, on(unit, regs.memory(window + VTDPVC0BAR))?, units, &mut found)?;
     if there(regs, GRAPHICS) {
-        take(Unit::Graphics, regs.memory(window + GFXVTBAR), units, &mut found)?;
+        let unit = Unit::Graphics;
+        take(unit, on(unit, regs.memory(window + GFXVTBAR))?, units, &mut found)?;
     }
     if regs.config(HOST_BRIDGE, 0) >> 24 == ELEVENTH {
         thunderbolt(regs, window, units, &mut found)?;
@@ -194,30 +203,41 @@ pub fn check<R: Registers>(regs: &R, units: &[u64], named: bool) -> (r: Result<
     if !there(regs, IMAGING) {
         return Ok(None);
     }
+    let unit = Unit::Imaging;
     let bar = quadword(regs, IMAGING, IPUVTDBAR);
-    if bar & ENABLE == 0 && named {
-        return Ok(Some(bar));
+    match named {
+        Some(base) if bar & ENABLE == 0 => {
+            take(unit, base, units, &mut found)?;
+            Ok(Some(bar))
+        },
+        _ => {
+            take(unit, on(unit, bar)?, units, &mut found)?;
+            Ok(None)
+        },
     }
-    take(Unit::Imaging, bar, units, &mut found)?;
-    Ok(None)
 }
 
-/// Adds to `found` the base that `unit`'s register `bar` gives, if the unit is on, one of `units`
-/// is there, and none of `found` is.
-fn take(unit: Unit, bar: u64, units: &[u64], found: &mut Vec<u64>) -> (r: Result<(), Refusal>)
+/// The base that `unit`'s register `bar` gives, if the unit is on.
+fn on(unit: Unit, bar: u64) -> (r: Result<u64, Refusal>)
+    ensures
+        r matches Ok(base) ==> bar & ENABLE != 0 && base == bar & UNIT_BASE,
+{
+    if bar & ENABLE == 0 {
+        return Err(Refusal::UnitOff { unit, bar });
+    }
+    Ok(bar & UNIT_BASE)
+}
+
+/// Adds to `found` the base of `unit`, `base`, if one of `units` is there, and none of `found` is.
+fn take(unit: Unit, base: u64, units: &[u64], found: &mut Vec<u64>) -> (r: Result<(), Refusal>)
     requires
         spec::apart(old(found)@, units@),
     ensures
         r is Ok ==> {
-            &&& bar & ENABLE != 0
-            &&& final(found)@ == old(found)@.push(bar & UNIT_BASE)
+            &&& final(found)@ == old(found)@.push(base)
             &&& spec::apart(final(found)@, units@)
         },
 {
-    let base = bar & UNIT_BASE;
-    if bar & ENABLE == 0 {
-        return Err(Refusal::UnitOff { unit, bar });
-    }
     if !holds(units, base) {
         return Err(Refusal::UnitLeftOut { unit, at: base });
     }
@@ -228,9 +248,8 @@ fn take(unit: Unit, bar: u64, units: &[u64], found: &mut Vec<u64>) -> (r: Result
     Ok(())
 }
 
-/// Adds to `found`, if a Thunderbolt port is there, the base of each of the ports' units that's on,
-/// as `take` does, and checks that at least as many are on as ports are there. MCHBAR's window is
-/// at `window`.
+/// Adds to `found` the base of the unit of each Thunderbolt port that's there, as `take` does, if
+/// hv knows the port and its unit is on. MCHBAR's window is at `window`.
 fn thunderbolt<R: Registers>(regs: &R, window: u64, units: &[u64], found: &mut Vec<u64>) -> (r:
     Result<(), Refusal>)
     requires
@@ -240,17 +259,16 @@ fn thunderbolt<R: Registers>(regs: &R, window: u64, units: &[u64], found: &mut V
         spec::apart(old(found)@, units@),
     ensures
         r is Ok ==> {
-            &&& spec::ports(regs, PORTS as int) <= spec::on(regs, PORTS as int).len()
-            &&& final(found)@ == old(found)@ + spec::ports_units(regs)
+            &&& spec::ports_on(regs)
+            &&& final(found)@ == old(found)@ + spec::ports_units(regs, PORTS as int)
             &&& spec::apart(final(found)@, units@)
         },
 {
-    let ports = ports(regs);
-    if ports == 0 {
-        assert(found@ =~= old(found)@ + spec::ports_units(regs));
-        return Ok(());
+    let pciexbar = regs.config(HOST_BRIDGE, PCIEXBAR);
+    if pciexbar & LENGTH >= TWO_SEGMENTS {
+        return Err(Refusal::SecondSegment { pciexbar });
     }
-    let before = found.len();
+    let ghost before = found@;
     let mut i: u8 = 0;
     while i < PORTS
         invariant
@@ -258,45 +276,46 @@ fn thunderbolt<R: Registers>(regs: &R, window: u64, units: &[u64], found: &mut V
             window == spec::mchbar(regs) & WINDOW_BASE,
             window % 8 == 0,
             window + WINDOW <= regs.spec_end(),
-            before == old(found)@.len(),
-            found@ == old(found)@ + spec::on(regs, i as int),
+            forall|j: int| 0 <= j < i ==> #[trigger] spec::port_on(regs, j),
+            found@ == before + spec::ports_units(regs, i as int),
             spec::apart(found@, units@),
         decreases PORTS - i,
     {
-        let bar = regs.memory(window + TBTBAR + 8 * i as u64);
-        assert(bar == spec::port(regs, i as int));
-        if bar & ENABLE != 0 {
-            take(Unit::Thunderbolt(i), bar, units, found)?;
+        let ids = regs.config(THUNDERBOLT + i, 0);
+        if ids as u16 != ABSENT {
+            let n = match port(ids) {
+                Some(n) => n,
+                None => return Err(
+                    Refusal::UnknownPort {
+                        function: i,
+                        vendor: ids as u16,
+                        device: (ids >> 16) as u16,
+                    },
+                ),
+            };
+            let unit = Unit::Thunderbolt(n);
+            take(unit, on(unit, regs.memory(window + TBTBAR + 8 * n as u64))?, units, found)?;
         }
-        assert(found@ =~= old(found)@ + spec::on(regs, i + 1));
+        assert(found@ =~= before + spec::ports_units(regs, i + 1));
         i += 1;
-    }
-    let on = found.len() - before;
-    if on < ports {
-        return Err(Refusal::PortWithoutUnit { ports, on });
     }
     Ok(())
 }
 
-/// How many of the Thunderbolt ports are there.
-fn ports<R: Registers>(regs: &R) -> (n: usize)
+/// Which of the ports TBT_PCIe0 to TBT_PCIe3 has the IDs `ids`, if one has: 631121, page 165, Table
+/// 15-4, to which 631122, page 812, points. The ports' function numbers don't tell. Where the first
+/// port is off, firmware gives its number to another, since PCI wants a function 0.
+fn port(ids: u32) -> (r: Option<u8>)
     ensures
-        n == spec::ports(regs, PORTS as int),
+        r == spec::port(ids),
 {
-    let mut n: usize = 0;
-    let mut i: u8 = 0;
-    while i < PORTS
-        invariant
-            n <= i <= PORTS,
-            n == spec::ports(regs, i as int),
-        decreases PORTS - i,
-    {
-        if there(regs, THUNDERBOLT + i) {
-            n += 1;
-        }
-        i += 1;
+    match ids {
+        0x9a23_8086 => Some(0),
+        0x9a25_8086 => Some(1),
+        0x9a27_8086 => Some(2),
+        0x9a29_8086 => Some(3),
+        _ => None,
     }
-    n
 }
 
 /// Where MCHBAR's window starts, if it's on and hv can read all of it.

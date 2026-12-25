@@ -149,15 +149,16 @@ pub fn take(table: Option<&[u8]>, identity_end: u64, without_catch_all: bool) ->
     Ok(Dmar { haw: table.host_address_width(), units, windows, rmrrs, identity_end })
 }
 
-/// Whether `table`, the firmware's DMAR, names the PCI function `function` of bus 0, by its device
-/// in bits 7:3 and its function in bits 2:0, as one that a unit translates (§8.3.1).
-pub fn names(table: &[u8], function: u8) -> (r: bool)
+/// The register base of the first unit in `table`, the firmware's DMAR, that names the PCI function
+/// `function` of bus 0, by its device in bits 7:3 and its function in bits 2:0, as one that it
+/// translates (§8.3.1).
+pub fn unit_of(table: &[u8], function: u8) -> (r: Option<u64>)
     ensures
-        r ==> spec::names(table@, function),
+        r matches Some(base) ==> spec::names(table@, base, function),
 {
     let dmar = match Table::parse(table) {
         Ok(dmar) => dmar,
-        Err(_) => return false,
+        Err(_) => return None,
     };
     for structure in it: dmar.structures()
         invariant
@@ -165,16 +166,15 @@ pub fn names(table: &[u8], function: u8) -> (r: bool)
             table_at(table@) == Some(dmar.spec_table()@),
             valid_dmar(dmar.spec_table()@),
     {
-        let listed = match structure {
-            RemappingStructure::Drhd(unit) => one_is(unit.scopes, function),
-            _ => false,
-        };
-        if listed {
-            assert(spec::lists(structures(dmar.spec_table())[it.index()], function));
-            return true;
+        if let RemappingStructure::Drhd(unit) = structure {
+            let base = unit.register_base;
+            if one_is(unit.scopes, function) {
+                assert(spec::lists(structures(dmar.spec_table())[it.index()], base, function));
+                return Some(base);
+            }
         }
     }
-    false
+    None
 }
 
 /// Whether one of `scopes` is the PCI function `function` of bus 0.
