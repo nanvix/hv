@@ -40,7 +40,7 @@ use super::events::protocol::EventProtocol;
 #[cfg(verus_only)]
 use super::events::protocol::Seal;
 #[cfg(verus_only)]
-use super::events::spec::{after, gave, quiet, reports, shows, standing, took, vector_of};
+use super::events::spec::{gave, reports, shows, standing, took, vector_of};
 use super::events::{Entry, EventWords, NMI, interrupt, locate};
 use super::protocol::RunProtocol;
 #[cfg(verus_only)]
@@ -1336,43 +1336,48 @@ impl<R, M: Records<R>> Slot<R, M> {
         self.events.give(i, bits, Ghost(vector as nat), Tracked(seal))
     }
 
-    /// The events asserted for the slot's VP, as they all were at one time during the call
-    /// (`snapshot`): whether an NMI was, and the highest vector of the external interrupts that
-    /// were.
-    pub fn events(&self) -> Events {
-        self.snapshot().0
-    }
-
     /// The events asserted for the slot's VP, as they all were at one time during the call: whether
     /// an NMI was, and the highest vector of the external interrupts that were, with the history's
-    /// entries for the call's first read, for that time, and for its last read. The entry for that
-    /// time stands for the events that the words held then, and they report the words if no write
-    /// cleared bits during the call: only the CPU that dispatches the VP clears them, in `take`,
-    /// never during this call (the DispatchVp glue's premise). Then they show the events as a
-    /// dispatch plans its entry from them (`shows`).
-    pub fn snapshot(&self) -> (r: (Events, Tracked<(Entry, Entry, Entry)>))
+    /// entry for that time. The words then stood for the entry's events, and the events that the
+    /// call returns show them as a dispatch plans its entry from them (`shows`). The caller has the
+    /// seal of the slot's event words, `seal`, unsealed (`take_unsealed`), so no write clears bits
+    /// during the call: only `take` does, with the same seal, which counts those writes
+    /// (`super::events::protocol`).
+    pub fn snapshot(&self, Tracked(seal): Tracked<&EventProtocol::seal>) -> (r: (
+        Events,
+        Tracked<Entry>,
+    ))
+        requires
+            seal.instance_id() == self.events_id(),
+            seal.value() is Open,
         ensures
-            r.1@.0.instance_id() == self.events_id(),
-            after(r.1@.0, r.1@.1),
-            after(r.1@.1, r.1@.2),
-            standing(r.1@.1.value()),
-            quiet(r.1@.0, r.1@.2) ==> reports(r.1@.1.value().words, r.0.nmi, r.0.interrupt),
-            quiet(r.1@.0, r.1@.2) ==> shows(r.1@.1.value(), r.0.nmi, r.0.interrupt),
+            r.1@.instance_id() == self.events_id(),
+            standing(r.1@.value()),
+            r.1@.value().clears == seal.value()->clears,
+            reports(r.1@.value().words, r.0.nmi, r.0.interrupt),
+            shows(r.1@.value(), r.0.nmi, r.0.interrupt),
     {
-        let (words, seen) = self.events.snapshot();
+        let (words, seen) = self.events.snapshot(Tracked(seal));
         (Events { nmi: words[NMI] != 0, interrupt: interrupt(&words) }, seen)
     }
 
-    /// Takes `e`, an NMI or an external interrupt that `events` reported, which a dispatch injects,
+    /// Takes `e`, an NMI or an external interrupt that `snapshot` reported, which a dispatch injects,
     /// with the unsealed seal of the slot's event words, `seal`, as `give` has it: no event with its
     /// vector is asserted any more. An external interrupt with vector 2 takes the NMI, as hv-spec
-    /// numbers events, the NMI as vector 2: `events` never reports one, as nothing asserts it.
+    /// numbers events, the NMI as vector 2: `snapshot` never reports one, as nothing asserts it.
     /// Returns the history's entries for the words that it found and left: only this event left them
-    /// (`took`).
-    pub fn take(&self, e: Injection, Tracked(seal): Tracked<&mut EventProtocol::seal>) -> (r:
-        Tracked<(Entry, Entry)>)
+    /// (`took`). `planned` is the entry that `snapshot` returned: if this is the first take since,
+    /// every event of that entry was still there, `e` among them.
+    pub fn take(
+        &self,
+        e: Injection,
+        Tracked(planned): Tracked<Entry>,
+        Tracked(seal): Tracked<&mut EventProtocol::seal>,
+    ) -> (r: Tracked<(Entry, Entry)>)
         requires
             e is Nmi || e is Interrupt,
+            planned.instance_id() == self.events_id(),
+            standing(planned.value()),
             old(seal).instance_id() == self.events_id(),
             old(seal).value() is Open,
         ensures
@@ -1380,10 +1385,12 @@ impl<R, M: Records<R>> Slot<R, M> {
             final(seal).value() == (Seal::Open { clears: old(seal).value()->clears + 1 }),
             r@.0.instance_id() == self.events_id(),
             took(r@.0, r@.1, vector_of(e)),
+            planned.value().clears == old(seal).value()->clears
+                ==> planned.value().events.subset_of(r@.0.value().events),
     {
         let vector = vector(e);
         let (i, bits) = locate(vector);
-        self.events.unset(i, bits, Ghost(vector as nat), Tracked(seal))
+        self.events.unset(i, bits, Ghost(vector as nat), Tracked(planned), Tracked(seal))
     }
 }
 
