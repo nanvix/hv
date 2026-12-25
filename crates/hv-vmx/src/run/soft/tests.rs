@@ -3,7 +3,6 @@
 
 extern crate std;
 
-use std::boxed::Box;
 use std::vec::Vec;
 
 use super::*;
@@ -119,13 +118,13 @@ fn enter(
     vmcs.gprs = std::array::from_fn(|i| 0x100 + i as u64);
     let left = vmcs.gprs.map(|r| r + u64::from(outcome == RAN));
     let caps = discover(&NESTED).unwrap();
-    let bitmaps: &'static Bitmaps = Box::leak(Box::new(Bitmaps {
+    static BITMAPS: Bitmaps = Bitmaps {
         io: [0; 1024],
         msr: [0; 512],
-    }));
+    };
     // SAFETY: the fake enters no guest, so no processor reads the bitmaps.
     let (e, _) = unsafe {
-        let filter = Filter::new(bitmaps, 0x30_0000);
+        let filter = Filter::new(&BITMAPS, 0x30_0000);
         let prepared = Tracked::assume_new();
         let held = &mut Tracked::assume_new();
         cpu.enter_checked(
