@@ -72,7 +72,7 @@ use crate::switch::cpuid::{
 };
 use crate::switch::exited::{lemma_held_saved, reports};
 use crate::switch::fast::lemma_fast_return;
-use crate::switch::flushed::{flush_run, lemma_flush_events};
+use crate::switch::flushed::{flush_run, lemma_flush_returns};
 use crate::switch::msr_exit::lemma_value;
 use crate::switch::stage_b::hlt::lemma_long_mode_held;
 use crate::switch::stage_b::lemma_view_b_regs;
@@ -716,16 +716,13 @@ pub proof fn lemma_flush_regs<B: ControlBlock>(
 {
     let (v, at) = (s.running(cpu), exited.at());
     let (r, regs) = (served->Some_0, s.vp(v).regs);
-    lemma_flush_events(s, t, steps, w, u, cpu, input, m, n);
-    assert(t.vp(v).regs == regs);
+    lemma_flush_returns(s, t, steps, w, u, cpu, input, m, n);
     lemma_call_regs(exited, r, read, n, l, pic);
     if regs == held(at, at.limits.features) {
         lemma_decoded(exited, r, read, regs, input, l, pic);
     } else if regs == at.view_b(ls, ps).regs {
         lemma_decoded(exited, r, read, regs, input, ls, ps);
     }
-    let call = child_call(regs, input);
-    assert(t.partitions[v.partition].flushes[v.index].reps == call->Flush_reps);
 }
 
 } // verus!
