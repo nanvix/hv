@@ -941,6 +941,32 @@ impl<B: ControlBlock> Steps<B> {
         r
     }
 
+    /// What the list's end says of it (`ends`): it starts at `first`, each step's fact holds from the
+    /// point where the one before it ended, only the last one ends the run, with `stop`, and the last
+    /// point is the end's.
+    pub proof fn lemma_steps(
+        self,
+        rec: Record<B>,
+        left: Option<u8>,
+        phase: Phase,
+        stop: Option<Stop>,
+    )
+        requires
+            self.ends(rec, left, phase, stop),
+        ensures
+            self.at(0) == self.first(),
+            self.at(self.steps.len() as int) == (Point { rec, left, phase }),
+            forall|i: int|
+                0 <= i < self.steps.len() ==> {
+                    let (step, to) = #[trigger] self.steps[i];
+                    &&& step.ok(self.at(i), to)
+                    &&& self.at(i + 1) == to
+                    &&& i + 1 < self.steps.len() ==> step.stop() is None
+                    &&& i + 1 == self.steps.len() ==> step.stop() == stop
+                },
+    {
+    }
+
     /// Adds that hv gave back the delivery that `u` says, at an exit whose entry carried the PIC's vector
     /// that `u` names.
     pub proof fn untake(self, u: Untaken) -> (r: Self)
