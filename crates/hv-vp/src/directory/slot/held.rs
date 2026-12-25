@@ -55,7 +55,7 @@ fn registers(words: &[u64; WORDS], Ghost(w): Ghost<Words>) -> (r: (u128, u128))
 
 impl<R, M: Records<R>> Slot<R, M> {
     /// The held events' registers of the slot's VP, whose record the VP port owns with `claim`, the
-    /// words' seal in it set, and whose event words the port's `mark` follows.
+    /// words' seal in it shut, and whose event words the port's `mark` follows.
     // Only ghost code reads `claim`, and plain builds erase ghost code.
     #[allow(unused_variables)]
     pub fn held_events(
@@ -65,13 +65,13 @@ impl<R, M: Records<R>> Slot<R, M> {
     ) -> (r: (u128, u128))
         requires
             self.owns(*claim),
-            claim.words().value(),
+            claim.words() matches Some(s) && s.value() is Shut,
             mark.instance_id() == self.events_id(),
         ensures
             r.0 == held::bits(mark.value().events, 0, 128),
             r.1 == held::bits(mark.value().events, 128, 128),
     {
-        let words = self.events.held(Tracked(mark), Tracked(claim.words.borrow()));
+        let words = self.events.held(Tracked(mark), Tracked(claim.words.borrow().tracked_borrow()));
         registers(&words, Ghost(mark.value()))
     }
 
@@ -90,7 +90,7 @@ impl<R, M: Records<R>> Slot<R, M> {
     )
         requires
             self.owns(*claim),
-            claim.words().value(),
+            claim.words() matches Some(s) && s.value() is Shut,
             old(mark).instance_id() == self.events_id(),
         ensures
             final(mark).instance_id() == self.events_id(),
@@ -100,7 +100,7 @@ impl<R, M: Records<R>> Slot<R, M> {
             ),
     {
         let ghost before = mark.value();
-        let tracked seal = claim.words.borrow();
+        let tracked seal = claim.words.borrow().tracked_borrow();
         if let Some(v) = low {
             let (nmi, w1, w2) = (((v >> 2) & 1) as u64, v as u64 & !4, (v >> 64) as u64);
             proof {
