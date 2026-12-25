@@ -589,56 +589,64 @@ pub open(crate) spec fn ran_once(
     }
 }
 
-/// What `Cpu::conclude` hands back of the registers that the VM transitions switch
-/// (`run::fields::held`), in shadow `h`, after a run with outcome `outcome` that left shadow `a`
-/// where `enter` had prepared `g`: what `enter` prepared, where the entry ended so (`undone`, by
-/// `gave`), and otherwise what the run left.
+/// What `Cpu::conclude` hands back, in a block with view `h` and shadow `w`, after a run with outcome
+/// `outcome` that left shadow `a` where `enter` had prepared a block with view `g`: that guest, with
+/// the event that the entry planned as the exit's interrupted one, `interrupted`, where the entry
+/// ended so (`undone`, by `gave`; `handed_back`); and otherwise what the run left in the registers
+/// that the VM transitions switch (`run::fields::held`).
 #[verifier::opaque]
 pub open(crate) spec fn fields_concluded(
-    g: Vmcs,
+    g: Guest,
     a: Vmcs,
     outcome: Result<run::Exit, run::NotRun>,
-    h: Vmcs,
+    h: Guest,
+    w: Vmcs,
+    interrupted: Option<Injection>,
     gave: Gave,
 ) -> bool {
     if undone(gave) {
-        fields::same(g, h)
+        handed_back(g, h, interrupted)
     } else {
-        outcome is Ok && fields::same(a, h)
+        outcome is Ok && fields::same(a, w)
     }
 }
 
-/// Views `g` and `h` hold the same for their guest in every register that the VM transitions switch
-/// (`run::fields::due`), and as a whole of RSP, have it in the same mode and activity state, and hold
-/// the same pending debug exceptions.
-pub open(crate) spec fn same_due(g: Guest, h: Guest) -> bool {
-    &&& forall|r: HwReg| transitions_switch(r) ==> #[trigger] due(h, r) == due(g, r)
-    &&& h.reg(Reg::Gpr(4)) == g.reg(Reg::Gpr(4))
-    &&& h.activity == g.activity
-    &&& h.reg(Reg::PendingDebug) == g.reg(Reg::PendingDebug)
-    &&& h.mode() == g.mode()
+/// hv-virt sees in view `h` the guest of view `g` again, whole: its registers, its activity, and what
+/// blocks events. Only the event that `g` was to inject is out of it, for hv to deliver again, since
+/// the exit reports it as interrupted, `interrupted`. If that's an NMI, `h` may have NMIs unblocked,
+/// since the NMI's handler doesn't run yet (`unblocked`).
+pub open(crate) spec fn handed_back(g: Guest, h: Guest, interrupted: Option<Injection>) -> bool {
+    &&& interrupted == g.injection
+    &&& h == (Guest { injection: None, nmi_blocked: h.nmi_blocked, ..g })
+    &&& h.nmi_blocked == g.nmi_blocked || interrupted == Some(Injection::Nmi) && !h.nmi_blocked
 }
 
 /// What an entry did with the registers that the VM transitions switch
 /// (`vmcs::spec::transitions_switch`), by hv-virt's view of the block (`run::fields::due`, T6),
-/// from processor `p` and block `b` to `q` and `c`:
-/// - the guest didn't run, and the same is due to it (`same_due`);
+/// from processor `p` and block `b` to `q` and `c`, with `interrupted` as the exit's interrupted event:
+/// - the guest didn't run, and hv hands it back as it was (`handed_back`);
 /// - or it ran once, by the processor's record, in the mode that its view has, and found what was
 ///   due to it, before any event that the entry injects; and what it left is due to it next, in the
 ///   mode in which it exited, but for the bits of CR0 and CR4 that hv owns (`run::fields::kept`);
 /// - or it ran so, and hv put the block back, or a machine check failed the entry, as `c` records
-///   (`undone`), so that the same is due to it again.
+///   (`undone`), so that hv hands the guest back as it was, too.
 #[verifier::opaque]
-pub open(crate) spec fn fields_switched(p: Cpu, b: Block, q: Cpu, c: Block) -> bool {
+pub open(crate) spec fn fields_switched(
+    p: Cpu,
+    b: Block,
+    q: Cpu,
+    c: Block,
+    interrupted: Option<Injection>,
+) -> bool {
     let (g, h, run) = (b.guest(), c.guest(), q.soft.runs().last());
     if q.soft.runs() == p.soft.runs() {
-        undone(c.spec_gave()) && same_due(g, h)
+        undone(c.spec_gave()) && handed_back(g, h, interrupted)
     } else {
         &&& q.soft.runs() == p.soft.runs().push(run)
         &&& run.entered_in() == g.mode()
         &&& forall|r: HwReg| transitions_switch(r) ==> #[trigger] (run.found)(r) == due(g, r)
         &&& if undone(c.spec_gave()) {
-            same_due(g, h)
+            handed_back(g, h, interrupted)
         } else {
             &&& run.exited_in == h.mode()
             &&& forall|r: HwReg|

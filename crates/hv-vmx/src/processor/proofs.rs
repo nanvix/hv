@@ -39,8 +39,8 @@ use vstd::prelude::*;
 
 use super::spec::{
     accepts, access_rights, apic_unvirtualized, child_kept, controls, controls_pass, cpu_ok,
-    entry_ran, fields_concluded, fields_switched, gave, gave_up_on, guest, holds_read, plain,
-    ran_once, reached, read_with, readied, recorded, said, same_due, same_end, soft_concluded,
+    entry_ran, fields_concluded, fields_switched, gave, gave_up_on, guest, handed_back, holds_read,
+    plain, ran_once, reached, read_with, readied, recorded, said, same_end, soft_concluded,
     soft_switched, spec_ctrl_concluded, took, unblocked, undone,
 };
 use crate::block::Block;
@@ -735,11 +735,12 @@ pub(crate) proof fn lemma_apic_unvirtualized(c: VmcsControls)
     assert(proc2 & !0x4619_9ceeu64 == 0 ==> proc2 & 0x311 == 0) by (bit_vector);
 }
 
-/// What `enter` hands back when the guest didn't run: the view of the block that it entered with,
-/// but for the injection, which the entry took out of the controls (`Exit::entered`).
-pub(crate) proof fn lemma_put_back(pre: Block, post: Block)
+/// What `enter` hands back when the guest didn't run, or when hv puts the block back: the view of the
+/// block that it entered with, but for the injection, which the entry took out of the controls, and
+/// with NMIs unblocked if `planned` is one (`unblocked`).
+pub(crate) proof fn lemma_put_back(pre: Block, post: Block, planned: Option<Injection>)
     requires
-        post.vmcs.checked.guest == pre.vmcs.checked.guest,
+        post.vmcs.checked.guest == unblocked(pre.vmcs.checked.guest, planned),
         post.vmcs.gprs == pre.vmcs.gprs,
         post.vmcs.unchecked == pre.vmcs.unchecked,
         post.vmcs.soft == pre.vmcs.soft,
@@ -754,8 +755,14 @@ pub(crate) proof fn lemma_put_back(pre: Block, post: Block)
         post.nested_root == pre.nested_root,
         post.vp_tag == pre.vp_tag,
     ensures
-        post.guest() == (hv_virt::guest::spec::Guest { injection: None, ..pre.guest() }),
+        post.guest() == (hv_virt::guest::spec::Guest {
+            injection: None,
+            nmi_blocked: pre.guest().nmi_blocked && planned != Some(Injection::Nmi),
+            ..pre.guest()
+        }),
 {
+    let x = pre.vmcs.checked.guest.interruptibility;
+    assert((x & !8u32) & 3 == x & 3 && (x & !8u32) & 8 == 0) by (bit_vector);
     assert(0u32 & 0x8000_0000 == 0) by (bit_vector);
     assert(post.guest().regs =~= pre.guest().regs);
 }
@@ -1081,7 +1088,7 @@ pub(crate) proof fn lemma_ran_once(
 /// What an entry ran (`entry_ran`), from processor `p` and block `b` to `q` and `c`: what its run
 /// did, with outcome `outcome`, from the processor and the block that `enter` prepared (`m`, `pre`)
 /// to those that the run left (`n`, `after`), and what `Cpu::conclude` then handed back of
-/// IA32_SPEC_CTRL, with exit `concluded`, which `enter` reports as `exit`, where the entry ended as
+/// IA32_SPEC_CTRL, with exit `concluded`, which `enter` reports as `info`, where the entry ended as
 /// `ended` records. And what the entry did with the registers that the VM transitions switch
 /// (`fields_switched`), and that what the block records of its exit is the run's (`recorded`).
 pub(crate) proof fn lemma_entry_ran(
@@ -1095,15 +1102,24 @@ pub(crate) proof fn lemma_entry_ran(
     c: Block,
     outcome: Result<run::Exit, run::NotRun>,
     concluded: Exit,
-    exit: Exit,
+    info: ExitInfo,
     ended: Gave,
 )
     requires
         pre.vmcs == readied(p, b) && pre.child == b.child && pre.spec_ctrl == b.spec_ctrl,
+        pre.guest() == b.guest(),
         m == (Cpu { cached: m.cached, ..p }),
         ran_once(m, pre, n, after, outcome),
         spec_ctrl_concluded(pre.spec_ctrl, after.spec_ctrl, outcome, c.spec_ctrl, concluded, ended),
-        fields_concluded(pre.vmcs, after.vmcs, outcome, c.vmcs, ended),
+        fields_concluded(
+            pre.guest(),
+            after.vmcs,
+            outcome,
+            c.guest(),
+            c.vmcs,
+            info.interrupted,
+            ended,
+        ),
         same_end(ended, c.spec_gave()),
         reached(ended) == (match outcome {
             Ok(raw) => Some(raw),
@@ -1112,12 +1128,12 @@ pub(crate) proof fn lemma_entry_ran(
         read_with(ended) matches Some(v) ==> v.checked.guest == after.vmcs.checked.guest
             && v.unchecked == after.vmcs.unchecked,
         q.soft == n.soft,
-        exit == concluded || exit is Unsupported && concluded is CrAccess,
+        info.exit == concluded || info.exit is Unsupported && concluded is CrAccess,
         canonical_guest(b.vmcs.checked.guest),
         canonical_guest(c.vmcs.checked.guest),
     ensures
-        entry_ran(p, b, q, c, exit),
-        fields_switched(p, b, q, c),
+        entry_ran(p, b, q, c, info.exit),
+        fields_switched(p, b, q, c, info.interrupted),
         recorded(p, q, c),
 {
     reveal(ran_once);
@@ -1129,48 +1145,7 @@ pub(crate) proof fn lemma_entry_ran(
     if outcome is Ok {
         assert(q.soft.runs().len() == p.soft.runs().len() + 1);
     }
-    lemma_fields_switched(p, b, m, pre, n, after, q, c, outcome, ended);
-}
-
-/// The same is due to the guests of blocks whose shadows hold the same (`run::fields::same`).
-proof fn lemma_same_due(b: Block, c: Block)
-    requires
-        fields::same(b.vmcs, c.vmcs),
-        canonical_guest(b.vmcs.checked.guest),
-        canonical_guest(c.vmcs.checked.guest),
-    ensures
-        same_due(b.guest(), c.guest()),
-{
-    reveal(fields::same);
-    let e = lemma_some_entry();
-    assert forall|r: HwReg| transitions_switch(r) implies #[trigger] due(c.guest(), r) == due(
-        b.guest(),
-        r,
-    ) by {
-        fields::lemma_view(b, e, r);
-        fields::lemma_view(c, e, r);
-        assert(held(of(c.vmcs), r) == held(of(b.vmcs), r));
-    }
-    lemma_regs(Reg::Gpr(4));
-    lemma_regs(Reg::PendingDebug);
-    fields::lemma_view_mode(b);
-    fields::lemma_view_mode(c);
-    let r = HwReg::Msr(IA32_EFER);
-    assert(held(of(c.vmcs), r) == held(of(b.vmcs), r));
-    assert(fields::mode(e, c.vmcs.checked.guest) == fields::mode(e, b.vmcs.checked.guest));
-}
-
-/// Some controls that hv enters with, with which the transitions switch what they do with all of
-/// them.
-proof fn lemma_some_entry() -> (e: VmcsControls)
-    ensures
-        e.entry_load_efer() && e.save_efer(),
-        forall|r: HwReg| transitions_switch(r) ==> #[trigger] fields::moved(e, r),
-{
-    let e = view::in_mode(adopted(arbitrary(), arbitrary(), 0, 0, true), 0);
-    assert(entered(e));
-    crate::vmcs::proofs::lemma_entered(e);
-    e
+    lemma_fields_switched(p, b, m, pre, n, after, q, c, outcome, info.interrupted, ended);
 }
 
 /// What an entry did with the registers that the VM transitions switch (`fields_switched`), by the
@@ -1185,28 +1160,24 @@ proof fn lemma_fields_switched(
     q: Cpu,
     c: Block,
     outcome: Result<run::Exit, run::NotRun>,
+    interrupted: Option<Injection>,
     ended: Gave,
 )
     requires
-        pre.vmcs == readied(p, b),
+        pre.vmcs == readied(p, b) && pre.guest() == b.guest(),
         m == (Cpu { cached: m.cached, ..p }),
         ran_once(m, pre, n, after, outcome),
-        fields_concluded(pre.vmcs, after.vmcs, outcome, c.vmcs, ended),
+        fields_concluded(pre.guest(), after.vmcs, outcome, c.guest(), c.vmcs, interrupted, ended),
         undone(c.spec_gave()) == undone(ended),
         q.soft == n.soft,
         canonical_guest(b.vmcs.checked.guest),
         canonical_guest(c.vmcs.checked.guest),
     ensures
-        fields_switched(p, b, q, c),
+        fields_switched(p, b, q, c, interrupted),
 {
     reveal(ran_once);
     reveal(fields_concluded);
     reveal(fields_switched);
-    fields::lemma_same(b.vmcs, pre.vmcs);
-    if fields::same(pre.vmcs, c.vmcs) {
-        fields::lemma_same_trans(b.vmcs, pre.vmcs, c.vmcs);
-        lemma_same_due(b, c);
-    }
     if outcome is Ok {
         let run = q.soft.runs().last();
         let e = pre.vmcs.checked.controls;

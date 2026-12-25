@@ -487,7 +487,7 @@ impl Cpu {
         }
         proof {
             assert(0u32 & 0x8000_0000 == 0) by (bit_vector);
-            proofs::lemma_put_back(prepared, *block);
+            proofs::lemma_put_back(prepared, *block, None);
         }
     }
 
@@ -564,10 +564,12 @@ impl Cpu {
                 r.2@,
             ),
             spec::fields_concluded(
-                prepared.vmcs,
+                prepared.guest(),
                 old(block).vmcs,
                 outcome,
+                final(block).guest(),
                 final(block).vmcs,
+                r.0.interrupted,
                 r.2@,
             ),
             self.spec_valid(final(block)),
@@ -607,7 +609,6 @@ impl Cpu {
                 let ghost d = prepared.guest().reg(Reg::DebugCtl);
                 assert(d & !d == 0) by (bit_vector);
                 lemma_report(info);
-                run::fields::lemma_same(prepared.vmcs, block.vmcs);
             }
             return (info, Ghost(info.report()), Ghost(held));
         }
@@ -690,10 +691,12 @@ impl Cpu {
                 r.2@,
             ),
             spec::fields_concluded(
-                prepared.vmcs,
+                prepared.guest(),
                 old(block).vmcs,
                 outcome,
+                final(block).guest(),
                 final(block).vmcs,
+                r.0.interrupted,
                 r.2@,
             ),
             self.spec_valid(final(block)),
@@ -764,7 +767,7 @@ impl Cpu {
         let info = self.restore(block, saved, planned, reason, Ghost(prepared), Ghost(entered));
         proof {
             lemma_report(info);
-            run::fields::lemma_same(prepared.vmcs, block.vmcs);
+            proofs::lemma_put_back(prepared, *block, planned);
             proofs::lemma_took_put_back(gave, info.report(), info, *block);
             if let Gave::Unfit(v, s, _) = gave {
                 assert(Block { vmcs: v, spec_ctrl: s, ..*block } == taken);
@@ -1295,7 +1298,13 @@ impl Processor for Cpu {
         ensures
             final(self).spec_mitigations() == old(self).spec_mitigations(),
             spec::entry_ran(*old(self), *old(block), *final(self), *final(block), info.exit),
-            spec::fields_switched(*old(self), *old(block), *final(self), *final(block)),
+            spec::fields_switched(
+                *old(self),
+                *old(block),
+                *final(self),
+                *final(block),
+                info.interrupted,
+            ),
             spec::recorded(*old(self), *final(self), *final(block)),
             spec::soft_switched(*old(self), *old(block), *final(self), *final(block), info.exit),
             // An unsupported exit has its reason (`spec::gave`), which the block keeps.
@@ -1360,7 +1369,7 @@ impl Processor for Cpu {
                 *block,
                 ran,
                 info.exit,
-                r.exit,
+                r,
                 gave@,
             );
         }
