@@ -276,8 +276,9 @@ The refusals that real firmware may trip:
   the DMAR lists the default unit, and the graphics' if the graphics is there, and if these are on
   ([boot](architecture/boot.md#vt-d-first), #3122).
   - **The symptom** is `hv refuses to start: nothing translates the DMA of the graphics (00:02.0): the DMAR leaves out
-    GFXVTBAR's VT-d unit, at 0xfed90000`, or `…: GFXVTBAR reads 0x0, so its VT-d unit is off`. Where hv can't read the
-    registers at all, it's `hv refuses to start: hv can't tell where the host bridge's VT-d units are: MCHBAR reads …`.
+    GFXVTBAR's VT-d unit, at 0xfed90000`, or `…: GFXVTBAR reads 0x0, so its VT-d unit is off`. Where the registers
+    contradict each other, it's `hv refuses to start: GFXVTBAR and VTDPVC0BAR both place a VT-d unit at 0x…`, and where hv
+    can't read them, `hv refuses to start: hv can't tell where the host bridge's VT-d units are: MCHBAR reads …`.
   - **What helps:** VT-d turned on in the firmware's setup for the graphics, too, or the graphics turned off there, or
     newer firmware. Never set `unsafe_vtd_without_catch_all`, which makes this refusal a warning, on a test machine.
 - **Platform lock bits.** Before it hands over, firmware must set MSR_BIOS_DONE's IA_UNTRUSTED on every thread,

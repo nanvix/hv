@@ -107,6 +107,17 @@ fn refuses_a_unit_that_is_off_though_its_device_is_there() {
 }
 
 #[test]
+fn refuses_two_units_at_one_base() {
+    let gfxvtbar = DEFAULT | 1;
+    let shared = Machine {
+        gfxvtbar,
+        ..laptop()
+    };
+    let refusal = Refusal::UnitsShareBase { at: DEFAULT };
+    assert_eq!(check(&shared, &LISTED), Err(refusal));
+}
+
+#[test]
 fn refuses_a_window_that_hv_cant_read() {
     let refusal = |mchbar| Err(Refusal::Mchbar { mchbar });
     let off = Machine {

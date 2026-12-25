@@ -38,11 +38,14 @@ pub open spec fn listed(bar: u64, units: Seq<u64>) -> bool {
 }
 
 /// The DMAR, whose units' registers are at `units`, lists the default unit, and the graphics' if
-/// there's a graphics.
+/// there's a graphics, each at its own base.
 pub open spec fn complete<R: Registers>(regs: &R, units: Seq<u64>) -> bool {
     &&& mchbar(regs) & ENABLE != 0
     &&& listed(register(regs, VTDPVC0BAR), units)
-    &&& there(regs, GRAPHICS) ==> listed(register(regs, GFXVTBAR), units)
+    &&& there(regs, GRAPHICS) ==> {
+        &&& listed(register(regs, GFXVTBAR), units)
+        &&& register(regs, GFXVTBAR) & UNIT_BASE != register(regs, VTDPVC0BAR) & UNIT_BASE
+    }
 }
 
 } // verus!

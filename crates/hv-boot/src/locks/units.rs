@@ -11,7 +11,7 @@
 //! volume 1 has "two Intel VT-d DMA remap engines": the graphics', and a default one, which "covers
 //! all devices except iGFX" (631121, page 30; 655258, 34; 743844, 37). So [`check`] compares the
 //! DMAR with the registers that place these two. The imaging unit and the processor's Thunderbolt
-//! ports have units, too, as laptops' DMARs show. hv doesn't compare these yet (#3122).
+//! ports can have units, too, as laptops' DMARs show. hv doesn't compare these yet (#3122).
 //!
 //! Volume 2 gives the registers, among them the "Graphics Intel VT remap engine registers
 //! (GFXVTBAR)" and the "PEG/DMI VC0 Intel VT remap engine registers (VTDPVC0BAR)": 631122, page 45,
@@ -122,15 +122,18 @@ impl Unit {
 }
 
 /// Checks that the DMAR, whose units' registers are at `units`, lists the default unit, and the
-/// graphics' if the graphics is there, on a host bridge that hv knows.
+/// graphics' if the graphics is there, each at its own base, on a host bridge that hv knows.
 pub fn check<R: Registers>(regs: &R, units: &[u64]) -> (r: Result<(), Refusal>)
     ensures
         r is Ok ==> spec::complete(regs, units@),
 {
     let window = window(regs)?;
-    listed(Unit::Default, regs.memory(window + VTDPVC0BAR), units)?;
+    let default = listed(Unit::Default, regs.memory(window + VTDPVC0BAR), units)?;
     if there(regs, GRAPHICS) {
-        listed(Unit::Graphics, regs.memory(window + GFXVTBAR), units)?;
+        let graphics = listed(Unit::Graphics, regs.memory(window + GFXVTBAR), units)?;
+        if graphics == default {
+            return Err(Refusal::UnitsShareBase { at: default });
+        }
     }
     Ok(())
 }
@@ -155,16 +158,17 @@ fn window<R: Registers>(regs: &R) -> (r: Result<u64, Refusal>)
     Ok(base)
 }
 
-/// Checks that `unit`, which its register `bar` places, is on, and that one of `units` is there.
-fn listed(unit: Unit, bar: u64, units: &[u64]) -> (r: Result<(), Refusal>)
+/// The base that `unit`'s register `bar` gives, if the unit is on, and one of `units` is there.
+fn listed(unit: Unit, bar: u64, units: &[u64]) -> (r: Result<u64, Refusal>)
     ensures
         r is Ok <==> spec::listed(bar, units@),
+        r matches Ok(base) ==> base == bar & UNIT_BASE,
 {
     let base = bar & UNIT_BASE;
     if bar & ENABLE == 0 {
         Err(Refusal::UnitOff { unit, bar })
     } else if holds(units, base) {
-        Ok(())
+        Ok(base)
     } else {
         Err(Refusal::UnitLeftOut { unit, at: base })
     }

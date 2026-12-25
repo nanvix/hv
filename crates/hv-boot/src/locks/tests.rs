@@ -254,6 +254,10 @@ fn says_each_refusal_as_hvs_log_does() {
             "nothing translates the DMA of the graphics (00:02.0): the DMAR leaves out GFXVTBAR's \
              VT-d unit, at 0xfed90000",
         ),
+        (
+            Refusal::UnitsShareBase { at: 0xfed9_1000 },
+            "GFXVTBAR and VTDPVC0BAR both place a VT-d unit at 0xfed91000",
+        ),
     ];
     for (refusal, line) in cases {
         assert_eq!(format!("{refusal}"), line);

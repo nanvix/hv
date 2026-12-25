@@ -147,7 +147,7 @@ model):
   base, and says whether the unit is on. Software outside SMM can only read them. The same goes for DEVEN, which turns
   the graphics on. So what hv finds stays as it is.
 - **The check:** the DMAR must list the default unit, and the graphics' if 00:02.0 is there, and each of these must be
-  on. Otherwise hv refuses to start, or only warns under the same override.
+  on, at a base of its own. Otherwise hv refuses to start, or only warns under the same override.
 - **What it leaves open:** the imaging unit (00:05.0) and the processor's Thunderbolt ports (00:07.0 to 00:07.3) can
   have units of their own, too, which hv doesn't compare yet ([threat model](../threat-model.md#assumptions)). It
   compares nothing on a host bridge that it doesn't know, such as QEMU's, on which it starts only with

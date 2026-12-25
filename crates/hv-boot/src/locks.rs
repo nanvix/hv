@@ -199,6 +199,9 @@ pub enum Refusal {
     /// The DMAR leaves out `unit`, whose registers are `at` this address, though there's a device
     /// behind it.
     UnitLeftOut { unit: Unit, at: u64 },
+    /// The registers of the default unit and of the graphics' both give `at`, where there can be
+    /// only one.
+    UnitsShareBase { at: u64 },
 }
 
 /// A refusal as hv's log says it, after `hv: error: `: "hv refuses to start: ", then why.
@@ -325,6 +328,9 @@ impl fmt::Display for Refusal {
                 let (devices, register) = unit.names();
                 write!(f, "nothing translates the DMA of {devices}: the DMAR leaves out ")?;
                 write!(f, "{register}'s VT-d unit, at {at:#x}")
+            },
+            Refusal::UnitsShareBase { at } => {
+                write!(f, "GFXVTBAR and VTDPVC0BAR both place a VT-d unit at {at:#x}")
             },
         }
     }
