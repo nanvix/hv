@@ -352,7 +352,8 @@ selects: erased for plain builds, and through the Verus driver for verification,
   child's exits and calls took up to 66.7% while each proved every kind of exit or call in one query, and at most
   22.8% with each kind in a lemma of its own. What each kind's lemma takes counts as well: one that took the system
   invariant where it needed only the VP's existence, which the router gets once, took 28.96% rather than 16.84%
-  (#2691).
+  (#2691). The steps after a call count, too: hv-svm's `enter_once` had grown back to 69.8%, and takes 8.1% since
+  those after its run are in `Runner::conclude_run` (#3025).
 - **An invariant keeps its definitions' bodies out of the queries that don't change what they say:** a
   quantifier in an invariant fires in every query that assumes the invariant and holds a term that matches
   its trigger. hv-vp's port invariant said of every record `r` that `M::parked(r) ==

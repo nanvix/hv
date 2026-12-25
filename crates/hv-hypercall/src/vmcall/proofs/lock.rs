@@ -83,7 +83,8 @@ pub open spec fn fits(
 /// state alike the table's view: from any state `s` of the machine that's alike `view`, its part of
 /// the call leads to one that's alike `post` (`fits`). The call and its outcome are T7's
 /// (`lemma_t7`): the call that hv-spec decodes in the state `lin` that it found, and an outcome that
-/// `ret` encodes. `post` keeps hv-spec's invariant, which the next call's contract asks for.
+/// `ret` encodes, with which hv-spec takes the call from there. `post` keeps hv-spec's invariant,
+/// which the next call's contract asks for.
 pub proof fn lemma_alike(
     view: State,
     post: State,
@@ -107,6 +108,11 @@ pub proof fn lemma_alike(
             &&& runs_settle(view, lin, cpu)
             &&& i.rcx == regs.rcx && i.rdx == regs.rdx && i.r8 == regs.r8 && i.page == page
             &&& encodes(ret, regs.rcx, outcome)
+            &&& {
+                ||| exists|m: State| #[trigger] hypercall(lin, m, cpu, decode(lin, i), outcome, len)
+                ||| exists|e: State| #[trigger]
+                    execution(lin, e, cpu, decode(lin, i), outcome, len, holds)
+            }
             &&& fits(s, post, cpu, decode(lin, i), outcome, len)
         }),
         inv(post),
@@ -224,6 +230,7 @@ proof fn lemma_alike_step(
             let (i, outcome) = r;
             &&& i.rcx == regs.rcx && i.rdx == regs.rdx && i.r8 == regs.r8 && i.page == page
             &&& encodes(ret, regs.rcx, outcome)
+            &&& exists|m: State| #[trigger] hypercall(lin, m, cpu, decode(lin, i), outcome, len)
             &&& fits(s, post, cpu, decode(lin, i), outcome, len)
         }),
         inv(post),
@@ -301,6 +308,8 @@ proof fn lemma_alike_scan(
             let (i, outcome) = r;
             &&& i.rcx == regs.rcx && i.rdx == regs.rdx && i.r8 == regs.r8 && i.page == page
             &&& encodes(ret, regs.rcx, outcome)
+            &&& exists|e: State| #[trigger]
+                execution(lin, e, cpu, decode(lin, i), outcome, len, holds)
             &&& fits(s, post, cpu, decode(lin, i), outcome, len)
         }),
         inv(post),

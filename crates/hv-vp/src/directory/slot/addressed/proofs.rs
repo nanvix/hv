@@ -2,10 +2,10 @@
 // Licensed under the MIT License.
 
 use hv_abi_verus::register::register_name as name;
-use hv_spec::abi::apic::{apic_names, irr, vlapic_events, written_regs};
+use hv_spec::abi::apic::{APIC_CLOCK_RATE, apic_names, irr, vlapic_events, written_regs};
 use hv_spec::abi::reg;
 use hv_spec::env::received;
-use hv_spec::prim::VpRef;
+use hv_spec::prim::{Regs, VpRef};
 use hv_spec::state::{Event, IrqSource, Receipt, Vp};
 use vstd::prelude::*;
 
@@ -21,6 +21,43 @@ use crate::apic::send::{Pend, Sender};
 use crate::apic::state::model::{lemma_apic_of, lemma_holds_reads, vlapic_wf};
 
 verus! {
+
+/// A VP of the model with APIC side `b` in place of its own (`at`) has `b` as hv-spec reads it
+/// (`agrees`), if `b` is tied, with a vLAPIC as hv-vlapic's always is.
+pub(in crate::directory) proof fn lemma_agrees(v: Vp, b: LocalView)
+    requires
+        tied_view(b),
+        vlapic_wf(b.apic),
+    ensures
+        agrees(at(v, b), b),
+{
+    let x = at(v, b);
+    lemma_side_regs(v.regs, b);
+    lemma_holds_reads(x.regs, b);
+    assert(vlapic_events(x.events) =~= b.events);
+    assert(vlapic_events(b.events) =~= b.events);
+    assert(irr(x.events) =~= irr(b.events));
+    lemma_apic_of(x, b);
+}
+
+/// The registers that hv-spec writes back for APIC side `a` (`written_regs`) are `a`'s in place of
+/// the APIC's names (`side_regs`), over registers that hold the x2APIC ID and the clock's rate of
+/// `a`, which no write changes.
+pub(in crate::directory) proof fn lemma_written_side(regs: Regs, a: LocalView)
+    requires
+        regs.contains_key(reg(name::INITIAL_APIC_ID)),
+        regs[reg(name::INITIAL_APIC_ID)] == a.apic.x2apic_id as int,
+        regs.contains_key(APIC_CLOCK_RATE),
+        regs[APIC_CLOCK_RATE] == a.rate as int,
+    ensures
+        written_regs(regs, a.apic, a.base, a.deadline, a.count) == side_regs(regs, a),
+{
+    broadcast use vstd::set_lib::range_set_properties;
+
+    assert(!apic_names().contains(reg(name::INITIAL_APIC_ID)));
+    assert(!apic_names().contains(APIC_CLOCK_RATE));
+    assert(written_regs(regs, a.apic, a.base, a.deadline, a.count) =~= side_regs(regs, a));
+}
 
 pub(super) proof fn lemma_applied(vp: VpRef, vector: u8, b: LocalView, a: LocalView, t: Receipt)
     requires
@@ -41,13 +78,7 @@ pub(super) proof fn lemma_applied(vp: VpRef, vector: u8, b: LocalView, a: LocalV
 
     assert forall|v: Vp| #[trigger] applied(v, vp, vector, b, a, t) by {
         let x = at(v, b);
-        lemma_side_regs(v.regs, b);
-        lemma_holds_reads(x.regs, b);
-        assert(vlapic_events(x.events) =~= b.events);
-        assert(vlapic_events(b.events) =~= b.events);
-        assert(irr(x.events) =~= irr(b.events));
-        lemma_apic_of(x, b);
-        assert(agrees(x, b));
+        lemma_agrees(v, b);
         assert(x.events.filter(|e: Event| e.source is Pic) =~= v.events.filter(
             |e: Event| e.source is Pic,
         ));

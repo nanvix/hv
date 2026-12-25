@@ -12,7 +12,7 @@ use vstd::prelude::*;
 use super::{Directory, Records, Scan, Trace};
 use crate::apic::Activity;
 use crate::apic::history::LocalHistory;
-use crate::apic::send::spec::{decoded, observed, pends};
+use crate::apic::send::spec::{decoded, found_wf, observed, pends};
 use crate::apic::send::{Entries, Pend, Sender};
 
 verus! {
@@ -44,6 +44,7 @@ pub open spec fn wakes(e: Entries, from: Sender, p: Pend) -> bool {
 pub open spec fn receipt(e: Entries, vp: VpRef, from: Sender, p: Pend) -> bool {
     &&& e.1.instance_id() == e.0.instance_id()
     &&& e.1.key() == e.0.key() + 1
+    &&& found_wf(e)
     &&& if observed(e.0.value(), from, p, None) {
         e.1.value() == e.0.value()
     } else {

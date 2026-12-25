@@ -8,27 +8,29 @@
 //!   its flush of it (`lemma_system_flush`), its enter (`lemma_system_enter`), and the two halves
 //!   of a purge (`lemma_system_begin_purge`, `lemma_system_purge`). Each changes only that CPU's
 //!   protocol state and cache (`lemma_system_cpu`).
-//! - Between its publish and its enter, and during the refresh before each re-entry, a CPU runs
-//!   hv: `system_ok` asks only its protocol state. hv-spec switches the CPU's VP, with the catch-up
-//!   for the new partition, at the enter, which takes hv-spec's new state as given: the
-//!   linearization of DispatchVp, or hv-spec's state as it was at a re-entry.
-//! - A dispatch's park of its child VP, where hv-spec takes the child's exit to the root
-//!   (`lemma_system_exit`): the protocol keeps the CPU inside the child until its next enter, and
-//!   the CPU runs hv meanwhile. So no other CPU's dispatch of the VP, or call on it, finds it
+//! - Between its publish and its enter, and during a refresh, before a re-entry or for an NMI, a
+//!   CPU runs hv: `system_ok` asks only its protocol state.
+//! - What happens without the table's lock (`lemma_system_unlocked`): a VP's run, an exit that hv
+//!   handles, an injection, an IPI, and the two steps of hv-spec's that switch a CPU, a dispatch's
+//!   DispatchVp step, to the child, and the exit that ends it, to the root. From each of those to
+//!   the CPU's next enter, hv-spec and the protocol have the CPU in different partitions, and it
+//!   runs hv, so `system_ok` asks only its protocol state (`running_ok`). hv-spec takes the exit by
+//!   the park of the child's VP, so no other CPU's dispatch of the VP, or call on it, finds it
 //!   running in hv-spec.
 //! - hv's calls that change no EPT (`lemma_system_same`).
 
 use hv_hwspec::addr::PhysMem;
 use hv_shootdown::protocol::{Local, Phase, ShootdownProtocol};
 use hv_shootdown::refinement::{abs_cpu, protocol_ok};
-use hv_spec::exit::{Exit, ExitInfo, to_root};
 use hv_spec::invariant::inv;
 use hv_spec::prim::*;
 use hv_spec::state::State;
+use hv_spec::system::lock::guarded_alike;
 use vstd::prelude::*;
 
 use super::system::with_cpu;
 use super::*;
+use crate::partition::t4::settle;
 
 verus! {
 
@@ -266,10 +268,14 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// CPU `c` enters partition `p`, having read generation `g` of it and flushed it at `g` or
-    /// later (`lemma_cpu_enter`). hv-spec's new state `st2` has `c` run a VP of `p`, as the
-    /// protocol's CPU, with the other CPUs as they were, and the table refines it: the
-    /// linearization of DispatchVp and of a child's exit to the root, or hv-spec's state as it was
-    /// at a re-entry. c's context from then on, `ctxs2(c)`, names p's pointer.
+    /// later (`lemma_cpu_enter`). The machine is then in `st` with each CPU's cache the protocol's
+    /// where the CPU is inside the partition that hv-spec has it run (`settle`):
+    /// - before an entry, that's `p`: at a dispatch's first enter, since DispatchVp's step; at each
+    ///   re-entry; and as `c` enters the root again, since the exit that ended its dispatch
+    ///   (`lemma_system_unlocked`). Then c's context, `ctxs2(c)`, names p's pointer;
+    /// - an NMI's refresh enters the partition that `c` publishes, which may be another one: the
+    ///   root's, after DispatchVp's step, or the child's, after that exit. hv runs on after it, so
+    ///   nothing is asked of c's context (`running_ok`).
     pub proof fn lemma_system_enter<C: CacheModel>(
         &self,
         st: State,
@@ -284,7 +290,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         p: PartitionId,
         g: nat,
         s2: ShootdownProtocol::State,
-        st2: State,
         ctxs2: spec_fn(CpuId) -> C::Ctx,
     )
         requires
@@ -292,7 +297,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             s.local.contains_key(c),
             s.local[c].phase == (Phase::Checked { p, g }),
             s.local[c].flushed_gen(p) >= g,
-            self.ept_partition(p),
             s2.local == s.local.insert(
                 c,
                 Local {
@@ -301,23 +305,40 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     ..s.local[c]
                 },
             ),
-            s2.gens == s.gens,
             protocol_ok(s2),
             self.agrees(s2),
-            self.runs(st2),
-            inv(st2),
-            st2.cpus.dom() == st.cpus.dom(),
-            forall|d: CpuId| #[trigger]
-                st2.cpus.contains_key(d) && d != c ==> st2.cpus[d] == st.cpus[d],
-            st2.cpus.contains_key(c) ==> {
-                &&& st2.cpus[c] == abs_cpu(s2, self.history(), c, st2.cpus[c].mode)
-                &&& st2.running(c).partition == p
-            },
             forall|d: CpuId| d != c ==> #[trigger] ctxs2(d) == ctxs(d),
-            C::ptr(ctxs2(c)) == eptp(p),
+            st.cpus.contains_key(c) && st.running(c).partition == p ==> C::ptr(ctxs2(c)) == eptp(p),
         ensures
-            self.system_ok::<C>(st2, s2, tlbs, ctxs2, pm, caches, caps, eptp),
+            self.system_ok::<C>(
+                settle(st, s2, self.history()),
+                s2,
+                tlbs,
+                ctxs2,
+                pm,
+                caches,
+                caps,
+                eptp,
+            ),
     {
+        let st2 = settle(st, s2, self.history());
+        // The partition that `c` enters is the root, or a live child.
+        self.lemma_running(self.unrun(st), s2, c, p);
+        // The other CPUs' caches are the protocol's already, or stay as they are.
+        assert forall|d: CpuId| #[trigger] st.cpus.contains_key(d) implies s2.local.contains_key(d)
+            && (d != c ==> st2.cpus[d] == st.cpus[d]) by {
+            assert(self.running_ok::<C>(st, s, ctxs, eptp, d));
+            if d != c {
+                assert(s2.local[d] == s.local[d]);
+                assert(abs_cpu(s2, self.history(), d, st.cpus[d].mode) == abs_cpu(
+                    s,
+                    self.history(),
+                    d,
+                    st.cpus[d].mode,
+                ));
+            }
+        }
+        self.lemma_settle(st, s2);
         let l = s.local[c];
         self.cpus.lemma_view();
         assert(l.ok(s.gens, s.last));
@@ -348,12 +369,23 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         );
     }
 
-    /// CPU `c`'s dispatch parks its child VP, which stops, and returns to the root VP: hv-spec takes
-    /// the child's exit to the root there (`exit::to_root`), into `st2`, which the table `runs`.
-    /// Only c's hv-spec view changes, to the root, while the protocol still has `c` inside the
-    /// child until its next enter (`running_ok`'s second case): the CPU runs hv from the park on,
-    /// so it fills nothing and writes as no guest.
-    pub proof fn lemma_system_exit<C: CacheModel>(
+    /// What happens without the table's lock keeps `system_ok`. It takes hv-spec's state from `st`
+    /// to `st2`, leaves what the lock guards as it is (`guarded_alike`), and keeps hv-spec's
+    /// invariant, as hv-spec's steps that don't need the lock do (hv-spec's
+    /// `system::lock::proofs::lemma_runs_alike`). And it changes no CPU that the protocol has
+    /// inside the partition that `st2` has the CPU run:
+    /// - a VP's run, an exit that hv handles, an injection, or an IPI changes no CPU;
+    /// - DispatchVp's step switches its CPU to the child's VP, by the dispatch's first enter, so
+    ///   the protocol doesn't have the CPU in the child yet;
+    /// - the exit that ends the dispatch, however it does (`exit::to_root` or `exit::halt_stop`),
+    ///   switches the CPU to the root after that enter, so the protocol doesn't have the CPU in the
+    ///   root any more, even if the enter found the child closing.
+    ///
+    /// A CPU that a step switched runs hv until its next enter (`lemma_system_enter`): it fills
+    /// nothing, and writes as no guest. hv-spec takes both steps where hv decides them. That may be
+    /// before the enter, or before the park of the child's VP, since another CPU may change what
+    /// the step reads after that.
+    pub proof fn lemma_system_unlocked<C: CacheModel>(
         &self,
         st: State,
         s: ShootdownProtocol::State,
@@ -363,42 +395,30 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         caches: spec_fn(nat) -> I::Cache,
         caps: C::Caps,
         eptp: spec_fn(PartitionId) -> u64,
-        c: CpuId,
-        exit: Exit,
-        info: ExitInfo,
         st2: State,
     )
         requires
             self.system_ok::<C>(st, s, tlbs, ctxs, pm, caches, caps, eptp),
-            st.cpus.contains_key(c),
-            st.cpus[c].mode is Child,
-            st2 == to_root(st, c, exit, info),
-            self.runs(st2),
+            guarded_alike(st, st2),
             inv(st2),
+            forall|c: CpuId| #[trigger]
+                st2.cpus.contains_key(c) && s.local[c].phase == (Phase::Inside {
+                    p: st2.running(c).partition,
+                }) ==> st2.cpus[c] == st.cpus[c],
         ensures
             self.system_ok::<C>(st2, s, tlbs, ctxs, pm, caches, caps, eptp),
     {
-        assert(self.running_ok::<C>(st, s, ctxs, eptp, c));
-        // A child VP runs on `c`, so `s` has `c` inside that child, if inside any partition.
-        assert(st.running(c).partition != ROOT);
-        assert(s.local.insert(c, s.local[c]) =~= s.local);
-        assert(st2.cpus.dom() =~= st.cpus.dom());
-        self.lemma_system_cpu::<C>(
-            st,
+        self.lemma_runs_alike(st, st2);
+        assert forall|c: CpuId| #[trigger] st2.cpus.contains_key(c) implies self.running_ok::<C>(
             st2,
             s,
-            s,
-            tlbs,
-            tlbs,
             ctxs,
-            ctxs,
-            pm,
-            caches,
-            caps,
             eptp,
             c,
-            s.local[c],
-        );
+        ) by {
+            assert(st.cpus.contains_key(c));
+            assert(self.running_ok::<C>(st, s, ctxs, eptp, c));
+        }
     }
 
     /// CPU `c` reads the last purge round, `r`, before it purges its TLB. Its pairs and its
@@ -465,7 +485,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
 
     /// CPU `c` purges its TLB, after a flush of every root (INVEPT all-context under VMX) that left
     /// its cache with nothing under any root (`lemma_cpu_empty`): it keeps only its pair for the partition that it runs,
-    /// if any. hv-spec's view of it is `st2`, with the other CPUs as they were, as for an enter.
+    /// if any. hv-spec's view of it is `st2`, with the other CPUs as they were.
     pub proof fn lemma_system_purge<C: CacheModel>(
         &self,
         st: State,

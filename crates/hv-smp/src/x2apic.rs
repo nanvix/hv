@@ -21,6 +21,8 @@ mod tests;
 #[cfg(verus_only)]
 use spec::{destination_of, mode_of, shorthand_of, vector_of};
 
+use crate::startup::InitSent;
+
 verus! {
 
 /// IA32_APIC_BASE (SDM Vol. 3A §13.4.4).
@@ -95,25 +97,22 @@ impl Icr {
         Icr((destination as u64) << 32 | 0x400)
     }
 
-    /// An INIT IPI, level-triggered and asserted, to the processor whose x2APIC ID is
-    /// `destination`.
-    pub fn init(destination: u32) -> (icr: Icr)
-        requires
-            destination != BROADCAST,
+    /// An INIT IPI to every processor but the sender, asserted and edge-triggered, as the SDM has
+    /// the bootstrap processor send it (Vol. 3A Table 11-1): level-triggered, it's invalid with this
+    /// shorthand (Table 13-3).
+    pub fn init_others() -> (icr: Icr)
         ensures
-            icr.is_physical(destination),
-            mode_of(icr.0) == 5,
-            icr.0 & 0xc000 == 0xc000,
+            icr.is_init_to_others(),
     {
         proof {
-            proofs::lemma_init(destination as u64);
+            proofs::lemma_init_others();
         }
-        Icr((destination as u64) << 32 | 0xc500)
+        Icr(0xc_4500)
     }
 
     /// A start-up IPI to the processor whose x2APIC ID is `destination`: it starts executing in
-    /// real mode at `page << 12`.
-    pub fn startup(destination: u32, page: u8) -> (icr: Icr)
+    /// real mode at `page << 12`. It takes one only after an INIT, which hv `_sent`.
+    pub fn startup(_sent: InitSent, destination: u32, page: u8) -> (icr: Icr)
         requires
             destination != BROADCAST,
         ensures
