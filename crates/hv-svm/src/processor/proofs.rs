@@ -187,7 +187,7 @@ pub(super) proof fn lemma_logged<H>(
 )
     requires
         carries(r0, was, b0, p),
-        r.spec_entry_caps() == was.spec_entry_caps(),
+        r.on() == was.on(),
         ran(b0.guest(), Guest { injection: None, ..p.guest() }),
         logged(was, r, p.guest(), b, ended),
         !(ended is Exited) ==> b.guest() == p.guest(),
@@ -201,7 +201,7 @@ pub(super) proof fn lemma_logged<H>(
         ended is Gated ==> r.spec_runs() == was.spec_runs() && ends(r0, r, b0, b, Exit::Nmi, false),
         ended matches Ran::Broken(e) ==> ends(r0, r, b0, b, e, false),
         ended is Exited ==> ran_last(
-            r.spec_entry_caps(),
+            r.on(),
             r0.spec_runs(),
             r.spec_runs(),
             b0.guest(),
@@ -210,8 +210,8 @@ pub(super) proof fn lemma_logged<H>(
         ),
 {
     reveal(logged);
-    let (caps, before, runs, next, g) = (
-        r.spec_entry_caps(),
+    let (on, before, runs, next, g) = (
+        r.on(),
         r0.spec_runs(),
         was.spec_runs(),
         r.spec_runs(),
@@ -220,13 +220,13 @@ pub(super) proof fn lemma_logged<H>(
     lemma_same_regs(g, g);
     reveal(ran_once);
     if ended is Exited {
-        lemma_ran(caps, before, runs, next, b0.guest(), g, Some(b.guest()));
+        lemma_ran(on, before, runs, next, b0.guest(), g, Some(b.guest()));
     } else if next == runs {
-        lemma_carried(caps, before, runs, b0.guest(), g, g);
+        lemma_carried(on, before, runs, b0.guest(), g, g);
     } else {
-        lemma_ran(caps, before, runs, next, b0.guest(), g, None);
+        lemma_ran(on, before, runs, next, b0.guest(), g, None);
         reveal(ran_last);
-        lemma_after(caps, before, next, b0.guest(), g, None, g);
+        lemma_after(on, before, next, b0.guest(), g, None, g);
     }
 }
 
