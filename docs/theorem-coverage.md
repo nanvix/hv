@@ -1885,9 +1885,10 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
     the guest gets it and leaves it so is #3026's.
   - **DispatchVp's return to the root (#3031).** hv's glue writes the outcome of the stop that the dispatch reports, and
     `switch::returned` proves it the one of the model's return, but in one place: a VP that hv refuses to enter in the
-    run goes to the VMM as `EXIT`, with a message, where the model's `Yield` returns `INTERRUPTED`. A rare return has a
-    statement, but no step of the model's: a run that `dispatch::finish_run` makes a shutdown, since XRSTORS wouldn't
-    take the XSAVE area that it left (`dispatch::ran::Ran::lost`). And after a stage B VP's access to its vLAPIC, as
+    run goes to the VMM as `EXIT`, with a message, where the model's `Yield` returns `INTERRUPTED`. Where
+    `dispatch::finish_run` makes the run a shutdown, since XRSTORS wouldn't take the XSAVE area that it left, the
+    dispatch says so (`dispatch::ran::Ran::lost`). That's an exception by decision: hv-spec has no step for it, since no
+    processor writes such an area. And after a stage B VP's access to its vLAPIC, as
     when its IPI wakes a halted VP, the run's steps say what hv leaves of the VP, whether the run then ends or goes on:
     what the access left, but for the delivery to redo, its PIC mark, and a fault's #GP(0) (`child::steps::finished`).
     That the model leaves the same is proved for the vLAPIC alone (`lemma_access_b`, #2784).
