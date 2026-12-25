@@ -136,9 +136,13 @@ impl Records<Record<Block>> for Host {
 }
 
 impl Blocks<Block> for Host {
+    fn child_filter() -> ChildFilter {
+        ChildFilter { spec_ctrl: true }
+    }
+
     unsafe fn fresh(region: u64) -> Block {
         let mut b = Block::for_child(region, Self::forced());
-        b.set_filter(&mock::Filter::build(&ChildFilter { spec_ctrl: true }));
+        b.set_filter(&mock::Filter::build(&Self::child_filter()));
         b
     }
 

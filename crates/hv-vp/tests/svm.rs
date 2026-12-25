@@ -163,9 +163,13 @@ impl Records<Record<SvmBlock>> for Host {
 }
 
 impl Blocks<SvmBlock> for Host {
+    fn child_filter() -> ChildFilter {
+        ChildFilter { spec_ctrl: true }
+    }
+
     unsafe fn fresh(region: u64) -> SvmBlock {
         let mut b = mock::Block::for_child(region, Self::forced());
-        b.set_filter(&mock::Filter::build(&ChildFilter { spec_ctrl: true }));
+        b.set_filter(&mock::Filter::build(&Self::child_filter()));
         SvmBlock(b)
     }
 

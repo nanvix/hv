@@ -8,10 +8,10 @@
 //! hv loads into the CPU itself with hv-vp's checks (`hv_vp::exits`). Around the run it switches
 //! the state that hv switches in software, XCR0, the XSAVE components that a child may use, and
 //! `switch::SWITCHED_MSRS`, from the root's to the child's and back, with IBPB both ways. The run's
-//! host serves the VP's asserted events from its slot, the windows from the run page, the EPT
-//! invalidation protocol, and hv's NMI handler, and loads into the CPU what hv-vp's handling of
-//! the VP's exits sets. When the run ends, the glue rewrites the register page from the VP's
-//! record, writes the exit message, and returns the call's result.
+//! host serves the windows from the run page, the EPT invalidation protocol, and hv's NMI handler,
+//! and loads into the CPU what hv-vp's handling of the VP's exits sets; hv-vp's run reads and
+//! writes the VP's asserted events in its slot itself. When the run ends, the glue rewrites the
+//! register page from the VP's record, writes the exit message, and returns the call's result.
 
 use core::cell::UnsafeCell;
 use core::ptr::{addr_of, addr_of_mut};
@@ -46,9 +46,8 @@ use hv_virt::held::Held;
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_vp::child::calls::Calls;
-use hv_vp::child::{ApicBus, Events, Host, Stop, Windows};
-use hv_vp::directory::events::Entry;
-use hv_vp::directory::slot::{Claim, Observed, Slot};
+use hv_vp::child::{ApicBus, Host, Stop, Windows};
+use hv_vp::directory::slot::{Claim, Observed};
 use hv_vp::directory::{MAX_VPS, Phase};
 use hv_vp::dispatch::{Binding, Refusal, dispatch};
 use hv_vp::exits;
@@ -146,14 +145,12 @@ fn run<K: RootBackend>(
     if !mitigation::runs_children() || !xsave_same(xsave, index) {
         return Err(Status::FEATURE_UNAVAILABLE);
     }
-    let slot = vps.slot(partition, vp);
     // `xsave` is some only where the children's parts are (`world::start`).
     let Some(parts) = children::<K>() else {
         stop::fatal(|| error!("world: a child's dispatch without {}", K::NAME));
     };
     let mut host = Child::<K> {
         vps,
-        slot,
         partition: partition as u16,
         vp: vp as u32,
         cpu: index,
@@ -222,6 +219,7 @@ fn run<K: RootBackend>(
             None => stop::fatal(|| error!("world: a child's run ended for {stop:?}")),
         },
         Err(refusal) => Err(match refusal {
+            Refusal::Cpu => Status::FEATURE_UNAVAILABLE,
             Refusal::Slot(Observed::Empty) => Status::INVALID_VP_INDEX,
             Refusal::Slot(Observed::Setup) => Status::INVALID_PARTITION_STATE,
             Refusal::Slot(Observed::Running { .. } | Observed::Shutdown) | Refusal::Shutdown => {
@@ -411,7 +409,6 @@ impl Snapshot {
 /// The host of one dispatch of a child's VP, with backend `K`.
 struct Child<'a, K: RootBackend> {
     vps: &'a Vps<K>,
-    slot: &'a Slot<Record<K::Block>, Frames<K>>,
     partition: u16,
     vp: u32,
     /// The CPU's index.
@@ -872,24 +869,12 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         self.end(stop);
     }
 
-    fn events(&mut self) -> (Events, Tracked<(Entry, Entry, Entry)>) {
-        let (events, _) = self.slot.snapshot(Tracked::assume_new());
-        (events, Tracked::assume_new())
-    }
-
     fn windows(&self) -> Windows {
         self.windows
     }
 
-    // The dispatch writes the slot's event words with the right that it took from its claim, which
-    // plain builds erase (`Slot::take_unsealed`).
-    fn take(&mut self, e: Injection) {
-        self.slot
-            .take(e, Tracked::assume_new(), Tracked::assume_new());
-    }
-
-    fn assert(&mut self, e: Injection) {
-        self.slot.give(e, Tracked::assume_new());
+    fn asked(&self, _: &mut Tracked<Calls>) -> Windows {
+        self.windows
     }
 
     fn refresh<'a>(
