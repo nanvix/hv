@@ -656,7 +656,7 @@ impl<H> Runner<H> {
         // (`prepare_switch`), and its filter's MSRPM intercepts the guest's writes to the MSR
         // whatever its policy decides (`Filter`'s invariant, `filter::spec::guarded`).
         let (e, Tracked(ran)) = unsafe {
-            block.run(self.host, self.gate, &mut switch, kick, &self.cpu, prepared)
+            block.run(self.host, self.gate, &mut switch, kick, &mut self.cpu, prepared)
         };
         if let Entry::Gated = e {
             put_back_at(block, &snapshot, Ghost(taken), Ghost(End::Held));

@@ -5,6 +5,7 @@
 //! area). It loads, enters, and clears control blocks, and drops the translations that the CPU
 //! caches.
 
+use hv_hwspec::regs::Reg as HwReg;
 use vstd::prelude::*;
 
 use crate::block::ControlBlock;
@@ -29,6 +30,19 @@ use crate::guest::{Activity, Reg};
 use hv_spec::prim::CpuId;
 
 verus! {
+
+/// A run of a guest on a CPU, from an entry to the next exit, as the backend's record of its runs has
+/// it.
+pub ghost struct Run {
+    /// The view of the guest's control block (`ControlBlock::guest`) with which hv entered it.
+    // Plain builds compile the record, but leave out `guest::spec`.
+    #[cfg(verus_keep_ghost)]
+    pub guest: Guest,
+    /// What the guest found in each register as it entered, as a number.
+    pub found: spec_fn(HwReg) -> int,
+    /// What the guest left in each register as it exited, as a number.
+    pub left: spec_fn(HwReg) -> int,
+}
 
 /// A CPU, as a backend runs guests on it.
 pub trait Processor {

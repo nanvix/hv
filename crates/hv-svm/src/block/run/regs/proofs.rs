@@ -1,17 +1,24 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! That a block's view gives each register as the block holds it (`lemma_view`), and that settling
-//! the state that a run left keeps what the processor held there (`lemma_settles`).
+//! That a block's view gives each register as the block holds it (`lemma_view`); that a VMRUN's
+//! guest finds the registers that its block holds, and that the block then holds what the guest left
+//! (`lemma_ran_on_own`), from hv-hwspec's model of SVM's world switches; and that settling the state
+//! that a run left keeps what the processor held there (`lemma_settles`).
 
 use hv_hwspec::bits::bit;
-use hv_hwspec::svm::regs::vmrun_loads;
-use hv_hwspec::svm::state::observed;
+use hv_hwspec::svm::regs::{vmrun_loads, vmrun_segment};
+use hv_hwspec::svm::state::{observed, segment_loaded, vmrun_cpl};
+use hv_intrinsics::svm::Switch;
+use hv_virt::guest::spec::GuestState;
 
 use super::*;
+use crate::block::entry::spec::{holds, save_of, segment_holds};
+use crate::block::run::Prepared;
 use crate::block::run::proofs::{lemma_reg, lemma_settled_cpl};
 use crate::block::run::spec::settled;
-use crate::block::spec::{segment, vmrun_switches, with_dpl};
+use crate::block::spec::{segment, segment_attributes, vmrun_switches, with_dpl};
+use crate::cpu::Cpu;
 use crate::view::spec::{attributes, form, normalized};
 
 verus! {
@@ -183,6 +190,222 @@ proof fn lemma_view(b: Block, r: HwReg)
         HwReg::Gdtr | HwReg::Idtr => lemma_view_tables(b),
         HwReg::Msr(index) => lemma_view_msr(b, index),
         _ => {},
+    }
+}
+
+/// CR0 and RFLAGS values that agree on the bits that the registers hold agree on PE and on VM.
+proof fn lemma_mode_bits(x: u64, y: u64)
+    ensures
+        cr0_held(x) == cr0_held(y) ==> bit(x, 0) == bit(y, 0),
+        rflags_held(x) == rflags_held(y) ==> bit(x, 17) == bit(y, 17),
+{
+    assert(x & 0xe005_002f == y & 0xe005_002f ==> (x & (1u64 << 0u64) != 0) == (y & (1u64 << 0u64)
+        != 0)) by (bit_vector);
+    assert(x & 0x3f_7fd5 == y & 0x3f_7fd5 ==> (x & (1u64 << 17u64) != 0) == (y & (1u64 << 17u64)
+        != 0)) by (bit_vector);
+}
+
+/// Block `b`, which passes the entry checks, has in its VMCB the CPL that VMRUN gives its guest
+/// (`cpl_in`): the one that its view has, as SS's DPL.
+proof fn lemma_cpl(caps: SvmCaps, b: Block)
+    requires
+        holds(caps, b.guest().state()),
+    ensures
+        cpl_in(b.page()@.save) == b.page()@.save.cpl & 3,
+        vmrun_cpl(b.page()@.save) & 3 == b.page()@.save.cpl & 3,
+{
+    let v = b.page().save;
+    let s = b.guest().state();
+    lemma_reg(b, Reg::Attributes(Name::Ss));
+    lemma_reg(b, Reg::Cr0);
+    lemma_reg(b, Reg::Rflags);
+    lemma_reg(b, Reg::Efer);
+    lemma_view_attributes(SegmentReg::Ss, v.ss.attributes, b.reserved[2] as u64, v.cpl);
+    let (e, own) = (
+        v.efer,
+        if b.svme {
+            SVME
+        } else {
+            0
+        },
+    );
+    assert((((e & !0x1000u64) | own) | 0x1000) & (1u64 << 10u64) == e & (1u64 << 10u64))
+        by (bit_vector)
+        requires
+            own == 0 || own == 0x1000,
+    ;
+    assert(save_of(s).cpl == v.cpl & 3);
+    assert(3u8 & 3 == 3 && 0u8 & 3 == 0) by (bit_vector);
+    let c = v.cpl;
+    assert((c & 3) & 3 == c & 3) by (bit_vector);
+}
+
+/// VMRUN gives the guest the CPL that the VMCB of `v` has for it (`cpl_in`), if that's the one that
+/// `vmrun_cpl` gives.
+proof fn lemma_cpl_loaded(v: model::Save, x: model::Save)
+    requires
+        cr0_held(x.cr0) == cr0_held(v.cr0),
+        rflags_held(x.rflags) == rflags_held(v.rflags),
+        x.efer == v.efer,
+        x.cpl == vmrun_cpl(v),
+        cpl_in(v) == v.cpl & 3,
+        vmrun_cpl(v) & 3 == v.cpl & 3,
+    ensures
+        cpl_in(x) == cpl_in(v),
+{
+    lemma_mode_bits(v.cr0, x.cr0);
+    lemma_mode_bits(v.rflags, x.rflags);
+}
+
+/// Segment register `s` holds what the VMCB had for it, `v`, once VMRUN or VMLOAD has loaded it as
+/// `g`, if its base is one that they load.
+proof fn lemma_segment_loaded(
+    caps: SvmCaps,
+    s: SegmentReg,
+    v: model::Segment,
+    g: model::Segment,
+    cpl: u8,
+)
+    requires
+        segment_loaded(caps, s, v, g),
+        vmrun_segment(s) || canonical(caps, v.base),
+    ensures
+        segment_held(s, g, cpl) == segment_held(s, v, cpl),
+        !vmrun_segment(s) ==> g.base == v.base,
+{
+    lemma_compared(s, v.attributes, g.attributes);
+}
+
+/// The bases of FS, GS, LDTR, TR, GDTR, and IDTR are canonical in a view that the entry checks
+/// accept, `s`.
+proof fn lemma_view_bases(caps: SvmCaps, s: GuestState, n: Name)
+    requires
+        holds(caps, s),
+    ensures
+        n == Name::Es || n == Name::Cs || n == Name::Ss || n == Name::Ds || canonical(
+            caps,
+            (s.reg)(Reg::Base(n)),
+        ),
+        canonical(caps, (s.reg)(Reg::GdtrBase)) && canonical(caps, (s.reg)(Reg::IdtrBase)),
+{
+    assert(segment_holds(caps, s, n));
+}
+
+/// And so they are in block `b`, which passes the entry checks.
+proof fn lemma_bases(caps: SvmCaps, b: Block, s: SegmentReg)
+    requires
+        holds(caps, b.guest().state()),
+    ensures
+        vmrun_segment(s) || canonical(caps, segment_in(b.page()@.save, s).base),
+        canonical(caps, b.page()@.save.gdtr.base) && canonical(caps, b.page()@.save.idtr.base),
+{
+    hide(holds);
+    lemma_view_bases(caps, b.guest().state(), name_of(s));
+    lemma_reg(b, Reg::Base(name_of(s)));
+    lemma_reg(b, Reg::GdtrBase);
+    lemma_reg(b, Reg::IdtrBase);
+}
+
+/// The guest of a VMRUN finds in register `r` what its block holds (`found`), and so what's due to it
+/// by the block's view.
+proof fn lemma_found(caps: SvmCaps, b: Block, g: State, r: HwReg)
+    requires
+        covered(r),
+        loadable(caps, b.guest(), r),
+        found(caps, b.page()@, b.gprs@, b.dr@, g),
+        holds(caps, b.guest().state()),
+    ensures
+        held(g, r) == due(b.guest(), r),
+{
+    lemma_covered(r);
+    lemma_cpl(caps, b);
+    lemma_view(b, r);
+    let (v, x) = (b.page()@.save, g.vmcb.save);
+    let s = match r {
+        HwReg::Segment(s) => s,
+        HwReg::Msr(index) => if index == IA32_FS_BASE {
+            SegmentReg::Fs
+        } else {
+            SegmentReg::Gs
+        },
+        _ => SegmentReg::Es,
+    };
+    lemma_bases(caps, b, s);
+    if r is Segment || r is Msr {
+        lemma_cpl_loaded(v, x);
+        lemma_segment_loaded(caps, s, segment_in(v, s), segment_in(x, s), cpl_in(v));
+    }
+}
+
+/// The block holds in register `r` what the guest of a VMRUN left there (`left`).
+proof fn lemma_left(before: model::Vmcb, a: Block, g: State, r: HwReg)
+    requires
+        covered(r),
+        save_defined(a.page()@.control.exit_code),
+        left(before, a.page()@, a.gprs@, a.dr@, g),
+    ensures
+        held(g, r) == held(a.state(), r),
+{
+    lemma_covered(r);
+    let (v, x) = (a.page()@.save, g.vmcb.save);
+    assert(unsaved(before, a.page()@).control == a.page()@.control);
+    lemma_mode_bits(v.cr0, x.cr0);
+    lemma_mode_bits(v.rflags, x.rflags);
+    if let HwReg::Segment(n) = r {
+        lemma_compared(n, segment_in(v, n).attributes, segment_in(x, n).attributes);
+    }
+}
+
+/// The guest of VMRUN `v` ran on its own registers (`ran_on_own`): `run_raw`'s contract says what it
+/// found and left, by hv-hwspec's model (`found`, `left`), and block `b`, as hv composed it for the
+/// VMRUN (`Prepared::of`), passes the entry checks, so that VMRUN and VMLOAD load it as it is.
+pub(in crate::block) proof fn lemma_ran_on_own(
+    p: Prepared<'_>,
+    cpu: Cpu,
+    b: Block,
+    a: Block,
+    s: Switch,
+    v: Vmrun,
+)
+    requires
+        p.of(cpu, b, s),
+        v.code() == a.page()@.control.exit_code,
+        v.code() != VMEXIT_INVALID ==> found(
+            cpu.spec_caps()@,
+            b.page()@,
+            b.gprs@,
+            b.dr@,
+            v.found(),
+        ),
+        save_defined(v.code()) ==> left(b.page()@, a.page()@, a.gprs@, a.dr@, v.left()),
+    ensures
+        ran_on_own(cpu.spec_caps()@, b, a, v),
+{
+    reveal(ran_on_own);
+    reveal(Prepared::of);
+    let caps = cpu.spec_caps()@;
+    assert(holds(caps, b.guest().state())) by {
+        let (s, t) = (b.guest().state(), p.taken.guest().state());
+        assert forall|n: Name| #[trigger] segment_holds(caps, s, n) by {
+            assert(segment_holds(caps, t, n));
+        }
+        assert(save_of(s).cpl == save_of(t).cpl && vmrun_cpl(save_of(s)) == vmrun_cpl(save_of(t)));
+    }
+    if v.code() != VMEXIT_INVALID {
+        assert forall|r: HwReg| covered(r) && loadable(caps, b.guest(), r) implies #[trigger] held(
+            v.found(),
+            r,
+        ) == due(b.guest(), r) by {
+            lemma_found(caps, b, v.found(), r);
+        }
+    }
+    if save_defined(v.code()) {
+        assert forall|r: HwReg| covered(r) implies #[trigger] held(v.left(), r) == held(
+            a.state(),
+            r,
+        ) by {
+            lemma_left(b.page()@, a, v.left(), r);
+        }
     }
 }
 

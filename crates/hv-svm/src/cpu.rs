@@ -19,6 +19,9 @@ use hv_intrinsics::cpu::cpuid;
 use hv_intrinsics::msr;
 use hv_intrinsics::svm::{Switch, clgi};
 use hv_virt::flush::{Flush, Refreshed};
+#[cfg(verus_keep_ghost)]
+use hv_virt::guest::spec::Guest;
+use hv_virt::processor::Run;
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
@@ -112,7 +115,8 @@ pub ghost struct Setting {
 /// A processor with SVM enabled: its capabilities, the physical address of its host save area,
 /// the mitigations around its guest runs, none until hv's policy chooses them, its guest ASIDs,
 /// the cell in which hv's NMI handler asks it for a flush of every ASID (`take_flush_request`),
-/// and whether VM_CR.R_INIT read back set (`r_init`).
+/// whether VM_CR.R_INIT read back set (`r_init`), and its record of the runs of guests that it made,
+/// to which each VMRUN itself adds its own (`Block::run_raw`).
 pub struct Cpu {
     pub(crate) caps: Caps,
     pub(crate) hsave: u64,
@@ -124,6 +128,11 @@ pub struct Cpu {
     pub(crate) asids: Pool,
     pub(crate) flush_request: &'static AtomicBool,
     pub(crate) r_init: bool,
+    /// The runs of guests that the processor made (`Cpu::spec_runs`). Private too, so that nothing
+    /// outside this module changes them but a VMRUN, by its own contract.
+    // Only ghost code reads it, and plain builds erase ghost code.
+    #[allow(dead_code)]
+    runs: Ghost<Seq<Run>>,
 }
 
 /// The permit for one VMRUN (T4), which the processor's steps before it fill in, each from the one
@@ -162,9 +171,11 @@ pub ghost struct State {
 }
 
 /// A VMRUN that processor `cpu` made (T4), which only the VMRUN itself gives (`Block::run_raw`), and
-/// which that processor's ASIDs hear of once (`Cpu::exited`): what it ran with, and the code with
-/// which it exited. No two processors are the same `cpu`: that's `enable`'s safety condition, and hv's
-/// bring-up gives each its own index (docs/TRUSTED.md, "hv's SVM bring-up").
+/// which that processor's ASIDs hear of once (`Cpu::exited`): what it ran with, the code with which
+/// it exited, hv-virt's view of the block that hv composed it from, and what its guest found in the
+/// processor's registers as it entered, and left there as it exited (T6). No two processors are the
+/// same `cpu`: that's `enable`'s safety condition, and hv's bring-up gives each its own index
+/// (docs/TRUSTED.md, "hv's SVM bring-up").
 pub tracked struct Vmrun {
     // Only ghost code reads them, and plain builds erase ghost code.
     #[allow(dead_code)]
@@ -173,6 +184,13 @@ pub tracked struct Vmrun {
     ghost with: Assigned,
     #[allow(dead_code)]
     ghost code: u64,
+    // Plain builds leave out `hv_virt::guest::spec`.
+    #[cfg(verus_keep_ghost)]
+    ghost guest: Guest,
+    #[allow(dead_code)]
+    ghost found: State,
+    #[allow(dead_code)]
+    ghost left: State,
 }
 
 impl Cpu {
@@ -201,6 +219,20 @@ impl Cpu {
     /// The processor's guest ASIDs, in specifications.
     pub closed spec fn spec_asids(&self) -> Pool {
         self.asids
+    }
+
+    /// The runs of guests that the processor has made, in their order (T6): with which view of its
+    /// block hv entered each, what the guest found in its registers, and what it left there.
+    pub closed spec fn spec_runs(&self) -> Seq<Run> {
+        self.runs@
+    }
+
+    /// The processor is as `old` was, but for the runs that it has made since (`spec_runs`).
+    pub open spec fn ran_since(&self, old: &Cpu) -> bool {
+        &&& self.spec_caps() == old.spec_caps()
+        &&& self.spec_hsave() == old.spec_hsave()
+        &&& self.spec_mitigations() == old.spec_mitigations()
+        &&& self.spec_asids() == old.spec_asids()
     }
 
     /// hv's index of the processor, which its guest ASIDs are for (`enable`).
@@ -261,6 +293,7 @@ impl Cpu {
             final(self).spec_caps() == old(self).spec_caps(),
             final(self).spec_hsave() == old(self).spec_hsave(),
             final(self).spec_asids() == old(self).spec_asids(),
+            final(self).spec_runs() == old(self).spec_runs(),
     {
         proof {
             use_type_invariant(&*self);
@@ -314,6 +347,7 @@ impl Cpu {
             final(self).spec_caps() == old(self).spec_caps(),
             final(self).spec_hsave() == old(self).spec_hsave(),
             final(self).spec_mitigations() == old(self).spec_mitigations(),
+            final(self).spec_runs() == old(self).spec_runs(),
             final(self).spec_asids().spec_cpu() == old(self).spec_asids().spec_cpu(),
             final(self).spec_asids().spec_last() == old(self).spec_asids().spec_last(),
             requested ==> final(self).spec_asids().kept(old(self).spec_asids()),
@@ -358,6 +392,7 @@ impl Cpu {
             final(self).spec_caps() == old(self).spec_caps(),
             final(self).spec_hsave() == old(self).spec_hsave(),
             final(self).spec_mitigations() == old(self).spec_mitigations(),
+            final(self).spec_runs() == old(self).spec_runs(),
             final(self).spec_asids().spec_cpu() == old(self).spec_asids().spec_cpu(),
             final(self).spec_asids().spec_last() == old(self).spec_asids().spec_last(),
             final(self).spec_asids().kept(old(self).spec_asids()),
@@ -404,6 +439,7 @@ impl Cpu {
             final(self).spec_caps() == old(self).spec_caps(),
             final(self).spec_hsave() == old(self).spec_hsave(),
             final(self).spec_mitigations() == old(self).spec_mitigations(),
+            final(self).spec_runs() == old(self).spec_runs(),
             final(self).spec_asids().spec_cpu() == old(self).spec_asids().spec_cpu(),
             final(self).spec_asids().spec_last() == old(self).spec_asids().spec_last(),
             final(self).spec_asids().kept(old(self).spec_asids()),
@@ -430,6 +466,7 @@ impl Cpu {
             final(self).spec_caps() == old(self).spec_caps(),
             final(self).spec_hsave() == old(self).spec_hsave(),
             final(self).spec_mitigations() == old(self).spec_mitigations(),
+            final(self).spec_runs() == old(self).spec_runs(),
             final(self).spec_asids().spec_cpu() == old(self).spec_asids().spec_cpu(),
             final(self).spec_asids().spec_last() == old(self).spec_asids().spec_last(),
             final(self).spec_asids().kept(old(self).spec_asids()),
@@ -756,7 +793,18 @@ pub unsafe fn enable(hsave: u64, index: u32, flush_request: &'static AtomicBool)
             verw_selector: 0,
         };
         let asids = Pool::new(index, caps.svm().nasid - 1);
-        Ok(Cpu { caps, hsave, mitigations, times_set: Ghost(0), asids, flush_request, r_init })
+        Ok(
+            Cpu {
+                caps,
+                hsave,
+                mitigations,
+                times_set: Ghost(0),
+                asids,
+                flush_request,
+                r_init,
+                runs: Ghost(Seq::empty()),
+            },
+        )
     }
 }
 

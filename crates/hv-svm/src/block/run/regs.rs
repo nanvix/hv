@@ -4,8 +4,11 @@
 //! What a guest's registers hold under SVM (T6): in a processor, or in the guest's block, as the
 //! VMCB's format and the registers beside the VMCB give it (`held`); and what the guest must find in
 //! each at its next entry, by hv-virt's view of its block (`due`). The view gives what the block
-//! holds (`proofs::lemma_view`), and what hv keeps of the state that a run left is due to the guest
-//! as the run left it (`settles`). That each guest finds what's due to it is still open (#3026).
+//! holds (`proofs::lemma_view`). So the guest of each VMRUN runs on its own registers
+//! (`ran_on_own`), from what hv-hwspec's model says that the VMRUN does with the block (`found`,
+//! `left`): it finds what the block holds for it, and the block then holds what it left. And what hv
+//! keeps of the state that a run left is due to the guest as the run left it (`settles`). What stays
+//! of that from one VMRUN to the next is still open (#3026).
 //!
 //! Four registers are left out, which hv-svm itself changes around a guest's runs (`adjusted`), and
 //! IA32_SPEC_CTRL (#3025).
@@ -14,17 +17,24 @@ use hv_hwspec::regs::{
     IA32_DEBUGCTL, IA32_EFER, IA32_FS_BASE, IA32_GS_BASE, IA32_PAT, IA32_SYSENTER_CS,
     IA32_SYSENTER_EIP, IA32_SYSENTER_ESP, Reg as HwReg, SegmentReg,
 };
+use hv_hwspec::svm::caps::{SvmCaps, canonical};
+use hv_hwspec::svm::exit::{VMEXIT_INVALID, save_defined};
 use hv_hwspec::svm::regs::{CSTAR, KERNEL_GS_BASE, LSTAR, SFMASK, STAR};
-use hv_hwspec::svm::state::{base_held, compared, cr0_held, dr7_held};
+use hv_hwspec::svm::state::{
+    base_held, compared, cr0_held, dr6_held, dr7_held, rflags_held, vmexit_written, vmload_loaded,
+    vmrun_loaded, vmsave_agree,
+};
 use hv_hwspec::svm::vmcb as model;
 use hv_hwspec::svm::vmrun::long_mode;
 use hv_virt::block::ControlBlock;
 use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Reg, Segment as Name};
+use hv_virt::processor::Run;
 use vstd::prelude::*;
 
+use super::spec::unsaved;
 use crate::block::{Block, SVME};
-use crate::cpu::State;
+use crate::cpu::{State, Vmrun};
 use crate::view::spec::vmcb_attributes;
 
 pub mod proofs;
@@ -229,11 +239,82 @@ pub open spec fn due(g: Guest, r: HwReg) -> int {
     }
 }
 
+/// VMLOAD loads register `r` as guest `g` is due it, on a processor with capabilities `caps`:
+/// always, but for LSTAR, CSTAR, and KernelGsBase, of which the APM says so of canonical addresses
+/// alone (hv-hwspec's `state::vmload_loaded`). Those registers hold no others, since WRMSR refuses
+/// them, and hv-vp's dispatch checks the ones that it sets (`exits::msrs_loadable`).
+pub open spec fn loadable(caps: SvmCaps, g: Guest, r: HwReg) -> bool {
+    r == HwReg::Msr(LSTAR) || r == HwReg::Msr(CSTAR) || r == HwReg::Msr(KERNEL_GS_BASE)
+        ==> canonical(caps, due(g, r) as u64)
+}
+
+/// The guest whose VMCB was `v` at the VMRUN found state `g` as it entered, on a processor with
+/// capabilities `caps`, where hv handed the trampoline the general registers `gprs`, and the
+/// processor held `debug` in DR0 to DR3:
+/// - what VMRUN loads from the VMCB (§15.5.1), and what the trampoline's VMLOAD does (§15.5.2);
+/// - the general registers but RAX and RSP, which are the VMCB's, as the trampoline loads them;
+/// - DR0 to DR3, which none of these loads, as they were.
+pub open spec fn found(
+    caps: SvmCaps,
+    v: model::Vmcb,
+    gprs: Seq<u64>,
+    debug: Seq<u64>,
+    g: State,
+) -> bool {
+    &&& vmrun_loaded(caps, v, g.vmcb)
+    &&& vmload_loaded(caps, v.save, g.vmcb.save)
+    &&& forall|n: int| 0 <= n < 16 && n != 0 && n != 4 ==> #[trigger] g.gprs[n] == gprs[n]
+    &&& g.debug == debug
+}
+
+/// The guest whose VMCB was `before` at the VMRUN left state `g` as it exited, where the VMCB then
+/// holds `after`, the trampoline gave hv the general registers `gprs`, and the processor holds
+/// `debug` in DR0 to DR3:
+/// - what #VMEXIT saves in the VMCB (§15.6), and what the trampoline's VMSAVE does (§15.5.2);
+/// - the general registers but RAX and RSP, which are the VMCB's, as the trampoline saves them;
+/// - DR0 to DR3, which none of these changes.
+pub open spec fn left(
+    before: model::Vmcb,
+    after: model::Vmcb,
+    gprs: Seq<u64>,
+    debug: Seq<u64>,
+    g: State,
+) -> bool {
+    &&& vmexit_written(before, g.vmcb, unsaved(before, after))
+    &&& vmsave_agree(after.save, g.vmcb.save)
+    &&& forall|n: int| 0 <= n < 16 && n != 0 && n != 4 ==> #[trigger] gprs[n] == g.gprs[n]
+    &&& debug == g.debug
+}
+
+/// The guest of block `b`, as hv composed it for VMRUN `v`, ran on its own registers, on a processor
+/// with capabilities `caps`, and block `a` holds what it left (`Block::run`): if the guest ran, it
+/// found what it's due by the block's view, and if the exit defines what it left, that is what `a`
+/// holds.
+#[verifier::opaque]
+pub open spec fn ran_on_own(caps: SvmCaps, b: Block, a: Block, v: Vmrun) -> bool {
+    &&& v.code() != VMEXIT_INVALID ==> forall|r: HwReg|
+        covered(r) && loadable(caps, b.guest(), r) ==> #[trigger] held(v.found(), r) == due(
+            b.guest(),
+            r,
+        )
+    &&& save_defined(v.code()) ==> forall|r: HwReg|
+        covered(r) ==> #[trigger] held(v.left(), r) == held(a.state(), r)
+}
+
 /// Guest `g`, as hv keeps it, is due in each register what a block's state `s` holds, as a run left
 /// it (`Block::settle`).
 #[verifier::opaque]
 pub open spec fn settles(s: State, g: Guest) -> bool {
     forall|r: HwReg| covered(r) ==> #[trigger] due(g, r) == held(s, r)
+}
+
+/// The run that VMRUN `v` made.
+pub open spec fn run_of(v: Vmrun) -> Run {
+    Run {
+        guest: v.guest(),
+        found: |r: HwReg| held(v.found(), r),
+        left: |r: HwReg| held(v.left(), r),
+    }
 }
 
 } // verus!
