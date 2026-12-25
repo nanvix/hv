@@ -39,8 +39,8 @@ use hv_vp::dispatch::{Binding, CHILD_VP_TAG, Dispatched, Refusal, dispatch};
 use hv_vp::exits::{IA32_PRED_CMD, MsrRules};
 use hv_vp::inputs::{Inputs, MAX_FIELDS};
 use hv_vp::record::{CPUID_ENTRIES, CpuidTable, Record, XsaveArea};
-use hv_vp::switch::IA32_XSS;
 use hv_vp::switch::held::RootHeld;
+use hv_vp::switch::{ChildFilter, IA32_XSS};
 use hv_vp::tags::child_vp_tag;
 use hv_vp::vps::blocks::Blocks;
 use hv_vp::vps::policy::{Limits, RESET_LIMITS};
@@ -126,11 +126,10 @@ fn record() -> Record<Block> {
 fn block() -> Block {
     use hv_virt::guest::Owned;
     use hv_vp::exits::{OWNED_CR0, OWNED_CR4};
-    use hv_vp::switch::ChildFilter;
     let mut block = Block::for_child(0x1000, caps().forced.for_child());
     let owned = |mask| Owned { mask, shadow: 0 };
     block.set_cr_ownership(owned(OWNED_CR0), owned(OWNED_CR4));
-    block.set_filter(&mock::Filter::build(&ChildFilter { spec_ctrl: true }));
+    block.set_filter(&mock::Filter::build(&Heap::child_filter()));
     block.set_translation(0, CHILD_VP_TAG);
     block
 }
@@ -1910,7 +1909,7 @@ fn hv_handles_a_childs_debugctl_write_where_the_policy_holds_debugctl() {
 fn hv_raises_gp_for_a_childs_spec_ctrl_access_where_the_policy_holds_it() {
     // A child's accesses to IA32_SPEC_CTRL exit only where hv doesn't switch it, by the children's
     // filter for such CPUs.
-    let unswitched = mock::Filter::build(&hv_vp::switch::ChildFilter { spec_ctrl: false });
+    let unswitched = mock::Filter::build(&ChildFilter { spec_ctrl: false });
     let gp = Injection::Exception {
         vector: 13,
         error_code: Some(0),
@@ -2589,8 +2588,13 @@ impl Records<Record<Block>> for Heap {
     }
 }
 
-/// Test CPUs, of which a run asks only CPUID, for XSAVE components that no test's VP enables.
+/// Test CPUs, of which a run asks only CPUID, for XSAVE components that no test's VP enables, and
+/// the filter of the tests' blocks (`block`).
 impl Blocks<Block> for Heap {
+    fn child_filter() -> ChildFilter {
+        ChildFilter { spec_ctrl: true }
+    }
+
     unsafe fn fresh(_: u64) -> Block {
         unreachable!()
     }
@@ -2841,6 +2845,25 @@ fn a_dispatch_refuses_a_running_a_shut_down_and_an_invalid_vp() {
     assert_eq!(binding.last, None);
     let refusals = [&dir, &shut, &invalid].map(|d| d.slot(0, 0).stats().dispatches);
     assert_eq!(refusals, [0; 3], "a refused dispatch doesn't count");
+}
+
+#[test]
+fn a_dispatch_refuses_a_cpu_that_doesnt_switch_the_childrens_spec_ctrl() {
+    // The children's filter lets them reach IA32_SPEC_CTRL, so a CPU has to switch it to run one.
+    let dir = idle(|_| {});
+    let mut cpu = Cpu::new(0, caps());
+    let mut binding = Binding { cpu: 0, last: None };
+    cpu.spec_ctrl = false;
+    assert_eq!(go(&mut cpu, &mut binding, &dir), Err(Refusal::Cpu));
+    let slot = dir.slot(0, 0);
+    assert_eq!((slot.stats().dispatches, binding.last), (0, None));
+    // The refusal comes before it looks at the slot.
+    let running = slot.run(slot.hold(0).ok().unwrap(), 5);
+    assert_eq!(go(&mut cpu, &mut binding, &dir), Err(Refusal::Cpu));
+    slot.park(running);
+    cpu.spec_ctrl = true;
+    cpu.script([Run::exit(Exit::Hlt, 1)]);
+    assert_eq!(go(&mut cpu, &mut binding, &dir), Ok(exit(Exit::Hlt, 1)));
 }
 
 #[test]

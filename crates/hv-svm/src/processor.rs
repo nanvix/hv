@@ -1158,6 +1158,10 @@ impl<H: Port + Reentry> Processor for Runner<H> {
         self.offer()
     }
 
+    fn spec_ctrl_switched(&self) -> (b: bool) {
+        self.cpu.mitigations().spec_ctrl.is_some()
+    }
+
     fn check(&self, block: &Block) -> (ok: bool) {
         self.passes(block)
     }

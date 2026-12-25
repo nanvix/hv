@@ -219,6 +219,7 @@ fn run<K: RootBackend>(
             None => stop::fatal(|| error!("world: a child's run ended for {stop:?}")),
         },
         Err(refusal) => Err(match refusal {
+            Refusal::Cpu => Status::FEATURE_UNAVAILABLE,
             Refusal::Slot(Observed::Empty) => Status::INVALID_VP_INDEX,
             Refusal::Slot(Observed::Setup) => Status::INVALID_PARTITION_STATE,
             Refusal::Slot(Observed::Running { .. } | Observed::Shutdown) | Refusal::Shutdown => {
