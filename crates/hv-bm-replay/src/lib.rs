@@ -849,13 +849,23 @@ fn own_units(
         let why = format!("the record lacks {}, which hv reads", place(space, index));
         return Err(Fail::Unknown(why));
     }
-    match widest.0 {
-        _ if widest != narrowest => Err(Fail::Unknown(
+    match (widest.0, narrowest.0) {
+        // hv refuses with any valid map, but which line it logs depends on where that one ends.
+        (Err(wide), Err(narrow)) if wide != narrow => {
+            let why = format!(
+                "which line hv logs depends on where the entry identity map ends, which the record \
+                 doesn't say; with the widest, hv logs: {}",
+                Refused(wide)
+            );
+            Err(Fail::Refuse(None, Some(why)))
+        }
+        (Err(refusal), _) => Err(locked(refusal, format!("VT-d: {refusal}"))),
+        (Ok(_), Err(_)) => Err(Fail::Unknown(
             "MCHBAR's window lies above 4 GiB, and the entry identity map's end is BootInfo's"
                 .into(),
         )),
-        Ok(None) => Ok(((), Some(readings(record)))),
-        Ok(Some(bar)) => {
+        (Ok(None), Ok(_)) => Ok(((), Some(readings(record)))),
+        (Ok(Some(bar)), Ok(_)) => {
             let word = "so hv takes the DMAR's word on the imaging unit's VT-d unit";
             let read = readings(record);
             Ok((
@@ -863,7 +873,6 @@ fn own_units(
                 Some(format!("IPUVTDBAR reads {bar:#x}, {word}; {read}")),
             ))
         }
-        Err(refusal) => Err(locked(refusal, format!("VT-d: {refusal}"))),
     }
 }
 

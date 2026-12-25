@@ -842,6 +842,15 @@ fn compares_the_dmar_with_the_registers_that_the_record_shows() {
     set(&mut high, Reading::HOST_BRIDGE, 0x4c, 1);
     let why = "MCHBAR's window lies above 4 GiB, and the entry identity map's end is BootInfo's";
     assert_eq!(own_units(&high), unknown(why));
+    // With the graphics' unit left out, hv refuses wherever that map ends, but its line varies.
+    graphics(&mut high, 0xfed9_1000);
+    let refused = replayed(&high).checks.pop().unwrap();
+    let found = (refused.id, refused.verdict, refused.stops, refused.message);
+    let stops = ("dmar-own-units", Verdict::Refuse, true, None);
+    assert_eq!(found, stops);
+    let detail = refused.detail.unwrap();
+    let line = "hv logs: hv refuses to start: nothing translates the DMA of the graphics";
+    assert!(detail.contains(line), "{detail}");
     // Under hv.toml's unsafe_vtd_without_catch_all, hv only warns.
     let mut allowed = platform();
     allowed.boot.unsafe_settings.flags = UnsafeSettings::VTD_WITHOUT_CATCH_ALL;
