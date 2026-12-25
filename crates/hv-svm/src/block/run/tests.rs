@@ -244,6 +244,23 @@ fn a_change_of_the_guests_paging_takes_a_fresh_asid_where_hv_must_flush() {
 }
 
 #[test]
+fn a_mov_to_cr0_that_sets_ne_and_wp_takes_a_fresh_asid_though_hv_vp_asks_for_no_flush() {
+    let (mut b, _) = block();
+    let took = takes_a_fresh_asid(&mut b, |b| {
+        // As hv-vp completes the MOV for a child, whose CD, NW, NE, and PG hv owns
+        // (`hv_vp::child`). It asks for a flush only where PG changes.
+        let cr0 = Owned {
+            mask: 0xe000_0020,
+            shadow: 0x8000_0020,
+        };
+        b.set_cr_ownership(cr0, Owned { mask: 0, shadow: 0 });
+        b.set_reg(Reg::Cr0, 0x8001_0031);
+        b.set_reg(Reg::Efer, b.reg(Reg::Efer));
+    });
+    assert!(took);
+}
+
+#[test]
 fn a_put_back_that_changes_the_guests_paging_takes_a_fresh_asid() {
     let (mut b, page) = block();
     let s = b.snapshot();
