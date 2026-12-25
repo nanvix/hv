@@ -16,9 +16,11 @@ use hv_hwspec::bits::bit;
 use hv_hwspec::cr::{cr0_after_mov, efer_after_mov_to_cr0, mov_to_cr0_faults};
 use hv_hwspec::insn::Mode;
 use hv_hwspec::insn::mov::{Mov, encodes};
+use hv_hwspec::linear::Features;
 use hv_shootdown::partition::Kick;
 use hv_spec::abi::child;
 use hv_spec::exit::{ApicAccess, mov_size};
+use hv_spec::prim::CpuId;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps;
 use hv_virt::exit::{CrOp, Exit};
@@ -29,6 +31,7 @@ use hv_vlapic::registers::Effect;
 use super::call::CallRegs;
 use super::call::flush::Call;
 use super::call::spec::{model, models, result_value, returns, with_result};
+use super::fetch::spec::fetched_at;
 use super::{ApicBus, Handled};
 use crate::apic::access::spec::{page_gpa, spec_page_index};
 use crate::apic::access::{Access, Outcome};
@@ -212,7 +215,9 @@ pub open spec fn code_mode(g: Guest) -> Mode {
 /// (`Exit::Apic`'s conditions): a 4-byte MOV that its bytes encode in the VP's code (`code_mode`),
 /// a load for a read and a store for a write, at a multiple of 16 in the page, of the register
 /// there; a load's register is `gpr`, and `value` is the store's register or immediate, as the
-/// root's hv-ctl reads them (`root::hvctl::spec::operand`), and 0 for a load.
+/// root's hv-ctl reads them (`root::hvctl::spec::operand`), and 0 for a load. Its bytes are the
+/// ones that hv fetched at the VP's CS:RIP on the CPU and after the runs of guests that `at` gives
+/// (`fetch::spec::fetched_at`), with the paging features of hv's CPUs, which `Host::features` has.
 pub open spec fn page_op(
     g: Guest,
     access: Access,
@@ -220,6 +225,7 @@ pub open spec fn page_op(
     gpr: u8,
     len: u8,
     value: u64,
+    at: (CpuId, nat),
 ) -> bool {
     let gpa = page_gpa(access);
     &&& access is PageRead || access is PageWrite
@@ -230,6 +236,7 @@ pub open spec fn page_op(
         &&& mov_size(mov) == 4
         &&& (mov is Load) == (access is PageRead)
         &&& encodes(code_mode(g), insn, mov, l)
+        &&& exists|f: Features| #[trigger] fetched_at(f, at.0, at.1, g, insn)
         &&& mov matches Mov::Load { dst, .. } ==> dst.index == gpr
         &&& value == operand(g, mov)
     }

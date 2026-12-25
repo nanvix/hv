@@ -41,7 +41,6 @@ use hv_abi_verus::policy::{
     MSR_VP_INDEX,
 };
 use hv_abi_verus::vp::{DispatchOutcome, WakeSet, dispatch_outcome};
-use hv_guest::memo::RawReader;
 use hv_guest::regs::Features;
 use hv_hwspec::cr::CrState;
 #[cfg(verus_keep_ghost)]
@@ -690,15 +689,18 @@ impl<B: ControlBlock> Unhalted<B> {
 /// (`width`), and the root's TSC (`tsc`), as the vLAPIC took them; what the vLAPIC made of it
 /// (`outcome`); and the entries of the VP's history that the access's hold found and left
 /// (`apic::access::apply`), with the instance of the history of the lock that it held (`inst`), and
-/// the VP whose lock it is (`vp`); and the exit that the access is (`info`). The run then completes
-/// the instruction from these: the record's guest becomes `spec::vlapic_access` of `rec`'s guest,
-/// the access, the outcome, `gpr` and `len`, and nothing else of the record changes
+/// the VP whose lock it is (`vp`); and the exit that the access is (`info`); and, for the xAPIC
+/// page, the CPU on which hv fetched the MOV, and how many runs of guests it had made by then
+/// (`at`), which the run's steps say is right after the exit (`steps::dated`). The run then
+/// completes the instruction from these: the record's guest becomes `spec::vlapic_access` of
+/// `rec`'s guest, the access, the outcome, `gpr` and `len`, and nothing else of the record changes
 /// (`vlapic_access`).
 pub struct Accessed<B> {
     pub rec: Record<B>,
     pub info: ExitInfo,
     pub access: Access,
     pub op: hv_spec::exit::ApicAccess,
+    pub at: (hv_spec::prim::CpuId, nat),
     pub gpr: u8,
     pub len: u8,
     pub operand: u64,
@@ -714,12 +716,12 @@ pub struct Accessed<B> {
 impl<B: ControlBlock> Accessed<B> {
     /// The access is hv-spec's `Exit::Apic` on the VP's model (`Record::view_b`), through
     /// `switch::stage_b::access::lemma_access_b`: an access to an APIC MSR, to CR8, or to the
-    /// xAPIC page with the MOV that `spec::page_op` says; its entries are its lock's history's,
-    /// one write for a write and none otherwise, and the vLAPIC took the access as
-    /// `apic::access::spec::applies` says, from the side that the hold found, with EDX:EAX as a
-    /// WRMSR's value, the MOV's register as a MOV to CR8's (`spec::source`), or the store's
-    /// register or immediate, and with the width of the record's CPUID limits, capped at 63; a
-    /// slot that holds no APIC side gives `Outcome::Gone`.
+    /// xAPIC page with the MOV that `spec::page_op` says, which hv fetched as `at` says; its
+    /// entries are its lock's history's, one write for a write and none otherwise, and the vLAPIC
+    /// took the access as `apic::access::spec::applies` says, from the side that the hold found,
+    /// with EDX:EAX as a WRMSR's value, the MOV's register as a MOV to CR8's (`spec::source`), or
+    /// the store's register or immediate, and with the width of the record's CPUID limits, capped
+    /// at 63; a slot that holds no APIC side gives `Outcome::Gone`.
     pub open spec fn ok(self) -> bool {
         let g = self.rec.block.guest();
         &&& self.found.instance_id() == self.inst
@@ -727,7 +729,7 @@ impl<B: ControlBlock> Accessed<B> {
         &&& self.access matches Access::Read(msr) ==> spec_apic_msr(msr)
         &&& self.access matches Access::Write(msr) ==> spec_apic_msr(msr)
         &&& if self.access is PageRead || self.access is PageWrite {
-            spec::page_op(g, self.access, self.op, self.gpr, self.len, self.operand)
+            spec::page_op(g, self.access, self.op, self.gpr, self.len, self.operand, self.at)
         } else {
             &&& self.op == access_view(self.access)
             &&& self.operand == if self.access is Cr8Write {
@@ -2072,11 +2074,11 @@ impl<'a, R, M: Records<R>, K: Kick> ApicBus<'a, R, M, K> {
 /// the exits that hv handles itself load (`own::handle`): XCR0, IA32_XSS, and IBPB, and where hv's
 /// exit statistics and watchdog learn of each entry and exit.
 ///
-/// As a `RawReader`, it's the guest-physical memory of the dispatch's partition, as hv reads it at
-/// the nested root that the VP's control block holds, from which the run fetches the instruction of
-/// an exit that it decodes itself (`fetch::fetch`): only outside the host's own walks of the
-/// partition's tables, such as `spurious`' and `read_input`'s.
-pub trait Host<B: ControlBlock>: RawReader {
+/// As a `RawReader`, and a `fetch::Port`, it's the guest-physical memory of the dispatch's
+/// partition, as hv reads it at the nested root that the VP's control block holds, from which the
+/// run fetches the instruction of an exit that it decodes itself (`fetch::fetch_on`): only outside
+/// the host's own walks of the partition's tables, such as `spurious`' and `read_input`'s.
+pub trait Host<B: ControlBlock>: fetch::Port {
     /// Where hv keeps the VP directory's records, which the dispatch's APIC bus names, with hv's
     /// CPUs, whose CPUID results and XSAVE layout the run's CPUID answer reads (`cpuid_exit`).
     type Memory: Records<Record<B>> + Blocks<B>;
@@ -3371,8 +3373,9 @@ proof fn lemma_unclaimed<B: ControlBlock>(a: Accessed<B>)
 /// the root's TSC at `tsc`, and completes the instruction once the hold ended
 /// (`spec::vlapic_access`): a RDMSR with the value in EDX:EAX, a MOV from CR8 or a load from the
 /// xAPIC page with it in general register `gpr`, and a write of EDX:EAX, of `gpr` for a MOV to CR8,
-/// or of `store` for a store to the xAPIC page, the MOV that `spec::page_op` says. A fault, a slot
-/// that holds no APIC side, and an access to the xAPIC page that the vLAPIC doesn't claim
+/// or of `store` for a store to the xAPIC page, the MOV that `spec::page_op` says, which hv fetched
+/// on `cpu` after the exit, with the CPU's runs where the run's steps are (`Steps::now`). A fault,
+/// a slot that holds no APIC side, and an access to the xAPIC page that the vLAPIC doesn't claim
 /// (`Outcome::Unclaimed`), leave the VP as it was. A ready block stays ready. It then states what
 /// it served, for the proofs (`accessed`), and `last` takes the hold's last entry. A completed ICR,
 /// an xAPIC one for a store to the page and an x2APIC one otherwise, is sent on the same bus, the
@@ -3409,7 +3412,16 @@ fn vlapic_access<P: Processor<Block = B>, B: ControlBlock, M: Records<Record<B>>
         access matches Access::Read(msr) ==> spec_apic_msr(msr),
         access matches Access::Write(msr) ==> spec_apic_msr(msr),
         if access is PageRead || access is PageWrite {
-            spec::page_op(old(rec).block.guest(), access, op, gpr, len, store)
+            &&& spec::page_op(
+                old(rec).block.guest(),
+                access,
+                op,
+                gpr,
+                len,
+                store,
+                (cpu.cpu(), cpu.runs().len()),
+            )
+            &&& old(steps)@.now() == (cpu.cpu(), cpu.runs().len())
         } else {
             op == access_view(access) && len == info.insn_len
         },
@@ -3474,6 +3486,7 @@ fn vlapic_access<P: Processor<Block = B>, B: ControlBlock, M: Records<Record<B>>
             info,
             access,
             op,
+            at: (cpu.cpu(), cpu.runs().len()),
             gpr,
             len,
             operand,
@@ -3869,6 +3882,7 @@ fn plan_entry<B: ControlBlock, H: Host<B>>(
         r is None ==> final(steps)@ == old(steps)@ && final(calls)@ == old(calls)@,
         r matches Some((plan, windows, _, _, _)) ==> {
             &&& final(steps)@.first() == old(steps)@.first()
+            &&& final(steps)@.on() == old(steps)@.on()
             &&& final(calls)@.made() == final(steps)@.calls()
             &&& final(steps)@.entries() == old(steps)@.entries()
             &&& final(steps)@.ends(
@@ -3989,6 +4003,7 @@ proof fn planned<B: ControlBlock>(
         },
     ensures
         r.first() == steps.first(),
+        r.on() == steps.on(),
         r.calls() == steps.calls().push(Call::Refresh).push(Call::Windows(w)),
         r.entries() == steps.entries(),
         r.ends(rec, pic.left, Phase::Planned { plan, carried: pic.carried }, None),
@@ -5744,6 +5759,7 @@ proof fn exit_ended<P: Processor>(
         },
     ensures
         s.first() == start.first(),
+        s.on() == start.on(),
         s.calls() == log.1,
         !s.gated(),
         s.entries() == start.entries(),
@@ -5873,6 +5889,7 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
         len_fits(held),
         reports(info, old(rec).block.exit_report()),
         returned(*old(cpu), old(rec).block, info),
+        old(steps)@.now() == (old(cpu).cpu(), old(cpu).runs().len()),
         pic.wf(),
         pic_from(entry, *old(rec), pic.carried, pic.left),
         *old(wake) == None,
@@ -5912,6 +5929,7 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
             (Stop::Interrupted, true),
         ) || r.0 == Some((Stop::Shutdown, false)),
         final(steps)@.first() == old(steps)@.first(),
+        final(steps)@.on() == old(steps)@.on(),
         final(calls)@.made() == final(steps)@.calls(),
         !final(steps)@.gated(),
         final(steps)@.entries() == old(steps)@.entries(),
@@ -5936,7 +5954,7 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
             held,
             pic.carried,
             wake,
-            Ghost(*cpu),
+            &*cpu,
             last,
             steps,
             Ghost(pic.left),
@@ -6255,6 +6273,7 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
             &&& final(rec).block.guest().cr_exit_ok(info.exit)
         },
         final(steps)@.first() == old(steps)@.first(),
+        final(steps)@.on() == old(steps)@.on(),
         final(calls)@.made() == final(steps)@.calls(),
         Switched::of(final(regs)@, *final(rec)).current(),
         r == Err::<ExitInfo, Stop>(Stop::MachineCheck) || ran_own::<P>(
@@ -6450,6 +6469,7 @@ fn before_entry<'a, B: ControlBlock, H: Host<B>>(
         final(pic).wf(),
         bus.of_side(final(last)@),
         final(steps)@.first() == old(steps)@.first(),
+        final(steps)@.on() == old(steps)@.on(),
         final(calls)@.made() == final(steps)@.calls(),
         r is Err ==> !final(steps)@.gated(),
         final(steps)@.entries() == old(steps)@.entries(),
@@ -6545,6 +6565,7 @@ proof fn returned_early<B: ControlBlock>(
         steps.ends(rec, left, Phase::Out, None),
     ensures
         r.first() == steps.first(),
+        r.on() == steps.on(),
         r.calls() == Step::<B>::Yield(Stop::Interrupted, reach).calls(steps.calls()),
         !r.gated(),
         r.entries() == steps.entries(),
@@ -6613,6 +6634,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         Switched::of(old(regs)@, *old(rec)).current(),
         old(steps)@.ends(*old(rec), pic, Phase::Out, None),
         old(steps)@.first() == (Point { rec: *old(rec), left: pic, phase: Phase::Out }),
+        old(steps)@.on() == (old(cpu).cpu(), old(cpu).runs().len()),
         old(calls)@.made() == old(steps)@.calls(),
         old(steps)@.entries() == Seq::<Entered>::empty(),
         old(checks).cpu() == old(cpu).cpu(),
@@ -6631,6 +6653,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         old(rec).rooted(bus@.sender()),
     ensures
         final(steps)@.first() == old(steps)@.first(),
+        final(steps)@.on() == old(steps)@.on(),
         final(steps)@.ends(*final(rec), r.3, Phase::Out, Some(r.0)),
         final(calls)@.made() == final(steps)@.calls(),
         final(steps)@.gated() ==> held_back::<P>(final(rec).block),
@@ -6673,6 +6696,8 @@ pub fn run<P: Processor, H: Host<P::Block>>(
     loop
         invariant
             steps@.first() == old(steps)@.first(),
+            steps@.on() == old(steps)@.on(),
+            steps@.on() == (old(cpu).cpu(), old(cpu).runs().len()),
             steps@.ends(*rec, pic.left, Phase::Out, None),
             calls@.made() == steps@.calls(),
             cpu.runs_on() == old(cpu).runs_on(),
@@ -6815,6 +6840,14 @@ pub fn run<P: Processor, H: Host<P::Block>>(
                 covered,
                 vmm_window,
                 refused || served is Some,
+            );
+        }
+        proof {
+            runs::lemma_runs_of::<P>(
+                cpu.runs_on(),
+                (old(cpu).runs(), Switched::of(old(regs)@, *old(rec))),
+                cpu.runs(),
+                steps@.entries(),
             );
         }
         let mut wake = None;

@@ -30,7 +30,7 @@ use hv_virt::held::{Held, keeps, same, software};
 use hv_virt::processor::{Processor, kept};
 use vstd::prelude::*;
 
-use super::steps::Entered;
+use super::steps::{Entered, runs_of};
 use crate::switch::IA32_XSS;
 use crate::switch::held::Switched;
 
@@ -148,6 +148,25 @@ pub open spec fn ran_own<P: Processor>(
 ) -> bool {
     &&& all_on_own::<P>(on, start, now.0, entries)
     &&& last(start.1, entries).reloads::<P::Block>(now.1)
+}
+
+/// The CPU made the runs `start.0`, and then those of entries `entries` (`steps::runs_of`).
+pub proof fn lemma_runs_of<P: Processor>(
+    on: P::On,
+    start: (Seq<P::Run>, Switched),
+    runs: Seq<P::Run>,
+    entries: Seq<Entered>,
+)
+    requires
+        all_on_own::<P>(on, start, runs, entries),
+    ensures
+        runs.len() == start.0.len() + runs_of(entries),
+    decreases entries.len(),
+{
+    if entries.len() > 0 {
+        let n = runs.len() - entries.last().made.runs;
+        lemma_runs_of::<P>(on, start, runs.take(n), entries.drop_last());
+    }
 }
 
 /// A run that made no entry yet is as it began.

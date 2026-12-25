@@ -703,7 +703,9 @@ fn run_loaded<
             ran::lemma_current(start, first, regs@);
         }
     }
-    let mut steps: Ghost<Steps<P::Block>> = Ghost(Steps::begin(first, pic));
+    let mut steps: Ghost<Steps<P::Block>> = Ghost(
+        Steps::begin(first, pic, (cpu.cpu(), cpu.runs().len())),
+    );
     let (stop, handled, entered, untaken, wake) = match asleep {
         Some(stop) => (stop, 0, false, pic, None),
         None => run(cpu, rec, host, bus, pic, last, checks, &mut steps, calls, regs),

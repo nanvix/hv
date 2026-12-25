@@ -1019,7 +1019,10 @@ hold, below).
   exits that hv handles itself (`child::handled_itself`, `reflected_shut`, #2787), and a stage B VP's access to its
   vLAPIC, which also names its exit: a nested fault at the page's address, in its direction, of a read or a write rather
   than a fetch, by the instruction rather than an event's delivery, an access to an APIC MSR, or a MOV of CR8 with its
-  register (`child::accessed`, `Accessed::named`). The backends' predicates:
+  register (`child::accessed`, `Accessed::named`). At an access to its xAPIC page, the MOV that hv serves is the one
+  that it fetched at the VP's RIP after this exit: the step's bytes are made of words that hv-vp's port read on the
+  CPU that runs the VP, after the runs of guests that the CPU had made by this exit (`child::spec::page_op`, over
+  `child::fetch::spec::fetched_at` and `word`, and `child::steps::dated`, #3304). The backends' predicates:
   - **VMX.** The report is the values that VMREADs of the VM-exit information fields gave, each from its own
     (`processor::spec::took`, from `run::spec::read`, on hv-intrinsics' `vmx::gave`, which only a VMREAD of that field
     ensures, #3045). The guest state that the decoder reads is what VMREADs gave, too, and the block then holds it as
