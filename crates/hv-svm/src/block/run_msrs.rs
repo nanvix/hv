@@ -90,6 +90,7 @@ impl Block {
             final(self).spec_iret_step() == old(self).spec_iret_step(),
             final(self).flush_due() == old(self).flush_due(),
             final(self).asid_given_up() == old(self).asid_given_up(),
+            final(self).spec_tag() == old(self).spec_tag(),
         no_unwind
     {
         proof {

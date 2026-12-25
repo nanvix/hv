@@ -40,6 +40,11 @@ impl Tag {
         self.asid
     }
 
+    /// The tag names the ASID that the pool of processor `cpu` gave as `r`.
+    pub open(super) spec fn of(&self, cpu: u32, r: Assigned) -> bool {
+        self.cpu == cpu && self.generation == r.generation && self.asid == r.asid
+    }
+
     /// The guest's paging registers that what the processor caches under the ASID suits.
     pub open(super) spec fn spec_suits(&self) -> PagingRegs {
         self.suits@
@@ -124,6 +129,13 @@ impl Pool {
         &&& tag.generation == self.generation
         &&& 1 <= tag.asid < self.next
         &&& self.slots@[tag.asid as int] == (Slot { root, vp, retired: false })
+    }
+
+    /// The CPU hadn't given the ASID of `r`, which it gave next, to any block in its generation, or
+    /// `r` is of a new one: so no other block's tag names it. Once the CPU has run out of
+    /// generations, no block keeps an ASID (`usable`), and every VMRUN flushes every ASID.
+    pub open(super) spec fn unused(&self, r: Assigned) -> bool {
+        self.next <= r.asid || r.generation != self.generation || self.exhausted()
     }
 
     /// The processor caches nothing under the ASID of `r`, which the CPU gave next, as the VMRUN with

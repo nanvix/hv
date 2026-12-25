@@ -106,7 +106,8 @@ pub fn must_flush(a: &PagingRegs, b: &PagingRegs) -> (f: bool)
 /// current generation and the ASID still stands for the block's nested root and VP tag. It also
 /// says, in specifications, which paging registers of the guest's suit what the processor caches
 /// under the ASID: the ones with which the guest last entered (`Tag::follow`), and then the ones that
-/// it left (`Tag::ran`), since the processor flushes for the guest's own changes itself.
+/// it left (`Tag::ran`), since what the guest's own changes need is between it and the processor, as
+/// without hv.
 pub struct Tag {
     cpu: u32,
     generation: u64,
@@ -129,6 +130,8 @@ impl Tag {
     /// The guest of VMRUN `ran` ran with the ASID, and left its paging registers as `ran` says.
     #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
     pub fn ran(&mut self, Tracked(ran): Tracked<&Vmrun>)
+        requires
+            old(self).of(ran.cpu(), ran.with()),
         ensures
             final(self).spec_generation() == old(self).spec_generation(),
             final(self).spec_asid() == old(self).spec_asid(),
@@ -147,6 +150,7 @@ impl Tag {
         ensures
             final(self).spec_generation() == old(self).spec_generation(),
             final(self).spec_asid() == old(self).spec_asid(),
+            forall|cpu: u32, r: Assigned| #[trigger] final(self).of(cpu, r) == old(self).of(cpu, r),
             final(self).spec_suits() == now,
         no_unwind
     {
@@ -213,13 +217,15 @@ impl Pool {
             final(self).kept(*old(self)),
             old(self).owed() ==> final(self).owed(),
             old(self).usable(*old(tag), root, vp) ==> r.asid == old(tag).spec_asid(),
+            old(self).unused(r) || old(tag).of(old(self).spec_cpu(), r),
+            old(self).unused(r) ==> old(self).fresh(r),
             old(tag).spec_generation() == 0 ==> old(self).fresh(r),
             1 <= r.asid <= final(self).spec_last(),
             r.asid < final(self).spec_next(),
             final(self).slot(r.asid) == (Slot { root, vp, retired: false }),
             r.tlb_control == final(self).spec_tlb_control(),
             r.generation == final(self).spec_generation(),
-            final(tag).spec_asid() == r.asid,
+            final(tag).of(final(self).spec_cpu(), r),
             final(tag).spec_suits() == old(tag).spec_suits(),
             !final(self).exhausted() ==> final(self).usable(*final(tag), root, vp),
         no_unwind

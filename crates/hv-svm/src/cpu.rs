@@ -423,6 +423,7 @@ impl Cpu {
             old(self).spec_asids().owed() ==> final(self).spec_asids().owed(),
             old(self).spec_asids().usable(*old(tag), root, vp) ==> r.asid == old(tag).spec_asid(),
             final(permit).fresh() == old(self).spec_asids().fresh(r),
+            final(permit).fresh() || old(tag).of(old(self).spec_asids().spec_cpu(), r),
             old(tag).spec_generation() == 0 ==> final(permit).fresh(),
             1 <= r.asid <= final(self).spec_asids().spec_last(),
             r.asid < final(self).spec_asids().spec_next(),
@@ -430,7 +431,7 @@ impl Cpu {
             final(self).spec_asids().slot(r.asid) == (Slot { root, vp, retired: false }),
             r.tlb_control == final(self).spec_asids().spec_tlb_control(),
             r.generation == final(self).spec_asids().spec_generation(),
-            final(tag).spec_asid() == r.asid,
+            final(tag).of(final(self).spec_asids().spec_cpu(), r),
             final(tag).spec_suits() == old(tag).spec_suits(),
             !final(self).spec_asids().exhausted() ==> final(self).spec_asids().usable(
                 *final(tag),

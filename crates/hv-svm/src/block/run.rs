@@ -232,6 +232,7 @@ impl Block {
     ) -> (r: (Entry, Tracked<Option<Vmrun>>))
         requires
             prepared.of(*old(cpu), *old(self), *old(switch)),
+            old(self).spec_tag().of(prepared.permit.cpu(), prepared.permit.given()->0),
         ensures
             final(self).spec_routed() == old(self).spec_routed(),
             final(self).guest() == (Guest {
@@ -314,6 +315,7 @@ impl Block {
     ) -> (r: (Entry, Tracked<Option<Vmrun>>))
         requires
             prepared.of(*old(cpu), *old(self), *old(switch)),
+            old(self).spec_tag().of(prepared.permit.cpu(), prepared.permit.given()->0),
             old(debug).held() == old(self).dr@,
         ensures
             *final(self) == (Block {
@@ -567,6 +569,8 @@ impl Block {
             old(permit).cpu() == old(cpu).spec_asids().spec_cpu(),
         ensures
             old(self).flush_due() || old(self).asid_given_up() ==> final(permit).fresh(),
+            final(permit).fresh() || old(self).spec_tag().of(old(cpu).spec_asids().spec_cpu(), r),
+            final(self).spec_tag().of(final(cpu).spec_asids().spec_cpu(), r),
             final(self).spec_routed() == old(self).spec_routed(),
             final(self).guest() == old(self).guest(),
             final(self).page() == old(self).page(),
@@ -642,7 +646,9 @@ impl Block {
         ensures
             *final(self) == (Block { asid: final(self).asid, ..*old(self) }),
             final(self).asid.spec_suits() == old(self).spec_paging(),
+            final(self).spec_tag().of(final(cpu).spec_asids().spec_cpu(), r),
             old(self).asid_given_up() ==> final(permit).fresh(),
+            final(permit).fresh() || old(self).spec_tag().of(old(cpu).spec_asids().spec_cpu(), r),
             final(cpu).spec_caps() == old(cpu).spec_caps(),
             final(cpu).spec_hsave() == old(cpu).spec_hsave(),
             final(cpu).spec_mitigations() == old(cpu).spec_mitigations(),

@@ -13,8 +13,8 @@ use hv_virt::guest::spec::{Guest, SyscallMsrs, regs};
 use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
 
-use crate::asid::PagingRegs;
 use crate::asid::spec::must_flush;
+use crate::asid::{PagingRegs, Tag};
 use crate::cpu::State;
 use crate::view::spec::{attributes, vmcb_attributes};
 use crate::vmcb::spec::{reserved_clear, zero};
@@ -182,6 +182,11 @@ impl Block {
     pub open(super) spec fn spec_paging(&self) -> PagingRegs {
         let s = self.page().save;
         PagingRegs { cr0: s.cr0, cr3: s.cr3, cr4: s.cr4, efer: s.efer }
+    }
+
+    /// The block's ASID, with the processor and the generation that it's from.
+    pub open(super) spec fn spec_tag(&self) -> Tag {
+        self.asid
     }
 
     /// The guest's paging registers that what the processor caches under the block's ASID suits: the
@@ -485,8 +490,8 @@ pub open spec fn canonical_save(s: Save) -> bool {
 /// Block `new` is `old` with register `r` set to `v`: `r` reads `v`, the other registers read as
 /// before, the VMCB's control area and its state-save fields that hold no register are unchanged,
 /// the fields that hold registers stay canonical, the block's ASID still suits the guest
-/// (`Block::asid_suits`), and the rest of the view is unchanged. Opaque, so that callers frame a
-/// register by name rather than by the view's cases.
+/// (`Block::asid_suits`), and stays unless `r` is a paging register, and the rest of the view is
+/// unchanged. Opaque, so that callers frame a register by name rather than by the view's cases.
 #[verifier::opaque]
 pub open(super) spec fn assigned(old: Block, new: Block, r: Reg, v: u64) -> bool {
     &&& forall|k: Reg| #[trigger]
@@ -501,6 +506,7 @@ pub open(super) spec fn assigned(old: Block, new: Block, r: Reg, v: u64) -> bool
     &&& unheld(new.page().save) == unheld(old.page().save)
     &&& canonical_save(old.page().save) ==> canonical_save(new.page().save)
     &&& old.asid_suits() ==> new.asid_suits()
+    &&& !(r is Cr0 || r is Cr3 || r is Cr4 || r is Efer) ==> new.spec_tag() == old.spec_tag()
     &&& new.controls == old.controls
     &&& new.routed == old.routed
 }

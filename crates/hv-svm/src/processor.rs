@@ -497,6 +497,8 @@ impl<H> Runner<H> {
             check.cpu() == old(self).id(),
         ensures
             old(block).flush_due() || old(block).asid_given_up() ==> r.1@.fresh(),
+            r.1@.fresh() || old(block).spec_tag().of(old(self).cpu.spec_asids().spec_cpu(), r.0),
+            final(block).spec_tag().of(final(self).cpu.spec_asids().spec_cpu(), r.0),
             final(self).id() == old(self).id(),
             final(self).spec_offer() == old(self).spec_offer(),
             final(self).spec_entry_caps() == old(self).spec_entry_caps(),
@@ -563,6 +565,11 @@ impl<H> Runner<H> {
             check.cpu() == old(self).id(),
         ensures
             old(block).flush_due() || old(block).asid_given_up() ==> r.5@.permit.fresh(),
+            r.5@.permit.fresh() || old(block).spec_tag().of(
+                old(self).cpu.spec_asids().spec_cpu(),
+                r.0,
+            ),
+            final(block).spec_tag().of(final(self).cpu.spec_asids().spec_cpu(), r.0),
             final(self).id() == old(self).id(),
             final(self).spec_offer() == old(self).spec_offer(),
             final(self).spec_entry_caps() == old(self).spec_entry_caps(),
