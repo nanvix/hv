@@ -52,8 +52,9 @@ impl Prepared<'_> {
     ///   VMCB's nested root and the block's VP tag, no flush has retired it, and TLB_CONTROL flushes
     ///   every ASID where the processor owes that;
     /// - the check that came first is this processor's, of that nested root;
-    /// - the trampoline's switch `s` is this run's (`switched`, T6), and its IA32_DEBUGCTL is one that
-    ///   every processor takes, with no bit but BTF, and none while a step is armed.
+    /// - the trampoline's switch `s` is this run's (`switched`, T6), its IA32_DEBUGCTL is one that
+    ///   every processor takes, with no bit but BTF, and none while a step is armed, and the block
+    ///   has the VP's IA32_SPEC_CTRL where this processor takes it from.
     ///
     /// It's opaque, so that the run path hands it on without the composed VMCB's terms.
     #[verifier::opaque]
@@ -76,6 +77,7 @@ impl Prepared<'_> {
             &&& r.generation == pool.spec_generation()
             &&& self.permit.check().root() == v.control.nested_cr3
             &&& self.permit.check().cpu() == pool.spec_cpu()
+            &&& b.virtualizes_spec_ctrl() == moves_spec_ctrl(caps@)
             &&& s == switched(cpu, b, self.armed)
             &&& s.guest_debugctl & !DEBUGCTL_BTF == 0 && (self.armed ==> !s.debugctl)
         }
@@ -102,6 +104,18 @@ pub open(crate) spec fn switched(cpu: Cpu, b: Block, armed: bool) -> Switch {
         debugctl: debugctl(b, armed) != 0,
         ..s
     }
+}
+
+/// What a run makes of its trampoline switch, from `before` to `after`: it changes nothing but the
+/// guest's value of each MSR that the switch takes.
+pub open spec fn switch_kept(before: Switch, after: Switch) -> bool {
+    &&& after == (Switch {
+        guest_spec_ctrl: after.guest_spec_ctrl,
+        guest_debugctl: after.guest_debugctl,
+        ..before
+    })
+    &&& !before.spec_ctrl ==> after.guest_spec_ctrl == before.guest_spec_ctrl
+    &&& !before.debugctl ==> after.guest_debugctl == before.guest_debugctl
 }
 
 /// VMRUN `v` entered block `taken`, with a step's intercepts exactly if `armed`: by the VMRUN's own
@@ -223,12 +237,13 @@ pub open(super) spec fn holds(s: Snapshot, b: Block) -> bool {
     &&& s.controls == b.controls
 }
 
-/// Blocks `a` and `b` hold the same state: the same VMCB, at the same address, and the same values
+/// Block `a` holds the same state as `b`: the same VMCB, at the same address, and the same values
 /// beside it. Only the permissions that reach their VMCBs (`proofs::lemma_same`) and their ASIDs
-/// (`Block::give_up_asid`) may differ.
+/// (`Block::give_up_asid`) may differ, and `a`'s suits the guest if `b`'s does.
 pub open(super) spec fn same(a: Block, b: Block) -> bool {
     &&& alike(a, b)
     &&& a.page().reserved_6e8 == b.page().reserved_6e8
+    &&& b.asid_suits() ==> a.asid_suits()
 }
 
 /// Blocks `a` and `b` hold the same state but, maybe, the bytes after the VMCB's state-save area,

@@ -48,12 +48,14 @@ use vstd::prelude::*;
 use vstd::slice::slice_subrange;
 
 #[cfg(verus_only)]
-use super::proofs::{lemma_enterable, lemma_goes_in, lemma_holding, lemma_looping};
+use super::proofs::{
+    lemma_enterable, lemma_goes_in, lemma_holding, lemma_logged, lemma_looping, lemma_recorded,
+};
 use super::refused::Refusal;
 #[cfg(verus_only)]
 use super::spec::{
-    at_entry, broke, child_kept, enters, exited_from, gave_up, goes_in, holding, looping, ran_on,
-    reentered, same_runner, shadow_stepped,
+    at_entry, broke, carries, child_kept, ends, enters, exited_from, gave_up, goes_in, holding,
+    looping, ran_on, reads_last, reentered, run_left, same_runner, shadow_stepped,
 };
 use super::{Ran, Reentry, Runner};
 use crate::block::Block;
@@ -64,10 +66,17 @@ use crate::block::exit::Route;
 #[cfg(verus_only)]
 use crate::block::exit::proofs::{lemma_ran_allows, lemma_ran_trans};
 #[cfg(verus_only)]
-use crate::block::exit::spec::{holds_nmi, nmi_owed, source};
+use crate::block::exit::spec::{holds_nmi, nmi_owed, page_fault, source};
 #[cfg(verus_only)]
 use crate::block::exit::{End, Routed};
 use crate::block::run::Snapshot;
+#[cfg(verus_only)]
+use crate::block::run::regs::proofs::{
+    lemma_adjusted, lemma_after, lemma_carried, lemma_ended, lemma_routed, lemma_same_regs,
+    lemma_started,
+};
+#[cfg(verus_only)]
+use crate::block::run::regs::{adjusts, followed, ran_last};
 #[cfg(verus_only)]
 use crate::block::run::spec::{holds, owned_kept};
 use crate::cpu::{Vmrun, stall};
@@ -187,6 +196,7 @@ impl<H: Port + Reentry> Runner<H> {
         ensures
             final(block).guest().injection is None,
             ran(old(block).guest(), final(block).guest()),
+            adjusts(old(block).guest(), final(block).guest()),
             self.spec_valid(final(block)),
             final(block).placement() == old(block).placement(),
             old(block).canonical() ==> final(block).canonical(),
@@ -202,11 +212,50 @@ impl<H: Port + Reentry> Runner<H> {
     {
         let f = fetch::fetch(block, &self.wiring, self.paging.features());
         let a = step::arm(block, slice_subrange(&f.bytes, 0, f.len), false);
+        proof {
+            let g = old(block).guest();
+            lemma_adjusted(g, arbitrary(), *block, 0);
+            lemma_same_regs(g, g);
+        }
         // A step changes the guest's TF and DR6.BS, which VMRUN's checks don't read.
         if !self.passes(block) {
             stall();
         }
         a
+    }
+
+    /// Takes the planned injection out of `block`'s plan and returns it, calling off the step, which
+    /// `armed` the block for an entry that didn't happen, if any, and with NMIs unblocked where it's
+    /// an NMI: what a run that ends without that entry does (`held`). It's a function of its own, so
+    /// that `held`'s query doesn't carry the registers that these write.
+    fn call_off(block: &mut Block, armed: Option<Armed>) -> (i: Option<Injection>)
+        ensures
+            i == old(block).guest().injection,
+            adjusts(old(block).guest(), final(block).guest()),
+            ran(Guest { injection: None, ..old(block).guest() }, final(block).guest()),
+            final(block).guest().reg(Reg::DebugCtl) == old(block).guest().reg(Reg::DebugCtl),
+            final(block).guest().activity == old(block).guest().activity,
+            final(block).guest().nmi_blocked == (old(block).guest().nmi_blocked && i != Some(
+                Injection::Nmi,
+            )),
+            final(block).placement() == old(block).placement(),
+            old(block).canonical() ==> final(block).canonical(),
+            forall|c: Caps| #[trigger] final(block).filter_ok(c) == old(block).filter_ok(c),
+            final(block).spec_routed() == old(block).spec_routed(),
+    {
+        let i = block.take_injection();
+        let ghost g1 = block.guest();
+        if let Some(a) = armed {
+            step::disarm(block, a);
+        }
+        let ghost g2 = block.guest();
+        if let Some(Injection::Nmi) = i {
+            block.unblock_nmis();
+        }
+        proof {
+            super::proofs::lemma_held(old(block).guest(), g1, g2, block.guest(), armed);
+        }
+        i
     }
 
     /// Ends the run with `exit`, hv's NMI, a triple fault, or an unsupported exit, with code `code`,
@@ -232,21 +281,24 @@ impl<H: Port + Reentry> Runner<H> {
                 *old(block),
                 ExitInfo { exit, insn_len: 0, interrupted: None, reason: code as u32 },
             ),
+            ends(r0, *self, b0, *old(block), exit, false),
         ensures
             ran_on(r0, *self, b0, *final(block), info),
     {
-        let i = block.take_injection();
-        let ghost g1 = block.guest();
-        if let Some(a) = armed {
-            step::disarm(block, a);
-        }
+        let i = Self::call_off(block, armed);
         proof {
-            if armed is Some {
-                lemma_ran_trans(b0.guest(), g1, block.guest());
-            }
-        }
-        if let Some(Injection::Nmi) = i {
-            block.unblock_nmis();
+            let (g, h) = (old(block).guest(), block.guest());
+            lemma_ran_trans(b0.guest(), Guest { injection: None, ..g }, h);
+            lemma_ended(
+                self.spec_entry_caps(),
+                r0.spec_runs(),
+                self.spec_runs(),
+                b0.guest(),
+                g,
+                h,
+                exit,
+                false,
+            );
         }
         block.set_launched();
         let info = ExitInfo { exit, insn_len: cut_len(i), interrupted: i, reason: code as u32 };
@@ -281,6 +333,7 @@ impl<H: Port + Reentry> Runner<H> {
             holds(*first, b0),
             old(block).spec_routed().end is Held,
             !reentered(*old(block)),
+            self.spec_runs() == r0.spec_runs(),
         ensures
             ran_on(r0, *self, b0, *final(block), info),
     {
@@ -292,6 +345,10 @@ impl<H: Port + Reentry> Runner<H> {
         let info = ExitInfo { exit: Exit::Gated, insn_len: cut_len(i), interrupted: i, reason: 0 };
         proof {
             lemma_report(info);
+            let (caps, runs, g0) = (self.spec_entry_caps(), self.spec_runs(), b0.guest());
+            lemma_started(caps, runs, g0);
+            lemma_same_regs(g0, block.guest());
+            lemma_carried(caps, runs, runs, g0, g0, block.guest());
         }
         block.set_exit_report(Ghost(info.report()));
         // The block was valid, and the injection is the only change.
@@ -330,6 +387,7 @@ impl<H: Port + Reentry> Runner<H> {
         requires
             old(block).spec_routed().end is Routed,
             old(block).spec_routed().code == code,
+            reads_last(r0, *self, old(block).spec_routed()),
             why is Route ==> old(block).spec_routed().route is PutBack,
             why is Checks ==> !self.spec_valid(old(block)),
             why is Kept ==> !child_kept(
@@ -358,17 +416,32 @@ impl<H: Port + Reentry> Runner<H> {
             ),
             len_fits(b0.guest().injection) ==> len_fits(taken.guest().injection),
             nmi_owed(b0.guest()) ==> nmi_owed(taken.guest()) || self.spec_iret(),
+            exists|x: Option<Guest>| #[trigger]
+                ran_last(
+                    self.spec_entry_caps(),
+                    r0.spec_runs(),
+                    self.spec_runs(),
+                    b0.guest(),
+                    taken.guest(),
+                    x,
+                ),
         ensures
             ran_on(r0, *self, b0, *final(block), info),
     {
         block.set_end(Ghost(End::Refused(why)));
         // The run may have cached translations, under the ASID that it used, of state that the
         // put-back discards, such as a CR3 that the guest loaded: the block's next entry takes a
-        // fresh ASID, which holds none of them. The put-back leaves the ASID alone.
+        // fresh ASID, which holds none of them. The put-back leaves it given up.
         block.give_up_asid();
         block.put_back(s, Ghost(taken));
         proof {
             crate::block::run::proofs::lemma_alike(*block, taken);
+            let (caps, before, runs) = (self.spec_entry_caps(), r0.spec_runs(), self.spec_runs());
+            let (g0, t) = (b0.guest(), taken.guest());
+            let x = choose|x: Option<Guest>| #[trigger] ran_last(caps, before, runs, g0, t, x);
+            reveal(ran_last);
+            lemma_same_regs(t, t);
+            lemma_after(caps, before, runs, g0, t, x, t);
         }
         self.held(
             block,
@@ -397,11 +470,18 @@ impl<H: Port + Reentry> Runner<H> {
             old(block).guest() == (Guest {
                 regs: old(block).guest().regs,
                 syscall: old(block).guest().syscall,
+                spec_ctrl: old(block).guest().spec_ctrl,
                 ..taken.guest()
             }),
             owned_kept(old(block).guest(), taken.guest()),
         ensures
             routed_from(b0, *final(block), rc.0),
+            !(rc.0 is PutBack) ==> followed(
+                page_fault(*old(block)),
+                old(block).guest(),
+                final(block).guest(),
+            ),
+            rc.0 is Report ==> adjusts(old(block).guest(), final(block).guest()),
             len_fits(taken.guest().injection) ==> {
                 &&& rc.0 matches Route::Report(info) ==> len_fits(info.interrupted)
                 &&& rc.0 is Again ==> len_fits(final(block).guest().injection)
@@ -415,6 +495,10 @@ impl<H: Port + Reentry> Runner<H> {
             final(block).spec_routed().guest == final(block).guest(),
             final(block).spec_routed().end is Routed,
             final(block).spec_routed().code == rc.1,
+            rc.1 == old(block).page().control.exit_code,
+            final(block).spec_routed().info1 == old(block).page().control.exit_info1,
+            final(block).spec_routed().info2 == old(block).page().control.exit_info2,
+            final(block).spec_routed().control == old(block).page()@.control,
             rc.0 matches Route::Report(info) ==> source(final(block).spec_routed(), info),
             final(block).placement() == old(block).placement(),
             old(block).canonical() ==> final(block).canonical(),
@@ -433,8 +517,11 @@ impl<H: Port + Reentry> Runner<H> {
         let code = block.exit_code();
         let asked = block.needs_bytes();
         let f = self.bytes(block, asked);
-        let route = block.route(self.cpu.caps().svm(), armed, slice_subrange(&f.bytes, 0, f.len));
+        let (caps, bytes) = (self.cpu.caps().svm(), slice_subrange(&f.bytes, 0, f.len));
+        let ghost from = *block;
+        let route = block.route(caps, armed, bytes);
         proof {
+            lemma_routed(from, armed, bytes@, *caps, route, block.guest());
             if !(route is PutBack) {
                 assert(ran(
                     Guest { injection: None, ..ex },
@@ -484,28 +571,41 @@ impl<H: Port + Reentry> Runner<H> {
             start.debugctl == b0.guest().reg(Reg::DebugCtl),
             start.activity == b0.guest().activity,
             holds(*s, taken),
-            save_defined(old(block).page().control.exit_code),
-            old(block).guest() == (Guest {
-                regs: old(block).guest().regs,
-                syscall: old(block).guest().syscall,
-                ..taken.guest()
-            }),
-            owned_kept(old(block).guest(), taken.guest()),
-            old(block).placement() == taken.placement(),
-            taken.canonical() ==> old(block).canonical(),
-            forall|c: Caps| #[trigger] old(block).filter_ok(c) == taken.filter_ok(c),
+            run_left(taken, *old(block)),
             armed matches Some(a) && a.iret ==> self.spec_iret(),
+            ran_last(
+                self.spec_entry_caps(),
+                r0.spec_runs(),
+                self.spec_runs(),
+                b0.guest(),
+                taken.guest(),
+                Some(old(block).guest()),
+            ),
         ensures
             n matches Next::Done(info) ==> ran_on(r0, *self, b0, *final(block), info),
             n matches Next::Again { armed: a, .. } ==> {
                 &&& looping(r0, *self, b0, *final(block), a)
+                &&& carries(r0, *self, b0, *final(block))
                 &&& child_kept(start.child, start.debugctl, start.activity, final(block).guest())
                 &&& reentered(*final(block))
                 &&& goes_in(b0, *final(block), a)
             },
     {
         let rip = block.exit_rip();
+        let ghost left = block.guest();
         let (route, code, fetched, asked) = self.route_exit(block, armed, Ghost(taken), Ghost(b0));
+        proof {
+            lemma_recorded(r0, *self, ran, taken, armed is Some, *old(block), *block);
+            lemma_after(
+                self.spec_entry_caps(),
+                r0.spec_runs(),
+                self.spec_runs(),
+                b0.guest(),
+                taken.guest(),
+                Some(left),
+                block.guest(),
+            );
+        }
         let (checked, kept) = (self.passes(block), start.kept(block));
         let ok = checked && kept;
         match route {
@@ -599,7 +699,9 @@ impl<H: Port + Reentry> Runner<H> {
                 &&& t.end is Started && t.guest == b0.guest() || t.end is Routed && t.route is Again
                 &&& old(block).guest() == t.guest
             }),
+            carries(r0, *self, b0, *old(block)),
         ensures
+            end is None ==> carries(r0, *self, b0, *final(block)),
             end matches Some(info) ==> ran_on(r0, *self, b0, *final(block), info),
             end is None ==> looping(r0, *self, b0, *final(block), None) && child_kept(
                 start.child,
@@ -616,6 +718,15 @@ impl<H: Port + Reentry> Runner<H> {
         let ghost g = block.guest();
         let debug = block.take_debug();
         proof {
+            lemma_adjusted(g, arbitrary(), *block, 0);
+            lemma_carried(
+                self.spec_entry_caps(),
+                r0.spec_runs(),
+                self.spec_runs(),
+                b0.guest(),
+                g,
+                block.guest(),
+            );
             super::proofs::lemma_debug_taken(b0.guest(), g, block.guest());
         }
         let refusal = match debug {
@@ -665,6 +776,8 @@ impl<H: Port + Reentry> Runner<H> {
             nmi_owed(b0.guest()) ==> nmi_owed(old(block).guest()) || self.spec_iret(),
             reason == DEBUG_REFUSED && own_debug(old(block).guest()) is Refused || reason
                 == DEBUG_UNCHECKED && !self.spec_valid(old(block)),
+            ends(r0, *self, b0, *old(block), Exit::Unsupported { reason }, false),
+            !(old(block).spec_routed().end is Broken),
         ensures
             ran_on(r0, *self, b0, *final(block), info),
     {
@@ -693,6 +806,7 @@ impl<H: Port + Reentry> Runner<H> {
                 b0.guest().activity,
                 old(block).guest(),
             ),
+            carries(r0, *self, b0, *old(block)),
         ensures
             ran_on(r0, *self, b0, *final(block), info),
     {
@@ -713,6 +827,15 @@ impl<H: Port + Reentry> Runner<H> {
         }
         block.set_exit_report(Ghost(info.report()));
         proof {
+            lemma_same_regs(g, g);
+            lemma_carried(
+                self.spec_entry_caps(),
+                r0.spec_runs(),
+                self.spec_runs(),
+                b0.guest(),
+                g,
+                g,
+            );
             assert(Guest { injection: None, ..g } == g);
             assert(2u32 == 1u32 << 1u8) by (bit_vector);
             super::proofs::lemma_valid_controls(self, *block);
@@ -753,10 +876,13 @@ impl<H: Port + Reentry> Runner<H> {
             check.root() == b0.guest().nested_root,
             b0.canonical(),
             check.cpu() == old(self).id(),
+            carries(r0, *old(self), b0, *old(block)),
+            !again ==> old(self).spec_runs() == r0.spec_runs(),
         ensures
             n matches Next::Done(info) ==> ran_on(r0, *final(self), b0, *final(block), info),
             n matches Next::Again { armed: a, .. } ==> {
                 &&& looping(r0, *final(self), b0, *final(block), a)
+                &&& carries(r0, *final(self), b0, *final(block))
                 &&& child_kept(start.child, start.debugctl, start.activity, final(block).guest())
                 &&& reentered(*final(block))
                 &&& goes_in(b0, *final(block), a)
@@ -769,9 +895,10 @@ impl<H: Port + Reentry> Runner<H> {
         hide(holding);
         hide(goes_in);
         hide(exited_from);
+        hide(run_left);
         let ghost iret = self.iret@ || (armed matches Some(a) && a.iret);
         self.iret = Ghost(iret);
-        let ghost b = *block;
+        let ghost (was, b) = (*self, *block);
         proof {
             lemma_enterable(r0, *old(self), b0, b, armed);
         }
@@ -782,6 +909,7 @@ impl<H: Port + Reentry> Runner<H> {
             if !(outcome is Exited) {
                 lemma_holding(r0, *self, b0, taken@, *block, armed);
             }
+            lemma_logged(r0, was, *self, b0, b, *block, outcome);
         }
         if let Ran::Exited = outcome {
             return self.after_exit(block, armed, start, &s, taken, ran, Ghost(r0), Ghost(b0));
@@ -808,13 +936,17 @@ impl<H: Port + Reentry> Runner<H> {
             holding(r0, *self, b0, *old(block)),
             holds(*first, b0),
             match outcome {
-                Ran::Gated => old(block).spec_routed().end is Held && again == reentered(
-                    *old(block),
-                ),
+                Ran::Gated => {
+                    &&& old(block).spec_routed().end is Held
+                    &&& again == reentered(*old(block))
+                    &&& !again ==> self.spec_runs() == r0.spec_runs()
+                    &&& ends(r0, *self, b0, *old(block), Exit::Nmi, false)
+                },
                 Ran::Broken(e) => {
                     &&& old(block).spec_routed().end matches End::Broken(c, why) && broke(c, why)
                         && (c == VMEXIT_SHUTDOWN ==> e is TripleFault) && (c != VMEXIT_SHUTDOWN
                         ==> e == Exit::Unsupported { reason: c as u32 })
+                    &&& ends(r0, *self, b0, *old(block), e, false)
                 },
                 Ran::Exited => false,
             },
@@ -881,6 +1013,7 @@ impl<H: Port + Reentry> Runner<H> {
         proof {
             let d = b0.guest().reg(Reg::DebugCtl);
             assert(d & !d == 0) by (bit_vector);
+            lemma_started(self.spec_entry_caps(), self.spec_runs(), b0.guest());
         }
         // The guest's pending debug exception goes in first, before the window's choice at the
         // first entry (`take_debug`). A gate's hold before anything ran puts back `first`, which
@@ -906,7 +1039,21 @@ impl<H: Port + Reentry> Runner<H> {
                 loan.root() == b0.guest().nested_root,
                 loan.cpu() == self.id(),
                 !again ==> loan.fresh(),
+                carries(r0, *self, b0, *block),
+                !again ==> self.spec_runs() == r0.spec_runs(),
         {
+            proof {
+                let g = block.guest();
+                lemma_same_regs(g, g);
+                lemma_carried(
+                    self.spec_entry_caps(),
+                    r0.spec_runs(),
+                    self.spec_runs(),
+                    b0.guest(),
+                    g,
+                    g,
+                );
+            }
             let check = if again {
                 match self.wiring.reenter(&mut loan) {
                     Some(own) => own,
@@ -945,6 +1092,14 @@ impl<H: Port + Reentry> Runner<H> {
                         proof {
                             assert(Guest { injection: None, ..h } == h);
                             lemma_ran_trans(b0.guest(), h, block.guest());
+                            lemma_carried(
+                                self.spec_entry_caps(),
+                                r0.spec_runs(),
+                                self.spec_runs(),
+                                b0.guest(),
+                                h,
+                                block.guest(),
+                            );
                         }
                     },
                     Window::Kick => kick = may_kick,

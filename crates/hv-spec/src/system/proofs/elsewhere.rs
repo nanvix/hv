@@ -7,13 +7,17 @@
 //! and the caches' and the pool's. Only the VP's own steps change its run state, activity, run
 //! page, CPUID table or window request, and only the CPU's own exits change its mode: the other
 //! CPUs' VPs are other VPs (`invariant::inv_vps`), and the root's calls act on idle VPs, on
-//! partitions in setup, or on the VP's events, through `AssertInterrupt` (`calls`). A run of such
-//! steps keeps the VP too (`lemma_runs_stay`), as T7 needs for the steps that come between a child's
-//! flush and its completion, and keeps the flush, with its reps, and a stage A VP's registers
-//! (`system::keeps_wait`): the other VPs' flushes add waits of their own, and their entries and
-//! completions only drop targets.
+//! partitions in setup, or on the VP's events, through `AssertInterrupt` (`calls`). An IPI that the
+//! VP sent itself keeps it, too (`system::beside`): each receiver's delivery is a step after the send,
+//! and changes only the receiver's pending events and vLAPIC, also where that's the VP itself. A run
+//! of such steps keeps the VP too (`lemma_runs_stay`), as T7 needs for the steps that come between two
+//! of a child's run, or between its flush and the completion, and keeps the flush, with its reps, and
+//! the VP's registers, but a stage B VP's vLAPIC (`system::keeps_wait`): the other VPs' flushes add
+//! waits of their own, and their entries and completions only drop targets.
 use vstd::prelude::*;
 
+use crate::abi::apic::{APIC_IRR0, base, count, deadline, regs_of, vlapic_names, written_regs};
+use crate::env::{ipi_event, received};
 use crate::exit::{Exit, ExitInfo, exit, flush};
 use crate::invariant::*;
 use crate::prim::*;
@@ -49,6 +53,32 @@ pub proof fn lemma_keeps_trans(s: State, t: State, u: State, cpu: CpuId)
     assert(t.running(cpu) == s.running(cpu));
 }
 
+/// What a write of the vLAPIC sets of a VP's registers is the vLAPIC's.
+proof fn lemma_written_kept(regs: Regs, a: Apic, base: u64, deadline: u64, c: Count)
+    ensures
+        written_regs(regs, a, base, deadline, c).remove_keys(vlapic_names()) == regs.remove_keys(
+            vlapic_names(),
+        ),
+{
+    let irr = Set::<nat>::range(APIC_IRR0, APIC_IRR0 + 8);
+    assert forall|n: nat| #[trigger]
+        regs_of(a, false).remove_keys(irr).contains_key(n) implies vlapic_names().contains(n) by {}
+    assert(written_regs(regs, a, base, deadline, c).remove_keys(vlapic_names())
+        =~= regs.remove_keys(vlapic_names()));
+}
+
+/// A receipt changes only a VP's vLAPIC among its registers (`env::received`).
+pub proof fn lemma_received_kept(x: Vp, v: VpRef, e: Event, receipt: Receipt)
+    ensures
+        received(x, v, e, receipt).regs.remove_keys(vlapic_names()) == x.regs.remove_keys(
+            vlapic_names(),
+        ),
+{
+    if let Receipt::Fixed { apic } = receipt {
+        lemma_written_kept(x.regs, apic, base(x.regs), deadline(x.regs), count(x.regs));
+    }
+}
+
 /// An exit of the VP on another CPU, `c`, keeps the child VP on `cpu`: the two VPs differ, and the
 /// exit changes only its own VP, its partition's hypercall page, marks and waits, and, as it
 /// returns to the root, CPU `c` and its root VP.
@@ -82,14 +112,14 @@ proof fn lemma_exit_stays(s: State, t: State, c: CpuId, x: Exit, info: ExitInfo,
     }
 }
 
-/// Every step `elsewhere` keeps the child VP on `cpu`.
+/// Every step `elsewhere`, and an IPI of the VP's own (`beside`), keeps the child VP on `cpu`.
 pub proof fn lemma_step_stays(s: State, t: State, step: Step, cpu: CpuId)
     requires
         inv(s),
         next(s, t, step),
         s.cpus.contains_key(cpu),
         s.cpus[cpu].mode is Child,
-        elsewhere(step, cpu),
+        beside(step, cpu),
     ensures
         stays(s, t, cpu),
         keeps_wait(s, t, cpu),
@@ -100,6 +130,17 @@ pub proof fn lemma_step_stays(s: State, t: State, step: Step, cpu: CpuId)
             calls::lemma_call_stays(s, t, c, call, outcome, len, cpu);
         },
         Step::Exit { cpu: c, exit: x, info } => lemma_exit_stays(s, t, c, x, info, cpu),
+        Step::Ipi { cpu: c, target, kind, receipt } => {
+            lemma_received_kept(s.vp(target), target, ipi_event(s.running(c), kind), receipt);
+        },
+        Step::InterruptVisit { vp, take: Some((vector, receipt)), .. } => {
+            let e = Event { source: IrqSource::Vmm, vector };
+            lemma_received_kept(s.vp(vp), vp, e, receipt);
+        },
+        Step::Expire { vp, apic, deadline, count } => {
+            let regs = s.vp(vp).regs;
+            lemma_written_kept(regs, apic, base(regs), deadline, count);
+        },
         Step::Inject { cpu: c, .. } | Step::Untake { cpu: c, .. } | Step::Run { cpu: c, .. } => {
             lemma_running(s, c);
         },
@@ -107,14 +148,14 @@ pub proof fn lemma_step_stays(s: State, t: State, step: Step, cpu: CpuId)
     }
 }
 
-/// Every run of steps `elsewhere` keeps the child VP on `cpu`.
+/// Every run of steps `elsewhere`, and of IPIs of the VP's own (`beside`), keeps the child VP on `cpu`.
 pub proof fn lemma_runs_stay(s: State, steps: Seq<Step>, t: State, cpu: CpuId)
     requires
         inv(s),
         runs(s, steps, t),
         s.cpus.contains_key(cpu),
         s.cpus[cpu].mode is Child,
-        forall|i: int| 0 <= i < steps.len() ==> elsewhere(#[trigger] steps[i], cpu),
+        forall|i: int| 0 <= i < steps.len() ==> beside(#[trigger] steps[i], cpu),
     ensures
         stays(s, t, cpu),
         keeps_wait(s, t, cpu),
@@ -123,14 +164,14 @@ pub proof fn lemma_runs_stay(s: State, steps: Seq<Step>, t: State, cpu: CpuId)
     if steps.len() > 0 {
         let mid = choose|mid: State| #[trigger]
             next(s, mid, steps[0]) && runs(mid, steps.drop_first(), t);
-        assert(elsewhere(steps[0], cpu));
+        assert(beside(steps[0], cpu));
         lemma_step_stays(s, mid, steps[0], cpu);
         lemma_next(s, mid, steps[0]);
-        assert forall|i: int| 0 <= i < steps.drop_first().len() implies elsewhere(
+        assert forall|i: int| 0 <= i < steps.drop_first().len() implies beside(
             #[trigger] steps.drop_first()[i],
             cpu,
         ) by {
-            assert(elsewhere(steps[i + 1], cpu));
+            assert(beside(steps[i + 1], cpu));
         }
         lemma_runs_stay(mid, steps.drop_first(), t, cpu);
         lemma_stays_trans(s, mid, t, cpu);

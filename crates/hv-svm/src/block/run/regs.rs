@@ -10,11 +10,12 @@
 //! between (`followed`), and what the last one left is due next. Of a general register, that's the
 //! part that the guest's mode has at each point, as the rest is undefined there (hv-hwspec's
 //! `regs::gpr_held`), while hv's own part, what it hands over and takes back, is about all of it.
-//! That hv-svm's runner keeps to that at each VMRUN is still open (#3026).
 //!
 //! Four registers are left out, which hv-svm itself changes around a guest's runs (`adjusted`), and
-//! IA32_SPEC_CTRL (#3025). So is the interrupt shadow, which VMRUN loads and #VMEXIT saves too, but
-//! which is no register: hv-virt's view has it apart.
+//! IA32_SPEC_CTRL on a processor where hv doesn't switch it (`cpu::On`), since no guest reaches it
+//! there. What an `enter` does over its VMRUNs still leaves IA32_SPEC_CTRL out everywhere (#3026).
+//! So is the interrupt shadow, which VMRUN loads and #VMEXIT saves too, but which is no register:
+//! hv-virt's view has it apart.
 
 use hv_hwspec::insn::Insn;
 use hv_hwspec::regs::{
@@ -30,16 +31,19 @@ use hv_hwspec::svm::state::{
 };
 use hv_hwspec::svm::vmcb as model;
 use hv_hwspec::svm::vmrun::{long_mode, mode};
+use hv_intrinsics::svm::Switch;
 use hv_virt::block::ControlBlock;
+use hv_virt::block::spec::IA32_SPEC_CTRL;
 use hv_virt::exit::Exit;
 use hv_virt::guest::spec::{Guest, ran};
 use hv_virt::guest::{Reg, Segment as Name};
-use hv_virt::processor::Run;
 use vstd::prelude::*;
 
 use super::spec::unsaved;
+use crate::block::run_msrs::spec::taken;
 use crate::block::{Block, SVME};
-use crate::cpu::{State, Vmrun};
+use crate::cpu::spec::moves_spec_ctrl;
+use crate::cpu::{On, Run, State, Vmrun};
 use crate::exits::cr::spec::done as cr_done;
 use crate::exits::msr::spec as msr;
 use crate::view::spec::vmcb_attributes;
@@ -66,10 +70,11 @@ pub open spec fn adjusted(r: HwReg) -> bool {
     r is Rip || r is Rflags || r == HwReg::Dr(6) || r == HwReg::Msr(IA32_DEBUGCTL)
 }
 
-/// Register `r` is one that this module speaks of: hv-svm switches it (`ControlBlock::switches`),
-/// and doesn't change it itself around a run (`adjusted`). IA32_SPEC_CTRL isn't (#3025).
-pub open spec fn covered(r: HwReg) -> bool {
-    Block::switches(r, false) && !adjusted(r)
+/// Register `r` is one that this module speaks of, on a processor where hv switches IA32_SPEC_CTRL
+/// if `spec_ctrl`: hv-svm switches it (`ControlBlock::switches`), and doesn't change it itself
+/// around a run (`adjusted`).
+pub open spec fn covered(spec_ctrl: bool, r: HwReg) -> bool {
+    Block::switches(r, spec_ctrl) && !adjusted(r)
 }
 
 /// A segment register's parts as one number: its selector, its attribute bits `attributes`, its
@@ -172,6 +177,8 @@ pub open spec fn held(s: State, r: HwReg) -> int {
             v.cstar as int
         } else if index == SFMASK {
             (v.sfmask & 0xffff_ffff) as int
+        } else if index == IA32_SPEC_CTRL {
+            s.spec_ctrl as int
         } else if index == IA32_SYSENTER_CS {
             (v.sysenter_cs & 0xffff) as int
         } else if index == IA32_SYSENTER_ESP {
@@ -244,6 +251,8 @@ pub open spec fn due(g: Guest, r: HwReg) -> int {
             g.syscall->0.cstar as int
         } else if index == SFMASK {
             g.syscall->0.fmask as int
+        } else if index == IA32_SPEC_CTRL {
+            g.spec_ctrl as int
         } else if index == IA32_SYSENTER_CS {
             (g.reg(Reg::SysenterCs) & 0xffff) as int
         } else if index == IA32_SYSENTER_ESP {
@@ -266,80 +275,144 @@ pub open spec fn loadable(caps: SvmCaps, g: Guest, r: HwReg) -> bool {
         ==> canonical(caps, due(g, r) as u64)
 }
 
+/// The guest's registers as hv hands them over for a VMRUN, and as it gets them back, on a
+/// processor with capabilities `caps`: the VMCB, `v`; the general registers `gprs` for the
+/// trampoline; `debug` in DR0 to DR3; and the two MSRs that the trampoline's switch `s` may take.
+/// IA32_SPEC_CTRL is in the VMCB's SPEC_CTRL field where the processor moves the MSR itself
+/// (`moves_spec_ctrl`, §15.37.1), and in the switch elsewhere. IA32_DEBUGCTL is in the switch if it
+/// takes the MSR, and hv's 0 otherwise.
+pub open spec fn passed(
+    caps: SvmCaps,
+    v: model::Vmcb,
+    gprs: Seq<u64>,
+    debug: Seq<u64>,
+    s: Switch,
+) -> State {
+    State {
+        vmcb: v,
+        gprs,
+        debug,
+        spec_ctrl: if moves_spec_ctrl(caps) {
+            v.save.spec_ctrl
+        } else {
+            s.guest_spec_ctrl
+        },
+        debugctl: if s.debugctl {
+            s.guest_debugctl
+        } else {
+            0
+        },
+    }
+}
+
 /// The guest whose VMCB was `v` at the VMRUN found state `g` as it entered, before the VMRUN
 /// delivered the event that it injects, if any (§15.20), on a processor with capabilities `caps`,
-/// where hv handed the trampoline the general registers `gprs`, and the processor held `debug` in
-/// DR0 to DR3:
+/// where hv handed the trampoline the general registers `gprs` and switch `s`, and the processor
+/// held `debug` in DR0 to DR3:
 /// - what VMRUN loads from the VMCB (§15.5.1), and what the trampoline's VMLOAD does (§15.5.2);
 /// - the general registers but RAX and RSP, which are the VMCB's, as the trampoline loads them, on
 ///   the bits that the guest's mode has as it enters (`regs::gpr_held`);
-/// - DR0 to DR3, which none of these loads, as they were.
+/// - DR0 to DR3, which none of these loads, as they were;
+/// - IA32_SPEC_CTRL, if the switch takes it, and IA32_DEBUGCTL, as hv handed them over (`passed`):
+///   the trampoline loads what the switch has, and VMRUN what the VMCB has.
 #[verifier::opaque]
 pub open spec fn found(
     caps: SvmCaps,
     v: model::Vmcb,
     gprs: Seq<u64>,
     debug: Seq<u64>,
+    s: Switch,
     g: State,
 ) -> bool {
+    let h = passed(caps, v, gprs, debug, s);
     &&& vmrun_loaded(caps, v, g.vmcb)
     &&& vmload_loaded(caps, v.save, g.vmcb.save)
     &&& forall|n: int|
         0 <= n < 16 && n != 0 && n != 4 ==> gpr_held(mode(v.save), n as u8, #[trigger] g.gprs[n])
             == gpr_held(mode(v.save), n as u8, gprs[n])
     &&& g.debug == debug
+    &&& s.spec_ctrl ==> g.spec_ctrl == h.spec_ctrl
+    &&& g.debugctl == h.debugctl
 }
 
-/// The guest whose VMCB was `before` at the VMRUN left state `g` as it exited, where the VMCB then
-/// holds `after`, the trampoline gave hv the general registers `gprs`, and the processor holds
-/// `debug` in DR0 to DR3:
+/// The guest whose VMCB was `before` at the VMRUN left state `g` as it exited, on a processor with
+/// capabilities `caps`, where the VMCB then holds `after`, the trampoline gave hv the general
+/// registers `gprs` and switch `s`, and the processor holds `debug` in DR0 to DR3:
 /// - what #VMEXIT saves in the VMCB (§15.6), and what the trampoline's VMSAVE does (§15.5.2);
 /// - the general registers but RAX and RSP, which are the VMCB's, as the trampoline saves them, on
 ///   the bits that the guest's mode has as it exits, which may be another than at its entry;
-/// - DR0 to DR3, which none of these changes.
+/// - DR0 to DR3, which none of these changes;
+/// - IA32_SPEC_CTRL, if the switch takes it, and IA32_DEBUGCTL, as hv gets them back (`passed`):
+///   the trampoline saves them in the switch, and #VMEXIT saves in the VMCB what it has.
 #[verifier::opaque]
 pub open spec fn left(
+    caps: SvmCaps,
     before: model::Vmcb,
     after: model::Vmcb,
     gprs: Seq<u64>,
     debug: Seq<u64>,
+    s: Switch,
     g: State,
 ) -> bool {
+    let h = passed(caps, after, gprs, debug, s);
     &&& vmexit_written(before, g.vmcb, unsaved(before, after))
     &&& vmsave_agree(after.save, g.vmcb.save)
     &&& forall|n: int|
         0 <= n < 16 && n != 0 && n != 4 ==> gpr_held(mode(g.vmcb.save), n as u8, gprs[n])
             == gpr_held(mode(g.vmcb.save), n as u8, #[trigger] g.gprs[n])
     &&& debug == g.debug
+    &&& s.spec_ctrl ==> g.spec_ctrl == h.spec_ctrl
+    &&& g.debugctl == h.debugctl
 }
 
-/// The guest of block `b`, as hv composed it for VMRUN `v`, ran on its own registers, on a processor
-/// with capabilities `caps`, and block `a` holds what it left (`Block::run`), in the registers that
-/// this module speaks of (`covered`): if the guest ran, it found in each what it's due by the block's
-/// view, where that's known (`loadable`); and if the exit defines what it left, which a shutdown
-/// doesn't (`save_defined`), `a` holds that in each.
+/// What a run gives hv back of its guest's registers, from which the exit takes them: in block `a`,
+/// but for IA32_SPEC_CTRL and IA32_DEBUGCTL, which it takes from the trampoline's switch `s`, where
+/// that has them (`Block::conclude_switch`).
+pub open spec fn handed(a: Block, s: Switch) -> State {
+    State {
+        spec_ctrl: taken(a, s),
+        debugctl: if s.debugctl {
+            s.guest_debugctl
+        } else {
+            0
+        },
+        ..a.state()
+    }
+}
+
+/// The guest of block `b`, as hv composed it for VMRUN `v`, ran on its own registers, on processor
+/// `on`, and block `a` holds what it left (`Block::run`), in the registers that this module speaks
+/// of (`covered`): if the guest ran, it found in each what it's due by the block's view, where
+/// that's known (`loadable`); and if the exit defines what it left, which a shutdown doesn't
+/// (`save_defined`), hv got that back in each, in `a` but for the MSRs that the switch has
+/// (`handed`).
 ///
 /// Of a general register, that's only about the bits that the guest's mode has. So this also says
 /// what hv did with all of them: it handed over what `b` holds, and `a` holds what it got back. No
-/// guest gets anything but its own from hv, even where its mode doesn't let it see that yet.
+/// guest gets anything but its own from hv, even where its mode doesn't let it see that yet. Of
+/// IA32_DEBUGCTL, it handed over what a step lets the guest have (`run_msrs`).
 #[verifier::opaque]
-pub open spec fn ran_on_own(caps: SvmCaps, b: Block, a: Block, v: Vmrun) -> bool {
-    &&& v.given() == b.state()
-    &&& v.taken() == a.state()
+pub open spec fn ran_on_own(on: On, b: Block, a: Block, v: Vmrun) -> bool {
+    &&& v.given() == (State { debugctl: v.given().debugctl, ..b.state() })
+    &&& v.taken() == (State {
+        spec_ctrl: v.taken().spec_ctrl,
+        debugctl: v.taken().debugctl,
+        ..a.state()
+    })
     &&& v.code() != VMEXIT_INVALID ==> forall|r: HwReg|
-        covered(r) && loadable(caps, b.guest(), r) ==> #[trigger] held(v.found(), r) == due(
-            b.guest(),
+        covered(on.spec_ctrl, r) && loadable(on.caps, b.guest(), r) ==> #[trigger] held(
+            v.found(),
             r,
-        )
+        ) == due(b.guest(), r)
     &&& save_defined(v.code()) ==> forall|r: HwReg|
-        covered(r) ==> #[trigger] held(v.left(), r) == held(a.state(), r)
+        covered(on.spec_ctrl, r) ==> #[trigger] held(v.left(), r) == held(v.taken(), r)
 }
 
-/// Guest `g`, as hv keeps it, is due in each register what a block's state `s` holds, as a run left
-/// it (`Block::settle`), and it has all 64 bits of each general register that `s` does.
+/// Guest `g`, as hv keeps it, is due in each register what state `s` holds, as a run left it
+/// (`Block::settle`), and it has all 64 bits of each general register that `s` does.
 #[verifier::opaque]
 pub open spec fn settles(s: State, g: Guest) -> bool {
-    &&& forall|r: HwReg| covered(r) ==> #[trigger] due(g, r) == held(s, r)
+    &&& forall|r: HwReg| covered(true, r) ==> #[trigger] due(g, r) == held(s, r)
     &&& forall|n: u8| n < 16 ==> g.reg(Reg::Gpr(n)) == #[trigger] whole(s, n)
 }
 
@@ -347,7 +420,7 @@ pub open spec fn settles(s: State, g: Guest) -> bool {
 /// (`adjusted`), and the pending debug exceptions, which only the block holds.
 #[verifier::opaque]
 pub open spec fn adjusts(g: Guest, h: Guest) -> bool {
-    &&& h.syscall == g.syscall
+    &&& h.syscall == g.syscall && h.spec_ctrl == g.spec_ctrl
     &&& h.cr0_owned == g.cr0_owned && h.cr4_owned == g.cr4_owned
     &&& forall|r: Reg|
         !(r is Rip || r is Rflags || r is Dr6 || r is DebugCtl || r is PendingDebug)
@@ -389,6 +462,11 @@ pub open spec fn fault(code: u64, info2: u64) -> Option<u64> {
     }
 }
 
+/// The page fault that ended run `e`, by its address, if one did (`fault`).
+pub open spec fn fault_of(e: Run) -> Option<u64> {
+    fault(e.exit.exit_code, e.exit.exit_info2)
+}
+
 /// The run that VMRUN `v` made.
 pub open spec fn run_of(v: Vmrun) -> Run {
     Run {
@@ -397,22 +475,24 @@ pub open spec fn run_of(v: Vmrun) -> Run {
         left: |r: HwReg| held(v.left(), r),
         given: |n: u8| whole(v.given(), n),
         taken: |n: u8| whole(v.taken(), n),
-        fault: fault(v.code(), v.info2()),
+        exit: v.taken().vmcb.control,
     }
 }
 
 /// Run `e` gave guest `g` its own registers, on a processor with capabilities `caps`: the guest found
 /// what it's due in each that the processor can load (`loadable`), and hv handed over all that `g`
-/// has of each general register, whatever the guest's mode has of it.
+/// has of each general register, whatever the guest's mode has of it. It says nothing of
+/// IA32_SPEC_CTRL (#3026).
 pub open spec fn finds(caps: SvmCaps, e: Run, g: Guest) -> bool {
-    &&& forall|r: HwReg| covered(r) && loadable(caps, g, r) ==> #[trigger] (e.found)(r) == due(g, r)
+    &&& forall|r: HwReg|
+        covered(false, r) && loadable(caps, g, r) ==> #[trigger] (e.found)(r) == due(g, r)
     &&& forall|n: u8| n < 16 ==> #[trigger] (e.given)(n) == g.reg(Reg::Gpr(n))
 }
 
 /// hv took what the guest of run `e` left into view `g`: what it left in each register, and of each
 /// general one, all that hv got back.
 pub open spec fn takes(e: Run, g: Guest) -> bool {
-    &&& forall|r: HwReg| covered(r) ==> #[trigger] (e.left)(r) == due(g, r)
+    &&& forall|r: HwReg| covered(false, r) ==> #[trigger] (e.left)(r) == due(g, r)
     &&& forall|n: u8| n < 16 ==> #[trigger] (e.taken)(n) == g.reg(Reg::Gpr(n))
 }
 
@@ -420,7 +500,7 @@ pub open spec fn takes(e: Run, g: Guest) -> bool {
 /// left, and did at most one thing for it (`followed`). That it's what the run's exit asks for,
 /// `exit::spec::taken_back` says.
 pub open spec fn continues(e: Run, h: Guest) -> bool {
-    exists|g: Guest| takes(e, g) && #[trigger] followed(e.fault, g, h)
+    exists|g: Guest| takes(e, g) && #[trigger] followed(fault_of(e), g, h)
 }
 
 /// A processor with capabilities `caps` that had made the runs `before` made one more, which gives
