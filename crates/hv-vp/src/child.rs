@@ -1087,11 +1087,14 @@ pub proof fn exited<P: Processor>(cpu: P, exited: Exited<P::Block>)
 /// Right before the run goes on after an exit that changed nothing of the VP's state but its
 /// delivery to redo, for the proofs (T7): hv passed over the exit (`passed`), or it was a nested
 /// fault that the tables no longer cause. The run left the VP as `exited` says (`Exited::ok`), so
-/// the record holds the VP as the exit left it. Like `exited`, it only requires, and it does
-/// nothing.
-pub proof fn went_on<B>(exited: Exited<B>)
+/// the record holds the VP as the exit left it, and it's the exit that the backend reported
+/// (`Exited::report`) and that the entry on `cpu` returned (`returned`). Like `exited`, it only
+/// requires, and it does nothing.
+pub proof fn went_on<P: Processor>(cpu: P, exited: Exited<P::Block>)
     requires
         exited.ok(),
+        reports(exited.info, exited.report()),
+        returned(cpu, exited.ran.block, exited.info),
 {
 }
 
@@ -4950,7 +4953,7 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
         }
         if passed(disposition) || (forwarded(disposition, info.exit) && forwards && r is None) {
             lemma_redone(ran, handled, *rec, info, held);
-            went_on(Exited { ran, rec: *rec, info, held });
+            went_on(entered, Exited { ran, rec: *rec, info, held });
         }
         if shuts(disposition, info.exit) && r is Some {
             lemma_shut_off(ran, handled, *rec, info, held);
