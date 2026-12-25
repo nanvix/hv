@@ -16,7 +16,9 @@ use hv_virt::exit::Exit as HvExit;
 
 use super::super::exits::{lemma_exits, lemma_forwards, lemma_out, lemma_sends};
 use super::super::planned::lemma_yield;
-use super::super::served::{is_served, lemma_flush_runs, lemma_handled_runs, lemma_own_runs};
+use super::super::served::{
+    is_served, lemma_flush_runs, lemma_handled_runs, lemma_own_runs, lemma_serves,
+};
 use super::super::side::{lemma_modeled, lemma_models};
 use super::super::spec::{Leg, Way, at, holds, kept, runs_child, sided, sound, woken};
 use super::work::lemma_runs;
@@ -31,6 +33,7 @@ use crate::switch::forwarded::{grounds, is_exit};
 use crate::switch::own::{lemma_answered_b, lemma_own_step, lemma_regs_only_stays};
 use crate::switch::reflected::{lemma_injected_b, lemma_reflected_b, uncut};
 use crate::switch::served::lemma_served_b;
+use crate::switch::serving;
 use crate::switch::shut::lemma_shut_b;
 use crate::switch::stage_b::side::models;
 use crate::switch::unplanned::lemma_unplanned_b;
@@ -398,9 +401,16 @@ pub(in crate::switch::follows) proof fn lemma_served<B: ControlBlock>(leg: Leg<B
         lemma_injected(leg, x);
     } else {
         let b = leg.ran(x.exited.at());
-        assert(x.syscfg == (leg.s.platform.backend == Backend::Svm) && exists|t: State| #[trigger]
-            leg.takes(t)) by {
+        lemma_runs(leg, x.exited.at());
+        assert(x.syscfg == (leg.s.platform.backend == Backend::Svm) && serving::grounds(
+            b,
+            leg.cpu,
+            x,
+        ) && (serving::flushes(b, leg.v, x) ==> exists|t: State| #[trigger] leg.takes(t))) by {
             reveal(Leg::given);
+        }
+        if !serving::flushes(b, leg.v, x) {
+            lemma_serves(leg, x);
         }
         assert forall|t: State| #[trigger] leg.takes(t) implies leg.leads(t) by {
             assert(exists|way: Way| #[trigger] leg.serves(x, b, t, way)) by {

@@ -42,6 +42,7 @@ use crate::switch::flushed::flush_run;
 use crate::switch::forwarded::{grounds, is_exit};
 use crate::switch::halt::model_halt;
 use crate::switch::reflected::uncut;
+use crate::switch::serving;
 use crate::vps::regs::spec::held;
 
 verus! {
@@ -480,11 +481,12 @@ impl<B: ControlBlock> Leg<B> {
     /// - for an exit that hv forwards, but a stage A VP's HLT, hv-spec's state has the grounds on which hv
     ///   forwards it, as the host told the run (`switch::forwarded::grounds`): the partition's policy doesn't
     ///   cover the MSR, its space doesn't allow the access, or hv doesn't have to answer the VMCALL;
-    /// - for an exit that hv serves, hv-spec takes hv's exit, as hv-virt's `lemma_route` says of hv's
-    ///   routing, with what hv read of the host as the model has it (#3031, `answered_as`), and the
-    ///   platform's backend is the one of the host;
-    /// - for a call that hv serves, hv read the XMMs that the CPU holds of the VP, on the word of hv's
-    ///   DispatchVp glue (`serves`);
+    /// - for an exit that hv serves, hv-spec's state has the grounds on which hv serves it, as the host told
+    ///   the run (`switch::serving::grounds`): the policy covers the MSR, or has the call, and what hv read
+    ///   of the host to answer it is the model's, on the word of hv's DispatchVp glue. The platform's
+    ///   backend is the one of the host;
+    /// - for a call that flushes, hv-spec has steps from elsewhere while hv waits for its targets, and they
+    ///   lead to where the wait ends (#2820);
     /// - for the end of a stage B VP's exit for which hv did its work, but a HLT, the record that hv leaves
     ///   holds the VP as hv-spec's `Exit::Apic` left it, with the registers that the access completes
     ///   (#2784).
@@ -514,8 +516,10 @@ impl<B: ControlBlock> Leg<B> {
                 e.info.exit,
             ),
             Step::Served(y) => {
+                let b = self.ran(y.exited.at());
                 &&& y.syscfg == (self.s.platform.backend == Backend::Svm)
-                &&& exists|t: State| #[trigger] self.takes(t)
+                &&& serving::grounds(b, self.cpu, y)
+                &&& serving::flushes(b, self.v, y) ==> exists|t: State| #[trigger] self.takes(t)
             },
             Step::Finished(_) => {
                 ||| self.claimed()
