@@ -1854,11 +1854,11 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
     [composition](composition.md#transitions-and-the-abstraction).
   - **DispatchVp's return to the root (#3031).** It's the glue's, and it differs from the model's in one place: a VP
     that hv refuses to enter in the run goes to the VMM as `EXIT`, with a message, where the model's `Yield` returns
-    `INTERRUPTED`. And a common return has no statement for the VP either: the run's end right after a stage B VP's
-    access to its vLAPIC, as when its IPI wakes a halted VP. There, only the access has a statement, as far as the
-    vLAPIC goes (`child::accessed`). A rare one has a statement, but no step of the model's: a run that
-    `dispatch::finish_run` makes a shutdown, since XRSTORS wouldn't take the XSAVE area that it left
-    (`dispatch::ran::Ran::lost`).
+    `INTERRUPTED`. And two common returns have no statement for the VP either: the run's end right after a stage B VP's
+    access to its vLAPIC, as when its IPI wakes a halted VP, and right after its HLT, when it sleeps. There, only what
+    hv does at its hold of the VP's lock has one (`child::accessed`, for the vLAPIC alone, and `child::halting`). A rare
+    one has a statement, but no step of the model's: a run that `dispatch::finish_run` makes a shutdown, since XRSTORS
+    wouldn't take the XSAVE area that it left (`dispatch::ran::Ran::lost`).
   - **What DispatchVp's contract leaves open (#3032).** `lemma_refused` says what the checks of
     a VP's registers decide. That the dispatch makes each one is in its contracts: `dispatch::invalid` refuses exactly
     where one fails (`dispatch::spec::checks_fail`), and `Host::enter` requires switched MSRs that the CPUs take

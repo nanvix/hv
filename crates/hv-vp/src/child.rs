@@ -1304,9 +1304,8 @@ pub proof fn halted_out<P: Processor>(cpu: P, exited: Exited<P::Block>)
 {
 }
 
-/// `handle_exit` completed a stage A VP's HLT (`halts_out`): it changed the record's delivery to
-/// redo, from `ran` to `rec` (`spec_keep`), and completed the instruction, and nothing else. Opaque,
-/// as `redone` is.
+/// `handle_exit` completed a stage A VP's HLT (`halts_out`), from `ran` to `rec`, as it completes a
+/// stage B VP's (`Halting::ok`), and changed nothing else. Opaque, as `redone` is.
 #[verifier::opaque]
 pub open spec fn halted_off<B: ControlBlock>(
     ran: Record<B>,
@@ -1314,7 +1313,7 @@ pub open spec fn halted_off<B: ControlBlock>(
     info: ExitInfo,
     held: Option<Injection>,
 ) -> bool {
-    completes(Record { redo: spec_keep(info.interrupted, held), ..ran }, rec, info.insn_len)
+    (Halting { ran, rec, info, held }).ok()
 }
 
 /// A record in which `handle_exit` completed the VP's HLT (`halted_off`), and that the run then gave
