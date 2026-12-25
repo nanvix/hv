@@ -84,14 +84,7 @@ pub fn run(h: &mut Harness) {
     if !listen(h, &cpus) || !take_over(h, events + SMI_EN, cpus.ids().len()) {
         return;
     }
-    // First a handler that changes nothing, as a control: neither the SMIs themselves nor the
-    // commands change a register.
-    others_registers(h, false);
-    others_registers(h, true);
-    for n in 0..cpus.ids().len() {
-        callers_registers(h, n);
-    }
-    widths(h);
+    give(h, cpus.ids().len());
     h.check(
         "every CPU's handler came to each command",
         handler::mailbox().late.load(Ordering::Acquire) == 0,
@@ -154,9 +147,23 @@ fn take_over(h: &mut Harness, enables: u16, count: usize) -> bool {
     broadcast
 }
 
+/// Gives the case's commands on `count` CPUs, up to the first after which a handler isn't done: that
+/// one may still use the mailbox, and change registers.
+fn give(h: &mut Harness, count: usize) {
+    // First a handler that changes nothing, as a control: neither the SMIs themselves nor the
+    // commands change a register.
+    let done = others_registers(h, false)
+        && others_registers(h, true)
+        && (0..count).all(|n| callers_registers(h, n));
+    if done {
+        widths(h);
+    }
+}
+
 /// An AP gives [`COMMANDS`] commands, whose handler changes the BSP's registers alone, or none if
-/// not `change`, while the BSP runs CPUID, which exits to hv, over and over.
-fn others_registers(h: &mut Harness, change: bool) {
+/// not `change`, while the BSP runs CPUID, which exits to hv, over and over. Returns whether the
+/// handlers are done.
+fn others_registers(h: &mut Harness, change: bool) -> bool {
     let id = IDS[1].load(Ordering::Relaxed);
     let mailbox = handler::mailbox();
     // Bit 0 is the BSP's.
@@ -187,7 +194,7 @@ fn others_registers(h: &mut Harness, change: bool) {
             ),
             done && each && registers == pattern(),
         );
-        return;
+        return done;
     }
     h.check(
         format_args!("{COMMANDS} commands from cpu {id} run the handler as often on every CPU"),
@@ -209,10 +216,12 @@ fn others_registers(h: &mut Harness, change: bool) {
             changed(0),
         ),
     }
+    done
 }
 
-/// CPU `n` gives a command, whose handler changes that CPU's registers alone.
-fn callers_registers(h: &mut Harness, n: usize) {
+/// CPU `n` gives a command, whose handler changes that CPU's registers alone. Returns whether the
+/// handlers are done.
+fn callers_registers(h: &mut Harness, n: usize) -> bool {
     let id = IDS[n].load(Ordering::Relaxed);
     handler::expect(1 << n);
     let runs = handler::runs();
@@ -232,6 +241,7 @@ fn callers_registers(h: &mut Harness, n: usize) {
         format_args!("cpu {id} finds the handler's answer in 15 registers and CF"),
         but_rsp(&|i| found(i) == sent[i] + 1) && found(CARRY) == 1,
     );
+    ran
 }
 
 /// The BSP reads the port, which gives the last command, and gives commands in the other widths.

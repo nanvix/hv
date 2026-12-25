@@ -192,7 +192,9 @@ pub fn settled() -> bool {
     let done = |record: &Record| {
         record.done.load(Ordering::Acquire) == record.runs.load(Ordering::Acquire)
     };
+    // Once a handler has waited in vain, the one that it waited for may come at any time.
     time::wait_for(SETTLE_US, || mailbox().records.iter().all(done))
+        && mailbox().late.load(Ordering::Acquire) == 0
 }
 
 /// Has the handler change the registers of the CPUs whose bits are set in `change` from now on, and
