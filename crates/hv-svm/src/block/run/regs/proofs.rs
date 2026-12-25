@@ -15,6 +15,7 @@ use hv_intrinsics::svm::Switch;
 use hv_virt::guest::spec::GuestState;
 
 use super::*;
+use crate::asid::spec::{must_flush, paging};
 use crate::block::entry::spec::{holds, save_of, segment_holds};
 use crate::block::events::spec::debug_taken;
 use crate::block::exit::Route;
@@ -268,9 +269,9 @@ proof fn lemma_mode_bits(x: u64, y: u64)
 
 /// Block `b`, which passes the entry checks, has in its VMCB the CPL that VMRUN gives its guest
 /// (`cpl_in`): the one that its view has, as SS's DPL.
-proof fn lemma_cpl(caps: SvmCaps, b: Block)
+proof fn lemma_cpl(b: Block)
     requires
-        holds(caps, b.guest().state()),
+        save_of(b.guest().state()).cpl == vmrun_cpl(save_of(b.guest().state())),
     ensures
         cpl_in(b.page()@.save) == b.page()@.save.cpl & 3,
         vmrun_cpl(b.page()@.save) & 3 == b.page()@.save.cpl & 3,
@@ -380,7 +381,7 @@ proof fn lemma_found(caps: SvmCaps, b: Block, g: State, r: HwReg)
 {
     reveal(found);
     lemma_covered(r);
-    lemma_cpl(caps, b);
+    lemma_cpl(b);
     lemma_view(b, r);
     let (v, x) = (b.page()@.save, g.vmcb.save);
     let s = match r {
@@ -420,6 +421,45 @@ proof fn lemma_left(before: model::Vmcb, a: Block, g: State, r: HwReg)
     if let HwReg::Segment(n) = r {
         lemma_compared(n, segment_in(v, n).attributes, segment_in(x, n).attributes);
     }
+}
+
+/// Block `a`, which holds what the guest of VMRUN `v` left (`ran_on_own`), holds its paging registers
+/// as the guest left them, but for bits that no flush depends on.
+pub(in crate::block) proof fn lemma_left_paging(caps: SvmCaps, b: Block, a: Block, v: Vmrun)
+    requires
+        ran_on_own(caps, b, a, v),
+        save_defined(v.code()),
+    ensures
+        !must_flush(paging(v.left().vmcb.save), a.spec_paging()),
+{
+    reveal(ran_on_own);
+    reveal(must_flush);
+    let efer = HwReg::Msr(IA32_EFER);
+    lemma_covered(HwReg::Cr0);
+    lemma_covered(HwReg::Cr0CacheControl);
+    lemma_covered(HwReg::Cr3);
+    lemma_covered(HwReg::Cr4);
+    lemma_covered(efer);
+    let (s, t) = (v.left(), a.state());
+    assert(held(s, HwReg::Cr0) == held(t, HwReg::Cr0));
+    assert(held(s, HwReg::Cr0CacheControl) == held(t, HwReg::Cr0CacheControl));
+    assert(held(s, HwReg::Cr3) == held(t, HwReg::Cr3));
+    assert(held(s, HwReg::Cr4) == held(t, HwReg::Cr4));
+    assert(held(s, efer) == held(t, efer));
+    let (x, y) = (s.vmcb.save, t.vmcb.save);
+    let (c, d, r) = (x.cr0, y.cr0, x.cr4);
+    assert((c ^ d) & 0xe001_0000 == 0 && (c & (1u64 << 31u64) != 0) == (d & (1u64 << 31u64) != 0))
+        by (bit_vector)
+        requires
+            c & 0xe005_002f & !0x6000_0000u64 == d & 0xe005_002f & !0x6000_0000u64,
+            c & 0xe005_002f & 0x6000_0000 == d & 0xe005_002f & 0x6000_0000,
+    ;
+    assert((r ^ r) & 0xb0 == 0) by (bit_vector);
+    let (e, f) = (x.efer, y.efer);
+    assert((e ^ f) & (0x800u64 | 0x400 | 0x100) == 0) by (bit_vector)
+        requires
+            e & !0x1000u64 == f & !0x1000u64,
+    ;
 }
 
 /// The guest of VMRUN `v` ran on its own registers (`ran_on_own`): `run_raw`'s contract says what it
@@ -848,8 +888,8 @@ pub proof fn lemma_carried(
     lemma_adjusts_trans(None, g0, g, h);
     if runs.len() != before.len() {
         let x = choose|x: Guest|
-            takes(runs.last(), x) && #[trigger] followed(runs.last().fault, x, g);
-        lemma_adjusts_trans(runs.last().fault, x, g, h);
+            takes(runs.last(), x) && #[trigger] followed(fault_of(runs.last()), x, g);
+        lemma_adjusts_trans(fault_of(runs.last()), x, g, h);
     }
 }
 
@@ -981,7 +1021,13 @@ pub proof fn lemma_after(
     requires
         ran_last(caps, before, runs, g0, t, x),
     ensures
-        x is Some && followed(runs.last().fault, x->0, h) ==> carried(caps, before, runs, g0, h),
+        x is Some && followed(fault_of(runs.last()), x->0, h) ==> carried(
+            caps,
+            before,
+            runs,
+            g0,
+            h,
+        ),
         x is Some && adjusts(x->0, h) ==> forall|exit: Exit| #[trigger]
             ended(caps, before, runs, g0, h, exit, true),
         adjusts(t, h) ==> forall|exit: Exit|
@@ -1000,7 +1046,7 @@ pub proof fn lemma_after(
     reveal(ran_last);
     if x is Some && adjusts(x->0, h) {
         lemma_adjusts(x->0, h);
-        lemma_adjusts_trans(runs.last().fault, x->0, h, h);
+        lemma_adjusts_trans(fault_of(runs.last()), x->0, h, h);
     }
 }
 
@@ -1027,8 +1073,8 @@ pub proof fn lemma_ended(
     lemma_adjusts_trans(None, runs.last().guest, g, h);
     if runs.len() != before.len() && continues(runs.last(), g) {
         let x = choose|x: Guest|
-            takes(runs.last(), x) && #[trigger] followed(runs.last().fault, x, g);
-        lemma_adjusts_trans(runs.last().fault, x, g, h);
+            takes(runs.last(), x) && #[trigger] followed(fault_of(runs.last()), x, g);
+        lemma_adjusts_trans(fault_of(runs.last()), x, g, h);
     }
 }
 

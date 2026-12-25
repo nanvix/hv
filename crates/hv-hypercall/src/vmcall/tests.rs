@@ -397,7 +397,6 @@ fn vmcall(hv: &mut Hv, clock: &mut Deadline, rcx: u64, rdx: u64, r8: u64) -> Ret
 fn completes(status: Status, reps: u16) -> Return {
     Return::Complete {
         rax: status.0 as u64 | (reps as u64) << 32,
-        fast_out: None,
     }
 }
 

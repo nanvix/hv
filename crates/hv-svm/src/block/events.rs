@@ -271,6 +271,7 @@ impl Block {
     pub fn note_entry(&mut self, kicked: bool)
         ensures
             final(self).spec_routed() == old(self).spec_routed(),
+            final(self).spec_tag() == old(self).spec_tag(),
             final(self).page() == old(self).page(),
             final(self).guest() == old(self).guest(),
             final(self).placement() == old(self).placement(),
@@ -332,6 +333,7 @@ impl Block {
     pub fn advance_for_injection(&mut self, caps: &SvmCaps)
         ensures
             final(self).spec_routed() == old(self).spec_routed(),
+            final(self).spec_tag() == old(self).spec_tag(),
             final(self).page() == (Vmcb {
                 save: Save { rip: entered(*caps, *old(self)).save.rip, ..old(self).page().save },
                 control: Control {
@@ -380,6 +382,7 @@ impl Block {
     fn set_rewind_rip(&mut self, rip: u64)
         ensures
             final(self).spec_routed() == old(self).spec_routed(),
+            final(self).spec_tag() == old(self).spec_tag(),
             final(self).guest() == old(self).guest(),
             final(self).page() == old(self).page(),
             final(self).placement() == old(self).placement(),
@@ -405,6 +408,7 @@ impl Block {
     fn set_rip(&mut self, rip: u64)
         ensures
             final(self).spec_routed() == old(self).spec_routed(),
+            final(self).spec_tag() == old(self).spec_tag(),
             final(self).page() == (Vmcb {
                 save: Save { rip, ..old(self).page().save },
                 ..old(self).page()
@@ -427,6 +431,7 @@ impl Block {
     fn set_next_rip(&mut self, v: u64)
         ensures
             final(self).spec_routed() == old(self).spec_routed(),
+            final(self).spec_tag() == old(self).spec_tag(),
             final(self).page() == (Vmcb {
                 control: Control { next_rip: v, ..old(self).page().control },
                 ..old(self).page()
@@ -908,7 +913,6 @@ impl Block {
             final(self).entry_rip() == old(self).entry_rip(),
             final(self).spec_kicked() == old(self).spec_kicked(),
             final(self).rewind_rip() == old(self).rewind_rip(),
-            final(self).asid_flush_requested() == old(self).asid_flush_requested(),
             final(self).spec_ctrl_view() == old(self).spec_ctrl_view(),
             final(self).spec_ctrl_bits() == old(self).spec_ctrl_bits(),
             final(self).virtualizes_spec_ctrl() == old(self).virtualizes_spec_ctrl(),
@@ -941,7 +945,6 @@ impl Block {
             final(self).entry_rip() == old(self).entry_rip(),
             final(self).spec_kicked() == old(self).spec_kicked(),
             final(self).rewind_rip() == old(self).rewind_rip(),
-            final(self).asid_flush_requested() == old(self).asid_flush_requested(),
             final(self).spec_ctrl_view() == old(self).spec_ctrl_view(),
             final(self).spec_ctrl_bits() == old(self).spec_ctrl_bits(),
             final(self).virtualizes_spec_ctrl() == old(self).virtualizes_spec_ctrl(),
