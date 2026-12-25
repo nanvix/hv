@@ -140,9 +140,10 @@ warm reboot.
   text, and counts every byte written.
 - **Writes that reach memory.** Every record that goes to the log ring also goes to the region, and hv writes the
   cache lines that it touched back to memory at once, with `clflush`, which every x86-64 processor has in
-  practice, although CPUID may say otherwise (hv then warns, and leaves the lines to the caches). So a reset
+  practice, although CPUID may say otherwise (hv then warns, and leaves the lines to the caches). A fence on each
+  side orders that on every processor: AMD's order `clflush` with less than Intel's do. So a reset
   that hv doesn't see, such as a platform watchdog, the reset button, or a triple fault, still leaves every
-  record logged before it.
+  record logged before it. A record that a fatal error cuts short goes back to memory with the report's start.
 - **The next boot.** Once BootInfo is valid, hv checks the region's header. If the header is valid, hv logs the
   last lines of the previous boot's log, within its last 4 KiB, as records marked `previous boot:`, each at the
   level that the previous boot logged it at, so that `log` in `hv.toml` filters them as it filters this boot's:

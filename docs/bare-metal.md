@@ -401,7 +401,7 @@ A refusal is a finding: record it in the table below without the machine's IDs, 
 | `hvdrv` | The module loads, and `hvctl log` shows hv's log | |
 | A child | A Linux child runs | |
 | Shutdown paths | Reboot and poweroff work | |
-| Crash diagnostics | After an induced panic and a warm reboot, with memory encryption off, the persistent log is readable | |
+| Crash diagnostics | After an induced panic and a warm reboot, with memory encryption off, the persistent log is readable. With the `test-crash` variant, it has the record that the panic cuts short, right before the report (#3205) | |
 
 ## Unattended runs
 
