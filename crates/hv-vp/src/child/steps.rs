@@ -34,7 +34,7 @@ use super::{Accessed, Exited, HaltHeld, Halting, Late, PicBack, Served, Stop, Un
 #[cfg(verus_keep_ghost)]
 use super::{
     fatal, forwarded, halts_out, handed, pic_from, replanned, requeued, routed, shuts, spec,
-    spec_is_pic,
+    spec_is_pic, spec_keep,
 };
 use crate::record::Record;
 #[cfg(verus_keep_ghost)]
@@ -275,6 +275,17 @@ pub open spec fn displaced(
     cut_back.union(held_back)
 }
 
+/// What hv redoes after an exit, `redo`, is no NMI or external interrupt but the one that the exit left:
+/// the one that it cut short, `cut`, or else the one that its entry held back, `held` (`spec_keep`). hv
+/// makes only exceptions itself.
+pub open spec fn redoes(
+    redo: Option<Injection>,
+    cut: Option<Injection>,
+    held: Option<Injection>,
+) -> bool {
+    redo matches Some(e) ==> (e is Nmi || e is Interrupt) ==> redo == spec_keep(cut, held)
+}
+
 /// The exit at point `from`, after which hv redoes `redo`, lost no delivery, and hv made none up: it gave
 /// back the ones that the exit displaced (`displaced`), and saw to the PIC's vector for that `redo`,
 /// which is lost only where the VMM left another one in the run page (`PicBack::ok`).
@@ -386,16 +397,18 @@ pub open spec fn factless(apic: bool, d: Disposition, e: Exit, stop: Option<Stop
 
 /// hv handled the exit at point `from`, which `route` sent to `d` (`routed`), and of which no fact is
 /// stated (`factless`), and leaves the VP at `to`. Only its deliveries are told: none is lost
-/// (`none_lost`), and the PIC's vector stays.
+/// (`none_lost`), a stage B VP's run redoes none but one that the exit left (`redoes`), and the PIC's
+/// vector stays.
 pub open spec fn unstated<B: ControlBlock>(
     d: Disposition,
     stop: Option<Stop>,
     from: Point<B>,
     to: Point<B>,
 ) -> bool {
-    &&& from.phase matches Phase::Exited { info, .. } && {
+    &&& from.phase matches Phase::Exited { info, held, .. } && {
         &&& routed(from.rec.apic, d, info.exit)
         &&& factless(from.rec.apic, d, info.exit, stop)
+        &&& from.rec.apic ==> redoes(to.rec.redo, info.interrupted, held)
     }
     &&& none_lost(from, to.rec.redo)
     &&& to.left == from.left

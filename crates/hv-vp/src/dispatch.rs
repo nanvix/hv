@@ -62,6 +62,8 @@ use crate::record::spec::{checkable, lemma_derived_cr8, ready};
 use crate::record::{Record, XsaveArea};
 use crate::switch::area_header_ok;
 #[cfg(verus_only)]
+use crate::switch::spec::header_ok;
+#[cfg(verus_only)]
 use crate::vps::policy::spec::limits_ok;
 #[cfg(verus_only)]
 use crate::vps::regs::spec::{area as area_of, at, kept};
@@ -403,6 +405,7 @@ fn settle_area<B: ControlBlock, M: Records<Record<B>>>(
         xstate_ok(*final(rec)),
         *final(rec) == (Record { xsave_perm: final(rec).xsave_perm, ..*old(rec) }),
         kept ==> *final(rec) == *old(rec),
+        kept == header_ok(old(rec).limits.features, area_of(*old(rec))),
 {
     let e = rec.limits.features;
     let area: &XsaveArea = ptr_ref(
@@ -424,6 +427,10 @@ fn settle_area<B: ControlBlock, M: Records<Record<B>>>(
     kept
 }
 
+/// How `finish_run` ended a run: the stop that the dispatch reports, and for the proofs, the record as
+/// the host saved it, and whether hv lost its XSAVE area (`ran::saved`).
+type Finished<B> = (Stop, Ghost<(Record<B>, bool)>);
+
 /// Ends the run of the VP of record `rec` once it stopped for `stop`, whether or not it entered the
 /// VP: `cpu` holds the VP's control block loaded, and if `switched`, the state that hv switches in
 /// software is still the VP's, which the host switched in from `pre` (`Host::enter`); a stage B VP
@@ -433,8 +440,8 @@ fn settle_area<B: ControlBlock, M: Records<Record<B>>>(
 /// halted (`apic::shut::unhalt`, `Host::unhalted`), and `cpu` clears the control block, so that the
 /// record parks again (`Record::parkable`). Returns the stop that the dispatch reports: `stop`, or
 /// a shutdown for an area that XRSTORS wouldn't take, unless `stop` is one that hv's fatal path
-/// takes, and for the proofs, whether hv lost the area so (`ran::reported`). Its own function, so
-/// that `dispatch`'s proof doesn't carry these steps.
+/// takes, and for the proofs, the record as the host saved it, and whether hv lost its area so
+/// (`ran::saved`). Its own function, so that `dispatch`'s proof doesn't carry these steps.
 #[allow(clippy::too_many_arguments, reason = "the run's stop and switch, and its ghost facts")]
 fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     cpu: &mut P,
@@ -445,7 +452,7 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     switched: bool,
     Ghost(pre): Ghost<Record<P::Block>>,
     Tracked(last): Tracked<Option<LocalHistory::history>>,
-) -> (r: (Stop, Ghost<bool>))
+) -> (r: Finished<P::Block>)
     requires
         old(rec).wf(),
         old(rec).block.placement().cpu == Some(old(cpu).cpu()),
@@ -465,14 +472,15 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         final(cpu).current() is None,
         final(rec).parkable::<M>(old(cpu).caps()),
         final(rec).runs_as(*old(rec)),
-        r.0 == reported(stop, r.1@),
-        saved(*old(rec), *final(rec), r.1@),
+        r.0 == reported(stop, r.1@.1),
+        saved(*old(rec), r.1@.0, *final(rec), r.1@.1),
 {
     let ghost caps = cpu.caps();
     proof {
         reveal(saved);
     }
     show_record::<P::Block, H>(rec, host, bus, switched, Tracked(last));
+    let ghost shown = *rec;
     // A run whose area hv lost ends as a shutdown. A machine check or malformed nested tables
     // still take hv's fatal path.
     let ghost run_left = rec.block;
@@ -516,7 +524,7 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
             stop
         },
     };
-    (stop, Ghost(lost))
+    (stop, Ghost((shown, lost)))
 }
 
 /// Flushes the tag of the VP of record `rec`, of slot key `key`, on `cpu`, the CPU that `binding`
@@ -611,7 +619,7 @@ fn run_loaded<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::
         None => run(cpu, rec, host, bus, pic, &mut last, checks, &mut steps),
     };
     let ghost (end, ended) = (*rec, stop);
-    let (stop, Ghost(lost)) = finish_run::<P, H, M>(
+    let (stop, Ghost(shown)) = finish_run::<P, H, M>(
         cpu,
         rec,
         host,
@@ -629,8 +637,9 @@ fn run_loaded<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::
     let ghost mut ran = None;
     proof {
         if asleep is None {
-            ran::lemma_saved_cpu(end, left, *rec, lost);
-            ran = Some(Ran::new(steps@, start, first, pic, end, untaken, ended, lost, *rec));
+            ran::lemma_saved_cpu(end, shown.0, left, *rec, shown.1);
+            ran =
+            Some(Ran::new(steps@, start, first, pic, end, untaken, ended, shown.0, shown.1, *rec));
         }
     }
     (stop, untaken, wake, Ghost(ran))
@@ -774,6 +783,7 @@ fn end_run<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Blo
         slot.owns(claim),
         M::parked(slot.key(), slot.tag(), claim.record()),
         claim.sealed() is Some,
+        claim.words() is Some,
     ensures
         r is Some == end.0 is Shutdown,
         r matches Some(c) ==> c == claim,
@@ -874,7 +884,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
             bus.key(),
             bus.directory().tag(bus.partition() as nat, bus.vp() as nat),
             c.record(),
-        ) && c.sealed() is Some,
+        ) && c.sealed() is Some && c.words() is Some,
         r.2@ is None ==> (r.0 matches Err(Refusal::Slot(_))) || (r.0 matches Err(
             Refusal::Shutdown,
         )),
@@ -908,10 +918,10 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
             return (Err(Refusal::Slot(o)), None, Ghost(None));
         },
     };
-    // The dispatch writes the VP's APIC side with the claim's seal, which it unseals, and gives
-    // back to the claim before it parks the VP, or returns it. Its `HeldBus` borrows the seal, so
-    // the bus ends there too.
-    let Tracked(seal) = slot.take_unsealed(&mut claim);
+    // The dispatch writes the VP's APIC side and its event words with the claim's seals, which it
+    // unseals, and gives back to the claim before it parks the VP, or returns it. Its `HeldBus`
+    // borrows the side's, so the bus ends there too.
+    let (Tracked(seal), Tracked(words)) = slot.take_unsealed(&mut claim);
     let bus = HeldBus::new(bus, Ghost(claim), Tracked(&seal));
     // The PIC's vector in a stage B VP's run page, which stays there until the VP's run injects
     // it (`take_injection`).
@@ -1084,6 +1094,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
     }
     if let Some(refused) = refusal {
         claim.put_seal(Tracked(seal));
+        claim.put_words(Tracked(words));
         if let Refusal::Shutdown = refused {
             return (Err(refused), Some(slot.run(claim, binding.cpu)), Ghost(seen));
         }
@@ -1120,6 +1131,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
         spec::lemma_ran(old(cpu), seen->Some_0, rules);
     }
     claim.put_seal(Tracked(seal));
+    claim.put_words(Tracked(words));
     binding.last = Some(key);
     let shut = end_run::<P, H, M>(slot, claim, host, end, deadline);
     (Ok(stop), shut, Ghost(seen))

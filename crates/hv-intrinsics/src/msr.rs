@@ -41,7 +41,31 @@ pub unsafe fn read(msr: u32) -> u64
     (u64::from(high) << 32) | u64::from(low)
 }
 
-/// Writes `value` to the MSR `msr`.
+/// A record of one WRMSR that hv executed, which verified code gets only from the write itself
+/// (`write`): the MSR, and the value that it wrote there. It doesn't say on which processor that
+/// was, or what the MSR holds later, since another write may have changed that, hv's own or a
+/// guest's.
+pub tracked struct Written {
+    // Only ghost code reads them, and plain builds erase ghost code.
+    #[allow(dead_code)]
+    ghost msr: u32,
+    #[allow(dead_code)]
+    ghost value: u64,
+}
+
+impl Written {
+    /// The MSR.
+    pub closed spec fn msr(self) -> u32 {
+        self.msr
+    }
+
+    /// The value.
+    pub closed spec fn value(self) -> u64 {
+        self.value
+    }
+}
+
+/// Writes `value` to the MSR `msr`, and returns the write's record.
 ///
 /// # Safety
 ///
@@ -51,7 +75,10 @@ pub unsafe fn read(msr: u32) -> u64
 /// task-state segment, its stacks, and the GS base, which locates its per-CPU data. hv has no user
 /// mode and runs neither SYSCALL nor SYSENTER, so their MSRs aren't part of that state.
 #[verifier::external_body]
-pub unsafe fn write(msr: u32, value: u64)
+pub unsafe fn write(msr: u32, value: u64) -> (w: Tracked<Written>)
+    ensures
+        w@.msr() == msr,
+        w@.value() == value,
     opens_invariants none
     no_unwind
 {
@@ -67,6 +94,7 @@ pub unsafe fn write(msr: u32, value: u64)
             options(nostack, preserves_flags),
         );
     }
+    Tracked::assume_new()
 }
 
 /// Makes every earlier store globally visible before a later `wrmsr` runs. A `wrmsr` to an x2APIC

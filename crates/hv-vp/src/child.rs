@@ -171,7 +171,7 @@ pub use held::HeldBus;
 use call::CallRegs;
 use steps::Steps;
 #[cfg(verus_keep_ghost)]
-use steps::{Did, Phase, Point, Step, displaced, may_be_page, passes, returns};
+use steps::{Did, Phase, Point, Step, displaced, may_be_page, passes, redoes, returns};
 
 verus! {
 
@@ -3820,6 +3820,7 @@ fn halt_exit<B: ControlBlock, H: Host<B>>(
         final(rec).wf(),
         final(rec).keeps_areas(*old(rec)),
         final(rec).apic == old(rec).apic,
+        final(rec).redo == spec_keep(info.interrupted, held),
         final(rec).block.placement() == old(rec).block.placement(),
         final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
         forall|caps: Caps| #[trigger] ready(old(rec).block, caps) ==> ready(final(rec).block, caps),
@@ -4554,6 +4555,7 @@ fn settle_exit<P: Processor, H: Host<P::Block>>(
         ready(old(rec).block, old(cpu).caps()) ==> ready(final(rec).block, old(cpu).caps()),
         bus.of_side(final(last)@),
         concluded(*old(rec), *final(rec), info, held, h),
+        redoes(final(rec).redo, info.interrupted, held),
         h is Paging ==> !final(cpu).linear().contains(final(rec).block.guest().vp_tag),
 {
     let ghost caps = cpu.caps();
@@ -4902,6 +4904,11 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
         forwarded(disposition, info.exit) || disposition is Deliver || disposition is Drop
             ==> redone(*old(rec), *final(rec), info, held),
         leads(disposition, info, r),
+        disposition is Handle && !serves_itself(old(rec).apic, disposition, info.exit) ==> redoes(
+            final(rec).redo,
+            info.interrupted,
+            held,
+        ),
         shuts(disposition, info.exit) ==> shut_off(*old(rec), *final(rec), info, held),
         halts_out(disposition, info.exit) ==> halted_off(*old(rec), *final(rec), info, held),
         serves_itself(old(rec).apic, disposition, info.exit) && (r is None || r == Some(
