@@ -226,6 +226,15 @@ fn restarts_the_log_with_the_control_register_as_hv_wrote_it() {
 }
 
 #[test]
+fn restarts_the_log_of_an_iommu_that_hv_hasnt_written_yet() {
+    let sim = Sim::default();
+    (&sim).write64(CONTROL, regs::CONTROL_ON);
+    let mut regs = Regs::new(&sim, false);
+    regs.restart_events();
+    assert_eq!(sim.reg(CONTROL), regs::CONTROL_ON);
+}
+
+#[test]
 fn ignores_a_tail_beyond_the_log() {
     let sim = Sim::default();
     let (mut regs, mut log, _pages) = on(&sim);

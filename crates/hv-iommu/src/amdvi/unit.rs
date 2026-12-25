@@ -112,9 +112,10 @@ pub open spec fn ready(hw: Hw) -> bool {
 pub struct Regs<B: Bus> {
     bus: B,
     efr_sup: bool,
-    /// The control register as hv wrote it last, which `restart_events` repeats. Once the root
-    /// runs, hv doesn't read the register for it: the root can move a device's BAR over the
-    /// IOMMU's registers, and then the device may answer (docs/threat-model.md).
+    /// The control register as hv wrote it last, or as `new` found it, which `restart_events`
+    /// repeats. Once the root runs, hv doesn't read the register for it: the root can move a
+    /// device's BAR over the IOMMU's registers, and then the device may answer
+    /// (docs/threat-model.md).
     control: u64,
     // Only ghost code reads the model, and plain builds erase it.
     #[allow(dead_code)]
@@ -175,7 +176,8 @@ impl<B: Bus> Regs<B> {
             regs.hw().submitted.len() == 0,
             regs.hw().finished == Set::<int>::empty(),
     {
-        Regs { bus, efr_sup, control: 0, hw: Ghost::assume_new(), evt_heads: Ghost::assume_new() }
+        let control = bus.read64(CONTROL);
+        Regs { bus, efr_sup, control, hw: Ghost::assume_new(), evt_heads: Ghost::assume_new() }
     }
 
     /// Reads what the Extended Feature Registers report, or 0 for both where the IOMMU has none:
