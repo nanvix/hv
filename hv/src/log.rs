@@ -57,11 +57,12 @@ static RECORD: TicketLock<(), Unconstrained> = TicketLock::new(());
 /// `BUSY` holds [`FREE`], the holder's CPU index plus 1, or that value with [`FATAL`] once a fatal
 /// error's report has taken the consoles over for good.
 static mut RING: LogRing = LogRing::empty();
-static mut GOP: Option<Gop> = None;
+static mut GOP: Gop = Gop::off();
 static BUSY: AtomicU32 = AtomicU32::new(FREE);
-/// Whether records still go to the GOP console: until hv hands the screen to the root
-/// ([`hand_over_screen`]). Only a record that holds `BUSY` reads or clears it.
-static SCREEN: AtomicBool = AtomicBool::new(true);
+/// Whether records go to the GOP console: once it has cleared the screen ([`start_gop`]), so that a
+/// fault in its first store doesn't take the fault's report along, and until hv hands the screen to
+/// the root ([`hand_over_screen`]). Only a record that holds `BUSY` reads or clears it.
+static SCREEN: AtomicBool = AtomicBool::new(false);
 
 /// `BUSY`'s value when no record holds it.
 const FREE: u32 = 0;
@@ -120,34 +121,38 @@ pub fn start_gop(boot: &BootInfo) {
         _ => fb.red_mask,
     };
     PANIC_BACKGROUND.store(red, Ordering::Relaxed);
-    let gop = gop(fb, boot.entry.identity_end);
+    let gop = &raw mut GOP;
     // SAFETY: the bootstrap processor calls this between records, before it starts the other CPUs,
     // so nothing else references the GOP console.
-    unsafe { GOP = gop };
+    start_on(unsafe { &mut *gop }, fb, boot.entry.identity_end);
+    SCREEN.store(true, Ordering::Relaxed);
 }
 
-/// A text console on `framebuffer`, if it's a linear framebuffer within the identity map, which
-/// ends at `identity_end`.
-fn gop(framebuffer: &Framebuffer, identity_end: u64) -> Option<Gop> {
+/// Starts the console `gop` on `framebuffer`, if it's a linear framebuffer within the identity map,
+/// which ends at `identity_end`.
+fn start_on(gop: &mut Gop, framebuffer: &Framebuffer, identity_end: u64) {
     let fb = framebuffer;
     let color = match fb.format {
         PixelFormat::RGB | PixelFormat::BGR => 0x00ff_ffff,
         PixelFormat::BITMASK => fb.red_mask | fb.green_mask | fb.blue_mask,
-        _ => return None,
+        _ => return,
     };
-    let end = fb.memory.base.checked_add(fb.memory.size)?;
+    let Some(end) = fb.memory.base.checked_add(fb.memory.size) else {
+        return;
+    };
     if fb.memory.size == 0 || !fb.memory.base.is_multiple_of(4) || end > identity_end {
-        return None;
+        return;
     }
     // SAFETY: BootInfo validation checked that the framebuffer holds no memory that may become
     // RAM, and its base is 4-byte aligned (checked above). The entry page tables identity-map it,
     // and so do hv's own (paging.rs's segments), so it stays mapped while the log draws on it. Only
     // hv uses it until `hand_over_screen` gives it to the root, and the GOP console stops then
     // (PLAN.md section 4.7). After that, only a fatal error's panic screen draws on it, once
-    // `Gop::restart` has taken it back, and the root may still write it then: it's device memory
-    // outside RAM, so that only garbles the picture.
+    // `Gop::restart` has taken it back, and the root may still write it then, or may have moved it.
+    // That may garble the picture, or send the stores to another device, but the address is outside
+    // RAM.
     unsafe {
-        Gop::new(
+        gop.start(
             fb.memory.base as *mut u32,
             fb.memory.size as usize,
             fb.width as usize,
@@ -155,7 +160,7 @@ fn gop(framebuffer: &Framebuffer, identity_end: u64) -> Option<Gop> {
             fb.stride as usize,
             color,
         )
-    }
+    };
 }
 
 /// Adopts the persistent log region `frames`, which BootInfo validation made hv's, if hvloader
@@ -363,8 +368,7 @@ fn end_line(taken: bool) {
         // region, which `start_persistent` adopted if `persistent` isn't 0.
         unsafe {
             !ends_line(&*ring)
-                || (SCREEN.load(Ordering::Relaxed)
-                    && (*gop).as_ref().is_some_and(|gop| !gop.ends_line()))
+                || (SCREEN.load(Ordering::Relaxed) && !(*gop).ends_line())
                 || (persistent != 0 && !ends_line((*mapped::<Region>(persistent)).log()))
         }
     };
@@ -470,7 +474,10 @@ pub fn hand_over_screen() {
 pub fn panic_screen() -> Option<u16> {
     let (ring, gop) = (&raw const RING, &raw mut GOP);
     // SAFETY: the calling CPU took the GOP console over for good.
-    let gop = unsafe { (*gop).as_mut()? };
+    let gop = unsafe { &mut *gop };
+    if !gop.is_on() {
+        return None;
+    }
     gop.restart(PANIC_BACKGROUND.load(Ordering::Relaxed));
     // SAFETY: the calling CPU took the ring over for good.
     let start = unsafe { (*ring).written() }.saturating_sub(SCREEN_BYTES);
@@ -640,10 +647,8 @@ impl Write for Consoles {
             unsafe {
                 (*ring).write(text.as_bytes());
                 // Once hv has handed the screen to the root, records leave it alone.
-                if let Some(gop) = &mut *gop
-                    && SCREEN.load(Ordering::Relaxed)
-                {
-                    gop.write(text.as_bytes());
+                if SCREEN.load(Ordering::Relaxed) {
+                    (*gop).write(text.as_bytes());
                 }
             }
         }

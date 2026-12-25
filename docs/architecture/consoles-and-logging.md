@@ -40,6 +40,16 @@ if it has a GOP console: it takes the screen back without asking, and repaints e
 drew, in the mode that GOP reported, which the root's generic framebuffer driver keeps. By then the fatal path has
 stopped the other CPUs ([crash diagnostics](crash-diagnostics.md#stopping-the-other-cpus)), so the root's vCPUs draw
 no more, unless one of them didn't stop; the serial console and the persistent log region have the report regardless.
+
+The panic screen comes last, so that once the root has the screen, a graphics device that is slow or broken delays only
+the reset: by then, the report is in the log ring and, written back to memory, in the persistent log region. hv clears
+the whole screen, not only the rows that it needs, since the root's picture would otherwise stay around the report.
+That's one store per pixel: by estimate, 0.1 to 0.2 s for 1920×1080. The root may have changed the mode, moved the
+framebuffer, or switched the device off by then. hv doesn't find out: it stores at the address that GOP reported, in
+that mode. The panic screen is then garbled or missing, and the stores go to whatever device answers there now, but
+never to hv's memory: BootInfo validation keeps the address out of RAM, and the IOMMU keeps the device out of hv's
+memory.
+
 Then hv stops the platform explicitly: it waits the panic delay when it has drawn a panic screen
 ([crash diagnostics](crash-diagnostics.md#the-panic-screen)), and then resets through the chipset's reset
 control register (port 0xCF9). When CPUID reports a hypervisor, as in test runs, hv first writes QEMU's
@@ -61,6 +71,12 @@ draws anything; if they don't, or if the mode has no linear framebuffer, hv runs
 BootInfo validation has checked that the framebuffer holds no memory that may become RAM, because it clears the
 screen when it starts; the records before that, including a failed validation's, go to the serial console and the
 log ring only.
+
+**hv never loads from the framebuffer.** On a real machine, no cache serves such a load: it waits for the device's
+answer, about a microsecond over PCIe, or for a timeout if the device doesn't answer. A store waits for neither. So
+the console keeps the text in hv's own image, one byte per character. To scroll, it moves the text there, and draws
+only the characters that changed. It has room for 32,768 characters, enough for the 240 by 135 of a 3840×2160 screen;
+on a bigger screen, it uses the upper rows.
 
 ## Log flow
 
