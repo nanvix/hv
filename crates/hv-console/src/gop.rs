@@ -9,7 +9,9 @@
 //!
 //! The console keeps the text in its own memory and never loads from the framebuffer
 //! (`gop/pixels.rs`): to scroll, it moves the text, and draws only the characters that changed. Verus
-//! proves that every store goes to a pixel of the screen, within the framebuffer's bytes.
+//! proves that every store goes to a pixel of the screen, within the framebuffer's bytes, and that the
+//! stores make the framebuffer show the text, pixel by pixel, unless another user of the screen draws
+//! on it too.
 
 mod font;
 mod pixels;
@@ -108,7 +110,9 @@ impl Gop {
         ensures
             final(self).wf(),
             on == spec::has_room(size as int, width as int, height as int, stride as int),
-            on ==> final(self).spec_is_on() && final(self).spec_pixels() <= size / 4,
+            on ==> final(self).spec_is_on() && final(self).spec_pixels() == stride * height,
+            on ==> final(self)@ == spec::screen(width as int, height as int),
+            on ==> final(self).spec_format() == (stride, color) && final(self).spec_filled(0),
             !on ==> *final(self) == *old(self),
     {
         let Some(pixels) = stride.checked_mul(height) else {
@@ -171,10 +175,13 @@ impl Gop {
     /// console's.
     pub fn restart(&mut self, background: u32)
         requires
-            old(self).wf(),
+            old(self).fits(),
         ensures
             final(self).wf(),
             final(self).spec_pixels() == old(self).spec_pixels(),
+            final(self).spec_format() == old(self).spec_format(),
+            final(self).spec_filled(background),
+            final(self)@ == old(self)@.clear(),
     {
         self.clear(background);
     }
@@ -187,6 +194,11 @@ impl Gop {
         ensures
             final(self).wf(),
             final(self).same_grid(*old(self)),
+            final(self)@ == if old(self).spec_is_on() {
+                old(self)@.write(bytes@)
+            } else {
+                old(self)@
+            },
     {
         if self.rows == 0 {
             return;
@@ -194,13 +206,21 @@ impl Gop {
         let mut i = 0;
         while i < bytes.len()
             invariant
+                i <= bytes@.len(),
                 self.wf(),
                 self.rows > 0,
                 self.same_grid(*old(self)),
+                self@ == old(self)@.write(bytes@.take(i as int)),
             decreases bytes@.len() - i,
         {
             self.put(bytes[i]);
+            proof {
+                assert(bytes@.take(i + 1).drop_last() =~= bytes@.take(i as int));
+            }
             i += 1;
+        }
+        proof {
+            assert(bytes@.take(i as int) =~= bytes@);
         }
     }
 
@@ -213,15 +233,32 @@ impl Gop {
         ensures
             final(self).wf(),
             final(self).same_grid(*old(self)),
+            final(self)@ == old(self)@.write(
+                bytes@.take(spec::clipped(bytes@, old(self)@.columns - old(self)@.column)),
+            ),
     {
         let mut i = 0;
+        proof {
+            assert(bytes@.skip(0) =~= bytes@);
+        }
         while i < bytes.len() && self.column < self.columns && bytes[i] != b'\n'
             invariant
+                i <= bytes@.len(),
                 self.wf(),
                 self.same_grid(*old(self)),
+                self.column == old(self).column + i,
+                self@ == old(self)@.write(bytes@.take(i as int)),
+                spec::clipped(bytes@, old(self).columns - old(self).column) == i + spec::clipped(
+                    bytes@.skip(i as int),
+                    self.columns - self.column,
+                ),
             decreases bytes@.len() - i,
         {
             self.put(bytes[i]);
+            proof {
+                assert(bytes@.take(i + 1).drop_last() =~= bytes@.take(i as int));
+                assert(bytes@.skip(i as int).skip(1) =~= bytes@.skip(i + 1));
+            }
             i += 1;
         }
     }
@@ -229,10 +266,12 @@ impl Gop {
     /// Clears the whole screen to `background`, and starts over at the top left.
     fn clear(&mut self, background: u32)
         requires
-            old(self).wf(),
+            old(self).fits(),
         ensures
             final(self).wf(),
             final(self).same_grid(Gop { background, ..*old(self) }),
+            final(self).spec_filled(background),
+            final(self)@ == old(self)@.clear(),
     {
         self.background = background;
         self.row = 0;
@@ -240,22 +279,38 @@ impl Gop {
         let mut cell = 0;
         while cell < CELLS
             invariant
-                self.wf(),
-                self.same_grid(Gop { background, ..*old(self) }),
+                cell <= CELLS,
+                self.fits(),
+                *self == (Gop { cells: self.cells, background, row: 0, column: 0, ..*old(self) }),
+                forall|i: int| 0 <= i < cell ==> self.cells@[i] == b' ',
             decreases CELLS - cell,
         {
             self.cells[cell] = b' ';
             cell += 1;
         }
+        let ghost cells = self.cells;
         let mut at = 0;
         while at < self.size
             invariant
-                self.wf(),
-                self.same_grid(Gop { background, ..*old(self) }),
+                at <= self.size,
+                self.fits(),
+                *self == (Gop {
+                    pixels: self.pixels,
+                    cells,
+                    background,
+                    row: 0,
+                    column: 0,
+                    ..*old(self)
+                }),
+                forall|i: int| 0 <= i < at ==> self.pixels@[i] == background,
             decreases self.size - at,
         {
             self.pixels.store(at, background);
             at += 1;
+        }
+        proof {
+            proofs::lemma_blank_shows(*self);
+            assert(self@.cells =~= spec::blank(self.rows * self.columns));
         }
     }
 
@@ -267,6 +322,7 @@ impl Gop {
         ensures
             final(self).wf(),
             final(self).same_grid(*old(self)),
+            final(self)@ == old(self)@.put(byte),
     {
         if byte == b'\n' {
             self.new_line();
@@ -288,7 +344,7 @@ impl Gop {
         ensures
             final(self).wf(),
             final(self).same_grid(*old(self)),
-            final(self).column == 0,
+            final(self)@ == old(self)@.new_line(),
     {
         self.column = 0;
         if self.row + 1 < self.rows {
@@ -303,15 +359,32 @@ impl Gop {
     fn scroll(&mut self)
         requires
             old(self).wf(),
+            old(self).rows > 0,
         ensures
             final(self).wf(),
             final(self).same_but_text(*old(self)),
+            final(self)@.cells == old(self)@.cells.skip(old(self).columns as int) + spec::blank(
+                old(self).columns as int,
+            ),
     {
+        let ghost scrolled = self@.cells.skip(self.columns as int) + spec::blank(
+            self.columns as int,
+        );
         let mut row = 0;
         while row < self.rows
             invariant
+                row <= self.rows,
                 self.wf(),
                 self.same_but_text(*old(self)),
+                scrolled == old(self)@.cells.skip(self.columns as int) + spec::blank(
+                    self.columns as int,
+                ),
+                forall|i: int|
+                    0 <= i < row * self.columns ==> #[trigger] self@.cells[i] == scrolled[i],
+                forall|i: int|
+                    row * self.columns <= i < self.rows * self.columns ==> self@.cells[i] == old(
+                        self,
+                    )@.cells[i],
             decreases self.rows - row,
         {
             proof {
@@ -321,14 +394,24 @@ impl Gop {
             let mut column = 0;
             while column < self.columns
                 invariant
+                    column <= self.columns,
                     row < self.rows,
                     start == row * self.columns,
                     (row + 1) * self.columns == start + self.columns,
-                    (row + 1) * self.columns <= self.rows * self.columns,
-                    (row + 2) * self.columns == start + 2 * self.columns,
+                    (row + 1) * self.columns <= self.rows * self.columns <= CELLS,
                     row + 1 < self.rows ==> (row + 2) * self.columns <= self.rows * self.columns,
+                    (row + 2) * self.columns == start + 2 * self.columns,
                     self.wf(),
                     self.same_but_text(*old(self)),
+                    scrolled == old(self)@.cells.skip(self.columns as int) + spec::blank(
+                        self.columns as int,
+                    ),
+                    forall|i: int|
+                        0 <= i < start + column ==> #[trigger] self@.cells[i] == scrolled[i],
+                    forall|i: int|
+                        start + column <= i < self.rows * self.columns ==> self@.cells[i] == old(
+                            self,
+                        )@.cells[i],
                 decreases self.columns - column,
             {
                 let byte = if row + 1 < self.rows {
@@ -340,6 +423,10 @@ impl Gop {
                 column += 1;
             }
             row += 1;
+        }
+        proof {
+            proofs::lemma_row(0, self.rows as int, self.columns as int);
+            assert(self@.cells =~= scrolled);
         }
     }
 
@@ -353,6 +440,7 @@ impl Gop {
         ensures
             final(self).wf(),
             final(self).same_but_text(*old(self)),
+            final(self)@.cells == old(self)@.cells.update(row * old(self).columns + column, byte),
     {
         proof {
             proofs::lemma_row(row as int, self.rows as int, self.columns as int);
@@ -360,16 +448,24 @@ impl Gop {
         let cell = row * self.columns + column;
         if self.cells[cell] != byte {
             self.cells[cell] = byte;
+            proof {
+                proofs::lemma_others_shown(*old(self), *self, row as int, column as int, byte);
+            }
             self.draw(row, column, byte);
+        }
+        proof {
+            assert(self@.cells =~= old(self)@.cells.update(cell as int, byte));
         }
     }
 
     /// Draws the character `byte` in the cell at `row` and `column`, which holds it.
     fn draw(&mut self, row: usize, column: usize, byte: u8)
         requires
-            old(self).wf(),
+            old(self).fits(),
             row < old(self).rows,
             column < old(self).columns,
+            old(self).cells@[row * old(self).columns + column] == byte,
+            old(self).shows_but(row as int, column as int),
         ensures
             final(self).wf(),
             *final(self) == (Gop { pixels: final(self).pixels, ..*old(self) }),
@@ -378,10 +474,14 @@ impl Gop {
         let mut y = 0;
         while y < CELL
             invariant
+                y <= CELL,
                 row < self.rows,
                 column < self.columns,
-                self.wf(),
+                glyph@ == font::spec::glyph(byte),
+                old(self).fits(),
+                self.fits(),
                 *self == (Gop { pixels: self.pixels, ..*old(self) }),
+                self.drawn(old(self).pixels@, row as int, column as int, byte, y as int, 0),
             decreases CELL - y,
         {
             proof {
@@ -392,12 +492,30 @@ impl Gop {
             let mut x = 0;
             while x < CELL
                 invariant
+                    x <= CELL,
                     y < CELL,
                     row < self.rows,
                     column < self.columns,
+                    bits == font::spec::glyph(byte)[y as int / SCALE as int],
+                    line == spec::offset(
+                        self.stride as int,
+                        row as int,
+                        column as int,
+                        y as int,
+                        0,
+                    ),
                     line + CELL <= self.size,
-                    self.wf(),
+                    old(self).fits(),
+                    self.fits(),
                     *self == (Gop { pixels: self.pixels, ..*old(self) }),
+                    self.drawn(
+                        old(self).pixels@,
+                        row as int,
+                        column as int,
+                        byte,
+                        y as int,
+                        x as int,
+                    ),
                 decreases CELL - x,
             {
                 let lit = (bits >> ((x / SCALE) as u8)) & 1 != 0;
@@ -406,10 +524,26 @@ impl Gop {
                 } else {
                     self.background
                 };
+                let ghost before = *self;
                 self.pixels.store(line + x, pixel);
+                proof {
+                    proofs::lemma_store(
+                        before,
+                        *self,
+                        old(self).pixels@,
+                        row as int,
+                        column as int,
+                        byte,
+                        y as int,
+                        x as int,
+                    );
+                }
                 x += 1;
             }
             y += 1;
+        }
+        proof {
+            proofs::lemma_drawn_shows(*old(self), *self, row as int, column as int, byte);
         }
     }
 }

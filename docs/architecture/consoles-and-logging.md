@@ -76,7 +76,8 @@ log ring only.
 answer, about a microsecond over PCIe, or for a timeout if the device doesn't answer. A store waits for neither. So
 the console keeps the text in hv's own image, one byte per character. To scroll, it moves the text there, and draws
 only the characters that changed. It has room for 32,768 characters, enough for the 240 by 135 of a 3840×2160 screen;
-on a bigger screen, it uses the upper rows. Verus proves that each store goes to a pixel of the screen.
+on a bigger screen, it uses the upper rows. Verus proves that each store goes to a pixel of the screen, and that the
+stores draw the text, pixel by pixel.
 
 ## Log flow
 
