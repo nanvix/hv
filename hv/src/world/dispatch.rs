@@ -85,9 +85,9 @@ static BINDINGS: Bindings =
     Bindings([const { UnsafeCell::new(Binding { cpu: 0, last: None }) }; MAX_CPUS]);
 
 /// Runs DispatchVp of VP `vp` of child `partition` from the root vCPU of `cpu`, whose control
-/// block `root` is current on `processor`, in backend `K`'s operation, and returns the call's RAX
-/// and outputs: RDX holds the outcome of a dispatch that ran the VP. `root` is current again when
-/// it returns. `checks` is the CPU's slot for its checks, the run loop's.
+/// block `root` is current on `processor`, in backend `K`'s operation, and returns the call's RAX,
+/// and its RDX if the dispatch ran the VP: the outcome. `root` is current again when it returns.
+/// `checks` is the CPU's slot for its checks, the run loop's.
 pub fn dispatch_vp<K: RootBackend>(
     cpu: &'static PerCpu,
     processor: &mut K::Cpu,
@@ -95,11 +95,11 @@ pub fn dispatch_vp<K: RootBackend>(
     partition: u64,
     vp: u64,
     checks: &mut CheckSlot,
-) -> (u64, Option<(u64, u64)>) {
+) -> (u64, Option<u64>) {
     match run::<K>(cpu, processor, partition, vp, checks) {
         Ok(outcome) => {
             processor.load(root);
-            (result::value(Status::SUCCESS, 0), Some((outcome.0, 0)))
+            (result::value(Status::SUCCESS, 0), Some(outcome.0))
         }
         Err(status) => (result::value(status, 0), None),
     }
