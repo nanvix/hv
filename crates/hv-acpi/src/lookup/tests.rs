@@ -27,8 +27,8 @@ fn firmware(tables: Vec<(u64, Vec<u8>)>) -> Memory {
     Memory(memory)
 }
 
-/// A FADT, a MADT, an HPET, a DMAR, an IVRS, and an MCFG with one allocation, each of the size that
-/// its parser takes.
+/// A FADT, a MADT, an HPET, a DMAR, an IVRS, an MCFG with one allocation, and a WSMT, each of the
+/// size that its parser takes.
 fn listed() -> Vec<(u64, Vec<u8>)> {
     vec![
         (0x1000, table(b"FACP", 1, &[0; fadt::MIN_LEN - HEADER_LEN])),
@@ -50,7 +50,13 @@ fn listed() -> Vec<(u64, Vec<u8>)> {
                 &[0; mcfg::FIXED_LEN - HEADER_LEN + mcfg::ALLOCATION_LEN],
             ),
         ),
+        (0xb000, wsmt(7)),
     ]
+}
+
+/// A WSMT with the protection flags `flags`.
+fn wsmt(flags: u32) -> Vec<u8> {
+    table(b"WSMT", 1, &flags.to_le_bytes())
 }
 
 #[test]
@@ -63,10 +69,11 @@ fn finds_and_parses_the_tables_that_hv_uses() {
     assert_eq!(found.dmar, Some(&memory.0[3].1[..]));
     assert_eq!(found.ivrs, Some(&memory.0[4].1[..]));
     assert_eq!(found.mcfg, Some(&memory.0[5].1[..]));
+    assert_eq!(found.wsmt, Some(Wsmt { flags: 7 }));
     let without = firmware(listed()[..2].to_vec());
     let found = tables(&without, RSDP).unwrap();
     assert!(found.hpet.is_none() && found.dmar.is_none() && found.ivrs.is_none());
-    assert!(found.mcfg.is_none());
+    assert!(found.mcfg.is_none() && found.wsmt.is_none());
 }
 
 /// Where the firmware lists two MADTs, HPETs, or MCFGs, as some real machines' does, hv takes the
@@ -89,6 +96,20 @@ fn takes_the_first_where_real_firmware_lists_two() {
     assert_eq!(found.madt.flags(), madt.flags());
     assert_eq!(found.hpet, Some(hpet::Hpet::parse(&firsts[2].1).unwrap()));
     assert_eq!(found.mcfg, Some(&firsts[4].1[..]));
+}
+
+/// Where the firmware lists two WSMTs, as some real machines' does, hv takes the flags that both
+/// have.
+#[test]
+fn takes_what_both_wsmts_promise() {
+    for (first, second, both) in [(7, 7, 7), (7, 5, 5), (3, 7, 3), (6, 5, 4)] {
+        let mut tables_listed = listed();
+        tables_listed[6].1 = wsmt(first);
+        tables_listed.push((0x8000, wsmt(second)));
+        let memory = firmware(tables_listed);
+        let found = tables(&memory, RSDP).unwrap();
+        assert_eq!(found.wsmt, Some(Wsmt { flags: both }));
+    }
 }
 
 /// The lookup fails as hv's boot does, and hv logs why.
