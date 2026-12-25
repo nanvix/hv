@@ -201,7 +201,9 @@ impl Block {
     /// back where the exit cut a delivery short, and as the end of the entry's step leaves it
     /// (`spec::exited`), which keeps the registers but for RIP, TF and DR6.BS (`spec::left`), with
     /// the block's own bits of IA32_EFER (`Block::efer_bits`). An exit that it reports ends the
-    /// entry's step, and isn't the step's own (`spec::stepped`).
+    /// entry's step, and isn't the step's own (`spec::stepped`). An exit that it takes back into the
+    /// guest is one that it may, and it leaves exactly the guest that goes back in
+    /// (`spec::taken_back`).
     pub fn route(&mut self, caps: &SvmCaps, armed: Option<Armed>, bytes: &[u8]) -> (r: Route)
         requires
             save_defined(old(self).page().control.exit_code),
@@ -248,6 +250,14 @@ impl Block {
                         )
                     })
                 },
+            r is Again || r is Step ==> spec::taken_back(
+                *old(self),
+                armed,
+                bytes@,
+                *caps,
+                r,
+                final(self).guest(),
+            ),
             r is Report ==> spec::stepped(*old(self), armed),
             r is Report ==> final(self).spec_routed().ecx == old(self).guest().reg(
                 Reg::Gpr(1),
@@ -312,6 +322,14 @@ impl Block {
             r.0 is Report ==> spec::left(old(self).guest(), r.1@.guest()),
             r.0 is Report ==> r.1@.efer_bits() == old(self).efer_bits(),
             r.0 is Report ==> r.1@.guest() == spec::exited(*old(self), armed),
+            r.0 is Again || r.0 is Step ==> spec::taken_back(
+                *old(self),
+                armed,
+                bytes@,
+                *caps,
+                r.0,
+                final(self).guest(),
+            ),
             r.0 is Report ==> spec::stepped(*old(self), armed),
             r.0 matches Route::Report(info) ==> spec::source(
                 spec::read(
@@ -349,30 +367,106 @@ impl Block {
             None => return (Route::PutBack, Ghost(b0)),
         };
         let ghost v = exit_vectoring(b0.guest(), b0.entry_rip(), b0.page().save.rip, events);
-        if let Some(a) = armed {
-            let ghost g1 = self.guest();
-            let f = step::finish(self, a, code, info1, info2);
-            proof {
-                proofs::lemma_ran_trans(b0.guest(), g1, self.guest());
-                if f is Exit {
-                    proofs::lemma_finished_left(g1, a, code, info1, info2);
-                    proofs::lemma_left_trans(b0.guest(), g1, self.guest());
+        let f = match armed {
+            Some(a) => {
+                let ghost g1 = self.guest();
+                let f = step::finish(self, a, code, info1, info2);
+                proof {
+                    assert(2u32 == 1u32 << 1u8) by (bit_vector);
+                    proofs::lemma_ran_trans(b0.guest(), g1, self.guest());
+                    if f is Exit {
+                        proofs::lemma_finished_left(g1, a, code, info1, info2);
+                        proofs::lemma_left_trans(b0.guest(), g1, self.guest());
+                    }
                 }
-            }
-            match f {
-                Finished::Again => return (self.again(Ghost(b0), i, true), Ghost(b0)),
-                Finished::Deliver(e) => return match i {
-                    None => (self.again(Ghost(b0), Some(e), true), Ghost(b0)),
-                    Some(_) => (Route::PutBack, Ghost(b0)),
-                },
-                Finished::Exit => {},
-            }
-        }
+                f
+            },
+            None => Finished::Exit,
+        };
         let ghost b1 = *self;
-        if let Some(r) = self.own(Ghost(b0), Ghost(v), i, code, kicked, bytes) {
-            return (r, Ghost(b1));
+        let exit = (code, info1, info2);
+        let r = self.decide(Ghost(b0), Ghost(v), caps, i, f, exit, kicked, bytes);
+        proof {
+            reveal(spec::taken_back);
+            assert(r is Again || r is Step ==> spec::goes_back(
+                b1,
+                spec::ended(b0, armed),
+                exit,
+                b0.spec_kicked(),
+                i,
+                bytes@,
+                *caps,
+                r,
+                self.guest(),
+            ));
         }
-        (self.decoded(Ghost(b0), Ghost(v), caps, i, (code, info1, info2), bytes), Ghost(b1))
+        (r, Ghost(b1))
+    }
+
+    /// Picks the route of the exit with code, EXITINFO1, and EXITINFO2 `exit`, which interrupted the
+    /// delivery of `i`, once the entry's step, if it stepped the guest, ended as `f` says
+    /// (`step::finish`), with the bytes `bytes` at RIP, after an entry that kicked its own CPU if
+    /// `kicked`: it takes what the step caught back into the guest, then hv's own exits (`own`), and
+    /// leaves the others to `decoded`. A report holds the IDT-vectoring information and error code
+    /// `v`, which report `i`.
+    #[allow(clippy::too_many_arguments, reason = "the exit, its delivery, the step, and ghosts")]
+    fn decide(
+        &mut self,
+        Ghost(b0): Ghost<Block>,
+        Ghost(v): Ghost<(u32, u32)>,
+        caps: &SvmCaps,
+        i: Option<Injection>,
+        f: Finished,
+        exit: (u64, u64, u64),
+        kicked: bool,
+        bytes: &[u8],
+    ) -> (r: Route)
+        requires
+            ran(b0.guest(), old(self).guest()),
+            bytes.len() <= 15,
+            spec::vectors(v, i),
+            len_fits(b0.guest().injection) ==> len_fits(i),
+            f matches Finished::Deliver(e) ==> len_fits(Some(e)),
+            spec::step_caught(old(self).guest(), exit.0, f),
+        ensures
+            spec::kept(*old(self), *final(self)),
+            spec::routed(b0.guest(), *final(self), r),
+            spec::holds_nmi(
+                old(self).guest().nmi_blocked || i == Some(Injection::Nmi),
+                *final(self),
+                r,
+            ),
+            r is Report ==> f is Exit,
+            r matches Route::Report(info) ==> final(self).exit_report() == info.exit.encoded(
+                spec::report(v, info.insn_len),
+            ),
+            r matches Route::Report(info) ==> spec::source(
+                spec::read(*old(self), exit, bytes@, *caps, kicked, r),
+                info,
+            ),
+            r is Again || r is Step ==> spec::goes_back(
+                *old(self),
+                f,
+                exit,
+                kicked,
+                i,
+                bytes@,
+                *caps,
+                r,
+                final(self).guest(),
+            ),
+    {
+        match f {
+            Finished::Again => self.again(Ghost(b0), i, true),
+            Finished::Deliver(e) => match i {
+                None => self.again(Ghost(b0), Some(e), true),
+                Some(_) => Route::PutBack,
+            },
+            Finished::Exit => match self.own(Ghost(b0), Ghost(v), i, exit.0, kicked, bytes) {
+                Some(r) => r,
+                None => self.decoded(Ghost(b0), Ghost(v), caps, i, exit, bytes),
+            },
+        }
     }
 
     /// Takes in what the exit with code `code` and EXITINTINFO `events` left of the guest's events
@@ -401,6 +495,7 @@ impl Block {
                 ),
                 x,
             ),
+            i matches Some(x) ==> x == spec::cut(*old(self), events, bytes@),
             i matches Some(x) ==> (len_fits(old(self).guest().injection) ==> len_fits(x)),
             i matches Some(x) ==> (spec::nmi_owed(old(self).guest())
                 ==> final(self).guest().nmi_blocked || x == Some(Injection::Nmi)),
@@ -409,6 +504,9 @@ impl Block {
         let insn = if self.needs_insn(events) {
             let mode = self.mode();
             let d = decode(&mode, bytes)?;
+            proof {
+                insn::proofs::lemma_found(mode, bytes@, d.insn, d.len as nat, d.lock);
+            }
             if !insn_matches(events, &d) {
                 return None;
             }
@@ -466,7 +564,9 @@ impl Block {
                 &&& info.exit is NmiWindow
                 &&& info.reason == code as u32
             },
-            r is None ==> *final(self) == *old(self),
+            r matches Some(x) ==> spec::own(code, kicked) && (x is Again || x is Step
+                ==> spec::own_back(old(self).guest(), code, i, bytes@, x, final(self).guest())),
+            r is None ==> *final(self) == *old(self) && !spec::own(code, kicked),
     {
         if code == VMEXIT_NMI && kicked {
             let r = match i {
@@ -529,6 +629,15 @@ impl Block {
                 spec::read(*old(self), exit, bytes@, *caps, false, r),
                 info,
             ),
+            r is Again || r is Step ==> spec::decoded_back(
+                *old(self),
+                exit,
+                i,
+                bytes@,
+                *caps,
+                r,
+                final(self).guest(),
+            ),
     {
         let (code, info1, info2) = exit;
         match decode_exit(code, info1, info2, self.reg(Reg::Dr6)) {
@@ -584,8 +693,10 @@ impl Block {
     /// Completes the instruction that exited as `exit`, whose bytes at RIP are `bytes`, on a
     /// processor with capabilities `caps` (`exits::insn`): what hv made of it, which is never an NMI
     /// window, and its length. A report that gives that (`spec::gave`) is the exit that the
-    /// processor took (`spec::found`). Its own function, so that `decoded`'s proof doesn't look into
-    /// the instructions' hooks.
+    /// processor took (`spec::found`). Where hv finishes the instruction itself, that gives the guest
+    /// that goes back in (`spec::insn_back`): the one that its completion leaves, or the one with the
+    /// event that it raises. Its own function, so that `decoded`'s proof doesn't look into the
+    /// instructions' hooks.
     fn instruction(&mut self, caps: &SvmCaps, exit: (u64, u64, u64), bytes: &[u8]) -> (r: (
         Handled,
         u8,
@@ -598,6 +709,18 @@ impl Block {
             handled(*old(self), *final(self), r.0),
             r.0 matches Handled::Exit(e) ==> !(e is NmiWindow),
             r.0 matches Handled::Deliver(e) ==> len_fits(Some(e)),
+            r.0 matches Handled::Raise { vector, .. } ==> vector < 32 && vector != 18,
+            r.0 is Completed ==> spec::insn_back(*old(self), exit, bytes@, *caps) == Some(
+                final(self).guest(),
+            ),
+            r.0 is Raise || r.0 is Deliver ==> spec::insn_back(*old(self), exit, bytes@, *caps)
+                == spec::planned(old(self).guest(), r.0),
+            r.0 is Exit || r.0 is Unsupported ==> spec::insn_back(
+                *old(self),
+                exit,
+                bytes@,
+                *caps,
+            ) is None,
             r.1 <= 15,
             forall|info: ExitInfo, route: Route|
                 spec::gave(r.0, exit.0, r.1, info) ==> #[trigger] spec::found(
@@ -605,6 +728,9 @@ impl Block {
                     info,
                 ),
     {
+        proof {
+            reveal(spec::insn_back);
+        }
         insn::complete(self, caps, exit.0, exit.1, exit.2, bytes)
     }
 

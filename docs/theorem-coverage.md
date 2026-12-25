@@ -73,10 +73,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 |---|---|---|---|
 | [T1, T10](#t1-and-t10-children-and-their-memory) | One owner per frame; children's EPTs, and their NPTs under SVM (M8), as the hardware walks them; the partition calls; map, unmap, and protect, with large pages; failed maps; where hv finds a child's memory, without the table's lock and with it | — | T4's gaps |
 | [T2](#t2-hv-integrity) | hv's frames never change after boot, and only root RAM is deposited or shared; the root's EPT or NPT, and the root's DMA through VT-d's or AMD-Vi's identity domain, reach none of them; deposits, withdrawals, hides, and the drain; the boot frame table, from what boot reads of the platform; that hv takes every IOMMU and every reserved region that the DMAR or the IVRS lists, and the IOMMUs' bring-up, on both vendors; that before hv starts the root, it has sent every other processor an INIT, and each one that the MADT marks as enabled runs hv | — | That the firmware started no processor that the MADT doesn't mark as enabled (#3146); that the DMAR lists each VT-d unit that has devices (#3122); that the root runs on its own tables ([T4](#t4-unmap-and-tlb-safety)), the firmware's word on its SMI handlers (#3121), and the boot inputs' raw reads, are trusted |
-| [T3](#t3-root-confinement) | The root's EPT or NPT, with its memory types; the root policies for CPUID, MSRs, ports, control registers, and MTRRs, and that they confine the root in the model, on each backend; that hv takes every sleep register that the FADT names; what the root's VP sees of each exit, and that hv's dispatcher makes an MSR or port access for it only as the policies answer; the ICR's confinement; that the processor runs the root with hv's block, under SVM as the block is at the VMRUN: its intercepts, its filters, and the tables that it names, and that a guest then exits where its intercepts and filters say, by hv-hwspec's models; in hv's block, CR0.NW and CR0.NE kept hv's, with CR4.CET where the root's CPUID view hides CET, and EFER.SVME under SVM; the lock bits' check, which fails closed; the root's DMA, as in T2; hidden PCI functions, in the ports' decision and in their ECAM pages; the virtualized IOMMU's regions; where a guest's writes land, over provisionally approved hardware models and a trace of the CPUs' writes | The test machine (#2053); runs on AMD hardware (#2073); the root's ENCLS on a processor that offers ENCLS exiting (#2111) | That under SVM, an entry doesn't change hv's block just for the VMRUN (#3026); that the platform's only sleep registers are the FADT's, where it has them (#3085), is trusted |
+| [T3](#t3-root-confinement) | The root's EPT or NPT, with its memory types; the root policies for CPUID, MSRs, ports, control registers, and MTRRs, and that they confine the root in the model, on each backend; that hv takes every sleep register that the FADT names; what the root's VP sees of each exit, and that hv's dispatcher makes an MSR or port access for it only as the policies answer; the ICR's confinement; that the processor runs the root with hv's block, under SVM as the block is at the VMRUN: its intercepts, its filters, and the tables that it names, and that a guest then exits where its intercepts and filters say, by hv-hwspec's models; in hv's block, CR0.NW and CR0.NE kept hv's, with CR4.CET where the root's CPUID view hides CET, and EFER.SVME under SVM; the lock bits' check, which fails closed; the root's DMA, as in T2; hidden PCI functions, in the ports' decision and in their ECAM pages; the virtualized IOMMU's regions; where a guest's writes land, over provisionally approved hardware models and a trace of the CPUs' writes | The test machine (#2053); runs on AMD hardware (#2073); ENCLS on a processor that offers ENCLS exiting (#2111) | That under SVM, an entry doesn't change hv's block just for the VMRUN (#3026); that the platform's only sleep registers are the FADT's, where it has them (#3085), is trusted |
 | [T4](#t4-unmap-and-tlb-safety) | The shootdown protocol: an unmap returns once every CPU shows the new generation, or another partition; coverage, the quarantine, and the pool side; the assembly, and T4 next to T7; what a CPU may cache while hv changes a table (O1), and that a flush follows its generation (O2), for EPT and NPT; guests' and devices' writes; the IOMMUs' caches, drains, and DMA in flight, for VT-d and AMD-Vi; the machine's invariant (`system_ok`), from the start of the run loop and through each hold of the table's lock, while other CPUs run children, over traces that trusted rows vouch for; SVM's ASID pool; that a flush in hv's record of the CPUs' tags is one that the processor made, or under SVM, one of the pool's; that a stale VP enters with its tag flushed, in that record, and each VP's own VPID; that each entry uses up its CPU's latest check of what it caches, and that a child's VP enters on the child's own tables, and only while the child has it | — | What changes memory between two holds of the lock (#3153); review of boot's order; that the flush rule is the right one for a VP's VPID, which stays argued by decision (#2602); that the root runs on its own tables, that a CPU's check is of the partition that it then enters, and what changes the model's state during a hold, are trusted |
 | [T5](#t5-interrupt-isolation) | Which event hv injects, and when: one that the guest can take, in order, and the one that the model injects; AssertInterrupt and AssertVirtualInterrupt; the slot's event words and their snapshot; under SVM, what became of an injected event, given KVM's rule where no intercept makes it certain, and the blocking of NMIs, as hv-hwspec's model of event delivery says; the vLAPIC and its timer, against hv-hwspec's models of the local APIC, which are trusted; what a stage B VP's run does to the VP's APIC and events at each hold, exit and return, as the model's steps, given T7's premises (#2231); what an IPI does to each of its receivers, as the model's step (#3135) | — | That a child's run gives a displaced event back and delivers the run page's, and that a stage A VP's run takes the one that it injects (#3030); that a run is the sequence of its steps (#3034); T7's premises for stage B (#2784, #2820) |
-| [T6](#t6-cpu-state-isolation) | T6 over a child's view, in the model (owner-approved); hv's choice of a partition's identifier, of a refusal's reason, and of where a rep call stops, as functions of that view; what a child's control block gives hv; on either backend, who has to switch each register on hv's list of those that a child reaches; under VMX, that each guest finds its own CR2, DR0 to DR3, DR6, and general registers but RSP as it enters; the children's MSR filter, and hv's decisions at the exits that reach past a child's registers; the choice of each CPU's mitigations, and of the CPUs that may run children, and that each run of a guest gets the ones that its CPU chose; that the processor enters a child with its control block, under SVM as T3 has it; that a child's record holds its VP's registers in the model, and what hv plans next from them; the exits that hv handles itself as the model's `handled_effect`, given the backends' report of them (#2232); on both backends, that the exit that hv handles, forwards, or shuts a VP down on is the one that the processor reported (`Processor::took`, #3027) | — | That a child runs on its own registers, and the root on its own again, but for those under VMX (#3026); under SVM, which exits the run takes back into the guest rather than report (#3167); under VMX, the guest state that the decoder reads, against the VMREADs that gave it; the root's exits, opaque in the model (#2788); InsufficientMemory's inputs, argued, not proven |
+| [T6](#t6-cpu-state-isolation) | T6 over a child's view, in the model (owner-approved); hv's choice of a partition's identifier, of a refusal's reason, and of where a rep call stops, as functions of that view; what a child's control block gives hv; on either backend, who has to switch each register on hv's list of those that a child reaches; under VMX, that each guest finds its own CR2, DR0 to DR3, DR6, and general registers but RSP as it enters; the children's MSR filter, and hv's decisions at the exits that reach past a child's registers; the choice of each CPU's mitigations, and of the CPUs that may run children, and that each run of a guest gets the ones that its CPU chose; that the processor enters a child with its control block, under SVM as T3 has it; that a child's record holds its VP's registers in the model, and what hv plans next from them; the exits that hv handles itself as the model's `handled_effect`, given the backends' report of them (#2232); on both backends, that the exit that hv handles, forwards, or shuts a VP down on is the one that the processor reported (`Processor::took`, #3027); under SVM, which exits hv-svm's run may take back into the guest without a report, and exactly which guest goes back in (`block::exit::spec::taken_back`, #3167) | — | That a child runs on its own registers, and the root on its own again, but for those under VMX (#3026); the root's exits, opaque in the model (#2788); InsufficientMemory's inputs, argued, not proven |
 | [T7](#t7-hypercall-correctness) | Every call but DispatchVp as a step of the model, or, for a finalized AssertVirtualInterrupt, as the sequence of its holds, over hv's copies of the root's pages (`lemma_t7`); the VP records, their directory and the VP port, shut-down VPs included; that the CPUs can load every parked VP's record; fast paths 0, 1, 3, 4, and 5: what hv answers in the VP's registers, and the frames and the stores of their pages; what DispatchVp's checks of a VP's registers decide, what a refusal leaves of the VP, and what the VMM's inputs make of it; that a stage A VP's dispatch is the model's DispatchVp, given the glue's reading of the run page (`lemma_dispatch_a`), and a stage B VP's, given also the glue's model of its APIC side (`lemma_dispatch_b`); what a child's run does to its VP at each hold, exit and return that its code states, as the model's steps, given the premises that the section lists (#2231), for the exit that the processor reported, which T6 proves (#3027) | — | That a run is the sequence of its steps (#3034); DispatchVp's return to the root, and what some returns leave of the VP, such as a stage A VP's HLT (#3031); that a dispatch saw the VP's own records, and that the run checks for 32-bit PAE paging before each entry (#3032); what hv reads and writes of the root's and the children's pages (#3033); a flush's marks, and what the ends of its wait mean (#2820); a vLAPIC access's registers (#2784); a smaller gap (#3036); fast path 2 (#2385) |
 | [T8](#t8-vm-entry-validity) | The entry checks, exact by hv-hwspec's models of VMX's and SVM's, to which hv-svm adds refusals of its own, and that every block passes them before hv enters it, the root's under SVM by its run loop, which is trusted; that hv-vmx rechecks its shadow of the VMCS and writes every field that the checks read, by its own record of the writes, without which it makes no entry, and that the shadow is its block's own; the checks' split into hv's controls and the guest's state; that what the root's CR0 mode switches leave passes them, and under VMX, that real-mode states do, a new child VP's among them; the root's signals; completion's single-step trap; what an entry of a child keeps; the set of states that the model lets DispatchVp enter, as hv-vp defines it, and DispatchVp's check of a VP | Option B's VMCS model and the writes that it saves (#2084); SVM on AMD hardware (#2073) | What DispatchVp's contract leaves to its code: that it saw the VP's own records, and that the run checks for 32-bit PAE paging before each entry (#3032); that completing the root's instructions keeps its state valid, which is liveness, and which the CR0 mode switches take as a premise, with CR3 below 4 GiB under SVM |
 | [T9](#t9-panic-and-ub-freedom) | No overflow, out-of-bounds access, failed assertion, or panic in the verified crates' code but their trusted items, given that hv's glue meets its preconditions; every function's proof within rlimit 10 (#2416) | — | Trusted code by review only |
@@ -235,9 +235,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 | The locks' checks pass only where the host bridge's locks are closed, as hv read them, and SMRR covers TSEG | hv-boot `locks::check_known`, `check_closed`, `check_smrr` |
 | A hidden function's ECAM pages read as the page of all ones, in the root's tables | hv-ept `root::Root::new`; hv-partition `Partitions::new` (`ones_ok`) |
 | hv finds every enabled region of a virtualized IOMMU on its capability list, or refuses the list, and what its glue then hands to the frame table is hv's | hv-iommu `amdvi::viommu::find`, `units`; hv-mm `FrameTable::from_platform` |
-| By the VMCS that hv writes, every leaf of the root's ENCLS exits, where the processor allows ENCLS exiting | hv-vmx `vmcs::proofs::lemma_encls`, `run::proofs::lemma_encls_exits` |
+| By the VMCS that hv writes, every leaf of a guest's ENCLS exits, the root's or a child's, where the processor allows ENCLS exiting | hv-vmx `vmcs::proofs::lemma_encls`, `run::proofs::lemma_encls_exits` |
 | By hv-hwspec's models of the processor's lookups, a guest's MSR and port accesses exit exactly where its block's filter says, under the controls with which hv enters a canonical block, given that physical memory holds the filter's bitmaps, or its permission maps (trusted, below); under SVM, IA32_EFER's accesses and IA32_DEBUGCTL's writes always exit, too | hv-vmx `processor::proofs::exits::lemma_filter_exits`; hv-svm `block::entry::proofs::exits::lemma_filter_exits` |
 | Each entry is with a canonical block: hv-vp proves it of a child's, and the root's is, given that its run loop, trusted glue, takes it from `Block::new` and changes it only through the functions that keep it so: the setters, `load`, `enter`, and the handling of its exits and signals | each backend's `Block::new`; hv-virt `Processor::enter`'s contract, `Processor::load`, `ControlBlock`; hv-vp `root::handle`, `complete`, `raise_gp`, `raise_ud`, `hvctl::access`, `signal::apply`, `latch::park`; for a child, `record::spec::settled` |
+| Under every filter that hv gives a child, each access to a port exits, whatever the port and the access's size, and every child's control block has such a filter. With the rows above on the processor's lookups and on canonical blocks, no child reaches a port of the machine's by itself, neither a device's nor a sleep register. hv hands each of these accesses to the child's VMM | hv-vp `switch::proofs::lemma_ports_exit`; `record::spec::child_exits`, in `Record::wf`; hv-virt `exit::route` |
 | Under VMX, by hv-hwspec's model, a guest exits at physical interrupts, NMIs, exceptions, HLT, MWAIT, MONITOR, PAUSE, WBINVD, RDPMC and CR8's accesses exactly where its block's intercepts say, and once it can take an interrupt or an NMI exactly where its block asks for that window, under the controls and exception fields with which hv enters a canonical block, with posted interrupts off, on a processor that allows these intercepts, and at none of the other instructions that have an exiting control, but ENCLS. A physical interrupt that makes it exit stays pending | hv-vmx `processor::proofs::exits::lemma_intercepts_exit`, `lemma_no_other_exits`; `Processor::lemma_apic_unvirtualized` |
 | What a guest writes lands only where its translations let it, over a trace of the CPUs' writes | hv-partition `partition::o1::writes`, `lemma_cpus_wrote` |
 | The root's view of the ACPI tables is the one that hv-acpi's specification gives | hv-acpi `root_view::build` (`is_view`) |
@@ -263,7 +264,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   memory types instead; no branch-trace store or Processor Trace state; IA32_MISC_ENABLE's bits 18, 22, and 34 kept;
   CR4.VMXE, SMXE and UINTR owned; CR0.NW kept clear on the processor (#1287, spec-model, over #1277's ownership of it,
   root-vmx); VMX instructions and GETSEC refused, and ENCLS too where the processor allows ENCLS exiting, which hv-vmx's
-  root VMCSs then set with an all-ones ENCLS-exiting bitmap, proved to make every leaf exit
+  VMCSs then set, a child's too (#3194), with an all-ones ENCLS-exiting bitmap, proved to make every leaf exit
   (`vmcs::proofs::lemma_encls`, `run::proofs::lemma_encls_exits`), while hv decides its exit as the VMX instructions'
   (#2400); INVD as WBINVD; the ICR emulated; sleep policed; and, where hv hides PCI functions, the configuration ports
   policed, with every IOMMU that is a PCI function among the hidden ones (#1740, acpi-root-view, with spec-model's
@@ -396,9 +397,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     configuration writes to an IOMMU's function, which the verified port policy proves (`lemma_config_hidden`): hv
     reads the function's command register back itself after the root wrote it another value through the ports, and
     finds its old value (#2138).
-  - The root's ENCLS on a processor that offers ENCLS exiting and has SGX1, where every leaf should exit to hv and
-    raise #UD: a physical check, deferred to v2 (#2111). The nested setups that hv's tests use give hv no ENCLS exit
-    to see: KVM reflects none to a guest without SGX, and raises #UD itself.
+  - ENCLS, the root's and a child's, on a processor that offers ENCLS exiting and has SGX1, where every leaf should
+    exit to hv and raise #UD: a physical check, deferred to v2 (#2111). The nested setups that hv's tests use give hv
+    no ENCLS exit to see: KVM reflects none to a guest without SGX, and raises #UD itself.
   - The ACPI view doesn't enforce T3. The firmware ranges are the frame table's reserved frames, taken from the
     DMAR and the memory map (#544, vtd-iommu), and the view's copying is proved relative to a trusted memory
     accessor. hv refuses to boot on an invalid firmware table (owner decision, ACPI strict).
@@ -996,57 +997,70 @@ hold, below).
   register (`child::accessed`, `Accessed::named`). The backends' predicates:
   - **VMX.** The report is the values that VMREADs of the VM-exit information fields gave, each from its own
     (`processor::spec::took`, from `run::spec::read`, on hv-intrinsics' `vmx::gave`, which only a VMREAD of that field
-    ensures, #3045). `run::run` says the same of the guest state that the decoder reads (`run::spec::read_back`, with
-    hv-paging's `Load::gave` for a load), but `Cpu::run` doesn't pass it on, so neither `took` nor `returned` keeps
-    it (below). The decoder proves `described` from them for every exit that it decodes (`exits::exit`,
-    `msr`, `port_io`, #3051), and `took` keeps what it proves that `described` leaves open: a nested fault is never
-    `reserved`, with a linear address exactly where the qualification's bit 7 says that one is valid, an MSR exit's MSR
-    is the one that the saved ECX names, and an LMSW's source is in the qualification's bits 31:16 (`exits::decode`); a
-    decoded exit is never a held-back one or one that the decoder declines, has the exit reason that the processor
-    reported, and is unsupported where the IDT-vectoring information is valid but names no event that the decoder reads.
-    It calls an exit unsupported only where no exit that the block allows fits the report, or where it declines it, as a
-    failed entry, a delivery that it can't read, or ENCLS or the preemption timer with their controls off
-    (`exits::declined`, #3109). `enter` keeps the reason for every other unsupported exit, with its evidence
-    (`processor::Gave`, `processor::spec::gave`, #3116): an access to a control register that the block allows but hv
-    doesn't take, with the reason and LMSW source that the decoder read; a shadow that fails the entry checks or uses a
-    field that `run::run` doesn't write; a saved state that isn't in hv-virt's form or fails the checks; or a child's
-    run that set a bit of its IA32_DEBUGCTL, halted it, or shut it down. For the last three, `enter` puts the block
-    back and gives the unsupported exit whose payload is `u32::MAX`, with the exit reason of the exit that the
-    processor took, or 0 where no exit reached it. An exit that reports a machine check during the entry is that
-    machine check, never an unsupported exit, and keeps only its basic exit reason, since the entry left the guest as
-    it was; an exit with any other reason ran the guest (`Exit::entered`).
+    ensures, #3045). The guest state that the decoder reads is what VMREADs gave, too, and the block then holds it as
+    hv-virt sees it (`processor::spec::holds_read`, from `run::spec::read_back`, #3169). In it, hv puts back the bits of
+    CR0 and CR4 that it owns, and drops blocking by NMI exactly where the exit cut an NMI's delivery short. CR2, DR0 to
+    DR3, DR6, and the general registers but RSP don't come from a VMREAD, but from the processor itself (above). The
+    decoder proves `described` from the report for every exit that it decodes (`exits::exit`, `msr`, `port_io`, #3051),
+    and `took` keeps what it proves that `described` leaves open: a nested fault is never `reserved`, with a linear
+    address exactly where the qualification's bit 7 says that one is valid, an MSR exit's MSR is the one that the saved
+    ECX names, and an LMSW's source is in the qualification's bits 31:16 (`exits::decode`); a decoded exit is never a
+    held-back one or one that the decoder declines, has the exit reason that the processor reported, and is unsupported
+    where the IDT-vectoring information is valid but names no event that the decoder reads. It calls an exit unsupported
+    only where no exit that the block allows fits the report, or where it declines it, as a failed entry, a delivery
+    that it can't read, or ENCLS or the preemption timer with their controls off (`exits::declined`, #3109). `enter`
+    keeps the reason for every other unsupported exit, with its evidence (`processor::Gave`, `processor::spec::gave`,
+    #3116): an access to a control register that the block allows but hv doesn't take, with the reason and LMSW source
+    that the decoder read; a shadow that fails the entry checks or uses a field that `run::run` doesn't write; a saved
+    state that isn't in hv-virt's form or fails the checks; or a child's run that set a bit of its IA32_DEBUGCTL, halted
+    it, or shut it down. For the last three, `enter` puts the block back and gives the unsupported exit whose payload is
+    `u32::MAX`, with the exit reason of the exit that the processor took, or 0 where no exit reached it. An exit that
+    reports a machine check during the entry is that machine check, never an unsupported exit, and keeps only its basic
+    exit reason, since the entry left the guest as it was; an exit with any other reason ran the guest
+    (`Exit::entered`). An NMI's exit, and a machine check's, is reported as one, or the processor says that it gave it
+    up (`processor::spec::said`, #3184), so that hv's run acts on it all the same.
   - **SVM.** The report is the exit that the VMCB's fields decode to, not the one that hv decoded
     (`processor::spec::took`, #3098): the exit that `Block::route` routed last in this run, from EXITCODE, EXITINFO1,
-    EXITINFO2, and DR6 by `exits::decode`'s contract, against hv-hwspec's `svm::exit`, or from the instruction at RIP
-    by `insn::complete`'s, which says which access or call it completed and what it wrote (`insn::spec::step`, whose
-    `kind` ties each exit code to the instruction, #3057). The block keeps what it read of the exit
-    (`block::exit::Routed`, `block::exit::spec::exited`, `source`, `found`), and which exit ends the entry's step
-    rather than being the step's own (`stepped`, #3070). Or the exit is one that hv-svm makes itself
-    (`processor::spec::made`): the NMI window at an entry, the #DB that the entry would raise, hv's NMI after a route
-    that enters again, the gate's hold before the run's first VMRUN, and the exits where the run gives up
-    (`processor::spec::gave_up`). The first two are for the guest that the run's start, or its last route back into the
-    guest, left (`Routed::guest`), once the entry has taken a pending #DB (`processor::spec::at_entry`,
-    `debug_taken`). The window is only for an entry that goes ahead, with no #DB to report instead (`enters`). So
-    neither takes the place of an exit that `route` reports; the window doesn't go ahead of a pending #DB; and the
-    #DB was pending, with the conditions that its detection leaves in DR6.
-    The run clears the route at its start, and records how far it got in the block
-    (`block::exit::End`), each reason only with its evidence (#3119): an exit that it gives up on has the code of the
-    exit that `route` routed last, which `route` put back (`Refusal::Route`), or which the run refused for the state
-    that the route left, which fails the entry checks (`Checks`) or loses what a child's guest keeps (`Kept`), or as a
-    reported exit that didn't enter (`NotEntered`), with that evidence on `Runner::give_up`'s contract, since the
-    put-back discards that state; a broken VMRUN's has the code in the VMCB and what broke it (`End::Broken`,
-    `processor::spec::broke`): the code, the VP's IA32_SPEC_CTRL that it left, or the bits of CR0 and CR4 that hv
-    owns; a refused #DB's reason is `own_debug`'s refusal or the failed checks (`End::Debug`); and hv's NMI and the
-    gate's hold need the run to have been held (`End::Held`), which only the gate's `Ran::Gated` and hv's wiring's
-    `Reentry::reenter` record, the gate's hold only with no route back into the guest (`reentered`), so that a hold
-    at a reentry reports hv's NMI rather than discarding what the guest ran. `Processor::gave_up` adds the unsupported
-    exit that `exits::decode` found and `route` reported. `route`'s own `PutBack` has no finer reason: it is the
-    safe side, where the exit pipeline doesn't take the exit.
+    EXITINFO2, and DR6 by `exits::decode`'s contract, against hv-hwspec's `svm::exit`, or from the instruction at RIP by
+    `insn::complete`'s, which says which access or call it completed and what it wrote (`insn::spec::step`, whose `kind`
+    ties each exit code to the instruction, #3057). The block keeps what it read of the exit (`block::exit::Routed`,
+    `block::exit::spec::exited`, `source`, `found`), and which exit ends the entry's step rather than being the step's
+    own (`stepped`, #3070). Or the exit is one that hv-svm makes itself (`processor::spec::made`): the NMI window at an
+    entry, the #DB that the entry would raise, hv's NMI after a route that enters again, the gate's hold before the
+    run's first VMRUN, and the exits where the run gives up (`processor::spec::gave_up`). The first two are for the
+    guest that the run's start, or its last route back into the guest, left (`Routed::guest`), once the entry has taken
+    a pending #DB (`processor::spec::at_entry`, `debug_taken`). The window is only for an entry that goes ahead, with no
+    #DB to report instead (`enters`). So neither takes the place of an exit that `route` reports; the window doesn't go
+    ahead of a pending #DB; and the #DB was pending, with the conditions that its detection leaves in DR6. The run
+    clears the route at its start, and records how far it got in the block (`block::exit::End`), each reason only with
+    its evidence (#3119): an exit that it gives up on has the code of the exit that `route` routed last, which `route`
+    put back (`Refusal::Route`), or which the run refused for the state that the route left, which fails the entry
+    checks (`Checks`) or loses what a child's guest keeps (`Kept`), or as a reported exit that didn't enter
+    (`NotEntered`), with that evidence on `Runner::give_up`'s contract, since the put-back discards that state; a broken
+    VMRUN's has the code in the VMCB and what broke it (`End::Broken`, `processor::spec::broke`): the code, the VP's
+    IA32_SPEC_CTRL that it left, or the bits of CR0 and CR4 that hv owns; a refused #DB's reason is `own_debug`'s
+    refusal or the failed checks (`End::Debug`); and hv's NMI and the gate's hold need the run to have been held
+    (`End::Held`), which only the gate's `Ran::Gated` and hv's wiring's `Reentry::reenter` record, the gate's hold only
+    with no route back into the guest (`reentered`), so that a hold at a reentry reports hv's NMI rather than discarding
+    what the guest ran. `Processor::gave_up` adds the unsupported exit that `exits::decode` found and `route` reported.
+    `route`'s own `PutBack` has no finer reason: it is the safe side, where the exit pipeline doesn't take the exit. An
+    exit that `route` takes back into the guest without a report is one that hv finishes itself, and `route` says
+    exactly which guest goes back in (`block::exit::spec::taken_back`, #3167). It's hv's own: the NMI by which hv kicks
+    its own CPU for an NMI window, IRET's while hv tracks a blocked NMI, or one that only a step of hv's caught. Or it's
+    an SMI's, which only a child takes, or that of an instruction that hv completes, or that raises an exception or an
+    event for the next entry to deliver. `route` plans one event at most for that entry: the one whose delivery the exit
+    cut short, the exception that the step caught, or what the instruction raises. The run then goes in with exactly the
+    guest that `route` left, or that it started with, once it has taken a pending #DB, and with no step but one that it
+    armed on that guest (`processor::spec::goes_in`, which `Runner::enter_route` requires). An exit that the run gives
+    up on keeps its code, so the processor says where it was a machine check's (`processor::spec::gave_up_on`, #3184).
 
   Some of it holds by construction. hv-vmx's predicate says what a VMREAD of each field gave, not that it was this
-  run's, and its `Invalid`, `Unfit`, and `Unkept` name states that the code records, so `gave` says that some such
-  state failed its check, not that it was this run's. hv-svm's `End::Held` comes from control flow, since the gate
-  isn't modeled. That VMREAD and VMRUN do what they name is trusted (below).
+  run's, and its `Invalid`, `Unfit`, and `Unkept` name states that the code records, so `gave` says that some such state
+  failed its check, not that it was this run's. hv-svm's `End::Held` comes from control flow, since the gate isn't
+  modeled. Only `Block::route` and the run's start write hv-svm's record of its run (`block::exit::Routed`), but for its
+  `end`, which the run writes where it stops (`Block::set_end`). That's a review fact, since a false record would
+  verify. Its `End::Broken` has the exit code that the run read from the VMCB before it put the block back, by its code,
+  not by its contract (`Runner::conclude_run`). That VMREAD and VMRUN do what they name is trusted (below).
 
   hv-spec's exit itself is hv-virt's `model_exit`'s (`switch::effected::modeled`). Of the record's facts that the
   proof takes, the run states `child_guest`, `determined` and `child_exits` (`child::handled_itself`); the two others,
@@ -1055,34 +1069,38 @@ hold, below).
   keeps the record's limits and CPUID entries (`Record::keeps_areas`), and the run states them too.
 - **Not proved.**
   - **That a child runs on its own registers, and the root on its own again (#3026),** except, under VMX, for CR2, DR0
-    to DR3, DR6, and the general registers but RSP (above). The model leaves the world switch to hv, and hv's proofs
+    to DR3, DR6, and the general registers but RSP (above). Under SVM, hv-svm's `Block::run` proves it of a single VMRUN
+    (`block::run::regs::ran_on_own`): the guest finds in each register what its block holds, and the block then holds
+    what the guest left, if the exit defines that. This leaves out RIP, RFLAGS, DR6, and IA32_DEBUGCTL, which hv-svm
+    changes itself around a run, IA32_SPEC_CTRL, and what a guest finds in LSTAR, CSTAR, and KernelGsBase where the
+    block's address isn't canonical. The model leaves the world switch to hv, and hv's proofs
     stop at its own records (above): no contract says that the processor holds a record's values while the child runs,
     or the root's afterwards. hv-vp's run doesn't see what hv-vmx's entry ensures of those registers either, since
-    hv-virt's `Processor` can't say it. That rests on trusted code (below); on hv-vp's `dispatch`, hv-svm's `Runner`
-    and `Block::run`, and, for the registers that VMX's transitions switch, hv-vmx's `run`, which make the switch
-    without saying so in their contracts; on the run's calls that load a child's XCR0 and IA32_XSS and issue its IBPB
-    (`Host::xsetbv`, `clear_xss`, `ibpb`). So it rests on review, host tests, and the root payloads' `world` case.
+    hv-virt's `Processor` can't say it. That rests on trusted code (below); on hv-vp's `dispatch`, hv-svm's `Runner`,
+    and, for the registers that VMX's transitions switch, hv-vmx's `Processor::enter`, which make the switch without
+    saying so in their contracts, though `run::run` says it of a run of hv-vmx's (`run::fields::ran`); on the run's
+    calls that load a child's XCR0 and IA32_XSS and issue its IBPB (`Host::xsetbv`, `clear_xss`, `ibpb`). So it rests on
+    review, host tests, and the root payloads' `world` case.
   - What stands at the two ends of the mitigations, which #3025's contracts leave as it was. That hv's glue hands each
     CPU the mitigations that hv-vp chose, and that the trampoline does what its `Switch` says, is trusted. That
     `Cpu::set_mitigations` writes hv's IA32_SPEC_CTRL to the MSR is code. And under SVM, so is that the block still has
     the IA32_SPEC_CTRL that its guest left when the VP runs next: `Block::conclude_switch` says that it takes the value,
     but no contract of `Runner`'s passes it on (#3026).
-  - Which exits hv-svm's run takes back into the guest rather than report (`Route::Again`, `Route::Step`, #3167). They
-    should be the backend's own, SMIs, and the instructions that it completes, or raises a fault for, as VMX would have
-    run them. No contract says so: a run that skipped a HLT, or took a nested fault back into the guest, would verify.
-  - Under VMX, that the guest state that the decoder reads is what VMREADs gave is `run::run`'s statement
-    (`run::spec::read_back`), which `Cpu::run` doesn't pass on, so `Processor::took` doesn't keep it. It is left over
-    from #3027 (above).
+  - Under SVM, that a guest's next entry gets a fresh ASID where hv completed its write of CR0, CR4, or IA32_EFER and the
+    processor would have flushed the TLB. The completion ensures the request (`exits::cr::spec::cr_handled`,
+    `exits::msr::spec::msr_handled`), but no contract carries it to the entry, or says that the entry honors it
+    (`Block::assign_asid`). Only translations that the guest itself cached depend on it.
   - Stats' count of a child's interrupts that named no VP, which has no contract, and which the model leaves open: no
     theorem speaks of it, and its tests cover it.
 - **Trusted.** The DispatchVp glue's switch of XCR0, the XSAVE components, and the software-switched MSRs, with IBPB
   both ways (approved); the general registers and the mitigations across VM entries and exits, IA32_SPEC_CTRL's switch
   among them, in both backends' entry and exit stubs, with every path out of hv-vmx's fenced (#665, #1309); what the
-  MOVs of CR2, DR0 to DR3, and DR6 and a VM entry do to these registers and the general ones, under VMX (`CpuRegFile`,
-  #3017, #3026), and the MOVs of DR0 to DR3 under SVM (hv-svm's `DebugRegs`); and that VMREAD, VMWRITE, VMLOAD, and
-  VMSAVE do what they name. That nothing but the switch writes CR2, DR0 to DR3, or DR6 under VMX, or DR0 to DR3 under
-  SVM, while hv runs guests is a review fact, whose names the trust report confines (#3076). No such check covers the
-  others.
+  MOVs of CR2, DR0 to DR3, and DR6 do, and what a VM entry and a VM exit do to these registers, the general ones, and
+  the ones with guest-state fields, under VMX (`CpuRegFile`, #3017, #3026), whose fields hv then reads as this run's
+  exit left them (`run::read_field`), and the MOVs of DR0 to DR3 and a VMRUN under SVM (hv-svm's `DebugRegs` and
+  `Block::run_raw`, #3026); and that VMREAD, VMWRITE, VMLOAD, and VMSAVE do what they name. That nothing but the switch
+  writes CR2, DR0 to DR3, or DR6 under VMX, or DR0 to DR3 under SVM, while hv runs guests is a review fact, whose names
+  the trust report confines (#3076). No such check covers the others.
 - **Assumed.** All CPUs share 5-level paging and their CPUID features. The XSAVE layout of the state that hv switches
   for children is checked instead: a CPU that enumerates it differently from the boot CPU runs no children
   (`world::xsave_same`, #774). Microarchitectural channels are out of scope: against them, SMT stays off unless
@@ -1885,6 +1903,7 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
 | A completed instruction leaves RFLAGS.RF clear, and pending the single-step trap that the processor would raise | hv-vp `root::complete` |
 | A MOV to CR0 or LMSW that hv applies for the root leaves a state that the checks accept, given that the completed instruction's state is one, and under SVM, that CR3 is below 4 GiB | hv-vp `root::proofs::lemma_cr0_accepted`, `lemma_cr0_valid`; hv-virt `Processor::lemma_cr0_switch` |
 | An entry of a child leaves it in the activity that it had, or active, so an active child never comes back halted or shut down, and gives its IA32_DEBUGCTL no new bit | hv-virt `Processor::enter` |
+| hv's run knows of each NMI that an exit consumed, and of each machine check's exit: the backend reports the exit as one, or says that it gave it up. SVM's exits consume no NMI | hv-vmx `processor::spec::said`, hv-svm `processor::spec::gave_up_on`, both through `Processor::took`; hv-virt `Processor::given_up` |
 | The states that the model lets DispatchVp enter are the set that hv-vp defines from the backend's entry checks, given the children's shared capabilities. T7's table says where hv-vp's checks fail | hv-partition `spec::represents`; hv-vp `vps::Children::new`, `record::spec::enterable` |
 | DispatchVp's check refuses a VP exactly where it's in 32-bit PAE paging mode, fails the entry checks, would start with a delivery that VM entry can't make, or has switched MSRs that the CPUs wouldn't take | hv-vp `dispatch::invalid`, `dispatch::spec::checks_fail` |
 

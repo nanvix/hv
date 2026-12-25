@@ -24,11 +24,11 @@ use hv_intrinsics::vmx;
 use hv_spec::theorems::t8_vm_entry_validity;
 use vstd::prelude::*;
 
-use super::Prepared;
 use super::spec::{
     Entry, control_writes, entered, fields_written, guest_read, guest_writes, holds, host_writes,
     made, passes, read_back, read_guest, segment_writes, unchecked_held, writes,
 };
+use super::{Exit, Prepared, nmi_cut_short};
 use crate::vmcs::spec::ept_pointer;
 use crate::vmcs::{Checked, ENCLS_EXITING, Vmcs, field};
 
@@ -167,31 +167,27 @@ proof fn lemma_segment_writes(w: Map<u32, u64>, index: u32, s: Segment)
     reveal(segment_writes);
 }
 
-/// The fields that VM-entry checks read, as a VM entry by `run` finds them, are the shadow's, but
-/// the TSC multiplier while secondary bit 25 is clear: `run` writes it only while that bit is set,
-/// since the field exists only where "use TSC scaling" can be 1. While secondary bit 15 is set, the
-/// entry also finds hv's ENCLS-exiting bitmap, which the checks don't read (`ENCLS_EXITING`), and it
-/// finds the shadow's values in the others that they don't read (`unchecked_held`).
-proof fn lemma_entered(prior: Map<u32, u64>, v: Vmcs)
+/// The guest-state fields, as a VM entry by `run` finds them, are the shadow's, and every other field
+/// but the XSS-exiting bitmap holds what the writes before the guest state's left there. The bitmap is
+/// the shadow's while secondary bit 20 is set, and `run` doesn't write it otherwise.
+proof fn lemma_entered_guest(prior: Map<u32, u64>, v: Vmcs)
     ensures
-        entered(prior, v) == (Checked {
-            controls: VmcsControls {
-                tsc_multiplier: entered(prior, v).controls.tsc_multiplier,
-                ..v.checked.controls
-            },
-            ..v.checked
+        entered(prior, v).guest == v.checked.guest,
+        ({
+            let (w, u) = (writes(prior, v), v.unchecked);
+            &&& w[field::GUEST_RSP] == u.rsp
+            &&& w[field::GUEST_SYSENTER_CS] == u.guest_sysenter_cs as u64
+            &&& v.checked.controls.proc2 & 0x10_0000 != 0 ==> w[field::XSS_EXIT_BITMAP]
+                == u.xss_exiting
+            &&& forall|k: u32|
+                kind(k) != 2 && k != field::XSS_EXIT_BITMAP ==> #[trigger] w[k] == host_writes(
+                    control_writes(prior, v),
+                    v,
+                )[k]
         }),
-        v.checked.controls.proc2 & 0x200_0000 != 0 ==> entered(prior, v).controls.tsc_multiplier
-            == v.checked.controls.tsc_multiplier,
-        v.checked.controls.proc2 & 0x8000 != 0 ==> writes(prior, v)[field::ENCLS_EXIT_BITMAP]
-            == ENCLS_EXITING,
-        unchecked_held(writes(prior, v), v),
 {
     let g = v.checked.guest;
-    lemma_control_writes(prior, v);
-    let w = control_writes(prior, v);
-    lemma_host_writes(w, v);
-    let w = host_writes(w, v);
+    let w = host_writes(control_writes(prior, v), v);
     lemma_guest_writes(w, v);
     let w = guest_writes(w, v);
     lemma_segment_writes(w, 0, g.es);
@@ -215,6 +211,31 @@ proof fn lemma_entered(prior: Map<u32, u64>, v: Vmcs)
     } else {
         w
     });
+}
+
+/// The fields that VM-entry checks read, as a VM entry by `run` finds them, are the shadow's, but
+/// the TSC multiplier while secondary bit 25 is clear: `run` writes it only while that bit is set,
+/// since the field exists only where "use TSC scaling" can be 1. While secondary bit 15 is set, the
+/// entry also finds hv's ENCLS-exiting bitmap, which the checks don't read (`ENCLS_EXITING`), and it
+/// finds the shadow's values in the others that they don't read (`unchecked_held`).
+proof fn lemma_entered(prior: Map<u32, u64>, v: Vmcs)
+    ensures
+        entered(prior, v) == (Checked {
+            controls: VmcsControls {
+                tsc_multiplier: entered(prior, v).controls.tsc_multiplier,
+                ..v.checked.controls
+            },
+            ..v.checked
+        }),
+        v.checked.controls.proc2 & 0x200_0000 != 0 ==> entered(prior, v).controls.tsc_multiplier
+            == v.checked.controls.tsc_multiplier,
+        v.checked.controls.proc2 & 0x8000 != 0 ==> writes(prior, v)[field::ENCLS_EXIT_BITMAP]
+            == ENCLS_EXITING,
+        unchecked_held(writes(prior, v), v),
+{
+    lemma_control_writes(prior, v);
+    lemma_host_writes(control_writes(prior, v), v);
+    lemma_entered_guest(prior, v);
 }
 
 /// The VM-entry checks read the TSC multiplier only while "use TSC scaling" is in effect.
@@ -268,7 +289,7 @@ pub proof fn lemma_entered_passes(
 
 /// Every leaf of ENCLS exits under a VMCS that `run` wrote from shadow `v` with "enable ENCLS
 /// exiting" in effect, whatever the VMCS held before: `run` writes the all-ones ENCLS-exiting
-/// bitmap with it (`ENCLS_EXITING`, hv-hwspec's `lemma_encls_all_exit`). A root VP's entries set
+/// bitmap with it (`ENCLS_EXITING`, hv-hwspec's `lemma_encls_all_exit`). Every entry of hv's sets
 /// the control wherever the processor allows it (`vmcs::proofs::lemma_encls`).
 pub proof fn lemma_encls_exits(prior: Map<u32, u64>, v: Vmcs, xss_exiting: u64, eax: u32)
     requires
@@ -356,9 +377,10 @@ pub proof fn lemma_t8()
     }
 }
 
-/// What `run` reads back (`spec::read_back`): `read_guest`'s reads (`spec::read_guest`), in `read`,
-/// with the bits of CR0 and CR4 that hv owns put back, and blocking by NMI perhaps dropped, in `v`.
-pub proof fn lemma_read_back(read: Vmcs, v: Vmcs)
+/// What `run` reads back after exit `e` (`spec::read_back`): `read_guest`'s reads
+/// (`spec::read_guest`), in `read`, with the bits of CR0 and CR4 that hv owns put back, and blocking
+/// by NMI dropped where the exit cut an NMI's delivery short, in `v`.
+pub proof fn lemma_read_back(read: Vmcs, v: Vmcs, e: Exit)
     requires
         read_guest(read),
         v == (Vmcs {
@@ -377,11 +399,16 @@ pub proof fn lemma_read_back(read: Vmcs, v: Vmcs)
             & !v.unchecked.cr0_mask,
         v.checked.guest.cr4 & !v.unchecked.cr4_mask == read.checked.guest.cr4
             & !v.unchecked.cr4_mask,
-        v.checked.guest.interruptibility & !8u32 == read.checked.guest.interruptibility & !8u32,
+        v.checked.guest.interruptibility == if nmi_cut_short(e.idt_vectoring_info) {
+            read.checked.guest.interruptibility & !8u32
+        } else {
+            read.checked.guest.interruptibility
+        },
     ensures
-        read_back(v),
+        read_back(v, e),
 {
     reveal(guest_read);
+    reveal(read_back);
     let x = choose|x: u64| #[trigger]
         vmx::gave(field::GUEST_INTERRUPTIBILITY, x) && x as u32
             == read.checked.guest.interruptibility;

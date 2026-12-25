@@ -43,7 +43,7 @@ use hv_smp::x2apic::Icr;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Caps, Intercepts};
 use hv_virt::event::Injection;
-use hv_virt::exit::{Exit, ExitInfo, HANDLED_LIMIT};
+use hv_virt::exit::{Exit, ExitInfo, GivenUp, HANDLED_LIMIT};
 use hv_virt::flush::{CheckSlot, Flush, Refreshed};
 use hv_virt::guest::{Owned, Reg, Segment};
 use hv_virt::nested::Rights;
@@ -687,6 +687,10 @@ impl<P: Processor> Processor for Counted<'_, P> {
 
     fn enter(&mut self, block: &mut P::Block, check: Tracked<Refreshed<'_>>) -> ExitInfo {
         self.inner.enter(block, check)
+    }
+
+    fn given_up(&self) -> Option<GivenUp> {
+        self.inner.given_up()
     }
 
     fn flush(&mut self, f: Flush) {

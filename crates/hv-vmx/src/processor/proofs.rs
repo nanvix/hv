@@ -38,8 +38,8 @@ use vstd::prelude::*;
 
 use super::spec::{
     accepts, access_rights, apic_unvirtualized, child_kept, controls, controls_pass, cpu_ok,
-    entry_ran, gave, guest, plain, ran_once, readied, soft_concluded, soft_switched,
-    spec_ctrl_concluded, unblocked,
+    entry_ran, gave, gave_up_on, guest, holds_read, plain, ran_once, reached, readied, said,
+    soft_concluded, soft_switched, spec_ctrl_concluded, took, unblocked,
 };
 use crate::block::Block;
 use crate::block::spec::{canonical_controls, canonical_guest, canonical_rights};
@@ -146,7 +146,7 @@ pub(crate) proof fn lemma_adopted_again(
                 0
             })) as u32,
             a2 == ((f2 & 0xffff_ffff) | 0xa2 | (n & (f2 >> 32)) | (proc2 as u64 & 0x40)) as u32,
-            n == 0x0410_1008u64 | 0x8000u64 || n == 0x0410_1008u64 & !0x0400_0000u64,
+            n == 0x8000u64 | 0x0410_1008u64 || n == 0x8000u64 | (0x0410_1008u64 & !0x0400_0000u64),
             ae == ((fe & 0xffff_ffff) | 0xc004) as u32 | 0x200 || ae == ((fe & 0xffff_ffff)
                 | 0xc004) as u32 & !0x200,
     ;
@@ -657,7 +657,7 @@ pub(crate) proof fn lemma_controls_ok(
                 0
             })) as u32 & !0x40_0004,
             p2 == ((f2 & 0xffff_ffff) | 0xa2 | (n & (f2 >> 32)) | (proc2 as u64 & 0x40)) as u32,
-            n == 0x0410_1008u64 | 0x8000u64 || n == 0x0410_1008u64 & !0x0400_0000u64,
+            n == 0x8000u64 | 0x0410_1008u64 || n == 0x8000u64 | (0x0410_1008u64 & !0x0400_0000u64),
             px == ((fx & 0xffff_ffff) | 0x3c_0204) as u32,
             pe == ((fe & 0xffff_ffff) | 0xc004) as u32 & !0x200,
             chosen1 == 0x9200_0008u64 | (proc1 as u64 & 0x6000_0c80) | (if proc1 & 0x18_0000
@@ -888,7 +888,7 @@ pub(crate) proof fn lemma_gave(
         c == (Block { exit_report: c.exit_report, gave: c.gave, ..b }),
         c.exit_report@ == m,
         if r.exit is Unsupported && !(info.exit is Unsupported) {
-            c.gave@ matches Gave::Refused(e, _) && e == info.exit
+            c.gave@ matches Gave::Refused(e, _, _) && e == info.exit
         } else {
             c.gave@ == g
         },
@@ -916,6 +916,124 @@ pub(crate) proof fn lemma_gave(
         assert(gave(q, c, m, g));
     } else if r.exit is Unsupported {
         assert(gave(q, c, m, c.gave@));
+    }
+}
+
+/// How the processor took exit `info` with report `m` (`spec::took`), as `conclude` gave it for block
+/// `b`, `g`, stays how it took the exit `r` with which `enter` ends, once block `c` keeps it: `info`
+/// itself, or the unsupported exit that hv makes of an access to a control register that it refuses
+/// (`exits::confirm_cr`).
+pub(crate) proof fn lemma_took(
+    b: Block,
+    c: Block,
+    m: hv_spec::exit::ExitInfo,
+    g: Gave,
+    info: ExitInfo,
+    r: ExitInfo,
+)
+    requires
+        c == (Block { exit_report: c.exit_report, gave: c.gave, ..b }),
+        took(g, m, info, b),
+        if r.exit is Unsupported && !(info.exit is Unsupported) {
+            g matches Gave::Decoded(raw, v) ==> c.gave@ == Gave::Refused(info.exit, raw, v)
+        } else {
+            c.gave@ == g
+        },
+        r == info || (info.exit is CrAccess && r == (ExitInfo {
+            exit: Exit::Unsupported { reason: info.reason },
+            ..info
+        })),
+    ensures
+        took(c.gave@, m, r, c),
+{
+    reveal(took);
+    assert(b.guest().regs =~= c.guest().regs);
+    match g {
+        Gave::Decoded(raw, v) | Gave::Refused(_, raw, v) => lemma_holds_read(b, c, v, raw),
+        _ => {},
+    }
+}
+
+/// Block `c`, which is `b` with another report of its exit, holds what VMREADs gave in shadow `v`
+/// after exit `e` where `b` does (`spec::holds_read`).
+proof fn lemma_holds_read(b: Block, c: Block, v: crate::vmcs::Vmcs, e: run::Exit)
+    requires
+        c == (Block { exit_report: c.exit_report, gave: c.gave, ..b }),
+    ensures
+        holds_read(b, v, e) ==> holds_read(c, v, e),
+{
+    let (x, y) = (Block { vmcs: v, ..b }, Block { vmcs: v, ..c });
+    assert(b.guest().regs =~= c.guest().regs);
+    assert(x.guest().regs =~= y.guest().regs);
+}
+
+/// VMREADs gave the guest state of shadow `w` after exit `e` (`run::spec::read_back`) if they gave
+/// `v`'s, and it's the same.
+pub(crate) proof fn lemma_read_back_kept(v: crate::vmcs::Vmcs, w: crate::vmcs::Vmcs, e: run::Exit)
+    requires
+        w.checked.guest == v.checked.guest,
+        w.unchecked == v.unchecked,
+    ensures
+        run::spec::read_back(v, e) ==> run::spec::read_back(w, e),
+{
+    reveal(run::spec::guest_read);
+    reveal(run::spec::read_back);
+}
+
+/// The processor took no exit that `enter` reports, or one that it put the block back for
+/// (`spec::took`): `enter` ends with the unsupported exit of a put-back, `info`, for the reason `g`.
+pub(crate) proof fn lemma_took_put_back(
+    g: Gave,
+    m: hv_spec::exit::ExitInfo,
+    info: ExitInfo,
+    b: Block,
+)
+    requires
+        info.exit == (Exit::Unsupported { reason: u32::MAX }),
+        match g {
+            Gave::Invalid(_) => info.reason == 0,
+            Gave::Unfit(_, _, raw) | Gave::Unkept(_, _, raw) => run::spec::read(raw) && info.reason
+                == raw.reason,
+            _ => false,
+        },
+    ensures
+        took(g, m, info, b),
+{
+    reveal(took);
+}
+
+/// hv learns of each NMI's and each machine check's exit (`said`). `conclude` says that the entry of
+/// block `b` ended as `g` records, with report `m` and exit `info` (`took`), and `enter` reports exit
+/// `e`, and records the entry as `h`, as for `lemma_took`.
+pub(crate) proof fn lemma_said(
+    b: Block,
+    g: Gave,
+    m: hv_spec::exit::ExitInfo,
+    info: ExitInfo,
+    e: Exit,
+    h: Gave,
+)
+    requires
+        took(g, m, info, b),
+        info.exit.described(m),
+        info.wf(),
+        e == info.exit || info.exit is CrAccess && e is Unsupported,
+        if e is Unsupported && !(info.exit is Unsupported) {
+            g matches Gave::Decoded(raw, v) ==> h == Gave::Refused(info.exit, raw, v)
+        } else {
+            h == g
+        },
+    ensures
+        said(h, e, gave_up_on(g, e)),
+{
+    reveal(took);
+    if let Gave::Decoded(raw, _) = g {
+        // A machine check that failed the entry has basic reason 41, and the other two have 0.
+        assert(0x8000_0029u32 & 0xffff == 0x29) by (bit_vector);
+        crate::exits::proofs::lemma_reasons();
+        if raw.reason != 0x8000_0029 && !(info.exit is Unsupported) {
+            crate::exits::proofs::lemma_acted_on(m, info.exit);
+        }
     }
 }
 

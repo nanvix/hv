@@ -24,7 +24,7 @@ use hv_virt::event::Injection;
 use hv_virt::event::spec::{interruption, len_fits, vectored};
 #[cfg(verus_only)]
 use hv_virt::exit::spec::unfit;
-use hv_virt::exit::{CrOp, Exit, ExitInfo, Linear};
+use hv_virt::exit::{CrOp, Exit, ExitInfo, GivenUp, Linear};
 use hv_virt::guest::{Reg, Segment};
 use hv_virt::nested::Rights;
 use hv_virt::reflect::DEBUG_CONDITIONS;
@@ -34,7 +34,7 @@ use crate::block::Block;
 use crate::run;
 
 #[cfg(verus_keep_ghost)]
-mod proofs;
+pub(crate) mod proofs;
 #[cfg(test)]
 mod tests;
 
@@ -350,8 +350,8 @@ fn exit(raw: &run::Exit, block: &Block) -> (e: Exit)
         52 => when(c.pin & 0x40 != 0 && block.timer.is_some(), Exit::TimerExpired, unsupported),
         54 => when(c.proc2 & 0x40 != 0, Exit::Wbinvd, unsupported),
         55 => Exit::Xsetbv,
-        // ENCLS, which a root VP's VMCS intercepts where the processor allows it, and which hv
-        // refuses as it does the VMX instructions, with #UD.
+        // ENCLS, which hv's VMCSs intercept where the processor allows it, and which hv refuses as
+        // it does the VMX instructions, with #UD.
         60 => when(c.proc2 & 0x8000 != 0, Exit::VirtInstruction, unsupported),
         _ => unsupported,
     }
@@ -370,6 +370,31 @@ fn when(on: bool, e: Exit, otherwise: Exit) -> (r: Exit)
         e
     } else {
         otherwise
+    }
+}
+
+/// What exit `raw` is, of the exits on which hv acts even where it gives them up
+/// (`run::spec::acted_on`): basic reason 0, with valid interruption information (§30.2.2) of type 2,
+/// an NMI's, or of type 3 with vector 18, a machine check's. An NMI's exit consumed the NMI, and
+/// leaves NMIs blocked (§30.1).
+pub(crate) fn acted_on(raw: &run::Exit) -> (r: Option<GivenUp>)
+    ensures
+        r == run::spec::acted_on(*raw),
+{
+    let info = raw.interruption_info;
+    let kind = (info >> 8) & 7;
+    proof {
+        proofs::lemma_interruption(info, raw.interruption_error_code);
+        proofs::lemma_reasons();
+    }
+    if raw.reason & 0xffff != 0 || info & 0x8000_0000 == 0 {
+        None
+    } else if kind == 2 {
+        Some(GivenUp::Nmi)
+    } else if kind == 3 && info & 0xff == 18 {
+        Some(GivenUp::MachineCheck)
+    } else {
+        None
     }
 }
 

@@ -205,6 +205,33 @@ pub open spec fn operand(insn: Insn) -> u8 {
     }
 }
 
+/// Guest `g` once hv completes access `insn`, of `len` bytes and operand size `size`, on a processor
+/// with capabilities `caps` (`cr_handled`), or None where it doesn't: the access exits, or hv
+/// refuses it.
+pub open spec fn done(caps: SvmCaps, g: Guest, insn: Insn, len: u8, size: u8) -> Option<Guest> {
+    let n = operand(insn);
+    match access(
+        caps,
+        regs(g),
+        (g.cr0_owned, g.cr4_owned),
+        mode(g),
+        insn,
+        g.reg(Reg::Gpr(n)),
+        size,
+    ) {
+        Access::Read { gpr, value } if n < 16 => Some(
+            completed(g, len).with_reg(Reg::Gpr(gpr), value),
+        ),
+        Access::Write { cr0, cr4, efer, .. } if n < 16 => Some(
+            completed(g, len).with_reg(Reg::Cr0, cr0).with_reg(Reg::Cr4, cr4).with_reg(
+                Reg::Efer,
+                efer,
+            ),
+        ),
+        _ => None,
+    }
+}
+
 /// What completing access `insn`, of `len` bytes and operand size `size`, on a processor with
 /// capabilities `caps`, does to block `old`, giving `new`, by its result `h`: as `access` decides
 /// it from the guest's registers. An exit is the access's, but one to CR0 outside CPL 0

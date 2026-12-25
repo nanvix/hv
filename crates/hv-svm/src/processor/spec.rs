@@ -11,7 +11,7 @@ use hv_virt::block::spec::Placement;
 use hv_virt::caps::Caps;
 use hv_virt::event::Injection;
 use hv_virt::event::spec::len_fits;
-use hv_virt::exit::{Exit, ExitInfo};
+use hv_virt::exit::{Exit, ExitInfo, GivenUp};
 use hv_virt::guest::spec::{Guest, ran};
 use hv_virt::guest::{Activity, Reg};
 use vstd::prelude::*;
@@ -22,8 +22,10 @@ use crate::block::events::Window;
 use crate::block::events::spec::{debug_taken, own_debug, window_at_entry};
 use crate::block::exit::spec::{nmi_owed, source};
 use crate::block::exit::{Broke, End, Route};
-use crate::exits::decode::spec::debug_conditions;
+use crate::exits::decode::Decoded;
+use crate::exits::decode::spec::{debug_conditions, decode};
 use crate::step::Armed;
+use crate::step::spec::{armed as stepping_over, stepping};
 
 verus! {
 
@@ -185,6 +187,31 @@ pub open spec fn enters(b0: Block, b: Block) -> bool {
     at_entry(b0, b) && !(debug is Intercepted) && !(debug is Refused)
 }
 
+/// Guest `h` is guest `g` as step `a` runs it over one instruction (`step::arm`), not the IRET that
+/// ends a blocked NMI: the one in the guest's interrupt shadow, for its NMI window.
+pub open spec fn shadow_stepped(g: Guest, h: Guest, a: Armed) -> bool {
+    &&& h == stepping(g)
+    &&& exists|bytes: Seq<u8>| #[trigger] stepping_over(g, bytes, false) == Some(a)
+}
+
+/// What goes in at the next VMRUN of the run from block `b0`, block `b`'s guest with step `armed`, is
+/// exactly what the run's last route left (`block::exit::spec::taken_back`), or its start:
+/// - without a step, the guest at the entry, once a pending #DB is taken (`enters`);
+/// - with the exit pipeline's step over an IRET, that step and the guest that the pipeline left
+///   (`Route::Step`);
+/// - with a step of the run's own, the guest at the entry as it steps (`shadow_stepped`).
+pub open spec fn goes_in(b0: Block, b: Block, armed: Option<Armed>) -> bool {
+    let t = b.spec_routed();
+    match armed {
+        None => enters(b0, b),
+        Some(a) => {
+            ||| t.end is Routed && t.route == Route::Step(a) && b.guest() == t.guest
+            ||| exists|h: Block| #[trigger]
+                enters(b0, h) && h.spec_routed() == t && shadow_stepped(h.guest(), b.guest(), a)
+        },
+    }
+}
+
 /// The exit pipeline routed the last exit that it took from block `b`'s guest back into the guest
 /// (`Route::Again`, `Route::Step`).
 pub open spec fn reentered(b: Block) -> bool {
@@ -223,6 +250,18 @@ pub open spec fn gave_up(b: Block, info: ExitInfo) -> bool {
             &&& info.reason == 0 && info.exit == (Exit::Unsupported { reason })
         },
         _ => false,
+    }
+}
+
+/// The exit that a run gave up which reports exit `info`, if it's a machine check's, on which hv
+/// acts all the same (`Processor::gave_up_on`): `info` has the exit's code (`gave_up`), which hv
+/// decodes to a machine check, whatever else the exit reports (`exits::decode`).
+pub open spec fn gave_up_on(info: ExitInfo) -> Option<GivenUp> {
+    let exit = decode(info.reason as u64, 0, 0, 0);
+    if info.exit is Unsupported && exit == Decoded::Exit(Exit::MachineCheck { entry: false }) {
+        Some(GivenUp::MachineCheck)
+    } else {
+        None
     }
 }
 

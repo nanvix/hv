@@ -22,7 +22,7 @@ use core::sync::atomic::AtomicU32;
 #[cfg(verus_keep_ghost)]
 use hv_hwspec::svm::caps::SvmCaps;
 #[cfg(verus_keep_ghost)]
-use hv_hwspec::svm::exit::VMEXIT_SHUTDOWN;
+use hv_hwspec::svm::exit::{VMEXIT_INVALID, VMEXIT_SHUTDOWN, save_defined};
 use hv_intrinsics::svm::{Entry, Gprs, Kick, Switch, vmrun_guest};
 #[cfg(verus_keep_ghost)]
 use hv_virt::block::ControlBlock;
@@ -104,8 +104,16 @@ impl Block {
     /// It's hv's only VMRUN of a block, and each uses up what hv prepared for it on this processor,
     /// `cpu` (`Prepared::of`): the VMCB is the one that hv composed, and its ASID and TLB_CONTROL
     /// are the ones that the processor's pool gives for its nested root, after the processor's check
-    /// and its take of its flush request. `cpu` is there for that alone. The VMRUN gives back a
-    /// record of itself, for the processor's ASIDs (`Cpu::exited`), and a gated entry gives none.
+    /// and its take of its flush request. The VMRUN gives back a record of itself, for the
+    /// processor's ASIDs (`Cpu::exited`), and a gated entry gives none.
+    ///
+    /// The record also says from which view of the block hv composed the VMRUN, what the guest found
+    /// in the processor's registers, if it ran, before any event that the VMRUN injects, and what it
+    /// left there, if the exit defines that (`regs::found`, `regs::left`): the VMCB's, by hv-hwspec's
+    /// model of SVM's world switches; the general registers but RAX and RSP in `gprs`, which the
+    /// trampoline loads and saves; and DR0 to DR3 in `debug`, which stay in the processor. If the
+    /// guest ran, the VMRUN adds its run to the processor's (`Cpu::spec_runs`), so that no run is
+    /// missing there. `cpu` is there for these alone.
     ///
     /// # Safety
     ///
@@ -122,20 +130,48 @@ impl Block {
         gate: Option<&AtomicU32>,
         switch: &mut Switch,
         kick: Option<&Kick<'_>>,
-        cpu: &Cpu,
+        cpu: &mut Cpu,
         Tracked(prepared): Tracked<Prepared<'_>>,
     ) -> (r: (Entry, Tracked<Option<Vmrun>>))
         requires
-            prepared.of(*cpu, *old(self), *old(switch)),
+            prepared.of(*old(cpu), *old(self), *old(switch)),
         ensures
             *final(self) == (Block { perm: final(self).perm, ..*old(self) }),
             final(self).perm@.ptr() == old(self).perm@.ptr(),
             final(self).perm@.is_init(),
-            r.0 is Gated ==> final(self).page() == old(self).page() && r.1@ is None,
+            r.0 is Gated ==> {
+                &&& final(self).page() == old(self).page()
+                &&& final(cpu).spec_runs() == old(cpu).spec_runs()
+                &&& r.1@ is None
+            },
             r.0 is Exited ==> spec::run_frame(old(self).page(), final(self).page()),
-            r.0 is Exited ==> (r.1@ matches Some(v) && v.cpu() == prepared.permit.cpu()
-                && prepared.permit.given() == Some(v.with()) && v.code()
-                == final(self).page().control.exit_code),
+            r.0 is Exited ==> (r.1@ matches Some(v) && {
+                &&& v.cpu() == prepared.permit.cpu()
+                &&& prepared.permit.given() == Some(v.with())
+                &&& v.code() == final(self).page().control.exit_code
+                &&& v.info2() == final(self).page().control.exit_info2
+                &&& v.guest() == prepared.taken.guest()
+                &&& final(cpu).spec_runs() == if v.code() == VMEXIT_INVALID {
+                    old(cpu).spec_runs()
+                } else {
+                    old(cpu).spec_runs().push(regs::run_of(v))
+                }
+                &&& v.code() != VMEXIT_INVALID ==> regs::found(
+                    old(cpu).spec_caps()@,
+                    old(self).page()@,
+                    old(gprs).regs@,
+                    old(debug).held(),
+                    v.found(),
+                )
+                &&& save_defined(v.code()) ==> regs::left(
+                    old(self).page()@,
+                    final(self).page()@,
+                    final(gprs).regs@,
+                    final(debug).held(),
+                    v.left(),
+                )
+            }),
+            final(cpu).ran_since(old(cpu)),
     {
         // SAFETY: the caller's, for the block's VMCB at its physical address.
         let e = unsafe { vmrun_guest(gprs, self.pa, host, gate, switch, kick) };
@@ -145,7 +181,12 @@ impl Block {
     /// Runs the block's guest on this processor until its next #VMEXIT, as `run_raw` describes, with
     /// the block's registers in the processor: the VMCB's, which VMRUN and the trampoline's VMLOAD
     /// load; the general registers, which the trampoline does; and DR0 to DR3, which this loads
-    /// before the VMRUN and takes back after it (`debug`), since no VM transition switches them.
+    /// before the VMRUN and takes back after it (`debug`), since no VM transition switches them. This
+    /// proves two things (`regs::ran_on_own`) of the registers that hv-svm switches, but for the four
+    /// that it changes itself around a run, and IA32_SPEC_CTRL (`regs::covered`). If the guest ran, it
+    /// found in each what the block holds for it, but in LSTAR, CSTAR, and KernelGsBase only where
+    /// that's a canonical address (`regs::loadable`). And if the exit defines what the guest left,
+    /// which a shutdown doesn't, the block then holds that in each.
     ///
     /// The VMCB holds what `spec::run_frame` allows, the view's registers change, but for
     /// IA32_DEBUGCTL, which only the exit's take-back changes (`conclude_switch`), and nothing else
@@ -166,11 +207,11 @@ impl Block {
         gate: Option<&AtomicU32>,
         switch: &mut Switch,
         kick: Option<&Kick<'_>>,
-        cpu: &Cpu,
+        cpu: &mut Cpu,
         Tracked(prepared): Tracked<Prepared<'_>>,
     ) -> (r: (Entry, Tracked<Option<Vmrun>>))
         requires
-            prepared.of(*cpu, *old(self), *old(switch)),
+            prepared.of(*old(cpu), *old(self), *old(switch)),
         ensures
             final(self).spec_routed() == old(self).spec_routed(),
             final(self).guest() == (Guest {
@@ -192,10 +233,21 @@ impl Block {
                 self,
             ).guest(),
             r.0 is Exited ==> spec::run_frame(old(self).page(), final(self).page()),
-            r.0 is Exited ==> (r.1@ matches Some(v) && v.cpu() == prepared.permit.cpu()
-                && prepared.permit.given() == Some(v.with()) && v.code()
-                == final(self).page().control.exit_code),
-            r.0 is Gated ==> r.1@ is None,
+            r.0 is Exited ==> (r.1@ matches Some(v) && {
+                &&& v.cpu() == prepared.permit.cpu()
+                &&& prepared.permit.given() == Some(v.with())
+                &&& v.code() == final(self).page().control.exit_code
+                &&& v.info2() == final(self).page().control.exit_info2
+                &&& v.guest() == prepared.taken.guest()
+                &&& final(cpu).spec_runs() == if v.code() == VMEXIT_INVALID {
+                    old(cpu).spec_runs()
+                } else {
+                    old(cpu).spec_runs().push(regs::run_of(v))
+                }
+                &&& regs::ran_on_own(old(cpu).spec_caps()@, *old(self), *final(self), v)
+            }),
+            r.0 is Gated ==> r.1@ is None && final(cpu).spec_runs() == old(cpu).spec_runs(),
+            final(cpu).ran_since(old(cpu)),
             old(self).canonical() && !(r.0 is Exited && final(self).page().control.exit_code
                 == VMEXIT_SHUTDOWN) ==> final(self).exited(),
     {
@@ -206,31 +258,91 @@ impl Block {
         // writes them nowhere else.
         let mut debug = unsafe { DebugRegs::new() };
         debug.load(&self.dr);
+        // SAFETY: the caller's. `debug` is this processor's, as above.
+        let (e, ran) = unsafe {
+            self.run_loaded(&mut debug, host, gate, switch, kick, cpu, Tracked(prepared))
+        };
+        proof {
+            if e is Exited {
+                proofs::lemma_run_kept(*old(self), *self);
+            } else {
+                assert(self.guest().regs =~= old(self).guest().regs);
+            }
+        }
+        (e, ran)
+    }
+
+    /// The VMRUN of `run`, once the processor holds the block's DR0 to DR3 (`debug`): it hands the
+    /// block's general registers over, and takes back what the guest left in them and in DR0 to DR3.
+    /// It proves what `run` says of the registers, and `run` proves what the block keeps
+    /// (`proofs::lemma_run_kept`), so that neither query carries the other's terms.
+    ///
+    /// # Safety
+    ///
+    /// As `run`'s. `debug` is this processor's.
+    #[allow(clippy::too_many_arguments, reason = "the VMRUN's, its registers, and what it uses up")]
+    unsafe fn run_loaded(
+        &mut self,
+        debug: &mut DebugRegs,
+        host: u64,
+        gate: Option<&AtomicU32>,
+        switch: &mut Switch,
+        kick: Option<&Kick<'_>>,
+        cpu: &mut Cpu,
+        Tracked(prepared): Tracked<Prepared<'_>>,
+    ) -> (r: (Entry, Tracked<Option<Vmrun>>))
+        requires
+            prepared.of(*old(cpu), *old(self), *old(switch)),
+            old(debug).held() == old(self).dr@,
+        ensures
+            *final(self) == (Block {
+                perm: final(self).perm,
+                gprs: final(self).gprs,
+                dr: final(self).dr,
+                ..*old(self)
+            }),
+            r.0 is Gated ==> {
+                &&& final(self).page() == old(self).page()
+                &&& final(self).gprs == old(self).gprs
+                &&& final(self).dr == old(self).dr
+            },
+            r.0 is Exited ==> spec::run_frame(old(self).page(), final(self).page()),
+            r.0 is Exited ==> (r.1@ matches Some(v) && {
+                &&& v.cpu() == prepared.permit.cpu()
+                &&& prepared.permit.given() == Some(v.with())
+                &&& v.code() == final(self).page().control.exit_code
+                &&& v.info2() == final(self).page().control.exit_info2
+                &&& v.guest() == prepared.taken.guest()
+                &&& final(cpu).spec_runs() == if v.code() == VMEXIT_INVALID {
+                    old(cpu).spec_runs()
+                } else {
+                    old(cpu).spec_runs().push(regs::run_of(v))
+                }
+                &&& regs::ran_on_own(old(cpu).spec_caps()@, *old(self), *final(self), v)
+            }),
+            r.0 is Gated ==> r.1@ is None && final(cpu).spec_runs() == old(cpu).spec_runs(),
+            final(cpu).ran_since(old(cpu)),
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
         let mut gprs = Gprs { regs: self.gprs };
         // SAFETY: the caller's.
         let (e, ran) = unsafe {
-            self.run_raw(&mut gprs, &mut debug, host, gate, switch, kick, cpu, Tracked(prepared))
+            self.run_raw(&mut gprs, debug, host, gate, switch, kick, cpu, Tracked(prepared))
         };
         if let Entry::Exited = e {
             self.gprs = gprs.regs;
             self.dr = debug.save();
-        }
-        proof {
-            proofs::lemma_reg(*self, Reg::DebugCtl);
-            proofs::lemma_reg(*old(self), Reg::DebugCtl);
-            let (b, a) = (old(self).page()@, self.page()@);
-            if e is Exited {
-                // #VMEXIT keeps the TSC offset, nCR3, the maps' addresses, and the other controls
-                // that `exited` reads, after a shutdown too (`switch_frame`, `shutdown_frame`).
-                assert(a.control.tsc_offset == b.control.tsc_offset);
-                assert(a.control.nested_cr3 == b.control.nested_cr3);
-                assert(a.control.iopm_base_pa == b.control.iopm_base_pa);
-                assert(a.control.msrpm_base_pa == b.control.msrpm_base_pa);
-                assert(a.control.nested_control == b.control.nested_control);
-                assert(a.control.virtualization_extensions == b.control.virtualization_extensions);
-                assert(a.control.vmcb_clean == b.control.vmcb_clean);
-            } else {
-                assert(self.guest().regs =~= old(self).guest().regs);
+            proof {
+                regs::proofs::lemma_ran_on_own(
+                    prepared,
+                    *old(cpu),
+                    *old(self),
+                    *self,
+                    *old(switch),
+                    ran@->0,
+                );
             }
         }
         (e, ran)
@@ -437,6 +549,7 @@ impl Block {
             final(cpu).spec_caps() == old(cpu).spec_caps(),
             final(cpu).spec_hsave() == old(cpu).spec_hsave(),
             final(cpu).spec_mitigations() == old(cpu).spec_mitigations(),
+            final(cpu).spec_runs() == old(cpu).spec_runs(),
             final(cpu).spec_asids().spec_cpu() == old(cpu).spec_asids().spec_cpu(),
             final(cpu).spec_asids().spec_last() == old(cpu).spec_asids().spec_last(),
             final(cpu).spec_asids().kept(old(cpu).spec_asids()),
@@ -513,6 +626,7 @@ impl Block {
             final(cpu).spec_caps() == old(cpu).spec_caps(),
             final(cpu).spec_hsave() == old(cpu).spec_hsave(),
             final(cpu).spec_mitigations() == old(cpu).spec_mitigations(),
+            final(cpu).spec_runs() == old(cpu).spec_runs(),
             final(cpu).spec_asids().spec_cpu() == old(cpu).spec_asids().spec_cpu(),
             final(cpu).spec_asids().spec_last() == old(cpu).spec_asids().spec_last(),
             final(cpu).spec_asids().kept(old(cpu).spec_asids()),
