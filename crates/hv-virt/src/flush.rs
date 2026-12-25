@@ -111,10 +111,10 @@ impl<'a> Refreshed<'a> {
 }
 
 /// What a processor that enters the guest again by itself makes of the check that `enter`'s caller
-/// made (`Refreshed`): that check, until its first entry takes it (`first`), and the CPU's slot,
-/// which the check borrowed, and which each of the processor's own checks borrows in turn until its
-/// entry (hv-svm's `Reentry::reenter`). So none of those outlives `enter`, and there's never one
-/// beside another. Only `lend_slot` makes a loan, for hv-svm's run alone.
+/// made (`Refreshed`): that check, until its first entry takes it (`callers_check`), and the CPU's
+/// slot, which the check borrowed, and which each of the processor's own checks borrows in turn until
+/// its entry (hv-svm's `Reentry::reenter`). So none of those outlives `enter`, and there's never one
+/// beside another.
 pub struct Loan<'a> {
     // Only ghost code reads them, and plain builds erase ghost code.
     #[allow(dead_code)]
@@ -143,8 +143,27 @@ impl<'a> Loan<'a> {
         self.fresh@
     }
 
-    /// The caller's check, for the processor's first entry.
-    pub fn first<'b>(&'b mut self) -> (check: Tracked<Refreshed<'b>>)
+    /// The loan of the slot that `check` borrowed, with `check` in it.
+    // Only ghost code reads `check`, and plain builds erase ghost code.
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+    pub fn of(check: Tracked<Refreshed<'a>>) -> (loan: Self)
+        ensures
+            loan.root() == check@.root(),
+            loan.cpu() == check@.cpu(),
+            loan.fresh(),
+    {
+        Loan {
+            root: Ghost(check@.root),
+            cpu: Ghost(check@.cpu),
+            fresh: Ghost(true),
+            slot: PhantomData,
+        }
+    }
+
+    /// The caller's check, for the processor's first entry. It's the CPU's latest by the precondition
+    /// alone, which nothing checks in hv's glue. So its name is restricted (docs/TRUSTED.md,
+    /// "Restricted names"): only hv-svm's run calls it, for its first VMRUN.
+    pub fn callers_check<'b>(&'b mut self) -> (check: Tracked<Refreshed<'b>>)
         requires
             old(self).fresh(),
         ensures
@@ -157,21 +176,6 @@ impl<'a> Loan<'a> {
         self.fresh = Ghost(false);
         Tracked(Refreshed { root: self.root@, cpu: self.cpu@, slot: PhantomData })
     }
-}
-
-/// Lends the slot that `check` borrowed on, with `check` in the loan. The check that `Loan::first`
-/// then gives is the CPU's latest by its precondition alone, which nothing checks in hv's glue. So
-/// the name is restricted (docs/TRUSTED.md, "Restricted names"): only hv-svm's run calls it, for
-/// the VMRUNs that it makes again by itself.
-// Only ghost code reads `check`, and plain builds erase ghost code.
-#[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
-pub fn lend_slot(check: Tracked<Refreshed<'_>>) -> (loan: Loan<'_>)
-    ensures
-        loan.root() == check@.root(),
-        loan.cpu() == check@.cpu(),
-        loan.fresh(),
-{
-    Loan { root: Ghost(check@.root), cpu: Ghost(check@.cpu), fresh: Ghost(true), slot: PhantomData }
 }
 
 } // verus!
