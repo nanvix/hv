@@ -850,6 +850,8 @@ hold, below).
     doesn't: hv delivers it once, after both calls.
   - That each hold of a stage B VP's lock in its run finds the APIC side that hv-spec's steps left, which other CPUs'
     deliveries write, too: [composition](composition.md#transitions-and-the-abstraction) argues it (#2820).
+  - That a VP's run writes a stage A VP's slot, or a stage B VP's APIC side, only in its steps. A run that also
+    asserted an event of its own there would still verify: that hv's doesn't is code and review.
   - That an IPI's receivers get their kicks: tests check it. A lost kick would only delay an event, and liveness is out
     of scope.
 - **Trusted.** Under VMX, that an NMI that the guest took blocks the next until its IRET: the processor tracks the
@@ -1889,6 +1891,9 @@ that stand below, under "Not proved", "Trusted", and "Open".
     (`follows::live`). That the host loads it before the run, reads a call's XMMs from it, and saves it after the run,
     which makes the record that the dispatch parks (`lemma_live_shown`), is the word of hv's DispatchVp glue, and that
     the guest gets it and leaves it so, and that hv changes none of it between two of the VP's runs, is #3026's.
+  - **The exit of the VMM's window.** A run opens the windows that the VMM asks for (above). That it hands the exit of
+    such a window to the VMM, and doesn't pass over it as over one of its own (`child::steps::passes`), is the code's.
+    Host tests check it.
   - **DispatchVp's return to the root (#3031).** It's the glue's, and it differs from the model's in one place: a VP
     that hv refuses to enter in the run goes to the VMM as `EXIT`, with a message, where the model's `Yield` returns
     `INTERRUPTED`. A rare return has a statement, but no step of the model's: a run that `dispatch::finish_run` makes a
