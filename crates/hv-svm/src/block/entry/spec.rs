@@ -62,7 +62,7 @@ pub open spec fn eventinj(i: Option<Injection>) -> u64 {
 ///   the child's. Not for the root: most of its port I/O runs natively, and of an SMI that an I/O
 ///   instruction raised, the exit loses the processor's own (Table 15-14), while with another
 ///   pending, "the effect of executing STGI in the hypervisor is undefined" (§15.22.3). A child's
-///   port I/O all exits.
+///   port I/O all exits (hv-vp's `lemma_ports_exit`).
 pub open spec fn entry_vectors(b: Block) -> Vectors {
     let g = b.guest();
     let x = vectors(g.intercepts, false);

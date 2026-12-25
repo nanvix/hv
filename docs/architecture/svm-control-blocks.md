@@ -19,11 +19,12 @@ The backend reports what the interface's capabilities ask, from CPUID and the VM
   addresses for the machine's. The root's VMCB doesn't (#3123), since most of the root's port I/O runs natively, and an
   SMI that one of the guest's own I/O instructions raised mustn't be intercepted. One from outside the processor stays
   pending after the exit, and "the effect of executing STGI in the hypervisor is undefined" then (§15.22.3). One that the
-  processor raises itself, for a port that the firmware traps, is gone (Table 15-14). A child's port I/O all exits, so
-  its SMIs come from elsewhere, such as from the root's I/O on another CPU. In the root's context, a handler finds what
-  it would find on bare metal, since the root's addresses are the machine's. VMX's default treatment has no such exit for
-  any guest. The processor ignores the intercept where firmware has set HWCR.SMMLOCK (§15.13.3), as it usually does, so
-  there a child's SMIs run in guest mode too, as under any hypervisor on such a platform.
+  processor raises itself, for a port that the firmware traps, is gone (Table 15-14). A child's port I/O all exits
+  (hv-vp's `lemma_ports_exit`), so its SMIs come from elsewhere, such as from the root's I/O on another CPU. In the
+  root's context, a handler finds what it would find on bare metal, since the root's addresses are the machine's. VMX's
+  default treatment has no such exit for any guest. The processor ignores the intercept where firmware has set
+  HWCR.SMMLOCK (§15.13.3), as it usually does, so there a child's SMIs run in guest mode too, as under any hypervisor on
+  such a platform.
 
   The manual leaves one case open: an INS of the root's whose store faults in hv's tables. It doesn't say whether the
   processor has read the port by then. If it has, and the read raised an SMI, that SMI waits for STGI after the exit,

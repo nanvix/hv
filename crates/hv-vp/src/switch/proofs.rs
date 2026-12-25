@@ -11,12 +11,13 @@ use hv_hwspec::regs::*;
 use hv_virt::block::ControlBlock;
 use hv_virt::block::spec::{CET_S, CET_U};
 use hv_virt::filter::FilterPolicy;
+use hv_virt::filter::spec::Filter;
 
 use super::spec::*;
 use super::view::msr_slot;
 use super::{
     ChildFilter, IA32_CSTAR, IA32_FMASK, IA32_KERNEL_GS_BASE, IA32_LSTAR, IA32_SPEC_CTRL,
-    IA32_STAR, IA32_TSC_AUX, IA32_XSS, SWITCHED_MSRS,
+    IA32_STAR, IA32_TSC_AUX, IA32_XSS, SWITCHED_MSRS, children_filter,
 };
 use crate::child::mtrr::spec::answered;
 use crate::exits::IA32_PRED_CMD;
@@ -101,13 +102,29 @@ pub proof fn lemma_disjoint<B: ControlBlock>(r: Reg, spec_ctrl: bool)
 
 /// Every MSR that a children's filter `f` lets a child access without an exit is one that the
 /// backend or hv-vp switches, on either backend, with IA32_SPEC_CTRL switched as `f` says (T6).
+/// It asks the filter itself, and not `ChildFilter::native`, which the filter is written with.
 pub proof fn lemma_filter_switched<B: ControlBlock>(f: ChildFilter, msr: u32, write: bool)
     requires
-        f.native(msr, write),
+        !(f.view().msr)(msr, write),
     ensures
         switched::<B>(Reg::Msr(msr), f.spec_ctrl),
 {
     lemma_switched::<B>(Reg::Msr(msr), f.spec_ctrl);
+}
+
+/// Every access of a child's to a port exits, whatever the port and the access's size, under each
+/// filter `f` that hv gives a child (`children_filter`). So no child reaches a device of the root's,
+/// or puts the machine to sleep, through a port by itself (T3): hv hands each access to the child's
+/// VMM (hv-virt's `route`). Every child's block has such a filter (`record::spec::child_exits`),
+/// and the processor exits by the block's filter (each backend's `lemma_filter_exits`).
+pub proof fn lemma_ports_exit(f: Filter, port: u16, size: u8)
+    requires
+        children_filter(f),
+    ensures
+        (f.port)(port),
+        f.port_io_exits(port, size),
+{
+    reveal(children_filter);
 }
 
 /// A child's reads and writes of the local APIC's MSRs (`apic_msr`) all exit, whether or not hv
