@@ -372,6 +372,7 @@ impl Block {
                 let ghost g1 = self.guest();
                 let f = step::finish(self, a, code, info1, info2);
                 proof {
+                    assert(2u32 == 1u32 << 1u8) by (bit_vector);
                     proofs::lemma_ran_trans(b0.guest(), g1, self.guest());
                     if f is Exit {
                         proofs::lemma_finished_left(g1, a, code, info1, info2);
@@ -426,6 +427,7 @@ impl Block {
             spec::vectors(v, i),
             len_fits(b0.guest().injection) ==> len_fits(i),
             f matches Finished::Deliver(e) ==> len_fits(Some(e)),
+            spec::step_caught(old(self).guest(), exit.0, f),
         ensures
             spec::kept(*old(self), *final(self)),
             spec::routed(b0.guest(), *final(self), r),

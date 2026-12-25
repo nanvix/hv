@@ -5,7 +5,7 @@
 
 use hv_hwspec::svm::caps::SvmCaps;
 use hv_hwspec::svm::delivery::interrupt_shadow;
-use hv_hwspec::svm::exit::{VMEXIT_EXCP0, VMEXIT_IRET, VMEXIT_NMI};
+use hv_hwspec::svm::exit::{VMEXIT_EXCP0, VMEXIT_INTR, VMEXIT_IRET, VMEXIT_NMI, VMEXIT_SMI};
 use hv_spec::exit as model;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps;
@@ -374,18 +374,31 @@ pub open spec fn decoded_back(
     left: Guest,
 ) -> bool {
     match decode(exit.0, exit.1, exit.2, b.guest().reg(Reg::Dr6)) {
-        Decoded::Again => goes_on(b.guest(), cut, r, left),
+        Decoded::Again => exit.0 == VMEXIT_SMI && goes_on(b.guest(), cut, r, left),
         Decoded::Exit(_) => false,
         Decoded::Instruction => r is Again && cut is None && insn_back(b, exit, bytes, caps)
             == Some(left),
     }
 }
 
+/// Where `f` takes the exit with code `code` back into guest `g`, only a step of hv's caught it: the
+/// step's own #DB, or a physical interrupt that the block doesn't intercept (`Again`), or an exception
+/// that it doesn't intercept, which goes to the guest (`Deliver`, `planned`).
+pub open spec fn step_caught(g: Guest, code: u64, f: Finished) -> bool {
+    match f {
+        Finished::Again => code == VMEXIT_EXCP0 + 1 || code == VMEXIT_INTR
+            && !g.intercepts.external_interrupt,
+        Finished::Deliver(e) => e matches Injection::Exception { vector, error_code } && code
+            == VMEXIT_EXCP0 + vector && planned(g, Handled::Raise { vector, error_code }) is Some,
+        Finished::Exit => true,
+    }
+}
+
 /// How `r` takes block `b`'s guest back in, as guest `left`, after an exit with code, EXITINFO1, and
 /// EXITINFO2 `exit`, which ended the entry's step as `f` says and cut short the delivery of `cut`, with
 /// the bytes `bytes` at RIP, after an entry that kicked its own CPU if `kicked`:
-/// - after an exit that only a step of hv's caught, the guest goes on with the event that the exit cut
-///   short, or with the exception that the step caught, to deliver;
+/// - after an exit that only a step of hv's caught (`step_caught`), the guest goes on with the event
+///   that the exit cut short, or with the exception that the step caught, to deliver;
 /// - after an exit of hv's own, as `own_back` says, and after any other, as `decoded_back` does.
 pub open spec fn goes_back(
     b: Block,
@@ -398,7 +411,8 @@ pub open spec fn goes_back(
     r: Route,
     left: Guest,
 ) -> bool {
-    match f {
+    &&& step_caught(b.guest(), exit.0, f)
+    &&& match f {
         Finished::Again => goes_on(b.guest(), cut, r, left),
         Finished::Deliver(e) => cut is None && goes_on(b.guest(), Some(e), r, left),
         Finished::Exit => if own(exit.0, kicked) {
