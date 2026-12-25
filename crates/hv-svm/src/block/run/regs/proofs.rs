@@ -167,6 +167,54 @@ proof fn lemma_view_msr(b: Block, index: u32)
     assert(((h << 32) | (l & 0xffff_ffff)) & 0xffff_ffff == l & 0xffff_ffff) by (bit_vector);
 }
 
+/// Guest states `x` and `y` with the same EFER.LMA, and with the same bits that the processor gives
+/// back of CS's attributes, are in the same mode.
+proof fn lemma_mode(x: model::Save, y: model::Save)
+    requires
+        x.efer & 0x400 == y.efer & 0x400,
+        x.cs.attributes & 0x602 == y.cs.attributes & 0x602,
+    ensures
+        mode(x) == mode(y),
+{
+    let (e, f, a, b) = (x.efer, y.efer, x.cs.attributes, y.cs.attributes);
+    assert((e & (1u64 << 10u64) != 0) == (f & (1u64 << 10u64) != 0)) by (bit_vector)
+        requires
+            e & 0x400 == f & 0x400,
+    ;
+    assert(((a as u64) & (1u64 << 9u64) != 0) == ((b as u64) & (1u64 << 9u64) != 0)) by (bit_vector)
+        requires
+            a & 0x602 == b & 0x602,
+    ;
+}
+
+/// A block's view has the mode that its VMCB gives the guest.
+proof fn lemma_view_mode(b: Block)
+    ensures
+        b.guest().mode() == mode(b.page()@.save),
+{
+    let v = b.page().save;
+    lemma_reg(b, Reg::Efer);
+    lemma_reg(b, Reg::Attributes(Name::Cs));
+    let (e, own) = (
+        v.efer,
+        if b.svme {
+            SVME
+        } else {
+            0
+        },
+    );
+    assert((((e & !0x1000u64) | own) & 0x400 != 0) == (e & (1u64 << 10u64) != 0)) by (bit_vector)
+        requires
+            own == 0 || own == 0x1000,
+    ;
+    let (a, k) = (v.cs.attributes, b.reserved[crate::block::spec::number(Name::Cs)] as u64);
+    let w = attributes(a as u64, k);
+    assert((w & 0x2000 != 0) == ((a as u64) & (1u64 << 9u64) != 0)) by (bit_vector)
+        requires
+            w == ((a as u64) & 0xff) | (((a as u64) & 0xf00) << 4) | ((k & 0xf) << 8),
+    ;
+}
+
 /// A block's view gives register `r` as the block holds it: what's due to its guest (`due`) is what
 /// a processor that holds the block's state holds in it (`held`), once the VMCB's CPL is the one
 /// that the guest runs at (`cpl_in`).
@@ -179,7 +227,10 @@ proof fn lemma_view(b: Block, r: HwReg)
 {
     lemma_covered(r);
     match r {
-        HwReg::Gpr(n) => lemma_reg(b, Reg::Gpr(n)),
+        HwReg::Gpr(n) => {
+            lemma_reg(b, Reg::Gpr(n));
+            lemma_view_mode(b);
+        },
         HwReg::Cr0 | HwReg::Cr0CacheControl => lemma_reg(b, Reg::Cr0),
         HwReg::Cr2 => lemma_reg(b, Reg::Cr2),
         HwReg::Cr3 => lemma_reg(b, Reg::Cr3),
@@ -332,6 +383,8 @@ proof fn lemma_found(caps: SvmCaps, b: Block, g: State, r: HwReg)
         _ => SegmentReg::Es,
     };
     lemma_bases(caps, b, s);
+    lemma_compared(SegmentReg::Cs, v.cs.attributes, x.cs.attributes);
+    lemma_mode(v, x);
     if r is Segment || r is Msr {
         lemma_cpl_loaded(v, x);
         lemma_segment_loaded(caps, s, segment_in(v, s), segment_in(x, s), cpl_in(v));
@@ -353,6 +406,7 @@ proof fn lemma_left(before: model::Vmcb, a: Block, g: State, r: HwReg)
     assert(unsaved(before, a.page()@).control == a.page()@.control);
     lemma_mode_bits(v.cr0, x.cr0);
     lemma_mode_bits(v.rflags, x.rflags);
+    lemma_mode(v, x);
     if let HwReg::Segment(n) = r {
         lemma_compared(n, segment_in(v, n).attributes, segment_in(x, n).attributes);
     }
@@ -432,6 +486,14 @@ pub(in crate::block) proof fn lemma_settles(b: Block, a: Block)
     let c = s.cpl;
     assert((c & 3) & 3 == c & 3) by (bit_vector);
     assert(cpl_in(a.page()@.save) == t.cpl & 3 && cpl_in(b.page()@.save) == t.cpl);
+    assert((efer | 0x1000) & 0x400 == efer & 0x400) by (bit_vector);
+    let v86 = bit(s.cr0, 0) && bit(s.rflags, 17) && !bit(s.efer, 10);
+    let (x, f) = (
+        s.cs.attributes,
+        form(SegmentReg::Cs, s.cs.attributes, s.cs.limit, s.cpl & 3, v86),
+    );
+    assert(((x & 0x602) | (f & !0x602u16)) & 0x602 == x & 0x602) by (bit_vector);
+    lemma_mode(b.page()@.save, a.page()@.save);
     assert forall|r: HwReg| covered(r) implies #[trigger] due(a.guest(), r) == held(
         b.state(),
         r,
@@ -441,7 +503,6 @@ pub(in crate::block) proof fn lemma_settles(b: Block, a: Block)
         match r {
             HwReg::Segment(n) => {
                 let d = segment(s, name_of(n));
-                let v86 = bit(s.cr0, 0) && bit(s.rflags, 17) && !bit(s.efer, 10);
                 let (x, m, f, base) = (
                     d.attributes,
                     compared(n, d.attributes),

@@ -7,7 +7,7 @@
 //! the same is due to it again, but for the root's soft registers (`put_back`); or it didn't run,
 //! and the same still is (`waits`). And what a guest ran with (`ran_as`).
 
-use hv_hwspec::regs::{Reg, entry_loads, exit_overwrites};
+use hv_hwspec::regs::{Mode, Reg, entry_loads, exit_overwrites, gpr_held};
 use hv_hwspec::vmx::controls::VmcsControls;
 use hv_intrinsics::vmx::Switch;
 use vstd::prelude::*;
@@ -64,6 +64,16 @@ pub open spec fn gpr(gprs: [u64; 16], r: Reg) -> u64 {
     match r {
         Reg::Gpr(n) => gprs@[n as int],
         _ => 0,
+    }
+}
+
+/// The part of `x`, which register `r` holds, that a guest in mode `m` has: of a general register,
+/// what hv-hwspec's `gpr_held` gives, since the rest is undefined in that mode, and of a soft one,
+/// all of it.
+pub open spec fn in_mode(m: Mode, r: Reg, x: int) -> int {
+    match r {
+        Reg::Gpr(n) => gpr_held(m, n, x as u64) as int,
+        _ => x,
     }
 }
 
@@ -139,7 +149,8 @@ pub open spec fn own(v: Vmcs, child: bool) -> Own {
 /// What guest `g` must find in register `r`, one that hv-vmx's code switches (`covered`), at its
 /// next entry on the processor whose switch is `s`, unless hv sets the register before then (T6),
 /// always its own value:
-/// - in a general register, the one that its shadow holds;
+/// - in a general register, the one that its shadow holds, of which it finds the part that its mode
+///   has then (`in_mode`);
 /// - in a soft register, for a child, the one that its shadow holds too;
 /// - in a soft register, for the root, the one that hv set since the root last ran, which its
 ///   shadow holds, or else the one that the root left (`SoftSwitch::roots`).
@@ -161,15 +172,18 @@ pub open spec fn others_keep<R: RegFile>(s: SoftSwitch<R>, g: Own, t: SoftSwitch
 }
 
 /// From switch `s` and guest `g` to switch `t` and guest `h`, the guest ran once: it found what was
-/// due to it in each register, and what it left there is due to it next. Its shadow holds that for
-/// the general registers, and a child's for the soft ones too. Every other guest keeps its own.
+/// due to it in each register, and what it left there is due to it next, each on the bits that its
+/// mode has then (`in_mode`). Its shadow holds that for the general registers, and a child's for
+/// the soft ones too. Every other guest keeps its own.
 #[verifier::opaque]
 pub open spec fn ran<R: RegFile>(s: SoftSwitch<R>, g: Own, t: SoftSwitch<R>, h: Own) -> bool {
     let run = t.runs().last();
     &&& t.runs() == s.runs().push(run)
     &&& h.child == g.child && h.set == 0
-    &&& forall|r: Reg| covered(r) ==> #[trigger] (run.found)(r) == due(s, g, r)
-    &&& forall|r: Reg| covered(r) ==> due(t, h, r) == #[trigger] (run.left)(r)
+    &&& forall|r: Reg|
+        covered(r) ==> #[trigger] (run.found)(r) == in_mode(run.entered_in(), r, due(s, g, r))
+    &&& forall|r: Reg|
+        covered(r) ==> in_mode(run.exited_in, r, due(t, h, r)) == #[trigger] (run.left)(r)
     &&& g.child ==> forall|r: Reg| soft(r) ==> at(h.soft, r) == #[trigger] (run.left)(r)
     &&& others_keep(s, g, t)
 }
@@ -182,7 +196,8 @@ pub open spec fn put_back<R: RegFile>(s: SoftSwitch<R>, g: Own, t: SoftSwitch<R>
     let run = t.runs().last();
     &&& t.runs() == s.runs().push(run)
     &&& h.child == g.child && h.soft == g.soft && h.gprs == g.gprs
-    &&& forall|r: Reg| covered(r) ==> #[trigger] (run.found)(r) == due(s, g, r)
+    &&& forall|r: Reg|
+        covered(r) ==> #[trigger] (run.found)(r) == in_mode(run.entered_in(), r, due(s, g, r))
     &&& !g.child ==> forall|r: Reg| soft(r) ==> due(t, h, r) == #[trigger] (run.left)(r)
     &&& others_keep(s, g, t)
 }

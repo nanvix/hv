@@ -80,8 +80,10 @@ proof fn lemma_due_stays<R: RegFile>(switches: Seq<SoftSwitch<R>>, o: Seq<Own>, 
 /// A guest finds in the registers that hv-vmx's code switches what it left there, however many
 /// entries other guests had in between (T6): guest `g` ran and left `h`, then guest `o[i]` had
 /// entry `i`, for each `i`, and then the first guest ran again. `switches` are the processor's,
-/// after the first run and after each of these entries, `before` is the one before them, and `after`
-/// the one after them.
+/// after the first run and after each of these entries, `before` is the one before them, and
+/// `after` the one after them. Of its general registers, a guest has a part that depends on its
+/// mode, so for those, it enters in the mode in which it exited, as it does unless hv changes its
+/// mode in between.
 pub proof fn lemma_own_again<R: RegFile>(
     before: SoftSwitch<R>,
     switches: Seq<SoftSwitch<R>>,
@@ -106,13 +108,17 @@ pub proof fn lemma_own_again<R: RegFile>(
         ran(switches.last(), h, after, again),
     ensures
         forall|r: Reg|
-            covered(r) ==> #[trigger] (after.runs().last().found)(r) == (
-            switches[0].runs().last().left)(r),
+            covered(r) && (soft(r) || after.runs().last().entered_in()
+                == switches[0].runs().last().exited_in) ==> #[trigger] (after.runs().last().found)(
+                r,
+            ) == (switches[0].runs().last().left)(r),
 {
     reveal(ran);
     lemma_due_stays(switches, o, p, h);
-    assert forall|r: Reg| covered(r) implies #[trigger] (after.runs().last().found)(r) == (
-    switches[0].runs().last().left)(r) by {
+    let (first, second) = (switches[0].runs().last(), after.runs().last());
+    assert forall|r: Reg|
+        covered(r) && (soft(r) || second.entered_in() == first.exited_in) implies #[trigger] (
+    second.found)(r) == (first.left)(r) by {
         assert(due(switches.last(), h, r) == due(switches[0], h, r));
     }
 }
@@ -134,8 +140,9 @@ pub proof fn lemma_own_elsewhere<R: RegFile>(
         forall|v: u64| #[trigger] there[0].loaded(Reg::Dr(6), v) == here[1].loaded(Reg::Dr(6), v),
     ensures
         forall|r: Reg|
-            covered(r) ==> #[trigger] (there[1].runs().last().found)(r) == (
-            here[1].runs().last().left)(r),
+            covered(r) && (soft(r) || there[1].runs().last().entered_in()
+                == here[1].runs().last().exited_in) ==> #[trigger] (there[1].runs().last().found)(r)
+                == (here[1].runs().last().left)(r),
 {
     reveal(ran);
 }

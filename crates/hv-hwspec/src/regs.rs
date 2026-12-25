@@ -66,6 +66,43 @@ pub enum Reg {
     Msr(u32),
 }
 
+/// The mode that software runs in, as far as the general registers depend on it (SDM Vol. 1 §3.1.1;
+/// APM Vol. 2 §1.3).
+pub enum Mode {
+    /// 64-bit mode.
+    Long64,
+    /// Compatibility mode: IA-32e mode without CS.L.
+    Compatibility,
+    /// Any mode outside IA-32e mode (AMD: long mode), such as protected mode or real mode.
+    Legacy,
+}
+
+/// The part of general register `n`, which holds `x`, that both manuals define for software in mode
+/// `m` (SDM Vol. 1 §3.4.1.1; APM Vol. 1 §3.1.2.4 and Vol. 3 §B.1):
+/// - in 64-bit mode, all of it;
+/// - in compatibility mode, bits 31:0, since "the upper 32 bits of any general-purpose register are
+///   not preserved when switching from 64-bit mode to a 32-bit mode";
+/// - in legacy mode, bits 31:0 of the first eight, and nothing of R8 to R15, which are "undefined
+///   after transitions from 64-bit mode through compatibility mode to legacy or real mode" and
+///   back.
+///
+/// The model says nothing of the rest, neither of what software finds there nor of what it leaves.
+/// In compatibility mode, that leaves out something that 64-bit software may count on while its
+/// 32-bit code runs: the SDM also says that R8 to R15 "are preserved across transitions from 64-bit
+/// mode into compatibility mode then back into 64-bit mode". The APM doesn't say what becomes of
+/// them.
+pub open spec fn gpr_held(m: Mode, n: u8, x: u64) -> u64 {
+    match m {
+        Mode::Long64 => x,
+        Mode::Compatibility => x & 0xffff_ffff,
+        Mode::Legacy => if n < 8 {
+            x & 0xffff_ffff
+        } else {
+            0
+        },
+    }
+}
+
 pub spec const IA32_SYSENTER_CS: u32 = 0x174;
 
 pub spec const IA32_SYSENTER_ESP: u32 = 0x175;

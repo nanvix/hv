@@ -9,7 +9,7 @@
 
 use hv_hwspec::regs::{
     IA32_DEBUGCTL, IA32_EFER, IA32_FS_BASE, IA32_GS_BASE, IA32_PAT, IA32_SYSENTER_CS,
-    IA32_SYSENTER_EIP, IA32_SYSENTER_ESP, Reg, SegmentReg, entry_loads, exit_saves,
+    IA32_SYSENTER_EIP, IA32_SYSENTER_ESP, Mode, Reg, SegmentReg, entry_loads, exit_saves,
 };
 use hv_hwspec::vmx::controls::VmcsControls;
 use hv_hwspec::vmx::guest::{Segment, VmcsGuest};
@@ -91,10 +91,26 @@ pub open spec fn table_held(limit: u32, base: u64) -> int {
 }
 
 /// A guest whose guest-state fields are `g` runs in 64-bit mode: IA32_EFER.LMA (bit 10) and CS.L (bit
-/// 13) are set. The field has the MSR's value where the entry loads it and the exit saves it, as
-/// `moved` asks.
+/// 13) are set. The first field has the MSR's value where the entry loads it and the exit saves it,
+/// as `moved` asks. The transitions always move CS.L, even where CS isn't usable (§29.3.2.2,
+/// §30.3.2), and the entry checks tell a 64-bit guest by it, too (§29.3.1.4).
 pub open spec fn long64(g: VmcsGuest) -> bool {
     g.efer & 0x400 != 0 && attributes(g.cs.access_rights) & 0x2000 != 0
+}
+
+/// The mode of a guest whose guest-state fields are `g`, for what it has of its general registers
+/// (hv-hwspec's `regs::gpr_held`). IA32_EFER's field says it only where the VM entry loads the MSR
+/// and the VM exit saves it with controls `c`, as with all of hv's (`moved`). Otherwise this is the
+/// mode in which a guest has least of them, so that nothing is said that another mode wouldn't
+/// have.
+pub open spec fn mode(c: VmcsControls, g: VmcsGuest) -> Mode {
+    if !c.entry_load_efer() || !c.save_efer() || g.efer & 0x400 == 0 {
+        Mode::Legacy
+    } else if long64(g) {
+        Mode::Long64
+    } else {
+        Mode::Compatibility
+    }
 }
 
 /// Segment register `s` of guest state `g`.
