@@ -64,7 +64,7 @@ than a VMCB field:
   CSTAR, SFMASK, and the SYSENTER MSRs), which the backend moves around each VMRUN; and DR0 to DR3, XCR0, IA32_XSS,
   and the other MSRs that no VMRUN switches, which are switched in software, as on VMX
   ([T6](svm-backend.md#open-points)). The run itself switches DR0 to DR3 for every block, the root's and a child's
-  (`Block::run_raw`): it writes the block's where the processor holds another value, and reads them back after the
+  (`Block::run`): it writes the block's where the processor holds another value, and reads them back after the
   #VMEXIT, which leaves DR7 with every breakpoint disabled while hv runs. A guest's DR7.GD survives the #VMEXIT, so
   the first of those reads raises a general-detect #DB before it runs, which hv's exception handler resumes
   ([open points](svm-backend.md#open-points)).
