@@ -91,8 +91,12 @@ use crate::cpu::{Cpu, Mitigations, Paging, Permit, Vmrun};
 use crate::cpu::{On, Run, Setting};
 use crate::fetch::Port;
 use crate::step::{self, Armed};
+#[cfg(verus_only)]
+use chain::Chain;
 use refused::Refused;
 
+#[cfg(verus_keep_ghost)]
+pub mod chain;
 mod enter;
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
@@ -1089,7 +1093,8 @@ impl<H: Port + Reentry> Processor for Runner<H> {
     ///
     /// In each VMRUN, the guest runs on its own registers (T6): the first finds what's due to the
     /// guest by the block's view, each later one what the one before it left, and what the last one
-    /// left is due next, but for what hv-svm changes in between (`spec::ends`).
+    /// left is due next, but for what hv-svm changes in between (`spec::ends`). What it changes
+    /// there, RIP, RFLAGS, and DR6 included, is exactly what each exit asks for (`Chain::closes`).
     fn enter(&mut self, block: &mut Block, check: Tracked<Refreshed<'_>>) -> (info: ExitInfo)
         ensures
             final(self).spec_mitigations() == old(self).spec_mitigations(),
@@ -1099,6 +1104,11 @@ impl<H: Port + Reentry> Processor for Runner<H> {
                 *old(block),
                 *final(block),
                 info.exit,
+                spec::routed_last(*final(block), info),
+            ),
+            Chain::of(*old(self), *final(self), *old(block)).closes(
+                final(block).guest(),
+                info,
                 spec::routed_last(*final(block), info),
             ),
     {

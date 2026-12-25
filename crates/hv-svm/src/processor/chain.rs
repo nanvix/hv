@@ -1,0 +1,324 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! What becomes of a guest's RIP, RFLAGS, and DR6 over the VMRUNs of one `Processor::enter` (T6).
+//! hv-svm changes these three itself around a guest's runs (`block::run::regs::adjusted`), so that
+//! what a guest finds there isn't just what it left. But nothing of it is left open: the guest of
+//! each VMRUN is exactly the one that the exit before it gives (`follows`), the first one's is the
+//! one with which `enter` started, and the view that `enter` leaves is exactly the one that its
+//! last exit gives, or that was to go in next (`Chain::closes`). hv-svm makes these changes, and no
+//! other:
+//!
+//! - **A software event's RIP.** INT n, INT3, INTO, and ICEBP's #DB push the RIP past their
+//!   instruction, so the VMRUN that injects one enters there (`injected_rip`). If the exit cut the
+//!   delivery short, with the guest still there, RIP goes back to the instruction (`rewinds`), from
+//!   which hv delivers the event again, or the fault that the delivery raised.
+//! - **A step's TF and BS.** hv runs the guest over one instruction with TF set and DR6.BS clear
+//!   (`stepping`). After the exit, TF is the guest's own again, or what the instruction loaded
+//!   there (POPF, IRET, SYSRET), and BS is as it was, unless the trap was the guest's own, too
+//!   (`step::spec::finished`). If hv calls the step off, both are as they were (`disarmed`).
+//! - **A pending #DB,** such as the single-step trap that the guest is due after an instruction
+//!   which hv completed while TF was set. When hv delivers it, DR6 has its conditions
+//!   (`debug_taken`).
+//! - **A completed instruction,** the one that the exit names by its code, its EXITINFO, and the
+//!   bytes at RIP (`block::exit::spec::insn_back`): RIP goes past it, and RFLAGS.RF is clear
+//!   (`completed`).
+//!
+//! After an intercepted #DF, the APM leaves RIP undefined (§15.12.9), and hv puts the guest back as
+//! it went in. IA32_DEBUGCTL, whose BTF a step runs without, and IA32_SPEC_CTRL aren't here: no
+//! contract says yet what a run left there (#3026).
+
+use hv_hwspec::svm::caps::SvmCaps;
+use hv_virt::block::ControlBlock;
+use hv_virt::event::Injection;
+use hv_virt::exit::{Exit, ExitInfo};
+use hv_virt::guest::spec::Guest;
+use vstd::prelude::*;
+
+use super::Runner;
+use super::spec::{at_entry, goes_in, holds_exit, shadow_stepped};
+use crate::block::Block;
+use crate::block::events::spec::debug_taken;
+use crate::block::exit::Route;
+use crate::block::exit::spec::{exited, reported, stepped, taken_back};
+use crate::cpu::Run;
+use crate::step::Armed;
+use crate::step::spec::disarmed;
+
+verus! {
+
+/// Guest `y` is exactly the one that the exit of run `e` gives, over which hv stepped the guest
+/// with `a`, if at all, where the exit pipeline of a processor with capabilities `caps` takes the
+/// exit back into the guest as `r` (`block::exit::spec::taken_back`).
+///
+/// That reads more than the run's record has: the bytes at RIP, where the exit's fields don't name
+/// the instruction, and what hv keeps beside the guest's view, which is whether the entry kicked
+/// its own CPU, whose guest it is, and the bits of IA32_EFER that the guest may set. This leaves
+/// those open, and `Block::route`'s contract has them. It also leaves open what `holds_exit` does:
+/// the bits of CR0, DR6, and DR7 that read as fixed values, IA32_DEBUGCTL, and IA32_SPEC_CTRL.
+pub open spec fn gives(caps: SvmCaps, e: Run, a: Option<Armed>, r: Route, y: Guest) -> bool {
+    exists|b: Block, bytes: Seq<u8>|
+        holds_exit(e, b) && #[trigger] taken_back(b, a, bytes, caps, r, y)
+}
+
+/// What `Block::route` promises of guest `y`, which it leaves with route `r` after block `b`'s
+/// exit, over which hv stepped the guest with `a`, if at all: exactly the one that goes back in
+/// (`taken_back`), or that the exit left, where it reports it (`reported`). Of one that hv puts
+/// back, it promises nothing.
+pub open spec fn routes(caps: SvmCaps, b: Block, a: Option<Armed>, r: Route, y: Guest) -> bool {
+    match r {
+        Route::PutBack => true,
+        Route::Report(info) => stepped(b, a) && reported(exited(b, a), info.interrupted, y),
+        _ => exists|bytes: Seq<u8>| #[trigger] taken_back(b, a, bytes, caps, r, y),
+    }
+}
+
+/// Guest `t` is the one with which hv enters, with step `a`, if any, where the exit pipeline left
+/// guest `y` with route `r`, or where the `enter` started with it (`None`), as `spec::goes_in`
+/// says:
+/// - after an IRET's exit, `y` itself, which the pipeline has set up for its step over the IRET;
+/// - otherwise, `y` with its pending #DB taken (`debug_taken`), as hv steps it over the instruction
+///   in its interrupt shadow, if it does (`spec::shadow_stepped`).
+pub open spec fn enters_as(y: Guest, r: Option<Route>, t: Guest, a: Option<Armed>) -> bool {
+    match (r, a) {
+        (Some(Route::Step(s)), _) => a == Some(s) && t == y,
+        (_, Some(s)) => shadow_stepped(debug_taken(y), t, s),
+        (_, None) => t == debug_taken(y),
+    }
+}
+
+/// Guest `t`, with which hv entered with step `s`, if any, is exactly the one that the exit of run
+/// `e` gives, over which hv stepped the guest with `a`, if at all.
+pub open spec fn follows(
+    caps: SvmCaps,
+    e: Run,
+    a: Option<Armed>,
+    t: Guest,
+    s: Option<Armed>,
+) -> bool {
+    exists|r: Route, y: Guest| #[trigger] gives(caps, e, a, r, y) && enters_as(y, Some(r), t, s)
+}
+
+/// Guest `t`, which was to go in with step `a`, if any, as hv leaves it where the `enter` ends
+/// there instead: without the step (`disarmed`), and without the planned event, which hv hands
+/// back, with NMIs unblocked if it's an NMI.
+pub open spec fn called_off(t: Guest, a: Option<Armed>) -> Guest {
+    let g = Guest { injection: None, ..t };
+    let h = match a {
+        Some(a) => disarmed(g, a),
+        None => g,
+    };
+    Guest { nmi_blocked: h.nmi_blocked && t.injection != Some(Injection::Nmi), ..h }
+}
+
+/// The route of the last exit that the run of block `b` routed, if it routed one.
+pub open spec fn last_route(b: Block) -> Option<Route> {
+    if b.spec_routed().end is Started {
+        None
+    } else {
+        Some(b.spec_routed().route)
+    }
+}
+
+/// The VMRUNs of one `Processor::enter`: the processor's capabilities, the runs that it had made
+/// when the `enter` started, all that it has made by now, and the guest with which the `enter`
+/// started.
+pub ghost struct Chain {
+    pub caps: SvmCaps,
+    pub before: Seq<Run>,
+    pub runs: Seq<Run>,
+    pub start: Guest,
+}
+
+impl Chain {
+    /// The `enter` that started with runner `r0` and block `b0`, at runner `r`.
+    pub open spec fn of<H>(r0: Runner<H>, r: Runner<H>, b0: Block) -> Chain {
+        Chain {
+            caps: r.spec_entry_caps(),
+            before: r0.spec_runs(),
+            runs: r.spec_runs(),
+            start: b0.guest(),
+        }
+    }
+
+    /// hv stepped the guest in each of the `enter`'s runs as `steps` says, or not at all: the first
+    /// guest that went in is the one with which the `enter` started (`enters_as`), and each later
+    /// one is the one that the exit before it gave (`follows`).
+    pub open spec fn linked(self, steps: Seq<Option<Armed>>) -> bool {
+        let (n, runs) = (self.before.len() as int, self.runs);
+        &&& self.before.is_prefix_of(runs)
+        &&& steps.len() == runs.len() - n
+        &&& steps.len() > 0 ==> enters_as(self.start, None, runs[n].guest, steps[0])
+        &&& forall|k: int|
+            0 < k < steps.len() ==> #[trigger] follows(
+                self.caps,
+                runs[n + k - 1],
+                steps[k - 1],
+                runs[n + k].guest,
+                steps[k],
+            )
+    }
+
+    /// The `enter` goes on from guest `y`, which the exit of its last run gave with route `r`, or
+    /// with which it started, if it made no run yet (`None`).
+    #[verifier::opaque]
+    pub open spec fn awaits(self, r: Option<Route>, y: Guest) -> bool {
+        exists|steps: Seq<Option<Armed>>| #[trigger]
+            self.linked(steps) && match r {
+                Some(r) => steps.len() > 0 && gives(
+                    self.caps,
+                    self.runs.last(),
+                    steps.last(),
+                    r,
+                    y,
+                ),
+                None => steps.len() == 0 && y == self.start,
+            }
+    }
+
+    /// The `enter` made its last run with step `a`, if any.
+    #[verifier::opaque]
+    pub open spec fn went_in(self, a: Option<Armed>) -> bool {
+        exists|steps: Seq<Option<Armed>>| #[trigger]
+            self.linked(steps) && steps.len() > 0 && steps.last() == a
+    }
+
+    /// The `enter` can end with exit `exit` at an entry of guest `t` with step `a`, if any: one
+    /// that it didn't make, or its last one, after which hv gave up and put the guest back as it
+    /// went in.
+    #[verifier::opaque]
+    pub open spec fn stops(self, t: Guest, a: Option<Armed>, exit: Exit) -> bool {
+        ||| exists|r: Option<Route>, y: Guest| #[trigger] self.awaits(r, y) && enters_as(y, r, t, a)
+        ||| self.went_in(a) && t == self.runs.last().guest && (exit is TripleFault
+            || exit is Unsupported)
+    }
+
+    /// The `enter` returned `info`, and left guest `g`:
+    /// - with its last run's exit, if `reported_last`, exactly the guest that this exit left, with
+    ///   a step over, and RIP back where that's due (`block::exit::spec::exited`);
+    /// - otherwise the one that was to go in (`stops`, `called_off`), or, if the gate held it back
+    ///   before anything ran, the one with which the `enter` started.
+    #[verifier::opaque]
+    pub open spec fn closes(self, g: Guest, info: ExitInfo, reported_last: bool) -> bool {
+        if reported_last {
+            exists|a: Option<Armed>, b: Block| #[trigger]
+                self.went_in(a) && #[trigger] holds_exit(self.runs.last(), b) && routes(
+                    self.caps,
+                    b,
+                    a,
+                    Route::Report(info),
+                    g,
+                )
+        } else {
+            ||| exists|t: Guest, a: Option<Armed>| #[trigger]
+                self.stops(t, a, info.exit) && g == called_off(t, a)
+            ||| self.runs == self.before && info.exit is Gated && g == (Guest {
+                injection: None,
+                ..self.start
+            })
+        }
+    }
+}
+
+/// An `enter` that made no run yet goes on from the guest with which it started.
+pub proof fn lemma_begins(e: Chain)
+    requires
+        e.runs == e.before,
+    ensures
+        e.awaits(None, e.start),
+{
+    reveal(Chain::awaits);
+    assert(e.linked(Seq::empty()));
+}
+
+/// The `enter` can end at the entry of block `b`'s guest that it was to make next (`goes_in`), or
+/// at which its pending #DB ends it (`at_entry`).
+pub proof fn lemma_stops(e: Chain, b0: Block, b: Block, a: Option<Armed>)
+    requires
+        e.awaits(last_route(b), b.spec_routed().guest),
+        goes_in(b0, b, a) || a is None && at_entry(b0, b),
+    ensures
+        enters_as(b.spec_routed().guest, last_route(b), b.guest(), a),
+        forall|exit: Exit| #[trigger] e.stops(b.guest(), a, exit),
+{
+    reveal(Chain::stops);
+}
+
+/// The `enter` makes one more run, with step `a`, if any, which gives `f`. If the run's exit left
+/// nothing to keep, it can end with the guest put back.
+pub proof fn lemma_went_in(e: Chain, f: Chain, r: Option<Route>, y: Guest, a: Option<Armed>)
+    requires
+        e.awaits(r, y),
+        f == (Chain { runs: e.runs.push(f.runs.last()), ..e }),
+        enters_as(y, r, f.runs.last().guest, a),
+    ensures
+        f.went_in(a),
+        forall|exit: Exit|
+            exit is TripleFault || exit is Unsupported ==> #[trigger] f.stops(
+                f.runs.last().guest,
+                a,
+                exit,
+            ),
+{
+    reveal(Chain::awaits);
+    reveal(Chain::went_in);
+    reveal(Chain::stops);
+    let (n, runs, next) = (e.before.len() as int, e.runs, f.runs);
+    let steps = choose|steps: Seq<Option<Armed>>| #[trigger]
+        e.linked(steps) && match r {
+            Some(r) => steps.len() > 0 && gives(e.caps, runs.last(), steps.last(), r, y),
+            None => steps.len() == 0 && y == e.start,
+        };
+    let more = steps.push(a);
+    assert(next.subrange(0, n) =~= runs.subrange(0, n));
+    assert forall|k: int| 0 < k < more.len() implies #[trigger] follows(
+        e.caps,
+        next[n + k - 1],
+        more[k - 1],
+        next[n + k].guest,
+        more[k],
+    ) by {
+        if k < steps.len() {
+            assert(follows(e.caps, runs[n + k - 1], steps[k - 1], runs[n + k].guest, steps[k]));
+        } else {
+            assert(gives(e.caps, runs.last(), steps.last(), r->0, y));
+        }
+    }
+    assert(f.linked(more));
+}
+
+/// The exit of the `enter`'s last run, which block `b` holds, and which the exit pipeline routed as
+/// `r`, leaving guest `y` (`routes`): the `enter` goes on from there, ends with it, or gives up on
+/// it.
+pub proof fn lemma_routes(e: Chain, a: Option<Armed>, b: Block, r: Route, y: Guest)
+    requires
+        e.went_in(a),
+        holds_exit(e.runs.last(), b),
+        routes(e.caps, b, a, r, y),
+    ensures
+        r is Again || r is Step ==> e.awaits(Some(r), y),
+        r matches Route::Report(info) ==> e.closes(y, info, true),
+        forall|exit: Exit| exit is Unsupported ==> #[trigger] e.stops(e.runs.last().guest, a, exit),
+{
+    reveal(Chain::awaits);
+    reveal(Chain::went_in);
+    reveal(Chain::stops);
+    reveal(Chain::closes);
+    if r is Again || r is Step {
+        assert(gives(e.caps, e.runs.last(), a, r, y));
+    }
+}
+
+/// An `enter` that ends with `info` at an entry of guest `t` (`stops`), or whose gate held it back
+/// before anything ran, leaves guest `g`.
+pub proof fn lemma_closes(e: Chain, t: Guest, a: Option<Armed>, info: ExitInfo, g: Guest)
+    requires
+        e.stops(t, a, info.exit) && g == called_off(t, a) || e.runs == e.before
+            && info.exit is Gated && g == (Guest { injection: None, ..e.start }),
+    ensures
+        e.closes(g, info, false),
+{
+    reveal(Chain::closes);
+}
+
+} // verus!

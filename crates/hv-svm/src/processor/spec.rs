@@ -16,6 +16,7 @@ use hv_virt::guest::spec::{Guest, ran};
 use hv_virt::guest::{Activity, Reg};
 use vstd::prelude::*;
 
+use super::chain::{Chain, last_route};
 use super::{Ran, Runner};
 use crate::block::Block;
 use crate::block::events::Window;
@@ -73,7 +74,8 @@ pub open spec fn same_runner<H>(r0: Runner<H>, r: Runner<H>) -> bool {
 /// fields in VMX's form (hv-virt's `Exit::encoded`). An NMI that `b0` owed an IRET for
 /// (`nmi_owed`) still blocks NMIs in `b`, unless its delivery is reported as interrupted or the run
 /// stepped over an IRET (`Runner::spec_iret`). In each VMRUN that `enter` made, the guest ran on its
-/// own registers (`ends`).
+/// own registers (`ends`), and hv-svm's own changes to them are exactly the ones that the exits ask
+/// for (`Chain::closes`).
 pub open spec fn ran_on<H>(
     r0: Runner<H>,
     r: Runner<H>,
@@ -113,6 +115,7 @@ pub open spec fn ran_on<H>(
     &&& b.guest().cr_exit_ok(info.exit)
     &&& took(b0, b, info)
     &&& ends(r0, r, b0, b, info.exit, routed_last(b, info))
+    &&& Chain::of(r0, r, b0).closes(b.guest(), info, routed_last(b, info))
 }
 
 /// The guest ran on its own registers in each VMRUN that `enter` made (T6; `block::run::regs`),
@@ -208,11 +211,13 @@ pub open spec fn logged<H>(r0: Runner<H>, r: Runner<H>, g: Guest, b: Block, ran:
 }
 
 /// What an `enter` carries of that at each of its entries of block `b` on runner `r` (`carried`),
-/// from its start with runner `r0` and block `b0`, and that `b`'s last route is of the last run's
-/// exit (`reads_last`).
+/// from its start with runner `r0` and block `b0`; that `b`'s last route is of the last run's exit
+/// (`reads_last`); and that the guest that this route left, which the block's record has
+/// (`Routed::guest`), is exactly the one that this exit gives (`Chain::awaits`).
 pub open spec fn carries<H>(r0: Runner<H>, r: Runner<H>, b0: Block, b: Block) -> bool {
     &&& carried(r.spec_entry_caps(), r0.spec_runs(), r.spec_runs(), b0.guest(), b.guest())
     &&& reads_last(r0, r, b.spec_routed())
+    &&& Chain::of(r0, r, b0).awaits(last_route(b), b.spec_routed().guest)
 }
 
 /// Exit `info`, with which a run left block `b`, is the exit that the exit pipeline routed last,
