@@ -8,13 +8,11 @@
 //! guest left, but for the bits of CR0 and CR4 that hv owns, which stay hv's.
 
 use hv_hwspec::regs::{
-    IA32_DEBUGCTL, IA32_FS_BASE, IA32_GS_BASE, IA32_PAT, IA32_SYSENTER_CS, IA32_SYSENTER_EIP,
-    IA32_SYSENTER_ESP, Reg, SegmentReg, entry_loads, exit_saves,
+    IA32_DEBUGCTL, IA32_EFER, IA32_FS_BASE, IA32_GS_BASE, IA32_PAT, IA32_SYSENTER_CS,
+    IA32_SYSENTER_EIP, IA32_SYSENTER_ESP, Reg, SegmentReg, entry_loads, exit_saves,
 };
 use hv_hwspec::vmx::controls::VmcsControls;
 use hv_hwspec::vmx::guest::{Segment, VmcsGuest};
-use hv_virt::guest::Segment as Name;
-use hv_virt::guest::spec::{segment_held, table_held};
 use vstd::prelude::*;
 
 use super::proofs::lemma_prepared_passes;
@@ -56,25 +54,47 @@ pub open spec fn within(m: Map<u32, u64>) -> Fields {
 /// hv-hwspec's register file names apart (`Reg::Cr0CacheControl`).
 pub spec const CR0_LOADED: u64 = 0x8005_002f;
 
-/// hv-virt's name for hv-hwspec's segment register `s`.
-pub open spec fn name_of(s: SegmentReg) -> Name {
-    match s {
-        SegmentReg::Es => Name::Es,
-        SegmentReg::Cs => Name::Cs,
-        SegmentReg::Ss => Name::Ss,
-        SegmentReg::Ds => Name::Ds,
-        SegmentReg::Fs => Name::Fs,
-        SegmentReg::Gs => Name::Gs,
-        SegmentReg::Ldtr => Name::Ldtr,
-        SegmentReg::Tr => Name::Tr,
+/// Segment register `s` as one number: its base `base`, limit `limit`, selector `selector`, and
+/// attributes `attributes`, as hv-virt's view has them. Of one that isn't usable, whose P (bit 7) is
+/// clear in the view, it has only what the transitions keep (§29.3.2.2, §30.3.2): its selector, that
+/// it isn't usable, and SS's DPL (bits 6:5), the CPL. They leave the rest undefined, which no
+/// instruction observes, but for FS's and GS's bases, which are MSRs too, with numbers of their own.
+pub open spec fn segment_number(
+    s: SegmentReg,
+    selector: u16,
+    attributes: u16,
+    limit: u32,
+    base: u64,
+) -> int {
+    if attributes & 0x80 != 0 {
+        base + 0x1_0000_0000_0000_0000 * limit + 0x1_0000_0000_0000_0000_0000_0000 * selector
+            + 0x1_0000_0000_0000_0000_0000_0000_0000 * attributes
+    } else {
+        0x1_0000_0000_0000_0000_0000_0000 * selector + 0x1_0000_0000_0000_0000_0000_0000_0000 * (
+        if s is Ss {
+            attributes & 0x60
+        } else {
+            0
+        })
     }
 }
 
-/// Segment register `s` as one number, where its fields give it as `d` (§29.3.2.2, §30.3.2), with P
-/// clear in an unusable one, as hv-virt's view has it (`view::spec::attributes`). Of that one, the
-/// number has what the transitions keep: its selector, that it's unusable, and SS's DPL.
-pub open spec fn descriptor_held(s: SegmentReg, d: Segment) -> int {
-    segment_held(name_of(s), d.selector, attributes(d.access_rights) as u16, d.limit, d.base)
+/// Segment register `s` as `segment_number`, where its fields give it as `d`: with P clear in an
+/// unusable one, as hv-virt's view has it (`view::spec::attributes`).
+pub open spec fn segment_held(s: SegmentReg, d: Segment) -> int {
+    segment_number(s, d.selector, attributes(d.access_rights) as u16, d.limit, d.base)
+}
+
+/// GDTR or IDTR as one number: its base `base` and limit `limit`.
+pub open spec fn table_held(limit: u32, base: u64) -> int {
+    base + 0x1_0000_0000_0000_0000 * limit
+}
+
+/// A guest whose guest-state fields are `g` runs in 64-bit mode: IA32_EFER.LMA (bit 10) and CS.L (bit
+/// 13) are set. The field has the MSR's value where the entry loads it and the exit saves it, as
+/// `moved` asks.
+pub open spec fn long64(g: VmcsGuest) -> bool {
+    g.efer & 0x400 != 0 && attributes(g.cs.access_rights) & 0x2000 != 0
 }
 
 /// Segment register `s` of guest state `g`.
@@ -93,18 +113,24 @@ pub open spec fn segment_in(g: VmcsGuest, s: SegmentReg) -> Segment {
 
 /// What a processor holds in register `r`, one that the transitions switch (`moved`), once a VM
 /// entry has loaded it from fields `f`, or as a VM exit saved it there, as a number: the field's
-/// value, on the bits that the transitions move (§29.3.2, §30.3). DR7 has some of its bits fixed.
+/// value, on the bits that the transitions move (§29.3.2, §30.3). DR7 has some of its bits fixed,
+/// bits 63:32 of RSP are undefined outside 64-bit mode (`long64`, §29.3.2.3), and IA32_SYSENTER_CS
+/// has only 32 bits: the others read as 0 (SDM Vol. 4, Table 2-2).
 pub open spec fn held(f: Fields, r: Reg) -> int {
     let g = f.guest;
     match r {
-        Reg::Gpr(_) => f.rsp as int,
+        Reg::Gpr(_) => if long64(g) {
+            f.rsp as int
+        } else {
+            (f.rsp & 0xffff_ffff) as int
+        },
         Reg::Rip => g.rip as int,
         Reg::Rflags => g.rflags as int,
         Reg::Cr0 => (g.cr0 & CR0_LOADED) as int,
         Reg::Cr3 => g.cr3 as int,
         Reg::Cr4 => g.cr4 as int,
         Reg::Dr7 => ((g.dr7 & !0xd000) | 0x400) as int,
-        Reg::Segment(s) => descriptor_held(s, segment_in(g, s)),
+        Reg::Segment(s) => segment_held(s, segment_in(g, s)),
         Reg::Gdtr => table_held(g.gdtr_limit, g.gdtr_base),
         Reg::Idtr => table_held(g.idtr_limit, g.idtr_base),
         Reg::Msr(index) => if index == IA32_SYSENTER_CS {
@@ -121,17 +147,22 @@ pub open spec fn held(f: Fields, r: Reg) -> int {
             g.debugctl as int
         } else if index == IA32_PAT {
             g.pat as int
-        } else {
+        } else if index == IA32_EFER {
             g.efer as int
+        } else {
+            0
         },
         _ => 0,
     }
 }
 
 /// VMX's transitions switch register `r` with controls `c`: the VM entry loads it from its
-/// guest-state field, and the VM exit saves it there, by hv-hwspec's model.
+/// guest-state field, and the VM exit saves it there, by hv-hwspec's model. RSP counts only where they
+/// do the same with IA32_EFER, whose field then says how much of RSP the guest has (`long64`). hv's
+/// controls always have them do so (`vmcs::spec::transitions_switch`).
 pub open spec fn moved(c: VmcsControls, r: Reg) -> bool {
-    entry_loads(c, r) && exit_saves(c, r)
+    &&& entry_loads(c, r) && exit_saves(c, r)
+    &&& r is Gpr ==> c.entry_load_efer() && c.save_efer()
 }
 
 /// Run `run` was of shadow `v`'s guest, and left the current VMCS holding `m`: in each register that

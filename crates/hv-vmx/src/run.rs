@@ -323,7 +323,7 @@ fn read_exit(Tracked(x): Tracked<&Exited>) -> (r: Result<Exit, VmFail>)
 /// the entry, `cr0` and `cr4`, in the guest state that an exit saved. The guest can't change them:
 /// a MOV to CR0 or CR4, CLTS, or LMSW that would change what the guest reads for one exits, and one
 /// that doesn't leaves it. VM entry doesn't load CR0's ET, NW, CD, and reserved bits from the field,
-/// though (SDM Vol. 3C §28.3.2.1), so the CR0 that the exit saved can differ from the field in those.
+/// though (SDM Vol. 3C §29.3.2.1), so the CR0 that the exit saved can differ from the field in those.
 fn keep_owned(vmcs: &mut Vmcs, cr0: u64, cr4: u64)
     ensures
         *final(vmcs) == (Vmcs {

@@ -40,8 +40,9 @@ mod tests;
 verus! {
 
 /// A guest's run on a processor: what the guest found in each register as it entered, and what it
-/// left there as it exited, as `RegFile::held` gives them; and what hv prepared for the entry. Of
-/// IA32_SPEC_CTRL, `left` is what the exit code saved, if hv switches the MSR.
+/// left there as it exited, as `RegFile::held` gives them, and, for the registers that the VM
+/// transitions switch, as `fields::held` does; and what hv prepared for the entry. Of IA32_SPEC_CTRL,
+/// `left` is what the exit code saved, if hv switches the MSR.
 pub ghost struct Run {
     pub found: spec_fn(Reg) -> int,
     pub left: spec_fn(Reg) -> int,
