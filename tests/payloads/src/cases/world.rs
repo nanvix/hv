@@ -388,25 +388,18 @@ fn mce(h: &mut Harness, child: u64, how: &[u8]) {
     let ready = own_exits::enter(child, false)
         && set_register(child, RegisterName::CR4, cr4) == Status::SUCCESS;
     RUN.set_rip(LOOP.0 as u64);
-    let first = dispatch(child, 0);
+    // Nothing interrupts the VP, so its first dispatch goes on until the machine check.
     crate::println!(
-        "payloads: the child spins ({ready}, {first:x?}), its CR4 {:x?}, the root's {:#x}",
+        "payloads: the child spins ({ready}), its CR4 {:x?}, the root's {:#x}",
         register(child, RegisterName::CR4),
         x86::cr4()
     );
-    let mut runs = 1_u64;
-    loop {
-        let outcome = dispatch(child, 0);
-        runs += 1;
-        if outcome != Ok(DispatchOutcome::INTERRUPTED) {
-            crate::println!(
-                "payloads: dispatch {runs} ended with {outcome:x?}, message {:#x}",
-                RUN.control().message.header.kind.0
-            );
-            h.check("a machine check in the child stops hv", false);
-            return;
-        }
-    }
+    let outcome = dispatch(child, 0);
+    crate::println!(
+        "payloads: the dispatch ended with {outcome:x?}, message {:#x}",
+        RUN.control().message.header.kind.0
+    );
+    h.check("a machine check in the child stops hv", false);
 }
 
 /// Builds the child: deposits [`POOL`], creates the child and its VP 0, and its VP 1 where the CPUs
