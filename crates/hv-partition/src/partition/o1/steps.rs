@@ -24,13 +24,13 @@
 use hv_hwspec::addr::PhysMem;
 use hv_shootdown::protocol::{Local, Phase, ShootdownProtocol};
 use hv_shootdown::refinement::{abs_cpu, protocol_ok};
-use hv_spec::exit::{Exit, ExitInfo, to_root};
+use hv_spec::exit::{Exit, ExitInfo};
 use hv_spec::hypercall::{Call, Hypercall, Outcome};
 use hv_spec::invariant::inv;
 use hv_spec::prim::*;
 use hv_spec::state::State;
 use hv_spec::system::lock::needs_lock;
-use hv_spec::system::lock::proofs::{lemma_exit_alike, lemma_step_alike};
+use hv_spec::system::lock::proofs::lemma_step_alike;
 use hv_spec::system::proofs::lemma_next;
 use hv_spec::system::{Step, next};
 use vstd::prelude::*;
@@ -513,10 +513,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// CPU `c`'s dispatch parks its child VP, which stops, and returns to the root VP: hv-spec takes
-    /// the child's exit to the root there (`exit::to_root`), into `st2`, which the table `runs`.
-    /// Only c's hv-spec view changes, to the root, while the protocol still has `c` inside the
-    /// child until its next enter (`running_ok`'s second case): the CPU runs hv from the park on,
-    /// so it fills nothing and writes as no guest.
+    /// the child's exit there, into `st2`, which has `c` in the root, however the dispatch ends
+    /// (`exit::to_root`, or, after a stage B VP's HLT or an EOI that its VMM hears of,
+    /// `exit::halt_stop`). Only c's hv-spec view changes, to the root, while the protocol still has
+    /// `c` inside the child until its next enter (`running_ok`'s second case): the CPU runs hv from
+    /// the park on, so it fills nothing and writes as no guest.
     pub proof fn lemma_system_exit<C: CacheModel>(
         &self,
         st: State,
@@ -537,14 +538,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             st.cpus.contains_key(c),
             st.cpus[c].mode is Child,
             next(st, st2, Step::Exit { cpu: c, exit, info }),
-            st2 == to_root(st, c, exit, info),
+            st2.cpus[c].mode is Root,
         ensures
             self.system_ok::<C>(st2, s, tlbs, ctxs, pm, caches, caps, eptp),
     {
-        let p = st.running(c).partition;
-        lemma_exit_alike(st, st2, c, exit, info);
-        lemma_next(st, st2, Step::Exit { cpu: c, exit, info });
-        assert(st.with_partition(p, st.partitions[p]).partitions =~= st.partitions);
+        let step = Step::Exit { cpu: c, exit, info };
+        // hv handles an MSR access and enters the VP again, so this exit doesn't need the lock.
+        assert(!(exit is Msr));
+        lemma_step_alike(st, st2, step);
+        lemma_next(st, st2, step);
         self.lemma_runs_alike(st, st2);
         assert(self.running_ok::<C>(st, s, ctxs, eptp, c));
         // A child VP runs on `c`, so `s` has `c` inside that child, if inside any partition.
