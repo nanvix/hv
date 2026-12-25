@@ -31,6 +31,7 @@ use hv_virt::processor::{Processor, kept};
 use vstd::prelude::*;
 
 use super::steps::Entered;
+use crate::record::spec::determined;
 use crate::switch::IA32_XSS;
 use crate::switch::held::Switched;
 
@@ -56,6 +57,9 @@ pub open spec fn left(e: Entered) -> Switched {
 ///   `Processor::lemma_passes` says: the first run found what the CPU held, each later one what the
 ///   one before it left, and the CPU holds what the last one left. That's what it held before in
 ///   XCR0 and IA32_XSS, which a child writes only through exits (`keeps`).
+///
+/// Both guests are ones that the record's view gives back (`determined`), so what hv-spec's model
+/// of the VP has says what the child ran on (`switch::finds::own`).
 #[verifier::opaque]
 pub open spec fn on_own<P: Processor>(
     on: P::On,
@@ -66,6 +70,7 @@ pub open spec fn on_own<P: Processor>(
     h: Guest,
     exit: Exit,
 ) -> bool {
+    &&& determined(g, P::Block::spec_fixed()) && determined(h, P::Block::spec_fixed())
     &&& runs.len() >= n
     &&& !exit.may_be_made() ==> runs.len() > n
     &&& keeps(held.0, held.1, true)
@@ -239,6 +244,8 @@ pub proof fn lemma_entered<P: Processor>(
         keeps(had, has, true),
         g.regs == b.guest().regs && g.syscall == b.guest().syscall && g.spec_ctrl
             == b.guest().spec_ctrl,
+        determined(g, P::Block::spec_fixed()),
+        determined(c.guest(), P::Block::spec_fixed()),
     ensures
         p.runs().is_prefix_of(q.runs()),
         info.exit is Gated ==> q.runs() == p.runs() && same::<P::Block>(had, has),
