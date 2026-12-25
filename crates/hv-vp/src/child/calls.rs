@@ -8,10 +8,12 @@
 //! drops the CPU's branch predictions, which no value here has, so a run that completed the VP's WRMSR
 //! without it would look just like one that did it. So `Host::ibpb` takes the run's log (`Calls`) and
 //! adds itself to it (`Call`). So do the calls that tell hv of the run, for its watchdog, its exit
-//! counts, and its NMI work (`Host::entering`, `Host::exited`, `Host::nmi`), which return nothing. The
-//! run's steps say which calls hv has to make for them, and in which order (`steps::Step::calls`), and
-//! the run ends with exactly those in its log (`super::run`): none is left out, and none is made twice,
-//! or for nothing.
+//! counts, and its NMI work (`Host::entering`, `Host::exited`, `Host::nmi`), which return nothing. So does
+//! the read of the windows that the VMM asked for (`Host::asked`), with the windows that it returned, so
+//! that the windows that an entry's plan opens are those of a read that hv made (`steps::opens`). The run's
+//! steps say which calls hv has to make for them, and in which order (`steps::Step::calls`), and the run
+//! ends with exactly those in its log (`super::run`): none is left out, and none is made twice, or for
+//! nothing.
 //!
 //! The order says that a call came before the VP ran on, since the log has the run's entries, too, by
 //! what each of them needs: `Host::refresh`'s check of the CPU's cached translations, whose token
@@ -26,6 +28,8 @@
 #[cfg(verus_keep_ghost)]
 use hv_virt::flush::Refreshed;
 use vstd::prelude::*;
+
+use super::Windows;
 
 verus! {
 
@@ -44,6 +48,8 @@ pub enum Call {
     Exited,
     /// An NMI's exit, which hv's NMI handler takes (`Host::nmi`).
     Nmi,
+    /// The windows that the VMM asked for, which an entry's plan read (`Host::asked`).
+    Windows(Windows),
 }
 
 /// The calls that a run made of its host, in their order (`made`).

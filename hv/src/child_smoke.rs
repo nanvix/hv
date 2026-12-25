@@ -400,6 +400,10 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
         }
     }
 
+    fn asked(&self, _: &mut Tracked<Calls>) -> Windows {
+        self.windows()
+    }
+
     fn take(&mut self, _: Injection) {}
 
     fn assert(&mut self, _: Injection) {}

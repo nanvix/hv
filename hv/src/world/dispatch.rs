@@ -868,6 +868,10 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         self.windows
     }
 
+    fn asked(&self, _: &mut Tracked<Calls>) -> Windows {
+        self.windows
+    }
+
     // The dispatch writes the slot's event words with the right that it took from its claim, which
     // plain builds erase (`Slot::take_unsealed`).
     fn take(&mut self, e: Injection) {

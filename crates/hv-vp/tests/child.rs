@@ -374,6 +374,10 @@ impl Host<Block> for Hv<'_> {
         })
     }
 
+    fn asked(&self, _: &mut Tracked<Calls>) -> Windows {
+        self.windows()
+    }
+
     fn take(&mut self, e: Injection) {
         match e {
             Injection::Nmi => self.nmi = false,
