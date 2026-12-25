@@ -64,7 +64,9 @@ pub open spec fn low(n: nat) -> u64 {
 /// A word with every bit set.
 pub open spec const ALL: u64 = 0xffff_ffff_ffff_ffff;
 
-/// No write cleared bits between the history's entries `a` and `b`.
+/// No write cleared bits between the history's entries `a` and `b`: each has the number of those
+/// writes until its time, and the two numbers are the same. For a dispatch's reads, it's the number
+/// that the words' open seal has (`super::protocol`).
 pub open spec fn quiet(a: Entry, b: Entry) -> bool {
     a.value().clears == b.value().clears
 }
@@ -108,18 +110,11 @@ pub open spec fn took(found: Entry, left: Entry, v: nat) -> bool {
 }
 
 /// A read of every word once, in order, found `values`, from its first read, at the history's
-/// entry `first`, to its last, at `last`: if no write cleared bits meanwhile, each value holds the
-/// word's bits at `first`, and its bits are in the word at `last`.
+/// entry `first`, to its last, at `last`, with no write that clears bits meanwhile: each value holds
+/// the word's bits at `first`, and its bits are in the word at `last`.
 pub open spec fn collected(values: Seq<u64>, first: Entry, last: Entry) -> bool {
-    &&& values.len() == WORDS
-    &&& first.value().words.len() == WORDS
-    &&& last.value().words.len() == WORDS
-    &&& after(first, last)
-    &&& quiet(first, last) ==> forall|i: int|
-        0 <= i < WORDS ==> within(first.value().words[i], #[trigger] values[i]) && within(
-            values[i],
-            last.value().words[i],
-        )
+    &&& grown(first.value().words, values)
+    &&& grown(values, last.value().words)
 }
 
 /// Where the words keep the events with vector `vector`: the NMI's word for vector 2, which is the
