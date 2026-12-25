@@ -21,8 +21,8 @@ use hv_virt::guest::{Reg as View, Segment as Name};
 use vstd::prelude::*;
 
 use super::proofs::lemma_prepared_passes;
-use super::spec::decode;
-use super::{Prepared, Run};
+use super::spec::{decode, exit_in};
+use super::{Prepared, Run, nmi_cut_short};
 use crate::block::Block;
 use crate::block::spec::{canonical_guest, descriptor, without_segments};
 use crate::view::spec::attributes;
@@ -190,11 +190,13 @@ pub open spec fn moved(c: VmcsControls, r: Reg) -> bool {
     &&& r is Gpr ==> c.entry_load_efer() && c.save_efer()
 }
 
-/// Run `run` was of shadow `v`'s guest, and left the current VMCS holding `m`: the guest exited in
-/// the mode that `m` gives (`mode`), and in each register that the transitions switch with the
-/// shadow's controls, it found what the shadow holds, and the VMCS holds what it left.
+/// Run `run` was of shadow `v`'s guest, and left the current VMCS holding `m`, as its record says
+/// (`Run::saved`): the guest exited in the mode that `m` gives (`mode`), and in each register that
+/// the transitions switch with the shadow's controls, it found what the shadow holds, and the VMCS
+/// holds what it left.
 #[verifier::opaque]
 pub open spec fn passed(run: Run, v: Vmcs, m: Map<u32, u64>) -> bool {
+    &&& run.saved == m
     &&& run.exited_in == mode(v.checked.controls, within(m).guest)
     &&& forall|r: Reg| moved(v.checked.controls, r) ==> #[trigger] (run.found)(r) == held(of(v), r)
     &&& forall|r: Reg|
@@ -216,11 +218,38 @@ pub open spec fn kept(m: (u64, u64), r: Reg, x: int, y: int) -> bool {
     }
 }
 
+/// Shadow `w` holds the guest state that a VMCS held as an exit left it, `m`, each field as a whole:
+/// so all 64 bits of RSP, whatever the guest's mode has of them, and the activity state, the pending
+/// debug exceptions, and what blocks events, which are no registers. But CR0 and CR4 have it only in
+/// the bits that hv doesn't own, hv drops blocking by NMI where the exit cut an NMI's delivery short
+/// (`nmi_cut_short`), and it doesn't read back the VMCS link pointer.
+pub open spec fn holds_left(m: Map<u32, u64>, w: Vmcs) -> bool {
+    let (g, s) = (w.checked.guest, decode(m).guest);
+    &&& g == (VmcsGuest {
+        cr0: g.cr0,
+        cr4: g.cr4,
+        interruptibility: g.interruptibility,
+        link_pointer: g.link_pointer,
+        ..s
+    })
+    &&& g.cr0 & !owned(w).0 == s.cr0 & !owned(w).0
+    &&& g.cr4 & !owned(w).1 == s.cr4 & !owned(w).1
+    &&& g.interruptibility == if nmi_cut_short(exit_in(m).idt_vectoring_info) {
+        s.interruptibility & !8u32
+    } else {
+        s.interruptibility
+    }
+    &&& w.unchecked.rsp == m[field::GUEST_RSP]
+    &&& w.unchecked.guest_sysenter_cs == m[field::GUEST_SYSENTER_CS] as u32
+}
+
 /// Run `run` was of shadow `v`'s guest, and hv read back what it left into shadow `w` (`run::run`):
 /// the guest exited in the mode that `w` gives (`mode`), and in each register that the transitions
-/// switch with `v`'s controls, it found what `v` holds, and `w` holds what it left (`kept`).
+/// switch with `v`'s controls, it found what `v` holds, and `w` holds what it left (`kept`). And `w`
+/// holds each guest-state field as the run's exit left it (`holds_left`).
 #[verifier::opaque]
 pub open spec fn ran(run: Run, v: Vmcs, w: Vmcs) -> bool {
+    &&& holds_left(run.saved, w)
     &&& run.exited_in == mode(v.checked.controls, w.checked.guest)
     &&& forall|r: Reg| moved(v.checked.controls, r) ==> #[trigger] (run.found)(r) == held(of(v), r)
     &&& forall|r: Reg|
@@ -228,11 +257,14 @@ pub open spec fn ran(run: Run, v: Vmcs, w: Vmcs) -> bool {
 }
 
 /// Shadows `v` and `w` hold the same for their guest in every register that the transitions switch,
-/// and as a whole of RSP, and have it in the same mode.
+/// and as a whole of RSP, have it in the same mode and activity state, and hold the same pending
+/// debug exceptions.
 #[verifier::opaque]
 pub open spec fn same(v: Vmcs, w: Vmcs) -> bool {
     &&& forall|r: Reg| #[trigger] held(of(w), r) == held(of(v), r)
     &&& w.unchecked.rsp == v.unchecked.rsp
+    &&& w.checked.guest.activity == v.checked.guest.activity
+    &&& w.checked.guest.pending_debug == v.checked.guest.pending_debug
     &&& long64(w.checked.guest) == long64(v.checked.guest)
 }
 
@@ -370,6 +402,8 @@ pub proof fn lemma_canonicalized(v: Vmcs, w: Vmcs)
     reveal(same);
     let (g, h) = (v.checked.guest, w.checked.guest);
     assert(without_segments(h).cr0 == without_segments(g).cr0);
+    assert(without_segments(h).activity == without_segments(g).activity);
+    assert(without_segments(h).pending_debug == without_segments(g).pending_debug);
     assert(descriptor(h, Name::Cs) == h.cs && descriptor(g, Name::Cs) == g.cs);
     assert forall|r: Reg| #[trigger] held(of(w), r) == held(of(v), r) by {
         match r {
@@ -478,8 +512,15 @@ pub proof fn lemma_ran(run: Run, v: Vmcs, m: Map<u32, u64>, read: Vmcs, w: Vmcs)
             & !v.unchecked.cr0_mask,
         w.checked.guest.cr4 & !v.unchecked.cr4_mask == read.checked.guest.cr4
             & !v.unchecked.cr4_mask,
+        owned(read) == owned(v),
+        w.checked.guest.interruptibility == if nmi_cut_short(exit_in(m).idt_vectoring_info) {
+            read.checked.guest.interruptibility & !8u32
+        } else {
+            read.checked.guest.interruptibility
+        },
     ensures
         ran(run, v, w),
+        run.saved == m,
 {
     reveal(passed);
     reveal(ran);

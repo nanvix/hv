@@ -55,6 +55,9 @@ pub ghost struct Run {
     /// got it back from the exit's, whatever the guest's mode has of it.
     pub given: [u64; 16],
     pub taken: [u64; 16],
+    /// What the VMCS held as the exit left it, each field as a whole, by encoding
+    /// (`Exited::fields`): the guest state that the exit saved, and what it reports.
+    pub saved: Map<u32, u64>,
 }
 
 impl Run {
@@ -130,9 +133,9 @@ pub trait RegFile {
     /// left it with the token that comes back. An entry that the processor refuses comes back as an
     /// exit (SDM Vol. 3C §29.8), so it counts as the run of a guest that did nothing, whose fields
     /// stay. A gated entry, and one whose VMX instruction fails, make no transition. The run's
-    /// record keeps `prepared`, `gprs` as a whole, as hv handed them over and got them back, and
-    /// the IA32_SPEC_CTRL that the exit code saved in `switch`, which is the guest's, if hv
-    /// switches the MSR.
+    /// record keeps `prepared`, `gprs` as a whole, as hv handed them over and got them back, the
+    /// fields as the exit left them, which the token has, and the IA32_SPEC_CTRL that the exit code
+    /// saved in `switch`, which is the guest's, if hv switches the MSR.
     ///
     /// # Safety
     ///
@@ -176,10 +179,8 @@ pub trait RegFile {
                         fields::within(prepared.writes.fields()),
                         r,
                     )
-                &&& e.1@ matches Some(x) && run.exited_in == fields::mode(
-                    c,
-                    fields::within(x.fields()).guest,
-                ) && forall|r: Reg|
+                &&& e.1@ matches Some(x) && run.saved == x.fields() && run.exited_in
+                    == fields::mode(c, fields::within(x.fields()).guest) && forall|r: Reg|
                     fields::moved(c, r) ==> #[trigger] (run.left)(r) == fields::held(
                         fields::within(x.fields()),
                         r,
