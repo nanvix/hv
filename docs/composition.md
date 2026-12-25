@@ -1020,7 +1020,7 @@ its VMCB and gives hv-svm's fetch the child's memory.
 Nothing checks:
 - that the switch happens at all: the glue's `enter` has no postcondition, and only the `world` case tests it. Under
   VMX, CR2, DR0 to DR3, DR6, the general registers, and the ones that VM transitions switch are the backend's, whose
-  entry says that they switch (#3017, #3026). Under SVM, so are all that it switches but five (T6), among them the
+  entry says that they switch (#3017, #3026). Under SVM, so are all that it switches but four (T6), among them the
   SYSCALL MSRs and KernelGsBase, which the glue copies into the block and back. But hv-virt's `Processor::enter` doesn't
   pass that on (#3026).
   #1013 (on main, over #912's map from a parked VP's record to hv-spec's model of the VP) states what the switch
