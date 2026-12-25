@@ -115,7 +115,7 @@ pub open spec fn ran_on<H>(
     &&& b.guest().cr_exit_ok(info.exit)
     &&& took(b0, b, info)
     &&& ends(r0, r, b0, b, info.exit, routed_last(b, info))
-    &&& Chain::of(r0, r, b0).closes(b.guest(), info, routed_last(b, info))
+    &&& Chain::of(r0, r, b0).closes(b.guest(), info, b.spec_routed().end, routed_last(b, info))
 }
 
 /// The guest ran on its own registers in each VMRUN that `enter` made (T6; `block::run::regs`),

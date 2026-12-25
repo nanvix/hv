@@ -276,16 +276,14 @@ pub(super) proof fn lemma_in_chain<H>(
         r.spec_entry_caps() == was.spec_entry_caps(),
         goes_in(b0, b, armed),
         logged(was, r, b.guest(), c, ended),
-        ended matches Ran::Broken(e) ==> e is TripleFault || e is Unsupported,
+        ended is Gated ==> c.spec_routed().end is Held,
     ensures
-        match ended {
-            Ran::Exited => {
-                &&& Chain::of(r0, r, b0).went_in(armed)
-                &&& holds_exit(r.spec_runs().last(), c)
-                &&& r.spec_runs().last().guest == b.guest()
-            },
-            Ran::Gated => Chain::of(r0, r, b0).stops(b.guest(), armed, Exit::Nmi),
-            Ran::Broken(e) => Chain::of(r0, r, b0).stops(b.guest(), armed, e),
+        if ended is Exited {
+            &&& Chain::of(r0, r, b0).went_in(armed)
+            &&& holds_exit(r.spec_runs().last(), c)
+            &&& r.spec_runs().last().guest == b.guest()
+        } else {
+            Chain::of(r0, r, b0).stops(b.guest(), armed, c.spec_routed().end)
         },
 {
     reveal(logged);

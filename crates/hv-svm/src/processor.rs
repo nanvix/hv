@@ -1110,6 +1110,7 @@ impl<H: Port + Reentry> Processor for Runner<H> {
             Chain::of(*old(self), *final(self), *old(block)).closes(
                 final(block).guest(),
                 info,
+                final(block).spec_routed().end,
                 spec::routed_last(*final(block), info),
             ),
     {
