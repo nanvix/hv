@@ -167,8 +167,37 @@ proof fn lemma_is_hlt(e: HvExit)
     ) == Some(Exit::Hlt));
 }
 
+/// A stage A VP's HLT leads hv-spec from the state where the VP ran to it to the root, which leaves the
+/// VP as the record that the run returns (`exited::lemma_hlt_a`).
+proof fn lemma_hlt_end<B: ControlBlock>(leg: Leg<B>, e: Exited<B>, stop: Stop)
+    requires
+        leg.starts(),
+        leg.given(),
+        !leg.from.rec.apic,
+        leg.step == Step::Forwarded(e, stop),
+        e.info.exit is Hlt,
+    ensures
+        ({
+            let (b, m) = (leg.ran(e.at()), e.report());
+            let end = to_root(b, leg.cpu, Exit::Hlt, m);
+            &&& leg.runs(e.at())
+            &&& runs_child(b, leg.cpu, leg.v, false)
+            &&& leg.exits(b, end, Exit::Hlt, m)
+            &&& leg.leads(end)
+        }),
+{
+    let (b, m, cpu) = (leg.ran(e.at()), e.report(), leg.cpu);
+    let vp = b.vp(leg.v);
+    lemma_at_exit(leg, e, e.at());
+    assert(vp == Vp { run: vp.run, window: vp.window, ..e.at().view(vp.events) });
+    lemma_hlt_a(b, cpu, e);
+    assert(leg.exits(b, to_root(b, cpu, Exit::Hlt, m), Exit::Hlt, m)) by {
+        reveal(Leg::exits);
+    }
+}
+
 /// A stage A VP's HLT, which hv completes before it forwards it: the VP's `Run`, and hv-spec's
-/// `Exit::Hlt` to the root (`exited::lemma_hlt_a`).
+/// `Exit::Hlt` to the root (`lemma_hlt_end`), and no other exit.
 proof fn lemma_hlt<B: ControlBlock>(leg: Leg<B>, e: Exited<B>, stop: Stop)
     requires
         leg.starts(),
@@ -179,18 +208,15 @@ proof fn lemma_hlt<B: ControlBlock>(leg: Leg<B>, e: Exited<B>, stop: Stop)
     ensures
         leg.goes(),
 {
-    reveal(Leg::takes);
     let (b, m, cpu) = (leg.ran(e.at()), e.report(), leg.cpu);
-    let (vp, end) = (b.vp(leg.v), to_root(b, cpu, Exit::Hlt, m));
-    lemma_at_exit(leg, e, e.at());
-    assert(vp == Vp { run: vp.run, window: vp.window, ..e.at().view(vp.events) });
-    lemma_hlt_a(b, cpu, e);
-    assert(leg.exits(b, end, Exit::Hlt, m)) by {
-        reveal(Leg::exits);
-    }
+    let end = to_root(b, cpu, Exit::Hlt, m);
+    lemma_hlt_end(leg, e, stop);
     lemma_is_hlt(e.info.exit);
-    assert(leg.takes(end));
-    assert forall|t: State| #[trigger] leg.takes(t) implies leg.leads(t) by {
+    assert(leg.takes(end)) by {
+        reveal(Leg::takes);
+    }
+    assert forall|t: State| #[trigger] leg.takes(t) implies t == end by {
+        reveal(Leg::takes);
         let x = choose|x: Exit| #[trigger]
             leg.exits(b, t, x, m) && is_exit(e.info.exit, false, x) && t == to_root(b, cpu, x, m);
         lemma_hlt_exit(leg, b, t, e.info.exit, x, m);
