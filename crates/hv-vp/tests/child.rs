@@ -243,6 +243,8 @@ struct Hv<'a> {
     /// The deadline that each dispatch left in the run page.
     deadlines: Vec<u64>,
     wakes: Vec<WakeSet>,
+    /// The stop that each dispatch ended for.
+    stops: Vec<Stop>,
     /// The partition's hypercall policy lists every call.
     calls: bool,
     /// The VP's XMM0 to XMM5.
@@ -348,7 +350,8 @@ impl Host<Block> for Hv<'_> {
         self.refused += 1;
     }
 
-    fn ended(&mut self, _: Stop, pic: Option<u8>, deadline: u64, wake: WakeSet) {
+    fn ended(&mut self, stop: Stop, pic: Option<u8>, deadline: u64, wake: WakeSet) {
+        self.stops.push(stop);
         self.pics.push(pic);
         self.deadlines.push(deadline);
         self.wakes.push(wake);
@@ -2731,7 +2734,9 @@ fn go_with<'a>(
 }
 
 /// Dispatches VP `hv.vp` of partition 0 of `dir` on `cpu`: on an APIC bus that names `dir`, as
-/// `hv`'s bus does from then on, and the CPU that `binding` describes.
+/// `hv`'s bus does from then on, and the CPU that `binding` describes. The host hears of the stop that
+/// the dispatch returns, for which it writes the VMM's message, and of none if the dispatch refuses the
+/// VP.
 fn dispatch_in<'a>(
     cpu: &mut Cpu,
     binding: &mut Binding,
@@ -2740,7 +2745,8 @@ fn dispatch_in<'a>(
 ) -> Dispatched<Block, Heap> {
     hv.bus = Some(dir);
     let bus = hv.apic_bus(binding.cpu);
-    dispatch(
+    let before = hv.stops.len();
+    let dispatched = dispatch(
         cpu,
         binding,
         &bus,
@@ -2749,7 +2755,12 @@ fn dispatch_in<'a>(
         Ghost::assume_new(),
         &mut check_slot(Ghost::assume_new()),
         &mut Tracked::assume_new(),
-    )
+    );
+    assert_eq!(
+        hv.stops.get(before).copied(),
+        dispatched.0.as_ref().ok().copied()
+    );
+    dispatched
 }
 
 /// What `look` sees in VP 0's record of `dir`, which it holds meanwhile.
