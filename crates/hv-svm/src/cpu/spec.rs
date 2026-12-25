@@ -1,13 +1,15 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The trampoline's switch for a run on a processor, from the processor's mitigations; a VMRUN's
-//! permit, as far as the processor's steps before the VMRUN have filled it in; and what the VMRUN
-//! then gives back.
+//! The trampoline's switch for a run on a processor, from the processor's mitigations, and that hv
+//! wrote its own IA32_SPEC_CTRL there first; a VMRUN's permit, as far as the processor's steps before
+//! the VMRUN have filled it in; and what the VMRUN then gives back.
 
 use hv_hwspec::bits::bit;
 use hv_hwspec::svm::caps::SvmCaps;
+use hv_intrinsics::msr::Written;
 use hv_intrinsics::svm::Switch;
+use hv_virt::block::spec::IA32_SPEC_CTRL;
 use hv_virt::flush::Refreshed;
 use hv_virt::guest::spec::Guest;
 use vstd::prelude::*;
@@ -16,6 +18,17 @@ use super::{Mitigations, Permit, State, Vmrun};
 use crate::asid::Assigned;
 
 verus! {
+
+/// Record `w` is of a write of `value` to IA32_SPEC_CTRL, if there's a value: hv's own, which the
+/// processor's mitigations have (`Cpu::set_mitigations`). The trampoline counts on that write: its
+/// entry leaves the MSR alone where the switch has hv's value as the guest's, since the processor
+/// then holds it already, from this write or, after a run, from the exit's (docs/TRUSTED.md). It's
+/// no second account of a run. What hv prepared for a run has its switch, which names the same
+/// value as hv's (`Cpu::switch`, `run::Prepared::of`). That the processor still held that value as
+/// the run started is the trampoline's part.
+pub open spec fn wrote(w: Option<Written>, value: Option<u64>) -> bool {
+    value matches Some(v) ==> (w matches Some(w) && w.msr() == IA32_SPEC_CTRL && w.value() == v)
+}
 
 impl<'a> Permit<'a> {
     /// The check that came first.
@@ -37,6 +50,12 @@ impl<'a> Permit<'a> {
     /// What the processor's pool gave for the VMRUN, after a take of its own.
     pub open(super) spec fn given(self) -> Option<Assigned> {
         self.given
+    }
+
+    /// The processor caches nothing under the ASID that its pool gave for the VMRUN, as that enters
+    /// the guest (`asid::Pool::fresh`).
+    pub open(super) spec fn fresh(self) -> bool {
+        self.fresh
     }
 }
 

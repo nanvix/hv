@@ -6,12 +6,11 @@
 //! `Guest::cr_exit_ok`, `lemma_cr_exit_ok`), which `Processor::enter`'s promise of CR exits needs;
 //! a completed write keeps hv's bits (`lemma_writes_keep_owned`), so that the instruction's
 //! retirement and then the write are a run of the guest (`lemma_ran_trans`), as
-//! `exits::spec::handled` asks; SMSW's result is one that the instruction's model allows
-//! (`lemma_smsw`); and LMSW and CLTS never need a fresh ASID (`lemma_low_cr0_writes`).
+//! `exits::spec::handled` asks; and SMSW's result is one that the instruction's model allows
+//! (`lemma_smsw`).
 
 use hv_hwspec::insn::{Insn, Mode, cr_moved, smsw_writes};
 use hv_hwspec::svm::caps::SvmCaps;
-use hv_hwspec::svm::cr::proofs::lemma_low_cr0_no_flush;
 use hv_virt::exit::{CrOp, Exit};
 use hv_virt::guest::spec::{Guest, ran};
 use hv_virt::guest::{Owned, Reg, Segment};
@@ -120,43 +119,6 @@ pub proof fn lemma_smsw(mode: Mode, size: u8, cr0: u64, old: u64)
     ensures
         smsw_writes(mode, size as nat, cr0, old, smsw(size, cr0, old)),
 {
-}
-
-/// LMSW and CLTS, which change only CR0's bits 3:0, never need a fresh ASID.
-pub proof fn lemma_low_cr0_writes(
-    caps: SvmCaps,
-    r: Regs,
-    owned: (Owned, Owned),
-    mode: Mode,
-    insn: Insn,
-    gpr: u64,
-    size: u8,
-)
-    requires
-        insn is Clts || insn is Lmsw,
-    ensures
-        access(caps, r, owned, mode, insn, gpr, size) matches Access::Write { flush, .. }
-            ==> !flush,
-{
-    let (a, m, s) = (r.cr0, owned.0.mask, owned.0.shadow);
-    if insn is Clts {
-        let n = (((((a & !m) | (s & m)) & !0x8u64) & !m) | (a & m));
-        assert((a ^ n) & !0xfu64 == 0) by (bit_vector)
-            requires
-                n == (((((a & !m) | (s & m)) & !0x8u64) & !m) | (a & m)),
-        ;
-        lemma_low_cr0_no_flush(a, n, r.cr4);
-    } else {
-        let v = (gpr as u16) as u64;
-        let view = (a & !m) | (s & m);
-        let n = (((view & !0xfu64) | (v & 0xf) | (view & 1)) & !m) | (a & m);
-        assert((a ^ n) & !0xfu64 == 0) by (bit_vector)
-            requires
-                view == (a & !m) | (s & m),
-                n == (((view & !0xfu64) | (v & 0xf) | (view & 1)) & !m) | (a & m),
-        ;
-        lemma_low_cr0_no_flush(a, n, r.cr4);
-    }
 }
 
 /// What hv-svm reports as an access to CR0 or CR4 exits where hv-virt's interface says it does

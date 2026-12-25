@@ -103,8 +103,8 @@ pub trait ControlBlock {
     /// trampoline has to run those two. Its code half is a list of what the backend's code switches
     /// around them. What makes that list true is the word of the trusted entry and exit stubs, and
     /// of the MOVs of CR2 and the debug registers (docs/TRUSTED.md), and the contracts of the code
-    /// that runs them: hv-vmx's `run` has one for CR2, the debug registers, and the general ones
-    /// (#3017, #3026), and the rest is #3026.
+    /// that runs them: each backend's `Processor::enter` has one for the registers that it switches,
+    /// but for the few that docs/theorem-coverage.md names (T6, #3017, #3026).
     spec fn switches(r: HwReg, spec_ctrl: bool) -> bool;
 
     /// Whether the backend's entries and exits leave the processor's register `r` alone: the guest
@@ -148,9 +148,10 @@ pub trait ControlBlock {
     /// reserved bits of the access rights and the descriptor-table limits, the XSS-exiting bitmap
     /// from whether the VP is a child's, and the page-fault error-code mask and match, both 0). And
     /// the controls name the maps of the block's own filter (VMX: its I/O and MSR bitmaps; SVM: its
-    /// two permission maps), so that the processor exits where the filter says. Every operation
-    /// keeps all of it, so the entry checks on a canonical block's guest read only its view
-    /// (`Processor::lemma_valid_splits`).
+    /// two permission maps), so that the processor exits where the filter says. And under SVM, the
+    /// block keeps no ASID under which the processor may cache what hv has to flush since it changed
+    /// the guest's paging registers. Every operation keeps all of it, so the entry checks on a
+    /// canonical block's guest read only its view (`Processor::lemma_valid_splits`).
     spec fn canonical(&self) -> bool;
 
     /// Every register of the view fits its width (`Reg::fits`), as the setters and the backend's

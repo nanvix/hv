@@ -13,6 +13,8 @@ use hv_virt::guest::spec::{Guest, SyscallMsrs, regs};
 use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
 
+use crate::asid::spec::must_flush;
+use crate::asid::{PagingRegs, Tag};
 use crate::cpu::State;
 use crate::view::spec::{attributes, vmcb_attributes};
 use crate::vmcb::spec::{reserved_clear, zero};
@@ -97,6 +99,8 @@ impl Block {
     /// such as the interrupt-state word, S_CET, and SPEC_CTRL's, each entry writes in full (V10).
     /// The VP's IA32_SPEC_CTRL sets only the block's bits of it (`spec_ctrl_bits`), which the
     /// backend checks again after each exit that leaves a value there (`Block::conclude_switch`).
+    /// And what the processor caches under the block's ASID suits the guest (`asid_suits`), so that
+    /// each entry, which is with a canonical block, finds nothing there that hv had to flush.
     pub open(super) spec fn is_canonical(&self) -> bool {
         let v = self.page();
         &&& canonical_save(v.save)
@@ -107,6 +111,7 @@ impl Block {
         &&& v.control.iopm_base_pa == self.controls.filter.io_pa()
         &&& v.control.msrpm_base_pa == self.controls.filter.msr_pa()
         &&& self.spec_ctrl_view() & !self.controls.spec_ctrl_bits == 0
+        &&& self.asid_suits()
     }
 
     /// What a run keeps of a canonical block's form (`run::spec::run_frame`): all of
@@ -125,6 +130,7 @@ impl Block {
         &&& v.control.vmcb_clean == 0
         &&& v.control.iopm_base_pa == self.controls.filter.io_pa()
         &&& v.control.msrpm_base_pa == self.controls.filter.msr_pa()
+        &&& self.asid_suits()
     }
 
     /// Physical memory `pm` holds the maps of the block's filter (`filter::Filter::in_memory`).
@@ -172,9 +178,35 @@ impl Block {
         }
     }
 
-    /// The block's next entry is to use a fresh ASID (`Block::flush_asid_on_entry`).
-    pub open(super) spec fn asid_flush_requested(&self) -> bool {
-        self.controls.fresh_asid
+    /// The guest's paging registers, as the VMCB holds them.
+    pub open(super) spec fn spec_paging(&self) -> PagingRegs {
+        let s = self.page().save;
+        PagingRegs { cr0: s.cr0, cr3: s.cr3, cr4: s.cr4, efer: s.efer }
+    }
+
+    /// The block's ASID, with the processor and the generation that it's from.
+    pub open(super) spec fn spec_tag(&self) -> Tag {
+        self.asid
+    }
+
+    /// The guest's paging registers that what the processor caches under the block's ASID suits: the
+    /// ones with which the block's last VMRUN entered the guest, and then the ones that the guest left
+    /// (`asid::Tag`).
+    pub open(super) spec fn spec_suits(&self) -> PagingRegs {
+        self.asid.spec_suits()
+    }
+
+    /// Since then, hv has changed the guest's paging registers in a way for which it must flush what
+    /// the TLB caches of the guest (`asid::spec::must_flush`).
+    pub open(super) spec fn flush_due(&self) -> bool {
+        must_flush(self.spec_suits(), self.spec_paging())
+    }
+
+    /// The block keeps an ASID only while no flush is due: where hv changes the guest's paging
+    /// registers so that it must flush, whatever for, the block gives up its ASID with that
+    /// (`Block::write`, `Block::put_back`), and its next VMRUN takes a fresh one.
+    pub open(super) spec fn asid_suits(&self) -> bool {
+        self.flush_due() ==> self.asid_given_up()
     }
 
     /// The block holds no ASID that a processor's pool takes as valid, since every pool's
@@ -457,8 +489,9 @@ pub open spec fn canonical_save(s: Save) -> bool {
 
 /// Block `new` is `old` with register `r` set to `v`: `r` reads `v`, the other registers read as
 /// before, the VMCB's control area and its state-save fields that hold no register are unchanged,
-/// the fields that hold registers stay canonical, and the rest of the view is unchanged. Opaque,
-/// so that callers frame a register by name rather than by the view's cases.
+/// the fields that hold registers stay canonical, the block's ASID still suits the guest
+/// (`Block::asid_suits`), and stays unless `r` is a paging register, and the rest of the view is
+/// unchanged. Opaque, so that callers frame a register by name rather than by the view's cases.
 #[verifier::opaque]
 pub open(super) spec fn assigned(old: Block, new: Block, r: Reg, v: u64) -> bool {
     &&& forall|k: Reg| #[trigger]
@@ -472,6 +505,8 @@ pub open(super) spec fn assigned(old: Block, new: Block, r: Reg, v: u64) -> bool
     &&& new.page().reserved_6e8 == old.page().reserved_6e8
     &&& unheld(new.page().save) == unheld(old.page().save)
     &&& canonical_save(old.page().save) ==> canonical_save(new.page().save)
+    &&& old.asid_suits() ==> new.asid_suits()
+    &&& !(r is Cr0 || r is Cr3 || r is Cr4 || r is Efer) ==> new.spec_tag() == old.spec_tag()
     &&& new.controls == old.controls
     &&& new.routed == old.routed
 }
