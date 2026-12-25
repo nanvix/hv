@@ -427,6 +427,10 @@ fn settle_area<B: ControlBlock, M: Records<Record<B>>>(
     kept
 }
 
+/// How `finish_run` ended a run: the stop that the dispatch reports, and for the proofs, the record as
+/// the host saved it, and whether hv lost its XSAVE area (`ran::saved`).
+type Finished<B> = (Stop, Ghost<(Record<B>, bool)>);
+
 /// Ends the run of the VP of record `rec` once it stopped for `stop`, whether or not it entered the
 /// VP: `cpu` holds the VP's control block loaded, and if `switched`, the state that hv switches in
 /// software is still the VP's, which the host switched in from `pre` (`Host::enter`); a stage B VP
@@ -448,7 +452,7 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     switched: bool,
     Ghost(pre): Ghost<Record<P::Block>>,
     Tracked(last): Tracked<Option<LocalHistory::history>>,
-) -> (r: (Stop, Ghost<(Record<P::Block>, bool)>))
+) -> (r: Finished<P::Block>)
     requires
         old(rec).wf(),
         old(rec).block.placement().cpu == Some(old(cpu).cpu()),
@@ -779,6 +783,7 @@ fn end_run<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Blo
         slot.owns(claim),
         M::parked(slot.key(), slot.tag(), claim.record()),
         claim.sealed() is Some,
+        claim.words() is Some,
     ensures
         r is Some == end.0 is Shutdown,
         r matches Some(c) ==> c == claim,
