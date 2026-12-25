@@ -319,6 +319,14 @@ pub open spec fn settled(s: Save) -> Save {
     }
 }
 
+/// Block `b`'s state-save area has the forms that hv keeps it in (`settled`). So the bits there that
+/// no register holds are hv's: RFLAGS's fixed ones, and VM where the processor ignores it; the
+/// segments' attribute bits that the processor doesn't give back; and bits 63:32 of ES's, CS's,
+/// SS's, and DS's bases.
+pub open spec fn formed(b: Block) -> bool {
+    exists|s: Save| b.page().save == #[trigger] settled(s)
+}
+
 /// RFLAGS `x`, with CR0 `cr0` and IA32_EFER `efer`, as the run path keeps it after an exit: its
 /// fixed bits' values (`entry::spec::rflags_fixed`), which the processor saves, but which the model
 /// leaves unspecified; and VM clear outside protected mode or in long mode, where the processor
