@@ -1113,7 +1113,9 @@ hold, below).
     CPU the mitigations that hv-vp chose, and that the trampoline does what its `Switch` says, is trusted. So is that
     the MSR still holds hv's IA32_SPEC_CTRL as a run starts, on which the entry counts: that hv wrote it there first is
     proved (above), but that each exit writes it back is the trampoline's part, and that nothing else of hv's leaves
-    another value there is `set_mitigations`' safety condition.
+    another value there is `set_mitigations`' safety condition. And so is that a child reaches the MSR natively only on
+    a CPU whose entries switch it (`Processor::switches_spec_ctrl`): hv's glue takes the children's filter
+    (`ChildFilter::spec_ctrl`) and each CPU's mitigations from the same shared value.
   - Stats' count of a child's interrupts that named no VP, which has no contract, and which the model leaves open: no
     theorem speaks of it, and its tests cover it.
 - **Trusted.** The DispatchVp glue's switch of XCR0, the XSAVE components, and the software-switched MSRs, with IBPB
