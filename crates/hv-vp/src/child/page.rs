@@ -29,6 +29,8 @@ use hv_virt::processor::Processor;
 use hv_virt::processor::returned;
 use hv_vlapic::registers::Effect;
 
+#[cfg(verus_keep_ghost)]
+use super::spec_keep;
 use super::steps::Steps;
 #[cfg(verus_keep_ghost)]
 use super::steps::displaced;
@@ -140,6 +142,7 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
         final(steps)@.rec().apic == old(rec).apic,
         r is None || (r matches Some(Some((_, false)))) ==> final(steps)@.rec() == *old(rec),
         r is None ==> *final(rec) == *old(rec) && *final(wake) == None,
+        r is Some ==> final(rec).redo == spec_keep(info.interrupted, held),
         *final(wake) != None ==> r == Some(Some((Stop::Interrupted, true))),
         *final(wake) matches Some(w) ==> bits(w).contains(true),
         final(rec).wf(),
