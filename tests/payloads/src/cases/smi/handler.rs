@@ -11,7 +11,7 @@
 //! Under TCG, an SMI that comes while a CPU runs a guest of SVM's leaves the guest's intercepts on
 //! in SMM, so the handler has no instruction that hv could intercept, such as PAUSE.
 
-use core::arch::global_asm;
+use core::arch::{asm, global_asm};
 use core::mem::{offset_of, size_of};
 use core::ptr;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -100,6 +100,39 @@ unsafe extern "C" {
     ///
     /// The mailbox is in place, and no SMI's handler changes RSP.
     pub fn smi_watch(registers: &mut Registers);
+}
+
+/// How the case gives a command besides [`smi_command`]'s byte.
+#[derive(Clone, Copy)]
+pub enum Width {
+    Word,
+    Doubleword,
+    /// As the second byte of a word, at the port below.
+    Above,
+}
+
+/// Gives a command as `width` says.
+///
+/// # Safety
+///
+/// The handler is in place, and changes no registers.
+pub unsafe fn command(width: Width) {
+    let word = u16::from(COMMAND);
+    // SAFETY: a command only runs the handler, which changes the mailbox, as the compiler knows
+    // without `nomem`.
+    unsafe {
+        match width {
+            Width::Word => {
+                asm!("out {}, ax", const PORT, in("ax") word, options(nostack, preserves_flags))
+            }
+            Width::Doubleword => {
+                asm!("out {}, eax", const PORT, in("eax") u32::from(word), options(nostack, preserves_flags))
+            }
+            Width::Above => {
+                asm!("out dx, ax", in("dx") u16::from(PORT) - 1, in("ax") word << 8, options(nostack, preserves_flags))
+            }
+        }
+    }
 }
 
 /// The mailbox, once [`install`] has found its page.

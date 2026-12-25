@@ -156,8 +156,10 @@ where `cargo xtask qemu` boots it. It gives each CPU an SMI handler of its own, 
 write to the SMI command port to every CPU, as a real chipset does. The handlers wait for each other, and then
 those of the CPUs that the case names add 1 to 15 of their registers and complement CF, as a firmware's handler
 answers in registers. Natively, as `smi-native` runs it, that's what a CPU finds: its answer, when it gives
-a command itself, and as many changes as there were commands, when another CPU gives them. Under hv, no command
-may change another CPU's registers, which are hv's while that CPU runs hv. hv breaks there today (#3123).
+a command itself, and as many changes as there were commands, when another CPU gives them. As a control, the
+case first has the handler change nothing. It also gives commands in the other widths, and reads the port.
+Under hv, no command may change another CPU's registers, which are hv's while that CPU runs hv. hv breaks
+there today (#3123).
 
 ## As a child's kernel
 

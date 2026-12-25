@@ -4,6 +4,7 @@
 //! QEMU's firmware configuration device (its docs/specs/fw_cfg.rst), through which its Q35 takes
 //! what the firmware wants of SMIs (`etc/smi/`, in its hw/isa/lpc_ich9.c and hw/acpi/ich9.c).
 
+use core::arch::asm;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use crate::{boot, x86};
@@ -85,11 +86,17 @@ fn write(item: u16, value: u64) -> bool {
     let control = u32::from(item) << 16 | SELECT | WRITE;
     ACCESS.control.store(control.to_be(), Ordering::Release);
     let access = physical((&raw const ACCESS).cast());
+    // SAFETY: the write only sets the address's high half.
+    unsafe { x86::outl(DMA, ((access >> 32) as u32).to_be()) };
     // SAFETY: the device reads the 8 bytes and clears the access's control, both in the payload's
-    // statics, before the second write ends.
+    // statics, before the write ends. So the compiler must know that the write touches memory.
     unsafe {
-        x86::outl(DMA, ((access >> 32) as u32).to_be());
-        x86::outl(DMA + 4, (access as u32).to_be());
-    }
+        asm!(
+            "out dx, eax",
+            in("dx") DMA + 4,
+            in("eax") (access as u32).to_be(),
+            options(nostack, preserves_flags)
+        )
+    };
     ACCESS.control.load(Ordering::Acquire) == 0
 }

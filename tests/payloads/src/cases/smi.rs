@@ -20,7 +20,7 @@ use core::array;
 use core::hint;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-use self::handler::{CARRY, CPUS, RAX, RSP, Registers};
+use self::handler::{CARRY, CPUS, RAX, RSP, Registers, Width};
 use crate::acpi::{self, Acpi, Cpus};
 use crate::cmdline::Env;
 use crate::harness::Harness;
@@ -80,10 +80,14 @@ pub fn run(h: &mut Harness) {
     if !listen(h, &cpus) || !take_over(h, events + SMI_EN, cpus.ids().len()) {
         return;
     }
-    others_registers(h);
+    // First a handler that changes nothing, as a control: neither the SMIs themselves nor the
+    // commands change a register.
+    others_registers(h, false);
+    others_registers(h, true);
     for n in 0..cpus.ids().len() {
         callers_registers(h, n);
     }
+    widths(h);
     h.check(
         "every CPU's handler came to each command",
         handler::mailbox().late.load(Ordering::Acquire) == 0,
@@ -146,12 +150,13 @@ fn take_over(h: &mut Harness, enables: u16, count: usize) -> bool {
     broadcast
 }
 
-/// An AP gives [`COMMANDS`] commands, whose handler changes the BSP's registers alone, while the
-/// BSP runs CPUID, which exits to hv, over and over.
-fn others_registers(h: &mut Harness) {
+/// An AP gives [`COMMANDS`] commands, whose handler changes the BSP's registers alone, or none if
+/// not `change`, while the BSP runs CPUID, which exits to hv, over and over.
+fn others_registers(h: &mut Harness, change: bool) {
     let id = IDS[1].load(Ordering::Relaxed);
     let mailbox = handler::mailbox();
-    handler::expect(1 << 0);
+    // Bit 0 is the BSP's.
+    handler::expect(change.into());
     mailbox.stop.store(0, Ordering::Release);
     let runs = handler::runs();
     let mut registers = pattern();
@@ -165,6 +170,15 @@ fn others_registers(h: &mut Harness) {
         .iter()
         .zip(runs)
         .all(|(now, before)| *now - before == COMMANDS || (*now, before) == (0, 0));
+    if !change {
+        h.check(
+            format_args!(
+                "{COMMANDS} commands from cpu {id}, answered with nothing, change nothing"
+            ),
+            done && each && registers == pattern(),
+        );
+        return;
+    }
     h.check(
         format_args!("{COMMANDS} commands from cpu {id} run the handler as often on every CPU"),
         done && each,
@@ -193,13 +207,9 @@ fn callers_registers(h: &mut Harness, n: usize) {
     handler::expect(1 << n);
     let runs = handler::runs();
     let ran = on(n, answer) && handler::settled();
-    let each = handler::runs()
-        .iter()
-        .zip(runs)
-        .all(|(now, before)| *now - before == 1 || (*now, before) == (0, 0));
     h.check(
         format_args!("a command from cpu {id} runs the handler once on every CPU"),
-        ran && each,
+        ran && ran_once(runs),
     );
     let (sent, seen) = (pattern(), handler::seen(n));
     let but_rsp = |f: &dyn Fn(usize) -> bool| (0..16).filter(|&i| i != RSP).all(f);
@@ -212,6 +222,45 @@ fn callers_registers(h: &mut Harness, n: usize) {
         format_args!("cpu {id} finds the handler's answer in 15 registers and CF"),
         but_rsp(&|i| found(i) == sent[i] + 1) && found(CARRY) == 1,
     );
+}
+
+/// The BSP gives commands in the other widths, and reads the port, which gives the last command.
+fn widths(h: &mut Harness) {
+    handler::expect(0);
+    let given = |width| {
+        let before = handler::runs();
+        // SAFETY: the handler is in place, and changes nothing now.
+        unsafe { handler::command(width) };
+        handler::settled() && ran_once(before)
+    };
+    h.check(
+        "a command as a word, and one as a doubleword, run the handler once on every CPU",
+        given(Width::Word) && given(Width::Doubleword),
+    );
+    let port = u16::from(handler::PORT);
+    // SAFETY: reading the port changes nothing.
+    let reads = unsafe { [x86::inb(port).into(), x86::inw(port).into(), x86::inl(port)] };
+    h.check(
+        "the port reads the last command, as a byte, a word, and a doubleword",
+        reads
+            .iter()
+            .all(|value: &u32| value & 0xff == handler::COMMAND.into()),
+    );
+    // KVM passes the second byte on to the command port, and TCG doesn't: this one only has to get
+    // through hv.
+    given(Width::Above);
+    h.check(
+        "a command as the second byte of a word, at the port below, gets through",
+        handler::settled(),
+    );
+}
+
+/// Whether every CPU's handler has come to one command since it had come to `before`.
+fn ran_once(before: [u32; CPUS]) -> bool {
+    handler::runs()
+        .iter()
+        .zip(before)
+        .all(|(now, before)| *now - before == 1 || (*now, before) == (0, 0))
 }
 
 /// What a CPU's registers hold when it gives a command: a value of its own in each, with the
