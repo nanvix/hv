@@ -483,11 +483,12 @@ impl<H> Runner<H> {
     }
 
     /// Steps 1 and 2 of `enter_once`, on the processor, after check `check`. It returns the block's
-    /// ASID, and the VMRUN's permit, which has the check and keeps the ASID. The entry checks still
-    /// pass for the block, whose IA32_SPEC_CTRL is now where the processor keeps it, and the ASID
-    /// stands for the block's nested root and VP tag in the processor's pool. Its contract says of
-    /// both only what composing the entry reads, so that `prepare_entry`'s proof carries the
-    /// composed VMCB's terms alone.
+    /// ASID, and the VMRUN's permit, which has the check and keeps the ASID. It returns with GIF
+    /// clear, so its caller goes on to the VMRUN on every path, too, without waiting on anything
+    /// (`Cpu::hold_events`). The entry checks still pass for the block, whose IA32_SPEC_CTRL is now
+    /// where the processor keeps it, and the ASID stands for the block's nested root and VP tag in
+    /// the processor's pool. Its contract says of both only what composing the entry reads, so that
+    /// `prepare_entry`'s proof carries the composed VMCB's terms alone.
     fn begin_entry<'a>(&mut self, block: &mut Block, Tracked(check): Tracked<Refreshed<'a>>) -> (r:
         (Assigned, Tracked<Permit<'a>>))
         requires

@@ -258,7 +258,7 @@ impl Block {
         // writes them nowhere else.
         let mut debug = unsafe { DebugRegs::new() };
         debug.load(&self.dr);
-        // SAFETY: the caller's.
+        // SAFETY: the caller's. `debug` is this processor's, as above.
         let (e, ran) = unsafe {
             self.run_loaded(&mut debug, host, gate, switch, kick, cpu, Tracked(prepared))
         };
