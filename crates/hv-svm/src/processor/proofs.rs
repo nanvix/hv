@@ -340,6 +340,7 @@ pub(super) proof fn lemma_enterable<H>(
         b.canonical(),
         b.guest().intercepts.nmi,
         b.guest().nested_root == b0.guest().nested_root,
+        b.guest().filter == b0.guest().filter,
         ran(b0.guest(), Guest { injection: None, ..b.guest() }),
 {
 }

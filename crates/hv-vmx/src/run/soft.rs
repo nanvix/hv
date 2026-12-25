@@ -20,9 +20,11 @@ use core::sync::atomic::AtomicU32;
 
 use hv_hwspec::regs::{Mode, Reg};
 use hv_intrinsics::vmx::{Entry, Gprs, Switch, VmFail};
+#[cfg(verus_keep_ghost)]
+use hv_virt::block::spec::IA32_XSS;
 use hv_virt::held::Held;
 #[cfg(verus_keep_ghost)]
-use hv_virt::held::software;
+use hv_virt::held::{keeps, software};
 use vstd::prelude::*;
 
 use super::Prepared;
@@ -30,6 +32,7 @@ use super::exited::Exited;
 #[cfg(verus_keep_ghost)]
 use super::fields;
 use crate::caps::Caps;
+use crate::filter::Filter;
 use crate::vmcs::{
     SOFT_ALL, SOFT_CR2, SOFT_DR0, SOFT_DR1, SOFT_DR2, SOFT_DR3, SOFT_DR6, Soft, Vmcs,
 };
@@ -134,15 +137,17 @@ pub trait RegFile {
     /// fields held, before any event that the entry injects, and those fields then hold what it
     /// left, RIP and RFLAGS.RF as the exit saves them (§30.3.3). In the registers that hv switches
     /// itself (`held::software`), which neither the transitions nor the trampoline touch, it found
-    /// what the processor held, which `held` says, and `held` then says what it left there. `run`
-    /// reads the VMCS as the exit left it with the token that comes back. An entry that the
-    /// processor refuses comes back as an exit (SDM Vol. 3C §29.8), so it counts as the run of a
-    /// guest that did nothing, whose fields stay. In IA32_SPEC_CTRL, if hv switches the MSR, the
-    /// guest found the value that `switch` has for it, which the entry code loads, and `switch`
-    /// then holds what it left there, which the exit code saves. A gated entry, and one whose VMX
-    /// instruction fails, make no transition. The run's record keeps `prepared`, `gprs` as a whole,
-    /// as hv handed them over and got them back, and the fields as the exit left them, which the
-    /// token has.
+    /// what the processor held, which `held` says, and `held` then says what it left there. It left
+    /// XCR0 as it found it, since only XSETBV writes it, which always exits (§28.1.2), and IA32_XSS,
+    /// if the entry's controls and the bitmaps of the guest's `filter` make each write of it exit
+    /// (`spec::writes_exit`), for which alone `filter` is here. `run` reads the VMCS as the exit left
+    /// it with the token that comes back. An entry that the processor refuses comes back as an exit
+    /// (SDM Vol. 3C §29.8), so it counts as the run of a guest that did nothing, whose fields stay.
+    /// In IA32_SPEC_CTRL, if hv switches the MSR, the guest found the value that `switch` has for it,
+    /// which the entry code loads, and `switch` then holds what it left there, which the exit code
+    /// saves. A gated entry, and one whose VMX instruction fails, make no transition. The run's
+    /// record keeps `prepared`, `gprs` as a whole, as hv handed them over and got them back, and the
+    /// fields as the exit left them, which the token has.
     ///
     /// # Safety
     ///
@@ -155,6 +160,7 @@ pub trait RegFile {
         gate: Option<&AtomicU32>,
         switch: &mut Switch,
         caps: &Caps,
+        filter: &Filter,
         Tracked(prepared): Tracked<Prepared<'_>>,
         held: &mut Tracked<Held>,
     ) -> (e: (Result<Entry, VmFail>, Tracked<Option<Exited>>))
@@ -186,6 +192,9 @@ pub trait RegFile {
                 &&& forall|r: Reg|
                     software(r) && spec::unswitched(r) ==> #[trigger] final(held)@.at(r) == (
                     run.left)(r)
+                &&& (run.left)(Reg::Xcr0) == (run.found)(Reg::Xcr0)
+                &&& spec::writes_exit(c, *filter, IA32_XSS) ==> (run.left)(Reg::Msr(IA32_XSS)) == (
+                run.found)(Reg::Msr(IA32_XSS))
                 &&& forall|r: Reg|
                     spec::general(r) && spec::unswitched(r) ==> #[trigger] (run.found)(r)
                         == spec::in_mode(run.entered_in(), r, spec::gpr(old(gprs).regs, r) as int)
@@ -477,10 +486,10 @@ impl<R: RegFile> SoftSwitch<R> {
     /// Enters the guest of `vmcs`, the current VMCS's shadow, a child's if `child`, with its
     /// general and soft registers in the processor, and takes both back after it ran. An entry that
     /// didn't happen leaves them in `vmcs` as they were. `prepared` is what hv prepared for this
-    /// entry, of this shadow, on a processor with capabilities `caps`. A run's record says that it
-    /// was of this shadow, with this switch (`spec::ran_as`). What the guest left in the registers
-    /// that the VM transitions switch is in the VMCS then (`fields::passed`), which the token that
-    /// comes back lets hv read.
+    /// entry, of this shadow, on a processor with capabilities `caps`, and `filter` is the guest's. A
+    /// run's record says that it was of this shadow, with this switch (`spec::ran_as`). What the
+    /// guest left in the registers that the VM transitions switch is in the VMCS then
+    /// (`fields::passed`), which the token that comes back lets hv read.
     ///
     /// # Safety
     ///
@@ -493,6 +502,7 @@ impl<R: RegFile> SoftSwitch<R> {
         gate: Option<&AtomicU32>,
         switch: &mut Switch,
         caps: &Caps,
+        filter: &Filter,
         Tracked(prepared): Tracked<Prepared<'_>>,
         held: &mut Tracked<Held>,
     ) -> (e: (Result<Entry, VmFail>, Tracked<Option<Exited>>))
@@ -521,6 +531,11 @@ impl<R: RegFile> SoftSwitch<R> {
                     *final(switch),
                 )
                 &&& spec::passed_on(final(self).runs().last(), old(held)@, final(held)@)
+                &&& keeps(
+                    old(held)@,
+                    final(held)@,
+                    spec::writes_exit(old(vmcs).checked.controls, *filter, IA32_XSS),
+                )
                 &&& *final(vmcs) == (Vmcs {
                     gprs: final(vmcs).gprs,
                     soft: final(vmcs).soft,
@@ -555,6 +570,7 @@ impl<R: RegFile> SoftSwitch<R> {
                 gate,
                 switch,
                 caps,
+                filter,
                 Tracked(prepared),
                 held,
             )

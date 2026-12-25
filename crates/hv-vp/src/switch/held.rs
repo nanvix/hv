@@ -7,7 +7,9 @@
 //!
 //! hv's DispatchVp glue loads the VP's before its first run (`child::Host::enter`), and saves them and
 //! loads the root's after its last (`leave`). Their contracts say so of hv-virt's token for the CPU
-//! (`Held`), in the words of this module: `switched_in`, `switched_out`, and `given_back`.
+//! (`Held`), in the words of this module: `switched_in`, `stands`, and `given_back`. In between, a run of
+//! the VP's leaves XCR0 and IA32_XSS alone (`Processor::enter`), and hv sets them at the VP's exits, in the
+//! CPU and in hv's record alike, so the CPU always has the record's (`Switched::current`).
 
 use hv_virt::held::Held;
 use vstd::prelude::*;
@@ -81,14 +83,13 @@ pub open spec fn given_back<B: ControlBlock>(root: Held, after: Held) -> bool {
     forall|r: HwReg| software_switched::<B>(r) ==> #[trigger] after.at(r) == root.at(r)
 }
 
-/// `child::Host::leave` takes register `r` back into record `rec` from the CPU: an MSR but IA32_XSS, and
-/// an XSAVE component that the VP's CPUID enables. The record has the VP's XCR0 and IA32_XSS already,
-/// since a child's accesses to them exit, and hv keeps both alike.
-pub open spec fn taken_back<B: ControlBlock>(rec: Record<B>, r: HwReg) -> bool {
+/// hv's record `rec` of a VP has register `r`, one that hv-vp and its host switch: each but an XSAVE
+/// component that the VP's CPUID doesn't enable, which the record's area has no room for, and which hv
+/// lets the VP enable in no XCR0 (`exits::xsetbv`).
+pub open spec fn recorded<B: ControlBlock>(rec: Record<B>, r: HwReg) -> bool {
     match r {
         HwReg::Xstate(i) => has(rec.limits.features, i as nat),
-        HwReg::Msr(index) => index != IA32_XSS,
-        _ => false,
+        _ => true,
     }
 }
 
@@ -99,20 +100,13 @@ pub open spec fn switched_in<B: ControlBlock>(a: Record<B>, b: Record<B>, held: 
     &&& B::switches_syscall() ==> b.block.guest().syscall == Some(syscalls(a))
 }
 
-/// Record `rec` has what its VP has while it runs, in each register that hv takes back into a record: what
-/// the CPU holds, `held`, in the ones that hv-vp and its host switch (`taken_back`), and what the record's
-/// control block has of the SYSCALL MSRs, where the backend switches those.
+/// Record `rec` has what its VP has while it runs: what the CPU holds, `held`, in each register that hv-vp
+/// and its host switch and that a record has (`recorded`), and what the record's control block has of the
+/// SYSCALL MSRs, where the backend switches those.
 pub open spec fn stands<B: ControlBlock>(rec: Record<B>, held: Held) -> bool {
     &&& forall|r: HwReg|
-        software_switched::<B>(r) && taken_back(rec, r) ==> #[trigger] held.at(r) == due(rec, r)
+        software_switched::<B>(r) && recorded(rec, r) ==> #[trigger] held.at(r) == due(rec, r)
     &&& B::switches_syscall() ==> rec.block.guest().syscall == Some(syscalls(rec))
-}
-
-/// Record `b`, which is `a` as `child::Host::leave` left it, `stands` for what the VP had as the CPU held
-/// `held`, and has the XCR0 and IA32_XSS that `a` had.
-pub open spec fn switched_out<B: ControlBlock>(a: Record<B>, b: Record<B>, held: Held) -> bool {
-    &&& stands(b, held)
-    &&& b.xcr0 == a.xcr0 && b.msrs[6] == a.msrs[6]
 }
 
 /// What a CPU holds in the registers that hv switches itself (`held`), beside the XCR0 and the IA32_XSS
@@ -130,19 +124,23 @@ impl Switched {
         Switched { held, xcr0: rec.xcr0, xss: rec.msrs[6] }
     }
 
+    /// The CPU holds the XCR0 and the IA32_XSS that the record has.
+    pub open spec fn current(self) -> bool {
+        &&& self.held.at(HwReg::Xcr0) == self.xcr0
+        &&& self.held.at(HwReg::Msr(IA32_XSS)) == self.xss
+    }
+
     /// From here to `now`, hv changed nothing that the CPU holds in these registers, of the ones that
     /// backend `B` leaves alone, but may have set the VP's XCR0 and IA32_XSS, as an exit of the VP's asked
-    /// (`own::handle`): of each, either the CPU and the record have the same as before, or the CPU holds
-    /// what the record has now.
+    /// (`own::handle`). It sets them in the CPU and in the record alike, so the CPU still holds the
+    /// record's if it did.
     pub open spec fn reloads<B: ControlBlock>(self, now: Self) -> bool {
         let (a, b, xss) = (self.held, now.held, HwReg::Msr(IA32_XSS));
         &&& forall|r: HwReg|
             #![trigger b.at(r)]
             #![trigger a.at(r)]
             software(r) && B::untouched(r) && !(r is Xcr0) && r != xss ==> b.at(r) == a.at(r)
-        &&& b.at(HwReg::Xcr0) == now.xcr0 || b.at(HwReg::Xcr0) == a.at(HwReg::Xcr0) && now.xcr0
-            == self.xcr0
-        &&& b.at(xss) == now.xss || b.at(xss) == a.at(xss) && now.xss == self.xss
+        &&& self.current() ==> now.current()
     }
 }
 

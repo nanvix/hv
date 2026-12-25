@@ -116,6 +116,14 @@ fn bitmaps() -> u64 {
     physical(&raw const BITMAPS as u64)
 }
 
+/// The filter of the shared bitmaps.
+fn filter() -> Filter {
+    let filters = &raw const BITMAPS;
+    // SAFETY: the bitmaps don't change once the bootstrap processor has built them, and they're in
+    // hv's image, at `bitmaps()`.
+    unsafe { Filter::new(&*filters, bitmaps()) }
+}
+
 /// A filter policy that intercepts no MSR and no port.
 struct Native;
 
@@ -300,6 +308,7 @@ fn spec_entry(index: u32, vmx: &Cpu, vmcs: &mut Vmcs, switch: &mut Switch) {
         run::run(
             vmx.caps(),
             vmcs,
+            &filter(),
             None,
             switch,
             &mut soft_switch(),
@@ -445,6 +454,7 @@ fn enter(index: u32, vmx: &Cpu, vmcs: &mut Vmcs, reason: u32) -> Exit {
         run::run(
             vmx.caps(),
             vmcs,
+            &filter(),
             None,
             &mut switch,
             &mut soft_switch(),
@@ -497,10 +507,7 @@ fn run_virt(index: u32, vmx: &mut Cpu) {
     let regions = &raw const VMCSS;
     // SAFETY: only the address is taken.
     let pa = physical(unsafe { &raw const (*regions)[index as usize] } as u64);
-    let filters = &raw const BITMAPS;
-    // SAFETY: the bitmaps don't change once the bootstrap processor has built them, and they're in
-    // hv's image, at `bitmaps()`.
-    let filter = unsafe { Filter::new(&*filters, bitmaps()) };
+    let filter = filter();
     let (host, _) = vmx.host();
     // SAFETY: the region is this CPU's VMCS region, which starts with the revision identifier, and
     // no other block uses it.
@@ -575,10 +582,7 @@ fn run_soft(index: u32, vmx: &mut Cpu) {
 /// and then sets it to `set`; otherwise it's the root's, whose guest runs `SOFT_CODE`, which only
 /// reads DR0.
 fn read_dr0(index: u32, vmx: &mut Cpu, pa: u64, child: Option<(u64, u64)>) -> (u64, u64) {
-    let filters = &raw const BITMAPS;
-    // SAFETY: the bitmaps don't change once the bootstrap processor has built them, and they're in
-    // hv's image, at `bitmaps()`.
-    let filter = unsafe { Filter::new(&*filters, bitmaps()) };
+    let filter = filter();
     let (host, _) = vmx.host();
     // SAFETY: the region is one of this CPU's VMCS regions, which starts with the revision
     // identifier, and no other block uses it.

@@ -69,7 +69,7 @@ use crate::record::{Record, XsaveArea};
 use crate::switch::area_header_ok;
 use crate::switch::held::RootHeld;
 #[cfg(verus_keep_ghost)]
-use crate::switch::held::{given_back, switched_in, switched_out};
+use crate::switch::held::{Switched, given_back, stands, switched_in};
 #[cfg(verus_only)]
 use crate::switch::spec::header_ok;
 #[cfg(verus_only)]
@@ -384,6 +384,7 @@ fn show_record<B: ControlBlock, H: Host<B>>(
         old(rec).cr8 < 16,
         bus.of_side(last),
         switched == old(root)@.root() is Some,
+        switched ==> Switched::of(old(regs)@, *old(rec)).current(),
     ensures
         *final(rec) == (Record {
             cr8: final(rec).cr8,
@@ -394,7 +395,7 @@ fn show_record<B: ControlBlock, H: Host<B>>(
         final(rec).keeps_areas(*old(rec)),
         final(rec).cr8 < 16,
         !old(rec).apic ==> final(rec).cr8 == old(rec).cr8,
-        switched ==> switched_out(*old(rec), *final(rec), old(regs)@),
+        switched ==> stands(*final(rec), old(regs)@),
         handed_back::<B>(old(root)@.root(), old(regs)@, final(regs)@),
         final(root)@.root() is None,
 {
@@ -485,6 +486,7 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
 ) -> (r: Finished<P::Block>)
     requires
         switched == old(root)@.root() is Some,
+        switched ==> Switched::of(old(regs)@, *old(rec)).current(),
         old(rec).wf(),
         old(rec).block.placement().cpu == Some(old(cpu).cpu()),
         old(cpu).current() == Some(old(rec).block.placement().id),
@@ -507,7 +509,7 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         final(rec).runs_as(*old(rec)),
         r.0 == reported(stop, r.1@.1),
         saved(*old(rec), r.1@.0, *final(rec), r.1@.1),
-        switched ==> switched_out(*old(rec), r.1@.0, old(regs)@),
+        switched ==> stands(r.1@.0, old(regs)@),
         handed_back::<P::Block>(old(root)@.root(), old(regs)@, final(regs)@),
         final(root)@.root() is None,
 {
@@ -664,6 +666,11 @@ fn run_loaded<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::
 {
     let mut last = last;
     let ghost first = *rec;
+    proof {
+        if asleep is None {
+            ran::lemma_current(start, first, regs@);
+        }
+    }
     let mut steps: Ghost<Steps<P::Block>> = Ghost(Steps::begin(first, pic));
     let (stop, handled, entered, untaken, wake) = match asleep {
         Some(stop) => (stop, 0, false, pic, None),

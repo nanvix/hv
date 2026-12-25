@@ -63,6 +63,14 @@ pub open spec fn same<B: ControlBlock>(a: Held, b: Held) -> bool {
         software(r) && B::untouched(r) ==> a.at(r) == b.at(r)
 }
 
+/// From token `a` to `b`, the CPU keeps what it holds in XCR0, and in IA32_XSS if `xss`. A guest's runs keep
+/// a register that only an instruction that exits writes: XSETBV always does, and a WRMSR of IA32_XSS where
+/// the guest's filter says so (`Processor::enter`).
+pub open spec fn keeps(a: Held, b: Held, xss: bool) -> bool {
+    &&& b.at(Reg::Xcr0) == a.at(Reg::Xcr0)
+    &&& xss ==> b.at(Reg::Msr(IA32_XSS)) == a.at(Reg::Msr(IA32_XSS))
+}
+
 /// Every backend leaves alone each register that hv switches itself, but for the SYSCALL MSRs and
 /// IA32_KERNEL_GS_BASE, where it switches those (`ControlBlock::switches_syscall`).
 pub proof fn lemma_software<B: ControlBlock>(r: Reg)

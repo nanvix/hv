@@ -23,7 +23,9 @@ use vstd::prelude::*;
 
 use crate::block::Block;
 use crate::cpu::Cpu;
+use crate::filter::Filter;
 use crate::filter::proofs::lookup::lemma_filter;
+use crate::run::soft_spec::writes_exit;
 use crate::view::spec as view;
 
 verus! {
@@ -31,7 +33,7 @@ verus! {
 /// Every entry of hv's turns the I/O bitmaps, the MSR bitmap, and the secondary controls on ("use
 /// I/O bitmaps", "use MSR bitmaps", and "activate secondary controls", primary bits 25, 28, and
 /// 31), whatever the block and the processor.
-proof fn lemma_bitmaps_on(cpu: Cpu, b: Block)
+pub(crate) proof fn lemma_bitmaps_on(cpu: Cpu, b: Block)
     ensures
         cpu.entry_controls(&b).io_bitmaps() && cpu.entry_controls(&b).msr_bitmaps(),
         cpu.entry_controls(&b).secondary(),
@@ -74,6 +76,26 @@ pub proof fn lemma_filter_exits(cpu: Cpu, b: Block, pm: PhysMem)
 {
     lemma_bitmaps_on(cpu, b);
     lemma_filter(pm, cpu.entry_controls(&b), b.filter);
+}
+
+/// A guest exits at each of its writes of MSR `msr` where filter `f` says so (`writes_exit`), under
+/// controls `c` that turn the I/O bitmaps and the MSR bitmap on and name `f`'s.
+pub(crate) proof fn lemma_writes_exit(c: VmcsControls, f: Filter, msr: u32)
+    requires
+        c.io_bitmaps() && c.msr_bitmaps(),
+        f.named_by(c),
+        (f@.msr)(msr, true),
+    ensures
+        writes_exit(c, f, msr),
+{
+    assert forall|pm: PhysMem| #[trigger] f.in_memory(pm) implies msr_access_exits(
+        pm,
+        c,
+        msr,
+        true,
+    ) by {
+        lemma_filter(pm, c, f);
+    }
 }
 
 /// Instruction `i` exits in a guest with controls `c` if `on`, and never if not, by hv-hwspec's

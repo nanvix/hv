@@ -3,10 +3,12 @@
 
 extern crate std;
 
+use std::boxed::Box;
 use std::vec::Vec;
 
 use super::*;
 use crate::caps::discover;
+use crate::filter::Bitmaps;
 use crate::fixtures::{NESTED, shadow};
 
 /// The soft registers in the order of their bits in `Vmcs::soft_set`: CR2, DR0 to DR3, and DR6.
@@ -71,6 +73,7 @@ impl RegFile for Fake {
         _gate: Option<&AtomicU32>,
         _switch: &mut Switch,
         _caps: &Caps,
+        _filter: &Filter,
         _prepared: Tracked<Prepared<'_>>,
         _held: &mut Tracked<Held>,
     ) -> (Result<Entry, VmFail>, Tracked<Option<Exited>>) {
@@ -116,11 +119,25 @@ fn enter(
     vmcs.gprs = std::array::from_fn(|i| 0x100 + i as u64);
     let left = vmcs.gprs.map(|r| r + u64::from(outcome == RAN));
     let caps = discover(&NESTED).unwrap();
-    // SAFETY: the fake enters no guest.
+    let bitmaps: &'static Bitmaps = Box::leak(Box::new(Bitmaps {
+        io: [0; 1024],
+        msr: [0; 512],
+    }));
+    // SAFETY: the fake enters no guest, so no processor reads the bitmaps.
     let (e, _) = unsafe {
+        let filter = Filter::new(bitmaps, 0x30_0000);
         let prepared = Tracked::assume_new();
         let held = &mut Tracked::assume_new();
-        cpu.enter_checked(vmcs, child, None, &mut switch, &caps, prepared, held)
+        cpu.enter_checked(
+            vmcs,
+            child,
+            None,
+            &mut switch,
+            &caps,
+            &filter,
+            prepared,
+            held,
+        )
     };
     assert_eq!((e, vmcs.gprs), (outcome, left));
     cpu.regs.written
