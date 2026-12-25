@@ -260,6 +260,7 @@ impl Block {
             old(self).virtualizes_spec_ctrl() == spec_ctrl_virt(*caps),
         ensures
             final(self).spec_routed() == old(self).spec_routed(),
+            final(self).spec_tag() == old(self).spec_tag(),
             final(self).page()@ == spec::composed(*caps, *old(self), invlpgb, step, asid, tlb),
             spec::entered(*caps, *final(self)) == spec::entered(*caps, *old(self)),
             spec::valid(*caps, *final(self)) == spec::valid(*caps, *old(self)),
@@ -275,7 +276,6 @@ impl Block {
             final(self).spec_ctrl_view() == old(self).spec_ctrl_view(),
             final(self).spec_ctrl_bits() == old(self).spec_ctrl_bits(),
             final(self).virtualizes_spec_ctrl() == old(self).virtualizes_spec_ctrl(),
-            final(self).asid_flush_requested() == old(self).asid_flush_requested(),
     {
         let x = self.entry_vectors();
         let invlpgb_bit: u32 = if invlpgb {
@@ -320,6 +320,7 @@ impl Block {
             old(self).virtualizes_spec_ctrl() ==> w.spec_ctrl == old(self).spec_ctrl_view(),
         ensures
             final(self).spec_routed() == old(self).spec_routed(),
+            final(self).spec_tag() == old(self).spec_tag(),
             final(self).page()@ == (hv_hwspec::svm::vmcb::Vmcb {
                 control: hv_hwspec::svm::vmcb::Control {
                     intercept_cr: x.cr,
@@ -352,7 +353,6 @@ impl Block {
             final(self).spec_ctrl_view() == old(self).spec_ctrl_view(),
             final(self).spec_ctrl_bits() == old(self).spec_ctrl_bits(),
             final(self).virtualizes_spec_ctrl() == old(self).virtualizes_spec_ctrl(),
-            final(self).asid_flush_requested() == old(self).asid_flush_requested(),
         no_unwind
     {
         proof {

@@ -88,7 +88,9 @@ impl Block {
             final(self).spec_kicked() == old(self).spec_kicked(),
             final(self).rewind_rip() == old(self).rewind_rip(),
             final(self).spec_iret_step() == old(self).spec_iret_step(),
-            final(self).asid_flush_requested() == old(self).asid_flush_requested(),
+            final(self).flush_due() == old(self).flush_due(),
+            final(self).asid_given_up() == old(self).asid_given_up(),
+            final(self).spec_tag() == old(self).spec_tag(),
         no_unwind
     {
         proof {
@@ -181,7 +183,6 @@ impl Block {
             final(self).placement() == old(self).placement(),
             final(self).virtualizes_spec_ctrl() == old(self).virtualizes_spec_ctrl(),
             final(self).spec_ctrl_bits() == old(self).spec_ctrl_bits(),
-            final(self).asid_flush_requested() == old(self).asid_flush_requested(),
             final(self).entry_rip() == old(self).entry_rip(),
             final(self).spec_kicked() == old(self).spec_kicked(),
             final(self).rewind_rip() == old(self).rewind_rip(),

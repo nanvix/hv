@@ -73,7 +73,7 @@ pub struct Inputs {
 pub enum Form {
     /// The input is in the input page, and the output, if `output`, in the output page.
     Simple { output: bool },
-    /// The inputs and outputs are in RDX and R8.
+    /// In registers: the inputs in RDX and R8, and DispatchVp's outcome in RDX.
     Fast,
     /// Up to `max` reps. The input page holds a header of `header` bytes and then, if `element`,
     /// 8 bytes per rep; the output page, if `output`, holds 8 bytes per rep.
