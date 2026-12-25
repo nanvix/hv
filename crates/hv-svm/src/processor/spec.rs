@@ -25,6 +25,7 @@ use crate::block::exit::{Broke, End, Route};
 use crate::exits::decode::Decoded;
 use crate::exits::decode::spec::{debug_conditions, decode};
 use crate::step::Armed;
+use crate::step::spec::{armed as stepping_over, stepping};
 
 verus! {
 
@@ -184,6 +185,31 @@ pub open spec fn at_entry(b0: Block, b: Block) -> bool {
 pub open spec fn enters(b0: Block, b: Block) -> bool {
     let debug = own_debug(b.spec_routed().guest);
     at_entry(b0, b) && !(debug is Intercepted) && !(debug is Refused)
+}
+
+/// Guest `h` is guest `g` as step `a` runs it over one instruction (`step::arm`), not the IRET that
+/// ends a blocked NMI: the one in the guest's interrupt shadow, for its NMI window.
+pub open spec fn shadow_stepped(g: Guest, h: Guest, a: Armed) -> bool {
+    &&& h == stepping(g)
+    &&& exists|bytes: Seq<u8>| #[trigger] stepping_over(g, bytes, false) == Some(a)
+}
+
+/// What goes in at the next VMRUN of the run from block `b0`, block `b`'s guest with step `armed`, is
+/// exactly what the run's last route left (`block::exit::spec::taken_back`), or its start:
+/// - without a step, the guest at the entry, once a pending #DB is taken (`enters`);
+/// - with the exit pipeline's step over an IRET, that step and the guest that the pipeline left
+///   (`Route::Step`);
+/// - with a step of the run's own, the guest at the entry as it steps (`shadow_stepped`).
+pub open spec fn goes_in(b0: Block, b: Block, armed: Option<Armed>) -> bool {
+    let t = b.spec_routed();
+    match armed {
+        None => enters(b0, b),
+        Some(a) => {
+            ||| t.end is Routed && t.route == Route::Step(a) && b.guest() == t.guest
+            ||| exists|h: Block| #[trigger]
+                enters(b0, h) && h.spec_routed() == t && shadow_stepped(h.guest(), b.guest(), a)
+        },
+    }
 }
 
 /// The exit pipeline routed the last exit that it took from block `b`'s guest back into the guest
