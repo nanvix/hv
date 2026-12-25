@@ -24,8 +24,9 @@
 //! What hv-spec's steps need and the list doesn't say is a premise by name (`spec::Leg::given`). The
 //! one that every step of a stage B VP's run has is that the side in hv-spec's state is the one that
 //! the hold found: the deliveries of the other CPUs, in the order in which they took the VP's lock,
-//! are hv-spec's steps from elsewhere, which docs/composition.md argues. In stage A, it's that hv finds
-//! the VP's pending events in its slot, which the other CPUs' AssertInterrupts write, too.
+//! are hv-spec's steps from elsewhere, which docs/composition.md argues. In stage A, each plan has one: the
+//! events that hv read in the VP's slot are pending, and none that came in since goes first
+//! (`spec::Leg::since`).
 
 use vstd::prelude::*;
 
@@ -221,9 +222,9 @@ pub proof fn lemma_run<B: ControlBlock>(
 }
 
 /// The premises on a stage A VP's pending events, and on a stage B VP's APIC side, can hold all along a run:
-/// if nothing comes between two steps, hv-spec's VP has the events, or the side, that the first one left,
-/// which the second one then finds (`Leg::pending`, `Leg::found`). Only after an exit that hv serves itself,
-/// which may be a flush, nothing is said of either (`Leg::leads`).
+/// if nothing comes between two steps, hv-spec's VP has the events, or the side, that the first one left, and
+/// so has hv, whose next plan or hold then finds them (`planned::lemma_taken`, `lemma_gave`, `Leg::found`).
+/// Only after an exit that hv serves itself, which may be a flush, nothing is said of either (`Leg::leads`).
 pub proof fn lemma_alone<B: ControlBlock>(leg: Leg<B>, next: Leg<B>)
     requires
         leg.goes(),

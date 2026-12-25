@@ -6,7 +6,7 @@
 
 use vstd::prelude::*;
 
-use hv_spec::exit::{Exit, ExitInfo as Report, to_root};
+use hv_spec::exit::{Exit, ExitInfo as Report, can_take, inject, outranks, to_root};
 use hv_spec::prim::ROOT;
 use hv_spec::state::{Event, State, Vp};
 use hv_spec::system::proofs::lemma_next;
@@ -49,7 +49,8 @@ proof fn lemma_vmms<B: ControlBlock>(l: Late<B>)
 }
 
 /// hv-spec has a step for a plan: `Inject` of the event that the plan took fresh, or none
-/// (`switch::unplanned::lemma_late_a`).
+/// (`switch::unplanned::lemma_late_a`), also where other events came in since hv read the slot, none of which
+/// goes first (`Leg::since`).
 proof fn lemma_plan_steps<B: ControlBlock>(leg: Leg<B>, l: Late<B>)
     requires
         leg.step is Planned && leg.step->Planned_0 == l,
@@ -60,22 +61,32 @@ proof fn lemma_plan_steps<B: ControlBlock>(leg: Leg<B>, l: Late<B>)
         exists|t: State| #[trigger] leg.takes(t),
 {
     let (s, cpu, v, a) = (leg.s, leg.cpu, leg.v, l.planned_a);
-    let i = fresh(a.redo, a.inject);
-    assert(l.ok_a() && runs_child(s, cpu, v, false) && holds(s, v, a.rec) && s.vp(v).events
-        == a.words.events) by {
+    let (x, i) = (s.vp(v), fresh(a.redo, a.inject));
+    let read = s.with_vp(v, Vp { events: a.words.events, ..x });
+    assert(l.ok_a() && runs_child(s, cpu, v, false) && holds(s, v, a.rec) && leg.since()) by {
         reveal(at);
         reveal(Leg::given);
         reveal(Late::of);
     }
     lemma_vmms(l);
-    let e = lemma_late_a(s, cpu, l, arbitrary());
+    let e = lemma_late_a(read, cpu, l, arbitrary());
     let t = if i is Some {
         after_inject(s, cpu, e)
     } else {
         s
     };
     assert(leg.injects(s, t, i, false)) by {
-        if i is Some {
+        if let Some(i) = i {
+            assert(inject(read, after_inject(read, cpu, e), cpu, e));
+            assert(e.vector == vmms(i).vector);
+            assert forall|f: Event| #[trigger]
+                x.events.contains(f) && !a.words.events.contains(f) && can_take(
+                    x.regs,
+                    x.activity,
+                    f,
+                ) implies !outranks(f, e) by {
+                assert(!outranks(f, vmms(i)));
+            }
             assert(next(s, t, SpecStep::Inject { cpu, event: e }));
         }
     }
@@ -118,7 +129,7 @@ proof fn lemma_plan_leads<B: ControlBlock>(leg: Leg<B>, l: Late<B>, t: State)
             let queued = Record { redo: Some(i), redo_pic: false, ..a.rec };
             lemma_queued(a.rec, a.rec.limits.features, i, e);
             assert(holds(t, v, queued));
-            assert(t.vp(v).events =~= a.words.events.remove(vmms(i)));
+            assert(t.vp(v).events =~= s.vp(v).events.remove(vmms(i)));
             lemma_replanned_view_a(queued, l.rec, t.vp(v).events);
         },
         None => lemma_replanned_view_a(a.rec, l.rec, t.vp(v).events),
@@ -142,23 +153,25 @@ pub(super) proof fn lemma_planned<B: ControlBlock>(leg: Leg<B>)
     }
 }
 
-/// hv reads a stage A VP's slot for a plan at one time, where hv-spec's `Inject` comes (`Leg::pending`), and
-/// takes the event that the plan injects fresh from the slot in a later write (`child::Planned::taken`). What
-/// that write leaves there is what the `Inject` leaves the VP (`Leg::leaves`), with the events that other CPUs
-/// asserted in between, which are hv-spec's steps from elsewhere after the `Inject`. The same event, asserted
-/// again in between, goes with the first: hv-spec takes that AssertInterrupt before the `Inject`, where it
-/// changes nothing.
+/// hv reads a stage A VP's slot for a plan at one time, and takes the event that the plan injects fresh from
+/// the slot in a later write (`child::Planned::words`, `taken`). hv-spec's `Inject` may come at any
+/// time in between, as long as no event has come in that goes first (`Leg::since`). What the write leaves in
+/// the slot is what the `Inject` leaves the VP (`Leg::leaves`), with the events that other CPUs asserted after
+/// it, which are hv-spec's steps from elsewhere. The same event, asserted again before the write, goes with the
+/// first, so the `Inject` has to come after that AssertInterrupt.
 pub proof fn lemma_taken<B: ControlBlock>(leg: Leg<B>)
     requires
         leg.step is Planned,
         leg.step.ok(leg.from, leg.to),
         !leg.from.rec.apic,
+        leg.since(),
     ensures
         ({
-            let a = leg.step->Planned_0.planned_a;
+            let (a, events) = (leg.step->Planned_0.planned_a, leg.s.vp(leg.v).events);
             &&& a.taken is Some == fresh(a.redo, a.inject) is Some
-            &&& a.taken matches Some((found, left)) ==> left.value().events == leg.leaves().union(
-                found.value().events.difference(leg.pending()),
+            &&& a.taken matches Some((found, left)) ==> events.subset_of(found.value().events)
+                ==> left.value().events == leg.leaves().union(
+                found.value().events.difference(events),
             )
         }),
 {
@@ -171,14 +184,30 @@ pub proof fn lemma_taken<B: ControlBlock>(leg: Leg<B>)
             assert(vectors(a.words.words).contains(vector as nat));
         }
         assert(a.words.events.contains(vmms(i)));
-        assert(left.value().events =~= leg.leaves().union(
-            found.value().events.difference(leg.pending()),
-        ));
+        let events = leg.s.vp(leg.v).events;
+        assert(events.contains(vmms(i)));
+        if events.subset_of(found.value().events) {
+            assert(left.value().events =~= leg.leaves().union(
+                found.value().events.difference(events),
+            ));
+        }
     }
 }
 
-/// An event that goes back to a stage A VP's slot: hv-spec's `Untake` of the VMM's event, which leaves the
-/// VP the events that hv's write left in the slot (`child::Given::ok`), and nothing else changed.
+/// The slot's write with which hv gives an event back to a stage A VP (`child::Given::ok`) leaves there what
+/// hv-spec's `Untake` leaves the VP (`Leg::leaves`), if the slot had the VP's events before.
+pub proof fn lemma_gave<B: ControlBlock>(leg: Leg<B>)
+    requires
+        leg.step is Given,
+        leg.step.ok(leg.from, leg.to),
+        leg.step->Given_0.found.value().events == leg.s.vp(leg.v).events,
+    ensures
+        leg.step->Given_0.left.value().events == leg.leaves(),
+{
+}
+
+/// An event that goes back to a stage A VP's slot: hv-spec's `Untake` of the VMM's event, which changes
+/// nothing else.
 pub(super) proof fn lemma_given<B: ControlBlock>(leg: Leg<B>)
     requires
         leg.starts(),

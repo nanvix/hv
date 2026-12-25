@@ -17,8 +17,8 @@ use vstd::prelude::*;
 use hv_spec::abi::apic::vlapic_names;
 use hv_spec::exit::flush::child_call;
 use hv_spec::exit::{
-    ApicAccess, ApicResult, Exit, ExitInfo as Report, Halt, Observed, cr8_source, eoi_broadcast,
-    handled, mov_rights, to_root,
+    ApicAccess, ApicResult, Exit, ExitInfo as Report, Halt, Observed, can_take, cr8_source,
+    eoi_broadcast, handled, mov_rights, outranks, to_root,
 };
 use hv_spec::invariant::inv;
 use hv_spec::prim::{CpuId, ROOT, Regs, VpRef};
@@ -394,26 +394,31 @@ impl<B: ControlBlock> Leg<B> {
         }
     }
 
-    /// The events that hv found in a stage A VP's slot, as the step's snapshot of them or its write had
-    /// them, or the ones that the VP has pending, for a step that doesn't look there.
-    pub open spec fn pending(self) -> Set<Event> {
-        match self.step {
-            Step::Planned(l, _) => l.planned_a.words.events,
-            Step::Given(g) => g.found.value().events,
-            _ => self.s.vp(self.v).events,
-        }
+    /// hv-spec's `Inject` for a stage A VP's plan may come in `s`: the VP has the events pending that hv read
+    /// in its slot (`HeldBus::snapshot`), and perhaps others that its VMM asserted since, none of which it can
+    /// take that goes before the one that the plan takes fresh.
+    pub open spec fn since(self) -> bool {
+        let (x, a) = (self.s.vp(self.v), self.step->Planned_0.planned_a);
+        &&& a.words.events.subset_of(x.events)
+        &&& forall|f: Event| #[trigger]
+            x.events.contains(f) && !a.words.events.contains(f) ==> {
+                &&& f.source is Vmm
+                &&& fresh(a.redo, a.inject) matches Some(i) ==> !(can_take(x.regs, x.activity, f)
+                    && outranks(f, vmms(i)))
+            }
     }
 
-    /// The events that the step leaves a stage A VP pending: the ones that hv found (`pending`), but the
-    /// one that a plan takes fresh, or with the one that hv gives back.
+    /// The events that the step leaves a stage A VP pending: the ones that it had, but the one that a plan
+    /// takes fresh, or with the one that hv gives back.
     pub open spec fn leaves(self) -> Set<Event> {
+        let events = self.s.vp(self.v).events;
         match self.step {
             Step::Planned(l, _) => match fresh(l.planned_a.redo, l.planned_a.inject) {
-                Some(i) => self.pending().remove(vmms(i)),
-                None => self.pending(),
+                Some(i) => events.remove(vmms(i)),
+                None => events,
             },
-            Step::Given(g) => g.left.value().events,
-            _ => self.pending(),
+            Step::Given(g) => events.insert(vmms(g.injection)),
+            _ => events,
         }
     }
 
@@ -521,10 +526,10 @@ impl<B: ControlBlock> Leg<B> {
 
     /// What hv-spec's own steps for the run's step need of `s`, and the run's list doesn't say.
     ///
-    /// In stage A, where hv looks into the VP's slot, for a plan or to give an event back, it finds the
-    /// VP's pending events there (`pending`), on the word of hv's DispatchVp glue. In stage B, the VP has an
-    /// APIC side in hv-spec's state that hv's could be (`sided`), and where the step holds the VP's lock,
-    /// that's the side that the hold found (`found`, `locked`). Besides that:
+    /// For a stage A VP's plan, the events that hv read in the VP's slot are pending, on the word of hv's
+    /// DispatchVp glue, and others may have come in since, as long as none goes first (`since`). In stage B,
+    /// the VP has an APIC side in hv-spec's state that hv's could be (`sided`), and where the step holds the
+    /// VP's lock, that's the side that the hold found (`found`, `locked`). Besides that:
     /// - for an access to the vLAPIC, hv-spec's VP may make it (`may_access`, #2784);
     /// - for a stage B VP's HLT, the window that the VMM asks for in the run page is hv-spec's;
     /// - for an exit that hv forwards or serves, but a stage A VP's HLT, hv-spec takes hv's exit, as
@@ -543,7 +548,7 @@ impl<B: ControlBlock> Leg<B> {
         &&& self.side is Some == apic
         &&& self.side matches Some(l) ==> sided(x, l, self.from.left)
         &&& self.found() == self.side && self.locked() == self.v
-        &&& !apic ==> x.events == self.pending()
+        &&& !apic && self.step is Planned ==> self.since()
         &&& match self.step {
             Step::Accessed(a) => a.outcome is Unclaimed || may_access(
                 a,
