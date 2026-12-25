@@ -18,7 +18,7 @@
 //! `Processor::enter` uses up. If hv makes no entry with it, the token goes to the log instead
 //! (`Calls::unused`). So an entry that the steps don't have would leave a check in the log that they
 //! don't ask for. The other way round, each entry that a step has asks for `Host::entering`, which the
-//! run makes right before the entry.
+//! run makes right before the entry. That hv then makes that entry isn't shown here yet (#3026).
 //!
 //! No verified code can make a log, since its field is private, and nothing here returns one. hv's glue
 //! hands each dispatch an empty one, so the run has no other log that a call could go to.
