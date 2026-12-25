@@ -5396,6 +5396,7 @@ proof fn exit_ended<P: Processor>(
         features_hosted(e.ran),
         limits_ok(e.ran.table(), e.ran.limits),
         e.rec == (Record { redo_pic: e.rec.redo_pic, ..handled }),
+        e.rec.redo_pic == spec_is_pic(e.rec.redo, b.carried),
         b.ok(),
         b.interrupted == e.info.interrupted,
         b.held == e.held,
@@ -5654,6 +5655,9 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
     proof {
         let e = Exited { ran, rec: *rec, info, held };
         let b = before.back(held, info.interrupted, rec.redo, pic);
+        assert(rec.redo_pic == spec_is_pic(rec.redo, before.carried)) by {
+            reveal(spec_is_pic);
+        }
         steps@ = exit_ended(
             old(steps)@,
             steps@,
