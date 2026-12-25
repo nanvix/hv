@@ -541,6 +541,9 @@ impl Cpu {
                 Ok(exit) => Some(exit),
                 Err(_) => None,
             }),
+            spec::read_with(r.2@) matches Some(v) ==> v.checked.guest == old(
+                block,
+            ).vmcs.checked.guest && v.unchecked == old(block).vmcs.unchecked,
             r.0.exit is Unsupported ==> spec::gave(*self, *final(block), r.1@, r.2@),
             r.0.exit is CrAccess ==> fits(final(block).guest(), r.0.exit),
             spec::concluded(prepared, *final(block), r.0),
@@ -664,6 +667,9 @@ impl Cpu {
                 Ok(exit) => Some(exit),
                 Err(_) => None,
             }),
+            spec::read_with(r.2@) matches Some(v) ==> v.checked.guest == old(
+                block,
+            ).vmcs.checked.guest && v.unchecked == old(block).vmcs.unchecked,
             r.0.exit is Unsupported ==> spec::gave(*self, *final(block), r.1@, r.2@),
             r.0.exit is CrAccess ==> fits(final(block).guest(), r.0.exit),
             spec::concluded(prepared, *final(block), r.0),
@@ -1007,7 +1013,7 @@ impl Cpu {
         ensures
             spec::took(final(block).gave@, final(block).exit_report@, *r, *final(block)),
             spec::said(final(block).gave@, r.exit, self.spec_gave_up_on()),
-            spec::undone(final(block).gave@) == spec::undone(gave@),
+            spec::same_end(gave@, final(block).gave@),
             *final(block) == (Block {
                 exit_report: final(block).exit_report,
                 gave: final(block).gave,
@@ -1075,7 +1081,7 @@ impl Cpu {
             final(block).guest().cr_exit_ok(r.exit),
             r == (ExitInfo { exit: r.exit, ..info }),
             r.exit == info.exit || r.exit is Unsupported && info.exit is CrAccess,
-            spec::undone(final(block).gave@) == spec::undone(gave@),
+            spec::same_end(gave@, final(block).gave@),
             r.wf(),
             r.reports(final(block).exit_report@),
             r.exit.described(final(block).exit_report@),
@@ -1290,6 +1296,7 @@ impl Processor for Cpu {
             final(self).spec_mitigations() == old(self).spec_mitigations(),
             spec::entry_ran(*old(self), *old(block), *final(self), *final(block), info.exit),
             spec::fields_switched(*old(self), *old(block), *final(self), *final(block)),
+            spec::recorded(*old(self), *final(self), *final(block)),
             spec::soft_switched(*old(self), *old(block), *final(self), *final(block), info.exit),
             // An unsupported exit has its reason (`spec::gave`), which the block keeps.
             info.exit is Unsupported ==> spec::gave(

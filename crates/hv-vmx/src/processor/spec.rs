@@ -404,6 +404,23 @@ pub open spec fn reached(g: Gave) -> Option<run::Exit> {
     }
 }
 
+/// The shadow of the guest state that the decoder read with that exit, if it read it.
+pub open spec fn read_with(g: Gave) -> Option<Vmcs> {
+    match g {
+        Gave::Decoded(_, v) | Gave::Refused(_, _, v) => Some(v),
+        _ => None,
+    }
+}
+
+/// Records `g` and `h` say the same of how an entry ended: whether hv put the block back (`undone`),
+/// and with which exit, and which guest state, the run came back. hv only refuses the exit in one of
+/// them (`Gave::Refused`), or in neither.
+pub open(crate) spec fn same_end(g: Gave, h: Gave) -> bool {
+    &&& undone(h) == undone(g)
+    &&& reached(h) == reached(g)
+    &&& read_with(h) == read_with(g)
+}
+
 /// What the entry that ended as `g` records gave up, where it reports exit `e`, of the exits on
 /// which hv acts all the same: the exit that reached the processor, where `e` is unsupported.
 pub open spec fn gave_up_on(g: Gave, e: Exit) -> Option<GivenUp> {
@@ -549,8 +566,8 @@ pub open(crate) spec fn run_of(p: Cpu, b: Block, v: Vmcs, run: Run) -> bool {
 /// What a run with outcome `outcome` added to the processor's record (`Cpu::run`), from processor
 /// `p` and block `b`, which `enter` prepared, to `q` and `c`: with an exit, one run, of the block's
 /// guest with its shadow (`run_of`), whose IA32_SPEC_CTRL the block then has, if hv switches the
-/// MSR, and whose registers that the VM transitions switch its shadow does (`run::fields::ran`);
-/// and nothing otherwise.
+/// MSR, whose registers that the VM transitions switch its shadow does (`run::fields::ran`), and
+/// whose exit it is (`run::spec::exit_in`); and nothing otherwise.
 #[verifier::opaque]
 pub open(crate) spec fn ran_once(
     p: Cpu,
@@ -560,13 +577,15 @@ pub open(crate) spec fn ran_once(
     outcome: Result<run::Exit, run::NotRun>,
 ) -> bool {
     let run = q.soft.runs().last();
-    if outcome is Ok {
-        &&& q.soft.runs() == p.soft.runs().push(run)
-        &&& run_of(p, b, b.vmcs, run)
-        &&& p.spec_mitigations().spec_ctrl is Some ==> c.spec_ctrl == (run.left)(SPEC_CTRL)
-        &&& fields::ran(run, b.vmcs, c.vmcs)
-    } else {
-        q.soft.runs() == p.soft.runs()
+    match outcome {
+        Ok(exit) => {
+            &&& q.soft.runs() == p.soft.runs().push(run)
+            &&& exit == run::spec::exit_in(run.saved)
+            &&& run_of(p, b, b.vmcs, run)
+            &&& p.spec_mitigations().spec_ctrl is Some ==> c.spec_ctrl == (run.left)(SPEC_CTRL)
+            &&& fields::ran(run, b.vmcs, c.vmcs)
+        },
+        Err(_) => q.soft.runs() == p.soft.runs(),
     }
 }
 
@@ -590,10 +609,13 @@ pub open(crate) spec fn fields_concluded(
 }
 
 /// Views `g` and `h` hold the same for their guest in every register that the VM transitions switch
-/// (`run::fields::due`), and as a whole of RSP, and have it in the same mode.
+/// (`run::fields::due`), and as a whole of RSP, have it in the same mode and activity state, and hold
+/// the same pending debug exceptions.
 pub open(crate) spec fn same_due(g: Guest, h: Guest) -> bool {
     &&& forall|r: HwReg| transitions_switch(r) ==> #[trigger] due(h, r) == due(g, r)
     &&& h.reg(Reg::Gpr(4)) == g.reg(Reg::Gpr(4))
+    &&& h.activity == g.activity
+    &&& h.reg(Reg::PendingDebug) == g.reg(Reg::PendingDebug)
     &&& h.mode() == g.mode()
 }
 
@@ -627,6 +649,25 @@ pub open(crate) spec fn fields_switched(p: Cpu, b: Block, q: Cpu, c: Block) -> b
                     due(h, r),
                 )
         }
+    }
+}
+
+/// What block `c` records of an entry from processor `p` to `q` (`Block::gave`) is of the entry's own
+/// run, by the processor's record of it (`Run::saved`, T6, #3027). The exit that reached the
+/// processor (`reached`) is what the VMCS reported as this run's exit left it
+/// (`run::spec::exit_in`). And the guest state that the decoder read with it, which `c` holds (`took`),
+/// is the one that this exit saved, each field as a whole (`run::fields::holds_left`). If no exit
+/// reached it, the guest didn't run.
+#[verifier::opaque]
+pub open(crate) spec fn recorded(p: Cpu, q: Cpu, c: Block) -> bool {
+    let run = q.soft.runs().last();
+    match reached(c.spec_gave()) {
+        Some(raw) => {
+            &&& q.soft.runs() == p.soft.runs().push(run)
+            &&& raw == run::spec::exit_in(run.saved)
+            &&& read_with(c.spec_gave()) matches Some(v) ==> fields::holds_left(run.saved, v)
+        },
+        None => q.soft.runs() == p.soft.runs(),
     }
 }
 

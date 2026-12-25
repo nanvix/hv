@@ -40,8 +40,8 @@ use vstd::prelude::*;
 use super::spec::{
     accepts, access_rights, apic_unvirtualized, child_kept, controls, controls_pass, cpu_ok,
     entry_ran, fields_concluded, fields_switched, gave, gave_up_on, guest, holds_read, plain,
-    ran_once, reached, readied, said, same_due, soft_concluded, soft_switched, spec_ctrl_concluded,
-    took, unblocked, undone,
+    ran_once, reached, read_with, readied, recorded, said, same_due, same_end, soft_concluded,
+    soft_switched, spec_ctrl_concluded, took, unblocked, undone,
 };
 use crate::block::Block;
 use crate::block::spec::{canonical_controls, canonical_guest, canonical_rights};
@@ -956,7 +956,7 @@ pub(crate) proof fn lemma_took(
         })),
     ensures
         took(c.gave@, m, r, c),
-        undone(c.gave@) == undone(g),
+        same_end(g, c.gave@),
 {
     reveal(took);
     assert(b.guest().regs =~= c.guest().regs);
@@ -1065,7 +1065,8 @@ pub(crate) proof fn lemma_ran_once(
         !(outcome matches Err(run::NotRun::Failed(_))),
         switched(outcome, p.soft, own(b.vmcs, b.child), q.soft, own(c.vmcs, b.child)),
         outcome is Ok ==> ran_as(q.soft.runs().last(), b.vmcs, b.child, before, after),
-        outcome is Ok ==> fields::ran(q.soft.runs().last(), b.vmcs, c.vmcs),
+        outcome matches Ok(exit) ==> exit == run::spec::exit_in(q.soft.runs().last().saved)
+            && fields::ran(q.soft.runs().last(), b.vmcs, c.vmcs),
         before == switch(p.spec_mitigations(), p.spec_host().ds, b.child, b.spec_ctrl),
         c.spec_ctrl == after.guest_spec_ctrl,
     ensures
@@ -1082,7 +1083,7 @@ pub(crate) proof fn lemma_ran_once(
 /// to those that the run left (`n`, `after`), and what `Cpu::conclude` then handed back of
 /// IA32_SPEC_CTRL, with exit `concluded`, which `enter` reports as `exit`, where the entry ended as
 /// `ended` records. And what the entry did with the registers that the VM transitions switch
-/// (`fields_switched`).
+/// (`fields_switched`), and that what the block records of its exit is the run's (`recorded`).
 pub(crate) proof fn lemma_entry_ran(
     p: Cpu,
     b: Block,
@@ -1103,7 +1104,13 @@ pub(crate) proof fn lemma_entry_ran(
         ran_once(m, pre, n, after, outcome),
         spec_ctrl_concluded(pre.spec_ctrl, after.spec_ctrl, outcome, c.spec_ctrl, concluded, ended),
         fields_concluded(pre.vmcs, after.vmcs, outcome, c.vmcs, ended),
-        undone(c.spec_gave()) == undone(ended),
+        same_end(ended, c.spec_gave()),
+        reached(ended) == (match outcome {
+            Ok(raw) => Some(raw),
+            Err(_) => None,
+        }),
+        read_with(ended) matches Some(v) ==> v.checked.guest == after.vmcs.checked.guest
+            && v.unchecked == after.vmcs.unchecked,
         q.soft == n.soft,
         exit == concluded || exit is Unsupported && concluded is CrAccess,
         canonical_guest(b.vmcs.checked.guest),
@@ -1111,9 +1118,14 @@ pub(crate) proof fn lemma_entry_ran(
     ensures
         entry_ran(p, b, q, c, exit),
         fields_switched(p, b, q, c),
+        recorded(p, q, c),
 {
     reveal(ran_once);
     reveal(entry_ran);
+    assert(recorded(p, q, c)) by {
+        reveal(recorded);
+        reveal(fields::ran);
+    }
     if outcome is Ok {
         assert(q.soft.runs().len() == p.soft.runs().len() + 1);
     }
@@ -1140,6 +1152,7 @@ proof fn lemma_same_due(b: Block, c: Block)
         assert(held(of(c.vmcs), r) == held(of(b.vmcs), r));
     }
     lemma_regs(Reg::Gpr(4));
+    lemma_regs(Reg::PendingDebug);
     fields::lemma_view_mode(b);
     fields::lemma_view_mode(c);
     let r = HwReg::Msr(IA32_EFER);
