@@ -623,7 +623,6 @@ impl<H> Runner<H> {
             armed ==> !r.4,
             r.5@.of(final(self).cpu, *final(block), r.3),
             r.5@.taken == r.2@ && r.5@.armed == armed,
-            final(self).spec_runs() == old(self).spec_runs(),
             r.5@.permit.given() == Some(r.0),
             r.5@.permit.cpu() == final(self).cpu.spec_asids().spec_cpu(),
     {

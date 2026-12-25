@@ -118,8 +118,8 @@ pub open spec fn ran_on<H>(
 /// The guest ran on its own registers in each VMRUN that `enter` made (T6; `block::run::regs`),
 /// from runner `r0` and block `b0` to `r` and `b`, with exit `exit`, which is the last VMRUN's if
 /// `reported`: the first found what was due to the guest, each later one what the one before it
-/// left, and what the last one left is due next, but for the instructions that hv-svm completed in
-/// between, or for a put-back where hv gives up (`ended`).
+/// left, and what the last one left is due next, but for the instructions that hv-svm completed and
+/// the page faults that it handed over in between, or for a put-back where hv gives up (`ended`).
 pub open spec fn ends<H>(
     r0: Runner<H>,
     r: Runner<H>,
@@ -134,8 +134,8 @@ pub open spec fn ends<H>(
 /// What one VMRUN of a guest with view `g` (`Runner::enter_once`) adds to the runs that the
 /// processor has made (`Cpu::spec_runs`), from runner `r0` to runner `r` and block `b`, by how it
 /// ended, `ran`: nothing if the guest didn't run, since the gate held the VMRUN back or its checks
-/// refused it, and otherwise its run, in which the guest found what it was due, and after which `b`
-/// holds what it left if the exit defines that (`ran_once`), and the exit itself.
+/// refused it, and otherwise its run, in which the guest found what it was due, and, where hv keeps
+/// it (`Ran::Exited`), after which `b` holds what it left (`ran_once`), and the exit itself.
 #[verifier::opaque]
 pub open spec fn logged<H>(r0: Runner<H>, r: Runner<H>, g: Guest, b: Block, ran: Ran) -> bool {
     let (caps, before, runs) = (r.spec_entry_caps(), r0.spec_runs(), r.spec_runs());
@@ -159,7 +159,8 @@ pub open spec fn carries<H>(r0: Runner<H>, r: Runner<H>, b0: Block, b: Block) ->
 }
 
 /// Exit `info`, with which a run left block `b`, is the exit that the exit pipeline routed last,
-/// which was the last VMRUN's, rather than one that hv-svm makes itself (`made`).
+/// which by construction was the last VMRUN's (#3026), rather than one that hv-svm makes itself
+/// (`made`).
 pub open spec fn routed_last(b: Block, info: ExitInfo) -> bool {
     b.spec_routed().route == Route::Report(info) && b.spec_routed().end is Routed
 }
