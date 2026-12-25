@@ -414,7 +414,7 @@ that waits on nothing else. Changes owe their VT-x runs, which are recorded, not
      VMSAVE move FS, GS, TR, LDTR, and the SYSENTER MSRs, which are block registers as on VMX, and the SYSCALL MSRs
      and KernelGsBase, which the record keeps and the glue copies into the VMCB and back (hv-svm's
      `Block::set_syscall_msrs` and `syscall_msrs`); the backend switches DR7 too. The trampoline moves the general
-     registers but RAX and RSP, and `SPEC_CTRL` and `DEBUGCTL`, and `Block::run_raw` DR0 to DR3. hv-svm claims them
+     registers but RAX and RSP, and `SPEC_CTRL` and `DEBUGCTL`, and `Block::run` DR0 to DR3. hv-svm claims them
      all in hv-virt's `ControlBlock::switches`, VMRUN's and VMLOAD's from hv-hwspec's `svm::regs`, so hv-vp's
      `lemma_switched` holds as under VMX: each register that a child reaches is the backend's or hv-vp's to switch
      (#3028). The VP port places each register as on VMX, and its tests over an SVM-shaped block check it (#1652,

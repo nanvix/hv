@@ -23,7 +23,6 @@ use core::sync::atomic::AtomicU32;
 use hv_hwspec::svm::caps::SvmCaps;
 #[cfg(verus_keep_ghost)]
 use hv_hwspec::svm::exit::VMEXIT_SHUTDOWN;
-use hv_intrinsics::dr;
 use hv_intrinsics::svm::{Entry, Gprs, Kick, Switch, vmrun_guest};
 #[cfg(verus_keep_ghost)]
 use hv_virt::block::ControlBlock;
@@ -52,12 +51,15 @@ use crate::vmcb::Vmcb;
 use crate::vmcb::spec::zero;
 use crate::vmcb::{Control, Save, Segment};
 
+mod debug;
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
 mod tests;
+
+use debug::DebugRegs;
 
 verus! {
 
@@ -89,12 +91,13 @@ pub tracked struct Prepared<'a> {
 }
 
 impl Block {
-    /// Runs the block's guest on this processor until its next #VMEXIT (§15.5, §15.6), through
-    /// hv-intrinsics' trampoline (`svm::vmrun_guest`), unless `gate` holds a value other than 0,
-    /// with the mitigations that `switch` turns on, and kicking this processor itself with `kick`.
-    /// The VMCB then holds what `spec::run_frame` allows, and the block the guest's general
-    /// registers but RAX and RSP, which the VMCB holds, and DR0 to DR3; the rest of the block stays
-    /// as it was. A gated entry changes nothing.
+    /// Executes VMRUN for the block's guest on this processor, through hv-intrinsics' trampoline
+    /// (`svm::vmrun_guest`), unless `gate` holds a value other than 0, with the mitigations that
+    /// `switch` turns on, and kicking this processor itself with `kick`, and returns at the guest's
+    /// next #VMEXIT (§15.5, §15.6). The VMCB then holds what `spec::run_frame` allows, and nothing
+    /// else of the block changes. The guest's general registers but RAX and RSP, which the VMCB
+    /// holds, go in and come back in `gprs`, and `debug` stands for DR0 to DR3, which stay in the
+    /// processor. A gated entry changes nothing.
     ///
     /// It's hv's only VMRUN of a block, and each uses up what hv prepared for it on this processor,
     /// `cpu` (`Prepared::of`): the VMCB is the one that hv composed, and its ASID and TLB_CONTROL
@@ -102,21 +105,17 @@ impl Block {
     /// and its take of its flush request. `cpu` is there for that alone. The VMRUN gives back a
     /// record of itself, for the processor's ASIDs (`Cpu::exited`), and a gated entry gives none.
     ///
-    /// No VM transition switches DR0 to DR3, so this does in software: the block's go into the
-    /// processor before the run, each where it holds another value, and the processor's come back
-    /// into the block after it. hv itself never uses them, and runs with DR7 as #VMEXIT leaves it,
-    /// with every breakpoint disabled. A guest's DR7.GD survives the #VMEXIT, so the first MOV of a
-    /// debug register after it raises a general-detect #DB before it runs, which hv's exception
-    /// handler resumes.
-    ///
     /// # Safety
     ///
     /// As `vmrun_guest`'s, for the block's VMCB at its physical address, with `host` this
-    /// processor's host VMCB.
+    /// processor's host VMCB. `debug` is this processor's.
     #[verifier::external_body]
     #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+    #[allow(clippy::too_many_arguments, reason = "the VMRUN's, its registers, and what it uses up")]
     unsafe fn run_raw(
         &mut self,
+        gprs: &mut Gprs,
+        debug: &mut DebugRegs,
         host: u64,
         gate: Option<&AtomicU32>,
         switch: &mut Switch,
@@ -127,39 +126,32 @@ impl Block {
         requires
             prepared.of(*cpu, *old(self), *old(switch)),
         ensures
-            *final(self) == (Block {
-                perm: final(self).perm,
-                gprs: final(self).gprs,
-                dr: final(self).dr,
-                ..*old(self)
-            }),
+            *final(self) == (Block { perm: final(self).perm, ..*old(self) }),
             final(self).perm@.ptr() == old(self).perm@.ptr(),
             final(self).perm@.is_init(),
-            r.0 is Gated ==> final(self).page() == old(self).page() && final(self).gprs == old(
-                self,
-            ).gprs && final(self).dr == old(self).dr,
+            r.0 is Gated ==> {
+                &&& final(self).page() == old(self).page()
+                &&& final(gprs).regs == old(gprs).regs
+                &&& final(debug).held() == old(debug).held()
+                &&& r.1@ is None
+            },
             r.0 is Exited ==> spec::run_frame(old(self).page(), final(self).page()),
             r.0 is Exited ==> (r.1@ matches Some(v) && v.cpu() == prepared.permit.cpu()
                 && prepared.permit.given() == Some(v.with()) && v.code()
                 == final(self).page().control.exit_code),
-            r.0 is Gated ==> r.1@ is None,
+            final(debug).held().len() == old(debug).held().len(),
     {
-        for n in 0..4u8 {
-            let value = self.dr[n as usize];
-            if dr::read_dr(n) != value {
-                dr::write_dr(n, value);
-            }
-        }
-        let mut gprs = Gprs { regs: self.gprs };
         // SAFETY: the caller's, for the block's VMCB at its physical address.
-        let e = unsafe { vmrun_guest(&mut gprs, self.pa, host, gate, switch, kick) };
-        self.gprs = gprs.regs;
-        self.dr = [dr::read_dr(0), dr::read_dr(1), dr::read_dr(2), dr::read_dr(3)];
+        let e = unsafe { vmrun_guest(gprs, self.pa, host, gate, switch, kick) };
         (e, Tracked::assume_new())
     }
 
-    /// Runs the block's guest on this processor until its next #VMEXIT, as `run_raw` describes:
-    /// the VMCB holds what `spec::run_frame` allows, the view's registers change, but for
+    /// Runs the block's guest on this processor until its next #VMEXIT, as `run_raw` describes, with
+    /// the block's registers in the processor: the VMCB's, which VMRUN and the trampoline's VMLOAD
+    /// load; the general registers, which the trampoline does; and DR0 to DR3, which this loads
+    /// before the VMRUN and takes back after it (`debug`), since no VM transition switches them.
+    ///
+    /// The VMCB holds what `spec::run_frame` allows, the view's registers change, but for
     /// IA32_DEBUGCTL, which only the exit's take-back changes (`conclude_switch`), and nothing else
     /// that hv-virt, the entry checks, or the events layer read does. A gated entry changes
     /// nothing. A canonical block keeps `exited`'s form, but after a shutdown, whose state-save
@@ -170,7 +162,8 @@ impl Block {
     ///
     /// # Safety
     ///
-    /// As `run_raw`'s.
+    /// As `vmrun_guest`'s, for the block's VMCB at its physical address, with `host` this
+    /// processor's host VMCB.
     pub(crate) unsafe fn run(
         &mut self,
         host: u64,
@@ -206,8 +199,22 @@ impl Block {
             old(self).canonical() && !(r.0 is Exited && final(self).page().control.exit_code
                 == VMEXIT_SHUTDOWN) ==> final(self).exited(),
     {
+        proof {
+            use_type_invariant(&*self);
+        }
+        // SAFETY: the code stays on this processor until it has taken the registers back, and hv
+        // writes them nowhere else.
+        let mut debug = unsafe { DebugRegs::new() };
+        debug.load(&self.dr);
+        let mut gprs = Gprs { regs: self.gprs };
         // SAFETY: the caller's.
-        let (e, ran) = unsafe { self.run_raw(host, gate, switch, kick, cpu, Tracked(prepared)) };
+        let (e, ran) = unsafe {
+            self.run_raw(&mut gprs, &mut debug, host, gate, switch, kick, cpu, Tracked(prepared))
+        };
+        if let Entry::Exited = e {
+            self.gprs = gprs.regs;
+            self.dr = debug.save();
+        }
         proof {
             proofs::lemma_reg(*self, Reg::DebugCtl);
             proofs::lemma_reg(*old(self), Reg::DebugCtl);

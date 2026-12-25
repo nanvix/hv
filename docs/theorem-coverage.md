@@ -1034,9 +1034,10 @@ state has each CPU in the partition that the protocol has it in, which is the op
   both ways (approved); the general registers and the mitigations across VM entries and exits, IA32_SPEC_CTRL's switch
   among them, in both backends' entry and exit stubs, with every path out of hv-vmx's fenced (#665, #1309); what the
   MOVs of CR2, DR0 to DR3, and DR6 and a VM entry do to these registers and the general ones, under VMX (`CpuRegFile`,
-  #3017, #3026); DR0 to DR3 in hv-svm's `Block::run_raw`; and that VMREAD, VMWRITE, VMLOAD, and VMSAVE do what they
-  name. That nothing but the switch writes CR2, DR0 to DR3, or DR6 under VMX, or DR0 to DR3 under SVM, while hv runs
-  guests is a review fact, whose names the trust report confines (#3076). No such check covers the others.
+  #3017, #3026), and the MOVs of DR0 to DR3 under SVM (hv-svm's `DebugRegs`); and that VMREAD, VMWRITE, VMLOAD, and
+  VMSAVE do what they name. That nothing but the switch writes CR2, DR0 to DR3, or DR6 under VMX, or DR0 to DR3 under
+  SVM, while hv runs guests is a review fact, whose names the trust report confines (#3076). No such check covers the
+  others.
 - **Assumed.** All CPUs share 5-level paging and their CPUID features. The XSAVE layout of the state that hv switches
   for children is checked instead: a CPU that enumerates it differently from the boot CPU runs no children
   (`world::xsave_same`, #774). Microarchitectural channels are out of scope: against them, SMT stays off unless
