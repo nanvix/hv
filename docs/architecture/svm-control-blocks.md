@@ -11,12 +11,19 @@ The backend reports what the interface's capabilities ask, from CPUID and the VM
   VMSAVE, CLGI, STGI, SKINIT, INVLPGA, and VMMCALL): every guest runs with EFER.SVME set, so an SVM instruction that
   a guest could run would act on the host's state, VMLOAD and VMSAVE through system-physical addresses. Every
   intercept that hv uses exists on every SVM CPU, so the intercepts that a child can't turn off map one to one.
-  Beyond the interface's intercepts, every VMCB also intercepts:
-  - SMIs, as KVM and Xen do, so SMM runs in hv's context once STGI lets the SMI in, rather than in guest mode,
-    which would rely on firmware's SMM handler coping with SVM guests. VMX's default treatment has no such exit.
-    The processor ignores the intercept where firmware has set HWCR.SMMLOCK (§15.13.3), as it usually does, so
-    there SMIs run in guest mode, as under any hypervisor on such a platform;
-  - RDPRU, which reads APERF and MPERF at any CPL, past the MSR policy, and which hv hides, as it hides MONITORX.
+  Beyond the interface's intercepts, every VMCB also intercepts RDPRU, which reads APERF and MPERF at any CPL, past
+  the MSR policy, and which hv hides, as it hides MONITORX.
+
+  A child's VMCB also intercepts SMIs, as KVM and Xen do, so SMM runs in hv's context once STGI lets the SMI in, rather
+  than in guest mode, where the firmware's handler would find the child's RIP and CR3, and might take the child's
+  addresses for the machine's. The root's VMCB doesn't (#3123), since most of the root's port I/O runs natively, and an
+  SMI that an I/O instruction raised mustn't be intercepted. One from outside the processor stays pending after the
+  exit, and "the effect of executing STGI in the hypervisor is undefined" then (§15.22.3). One that the processor raises
+  itself, for a port that the firmware traps, is gone (Table 15-14). A child's port I/O all exits, so its SMIs come from
+  elsewhere. In the root's context, a handler finds what it would find on bare metal, since the root's addresses are the
+  machine's. VMX's default treatment has no such exit for any guest. The processor ignores the intercept where firmware
+  has set HWCR.SMMLOCK (§15.13.3), as it usually does, so there a child's SMIs run in guest mode too, as under any
+  hypervisor on such a platform.
 
   INVLPGB raises #UD in every guest, so that a guest's broadcast invalidation never reaches other CPUs' ASIDs. The
   VMCB's enable bit, which leaves INVLPGB and TLBSYNC disabled, works only on CPUs that can disable them for a guest
@@ -311,7 +318,7 @@ The backend decodes every exit code into the interface's normalized exits:
 | NPF | Nested fault, with whether the processor reports a reserved bit | No guest-linear address: NPF doesn't report one. The bit may be one of hv's tables' or the address's: hv's walk of its tables tells ([exits](exits-and-interrupts.md)) |
 | VMRUN, VMLOAD, VMSAVE, CLGI, STGI, SKINIT, INVLPGA, RDPRU, and INVLPGB | Virtualization instruction | hv injects #UD; RDPRU and INVLPGB join them as instructions that hv hides |
 | INIT, SHUTDOWN | Native INIT, triple fault | A native INIT fail-stops hv through #SX, where VMX drops it (the interface's Native INIT row): the INIT exit never reaches the backend, since the INIT stays pending until the trampoline's STGI, which turns it into the #SX ([entry and exit](#entry-and-exit)). SHUTDOWN leaves the save area undefined (§15.14.3), so the backend reads nothing from it: it puts back the state from before the entry, as for a refused VMRUN, and hv marks the VP shut down, as on VMX |
-| SMI | None | The backend takes it itself: STGI lets SMM run in hv's context, and the backend enters the guest again after another gate check |
+| SMI | None | Only a child's VMCB intercepts it ([capabilities](#capabilities)). The backend takes it itself: STGI lets SMM run in hv's context, and the backend enters the guest again after another gate check |
 | Anything else, VMEXIT_INVALID | Unsupported | T8 rules out VMEXIT_INVALID |
 
 Related: [the SVM backend](svm-backend.md),

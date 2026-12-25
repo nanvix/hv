@@ -25,7 +25,7 @@ use vstd::raw_ptr::ptr_ref;
 
 use super::{Block, DEBUGCTL_BTF, RFLAGS_HELD, SVME, page_mut};
 use crate::bits::bit;
-use crate::intercepts::{INVLPGB, Vectors};
+use crate::intercepts::{INVLPGB, SMI, Vectors};
 use crate::{checks, view};
 
 #[cfg(verus_keep_ghost)]
@@ -233,11 +233,16 @@ impl Block {
         let (cr0, cr4) = (self.reg(Reg::Cr0), self.reg(Reg::Cr4));
         let o = view::cr_intercepts(c.cr0_owned, c.cr4_owned, cr0, cr4);
         let w = self.window_intercepts();
+        let smi: u32 = if c.child {
+            SMI
+        } else {
+            0
+        };
         Vectors {
             cr: v.cr | o.0,
             dr: v.dr,
             exceptions: v.exceptions,
-            misc1: v.misc1 | o.1 | w.0,
+            misc1: v.misc1 | o.1 | w.0 | smi,
             misc2: v.misc2 | 1 | w.1,
             misc3: v.misc3,
         }

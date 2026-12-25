@@ -10,7 +10,7 @@
 //! - ends the entry's step (`step::finish`), whose catch goes where it would have gone without it;
 //! - takes the run path's own exits: the NMI of its kick for an NMI window, which is the window's
 //!   if it's open, and IRET's while hv tracks a blocked NMI, which it steps over (`step::arm`);
-//! - decodes the others (`exits::decode`), enters again after an SMI, and completes the
+//! - decodes the others (`exits::decode`), enters again after a child's SMI, and completes the
 //!   instructions that VMX would have run natively, raising or delivering what they would have
 //!   (`exits::insn`): a fault that the block intercepts is its exception exit, since EVENTINJ
 //!   skips the exception intercepts, and another goes to the guest.

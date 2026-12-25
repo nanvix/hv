@@ -109,8 +109,8 @@ pub open spec fn fetched(code: u64) -> bool {
 /// physical interrupt, NMI, or INIT, a window that the events report (`events::window_exit`), a
 /// shutdown, which is a triple fault, a nested page fault (`nested_fault`), or an instruction that
 /// hv hides (`hidden`); the decoding of the other intercepted instructions (`fetched`); another
-/// entry after an SMI; and otherwise an unsupported exit, of an intercept that hv never sets or of
-/// VMEXIT_INVALID.
+/// entry after an SMI, a child's; and otherwise an unsupported exit, of an intercept that hv never
+/// sets or of VMEXIT_INVALID.
 pub open spec fn decode(code: u64, info1: u64, info2: u64, dr6: u64) -> Decoded {
     if exception_exit(code) {
         exception((code - VMEXIT_EXCP0) as u64, info1, info2, dr6)

@@ -11,7 +11,6 @@
 //! - the SVM instructions VMRUN, which VMRUN's checks require, VMMCALL, VMLOAD, VMSAVE, STGI, CLGI,
 //!   SKINIT, and INVLPGA: every guest runs with EFER.SVME set, so an SVM instruction that a guest
 //!   ran would act on the host's state;
-//! - SMIs, so that SMM runs in hv's context once hv sets GIF again, rather than in the guest's;
 //! - ICEBP (INT1), whose #DB doesn't check the #DB intercept (§15.12.2), so that a vector-1
 //!   exception whose delivery an exit interrupts, and which isn't hv's own injection, is a hardware
 //!   #DB, as VMX's vectoring types tell them apart: where the block doesn't intercept #DB, the exit
@@ -24,8 +23,8 @@
 //!   instruction raises #UD anyway. TLBSYNC needs no intercept: it raises #UD where TlbiCtl
 //!   exists, and elsewhere it has no guest INVLPGB to wait for.
 //!
-//! The control block adds the CR0 and CR4 intercepts that hv's ownership of their bits needs, and
-//! the events layer the IRET and VINTR intercepts of its windows.
+//! The control block adds the CR0 and CR4 intercepts that hv's ownership of their bits needs, the
+//! events layer the IRET and VINTR intercepts of its windows, and a child's block SMIs (`SMI`).
 
 use hv_virt::caps::Intercepts;
 use vstd::prelude::*;
@@ -59,6 +58,10 @@ pub const INTR: u32 = 1 << 0;
 /// Vector 3, bit 1: physical NMIs.
 pub const NMI: u32 = 1 << 1;
 
+/// Vector 3, bit 2: SMIs, which a child's entries set, and the root's don't
+/// (`block::entry::spec::entry_vectors`).
+pub const SMI: u32 = 1 << 2;
+
 /// Vector 3, bit 4: a virtual interrupt that the guest is about to take (VINTR), which an entry
 /// sets for an interrupt window (`block::events`).
 pub const VINTR: u32 = 1 << 4;
@@ -88,10 +91,10 @@ pub const MONITOR: u32 = 1 << 10;
 /// Vector 4, bit 11: MWAIT and MWAITX, whether or not the monitor is armed.
 pub const MWAIT: u32 = 1 << 11;
 
-/// The intercepts of vector 3 that every VMCB sets: SMI (bit 2), INIT (3), CPUID (18), INVD (22),
-/// INVLPGA (26), port I/O through the IOPM (IOIO_PROT, 27), MSR accesses through the MSRPM
-/// (MSR_PROT, 28), and shutdown events (31).
-pub const ALWAYS3: u32 = 0x9c44_000c;
+/// The intercepts of vector 3 that every VMCB sets: INIT (bit 3), CPUID (18), INVD (22), INVLPGA
+/// (26), port I/O through the IOPM (IOIO_PROT, 27), MSR accesses through the MSRPM (MSR_PROT, 28),
+/// and shutdown events (31).
+pub const ALWAYS3: u32 = 0x9c44_0008;
 
 /// The intercepts of vector 4 that every VMCB sets: VMRUN (bit 0), VMMCALL (1), VMLOAD (2), VMSAVE
 /// (3), STGI (4), CLGI (5), SKINIT (6), ICEBP (8), XSETBV (13), and RDPRU (14).

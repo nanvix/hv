@@ -44,7 +44,7 @@ use crate::block::entry::spec::{at_vmrun, entered, eventinj};
 use crate::block::exit::spec::{report, vectors};
 use crate::decode::Decoded;
 use crate::intercepts::spec::{flag, vectors as intercept_vectors};
-use crate::intercepts::{ALWAYS3, HLT, INTR, IRET, NMI, PAUSE, RDPMC, VINTR};
+use crate::intercepts::{ALWAYS3, HLT, INTR, IRET, NMI, PAUSE, RDPMC, SMI, VINTR};
 use crate::view::spec::cr_intercepts;
 
 verus! {
@@ -269,15 +269,15 @@ proof fn lemma_entry_events(
         HLT,
     );
     let q = cr_intercepts(g.cr0_owned, g.cr4_owned, g.reg(Reg::Cr0), g.reg(Reg::Cr4)).1;
-    let (m, a, t) = (c.intercept_misc1, ALWAYS3, step.1);
+    let (m, a, s, t) = (c.intercept_misc1, ALWAYS3, flag(b.placement().child, SMI), step.1);
     assert(INTR == 1u32 && NMI == 2u32 && VINTR == 0x10u32) by (compute_only);
     assert(x.misc1 == (a | (i | n)) | p);
     assert(window_intercepts(g, b.spec_iret_step()).0 == k | j);
-    assert(m == (((a | (i | n)) | p) | q | (k | j)) | t);
+    assert(m == (((a | (i | n)) | p) | q | (k | j) | s) | t);
     assert((n == 2 ==> (m as u64) & (1u64 << 1u64) != 0) && (i == 1 ==> (m as u64) & (1u64 << 0u64)
         != 0) && (k == 0x10 ==> (m as u64) & (1u64 << 4u64) != 0)) by (bit_vector)
         requires
-            m == (((a | (i | n)) | p) | q | (k | j)) | t,
+            m == (((a | (i | n)) | p) | q | (k | j) | s) | t,
     ;
     let masking = if g.intercepts.external_interrupt {
         V_INTR_MASKING
