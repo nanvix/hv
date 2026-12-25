@@ -42,7 +42,6 @@ use hv_partition::ports::{NestedRoot, Stores};
 use hv_smp::x2apic::Icr;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Caps, Intercepts};
-use hv_virt::event::Injection;
 use hv_virt::exit::{Exit, ExitInfo, GivenUp, HANDLED_LIMIT};
 use hv_virt::flush::{CheckSlot, Flush, Refreshed};
 use hv_virt::guest::{Owned, Reg, Segment};
@@ -52,8 +51,7 @@ use hv_vmx::block::Block;
 use hv_vmx::cpu::{Cpu, Region};
 use hv_vmx::filter::{Bitmaps, Filter};
 use hv_vp::child::calls::Calls;
-use hv_vp::child::{ApicBus, Events, Host, Stop, Windows};
-use hv_vp::directory::events::Entry;
+use hv_vp::child::{ApicBus, Host, Stop, Windows};
 use hv_vp::directory::rearm::RearmCpus;
 use hv_vp::directory::{Directory, Records};
 use hv_vp::dispatch::{Binding, dispatch};
@@ -328,9 +326,9 @@ impl SmokeBackend for Vmx {
 }
 
 /// hv's side of the child's runs under backend `K`: no VMM inputs, no state that hv switches in
-/// software (the child uses none of it), no events or windows, translations that never change,
-/// NMIs that go to hv's NMI handler, and an empty CPUID table, whose results the run answers CPUID
-/// with. It counts, in a dispatch, the CPUIDs that the run answered, the entries, and the exits
+/// software (the child uses none of it), no windows (and no events: nothing asserts any in the
+/// child's slot), translations that never change, NMIs that go to hv's NMI handler, and an empty
+/// CPUID table, whose results the run answers CPUID with. It counts, in a dispatch, the CPUIDs that the run answered, the entries, and the exits
 /// that reached the processor, and keeps the kind of the last of those exits.
 struct Smoke<K> {
     cpuids: u32,
@@ -384,14 +382,6 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
 
     fn ended(&mut self, _: Stop, _: Option<u8>, _: u64, _: WakeSet) {}
 
-    fn events(&mut self) -> (Events, Tracked<(Entry, Entry, Entry)>) {
-        let events = Events {
-            nmi: false,
-            interrupt: None,
-        };
-        (events, Tracked::assume_new())
-    }
-
     fn windows(&self) -> Windows {
         Windows {
             interrupt: false,
@@ -399,10 +389,6 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
             nmi: false,
         }
     }
-
-    fn take(&mut self, _: Injection) {}
-
-    fn assert(&mut self, _: Injection) {}
 
     /// No other CPU changes the child's tables, so what the CPU caches of them stays current.
     fn refresh<'a>(

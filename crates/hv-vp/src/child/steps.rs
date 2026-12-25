@@ -143,7 +143,7 @@ pub enum Step<B> {
     /// The exit's handling gave back an event that it displaced (`Untaken::ok`): hv-spec's `Untake`
     /// (`switch::stage_b::untake::lemma_untake_b`). `Untaken` is about a stage B VP's APIC side, with
     /// the entries that the hold of its lock found and left. A stage A VP's event goes back to its
-    /// slot (`Host::assert`), which has no step yet (#3030): it needs a fact of its own, about the
+    /// slot (`HeldBus::give`), which has no step yet (#3030): it needs a fact of its own, about the
     /// slot's events, and then a step like this one, which `child::give_back` adds in both stages.
     Untaken(Untaken),
     /// The exit's handling ended, with the PIC's vector that the entry carried back in the run page

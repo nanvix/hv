@@ -243,20 +243,23 @@ pub struct Seen<B> {
 }
 
 /// Takes `event`, which the VP's run page asks hv to inject, for a dispatch that runs the VP, as
-/// DispatchVp does (docs/abi.md, the run page's injection): for a stage A VP, the host asserts it,
-/// as AssertInterrupt would. For a stage B VP (`apic`), an external interrupt is the VMM's PIC's,
+/// DispatchVp does (docs/abi.md, the run page's injection): for a stage A VP, the dispatch asserts
+/// it in the slot's event words on its bus, with the words' seal in `last` (`HeldBus::give`), as
+/// AssertInterrupt would. For a stage B VP (`apic`), an external interrupt is the VMM's PIC's,
 /// whose vector it returns: that vector stays in the run page until the VP's run injects it
 /// (`child::run`), and the dispatch hands back what's left of it as it ends (`Host::ended`). A stage
 /// B VP's NMI pends from its VMM in the hold in which hv applies the VP's latches and decides
 /// whether it sleeps (`latch::latch_hold`), so that DispatchVp takes it and decides in one hold, as
 /// its one hv-spec step does.
 fn take_injection<B: ControlBlock, H: Host<B>>(
-    host: &mut H,
+    bus: &HeldBus<'_, '_, Record<B>, H::Memory, H::Kicks>,
+    last: &Tracked<Last>,
     apic: bool,
     event: Option<Injection>,
 ) -> (pic: Option<u8>)
     requires
         event_ok(event),
+        bus.of_side(last@),
     ensures
         pic matches Some(v) ==> 16 <= v,
         !apic ==> pic is None,
@@ -264,7 +267,7 @@ fn take_injection<B: ControlBlock, H: Host<B>>(
 {
     match event {
         Some(e) if !apic => {
-            host.assert(e);
+            bus.give(e, last);
             None
         },
         Some(Injection::Interrupt { vector }) => Some(vector),
@@ -1006,7 +1009,8 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
                                 // A stage B VP's latches apply, and hv decides for it, in one hold
                                 // of its lock, which refuses a latched state that fails the checks
                                 // and then changes nothing (`latch::latch_hold`).
-                                pic = take_injection::<P::Block, H>(host, true, inputs.event);
+                                pic =
+                                take_injection::<P::Block, H>(&bus, &last, true, inputs.event);
                                 let nmi = matches!(inputs.event, Some(Injection::Nmi));
                                 let window = host.windows().interrupt;
                                 let now = timer_now(host);
@@ -1083,7 +1087,8 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
                             } else {
                                 took_inputs::<P::Block, H>(host, &mut called);
                                 if !rec.apic {
-                                    pic = take_injection::<P::Block, H>(host, false, inputs.event);
+                                    pic =
+                                    take_injection::<P::Block, H>(&bus, &last, false, inputs.event);
                                 }
                                 if asleep.is_none() {
                                     // Only a VP that runs takes its pending exception event: one

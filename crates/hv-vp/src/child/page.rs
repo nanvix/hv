@@ -214,7 +214,7 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
         },
         // The run ends as hv's own return, and the VP makes the access again.
         Outcome::Gone => {
-            rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last, steps);
+            rec.redo = keep(bus, rec.apic, carried, info.interrupted, held, last, steps);
             return Some(Some((Stop::Interrupted, false)));
         },
         _ => return None,
@@ -238,7 +238,7 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
         Mov::StoreImm { size, imm } => (false, size, 0, imm),
     };
     if load == access.write {
-        rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last, steps);
+        rec.redo = keep(bus, rec.apic, carried, info.interrupted, held, last, steps);
         return Some(None);
     }
     if size != 4 || !gpa.is_multiple_of(16) || gpa.is_multiple_of(4096) {
@@ -271,7 +271,7 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
         steps,
         Ghost((left, held, carried)),
     );
-    rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last, steps);
+    rec.redo = keep(bus, rec.apic, carried, info.interrupted, held, last, steps);
     if let Some(w) = receivers {
         *wake = Some(w);
         return Some(Some((Stop::Interrupted, true)));
