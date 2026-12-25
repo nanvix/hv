@@ -13,6 +13,7 @@ use hv_virt::guest::spec::{Guest, SyscallMsrs, regs};
 use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
 
+use crate::cpu::State;
 use crate::view::spec::{attributes, vmcb_attributes};
 use crate::vmcb::spec::{reserved_clear, zero};
 use crate::vmcb::{Save, Segment, Vmcb};
@@ -185,6 +186,12 @@ impl Block {
     /// The guest's RIP as the block's last entry loaded it (`Block::note_entry`).
     pub open(super) spec fn entry_rip(&self) -> u64 {
         self.controls.entry_rip
+    }
+
+    /// The guest's registers as the block holds them for a processor: the VMCB's, and the general
+    /// registers and DR0 to DR3 beside it (`run::regs::held`, T6).
+    pub open(super) spec fn state(&self) -> State {
+        State { vmcb: self.page()@, gprs: self.gprs@, debug: self.dr@ }
     }
 
     /// What `exit::route` read of the last exit that it routed, and the route (`exit::Routed`).
