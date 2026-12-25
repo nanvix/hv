@@ -1883,9 +1883,12 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
     exit cut no delivery short (`tail::lemma_tail`). Processors report none for such an exit, but no contract says so.
     hv switches a VP's XSAVE area and some of its MSRs in software, so while the VP runs, the CPU has them, and the
     run's record has the ones from before the run. The lemma takes what the CPU holds in their place, whatever it is
-    (`follows::live`). That the host loads it before the run, reads a call's XMMs from it, and saves it after the run,
-    which makes the record that the dispatch parks (`lemma_live_shown`), is the word of hv's DispatchVp glue, and that
-    the guest gets it and leaves it so is #3026's.
+    (`follows::live`). That the host loads it before the run, and saves it after the run, which makes the record that
+    the dispatch parks (`lemma_live_shown`), the contracts of hv's DispatchVp glue say (`child::Host::enter`, `leave`),
+    and that it reads a call's XMMs from there is its word (`xmm`). It's trusted for both (T6). In between, each run of
+    the VP finds there what the CPU holds, the CPU then holds what that run left, and hv changes none of it (T6,
+    `child::runs::ran_own`). No lemma puts the two together yet, what those contracts say of the CPU, and the record
+    with it that this one takes (#3026).
   - **DispatchVp's return to the root (#3031).** It's the glue's, and it differs from the model's in one place: a VP
     that hv refuses to enter in the run goes to the VMM as `EXIT`, with a message, where the model's `Yield` returns
     `INTERRUPTED`. A rare return has a statement, but no step of the model's: a run that `dispatch::finish_run` makes a
