@@ -984,13 +984,15 @@ state has each CPU in the partition that the protocol has it in, which is the op
     or the backend gave the run up for one of the reasons that it lists (`Processor::gave_up`, below).
 
   hv-vp's run takes all three wherever it acts on the exit (hv-virt's `processor::returned`, against the block that ran
-  to it): the run's exits that hv handles, forwards, or shuts a VP down on (`child::finish_exit`, `handle_exit`), and a
-  forwarded exit and a shutdown, for the proofs (`child::exited`, `shut_down`), so that the run can't swap the exit for
-  another after the entry, an unsupported or a held-back one among them (#3027). It states `described` of the report
-  wherever else it acts on the exit: a stage B VP's HLT (`child::halting`), the exits that hv handles itself
-  (`child::handled_itself`, `reflected_shut`, #2787), and a stage B VP's access to its vLAPIC, which also names its
-  exit: a nested fault at the page's address, in its direction, of a read or a write rather than a fetch, an access to
-  an APIC MSR, or a MOV of CR8 with its register (`child::accessed`, `Accessed::named`). The backends' predicates:
+  to it): the run's exits that hv handles, forwards, or shuts a VP down on (`child::finish_exit`, `handle_exit`), a
+  stage B VP's access to its vLAPIC (`child::vlapic_access`), the held-back entry and the machine check that stop the
+  run (`child::enter_run`), and a forwarded exit and a shutdown, for the proofs (`child::exited`, `shut_down`), so
+  that the run can't swap the exit for another after the entry, an unsupported or a held-back one among them (#3027).
+  It states `described` of the report wherever else it acts on the exit: a stage B VP's HLT (`child::halting`), the
+  exits that hv handles itself (`child::handled_itself`, `reflected_shut`, #2787), and a stage B VP's access to its
+  vLAPIC, which also names its exit: a nested fault at the page's address, in its direction, of a read or a write rather
+  than a fetch, by the instruction rather than an event's delivery, an access to an APIC MSR, or a MOV of CR8 with its
+  register (`child::accessed`, `Accessed::named`). The backends' predicates:
   - **VMX.** The report is the values that VMREADs of the VM-exit information fields gave, each from its own
     (`processor::spec::took`, from `run::spec::read`, on hv-intrinsics' `vmx::gave`, which only a VMREAD of that field
     ensures, #3045), and so is the guest state that the decoder reads (`run::spec::read_guest`, with hv-paging's
