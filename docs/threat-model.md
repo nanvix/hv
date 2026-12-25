@@ -179,8 +179,8 @@ flowchart LR
     access to the FADT's SMI command port raised. There's one exception: for a trapped IN, it puts the value into RAX of
     the processor that executed it, and of no other. The root can raise SMIs in other ways, such as at another port that
     the firmware traps, but on the chipsets that hv accepts, none is known to pass a command in registers.
-  - **An access raises one SMI, which comes soon, and everywhere.** It comes within 100 µs of the access, about as long as
-    Linux's gsmi driver waits for one, and reaches every processor before the one that made the access goes on.
+  - **An access raises one SMI, which comes soon, and everywhere.** It comes to every processor within 100 µs of the
+    access, about as long as Linux's gsmi driver waits for one.
   - **The firmware has locked the chipset's switch for SMIs** (SMI_LOCK, which keeps GBL_SMI_EN set). hv doesn't check
     that. Where the switch isn't locked, the root could turn SMIs off, give a command, and turn them on again once hv's
     CPUs run on. The handler would then answer in hv's registers. The port has a switch of its own, too (APMC_EN), which

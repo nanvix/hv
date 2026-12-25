@@ -26,6 +26,13 @@
 //! Once hv is stopping, the CPUs that wait go on, and one of them may be reporting. So no access is
 //! made from then on.
 //!
+//! NMIs are blocked on a CPU that waits, but an exception may still come to it: a machine check, or
+//! on AMD's processors an INIT, which the root can cause (`hv_svm::cpu::enable`). hv's handler for it
+//! would run with hv's registers, and stop hv, which lets the other CPUs go, though an SMI may still
+//! come. So the exception's entry first waits (`hv_smi_exception`): on a CPU that's held, until it no
+//! longer is, or hv stops for another reason, such as a CPU that doesn't come, which hv then reports
+//! alone; and on the CPU that makes the access, as long as after one.
+//!
 //! The access has all of the CPU's general-purpose registers cleared but for the port and the value,
 //! and hv drops what a handler leaves there, but for the value that an IN reads.
 
@@ -51,11 +58,11 @@ const ACCESS: u32 = 3;
 /// How long one step of a wait takes, in microseconds (`wait`).
 const STEP_US: u64 = 100_000;
 
-/// How often `hv_smi_leave` counts down after an access, for an SMI that comes a little late: "the
-/// processor can execute "a few" more instructions before the SMI takes effect", so Linux spins "for
-/// a hundred or so microseconds" (drivers/firmware/google/gsmi.c). At one turn a cycle, this takes as
-/// long at 6.5 GHz, and longer on a slower processor. An SMI that takes longer finds hv's CPUs running
-/// again.
+/// How often `hv_smi_leave` counts down after an access, and `hv_smi_exception` where an exception
+/// comes to the CPU that makes it, for an SMI that comes a little late: "the processor can execute
+/// "a few" more instructions before the SMI takes effect", so Linux spins "for a hundred or so
+/// microseconds" (drivers/firmware/google/gsmi.c). At one turn a cycle, this takes as long at
+/// 6.5 GHz, and longer on a slower processor. An SMI that takes longer finds hv's CPUs running again.
 const SPINS: u32 = 0xa_0000;
 
 /// The SMI command port of nearly every chipset (APM_CNT), and the only one that an access's
@@ -165,15 +172,21 @@ pub fn nmi(cpu: &PerCpu) {
         // `smp::kick` has the CPU take another NMI once it has sent the one that it owes.
         HOLD if cpu.kicking.load(Ordering::Relaxed) => {}
         HOLD => {
+            #[cfg(feature = "test-smi-stop")]
+            crate::hooks::raise_while_held(cpu, HELD);
             // SAFETY: the function changes no register that Rust needs, and no memory but the word.
             unsafe { hv_smi_hold() };
             watchdog::restart();
         }
         ACCESS if stop::stopping() => {}
         ACCESS => {
+            #[cfg(feature = "test-smi-stop")]
+            crate::hooks::before_access();
             // SAFETY: the NMI interrupted `access` on this CPU, which has written the command, holds
             // the lock, and leaves the command alone until the word changes.
             unsafe { make(&mut *COMMAND.0.get()) };
+            #[cfg(feature = "test-smi-stop")]
+            crate::hooks::after_access();
             cpu.smi.store(RUNS, Ordering::Release);
         }
         _ => {}
@@ -249,10 +262,12 @@ unsafe extern "C" {
 }
 
 global_asm!(
+    // An SMI's handler may change every register but RSP, and the flags, so what waits for one keeps
+    // nothing in a register, and looks twice before it goes on: a command raises one SMI on each CPU,
+    // which can't come between both comparisons and their jumps.
+    //
     // hv's NMI entry has RAX, RCX, RDX, RSI, RDI, and R8 to R11 on the stack by now, below the
-    // processor's frame. An SMI's handler may change every register but RSP from here on, and the
-    // flags, so the loop looks for its end twice: a command raises one SMI, which can't come between
-    // both comparisons and their jumps.
+    // processor's frame.
     ".global hv_smi_hold",
     "hv_smi_hold:",
     ".irp register, rbx,rbp,r12,r13,r14,r15",
@@ -263,22 +278,41 @@ global_asm!(
     "xor \\register, \\register",
     ".endr",
     "mov dword ptr gs:[{smi}], {held}",
-    "2:",
-    "pause",
-    "cmp dword ptr [rip + {stopping}], 0",
-    "jne 3f",
-    "cmp dword ptr gs:[{smi}], {held}",
-    "je 2b",
-    "3:",
-    "cmp dword ptr [rip + {stopping}], 0",
-    "jne 4f",
-    "cmp dword ptr gs:[{smi}], {held}",
-    "je 2b",
-    "4:",
+    "call hv_smi_wait",
     "popfq",
     ".irp register, r15,r14,r13,r12,rbp,rbx",
     "pop \\register",
     ".endr",
+    "ret",
+    // hv's exception entry has every register on the stack by now. If this CPU makes the access, it
+    // counts down as after one, and then `hv_smi_wait` returns at once, as on a CPU that isn't held.
+    ".global hv_smi_exception",
+    "hv_smi_exception:",
+    "cmp dword ptr gs:[{smi}], {access}",
+    "je 2f",
+    "cmp dword ptr gs:[{smi}], {access}",
+    "jne hv_smi_wait",
+    "2:",
+    "push {spins}",
+    "3:",
+    "dec dword ptr [rsp]",
+    "jns 3b",
+    "dec dword ptr [rsp]",
+    "jns 3b",
+    "lea rsp, [rsp + 8]",
+    // Waits while this CPU is held and hv isn't stopping.
+    "hv_smi_wait:",
+    "pause",
+    "cmp dword ptr [rip + {stopping}], 0",
+    "jne 4f",
+    "cmp dword ptr gs:[{smi}], {held}",
+    "je hv_smi_wait",
+    "4:",
+    "cmp dword ptr [rip + {stopping}], 0",
+    "jne 5f",
+    "cmp dword ptr gs:[{smi}], {held}",
+    "je hv_smi_wait",
+    "5:",
     "ret",
     // Each access's function calls `hv_smi_enter`, which puts hv's registers and RFLAGS on the stack,
     // with the address of the access's below them, and then the countdown, and loads the access's.
@@ -312,9 +346,11 @@ global_asm!(
     "ret",
     // The access is made. DEC, MOV, XCHG, LEA, and POP leave CF as the handler left it.
     "hv_smi_leave:",
-    "5:",
+    "6:",
     "dec dword ptr [rsp]",
-    "jns 5b",
+    "jns 6b",
+    "dec dword ptr [rsp]",
+    "jns 6b",
     "lea rsp, [rsp + 8]",
     "xchg rdi, qword ptr [rsp]",
     "mov qword ptr [rdi], rax",
@@ -360,6 +396,7 @@ global_asm!(
     "smi_access in32_dx, in eax, dx",
     smi = const offset_of!(PerCpu, smi),
     held = const HELD,
+    access = const ACCESS,
     stopping = sym stop::STOPPING,
     spins = const SPINS,
     rflags = const offset_of!(Registers, rflags),

@@ -189,6 +189,11 @@ flag, and then sends the NMI. If it were held in between, the first CPU would fi
 wait for one that never comes. So a CPU sends that NMI first, and waits after that. If a CPU doesn't come within 1.5 s
 (7.5 s under a hypervisor), hv stops, and names it. Once hv is stopping, for whatever reason, it makes no access.
 
+An exception may come to a CPU that waits in its NMI handler, or to the one that makes the access: a machine check, or on
+AMD's processors an INIT, which hv takes as #SX. hv's handler for it would run with hv's registers, and stop hv, which
+lets the other CPUs go on, though an SMI may still come. So the exception's entry first waits until the access is over.
+hv then reports the exception, or, if it stopped meanwhile because a CPU didn't come, that alone.
+
 The handler finds the command in AL, the port in DX where that isn't B2h, and every other general-purpose register 0.
 hv drops what it leaves there, but for the value that an IN reads. So a driver of the root's that passes parameters in
 registers doesn't work under hv yet (#3123). A command without any does, such as those of ACPI.

@@ -26,7 +26,8 @@ mod gdt;
     feature = "test-mce",
     feature = "test-dma",
     feature = "test-takeover",
-    feature = "test-firmware-loop"
+    feature = "test-firmware-loop",
+    feature = "test-smi-stop"
 ))]
 mod hooks;
 #[cfg(not(feature = "test-root"))]

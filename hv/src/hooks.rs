@@ -12,12 +12,20 @@
     feature = "test-ud",
     feature = "test-pf",
     feature = "test-mce",
-    feature = "test-db"
+    feature = "test-db",
+    feature = "test-smi-stop"
 ))]
 use core::arch::asm;
 #[cfg(feature = "test-hang")]
 use core::sync::atomic::AtomicBool;
-#[cfg(any(feature = "test-crash", feature = "test-hang", feature = "test-db"))]
+#[cfg(feature = "test-smi-stop")]
+use core::sync::atomic::AtomicU32;
+#[cfg(any(
+    feature = "test-crash",
+    feature = "test-hang",
+    feature = "test-db",
+    feature = "test-smi-stop"
+))]
 use core::sync::atomic::Ordering;
 
 #[cfg(feature = "test-dma")]
@@ -32,12 +40,21 @@ use hv_intrinsics::msr;
 
 #[cfg(feature = "test-db")]
 use crate::exception::RESUMED_AT;
-#[cfg(any(feature = "test-gp", feature = "test-crash", feature = "test-db"))]
+#[cfg(any(feature = "test-crash", feature = "test-smi-stop"))]
+use crate::log::error;
+#[cfg(any(
+    feature = "test-gp",
+    feature = "test-crash",
+    feature = "test-db",
+    feature = "test-smi-stop"
+))]
 use crate::log::info;
 #[cfg(feature = "test-crash")]
-use crate::log::{error, warning};
+use crate::log::warning;
+#[cfg(any(feature = "test-crash", feature = "test-smi-stop"))]
+use crate::tsc;
 #[cfg(feature = "test-crash")]
-use crate::{percpu, smp, tsc};
+use crate::{percpu, smp};
 
 /// IA32_X2APIC_APICID, which is read-only in x2APIC mode, so that a WRMSR to it raises #GP (SDM
 /// Vol. 3A §13.12.1.2), also under QEMU, which drops writes to MSRs that it doesn't know.
@@ -223,10 +240,64 @@ pub fn recover_general_detect() {
 }
 
 /// Raises #UD.
-#[cfg(feature = "test-ud")]
+#[cfg(any(feature = "test-ud", feature = "test-smi-stop"))]
 pub fn raise_undefined_opcode() {
     // SAFETY: `ud2` raises #UD, whose handler reports it and stops hv.
     unsafe { asm!("ud2", options(nomem, nostack)) };
+}
+
+/// The CPU that raises #UD while another one holds it (`raise_while_held`).
+#[cfg(feature = "test-smi-stop")]
+const RAISES: u32 = 3;
+
+/// The root's first access to the SMI command port: yet to come, about to be made (`before_access`),
+/// or made, with its SMI over (`after_access`).
+#[cfg(feature = "test-smi-stop")]
+static ACCESS: AtomicU32 = AtomicU32::new(NOT_YET);
+#[cfg(feature = "test-smi-stop")]
+const NOT_YET: u32 = 0;
+#[cfg(feature = "test-smi-stop")]
+const ABOUT_TO: u32 = 1;
+#[cfg(feature = "test-smi-stop")]
+const MADE: u32 = 2;
+
+/// On CPU 3, which is `cpu` and runs its NMI handler to be held for the root's first access to the
+/// SMI command port: says that it's held, by the word `held`, as `hv_smi_hold` does, and raises #UD
+/// when the access is about to be made. That's when a machine check would be worst.
+#[cfg(feature = "test-smi-stop")]
+pub fn raise_while_held(cpu: &crate::percpu::PerCpu, held: u32) {
+    if cpu.index == RAISES {
+        cpu.smi.store(held, Ordering::Release);
+        while ACCESS.load(Ordering::Acquire) == NOT_YET {
+            hv_intrinsics::cpu::pause();
+        }
+        raise_undefined_opcode();
+    }
+}
+
+/// On the CPU that makes the access, once it has looked for the last time whether hv is stopping:
+/// has CPU 3 raise its #UD, and gives it a millisecond to get to hv's handler.
+#[cfg(feature = "test-smi-stop")]
+pub fn before_access() {
+    ACCESS.store(ABOUT_TO, Ordering::Release);
+    tsc::delay(1_000);
+}
+
+/// Notes that the access is made, and its SMI over.
+#[cfg(feature = "test-smi-stop")]
+pub fn after_access() {
+    ACCESS.store(MADE, Ordering::Release);
+}
+
+/// Logs whether hv's exception handler, which has just started, let the access come first: its SMI
+/// would have found the registers that the handler goes on with.
+#[cfg(feature = "test-smi-stop")]
+pub fn check_access() {
+    match ACCESS.load(Ordering::Acquire) {
+        NOT_YET => {}
+        MADE => info!("test-smi-stop: the exception's handler runs once the SMI is over"),
+        _ => error!("test-smi-stop: the exception's handler runs before the SMI has come"),
+    }
 }
 
 /// Runs hv's #MC handler through `int 18`, as a machine check would, though no bank holds an
