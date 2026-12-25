@@ -136,11 +136,11 @@ impl Switched {
     /// (`own::handle`). It sets them in the CPU and in the record alike, so the CPU still holds the
     /// record's if it did.
     pub open spec fn reloads<B: ControlBlock>(self, now: Self) -> bool {
-        let (a, b, xss) = (self.held, now.held, HwReg::Msr(IA32_XSS));
         &&& forall|r: HwReg|
-            #![trigger b.at(r)]
-            #![trigger a.at(r)]
-            software(r) && B::untouched(r) && !(r is Xcr0) && r != xss ==> b.at(r) == a.at(r)
+            #![trigger now.held.at(r)]
+            #![trigger self.held.at(r)]
+            software(r) && B::untouched(r) && !(r is Xcr0) && r != HwReg::Msr(IA32_XSS)
+                ==> now.held.at(r) == self.held.at(r)
         &&& self.current() ==> now.current()
     }
 }
