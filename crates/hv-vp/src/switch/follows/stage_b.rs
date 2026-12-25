@@ -11,9 +11,13 @@ use hv_virt::block::ControlBlock;
 use super::spec::Leg;
 use crate::child::steps::Step;
 
+pub mod exits;
 pub mod planned;
 pub mod work;
 
+use exits::{
+    lemma_forwarded, lemma_passed, lemma_reflected, lemma_served, lemma_shut, lemma_unstated,
+};
 use planned::{lemma_pic_back, lemma_planned, lemma_probed, lemma_untaken, lemma_yielded};
 use work::{lemma_accessed, lemma_halted};
 
@@ -38,8 +42,14 @@ pub(super) proof fn lemma_goes<B: ControlBlock>(leg: Leg<B>)
         Step::Probed(_) => lemma_probed(leg),
         Step::Accessed(_) => lemma_accessed(leg),
         Step::Halted(..) => lemma_halted(leg),
+        Step::Passed(_) => lemma_passed(leg),
+        Step::Forwarded(..) => lemma_forwarded(leg),
+        Step::Shut(_) => lemma_shut(leg),
+        Step::Reflected(_) => lemma_reflected(leg),
+        Step::Served(_) => lemma_served(leg),
+        Step::Unstated(..) => lemma_unstated(leg),
         Step::Yield(..) => lemma_yielded(leg),
-        _ => {
+        Step::Ran | Step::Halt(_) => {
             reveal(Leg::given);
         },
     }

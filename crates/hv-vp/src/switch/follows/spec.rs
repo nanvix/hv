@@ -367,9 +367,8 @@ impl<B: ControlBlock> Leg<B> {
     /// - for an exit, `Run` to the registers that the record holds there, and hv-spec's own exit, two
     ///   for an exception that shuts the VP down, or none for an exit after which the VP just runs on;
     ///   at a HLT, a due timer's `Expire` comes in between;
+    /// - for the end of an exit's handling that has no fact, none;
     /// - for hv's own return, `Exit::Yield`.
-    ///
-    /// A stage B VP's exits come next (#3034), but for hv's work under the VP's lock.
     #[verifier::opaque]
     pub open spec fn takes(self, t: State) -> bool {
         let (s, cpu, apic) = (self.s, self.cpu, self.from.rec.apic);
@@ -441,7 +440,8 @@ impl<B: ControlBlock> Leg<B> {
                 self.runs(x.exited.at()) && exists|way: Way| #[trigger] self.serves(x, b, t, way)
             },
             Step::Yield(..) => exists|m: Report| #[trigger] self.exits(s, t, Exit::Yield, m),
-            _ => false,
+            Step::Unstated(_, stop) => apic && stop is None && t == s,
+            Step::Halt(_) => false,
         }
     }
 
@@ -457,10 +457,11 @@ impl<B: ControlBlock> Leg<B> {
     /// - for a stage B VP's HLT, the window that the VMM asks for in the run page is hv-spec's;
     /// - for an exit that hv forwards or serves, but a stage A VP's HLT, hv-spec takes hv's exit, as
     ///   hv-virt's `lemma_route` says of hv's routing, with what hv read of the host as the model has it
-    ///   (#3031, `answered_as`), and the platform's backend is the one of the host.
-    ///
-    /// Where hv stops the machine, nothing helps: hv-spec's steps end there. A
-    /// stage B VP's exits come next (#3034), but for hv's work under the VP's lock.
+    ///   (#3031, `answered_as`), and the platform's backend is the one of the host;
+    /// - for a stage B VP's exit without a fact, after which the run goes on, the record that hv leaves
+    ///   holds the VP as hv-spec's steps left it (#2784, #3031);
+    /// - for one that ends the run (#3031), and where hv stops the machine, nothing helps: hv-spec's steps
+    ///   end there.
     #[verifier::opaque]
     pub open spec fn given(self) -> bool {
         let (x, apic) = (self.s.vp(self.v), self.from.rec.apic);
@@ -468,7 +469,6 @@ impl<B: ControlBlock> Leg<B> {
         &&& self.side matches Some(l) ==> sided(x, l, self.from.left)
         &&& self.found() == self.side && self.locked() == self.v
         &&& match self.step {
-            Step::Ran | Step::PicBack(_) | Step::Yield(..) => true,
             Step::Planned(l) => apic || {
                 &&& x.events == l.planned_a.words.events
                 &&& l.planned_a.quiet
@@ -477,14 +477,19 @@ impl<B: ControlBlock> Leg<B> {
             Step::Untaken(_) | Step::Probed(_) => apic,
             Step::Accessed(a) => apic && may_access(a, self.s, self.regs(kept(self.from))),
             Step::Halted(_, d) => apic && d.window == x.window,
-            Step::Forwarded(e, _) => !apic && (e.info.exit is Hlt || exists|t: State| #[trigger]
-                self.takes(t)),
-            Step::Served(y) => !apic && {
+            Step::Forwarded(e, _) => e.info.exit is Hlt || exists|t: State| #[trigger]
+                self.takes(t),
+            Step::Served(y) => {
                 &&& y.syscfg == (self.s.platform.backend == Backend::Svm)
                 &&& exists|t: State| #[trigger] self.takes(t)
             },
-            Step::Passed(_) | Step::Shut(_) | Step::Reflected(_) => !apic,
-            _ => false,
+            Step::Unstated(_, stop) => {
+                &&& apic && self.to.rec.apic && stop is None
+                &&& holds(self.s, self.v, self.to.rec)
+            },
+            Step::Ran | Step::PicBack(_) | Step::Passed(_) => true,
+            Step::Shut(_) | Step::Reflected(_) | Step::Yield(..) => true,
+            Step::Halt(_) => false,
         }
     }
 
