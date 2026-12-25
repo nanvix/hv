@@ -20,7 +20,8 @@
 //!
 //! hv's frames change between calls, too: hv writes its own memory, a processor saves a guest's
 //! state there at an exit, and an IOMMU may log an event. Such writes are asked to miss every
-//! table.
+//! table. They do where they land in a VP's record, in a free pool frame, or in hv's own memory
+//! outside the two reserves (`lemma_unwalked`).
 //!
 //! The hardware models judge each write at the memory of its time, so `lemma_system_writes` takes
 //! a trace of memory's changes (`memory_steps`): each step one CPU's write, as its backend's model
@@ -140,8 +141,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// kind:
     /// - one step of hardware's writes, as the hardware models say at `pm` (`hardware_write`);
     /// - writes that miss every table of hv's that hardware walks (`misses`), whoever makes them:
-    ///   hv, in its own memory; a processor by itself, such as its save of a guest's state at an
-    ///   exit; or an IOMMU by itself, such as an event in its log.
+    ///   hv, in its own memory (`lemma_unwalked`) or in the root's pages (`lemma_unowned`), such as
+    ///   a VP's run page; a processor by itself, such as its save of a guest's state at an exit; or
+    ///   an IOMMU by itself, such as an event in its log.
     pub open(super) spec fn memory_step<C: CacheModel>(
         &self,
         st: State,
@@ -338,6 +340,46 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             assert(self.metadata(p).contains(f));
             assert(pool_of(self.frames@, p).contains(f));
             assert(self.frames@[f] == (FrameState::HvPool { user: Some(p) }));
+        }
+    }
+
+    /// Between calls, these frames of hv's hold no table that hardware walks either, so any write
+    /// there misses them all (`misses`): a VP's record, a free pool frame, and hv's own memory
+    /// outside the reserves of the root's EPT and of the IOMMUs' tables.
+    pub(in crate::partition) proof fn lemma_unwalked(&self, f: Frame)
+        requires
+            self.wf(),
+        ensures
+            forall|p: PartitionId|
+                self.live(p) && #[trigger] self.vps.metadata(p).contains(f) ==> !self.walked(f),
+            self.frames@.contains_key(f) && self.frames@[f] == (FrameState::HvPool { user: None })
+                ==> !self.walked(f),
+            self.frames@.contains_key(f) && self.frames@[f] is Hv
+                && !self.root.ept.reserve().contains(f) && !self.domain().reserve().contains(f)
+                ==> !self.walked(f),
+    {
+        self.root.ept.lemma_tables();
+        self.domain().lemma_tables();
+        assert(self.root.ept.tables().contains(f) ==> self.root.ept.reserve().contains(f));
+        assert(self.domain().tables().contains(f) ==> self.domain().reserve().contains(f));
+        assert forall|q: PartitionId| #[trigger] self.table_frames(q).contains(f) implies self.live(
+            q,
+        ) && self.frames@.contains_key(f) && self.frames@[f] == (FrameState::HvPool {
+            user: Some(q),
+        }) by {
+            assert(self.metadata(q).contains(f));
+            assert(pool_of(self.frames@, q).contains(f));
+        }
+        assert forall|p: PartitionId|
+            self.live(p) && #[trigger] self.vps.metadata(p).contains(f) implies !self.walked(f) by {
+            assert(self.metadata(p).contains(f));
+            assert(pool_of(self.frames@, p).contains(f));
+            assert(self.frames@[f] == (FrameState::HvPool { user: Some(p) }));
+            if exists|q: PartitionId| #[trigger] self.table_frames(q).contains(f) {
+                let q = choose|q: PartitionId| #[trigger] self.table_frames(q).contains(f);
+                assert(q == p);
+                assert(self.child(p).space.tables().disjoint(self.vps.metadata(p)));
+            }
         }
     }
 
