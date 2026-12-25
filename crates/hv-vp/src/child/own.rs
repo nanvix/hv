@@ -14,6 +14,7 @@ use hv_virt::block::ControlBlock;
 use hv_virt::exit::{Exit, ExitInfo};
 use hv_virt::guest::Reg;
 
+use super::calls::Calls;
 use super::{Handled, Host};
 use crate::exits::{self, IA32_PRED_CMD, PredCmd};
 use crate::record::Record;
@@ -31,9 +32,14 @@ verus! {
 /// its XCR0 and IA32_XSS in its record, XCR0 only to one that XSETBV loads for the VP's XSAVE
 /// components, and completes the instruction where it returns `Handled::Done`
 /// (`super::spec::handled`). It leaves none of the exits that it handles to the VMM
-/// (`super::spec::host_handles`).
-pub fn handle<B: ControlBlock, H: Host<B>>(rec: &mut Record<B>, host: &mut H, info: ExitInfo) -> (h:
-    Handled)
+/// (`super::spec::host_handles`). The run's log, `calls`, has an IBPB more exactly where the exit asks
+/// for one (`spec::calls`).
+pub fn handle<B: ControlBlock, H: Host<B>>(
+    rec: &mut Record<B>,
+    host: &mut H,
+    info: ExitInfo,
+    calls: &mut Tracked<Calls>,
+) -> (h: Handled)
     requires
         old(rec).wf(),
     ensures
@@ -44,6 +50,7 @@ pub fn handle<B: ControlBlock, H: Host<B>>(rec: &mut Record<B>, host: &mut H, in
         super::spec::handled(*old(rec), *final(rec), h is Done, info.insn_len),
         super::spec::host_handles(info.exit) ==> !(h is Vmm),
         spec::effect(*old(rec), *final(rec), info, h),
+        final(calls)@.made() == spec::calls(old(calls)@.made(), old(rec).block.guest(), info.exit),
 {
     proof {
         reveal(spec::effect);
@@ -52,7 +59,7 @@ pub fn handle<B: ControlBlock, H: Host<B>>(rec: &mut Record<B>, host: &mut H, in
     let len = info.insn_len;
     match info.exit {
         Exit::Xsetbv => xsetbv(rec, host, info),
-        Exit::Msr { msr, write } => msr_exit(rec, host, info, msr, write),
+        Exit::Msr { msr, write } => msr_exit(rec, host, info, msr, write, calls),
         Exit::Rdpmc => Handled::Raise { vector: 13, error_code: Some(0) },
         Exit::Mwait | Exit::Monitor | Exit::Getsec | Exit::VirtInstruction => Handled::Raise {
             vector: 6,
@@ -107,13 +114,15 @@ fn xsetbv<B: ControlBlock, H: Host<B>>(rec: &mut Record<B>, host: &mut H, info: 
 }
 
 /// Handles the VP's access to MSR `msr`, a write if `write`, exit `info` (`spec::effect`): hv
-/// answers IA32_XSS and IA32_PRED_CMD, and leaves every other MSR to the VMM.
+/// answers IA32_XSS and IA32_PRED_CMD, and leaves every other MSR to the VMM. An IBPB goes into the
+/// run's log, `calls` (`spec::calls`).
 fn msr_exit<B: ControlBlock, H: Host<B>>(
     rec: &mut Record<B>,
     host: &mut H,
     info: ExitInfo,
     msr: u32,
     write: bool,
+    calls: &mut Tracked<Calls>,
 ) -> (h: Handled)
     requires
         old(rec).wf(),
@@ -125,6 +134,7 @@ fn msr_exit<B: ControlBlock, H: Host<B>>(
         final(rec).keeps_areas(*old(rec)),
         super::spec::handled(*old(rec), *final(rec), h is Done, info.insn_len),
         spec::effect(*old(rec), *final(rec), info, h),
+        final(calls)@.made() == spec::calls(old(calls)@.made(), old(rec).block.guest(), info.exit),
 {
     proof {
         reveal(spec::effect);
@@ -159,7 +169,7 @@ fn msr_exit<B: ControlBlock, H: Host<B>>(
         let ibpb = host.has_ibpb() && exits::ibpb_announced::<B, H::Memory>();
         match exits::pred_cmd(write, value, ibpb) {
             PredCmd::Gp => return gp,
-            PredCmd::Ibpb => host.ibpb(),
+            PredCmd::Ibpb => host.ibpb(calls),
             PredCmd::Nothing => {},
         }
         complete(&mut rec.block, len);

@@ -44,13 +44,16 @@ use hv_virt::processor::Processor;
 use crate::apic::history::{LocalHistory, LocalView};
 use crate::apic::timer::deadline;
 #[cfg(verus_keep_ghost)]
+use crate::child::calls::Call;
+use crate::child::calls::Calls;
+#[cfg(verus_keep_ghost)]
 use crate::child::proofs::{lemma_same_guest, lemma_shut};
 use crate::child::steps::Steps;
 use crate::child::{
     ApicBus, HeldBus, Host, Stop, delivery_ok, run, stop_of, take_event, timer_now,
 };
 #[cfg(verus_keep_ghost)]
-use crate::child::{LatchRefused, Refused, Shown, Unhalted};
+use crate::child::{LatchRefused, Refused, Shown, Unhalted, held_back};
 use crate::directory::Records;
 use crate::directory::slot::{Claim, Observed, Slot};
 use crate::exits::{MsrRules, msrs_loadable};
@@ -569,8 +572,8 @@ type RunEnd<B> = (Stop, Option<u8>, Option<WakeSet>, Ghost<Option<Ran<B>>>);
 /// the run (`finish_run`), notes the CPU as the VP's last, and counts a run that entered the VP. A
 /// stage B VP that sleeps, which `asleep` ends, never enters. `pic`, `last`, and `checks` are
 /// `run_held`'s. It returns how the run ended, with what it did from record `start`, which `rec` was
-/// before `run_held` loaded it (`loaded`). Its own function, so that `run_held`'s proof doesn't
-/// carry the run.
+/// before `run_held` loaded it (`loaded`), and its log, `calls`, has the calls of the host that this
+/// asks for (`ran::calls`). Its own function, so that `run_held`'s proof doesn't carry the run.
 #[allow(clippy::too_many_arguments, reason = "`run_held`'s, once it loaded the VP")]
 fn run_loaded<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Block>>>(
     cpu: &mut P,
@@ -584,8 +587,10 @@ fn run_loaded<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::
     last: Tracked<Option<LocalHistory::history>>,
     checks: &mut CheckSlot,
     Ghost(start): Ghost<Record<P::Block>>,
+    calls: &mut Tracked<Calls>,
 ) -> (r: RunEnd<P::Block>)
     requires
+        old(calls)@.made() == Seq::<Call>::empty(),
         loaded(start, *old(rec)),
         old(checks).cpu() == old(cpu).cpu(),
         old(cpu).current() == Some(old(rec).block.placement().id),
@@ -610,13 +615,15 @@ fn run_loaded<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::
         r.2 is Some ==> r.0 is Interrupted || r.0 is Shutdown,
         r.3@ is None <==> asleep is Some,
         r.3@ matches Some(n) ==> n.of(start, pic, r.0, r.1, *final(rec)),
+        final(calls)@.made() == ran::calls(r.3@),
+        r.3@ matches Some(n) ==> n.steps.gated() ==> held_back::<P>(),
 {
     let mut last = last;
     let ghost first = *rec;
     let mut steps: Ghost<Steps<P::Block>> = Ghost(Steps::begin(first, pic));
     let (stop, handled, entered, untaken, wake) = match asleep {
         Some(stop) => (stop, 0, false, pic, None),
-        None => run(cpu, rec, host, bus, pic, &mut last, checks, &mut steps),
+        None => run(cpu, rec, host, bus, pic, &mut last, checks, &mut steps, calls),
     };
     let ghost (end, ended) = (*rec, stop);
     let (stop, Ghost(shown)) = finish_run::<P, H, M>(
@@ -654,9 +661,9 @@ fn run_loaded<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::
 /// stage B VP, `last` the last entry of its APIC history that the dispatch's holds of its side found
 /// or wrote, `inited` whether a latched INIT of its applied, and `found` the VP's last CPU and the
 /// CPU's last VP as the dispatch found them, which the flush rule is about; `checks` is the CPU's
-/// slot for its checks before each entry (`Host::refresh`). Returns how the run ended (`RunEnd`), and
-/// the deadline for the run page (`run_page_deadline`). Its own function, so that `dispatch`'s proof
-/// doesn't carry these steps.
+/// slot for its checks before each entry (`Host::refresh`), and `calls` the run's log. Returns how the
+/// run ended (`RunEnd`), and the deadline for the run page (`run_page_deadline`). Its own function, so
+/// that `dispatch`'s proof doesn't carry these steps.
 // Only ghost code reads the flush's `stale`, and plain builds erase ghost code.
 #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
 #[allow(clippy::too_many_arguments, reason = "what the dispatch found of the VP before its run")]
@@ -675,8 +682,10 @@ fn run_held<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Bl
     Ghost(inited): Ghost<bool>,
     Ghost(found): Ghost<(Option<u64>, Option<u64>)>,
     checks: &mut CheckSlot,
+    calls: &mut Tracked<Calls>,
 ) -> (r: (RunEnd<P::Block>, u64))
     requires
+        old(calls)@.made() == Seq::<Call>::empty(),
         binding.cpu as nat == old(cpu).cpu(),
         old(checks).cpu() == old(cpu).cpu(),
         old(rec).parkable::<M>(old(cpu).caps()),
@@ -702,6 +711,8 @@ fn run_held<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Bl
         r.0.2 is Some ==> r.0.0 is Interrupted || r.0.0 is Shutdown,
         r.0.3@ is None <==> asleep is Some,
         r.0.3@ matches Some(n) ==> n.of(*old(rec), pic, r.0.0, r.0.1, *final(rec)),
+        final(calls)@.made() == ran::calls(r.0.3@),
+        r.0.3@ matches Some(n) ==> n.steps.gated() ==> held_back::<P>(),
 {
     let ghost caps = cpu.caps();
     // A checkable record stays checkable through the run: loading and clearing the block keep
@@ -759,6 +770,7 @@ fn run_held<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Bl
         last,
         checks,
         Ghost(*old(rec)),
+        calls,
     );
     let deadline = run_page_deadline::<P::Block, H>(host, bus, rec.apic);
     (end, deadline)
@@ -850,8 +862,11 @@ fn end_run<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Blo
 /// `spec::refusal` says, from what it made of the VP's record (`spec::made`), and a VP that it runs
 /// starts from the record that `spec::started` says, takes its run's steps from there, and is handed
 /// back as they left it (`Ran::ok`, `end_run`). `checks` is the CPU's slot for its checks before
-/// each entry (`Host::refresh`), which its caller lends it.
+/// each entry (`Host::refresh`), which its caller lends it, and `calls` an empty log, which has, at the
+/// end, exactly the calls of the host that the run's steps ask for (`ran::calls`). Where the run's last
+/// step says that the gate held an entry back, so does the entry's own exit (`child::held_back`).
 // Its own prover, so that the module's other queries don't crowd its own (#3036).
+#[allow(clippy::too_many_arguments, reason = "the CPU, the VP, and what the glue lends the dispatch")]
 #[verifier::spinoff_prover]
 pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Block>>>(
     cpu: &mut P,
@@ -861,8 +876,10 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
     rules: MsrRules,
     Ghost(caps): Ghost<Caps>,
     checks: &mut CheckSlot,
+    calls: &mut Tracked<Calls>,
 ) -> (r: Dispatched<P::Block, M>)
     requires
+        old(calls)@.made() == Seq::<Call>::empty(),
         old(checks).cpu() == old(cpu).cpu(),
         bus.wf(),
         bus.cpu() == old(binding).cpu,
@@ -888,7 +905,10 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
         r.2@ is None ==> (r.0 matches Err(Refusal::Slot(_))) || (r.0 matches Err(
             Refusal::Shutdown,
         )),
+        r.2@ is None ==> final(calls)@.made() == Seq::<Call>::empty(),
         r.2@ matches Some(s) ==> {
+            &&& final(calls)@.made() == ran::calls(s.ran)
+            &&& s.ran matches Some(n) ==> n.steps.gated() ==> held_back::<P>()
             &&& spec::made(s)
             &&& r.0 matches Err(f) ==> spec::refusal(old(cpu), s, rules) == Some(f)
             &&& r.0 is Ok ==> spec::refusal(old(cpu), s, rules) is None && spec::started(s)
@@ -1124,6 +1144,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
         Ghost(inited),
         Ghost((found.last_cpu, old(binding).last)),
         checks,
+        calls,
     );
     let stop = end.0;
     let ghost seen = Some(Seen { ran: end.3@, ..seen->Some_0 });

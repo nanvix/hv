@@ -135,7 +135,7 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
         r is None ==> final(steps)@.did().own.undone(),
         r matches Some(r) ==> final(steps)@.heeds(r),
         r matches Some(Some((_, false))) ==> final(steps)@.did().own is Ends,
-        final(steps)@.first() == old(steps)@.first(),
+        final(steps)@.quiet_since(old(steps)@),
         final(steps)@.at_exit(final(steps)@.rec(), left, info, held, carried),
         r is None ==> final(steps)@.did() == (Did {
             own: final(steps)@.did().own,

@@ -1,0 +1,63 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The log of a child's run: the calls that it made of its host and that leave nothing else for the
+//! proofs to see (T6, #3026).
+//!
+//! What most of the host's functions do shows: they return a value, or change the record. An IBPB
+//! drops the CPU's branch predictions, which no value here has, so a run that completed the VP's WRMSR
+//! without it would look just like one that did it. So `Host::ibpb` takes the run's log (`Calls`) and
+//! adds itself to it (`Call`). The run's steps say which calls hv has to make for them, and in which
+//! order (`steps::Step::calls`), and the run ends with exactly those in its log (`super::run`): none is
+//! left out, and none is made twice, or for nothing.
+//!
+//! The order says that a call came before the VP ran on, since the log has the run's entries, too, by
+//! what each of them needs: `Host::refresh`'s check of the CPU's cached translations, whose token
+//! `Processor::enter` uses up. If hv makes no entry with it, the token goes to the log instead
+//! (`Calls::unused`). So an entry that the steps don't have would leave a check in the log that they
+//! don't ask for. The other way round, nothing here shows yet that hv made each entry that a step has
+//! (#3026).
+//!
+//! No verified code can make a log, since its field is private, and nothing here returns one. hv's glue
+//! hands each dispatch an empty one, so the run has no other log that a call could go to.
+
+#[cfg(verus_keep_ghost)]
+use hv_virt::flush::Refreshed;
+use vstd::prelude::*;
+
+verus! {
+
+/// A call that a run made of its host.
+pub enum Call {
+    /// The check of what the CPU caches for the VP, before an entry, which gave the entry's token
+    /// (`Host::refresh`). The one for a closing partition gives none, and isn't here.
+    Refresh,
+    /// No call: hv made no entry with the token of the last check, which is gone (`Calls::unused`).
+    Unused,
+    /// The VP's IBPB (`Host::ibpb`).
+    Ibpb,
+}
+
+/// The calls that a run made of its host, in their order (`made`).
+pub tracked struct Calls {
+    // Only ghost code reads it, and plain builds erase ghost code.
+    #[allow(dead_code)]
+    ghost made: Seq<Call>,
+}
+
+impl Calls {
+    /// The calls.
+    pub closed spec fn made(self) -> Seq<Call> {
+        self.made
+    }
+
+    /// Records that hv makes no entry with `check`, the last check's token, by taking it.
+    pub proof fn unused(tracked &mut self, tracked check: Refreshed<'_>)
+        ensures
+            final(self).made() == old(self).made().push(Call::Unused),
+    {
+        self.made = self.made.push(Call::Unused);
+    }
+}
+
+} // verus!
