@@ -22,6 +22,9 @@ use crate::block::events::Window;
 use crate::block::events::spec::{debug_taken, own_debug, window_at_entry};
 use crate::block::exit::spec::{nmi_owed, source};
 use crate::block::exit::{Broke, End, Route};
+use crate::block::run::regs::run_of;
+use crate::block::run::spec::entered_from;
+use crate::cpu::Vmrun;
 use crate::exits::decode::Decoded;
 use crate::exits::decode::spec::{debug_conditions, decode};
 use crate::step::Armed;
@@ -210,6 +213,21 @@ pub open spec fn goes_in(b0: Block, b: Block, armed: Option<Armed>) -> bool {
                 enters(b0, h) && h.spec_routed() == t && shadow_stepped(h.guest(), b.guest(), a)
         },
     }
+}
+
+/// By its record `v`, the last VMRUN of runner `r`'s processor entered block `taken`, with a step's
+/// intercepts exactly if `armed` (`entered_from`), and block `b` holds the exit that it took, with
+/// its code and what it reports (#3027).
+pub open spec fn exited_from<H>(
+    r: Runner<H>,
+    v: Vmrun,
+    taken: Block,
+    armed: bool,
+    b: Block,
+) -> bool {
+    &&& entered_from(v, taken, armed)
+    &&& r.spec_runs().last() == run_of(v)
+    &&& v.taken().vmcb.control == b.page()@.control
 }
 
 /// The exit pipeline routed the last exit that it took from block `b`'s guest back into the guest

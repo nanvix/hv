@@ -24,8 +24,8 @@ use crate::asid::Slot;
 use crate::block::entry::spec::{at_vmrun, valid};
 use crate::block::run_msrs::spec::{debugctl, guest_spec_ctrl};
 use crate::block::{Block, DEBUGCTL_BTF, SVME};
-use crate::cpu::Cpu;
 use crate::cpu::spec::{moves_spec_ctrl, switch};
+use crate::cpu::{Cpu, Vmrun};
 use crate::step::spec::vectors;
 use crate::view::spec::{normalized, segment_reg};
 use crate::vmcb::{Save, Segment, Vmcb};
@@ -102,6 +102,17 @@ pub open(crate) spec fn switched(cpu: Cpu, b: Block, armed: bool) -> Switch {
         debugctl: debugctl(b, armed) != 0,
         ..s
     }
+}
+
+/// VMRUN `v` entered block `taken`, with a step's intercepts exactly if `armed`: by the VMRUN's own
+/// record, hv composed it from that guest, and its VMCB was the one that hv composes from that block
+/// (`Prepared::of`). Only a VMRUN gives such a record (`Block::run_raw`), so hv's code can't make one
+/// up.
+#[verifier::opaque]
+pub open(super) spec fn entered_from(v: Vmrun, taken: Block, armed: bool) -> bool {
+    &&& v.guest() == taken.guest()
+    &&& exists|caps: SvmCaps, invlpgb: bool, asid: u32, tlb: u8|
+        v.given().vmcb == #[trigger] at_vmrun(caps, taken, invlpgb, vectors(armed), asid, tlb)
 }
 
 /// A VMRUN as its checks see it (T8): the processor's SVM capabilities, and the VMCB that VMRUN

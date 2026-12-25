@@ -52,8 +52,8 @@ use super::proofs::{lemma_enterable, lemma_goes_in, lemma_holding, lemma_looping
 use super::refused::Refusal;
 #[cfg(verus_only)]
 use super::spec::{
-    at_entry, broke, child_kept, enters, gave_up, goes_in, holding, looping, ran_on, reentered,
-    same_runner, shadow_stepped,
+    at_entry, broke, child_kept, enters, exited_from, gave_up, goes_in, holding, looping, ran_on,
+    reentered, same_runner, shadow_stepped,
 };
 use super::{Ran, Reentry, Runner};
 use crate::block::Block;
@@ -70,7 +70,7 @@ use crate::block::exit::{End, Routed};
 use crate::block::run::Snapshot;
 #[cfg(verus_only)]
 use crate::block::run::spec::{holds, owned_kept};
-use crate::cpu::stall;
+use crate::cpu::{Vmrun, stall};
 use crate::exits::decode::debug_conditions;
 use crate::fetch::{self, Port};
 use crate::step::{self, Armed};
@@ -454,13 +454,12 @@ impl<H: Port + Reentry> Runner<H> {
     }
 
     /// After an exit that the run's last VMRUN took (`Ran::Exited`) from block `taken`, which
-    /// snapshot `s` holds, with a step's intercepts if `stepped`: routes it through the exit
-    /// pipeline (`Block::route`), with the bytes at RIP where it asks for them. Once the block
-    /// passes the entry checks, and a child's guest keeps what the interface promises since `start`,
-    /// the run ends with a report of an exit that entered the guest, or enters again on `Again` and
-    /// `Step`. Otherwise hv's wiring hears why (`Reentry::refused`), and the run puts back the
-    /// snapshot and ends with an unsupported exit. The wiring hears of a reported exit that's
-    /// unsupported too.
+    /// snapshot `s` holds, and whose record is `ran`: routes it through the exit pipeline
+    /// (`Block::route`), with the bytes at RIP where it asks for them. Once the block passes the
+    /// entry checks, and a child's guest keeps what the interface promises since `start`, the run
+    /// ends with a report of an exit that entered the guest, or enters again on `Again` and `Step`.
+    /// Otherwise hv's wiring hears why (`Reentry::refused`), and the run puts back the snapshot and
+    /// ends with an unsupported exit. The wiring hears of a reported exit that's unsupported too.
     #[allow(clippy::too_many_arguments, reason = "the snapshot, the step, the start, and ghosts")]
     #[verifier::spinoff_prover]
     fn after_exit(
@@ -470,15 +469,16 @@ impl<H: Port + Reentry> Runner<H> {
         start: &Start,
         s: &Snapshot,
         Ghost(taken): Ghost<Block>,
-        Ghost(stepped): Ghost<bool>,
+        Ghost(ran): Ghost<Vmrun>,
         Ghost(r0): Ghost<Runner<H>>,
         Ghost(b0): Ghost<Block>,
     ) -> (n: Next)
         requires
             looping(r0, *self, b0, taken, armed),
-            // The VMRUN had the guest and the step that hv-svm may go in with (#3167).
+            // By its own record, the processor's last VMRUN had the guest and the step that hv-svm
+            // may go in with (#3167), and it's that VMRUN's exit that the block holds (#3027).
             goes_in(b0, taken, armed),
-            stepped == armed is Some,
+            exited_from(*self, ran, taken, armed is Some, *old(block)),
             child_kept(start.child, start.debugctl, start.activity, taken.guest()),
             start.child == b0.placement().child,
             start.debugctl == b0.guest().reg(Reg::DebugCtl),
@@ -768,13 +768,14 @@ impl<H: Port + Reentry> Runner<H> {
         hide(looping);
         hide(holding);
         hide(goes_in);
+        hide(exited_from);
         let ghost iret = self.iret@ || (armed matches Some(a) && a.iret);
         self.iret = Ghost(iret);
         let ghost b = *block;
         proof {
             lemma_enterable(r0, *old(self), b0, b, armed);
         }
-        let (outcome, s, taken, stepped) = self.enter_once(block, armed, kick, Tracked(check));
+        let (outcome, s, taken, ran) = self.enter_once(block, armed, kick, Tracked(check));
         proof {
             lemma_goes_in(b0, b, taken@, armed);
             lemma_looping(r0, *old(self), *self, b0, b, taken@, armed);
@@ -783,7 +784,7 @@ impl<H: Port + Reentry> Runner<H> {
             }
         }
         if let Ran::Exited = outcome {
-            return self.after_exit(block, armed, start, &s, taken, stepped, Ghost(r0), Ghost(b0));
+            return self.after_exit(block, armed, start, &s, taken, ran, Ghost(r0), Ghost(b0));
         }
         Next::Done(self.unkept(block, armed, again, first, outcome, Ghost(r0), Ghost(b0)))
     }
