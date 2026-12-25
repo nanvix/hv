@@ -19,9 +19,13 @@
 //! `check_known`, `check_closed`, and `check_smrr` make hv's decisions in the order that hv's boot
 //! takes them, and a [`Refusal`] says why hv refuses, in the words of hv's log, so that tools that
 //! predict hv's refusals off the machine print hv's own lines.
+//!
+//! [`units`] is the model of these host bridges' VT-d units, and checks that the DMAR leaves none
+//! of them out.
 
 use core::fmt;
 
+use units::Unit;
 use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
@@ -29,6 +33,7 @@ pub mod spec;
 pub mod table;
 #[cfg(test)]
 mod tests;
+pub mod units;
 pub mod writers;
 
 use writers::{Feature, WRITERS, Writer};
@@ -96,13 +101,14 @@ pub struct Lock {
     pub any: u64,
 }
 
-/// The CONFIG_ADDRESS value that reads the doubleword at `offset` of the host bridge's
-/// configuration space: enable (bit 31), bus 0, device 0, function 0, and the offset's doubleword.
-pub fn config_address(offset: u8) -> (address: u32)
+/// The CONFIG_ADDRESS value that reads the doubleword at `offset` of the configuration space of
+/// `function`, on bus 0: enable (bit 31), `function`'s device (bits 7:3) and function (bits 2:0),
+/// and the offset's doubleword. The host bridge is function 0.
+pub fn config_address(function: u8, offset: u8) -> (address: u32)
     ensures
-        address == spec::config_address(offset),
+        address == spec::config_address(function, offset),
 {
-    0x8000_0000u32 | (offset as u32 & 0xfc)
+    0x8000_0000u32 | (function as u32) << 8 | (offset as u32 & 0xfc)
 }
 
 /// Whether `value`, `lock`'s register, closes `lock`. A register that hv couldn't read (`None`),
@@ -200,7 +206,7 @@ pub fn on(writer: &Writer, value: Option<u64>) -> (r: bool)
     }
 }
 
-/// Why hv refuses to start on what firmware left.
+/// Why hv refuses to start on what firmware left, or on its host bridge's VT-d units.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     /// hv doesn't know the locks of the host bridge with these PCI vendor and device IDs.
@@ -216,6 +222,17 @@ pub enum Refusal {
     /// Firmware left `writer`'s feature on, on the CPU that hv numbers `index`: its MSR reads
     /// `value`.
     Writes { index: u32, writer: Writer, value: Option<u64> },
+    /// MCHBAR, which reads `mchbar`, has its window off, or not where hv can read all of it, so hv
+    /// can't tell where the VT-d units are.
+    Mchbar { mchbar: u64 },
+    /// `unit` is off, though there's a device behind it: its register reads `bar`.
+    UnitOff { unit: Unit, bar: u64 },
+    /// The DMAR leaves out `unit`, whose registers are `at` this address, though there's a device
+    /// behind it.
+    UnitLeftOut { unit: Unit, at: u64 },
+    /// The registers of the default unit and of the graphics' both give `at`, where there can be
+    /// only one.
+    UnitsShareBase { at: u64 },
 }
 
 /// A refusal as hv's log says it, after `hv: error: `: "hv refuses to start: ", then why.
@@ -366,6 +383,24 @@ impl fmt::Display for Refusal {
                 write!(f, "firmware left {feature} on, with which CPU {index} writes memory by ")?;
                 write!(f, "itself: {msr} (MSR {:#x}) ", writer.msr)?;
                 reading(f, value)
+            },
+            Refusal::Mchbar { mchbar } => {
+                f.write_str("hv can't tell where the host bridge's VT-d units are: MCHBAR ")?;
+                reading(f, Some(mchbar))
+            },
+            Refusal::UnitOff { unit, bar } => {
+                let (devices, register) = unit.names();
+                write!(f, "nothing translates the DMA of {devices}: {register} ")?;
+                reading(f, Some(bar))?;
+                f.write_str(", so its VT-d unit is off")
+            },
+            Refusal::UnitLeftOut { unit, at } => {
+                let (devices, register) = unit.names();
+                write!(f, "nothing translates the DMA of {devices}: the DMAR leaves out ")?;
+                write!(f, "{register}'s VT-d unit, at {at:#x}")
+            },
+            Refusal::UnitsShareBase { at } => {
+                write!(f, "GFXVTBAR and VTDPVC0BAR both place a VT-d unit at {at:#x}")
             },
         }
     }

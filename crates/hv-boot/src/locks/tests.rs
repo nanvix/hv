@@ -4,6 +4,7 @@
 use alloc::format;
 
 use super::table::{INTEL, LOCKS, known};
+use super::units::Unit;
 use super::writers::WRITERS;
 use super::{
     Name, Refusal, Refused, check_closed, check_known, check_smrr, check_writers, closed,
@@ -46,10 +47,11 @@ fn index(name: Name) -> usize {
 }
 
 #[test]
-fn addresses_the_host_bridges_doublewords() {
-    assert_eq!(config_address(0), 0x8000_0000);
-    assert_eq!(config_address(0xbc), 0x8000_00bc);
-    assert_eq!(config_address(0x8a), 0x8000_0088);
+fn addresses_a_functions_doublewords() {
+    assert_eq!(config_address(0, 0), 0x8000_0000);
+    assert_eq!(config_address(0, 0xbc), 0x8000_00bc);
+    assert_eq!(config_address(0, 0x8a), 0x8000_0088);
+    assert_eq!(config_address(0x28, 0xf4), 0x8000_28f4);
 }
 
 #[test]
@@ -304,6 +306,32 @@ fn says_each_refusal_as_hvs_log_does() {
             },
             "firmware left Remote Action Requests on, with which CPU 2 writes memory by itself: \
              MSR_RAR_CONTROL (MSR 0xed) reads 0x80000000",
+        ),
+        (
+            Refusal::Mchbar {
+                mchbar: 0xfedc_0000,
+            },
+            "hv can't tell where the host bridge's VT-d units are: MCHBAR reads 0xfedc0000",
+        ),
+        (
+            Refusal::UnitOff {
+                unit: Unit::Default,
+                bar: 0,
+            },
+            "nothing translates the DMA of the devices without a VT-d unit of their own: VTDPVC0BAR \
+             reads 0x0, so its VT-d unit is off",
+        ),
+        (
+            Refusal::UnitLeftOut {
+                unit: Unit::Graphics,
+                at: 0xfed9_0000,
+            },
+            "nothing translates the DMA of the graphics (00:02.0): the DMAR leaves out GFXVTBAR's \
+             VT-d unit, at 0xfed90000",
+        ),
+        (
+            Refusal::UnitsShareBase { at: 0xfed9_1000 },
+            "GFXVTBAR and VTDPVC0BAR both place a VT-d unit at 0xfed91000",
         ),
     ];
     for (refusal, line) in cases {

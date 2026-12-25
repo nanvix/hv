@@ -321,7 +321,9 @@ impl UnsafeSettings {
     /// `unsafe_vtd_without_catch_all` in `hv.toml`: hv starts even if no VT-d unit has
     /// INCLUDE_PCI_ALL set. Then a device that no unit's device scope lists, such as one added
     /// later, does DMA without translation and can reach any memory, hv's included. QEMU's
-    /// intel-iommu lists its devices explicitly.
+    /// intel-iommu lists its devices explicitly. hv also starts where the DMAR leaves out the
+    /// processor's default unit or its graphics', where one of these is off, or where hv can't tell
+    /// where they are. Then the DMA of the devices behind such a unit may go untranslated.
     pub const VTD_WITHOUT_CATCH_ALL: u32 = 1 << 0;
     /// `unsafe_unlocked_platform` in `hv.toml`: hv starts even if it can't tell that firmware
     /// closed the platform's lock bits, on a host bridge whose locks it doesn't know or with a lock

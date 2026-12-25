@@ -15,22 +15,22 @@ protocol. No firmware code runs after the hand-off, and the root gets no UEFI ru
 | Root construction | Builds the root partition: identity EPT, ACPI view, Linux boot parameters | Verified |
 | Root kernel | Azure Linux 4 (`kernel-hv`) with its dracut initramfs; mounts the root filesystem from disk | Root software |
 
-hvloader reads its boot configuration from `\EFI\hv\hv.toml` on the ESP: the payloads to load, the root's command
-line, and hv's settings. Those are the serial port, the log level, the size of hv's reserved memory, the capacity of
-its deposit pool, the most partitions that it holds, the root's included, how long hv shows its panic screen before
-it resets the platform, and whether every hardware thread runs a root vCPU (`smt`, [below](#end-to-end-sequence)): by
+hvloader reads its boot configuration from `\EFI\hv\hv.toml` on the ESP: the payloads to load, the root's command line,
+and hv's settings. Those are the serial port, the log level, the size of hv's reserved memory, the capacity of its
+deposit pool, the most partitions that it holds, the root's included, how long hv shows its panic screen before it
+resets the platform, and whether every hardware thread runs a root vCPU (`smt`, [below](#end-to-end-sequence)): by
 default COM1, `info`, 256 MiB, 1/64 of the root's RAM frames, 256 partitions (at most 16,384), 30 seconds, and one
-thread per core. Each partition's slot costs boot-time memory and shootdown state, so hvloader reserves
-120 KiB more of hv's memory for each. Unknown keys are errors, like malformed values, so a typo stops the boot instead
-of being ignored. Three more settings are for development platforms only and weaken hv's protections:
-`unsafe_vtd_without_catch_all = true` lets hv start when no VT-d unit is the catch-all ([VT-d first](#vt-d-first)),
-as on QEMU; `unsafe_unlocked_platform = true` lets it start when it can't tell that firmware closed the
-platform's lock bits, as on QEMU's q35, which has none, when it left on a CPU feature that writes memory by itself,
-when it doesn't vouch for its SMI handlers, as QEMU's doesn't ([VT-d first](#vt-d-first)), or when an AMD IOMMU's
-capability block doesn't lock, as QEMU's doesn't ([AMD-Vi first](#amd-vi-first)); and
-`unsafe_missing_microcode = true` lets it start on a CPU that's known to lack a fix against a speculation
-vulnerability, as where an outer hypervisor hides the CPU's fixes ([below](#starting-hvs-cpus)). They're off by
-default, and hv logs a warning on every boot with each, whatever the log level.
+thread per core. Each partition's slot costs boot-time memory and shootdown state, so hvloader reserves 120 KiB more of
+hv's memory for each. Unknown keys are errors, like malformed values, so a typo stops the boot instead of being ignored.
+Three more settings are for development platforms only and weaken hv's protections: `unsafe_vtd_without_catch_all =
+true` lets hv start when no VT-d unit is the catch-all, as on QEMU, or when the DMAR leaves out the processor's default
+unit or its graphics' ([VT-d first](#vt-d-first)); `unsafe_unlocked_platform = true` lets it start when it can't tell
+that firmware closed the platform's lock bits, as on QEMU's q35, which has none, when it left on a CPU feature that
+writes memory by itself, when it doesn't vouch for its SMI handlers, as QEMU's doesn't ([VT-d first](#vt-d-first)), or
+when an AMD IOMMU's capability block doesn't lock, as QEMU's doesn't ([AMD-Vi first](#amd-vi-first)); and
+`unsafe_missing_microcode = true` lets it start on a CPU that's known to lack a fix against a speculation vulnerability,
+as where an outer hypervisor hides the CPU's fixes ([below](#starting-hvs-cpus)). They're off by default, and hv logs a
+warning on every boot with each, whatever the log level.
 
 ## End-to-end sequence
 
@@ -173,8 +173,28 @@ the 1-GiB pages that its IOTLB model covers, or narrower than the frames that th
 then couldn't all reach. It also refuses to start unless one unit is the catch-all, whose DMAR entry covers every
 PCI device that no other unit lists (INCLUDE_PCI_ALL): a device that no unit covers would reach memory untranslated.
 QEMU's DMAR lists its devices explicitly instead, so a development-only `hv.toml` override, off by default and
-documented as unsafe, lets hv start there (owner decision, 2026-12-02). It then enables VT-d on every DRHD with the
-root identity domain,
+documented as unsafe, lets hv start there (owner decision, 2026-12-02).
+
+The DMAR's word isn't enough for a device that has a VT-d unit of its own (#3122). On the processors that hv knows, the
+graphics has one. The catch-all never sees its DMA, whatever the DMAR says of it. If the DMAR left such a unit out, hv
+wouldn't turn it on, and its device would reach all of memory. So hv looks up where the firmware placed the graphics'
+unit, and the default one, which takes the DMA of the devices without their own (`hv_boot::locks::units`, a hardware
+model):
+
+- **The registers:** GFXVTBAR and VTDPVC0BAR, in the window that the host bridge's MCHBAR places. Each has a unit's
+  base, and says whether the unit is on. Software outside SMM can only read them. The same goes for DEVEN, which turns
+  the graphics on. So what hv finds stays as it is.
+- **The check:** the DMAR must list the default unit, and the graphics' if 00:02.0 is there, and each of these must be
+  on, at a base of its own. Otherwise hv refuses to start, or only warns under the same override.
+- **What it leaves open:** the imaging unit (00:05.0) and the processor's Thunderbolt ports (00:07.0 to 00:07.3) can
+  have units of their own, too, which hv doesn't compare yet ([threat model](../threat-model.md#assumptions)). It
+  compares nothing on a host bridge that it doesn't know, such as QEMU's, on which it starts only with
+  `unsafe_unlocked_platform`.
+
+The WSMT's flag SYSTEM_RESOURCE_PROTECTION doesn't replace this check. With it, the firmware promises that the IOMMUs
+stay where they are, but not that the DMAR lists them all.
+
+hv then enables VT-d on every DRHD with the root identity domain,
 which maps every frame below the end of the memory that the platform describes, except hv's (confirmed by the owner,
 2026-12-04). That end is the highest among the first 4 GiB, the memory map's RAM and hv's
 regions (the frame table's span), and the RMRRs, or the address width that the domain translates if that's lower.
@@ -207,7 +227,7 @@ Why this order:
 - Without draining, a DMA write translated before an unmap could still land after it, in the frame's next owner, so
   hv doesn't start on such VT-d hardware either.
 - Without a catch-all unit, a device that no unit lists would bypass VT-d altogether, so hv doesn't start without
-  one outside development.
+  one outside development. Nor does it where the DMAR leaves out the graphics' unit, which the catch-all can't replace.
 - Reserving RMRRs and ACPI regions first means hv never allocates a frame that devices or firmware still use.
 - Taking over firmware's VT-d configuration, instead of turning it off and on again, never opens a DMA window.
 - With ATS, PRI, and PASID off, hv's tables translate every DMA request that comes over PCI Express: devices
