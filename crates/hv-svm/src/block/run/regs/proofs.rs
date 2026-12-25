@@ -24,7 +24,7 @@ use crate::block::exit::spec::{
 };
 use crate::block::run::Prepared;
 use crate::block::run::proofs::{lemma_reg, lemma_settled_cpl};
-use crate::block::run::spec::{settled, switch_kept, switched};
+use crate::block::run::spec::{adjusted_kept, settled, switch_kept, switched};
 use crate::block::spec::{segment, segment_attributes, vmrun_switches, with_dpl};
 use crate::cpu::Cpu;
 use crate::step::Armed;
@@ -530,6 +530,26 @@ pub(in crate::block) proof fn lemma_ran_on_own(
             lemma_left(caps, b.page()@, a, t, v.left(), r);
         }
     }
+    lemma_in_vmcb(caps, b, a, s, t, v);
+}
+
+/// In RIP, RFLAGS, and DR6, a VMRUN's guest finds what the VMCB holds (`found`), which then holds
+/// what the guest left there (`left`).
+proof fn lemma_in_vmcb(caps: SvmCaps, b: Block, a: Block, s: Switch, t: Switch, v: Vmrun)
+    requires
+        v.code() == a.page()@.control.exit_code,
+        v.code() != VMEXIT_INVALID ==> found(caps, b.page()@, b.gprs@, b.dr@, s, v.found()),
+        save_defined(v.code()) ==> left(caps, b.page()@, a.page()@, a.gprs@, a.dr@, t, v.left()),
+    ensures
+        v.code() != VMEXIT_INVALID ==> forall|r: HwReg|
+            in_vmcb(r) ==> #[trigger] held(v.found(), r) == held(b.state(), r),
+        save_defined(v.code()) ==> forall|r: HwReg|
+            in_vmcb(r) && (r is Rip ==> rip_defined(v.code())) ==> #[trigger] held(v.left(), r)
+                == held(a.state(), r),
+{
+    reveal(found);
+    reveal(left);
+    assert(unsaved(b.page()@, a.page()@).control == a.page()@.control);
 }
 
 /// What hv keeps of the state-save area that a run left (`Block::settle`) is due to the guest as the
@@ -924,14 +944,15 @@ pub proof fn lemma_carried(
     }
 }
 
-/// VMRUN `v`, which entered the guest of block `b`, as hv composed it from view `t`, and left block
-/// `a`, is one more run of that guest, on processor `on`, which had made the runs `runs`.
+/// VMRUN `v`, which entered the guest of block `b`, as hv composed it from view `t`, with RIP past
+/// a software event's instruction, and left block `a`, is one more run of that guest, on processor
+/// `on`, which had made the runs `runs`.
 pub(crate) proof fn lemma_ran_once(on: On, runs: Seq<Run>, b: Block, a: Block, v: Vmrun, t: Guest)
     requires
         ran_on_own(on, b, a, v),
         v.code() != VMEXIT_INVALID,
         v.guest() == t,
-        adjusts(t, b.guest()),
+        b.guest() == t.with_reg(Reg::Rip, injected_rip(t)),
     ensures
         ran_once(on.caps, runs, runs.push(run_of(v)), t, None),
 {
@@ -953,11 +974,20 @@ pub(crate) proof fn lemma_ran_once(on: On, runs: Seq<Run>, b: Block, a: Block, v
             lemma_reg(b, Reg::Gpr(n));
         }
     }
+    lemma_advanced(t, injected_rip(t));
     lemma_adjusts(t, b.guest());
+    assert(finds_composed(e)) by {
+        lemma_reg(b, Reg::Rip);
+        lemma_reg(b, Reg::Rflags);
+        lemma_reg(b, Reg::Dr6);
+        assert(held(v.found(), HwReg::Rip) == held(b.state(), HwReg::Rip));
+        assert(held(v.found(), HwReg::Rflags) == held(b.state(), HwReg::Rflags));
+        assert(held(v.found(), HwReg::Dr(6)) == held(b.state(), HwReg::Dr(6)));
+    }
 }
 
 /// And hv took what that run left into view `x`, once the exit defined it and the block settled
-/// (`settles`).
+/// (`settles`), RIP, RFLAGS, and DR6 among it, which the block keeps as they were.
 pub(crate) proof fn lemma_taken(
     on: On,
     runs: Seq<Run>,
@@ -970,11 +1000,14 @@ pub(crate) proof fn lemma_taken(
     requires
         ran_on_own(on, b, a, v),
         save_defined(v.code()),
+        v.taken().vmcb.control.exit_code == v.code(),
         v.guest() == t,
-        adjusts(t, b.guest()),
+        b.guest() == t.with_reg(Reg::Rip, injected_rip(t)),
         settles(v.taken(), x),
+        adjusted_kept(a, x),
     ensures
         ran_once(on.caps, runs, runs.push(run_of(v)), t, Some(x)),
+        keeps_left(run_of(v), x),
 {
     lemma_ran_once(on, runs, b, a, v, t);
     reveal(ran_on_own);
@@ -991,6 +1024,41 @@ pub(crate) proof fn lemma_taken(
     assert forall|n: u8| n < 16 implies #[trigger] (e.taken)(n) == x.reg(Reg::Gpr(n)) by {
         assert(x.reg(Reg::Gpr(n)) == whole(v.taken(), n));
     }
+    lemma_keeps_left(on, b, a, v, x);
+}
+
+/// `lemma_taken`, of RIP, RFLAGS, and DR6.
+proof fn lemma_keeps_left(on: On, b: Block, a: Block, v: Vmrun, x: Guest)
+    requires
+        ran_on_own(on, b, a, v),
+        save_defined(v.code()),
+        v.taken().vmcb.control.exit_code == v.code(),
+        settles(v.taken(), x),
+        adjusted_kept(a, x),
+    ensures
+        keeps_left(run_of(v), x),
+{
+    reveal(ran_on_own);
+    reveal(settles);
+    lemma_reg(a, Reg::Rip);
+    lemma_reg(a, Reg::Dr6);
+    let (s, efer) = (a.state(), HwReg::Msr(IA32_EFER));
+    assert(rip_defined(v.code()) ==> held(v.left(), HwReg::Rip) == held(s, HwReg::Rip));
+    assert(held(v.left(), HwReg::Rflags) == held(s, HwReg::Rflags));
+    assert(held(v.left(), HwReg::Dr(6)) == held(s, HwReg::Dr(6)));
+    lemma_covered(true, efer);
+    lemma_covered(true, HwReg::Cr0);
+    assert(due(x, efer) == held(v.taken(), efer) && due(x, HwReg::Cr0) == held(
+        v.taken(),
+        HwReg::Cr0,
+    ));
+    assert(due(x, efer) == held(s, efer) && due(x, HwReg::Cr0) == held(s, HwReg::Cr0));
+    let (y, z) = (x.reg(Reg::Efer), s.vmcb.save.efer);
+    assert(y & !0x1000u64 == z & !0x1000u64 ==> (y & (1u64 << 10u64) != 0) == (z & (1u64 << 10u64)
+        != 0)) by (bit_vector);
+    let (y, z) = (x.reg(Reg::Cr0), s.vmcb.save.cr0);
+    assert((y & 0xe005_002f) & !0x6000_0000u64 == (z & 0xe005_002f) & !0x6000_0000u64 ==> (y & (1u64
+        << 0u64) != 0) == (z & (1u64 << 0u64) != 0)) by (bit_vector);
 }
 
 /// The `enter` that carries view `g`, whose controls are still the ones of `g0`, with which it

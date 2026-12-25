@@ -22,7 +22,7 @@ use super::{Ran, Runner};
 use crate::block::Block;
 use crate::block::entry::proofs as entry;
 use crate::block::entry::spec::accepts;
-use crate::block::events::spec::debug_taken;
+use crate::block::events::spec::{debug_taken, injected_rip};
 use crate::block::exit::spec::page_fault;
 use crate::block::exit::{End, Routed};
 use crate::block::run::proofs::lemma_same;
@@ -31,7 +31,7 @@ use crate::block::run::regs::proofs::{
     lemma_same_regs, lemma_taken,
 };
 use crate::block::run::regs::{adjusts, fault_of, ran_last, ran_on_own, ran_once, run_of, settles};
-use crate::block::run::spec::{owned_kept, same};
+use crate::block::run::spec::{adjusted_kept, owned_kept, same};
 use crate::cpu::Vmrun;
 use crate::step::Armed;
 use crate::step::spec::disarmed;
@@ -118,7 +118,8 @@ pub(super) proof fn lemma_held(g: Guest, g1: Guest, g2: Guest, h: Guest, armed: 
 
 /// VMRUN `v`, which hv composed from a block with view `t`, entered as `entered`, and which left
 /// block `a`, added its run to the processor's, if its guest ran (`Block::run`), from runner `r0` to
-/// `r`. So these are what `logged` says, where hv ended the VMRUN as `ran`, with block `b`.
+/// `r`. So these are what `logged` says, where hv ended the VMRUN as `ran`, with block `b`, which
+/// keeps what hv-svm changes itself around a run as `a` has it (`adjusted_kept`).
 pub(super) proof fn lemma_once<H>(
     r0: Runner<H>,
     r: Runner<H>,
@@ -138,21 +139,36 @@ pub(super) proof fn lemma_once<H>(
         ran_on_own(r.on(), entered, a, v),
         v.guest() == t,
         v.taken().vmcb.control.exit_code == v.code(),
-        adjusts(t, entered.guest()),
+        entered.guest() == t.with_reg(Reg::Rip, injected_rip(t)),
         match ran {
             Ran::Gated => false,
             Ran::Broken(_) => b.spec_routed().end matches End::Broken(code, _) && code == v.code(),
-            Ran::Exited => save_defined(v.code()) && settles(v.taken(), b.guest()),
+            Ran::Exited => {
+                &&& save_defined(v.code()) && settles(v.taken(), b.guest())
+                &&& b.page()@.control == v.taken().vmcb.control
+                &&& b.guest() == (Guest {
+                    regs: b.guest().regs,
+                    syscall: b.guest().syscall,
+                    spec_ctrl: b.guest().spec_ctrl,
+                    ..t
+                })
+                &&& adjusted_kept(a, b.guest())
+                &&& a.guest().reg(Reg::PendingDebug) == t.reg(Reg::PendingDebug)
+                &&& b.entry_rip() == injected_rip(t) && b.rewind_rip() == t.reg(Reg::Rip)
+            },
         },
     ensures
         logged(r0, r, t, b, ran),
 {
     reveal(logged);
+    let (runs, e) = (r0.spec_runs(), run_of(v));
+    assert(runs.push(e).last() == e);
     if v.code() != VMEXIT_INVALID {
-        lemma_ran_once(r.on(), r0.spec_runs(), entered, a, v, t);
+        lemma_ran_once(r.on(), runs, entered, a, v, t);
     }
     if ran is Exited {
-        lemma_taken(r.on(), r0.spec_runs(), entered, a, v, t, b.guest());
+        lemma_taken(r.on(), runs, entered, a, v, t, b.guest());
+        reveal(ran_once);
     }
 }
 
