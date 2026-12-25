@@ -32,6 +32,7 @@ use hv_hwspec::svm::caps::SvmCaps;
 use hv_hwspec::svm::exit::VMEXIT_INVALID;
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
+use hv_virt::event::spec::cut_len;
 use hv_virt::exit::ExitInfo;
 use hv_virt::guest::spec::Guest;
 use vstd::prelude::*;
@@ -39,8 +40,8 @@ use vstd::prelude::*;
 use super::Runner;
 use super::spec::{at_entry, goes_in, holds_exit, shadow_stepped};
 use crate::block::Block;
-use crate::block::events::spec::debug_taken;
-use crate::block::exit::spec::{exited, reported, stepped, taken_back};
+use crate::block::events::spec::{debug_taken, exit_vectoring};
+use crate::block::exit::spec::{exited, report, reported, stepped, taken_back};
 use crate::block::exit::{End, Route};
 use crate::cpu::Run;
 use crate::step::Armed;
@@ -62,14 +63,33 @@ pub open spec fn gives(caps: SvmCaps, e: Run, a: Option<Armed>, r: Route, y: Gue
         holds_exit(e, b) && #[trigger] taken_back(b, a, bytes, caps, r, y)
 }
 
+/// The event that report `info` hands back as cut short, if any, is the one whose delivery block
+/// `b`'s exit cut short: EXITINTINFO's, or the planned one, if it never got that far
+/// (`exit_vectoring`).
+pub open spec fn cut_short(b: Block, info: ExitInfo) -> bool {
+    let (c, rip) = (b.page().control, b.page().save.rip);
+    let v = exit_vectoring(b.guest(), b.entry_rip(), rip, c.exit_int_info);
+    info.reports(info.exit.encoded(report(v, info.insn_len)))
+}
+
+/// Report `info` hands back event `i`, which was to go in, if any, with its instruction's length if
+/// it's a software event.
+pub open spec fn hands_back(info: ExitInfo, i: Option<Injection>) -> bool {
+    info.interrupted == i && info.insn_len == cut_len(i)
+}
+
 /// What `Block::route` promises of guest `y`, which it leaves with route `r` after block `b`'s
 /// exit, over which hv stepped the guest with `a`, if at all: exactly the one that goes back in
-/// (`taken_back`), or that the exit left, where it reports it (`reported`). Of one that hv puts
-/// back, it promises nothing.
+/// (`taken_back`), or that the exit left, where it reports it (`reported`), with the event that the
+/// exit cut short (`cut_short`), which unblocks the guest's NMIs if it's an NMI. Of one that hv
+/// puts back, it promises nothing.
 pub open spec fn routes(caps: SvmCaps, b: Block, a: Option<Armed>, r: Route, y: Guest) -> bool {
     match r {
         Route::PutBack => true,
-        Route::Report(info) => stepped(b, a) && reported(exited(b, a), info.interrupted, y),
+        Route::Report(info) => {
+            &&& stepped(b, a) && cut_short(b, info)
+            &&& reported(exited(b, a), info.interrupted, y)
+        },
         _ => exists|bytes: Seq<u8>| #[trigger] taken_back(b, a, bytes, caps, r, y),
     }
 }
@@ -216,7 +236,8 @@ impl Chain {
     /// - if the gate held it back before anything ran, the one with which it started;
     /// - otherwise the one at whose entry it ended (`stops`, `called_off`).
     ///
-    /// In the last two, `info` has the event that was to go in, which `g` no longer has.
+    /// In the first, `info` has the event whose delivery the exit cut short (`cut_short`), and in
+    /// the last two, the one that was to go in (`hands_back`), which `g` no longer has.
     #[verifier::opaque]
     pub open spec fn closes(self, g: Guest, info: ExitInfo, end: End, reported_last: bool) -> bool {
         if reported_last {
@@ -231,10 +252,10 @@ impl Chain {
         } else if info.exit is Gated {
             &&& self.runs == self.before
             &&& g == (Guest { injection: None, ..self.start })
-            &&& info.interrupted == self.start.injection
+            &&& hands_back(info, self.start.injection)
         } else {
             exists|t: Guest, a: Option<Armed>| #[trigger]
-                self.stops(t, a, end) && g == called_off(t, a) && info.interrupted == t.injection
+                self.stops(t, a, end) && g == called_off(t, a) && hands_back(info, t.injection)
         }
     }
 }
@@ -330,9 +351,9 @@ pub proof fn lemma_closes(e: Chain, t: Guest, a: Option<Armed>, info: ExitInfo, 
         if info.exit is Gated {
             &&& e.runs == e.before
             &&& g == (Guest { injection: None, ..e.start })
-            &&& info.interrupted == e.start.injection
+            &&& hands_back(info, e.start.injection)
         } else {
-            e.stops(t, a, end) && g == called_off(t, a) && info.interrupted == t.injection
+            e.stops(t, a, end) && g == called_off(t, a) && hands_back(info, t.injection)
         },
     ensures
         e.closes(g, info, end, false),
