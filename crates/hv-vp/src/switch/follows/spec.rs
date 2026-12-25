@@ -489,7 +489,8 @@ impl<B: ControlBlock> Leg<B> {
     /// called for a stop (`Own::Ends`), so that hv-spec's VP stops already, and the rest of the run only
     /// returns: at a HLT that doesn't wake the VP, and at an EOI that goes to the VMM's IOAPIC.
     pub open spec fn ends(self) -> bool {
-        self.step.stop() is Some || (self.to.phase matches Phase::Exited { did, .. } && did.own is Ends)
+        self.step.stop() is Some || (self.to.phase matches Phase::Exited { did, .. }
+            && did.own is Ends)
     }
 
     /// hv-spec's state holds the VP as the point that the run's step starts from does, and the step

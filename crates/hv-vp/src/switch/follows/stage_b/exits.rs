@@ -1,31 +1,27 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! hv-spec's steps for a stage B VP's exits but those that hold the VP's lock, and for hv's own
-//! returns (`super`): the ones of a stage A VP (`super::super::exits`, `super::super::served`), with
-//! the APIC side that the VP has.
+//! hv-spec's steps for a stage B VP's exits but those that hold the VP's lock (`super`): the ones of a
+//! stage A VP (`super::super::exits`, `super::super::served`), with the APIC side that the VP has.
 
 use vstd::prelude::*;
 
 use hv_spec::abi::apic::vlapic_names;
-use hv_spec::exit::{Exit, ExitInfo as Report, exit, handled, to_root};
-use hv_spec::state::{Backend, Event, State, Vp};
+use hv_spec::exit::{Exit, exit, handled, to_root};
+use hv_spec::state::{Backend, State};
 use hv_spec::system::proofs::elsewhere::{lemma_runs_stay, lemma_stays_trans};
 use hv_spec::system::stays;
 use hv_virt::block::ControlBlock;
 use hv_virt::exit::Exit as HvExit;
 
 use super::super::exits::{lemma_exits, lemma_forwards, lemma_out};
-use super::super::planned::lemma_yield;
 use super::super::served::{is_served, lemma_flush_runs, lemma_handled_runs, lemma_own_runs};
-use super::super::side::{lemma_held_over, lemma_modeled, lemma_models};
-use super::super::spec::{Leg, Way, at, holds, is_exit, runs_child, sided, sound};
-use super::lemma_runs;
+use super::super::side::{lemma_modeled, lemma_models};
+use super::super::spec::{Leg, Way, at, holds, is_exit, runs_child, sound};
+use super::work::lemma_runs;
 use crate::apic::history::LocalView;
 use crate::apic::plan::spec::tied_view;
-use crate::child::steps::{Phase, Step};
-use crate::child::{Exited, Served, replanned, requeued};
-use crate::record::Record;
+use crate::child::{Exited, Served};
 use crate::switch::answered::{lemma_flush_regs, lemma_own_regs, lemma_synthetic_step};
 use crate::switch::effected::lemma_effected_regs;
 use crate::switch::exited::lemma_exited_b;
@@ -34,7 +30,6 @@ use crate::switch::own::{lemma_answered_b, lemma_own_step, lemma_regs_only_stays
 use crate::switch::reflected::{lemma_injected_b, lemma_reflected_b, uncut};
 use crate::switch::served::lemma_served_b;
 use crate::switch::shut::lemma_shut_b;
-use crate::switch::stage_b::early::lemma_replanned_view;
 use crate::switch::stage_b::side::models;
 use crate::switch::unplanned::lemma_unplanned_b;
 use crate::vps::regs::spec::held;
@@ -155,50 +150,6 @@ pub(in crate::switch::follows) proof fn lemma_unstated<B: ControlBlock>(leg: Leg
     reveal(Leg::given);
     reveal(Leg::takes);
     assert(leg.takes(leg.s));
-}
-
-/// hv's own return (`unplanned::lemma_unplanned_b`).
-pub(in crate::switch::follows) proof fn lemma_yielded<B: ControlBlock>(leg: Leg<B>)
-    requires
-        leg.starts(),
-        leg.given(),
-        leg.from.rec.apic,
-        leg.step is Yield,
-    ensures
-        leg.goes(),
-{
-    let (s, cpu, v, first) = (leg.s, leg.cpu, leg.v, arbitrary());
-    let (l, pic) = (leg.side->Some_0, leg.from.left);
-    let rec = match leg.from.phase {
-        Phase::Planned { inject, carried } => requeued(leg.from.rec, inject, carried is Some),
-        _ => leg.from.rec,
-    };
-    assert(runs_child(s, cpu, v, true) && holds(s, v, rec) && leg.side is Some && sided(
-        s.vp(v),
-        l,
-        pic,
-    )) by {
-        reveal(at);
-        reveal(Leg::given);
-    }
-    lemma_models(s, v, rec, l, pic);
-    assert(replanned(rec.block.guest(), leg.to.rec.block.guest())) by {
-        reveal(replanned);
-    }
-    lemma_replanned_view(rec, leg.to.rec, l, pic);
-    assert forall|t: State| #[trigger] leg.takes(t) implies leg.leads(t) by {
-        let m = choose|m: Report| #[trigger] leg.exits(s, t, Exit::Yield, m);
-        assert(leg.exits(s, t, Exit::Yield, m)) by {
-            reveal(Leg::takes);
-        }
-        lemma_yield(leg, t, m);
-        lemma_unplanned_b(s, cpu, leg.to.rec, l, pic, m);
-    }
-    let t = to_root(s, cpu, Exit::Yield, first);
-    lemma_yield(leg, t, first);
-    assert(leg.takes(t)) by {
-        reveal(Leg::takes);
-    }
 }
 
 /// An exit that hv served itself leaves the VP out of its entry, as the record's model has it, with some

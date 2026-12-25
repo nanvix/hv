@@ -202,12 +202,7 @@ proof fn lemma_flushed<B: ControlBlock>(
         is_served(leg, x),
         leg.given(),
         !leg.from.rec.apic,
-        leg.serves(
-            x,
-            leg.ran(x.exited.at()),
-            t,
-            Way::Flush { input, begun, others, waited, side },
-        ),
+        leg.serves(x, leg.ran(x.exited.at()), t, Way::Flush { input, begun, others, waited, side }),
     ensures
         leg.leads(t),
 {
