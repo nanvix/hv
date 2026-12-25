@@ -6,7 +6,7 @@
 //!
 //! hv-spec follows the run (`follows`, T7), and its VP has registers all the time. Where hv enters
 //! the VP, the entry's first run finds what that VP has (`lemma_state`). Where its last run ends,
-//! hv-spec's `Run` takes the VP to what that run left (`lemma_run_regs`). And every run that the
+//! hv-spec's `Run` takes the VP to what that run left (`lemma_run_to`). And every run that the
 //! CPU made for the dispatch is one of these (`lemma_all`). So the VP that hv-spec follows is the
 //! one that the CPU ran, and what it ran on is no other VP's, nor the root's.
 //!
@@ -45,7 +45,7 @@ use crate::record::Record;
 use crate::switch::IA32_XSS;
 use crate::switch::follows::live::lemma_live_own;
 use crate::switch::follows::side::lemma_held_over;
-use crate::switch::follows::spec::{Leg, at, point};
+use crate::switch::follows::spec::{Leg, at, kept, leg, point};
 use crate::switch::held::{Switched, due, recorded, stands, syscalls};
 use crate::switch::proofs::{lemma_disjoint, lemma_switched_msrs};
 use crate::switch::spec::software_switched;
@@ -321,13 +321,18 @@ proof fn lemma_outside<B: ControlBlock>(regs: Regs, rec: Record<B>)
     }
 }
 
+/// Record `a` is record `b`, but for the VP's delivery to redo, its PIC mark, and its activity.
+spec fn alike<B: ControlBlock>(a: Record<B>, b: Record<B>) -> bool {
+    &&& a == Record { block: a.block, redo: a.redo, redo_pic: a.redo_pic, ..b }
+    &&& a.block.guest() == Guest { activity: a.block.guest().activity, ..b.block.guest() }
+}
+
 /// A record's delivery to redo, its PIC mark, and its activity are in no register of the CPU
 /// (`same_regs`).
 proof fn lemma_redo<B: ControlBlock>(regs: Regs, rec: Record<B>, b: Record<B>)
     requires
         same_regs(regs, rec),
-        rec == (Record { block: rec.block, redo: rec.redo, redo_pic: rec.redo_pic, ..b }),
-        rec.block.guest() == (Guest { activity: rec.block.guest().activity, ..b.block.guest() }),
+        alike(rec, b),
     ensures
         same_regs(regs, b),
 {
@@ -352,7 +357,7 @@ proof fn lemma_redo<B: ControlBlock>(regs: Regs, rec: Record<B>, b: Record<B>)
 ///   run's point `i` (`finds`, `follows::spec::point`, `lemma_state`);
 /// - each later one went on from the one before it (`goes_on`);
 /// - at the exit, point `i + 1`, hv-spec's VP has what the last one left (`leaves`,
-///   `lemma_run_regs`). If hv may have made the exit itself (`Exit::may_be_made`), it has that, or
+///   `lemma_run_to`). If hv may have made the exit itself (`Exit::may_be_made`), it has that, or
 ///   what hv made of it (`ends`);
 /// - and if the entry made no run, which only such an exit can have, the VP has the registers that
 ///   it had (`stays`).
@@ -479,21 +484,141 @@ pub proof fn lemma_state<B: ControlBlock>(s: State, cpu: CpuId, v: VpRef, p: Poi
     }
 }
 
-/// And at the exit, hv-spec's `Run` takes the VP to registers of the run's record there, `b`
-/// (`same_regs`): to the ones that the record holds (`follows::spec::Leg::regs`), with another
-/// delivery to redo, or another activity. So its VP has what the entry's last run left (`leaves`).
-pub proof fn lemma_run_regs<B: ControlBlock>(leg: Leg<B>, rec: Record<B>, b: Record<B>)
-    requires
-        rec == (Record { block: rec.block, redo: rec.redo, redo_pic: rec.redo_pic, ..b }),
-        rec.block.guest() == (Guest { activity: rec.block.guest().activity, ..b.block.guest() }),
-    ensures
-        same_regs(leg.regs(rec), b),
-{
-    if let Some(l) = leg.side {
-        lemma_held_over(rec, l);
+/// The record to whose registers hv-spec's `Run` takes the VP in T7's steps for step `step` of a
+/// run (`Leg::takes`), from point `from` to point `to`, if there's a `Run` among them.
+pub open spec fn run_to<B: ControlBlock>(step: Step<B>, from: Point<B>, to: Point<B>) -> Option<
+    Record<B>,
+> {
+    match step {
+        Step::Accessed(a) => if a.outcome is Unclaimed {
+            None
+        } else {
+            Some(kept(from))
+        },
+        Step::Halted(..) => Some(kept(from)),
+        Step::Passed(e) | Step::Shut(e) => Some(e.rec),
+        Step::Forwarded(e, _) => Some(e.at()),
+        Step::Reflected(e) => Some(e.ran),
+        Step::Served(x) => if x.exited.info.exit is Exception {
+            Some(x.exited.ran)
+        } else {
+            Some(x.exited.at())
+        },
+        Step::Finished(_) => if from.phase matches Phase::Exited { did, .. } && did.own is Claimed {
+            Some(to.rec)
+        } else {
+            None
+        },
+        _ => None,
     }
-    lemma_outside(leg.regs(rec), rec);
-    lemma_redo(leg.regs(rec), rec, b);
+}
+
+/// Step `k` of a run leaves hv at the exit where it was, with hv-spec's `Run` still to come.
+pub open spec fn waits<B: ControlBlock>(run: Steps<B>, k: int) -> bool {
+    let (step, to) = run.steps[k];
+    &&& step.ok(run.at(k), to) && to == run.at(k + 1)
+    &&& step.stop() is None
+    &&& to.phase is Exited
+    &&& run_to(step, run.at(k), to) is None
+}
+
+/// Where hv waits with hv-spec's `Run` for the exit at point `i` of a run, up to point `j`, it
+/// leaves the VP's record as it was.
+proof fn lemma_waits<B: ControlBlock>(
+    run: Steps<B>,
+    after: spec_fn(nat) -> Record<B>,
+    i: nat,
+    j: nat,
+)
+    requires
+        i <= j <= run.steps.len(),
+        run.at(i as int).phase is Exited,
+        forall|k: int| i <= k < j ==> #[trigger] waits(run, k),
+    ensures
+        run.at(j as int).phase is Exited,
+        alike(point(run, after, j).rec, point(run, after, i).rec),
+    decreases j,
+{
+    if i < j {
+        let k = (j - 1) as nat;
+        lemma_waits(run, after, i, k);
+        assert(waits(run, k as int));
+        let (a, b) = (run.at(k as int).rec, run.at(j as int).rec);
+        assert(alike(b, a)) by {
+            reveal(vlapic_access);
+        }
+        assert(alike(point(run, after, j).rec, point(run, after, k).rec));
+    }
+}
+
+/// T7's steps for step `l` of a run have hv-spec's `Run` to the record that `run_to` says.
+proof fn lemma_takes<B: ControlBlock>(l: Leg<B>, t: State)
+    requires
+        l.takes(t),
+    ensures
+        run_to(l.step, l.from, l.to) matches Some(rec) ==> l.runs(rec),
+{
+    reveal(Leg::takes);
+}
+
+/// That record is the one at the step's start, but for the delivery to redo, its mark, and the
+/// VP's activity.
+proof fn lemma_at_exit<B: ControlBlock>(l: Leg<B>)
+    requires
+        l.step.ok(l.from, l.to),
+        l.from.phase is Exited,
+    ensures
+        run_to(l.step, l.from, l.to) matches Some(rec) ==> alike(rec, l.from.rec),
+{
+    match l.step {
+        Step::Passed(_) => {
+            reveal(Exited::ok);
+        },
+        Step::Shut(_) => {
+            reveal(Exited::shut);
+        },
+        Step::Finished(_) => {
+            reveal(concluded);
+        },
+        _ => {},
+    }
+}
+
+/// And at the exit, point `i` of the run, hv-spec's `Run` takes the VP to registers of the run's
+/// record there (`same_regs`), so to what the entry's last run left (`leaves`): in the step `j`
+/// that has the `Run` (`run_to`), the first one that does, T7's steps (`l`, `Leg::takes`) have it
+/// run to a record with at most another delivery to redo, or another activity (`alike`).
+pub proof fn lemma_run_to<B: ControlBlock>(
+    run: Steps<B>,
+    after: spec_fn(nat) -> Record<B>,
+    i: nat,
+    j: nat,
+    l: Leg<B>,
+    t: State,
+)
+    requires
+        i <= j < run.steps.len(),
+        run.at(i as int).phase is Exited,
+        forall|k: int| i <= k < j ==> #[trigger] waits(run, k),
+        l == leg(run, after, j, l.s, l.cpu, l.v, l.side),
+        l.step.ok(l.from, l.to),
+        l.takes(t),
+    ensures
+        run_to(l.step, l.from, l.to) matches Some(rec) ==> {
+            &&& l.runs(rec)
+            &&& same_regs(l.regs(rec), point(run, after, i).rec)
+        },
+{
+    lemma_waits(run, after, i, j);
+    lemma_takes(l, t);
+    lemma_at_exit(l);
+    if let Some(rec) = run_to(l.step, l.from, l.to) {
+        if let Some(side) = l.side {
+            lemma_held_over(rec, side);
+        }
+        lemma_outside(l.regs(rec), rec);
+        lemma_redo(l.regs(rec), rec, point(run, after, i).rec);
+    }
 }
 
 } // verus!
