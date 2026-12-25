@@ -1,33 +1,39 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! What becomes of a guest's RIP, RFLAGS, and DR6 over the VMRUNs of one `Processor::enter` (T6).
-//! hv-svm changes these three itself around a guest's runs (`block::run::regs::adjusted`), so that
-//! what a guest finds there isn't just what it left. This says exactly what it is: the guest of
-//! each VMRUN is the one that the exit before it gives (`follows`), the first one's is the one with
-//! which `enter` started, and the view that `enter` leaves is the one that its last exit gives, or
-//! the one at whose entry it ended (`Chain::closes`). It leaves open only what the record of a run
-//! doesn't have (`gives`, `enters_as`). hv-svm makes these changes to the three, and no other:
+//! What becomes of a guest's RIP, RFLAGS, DR6, and IA32_DEBUGCTL over the VMRUNs of one
+//! `Processor::enter` (T6). hv-svm changes these four itself around a guest's runs
+//! (`block::run::regs::adjusted`), so that what a guest finds there isn't just what it left. This
+//! says exactly what it is: the guest of each VMRUN is the one that the exit before it gives
+//! (`follows`), the first one's is the one with which `enter` started, and the view that `enter`
+//! leaves is the one that its last exit gives, or the one at whose entry it ended
+//! (`Chain::closes`). It leaves open only what the record of a run doesn't have (`gives`,
+//! `enters_as`). hv-svm makes these changes to the four, and no other:
 //!
 //! - **A software event's RIP.** INT n, INT3, INTO, and ICEBP's #DB push the RIP past their
 //!   instruction, so the VMRUN that injects one enters there (`injected_rip`). If the exit cut the
 //!   delivery short, with the guest still there, RIP goes back to the instruction (`rewinds`), from
 //!   which hv delivers the event again, or the fault that the delivery raised.
 //! - **A step's TF and BS.** hv runs the guest over one instruction with TF set and DR6.BS clear
-//!   (`stepping`). After the exit, TF is the guest's own again, or what the instruction loaded
-//!   there (POPF, IRET, SYSRET), and BS is as it was, unless the trap was the guest's own, too
-//!   (`step::spec::finished`). If hv calls the step off, both are as they were (`disarmed`).
+//!   (`stepping`): over the IRET at which it exited, or over the instruction in its interrupt
+//!   shadow, for its NMI window (`enters_as`). After the exit, TF is the guest's own again, or what
+//!   the instruction loaded there (POPF, IRET, SYSRET), and BS is as it was, unless the trap was
+//!   the guest's own, too (`step::spec::finished`). If hv calls the step off, both are as they were
+//!   (`disarmed`).
+//! - **IA32_DEBUGCTL's BTF,** without which a step runs (`finds_debugctl`): after the step, it's
+//!   the guest's own again. In the guest's other runs, a #DB that it takes clears it, and hv takes
+//!   that over (`keeps_debugctl`).
 //! - **A pending #DB,** such as the single-step trap that the guest is due after an instruction
 //!   which hv completed while TF was set. When hv delivers it, DR6 has its conditions
 //!   (`debug_taken`).
 //! - **A completed instruction,** the one that the exit names by its code, its EXITINFO, and the
-//!   bytes at RIP (`block::exit::spec::insn_back`): RIP goes past it, RFLAGS.RF is clear, and if
-//!   TF is set, the single-step #DB is left pending (`completed`).
+//!   bytes at RIP (`block::exit::spec::insn_back`): RIP goes past it, RFLAGS.RF is clear, and if TF
+//!   is set and BTF isn't, the single-step #DB is left pending (`completed`). A WRMSR may write
+//!   IA32_DEBUGCTL.
 //!
 //! After an intercepted #DF, the APM leaves RIP undefined (§15.12.9), and hv puts the guest back as
-//! it went in. IA32_DEBUGCTL, whose BTF a step runs without, isn't here: no contract says yet what
-//! a run left there (#3026). Nor is IA32_SPEC_CTRL where hv doesn't switch it (`cpu::On`), since no
-//! guest reaches it there.
+//! it went in. IA32_SPEC_CTRL isn't here where hv doesn't switch it (`cpu::On`), since no guest
+//! reaches it there.
 
 use hv_hwspec::svm::caps::SvmCaps;
 use hv_hwspec::svm::exit::VMEXIT_INVALID;
@@ -44,6 +50,7 @@ use crate::block::Block;
 use crate::block::events::spec::debug_taken;
 use crate::block::exit::spec::{cut, exited, reported, stepped, taken_back};
 use crate::block::exit::{End, Route};
+use crate::block::run::regs::{finds_debugctl, keeps_debugctl};
 use crate::cpu::{On, Run};
 use crate::step::Armed;
 use crate::step::spec::disarmed;
@@ -59,10 +66,17 @@ verus! {
 /// beside the guest's view, which is whether the entry kicked its own CPU, whose guest it is, and
 /// the bits of IA32_EFER that the guest may set. This leaves those open, and `Block::route`'s
 /// contract has them. It also leaves open what `holds_exit` does: the bits of CR0, DR6, and DR7
-/// that read as fixed values, IA32_DEBUGCTL, and IA32_SPEC_CTRL where hv doesn't switch it.
+/// that read as fixed values, and IA32_SPEC_CTRL where hv doesn't switch it.
 pub open spec fn gives(on: On, e: Run, a: Option<Armed>, r: Route, y: Guest) -> bool {
     exists|b: Block, bytes: Seq<u8>|
-        holds_exit(on, e, b) && #[trigger] taken_back(b, a, bytes, on.caps, r, y)
+        holds_exit(on, e, b) && keeps_debugctl(e, a, b.guest()) && #[trigger] taken_back(
+            b,
+            a,
+            bytes,
+            on.caps,
+            r,
+            y,
+        )
 }
 
 /// The event that report `info` hands back as cut short, if any, is the one whose delivery block
@@ -169,8 +183,9 @@ impl Chain {
     }
 
     /// hv stepped the guest in each of the `enter`'s runs as `steps` says, or not at all: the first
-    /// guest that went in is the one with which the `enter` started (`enters_as`), and each later
-    /// one is the one that the exit before it gave (`follows`).
+    /// guest that went in is the one with which the `enter` started (`enters_as`), each later one
+    /// is the one that the exit before it gave (`follows`), and each found its own IA32_DEBUGCTL,
+    /// but for BTF in a step (`finds_debugctl`).
     pub open spec fn linked(self, steps: Seq<Option<Armed>>) -> bool {
         let (n, runs) = (self.before.len() as int, self.runs);
         &&& self.before.is_prefix_of(runs)
@@ -184,6 +199,7 @@ impl Chain {
                 runs[n + k].guest,
                 steps[k],
             )
+        &&& forall|k: int| 0 <= k < steps.len() ==> #[trigger] finds_debugctl(runs[n + k], steps[k])
     }
 
     /// The `enter` goes on from guest `y`, which the exit of its last run gave with route `r`, or
@@ -228,7 +244,8 @@ impl Chain {
     pub open spec fn closes(self, g: Guest, info: ExitInfo, end: End, reported_last: bool) -> bool {
         if reported_last {
             exists|a: Option<Armed>, b: Block| #[trigger]
-                self.went_in(a) && #[trigger] holds_exit(self.on, self.runs.last(), b) && routes(
+                self.went_in(a) && #[trigger] holds_exit(self.on, self.runs.last(), b)
+                    && keeps_debugctl(self.runs.last(), a, b.guest()) && routes(
                     self.on.caps,
                     b,
                     a,
@@ -277,6 +294,7 @@ pub proof fn lemma_went_in(e: Chain, f: Chain, r: Option<Route>, y: Guest, a: Op
         e.awaits(r, y),
         f == (Chain { runs: e.runs.push(f.runs.last()), ..e }),
         enters_as(y, r, f.runs.last().guest, a),
+        finds_debugctl(f.runs.last(), a),
     ensures
         f.went_in(a),
         forall|end: End| put_back(end) ==> #[trigger] f.stops(f.runs.last().guest, a, end),
@@ -305,6 +323,14 @@ pub proof fn lemma_went_in(e: Chain, f: Chain, r: Option<Route>, y: Guest, a: Op
             assert(gives(e.on, runs.last(), steps.last(), r->0, y));
         }
     }
+    assert forall|k: int| 0 <= k < more.len() implies #[trigger] finds_debugctl(
+        next[n + k],
+        more[k],
+    ) by {
+        if k < steps.len() {
+            assert(finds_debugctl(runs[n + k], steps[k]));
+        }
+    }
     assert(f.linked(more));
 }
 
@@ -315,6 +341,7 @@ pub proof fn lemma_routes(e: Chain, a: Option<Armed>, b: Block, r: Route, y: Gue
     requires
         e.went_in(a),
         holds_exit(e.on, e.runs.last(), b),
+        keeps_debugctl(e.runs.last(), a, b.guest()),
         routes(e.on.caps, b, a, r, y),
     ensures
         r is Again || r is Step ==> e.awaits(Some(r), y),

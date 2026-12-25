@@ -56,7 +56,7 @@ verus! {
 /// (`spec::debugctl`).
 pub fn debugctl(b: &Block, armed: bool) -> (v: u64)
     ensures
-        v == spec::debugctl(*b, armed),
+        v == spec::debugctl(b.guest(), armed),
 {
     let d = b.reg(Reg::DebugCtl);
     if armed {
@@ -132,8 +132,8 @@ impl Block {
         ensures
             *final(s) == (Switch {
                 guest_spec_ctrl: spec::guest_spec_ctrl(*self, old(s).host_spec_ctrl),
-                guest_debugctl: spec::debugctl(*self, armed),
-                debugctl: spec::debugctl(*self, armed) != 0,
+                guest_debugctl: spec::debugctl(self.guest(), armed),
+                debugctl: spec::debugctl(self.guest(), armed) != 0,
                 ..*old(s)
             }),
             final(s).guest_debugctl & !DEBUGCTL_BTF == 0,

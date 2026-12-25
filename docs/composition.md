@@ -854,9 +854,9 @@ which reads the exit and the guest state back.
   finds the VMCB that hv composed from a block that passes hv-hwspec's VMRUN checks, and so passes them too
   (`Block::run_raw`'s precondition, `Prepared::of`; T8, `hv_svm::block::run::proofs::lemma_t8`, #3021). Each also has
   the trampoline's switch that the CPU's mitigations ask for its block's guest (#3025). And by `Processor::enter`'s
-  contract, each of these guests finds its own registers, but for IA32_DEBUGCTL (T6), and has the controls that hv gave
-  its block (T3, T6, #3026). The VMCB reaches the processor through the VMRUN trampoline and VMSAVE in hv-intrinsics
-  (#1398), and TRUSTED.md's rows for hv's SVM bring-up, processors, wiring, and root state what it takes of the wiring.
+  contract, each of these guests finds its own registers, and has the controls that hv gave its block (T3, T6, #3026).
+  The VMCB reaches the processor through the VMRUN trampoline and VMSAVE in hv-intrinsics (#1398), and TRUSTED.md's rows
+  for hv's SVM bring-up, processors, wiring, and root state what it takes of the wiring.
 - Obligations of the wiring:
   - the VMCS is current on this CPU (`load`), and only this CPU uses it;
   - its host state is this CPU's (`cpu::host_state`): hv's page tables, the exit path, and this CPU's stack;
@@ -1028,11 +1028,11 @@ Nothing checks:
   token for the CPU that it holds the VP's values during the run, and the root's after it (`switch::held`, #3026), which
   hv-vp's dispatch builds on, but they're trusted, and only the `world` case tests them. Under VMX, CR2, DR0 to DR3,
   DR6, the general registers, IA32_SPEC_CTRL, and the ones that VM transitions switch are the backend's, whose entry
-  says that they switch (#3017, #3026). Under SVM, so are all that it switches but IA32_DEBUGCTL (T6), among them the
-  SYSCALL MSRs and KernelGsBase, which the glue copies into the block and back. hv-virt's `Processor::enter` says so,
-  too, for a child, of each of these but DR6, and under SVM, RIP and RFLAGS. hv-vp's dispatch says it of each entry of
-  its VP, against the block in its record of the VP (`child::runs`, #3026). #1013 (on main, over #912's map from a
-  parked VP's record to hv-spec's model of the VP) states what the switch must load, `loaded`, and proves that it is the
+  says that they switch (#3017, #3026). Under SVM, so are all that it switches, among them the SYSCALL MSRs and
+  KernelGsBase, which the glue copies into the block and back. hv-virt's `Processor::enter` says so, too, for a child,
+  of each of these but DR6, and under SVM, RIP, RFLAGS, and IA32_DEBUGCTL. hv-vp's dispatch says it of each entry of its
+  VP, against the block in its record of the VP (`child::runs`, #3026). #1013 (on main, over #912's map from a parked
+  VP's record to hv-spec's model of the VP) states what the switch must load, `loaded`, and proves that it is the
   model's VP for every register that a child reaches and the model holds, given `record::spec::determined`, which every
   parked record has. IA32_SPEC_CTRL and IA32_DEBUGCTL, which the model doesn't hold, must hold the VP's own values,
   which #1013 states against the record. Of the registers that the glue loads, its contract says that it loads `loaded`
@@ -1041,9 +1041,10 @@ Nothing checks:
 - the watchdog's calls and `park_if_stopping` (#1093) in the child loop's `entering` and `exited` hooks, and hv's
   NMI handler that its `nmi` hook runs, which #774's glue makes, with the child loop's `Stop::MachineCheck` sending
   #MC to the fatal path (#1035) and the exits counted: review only;
-- that DispatchVp returns to the root as the model's step does (#3031), and of a dispatch, that the records that it saw
-  are the VP's own, that its VP sleeps where the model's does, and that the run checks for 32-bit PAE paging before each
-  entry (#3032): code and review, as
+- that DispatchVp returns to the root as the model's step does in two cases (#3031): where hv shuts down a VP whose
+  XSAVE area XRSTORS wouldn't take, and where it refuses the VP's entry, whose outcome differs from the model's. And of
+  a dispatch, that the records that it saw are the VP's own, that its VP sleeps where the model's does, and that the run
+  checks for 32-bit PAE paging before each entry (#3032). All of this is code and review, as
   [theorem coverage](theorem-coverage.md#t7-hypercall-correctness) says;
 - the premises of the T7 refinement of the run's steps, which is on main and builds on #912's mapping too (#2231): that
   what hv reads of the host for the exits that take steps of their own is the model's, which hv's DispatchVp glue
@@ -1096,7 +1097,7 @@ the dispatcher serves (#1108): `stats::exits()` and `Table::census` (#1123, #679
 |---|---|
 | PARTITIONS is held from the dispatcher's first table call until the VMCALL ends, shootdowns and drains included. DispatchVp, and a call that the dispatcher refuses from its registers alone, take none, but for LogRead and Stats: hv takes the lock for their DMA-fault drain after any completion, a refusal included. A call refused at its input frame has taken the lock for the `root_page` check | Review; vmx-root-payloads' `memory` and `dispatch` cases |
 | Root pages are copied through the direct map only after the verified `root_page` check, under the same hold, into per-CPU pages, with each word read once | Review; the `memory` case |
-| The result goes back as `lemma_return` says: RAX (and RDX for a DispatchVp that succeeds), RIP past the VMCALL, as hv-vp's `root::completed` completes it (RFLAGS.RF clear, and a single step pending under RFLAGS.TF unless the root's IA32_DEBUGCTL.BTF is set, `abi::past_vmcall`), RCX for a rep call that continues, #UD from the root's user mode. The model's root `DEBUGCTL` is the root vCPU's IA32_DEBUGCTL in its control block (`Reg::DebugCtl`): under VMX, the VMCS's guest IA32_DEBUGCTL, which VM entry loads and VM exit saves. The root's intercepted WRMSRs set it (root-vmx's `Outcome::DebugCtl`), and its runs may change it (a #DB clears BTF), as `env::run` allows. Under SVM it's hv-svm's block field beside the VMCB, since the VMCB has LBR virtualization off, so VMRUN doesn't load it: the trampoline loads it where it isn't 0 and reads it back after #VMEXIT, and the block takes BTF's clear from the read-back (`Block::conclude_switch`), so its BTF follows the processor's, as under VMX | Review; the `dispatch` case |
+| The result goes back as `lemma_return` says: RAX (and RDX for a DispatchVp that succeeds, with the outcome of the stop that the dispatch reports, `child::Stop::outcome`), RIP past the VMCALL, as hv-vp's `root::completed` completes it (RFLAGS.RF clear, and a single step pending under RFLAGS.TF unless the root's IA32_DEBUGCTL.BTF is set, `abi::past_vmcall`), RCX for a rep call that continues, #UD from the root's user mode. The model's root `DEBUGCTL` is the root vCPU's IA32_DEBUGCTL in its control block (`Reg::DebugCtl`): under VMX, the VMCS's guest IA32_DEBUGCTL, which VM entry loads and VM exit saves. The root's intercepted WRMSRs set it (root-vmx's `Outcome::DebugCtl`), and its runs may change it (a #DB clears BTF), as `env::run` allows. Under SVM it's hv-svm's block field beside the VMCB, since the VMCB has LBR virtualization off, so VMRUN doesn't load it: the trampoline loads it where it isn't 0 and reads it back after #VMEXIT, and the block takes BTF's clear from the read-back (`Block::conclude_switch`), so its BTF follows the processor's, as under VMX | Review; the `dispatch` case |
 | The table starts once, on the bootstrap processor, before any VMCALL, in `Partitions::new`'s required state, with the directory's CPU numbering | Review; vmx-smoke's partition-table line |
 | The DMA drain after LogRead or Stats runs under the same hold, through `next_fault` | Review; vtd-dma, vtd-takeover |
 
