@@ -24,8 +24,8 @@
 //! the hold found: the deliveries of the other CPUs, in the order in which they took the VP's lock,
 //! are hv-spec's steps from elsewhere, which docs/composition.md argues.
 //!
-//! So far, that covers a stage A VP's run, and of a stage B VP's, the plans, the events that go back, and
-//! hv's own returns. The lemmas for its exits, and for hv's work there, come next (#3034).
+//! So far, that covers a stage A VP's run, and of a stage B VP's, all steps but the exits' own. The lemmas
+//! for those come next (#3034).
 
 use vstd::prelude::*;
 
