@@ -8,7 +8,8 @@
 //! as the run left it (`settles`). That each guest finds what's due to it is still open (#3026).
 //!
 //! Four registers are left out, which hv-svm itself changes around a guest's runs (`adjusted`), and
-//! IA32_SPEC_CTRL (#3025).
+//! IA32_SPEC_CTRL (#3025). So is the interrupt shadow, which VMRUN loads and #VMEXIT saves too, but
+//! which is no register: hv-virt's view has it apart.
 
 use hv_hwspec::regs::{
     IA32_DEBUGCTL, IA32_EFER, IA32_FS_BASE, IA32_GS_BASE, IA32_PAT, IA32_SYSENTER_CS,
@@ -42,7 +43,9 @@ pub spec const NW_CD: u64 = 0x6000_0000;
 ///   delivers itself (`Block::take_debug`);
 /// - IA32_DEBUGCTL, whose BTF a step runs without (`run_msrs`).
 ///
-/// And completing an instruction of the guest's changes RIP and RFLAGS.RF (`block::complete`).
+/// hv-svm writes other registers only for the guest: where it completes one of its instructions, RIP,
+/// RFLAGS.RF, and what the instruction writes (`exits::insn::complete`: general registers, CR0, CR4,
+/// or IA32_EFER); and CR2, for a page fault that its step caught (`step::finish`).
 pub open spec fn adjusted(r: HwReg) -> bool {
     r is Rip || r is Rflags || r == HwReg::Dr(6) || r == HwReg::Msr(IA32_DEBUGCTL)
 }

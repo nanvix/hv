@@ -9,7 +9,7 @@
 
 use hv_hwspec::bits::bit;
 use hv_hwspec::svm::caps::SvmCaps;
-use hv_hwspec::svm::state::compared;
+use hv_hwspec::svm::state::{compared, rflags_held};
 use hv_hwspec::svm::vmrun::vmrun_checks_pass;
 use hv_intrinsics::svm::Switch;
 use hv_spec::theorems::t8_vm_entry_validity;
@@ -21,7 +21,8 @@ use vstd::prelude::*;
 
 use super::Prepared;
 use super::spec::{
-    Entry, alike, entry, made, passes, same, settled, settled_rflags, settled_segment, switched,
+    Entry, alike, entry, made, passes, rflags_kept, same, settled, settled_rflags, settled_segment,
+    switched,
 };
 use crate::asid::proofs::lemma_tlb_control;
 use crate::asid::{Assigned, Slot};
@@ -246,11 +247,16 @@ pub proof fn lemma_settled(s: Save)
 
 /// The RFLAGS that the run path settles on (`spec::settled_rflags`), with CR0 `cr0` and IA32_EFER
 /// `efer`, has its fixed bits' values (`rflags_fixed`), and VM only where it selects
-/// virtual-8086 mode (`vm_ok`).
+/// virtual-8086 mode (`vm_ok`). Every other bit is as the processor holds it, and VM too in
+/// protected mode outside long mode (`spec::rflags_kept`).
 pub proof fn lemma_settled_rflags(x: u64, cr0: u64, efer: u64)
     ensures
         rflags_fixed(settled_rflags(x, cr0, efer)),
         vm_ok(settled_rflags(x, cr0, efer), cr0, efer),
+        rflags_held(settled_rflags(x, cr0, efer)) & !0x2_0000u64 == rflags_held(x) & !0x2_0000u64,
+        bit(cr0, 0) && !bit(efer, 10) ==> rflags_held(settled_rflags(x, cr0, efer)) == rflags_held(
+            x,
+        ),
 {
     let f = (x & 0x3f_7fd5u64) | 2;
     assert((f & 0x3f_7fd5u64) | 2 == f) by (bit_vector)
@@ -262,6 +268,29 @@ pub proof fn lemma_settled_rflags(x: u64, cr0: u64, efer: u64)
         requires
             g == ((x & 0x3f_7fd5u64) | 2) & !0x2_0000u64,
     ;
+    assert(((x & 0x3f_7fd5u64) | 2) & 0x3f_7fd5u64 == x & 0x3f_7fd5u64) by (bit_vector);
+    assert((((x & 0x3f_7fd5u64) | 2) & !0x2_0000u64) & 0x3f_7fd5u64 & !0x2_0000u64 == x
+        & 0x3f_7fd5u64 & !0x2_0000u64) by (bit_vector);
+}
+
+/// Settling the state-save area that a run left in block `b` (`Block::settle`), which gives `a`,
+/// keeps RIP, DR6, and RFLAGS (`spec::rflags_kept`), of which `regs::settles` doesn't speak: hv-svm
+/// changes them itself around a run, but not there.
+pub proof fn lemma_settled_adjusted(b: Block, a: Block)
+    requires
+        a.page().save == settled(b.page().save),
+    ensures
+        a.guest().reg(Reg::Rip) == b.guest().reg(Reg::Rip),
+        a.guest().reg(Reg::Dr6) == b.guest().reg(Reg::Dr6),
+        rflags_kept(b.page().save, a.guest().reg(Reg::Rflags)),
+{
+    let s = b.page().save;
+    lemma_settled_rflags(s.rflags, s.cr0, s.efer);
+    lemma_reg(a, Reg::Rip);
+    lemma_reg(b, Reg::Rip);
+    lemma_reg(a, Reg::Dr6);
+    lemma_reg(b, Reg::Dr6);
+    lemma_reg(a, Reg::Rflags);
 }
 
 /// The CPL that the run path settles on (`spec::settled`) is the CPL field's two bits, or

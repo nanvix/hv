@@ -338,8 +338,12 @@ impl Block {
             final(self).virtualizes_spec_ctrl() == old(self).virtualizes_spec_ctrl(),
             final(self).asid_flush_requested() == old(self).asid_flush_requested(),
             ok == spec::owned_kept(final(self).guest(), taken.guest()),
-            // What the guest is due next is what the run left it (T6).
+            // What the guest is due next is what the run left it (T6), and of the registers that
+            // hv-svm changes itself around a run, this changes none.
             regs::settles(old(self).state(), final(self).guest()),
+            final(self).guest().reg(Reg::Rip) == old(self).guest().reg(Reg::Rip),
+            final(self).guest().reg(Reg::Dr6) == old(self).guest().reg(Reg::Dr6),
+            spec::rflags_kept(old(self).page().save, final(self).guest().reg(Reg::Rflags)),
     {
         proof {
             use_type_invariant(&*self);
@@ -355,6 +359,7 @@ impl Block {
         let ok = (save.cr0 ^ s.save.cr0) & cr0 == 0 && (save.cr4 ^ s.save.cr4) & cr4 == 0;
         proof {
             regs::proofs::lemma_settles(*old(self), *self);
+            proofs::lemma_settled_adjusted(*old(self), *self);
             proofs::lemma_settled(old(self).page().save);
             let o = old(self).page().save;
             proofs::lemma_settled_rflags(o.rflags, o.cr0, o.efer);

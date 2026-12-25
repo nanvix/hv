@@ -307,6 +307,14 @@ pub open spec fn settled_rflags(x: u64, cr0: u64, efer: u64) -> u64 {
     }
 }
 
+/// RFLAGS `y`, as the run path keeps it (`settled_rflags`), is what the processor holds in it where
+/// the VMCB's state-save area is `s` (hv-hwspec's `rflags_held`), but for VM where the processor
+/// ignores it, outside protected mode or in long mode.
+pub open spec fn rflags_kept(s: Save, y: u64) -> bool {
+    &&& rflags_held(y) & !0x2_0000u64 == rflags_held(s.rflags) & !0x2_0000u64
+    &&& bit(s.cr0, 0) && !bit(s.efer, 10) ==> rflags_held(y) == rflags_held(s.rflags)
+}
+
 /// The bits of CR0 and CR4 that hv owns in guest `taken`, from before an entry, are in guest `g`,
 /// after its run, as `taken` held them, as hv-virt's `ran` asks: the guest can't change them
 /// without an exit.
