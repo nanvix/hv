@@ -9,8 +9,8 @@
 //! leaves is the one that its last exit gives, or the one at whose entry it ended
 //! (`Chain::closes`). It leaves open only what hv keeps beside a guest's view (`gives`). Where the
 //! exit's fields don't name the instruction, hv reads it from the bytes at RIP, and this says which:
-//! the ones that it fetched there since the guest's last run (`At`). hv-svm makes these changes to
-//! the four, and no other:
+//! the ones that it fetched there since the processor's last run of a guest (`At`). hv-svm makes
+//! these changes to the four, and no other:
 //!
 //! - **A software event's RIP.** INT n, INT3, INTO, and ICEBP's #DB push the RIP past their
 //!   instruction, so the VMRUN that injects one enters there (`injected_rip`). If the exit cut the

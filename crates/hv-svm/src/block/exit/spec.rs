@@ -279,14 +279,17 @@ pub open spec fn gave(h: Handled, code: u64, len: u8, info: ExitInfo) -> bool {
 }
 
 /// The exit that report `info` gives is the one that the processor took, as `t` records it
-/// (`Routed`), which `exits::decode` decodes, or which completing its instruction gives
-/// (`exits::insn`), of the instruction's length (`gave`): by the instruction's step
-/// (`exits::insn::spec::step`), the backend's own result, the access to a control register that
-/// exits (`cr::spec::access`), the MSR exit for the MSR that ECX names, or #GP(0) where its hook
-/// raises that, or VMMCALL's hypercall.
+/// (`Routed`), which `exits::decode` decodes, of no length but a software event's that it cut short
+/// (`cut_len`), or which completing its instruction gives (`exits::insn`), of the instruction's
+/// length (`gave`): by the instruction's step (`exits::insn::spec::step`), the backend's own
+/// result, the access to a control register that exits (`cr::spec::access`), the MSR exit for the
+/// MSR that ECX names, or #GP(0) where its hook raises that, or VMMCALL's hypercall.
 pub open spec fn found(t: Routed, info: ExitInfo) -> bool {
     match decode(t.code, t.info1, t.info2, t.dr6) {
-        Decoded::Exit(e) => info.exit == e && info.reason == t.code as u32,
+        Decoded::Exit(e) => {
+            &&& info.exit == e && info.reason == t.code as u32
+            &&& info.insn_len == cut_len(info.interrupted)
+        },
         Decoded::Instruction => match t.step {
             Step::Done(h, len) => gave(h, t.code, len, info),
             Step::Cr { len, .. } => t.access matches Access::Exit(e) && gave(
@@ -307,13 +310,14 @@ pub open spec fn found(t: Routed, info: ExitInfo) -> bool {
 }
 
 /// The exit that report `info` gives comes from the exit that the processor took, as `t` records
-/// it (`Routed`): the one that it decodes to (`found`), or the run path's own NMI window, where
-/// the exit is the NMI after an entry that kicked its own CPU for one, and the window is open.
+/// it (`Routed`): the one that it decodes to (`found`), or the run path's own NMI window, of no
+/// length, where the exit is the NMI after an entry that kicked its own CPU for one, and the window
+/// is open.
 pub open spec fn source(t: Routed, info: ExitInfo) -> bool {
     ||| found(t, info)
     ||| {
         &&& t.code == VMEXIT_NMI && t.kicked && t.window
-        &&& info.exit is NmiWindow && info.reason == t.code as u32
+        &&& info.exit is NmiWindow && info.reason == t.code as u32 && info.insn_len == 0
     }
 }
 

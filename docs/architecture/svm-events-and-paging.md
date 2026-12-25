@@ -68,7 +68,7 @@ RIP and decodes it itself, as KVM does on CPUs without next-RIP:
   decoder may then see other prefixes or operands of the same kind. hv completes the instruction that the guest's memory
   held at the fetch, so its length and operands are that instruction's, and its effects stay within the guest's own
   state, as with KVM's emulation. `Processor::enter`'s contract says so: hv-svm decodes only what it fetched at this
-  guest's RIP after its last VMRUN (`processor::chain::At`).
+  guest's RIP after the processor's last VMRUN (`processor::chain::At`).
 - **Reserved bits:** hv-guest's walker checks the reserved bits of the processor's vendor. AMD's, which SVM's
   processors have, include bit 8 of a PML4E or PML5E, which Intel's ignore (APM §5.4.1). So the fetch stops at such
   an entry, where the guest's own fetch takes #PF. The same walk serves the TranslateVirtualAddress hypercall, which

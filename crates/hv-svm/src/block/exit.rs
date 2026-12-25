@@ -609,7 +609,7 @@ impl Block {
             r matches Some(Route::Report(info)) ==> {
                 &&& code == VMEXIT_NMI && kicked
                 &&& window_open(old(self).guest())
-                &&& info.exit is NmiWindow
+                &&& info.exit is NmiWindow && info.insn_len == 0
                 &&& info.reason == code as u32
             },
             r matches Some(x) ==> spec::own(code, kicked) && (x is Again || x is Step
