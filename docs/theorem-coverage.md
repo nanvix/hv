@@ -1096,10 +1096,11 @@ hold, below).
     the guest found and left there, only the trusted `Block::run_raw` says, and no contract ties that to the view, or
     says what an `enter` does to it. The model leaves the world switch to hv. In a dispatch, DR6, and under SVM, RIP and
     RFLAGS: a backend's `Processor::enter` says what its guest finds there, but hv-virt's interface doesn't (above). And
-    on an AMD CPU, a dispatch may zero x87's error pointers, the addresses of its last instruction and operand, for the
-    VP and for the root, since XSAVEC stores zeros for them where no #MF is pending. That a VP finds none of the root's
-    there rests on the CPU: XRSTOR always loads them only where CPUID Fn8000_0008_EBX[2] is 1, and hv runs no children
-    on AMD's older CPUs on bare metal (`Enumerated::below_floor`).
+    on an AMD CPU, a dispatch may zero x87's error pointers, the addresses of its last instruction and operand, and that
+    instruction's opcode, for the VP and for the root, since XSAVEC may store zeros for them where no #MF is pending.
+    That a VP finds none of the root's there rests on the CPU: an AMD CPU's XRSTOR always loads them only where CPUID
+    Fn8000_0008_EBX[2] is 1, as from Zen 2 on, and hv runs no children on older ones on bare metal
+    (`Enumerated::below_floor`).
   - That hv-svm decodes the bytes that it fetched at a guest's RIP, where it completes the guest's instruction, steps
     the guest over it, or needs its length, for a software event that an exit cut short. The fetch says that its bytes
     are one memory's, as the guest's own fetch could read them (`fetch::fetch`), and the decoding says what it makes of
