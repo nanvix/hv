@@ -408,12 +408,13 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 ## T4: unmap and TLB safety
 
 Some premises of these rows have nothing yet that discharges them. The rows on what the CPUs hold and cache take each
-CPU to be inside the partition that it runs (trusted, below). The rows on O1, on a hold, and on `system_ok` take a fill to read
-hv's tables as hv wrote them (H1), and so for the IOMMUs. The rows on a hold take its two timeline premises, and the
-traces that trusted rows vouch for (below). And the row on `system_ok` takes two of its own: that no CPU caches anything
-at the start, which under VMX an INVEPT of all contexts makes so (the last row), and at a hold's end, how each CPU
-inside the partition that hv-spec has it run got there. And it takes the trace of memory's changes between two holds.
-For both, a trusted row vouches (hv's run loop through a hold, below).
+CPU to be inside the partition that it runs (trusted, below). The rows on O1, on a hold, and on `system_ok` take a fill
+to read hv's tables as hv wrote them (H1), and so for the IOMMUs. The rows on a hold take its two timeline premises, and
+the traces that trusted rows vouch for (below). And the row on `system_ok` takes two of its own: that no CPU caches
+anything at the start, which under VMX an INVEPT of all contexts makes so (the last row), and at a hold's end, how each
+CPU inside the partition that hv-spec has it run got there. And it takes the trace of memory's changes between two
+holds, over each stretch in which only memory changes: fills and the run loop's steps are steps of their own. For both,
+a trusted row vouches (hv's run loop through a hold, below).
 
 | What's proved | The statement |
 |---|---|

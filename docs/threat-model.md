@@ -73,14 +73,16 @@ flowchart LR
 ## Assumptions
 
 - The CPU, chipset, and IOMMU behave as Intel and AMD specify and as `hv-hwspec` models them. Firmware, SMM, and
-  microcode are trustworthy. For SMM, good faith isn't enough: the root calls the firmware's SMI handlers, which run
-  above hv with all of memory in reach, so a handler that takes an address from the root and doesn't check it reads or
-  writes hv's memory for the root. hv assumes that no handler does for its caller what hv and the platform's locks keep
-  the caller from. It reaches no memory for it but what the firmware set aside before hvloader started, none of which is
-  hv's, and where its caller says, it writes neither an IOMMU's register nor an MSR. hv can't check that. The firmware
-  can promise the part on memory, for the SMIs that software raises, in the ACPI table WSMT, and hv refuses to start
-  where it doesn't (#3121). The rest is hv's assumption alone: Microsoft's guidance counts MMIO among what a handler may
-  reach for its caller, and doesn't mention MSRs.
+  microcode are trustworthy. So whatever raises an SMI, its handler writes none of hv's memory by itself, and turns on
+  no feature of the processor that does. And the firmware moved each processor's SMM base into its own memory, so an SMI
+  saves the processor's state there ([boot](architecture/boot.md#vt-d-first)). For SMM, good faith isn't enough: the
+  root calls the firmware's SMI handlers, which run above hv with all of memory in reach, so a handler that takes an
+  address from the root and doesn't check it reads or writes hv's memory for the root. hv assumes that no handler does
+  for its caller what hv and the platform's locks keep the caller from. It reaches no memory for it but what the
+  firmware set aside before hvloader started, none of which is hv's, and where its caller says, it writes neither an
+  IOMMU's register nor an MSR. hv can't check that. The firmware can promise the part on memory, for the SMIs that
+  software raises, in the ACPI table WSMT, and hv refuses to start where it doesn't (#3121). The rest is hv's assumption
+  alone: Microsoft's guidance counts MMIO among what a handler may reach for its caller, and doesn't mention MSRs.
 - VT-d units on a processor that isn't Intel's are emulated, as QEMU's are, and read hv's tables coherently, through
   the host's caches: the order of CLFLUSH that hv relies on for units that don't snoop is Intel's
   ([boot](architecture/boot.md#amd-vi-first)). hv starts on such a processor only with the development-only
@@ -235,6 +237,9 @@ flowchart LR
     firmware sets aside for it, they hold physical addresses, which the IOMMU doesn't translate. We found no
     document that says whether the hardware keeps the graphics to that part. If it doesn't, the root could reach
     hv's memory through it (#2867).
+  - The SMU, the processor's power controller, writes its metrics to a buffer that the root's driver gives it by
+    physical address. The IOMMU doesn't seem to translate that address, so the root could have the SMU write to hv's
+    memory (#2867).
   - The root keeps the chipset's A20 switch. hv keeps A20 masking off with VM_CR.DIS_A20M, but on a processor that
     masks and doesn't take that bit, the root could reach the frames 1 MiB below its own, hv's among them
     ([SVM backend](architecture/svm-backend.md#open-points)).
