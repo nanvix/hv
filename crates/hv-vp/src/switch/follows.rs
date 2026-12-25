@@ -23,9 +23,6 @@
 //! one that every step of a stage B VP's run has is that the side in hv-spec's state is the one that
 //! the hold found: the deliveries of the other CPUs, in the order in which they took the VP's lock,
 //! are hv-spec's steps from elsewhere, which docs/composition.md argues.
-//!
-//! So far, that covers a stage A VP's run, and of a stage B VP's, all steps but the exits' own. The lemmas
-//! for those come next (#3034).
 
 use vstd::prelude::*;
 

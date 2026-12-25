@@ -23,11 +23,11 @@ use crate::apic::halt::spec::decision;
 use crate::apic::history::LocalView;
 use crate::apic::plan::spec::tied_view;
 use crate::child::steps::Step;
-use crate::child::{Accessed, Exited, HaltHeld};
+use crate::child::{Accessed, HaltHeld, Handled, concluded};
 use crate::record::Record;
 use crate::switch::halt::model_halt;
 use crate::switch::stage_b::access::lemma_access_b;
-use crate::switch::stage_b::halted::lemma_halted_b;
+use crate::switch::stage_b::halted::lemma_finished_hlt_b;
 use crate::switch::stage_b::side::{models, models_apic};
 use crate::vps::policy::spec::limits_ok;
 
@@ -275,7 +275,8 @@ pub(in crate::switch::follows) proof fn lemma_accessed<B: ControlBlock>(leg: Leg
 }
 
 /// A stage B VP's HLT: the VP's `Run`, `Expire`, if the timer was due, and hv-spec's `StageBHlt` with
-/// hv's decision (`stage_b::halted::lemma_halted_b`).
+/// hv's decision. It leaves the VP as the end of the exit has it, whether the VP runs on or sleeps
+/// (`stage_b::halted::lemma_finished_hlt_b`).
 pub(in crate::switch::follows) proof fn lemma_halted<B: ControlBlock>(leg: Leg<B>)
     requires
         leg.starts(),
@@ -286,7 +287,7 @@ pub(in crate::switch::follows) proof fn lemma_halted<B: ControlBlock>(leg: Leg<B
         leg.goes(),
 {
     let (h, d) = (leg.step->Halted_0, leg.step->Halted_1);
-    let (cpu, v, k) = (leg.cpu, leg.v, h.kept());
+    let (cpu, v, k, rec) = (leg.cpu, leg.v, kept(leg.from), kept(leg.to));
     let (f, r) = (d.found.value()->Some_0, d.read.value()->Some_0);
     let (b, same) = (leg.ran(k), d.read.key() == d.found.key());
     let decided = model_halt(d.decision->Some_0);
@@ -294,9 +295,19 @@ pub(in crate::switch::follows) proof fn lemma_halted<B: ControlBlock>(leg: Leg<B
     reveal(at);
     reveal(Leg::given);
     reveal(HaltHeld::ok);
+    assert(k == Record { redo_pic: rec.redo_pic, ..h.kept() });
+    assert(concluded(
+        h.rec,
+        Record { redo_pic: h.rec.redo_pic, ..rec },
+        h.info,
+        h.held,
+        Handled::Done,
+    )) by {
+        reveal(concluded);
+    }
     lemma_runs(leg, k);
     let m = lemma_expires(leg, b, k, f, r, leg.from.left, same, d.now);
-    lemma_halted_b(m, cpu, h, r, leg.from.left, decided);
+    lemma_finished_hlt_b(m, cpu, h, rec, r, leg.from.left, decided);
     let end = after_halt(m, cpu, decided, h.report());
     assert forall|t: State| #[trigger] leg.exits(m, t, x, h.report()) == (t == end) by {
         reveal(Leg::exits);
@@ -308,7 +319,7 @@ pub(in crate::switch::follows) proof fn lemma_halted<B: ControlBlock>(leg: Leg<B
     assert(next(m, end, SpecStep::Exit { cpu, exit: x, info: h.report() }));
     lemma_sound(m, end, SpecStep::Exit { cpu, exit: x, info: h.report() });
     if d.decision == Some(HvHalt::Wake) {
-        lemma_modeled(end, v, h.rec, d.left.value()->Some_0, leg.from.left);
+        lemma_modeled(end, v, rec, d.left.value()->Some_0, leg.from.left);
     }
 }
 
