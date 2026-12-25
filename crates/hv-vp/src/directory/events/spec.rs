@@ -7,6 +7,7 @@
 use vstd::prelude::*;
 
 use hv_spec::state::{Event, IrqSource};
+use hv_virt::event::Injection;
 use hv_virt::event::spec::{highest, stands_for};
 
 use super::protocol::{Words, grown, within};
@@ -63,7 +64,9 @@ pub open spec fn low(n: nat) -> u64 {
 /// A word with every bit set.
 pub open spec const ALL: u64 = 0xffff_ffff_ffff_ffff;
 
-/// No write cleared bits between the history's entries `a` and `b`.
+/// No write cleared bits between the history's entries `a` and `b`: each has the number of those
+/// writes until its time, and the two numbers are the same. For a dispatch's reads, it's the number
+/// that the words' open seal has (`super::protocol`).
 pub open spec fn quiet(a: Entry, b: Entry) -> bool {
     a.value().clears == b.value().clears
 }
@@ -77,19 +80,41 @@ pub open spec fn after(a: Entry, b: Entry) -> bool {
     &&& quiet(a, b) ==> grown(a.value().words, b.value().words)
 }
 
+/// The history's entry `b` is the next one after `a`: one write came between them.
+pub open spec fn next(a: Entry, b: Entry) -> bool {
+    &&& b.instance_id() == a.instance_id()
+    &&& b.key() == a.key() + 1
+}
+
+/// One write found the words as `found` and left them as `left`, each of which stands for its events
+/// (`standing`), and only the VMM's event with vector `v` joined them.
+pub open spec fn gave(found: Entry, left: Entry, v: nat) -> bool {
+    &&& next(found, left)
+    &&& standing(found.value())
+    &&& standing(left.value())
+    &&& left.value().events == found.value().events.insert(
+        Event { source: IrqSource::Vmm, vector: v },
+    )
+}
+
+/// One write found the words as `found` and left them as `left`, each of which stands for its events
+/// (`standing`), and only the VMM's event with vector `v` left them, if it was there: all of the
+/// words' events are the VMM's.
+pub open spec fn took(found: Entry, left: Entry, v: nat) -> bool {
+    &&& next(found, left)
+    &&& standing(found.value())
+    &&& standing(left.value())
+    &&& left.value().events == found.value().events.remove(
+        Event { source: IrqSource::Vmm, vector: v },
+    )
+}
+
 /// A read of every word once, in order, found `values`, from its first read, at the history's
-/// entry `first`, to its last, at `last`: if no write cleared bits meanwhile, each value holds the
-/// word's bits at `first`, and its bits are in the word at `last`.
+/// entry `first`, to its last, at `last`, with no write that clears bits meanwhile: each value holds
+/// the word's bits at `first`, and its bits are in the word at `last`.
 pub open spec fn collected(values: Seq<u64>, first: Entry, last: Entry) -> bool {
-    &&& values.len() == WORDS
-    &&& first.value().words.len() == WORDS
-    &&& last.value().words.len() == WORDS
-    &&& after(first, last)
-    &&& quiet(first, last) ==> forall|i: int|
-        0 <= i < WORDS ==> within(first.value().words[i], #[trigger] values[i]) && within(
-            values[i],
-            last.value().words[i],
-        )
+    &&& grown(first.value().words, values)
+    &&& grown(values, last.value().words)
 }
 
 /// Where the words keep the events with vector `vector`: the NMI's word for vector 2, which is the
@@ -100,6 +125,14 @@ pub open spec fn place(vector: nat) -> (int, u64) {
         (NMI as int, 1)
     } else {
         ((1 + vector / 64) as int, 1u64 << ((vector % 64) as u64))
+    }
+}
+
+/// The vector of `e`, an NMI or an external interrupt, as hv-spec numbers events: 2 for the NMI.
+pub open spec fn vector_of(e: Injection) -> nat {
+    match e {
+        Injection::Interrupt { vector } => vector as nat,
+        _ => 2,
     }
 }
 

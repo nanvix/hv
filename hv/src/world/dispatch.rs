@@ -44,6 +44,7 @@ use hv_virt::flush::{CheckSlot, Refreshed};
 use hv_virt::guest::{Activity, Reg};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
+use hv_vp::child::calls::Calls;
 use hv_vp::child::{ApicBus, Events, Host, Stop, Windows};
 use hv_vp::directory::events::Entry;
 use hv_vp::directory::slot::{Claim, Observed, Slot};
@@ -85,9 +86,9 @@ static BINDINGS: Bindings =
     Bindings([const { UnsafeCell::new(Binding { cpu: 0, last: None }) }; MAX_CPUS]);
 
 /// Runs DispatchVp of VP `vp` of child `partition` from the root vCPU of `cpu`, whose control
-/// block `root` is current on `processor`, in backend `K`'s operation, and returns the call's RAX
-/// and outputs: RDX holds the outcome of a dispatch that ran the VP. `root` is current again when
-/// it returns. `checks` is the CPU's slot for its checks, the run loop's.
+/// block `root` is current on `processor`, in backend `K`'s operation, and returns the call's RAX,
+/// and, if it succeeds, its RDX, the outcome. `root` is current again when it returns.
+/// `checks` is the CPU's slot for its checks, the run loop's.
 pub fn dispatch_vp<K: RootBackend>(
     cpu: &'static PerCpu,
     processor: &mut K::Cpu,
@@ -95,18 +96,18 @@ pub fn dispatch_vp<K: RootBackend>(
     partition: u64,
     vp: u64,
     checks: &mut CheckSlot,
-) -> (u64, Option<(u64, u64)>) {
+) -> (u64, Option<u64>) {
     match run::<K>(cpu, processor, partition, vp, checks) {
         Ok(outcome) => {
             processor.load(root);
-            (result::value(Status::SUCCESS, 0), Some((outcome.0, 0)))
+            (result::value(Status::SUCCESS, 0), Some(outcome.0))
         }
         Err(status) => (result::value(status, 0), None),
     }
 }
 
-/// Dispatches VP `vp` of child `partition` on `cpu`, and returns the outcome, or why it didn't run
-/// the VP. Only an outcome leaves no block current on `processor`.
+/// Dispatches VP `vp` of child `partition` on `cpu`, and returns the outcome, or why it refused the
+/// VP. Only an outcome leaves no block current on `processor`.
 fn run<K: RootBackend>(
     cpu: &PerCpu,
     processor: &mut K::Cpu,
@@ -197,6 +198,8 @@ fn run<K: RootBackend>(
         vps.msr_rules(),
         Ghost::assume_new(),
         checks,
+        // The run's log, which starts empty.
+        &mut Tracked::assume_new(),
     );
     // SAFETY: the root's partition.
     unsafe { K::wire(processor, hv_vp::shootdown::ROOT) };
@@ -322,7 +325,7 @@ impl Msrs for CpuMsrs {
         // with the rules that the dispatch checked them with (`exits::msr_values_ok`), the
         // directory's (`Directory::msr_rules`), or the root's, the ones that the CPU had. hv uses
         // none of them itself.
-        unsafe { msr::write(SWITCHED_MSRS[slot], value) }
+        unsafe { msr::write(SWITCHED_MSRS[slot], value) };
     }
 }
 
@@ -861,17 +864,19 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
     }
 
     fn events(&mut self) -> (Events, Tracked<(Entry, Entry, Entry)>) {
-        self.slot.snapshot()
+        let (events, _) = self.slot.snapshot(Tracked::assume_new());
+        (events, Tracked::assume_new())
     }
 
     fn windows(&self) -> Windows {
         self.windows
     }
 
-    // The dispatch writes the slot's event words with the right that its claim carries, which plain
-    // builds erase (`Slot::take_unsealed`).
+    // The dispatch writes the slot's event words with the right that it took from its claim, which
+    // plain builds erase (`Slot::take_unsealed`).
     fn take(&mut self, e: Injection) {
-        self.slot.take(e, Tracked::assume_new());
+        self.slot
+            .take(e, Tracked::assume_new(), Tracked::assume_new());
     }
 
     fn assert(&mut self, e: Injection) {
@@ -885,6 +890,7 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         _: Ghost<K::Block>,
         _: Tracked<&NestedRoot>,
         checks: &'a mut CheckSlot,
+        _: &mut Tracked<Calls>,
     ) -> Option<Tracked<Refreshed<'a>>> {
         // hv-vp's run hands its VP's partition, and the nested root of the VP's block, which it
         // enters next. The partition fits: `run` found it below `capacity()`, which is at most
@@ -1116,7 +1122,7 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         mitigation::has_ibpb()
     }
 
-    fn ibpb(&mut self) {
+    fn ibpb(&mut self, _: &mut Tracked<Calls>) {
         mitigation::ibpb();
     }
 }

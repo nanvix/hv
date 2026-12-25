@@ -14,6 +14,7 @@
 //! (`lemma_apic_unvirtualized`).
 
 use hv_hwspec::bits::{bit, mask};
+use hv_hwspec::regs::{IA32_EFER, Reg as HwReg};
 use hv_hwspec::vmx::caps::{VmxCaps, allowed_settings};
 use hv_hwspec::vmx::controls::{
     VmcsControls, controls_allowed, controls_modeled, event_injection_ok, execution_controls_ok,
@@ -38,8 +39,9 @@ use vstd::prelude::*;
 
 use super::spec::{
     accepts, access_rights, apic_unvirtualized, child_kept, controls, controls_pass, cpu_ok,
-    entry_ran, gave, guest, plain, ran_once, readied, soft_concluded, soft_switched,
-    spec_ctrl_concluded, unblocked,
+    entry_ran, fields_concluded, fields_switched, gave, gave_up_on, guest, handed_back, holds_read,
+    plain, ran_once, reached, read_with, readied, recorded, said, same_end, soft_concluded,
+    soft_switched, spec_ctrl_concluded, took, unblocked, undone,
 };
 use crate::block::Block;
 use crate::block::spec::{canonical_controls, canonical_guest, canonical_rights};
@@ -48,9 +50,10 @@ use crate::cpu::Cpu;
 use crate::cpu::spec::switch;
 use crate::processor::Gave;
 use crate::run;
+use crate::run::fields::{self, due, held, kept, of};
 use crate::run::soft_spec::{own, ran, ran_as, switched, waits};
 use crate::view::spec as view;
-use crate::vmcs::spec::adopted;
+use crate::vmcs::spec::{adopted, entered, transitions_switch};
 
 pub mod exits;
 
@@ -146,7 +149,7 @@ pub(crate) proof fn lemma_adopted_again(
                 0
             })) as u32,
             a2 == ((f2 & 0xffff_ffff) | 0xa2 | (n & (f2 >> 32)) | (proc2 as u64 & 0x40)) as u32,
-            n == 0x0410_1008u64 | 0x8000u64 || n == 0x0410_1008u64 & !0x0400_0000u64,
+            n == 0x8000u64 | 0x0410_1008u64 || n == 0x8000u64 | (0x0410_1008u64 & !0x0400_0000u64),
             ae == ((fe & 0xffff_ffff) | 0xc004) as u32 | 0x200 || ae == ((fe & 0xffff_ffff)
                 | 0xc004) as u32 & !0x200,
     ;
@@ -657,7 +660,7 @@ pub(crate) proof fn lemma_controls_ok(
                 0
             })) as u32 & !0x40_0004,
             p2 == ((f2 & 0xffff_ffff) | 0xa2 | (n & (f2 >> 32)) | (proc2 as u64 & 0x40)) as u32,
-            n == 0x0410_1008u64 | 0x8000u64 || n == 0x0410_1008u64 & !0x0400_0000u64,
+            n == 0x8000u64 | 0x0410_1008u64 || n == 0x8000u64 | (0x0410_1008u64 & !0x0400_0000u64),
             px == ((fx & 0xffff_ffff) | 0x3c_0204) as u32,
             pe == ((fe & 0xffff_ffff) | 0xc004) as u32 & !0x200,
             chosen1 == 0x9200_0008u64 | (proc1 as u64 & 0x6000_0c80) | (if proc1 & 0x18_0000
@@ -732,11 +735,12 @@ pub(crate) proof fn lemma_apic_unvirtualized(c: VmcsControls)
     assert(proc2 & !0x4619_9ceeu64 == 0 ==> proc2 & 0x311 == 0) by (bit_vector);
 }
 
-/// What `enter` hands back when the guest didn't run: the view of the block that it entered with,
-/// but for the injection, which the entry took out of the controls (`Exit::entered`).
-pub(crate) proof fn lemma_put_back(pre: Block, post: Block)
+/// What `enter` hands back when the guest didn't run, or when hv puts the block back: the view of the
+/// block that it entered with, but for the injection, which the entry took out of the controls, and
+/// with NMIs unblocked if `planned` is one (`unblocked`).
+pub(crate) proof fn lemma_put_back(pre: Block, post: Block, planned: Option<Injection>)
     requires
-        post.vmcs.checked.guest == pre.vmcs.checked.guest,
+        post.vmcs.checked.guest == unblocked(pre.vmcs.checked.guest, planned),
         post.vmcs.gprs == pre.vmcs.gprs,
         post.vmcs.unchecked == pre.vmcs.unchecked,
         post.vmcs.soft == pre.vmcs.soft,
@@ -750,9 +754,16 @@ pub(crate) proof fn lemma_put_back(pre: Block, post: Block)
         post.timer == pre.timer,
         post.nested_root == pre.nested_root,
         post.vp_tag == pre.vp_tag,
+        post.spec_ctrl == pre.spec_ctrl,
     ensures
-        post.guest() == (hv_virt::guest::spec::Guest { injection: None, ..pre.guest() }),
+        post.guest() == (hv_virt::guest::spec::Guest {
+            injection: None,
+            nmi_blocked: pre.guest().nmi_blocked && planned != Some(Injection::Nmi),
+            ..pre.guest()
+        }),
 {
+    let x = pre.vmcs.checked.guest.interruptibility;
+    assert((x & !8u32) & 3 == x & 3 && (x & !8u32) & 8 == 0) by (bit_vector);
     assert(0u32 & 0x8000_0000 == 0) by (bit_vector);
     assert(post.guest().regs =~= pre.guest().regs);
 }
@@ -831,7 +842,7 @@ pub(crate) proof fn lemma_child_kept(pre: Block, post: Block)
 /// processor `p` and block `b` to processor `q` and block `c`: what its run did, with outcome
 /// `outcome`, from the block that `enter` prepared (`pre`) to the one that the run left (`after`),
 /// and what `Cpu::conclude` then handed back (`c`'s shadow) with exit `concluded`, which `enter`
-/// reports as `exit`.
+/// reports as `exit`, where the entry ended as `ended` records.
 pub(crate) proof fn lemma_soft_switched(
     p: Cpu,
     b: Block,
@@ -842,6 +853,7 @@ pub(crate) proof fn lemma_soft_switched(
     outcome: Result<run::Exit, run::NotRun>,
     concluded: Exit,
     exit: Exit,
+    ended: Gave,
 )
     requires
         own(pre.vmcs, pre.child) == own(b.vmcs, b.child),
@@ -854,7 +866,9 @@ pub(crate) proof fn lemma_soft_switched(
             outcome,
             own(c.vmcs, pre.child),
             concluded,
+            ended,
         ),
+        undone(c.spec_gave()) == undone(ended),
         exit == concluded || exit is Unsupported && concluded.entered(),
     ensures
         soft_switched(p, b, q, c, exit),
@@ -862,8 +876,13 @@ pub(crate) proof fn lemma_soft_switched(
     reveal(switched);
     reveal(soft_concluded);
     reveal(soft_switched);
+    reveal(ran);
+    reveal(waits);
     let (g, a, h) = (own(pre.vmcs, pre.child), own(after.vmcs, pre.child), own(c.vmcs, pre.child));
-    if h != a {
+    if outcome is Ok {
+        assert(q.soft.runs().len() == p.soft.runs().len() + 1);
+    }
+    if undone(ended) {
         run::lemma_put_back(p.soft, g, q.soft, a, h);
     }
 }
@@ -888,7 +907,7 @@ pub(crate) proof fn lemma_gave(
         c == (Block { exit_report: c.exit_report, gave: c.gave, ..b }),
         c.exit_report@ == m,
         if r.exit is Unsupported && !(info.exit is Unsupported) {
-            c.gave@ matches Gave::Refused(e, _) && e == info.exit
+            c.gave@ matches Gave::Refused(e, _, _) && e == info.exit
         } else {
             c.gave@ == g
         },
@@ -919,6 +938,125 @@ pub(crate) proof fn lemma_gave(
     }
 }
 
+/// How the processor took exit `info` with report `m` (`spec::took`), as `conclude` gave it for block
+/// `b`, `g`, stays how it took the exit `r` with which `enter` ends, once block `c` keeps it: `info`
+/// itself, or the unsupported exit that hv makes of an access to a control register that it refuses
+/// (`exits::confirm_cr`).
+pub(crate) proof fn lemma_took(
+    b: Block,
+    c: Block,
+    m: hv_spec::exit::ExitInfo,
+    g: Gave,
+    info: ExitInfo,
+    r: ExitInfo,
+)
+    requires
+        c == (Block { exit_report: c.exit_report, gave: c.gave, ..b }),
+        took(g, m, info, b),
+        if r.exit is Unsupported && !(info.exit is Unsupported) {
+            g matches Gave::Decoded(raw, v) ==> c.gave@ == Gave::Refused(info.exit, raw, v)
+        } else {
+            c.gave@ == g
+        },
+        r == info || (info.exit is CrAccess && r == (ExitInfo {
+            exit: Exit::Unsupported { reason: info.reason },
+            ..info
+        })),
+    ensures
+        took(c.gave@, m, r, c),
+        same_end(g, c.gave@),
+{
+    reveal(took);
+    assert(b.guest().regs =~= c.guest().regs);
+    match g {
+        Gave::Decoded(raw, v) | Gave::Refused(_, raw, v) => lemma_holds_read(b, c, v, raw),
+        _ => {},
+    }
+}
+
+/// Block `c`, which is `b` with another report of its exit, holds what VMREADs gave in shadow `v`
+/// after exit `e` where `b` does (`spec::holds_read`).
+proof fn lemma_holds_read(b: Block, c: Block, v: crate::vmcs::Vmcs, e: run::Exit)
+    requires
+        c == (Block { exit_report: c.exit_report, gave: c.gave, ..b }),
+    ensures
+        holds_read(b, v, e) ==> holds_read(c, v, e),
+{
+    let (x, y) = (Block { vmcs: v, ..b }, Block { vmcs: v, ..c });
+    assert(b.guest().regs =~= c.guest().regs);
+    assert(x.guest().regs =~= y.guest().regs);
+}
+
+/// VMREADs gave the guest state of shadow `w` after exit `e` (`run::spec::read_back`) if they gave
+/// `v`'s, and it's the same.
+pub(crate) proof fn lemma_read_back_kept(v: crate::vmcs::Vmcs, w: crate::vmcs::Vmcs, e: run::Exit)
+    requires
+        w.checked.guest == v.checked.guest,
+        w.unchecked == v.unchecked,
+    ensures
+        run::spec::read_back(v, e) ==> run::spec::read_back(w, e),
+{
+    reveal(run::spec::guest_read);
+    reveal(run::spec::read_back);
+}
+
+/// The processor took no exit that `enter` reports, or one that it put the block back for
+/// (`spec::took`): `enter` ends with the unsupported exit of a put-back, `info`, for the reason `g`.
+pub(crate) proof fn lemma_took_put_back(
+    g: Gave,
+    m: hv_spec::exit::ExitInfo,
+    info: ExitInfo,
+    b: Block,
+)
+    requires
+        info.exit == (Exit::Unsupported { reason: u32::MAX }),
+        match g {
+            Gave::Invalid(_) => info.reason == 0,
+            Gave::Unfit(_, _, raw) | Gave::Unkept(_, _, raw) => run::spec::read(raw) && info.reason
+                == raw.reason,
+            _ => false,
+        },
+    ensures
+        took(g, m, info, b),
+{
+    reveal(took);
+}
+
+/// hv learns of each NMI's and each machine check's exit (`said`). `conclude` says that the entry of
+/// block `b` ended as `g` records, with report `m` and exit `info` (`took`), and `enter` reports exit
+/// `e`, and records the entry as `h`, as for `lemma_took`.
+pub(crate) proof fn lemma_said(
+    b: Block,
+    g: Gave,
+    m: hv_spec::exit::ExitInfo,
+    info: ExitInfo,
+    e: Exit,
+    h: Gave,
+)
+    requires
+        took(g, m, info, b),
+        info.exit.described(m),
+        info.wf(),
+        e == info.exit || info.exit is CrAccess && e is Unsupported,
+        if e is Unsupported && !(info.exit is Unsupported) {
+            g matches Gave::Decoded(raw, v) ==> h == Gave::Refused(info.exit, raw, v)
+        } else {
+            h == g
+        },
+    ensures
+        said(h, e, gave_up_on(g, e)),
+{
+    reveal(took);
+    if let Gave::Decoded(raw, _) = g {
+        // A machine check that failed the entry has basic reason 41, and the other two have 0.
+        assert(0x8000_0029u32 & 0xffff == 0x29) by (bit_vector);
+        crate::exits::proofs::lemma_reasons();
+        if raw.reason != 0x8000_0029 && !(info.exit is Unsupported) {
+            crate::exits::proofs::lemma_acted_on(m, info.exit);
+        }
+    }
+}
+
 /// What `Cpu::run` added to the processor's record (`ran_once`), from processor `p` and block `b` to
 /// `q` and `c`: what `run::run` says of its run, with outcome `outcome`, for the switch that the
 /// processor's mitigations ask for (`before`), which the run left as `after`.
@@ -935,6 +1073,8 @@ pub(crate) proof fn lemma_ran_once(
         !(outcome matches Err(run::NotRun::Failed(_))),
         switched(outcome, p.soft, own(b.vmcs, b.child), q.soft, own(c.vmcs, b.child)),
         outcome is Ok ==> ran_as(q.soft.runs().last(), b.vmcs, b.child, before, after),
+        outcome matches Ok(exit) ==> exit == run::spec::exit_in(q.soft.runs().last().saved)
+            && fields::ran(q.soft.runs().last(), b.vmcs, c.vmcs),
         before == switch(p.spec_mitigations(), p.spec_host().ds, b.child, b.spec_ctrl),
         c.spec_ctrl == after.guest_spec_ctrl,
     ensures
@@ -949,7 +1089,9 @@ pub(crate) proof fn lemma_ran_once(
 /// What an entry ran (`entry_ran`), from processor `p` and block `b` to `q` and `c`: what its run
 /// did, with outcome `outcome`, from the processor and the block that `enter` prepared (`m`, `pre`)
 /// to those that the run left (`n`, `after`), and what `Cpu::conclude` then handed back of
-/// IA32_SPEC_CTRL, with exit `concluded`, which `enter` reports as `exit`.
+/// IA32_SPEC_CTRL, with exit `concluded`, which `enter` reports as `info`, where the entry ended as
+/// `ended` records. And what the entry did with the registers that the VM transitions switch
+/// (`fields_switched`), and that what the block records of its exit is the run's (`recorded`).
 pub(crate) proof fn lemma_entry_ran(
     p: Cpu,
     b: Block,
@@ -961,22 +1103,114 @@ pub(crate) proof fn lemma_entry_ran(
     c: Block,
     outcome: Result<run::Exit, run::NotRun>,
     concluded: Exit,
-    exit: Exit,
+    info: ExitInfo,
+    ended: Gave,
 )
     requires
         pre.vmcs == readied(p, b) && pre.child == b.child && pre.spec_ctrl == b.spec_ctrl,
+        pre.guest() == b.guest(),
         m == (Cpu { cached: m.cached, ..p }),
         ran_once(m, pre, n, after, outcome),
-        spec_ctrl_concluded(pre.spec_ctrl, after.spec_ctrl, outcome, c.spec_ctrl, concluded),
+        spec_ctrl_concluded(pre.spec_ctrl, after.spec_ctrl, outcome, c.spec_ctrl, concluded, ended),
+        fields_concluded(
+            pre.guest(),
+            after.vmcs,
+            outcome,
+            c.guest(),
+            c.vmcs,
+            info.interrupted,
+            ended,
+        ),
+        same_end(ended, c.spec_gave()),
+        reached(ended) == (match outcome {
+            Ok(raw) => Some(raw),
+            Err(_) => None,
+        }),
+        read_with(ended) matches Some(v) ==> v.checked.guest == after.vmcs.checked.guest
+            && v.unchecked == after.vmcs.unchecked,
         q.soft == n.soft,
-        exit == concluded || exit is Unsupported && concluded.entered(),
+        info.exit == concluded || info.exit is Unsupported && concluded is CrAccess,
+        canonical_guest(b.vmcs.checked.guest),
+        canonical_guest(c.vmcs.checked.guest),
     ensures
-        entry_ran(p, b, q, c, exit),
+        entry_ran(p, b, q, c, info.exit),
+        fields_switched(p, b, q, c, info.interrupted),
+        recorded(p, q, c),
 {
     reveal(ran_once);
     reveal(entry_ran);
+    assert(recorded(p, q, c)) by {
+        reveal(recorded);
+        reveal(fields::ran);
+    }
     if outcome is Ok {
         assert(q.soft.runs().len() == p.soft.runs().len() + 1);
+    }
+    lemma_fields_switched(p, b, m, pre, n, after, q, c, outcome, info.interrupted, ended);
+}
+
+/// What an entry did with the registers that the VM transitions switch (`fields_switched`), by the
+/// same steps as `lemma_entry_ran`'s.
+proof fn lemma_fields_switched(
+    p: Cpu,
+    b: Block,
+    m: Cpu,
+    pre: Block,
+    n: Cpu,
+    after: Block,
+    q: Cpu,
+    c: Block,
+    outcome: Result<run::Exit, run::NotRun>,
+    interrupted: Option<Injection>,
+    ended: Gave,
+)
+    requires
+        pre.vmcs == readied(p, b) && pre.guest() == b.guest(),
+        m == (Cpu { cached: m.cached, ..p }),
+        ran_once(m, pre, n, after, outcome),
+        fields_concluded(pre.guest(), after.vmcs, outcome, c.guest(), c.vmcs, interrupted, ended),
+        undone(c.spec_gave()) == undone(ended),
+        q.soft == n.soft,
+        canonical_guest(b.vmcs.checked.guest),
+        canonical_guest(c.vmcs.checked.guest),
+    ensures
+        fields_switched(p, b, q, c, interrupted),
+{
+    reveal(ran_once);
+    reveal(fields_concluded);
+    reveal(fields_switched);
+    if outcome is Ok {
+        let run = q.soft.runs().last();
+        let e = pre.vmcs.checked.controls;
+        assert(q.soft.runs().len() == p.soft.runs().len() + 1);
+        crate::vmcs::proofs::lemma_entry_controls(&p, &b);
+        crate::vmcs::proofs::lemma_entered(e);
+        fields::lemma_written(run.prepared, pre.vmcs.launched);
+        fields::lemma_view_mode(b);
+        reveal(fields::ran);
+        assert forall|r: HwReg| transitions_switch(r) implies #[trigger] (run.found)(r) == due(
+            b.guest(),
+            r,
+        ) by {
+            assert(fields::moved(e, r));
+            fields::lemma_view(b, e, r);
+        }
+        if fields::same(after.vmcs, c.vmcs) {
+            reveal(fields::same);
+            fields::lemma_view_mode(c);
+            let x = HwReg::Msr(IA32_EFER);
+            assert(held(of(c.vmcs), x) == held(of(after.vmcs), x));
+            assert forall|r: HwReg| transitions_switch(r) implies kept(
+                (b.guest().cr0_owned.mask, b.guest().cr4_owned.mask),
+                r,
+                #[trigger] (run.left)(r),
+                due(c.guest(), r),
+            ) by {
+                assert(fields::moved(e, r));
+                fields::lemma_view(c, e, r);
+                assert(held(of(c.vmcs), r) == held(of(after.vmcs), r));
+            }
+        }
     }
 }
 

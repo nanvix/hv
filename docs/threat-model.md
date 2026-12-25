@@ -83,7 +83,10 @@ flowchart LR
   says, it writes neither an IOMMU's register nor an MSR. hv can't check that. The firmware can promise the part on
   memory, for the SMIs that software raises, in the ACPI table WSMT, and hv refuses to start where it doesn't (#3121).
   The rest is hv's assumption alone: Microsoft's guidance counts MMIO among what a handler may reach for its caller, and
-  doesn't mention MSRs.
+  doesn't mention MSRs. An SMI can also come while hv or a guest runs, whoever raises it. hv assumes that a handler
+  leaves each register that an SMI doesn't save, and that hv or a guest goes on with, as it finds it: CR2, DR0 to DR3,
+  XCR0, the registers that XSAVE manages, and the MSRs that hv switches, such as IA32_SPEC_CTRL and IA32_DEBUGCTL. Both
+  manuals ask that of a handler for what they list (APM Vol. 2 §10.3.5, SDM Vol. 3C §34.4.1).
 - VT-d units on a processor that isn't Intel's are emulated, as QEMU's are, and read hv's tables coherently, through
   the host's caches: the order of CLFLUSH that hv relies on for units that don't snoop is Intel's
   ([boot](architecture/boot.md#amd-vi-first)). hv starts on such a processor only with the development-only
@@ -268,11 +271,11 @@ flowchart LR
 - **Merged root NMIs:** a root NMI that coincides with a kick is lost.
 - **iTLB multihit in the root:** on CPUs affected by it, the root's identity EPT keeps its large pages, so the root
   could lock up a CPU the way a child no longer can. That's denial of service by the root, which is out of scope.
-- **SGX in the root:** hv hides SGX from the root, and wherever the processor allows ENCLS exiting, no leaf of the
-  root's ENCLS runs: one that gets past ENCLS's own checks exits, and hv raises #UD (`perf-hardening`, #2400). On a
-  processor that doesn't, where firmware enabled SGX, a root that ignores its CPUID could still use it. The trap's
-  check on a processor that offers the control is physical, deferred to v2 (#2111): the nested setups that hv's
-  tests use deliver no ENCLS exit to hv.
+- **SGX:** hv hides SGX from the root and from children, and wherever the processor allows ENCLS exiting, no leaf of
+  a guest's ENCLS runs: one that gets past ENCLS's own checks exits, and hv raises #UD (#2400, #3194). On a processor
+  that doesn't, where firmware enabled SGX, a root that ignores its CPUID could still use it. A child could run ENCLS
+  there, too, but hv maps no enclave memory for it. The trap's check on a processor that offers the control is
+  physical, deferred to v2 (#2111): the nested setups that hv's tests use deliver no ENCLS exit to hv.
 - **SMT and caches:** with SMT enabled, isolation between siblings depends on the root's core scheduling. When one of
   a core's threads picks its next task, Linux picks for the core's other threads too, tasks with the same cookie, or
   idle; each VMM has a cookie of its own, so a core's threads run one partition's VMM, or the root's other tasks, at a

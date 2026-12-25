@@ -19,11 +19,12 @@ The backend reports what the interface's capabilities ask, from CPUID and the VM
   addresses for the machine's. The root's VMCB doesn't (#3123), since most of the root's port I/O runs natively, and an
   SMI that one of the guest's own I/O instructions raised mustn't be intercepted. One from outside the processor stays
   pending after the exit, and "the effect of executing STGI in the hypervisor is undefined" then (§15.22.3). One that the
-  processor raises itself, for a port that the firmware traps, is gone (Table 15-14). A child's port I/O all exits, so
-  its SMIs come from elsewhere, such as from the root's I/O on another CPU. In the root's context, a handler finds what
-  it would find on bare metal, since the root's addresses are the machine's. VMX's default treatment has no such exit for
-  any guest. The processor ignores the intercept where firmware has set HWCR.SMMLOCK (§15.13.3), as it usually does, so
-  there a child's SMIs run in guest mode too, as under any hypervisor on such a platform.
+  processor raises itself, for a port that the firmware traps, is gone (Table 15-14). A child's port I/O all exits
+  (hv-vp's `lemma_ports_exit`), so its SMIs come from elsewhere, such as from the root's I/O on another CPU. In the
+  root's context, a handler finds what it would find on bare metal, since the root's addresses are the machine's. VMX's
+  default treatment has no such exit for any guest. The processor ignores the intercept where firmware has set
+  HWCR.SMMLOCK (§15.13.3), as it usually does, so there a child's SMIs run in guest mode too, as under any hypervisor on
+  such a platform.
 
   The manual leaves one case open: an INS of the root's whose store faults in hv's tables. It doesn't say whether the
   processor has read the port by then. If it has, and the read raised an SMI, that SMI waits for STGI after the exit,
@@ -67,10 +68,11 @@ The backend reports what the interface's capabilities ask, from CPUID and the VM
 ## Control blocks
 
 The view is the interface's: registers, activity, blocking, the planned injection, windows, intercepts, the filter,
-CR0 and CR4 ownership, the TSC offset, the nested root, the VP tag, and, on this backend alone, the SYSCALL MSRs and
-KernelGsBase (`Guest::syscall`), since the VMCB holds them. The backend keeps a typed shadow of the VMCB,
-checked as a whole before each entry, as the VMX backend keeps one of the VMCS. Seven parts of the view need more
-than a VMCB field:
+CR0 and CR4 ownership, the TSC offset, the nested root, the VP tag, the VP's IA32_SPEC_CTRL (`Guest::spec_ctrl`),
+which the VMCB holds only where the processor virtualizes the MSR ([below](#entry-and-exit)), and, on this backend
+alone, the SYSCALL MSRs and KernelGsBase (`Guest::syscall`), since the VMCB holds them. The backend keeps a typed
+shadow of the VMCB, checked as a whole before each entry, as the VMX backend keeps one of the VMCS. Other parts of
+the view, too, need more than a VMCB field:
 - **Registers that VMRUN doesn't load:** the general registers other than RAX and RSP, which the trampoline swaps;
   the state that VMLOAD and VMSAVE move (FS, GS, TR, and LDTR with their hidden parts, KernelGsBase, STAR, LSTAR,
   CSTAR, SFMASK, and the SYSENTER MSRs), which the backend moves around each VMRUN; and DR0 to DR3, XCR0, IA32_XSS,
@@ -148,10 +150,9 @@ than a VMCB field:
     hv owns every CR4 bit that it hides from a guest, as VMX also needs, so a write that sets one exits to hv's
     handlers, which raise #GP. A write that the model says faults, which the processor should have stopped, or
     whose outcome the APM leaves open, is refused as unsupported. CR0 takes ET, and EFER.LMA follows PG under LME.
-    The VP gets a fresh ASID wherever the write would flush the TLB natively (§5.5.3) or the APM's software rule
-    makes a VMM that changes a guest's CR0 or CR4 flush (§15.16: CR0's PG, CD, NW, and WP, and CR4's PGE, PAE, and
-    PSE), since VMRUN loads them without flushing; LMSW and CLTS never need one. Under SVM, legacy PAE paging's PDPT
-    entries are checked as the processor translates, so a completed write reads none.
+    A write that must flush the TLB gives the VP a fresh ASID, as every such change of its registers does
+    ([tags](svm-events-and-paging.md#tags-and-invalidation)); LMSW and CLTS never need one. Under SVM, legacy PAE
+    paging's PDPT entries are checked as the processor translates, so a completed write reads none.
 - **EFER.SVME:** VMRUN refuses a guest whose EFER doesn't set it, so the backend sets it in the VMCB and intercepts
   the guest's EFER accesses, which see the guest's own bit, as CR4.VMXE is hv's on VMX. The interface's view holds
   the guest's own EFER: the block keeps the guest's SVME beside the VMCB, so that what a VMM writes reads back, and
@@ -218,7 +219,9 @@ sequenceDiagram
   anew. Elsewhere, and under TCG, the VP's value stays in the backend's own state, the trampoline switches the MSR
   by WRMSR, and the field stays 0. After each exit that defines the save area, the backend takes the VP's value back
   from its home and checks it against the block's bits (`Block::conclude_switch`): a value with another bit puts
-  back the state from before the entry and reports an unsupported exit.
+  back the state from before the entry and reports an unsupported exit. Either way, `Block::run` proves that each
+  VMRUN's guest finds the VP's value and that hv gets back the one that it leaves, given what docs/TRUSTED.md says
+  of the trampoline and of VMRUN (`Block::run_raw`).
 - IA32_DEBUGCTL: VMRUN loads it only under LBR virtualization, which hv leaves off, so the trampoline loads the VP's
   value after the DIV0 clear (`Block::prepare_switch`), and right after it saves the guest's registers it reads the
   guest's value back and loads hv's, 0. hv's value is 0 from SVM's enabling on (`cpu::enable` clears it), so a VP
@@ -262,6 +265,10 @@ sequenceDiagram
   from a block that passes the entry checks. The check gives a token (hv-virt's `Refreshed`), which borrows the CPU's
   slot for its checks until the VMRUN: `enter`'s caller hands one for the first VMRUN, and before each later one, the
   re-entry hook (below) makes the check and returns its token, which borrows the slot on (`Loan`).
+- The processor keeps a record of its runs, as a ghost (`Cpu::spec_runs`), to which only the trusted VMRUN adds: the
+  view of the guest's block, and what the guest found in the processor's registers and left there. So
+  `Processor::enter` says of each VMRUN that it makes that the guest ran on its own registers, with the controls that
+  hv gave it (T3, T6, #3026; `block::run::regs`).
 - An entry that the run path makes again within one `enter`, after an exit that the interface doesn't see (an SMI, a
   step, or an instruction that the backend completes), first calls hv's re-entry hook (`Reentry::reenter`), which
   does the work that `enter`'s caller does before the first entry, and passes the gate check again. If either holds

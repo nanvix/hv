@@ -36,8 +36,8 @@ const DRAIN_CALLS: usize = 8192;
 struct Page([u64; WORDS]);
 
 /// What a hypercall leaves in the registers: the result value in RAX, the control word in RCX, whose
-/// rep start index hv moves on when it continues a rep call, and a fast call's outputs in RDX and
-/// R8.
+/// rep start index hv moves on when it continues a rep call, and RDX and R8, of which hv changes only
+/// RDX, for a DispatchVp that succeeds.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Regs {
     pub result: CallResult,

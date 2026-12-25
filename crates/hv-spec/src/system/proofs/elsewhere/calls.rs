@@ -18,7 +18,7 @@ use crate::state::proofs::lemma_running;
 use crate::state::*;
 use crate::system::*;
 
-use super::{lemma_keeps_trans, lemma_stays_trans};
+use super::{lemma_keeps_trans, lemma_received_kept, lemma_stays_trans};
 
 verus! {
 
@@ -154,6 +154,10 @@ proof fn lemma_vp_call_stays(s: State, c: CpuId, call: Call, out: Output, len: n
         keeps_wait(s, effect(s, c, call, out, len), cpu),
 {
     lemma_running(s, cpu);
+    if let Call::AssertInterrupt { vp, vector, .. } = call {
+        let e = Event { source: IrqSource::Vmm, vector };
+        lemma_received_kept(s.vp(vp), vp, e, vp::assertion_receipt(out));
+    }
 }
 
 /// The effect of a valid simple call, by the root VP on CPU `c`, with output `out`, keeps the child

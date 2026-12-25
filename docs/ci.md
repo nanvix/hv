@@ -9,7 +9,7 @@ checks run on a development machine.
 
 | Workflow | Runs on | Jobs |
 |---|---|---|
-| `ci.yml` | Every pull request, whatever its base branch, and every push to `main`; on demand | `checks` (trust-report, lint, build, test, boot-smoke, exception-pf, vendor-refusal, missing-microcode, cpus-outside-hv, svm-probe, wrong-reads, svm-smoke, svm-guest, svm-root-smoke, svm-child-smoke, and hvloader, as steps), `verify` |
+| `ci.yml` | Every pull request, whatever its base branch, and every push to `main`; on demand | `checks` (trust-report, lint, build, test, boot-smoke, exception-pf, vendor-refusal, missing-microcode, cpus-outside-hv, smi-native, svm-probe, wrong-reads, svm-smoke, svm-guest, svm-root-smoke, svm-child-smoke, and hvloader, as steps), `verify` |
 | `linux-artifacts.yml` | Pull requests that change `docker/`, `packaging/`, `images/`, `root/hvdrv/`, the root's tools (`root/hvctl/`, `root/hv-testvmm/`, `root/libhv/`), `crates/hv-abi/`, the `child-payload` scenario's payload and driver, `tools/versions.toml`, or the workflow, and pushes to `main` that change them; nightly at 04:37 UTC; on demand | `linux-artifacts` |
 | `verify-stability.yml` | Nightly at 05:23 UTC; on demand, with its crates, variants, and base | `stability`, five jobs, then `table`, one table of their proof margins, on demand beside those of the branch's base ([below](#a-branchs-proof-margins)) |
 | `fuzz.yml` | Nightly at 03:17 UTC; on demand | `fuzz`: every target in `fuzz/`, in turn ([testing](testing.md#fuzzing)) |
@@ -35,6 +35,7 @@ The checks of `ci.yml`, each a step of the `checks` job but Verus, which has a j
 | `vendor-refusal` | `cargo xtask qemu vendor-refusal --accel tcg` | The `vendor-refusal` scenario passes: on TCG's CPU model with the vendor `CentaurHauls`, which keeps SVM and nested paging, hv names the vendor and runs no root rather than take SVM, then stops as in `boot-smoke`. Blocking since its clean days on `main` (below) |
 | `missing-microcode` | `cargo xtask qemu missing-microcode --accel tcg`, then `missing-microcode-allowed` and `missing-microcode-cpu1` | The three scenarios pass: on two CPUs that list none of the fixes against speculation that hv needs, hv refuses to start, and names what each lacks; with `hv.toml`'s development-only `unsafe_missing_microcode`, it warns instead and goes on; and it refuses too where CPU 1 alone lacks one ([testing](testing.md)). Blocking since its clean days on `main` (below) |
 | `cpus-outside-hv` | `cargo xtask qemu firmware-loop --accel tcg`, then `too-many-cpus` | Both scenarios pass: hv's INIT stops a program that its test-firmware-loop hook wrote over the loop in which the firmware left the other processors, as the root could, and on 65 CPUs, one more than hv runs on, hv refuses to start ([testing](testing.md), #3107). Non-blocking until its first clean day on `main` (below) |
+| `smi-native` | `cargo xtask qemu smi-native --accel tcg` | The `smi-native` scenario passes: without hv, an SMI handler of the root test payloads' own changes the registers of the CPU that wrote to the SMI command port, or of another one, and each finds what it changed ([testing](testing.md), #3123). Non-blocking until its first clean day on `main` (below) |
 | `svm-probe` | `cargo xtask qemu svm-probe --accel tcg` | The `svm-probe` scenario passes: the runner's QEMU runs a guest under SVM with nested paging under TCG, which M8's SVM scenarios need ([testing](testing.md)) |
 | `wrong-reads` | `cargo xtask qemu wrong-reads --accel tcg` | The `wrong-reads` scenario passes: the probe for the wrong reads under nested WHPX (#2590) runs for 10 seconds, with an L2 under SVM with nested paging on each of four CPUs, and ends with nothing read wrong ([testing](testing.md)). Blocking since its clean days on `main` (below) |
 | `svm-smoke` | `cargo xtask qemu svm-smoke --accel tcg` | The `svm-smoke` scenario passes: hv boots on four CPUs with SVM and nested paging and with 52-bit physical addresses, of which it uses the 48 that the root's NPT maps, and the SVM backend's stages pass as they land ([testing](testing.md)) |
@@ -55,8 +56,9 @@ tests, and verifies `hv-spec` alone; one that touches only `docs/` checks no pac
 instead when the diff includes an input that they all share: `Cargo.lock`, the workspace's `Cargo.toml`,
 `rust-toolchain.toml`, `tools/versions.toml`, `rustfmt.toml`, `clippy.toml`, `.cargo/`, `.github/`, or `xtask/`. That
 also happens when git can't compute the diff. `cargo fmt --check` always covers the workspace, and `trust-report`,
-`boot-smoke`, `exception-pf`, `vendor-refusal`, `missing-microcode`, `cpus-outside-hv`, the SVM scenarios, and
-`hvloader` always run in full. Pushes to `main`, runs on demand, and the nightly stability runs check everything.
+`boot-smoke`, `exception-pf`, `vendor-refusal`, `missing-microcode`, `cpus-outside-hv`, `smi-native`, the SVM
+scenarios, and `hvloader` always run in full. Pushes to `main`, runs on demand, and the nightly stability runs check
+everything.
 
 The checks that build Rust share one job because hv shares the organization's 20 hosted job slots on GitHub Free,
 and under contention a job waits far longer for a runner than it runs: over a day of pull requests (2026-12-02), each
@@ -82,15 +84,15 @@ blocked since 2026-12-23 (#2734): every run on `main` that reached it since it l
 it. Of the runs that were cancelled by hand on 2026-12-23, one had passed it first, and the others hadn't reached it.
 `missing-microcode` started so on 2026-12-23 (#2794), its first clean day on `main`, and has blocked since 2026-12-24
 (#2734): every run on `main` that reached it since its scenarios last changed, on 2026-12-23, had passed all three.
-`cpus-outside-hv` starts so with #3107.
+`cpus-outside-hv` starts so with #3107, and `smi-native` with #3123.
 Verus, the slowest check, keeps a job of its own.
 
 A pull request that changes only documentation (`docs/`, `LICENSE`, and Markdown files outside every cargo package,
 since rustdoc can include a package's own) skips `lint`, `build`, `test`, `boot-smoke`, `exception-pf`,
-`vendor-refusal`, `missing-microcode`, `cpus-outside-hv`, the SVM scenarios, `hvloader`, and the work of `verify`. Each
-job's first step after the checkout finds that out from the same diff, and the jobs then report success, so the
-required checks still appear. Nothing in `lint` applies to documentation today. `trust-report` always runs, because
-it reads `docs/TRUSTED.md`.
+`vendor-refusal`, `missing-microcode`, `cpus-outside-hv`, `smi-native`, the SVM scenarios, `hvloader`, and the work of
+`verify`. Each job's first step after the checkout finds that out from the same diff, and the jobs then report success,
+so the required checks still appear. Nothing in `lint` applies to documentation today. `trust-report` always runs,
+because it reads `docs/TRUSTED.md`.
 
 A new push to a pull request cancels the run that it supersedes. Each push to `main` gets a concurrency group of its
 own, so that every merge commit gets a result: GitHub keeps only the newest pending run of a group, and a shared
@@ -465,9 +467,18 @@ with the root payloads, and 2026-12-24 for the other four. `svm-child-smoke` had
 closed on 2026-12-22.
 `child-linux-snapshot` and `svm-child-linux-snapshot` have blocked since 2026-12-24 too (#3014): that day's nightly, the
 first run on `main` that had them, passed them on every job of their vendor. It was their first clean day there.
-`child-linux-apic-timer`, `child-snapshots`, and their twins under SVM stay non-blocking until a clean day on `main`
-with two fixes of 2026-12-24 (#3014): the first one's checks failed on slow Intel runners (#3013), and `child-snapshots`
-looks for its children's last lines, which could get lost when a child powers off (#3052).
+`child-linux-apic-timer`, `child-snapshots`, `svm-child-linux-apic-timer`, and `svm-child-snapshots` have blocked since
+2026-12-25 (#3014). A dispatch on `main` that morning, run 51741145200, was the first run there with two fixes of the
+day before, and passed them on every job of their vendor: a Xeon 8573C and a 6973P-C one, and two EPYC 9V74, a 7763, and
+a 9V45 one. The fixes are #3062, for the timer pair's checks, which had failed on slow Intel runners (#3013), and #3059,
+for a child's last line, which could get lost when it powers off (#3052). Their first clean day on `main` was
+2026-12-24, but for `child-linux-apic-timer`, which failed on a Xeon 6975P-C in that day's nightly, before the fixes:
+its first was 2026-12-25. The dispatch drew no 6975P-C, but with #3062's checks, the scenario had passed all 81 of its
+boots there in lane runs 51607633481 and 51629556594.
+`child-linux-hv1` has blocked since 2026-12-25 too (#3218). It had stayed non-blocking for the slow exits of the Xeon
+6975P-C runners (#2374), where it last missed its limit on `main` on 2026-12-20. The nightly of 2026-12-24 and that
+dispatch, the only runs on `main` since what it runs last changed, passed it on all five of their Intel jobs, one of
+them on a 6975P-C. Its first clean day on `main` since that change was 2026-12-24.
 
 
 The lane's `images` job builds the Linux images once per run, on any runner, before the other jobs start. It downloads
@@ -526,9 +537,9 @@ timers, which the root's OpenVMM emulates in either stage, costs it several exit
 and leaves its CPUs little time for anything else. Times from before #2850 don't compare with later ones, though: the
 child's init read three MSRs 2,000 times each then, and reads them 100 times now. Those reads took 146 to 419 s of the
 338 to 562 s that its one-VP twin in stage B needed on three 6975P-C runners (lane run 50711824985). Since #2850, the
-child has been up in time there in all ten of its runs: after 83 to 637 s in stage B, in nine, and after 337 s in stage
-A, in one (runs 51248048143, 51261001543, 51304719876, and 51334073774). The runs of 337 and 637 s also had an RCU
-stall. It stays non-blocking while those exits are open (#2374).
+child has been up in time there in all 21 of its boots until 2026-12-25: after 637 s at most in stage B, in 20, and
+after 337 s in stage A, in one (the first ten in runs 51248048143, 51261001543, 51304719876, and 51334073774). The boots
+of 337 and 637 s also had an RCU stall. If it isn't up in time there again, #2374 has what's known.
 `child-azurelinux` stays out
 of the list, and a dispatch can still name it: its UEFI firmware is still in DXE when OpenVMM's watchdog fires, after
 121 s, with or without a 50 ms floor on its synthetic timer's tick (runs 47619492533 and 47657544003). It still fails
@@ -566,12 +577,13 @@ scenarios have taken over those children and their checks. What the lane showed 
     VP, it did on the one of lane run 50838690633, and didn't on the four of 51062911604, 51253576343, and 51261001543.
     On two VPs, it did on all three of 51304719876, at 8 to 11 s, and didn't on the ones of 51261001543 and
     51351790043. The second VP doesn't seem to matter, though: what separates the boots that overflow from the others,
-    in either stage and with either build, is how fast the firmware runs from its start (#2914). Stage A's overflowed
-    on all four EPYC 7763 runners that it had in these runs. It has overflowed on EPYC 9V74 runners since (lane runs
-    51428443096 and 51455439101). The 180 boots that #2108 has times for show the edge: from its "set gpa for
-    diagnostics" to its first `IoMmuLibInit` line, the firmware took less than 3.68 s in 129, none of which overflowed,
-    and more than 3.79 s in 39, all of which did, as did 9 of the 12 between. So an overflow under 3.68 s would be a new
-    fault.
+    with one exception, in either stage and with either build, is how fast the firmware runs from its start (#2914).
+    Stage A's overflowed on all four EPYC 7763 runners that it had in these runs. It has overflowed on EPYC 9V74 runners
+    since (lane runs 51428443096 and 51455439101). In the 206 boots timed until 2026-12-25, the firmware took more than
+    3.79 s from its "set gpa for diagnostics" to its first `IoMmuLibInit` line in 45, all of which overflowed, as did 9
+    of the 12 that took 3.68 to 3.79 s. Of the 149 faster ones, one did, after 3.55 s, and only at 26 s on OpenVMM's
+    clock. So a fast start doesn't make an overflow a new fault, but another place would: all 55 so far logged
+    `PAGE FAULT STACK OVERFLOW` with SynicTimerDxe on the stack, and ended in a triple fault at the same instruction.
 - **The Azure Linux child under VT-x,** now `child-azurelinux`'s: with hv's release build, its firmware was still in DXE
   on two Xeon 6975P-C runners when OpenVMM's watchdog fired, at 121.6 s (lane run 50718447254), as stage A's is.
 - **The rehearsal of the new default,** lane run 51261001543: the plain children asked for stage B by name, and all of

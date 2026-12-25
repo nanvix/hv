@@ -15,9 +15,9 @@
 //!   bitmap.
 //!
 //! `lemma_loaded` shows that each value is the one that the VP's registers in its view give
-//! (`hw`). The model leaves two registers out (`modeled`): IA32_SPEC_CTRL, which the backend keeps
-//! beside the control block, and IA32_DEBUGCTL, which the control block holds and the ABI doesn't
-//! name. Both are the VP's own, which only its runs and hv change.
+//! (`hw`). The model leaves two registers out (`modeled`): IA32_SPEC_CTRL and IA32_DEBUGCTL, which
+//! the control block holds and the ABI doesn't name. Both are the VP's own, which only its runs and
+//! hv change.
 
 use vstd::prelude::*;
 
@@ -189,8 +189,7 @@ pub open spec fn segment_value(g: hv_virt::guest::spec::Guest, s: Segment) -> in
 }
 
 /// The values that the world switch loads into hardware register `r`, one that a child reaches,
-/// from record `rec` for its VP's runs (`spec::switched`), in `hw`'s format. IA32_SPEC_CTRL has
-/// none here: the backend keeps it beside the control block, outside hv-virt's view of it.
+/// from record `rec` for its VP's runs (`spec::switched`), in `hw`'s format.
 pub open spec fn loaded<B: ControlBlock>(rec: Record<B>, r: HwReg) -> Seq<int> {
     let g = rec.block.guest();
     match r {
@@ -235,6 +234,8 @@ pub open spec fn loaded<B: ControlBlock>(rec: Record<B>, r: HwReg) -> Seq<int> {
             seq![g.reg(Reg::Efer) as int]
         } else if index == IA32_DEBUGCTL {
             seq![g.reg(Reg::DebugCtl) as int]
+        } else if index == IA32_SPEC_CTRL {
+            seq![g.spec_ctrl as int]
         } else if software_msr(index) {
             seq![rec.msrs[msr_slot(index)] as int]
         } else {

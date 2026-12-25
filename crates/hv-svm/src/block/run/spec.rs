@@ -24,8 +24,8 @@ use crate::asid::Slot;
 use crate::block::entry::spec::{at_vmrun, valid};
 use crate::block::run_msrs::spec::{debugctl, guest_spec_ctrl};
 use crate::block::{Block, DEBUGCTL_BTF, SVME};
-use crate::cpu::Cpu;
 use crate::cpu::spec::{moves_spec_ctrl, switch};
+use crate::cpu::{Cpu, Vmrun};
 use crate::step::spec::vectors;
 use crate::view::spec::{normalized, segment_reg};
 use crate::vmcb::{Save, Segment, Vmcb};
@@ -52,8 +52,9 @@ impl Prepared<'_> {
     ///   VMCB's nested root and the block's VP tag, no flush has retired it, and TLB_CONTROL flushes
     ///   every ASID where the processor owes that;
     /// - the check that came first is this processor's, of that nested root;
-    /// - the trampoline's switch `s` is this run's (`switched`, T6), and its IA32_DEBUGCTL is one that
-    ///   every processor takes, with no bit but BTF, and none while a step is armed.
+    /// - the trampoline's switch `s` is this run's (`switched`, T6), its IA32_DEBUGCTL is one that
+    ///   every processor takes, with no bit but BTF, and none while a step is armed, and the block
+    ///   has the VP's IA32_SPEC_CTRL where this processor takes it from.
     ///
     /// It's opaque, so that the run path hands it on without the composed VMCB's terms.
     #[verifier::opaque]
@@ -76,6 +77,7 @@ impl Prepared<'_> {
             &&& r.generation == pool.spec_generation()
             &&& self.permit.check().root() == v.control.nested_cr3
             &&& self.permit.check().cpu() == pool.spec_cpu()
+            &&& b.virtualizes_spec_ctrl() == moves_spec_ctrl(caps@)
             &&& s == switched(cpu, b, self.armed)
             &&& s.guest_debugctl & !DEBUGCTL_BTF == 0 && (self.armed ==> !s.debugctl)
         }
@@ -102,6 +104,29 @@ pub open(crate) spec fn switched(cpu: Cpu, b: Block, armed: bool) -> Switch {
         debugctl: debugctl(b, armed) != 0,
         ..s
     }
+}
+
+/// What a run makes of its trampoline switch, from `before` to `after`: it changes nothing but the
+/// guest's value of each MSR that the switch takes.
+pub open spec fn switch_kept(before: Switch, after: Switch) -> bool {
+    &&& after == (Switch {
+        guest_spec_ctrl: after.guest_spec_ctrl,
+        guest_debugctl: after.guest_debugctl,
+        ..before
+    })
+    &&& !before.spec_ctrl ==> after.guest_spec_ctrl == before.guest_spec_ctrl
+    &&& !before.debugctl ==> after.guest_debugctl == before.guest_debugctl
+}
+
+/// VMRUN `v` entered block `taken`, with a step's intercepts exactly if `armed`: by the VMRUN's own
+/// record, hv composed it from that guest, and its VMCB was the one that hv composes from that block
+/// (`Prepared::of`). Only a VMRUN gives such a record (`Block::run_raw`), so hv's code can't make one
+/// up.
+#[verifier::opaque]
+pub open(super) spec fn entered_from(v: Vmrun, taken: Block, armed: bool) -> bool {
+    &&& v.guest() == taken.guest()
+    &&& exists|caps: SvmCaps, invlpgb: bool, asid: u32, tlb: u8|
+        v.given().vmcb == #[trigger] at_vmrun(caps, taken, invlpgb, vectors(armed), asid, tlb)
 }
 
 /// A VMRUN as its checks see it (T8): the processor's SVM capabilities, and the VMCB that VMRUN
@@ -212,12 +237,13 @@ pub open(super) spec fn holds(s: Snapshot, b: Block) -> bool {
     &&& s.controls == b.controls
 }
 
-/// Blocks `a` and `b` hold the same state: the same VMCB, at the same address, and the same values
+/// Block `a` holds the same state as `b`: the same VMCB, at the same address, and the same values
 /// beside it. Only the permissions that reach their VMCBs (`proofs::lemma_same`) and their ASIDs
-/// (`Block::give_up_asid`) may differ.
+/// (`Block::give_up_asid`) may differ, and `a`'s suits the guest if `b`'s does.
 pub open(super) spec fn same(a: Block, b: Block) -> bool {
     &&& alike(a, b)
     &&& a.page().reserved_6e8 == b.page().reserved_6e8
+    &&& b.asid_suits() ==> a.asid_suits()
 }
 
 /// Blocks `a` and `b` hold the same state but, maybe, the bytes after the VMCB's state-save area,
@@ -313,6 +339,16 @@ pub open spec fn settled_rflags(x: u64, cr0: u64, efer: u64) -> u64 {
 pub open spec fn rflags_kept(s: Save, y: u64) -> bool {
     &&& rflags_held(y) & !0x2_0000u64 == rflags_held(s.rflags) & !0x2_0000u64
     &&& bit(s.cr0, 0) && !bit(s.efer, 10) ==> rflags_held(y) == rflags_held(s.rflags)
+}
+
+/// Guest `g` still has what block `b` holds, after a run, of what hv-svm itself changes around a
+/// run: RIP, RFLAGS (`rflags_kept`), DR6, and the pending debug exceptions, which only the block
+/// has.
+pub open spec fn adjusted_kept(b: Block, g: Guest) -> bool {
+    let h = b.guest();
+    &&& g.reg(Reg::Rip) == h.reg(Reg::Rip) && g.reg(Reg::Dr6) == h.reg(Reg::Dr6)
+    &&& rflags_kept(b.page().save, g.reg(Reg::Rflags))
+    &&& g.reg(Reg::PendingDebug) == h.reg(Reg::PendingDebug)
 }
 
 /// The bits of CR0 and CR4 that hv owns in guest `taken`, from before an entry, are in guest `g`,

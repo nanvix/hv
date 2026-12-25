@@ -49,9 +49,11 @@ fn with_request(m: Mitigations, request: &'static AtomicBool) -> Cpu {
         hsave: 0x1000,
         mitigations: m,
         times_set: Ghost::assume_new(),
+        written: Tracked::assume_new(),
         asids,
         flush_request: request,
         r_init: true,
+        runs: Ghost::assume_new(),
     }
 }
 

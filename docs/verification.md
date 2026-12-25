@@ -348,12 +348,23 @@ selects: erased for plain builds, and through the Verus driver for verification,
   the run and the exit read (#2524). Returns count as well, since each one proves all of the function's ensures:
   the loop of hv-vp's `child::run`, with nine returns, took from 34.6% to 83.7% under seeds 0 to 13, and from
   22.9% to 23.4% under seeds 0 to 3 and `-V spinoff-all` once the entry and its three returns for an entry that
-  ran nothing went to a function of their own, `enter_run` (#2746). A lemma routes too: hv-spec's T6 lemmas over a
-  child's exits and calls took up to 66.7% while each proved every kind of exit or call in one query, and at most
-  22.8% with each kind in a lemma of its own. What each kind's lemma takes counts as well: one that took the system
-  invariant where it needed only the VP's existence, which the router gets once, took 28.96% rather than 16.84%
-  (#2691). The steps after a call count, too: hv-svm's `enter_once` had grown back to 69.8%, and takes 8.1% since
-  those after its run are in `Runner::conclude_run` (#3025).
+  ran nothing went to a function of their own, `enter_run` (#2746). It had grown back to 28.8%, and takes
+  15.3% since its four returns before an entry are in `before_entry`, which takes 6.3% (#3034). A `match`'s
+  arms count like returns: `child::handle_exit` took 29.5%, and 12.1% once the exits that hv doesn't handle
+  itself were in `unserved_exit`, which takes 3.7% (#3211). A lemma routes
+  too: hv-spec's T6 lemmas over a child's exits and calls took up to 66.7% while each proved every kind of
+  exit or call in one query, and at most 22.8% with each kind in a lemma of its own. What each kind's lemma
+  takes counts as well: one that took the system invariant where it needed only the VP's existence, which the
+  router gets once, took 28.96% rather than 16.84% (#2691). The steps after a call count, too: hv-svm's
+  `enter_once` had grown back to 69.8%, and takes 8.1% since those after its run are in `Runner::conclude_run`
+  (#3025).
+- **Where to split a query is worth a trial:** the goals needn't be what costs. hv-vp's
+  `answered::lemma_flush_regs` took 50.0%, and each of its two goals alone, one for each stage, 40.7% and 54.4%.
+  What cost was to find in one query what hv-spec's steps do to the VP's registers, and what hv's return does to
+  the record's. With the first in a lemma of its own (`flushed::lemma_flush_returns`, 14.8%), it takes 4.0%. And
+  half a split can cost more than none: with what a run keeps of its block in a lemma, hv-svm's `Block::run` went
+  from 47.2% to 72.5%, and with the registers' part in a function of its own as well, it takes 9.7% (#3020). To
+  compare several splits in one run, put each into a copy of the function beside it.
 - **An invariant keeps its definitions' bodies out of the queries that don't change what they say:** a
   quantifier in an invariant fires in every query that assumes the invariant and holds a term that matches
   its trigger. hv-vp's port invariant said of every record `r` that `M::parked(r) ==

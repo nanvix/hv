@@ -13,14 +13,31 @@
 //!
 //! Two parties write the words, each with a token of its own:
 //! - the VP port, under the partition table's lock, asserts events (`set`) with the `mark`, which
-//!   follows its writes;
-//! - the owner of the VP's record writes with the `sealed` flag: a dispatch while it's clear, which
+//!   follows its writes, whether the seal is shut or open;
+//! - the owner of the VP's record writes with the `seal`: a dispatch while it's open, which
 //!   takes the event that it injects (`unset`), and asserts the run page's (`give`), and the VP
-//!   port while it's set, which replaces words (`store`).
+//!   port while it's shut, which replaces words (`store`).
 //!
 //! As the port takes a VP's record, it looks at the words (`look`): the mark takes them, and the
-//! flag is set. From then on, until the record's owner clears it (`unseal`), only the port writes,
+//! seal is shut. From then on, until the record's owner opens it (`unseal`), only the port writes,
 //! so the mark is the words (`marked`), and the port knows what they hold.
+//!
+//! An open seal has the number of writes so far that cleared bits. By that count, a dispatch knows
+//! that no write cleared bits between two of its reads (`spec::quiet`):
+//! - **Who opens the seal.** A slot has one. The owner of the VP's record has it, or the slot's
+//!   word while there's no owner. Opening it needs the seal itself, so no one but the owner can. A
+//!   dispatch does, for its run (`Slot::take_unsealed`).
+//! - **Who clears bits.** Two writes do, and both need the seal: `store` needs it shut, and `unset`
+//!   needs it open. So while a dispatch has it open, no other CPU can clear a bit. All that another
+//!   CPU can do is to assert events (`set`), which sets bits.
+//! - **Why the seal's count is right.** The words count both of these writes (`Words::clears`). The
+//!   seal takes their count as it opens, so shutting it and opening it again hides no write, and
+//!   each `unset` adds one to both counts. So the two are the same for as long as the seal is open
+//!   (`counts`).
+//!
+//! So the history's entry for a read under the open seal has the seal's count (`counted`). If the
+//! dispatch cleared nothing between two reads, their entries have the same count, and then bits
+//! only joined the words from one to the other (`only_grew`).
 
 // The machine's module is named after it, and only ghost code reads the fields of its state.
 #![allow(dead_code, non_snake_case)]
@@ -48,6 +65,14 @@ pub struct Words {
     pub words: Seq<u64>,
     pub clears: nat,
     pub events: Set<Event>,
+}
+
+/// The seal of a slot's event words, of which there's one. While it's shut, only the VP port writes
+/// the words. While it's open, only its holder can clear bits, and `clears` is the number of writes
+/// so far that did, which is the words' own count (`Words::clears`).
+pub enum Seal {
+    Shut,
+    Open { clears: nat },
 }
 
 /// Every bit of `a` is in `b`.
@@ -104,11 +129,10 @@ tokenized_state_machine! {
             #[sharding(variable)]
             pub mark: Words,
 
-            /// The words are sealed: no write but the port's comes. The owner of the VP's record
-            /// carries it, a claim or the token of a VP that's parked shut, and the slot's word
-            /// while no one owns the record.
+            /// The words' seal. The owner of the VP's record carries it, a claim or the token of a
+            /// VP that's parked shut, and the slot's word while no one owns the record.
             #[sharding(variable)]
-            pub sealed: bool,
+            pub seal: Seal,
         }
 
         init! {
@@ -118,7 +142,7 @@ tokenized_state_machine! {
                 init now = none();
                 init history = Map::empty().insert(0, none());
                 init mark = none();
-                init sealed = true;
+                init seal = Seal::Shut;
             }
         }
 
@@ -140,7 +164,7 @@ tokenized_state_machine! {
         // joins the events.
         transition! {
             give(i: nat, bits: u64, e: Event) {
-                require !pre.sealed;
+                require pre.seal is Open;
                 require e.source is Vmm && e.vector < 256 && place(e.vector) == (i as int, bits);
                 remove word -= [i => let w];
                 add word += [i => w | bits];
@@ -151,10 +175,11 @@ tokenized_state_machine! {
         }
 
         // A dispatch's write clears the bits of `bits` in word `i`, and every event whose place it
-        // clears leaves.
+        // clears leaves. The words count it (`with_cleared`), and so does their seal.
         transition! {
             unset(i: nat, bits: u64) {
-                require !pre.sealed;
+                require pre.seal is Open;
+                update seal = Seal::Open { clears: pre.seal->clears + 1 };
                 remove word -= [i => let w];
                 add word += [i => w & !bits];
                 update time = pre.time + 1;
@@ -164,10 +189,11 @@ tokenized_state_machine! {
         }
 
         // The VP port's write makes sealed word `i` hold `v`: the events whose places the word has
-        // leave, and the VMM's with the places that `v` has join.
+        // leave, and the VMM's with the places that `v` has join. The words count it as a write
+        // that clears bits (`with_stored`).
         transition! {
             store(i: nat, v: u64) {
-                require pre.sealed;
+                require pre.seal is Shut;
                 require storable(i as int, v);
                 remove word -= [i => let _w];
                 add word += [i => v];
@@ -182,14 +208,23 @@ tokenized_state_machine! {
         transition! {
             look() {
                 update mark = pre.now;
-                update sealed = true;
+                update seal = Seal::Shut;
             }
         }
 
-        // The owner of the VP's record unseals the words, for its writes.
+        // The owner of the VP's record unseals the words, for its writes. The seal takes the number
+        // of writes until now that cleared bits, and counts on from there.
         transition! {
             unseal() {
-                update sealed = false;
+                update seal = Seal::Open { clears: pre.now.clears };
+            }
+        }
+
+        // While the words are open, their seal counts the writes so far that cleared bits.
+        property! {
+            counted() {
+                require pre.seal is Open;
+                assert pre.now.clears == pre.seal->clears;
             }
         }
 
@@ -215,7 +250,7 @@ tokenized_state_machine! {
         property! {
             marked_word(i: nat) {
                 have word >= [i => let w];
-                require pre.sealed;
+                require pre.seal is Shut;
                 assert i < WORDS && pre.mark.words[i as int] == w;
             }
         }
@@ -223,7 +258,7 @@ tokenized_state_machine! {
         // While the words are sealed, the port's mark stands for its events.
         property! {
             marked_stands() {
-                require pre.sealed;
+                require pre.seal is Shut;
                 assert standing(pre.mark) by {
                     assert(pre.history.contains_key(pre.time));
                 };
@@ -275,7 +310,13 @@ tokenized_state_machine! {
         /// Sealed words are as the port's mark says.
         #[invariant]
         pub fn marked(&self) -> bool {
-            self.sealed ==> self.mark == self.now
+            self.seal is Shut ==> self.mark == self.now
+        }
+
+        /// An open seal counts the writes so far that cleared bits.
+        #[invariant]
+        pub fn counts(&self) -> bool {
+            self.seal is Open ==> self.seal->clears == self.now.clears
         }
 
         #[inductive(initialize)]

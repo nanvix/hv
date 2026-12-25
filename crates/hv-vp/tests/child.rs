@@ -21,13 +21,14 @@ use hv_spec::prim::{Gfn, Mapping};
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Caps, Intercepts, Native, TimeBound};
 use hv_virt::event::Injection;
-use hv_virt::exit::{CrOp, Exit, ExitInfo, HANDLED_LIMIT};
+use hv_virt::exit::{CrOp, Exit, ExitInfo, GivenUp, HANDLED_LIMIT};
 use hv_virt::flush::{CheckSlot, Flush, Refreshed, check_slot};
 use hv_virt::guest::{Activity, Reg, Segment};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_virt::reflect::RFLAGS_RF;
 use hv_vp::apic::{Activity as Side, Local, store};
+use hv_vp::child::calls::Calls;
 use hv_vp::child::{ApicBus, Events, HeldBus, Host, Stop, Windows, delivery_ok, take_event};
 use hv_vp::directory::events::Entry;
 use hv_vp::directory::interrupt::Fixed;
@@ -399,6 +400,7 @@ impl Host<Block> for Hv<'_> {
         _: Ghost<Block>,
         _: Tracked<&NestedRoot>,
         _: &'a mut CheckSlot,
+        _: &mut Tracked<Calls>,
     ) -> Option<Tracked<Refreshed<'a>>> {
         self.roots.push((p, root));
         (!self.closing).then(Tracked::assume_new)
@@ -543,7 +545,7 @@ impl Host<Block> for Hv<'_> {
         self.has_ibpb
     }
 
-    fn ibpb(&mut self) {
+    fn ibpb(&mut self, _: &mut Tracked<Calls>) {
         self.ibpbs += 1;
     }
 }
@@ -563,6 +565,8 @@ fn run(cpu: &mut Cpu, rec: &mut Record<Block>, hv: &mut Hv) -> (Stop, u32, bool)
         None,
         &mut Tracked::assume_new(),
         &mut check_slot(Ghost::assume_new()),
+        &mut Ghost::assume_new(),
+        &mut Tracked::assume_new(),
     );
     assert_eq!(pic, None);
     assert_eq!(wake, None);
@@ -727,6 +731,21 @@ fn physical_interrupts_and_nmis_return_to_the_root() {
     assert_eq!(hv.nmis, 0);
     assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, Stop::Interrupted);
     assert_eq!(hv.nmis, 1, "hv serves its requests after an NMI exit");
+}
+
+#[test]
+fn hv_acts_on_an_nmi_and_a_machine_check_whose_exit_the_backend_gave_up() {
+    for (gives_up, stop, nmis) in [
+        (None, Stop::Shutdown, 0),
+        (Some(GivenUp::Nmi), Stop::Shutdown, 1),
+        (Some(GivenUp::MachineCheck), Stop::MachineCheck, 0),
+    ] {
+        let (mut cpu, mut rec) = child([Run::exit(Exit::Unsupported { reason: u32::MAX }, 0)]);
+        cpu.gives_up = gives_up;
+        let mut hv = Hv::default();
+        assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, stop, "{gives_up:?}");
+        assert_eq!(hv.nmis, nmis, "{gives_up:?}");
+    }
 }
 
 #[test]
@@ -958,6 +977,8 @@ fn run_b(
         pic,
         &mut Tracked::assume_new(),
         &mut check_slot(Ghost::assume_new()),
+        &mut Ghost::assume_new(),
+        &mut Tracked::assume_new(),
     );
     (stop, left)
 }
@@ -2770,6 +2791,7 @@ fn dispatch_in<'a>(
         RULES,
         Ghost::assume_new(),
         &mut check_slot(Ghost::assume_new()),
+        &mut Tracked::assume_new(),
     )
 }
 

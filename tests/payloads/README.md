@@ -52,10 +52,10 @@ intercept ENCLS, each exits to hv, which raises #UD. A native #UD, from a proces
 looks the same, so the case counts hv's ENCLS exits in Stats' exits scope too, and skips, saying
 so, where none comes, as under KVM's nested VMX. The skip's reason says whether ENCLS raised #UD,
 as a processor without SGX1 does, or ran past its #UD checks without an exit. hv's boot line
-`vmx: the root's ENCLS ...` on COM1 says whether hv intercepts ENCLS: where it does, on a processor
-with SGX1, the case must pass, and a skip there is a regression. A processor that offers the
-control without SGX1 raises #UD before the exit, and the case skips with the first reason: hv hides
-SGX from the root's CPUID, so the case can't check SGX1 itself.
+`vmx: every guest's ENCLS ...` on COM1 says whether hv intercepts ENCLS: where it does, on a
+processor with SGX1, the case must pass, and a skip there is a regression. A processor that offers
+the control without SGX1 raises #UD before the exit, and the case skips with the first reason: hv
+hides SGX from the root's CPUID, so the case can't check SGX1 itself.
 The `world` case runs a child's VP through DispatchVp. Part of it, `world/own_exits.rs`, has the VP
 run the instructions that hv answers itself, and reads from Stats' exits scope whether each one
 exited to hv, so that a check of hv can be told from a check of the processor; its table says who
@@ -65,9 +65,11 @@ completes. WHPX's nested VMX forces MONITOR's and MWAIT's exits, so there the tw
 answer, but not that hv asked for the exits, and their lines say so. WBINVD and PAUSE complete, in
 hv or below it, as the platform decides, and the check's line says which. MONITORX and MWAITX, on
 AMD's processors, raise #UD, from hv, which counts no exit for them, or from a processor without
-them. GETSEC's #UD is the processor's own, without an exit. MONITOR's and MWAIT's checks skip where
-the two raise #UD without an exit and the root's CPUID doesn't list MONITOR, as on a processor that
-lacks them or whose firmware turned them off.
+them. GETSEC's #UD is the processor's own, without an exit. ENCLS must exit once and raise #UD
+wherever the root's exits, which the check tries in the same boot. Elsewhere the processor answers
+the VP itself, with #UD or #GP, and the check skips. MONITOR's and MWAIT's checks skip where the two
+raise #UD without an exit and the root's CPUID doesn't list MONITOR, as on a processor that lacks
+them or whose firmware turned them off.
 The `zeroing` case fills pages with a pattern, deposits them into an empty pool, has a child take
 some of them for its tables and give them back, and checks that every page it withdraws reads
 back as zeros, whether it held a table or hv never used it.
@@ -152,6 +154,16 @@ The `dma` case runs only on a machine with QEMU's `edu` device, as in `root-dma-
 a page of the root's to another by the device's DMA, then deposits the second page and aims a DMA
 read and a DMA write at it: VT-d blocks both, and the case finds hv's report of each fault in hv's
 log. Once withdrawn, the page takes the device's DMA again.
+The `smi` case runs alone, with `smi` on the command line, since it takes system management mode (SMM)
+over: on QEMU's Q35, and only where the firmware leaves SMM alone, as QEMU's qboot does, and OVMF
+where `cargo xtask qemu` boots it. It gives each CPU an SMI handler of its own, and has QEMU send the SMI of each
+write to the SMI command port to every CPU, as a real chipset does. The handlers wait for each other, and then
+those of the CPUs that the case names add 1 to 15 of their registers and complement CF, as a firmware's handler
+answers in registers. Natively, as `smi-native` runs it, that's what a CPU finds: its answer, when it gives
+a command itself, and as many changes as there were commands, when another CPU gives them. As a control, the
+case first has the handler change nothing. It also gives commands in the other widths, and reads the port.
+Under hv, no command may change another CPU's registers, which are hv's while that CPU runs hv. hv breaks
+there today (#3123).
 
 ## As a child's kernel
 
@@ -194,6 +206,7 @@ With `child=resets` and `child=rounds`, the payload runs a case for a child on t
 | `chain` | Booted through PVH, boot the PVH loader's first module, the payload's own flat image, through the Linux boot protocol, as hv's root loader would, but a page below 18 MiB, off its alignment, instead of running the cases. The payload that boots moves itself up, and runs them |
 | `child` | Run a child's cases in place of the root's, and then power off ([above](#as-a-childs-kernel)). `child=resets` or `child=rounds`: run that case for a child on two VPs or more |
 | `nested` | With `env=hv`: hv runs under another hypervisor, as in QEMU, where it hides MONITOR and MWAIT from the root |
+| `smi` | On QEMU's Q35: run the `smi` case alone, in place of the root's |
 | `partitions=<n>` | With `env=hv`: the partition cap, the root's included, that hv.toml gives hv, which hv's limits leaf reports (default 256, hv.toml's) |
 
 The payload ignores every other word.

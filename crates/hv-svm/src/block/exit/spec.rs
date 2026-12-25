@@ -5,7 +5,7 @@
 
 use hv_hwspec::svm::caps::SvmCaps;
 use hv_hwspec::svm::delivery::interrupt_shadow;
-use hv_hwspec::svm::exit::{VMEXIT_EXCP0, VMEXIT_NMI};
+use hv_hwspec::svm::exit::{VMEXIT_EXCP0, VMEXIT_INTR, VMEXIT_IRET, VMEXIT_NMI, VMEXIT_SMI};
 use hv_spec::exit as model;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps;
@@ -19,17 +19,21 @@ use vstd::prelude::*;
 use super::{End, Route, Routed};
 use crate::block::Block;
 use crate::block::complete::mode;
-use crate::block::events::spec::{exit_nmi_blocked, rewinds, rewound, window_open};
+use crate::block::events::spec::{
+    exit_interrupted, exit_nmi_blocked, rewinds, rewound, window_open,
+};
+use crate::block::run::regs::fault;
+use crate::decode as insn;
 use crate::exits::Handled;
 use crate::exits::cr::Access;
-use crate::exits::cr::spec::{access, operand, regs};
+use crate::exits::cr::spec::{access, done as cr_done, operand, regs};
 use crate::exits::decode::Decoded;
 use crate::exits::decode::spec::decode;
 use crate::exits::insn::Step;
-use crate::exits::insn::spec::step;
-use crate::exits::msr::spec::raises;
-use crate::step::spec::{finished, outcome};
-use crate::step::{Armed, BS, TF};
+use crate::exits::insn::spec::{instruction, step};
+use crate::exits::msr::spec::{done as msr_done, raises};
+use crate::step::spec::{armed as stepping_over, finished, outcome, stepping};
+use crate::step::{Armed, BS, Finished, TF};
 
 verus! {
 
@@ -150,16 +154,44 @@ pub open spec fn exited(b: Block, armed: Option<Armed>) -> Guest {
     }
 }
 
-/// Whether block `b`'s exit, after an entry that stepped the guest if `armed`, ends the step
-/// (`step::spec::outcome`'s `Exit`): the exit is the guest's, not the step's own.
-pub open spec fn stepped(b: Block, armed: Option<Armed>) -> bool {
+/// Guest `h` is the one that hv sees after an exit that it reports, which cut short the delivery of
+/// `i`, where the exit left guest `g` (`exited`): the same, but for NMIs, unblocked where that event is
+/// an NMI, since its handler doesn't run yet.
+#[verifier::opaque]
+pub open spec fn reported(g: Guest, i: Option<Injection>, h: Guest) -> bool {
+    h == (Guest { nmi_blocked: g.nmi_blocked && i != Some(Injection::Nmi), ..g })
+}
+
+/// The page fault that block `b`'s exit reports, by its address, if it's one (`run::regs::fault`).
+pub open spec fn page_fault(b: Block) -> Option<u64> {
+    fault(b.page().control.exit_code, b.page().control.exit_info2)
+}
+
+/// The event whose delivery block `b`'s exit with EXITINTINFO `events` cut short
+/// (`events::spec::exit_interrupted`), with the bytes `bytes` at RIP: a software event of the guest's
+/// own has the length of the instruction there.
+pub open spec fn cut(b: Block, events: u64, bytes: Seq<u8>) -> Option<Injection> {
+    let d = match instruction(mode(b.guest()), bytes) {
+        Some((insn, len, lock)) => Some(insn::Decoded { insn, len: len as u8, lock }),
+        None => None,
+    };
+    exit_interrupted(b.guest(), b.entry_rip(), b.page().save.rip, events, d)
+}
+
+/// Where what the step of block `b`'s entry caught goes, if it stepped the guest (`armed`,
+/// `step::spec::outcome`), and `Exit` if it didn't.
+pub open spec fn ended(b: Block, armed: Option<Armed>) -> Finished {
     let c = b.page().control;
-    armed matches Some(a) ==> outcome(
-        noted(b, c.exit_int_info),
-        a,
-        c.exit_code,
-        c.exit_info1,
-    ) is Exit
+    match armed {
+        Some(a) => outcome(noted(b, c.exit_int_info), a, c.exit_code, c.exit_info1),
+        None => Finished::Exit,
+    }
+}
+
+/// Whether block `b`'s exit, after an entry that stepped the guest if `armed`, ends the step
+/// (`ended`'s `Exit`): the exit is the guest's, not the step's own.
+pub open spec fn stepped(b: Block, armed: Option<Armed>) -> bool {
+    ended(b, armed) is Exit
 }
 
 /// What `Block::route` reads of the exit with code, EXITINFO1, and EXITINFO2 `exit` that left
@@ -185,6 +217,7 @@ pub open spec fn read(
         code,
         info1,
         info2,
+        control: b.page()@.control,
         dr6: g.reg(Reg::Dr6),
         kicked,
         window: window_open(g),
@@ -265,6 +298,179 @@ pub open spec fn source(t: Routed, info: ExitInfo) -> bool {
         &&& t.code == VMEXIT_NMI && t.kicked && t.window
         &&& info.exit is NmiWindow && info.reason == t.code as u32
     }
+}
+
+/// Route `r` takes guest `g` back in, as guest `left`, unchanged but for the event `i` to deliver at
+/// the next entry, or none.
+pub open spec fn goes_on(g: Guest, i: Option<Injection>, r: Route, left: Guest) -> bool {
+    r is Again && left == (Guest { injection: i, ..g })
+}
+
+/// hv's run path takes the exit with code `code` itself (`Block::own`), after an entry that kicked
+/// its own CPU for an NMI window if `kicked`: the kick's NMI, or IRET's, which hv intercepts while it
+/// tracks a blocked NMI.
+pub open spec fn own(code: u64, kicked: bool) -> bool {
+    code == VMEXIT_NMI && kicked || code == VMEXIT_IRET
+}
+
+/// How `r` takes guest `g` back in, as guest `left`, after an exit of hv's own (`own`) with code
+/// `code`, which cut short the delivery of `cut`: with that event to deliver again, or, after IRET's
+/// exit that cut none short, stepping over the IRET that `bytes` start with (`step::spec::armed`).
+pub open spec fn own_back(
+    g: Guest,
+    code: u64,
+    cut: Option<Injection>,
+    bytes: Seq<u8>,
+    r: Route,
+    left: Guest,
+) -> bool {
+    if code == VMEXIT_IRET && cut is None {
+        &&& r matches Route::Step(a) && stepping_over(g, bytes, true) == Some(a)
+        &&& left == stepping(g)
+    } else {
+        goes_on(g, cut, r, left)
+    }
+}
+
+/// Guest `g` with the event to deliver that its intercepted instruction raises, where hv makes `h`
+/// of it: an exception that the block doesn't intercept, or the event of an instruction for which
+/// hv's interface has no exit. None for any other `h`.
+pub open spec fn planned(g: Guest, h: Handled) -> Option<Guest> {
+    match h {
+        Handled::Raise { vector, error_code } => if g.allows_exit(
+            Exit::Exception { vector, error_code, payload: 0, software: false },
+        ) {
+            None
+        } else {
+            Some(Guest { injection: Some(Injection::Exception { vector, error_code }), ..g })
+        },
+        Handled::Deliver(e) => Some(Guest { injection: Some(e), ..g }),
+        _ => None,
+    }
+}
+
+/// The guest that goes back in after an exit of block `b`'s guest with code, EXITINFO1, and EXITINFO2
+/// `exit` for an intercepted instruction, whose bytes at RIP are `bytes`, on a processor with
+/// capabilities `caps`: as the backend's completion of the instruction leaves it
+/// (`exits::cr::spec::done`, `exits::msr::spec::done`), or with the event that it raises (`planned`).
+/// None where hv doesn't finish the instruction itself.
+#[verifier::opaque]
+pub open spec fn insn_back(
+    b: Block,
+    exit: (u64, u64, u64),
+    bytes: Seq<u8>,
+    caps: SvmCaps,
+) -> Option<Guest> {
+    let g = b.guest();
+    let msr = g.reg(Reg::Gpr(1)) as u32;
+    match step(g, exit.0, exit.1, exit.2, bytes) {
+        Step::Done(h, _) => planned(g, h),
+        Step::Cr { insn, len, size } => cr_done(caps, g, insn, len, size),
+        Step::Msr { write, len } => if raises(b, msr, write) {
+            planned(g, Handled::Raise { vector: 13, error_code: Some(0) })
+        } else {
+            msr_done(b, msr, write, len)
+        },
+        Step::Vmmcall { .. } => None,
+    }
+}
+
+/// How `r` takes block `b`'s guest back in, as guest `left`, after an exit `exit` that the run path
+/// leaves to `exits::decode`, which cut short the delivery of `cut`: after an SMI, a child's, which
+/// SMM has taken by then, with that event to deliver again, and after an intercepted instruction that
+/// hv finishes itself (`insn_back`). After any other exit, it doesn't.
+pub open spec fn decoded_back(
+    b: Block,
+    exit: (u64, u64, u64),
+    cut: Option<Injection>,
+    bytes: Seq<u8>,
+    caps: SvmCaps,
+    r: Route,
+    left: Guest,
+) -> bool {
+    match decode(exit.0, exit.1, exit.2, b.guest().reg(Reg::Dr6)) {
+        Decoded::Again => exit.0 == VMEXIT_SMI && goes_on(b.guest(), cut, r, left),
+        Decoded::Exit(_) => false,
+        Decoded::Instruction => r is Again && cut is None && insn_back(b, exit, bytes, caps)
+            == Some(left),
+    }
+}
+
+/// Where `f` takes the exit with code `code` back into guest `g`, only a step of hv's caught it: the
+/// step's own #DB, or a physical interrupt that the block doesn't intercept (`Again`), or an exception
+/// that it doesn't intercept, which goes to the guest (`Deliver`, `planned`).
+pub open spec fn step_caught(g: Guest, code: u64, f: Finished) -> bool {
+    match f {
+        Finished::Again => code == VMEXIT_EXCP0 + 1 || code == VMEXIT_INTR
+            && !g.intercepts.external_interrupt,
+        Finished::Deliver(e) => e matches Injection::Exception { vector, error_code } && code
+            == VMEXIT_EXCP0 + vector && planned(g, Handled::Raise { vector, error_code }) is Some,
+        Finished::Exit => true,
+    }
+}
+
+/// How `r` takes block `b`'s guest back in, as guest `left`, after an exit with code, EXITINFO1, and
+/// EXITINFO2 `exit`, which ended the entry's step as `f` says and cut short the delivery of `cut`, with
+/// the bytes `bytes` at RIP, after an entry that kicked its own CPU if `kicked`:
+/// - after an exit that only a step of hv's caught (`step_caught`), the guest goes on with the event
+///   that the exit cut short, or with the exception that the step caught, to deliver;
+/// - after an exit of hv's own, as `own_back` says, and after any other, as `decoded_back` does.
+pub open spec fn goes_back(
+    b: Block,
+    f: Finished,
+    exit: (u64, u64, u64),
+    kicked: bool,
+    cut: Option<Injection>,
+    bytes: Seq<u8>,
+    caps: SvmCaps,
+    r: Route,
+    left: Guest,
+) -> bool {
+    &&& step_caught(b.guest(), exit.0, f)
+    &&& match f {
+        Finished::Again => goes_on(b.guest(), cut, r, left),
+        Finished::Deliver(e) => cut is None && goes_on(b.guest(), Some(e), r, left),
+        Finished::Exit => if own(exit.0, kicked) {
+            own_back(b.guest(), exit.0, cut, bytes, r, left)
+        } else {
+            decoded_back(b, exit, cut, bytes, caps, r, left)
+        },
+    }
+}
+
+/// The run may take the exit that block `b0` took, after an entry that stepped the guest if `armed`,
+/// back into the guest as `r` instead of reporting it, and `left` is exactly the guest that goes back
+/// in (`goes_back`): from block `b`, whose guest is the one that the exit left (`exited`), and with no
+/// event to deliver but the one that the exit cut short (`cut`), or one that the exit itself gives.
+/// It leaves open whether the next entry kicks its own CPU (`Route::Again`'s `kick`), on which only
+/// the time of an NMI window's report depends.
+#[verifier::opaque]
+pub open spec fn taken_back(
+    b0: Block,
+    armed: Option<Armed>,
+    bytes: Seq<u8>,
+    caps: SvmCaps,
+    r: Route,
+    left: Guest,
+) -> bool {
+    let c = b0.page().control;
+    exists|b: Block|
+        {
+            &&& b.guest() == exited(b0, armed)
+            &&& b.efer_bits() == b0.efer_bits()
+            &&& b.placement() == b0.placement()
+            &&& #[trigger] goes_back(
+                b,
+                ended(b0, armed),
+                (c.exit_code, c.exit_info1, c.exit_info2),
+                b0.spec_kicked(),
+                cut(b0, c.exit_int_info, bytes),
+                bytes,
+                caps,
+                r,
+                left,
+            )
+        }
 }
 
 } // verus!
