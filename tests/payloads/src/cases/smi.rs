@@ -49,6 +49,8 @@ const CALL_US: u64 = 60_000_000;
 static IDS: [AtomicU32; CPUS] = [const { AtomicU32::new(0) }; CPUS];
 /// What each CPU's last [`answer`] found: its registers after the command, and CF.
 static ANSWERS: [[AtomicU64; 17]; CPUS] = [const { [const { AtomicU64::new(0) }; 17] }; CPUS];
+/// How many APs are about to give their [`commands`], once the BSP watches.
+static READY: AtomicU32 = AtomicU32::new(0);
 
 pub fn run(h: &mut Harness) {
     // SAFETY: the RSDP leads to tables in RAM.
@@ -160,14 +162,20 @@ fn others_registers(h: &mut Harness, change: bool) {
     // Bit 0 is the BSP's.
     handler::expect(change.into());
     mailbox.stop.store(0, Ordering::Release);
+    READY.store(0, Ordering::Release);
     let runs = handler::runs();
     let mut registers = pattern();
     let posted = smp::post(0, id, commands).is_some();
-    if posted {
+    let ready = posted && time::wait_for(LISTEN_US, || READY.load(Ordering::Acquire) == 1);
+    if ready {
         // SAFETY: the function only runs CPUID, and keeps every register that Rust needs.
         unsafe { handler::smi_watch(&mut registers) };
+    } else {
+        // If the AP takes the call after all, it gives no command.
+        mailbox.stop.store(1, Ordering::Release);
     }
-    let done = posted && smp::join(0, commands, CALL_US) && handler::settled();
+    let ran = posted && smp::join(0, commands, if ready { CALL_US } else { 0 });
+    let done = ready && ran && handler::settled();
     let each = handler::runs()
         .iter()
         .zip(runs)
@@ -303,10 +311,14 @@ fn answer() {
 }
 
 /// Gives [`COMMANDS`] commands, one after the other, once the BSP watches its registers, and then
-/// has the BSP stop.
+/// has the BSP stop. If the BSP doesn't wait for it any more, it gives none.
 fn commands() {
     let mailbox = handler::mailbox();
+    READY.fetch_add(1, Ordering::Release);
     while mailbox.watching.load(Ordering::Acquire) == 0 {
+        if mailbox.stop.load(Ordering::Acquire) != 0 {
+            return;
+        }
         hint::spin_loop();
     }
     for _ in 0..COMMANDS {
