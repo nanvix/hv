@@ -289,16 +289,7 @@ impl<H: Port + Reentry> Runner<H> {
         proof {
             let (g, h) = (old(block).guest(), block.guest());
             lemma_ran_trans(b0.guest(), Guest { injection: None, ..g }, h);
-            lemma_ended(
-                self.spec_entry_caps(),
-                r0.spec_runs(),
-                self.spec_runs(),
-                b0.guest(),
-                g,
-                h,
-                exit,
-                false,
-            );
+            lemma_ended(self.on(), r0.spec_runs(), self.spec_runs(), b0.guest(), g, h, exit, false);
         }
         block.set_launched();
         let info = ExitInfo { exit, insn_len: cut_len(i), interrupted: i, reason: code as u32 };
@@ -345,10 +336,10 @@ impl<H: Port + Reentry> Runner<H> {
         let info = ExitInfo { exit: Exit::Gated, insn_len: cut_len(i), interrupted: i, reason: 0 };
         proof {
             lemma_report(info);
-            let (caps, runs, g0) = (self.spec_entry_caps(), self.spec_runs(), b0.guest());
-            lemma_started(caps, runs, g0);
+            let (on, runs, g0) = (self.on(), self.spec_runs(), b0.guest());
+            lemma_started(on, runs, g0);
             lemma_same_regs(g0, block.guest());
-            lemma_carried(caps, runs, runs, g0, g0, block.guest());
+            lemma_carried(on, runs, runs, g0, g0, block.guest());
         }
         block.set_exit_report(Ghost(info.report()));
         // The block was valid, and the injection is the only change.
@@ -417,14 +408,7 @@ impl<H: Port + Reentry> Runner<H> {
             len_fits(b0.guest().injection) ==> len_fits(taken.guest().injection),
             nmi_owed(b0.guest()) ==> nmi_owed(taken.guest()) || self.spec_iret(),
             exists|x: Option<Guest>| #[trigger]
-                ran_last(
-                    self.spec_entry_caps(),
-                    r0.spec_runs(),
-                    self.spec_runs(),
-                    b0.guest(),
-                    taken.guest(),
-                    x,
-                ),
+                ran_last(self.on(), r0.spec_runs(), self.spec_runs(), b0.guest(), taken.guest(), x),
         ensures
             ran_on(r0, *self, b0, *final(block), info),
     {
@@ -436,12 +420,12 @@ impl<H: Port + Reentry> Runner<H> {
         block.put_back(s, Ghost(taken));
         proof {
             crate::block::run::proofs::lemma_alike(*block, taken);
-            let (caps, before, runs) = (self.spec_entry_caps(), r0.spec_runs(), self.spec_runs());
+            let (on, before, runs) = (self.on(), r0.spec_runs(), self.spec_runs());
             let (g0, t) = (b0.guest(), taken.guest());
-            let x = choose|x: Option<Guest>| #[trigger] ran_last(caps, before, runs, g0, t, x);
+            let x = choose|x: Option<Guest>| #[trigger] ran_last(on, before, runs, g0, t, x);
             reveal(ran_last);
             lemma_same_regs(t, t);
-            lemma_after(caps, before, runs, g0, t, x, t);
+            lemma_after(on, before, runs, g0, t, x, t);
         }
         self.held(
             block,
@@ -574,7 +558,7 @@ impl<H: Port + Reentry> Runner<H> {
             run_left(taken, *old(block)),
             armed matches Some(a) && a.iret ==> self.spec_iret(),
             ran_last(
-                self.spec_entry_caps(),
+                self.on(),
                 r0.spec_runs(),
                 self.spec_runs(),
                 b0.guest(),
@@ -597,7 +581,7 @@ impl<H: Port + Reentry> Runner<H> {
         proof {
             lemma_recorded(r0, *self, ran, taken, armed is Some, *old(block), *block);
             lemma_after(
-                self.spec_entry_caps(),
+                self.on(),
                 r0.spec_runs(),
                 self.spec_runs(),
                 b0.guest(),
@@ -720,7 +704,7 @@ impl<H: Port + Reentry> Runner<H> {
         proof {
             lemma_adjusted(g, arbitrary(), *block, 0);
             lemma_carried(
-                self.spec_entry_caps(),
+                self.on(),
                 r0.spec_runs(),
                 self.spec_runs(),
                 b0.guest(),
@@ -828,14 +812,7 @@ impl<H: Port + Reentry> Runner<H> {
         block.set_exit_report(Ghost(info.report()));
         proof {
             lemma_same_regs(g, g);
-            lemma_carried(
-                self.spec_entry_caps(),
-                r0.spec_runs(),
-                self.spec_runs(),
-                b0.guest(),
-                g,
-                g,
-            );
+            lemma_carried(self.on(), r0.spec_runs(), self.spec_runs(), b0.guest(), g, g);
             assert(Guest { injection: None, ..g } == g);
             assert(2u32 == 1u32 << 1u8) by (bit_vector);
             super::proofs::lemma_valid_controls(self, *block);
@@ -1013,7 +990,7 @@ impl<H: Port + Reentry> Runner<H> {
         proof {
             let d = b0.guest().reg(Reg::DebugCtl);
             assert(d & !d == 0) by (bit_vector);
-            lemma_started(self.spec_entry_caps(), self.spec_runs(), b0.guest());
+            lemma_started(self.on(), self.spec_runs(), b0.guest());
         }
         // The guest's pending debug exception goes in first, before the window's choice at the
         // first entry (`take_debug`). A gate's hold before anything ran puts back `first`, which
@@ -1045,14 +1022,7 @@ impl<H: Port + Reentry> Runner<H> {
             proof {
                 let g = block.guest();
                 lemma_same_regs(g, g);
-                lemma_carried(
-                    self.spec_entry_caps(),
-                    r0.spec_runs(),
-                    self.spec_runs(),
-                    b0.guest(),
-                    g,
-                    g,
-                );
+                lemma_carried(self.on(), r0.spec_runs(), self.spec_runs(), b0.guest(), g, g);
             }
             let check = if again {
                 match self.wiring.reenter(&mut loan) {
@@ -1093,7 +1063,7 @@ impl<H: Port + Reentry> Runner<H> {
                             assert(Guest { injection: None, ..h } == h);
                             lemma_ran_trans(b0.guest(), h, block.guest());
                             lemma_carried(
-                                self.spec_entry_caps(),
+                                self.on(),
                                 r0.spec_runs(),
                                 self.spec_runs(),
                                 b0.guest(),

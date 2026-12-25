@@ -394,18 +394,21 @@ pub open spec fn redoes(
     redo matches Some(e) ==> !(e is Exception) ==> redo == spec_keep(cut, held)
 }
 
-/// The exit at point `from`, after which hv redoes `redo`, lost no delivery, and hv made none up: it gave
-/// back the ones that the exit displaced (`displaced`), and saw to the PIC's vector for that `redo`,
-/// which is lost only where the VMM left another one in the run page (`PicBack::ok`).
+/// The exit at point `from`, after which hv leaves the record `rec`, lost no delivery, and hv made none
+/// up: it gave back the ones that the exit displaced (`displaced`), but the one to redo, and saw to the
+/// PIC's vector for that one, which is lost only where the VMM left another one in the run page
+/// (`PicBack::ok`). And the record marks the delivery to redo as the PIC's exactly where it's the vector
+/// that the entry carried (`Record::redo_pic`), so that a later exit gives it back to the run page.
 ///
 /// That's so in both stages, and `apic` is a premise only because no step tells yet what hv gave back
 /// to a stage A VP's slot (`Step::Untaken`, #3030). Once `child::give_back` adds one, the premise goes
 /// here and in `Steps::gave`, with which the contracts of an exit's handling say what it gave back.
-pub open spec fn none_lost<B: ControlBlock>(from: Point<B>, redo: Option<Injection>) -> bool {
-    from.rec.apic ==> (from.phase matches Phase::Exited { info, held, carried, did } ==> {
-        &&& did.back == displaced(info.interrupted, held, carried, redo)
-        &&& did.pic == Some(redo)
-    })
+pub open spec fn none_lost<B: ControlBlock>(from: Point<B>, rec: Record<B>) -> bool {
+    from.phase matches Phase::Exited { info, held, carried, did } ==> {
+        &&& from.rec.apic ==> did.back == displaced(info.interrupted, held, carried, rec.redo)
+        &&& from.rec.apic ==> did.pic == Some(rec.redo)
+        &&& rec.redo_pic == spec_is_pic(rec.redo, carried)
+    }
 }
 
 /// The handling of the exit at point `from` ended, and the PIC's vectors that the entry left went
@@ -499,7 +502,7 @@ pub open spec fn exited<B: ControlBlock>(e: Exited<B>, from: Point<B>, to: Point
         &&& !(did.own is Done)
     }
     &&& e.info.wf() && reports(e.info, e.report()) && e.info.exit.described(e.report())
-    &&& none_lost(from, e.rec.redo)
+    &&& none_lost(from, e.rec)
     &&& e.ran == from.rec
     &&& to == Point { rec: e.rec, left: from.left, phase: Phase::Out }
 }
@@ -560,7 +563,7 @@ pub open spec fn unstated<B: ControlBlock>(
             Own::Not => false,
         }
     }
-    &&& none_lost(from, to.rec.redo)
+    &&& none_lost(from, to.rec)
     &&& to.left == from.left
     &&& to.phase is Out
 }
@@ -761,6 +764,44 @@ impl<B: ControlBlock> Steps<B> {
         assert(r.steps.drop_last() =~= self.steps);
     }
 
+    /// `add`, but for the calls that the step asks for. Apart from it, so that this query doesn't have them.
+    proof fn push(
+        self,
+        rec: Record<B>,
+        left: Option<u8>,
+        phase: Phase,
+        step: Step<B>,
+        to: Point<B>,
+    ) -> (r: Self)
+        requires
+            self.ends(rec, left, phase, None),
+            step.ok(Point { rec, left, phase }, to),
+        ensures
+            r.steps == self.steps.push((step, to)),
+            r.start == self.start,
+            r.first() == self.first(),
+            r.ends(to.rec, to.left, to.phase, step.stop()),
+            r.rec() == to.rec,
+            step.stop() is None ==> (to.phase matches Phase::Exited { info, held, carried, did }
+                ==> {
+                &&& r.at_exit(to.rec, to.left, info, held, carried)
+                &&& r.did() == did
+            }),
+    {
+        hide(Step::ok);
+        let r = Steps { start: self.start, steps: self.steps.push((step, to)) };
+        assert forall|i: int| 0 <= i < r.steps.len() implies {
+            &&& (#[trigger] r.steps[i]).0.ok(r.at(i), r.steps[i].1)
+            &&& i + 1 < r.steps.len() ==> r.steps[i].0.stop() is None
+        } by {
+            assert(r.at(i) == self.at(i));
+            if i < self.steps.len() {
+                assert(self.steps[i] == r.steps[i]);
+            }
+        }
+        r
+    }
+
     /// Adds `step`, which leads from the point where the run is, with record `rec`, vector `left`, and
     /// phase `phase`, to point `to`, as the step's fact says (`Step::ok`).
     pub proof fn add(
@@ -786,21 +827,8 @@ impl<B: ControlBlock> Steps<B> {
                 &&& r.did() == did
             }),
     {
-        hide(Step::ok);
-        hide(Step::calls);
-        hide(Steps::calls);
-        hide(Steps::gated);
-        let r = Steps { start: self.start, steps: self.steps.push((step, to)) };
+        let r = self.push(rec, left, phase, step, to);
         self.lemma_calls(r, step, to);
-        assert forall|i: int| 0 <= i < r.steps.len() implies {
-            &&& (#[trigger] r.steps[i]).0.ok(r.at(i), r.steps[i].1)
-            &&& i + 1 < r.steps.len() ==> r.steps[i].0.stop() is None
-        } by {
-            assert(r.at(i) == self.at(i));
-            if i < self.steps.len() {
-                assert(self.steps[i] == r.steps[i]);
-            }
-        }
         r
     }
 
