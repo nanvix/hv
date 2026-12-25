@@ -7,7 +7,7 @@
 //! `spec::view_of` says that it does. The words' bits are hv's own layout (`spec::msr_bit`), so
 //! these lemmas are what ties it to the processor's.
 
-use hv_hwspec::addr::PhysMem;
+use hv_hwspec::addr::{PhysAddr, PhysMem};
 use hv_hwspec::vmx::controls::VmcsControls;
 use hv_hwspec::vmx::exits::{io_access_exits, io_bitmap_bit, msr_access_exits, msr_bitmap_offset};
 use vstd::prelude::*;
@@ -45,6 +45,18 @@ pub proof fn lemma_msr_exits(
         assert(pm((c.msr_bitmap + 8 * (i / 64)) as u64) == msr[i / 64]);
         assert((c.msr_bitmap + offset) as u64 + n / 64 * 8 == c.msr_bitmap + 8 * (i / 64));
     }
+}
+
+/// Some physical memory holds the MSR bitmap of filter `f`, as every filter keeps its invariant
+/// (`Filter::inv`).
+pub proof fn lemma_msr_held(f: Filter)
+    requires
+        f.inv(),
+    ensures
+        exists|pm: PhysMem| #[trigger] f.msr_in_memory(pm),
+{
+    let pm: PhysMem = |pa: PhysAddr| f.msr@[(pa - f.msr_pa()) / 8];
+    assert(f.msr_in_memory(pm));
 }
 
 /// The processor's bit for port `p` is the filter's, for I/O bitmaps `io`, in physical memory `pm`

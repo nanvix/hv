@@ -120,7 +120,8 @@ pub proof fn lemma_filter_switched<B: ControlBlock>(f: ChildFilter, msr: u32, wr
     lemma_switched::<B>(Reg::Msr(msr), f.spec_ctrl);
 }
 
-/// A child's writes of IA32_XSS exit, under each filter `f` that hv gives a child (`children_filter`).
+/// A child's writes of IA32_XSS exit, under each filter `f` that hv gives a child
+/// (`children_filter`).
 pub proof fn lemma_xss_exits(f: Filter)
     requires
         children_filter(f),

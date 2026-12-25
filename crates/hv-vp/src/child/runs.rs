@@ -52,10 +52,10 @@ pub open spec fn left(e: Entered) -> Switched {
 /// before it, and `held.1` after it. The entry returned `exit`:
 /// - in the registers that the backend switches, what hv-virt's `Processor::lemma_own` says. There's a
 ///   run unless hv may have made the exit itself (`Exit::may_be_made`);
-/// - in the ones that hv switches itself and the backend leaves alone, what `Processor::lemma_passes`
-///   says: the first run found what the CPU held, each later one what the one before it left, and the
-///   CPU holds what the last one left. That's what it held before in XCR0 and IA32_XSS, which a child
-///   writes only through exits (`keeps`).
+/// - in the ones that hv switches itself and the backend leaves alone, what
+///   `Processor::lemma_passes` says: the first run found what the CPU held, each later one what the
+///   one before it left, and the CPU holds what the last one left. That's what it held before in
+///   XCR0 and IA32_XSS, which a child writes only through exits (`keeps`).
 #[verifier::opaque]
 pub open spec fn on_own<P: Processor>(
     on: P::On,

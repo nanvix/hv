@@ -138,16 +138,17 @@ pub trait RegFile {
     /// left, RIP and RFLAGS.RF as the exit saves them (§30.3.3). In the registers that hv switches
     /// itself (`held::software`), which neither the transitions nor the trampoline touch, it found
     /// what the processor held, which `held` says, and `held` then says what it left there. It left
-    /// XCR0 as it found it, since only XSETBV writes it, which always exits (§28.1.2), and IA32_XSS,
-    /// if the entry's controls and the bitmaps of the guest's `filter` make each write of it exit
-    /// (`spec::writes_exit`), for which alone `filter` is here. `run` reads the VMCS as the exit left
-    /// it with the token that comes back. An entry that the processor refuses comes back as an exit
-    /// (SDM Vol. 3C §29.8), so it counts as the run of a guest that did nothing, whose fields stay.
-    /// In IA32_SPEC_CTRL, if hv switches the MSR, the guest found the value that `switch` has for it,
-    /// which the entry code loads, and `switch` then holds what it left there, which the exit code
-    /// saves. A gated entry, and one whose VMX instruction fails, make no transition. The run's
-    /// record keeps `prepared`, `gprs` as a whole, as hv handed them over and got them back, and the
-    /// fields as the exit left them, which the token has.
+    /// XCR0 as it found it, since only XSETBV leaves another value in it, which always exits
+    /// (§28.1.2), and IA32_XSS, if the entry's controls and the MSR bitmap of the guest's `filter`
+    /// make each write of it exit (`spec::writes_exit`), for which alone `filter` is here. `run`
+    /// reads the VMCS as the exit left it with the token that comes back. An entry that the
+    /// processor refuses comes back as an exit (SDM Vol. 3C §29.8), so it counts as the run of a
+    /// guest that did nothing, whose fields stay. In IA32_SPEC_CTRL, if hv switches the MSR, the
+    /// guest found the value that `switch` has for it, which the entry code loads, and `switch`
+    /// then holds what it left there, which the exit code saves. A gated entry, and one whose VMX
+    /// instruction fails, make no transition. The run's record keeps `prepared`, `gprs` as a whole,
+    /// as hv handed them over and got them back, and the fields as the exit left them, which the
+    /// token has.
     ///
     /// # Safety
     ///
@@ -486,8 +487,8 @@ impl<R: RegFile> SoftSwitch<R> {
     /// Enters the guest of `vmcs`, the current VMCS's shadow, a child's if `child`, with its
     /// general and soft registers in the processor, and takes both back after it ran. An entry that
     /// didn't happen leaves them in `vmcs` as they were. `prepared` is what hv prepared for this
-    /// entry, of this shadow, on a processor with capabilities `caps`, and `filter` is the guest's. A
-    /// run's record says that it was of this shadow, with this switch (`spec::ran_as`). What the
+    /// entry, of this shadow, on a processor with capabilities `caps`, and `filter` is the guest's.
+    /// A run's record says that it was of this shadow, with this switch (`spec::ran_as`). What the
     /// guest left in the registers that the VM transitions switch is in the VMCS then
     /// (`fields::passed`), which the token that comes back lets hv read.
     ///

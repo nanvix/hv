@@ -2,8 +2,8 @@
 // Licensed under the MIT License.
 
 //! The trampoline's switch for a run on a processor, from the processor's mitigations, and that hv
-//! wrote its own IA32_SPEC_CTRL there first; a VMRUN's permit, as far as the processor's steps before
-//! the VMRUN have filled it in; and what the VMRUN then gives back.
+//! wrote its own IA32_SPEC_CTRL there first; a VMRUN's permit, as far as the processor's steps
+//! before the VMRUN have filled it in; and what the VMRUN then gives back.
 
 use hv_hwspec::bits::bit;
 use hv_hwspec::svm::caps::SvmCaps;

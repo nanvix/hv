@@ -132,10 +132,10 @@ impl Block {
     /// guest's value of each MSR that it takes changes (`spec::switch_kept`).
     ///
     /// In the registers that hv switches itself and hv-svm leaves alone (`regs::spared`), which no
-    /// world switch of SVM's moves and the trampoline doesn't touch, the guest found what the processor
-    /// held, which `held` says, and `held` then says what it left. The record has both (`Vmrun::had`,
-    /// `has`). It left XCR0 and IA32_XSS as it found them, where the VMCB has XSETBV and the guest's
-    /// writes of that MSR exit (`regs::unwritten`).
+    /// world switch of SVM's moves and the trampoline doesn't touch, the guest found what the
+    /// processor held, which `held` says, and `held` then says what it left. The record has both
+    /// (`Vmrun::had`, `has`). It left XCR0 and IA32_XSS as it found them, where the VMCB has XSETBV
+    /// and the guest's writes of that MSR exit (`regs::unwritten`).
     ///
     /// # Safety
     ///
@@ -233,8 +233,8 @@ impl Block {
     /// IA32_SPEC_CTRL, which hv takes from `switch` only once it has checked it (`regs::handed`,
     /// `conclude_switch`). Of a general register, both speak of the part that the guest's mode has
     /// at that point (`regs::held`). In the rest, too, hv handed over what the block holds, and the
-    /// block then holds what hv got back. RIP, RFLAGS, and DR6 are the VMCB's (`regs::in_vmcb`): the
-    /// guest found what it holds for this VMRUN, and it then holds what the guest left.
+    /// block then holds what hv got back. RIP, RFLAGS, and DR6 are the VMCB's (`regs::in_vmcb`):
+    /// the guest found what it holds for this VMRUN, and it then holds what the guest left.
     ///
     /// The VMCB holds what `spec::run_frame` allows, the view's registers change, but for
     /// IA32_DEBUGCTL, which only the exit's take-back changes (`conclude_switch`), and nothing else

@@ -593,8 +593,8 @@ pub trait Processor {
             final(self).own(old(self), old(block), final(block), info),
             // And on what the CPU held in the registers that hv switches itself (T6, `lemma_passes`).
             final(self).passes(old(self), old(held)@, final(held)@),
-            // It left XCR0 as it found it, since XSETBV exits, and IA32_XSS where its writes exit by the
-            // block's filter (T3).
+            // It left XCR0 as it found it, since XSETBV exits, and IA32_XSS where its writes exit
+            // by the block's filter (T3).
             keeps(old(held)@, final(held)@, (old(block).guest().filter.msr)(IA32_XSS, true)),
     ;
 

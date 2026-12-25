@@ -8,7 +8,7 @@
 //! policy says (`spec::keeps`). The words' bits are hv's own layout (`spec::msr_bit`), so these
 //! lemmas are what ties it to the processor's.
 
-use hv_hwspec::addr::PhysMem;
+use hv_hwspec::addr::{PhysAddr, PhysMem};
 use hv_hwspec::svm::exit::{VMEXIT_IOIO, VMEXIT_MSR, intercepted};
 use hv_hwspec::svm::intercepts::{io_exits, map_base, map_bit, msr_exits, msrpm_bit, msrpm_range};
 use hv_hwspec::svm::vmcb::Control;
@@ -62,6 +62,18 @@ pub proof fn lemma_msr_exits(
         assert(pm((c.msrpm_base_pa + 8 * (n / 64)) as u64) == msr[n as int / 64]);
         assert(map_bit(pm, c.msrpm_base_pa, n) == bit_set(msr, msr_bit(m, write)));
     }
+}
+
+/// Some physical memory holds the MSRPM of filter `f`, as every filter keeps its invariant
+/// (`Filter::inv`).
+pub proof fn lemma_msr_held(f: Filter)
+    requires
+        f.inv(),
+    ensures
+        exists|pm: PhysMem| #[trigger] f.msr_in_memory(pm),
+{
+    let pm: PhysMem = |pa: PhysAddr| f.msr@[(pa - f.msr_pa()) / 8];
+    assert(f.msr_in_memory(pm));
 }
 
 /// An IN, INS, OUT, or OUTS that accesses the `size` ports from `port`, 1, 2, or 4, exits exactly

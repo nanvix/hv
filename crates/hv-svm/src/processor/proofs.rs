@@ -119,9 +119,9 @@ pub(super) proof fn lemma_held(g: Guest, g1: Guest, g2: Guest, h: Guest, armed: 
 }
 
 /// VMRUN `v`, which hv composed from a block with view `t`, entered as `entered`, and which left
-/// block `a`, added its run to the processor's, if its guest ran (`Block::run`), from runner `r0` to
-/// `r`. So these are what `logged` says, where hv ended the VMRUN as `ran`, with block `b`, which
-/// keeps what hv-svm changes itself around a run as `a` has it (`adjusted_kept`).
+/// block `a`, added its run to the processor's, if its guest ran (`Block::run`), from runner `r0`
+/// to `r`. So these are what `logged` says, where hv ended the VMRUN as `ran`, with block `b`,
+/// which keeps what hv-svm changes itself around a run as `a` has it (`adjusted_kept`).
 pub(super) proof fn lemma_once<H>(
     r0: Runner<H>,
     r: Runner<H>,

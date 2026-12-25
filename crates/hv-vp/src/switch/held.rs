@@ -5,11 +5,12 @@
 //! around the VP's runs in a dispatch (`spec::software_switched`, T6, #3026): XCR0, the XSAVE
 //! components that a child may have, and `SWITCHED_MSRS`, but for the ones that the backend switches.
 //!
-//! hv's DispatchVp glue loads the VP's before its first run (`child::Host::enter`), and saves them and
-//! loads the root's after its last (`leave`). Their contracts say so of hv-virt's token for the CPU
-//! (`Held`), in the words of this module: `switched_in`, `stands`, and `given_back`. In between, a run of
-//! the VP's leaves XCR0 and IA32_XSS alone (`Processor::enter`), and hv sets them at the VP's exits, in the
-//! CPU and in hv's record alike, so the CPU always has the record's (`Switched::current`).
+//! hv's DispatchVp glue loads the VP's before its first run (`child::Host::enter`), and saves them
+//! and loads the root's after its last (`leave`). Their contracts say so of hv-virt's token for the
+//! CPU (`Held`), in the words of this module: `switched_in`, `stands`, and `given_back`. In
+//! between, a run of the VP's leaves XCR0 and IA32_XSS alone (`Processor::enter`), and hv sets them
+//! at the VP's exits, in the CPU and in hv's record alike, so the CPU always has the record's
+//! (`Switched::current`).
 
 use hv_virt::held::Held;
 use vstd::prelude::*;
@@ -83,9 +84,9 @@ pub open spec fn given_back<B: ControlBlock>(root: Held, after: Held) -> bool {
     forall|r: HwReg| software_switched::<B>(r) ==> #[trigger] after.at(r) == root.at(r)
 }
 
-/// hv's record `rec` of a VP has register `r`, one that hv-vp and its host switch: each but an XSAVE
-/// component that the VP's CPUID doesn't enable, which the record's area has no room for, and which hv
-/// lets the VP enable in no XCR0 (`exits::xsetbv`).
+/// hv's record `rec` of a VP has register `r`, one that hv-vp and its host switch: each but an
+/// XSAVE component that the VP's CPUID doesn't enable, which the record's area has no room for, and
+/// which hv lets the VP enable in no XCR0 (`exits::xsetbv`).
 pub open spec fn recorded<B: ControlBlock>(rec: Record<B>, r: HwReg) -> bool {
     match r {
         HwReg::Xstate(i) => has(rec.limits.features, i as nat),
@@ -100,9 +101,9 @@ pub open spec fn switched_in<B: ControlBlock>(a: Record<B>, b: Record<B>, held: 
     &&& B::switches_syscall() ==> b.block.guest().syscall == Some(syscalls(a))
 }
 
-/// Record `rec` has what its VP has while it runs: what the CPU holds, `held`, in each register that hv-vp
-/// and its host switch and that a record has (`recorded`), and what the record's control block has of the
-/// SYSCALL MSRs, where the backend switches those.
+/// Record `rec` has what its VP has while it runs: what the CPU holds, `held`, in each register
+/// that hv-vp and its host switch and that a record has (`recorded`), and what the record's control
+/// block has of the SYSCALL MSRs, where the backend switches those.
 pub open spec fn stands<B: ControlBlock>(rec: Record<B>, held: Held) -> bool {
     &&& forall|r: HwReg|
         software_switched::<B>(r) && recorded(rec, r) ==> #[trigger] held.at(r) == due(rec, r)

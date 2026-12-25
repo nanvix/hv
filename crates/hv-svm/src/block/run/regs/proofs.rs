@@ -28,7 +28,7 @@ use crate::block::run::proofs::{lemma_reg, lemma_settled_cpl};
 use crate::block::run::spec::{adjusted_kept, settled, switch_kept, switched};
 use crate::block::spec::{segment, segment_attributes, vmrun_switches, with_dpl};
 use crate::cpu::Cpu;
-use crate::filter::proofs::lookup::lemma_filter;
+use crate::filter::proofs::lookup::lemma_msr_exits;
 use crate::intercepts::proofs::exits::lemma_vmrun;
 use crate::step::Armed;
 use crate::step::spec::{disarmed, finished, outcome, stepping};
@@ -972,9 +972,10 @@ pub proof fn lemma_spared(spec_ctrl: bool, r: HwReg)
     Block::lemma_switches(r, spec_ctrl);
 }
 
-/// A call that made VMRUN `v`, or none, of what hv prepared from block `b` on processor `cpu` (`Prepared`)
-/// left what the processor held in XCR0, and in IA32_XSS if the block's filter has the guest's writes of
-/// it exit: every VMCB of hv's has XSETBV exit, and an MSR access where the filter says so (T3).
+/// A call that made VMRUN `v`, or none, of what hv prepared from block `b` on processor `cpu`
+/// (`Prepared`) left what the processor held in XCR0, and in IA32_XSS if the block's filter has the
+/// guest's writes of it exit: every VMCB of hv's has XSETBV exit, and an MSR access where the
+/// filter says so (T3).
 pub(crate) proof fn lemma_unwritten(
     p: Prepared<'_>,
     cpu: Cpu,
@@ -996,13 +997,14 @@ pub(crate) proof fn lemma_unwritten(
     lemma_vmrun(cpu.spec_caps()@, p.taken, invlpgb, p.armed, r.asid, r.tlb_control);
     let c = b.page()@.control;
     if (b.guest().filter.msr)(IA32_XSS, true) {
-        assert forall|pm: PhysMem| #[trigger] b.filter_in_memory(pm) implies msr_exits(
+        assert forall|pm: PhysMem| #[trigger] b.msrpm_in_memory(pm) implies msr_exits(
             pm,
             c,
             IA32_XSS,
             true,
         ) by {
-            lemma_filter(pm, c, b.controls.filter);
+            let f = b.controls.filter;
+            lemma_msr_exits(pm, c, f.io@, f.msr@, f.kept, IA32_XSS, true);
         }
     }
     assert(spared(HwReg::Xcr0) && spared(HwReg::Msr(IA32_XSS))) by {

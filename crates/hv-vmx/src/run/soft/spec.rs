@@ -154,10 +154,10 @@ pub open spec fn loaded<R: RegFile>(regs: R, r: Reg, v: u64) -> u64 {
 }
 
 /// A guest that runs with controls `c` and filter `f` exits at each of its writes of MSR `msr`, by
-/// hv-hwspec's model (`vmx::exits`, T3), in any physical memory that holds the filter's bitmaps, as
-/// the processor's does (`Filter::in_memory`).
+/// hv-hwspec's model (`vmx::exits`, T3), in any physical memory that holds the filter's MSR bitmap,
+/// as the processor's does (`Filter::msr_in_memory`).
 pub open spec fn writes_exit(c: VmcsControls, f: Filter, msr: u32) -> bool {
-    forall|pm: PhysMem| #[trigger] f.in_memory(pm) ==> msr_access_exits(pm, c, msr, true)
+    forall|pm: PhysMem| #[trigger] f.msr_in_memory(pm) ==> msr_access_exits(pm, c, msr, true)
 }
 
 /// Processor `b` fixes the same of DR6's bits as `a` does, as one processor always does.

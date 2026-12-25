@@ -24,7 +24,7 @@ use vstd::prelude::*;
 use crate::block::Block;
 use crate::cpu::Cpu;
 use crate::filter::Filter;
-use crate::filter::proofs::lookup::lemma_filter;
+use crate::filter::proofs::lookup::{lemma_filter, lemma_msr_exits};
 use crate::run::soft_spec::writes_exit;
 use crate::view::spec as view;
 
@@ -79,22 +79,22 @@ pub proof fn lemma_filter_exits(cpu: Cpu, b: Block, pm: PhysMem)
 }
 
 /// A guest exits at each of its writes of MSR `msr` where filter `f` says so (`writes_exit`), under
-/// controls `c` that turn the I/O bitmaps and the MSR bitmap on and name `f`'s.
+/// controls `c` that turn the MSR bitmap on and name `f`'s.
 pub(crate) proof fn lemma_writes_exit(c: VmcsControls, f: Filter, msr: u32)
     requires
-        c.io_bitmaps() && c.msr_bitmaps(),
+        c.msr_bitmaps(),
         f.named_by(c),
         (f@.msr)(msr, true),
     ensures
         writes_exit(c, f, msr),
 {
-    assert forall|pm: PhysMem| #[trigger] f.in_memory(pm) implies msr_access_exits(
+    assert forall|pm: PhysMem| #[trigger] f.msr_in_memory(pm) implies msr_access_exits(
         pm,
         c,
         msr,
         true,
     ) by {
-        lemma_filter(pm, c, f);
+        lemma_msr_exits(pm, c, f.io@, f.msr@, msr, true);
     }
 }
 

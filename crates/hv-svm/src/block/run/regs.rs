@@ -555,15 +555,15 @@ pub open spec fn passed_on(v: Option<Vmrun>, before: Held, after: Held) -> bool 
     }
 }
 
-/// The guest of VMRUN `v`, which entered block `b`, left XCR0 as it found it if the VMCB has XSETBV exit,
-/// and IA32_XSS if it has each of the guest's writes of the MSR exit, by hv-hwspec's model
-/// (`svm::intercepts`, T3), in any physical memory that holds the maps of the block's filter, as the
-/// processor's does (`Block::filter_in_memory`). No other instruction writes XCR0, and one that exits
-/// doesn't write its register.
+/// The guest of VMRUN `v`, which entered block `b`, left XCR0 as it found it if the VMCB has XSETBV
+/// exit, and IA32_XSS if it has each of the guest's writes of the MSR exit, by hv-hwspec's model
+/// (`svm::intercepts`, T3), in any physical memory that holds the MSRPM of the block's filter, as
+/// the processor's does (`Block::msrpm_in_memory`). No other instruction leaves another value in
+/// XCR0, and one that exits doesn't write its register.
 pub open spec fn unwritten(b: Block, v: Vmrun) -> bool {
     let (c, xss) = (b.page()@.control, HwReg::Msr(IA32_XSS));
     &&& exits(c, Instruction::Xsetbv) ==> v.has().at(HwReg::Xcr0) == v.had().at(HwReg::Xcr0)
-    &&& (forall|pm: PhysMem| #[trigger] b.filter_in_memory(pm) ==> msr_exits(pm, c, IA32_XSS, true))
+    &&& (forall|pm: PhysMem| #[trigger] b.msrpm_in_memory(pm) ==> msr_exits(pm, c, IA32_XSS, true))
         ==> v.has().at(xss) == v.had().at(xss)
 }
 
