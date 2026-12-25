@@ -268,7 +268,8 @@ sequenceDiagram
 - The processor keeps a record of its runs, as a ghost (`Cpu::spec_runs`), to which only the trusted VMRUN adds: the
   view of the guest's block, and what the guest found in the processor's registers and left there. So
   `Processor::enter` says of each VMRUN that it makes that the guest ran on its own registers, with the controls that
-  hv gave it (T3, T6, #3026; `block::run::regs`).
+  hv gave it (T3, T6, #3026; `block::run::regs`), and exactly which guest went in, by the exit before it
+  (`processor::chain`).
 - An entry that the run path makes again within one `enter`, after an exit that the interface doesn't see (an SMI, a
   step, or an instruction that the backend completes), first calls hv's re-entry hook (`Reentry::reenter`), which
   does the work that `enter`'s caller does before the first entry, and passes the gate check again. If either holds
