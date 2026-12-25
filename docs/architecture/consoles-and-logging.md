@@ -114,7 +114,7 @@ how many it missed. Writes to the ring are verified: afterwards, the ring holds 
 
 ## Trust
 
-The serial driver and the store to the framebuffer are part of the trusted base ([verification](verification.md)).
+The serial driver and the framebuffer's pixels are part of the trusted base ([verification](verification.md)).
 Both are output-only: hv writes to these devices but never parses input from them, so no device can feed data into hv
 through a console. The log ring leaves hv only through `LogRead`, which goes through the verified hypercall
 dispatcher.

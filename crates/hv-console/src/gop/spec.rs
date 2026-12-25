@@ -15,7 +15,22 @@ pub open(super) spec fn offset(stride: int, row: int, column: int, y: int, x: in
     (row * CELL + y) * stride + (column * CELL + x)
 }
 
+/// Whether the console takes a framebuffer of `size` bytes, with `height` scan lines of `width`
+/// pixels that start `stride` pixels apart: they fit in it, and it has room for a cell, but for no
+/// more cells in a row than hv has memory for the text of.
+pub open(super) spec fn has_room(size: int, width: int, height: int, stride: int) -> bool {
+    &&& CELL <= width <= stride
+    &&& CELL <= height
+    &&& stride * height <= size / 4
+    &&& width / CELL as int <= CELLS
+}
+
 impl Gop {
+    /// Whether the console has a screen.
+    pub open(super) spec fn spec_is_on(&self) -> bool {
+        self.rows > 0
+    }
+
     /// How many pixels the console may store to, from the framebuffer's first one on.
     pub open(super) spec fn spec_pixels(&self) -> usize {
         self.size

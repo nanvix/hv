@@ -62,6 +62,7 @@ impl Gop {
     pub const fn off() -> (gop: Self)
         ensures
             gop.wf(),
+            !gop.spec_is_on(),
     {
         Self {
             // SAFETY: there are no pixels.
@@ -106,7 +107,9 @@ impl Gop {
             old(self).wf(),
         ensures
             final(self).wf(),
-            on ==> final(self).spec_pixels() <= size / 4,
+            on == spec::has_room(size as int, width as int, height as int, stride as int),
+            on ==> final(self).spec_is_on() && final(self).spec_pixels() <= size / 4,
+            !on ==> *final(self) == *old(self),
     {
         let Some(pixels) = stride.checked_mul(height) else {
             return false;
@@ -121,6 +124,12 @@ impl Gop {
         } else {
             fit
         };
+        proof {
+            assert((CELLS as int / columns as int >= 1) == (columns <= CELLS)) by (nonlinear_arith)
+                requires
+                    0 < columns,
+            ;
+        }
         if rows == 0 {
             return false;
         }
@@ -148,7 +157,10 @@ impl Gop {
     }
 
     /// Whether the console has a screen.
-    pub fn is_on(&self) -> bool {
+    pub fn is_on(&self) -> (on: bool)
+        ensures
+            on == self.spec_is_on(),
+    {
         self.rows > 0
     }
 
@@ -174,7 +186,7 @@ impl Gop {
             old(self).wf(),
         ensures
             final(self).wf(),
-            final(self).spec_pixels() == old(self).spec_pixels(),
+            final(self).same_grid(*old(self)),
     {
         if self.rows == 0 {
             return;
@@ -184,7 +196,7 @@ impl Gop {
             invariant
                 self.wf(),
                 self.rows > 0,
-                self.size == old(self).size,
+                self.same_grid(*old(self)),
             decreases bytes@.len() - i,
         {
             self.put(bytes[i]);
@@ -207,13 +219,13 @@ impl Gop {
             old(self).wf(),
         ensures
             final(self).wf(),
-            final(self).spec_pixels() == old(self).spec_pixels(),
+            final(self).same_grid(*old(self)),
     {
         let mut i = 0;
         while i < bytes.len() && self.column < self.columns && bytes[i] != b'\n'
             invariant
                 self.wf(),
-                self.size == old(self).size,
+                self.same_grid(*old(self)),
             decreases bytes@.len() - i,
         {
             self.put(bytes[i]);
@@ -227,7 +239,7 @@ impl Gop {
             old(self).wf(),
         ensures
             final(self).wf(),
-            final(self).spec_pixels() == old(self).spec_pixels(),
+            final(self).same_grid(Gop { background, ..*old(self) }),
     {
         self.background = background;
         self.row = 0;
@@ -236,7 +248,7 @@ impl Gop {
         while cell < CELLS
             invariant
                 self.wf(),
-                self.size == old(self).size,
+                self.same_grid(Gop { background, ..*old(self) }),
             decreases CELLS - cell,
         {
             self.cells[cell] = b' ';
@@ -246,7 +258,7 @@ impl Gop {
         while at < self.size
             invariant
                 self.wf(),
-                self.size == old(self).size,
+                self.same_grid(Gop { background, ..*old(self) }),
             decreases self.size - at,
         {
             self.pixels.store(at, background);
