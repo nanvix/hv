@@ -1,11 +1,35 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_hwspec::svm::cr::{flushes_all, vmm_must_flush};
+use hv_hwspec::svm::efer::efer_must_flush;
+use hv_hwspec::svm::vmcb::Save;
 use vstd::prelude::*;
 
 use super::*;
 
 verus! {
+
+/// The paging registers of a guest whose state-save area is `s`.
+pub open spec fn paging(s: Save) -> PagingRegs {
+    PagingRegs { cr0: s.cr0, cr3: s.cr3, cr4: s.cr4, efer: s.efer }
+}
+
+/// hv must flush what the TLB caches of a guest where it changes the guest's paging registers from
+/// `a` to `b` in its VMCB, since VMRUN loads them without flushing:
+/// - where the APM has a VMM flush (§15.16's software rule): for a change of CR0.PG, CD, NW, or WP,
+///   CR3, CR4.PGE, PAE, or PSE, or EFER.NXE, LMA, or LME;
+/// - and where a processor would flush for the change itself (§5.5.3), which hv may have made for a
+///   MOV of the guest's.
+///
+/// It's opaque, so that only the proofs about such a change look into it.
+#[verifier::opaque]
+pub open spec fn must_flush(a: PagingRegs, b: PagingRegs) -> bool {
+    ||| vmm_must_flush(a.cr0, b.cr0, a.cr4, b.cr4)
+    ||| a.cr3 != b.cr3
+    ||| efer_must_flush(a.efer, b.efer)
+    ||| flushes_all(a.cr0, b.cr0, a.cr4, b.cr4)
+}
 
 impl Tag {
     pub open(super) spec fn spec_generation(&self) -> u64 {
@@ -14,6 +38,11 @@ impl Tag {
 
     pub open(super) spec fn spec_asid(&self) -> u32 {
         self.asid
+    }
+
+    /// The guest's paging registers that what the processor caches under the ASID suits.
+    pub open(super) spec fn spec_suits(&self) -> PagingRegs {
+        self.suits@
     }
 }
 
@@ -95,6 +124,13 @@ impl Pool {
         &&& tag.generation == self.generation
         &&& 1 <= tag.asid < self.next
         &&& self.slots@[tag.asid as int] == (Slot { root, vp, retired: false })
+    }
+
+    /// The processor caches nothing under the ASID of `r`, which the CPU gave next, as the VMRUN with
+    /// `r` enters the guest (`proofs::lemma_fresh`): the CPU hadn't handed the ASID out since it last
+    /// flushed every ASID, or the VMRUN flushes every ASID first.
+    pub open(super) spec fn fresh(&self, r: Assigned) -> bool {
+        r.tlb_control == 1 || self.next <= r.asid
     }
 
     /// No VMRUN after `old` uses a translation that the TLB cached under one of `old`'s ASIDs for

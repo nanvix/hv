@@ -275,7 +275,6 @@ impl Block {
             final(self).spec_ctrl_view() == old(self).spec_ctrl_view(),
             final(self).spec_ctrl_bits() == old(self).spec_ctrl_bits(),
             final(self).virtualizes_spec_ctrl() == old(self).virtualizes_spec_ctrl(),
-            final(self).asid_flush_requested() == old(self).asid_flush_requested(),
     {
         let x = self.entry_vectors();
         let invlpgb_bit: u32 = if invlpgb {
@@ -352,7 +351,6 @@ impl Block {
             final(self).spec_ctrl_view() == old(self).spec_ctrl_view(),
             final(self).spec_ctrl_bits() == old(self).spec_ctrl_bits(),
             final(self).virtualizes_spec_ctrl() == old(self).virtualizes_spec_ctrl(),
-            final(self).asid_flush_requested() == old(self).asid_flush_requested(),
         no_unwind
     {
         proof {

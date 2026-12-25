@@ -149,10 +149,9 @@ than a VMCB field:
     hv owns every CR4 bit that it hides from a guest, as VMX also needs, so a write that sets one exits to hv's
     handlers, which raise #GP. A write that the model says faults, which the processor should have stopped, or
     whose outcome the APM leaves open, is refused as unsupported. CR0 takes ET, and EFER.LMA follows PG under LME.
-    The VP gets a fresh ASID wherever the write would flush the TLB natively (§5.5.3) or the APM's software rule
-    makes a VMM that changes a guest's CR0 or CR4 flush (§15.16: CR0's PG, CD, NW, and WP, and CR4's PGE, PAE, and
-    PSE), since VMRUN loads them without flushing; LMSW and CLTS never need one. Under SVM, legacy PAE paging's PDPT
-    entries are checked as the processor translates, so a completed write reads none.
+    A write that must flush the TLB gives the VP a fresh ASID, as every such change of its registers does
+    ([tags](svm-events-and-paging.md#tags-and-invalidation)); LMSW and CLTS never need one. Under SVM, legacy PAE
+    paging's PDPT entries are checked as the processor translates, so a completed write reads none.
 - **EFER.SVME:** VMRUN refuses a guest whose EFER doesn't set it, so the backend sets it in the VMCB and intercepts
   the guest's EFER accesses, which see the guest's own bit, as CR4.VMXE is hv's on VMX. The interface's view holds
   the guest's own EFER: the block keeps the guest's SVME beside the VMCB, so that what a VMM writes reads back, and

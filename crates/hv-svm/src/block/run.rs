@@ -41,6 +41,8 @@ use super::entry::spec::{controls_ok, entered, rflags_fixed, spec_ctrl_ok, valid
 use super::{Block, Controls, RFLAGS_HELD, SVME, page_mut};
 #[cfg(verus_keep_ghost)]
 use crate::asid::Slot;
+#[cfg(verus_keep_ghost)]
+use crate::asid::spec::paging;
 use crate::asid::{Assigned, Tag};
 use crate::bits::bit;
 #[cfg(verus_keep_ghost)]
@@ -246,7 +248,6 @@ impl Block {
             final(self).spec_iret_step() == old(self).spec_iret_step(),
             final(self).spec_ctrl_bits() == old(self).spec_ctrl_bits(),
             final(self).virtualizes_spec_ctrl() == old(self).virtualizes_spec_ctrl(),
-            final(self).asid_flush_requested() == old(self).asid_flush_requested(),
             r.0 is Gated ==> final(self).page() == old(self).page() && final(self).guest() == old(
                 self,
             ).guest(),
@@ -263,11 +264,13 @@ impl Block {
                     old(cpu).spec_runs().push(regs::run_of(v))
                 }
                 &&& regs::ran_on_own(old(cpu).spec_caps()@, *old(self), *final(self), v)
+                &&& final(self).spec_suits() == paging(v.left().vmcb.save)
             }),
             r.0 is Gated ==> r.1@ is None && final(cpu).spec_runs() == old(cpu).spec_runs(),
             final(cpu).ran_since(old(cpu)),
-            old(self).canonical() && !(r.0 is Exited && final(self).page().control.exit_code
-                == VMEXIT_SHUTDOWN) ==> final(self).exited(),
+            old(self).canonical() && !(r.0 is Exited && !save_defined(
+                final(self).page().control.exit_code,
+            )) ==> final(self).exited(),
     {
         proof {
             use_type_invariant(&*self);
@@ -317,13 +320,17 @@ impl Block {
                 perm: final(self).perm,
                 gprs: final(self).gprs,
                 dr: final(self).dr,
+                asid: final(self).asid,
                 ..*old(self)
             }),
             r.0 is Gated ==> {
                 &&& final(self).page() == old(self).page()
                 &&& final(self).gprs == old(self).gprs
                 &&& final(self).dr == old(self).dr
+                &&& final(self).asid == old(self).asid
             },
+            r.0 is Exited && save_defined(final(self).page().control.exit_code)
+                ==> !final(self).flush_due(),
             r.0 is Exited ==> spec::run_frame(old(self).page(), final(self).page()),
             r.0 is Exited ==> (r.1@ matches Some(v) && {
                 &&& v.cpu() == prepared.permit.cpu()
@@ -337,6 +344,7 @@ impl Block {
                     old(cpu).spec_runs().push(regs::run_of(v))
                 }
                 &&& regs::ran_on_own(old(cpu).spec_caps()@, *old(self), *final(self), v)
+                &&& final(self).spec_suits() == paging(v.left().vmcb.save)
             }),
             r.0 is Gated ==> r.1@ is None && final(cpu).spec_runs() == old(cpu).spec_runs(),
             final(cpu).ran_since(old(cpu)),
@@ -352,6 +360,7 @@ impl Block {
         if let Entry::Exited = e {
             self.gprs = gprs.regs;
             self.dr = debug.save();
+            self.asid.ran(Tracked(ran.borrow().tracked_borrow()));
             proof {
                 regs::proofs::lemma_ran_on_own(
                     prepared,
@@ -361,6 +370,10 @@ impl Block {
                     *old(switch),
                     ran@->0,
                 );
+                if save_defined(self.page().control.exit_code) {
+                    let caps = old(cpu).spec_caps()@;
+                    regs::proofs::lemma_left_paging(caps, *old(self), *self, ran@->0);
+                }
             }
         }
         (e, ran)
@@ -395,7 +408,8 @@ impl Block {
     /// Puts back what snapshot `s` holds of block `taken`, which this block was before its entry
     /// and run (`spec::alike`): the VMCB's areas, the general registers, and all that the block
     /// holds beside the VMCB. The bytes after the VMCB's state-save area, which the snapshot
-    /// doesn't hold, stay as they are: hv keeps them 0, and nothing writes them.
+    /// doesn't hold, stay as they are: hv keeps them 0, and nothing writes them. The block keeps its
+    /// ASID, unless hv must flush for a change of the guest's paging registers (`flush_since`).
     pub fn put_back(&mut self, s: &Snapshot, Ghost(taken): Ghost<Block>)
         requires
             spec::holds(*s, taken),
@@ -405,14 +419,18 @@ impl Block {
             spec::alike(*final(self), taken),
             final(self).page().reserved_6e8 == old(self).page().reserved_6e8,
             old(self).canonical() && taken.canonical() ==> final(self).canonical(),
+            old(self).exited() || old(self).asid_given_up() ==> final(self).asid_suits(),
+            old(self).asid_given_up() ==> final(self).asid_given_up(),
         no_unwind
     {
         proof {
             use_type_invariant(&*self);
         }
+        let was = self.paging();
         let p = page_mut(self.vmcb, &mut self.perm);
         p.control = s.control;
         p.save = s.save;
+        self.flush_since(&was);
         self.gprs = s.gprs;
         self.dr = s.dr;
         self.debugctl = s.debugctl;
@@ -466,7 +484,6 @@ impl Block {
             final(self).spec_ctrl_view() == old(self).spec_ctrl_view(),
             final(self).spec_ctrl_bits() == old(self).spec_ctrl_bits(),
             final(self).virtualizes_spec_ctrl() == old(self).virtualizes_spec_ctrl(),
-            final(self).asid_flush_requested() == old(self).asid_flush_requested(),
             ok == spec::owned_kept(final(self).guest(), taken.guest()),
             // What the guest is due next is what the run left it (T6), and of the registers that
             // hv-svm changes itself around a run, this changes none.
@@ -490,6 +507,7 @@ impl Block {
         proof {
             regs::proofs::lemma_settles(*old(self), *self);
             proofs::lemma_settled_adjusted(*old(self), *self);
+            proofs::lemma_settled_suits(*old(self), *self);
             proofs::lemma_settled(old(self).page().save);
             let o = old(self).page().save;
             proofs::lemma_settled_rflags(o.rflags, o.cr0, o.efer);
@@ -535,18 +553,20 @@ impl Block {
     }
 
     /// The ASID and TLB_CONTROL for the block's next VMRUN, on processor `cpu`, with its nested root
-    /// and VP tag (`cpu::Cpu::assign`). Where the block asked for a fresh ASID
-    /// (`flush_asid_on_entry`), it gives up its own first, so that it takes one, which holds no
-    /// translation of the guest's, and the request is spent. The VMRUN must use what this gives,
-    /// and hv must report it to the processor once it ran (`cpu::Cpu::exited`). Nothing else that
-    /// hv-virt, the entry checks, or the run path read changes. `permit` is the VMRUN's, which keeps
-    /// what this gives.
+    /// and VP tag (`cpu::Cpu::assign`). A block that has given up its ASID gets a fresh one, under
+    /// which the processor caches nothing (`cpu::Permit::fresh`), and a canonical block has given it
+    /// up wherever a flush is due (`flush_due`). The VMRUN must use what this gives, and hv must
+    /// report it to the processor once it ran (`cpu::Cpu::exited`). Nothing else that hv-virt, the
+    /// entry checks, or the run path read changes. `permit` is the VMRUN's, which keeps what this
+    /// gives.
     pub fn assign_asid(&mut self, cpu: &mut Cpu, Tracked(permit): Tracked<&mut Permit<'_>>) -> (r:
         Assigned)
         requires
+            old(self).canonical(),
             old(permit).taken(),
             old(permit).cpu() == old(cpu).spec_asids().spec_cpu(),
         ensures
+            old(self).flush_due() || old(self).asid_given_up() ==> final(permit).fresh(),
             final(self).spec_routed() == old(self).spec_routed(),
             final(self).guest() == old(self).guest(),
             final(self).page() == old(self).page(),
@@ -563,7 +583,6 @@ impl Block {
             final(self).spec_ctrl_view() == old(self).spec_ctrl_view(),
             final(self).spec_ctrl_bits() == old(self).spec_ctrl_bits(),
             final(self).virtualizes_spec_ctrl() == old(self).virtualizes_spec_ctrl(),
-            !final(self).asid_flush_requested(),
             final(cpu).spec_caps() == old(cpu).spec_caps(),
             final(cpu).spec_hsave() == old(cpu).spec_hsave(),
             final(cpu).spec_mitigations() == old(cpu).spec_mitigations(),
@@ -585,31 +604,14 @@ impl Block {
             final(permit).check() == old(permit).check(),
             final(permit).cpu() == old(permit).cpu(),
     {
-        if self.asid_flush() {
-            self.forget_asid();
-        }
         let r = self.take_asid(cpu, Tracked(permit));
         proof {
+            let p = self.spec_paging();
+            crate::asid::proofs::lemma_must_flush(p, p, p);
             assert(self.guest().regs =~= old(self).guest().regs);
             assert forall|c: SvmCaps| #[trigger] entered(c, *self) == entered(c, *old(self)) by {}
         }
         r
-    }
-
-    /// Gives up the block's ASID, and spends its request for a fresh one (`assign_asid`).
-    fn forget_asid(&mut self)
-        ensures
-            *final(self) == (Block {
-                asid: final(self).asid,
-                controls: Controls { fresh_asid: false, ..old(self).controls },
-                ..*old(self)
-            }),
-    {
-        proof {
-            use_type_invariant(&*self);
-        }
-        self.asid = Tag::stale();
-        self.controls.fresh_asid = false;
     }
 
     /// Gives up the block's ASID, so that its next entry takes a fresh one (`assign_asid`), which
@@ -619,28 +621,28 @@ impl Block {
     pub fn give_up_asid(&mut self)
         ensures
             final(self).spec_routed() == old(self).spec_routed(),
-            forall|b: Block| #[trigger] spec::same(*final(self), b) == spec::same(*old(self), b),
+            final(self).page() == old(self).page(),
             final(self).placement() == old(self).placement(),
-            final(self).canonical() == old(self).canonical(),
+            old(self).canonical() ==> final(self).canonical(),
             final(self).asid_given_up(),
     {
         proof {
             use_type_invariant(&*self);
         }
         self.asid = Tag::stale();
-        proof {
-            proofs::lemma_same(*self, *old(self));
-        }
     }
 
     /// `cpu::Cpu::assign` for the block's ASID, nested root, and VP tag (`assign_asid`).
     fn take_asid(&mut self, cpu: &mut Cpu, Tracked(permit): Tracked<&mut Permit<'_>>) -> (r:
         Assigned)
         requires
+            old(self).asid_suits(),
             old(permit).taken(),
             old(permit).cpu() == old(cpu).spec_asids().spec_cpu(),
         ensures
             *final(self) == (Block { asid: final(self).asid, ..*old(self) }),
+            final(self).asid.spec_suits() == old(self).spec_paging(),
+            old(self).asid_given_up() ==> final(permit).fresh(),
             final(cpu).spec_caps() == old(cpu).spec_caps(),
             final(cpu).spec_hsave() == old(cpu).spec_hsave(),
             final(cpu).spec_mitigations() == old(cpu).spec_mitigations(),
@@ -668,6 +670,8 @@ impl Block {
         }
         let root = ptr_ref(self.vmcb, Tracked(self.perm.borrow())).control.nested_cr3;
         let vp = self.controls.vp_tag;
+        let ghost now = self.spec_paging();
+        self.asid.follow(Ghost(now));
         cpu.assign(&mut self.asid, root, vp, Tracked(permit))
     }
 

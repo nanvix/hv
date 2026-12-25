@@ -14,6 +14,7 @@ use hv_intrinsics::svm::Switch;
 use hv_virt::guest::spec::GuestState;
 
 use super::*;
+use crate::asid::spec::{must_flush, paging};
 use crate::block::entry::spec::{holds, save_of, segment_holds};
 use crate::block::events::spec::debug_taken;
 use crate::block::exit::Route;
@@ -419,6 +420,45 @@ proof fn lemma_left(before: model::Vmcb, a: Block, g: State, r: HwReg)
     if let HwReg::Segment(n) = r {
         lemma_compared(n, segment_in(v, n).attributes, segment_in(x, n).attributes);
     }
+}
+
+/// Block `a`, which holds what the guest of VMRUN `v` left (`ran_on_own`), holds its paging registers
+/// as the guest left them, but for bits that no flush depends on.
+pub(in crate::block) proof fn lemma_left_paging(caps: SvmCaps, b: Block, a: Block, v: Vmrun)
+    requires
+        ran_on_own(caps, b, a, v),
+        save_defined(v.code()),
+    ensures
+        !must_flush(paging(v.left().vmcb.save), a.spec_paging()),
+{
+    reveal(ran_on_own);
+    reveal(must_flush);
+    let efer = HwReg::Msr(IA32_EFER);
+    lemma_covered(HwReg::Cr0);
+    lemma_covered(HwReg::Cr0CacheControl);
+    lemma_covered(HwReg::Cr3);
+    lemma_covered(HwReg::Cr4);
+    lemma_covered(efer);
+    let (s, t) = (v.left(), a.state());
+    assert(held(s, HwReg::Cr0) == held(t, HwReg::Cr0));
+    assert(held(s, HwReg::Cr0CacheControl) == held(t, HwReg::Cr0CacheControl));
+    assert(held(s, HwReg::Cr3) == held(t, HwReg::Cr3));
+    assert(held(s, HwReg::Cr4) == held(t, HwReg::Cr4));
+    assert(held(s, efer) == held(t, efer));
+    let (x, y) = (s.vmcb.save, t.vmcb.save);
+    let (c, d, r) = (x.cr0, y.cr0, x.cr4);
+    assert((c ^ d) & 0xe001_0000 == 0 && (c & (1u64 << 31u64) != 0) == (d & (1u64 << 31u64) != 0))
+        by (bit_vector)
+        requires
+            c & 0xe005_002f & !0x6000_0000u64 == d & 0xe005_002f & !0x6000_0000u64,
+            c & 0xe005_002f & 0x6000_0000 == d & 0xe005_002f & 0x6000_0000,
+    ;
+    assert((r ^ r) & 0xb0 == 0) by (bit_vector);
+    let (e, f) = (x.efer, y.efer);
+    assert((e ^ f) & (0x800u64 | 0x400 | 0x100) == 0) by (bit_vector)
+        requires
+            e & !0x1000u64 == f & !0x1000u64,
+    ;
 }
 
 /// The guest of VMRUN `v` ran on its own registers (`ran_on_own`): `run_raw`'s contract says what it

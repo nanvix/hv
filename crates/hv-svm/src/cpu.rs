@@ -141,7 +141,8 @@ pub struct Cpu {
 ///   which make the permit (`Cpu::hold_events`);
 /// - the take of the processor's request for a flush of every ASID, which the check, or an NMI since,
 ///   may have stored (`Cpu::take_flush_request`);
-/// - what the processor's pool gives for the VMRUN (`Cpu::assign`), which uses up the take.
+/// - what the processor's pool gives for the VMRUN (`Cpu::assign`), which uses up the take, and
+///   whether that's a fresh ASID.
 ///
 /// The VMRUN uses up the permit (`Block::run_raw`), so the next one needs all of them again. Until
 /// then, the permit keeps the check, and with it the loan of the CPU's slot (hv-virt's `CheckSlot`).
@@ -156,6 +157,8 @@ pub tracked struct Permit<'a> {
     ghost taken: bool,
     #[allow(dead_code)]
     ghost given: Option<Assigned>,
+    #[allow(dead_code)]
+    ghost fresh: bool,
 }
 
 /// The registers of a guest that a processor holds: the ones that SVM's world switches move, and
@@ -345,7 +348,9 @@ impl Cpu {
     {
         // SAFETY: the caller's.
         unsafe { clgi() };
-        Tracked(Permit { check, cpu: self.asids.spec_cpu(), taken: false, given: None })
+        Tracked(
+            Permit { check, cpu: self.asids.spec_cpu(), taken: false, given: None, fresh: false },
+        )
     }
 
     /// Takes the request for a flush of every ASID that hv's NMI handler made in the processor's
@@ -395,7 +400,8 @@ impl Cpu {
 
     /// The ASID and TLB_CONTROL for the VMRUN of a block that last held `tag`, with nested root
     /// `root` and VP tag `vp`, from the processor's ASIDs (`Pool::assign`), once the processor has
-    /// taken its flush request for it. `permit`, the VMRUN's, keeps them.
+    /// taken its flush request for it. `permit`, the VMRUN's, keeps them, and whether the ASID is a
+    /// fresh one, as a block's that has given up its own is.
     pub fn assign(
         &mut self,
         tag: &mut Tag,
@@ -416,6 +422,8 @@ impl Cpu {
             final(self).spec_asids().kept(old(self).spec_asids()),
             old(self).spec_asids().owed() ==> final(self).spec_asids().owed(),
             old(self).spec_asids().usable(*old(tag), root, vp) ==> r.asid == old(tag).spec_asid(),
+            final(permit).fresh() == old(self).spec_asids().fresh(r),
+            old(tag).spec_generation() == 0 ==> final(permit).fresh(),
             1 <= r.asid <= final(self).spec_asids().spec_last(),
             r.asid < final(self).spec_asids().spec_next(),
             r.asid < final(self).spec_caps()@.nasid,
@@ -423,6 +431,7 @@ impl Cpu {
             r.tlb_control == final(self).spec_asids().spec_tlb_control(),
             r.generation == final(self).spec_asids().spec_generation(),
             final(tag).spec_asid() == r.asid,
+            final(tag).spec_suits() == old(tag).spec_suits(),
             !final(self).spec_asids().exhausted() ==> final(self).spec_asids().usable(
                 *final(tag),
                 root,
@@ -437,10 +446,12 @@ impl Cpu {
         proof {
             use_type_invariant(&*self);
         }
+        let ghost before = self.asids;
         let r = self.asids.assign(tag, root, vp);
         proof {
             permit.taken = false;
             permit.given = Some(r);
+            permit.fresh = before.fresh(r);
         }
         r
     }

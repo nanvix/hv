@@ -493,8 +493,10 @@ impl<H> Runner<H> {
         (Assigned, Tracked<Permit<'a>>))
         requires
             old(self).spec_valid(old(block)),
+            old(block).canonical(),
             check.cpu() == old(self).id(),
         ensures
+            old(block).flush_due() || old(block).asid_given_up() ==> r.1@.fresh(),
             final(self).id() == old(self).id(),
             final(self).spec_offer() == old(self).spec_offer(),
             final(self).spec_entry_caps() == old(self).spec_entry_caps(),
@@ -560,6 +562,7 @@ impl<H> Runner<H> {
             old(block).canonical(),
             check.cpu() == old(self).id(),
         ensures
+            old(block).flush_due() || old(block).asid_given_up() ==> r.5@.permit.fresh(),
             final(self).id() == old(self).id(),
             final(self).spec_offer() == old(self).spec_offer(),
             final(self).spec_entry_caps() == old(self).spec_entry_caps(),
@@ -760,7 +763,7 @@ impl<H> Runner<H> {
     ) -> (r: Ran)
         requires
             code == old(block).page().control.exit_code,
-            code != VMEXIT_SHUTDOWN ==> old(block).exited(),
+            save_defined(code) ==> old(block).exited(),
             holds(*snapshot, taken),
             old(block).guest() == (Guest {
                 regs: old(block).guest().regs,
@@ -838,11 +841,11 @@ impl<H> Runner<H> {
         };
         match broken {
             Some(exit) => {
-                put_back_at(block, snapshot, Ghost(taken), Ghost(End::Broken(code, why)));
                 // The run may have cached translations, under the ASID that it used, of state that
                 // the put-back discards, such as a CR3 that the guest loaded: the block's next
                 // entry takes a fresh ASID, which holds none of them.
                 block.give_up_asid();
+                put_back_at(block, snapshot, Ghost(taken), Ghost(End::Broken(code, why)));
                 Ran::Broken(exit)
             },
             None => Ran::Exited,
@@ -864,14 +867,17 @@ fn gave_up_on(info: &ExitInfo) -> (r: Option<GivenUp>)
 }
 
 /// Puts back the block as snapshot `s` holds it, `taken`, where the run ended (`Ran`), and
-/// records that end, `e` (`exit::End`).
+/// records that end, `e` (`exit::End`). The block's ASID suits the guest before (`asid_suits`), and
+/// again after it.
 fn put_back_at(block: &mut Block, s: &Snapshot, Ghost(taken): Ghost<Block>, Ghost(e): Ghost<End>)
     requires
         holds(*s, taken),
         old(block).placement() == taken.placement(),
         old(block).page().reserved_6e8 == taken.page().reserved_6e8,
+        old(block).exited() || old(block).asid_given_up(),
     ensures
         same(*final(block), taken),
+        old(block).asid_given_up() ==> final(block).asid_given_up(),
         final(block).spec_routed() == (Routed { end: e, ..old(block).spec_routed() }),
 {
     block.set_end(Ghost(e));

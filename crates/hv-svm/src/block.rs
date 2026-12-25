@@ -63,7 +63,7 @@ use hv_virt::guest::{Activity, Fixed, Owned, Reg, Segment as Name};
 use vstd::prelude::*;
 use vstd::raw_ptr::{PointsTo, ptr_mut_ref, ptr_ref};
 
-use crate::asid::Tag;
+use crate::asid::{PagingRegs, Tag, must_flush};
 use crate::filter::Filter;
 use crate::view;
 use crate::vmcb::{Save, Segment, Vmcb};
@@ -169,9 +169,6 @@ struct Controls {
     /// The bits of IA32_EFER that the VP's guest may set (`GuestBits::efer`): a WRMSR that hv
     /// completes and that sets another raises #GP, as a processor without the feature would.
     efer_bits: u64,
-    /// The block's next entry uses a fresh ASID, as the processor would have flushed the guest's
-    /// TLB for an instruction that hv completed (`Block::flush_asid_on_entry`).
-    fresh_asid: bool,
     /// The guest's RIP as the block's last entry loaded it, and whether that entry kicked its own
     /// CPU for an NMI window (`Block::note_entry`), which the exit's events read.
     entry_rip: u64,
@@ -423,7 +420,6 @@ impl Block {
                 spec_ctrl: 0,
                 spec_ctrl_bits,
                 efer_bits,
-                fresh_asid: false,
                 entry_rip: 0,
                 kicked: false,
                 rewind_rip: 0,
@@ -521,7 +517,8 @@ impl Block {
                 self.set_segment(r, v)
             },
             Reg::GdtrLimit | Reg::IdtrLimit => self.set_table_limit(r, v),
-            Reg::Cr0 | Reg::Cr2 | Reg::Cr3 | Reg::Cr4 | Reg::Dr6 | Reg::Dr7 => self.set_field(r, v),
+            Reg::Cr0 | Reg::Cr3 | Reg::Cr4 => self.set_paging(r, v),
+            Reg::Cr2 | Reg::Dr6 | Reg::Dr7 => self.set_field(r, v),
             Reg::Efer => self.set_efer(v),
             _ => self.set_state_field(r, v),
         }
@@ -573,13 +570,80 @@ impl Block {
         }
     }
 
+    /// The guest's paging registers, as the VMCB holds them.
+    fn paging(&self) -> (p: PagingRegs)
+        ensures
+            p == self.spec_paging(),
+        no_unwind
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        let s = &ptr_ref(self.vmcb, Tracked(self.perm.borrow())).save;
+        PagingRegs { cr0: s.cr0, cr3: s.cr3, cr4: s.cr4, efer: s.efer }
+    }
+
+    /// Gives up the block's ASID if hv must flush what the TLB caches of the guest, whose paging
+    /// registers were `was` before hv changed them (`asid::spec::must_flush`). So where the block
+    /// keeps it, what the processor caches under it still suits the guest (`asid_suits`).
+    fn flush_since(&mut self, was: &PagingRegs)
+        ensures
+            *final(self) == (Block { asid: final(self).asid, ..*old(self) }),
+            old(self).asid_given_up() ==> final(self).asid_given_up(),
+            old(self).asid_given_up() || !crate::asid::spec::must_flush(
+                old(self).asid.spec_suits(),
+                *was,
+            ) ==> final(self).asid_suits(),
+        no_unwind
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        let now = self.paging();
+        if must_flush(was, &now) {
+            self.asid = Tag::stale();
+        }
+        proof {
+            crate::asid::proofs::lemma_must_flush(self.asid.spec_suits(), *was, now);
+        }
+    }
+
+    /// Sets register `r`, a control register that says how the guest translates its addresses, and
+    /// that a 64-bit field of the VMCB's state-save area holds whole, and flushes what the TLB caches
+    /// of the guest where the change asks for it (`flush_since`). Its proof runs in a prover of its
+    /// own, as `set_field`'s does.
+    #[verifier::spinoff_prover]
+    fn set_paging(&mut self, r: Reg, v: u64)
+        requires
+            r is Cr0 || r is Cr3 || r is Cr4,
+        ensures
+            spec::assigned(*old(self), *final(self), r, v),
+        no_unwind
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        let was = self.paging();
+        let s = &mut page_mut(self.vmcb, &mut self.perm).save;
+        match r {
+            Reg::Cr0 => s.cr0 = v,
+            Reg::Cr3 => s.cr3 = v,
+            _ => s.cr4 = v,
+        }
+        self.flush_since(&was);
+        proof {
+            proofs::lemma_same_segments(old(self).page().save, self.page().save);
+            reveal(spec::assigned);
+        }
+    }
+
     /// Sets register `r`, a control or debug register that a 64-bit field of the VMCB's state-save
     /// area holds whole. Its proof runs in a prover of its own, whose context holds nothing of the
     /// block's other functions, so that it stays well within the resource limit as the block grows.
     #[verifier::spinoff_prover]
     fn set_field(&mut self, r: Reg, v: u64)
         requires
-            r is Cr0 || r is Cr2 || r is Cr3 || r is Cr4 || r is Dr6 || r is Dr7,
+            r is Cr2 || r is Dr6 || r is Dr7,
         ensures
             spec::assigned(*old(self), *final(self), r, v),
         no_unwind
@@ -589,10 +653,7 @@ impl Block {
         }
         let s = &mut page_mut(self.vmcb, &mut self.perm).save;
         match r {
-            Reg::Cr0 => s.cr0 = v,
             Reg::Cr2 => s.cr2 = v,
-            Reg::Cr3 => s.cr3 = v,
-            Reg::Cr4 => s.cr4 = v,
             Reg::Dr6 => s.dr6 = v,
             _ => s.dr7 = v,
         }
@@ -636,7 +697,8 @@ impl Block {
     }
 
     /// IA32_EFER: the VMCB's with SVME set, which VMRUN requires, and the guest's own SVME bit
-    /// beside it. Its proof runs in a prover of its own, as `set_state_field`'s does.
+    /// beside it. It flushes what the TLB caches of the guest where the change asks for it
+    /// (`flush_since`). Its proof runs in a prover of its own, as `set_state_field`'s does.
     #[verifier::spinoff_prover]
     fn set_efer(&mut self, v: u64)
         ensures
@@ -646,9 +708,11 @@ impl Block {
         proof {
             use_type_invariant(&*self);
         }
+        let was = self.paging();
         self.svme = v & SVME != 0;
         let p = page_mut(self.vmcb, &mut self.perm);
         p.save.efer = v | SVME;
+        self.flush_since(&was);
         proof {
             if v & 0x1000 != 0 {
                 assert(((v | 0x1000) & !0x1000u64) | 0x1000 == v) by (bit_vector)
@@ -1073,6 +1137,7 @@ impl Block {
             final(self).placement() == old(self).placement(),
             final(self).guest() == old(self).guest(),
             final(self).canonical() == old(self).canonical(),
+            final(self).exited() == old(self).exited(),
             final(self).page() == old(self).page(),
             final(self).spec_iret_step() == old(self).spec_iret_step(),
             final(self).asid_given_up() == old(self).asid_given_up(),

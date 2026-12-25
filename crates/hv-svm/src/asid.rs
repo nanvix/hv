@@ -22,6 +22,11 @@
 //! generation that the assignment came from, so that a flush of everything since stays owed. Each
 //! CPU has one pool.
 //!
+//! A block also takes a fresh ASID once hv has changed its guest's paging registers in a way for
+//! which it must flush what the TLB caches of the guest (`must_flush`), since VMRUN loads them
+//! without flushing. The block gives its ASID up as hv changes them (`Block::write`), and otherwise
+//! keeps it only where what's cached under it suits them (`Tag::follow`).
+//!
 //! `proofs` shows the scheme against hv-hwspec's model of what a processor caches under SVM: what
 //! the processor caches under each of the pool's ASIDs stands for one nested root and VP tag, a
 //! fill adds only to what stands for the running block's nested root, and a flush leaves nothing
@@ -31,6 +36,8 @@
 use hv_hwspec::svm::exit::VMEXIT_INVALID;
 use hv_virt::flush::Flush;
 use vstd::prelude::*;
+
+use crate::cpu::Vmrun;
 
 #[cfg(verus_keep_ghost)]
 pub mod cache;
@@ -65,13 +72,48 @@ pub struct Assigned {
     pub generation: u64,
 }
 
+/// The registers that say how a guest translates its addresses, as far as a change of them can
+/// leave something wrong in what the TLB caches of the guest (`must_flush`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PagingRegs {
+    pub cr0: u64,
+    pub cr3: u64,
+    pub cr4: u64,
+    pub efer: u64,
+}
+
+/// Whether hv must flush what the TLB caches of a guest whose paging registers it changes from `a`
+/// to `b` (`spec::must_flush`).
+pub fn must_flush(a: &PagingRegs, b: &PagingRegs) -> (f: bool)
+    ensures
+        f == spec::must_flush(*a, *b),
+    no_unwind
+{
+    proof {
+        reveal(spec::must_flush);
+        let (x, y) = (a.cr0, b.cr0);
+        assert((x ^ y) & 0xe001_0000 == 0 ==> (x & (1u64 << 31u64) != 0) == (y & (1u64 << 31u64)
+            != 0)) by (bit_vector);
+        assert(0x800u64 | 0x400 | 0x100 == 0xd00) by (bit_vector);
+    }
+    (a.cr0 ^ b.cr0) & 0xe001_0000 != 0 || a.cr3 != b.cr3 || (a.cr4 ^ b.cr4) & 0xb0 != 0 || a.cr4 & (
+    1u64 << 22u64) == 0 && b.cr4 & (1u64 << 22u64) != 0 || a.cr4 & (1u64 << 17u64) != 0 && b.cr4 & (
+    1u64 << 17u64) == 0 || (a.efer ^ b.efer) & 0xd00 != 0
+}
+
 /// A block's ASID on the CPU that last ran the block: that CPU, its generation then, and the
 /// ASID. Only a pool sets it, and a CPU's pool takes it as valid only while it's from the CPU's
-/// current generation and the ASID still stands for the block's nested root and VP tag.
+/// current generation and the ASID still stands for the block's nested root and VP tag. It also
+/// says, in specifications, which paging registers of the guest's suit what the processor caches
+/// under the ASID: the ones with which the guest last entered (`Tag::follow`), and then the ones that
+/// it left (`Tag::ran`), since the processor flushes for the guest's own changes itself.
 pub struct Tag {
     cpu: u32,
     generation: u64,
     asid: u32,
+    // Only ghost code reads it, and plain builds erase ghost code.
+    #[allow(dead_code)]
+    suits: Ghost<PagingRegs>,
 }
 
 impl Tag {
@@ -79,8 +121,36 @@ impl Tag {
     pub fn stale() -> (tag: Tag)
         ensures
             tag.spec_generation() == 0,
+        no_unwind
     {
-        Tag { cpu: 0, generation: 0, asid: 0 }
+        Tag { cpu: 0, generation: 0, asid: 0, suits: Ghost(arbitrary()) }
+    }
+
+    /// The guest of VMRUN `ran` ran with the ASID, and left its paging registers as `ran` says.
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+    pub fn ran(&mut self, Tracked(ran): Tracked<&Vmrun>)
+        ensures
+            final(self).spec_generation() == old(self).spec_generation(),
+            final(self).spec_asid() == old(self).spec_asid(),
+            final(self).spec_suits() == spec::paging(ran.left().vmcb.save),
+        no_unwind
+    {
+        self.suits = Ghost(spec::paging(ran.left().vmcb.save));
+    }
+
+    /// The guest's paging registers are `now`, and hv needn't flush for how they changed since, unless
+    /// no pool takes the tag anyway: what the processor caches under the ASID suits them, too.
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+    pub fn follow(&mut self, Ghost(now): Ghost<PagingRegs>)
+        requires
+            spec::must_flush(old(self).spec_suits(), now) ==> old(self).spec_generation() == 0,
+        ensures
+            final(self).spec_generation() == old(self).spec_generation(),
+            final(self).spec_asid() == old(self).spec_asid(),
+            final(self).spec_suits() == now,
+        no_unwind
+    {
+        self.suits = Ghost(now);
     }
 }
 
@@ -131,6 +201,8 @@ impl Pool {
     /// `root` and VP tag `vp`. The block keeps its ASID while the tag is valid (`usable`), and
     /// takes a fresh one otherwise, which `tag` then records. A CPU that has handed out every ASID
     /// starts a new generation first. TLB_CONTROL is 1 while the CPU owes a flush of every ASID.
+    /// Under a fresh ASID, which a block that has given up its own gets, the processor caches nothing
+    /// yet (`fresh`).
     pub fn assign(&mut self, tag: &mut Tag, root: u64, vp: u64) -> (r: Assigned)
         requires
             old(self).wf(),
@@ -141,12 +213,14 @@ impl Pool {
             final(self).kept(*old(self)),
             old(self).owed() ==> final(self).owed(),
             old(self).usable(*old(tag), root, vp) ==> r.asid == old(tag).spec_asid(),
+            old(tag).spec_generation() == 0 ==> old(self).fresh(r),
             1 <= r.asid <= final(self).spec_last(),
             r.asid < final(self).spec_next(),
             final(self).slot(r.asid) == (Slot { root, vp, retired: false }),
             r.tlb_control == final(self).spec_tlb_control(),
             r.generation == final(self).spec_generation(),
             final(tag).spec_asid() == r.asid,
+            final(tag).spec_suits() == old(tag).spec_suits(),
             !final(self).exhausted() ==> final(self).usable(*final(tag), root, vp),
         no_unwind
     {
@@ -163,7 +237,7 @@ impl Pool {
         let asid = self.next;
         set_slot(&mut self.slots, asid as usize, Slot { root, vp, retired: false });
         self.next = asid + 1;
-        *tag = Tag { cpu: self.cpu, generation: self.generation, asid };
+        *tag = Tag { cpu: self.cpu, generation: self.generation, asid, suits: Ghost(tag.suits@) };
         Assigned { asid, tlb_control: self.tlb_control(), generation: self.generation }
     }
 

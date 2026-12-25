@@ -71,8 +71,8 @@ pub proof fn lemma_fits(b: Block, r: Reg)
 }
 
 /// Writing register `r` (`Block::write`) changes hv-virt's view as `ControlBlock::set_reg` says,
-/// and keeps what lies beyond the view: the IRET step, the request for a fresh ASID, and the VP's
-/// IA32_SPEC_CTRL, its bits, and where it lives.
+/// and keeps what lies beyond the view: the IRET step, and the VP's IA32_SPEC_CTRL, its bits, and
+/// where it lives.
 pub proof fn lemma_written(old: Block, new: Block, r: Reg, v: u64)
     requires
         r.wf(),
@@ -84,7 +84,6 @@ pub proof fn lemma_written(old: Block, new: Block, r: Reg, v: u64)
         forall|c: Caps| #[trigger] new.filter_ok(c) == old.filter_ok(c),
         new.spec_iret_step() == old.spec_iret_step(),
         new.spec_routed() == old.spec_routed(),
-        new.asid_flush_requested() == old.asid_flush_requested(),
         new.spec_ctrl_view() == old.spec_ctrl_view(),
         new.spec_ctrl_bits() == old.spec_ctrl_bits(),
         new.virtualizes_spec_ctrl() == old.virtualizes_spec_ctrl(),
@@ -154,6 +153,7 @@ pub(super) proof fn lemma_set_segment(old: Block, new: Block, r: Reg, n: Name, p
         new.sysenter_esp_high == old.sysenter_esp_high,
         new.sysenter_eip_high == old.sysenter_eip_high,
         new.svme == old.svme,
+        new.asid == old.asid,
         new.reserved@ == if p == Part::Attributes {
             old.reserved@.update(number(n), reserved(v) as u8)
         } else {
