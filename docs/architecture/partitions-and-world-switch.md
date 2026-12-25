@@ -228,8 +228,9 @@ The backend also switches CR2, DR0 to DR3, and DR6, which no VM transition switc
 each of the child's entries and saves them after the exit, and the root gets its own back at its next entry. The VMX
 backend proves that each guest finds its own there, in the general registers, and in the registers that VM entries and
 exits switch: what it left, or what hv has set since. SVM's hardware switches CR2 and DR6 itself, and the SVM backend
-proves the same of every register that it switches, but for `SPEC_CTRL` and the four that it changes itself around a
-run: RIP, RFLAGS, DR6, and `DEBUGCTL`. Of a general register, both speak of the bits that the guest's mode has. hv
+proves the same of every register that it switches, but for `DEBUGCTL`. It changes RIP, RFLAGS, and DR6 itself around a
+run, for the events that it injects, its single steps, and the instructions that it completes, and proves that this is
+exactly what each exit asks for. Of a general register, both backends speak of the bits that the guest's mode has. hv
 switches the rest that a child can reach in software: the other general registers, XCR0, the XSAVE components that a
 child may enable (x87, SSE, AVX, AVX-512, and PKRU), the syscall MSRs, `KERNEL_GS_BASE`, `TSC_AUX`, and `IA32_XSS`,
 which XSAVES and XRSTORS use. Each dispatch reads the MSRs and writes LSTAR and CSTAR always, since they hold the root's

@@ -426,11 +426,11 @@ impl Host<Block> for Hv<'_> {
         self.armed
     }
 
-    fn entering(&mut self) {
+    fn entering(&mut self, _: &mut Tracked<Calls>) {
         self.entries += 1;
     }
 
-    fn exited(&mut self, info: &ExitInfo) {
+    fn exited(&mut self, info: &ExitInfo, _: &mut Tracked<Calls>) {
         self.reasons.push(info.reason);
         if info.exit == Exit::Xsetbv
             && let Some(offset) = self.retsc.take()
@@ -457,7 +457,7 @@ impl Host<Block> for Hv<'_> {
         }
     }
 
-    fn nmi(&mut self) {
+    fn nmi(&mut self, _: &mut Tracked<Calls>) {
         self.nmis += 1;
     }
 
@@ -2941,7 +2941,13 @@ fn a_completed_icr_wakes_its_receivers_even_if_the_sender_shuts_down() {
 
 #[test]
 fn a_stage_b_vp_starts_another_with_init_and_sipi() {
-    let dir = idle(|rec| rec.apic = true);
+    let waits = Some(Injection::Interrupt { vector: 0x40 });
+    let dir = idle(|rec| {
+        rec.apic = true;
+        // VP 0 can't take this one through its runs.
+        rec.block.set_reg(Reg::Rflags, 2);
+        rec.redo = waits;
+    });
     add(&dir, 9, |rec| {
         rec.apic = true;
         signature(rec, 0x806c1);
@@ -2997,6 +3003,9 @@ fn a_stage_b_vp_starts_another_with_init_and_sipi() {
     );
     assert_eq!(latches(), (true, Some(0x9a), Side::Halted));
     assert_eq!(hv.wakes, [wake, WakeSet::default(), wake]);
+    // Each of VP 0's WRMSRs completed once, also where the wake ended its run, and its interrupt waits.
+    let sender = held(&dir, |rec| (rec.block.reg(Reg::Rip), rec.redo));
+    assert_eq!(sender, (6, waits));
     // VP 9's next dispatch applies both, and runs it in real mode at the SIPI's page.
     let mut receiver = Hv {
         bus: Some(&dir),

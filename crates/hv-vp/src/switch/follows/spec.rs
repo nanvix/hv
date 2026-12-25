@@ -386,7 +386,7 @@ impl<B: ControlBlock> Leg<B> {
             } else {
                 self.injects(s, t, fresh(l.planned_a.redo, l.planned_a.inject), false)
             },
-            Step::Ran | Step::Probed(_) => t == s,
+            Step::Ran(_) | Step::Probed(_) => t == s,
             Step::Untaken(u) => next(s, t, SpecStep::Untake { cpu, event: u.event }),
             Step::PicBack(b) => if apic && b.displaced() && (b.left is None || b.left
                 == b.carried) {
@@ -475,7 +475,7 @@ impl<B: ControlBlock> Leg<B> {
         &&& self.side matches Some(l) ==> sided(x, l, self.from.left)
         &&& self.found() == self.side && self.locked() == self.v
         &&& match self.step {
-            Step::Ran | Step::PicBack(_) | Step::Yield(..) => true,
+            Step::Ran(_) | Step::PicBack(_) | Step::Yield(..) => true,
             Step::Planned(l) => apic || {
                 &&& x.events == l.planned_a.words.events
                 &&& l.planned_a.quiet
