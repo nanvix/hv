@@ -5,47 +5,22 @@ extern crate std;
 
 use std::boxed::Box;
 
-use core::sync::atomic::AtomicBool;
 use hv_hwspec::svm::exit::VMEXIT_HLT;
 use hv_virt::flush::Flush;
 use vstd::prelude::Tracked;
 
 use super::Runner;
-use crate::asid::{Pool, Tag};
+use crate::asid::Tag;
 use crate::block::{Block, GuestBits};
-use crate::caps::discover;
 use crate::cpu::{Cpu, Mitigations};
 use crate::filter::{Filter, Maps};
-use crate::fixtures::{KEPT, NPT};
+use crate::fixtures::KEPT;
 use crate::vmcb::Vmcb;
 
 /// The nested roots and the VP tag of the blocks that the tests run.
 const ROOT: u64 = 0x1000;
 const OTHER: u64 = 0x2000;
 const VP: u64 = 1;
-
-/// Processor 3, as `cpu::enable` leaves it, with no mitigations.
-fn cpu() -> Cpu {
-    static NONE: AtomicBool = AtomicBool::new(false);
-    let caps = discover(&NPT).unwrap();
-    let asids = Pool::new(3, caps.svm().nasid - 1);
-    let mitigations = Mitigations {
-        spec_ctrl: None,
-        clear_divider: false,
-        verw: false,
-        fill_rsb: false,
-        ibpb: false,
-        verw_selector: 0,
-    };
-    Cpu {
-        caps,
-        hsave: 0x1000,
-        mitigations,
-        asids,
-        flush_request: &NONE,
-        r_init: true,
-    }
-}
 
 /// A runner of processor `cpu`, which runs no guest in the tests.
 fn runner(cpu: Cpu) -> Runner<()> {
@@ -86,7 +61,7 @@ fn run(r: &mut Runner<()>, tag: &mut Tag, root: u64) -> (u32, u8) {
 
 #[test]
 fn clearing_a_block_that_isnt_current_leaves_the_current_one() {
-    let mut r = runner(cpu());
+    let mut r = runner(Cpu::enabled(3));
     let (mut a, mut b) = (block(), block());
     r.place(&mut a);
     assert_eq!(r.current, Some(a.pa()));
@@ -100,7 +75,7 @@ fn clearing_a_block_that_isnt_current_leaves_the_current_one() {
 
 #[test]
 fn the_first_vmrun_after_a_new_runner_flushes_every_asid() {
-    let mut cpu = cpu();
+    let mut cpu = Cpu::enabled(3);
     let mut tag = Tag::stale();
     // The processor has run a guest already, whose VMRUN took the flush that `enable` left owed.
     let a = cpu.assign(&mut tag, ROOT, VP, Tracked::assume_new());
@@ -112,7 +87,7 @@ fn the_first_vmrun_after_a_new_runner_flushes_every_asid() {
 
 #[test]
 fn a_flush_retires_only_the_asids_that_it_names() {
-    let mut r = runner(cpu());
+    let mut r = runner(Cpu::enabled(3));
     let (mut mine, mut other) = (Tag::stale(), Tag::stale());
     assert_eq!(run(&mut r, &mut mine, ROOT), (1, 1));
     assert_eq!(run(&mut r, &mut other, OTHER), (2, 0));
@@ -128,7 +103,7 @@ fn a_flush_retires_only_the_asids_that_it_names() {
 
 #[test]
 fn a_processor_given_back_keeps_its_state_and_its_next_runner_flushes_every_asid() {
-    let mut r = runner(cpu());
+    let mut r = runner(Cpu::enabled(3));
     let m = Mitigations {
         spec_ctrl: None,
         clear_divider: true,
