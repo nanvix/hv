@@ -24,6 +24,7 @@ use hv_virt::event::Injection;
 use hv_virt::exit::{CrOp, Exit, ExitInfo, GivenUp, HANDLED_LIMIT};
 use hv_virt::flush::{CheckSlot, Flush, Refreshed, check_slot};
 use hv_virt::guest::{Activity, Reg, Segment};
+use hv_virt::held::Held;
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_virt::reflect::RFLAGS_RF;
@@ -323,12 +324,12 @@ impl Host<Block> for Hv<'_> {
         self.took += 1;
     }
 
-    fn enter(&mut self, _: &mut Record<Block>, _: Ghost<MsrRules>) {
+    fn enter(&mut self, _: &mut Record<Block>, _: Ghost<MsrRules>, _: &mut Tracked<Held>) {
         assert_eq!(self.entered, self.left, "a run switches in once");
         self.entered += 1;
     }
 
-    fn leave(&mut self, rec: &mut Record<Block>) {
+    fn leave(&mut self, rec: &mut Record<Block>, _: &mut Tracked<Held>) {
         self.left += 1;
         self.cr8s.push(rec.cr8);
         if self.garbles {
@@ -536,11 +537,11 @@ impl Host<Block> for Hv<'_> {
         }
     }
 
-    fn xsetbv(&mut self, xcr0: u64) {
+    fn xsetbv(&mut self, xcr0: u64, _: &mut Tracked<Held>) {
         self.xcr0s.push(xcr0);
     }
 
-    fn clear_xss(&mut self) {
+    fn clear_xss(&mut self, _: &mut Tracked<Held>) {
         self.cleared_xss += 1;
     }
 
@@ -569,6 +570,7 @@ fn run(cpu: &mut Cpu, rec: &mut Record<Block>, hv: &mut Hv) -> (Stop, u32, bool)
         &mut Tracked::assume_new(),
         &mut check_slot(Ghost::assume_new()),
         &mut Ghost::assume_new(),
+        &mut Tracked::assume_new(),
         &mut Tracked::assume_new(),
     );
     assert_eq!(pic, None);
@@ -981,6 +983,7 @@ fn run_b(
         &mut Tracked::assume_new(),
         &mut check_slot(Ghost::assume_new()),
         &mut Ghost::assume_new(),
+        &mut Tracked::assume_new(),
         &mut Tracked::assume_new(),
     );
     (stop, left)
@@ -2754,6 +2757,7 @@ fn dispatch_in<'a>(
         RULES,
         Ghost::assume_new(),
         &mut check_slot(Ghost::assume_new()),
+        &mut Tracked::assume_new(),
         &mut Tracked::assume_new(),
     );
     let ended = dispatched.0.as_ref().ok().copied();

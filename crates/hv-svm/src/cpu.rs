@@ -22,6 +22,7 @@ use hv_intrinsics::svm::{Switch, clgi};
 use hv_virt::flush::{Flush, Refreshed};
 #[cfg(verus_keep_ghost)]
 use hv_virt::guest::spec::Guest;
+use hv_virt::held::Held;
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
@@ -198,9 +199,10 @@ pub ghost struct On {
 /// EXITINFO2 with which it exited, hv-virt's view of the block that hv composed it from, and what its
 /// guest found in the processor's registers as it entered, before any event that the VMRUN injects,
 /// and left there as it exited (T6). And, as a whole, what hv handed over for the VMRUN and what it
-/// got back, whatever the guest's mode has of it. No two processors are the same `cpu`: that's
-/// `enable`'s safety condition, and hv's bring-up gives each its own index (docs/TRUSTED.md, "hv's
-/// SVM bring-up").
+/// got back, whatever the guest's mode has of it. And what the processor held, as the guest entered
+/// and as it exited, in the registers that hv switches itself and hv-svm leaves alone
+/// (`block::run::regs::spared`). No two processors are the same `cpu`: that's `enable`'s safety
+/// condition, and hv's bring-up gives each its own index (docs/TRUSTED.md, "hv's SVM bring-up").
 pub tracked struct Vmrun {
     // Only ghost code reads them, and plain builds erase ghost code.
     #[allow(dead_code)]
@@ -222,6 +224,10 @@ pub tracked struct Vmrun {
     ghost given: State,
     #[allow(dead_code)]
     ghost taken: State,
+    #[allow(dead_code)]
+    ghost had: Held,
+    #[allow(dead_code)]
+    ghost has: Held,
 }
 
 impl Cpu {

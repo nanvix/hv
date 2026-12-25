@@ -55,6 +55,7 @@ use hv_virt::guest::Reg;
 use hv_virt::guest::spec::Guest;
 #[cfg(verus_only)]
 use hv_virt::guest::spec::GuestState;
+use hv_virt::held::Held;
 use hv_virt::processor::Processor;
 use vstd::prelude::*;
 
@@ -686,6 +687,7 @@ impl<H> Runner<H> {
         armed: Option<Armed>,
         kick: bool,
         Tracked(check): Tracked<Refreshed<'_>>,
+        held: &mut Tracked<Held>,
     ) -> (r: (Ran, Snapshot, Ghost<Block>, Ghost<Vmrun>))
         requires
             old(self).spec_valid(old(block)),
@@ -704,6 +706,7 @@ impl<H> Runner<H> {
             // What the guest found in the processor's registers, and what the block holds of what it
             // left there (T6).
             spec::logged(*old(self), *final(self), old(block).guest(), *final(block), r.0),
+            regs::passes(old(self).spec_runs(), final(self).spec_runs(), old(held)@, final(held)@),
             final(self).spec_iret() == old(self).spec_iret(),
             r.2@.guest() == old(block).guest(),
             r.2@.placement() == old(block).placement(),
@@ -772,7 +775,7 @@ impl<H> Runner<H> {
         // the guest's writes to the MSR whatever its policy decides (`Filter`'s invariant,
         // `filter::spec::guarded`).
         let (e, Tracked(ran)) = unsafe {
-            block.run(self.host, self.gate, &mut switch, kick, &mut self.cpu, prepared)
+            block.run(self.host, self.gate, &mut switch, kick, &mut self.cpu, prepared, held)
         };
         proof {
             self.cpu.lemma_ran_since(&cpu);
@@ -781,6 +784,9 @@ impl<H> Runner<H> {
             put_back_at(block, &snapshot, Ghost(taken), Ghost(End::Held));
             assert(spec::logged(*old(self), *self, taken.guest(), *block, Ran::Gated)) by {
                 reveal(spec::logged);
+            }
+            proof {
+                regs::proofs::lemma_passes_none(self.spec_runs(), old(held)@, held@);
             }
             return (Ran::Gated, snapshot, Ghost(taken), Ghost(arbitrary()));
         }
@@ -797,6 +803,13 @@ impl<H> Runner<H> {
         proof {
             let t = taken.guest();
             proofs::lemma_once(*old(self), *self, v, t, at, left, *block, ended);
+            regs::proofs::lemma_passes_once(
+                old(self).spec_runs(),
+                self.spec_runs(),
+                v,
+                old(held)@,
+                held@,
+            );
         }
         (ended, snapshot, Ghost(taken), Ghost(v))
     }
@@ -1058,6 +1071,14 @@ impl<H: Port + Reentry> Processor for Runner<H> {
     proof fn lemma_held(on: On, g: Guest, h: Guest, r: HwReg) {
     }
 
+    open spec fn passes(&self, cpu: &Self, before: Held, after: Held) -> bool {
+        regs::passes(cpu.spec_runs(), self.spec_runs(), before, after)
+    }
+
+    proof fn lemma_passes(&self, cpu: &Self, before: Held, after: Held) {
+        reveal(regs::passes);
+    }
+
     open spec fn iret_ran(&self) -> bool {
         self.spec_iret()
     }
@@ -1161,7 +1182,12 @@ impl<H: Port + Reentry> Processor for Runner<H> {
     /// guest by the block's view, each later one what the one before it left, and what the last one
     /// left is due next, but for what hv-svm changes in between (`spec::ends`). What it changes
     /// there, RIP, RFLAGS, and DR6 included, is exactly what each exit asks for (`Chain::closes`).
-    fn enter(&mut self, block: &mut Block, check: Tracked<Refreshed<'_>>) -> (info: ExitInfo)
+    fn enter(
+        &mut self,
+        block: &mut Block,
+        check: Tracked<Refreshed<'_>>,
+        held: &mut Tracked<Held>,
+    ) -> (info: ExitInfo)
         ensures
             final(self).spec_mitigations() == old(self).spec_mitigations(),
             spec::ends(
@@ -1181,7 +1207,7 @@ impl<H: Port + Reentry> Processor for Runner<H> {
     {
         self.tags = Ghost(self.tags@.insert(block.guest().nested_root));
         self.vp_tags = Ghost(self.vp_tags@.insert(block.guest().vp_tag));
-        let info = self.run(block, check);
+        let info = self.run(block, check, held);
         self.given_up = gave_up_on(&info);
         info
     }

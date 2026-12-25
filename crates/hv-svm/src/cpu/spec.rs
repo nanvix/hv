@@ -12,6 +12,7 @@ use hv_intrinsics::svm::Switch;
 use hv_virt::block::spec::IA32_SPEC_CTRL;
 use hv_virt::flush::Refreshed;
 use hv_virt::guest::spec::Guest;
+use hv_virt::held::Held;
 use vstd::prelude::*;
 
 use super::{Mitigations, Permit, State, Vmrun};
@@ -106,6 +107,17 @@ impl Vmrun {
     /// What hv got back after it, in the same places.
     pub open(super) spec fn taken(self) -> State {
         self.taken
+    }
+
+    /// What the processor held as the guest entered, if it ran, in the registers that hv switches
+    /// itself and hv-svm leaves alone (`block::run::regs::spared`). Of the others, it tells nothing.
+    pub open(super) spec fn had(self) -> Held {
+        self.had
+    }
+
+    /// What the processor held in the same registers as the guest exited, if it ran.
+    pub open(super) spec fn has(self) -> Held {
+        self.has
     }
 }
 

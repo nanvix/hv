@@ -960,6 +960,81 @@ pub proof fn lemma_carried(on: On, before: Seq<Run>, runs: Seq<Run>, g0: Guest, 
     }
 }
 
+/// No register that this module speaks of, or that the VMCB has, is one that hv-svm leaves alone
+/// (`spared`): hv-svm's transitions or its code switch each.
+pub proof fn lemma_spared(spec_ctrl: bool, r: HwReg)
+    ensures
+        covered(spec_ctrl, r) || in_vmcb(r) ==> !spared(r),
+{
+    Block::lemma_switches(r, spec_ctrl);
+}
+
+/// What a processor holds in the registers that hv switches itself stays while it makes no run
+/// (`passes`).
+pub proof fn lemma_passes_none(runs: Seq<Run>, before: Held, after: Held)
+    requires
+        same::<Block>(before, after),
+    ensures
+        passes(runs, runs, before, after),
+{
+    reveal(passes);
+}
+
+/// VMRUN `v`, which a processor made after the runs `was`, and with which it has made `runs`, passed on
+/// what the processor held in the registers that hv switches itself (`passes`), if its guest ran.
+pub proof fn lemma_passes_once(was: Seq<Run>, runs: Seq<Run>, v: Vmrun, before: Held, after: Held)
+    requires
+        runs == if v.code() == VMEXIT_INVALID {
+            was
+        } else {
+            was.push(run_of(v))
+        },
+        passed_on(Some(v), before, after),
+    ensures
+        passes(was, runs, before, after),
+{
+    reveal(passes);
+    if v.code() != VMEXIT_INVALID {
+        assert(runs[was.len() as int] == run_of(v));
+        assert(was =~= runs.subrange(0, was.len() as int));
+    }
+}
+
+/// Two stretches of a processor's runs, from `a` to `b` and from there to `c`, each of which passed on
+/// what the processor held (`passes`), are one that did.
+pub proof fn lemma_passes_on(a: Seq<Run>, b: Seq<Run>, c: Seq<Run>, h: Held, k: Held, l: Held)
+    requires
+        passes(a, b, h, k),
+        passes(b, c, k, l),
+    ensures
+        passes(a, c, h, l),
+{
+    reveal(passes);
+    let (n, m) = (a.len() as int, b.len() as int);
+    assert forall|i: int| 0 <= i < m implies #[trigger] c[i] == b[i] by {
+        assert(b[i] == c.subrange(0, m)[i]);
+    }
+    assert(a =~= c.subrange(0, n)) by {
+        assert forall|i: int| 0 <= i < n implies a[i] == #[trigger] c.subrange(0, n)[i] by {
+            assert(a[i] == b.subrange(0, n)[i]);
+        }
+    }
+    if c.len() == m {
+        assert(c =~= b);
+    }
+    if m == n {
+        assert(b =~= a);
+    }
+    assert forall|i: int, r: HwReg| n < i < c.len() && spared(r) implies #[trigger] (c[i].found)(r)
+        == (c[i - 1].left)(r) by {
+        if i < m {
+            assert((b[i].found)(r) == (b[i - 1].left)(r));
+        } else if i == m {
+            assert(k.at(r) == (b.last().left)(r));
+        }
+    }
+}
+
 /// VMRUN `v`, which entered the guest of block `b`, as hv composed it from view `t`, with RIP past
 /// a software event's instruction, and left block `a`, is one more run of that guest, on processor
 /// `on`, which had made the runs `runs`.
@@ -976,6 +1051,10 @@ pub(crate) proof fn lemma_ran_once(on: On, runs: Seq<Run>, b: Block, a: Block, v
     reveal(ran_once);
     let e = run_of(v);
     assert(runs.push(e).last() == e);
+    assert forall|r: HwReg| covered(on.spec_ctrl, r) || in_vmcb(r) implies #[trigger] (e.found)(r)
+        == held(v.found(), r) by {
+        lemma_spared(on.spec_ctrl, r);
+    }
     assert(finds(on, e, b.guest())) by {
         assert forall|n: u8| n < 16 implies #[trigger] (e.given)(n) == b.guest().reg(
             Reg::Gpr(n),
@@ -1030,6 +1109,7 @@ pub(crate) proof fn lemma_taken(
     ) by {
         lemma_covered(on.spec_ctrl, r);
         lemma_covered(true, r);
+        lemma_spared(on.spec_ctrl, r);
         assert(held(v.left(), r) == held(v.taken(), r));
     }
     assert forall|n: u8| n < 16 implies #[trigger] (e.taken)(n) == x.reg(Reg::Gpr(n)) by {
@@ -1051,6 +1131,9 @@ proof fn lemma_keeps_left(on: On, b: Block, a: Block, v: Vmrun, x: Guest)
 {
     reveal(ran_on_own);
     reveal(settles);
+    lemma_spared(true, HwReg::Rip);
+    lemma_spared(true, HwReg::Rflags);
+    lemma_spared(true, HwReg::Dr(6));
     lemma_reg(a, Reg::Rip);
     lemma_reg(a, Reg::Dr6);
     let (s, efer) = (a.state(), HwReg::Msr(IA32_EFER));

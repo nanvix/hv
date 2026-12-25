@@ -42,6 +42,7 @@ use hv_virt::event::Injection;
 use hv_virt::exit::{Exit, ExitInfo};
 use hv_virt::flush::{CheckSlot, Refreshed};
 use hv_virt::guest::{Activity, Reg};
+use hv_virt::held::Held;
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_vp::child::calls::Calls;
@@ -199,6 +200,8 @@ fn run<K: RootBackend>(
         Ghost::assume_new(),
         checks,
         // The run's log, which starts empty.
+        &mut Tracked::assume_new(),
+        // What the CPU holds now in the registers that hv switches itself.
         &mut Tracked::assume_new(),
     );
     // SAFETY: the root's partition.
@@ -766,7 +769,12 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         unsafe { addr_of_mut!((*self.registers()).dirty).write_volatile(0) };
     }
 
-    fn enter(&mut self, rec: &mut Record<K::Block>, _: Ghost<exits::MsrRules>) {
+    fn enter(
+        &mut self,
+        rec: &mut Record<K::Block>,
+        _: Ghost<exits::MsrRules>,
+        _: &mut Tracked<Held>,
+    ) {
         mitigation::ibpb();
         let xcr0 = cpu::xgetbv();
         let all = xcr0 | self.switched();
@@ -804,7 +812,7 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         msrs::enter(&mut CpuMsrs, first, &rec.msrs, &mut self.root.msrs);
     }
 
-    fn leave(&mut self, rec: &mut Record<K::Block>) {
+    fn leave(&mut self, rec: &mut Record<K::Block>, _: &mut Tracked<Held>) {
         // As in `enter`: where the world switch saved the SYSCALL MSRs and KernelGsBase in the VP's
         // block, the record takes them from there. hv switches the rest back, writing LSTAR and
         // CSTAR always and the others only where their values differ, and takes the VP's IA32_XSS
@@ -1101,7 +1109,7 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         *Paging::new::<K::Block, Frames<K>>().features()
     }
 
-    fn xsetbv(&mut self, xcr0: u64) {
+    fn xsetbv(&mut self, xcr0: u64, _: &mut Tracked<Held>) {
         // SAFETY: XSETBV takes the value, which enables x87 and only the components that a child
         // may use and that the CPU supports: CPUID.(0Dh, 0):EAX, which every CPU that runs children
         // shares (`world::xsave_same`) and which `world::xsave_areas` checked enables x87 and SSE.
@@ -1109,7 +1117,7 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         unsafe { cpu::xsetbv(xcr0) };
     }
 
-    fn clear_xss(&mut self) {
+    fn clear_xss(&mut self, _: &mut Tracked<Held>) {
         // SAFETY: the CPU takes 0 in IA32_XSS, the VP's while it runs.
         unsafe { msr::write(IA32_XSS, 0) };
     }
