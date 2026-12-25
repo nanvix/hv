@@ -426,11 +426,11 @@ impl Host<Block> for Hv<'_> {
         self.armed
     }
 
-    fn entering(&mut self) {
+    fn entering(&mut self, _: &mut Tracked<Calls>) {
         self.entries += 1;
     }
 
-    fn exited(&mut self, info: &ExitInfo) {
+    fn exited(&mut self, info: &ExitInfo, _: &mut Tracked<Calls>) {
         self.reasons.push(info.reason);
         if info.exit == Exit::Xsetbv
             && let Some(offset) = self.retsc.take()
@@ -457,7 +457,7 @@ impl Host<Block> for Hv<'_> {
         }
     }
 
-    fn nmi(&mut self) {
+    fn nmi(&mut self, _: &mut Tracked<Calls>) {
         self.nmis += 1;
     }
 

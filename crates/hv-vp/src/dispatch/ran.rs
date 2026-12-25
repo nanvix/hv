@@ -17,10 +17,14 @@ use hv_virt::block::ControlBlock;
 use hv_virt::guest::Activity;
 #[cfg(verus_keep_ghost)]
 use hv_virt::guest::spec::Guest;
+#[cfg(verus_keep_ghost)]
+use hv_virt::processor::Processor;
 
 use crate::child::Stop;
 #[cfg(verus_keep_ghost)]
 use crate::child::calls::Call;
+#[cfg(verus_keep_ghost)]
+use crate::child::runs::all_on_own;
 use crate::child::steps::Steps;
 #[cfg(verus_keep_ghost)]
 use crate::child::steps::{Phase, Point};
@@ -98,7 +102,7 @@ impl<B: ControlBlock> Ran<B> {
             saved(end, shown, left, lost),
         ensures
             r.of(start, pic, reported(stop, lost), untaken, left),
-            r.steps == steps && r.end == end,
+            r.steps == steps && r.end == end && r.stop == stop,
     {
         reveal(Ran::ok);
         Ran { steps, end, pic: untaken, stop, shown, lost, left }
@@ -112,6 +116,31 @@ pub open spec fn calls<B: ControlBlock>(ran: Option<Ran<B>>) -> Seq<Call> {
         Some(n) => n.steps.calls(),
         None => Seq::empty(),
     }
+}
+
+/// The runs of guests that a CPU `on` made in a dispatch, which had made `start` before and has made `runs`
+/// since, are the ones of the entries of its run `ran`, in their order, and in each the VP ran on its own
+/// registers (`child::runs`, T6). If the VP didn't run, the CPU made none. It says nothing of a run that a
+/// machine check ended, which stops hv.
+#[verifier::opaque]
+pub open spec fn on_own<P: Processor>(
+    on: P::On,
+    start: Seq<P::Run>,
+    runs: Seq<P::Run>,
+    ran: Option<Ran<P::Block>>,
+) -> bool {
+    match ran {
+        Some(n) => n.stop is MachineCheck || all_on_own::<P>(on, start, runs, n.steps.entries()),
+        None => runs == start,
+    }
+}
+
+/// A dispatch in which the CPU made no run, and which has none, is as `on_own` says.
+pub(crate) proof fn lemma_not_run<P: Processor>(on: P::On, runs: Seq<P::Run>)
+    ensures
+        on_own::<P>(on, runs, runs, None),
+{
+    reveal(on_own);
 }
 
 /// The stop that a dispatch reports for a run that stopped for `stop`, whose area hv `lost`.

@@ -52,7 +52,7 @@ use crate::processor::Gave;
 use crate::run;
 use crate::run::fields::{self, child_due, due, held, kept, of};
 use crate::run::soft_spec::{
-    at, general, gpr, in_mode, own, put_back, ran, ran_as, soft, switched, waits,
+    SPEC_CTRL, at, general, gpr, in_mode, own, put_back, ran, ran_as, soft, switched, waits,
 };
 use crate::view::spec as view;
 use crate::vmcs::spec::{adopted, code_switches, entered, transitions_switch};
@@ -1219,9 +1219,10 @@ proof fn lemma_fields_switched(
 /// What an entry did for a child, by `enter`'s own contracts, in the interface's words (hv-virt's
 /// `Processor::lemma_own`), from processor `p` and block `b` to `q` and `c`, with exit `info`: the child
 /// didn't run, and the same is due to it (`fields::child_due`), or it ran once, found that, and hv took
-/// what it left, or put the block back.
-pub(crate) proof fn lemma_own(p: Cpu, b: Block, q: Cpu, c: Block, info: ExitInfo)
+/// what it left, or put the block back. `on` says whether hv switches IA32_SPEC_CTRL on `p`.
+pub(crate) proof fn lemma_own(on: bool, p: Cpu, b: Block, q: Cpu, c: Block, info: ExitInfo)
     requires
+        on == (p.spec_mitigations().spec_ctrl is Some),
         b.child,
         entry_ran(p, b, q, c, info.exit),
         soft_switched(p, b, q, c, info.exit),
@@ -1233,15 +1234,15 @@ pub(crate) proof fn lemma_own(p: Cpu, b: Block, q: Cpu, c: Block, info: ExitInfo
         info.exit is Gated ==> q.spec_runs() == p.spec_runs(),
         !info.exit.may_be_made() ==> q.spec_runs().len() > p.spec_runs().len(),
         q.spec_runs().len() == p.spec_runs().len() ==> forall|r: HwReg|
-            fields::exact(r) ==> #[trigger] child_due(c.guest(), r) == child_due(b.guest(), r),
+            fields::exact(on, r) ==> #[trigger] child_due(c.guest(), r) == child_due(b.guest(), r),
         q.spec_runs().len() > p.spec_runs().len() ==> {
             let run = q.spec_runs().last();
             &&& forall|r: HwReg|
-                fields::exact(r) ==> #[trigger] (run.found)(r) == child_due(b.guest(), r)
-            &&& fields::takes(run, c.guest()) || {
+                fields::exact(on, r) ==> #[trigger] (run.found)(r) == child_due(b.guest(), r)
+            &&& fields::takes(on, run, c.guest()) || {
                 &&& info.exit is Unsupported || info.exit == (Exit::MachineCheck { entry: true })
                 &&& forall|r: HwReg|
-                    fields::exact(r) ==> #[trigger] (run.found)(r) == child_due(c.guest(), r)
+                    fields::exact(on, r) ==> #[trigger] (run.found)(r) == child_due(c.guest(), r)
             }
         },
 {
@@ -1256,38 +1257,39 @@ pub(crate) proof fn lemma_own(p: Cpu, b: Block, q: Cpu, c: Block, info: ExitInfo
     assert({
         &&& info.exit is Gated ==> runs == p.spec_runs()
         &&& back ==> info.exit is Unsupported || !info.exit.entered()
+        &&& back ==> c.guest().spec_ctrl == b.guest().spec_ctrl
     }) by {
         reveal(entry_ran);
     }
-    assert forall|r: HwReg| back && fields::exact(r) implies #[trigger] child_due(c.guest(), r)
+    assert forall|r: HwReg| back && fields::exact(on, r) implies #[trigger] child_due(c.guest(), r)
         == child_due(b.guest(), r) by {
         lemma_same_due(b.guest(), c.guest(), r);
     }
     if runs.len() > p.spec_runs().len() {
-        assert forall|r: HwReg| fields::exact(r) implies #[trigger] (run.found)(r) == child_due(
+        assert forall|r: HwReg| fields::exact(on, r) implies #[trigger] (run.found)(r) == child_due(
             b.guest(),
             r,
         ) by {
-            lemma_own_found(p, b, q, c, info, r);
+            lemma_own_found(on, p, b, q, c, info, r);
         }
         if back {
             assert(info.exit is Unsupported || !info.exit.entered() && !(info.exit is Gated)) by {
                 reveal(entry_ran);
             }
         } else {
-            assert forall|r: HwReg| fields::exact(r) implies kept(
+            assert forall|r: HwReg| fields::exact(on, r) implies kept(
                 (c.guest().cr0_owned.mask, c.guest().cr4_owned.mask),
                 r,
                 #[trigger] (run.left)(r),
                 child_due(c.guest(), r),
             ) by {
-                lemma_own_left(p, b, q, c, info, r);
+                lemma_own_left(on, p, b, q, c, info, r);
             }
         }
     }
 }
 
-/// What's due to a child goes by its registers alone (`fields::child_due`).
+/// What's due to a child goes by its registers alone, IA32_SPEC_CTRL among them (`fields::child_due`).
 pub(crate) proof fn lemma_same_due(
     g: hv_virt::guest::spec::Guest,
     h: hv_virt::guest::spec::Guest,
@@ -1295,19 +1297,22 @@ pub(crate) proof fn lemma_same_due(
 )
     requires
         g.regs == h.regs,
+        g.spec_ctrl == h.spec_ctrl,
     ensures
         child_due(g, r) == child_due(h, r),
 {
 }
 
 /// A child that ran found in register `r` what was due to it (`lemma_own`).
-proof fn lemma_own_found(p: Cpu, b: Block, q: Cpu, c: Block, info: ExitInfo, r: HwReg)
+proof fn lemma_own_found(on: bool, p: Cpu, b: Block, q: Cpu, c: Block, info: ExitInfo, r: HwReg)
     requires
+        on == (p.spec_mitigations().spec_ctrl is Some),
         b.child,
+        entry_ran(p, b, q, c, info.exit),
         soft_switched(p, b, q, c, info.exit),
         fields_switched(p, b, q, c, info.interrupted),
         q.spec_runs() == p.spec_runs().push(q.spec_runs().last()),
-        fields::exact(r),
+        fields::exact(on, r),
     ensures
         (q.spec_runs().last().found)(r) == child_due(b.guest(), r),
 {
@@ -1316,6 +1321,8 @@ proof fn lemma_own_found(p: Cpu, b: Block, q: Cpu, c: Block, info: ExitInfo, r: 
     lemma_soft_view(b, r);
     if transitions_switch(r) {
         reveal(fields_switched);
+    } else if r == SPEC_CTRL {
+        reveal(entry_ran);
     } else {
         let g = own(b.vmcs, b.child);
         assert((run.found)(r) == in_mode(b.guest().mode(), r, run::soft_spec::due(p.soft, g, r)))
@@ -1334,15 +1341,17 @@ proof fn lemma_own_found(p: Cpu, b: Block, q: Cpu, c: Block, info: ExitInfo, r: 
 
 /// What a child that ran left in register `r` is due to it next, but for the bits of CR0 and CR4 that hv
 /// owns, unless hv undid the entry (`lemma_own`).
-proof fn lemma_own_left(p: Cpu, b: Block, q: Cpu, c: Block, info: ExitInfo, r: HwReg)
+proof fn lemma_own_left(on: bool, p: Cpu, b: Block, q: Cpu, c: Block, info: ExitInfo, r: HwReg)
     requires
+        on == (p.spec_mitigations().spec_ctrl is Some),
         b.child,
+        entry_ran(p, b, q, c, info.exit),
         soft_switched(p, b, q, c, info.exit),
         fields_switched(p, b, q, c, info.interrupted),
         hv_virt::guest::spec::ran(b.guest(), c.guest()),
         q.spec_runs() == p.spec_runs().push(q.spec_runs().last()),
         !undone(c.spec_gave()),
-        fields::exact(r),
+        fields::exact(on, r),
     ensures
         kept(
             (c.guest().cr0_owned.mask, c.guest().cr4_owned.mask),
@@ -1356,6 +1365,8 @@ proof fn lemma_own_left(p: Cpu, b: Block, q: Cpu, c: Block, info: ExitInfo, r: H
     lemma_soft_view(c, r);
     if transitions_switch(r) {
         reveal(fields_switched);
+    } else if r == SPEC_CTRL {
+        reveal(entry_ran);
     } else {
         let h = own(c.vmcs, c.child);
         assert({
@@ -1372,10 +1383,11 @@ proof fn lemma_own_left(p: Cpu, b: Block, q: Cpu, c: Block, info: ExitInfo, r: H
 }
 
 /// hv-virt sees in a child's block `b`, in register `r` that hv-vmx's code switches, but for DR6, what
-/// its shadow says is due to the child (`run::soft_spec::due`), whatever the processor. The
-/// transitions don't switch such a register.
+/// its shadow says is due to the child (`run::soft_spec::due`), whatever the processor, and of
+/// IA32_SPEC_CTRL, the block's own value. The transitions don't switch such a register.
 proof fn lemma_soft_view(b: Block, r: HwReg)
     ensures
+        r == SPEC_CTRL ==> !transitions_switch(r) && child_due(b.guest(), r) == b.spec_ctrl,
         code_switches(r, false) && r != HwReg::Dr(6) ==> {
             let own = own(b.vmcs, true);
             &&& !transitions_switch(r)
@@ -1388,7 +1400,7 @@ proof fn lemma_soft_view(b: Block, r: HwReg)
         },
         transitions_switch(r) ==> child_due(b.guest(), r) == due(b.guest(), r),
 {
-    crate::vmcs::proofs::lemma_switches(r, false);
+    crate::vmcs::proofs::lemma_switches(r, true);
     match r {
         HwReg::Gpr(n) => {
             if n < 16 {

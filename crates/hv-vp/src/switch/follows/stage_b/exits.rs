@@ -137,8 +137,9 @@ pub(in crate::switch::follows) proof fn lemma_reflected<B: ControlBlock>(leg: Le
     assert(leg.takes(end));
 }
 
-/// Where hv only read that the vLAPIC claims the page at which the VP faulted, the VP makes its access
-/// again, from the record that the exit left but for the delivery to redo: it just runs on.
+/// Where hv only read that the vLAPIC claims the page at which the VP faulted, or found that it no longer
+/// does, the VP makes its access again, from the record that the exit left but for the delivery to redo:
+/// it just runs on.
 proof fn lemma_again<B: ControlBlock>(leg: Leg<B>)
     requires
         leg.starts(),

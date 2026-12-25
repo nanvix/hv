@@ -1172,8 +1172,12 @@ impl Processor for Cpu {
         self.spec_mitigations().spec_ctrl is Some
     }
 
+    open spec fn switches_spec_ctrl(on: bool) -> bool {
+        on
+    }
+
     open spec fn exact(on: bool, r: HwReg) -> bool {
-        fields::exact(r)
+        fields::exact(on, r)
     }
 
     /// Always: a VM entry loads what the VMCS holds, and hv-vmx's code what the shadow does.
@@ -1187,7 +1191,7 @@ impl Processor for Cpu {
     }
 
     open spec fn takes(on: bool, e: run::Run, g: Guest) -> bool {
-        fields::takes(e, g)
+        fields::takes(on, e, g)
     }
 
     proof fn lemma_exact(on: bool, g: Guest, r: HwReg) {
@@ -1196,6 +1200,7 @@ impl Processor for Cpu {
     /// `enter`'s own contracts on the registers that hv-vmx's code and the VM transitions switch, with
     /// what each run is of (`spec::entry_ran`).
     open spec fn own(&self, cpu: &Self, before: &Block, after: &Block, info: ExitInfo) -> bool {
+        &&& self.runs_on() == cpu.runs_on()
         &&& spec::entry_ran(*cpu, *before, *self, *after, info.exit)
         &&& spec::soft_switched(*cpu, *before, *self, *after, info.exit)
         &&& spec::fields_switched(*cpu, *before, *self, *after, info.interrupted)
@@ -1203,7 +1208,7 @@ impl Processor for Cpu {
     }
 
     proof fn lemma_own(&self, cpu: &Self, before: &Block, after: &Block, info: ExitInfo) {
-        proofs::lemma_own(*cpu, *before, *self, *after, info);
+        proofs::lemma_own(self.runs_on(), *cpu, *before, *self, *after, info);
     }
 
     proof fn lemma_held(on: bool, g: Guest, h: Guest, r: HwReg) {
