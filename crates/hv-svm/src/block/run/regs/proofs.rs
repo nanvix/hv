@@ -670,7 +670,7 @@ pub proof fn lemma_adjusts_trans(fault: Option<u64>, a: Guest, b: Guest, c: Gues
 /// blocks the guest's events.
 pub proof fn lemma_same_regs(g: Guest, h: Guest)
     requires
-        h.regs == g.regs && h.syscall == g.syscall,
+        h.regs == g.regs && h.syscall == g.syscall && h.spec_ctrl == g.spec_ctrl,
         h.cr0_owned == g.cr0_owned && h.cr4_owned == g.cr4_owned,
     ensures
         adjusts(g, h),

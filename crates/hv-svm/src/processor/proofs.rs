@@ -80,12 +80,12 @@ pub proof fn lemma_valid_controls<H>(r: &Runner<H>, block: Block)
     }
 }
 
-/// A run that changed only the guest's registers of guest `t`, the SYSCALL MSRs among them, giving
-/// `x`, and kept the bits of CR0 and CR4 that hv owns, is one that hv-virt's `ran` allows, the
-/// injections aside.
+/// A run that changed only the guest's registers of guest `t`, the SYSCALL MSRs and IA32_SPEC_CTRL
+/// among them, giving `x`, and kept the bits of CR0 and CR4 that hv owns, is one that hv-virt's `ran`
+/// allows, the injections aside.
 pub proof fn lemma_ran_regs(t: Guest, x: Guest)
     requires
-        x == (Guest { regs: x.regs, syscall: x.syscall, ..t }),
+        x == (Guest { regs: x.regs, syscall: x.syscall, spec_ctrl: x.spec_ctrl, ..t }),
         owned_kept(x, t),
     ensures
         ran(Guest { injection: None, ..t }, Guest { injection: None, ..x }),
@@ -146,7 +146,12 @@ pub(super) proof fn lemma_once<H>(
             Ran::Exited => {
                 &&& save_defined(v.code()) && settles(a.state(), b.guest())
                 &&& b.page()@.control == v.taken().vmcb.control
-                &&& b.guest() == (Guest { regs: b.guest().regs, syscall: b.guest().syscall, ..t })
+                &&& b.guest() == (Guest {
+                    regs: b.guest().regs,
+                    syscall: b.guest().syscall,
+                    spec_ctrl: b.guest().spec_ctrl,
+                    ..t
+                })
                 &&& adjusted_kept(a, b.guest())
                 &&& a.guest().reg(Reg::PendingDebug) == t.reg(Reg::PendingDebug)
                 &&& b.entry_rip() == injected_rip(t) && b.rewind_rip() == t.reg(Reg::Rip)

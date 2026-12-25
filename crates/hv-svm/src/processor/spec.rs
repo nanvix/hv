@@ -172,11 +172,11 @@ pub open spec fn recorded<H>(r0: Runner<H>, r: Runner<H>, b: Block) -> bool {
 /// register holds (`takes`, `keeps_left`), with the rest of its view as it went in, the pending
 /// debug exceptions among it, which only the block has; and the RIP at which it entered, with the
 /// one that goes back in its place if the exit cut a software event's delivery short. It leaves the
-/// registers' other bits open, and IA32_DEBUGCTL (#3026).
+/// registers' other bits open, and IA32_DEBUGCTL and IA32_SPEC_CTRL (#3026).
 pub open spec fn holds_exit(e: Run, b: Block) -> bool {
     let g = b.guest();
     &&& e.exit == b.page()@.control
-    &&& g == (Guest { regs: g.regs, syscall: g.syscall, ..e.guest })
+    &&& g == (Guest { regs: g.regs, syscall: g.syscall, spec_ctrl: g.spec_ctrl, ..e.guest })
     &&& takes(e, g) && keeps_left(e, g)
     &&& g.reg(Reg::PendingDebug) == e.guest.reg(Reg::PendingDebug)
     &&& b.entry_rip() == injected_rip(e.guest) && b.rewind_rip() == e.guest.reg(Reg::Rip)
@@ -338,10 +338,16 @@ pub open spec fn exited_from<H>(
 
 /// Block `b` differs from `taken` only in what a run of its guest may change, after an exit that
 /// defines that (`save_defined`): the guest's registers, but for the bits of CR0 and CR4 that hv
-/// owns, and its syscall MSRs. That these are what the guest left, `logged` says.
+/// owns, its syscall MSRs, and its IA32_SPEC_CTRL. That the first two are what the guest left,
+/// `logged` says.
 pub open spec fn run_left(taken: Block, b: Block) -> bool {
     &&& save_defined(b.page().control.exit_code)
-    &&& b.guest() == (Guest { regs: b.guest().regs, syscall: b.guest().syscall, ..taken.guest() })
+    &&& b.guest() == (Guest {
+        regs: b.guest().regs,
+        syscall: b.guest().syscall,
+        spec_ctrl: b.guest().spec_ctrl,
+        ..taken.guest()
+    })
     &&& owned_kept(b.guest(), taken.guest())
     &&& b.placement() == taken.placement()
     &&& taken.canonical() ==> b.canonical()

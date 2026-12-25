@@ -56,7 +56,12 @@ pub(super) proof fn lemma_run_kept(a: Block, b: Block)
         run_frame(a.page(), b.page()),
         save_defined(b.page().control.exit_code) ==> b.asid_suits(),
     ensures
-        b.guest() == (Guest { regs: b.guest().regs, syscall: b.guest().syscall, ..a.guest() }),
+        b.guest() == (Guest {
+            regs: b.guest().regs,
+            syscall: b.guest().syscall,
+            spec_ctrl: b.guest().spec_ctrl,
+            ..a.guest()
+        }),
         b.guest().reg(Reg::DebugCtl) == a.guest().reg(Reg::DebugCtl),
         b.guest().reg(Reg::PendingDebug) == a.guest().reg(Reg::PendingDebug),
         b.placement() == a.placement(),

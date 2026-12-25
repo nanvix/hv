@@ -251,8 +251,7 @@ derived from hv-hwspec's model of them, for the controls that hv enters with. Wh
 so the proofs say who is responsible for each register, and not that the code switches it. They also check that what
 the switch must load into each register that a child reaches is its VP's value in hv-spec's model, read from the
 VP's record as GetVpRegisters reads it. The model leaves out `SPEC_CTRL` and `DEBUGCTL`, which the ABI doesn't name,
-so those two hold the VP's own values: `DEBUGCTL` from its control block, and `SPEC_CTRL` from the backend, which
-keeps it beside the block.
+so those two hold the VP's own values, from its control block.
 
 **The v0 feature set.** A feature stays hidden from children until every register, VMCS field, reset value, and
 migration rule for it is implemented and tested. In v0, children don't see AMX and its XFD, PKS, CET (shadow stacks
