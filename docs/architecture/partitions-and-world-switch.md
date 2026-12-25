@@ -242,16 +242,17 @@ below.
 
 The backend and hv-vp share this work. The backend switches what the processor's transitions move, and, with its own
 code around them, the other general registers, `SPEC_CTRL`, CR2, DR0 to DR3, and DR6. hv-vp switches XCR0, the XSAVE
-components, and the MSRs that the backend leaves alone, around a child's runs. Under SVM, the processor's
-transitions switch CR2 and DR6 too, but not `DEBUGCTL`, which is the trampoline's there. VMLOAD and VMSAVE move the
-syscall MSRs and `KERNEL_GS_BASE`, which are thus the backend's ([SVM backend](svm-backend.md)). On either backend,
-hv-vp's proofs show that each register on its list of those that a child reaches without an exit is the backend's to
-switch or hv-vp's, and that the backend leaves hv-vp's alone (T6). What the processor's transitions switch is
-derived from hv-hwspec's model of them, for the controls that hv enters with. What hv's own code switches is a list,
-so the proofs say who is responsible for each register, and not that the code switches it. They also check that what
-the switch must load into each register that a child reaches is its VP's value in hv-spec's model, read from the
-VP's record as GetVpRegisters reads it. The model leaves out `SPEC_CTRL` and `DEBUGCTL`, which the ABI doesn't name,
-so those two hold the VP's own values, from its control block.
+components, and the MSRs that the backend leaves alone, around a child's runs. Under SVM, the processor's transitions
+switch CR2 and DR6 too, but not `DEBUGCTL`, which is the trampoline's there. VMLOAD and VMSAVE move the syscall MSRs and
+`KERNEL_GS_BASE`, which are thus the backend's ([SVM backend](svm-backend.md)). On either backend, hv-vp's proofs show
+that each register on its list of those that a child reaches without an exit is the backend's to switch or hv-vp's, and
+that the backend leaves hv-vp's alone (T6). What the processor's transitions switch is derived from hv-hwspec's model of
+them, for the controls that hv enters with. What hv's own code switches is a list, so these proofs say who is
+responsible for each register, and not that the code switches it. That's for the contracts of the code: the backend's
+entry, and hv's glue, which is trusted, and hv-vp's dispatch proves from them that each entry of a child finds its own
+values. The proofs also check that what the switch must load into each register that a child reaches is its VP's value
+in hv-spec's model, read from the VP's record as GetVpRegisters reads it. The model leaves out `SPEC_CTRL` and
+`DEBUGCTL`, which the ABI doesn't name, so those two hold the VP's own values, from its control block.
 
 **The v0 feature set.** A feature stays hidden from children until every register, VMCS field, reset value, and
 migration rule for it is implemented and tested. In v0, children don't see AMX and its XFD, PKS, CET (shadow stacks

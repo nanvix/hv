@@ -44,6 +44,8 @@ use hv_abi_verus::vp::{DispatchOutcome, WakeSet, dispatch_outcome};
 use hv_guest::memo::RawReader;
 use hv_guest::regs::Features;
 use hv_hwspec::cr::CrState;
+#[cfg(verus_keep_ghost)]
+use hv_hwspec::regs::Reg as HwReg;
 use hv_partition::ports::NestedRoot;
 use hv_shootdown::partition::Kick;
 #[cfg(verus_keep_ghost)]
@@ -67,6 +69,8 @@ use hv_virt::guest::{Activity, Owned, Reg, Segment};
 #[cfg(verus_keep_ghost)]
 use hv_virt::guest::{CHILD_CR0, CHILD_CR4};
 use hv_virt::held::Held;
+#[cfg(verus_keep_ghost)]
+use hv_virt::held::{same, software};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 #[cfg(verus_keep_ghost)]
@@ -128,9 +132,14 @@ use crate::root::{complete, edx_eax};
 use crate::switch::CHILD_XSTATE;
 use crate::switch::IA32_SPEC_CTRL;
 #[cfg(verus_keep_ghost)]
+use crate::switch::IA32_XSS;
+#[cfg(verus_keep_ghost)]
 use crate::switch::exited::reports;
 #[cfg(verus_keep_ghost)]
 use crate::switch::halt::{lemma_decided, model_halt, waiting};
+use crate::switch::held::{RootHeld, Switched};
+#[cfg(verus_keep_ghost)]
+use crate::switch::held::{given_back, switched_in, switched_out};
 #[cfg(verus_keep_ghost)]
 use crate::switch::inject::lemma_record_agrees;
 #[cfg(verus_keep_ghost)]
@@ -177,7 +186,7 @@ use call::CallRegs;
 use calls::Call;
 use calls::Calls;
 #[cfg(verus_keep_ghost)]
-use runs::{all_on_own, on_own};
+use runs::{on_own, ran_own};
 use steps::Steps;
 #[cfg(verus_keep_ghost)]
 use steps::{
@@ -2032,10 +2041,18 @@ pub trait Host<B: ControlBlock>: RawReader {
     /// KernelGsBase), it writes the record's values there. Of hv-virt's view of the block, that
     /// changes only those (`Guest::syscall`), and nothing else of the record changes.
     ///
-    /// `regs` says what the CPU holds in the registers that hv switches itself, and then what it holds
-    /// with the VP's. This contract doesn't say yet that these are the VP's (#3026).
-    fn enter(&mut self, rec: &mut Record<B>, rules: Ghost<MsrRules>, regs: &mut Tracked<Held>)
+    /// The CPU, which held `regs` in the registers that hv switches itself, then holds the VP's in each
+    /// that hv has to switch for this backend (`switch::held::switched_in`), and the host keeps the root's
+    /// for `leave`, in the one place that it has for it, as `root` says.
+    fn enter(
+        &mut self,
+        rec: &mut Record<B>,
+        rules: Ghost<MsrRules>,
+        regs: &mut Tracked<Held>,
+        root: &mut Tracked<RootHeld>,
+    )
         requires
+            old(root)@.root() is None,
             xstate_ok(*old(rec)),
             features_hosted(*old(rec)),
             msrs_take(*old(rec), rules@),
@@ -2048,12 +2065,21 @@ pub trait Host<B: ControlBlock>: RawReader {
             final(rec).block.placement() == old(rec).block.placement(),
             old(rec).block.canonical() ==> final(rec).block.canonical(),
             forall|c: Caps| #[trigger] final(rec).block.filter_ok(c) == old(rec).block.filter_ok(c),
+            switched_in(*old(rec), *final(rec), final(regs)@),
+            final(root)@.root() == Some(old(regs)@),
     ;
 
     /// Saves the state of the VP of record `rec` that hv switches in software, and switches the
     /// CPU back to the root's, after the VP's last exit of the dispatch. It changes only the
-    /// record's values of `switch::SWITCHED_MSRS` and what its XSAVE area holds. `regs` is as in `enter`.
-    fn leave(&mut self, rec: &mut Record<B>, regs: &mut Tracked<Held>)
+    /// record's values of `switch::SWITCHED_MSRS` and what its XSAVE area holds.
+    ///
+    /// The record then has what the CPU held, `regs`, in the registers that hv has to switch for this
+    /// backend, but for XCR0 and IA32_XSS, of which it has the VP's already
+    /// (`switch::held::switched_out`). And the CPU holds in them what the host kept in `enter`, as `root`
+    /// said.
+    fn leave(&mut self, rec: &mut Record<B>, regs: &mut Tracked<Held>, root: &mut Tracked<RootHeld>)
+        requires
+            old(root)@.root() is Some,
         ensures
             *final(rec) == (Record {
                 msrs: final(rec).msrs,
@@ -2061,6 +2087,9 @@ pub trait Host<B: ControlBlock>: RawReader {
                 ..*old(rec)
             }),
             final(rec).keeps_areas(*old(rec)),
+            switched_out(*old(rec), *final(rec), old(regs)@),
+            given_back::<B>(old(root)@.root()->Some_0, final(regs)@),
+            final(root)@.root() is None,
     ;
 
     /// Writes the register page and the exit message's registers from the record `rec` of a stage
@@ -2346,15 +2375,27 @@ pub trait Host<B: ControlBlock>: RawReader {
 
     /// Loads XCR0 `xcr0` into the CPU, which holds the VP's XCR0 while the run handles its exits:
     /// the value that the VP's XSETBV set (`own::handle`), which XSETBV takes for components that
-    /// hv's CPUs support (`own::spec::hosted`). `regs` is as in `enter`.
+    /// hv's CPUs support (`own::spec::hosted`). It changes nothing else that the CPU holds, `regs`.
     fn xsetbv(&mut self, xcr0: u64, regs: &mut Tracked<Held>)
         requires
             xcr0_ok(xcr0, own::spec::hosted() & CHILD_XSTATE),
+        ensures
+            final(regs)@.at(HwReg::Xcr0) == xcr0,
+            forall|r: HwReg|
+                software(r) && !(r is Xcr0) ==> #[trigger] final(regs)@.at(r) == old(regs)@.at(r),
     ;
 
     /// Writes 0 to the CPU's IA32_XSS, which holds the VP's while the run handles its exits: the
-    /// value that the VP's WRMSR set (`own::handle`). `regs` is as in `enter`.
-    fn clear_xss(&mut self, regs: &mut Tracked<Held>);
+    /// value that the VP's WRMSR set (`own::handle`). It changes nothing else that the CPU holds,
+    /// `regs`.
+    fn clear_xss(&mut self, regs: &mut Tracked<Held>)
+        ensures
+            final(regs)@.at(HwReg::Msr(IA32_XSS)) == 0,
+            forall|r: HwReg|
+                software(r) && r != HwReg::Msr(IA32_XSS) ==> #[trigger] final(regs)@.at(r) == old(
+                    regs,
+                )@.at(r),
+    ;
 
     /// Whether the CPU that serves the exit has IBPB: it does where the children's CPUID announces
     /// IBPB (hv-spec's `exit::handled::msr::has_ibpb`), which hv's glue clears where any of hv's
@@ -4010,7 +4051,7 @@ fn halt_exit<B: ControlBlock, H: Host<B>>(
         forall|caps: Caps| #[trigger] ready(old(rec).block, caps) ==> ready(final(rec).block, caps),
         final(rec).limits == old(rec).limits,
         final(rec).block.guest().activity == old(rec).block.guest().activity,
-        final(rec).xcr0 == old(rec).xcr0,
+        final(rec).xcr0 == old(rec).xcr0 && final(rec).msrs == old(rec).msrs,
         bus.of_side(final(last)@),
 {
     let ghost ran = *rec;
@@ -4091,6 +4132,7 @@ fn msr_exit<B: ControlBlock, H: Host<B>>(
             old(rec).block.guest(),
             info.exit,
         ),
+        Switched::of(old(regs)@, *old(rec)).reloads::<B>(Switched::of(final(regs)@, *final(rec))),
 {
     proof {
         reveal(handles);
@@ -4407,6 +4449,7 @@ fn vmm_exit<B: ControlBlock, H: Host<B>>(
             old(rec).block.guest(),
             info.exit,
         ),
+        Switched::of(old(regs)@, *old(rec)).reloads::<B>(Switched::of(final(regs)@, *final(rec))),
 {
     let ghost before = *rec;
     let h = own::handle(rec, host, info, calls, regs);
@@ -4899,6 +4942,7 @@ fn served_exit<B: ControlBlock, H: Host<B>>(
             old(rec).block.guest(),
             info.exit,
         ),
+        Switched::of(old(regs)@, *old(rec)).reloads::<B>(Switched::of(final(regs)@, *final(rec))),
 {
     let ghost syscfg = <H::Memory as Blocks<B>>::backend() == Backend::Svm;
     match info.exit {
@@ -4977,7 +5021,7 @@ fn reflect_off<B: ControlBlock>(
         final(rec).block.placement() == old(rec).block.placement(),
         final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
         final(rec).limits == old(rec).limits,
-        final(rec).xcr0 == old(rec).xcr0,
+        final(rec).xcr0 == old(rec).xcr0 && final(rec).msrs == old(rec).msrs,
         ready(old(rec).block, caps) ==> ready(final(rec).block, caps),
         reflected_off(*old(rec), *final(rec), info),
 {
@@ -5019,7 +5063,7 @@ fn reflect_on<B: ControlBlock>(
         final(rec).block.placement() == old(rec).block.placement(),
         final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
         final(rec).limits == old(rec).limits,
-        final(rec).xcr0 == old(rec).xcr0,
+        final(rec).xcr0 == old(rec).xcr0 && final(rec).msrs == old(rec).msrs,
         ready(old(rec).block, caps) ==> ready(final(rec).block, caps),
         steady(*old(rec), *final(rec)),
         reflected_on(*old(rec), *final(rec), info),
@@ -5205,6 +5249,9 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
         final(cpu).caps() == old(cpu).caps(),
         final(cpu).runs_on() == old(cpu).runs_on(),
         final(cpu).runs() == old(cpu).runs(),
+        Switched::of(old(regs)@, *old(rec)).reloads::<P::Block>(
+            Switched::of(final(regs)@, *final(rec)),
+        ),
         final(cpu).current() == old(cpu).current(),
         ready(old(rec).block, old(cpu).caps()) ==> ready(final(rec).block, old(cpu).caps()),
         final(rec).limits == old(rec).limits,
@@ -5431,7 +5478,7 @@ fn unserved_exit<B: ControlBlock, H: Host<B>>(
         ready(old(rec).block, caps) ==> ready(final(rec).block, caps),
         final(rec).limits == old(rec).limits,
         r is None ==> final(rec).block.guest().activity == old(rec).block.guest().activity,
-        final(rec).xcr0 == old(rec).xcr0,
+        final(rec).xcr0 == old(rec).xcr0 && final(rec).msrs == old(rec).msrs,
         bus.of_side(final(last)@),
         forwarded(disposition, info.exit) || disposition is Deliver || disposition is Drop
             ==> redone(*old(rec), *final(rec), info, held),
@@ -5727,6 +5774,9 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
         final(cpu).caps() == old(cpu).caps(),
         final(cpu).runs_on() == old(cpu).runs_on(),
         final(cpu).runs() == old(cpu).runs(),
+        Switched::of(old(regs)@, *old(rec)).reloads::<P::Block>(
+            Switched::of(final(regs)@, *final(rec)),
+        ),
         final(cpu).current() == old(cpu).current(),
         ready(old(rec).block, old(cpu).caps()) ==> ready(final(rec).block, old(cpu).caps()),
         final(rec).limits == old(rec).limits,
@@ -5879,6 +5929,7 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
         final(cpu).runs_on() == old(cpu).runs_on(),
         old(cpu).runs().is_prefix_of(final(cpu).runs()),
         r is None || r->Some_0.exit is Gated ==> final(cpu).runs() == old(cpu).runs(),
+        r is None || r->Some_0.exit is Gated ==> same::<P::Block>(old(regs)@, final(regs)@),
         final(cpu).current() == old(cpu).current(),
         final(block).placement().id == old(block).placement().id,
         final(block).placement().cpu == old(block).placement().cpu,
@@ -5908,12 +5959,10 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
             final(cpu).runs_on(),
             old(cpu).runs().len() as int,
             final(cpu).runs(),
-            Entered {
-                runs: (final(cpu).runs().len() - old(cpu).runs().len()) as nat,
-                before: old(block).guest(),
-                after: final(block).guest(),
-                exit: info.exit,
-            },
+            (old(regs)@, final(regs)@),
+            old(block).guest(),
+            final(block).guest(),
+            info.exit,
         ),
         final(calls)@.made() == old(calls)@.made().push(
             if r is None {
@@ -5959,7 +6008,7 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
     let ghost was = *cpu;
     let info = cpu.enter(block, Tracked(check), regs);
     proof {
-        runs::lemma_entered(was, pre, *cpu, *block, info, top.guest());
+        runs::lemma_entered(was, pre, *cpu, *block, info, top.guest(), old(regs)@, regs@);
         assert(ready(*block, caps)) by {
             proofs::lemma_ran(pre, *block, caps);
         }
@@ -6008,10 +6057,15 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
     steps: &mut Ghost<Steps<P::Block>>,
     calls: &mut Tracked<Calls>,
     regs: &mut Tracked<Held>,
-    Ghost(start): Ghost<Seq<P::Run>>,
+    Ghost(start): Ghost<(Seq<P::Run>, Switched)>,
 ) -> (r: Result<ExitInfo, Stop>)
     requires
-        all_on_own::<P>(old(cpu).runs_on(), start, old(cpu).runs(), old(steps)@.entries()),
+        ran_own::<P>(
+            old(cpu).runs_on(),
+            start,
+            (old(cpu).runs(), Switched::of(old(regs)@, *old(rec))),
+            old(steps)@.entries(),
+        ),
         old(calls)@.made() == old(steps)@.calls(),
         old(steps)@.ends(*old(rec), left, Phase::Planned { inject: plan.inject, carried }, None),
         check.root() == root,
@@ -6068,10 +6122,10 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
         },
         final(steps)@.first() == old(steps)@.first(),
         final(calls)@.made() == final(steps)@.calls(),
-        r == Err::<ExitInfo, Stop>(Stop::MachineCheck) || all_on_own::<P>(
+        r == Err::<ExitInfo, Stop>(Stop::MachineCheck) || ran_own::<P>(
             final(cpu).runs_on(),
             start,
-            final(cpu).runs(),
+            (final(cpu).runs(), Switched::of(final(regs)@, *final(rec))),
             final(steps)@.entries(),
         ),
         r is Ok ==> final(calls)@.made() == steps::entered(
@@ -6082,6 +6136,10 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
         r matches Ok(info) ==> {
             &&& final(steps)@.at_exit(*final(rec), left, info, held, carried)
             &&& final(steps)@.did() == Did::nothing()
+            &&& runs::last(start.1, final(steps)@.entries()) == Switched::of(
+                final(regs)@,
+                *final(rec),
+            )
         },
         r matches Err(stop) ==> final(steps)@.ends(*final(rec), left, Phase::Out, Some(stop)),
         r == Err::<ExitInfo, Stop>(Stop::Interrupted) ==> exists|info: ExitInfo|
@@ -6094,7 +6152,7 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
 {
     let ghost planned = *rec;
     let ghost phase = Phase::Planned { inject: plan.inject, carried };
-    let ghost (was, entries) = (cpu.runs(), steps@.entries());
+    let ghost (was, entries) = ((cpu.runs(), Switched::of(regs@, *rec)), steps@.entries());
     let offset = host.tsc_offset();
     let Some(info) = enter_planned(
         cpu,
@@ -6117,6 +6175,8 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
         requeue(rec, redo, carried.is_some(), Ghost(entry), Ghost(planned), Ghost(plan.inject));
         proof {
             let to = Point { rec: *rec, left, phase: Phase::Out };
+            let now = Switched::of(regs@, *rec);
+            runs::lemma_no_more::<P>(cpu.runs_on(), start, was, now, entries);
             steps@ = steps@.add(
                 planned,
                 left,
@@ -6135,6 +6195,8 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
         requeue(rec, redo, carried.is_some(), Ghost(entry), Ghost(planned), Ghost(plan.inject));
         proof {
             assert(returned(exited.0, exited.1, info));
+            let now = Switched::of(regs@, *rec);
+            runs::lemma_no_more::<P>(cpu.runs_on(), start, was, now, entries);
             let to = Point { rec: *rec, left, phase: Phase::Out };
             steps@ = steps@.add(
                 planned,
@@ -6176,11 +6238,13 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
     proof {
         lemma_pic_from_block(entry, planned, *rec, carried, left);
         let to = Phase::Exited { info, held, carried, did: Did::nothing() };
-        let runs = (cpu.runs().len() - was.len()) as nat;
+        let runs = (cpu.runs().len() - was.0.len()) as nat;
+        let made = Made { runs, nmi: given == Some(GivenUp::Nmi), had: was.1.held, has: regs@ };
         let (before, after) = (planned.block.guest(), rec.block.guest());
-        let e = Entered { runs, before, after, exit: info.exit };
+        let (xcr0, xss) = (planned.xcr0, planned.msrs[6]);
+        let e = Entered { made, before, after, exit: info.exit, xcr0, xss };
         runs::lemma_one_more::<P>(cpu.runs_on(), start, was, cpu.runs(), entries, e);
-        let step = Step::Ran(Made { runs, nmi: given == Some(GivenUp::Nmi) });
+        let step = Step::Ran(made);
         steps@ = steps@.add(planned, left, phase, step, Point { rec: *rec, left, phase: to });
     }
     Ok(info)
@@ -6422,10 +6486,10 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         final(steps)@.ends(*final(rec), r.3, Phase::Out, Some(r.0)),
         final(calls)@.made() == final(steps)@.calls(),
         final(steps)@.gated() ==> held_back::<P>(final(rec).block),
-        r.0 is MachineCheck || all_on_own::<P>(
+        r.0 is MachineCheck || ran_own::<P>(
             old(cpu).runs_on(),
-            old(cpu).runs(),
-            final(cpu).runs(),
+            (old(cpu).runs(), Switched::of(old(regs)@, *old(rec))),
+            (final(cpu).runs(), Switched::of(final(regs)@, *final(rec))),
             final(steps)@.entries(),
         ),
         r.4 is Some ==> r.0 is Interrupted && r.1 > 0 && r.2,
@@ -6452,7 +6516,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
     let ghost intercepts = rec.block.guest().intercepts;
     let ghost caps = cpu.caps();
     proof {
-        runs::lemma_none::<P>(cpu.runs_on(), cpu.runs());
+        runs::lemma_none::<P>(cpu.runs_on(), (cpu.runs(), Switched::of(regs@, *rec)));
     }
     let mut handled: u32 = 0;
     let mut entered = false;
@@ -6463,7 +6527,12 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             steps@.ends(*rec, pic.left, Phase::Out, None),
             calls@.made() == steps@.calls(),
             cpu.runs_on() == old(cpu).runs_on(),
-            all_on_own::<P>(cpu.runs_on(), old(cpu).runs(), cpu.runs(), steps@.entries()),
+            ran_own::<P>(
+                cpu.runs_on(),
+                (old(cpu).runs(), Switched::of(old(regs)@, *old(rec))),
+                (cpu.runs(), Switched::of(regs@, *rec)),
+                steps@.entries(),
+            ),
             handled < HANDLED_LIMIT,
             rec.wf(),
             rec.keeps_areas(*old(rec)),
@@ -6548,7 +6617,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             steps,
             calls,
             regs,
-            Ghost(old(cpu).runs()),
+            Ghost((old(cpu).runs(), Switched::of(old(regs)@, *old(rec)))),
         ) {
             Ok(info) => info,
             Err(stop) => return (stop, handled, entered, pic.left, None),
