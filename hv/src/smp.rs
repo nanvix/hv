@@ -6,9 +6,10 @@
 //!
 //! A sender posts a mask of request kinds to the target's mailbox, kicks the target with an NMI,
 //! and waits for the target's ack, kicking again whenever a kick seems lost. The target serves its
-//! mailbox when it takes the NMI. Nothing in the NMI handler waits for another CPU or takes a
-//! lock, so a CPU that waits in hv, for an ack or a lock, still serves its own mailbox, and two
-//! CPUs that send to each other don't deadlock.
+//! mailbox when it takes the NMI. Nothing in the NMI handler takes a lock, or waits for another CPU
+//! but one: the CPU that makes an access of the root's to the SMI command port (`smi`), which itself
+//! waits for nothing but NMIs. So a CPU that waits in hv, for an ack or a lock, still serves its own
+//! mailbox, and two CPUs that send to each other don't deadlock.
 //!
 //! NMIs merge and carry no vector, and the mailbox alone can't tell a kick from the root's NMIs: a
 //! kick whose request an earlier round already took finds nothing pending. Each CPU's `kick` flag
@@ -18,7 +19,7 @@
 //! than the platform and the root sent, and those go to the root. One of theirs that the processor
 //! merges with a kick is lost, at most one per kick.
 
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{Ordering, compiler_fence};
 
 use hv_intrinsics::cpu;
 use hv_shootdown::partition::Kick;
@@ -26,7 +27,7 @@ use hv_smp::x2apic::Icr;
 
 use crate::apic;
 use crate::percpu::{self, PerCpu};
-use crate::root;
+use crate::{root, smi};
 
 /// The request kinds, one bit each.
 pub mod kind {
@@ -45,6 +46,23 @@ const KICK_RETRY_TICKS: u64 = 1 << 24;
 /// Kicks `cpu`: it takes an NMI soon, recognizes it as a kick, and serves its mailbox. If a kick
 /// is already in flight to it, that one does.
 pub fn kick(cpu: &PerCpu) {
+    // Once this CPU has set the flag, others count on its NMI, and send `cpu` none. So its own NMI
+    // handler mustn't wait before it has sent that NMI: the CPU that it would wait for (`smi`) may
+    // itself wait for `cpu`. A kick in the NMI handler may have interrupted another one.
+    let me = percpu::current();
+    let outer = me.kicking.load(Ordering::Relaxed);
+    me.kicking.store(true, Ordering::Relaxed);
+    send_nmi(cpu);
+    me.kicking.store(outer, Ordering::Relaxed);
+    compiler_fence(Ordering::SeqCst);
+    // An NMI may have come meanwhile that was to have this CPU wait: it takes another one now.
+    if !outer && smi::asks_to_wait(me) {
+        send_nmi(me);
+    }
+}
+
+/// Sets `cpu`'s kick flag, and sends it an NMI if the flag was clear.
+fn send_nmi(cpu: &PerCpu) {
     // The swap orders the caller's earlier stores, such as a post, before the CPU's consuming
     // swap, so the service that follows sees them.
     if !cpu.kick.swap(true, Ordering::AcqRel) {

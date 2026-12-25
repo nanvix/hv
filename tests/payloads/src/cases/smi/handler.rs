@@ -9,7 +9,7 @@
 //! same command, and then changes its own CPU's saved registers, if the case wants it to.
 //!
 //! Under TCG, an SMI that comes while a CPU runs a guest of SVM's leaves the guest's intercepts on
-//! in SMM, so the handler has no instruction that hv could intercept, such as PAUSE.
+//! in SMM, so the handler has no instruction that hv intercepts, such as PAUSE.
 
 use core::arch::{asm, global_asm};
 use core::mem::{offset_of, size_of};

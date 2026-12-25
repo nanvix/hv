@@ -49,6 +49,7 @@ mod shootdown;
 #[cfg(feature = "test-shootdown")]
 mod shootdown_smoke;
 mod sipi;
+mod smi;
 mod smp;
 mod stacks;
 mod stats;

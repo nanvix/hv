@@ -103,6 +103,7 @@ struct Cpu {
     log: Vec<&'static str>,
     out: Vec<(u16, u32, u32)>,
     config: Vec<(u16, u32, Option<u32>)>,
+    smi: Vec<(u16, u32, Option<u32>)>,
     xcr0: Option<u64>,
 }
 
@@ -145,6 +146,11 @@ impl Platform for Cpu {
 
     fn config_port(&mut self, port: u16, size: u32, write: Option<u32>) -> u32 {
         self.config.push((port, size, write));
+        self.input
+    }
+
+    fn smi(&mut self, port: u16, size: u32, write: Option<u32>) -> u32 {
+        self.smi.push((port, size, write));
         self.input
     }
 }
@@ -563,6 +569,36 @@ fn config_ports_go_to_the_lock() {
         ]
     );
     assert!(cpu.out.is_empty());
+}
+
+#[test]
+fn smi_commands_go_to_hvs_glue() {
+    let mut cpu = Cpu {
+        input: 0x1234_5678,
+        ..Cpu::default()
+    };
+    let mut policy = policy();
+    policy.io.smi = Some(io::Smi {
+        port: 0xb2,
+        s4bios: 0xf2,
+    });
+    // ACPI_ENABLE. RAX stays, whatever the firmware's handler left there.
+    let mut block = root();
+    block.set_reg(Reg::Gpr(0), 0xaaaa_aaaa_bbbb_bbf0);
+    let command = io_exit(0xb2, 1, true, false);
+    assert_eq!(run_with(&mut block, command, 2, &policy, &mut cpu), ENTER);
+    assert_eq!(block.reg(Reg::Gpr(0)), 0xaaaa_aaaa_bbbb_bbf0);
+    assert_eq!(block.reg(Reg::Rip), RIP + 2);
+    // An IN gets the value in AL.
+    let read = io_exit(0xb2, 1, false, false);
+    assert_eq!(run_with(&mut block, read, 2, &policy, &mut cpu), ENTER);
+    assert_eq!(block.reg(Reg::Gpr(0)), 0xaaaa_aaaa_bbbb_bb78);
+    // hv drops the S4BIOS request.
+    block.set_reg(Reg::Gpr(0), 0xf2);
+    let request = io_exit(0xb2, 1, true, false);
+    assert_eq!(run_with(&mut block, request, 2, &policy, &mut cpu), ENTER);
+    assert_eq!(cpu.smi, [(0xb2, 1, Some(0xf0)), (0xb2, 1, None)]);
+    assert!(cpu.out.is_empty() && cpu.config.is_empty());
 }
 
 #[test]

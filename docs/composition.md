@@ -757,7 +757,7 @@ sequenceDiagram
 | INIT to the others | `hv_smp::startup::init_others` | Sent with the x2APIC on, and followed by the SDM's 10 ms, before the IOMMUs translate, since a device could write the firmware's loop afterwards: `vtd::start` and `amdvi::start` take its `InitSent` (#3107) | TRUSTED: AP startup, hv's boot sequence; firmware-loop |
 | APs | `hv_smp::x2apic` | Two SIPIs each, at the SDM's delay; one AP at a time on the trampoline, and none after one that didn't come online; `online` published with Release and read with Acquire | TRUSTED: AP startup; smp-smoke, and svm-smoke in CI, which boots four CPUs with AMD-V under TCG (#1345) |
 | Every processor in hv | `hv_smp::startup::check` | Takes the MADT's enabled processors, whether it lists one that can be turned on later, and of each CPU its x2APIC ID, whether it's online, and whether it holds hv-vmx's or hv-svm's `Cpu`; after the SMRR check, and before `vmx::share` and `svm::share`; refuses to start where the check does, and puts its `AllInHv` in what the root's vCPUs share (#3107) | TRUSTED: hv's boot sequence; too-many-cpus |
-| Cross-CPU check | `hv_smp::mailbox` | At most one kick in flight per CPU (its kick flag); the NMI handler never waits | TRUSTED: cross-CPU requests, NMI handler; smp-smoke, svm-smoke |
+| Cross-CPU check | `hv_smp::mailbox` | At most one kick in flight per CPU (its kick flag); the NMI handler takes no lock, and waits for no CPU but one that makes the root's access to the SMI command port (#3123), which itself waits only for NMIs | TRUSTED: cross-CPU requests, NMI handler; smp-smoke, svm-smoke |
 
 Why the order:
 - `stop::fatal` and the log need the per-CPU data, and the IDT's NMI, #DF and #MC gates need the TSS's IST stacks;

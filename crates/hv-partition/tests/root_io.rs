@@ -171,9 +171,9 @@ fn each_register_checks_its_own_s5_type() {
 }
 
 #[test]
-fn s4bios_requests_at_the_smi_command_port_are_dropped() {
-    // The APM control port at B2H, where S4BIOS_REQ is F2H; ACPI_ENABLE (F0H) and every other
-    // command pass.
+fn commands_at_the_smi_command_port_go_to_hvs_glue_but_for_s4bios() {
+    // The APM control port at B2H, where S4BIOS_REQ is F2H; hv's glue makes ACPI_ENABLE (F0H) and
+    // every other command, and every read.
     let smm = Config {
         smi: Some(Smi {
             port: 0xb2,
@@ -184,9 +184,9 @@ fn s4bios_requests_at_the_smi_command_port_are_dropped() {
     assert!(exits(0xb2, &smm) && !exits(0xb3, &smm) && !exits(0xb2, &Q35));
     let cases = [
         (0xb2, 1, 0xf2, Outcome::Dropped),
-        (0xb2, 1, 0xf0, Outcome::Forward),
+        (0xb2, 1, 0xf0, Outcome::Smi),
         (0xb2, 2, 0x00f2, Outcome::Dropped),
-        (0xb2, 2, 0xf200, Outcome::Forward),
+        (0xb2, 2, 0xf200, Outcome::Smi),
         (0xb1, 2, 0xf200, Outcome::Dropped),
         (0xb0, 4, 0x00f2_0000, Outcome::Dropped),
         (0xb3, 1, 0xf2, Outcome::Forward),
@@ -198,8 +198,23 @@ fn s4bios_requests_at_the_smi_command_port_are_dropped() {
             "{port:#x} {value:#x}"
         );
     }
-    assert_eq!(handle(0xb2, 1, None, false, &smm), Outcome::Forward);
+    assert_eq!(handle(0xb2, 1, None, false, &smm), Outcome::Smi);
+    assert_eq!(handle(0xaf, 4, None, false, &smm), Outcome::Smi);
     assert_eq!(handle(0xb2, 1, Some(0xf0), true, &smm), Outcome::Gp);
+    // Next to the configuration ports, an access that touches both raises #GP, since hv's glue would
+    // forward it under the configuration lock.
+    let close = Config {
+        smi: Some(Smi {
+            port: 0xcfb,
+            s4bios: 0xf2,
+        }),
+        hidden: IOMMUS,
+        ..Q35
+    };
+    assert_eq!(handle(0xcfb, 1, Some(0), false, &close), Outcome::Smi);
+    assert_eq!(handle(0xcfb, 2, Some(0), false, &close), Outcome::Gp);
+    assert_eq!(handle(0xcf8, 4, None, false, &close), Outcome::Gp);
+    assert_eq!(handle(0xcfc, 4, None, false, &close), Outcome::Config);
 }
 
 /// The functions that hv hides: AMD's IOMMU at 00:00.2, and QEMU's amd-iommu at 00:02.0.

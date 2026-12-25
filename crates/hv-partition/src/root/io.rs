@@ -9,7 +9,8 @@
 //! - The ACPI PM1 control registers: hv drops the root's sleep requests, except power-off (S5).
 //!   Suspend (S3) and hibernation (S4) would resume the platform without hv.
 //! - The SMI command port: hv drops the root's S4BIOS requests, with which the firmware would
-//!   hibernate the platform itself, to resume it without hv; every other SMI command passes.
+//!   hibernate the platform itself, to resume it without hv. hv's glue makes every other access to
+//!   the port, while no CPU can go on with registers that the firmware's SMI handler changed.
 //! - The configuration ports, where hv hides PCI functions, the IOMMUs' on AMD platforms
 //!   (docs/architecture/boot.md, "AMD-Vi first"): hv holds CONFIG_ADDRESS itself, and its glue
 //!   completes every access under one lock, as `config` decides, so the hidden functions' configuration
@@ -90,9 +91,15 @@ pub enum Outcome {
     /// hv's glue completes it under the configuration lock, as `config` decides with
     /// CONFIG_ADDRESS.
     Config,
+    /// The access touches the SMI command port: hv's glue makes it as the root issued it, while
+    /// every other CPU that runs hv has its registers in memory, since the firmware's SMI handler
+    /// may change any CPU's (T2, #3123).
+    Smi,
     /// The access raises #GP: string I/O (INS and OUTS) to a port that hv owns or polices, since hv
-    /// doesn't emulate string I/O, and any access that wraps past FFFFh, which every filter
-    /// intercepts, since the ports that it reaches from 0 again could be ones that hv polices.
+    /// doesn't emulate string I/O; any access that wraps past FFFFh, which every filter intercepts,
+    /// since the ports that it reaches from 0 again could be ones that hv polices; and one that
+    /// touches both the SMI command port and the configuration ports, which no platform has so
+    /// close to each other.
     Gp,
 }
 
@@ -171,8 +178,13 @@ pub fn handle(port: u16, size: u32, write: Option<u32>, string: bool, config: &C
             return Outcome::Dropped;
         }
     }
-    if pci {
+    let smi = in_smi(config.smi, port as u32, size);
+    if pci && smi {
+        Outcome::Gp
+    } else if pci {
         Outcome::Config
+    } else if smi {
+        Outcome::Smi
     } else {
         Outcome::Forward
     }

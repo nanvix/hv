@@ -49,8 +49,9 @@ const STOP_US: u64 = 100_000;
 /// the watchdog's limits are.
 const NESTED_SCALE: u64 = 5;
 
-/// The index plus 1 of the CPU that reports a fatal error, or 0 while none does.
-static STOPPING: AtomicU32 = AtomicU32::new(0);
+/// The index plus 1 of the CPU that reports a fatal error, or 0 while none does. A CPU that a command
+/// of the root's holds in its NMI handler reads it too (`smi`).
+pub static STOPPING: AtomicU32 = AtomicU32::new(0);
 
 /// Whether a fatal error resets the platform even in a test run, for the test-crash and test-hang
 /// hooks.
@@ -186,7 +187,7 @@ fn await_others(me: &PerCpu) {
 }
 
 /// The other CPUs that run hv.
-fn others(me: &PerCpu) -> impl Iterator<Item = &'static PerCpu> {
+pub fn others(me: &PerCpu) -> impl Iterator<Item = &'static PerCpu> {
     percpu::cpus()
         .iter()
         .filter(move |cpu| cpu.index != me.index && cpu.online.load(Ordering::Acquire))

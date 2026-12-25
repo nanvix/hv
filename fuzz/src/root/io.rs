@@ -11,8 +11,8 @@
 //! - the console's reads return all ones and its writes are dropped;
 //! - a write that sets SLP_EN in a PM1 control register is dropped unless its sleep type is the
 //!   platform's S5, and every such write is dropped without one;
-//! - a write of the FADT's S4BIOS_REQ to the SMI command port is dropped, and every other SMI
-//!   command passes;
+//! - a write of the FADT's S4BIOS_REQ to the SMI command port is dropped, and hv's glue makes every
+//!   other access to that port, unless it touches a configuration port too, which raises #GP;
 //! - string I/O to a port that hv owns or polices raises #GP;
 //! - an access that wraps past FFFFh raises #GP: it reaches ports from 0 again, and it exits
 //!   whatever the filter says (SDM Vol. 3C, 26.1.3);
@@ -251,11 +251,14 @@ fn expected(port: u16, size: u32, write: Option<u32>, string: bool, c: &io::Conf
             Outcome::Forward
         };
     }
-    // What's left of an access that touches a configuration port goes to hv's glue.
-    let rest = if ports.iter().any(|&p| configuration(p, c)) {
-        Outcome::Config
-    } else {
-        Outcome::Forward
+    // What's left of an access that touches a configuration port, or the SMI command port, goes to
+    // hv's glue. One that touches both raises #GP.
+    let command = c.smi.is_some_and(|s| ports.contains(&s.port));
+    let rest = match (ports.iter().any(|&p| configuration(p, c)), command) {
+        (true, true) => Outcome::Gp,
+        (true, false) => Outcome::Config,
+        (false, true) => Outcome::Smi,
+        (false, false) => Outcome::Forward,
     };
     let Some(value) = write else {
         return rest;

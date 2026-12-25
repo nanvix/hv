@@ -131,6 +131,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 | A hide takes a frame out of the domain, and a drain has every IOMMU drop what it cached | hv-iommu `Iommu::hide`, `drain`; `AmdVi::hide`, `drain` |
 | hv takes every unit and every RMRR that the DMAR lists, or every IOMMU and every IVMD that the IVRS lists, or it refuses to start, as it does for an IVRS block of a type that it doesn't know. It reads types 50h and 51h, which AMD's specification doesn't define, as IVMDs, as AMD's own firmware code writes them (#3047) | hv-iommu `dmar::take`, `amdvi::ivrs::take` (`spec::taken`, of each) |
 | hv's check of the firmware's word on its SMI handlers passes only where the firmware lists a WSMT, and each one that it lists has all three flags (#3121) | hv-acpi `wsmt::promises`, `wsmt::check`, `wsmt::proofs::lemma_vouched` |
+| No access of the root's to the FADT's SMI command port goes out as the root issued it, nor by the configuration lock: hv drops it, raises #GP, or has its glue make it (#3123) | hv-partition `root::proofs::lemma_smi_command`; hv-vp `root::Platform::smi`'s precondition |
 | VT-d's bring-up: each unit that it's given translates with hv's tables, which map none of hv's frames | hv-iommu `boot::start`, `boot::hv_runs`, `drhd::check`; hv-mm `FrameTable::domain_bound` |
 | AMD-Vi's: the same, and the domain leaves out the page of all ones and the HyperTransport range | hv-iommu `amdvi::platform::start`, `amdvi::dte::build`, `amdvi::io_table::proofs::lemma_walk`, `amdvi::command::domain_pages`, `amdvi::queue::invalidate` |
 
@@ -209,7 +210,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   boot, which keep the root from changing how memory decodes, and refuses a host bridge that its table doesn't list
   (T3). SMM is in no model. That no SMI handler reaches hv's memory for the root is what the firmware's WSMT promises,
   and hv's glue refuses to start where it doesn't, unless `unsafe_unlocked_platform` lets it. That a handler does
-  nothing else for the root that hv keeps it from is assumed ([threat model](threat-model.md#assumptions)).
+  nothing else for the root that hv keeps it from is assumed ([threat model](threat-model.md#assumptions)). A handler may
+  also change any processor's registers. That none of them is one that hv goes on with rests on hv's glue, which makes
+  the root's accesses to the SMI command port while every CPU's registers are in memory (docs/TRUSTED.md, "hv's holds for
+  the SMI command port"), and on what the threat model assumes of the handlers there.
 
 ## T3: root confinement
 
