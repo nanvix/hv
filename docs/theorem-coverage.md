@@ -713,6 +713,7 @@ hold, below).
 | Under SVM, an exit reports the injection that the guest didn't take, an injected NMI that it took blocks NMIs, the interrupt window opens when the guest can take an interrupt, and an injection returns to the RIP that its entry loaded, as hv-hwspec's model of event delivery says, given KVM's rule for the events that no intercept makes certain (`kvm_premise`) | hv-svm `block::events::proofs`: `lemma_untaken_intercepted`, `lemma_untaken_exact`, `lemma_untaken_sound`, `lemma_untaken_complete`, `lemma_nmi_blocked_taken`, `lemma_window_rule`, `lemma_return_rule` |
 | AssertInterrupt and AssertVirtualInterrupt are steps of the model, and refuse what it refuses | hv-partition `Partitions::assert_interrupt`, `Partitions::virtual_interrupt_call` |
 | A slot's event words stand for its events, and each entry of a stage A VP is planned from a snapshot of them, given that no write clears the words meanwhile (`quiet`) | hv-vp `directory::events::EventWords`, `Slot::snapshot`; `Planned::ok`, which `Host::planned` requires |
+| A dispatch takes an event from its VP's slot, or gives it one, in one write, by which only that event leaves the slot's events, or joins them (#3030) | hv-vp `Slot::take`, `Slot::give` |
 | The vLAPIC does what hv-hwspec's models of the local APIC say | hv-vlapic `Vlapic::rdmsr`, `wrmsr`, `xapic_read`, `xapic_write`, `send`, `accept`, `set_apic_base`, `expire`, `expire_count`, `set_tsc_deadline`, `lint`, `pulse`, `pending`, `dispatch`, `undispatch`, `assert_fixed`, `set_cr8`; `ipi::resolve`, `Registers::raise_error`, `VectorSet`, `Counter` |
 | Every hold of a stage B VP's APIC side leaves its vLAPIC tied to its pending events, which come only from its VMM or its partition's VPs | hv-vp `apic::LocalPred` (`inv`) |
 | A plan, a delivery, a take-back, an access, a halt, and a latched INIT or SIPI change that side as their specifications say | hv-vp `apic::plan::plan_take`, `apic::send::pend`, `apic::untake`, `apic::access::apply`, `apic::halt::hold`; `dispatch::latch::latch_hold` |
@@ -1088,12 +1089,13 @@ hold, below).
     `prepare_switch`, `conclude_switch`, and `settle`, `exit::spec::noted`, `events::spec::debug_taken`,
     `step::spec::stepping`, `finished`, and `disarmed`, and `complete::completed`), but no contract adds that up over an
     entry, or says there which instruction hv-svm completed for the guest: each exit's own contract does
-    (`exit::spec::taken_back`). The model leaves the world switch to hv, and hv's proofs stop at its own records
-    (above): no contract says that the processor holds a record's values while the child runs, or the root's afterwards.
-    hv-vp's run doesn't see what a backend's entry ensures of those registers either, since hv-virt's `Processor` can't
-    say it. That rests on trusted code (below); on hv-vp's `dispatch`; and on the run's calls that load a child's XCR0
-    and IA32_XSS and issue its IBPB (`Host::xsetbv`, `clear_xss`, `ibpb`). So it rests on review, host tests, and the
-    root payloads' `world` case.
+    (`exit::spec::taken_back`). Of IA32_SPEC_CTRL, that's proved of each VMRUN alone: its guest finds what its block
+    holds, and hv gets back what it leaves (`Block::run`). The model leaves the world switch to hv, and hv's proofs stop
+    at its own records (above): no contract says that the processor holds a record's values while the child runs, or the
+    root's afterwards. hv-vp's run doesn't see what a backend's entry ensures of those registers either, since hv-virt's
+    `Processor` can't say it. That rests on trusted code (below); on hv-vp's `dispatch`; and on the run's calls that
+    load a child's XCR0 and IA32_XSS and issue its IBPB (`Host::xsetbv`, `clear_xss`, `ibpb`). So it rests on review,
+    host tests, and the root payloads' `world` case.
   - What a guest finds in the bits of its general registers that its mode doesn't have: the contracts say nothing of
     them (hv-hwspec's `regs::gpr_held`). So what this page says of a guest's own registers is about the bits that its
     mode has. Outside 64-bit mode, both manuals leave bits 63:32 of each register undefined. Outside IA-32e mode,

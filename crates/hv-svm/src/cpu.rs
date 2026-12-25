@@ -13,6 +13,7 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use hv_guest::regs::Features;
+use hv_hwspec::svm::caps::SvmCaps;
 #[cfg(verus_only)]
 use hv_hwspec::svm::exit::VMEXIT_INVALID;
 use hv_intrinsics::cpu::cpuid;
@@ -179,6 +180,17 @@ pub ghost struct State {
     pub gprs: Seq<u64>,
     /// DR0 to DR3.
     pub debug: Seq<u64>,
+    /// IA32_SPEC_CTRL, where hv switches it. No guest reaches the MSR elsewhere (`On`).
+    pub spec_ctrl: u64,
+    /// IA32_DEBUGCTL.
+    pub debugctl: u64,
+}
+
+/// A processor, as far as its guests' runs depend on it: its capabilities, and whether hv switches
+/// IA32_SPEC_CTRL there (`Mitigations::spec_ctrl`), without which no guest reaches the MSR.
+pub ghost struct On {
+    pub caps: SvmCaps,
+    pub spec_ctrl: bool,
 }
 
 /// A VMRUN that processor `cpu` made (T4), which only the VMRUN itself gives (`Block::run_raw`), and
@@ -241,6 +253,14 @@ impl Cpu {
     /// specifications.
     pub closed spec fn spec_mitigations(&self) -> Setting {
         Setting { mitigations: self.mitigations, times: self.times_set@ }
+    }
+
+    /// The processor, as far as its guests' runs depend on it.
+    pub open spec fn on(&self) -> On {
+        On {
+            caps: self.spec_caps()@,
+            spec_ctrl: self.spec_mitigations().mitigations.spec_ctrl is Some,
+        }
     }
 
     /// The processor's guest ASIDs, in specifications.

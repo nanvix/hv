@@ -43,8 +43,13 @@ fn a_snapshot_of_still_words_is_what_was_written() {
         set(&e, v);
     }
     assert_eq!(e.snapshot().0, words(true, &[0x20, 0xff, 0x41, 0x00]));
-    e.unset(vector_word(0xff), 1 << (0xff % 64), Tracked::assume_new());
-    e.unset(NMI, 1, Tracked::assume_new());
+    e.unset(
+        vector_word(0xff),
+        1 << (0xff % 64),
+        Ghost::assume_new(),
+        Tracked::assume_new(),
+    );
+    e.unset(NMI, 1, Ghost::assume_new(), Tracked::assume_new());
     assert_eq!(e.snapshot().0, words(false, &[0x20, 0x41, 0x00]));
     e.clear(Tracked::assume_new(), Tracked::assume_new());
     assert_eq!(e.snapshot().0, [0; WORDS]);

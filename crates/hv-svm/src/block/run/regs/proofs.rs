@@ -11,7 +11,6 @@
 use hv_hwspec::bits::bit;
 use hv_hwspec::svm::regs::{vmrun_loads, vmrun_segment};
 use hv_hwspec::svm::state::{observed, segment_loaded, vmrun_cpl};
-use hv_intrinsics::svm::Switch;
 use hv_virt::guest::spec::GuestState;
 
 use super::*;
@@ -25,7 +24,7 @@ use crate::block::exit::spec::{
 };
 use crate::block::run::Prepared;
 use crate::block::run::proofs::{lemma_reg, lemma_settled_cpl};
-use crate::block::run::spec::settled;
+use crate::block::run::spec::{settled, switch_kept, switched};
 use crate::block::spec::{segment, segment_attributes, vmrun_switches, with_dpl};
 use crate::cpu::Cpu;
 use crate::step::Armed;
@@ -35,9 +34,9 @@ use crate::view::spec::{attributes, form, normalized};
 verus! {
 
 /// The registers that this module speaks of, by name.
-pub proof fn lemma_covered(r: HwReg)
+pub proof fn lemma_covered(spec_ctrl: bool, r: HwReg)
     ensures
-        covered(r) == match r {
+        covered(spec_ctrl, r) == match r {
             HwReg::Gpr(n) => n < 16,
             HwReg::Cr0 | HwReg::Cr0CacheControl | HwReg::Cr2 | HwReg::Cr3 | HwReg::Cr4 => true,
             HwReg::Dr(n) => n < 4,
@@ -47,7 +46,7 @@ pub proof fn lemma_covered(r: HwReg)
                 ||| index == IA32_FS_BASE || index == IA32_GS_BASE || index == KERNEL_GS_BASE
                 ||| index == STAR || index == LSTAR || index == CSTAR || index == SFMASK
                 ||| index == IA32_SYSENTER_CS || index == IA32_SYSENTER_ESP
-                ||| index == IA32_SYSENTER_EIP
+                ||| index == IA32_SYSENTER_EIP || index == IA32_SPEC_CTRL && spec_ctrl
             },
             _ => false,
         },
@@ -231,12 +230,12 @@ proof fn lemma_view_mode(b: Block)
 /// that the guest runs at (`cpl_in`).
 proof fn lemma_view(b: Block, r: HwReg)
     requires
-        covered(r),
+        covered(true, r),
         r == HwReg::Segment(SegmentReg::Ss) ==> cpl_in(b.page()@.save) == b.page()@.save.cpl & 3,
     ensures
         held(b.state(), r) == due(b.guest(), r),
 {
-    lemma_covered(r);
+    lemma_covered(true, r);
     match r {
         HwReg::Gpr(n) => {
             lemma_reg(b, Reg::Gpr(n));
@@ -368,19 +367,21 @@ proof fn lemma_bases(caps: SvmCaps, b: Block, s: SegmentReg)
     lemma_reg(b, Reg::IdtrBase);
 }
 
-/// The guest of a VMRUN finds in register `r` what its block holds (`found`), and so what's due to it
-/// by the block's view.
-proof fn lemma_found(caps: SvmCaps, b: Block, g: State, r: HwReg)
+/// The guest of a VMRUN with switch `s` finds in register `r` what its block holds (`found`), and
+/// so what's due to it by the block's view, once hv handed over the block's IA32_SPEC_CTRL.
+proof fn lemma_found(caps: SvmCaps, b: Block, s: Switch, g: State, r: HwReg)
     requires
-        covered(r),
+        covered(s.spec_ctrl, r),
         loadable(caps, b.guest(), r),
-        found(caps, b.page()@, b.gprs@, b.dr@, g),
+        found(caps, b.page()@, b.gprs@, b.dr@, s, g),
+        passed(caps, b.page()@, b.gprs@, b.dr@, s).spec_ctrl == b.spec_ctrl_view(),
         holds(caps, b.guest().state()),
     ensures
         held(g, r) == due(b.guest(), r),
 {
     reveal(found);
-    lemma_covered(r);
+    lemma_covered(s.spec_ctrl, r);
+    lemma_covered(true, r);
     lemma_cpl(b);
     lemma_view(b, r);
     let (v, x) = (b.page()@.save, g.vmcb.save);
@@ -402,17 +403,17 @@ proof fn lemma_found(caps: SvmCaps, b: Block, g: State, r: HwReg)
     }
 }
 
-/// The block holds in register `r` what the guest of a VMRUN left there (`left`).
-proof fn lemma_left(before: model::Vmcb, a: Block, g: State, r: HwReg)
+/// hv gets back in register `r` what the guest of a VMRUN with switch `s` left there (`left`).
+proof fn lemma_left(caps: SvmCaps, before: model::Vmcb, a: Block, s: Switch, g: State, r: HwReg)
     requires
-        covered(r),
+        covered(s.spec_ctrl, r),
         save_defined(a.page()@.control.exit_code),
-        left(before, a.page()@, a.gprs@, a.dr@, g),
+        left(caps, before, a.page()@, a.gprs@, a.dr@, s, g),
     ensures
-        held(g, r) == held(a.state(), r),
+        held(g, r) == held(passed(caps, a.page()@, a.gprs@, a.dr@, s), r),
 {
     reveal(left);
-    lemma_covered(r);
+    lemma_covered(s.spec_ctrl, r);
     let (v, x) = (a.page()@.save, g.vmcb.save);
     assert(unsaved(before, a.page()@).control == a.page()@.control);
     lemma_mode_bits(v.cr0, x.cr0);
@@ -425,9 +426,9 @@ proof fn lemma_left(before: model::Vmcb, a: Block, g: State, r: HwReg)
 
 /// Block `a`, which holds what the guest of VMRUN `v` left (`ran_on_own`), holds its paging registers
 /// as the guest left them, but for bits that no flush depends on.
-pub(in crate::block) proof fn lemma_left_paging(caps: SvmCaps, b: Block, a: Block, v: Vmrun)
+pub(in crate::block) proof fn lemma_left_paging(on: On, b: Block, a: Block, v: Vmrun)
     requires
-        ran_on_own(caps, b, a, v),
+        ran_on_own(on, b, a, v),
         save_defined(v.code()),
     ensures
         !must_flush(paging(v.left().vmcb.save), a.spec_paging()),
@@ -435,12 +436,12 @@ pub(in crate::block) proof fn lemma_left_paging(caps: SvmCaps, b: Block, a: Bloc
     reveal(ran_on_own);
     reveal(must_flush);
     let efer = HwReg::Msr(IA32_EFER);
-    lemma_covered(HwReg::Cr0);
-    lemma_covered(HwReg::Cr0CacheControl);
-    lemma_covered(HwReg::Cr3);
-    lemma_covered(HwReg::Cr4);
-    lemma_covered(efer);
-    let (s, t) = (v.left(), a.state());
+    lemma_covered(on.spec_ctrl, HwReg::Cr0);
+    lemma_covered(on.spec_ctrl, HwReg::Cr0CacheControl);
+    lemma_covered(on.spec_ctrl, HwReg::Cr3);
+    lemma_covered(on.spec_ctrl, HwReg::Cr4);
+    lemma_covered(on.spec_ctrl, efer);
+    let (s, t) = (v.left(), v.taken());
     assert(held(s, HwReg::Cr0) == held(t, HwReg::Cr0));
     assert(held(s, HwReg::Cr0CacheControl) == held(t, HwReg::Cr0CacheControl));
     assert(held(s, HwReg::Cr3) == held(t, HwReg::Cr3));
@@ -464,34 +465,49 @@ pub(in crate::block) proof fn lemma_left_paging(caps: SvmCaps, b: Block, a: Bloc
 
 /// The guest of VMRUN `v` ran on its own registers (`ran_on_own`): `run_raw`'s contract says what it
 /// found and left, by hv-hwspec's model (`found`, `left`), and block `b`, as hv composed it for the
-/// VMRUN (`Prepared::of`), passes the entry checks, so that VMRUN and VMLOAD load it as it is.
+/// VMRUN (`Prepared::of`), passes the entry checks, so that VMRUN and VMLOAD load it as it is. The
+/// trampoline's switch was `s` before the run, and is `t` after it.
 pub(in crate::block) proof fn lemma_ran_on_own(
     p: Prepared<'_>,
     cpu: Cpu,
     b: Block,
     a: Block,
     s: Switch,
+    t: Switch,
     v: Vmrun,
 )
     requires
         p.of(cpu, b, s),
+        a.controls == b.controls,
+        switch_kept(s, t),
         v.code() == a.page()@.control.exit_code,
         v.code() != VMEXIT_INVALID ==> found(
             cpu.spec_caps()@,
             b.page()@,
             b.gprs@,
             b.dr@,
+            s,
             v.found(),
         ),
-        save_defined(v.code()) ==> left(b.page()@, a.page()@, a.gprs@, a.dr@, v.left()),
-        v.given() == b.state(),
-        v.taken() == a.state(),
+        save_defined(v.code()) ==> left(
+            cpu.spec_caps()@,
+            b.page()@,
+            a.page()@,
+            a.gprs@,
+            a.dr@,
+            t,
+            v.left(),
+        ),
+        v.given() == passed(cpu.spec_caps()@, b.page()@, b.gprs@, b.dr@, s),
+        v.taken() == passed(cpu.spec_caps()@, a.page()@, a.gprs@, a.dr@, t),
     ensures
-        ran_on_own(cpu.spec_caps()@, b, a, v),
+        ran_on_own(cpu.on(), b, a, v),
+        v.taken() == handed(a, t),
 {
     reveal(ran_on_own);
     reveal(Prepared::of);
-    let caps = cpu.spec_caps()@;
+    reveal(switched);
+    let (on, caps) = (cpu.on(), cpu.spec_caps()@);
     assert(holds(caps, b.guest().state())) by {
         let (s, t) = (b.guest().state(), p.taken.guest().state());
         assert forall|n: Name| #[trigger] segment_holds(caps, s, n) by {
@@ -500,19 +516,18 @@ pub(in crate::block) proof fn lemma_ran_on_own(
         assert(save_of(s).cpl == save_of(t).cpl && vmrun_cpl(save_of(s)) == vmrun_cpl(save_of(t)));
     }
     if v.code() != VMEXIT_INVALID {
-        assert forall|r: HwReg| covered(r) && loadable(caps, b.guest(), r) implies #[trigger] held(
+        assert forall|r: HwReg|
+            covered(on.spec_ctrl, r) && loadable(caps, b.guest(), r) implies #[trigger] held(
             v.found(),
             r,
         ) == due(b.guest(), r) by {
-            lemma_found(caps, b, v.found(), r);
+            lemma_found(caps, b, s, v.found(), r);
         }
     }
     if save_defined(v.code()) {
-        assert forall|r: HwReg| covered(r) implies #[trigger] held(v.left(), r) == held(
-            a.state(),
-            r,
-        ) by {
-            lemma_left(b.page()@, a, v.left(), r);
+        assert forall|r: HwReg| covered(on.spec_ctrl, r) implies #[trigger] held(v.left(), r)
+            == held(v.taken(), r) by {
+            lemma_left(caps, b.page()@, a, t, v.left(), r);
         }
     }
 }
@@ -552,11 +567,11 @@ pub(in crate::block) proof fn lemma_settles(b: Block, a: Block)
     ) by {
         lemma_reg(a, Reg::Gpr(n));
     }
-    assert forall|r: HwReg| covered(r) implies #[trigger] due(a.guest(), r) == held(
+    assert forall|r: HwReg| covered(true, r) implies #[trigger] due(a.guest(), r) == held(
         b.state(),
         r,
     ) by {
-        lemma_covered(r);
+        lemma_covered(true, r);
         lemma_view(a, r);
         match r {
             HwReg::Segment(n) => {
@@ -587,6 +602,24 @@ pub(in crate::block) proof fn lemma_settles(b: Block, a: Block)
             },
             _ => {},
         }
+    }
+}
+
+/// What settling keeps of a run's registers (`settles`) says nothing of IA32_DEBUGCTL, which hv-svm
+/// takes for itself (`adjusted`).
+pub(crate) proof fn lemma_settles_but(s: State, t: State, g: Guest)
+    requires
+        settles(s, g),
+        t == (State { debugctl: t.debugctl, ..s }),
+    ensures
+        settles(t, g),
+{
+    reveal(settles);
+    assert forall|r: HwReg| covered(true, r) implies #[trigger] due(g, r) == held(t, r) by {
+        assert(held(t, r) == held(s, r));
+    }
+    assert forall|n: u8| n < 16 implies g.reg(Reg::Gpr(n)) == #[trigger] whole(t, n) by {
+        assert(whole(t, n) == whole(s, n));
     }
 }
 
@@ -813,14 +846,14 @@ pub proof fn lemma_adjusts(g: Guest, h: Guest)
     requires
         adjusts(g, h),
     ensures
-        forall|r: HwReg| covered(r) ==> #[trigger] due(h, r) == due(g, r),
+        forall|r: HwReg| covered(false, r) ==> #[trigger] due(h, r) == due(g, r),
         forall|n: u8| n < 16 ==> #[trigger] h.reg(Reg::Gpr(n)) == g.reg(Reg::Gpr(n)),
         forall|caps: SvmCaps, e: Run| #[trigger] finds(caps, e, h) == finds(caps, e, g),
         forall|e: Run| #[trigger] takes(e, h) == takes(e, g),
 {
     reveal(adjusts);
-    assert forall|r: HwReg| covered(r) implies #[trigger] due(h, r) == due(g, r) by {
-        lemma_covered(r);
+    assert forall|r: HwReg| covered(false, r) implies #[trigger] due(h, r) == due(g, r) by {
+        lemma_covered(false, r);
         if let HwReg::Segment(s) = r {
             let n = name_of(s);
             assert(h.reg(Reg::Selector(n)) == g.reg(Reg::Selector(n)));
@@ -831,16 +864,14 @@ pub proof fn lemma_adjusts(g: Guest, h: Guest)
     }
     assert forall|caps: SvmCaps, e: Run| #[trigger] finds(caps, e, h) == finds(caps, e, g) by {
         if finds(caps, e, h) {
-            assert forall|r: HwReg| covered(r) && loadable(caps, g, r) implies #[trigger] (e.found)(
-                r,
-            ) == due(g, r) by {
+            assert forall|r: HwReg| covered(false, r) && loadable(caps, g, r) implies #[trigger] (
+            e.found)(r) == due(g, r) by {
                 assert(due(h, r) == due(g, r));
             }
         }
         if finds(caps, e, g) {
-            assert forall|r: HwReg| covered(r) && loadable(caps, h, r) implies #[trigger] (e.found)(
-                r,
-            ) == due(h, r) by {
+            assert forall|r: HwReg| covered(false, r) && loadable(caps, h, r) implies #[trigger] (
+            e.found)(r) == due(h, r) by {
                 assert(due(h, r) == due(g, r));
             }
         }
@@ -894,29 +925,28 @@ pub proof fn lemma_carried(
 }
 
 /// VMRUN `v`, which entered the guest of block `b`, as hv composed it from view `t`, and left block
-/// `a`, is one more run of that guest, on a processor with capabilities `caps` that had made the runs
-/// `runs`.
-pub(crate) proof fn lemma_ran_once(
-    caps: SvmCaps,
-    runs: Seq<Run>,
-    b: Block,
-    a: Block,
-    v: Vmrun,
-    t: Guest,
-)
+/// `a`, is one more run of that guest, on processor `on`, which had made the runs `runs`.
+pub(crate) proof fn lemma_ran_once(on: On, runs: Seq<Run>, b: Block, a: Block, v: Vmrun, t: Guest)
     requires
-        ran_on_own(caps, b, a, v),
+        ran_on_own(on, b, a, v),
         v.code() != VMEXIT_INVALID,
         v.guest() == t,
         adjusts(t, b.guest()),
     ensures
-        ran_once(caps, runs, runs.push(run_of(v)), t, None),
+        ran_once(on.caps, runs, runs.push(run_of(v)), t, None),
 {
     reveal(ran_on_own);
     reveal(ran_once);
     let e = run_of(v);
     assert(runs.push(e).last() == e);
-    assert(finds(caps, e, b.guest())) by {
+    assert(finds(on.caps, e, b.guest())) by {
+        assert forall|r: HwReg|
+            covered(false, r) && loadable(on.caps, b.guest(), r) implies #[trigger] (e.found)(r)
+            == due(b.guest(), r) by {
+            lemma_covered(false, r);
+            lemma_covered(on.spec_ctrl, r);
+            assert(held(v.found(), r) == due(b.guest(), r));
+        }
         assert forall|n: u8| n < 16 implies #[trigger] (e.given)(n) == b.guest().reg(
             Reg::Gpr(n),
         ) by {
@@ -929,7 +959,7 @@ pub(crate) proof fn lemma_ran_once(
 /// And hv took what that run left into view `x`, once the exit defined it and the block settled
 /// (`settles`).
 pub(crate) proof fn lemma_taken(
-    caps: SvmCaps,
+    on: On,
     runs: Seq<Run>,
     b: Block,
     a: Block,
@@ -938,25 +968,28 @@ pub(crate) proof fn lemma_taken(
     x: Guest,
 )
     requires
-        ran_on_own(caps, b, a, v),
+        ran_on_own(on, b, a, v),
         save_defined(v.code()),
         v.guest() == t,
         adjusts(t, b.guest()),
-        settles(a.state(), x),
+        settles(v.taken(), x),
     ensures
-        ran_once(caps, runs, runs.push(run_of(v)), t, Some(x)),
+        ran_once(on.caps, runs, runs.push(run_of(v)), t, Some(x)),
 {
-    lemma_ran_once(caps, runs, b, a, v, t);
+    lemma_ran_once(on, runs, b, a, v, t);
     reveal(ran_on_own);
     reveal(settles);
     reveal(ran_once);
     let e = run_of(v);
     assert(runs.push(e).last() == e);
-    assert forall|r: HwReg| covered(r) implies #[trigger] (e.left)(r) == due(x, r) by {
-        assert(held(v.left(), r) == held(a.state(), r));
+    assert forall|r: HwReg| covered(false, r) implies #[trigger] (e.left)(r) == due(x, r) by {
+        lemma_covered(false, r);
+        lemma_covered(on.spec_ctrl, r);
+        lemma_covered(true, r);
+        assert(held(v.left(), r) == held(v.taken(), r));
     }
     assert forall|n: u8| n < 16 implies #[trigger] (e.taken)(n) == x.reg(Reg::Gpr(n)) by {
-        assert(x.reg(Reg::Gpr(n)) == whole(a.state(), n));
+        assert(x.reg(Reg::Gpr(n)) == whole(v.taken(), n));
     }
 }
 

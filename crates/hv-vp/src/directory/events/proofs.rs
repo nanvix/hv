@@ -392,6 +392,41 @@ pub proof fn lemma_has_kept(a: Set<Event>, b: Set<Event>, i: int, bits: u64, v: 
     }
 }
 
+/// Clearing the place of vector `v` clears no other vector's.
+proof fn lemma_cleared_place(v: nat, u: nat)
+    requires
+        v < 256,
+        u < 256,
+    ensures
+        cleared(place(v).0, place(v).1, u) <==> u == v,
+{
+    let (s, t) = ((v % 64) as u64, (u % 64) as u64);
+    assert(s < 64 && t < 64 ==> ((1u64 << t) & (1u64 << s) != 0 <==> s == t)) by (bit_vector);
+    assert(1u64 & 1u64 != 0) by (bit_vector);
+}
+
+/// Of the words `w`, clearing the place of vector `v` drops the VMM's event with that vector, and no
+/// other.
+pub proof fn lemma_took(w: Words, v: nat)
+    requires
+        standing(w),
+        v < 256,
+    ensures
+        kept(w.events, place(v).0, place(v).1) == w.events.remove(
+            Event { source: IrqSource::Vmm, vector: v },
+        ),
+{
+    let e = Event { source: IrqSource::Vmm, vector: v };
+    assert forall|f: Event| w.events.contains(f) implies cleared(
+        place(v).0,
+        place(v).1,
+        #[trigger] f.vector,
+    ) == (f == e) by {
+        lemma_cleared_place(v, f.vector);
+    }
+    assert(kept(w.events, place(v).0, place(v).1) =~= w.events.remove(e));
+}
+
 /// The words before any write stand for no event.
 pub proof fn lemma_standing_none()
     ensures
