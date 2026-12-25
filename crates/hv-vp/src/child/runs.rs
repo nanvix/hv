@@ -26,7 +26,7 @@ use hv_hwspec::regs::Reg as HwReg;
 use hv_virt::block::ControlBlock;
 use hv_virt::exit::{Exit, ExitInfo};
 use hv_virt::guest::spec::Guest;
-use hv_virt::held::{Held, same, software};
+use hv_virt::held::{Held, keeps, same, software};
 use hv_virt::processor::{Processor, kept};
 use vstd::prelude::*;
 
@@ -52,9 +52,10 @@ pub open spec fn left(e: Entered) -> Switched {
 /// before it, and `held.1` after it. The entry returned `exit`:
 /// - in the registers that the backend switches, what hv-virt's `Processor::lemma_own` says. There's a
 ///   run unless hv may have made the exit itself (`Exit::may_be_made`);
-/// - in the ones that hv switches itself and the backend leaves alone, what `Processor::lemma_passes`
-///   says: the first run found what the CPU held, each later one what the one before it left, and the
-///   CPU holds what the last one left.
+/// - in the ones that hv switches itself and the backend leaves alone, what
+///   `Processor::lemma_passes` says: the first run found what the CPU held, each later one what the
+///   one before it left, and the CPU holds what the last one left. That's what it held before in
+///   XCR0 and IA32_XSS, which a child writes only through exits (`keeps`).
 #[verifier::opaque]
 pub open spec fn on_own<P: Processor>(
     on: P::On,
@@ -67,6 +68,7 @@ pub open spec fn on_own<P: Processor>(
 ) -> bool {
     &&& runs.len() >= n
     &&& !exit.may_be_made() ==> runs.len() > n
+    &&& keeps(held.0, held.1, true)
     &&& if runs.len() == n {
         &&& same::<P::Block>(held.0, held.1)
         &&& forall|r: HwReg|
@@ -171,8 +173,17 @@ pub proof fn lemma_no_more<P: Processor>(
     ensures
         ran_own::<P>(on, start, (now.0, after), entries),
 {
+    let (from, held, xss) = (last(start.1, entries).held, now.1.held, HwReg::Msr(IA32_XSS));
     P::Block::lemma_switches(HwReg::Xcr0, false);
-    P::Block::lemma_switches(HwReg::Msr(IA32_XSS), false);
+    P::Block::lemma_switches(xss, false);
+    assert(after.held.at(HwReg::Xcr0) == held.at(HwReg::Xcr0) && after.held.at(xss) == held.at(
+        xss,
+    ));
+    assert forall|r: HwReg|
+        software(r) && P::Block::untouched(r) && !(r is Xcr0) && r
+            != xss implies #[trigger] after.held.at(r) == from.at(r) by {
+        assert(held.at(r) == from.at(r));
+    }
 }
 
 /// One more entry, `e`, whose runs come right after the ones so far, and which found the CPU as it was,
@@ -225,6 +236,7 @@ pub proof fn lemma_entered<P: Processor>(
         b.placement().child,
         q.own(&p, &b, &c, info),
         q.passes(&p, had, has),
+        keeps(had, has, true),
         g.regs == b.guest().regs && g.syscall == b.guest().syscall && g.spec_ctrl
             == b.guest().spec_ctrl,
     ensures
