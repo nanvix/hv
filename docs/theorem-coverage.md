@@ -1211,6 +1211,7 @@ hold, below).
 | A dispatch hands on its run's steps: they start from the record that its checks left, once loaded, and the run page's vector, and end at the record that it hands back or parks, but for what the host saves, and the vector that the run page gets; and it reports the run's stop, or a shutdown for a VP whose XSAVE area hv lost, since XRSTORS wouldn't take it | hv-vp `dispatch::dispatch`, `end_run`, `dispatch::ran::Ran::ok`, `loaded`, `saved`, `reported` |
 | A run that ends before an entry, or at one that ran nothing, leaves the VP as `Yield` does | hv-vp `switch::unplanned::lemma_unplanned_a`, `lemma_unplanned_b`, `lemma_late_a`; `switch::stage_b::early::lemma_late_b` |
 | A forwarded exit, a stage A VP's HLT among them (from a record whose IA32_DEBUGCTL is 0, as the run states), and a shutdown, leave it as `to_root` does | hv-vp `switch::exited::lemma_exited_a`, `lemma_exited_b`, `lemma_hlt_a`; `switch::shut::lemma_shut_a`, `lemma_shut_b` |
+| hv-spec allows each exit that hv forwards, given what the host told the run of an MSR, a nested fault, or a VMCALL (three rows of [composition](composition.md#the-child-run-loop-dispatchvp)) | hv-vp `switch::forwarded::lemma_forwarded`, `grounds`; hv-virt `lemma_route` |
 | A stage B VP's HLT leaves it as `StageBHlt` does, from a record whose IA32_DEBUGCTL is 0, as the run states | hv-vp `switch::stage_b::halted::lemma_halted_b`, `child::halting` |
 | An exit that hv serves itself leaves the VP as `handled` or the exit's own step does, and never goes to the VMM, from a record with `features_hosted` and `limits_ok`, as the run states | hv-vp `switch::served::lemma_served_a`, `lemma_served_b`; `switch::own::lemma_answered_a`, `lemma_answered_b`; for a reflected exception, `switch::reflected::lemma_reflected_a`, `lemma_reflected_b`, `lemma_injected_a`, `lemma_injected_b`; `child::handle_exit` |
 | A flush, once hv waited, leaves the VP as `fast_call`, other CPUs' steps, and `FlushDone` do, given that the ends of the wait are the model's (#2820) | hv-vp `switch::flushed::lemma_flushed_a`, `lemma_flushed_b`, and `Directory::flush` for why each wait ended; hv-spec `system::proofs::elsewhere::lemma_runs_stay` |
@@ -1640,7 +1641,11 @@ that stand below, under "Trusted" and "Open", and under "Not proved" for #3036's
     to that decode (#2776, #2777, #2779, #2780). A stage A VP's HLT goes to the root too, but hv completes it first: the
     run states that at the return (`child::Exited::halted`, `child::halted_out`), and `lemma_hlt_a` proves that the
     record then holds the VP as `to_root` leaves it after hv-spec's `Exit::Hlt`, which `exit::saved` completes as well,
-    from a guest whose IA32_DEBUGCTL is 0 (`record::spec::child_guest`, #3031).
+    from a guest whose IA32_DEBUGCTL is 0 (`record::spec::child_guest`, #3031). And hv-spec allows each of these exits
+    (`exit::exit`, `switch::forwarded::lemma_forwarded`), given what the host told the run of three of them: that the
+    partition's policy doesn't cover the MSR, that the VP's space doesn't allow the access of the nested fault, and that
+    the VMCALL isn't one for hv to answer (`grounds`). [Composition](composition.md#the-child-run-loop-dispatchvp) has a
+    row for each.
   - For a run that returns the CPU to the root after an exit that shuts the VP down (`child::shuts`: a triple
     fault, or an exit that hv doesn't support, which hv-virt maps to hv-spec's `Exit::TripleFault`), the run also
     keeps the delivery that the exit cut short, sets the guest's activity to a shutdown, and changes nothing else:
