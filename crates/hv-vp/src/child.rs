@@ -171,7 +171,7 @@ pub use held::HeldBus;
 use call::CallRegs;
 use steps::Steps;
 #[cfg(verus_keep_ghost)]
-use steps::{Phase, Point, Step};
+use steps::{Phase, Point, Step, may_be_page};
 
 verus! {
 
@@ -1104,16 +1104,30 @@ pub open spec fn shuts(d: Disposition, e: Exit) -> bool {
     &&& (e is TripleFault || e is Unsupported)
 }
 
+/// Exit `e` of a child stops the machine, for `stop`: a machine check, or nested tables that no
+/// processor walks, which are hv's own: a misconfigured entry, or a reserved bit (`Host::malformed`).
+pub open spec fn fatal(e: Exit, stop: Stop) -> bool {
+    match e {
+        Exit::MachineCheck { .. } => stop is MachineCheck,
+        Exit::NestedMisconfig { .. } => stop is Reset,
+        Exit::NestedFault { reserved, .. } => reserved && stop is Reset,
+        _ => false,
+    }
+}
+
 /// The run may end for `stop` at exit `info`, which `route` returns to the root, and which doesn't
 /// shut the VP down: as hv's own return at an external interrupt and an NMI, which are the CPU's, and
-/// at every other with the exit itself, for the VMM. A nested fault may also stop hv, for malformed
-/// tables, or, if `apic`, end the run as hv's own return, so that a stage B VP makes the access to its
-/// xAPIC page again (`page::page_exit`), which nothing here shows yet (#3034).
+/// at every other with the exit itself, for the VMM. A nested fault may also be `fatal`, or, if `apic`
+/// and it may be an access to the VP's xAPIC page (`steps::may_be_page`), end the run as hv's own
+/// return, so that the VP makes it again (`page::page_exit`), which nothing here shows yet (#3034).
 pub open spec fn handed(apic: bool, info: ExitInfo, stop: Stop) -> bool {
     match info.exit {
         Exit::ExternalInterrupt | Exit::Nmi => stop is Interrupted,
-        Exit::NestedFault { .. } => stop == Stop::Exit(info) || stop is Reset || apic
-            && stop is Interrupted,
+        Exit::NestedFault { .. } => {
+            ||| stop == Stop::Exit(info)
+            ||| fatal(info.exit, stop)
+            ||| apic && may_be_page(info.exit) && stop is Interrupted
+        },
         _ => stop == Stop::Exit(info),
     }
 }
@@ -1121,9 +1135,8 @@ pub open spec fn handed(apic: bool, info: ExitInfo, stop: Stop) -> bool {
 /// Where the run goes after exit `info`, which disposition `d` routes and hv doesn't handle itself,
 /// as `r` says (`unserved_exit`): it ends with a shutdown at an exit that shuts the VP down
 /// (`shuts`), and for the exit's own reason at any other that `d` returns to the root (`handed`), but
-/// perhaps a nested fault, which the partition's tables may no longer cause; it ends for a reason
-/// that stops hv where `d` resets the machine; and it goes on after one of hv's own windows, and an
-/// INIT.
+/// perhaps a nested fault, which the partition's tables may no longer cause; it ends where `d` resets
+/// the machine, for a machine check or not; and it goes on after one of hv's own windows, and an INIT.
 pub open spec fn leads(d: Disposition, info: ExitInfo, r: Option<(Stop, bool)>) -> bool {
     match d {
         Disposition::ToRoot => if shuts(d, info.exit) {
@@ -1134,7 +1147,11 @@ pub open spec fn leads(d: Disposition, info: ExitInfo, r: Option<(Stop, bool)>) 
                 None => info.exit is NestedFault,
             }
         },
-        Disposition::Reset => r matches Some((Stop::MachineCheck | Stop::Reset, _)),
+        Disposition::Reset => r matches Some((stop, _)) && stop == if info.exit is MachineCheck {
+            Stop::MachineCheck
+        } else {
+            Stop::Reset
+        },
         Disposition::Deliver | Disposition::Drop => r is None,
         _ => true,
     }
@@ -5046,9 +5063,15 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
             Some((stop, _)) => Some(stop),
             None => None,
         };
-        let mut step = match stop {
-            Some(Stop::MachineCheck | Stop::Reset) => Step::Halt(stop->Some_0),
-            _ => Step::Unstated(disposition, stop),
+        // `route` stops the machine for a child's exit only where that's `fatal`.
+        assert(disposition is Reset ==> info.exit is MachineCheck || info.exit is NestedMisconfig)
+            by {
+            reveal(routed);
+        }
+        let mut step = if stop matches Some(s) && fatal(info.exit, s) {
+            Step::Halt(stop->Some_0)
+        } else {
+            Step::Unstated(disposition, stop)
         };
         if forwarded(disposition, info.exit) && (forwards && r is Some || (r matches Some(
             (_, false),
@@ -5529,7 +5552,7 @@ proof fn returned_early<B: ControlBlock>(
 ) -> (r: Steps<B>)
     requires
         steps.ends(rec, left, Phase::Out, None),
-        stop is Interrupted || stop is Idle,
+        stop is Interrupted || stop is Idle && !(rec.block.guest().activity is Active),
     ensures
         r.first() == steps.first(),
         r.ends(rec, left, Phase::Out, Some(stop)),

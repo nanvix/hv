@@ -28,7 +28,7 @@ use hv_virt::exit::{Exit, spec::apic_access};
 
 use super::{Exited, Late, Served, Stop};
 #[cfg(verus_keep_ghost)]
-use super::{forwarded, handed, pic_from, replanned, requeued, routed, shuts};
+use super::{fatal, forwarded, handed, pic_from, replanned, requeued, routed, shuts};
 use crate::record::Record;
 #[cfg(verus_keep_ghost)]
 use crate::switch::exited::reports;
@@ -79,12 +79,13 @@ pub enum Step<B> {
     /// hv served the exit itself (`Served::ok`), and the VP runs on: hv-spec's `exit::handled`
     /// (`switch::served`, `switch::answered`, `switch::effected`).
     Served(Served<B>),
-    /// hv returns the CPU to the root on its own, for this reason, with the VP as it was, and with
-    /// what the entry was to inject if hv planned one that ran nothing: hv-spec's `Exit::Yield`
-    /// (`switch::unplanned`). An entry that the entry checks refuse (`Stop::Invalid`) isn't hv-spec's
-    /// yield (#3031).
+    /// hv returns the CPU to the root on its own, for this reason, idle only for a VP that isn't active,
+    /// with the VP as it was, and with what the entry was to inject if hv planned one that ran nothing:
+    /// hv-spec's `Exit::Yield` (`switch::unplanned`), if hv was interrupted. The root reads the others
+    /// as an exit: an idle VP's as its halt, and an entry that the entry checks refuse
+    /// (`Stop::Invalid`) as an invalid state (#3031).
     Yield(Stop),
-    /// hv stops the machine, for this reason, so the VP no longer matters.
+    /// hv stops the machine, for this reason (`halts`), so the VP no longer matters.
     Halt(Stop),
     /// hv handled the exit, which `route` sent to this disposition, with no fact stated yet of what
     /// it left of the VP (`unstated`), and the run goes on, or ends for this reason.
@@ -117,9 +118,10 @@ impl<B: ControlBlock> Step<B> {
             Step::Served(s) => s.ok() && exited(s.exited, from, to),
             Step::Yield(stop) => {
                 &&& stop is Interrupted || stop is Idle || stop is Invalid
+                &&& stop is Idle ==> !(from.rec.block.guest().activity is Active)
                 &&& yielded(from, to)
             },
-            Step::Halt(stop) => stop is MachineCheck || stop is Reset,
+            Step::Halt(stop) => halts(stop, from),
             Step::Unstated(d, stop) => unstated(d, stop, from, to),
         }
     }
@@ -219,14 +221,21 @@ pub open spec fn unstated<B: ControlBlock>(
     &&& from.phase matches Phase::Exited { info, carried, .. } && {
         &&& routed(from.rec.apic, d, info.exit)
         &&& factless(from.rec.apic, d, info.exit, stop)
-        &&& d is ToRoot ==> (stop matches Some(s) ==> s is ApicEoi || handed(
-            from.rec.apic,
-            info,
-            s,
-        ))
+        &&& d is ToRoot ==> (stop matches Some(s) ==> may_be_page(info.exit) && s is ApicEoi
+            || handed(from.rec.apic, info, s))
         &&& to.left == from.left || from.left is None && to.left == carried
     }
     &&& to.phase is Out
+}
+
+/// hv stops the machine for `stop` at point `from`: at an exit that's `fatal`, or where a machine check
+/// failed the entry that it planned, or had the backend give up its exit (`Processor::given_up`).
+pub open spec fn halts<B: ControlBlock>(stop: Stop, from: Point<B>) -> bool {
+    match from.phase {
+        Phase::Out => false,
+        Phase::Planned { .. } => stop is MachineCheck,
+        Phase::Exited { info, .. } => fatal(info.exit, stop),
+    }
 }
 
 /// hv returns the CPU to the root at point `from`, out of an entry or before one that it planned ran
