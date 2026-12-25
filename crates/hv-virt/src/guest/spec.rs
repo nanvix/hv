@@ -128,6 +128,38 @@ pub open spec fn cr0_switch(s: GuestState, t: GuestState) -> bool {
     &&& lmsw_switch(o, p, f, e) || mov_cr0_switch(s, p, e)
 }
 
+/// Segment register `s` as one number, for what a processor holds in it (`processor::Run`): its base,
+/// limit, selector, and attributes, each at its place in the TLFS's value of a segment register. Of
+/// one that isn't usable, whose P (bit 7) is clear in hv-virt's view, only its selector, that it isn't
+/// usable, and SS's DPL (bits 6:5), the guest's CPL. The processors' transitions may leave the rest
+/// undefined, which no instruction observes (SDM Vol. 3C §29.3.2.2, §30.3.2), but for FS's and GS's
+/// bases, which are MSRs too, with numbers of their own.
+pub open spec fn segment_held(
+    s: Segment,
+    selector: u16,
+    attributes: u16,
+    limit: u32,
+    base: u64,
+) -> int {
+    if attributes & 0x80 != 0 {
+        base + 0x1_0000_0000_0000_0000 * limit + 0x1_0000_0000_0000_0000_0000_0000 * selector
+            + 0x1_0000_0000_0000_0000_0000_0000_0000 * attributes
+    } else {
+        0x1_0000_0000_0000_0000_0000_0000 * selector + 0x1_0000_0000_0000_0000_0000_0000_0000 * (
+        if s is Ss {
+            attributes & 0x60
+        } else {
+            0
+        })
+    }
+}
+
+/// GDTR or IDTR as one number, for what a processor holds in it: its limit and base, each at its place
+/// in the TLFS's value of a table register.
+pub open spec fn table_held(limit: u32, base: u64) -> int {
+    0x1_0000_0000_0000 * limit + 0x1_0000_0000_0000_0000 * base
+}
+
 impl Guest {
     pub open spec fn reg(self, r: Reg) -> u64 {
         if self.regs.contains_key(r) {
