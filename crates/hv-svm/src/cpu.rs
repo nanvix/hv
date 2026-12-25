@@ -149,6 +149,18 @@ pub tracked struct Permit<'a> {
     ghost given: Option<Assigned>,
 }
 
+/// The registers of a guest that a processor holds: the ones that SVM's world switches move, and
+/// the ones that hv's own code does around them.
+pub ghost struct State {
+    /// What VMRUN and VMLOAD load and #VMEXIT and VMSAVE save, in the VMCB's format, as hv-hwspec's
+    /// `svm::state` writes a processor's guest state.
+    pub vmcb: hv_hwspec::svm::vmcb::Vmcb,
+    /// The general registers by number, but RAX and RSP, which are the VMCB's.
+    pub gprs: Seq<u64>,
+    /// DR0 to DR3.
+    pub debug: Seq<u64>,
+}
+
 /// A VMRUN that processor `cpu` made (T4), which only the VMRUN itself gives (`Block::run_raw`), and
 /// which that processor's ASIDs hear of once (`Cpu::exited`): what it ran with, and the code with
 /// which it exited. No two processors are the same `cpu`: that's `enable`'s safety condition, and hv's
