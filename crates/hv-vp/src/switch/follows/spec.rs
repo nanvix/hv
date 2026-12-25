@@ -34,7 +34,7 @@ use crate::apic::history::LocalView;
 use crate::apic::plan::spec::{fresh, tied_view};
 use crate::apic::regs::spec::side_regs;
 use crate::child::steps::{Phase, Point, Step, Steps};
-use crate::child::{Accessed, Served, requeued, spec_keep};
+use crate::child::{Accessed, Served, requeued, spec_is_pic, spec_keep};
 use crate::record::Record;
 use crate::switch::answered::answered_as;
 use crate::switch::effected::modeled;
@@ -197,22 +197,23 @@ pub open spec fn leg<B: ControlBlock>(
 }
 
 /// The record that an exit at point `p` leaves before hv handles it: with the delivery to redo that it
-/// cut short, or else the one that its entry held back, marked the PIC's as the entry carried it.
+/// cut short, or else the one that its entry held back, marked the PIC's if it's the vector that the
+/// entry carried, as `child::steps::none_lost` has it.
 pub open spec fn kept<B: ControlBlock>(p: Point<B>) -> Record<B> {
     match p.phase {
-        Phase::Exited { info, held, carried, .. } => Record {
-            redo: spec_keep(info.interrupted, held),
-            redo_pic: carried is Some,
-            ..p.rec
+        Phase::Exited { info, held, carried, .. } => {
+            let redo = spec_keep(info.interrupted, held);
+            Record { redo, redo_pic: spec_is_pic(redo, carried), ..p.rec }
         },
         _ => p.rec,
     }
 }
 
 /// hv-spec's VP may make access `a` with the registers `regs`, as `stage_b::access::lemma_access_b`
-/// asks: a MOV to CR8's operand, as hv read it, is the one that hv-spec reads (`exit::cr8_source`,
-/// #2784), and an access to the xAPIC page is the exit's, at an address that the VP's partition
-/// doesn't map for the MOV.
+/// asks:
+/// - a MOV to CR8's operand, as hv read it, is the one that hv-spec reads (`exit::cr8_source`, #2784);
+/// - an access to the xAPIC page is the exit's, at an address that the VP's partition doesn't map for the
+///   MOV. hv asks its host for that (`Host::spurious`), and an answer is the host's word.
 pub open spec fn may_access<B: ControlBlock>(a: Accessed<B>, s: State, regs: Regs) -> bool {
     let info = a.rec.block.exit_report();
     &&& a.access is Cr8Write ==> a.operand == cr8_source(regs, info)
