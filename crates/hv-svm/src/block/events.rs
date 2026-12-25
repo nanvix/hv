@@ -29,6 +29,8 @@ use hv_hwspec::svm::exit::VMEXIT_VINTR;
 use hv_virt::block::ControlBlock;
 #[cfg(verus_only)]
 use hv_virt::caps::Caps;
+#[cfg(verus_only)]
+use hv_virt::event::spec::debug_pending as debug_pending_spec;
 use hv_virt::event::{Injection, Plan, debug_pending, enabled_breakpoints};
 use hv_virt::exit::Exit;
 use hv_virt::guest::Reg;
@@ -728,7 +730,8 @@ impl Block {
     /// - with no pending bit that an entry delivers, only breakpoints that DR7 doesn't enable, it
     ///   discards them whatever is planned, as VMX's exit does (§30.3.4).
     ///
-    /// So unless it refuses, nothing is pending after it.
+    /// So unless it refuses, nothing is pending after it, and with nothing planned, it discards no
+    /// #DB that an entry delivers.
     ///
     /// The run path calls it before each entry that no step holds, so the #DB goes before the
     /// events that hv-virt's plan holds back for it (`event::debug_pending`; SDM Vol. 3A Table
@@ -744,6 +747,10 @@ impl Block {
             final(self).guest() == spec::debug_taken(old(self).guest()),
             d is Nothing || d is Refused ==> *final(self) == *old(self),
             d is Refused || final(self).guest().reg(Reg::PendingDebug) == 0,
+            d is Discarded && old(self).guest().injection is None ==> !debug_pending_spec(
+                old(self).guest().reg(Reg::PendingDebug),
+                old(self).guest().reg(Reg::Dr7),
+            ),
             final(self).placement() == old(self).placement(),
             old(self).canonical() ==> final(self).canonical(),
             forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),

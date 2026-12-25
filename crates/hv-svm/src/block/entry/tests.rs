@@ -492,8 +492,11 @@ fn a_pending_breakpoint_rewrites_b3_to_b0_but_a_disabled_one_waits_for_nothing()
     b.set_reg(Reg::PendingDebug, 0x6);
     b.set_plan(both_windows(None));
     assert_eq!(b.take_debug(), OwnDebug::Injected);
-    // B3 to B0 become the enabled breakpoint detected, and BD stays.
-    assert_eq!(b.reg(Reg::Dr6), 0xffff_2ff2);
+    // B3 to B0 become the enabled breakpoint detected, and BD stays. B2 is gone with it.
+    assert_eq!(
+        (b.reg(Reg::Dr6), b.reg(Reg::PendingDebug)),
+        (0xffff_2ff2, 0)
+    );
     // A breakpoint that DR7 doesn't enable isn't delivered, and it's gone, as VMX's exit clears it.
     let (mut c, _) = guest();
     c.set_reg(Reg::PendingDebug, 0x1);
