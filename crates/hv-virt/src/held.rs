@@ -48,7 +48,8 @@ pub tracked struct Held {
 
 impl Held {
     /// What the CPU holds in register `r`, as a number: the value of XCR0 and of an MSR, and of an
-    /// XSAVE component, one that stands for its state.
+    /// XSAVE component, one that stands for its state, as XSAVEC would store it. On an AMD CPU, that
+    /// leaves out x87's error pointers where no #MF is pending (APM Vol. 2 §11.5.10).
     pub closed spec fn at(self, r: Reg) -> int {
         (self.regs)(r)
     }

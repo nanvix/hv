@@ -354,12 +354,12 @@ fn took_inputs<B: ControlBlock, H: Host<B>>(host: &mut H, called: &mut Ghost<boo
 /// From `before` to `after`, the CPU got back what the host kept, `root`, in the registers that hv
 /// switched for the VP (`given_back`), or holds the same if the host switched nothing.
 pub open spec fn handed_back<B: ControlBlock>(
-    root: Option<RootHeld>,
+    root: Option<Held>,
     before: Held,
     after: Held,
 ) -> bool {
     match root {
-        Some(kept) => given_back::<B>(kept.root(), after),
+        Some(kept) => given_back::<B>(kept, after),
         None => after == before,
     }
 }
@@ -378,12 +378,12 @@ fn show_record<B: ControlBlock, H: Host<B>>(
     switched: bool,
     Tracked(last): Tracked<Option<LocalHistory::history>>,
     regs: &mut Tracked<Held>,
-    Tracked(root): Tracked<Option<RootHeld>>,
+    root: &mut Tracked<RootHeld>,
 )
     requires
         old(rec).cr8 < 16,
         bus.of_side(last),
-        switched == root is Some,
+        switched == old(root)@.root() is Some,
     ensures
         *final(rec) == (Record {
             cr8: final(rec).cr8,
@@ -395,7 +395,8 @@ fn show_record<B: ControlBlock, H: Host<B>>(
         final(rec).cr8 < 16,
         !old(rec).apic ==> final(rec).cr8 == old(rec).cr8,
         switched ==> switched_out(*old(rec), *final(rec), old(regs)@),
-        handed_back::<B>(root, old(regs)@, final(regs)@),
+        handed_back::<B>(old(root)@.root(), old(regs)@, final(regs)@),
+        final(root)@.root() is None,
 {
     let (cr8, Ghost(seen)) = shown_cr8::<B, H>(bus, rec, Tracked(&last));
     rec.cr8 = cr8;
@@ -403,7 +404,7 @@ fn show_record<B: ControlBlock, H: Host<B>>(
         host.shown(Shown { rec: *rec, seen: seen.0, inst: seen.1, last });
     }
     if switched {
-        host.leave(rec, regs, Tracked(root.tracked_unwrap()));
+        host.leave(rec, regs, root);
     } else {
         host.publish(rec);
     }
@@ -480,10 +481,10 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     Ghost(pre): Ghost<Record<P::Block>>,
     Tracked(last): Tracked<Option<LocalHistory::history>>,
     regs: &mut Tracked<Held>,
-    root: Tracked<Option<RootHeld>>,
+    root: &mut Tracked<RootHeld>,
 ) -> (r: Finished<P::Block>)
     requires
-        switched == root@ is Some,
+        switched == old(root)@.root() is Some,
         old(rec).wf(),
         old(rec).block.placement().cpu == Some(old(cpu).cpu()),
         old(cpu).current() == Some(old(rec).block.placement().id),
@@ -507,7 +508,8 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         r.0 == reported(stop, r.1@.1),
         saved(*old(rec), r.1@.0, *final(rec), r.1@.1),
         switched ==> switched_out(*old(rec), r.1@.0, old(regs)@),
-        handed_back::<P::Block>(root@, old(regs)@, final(regs)@),
+        handed_back::<P::Block>(old(root)@.root(), old(regs)@, final(regs)@),
+        final(root)@.root() is None,
 {
     let ghost caps = cpu.caps();
     proof {
@@ -622,10 +624,10 @@ fn run_loaded<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::
     Ghost(start): Ghost<Record<P::Block>>,
     calls: &mut Tracked<Calls>,
     regs: &mut Tracked<Held>,
-    root: Tracked<Option<RootHeld>>,
+    root: &mut Tracked<RootHeld>,
 ) -> (r: RunEnd<P::Block>)
     requires
-        asleep is None == root@ is Some,
+        asleep is None == old(root)@.root() is Some,
         asleep is None ==> switched_in(start, *old(rec), old(regs)@),
         old(calls)@.made() == Seq::<Call>::empty(),
         loaded(start, *old(rec)),
@@ -657,7 +659,8 @@ fn run_loaded<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::
         final(cpu).runs_on() == old(cpu).runs_on(),
         ran::on_own::<P>(old(cpu).runs_on(), old(cpu).runs(), final(cpu).runs(), r.3@),
         r.3@ matches Some(n) ==> n.steps.gated() ==> held_back::<P>(n.end.block),
-        handed_back::<P::Block>(root@, old(regs)@, final(regs)@),
+        handed_back::<P::Block>(old(root)@.root(), old(regs)@, final(regs)@),
+        final(root)@.root() is None,
 {
     let mut last = last;
     let ghost first = *rec;
@@ -743,8 +746,10 @@ fn run_held<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Bl
     checks: &mut CheckSlot,
     calls: &mut Tracked<Calls>,
     regs: &mut Tracked<Held>,
+    root: &mut Tracked<RootHeld>,
 ) -> (r: (RunEnd<P::Block>, u64))
     requires
+        old(root)@.root() is None,
         old(calls)@.made() == Seq::<Call>::empty(),
         binding.cpu as nat == old(cpu).cpu(),
         old(checks).cpu() == old(cpu).cpu(),
@@ -812,12 +817,9 @@ fn run_held<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Bl
     // keeps the record but for the SYSCALL MSRs that the block may hold, so a checkable record
     // stays checkable. A stage B VP that sleeps never enters, so hv switches none of its
     // state, which saves a spurious wake the XSAVE switch and the mitigations' IBPB.
-    let root = if asleep.is_none() {
-        let Tracked(root) = host.enter(rec, Ghost(rules), regs);
-        Tracked(Some(root))
-    } else {
-        Tracked(None)
-    };
+    if asleep.is_none() {
+        host.enter(rec, Ghost(rules), regs, root);
+    }
     proof {
         lemma_same_guest(pre.block, rec.block, caps);
         // So the VP enters with no guest-linear translation under its tag on the CPU
@@ -935,7 +937,9 @@ fn end_run<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Blo
 /// end, exactly the calls of the host that the run's steps ask for (`ran::calls`). Where the run's last
 /// step says that the gate held an entry back, the run ended with the block of such an entry
 /// (`child::held_back`). The runs of guests that the CPU made for the dispatch are the ones of its run's
-/// entries, and in each the VP ran on its own registers (`ran::on_own`, T6).
+/// entries, and in each the VP ran on its own registers (`ran::on_own`, T6). `regs` says what the CPU
+/// holds in the registers that hv switches itself, and `root` that the host keeps nothing of the root's
+/// yet. The CPU then holds the same there as before (`given_back`).
 // Its own prover, so that the module's other queries don't crowd its own (#3036).
 #[allow(clippy::too_many_arguments, reason = "the CPU, the VP, and what the glue lends the dispatch")]
 #[verifier::spinoff_prover]
@@ -949,8 +953,10 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
     checks: &mut CheckSlot,
     calls: &mut Tracked<Calls>,
     regs: &mut Tracked<Held>,
+    root: &mut Tracked<RootHeld>,
 ) -> (r: Dispatched<P::Block, M>)
     requires
+        old(root)@.root() is None,
         old(calls)@.made() == Seq::<Call>::empty(),
         old(checks).cpu() == old(cpu).cpu(),
         bus.wf(),
@@ -1227,6 +1233,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
         checks,
         calls,
         regs,
+        root,
     );
     let stop = end.0;
     let ghost seen = Some(Seen { ran: end.3@, ..seen->Some_0 });
