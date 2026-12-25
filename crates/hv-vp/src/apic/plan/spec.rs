@@ -127,8 +127,9 @@ pub open spec fn expires(v: LocalView, vp: VpRef, now: Now, after: LocalView) ->
 /// debug exception first if `debug`, the PIC's vector `pic`, and the time `now`, if any: `before`
 /// is `start` (`same`), unless the timer was due at `now` and expired; the plan's injection
 /// is hv-virt's choice from the delivery to redo, the NMI and the interrupt that `before` gives
-/// (`interrupt`); and `after` is `before` with what the plan injects fresh taken (`taken`). The
-/// three are tied, and `before`'s registers are well formed.
+/// (`interrupt`), and its windows are those that `windowed` says; and `after` is `before` with what
+/// the plan injects fresh taken (`taken`). The three are tied, and `before`'s registers are well
+/// formed.
 pub open spec fn plans(
     start: LocalView,
     before: LocalView,
@@ -157,6 +158,36 @@ pub open spec fn plans(
     &&& p.inject matches Some(i) ==> state.can_take(i)
     &&& after == taken(before, fresh(redo, p.inject), pic)
     &&& from == from_pic(before, fresh(redo, p.inject), pic)
+    &&& windowed(before, redo, pic, p, from)
+}
+
+/// The windows of plan `p`, which hv makes from APIC side `before` for delivery to redo `redo` and
+/// the PIC's vector `pic`, injecting the PIC's vector fresh if `from`: hv-virt's `plan`'s, the window
+/// of the delivery to redo while the plan holds it back, and otherwise those of the NMI and the
+/// interrupt (`interrupt`) that the plan leaves waiting; but the PIC's vector, injected fresh, leaves
+/// the interrupt window open for the vLAPIC's pending vector, if any.
+pub open spec fn windowed(
+    before: LocalView,
+    redo: Option<Injection>,
+    pic: Option<u8>,
+    p: Plan,
+    from: bool,
+) -> bool {
+    if redo is Some && p.inject is None {
+        &&& p.interrupt_window == (redo matches Some(Injection::Interrupt { .. }))
+        &&& p.nmi_window == (redo == Some(Injection::Nmi))
+    } else {
+        &&& p.interrupt_window == if from {
+            pending(before.apic.ints) is Some
+        } else {
+            interrupt(before, pic) is Some && !(redo is None && p.inject matches Some(
+                Injection::Interrupt { .. },
+            ))
+        }
+        &&& p.nmi_window == (nmi_pending(before.events) && !(redo is None && p.inject == Some(
+            Injection::Nmi,
+        )))
+    }
 }
 
 } // verus!
