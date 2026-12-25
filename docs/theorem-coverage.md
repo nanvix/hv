@@ -981,8 +981,8 @@ state has each CPU in the partition that the protocol has it in, which is the op
   another after the entry, an unsupported or a held-back one among them (#3027). It states `described` of the report
   wherever else it acts on the exit: a stage B VP's HLT (`child::halting`), the exits that hv handles itself
   (`child::handled_itself`, `reflected_shut`, #2787), and a stage B VP's access to its vLAPIC, which also names its
-  exit: a nested fault at the page's address, in its direction, an access to an APIC MSR, or a MOV of CR8 with its
-  register (`child::accessed`, `Accessed::named`). The backends' predicates:
+  exit: a nested fault at the page's address, in its direction, of a read or a write rather than a fetch, an access to
+  an APIC MSR, or a MOV of CR8 with its register (`child::accessed`, `Accessed::named`). The backends' predicates:
   - **VMX.** The report is the values that VMREADs of the VM-exit information fields gave, each from its own
     (`processor::spec::took`, from `run::spec::read`, on hv-intrinsics' `vmx::gave`, which only a VMREAD of that field
     ensures, #3045), and so is the guest state that the decoder reads (`run::spec::read_guest`, with hv-paging's
