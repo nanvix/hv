@@ -150,9 +150,10 @@ stateDiagram-v2
 - a child's run sets no bit of its IA32_DEBUGCTL, and leaves the child in the activity that it had, or active: hv
   intercepts writes of the MSR and HLT, a triple fault exits, an INIT exits from a VMX guest, and an SVM guest has no
   activity but its block's. The backend checks both in the state that the exit saved. Should a check fail, it puts
-  back the state from before the entry and reports an unsupported exit, which shuts the VP down. The SDM has one way
-  there: a machine check while a VMX guest's CR4.MCE is clear puts the CPU in the shutdown state (Vol. 3A §7.15),
-  which the next NMI's exit saves;
+  back the state from before the entry and reports an unsupported exit, which shuts the VP down. By the SDM, only a
+  machine check that the CPU can't deliver to a VMX guest gets there: the guest's CR4.MCE is clear (Vol. 3A §7.15), or
+  an earlier machine check is still in progress (Vol. 3B §18.3.1.2). It puts the CPU in the shutdown state, which the
+  next NMI's exit saves;
 - the CPU caches translations only under the tag of the block's nested tables, which the processor adds to the tags
   it tracks for the CPU;
 - the CPU virtualizes none of the guest's APIC: a block that passes the entry checks has each APIC virtualization

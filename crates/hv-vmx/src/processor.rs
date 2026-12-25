@@ -111,8 +111,10 @@ fn save(b: &Block) -> (s: Saved)
 /// promises of it (`spec::child_kept`): IA32_DEBUGCTL gained no bit, and the processor is in the
 /// activity state that it was entered in, or active. A child's HLT, a triple fault, and an INIT
 /// signal cause VM exits rather than another state (SDM Vol. 3C §28.1.3, §28.2). That leaves a
-/// machine check while the child's CR4.MCE is clear: the processor then enters the shutdown state
-/// (Vol. 3A §7.15; Vol. 3C §29.9), which the next NMI's exit saves (§30.1, §30.3.4).
+/// machine check that the processor can't deliver, since the child's CR4.MCE is clear (Vol. 3A
+/// §7.15; Vol. 3C §29.9) or IA32_MCG_STATUS.MCIP is still set from an earlier one (Vol. 3B
+/// §18.3.1.2): the processor then enters the shutdown state, which the next NMI's exit saves
+/// (Vol. 3C §30.1, §30.3.4).
 fn child_kept(
     before: &hv_hwspec::vmx::guest::VmcsGuest,
     after: &hv_hwspec::vmx::guest::VmcsGuest,
