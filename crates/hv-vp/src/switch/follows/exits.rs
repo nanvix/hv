@@ -14,11 +14,12 @@ use hv_virt::exit::spec::model_exit;
 use hv_virt::exit::{Disposition, Exit as HvExit};
 
 use super::planned::lemma_sound;
-use super::spec::{Leg, at, holds, is_exit, runs_child};
+use super::spec::{Leg, at, holds, runs_child, sound};
 use crate::child::steps::{Point, Step, exited};
 use crate::child::{Exited, Stop, forwarded};
 use crate::record::Record;
 use crate::switch::exited::{lemma_exited_a, lemma_hlt_a};
+use crate::switch::forwarded::{self, grounds, is_exit};
 use crate::switch::reflected::{lemma_reflected_a, uncut};
 use crate::switch::shut::lemma_shut_a;
 use crate::switch::unplanned::lemma_unplanned_a;
@@ -118,7 +119,7 @@ pub(super) proof fn lemma_passed<B: ControlBlock>(leg: Leg<B>)
 /// completes or shuts the VP down for.
 pub(super) proof fn lemma_forwards(e: HvExit, apic: bool, x: Exit)
     requires
-        is_exit(e, apic, x),
+        is_exit(apic, e, x),
         forwarded(Disposition::ToRoot, e),
     ensures
         !(x is Hlt || x is TripleFault),
@@ -137,7 +138,7 @@ proof fn lemma_hlt_exit<B: ControlBlock>(
     requires
         runs_child(b, leg.cpu, leg.v, false),
         e is Hlt,
-        is_exit(e, false, x),
+        is_exit(false, e, x),
         leg.exits(b, t, x, m),
     ensures
         x == Exit::Hlt,
@@ -150,7 +151,7 @@ proof fn lemma_is_hlt(e: HvExit)
     requires
         e is Hlt,
     ensures
-        is_exit(e, false, Exit::Hlt),
+        is_exit(false, e, Exit::Hlt),
 {
     assert(model_exit(
         e,
@@ -219,8 +220,36 @@ proof fn lemma_hlt<B: ControlBlock>(leg: Leg<B>, e: Exited<B>, stop: Stop)
     assert forall|t: State| #[trigger] leg.takes(t) implies t == end by {
         reveal(Leg::takes);
         let x = choose|x: Exit| #[trigger]
-            leg.exits(b, t, x, m) && is_exit(e.info.exit, false, x) && t == to_root(b, cpu, x, m);
+            leg.exits(b, t, x, m) && is_exit(false, e.info.exit, x) && t == to_root(b, cpu, x, m);
         lemma_hlt_exit(leg, b, t, e.info.exit, x, m);
+    }
+}
+
+/// hv-spec has a step for an exit that hv forwards, in both stages, once the VP ran to it, if its state
+/// has the grounds for it (`switch::forwarded::lemma_forwarded`).
+pub(super) proof fn lemma_sends<B: ControlBlock>(leg: Leg<B>, e: Exited<B>, stop: Stop)
+    requires
+        leg.step == Step::Forwarded(e, stop),
+        leg.step.ok(leg.from, leg.to),
+        !(e.info.exit is Hlt),
+        leg.runs(e.at()),
+        runs_child(leg.ran(e.at()), leg.cpu, leg.v, leg.from.rec.apic),
+        grounds(leg.ran(e.at()), leg.cpu, e.info.exit),
+    ensures
+        exists|t: State| #[trigger] leg.takes(t),
+{
+    let (b, m) = (leg.ran(e.at()), e.report());
+    assert(!b.partitions[ROOT].apic) by {
+        reveal(sound);
+    }
+    let x = forwarded::lemma_forwarded(b, leg.cpu, e.info.exit, m);
+    let t = to_root(b, leg.cpu, x, m);
+    assert(leg.exits(b, t, x, m)) by {
+        reveal(Leg::exits);
+    }
+    assert(is_exit(leg.from.rec.apic, e.info.exit, x));
+    assert(leg.takes(t)) by {
+        reveal(Leg::takes);
     }
 }
 
@@ -236,16 +265,19 @@ proof fn lemma_onward<B: ControlBlock>(leg: Leg<B>, e: Exited<B>, stop: Stop)
     ensures
         leg.goes(),
 {
-    reveal(Leg::given);
-    reveal(Leg::takes);
     let (b, m, cpu) = (leg.ran(e.rec), e.report(), leg.cpu);
     lemma_at_exit(leg, e, e.rec);
     assert(e.at() == e.rec) by {
         reveal(Exited::ok);
     }
+    assert(grounds(b, cpu, e.info.exit)) by {
+        reveal(Leg::given);
+    }
+    lemma_sends(leg, e, stop);
     assert forall|t: State| #[trigger] leg.takes(t) implies leg.leads(t) by {
+        reveal(Leg::takes);
         let x = choose|x: Exit| #[trigger]
-            leg.exits(b, t, x, m) && is_exit(e.info.exit, false, x) && t == to_root(b, cpu, x, m);
+            leg.exits(b, t, x, m) && is_exit(false, e.info.exit, x) && t == to_root(b, cpu, x, m);
         lemma_forwards(e.info.exit, false, x);
         let vp = b.vp(leg.v);
         assert(vp == Vp { run: vp.run, window: vp.window, ..e.rec.view(vp.events) }) by {
