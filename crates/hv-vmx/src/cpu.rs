@@ -415,6 +415,11 @@ impl Cpu {
         self.mitigations
     }
 
+    /// The guests' runs on the processor so far, in specifications.
+    pub open(crate) spec fn spec_runs(&self) -> Seq<crate::run::Run> {
+        self.soft.runs()
+    }
+
     /// The host state that the processor's VMCSs return to, in specifications.
     pub open(crate) spec fn spec_host(&self) -> VmcsHost {
         self.host

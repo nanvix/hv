@@ -65,6 +65,24 @@ impl Exit {
         }
     }
 
+    /// `Processor::enter` may return this exit without it being the one that ended the guest's last run,
+    /// so that the block may have something else than what that run left (`Processor::lemma_own`):
+    /// - hv-svm makes it itself between two runs of an `enter`: an NMI, where hv's gate or its wiring
+    ///   holds the next run back, the NMI window, or a #DB that comes due there (its
+    ///   `processor::spec::made`);
+    /// - a backend gives the run up with it, and may put the block back: an unsupported exit, or under
+    ///   SVM, a triple fault;
+    /// - or the entry ran nothing (`entered`).
+    ///
+    /// Any other exit is the last run's own.
+    pub open spec fn may_be_made(self) -> bool {
+        match self {
+            Exit::Nmi | Exit::NmiWindow | Exit::Exception { vector: 1, .. } => true,
+            Exit::Unsupported { .. } | Exit::TripleFault => true,
+            _ => !self.entered(),
+        }
+    }
+
     /// hv-spec's report `m` describes the exit in VMX's form (#2232, #3027): its basic exit
     /// reason (Appendix C), and where the exit has them, the fields of its qualification
     /// (hv-hwspec's `vmx::exit_info`), its interruption information, and its guest-physical and
