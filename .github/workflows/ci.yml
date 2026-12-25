@@ -146,7 +146,6 @@ jobs:
       - name: cpus-outside-hv
         id: cpus-outside-hv
         if: ${{ !cancelled() && steps.changes.outputs.code == 'true' }}
-        continue-on-error: true
         run: |
           cargo xtask qemu firmware-loop --accel tcg
           cargo xtask qemu too-many-cpus --accel tcg
@@ -157,7 +156,6 @@ jobs:
       - name: smi-native
         id: smi-native
         if: ${{ !cancelled() && steps.changes.outputs.code == 'true' }}
-        continue-on-error: true
         run: cargo xtask qemu smi-native --accel tcg
         env:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
@@ -259,8 +257,8 @@ jobs:
             echo "| exception-pf | $EXCEPTION_PF |"
             echo "| vendor-refusal | $VENDOR_REFUSAL |"
             echo "| missing-microcode | $MISSING_MICROCODE |"
-            echo "| cpus-outside-hv (non-blocking) | $CPUS_OUTSIDE_HV |"
-            echo "| smi-native (non-blocking) | $SMI_NATIVE |"
+            echo "| cpus-outside-hv | $CPUS_OUTSIDE_HV |"
+            echo "| smi-native | $SMI_NATIVE |"
             echo "| svm-probe | $SVM_PROBE |"
             echo "| wrong-reads | $WRONG_READS |"
             echo "| svm-smoke | $SVM_SMOKE |"
