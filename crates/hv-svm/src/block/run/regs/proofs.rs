@@ -866,14 +866,21 @@ pub proof fn lemma_adjusts(g: Guest, h: Guest)
     requires
         adjusts(g, h),
     ensures
-        forall|r: HwReg| covered(false, r) ==> #[trigger] due(h, r) == due(g, r),
+        forall|r: HwReg| covered(true, r) ==> #[trigger] due(h, r) == due(g, r),
         forall|n: u8| n < 16 ==> #[trigger] h.reg(Reg::Gpr(n)) == g.reg(Reg::Gpr(n)),
-        forall|caps: SvmCaps, e: Run| #[trigger] finds(caps, e, h) == finds(caps, e, g),
-        forall|e: Run| #[trigger] takes(e, h) == takes(e, g),
+        forall|on: On, e: Run| #[trigger] finds(on, e, h) == finds(on, e, g),
+        forall|on: On, e: Run| #[trigger] takes(on, e, h) == takes(on, e, g),
 {
     reveal(adjusts);
-    assert forall|r: HwReg| covered(false, r) implies #[trigger] due(h, r) == due(g, r) by {
-        lemma_covered(false, r);
+    assert forall|spec_ctrl: bool, r: HwReg| #[trigger] covered(spec_ctrl, r) implies covered(
+        true,
+        r,
+    ) by {
+        lemma_covered(spec_ctrl, r);
+        lemma_covered(true, r);
+    }
+    assert forall|r: HwReg| covered(true, r) implies #[trigger] due(h, r) == due(g, r) by {
+        lemma_covered(true, r);
         if let HwReg::Segment(s) = r {
             let n = name_of(s);
             assert(h.reg(Reg::Selector(n)) == g.reg(Reg::Selector(n)));
@@ -882,16 +889,18 @@ pub proof fn lemma_adjusts(g: Guest, h: Guest)
             assert(h.reg(Reg::Attributes(n)) == g.reg(Reg::Attributes(n)));
         }
     }
-    assert forall|caps: SvmCaps, e: Run| #[trigger] finds(caps, e, h) == finds(caps, e, g) by {
-        if finds(caps, e, h) {
-            assert forall|r: HwReg| covered(false, r) && loadable(caps, g, r) implies #[trigger] (
-            e.found)(r) == due(g, r) by {
+    assert forall|on: On, e: Run| #[trigger] finds(on, e, h) == finds(on, e, g) by {
+        if finds(on, e, h) {
+            assert forall|r: HwReg|
+                covered(on.spec_ctrl, r) && loadable(on.caps, g, r) implies #[trigger] (e.found)(r)
+                == due(g, r) by {
                 assert(due(h, r) == due(g, r));
             }
         }
-        if finds(caps, e, g) {
-            assert forall|r: HwReg| covered(false, r) && loadable(caps, h, r) implies #[trigger] (
-            e.found)(r) == due(h, r) by {
+        if finds(on, e, g) {
+            assert forall|r: HwReg|
+                covered(on.spec_ctrl, r) && loadable(on.caps, h, r) implies #[trigger] (e.found)(r)
+                == due(h, r) by {
                 assert(due(h, r) == due(g, r));
             }
         }
@@ -908,9 +917,9 @@ pub proof fn lemma_advanced(g: Guest, rip: u64)
 }
 
 /// An `enter` that has made no run yet carries what it started with.
-pub proof fn lemma_started(caps: SvmCaps, runs: Seq<Run>, g: Guest)
+pub proof fn lemma_started(on: On, runs: Seq<Run>, g: Guest)
     ensures
-        carried(caps, runs, runs, g, g),
+        carried(on, runs, runs, g, g),
 {
     reveal(adjusts);
     reveal(linked);
@@ -919,27 +928,20 @@ pub proof fn lemma_started(caps: SvmCaps, runs: Seq<Run>, g: Guest)
 
 /// What an `enter` carries stays, where hv-svm changes only the registers that it takes for itself,
 /// and it can end there with any exit that isn't its last run's.
-pub proof fn lemma_carried(
-    caps: SvmCaps,
-    before: Seq<Run>,
-    runs: Seq<Run>,
-    g0: Guest,
-    g: Guest,
-    h: Guest,
-)
+pub proof fn lemma_carried(on: On, before: Seq<Run>, runs: Seq<Run>, g0: Guest, g: Guest, h: Guest)
     requires
-        carried(caps, before, runs, g0, g),
+        carried(on, before, runs, g0, g),
         adjusts(g, h),
     ensures
-        carried(caps, before, runs, g0, h),
-        forall|exit: Exit| #[trigger] ended(caps, before, runs, g0, h, exit, false),
+        carried(on, before, runs, g0, h),
+        forall|exit: Exit| #[trigger] ended(on, before, runs, g0, h, exit, false),
 {
     reveal(carried);
     reveal(ended);
     lemma_adjusts_trans(None, g0, g, h);
     if runs.len() != before.len() {
         let x = choose|x: Guest|
-            takes(runs.last(), x) && #[trigger] followed(fault_of(runs.last()), x, g);
+            takes(on, runs.last(), x) && #[trigger] followed(fault_of(runs.last()), x, g);
         lemma_adjusts_trans(fault_of(runs.last()), x, g, h);
     }
 }
@@ -954,20 +956,13 @@ pub(crate) proof fn lemma_ran_once(on: On, runs: Seq<Run>, b: Block, a: Block, v
         v.guest() == t,
         b.guest() == t.with_reg(Reg::Rip, injected_rip(t)),
     ensures
-        ran_once(on.caps, runs, runs.push(run_of(v)), t, None),
+        ran_once(on, runs, runs.push(run_of(v)), t, None),
 {
     reveal(ran_on_own);
     reveal(ran_once);
     let e = run_of(v);
     assert(runs.push(e).last() == e);
-    assert(finds(on.caps, e, b.guest())) by {
-        assert forall|r: HwReg|
-            covered(false, r) && loadable(on.caps, b.guest(), r) implies #[trigger] (e.found)(r)
-            == due(b.guest(), r) by {
-            lemma_covered(false, r);
-            lemma_covered(on.spec_ctrl, r);
-            assert(held(v.found(), r) == due(b.guest(), r));
-        }
+    assert(finds(on, e, b.guest())) by {
         assert forall|n: u8| n < 16 implies #[trigger] (e.given)(n) == b.guest().reg(
             Reg::Gpr(n),
         ) by {
@@ -1006,7 +1001,7 @@ pub(crate) proof fn lemma_taken(
         settles(v.taken(), x),
         adjusted_kept(a, x),
     ensures
-        ran_once(on.caps, runs, runs.push(run_of(v)), t, Some(x)),
+        ran_once(on, runs, runs.push(run_of(v)), t, Some(x)),
         keeps_left(run_of(v), x),
 {
     lemma_ran_once(on, runs, b, a, v, t);
@@ -1015,8 +1010,10 @@ pub(crate) proof fn lemma_taken(
     reveal(ran_once);
     let e = run_of(v);
     assert(runs.push(e).last() == e);
-    assert forall|r: HwReg| covered(false, r) implies #[trigger] (e.left)(r) == due(x, r) by {
-        lemma_covered(false, r);
+    assert forall|r: HwReg| covered(on.spec_ctrl, r) implies #[trigger] (e.left)(r) == due(
+        x,
+        r,
+    ) by {
         lemma_covered(on.spec_ctrl, r);
         lemma_covered(true, r);
         assert(held(v.left(), r) == held(v.taken(), r));
@@ -1064,7 +1061,7 @@ proof fn lemma_keeps_left(on: On, b: Block, a: Block, v: Vmrun, x: Guest)
 /// The `enter` that carries view `g`, whose controls are still the ones of `g0`, with which it
 /// started, makes one more run, with that view.
 pub proof fn lemma_ran(
-    caps: SvmCaps,
+    on: On,
     before: Seq<Run>,
     runs: Seq<Run>,
     next: Seq<Run>,
@@ -1073,11 +1070,11 @@ pub proof fn lemma_ran(
     x: Option<Guest>,
 )
     requires
-        carried(caps, before, runs, g0, g),
+        carried(on, before, runs, g0, g),
         ran(g0, Guest { injection: None, ..g }),
-        ran_once(caps, runs, next, g, x),
+        ran_once(on, runs, next, g, x),
     ensures
-        ran_last(caps, before, next, g0, g, x),
+        ran_last(on, before, next, g0, g, x),
 {
     reveal(linked);
     reveal(carried);
@@ -1088,18 +1085,19 @@ pub proof fn lemma_ran(
     if runs.len() == n {
         lemma_adjusts(g0, g);
     }
-    assert(ran_own(caps, g0, next.last()));
-    assert forall|k: int| n <= k < next.len() implies #[trigger] ran_own(caps, g0, next[k]) by {
+    assert(ran_own(on, g0, next.last()));
+    assert forall|k: int| n <= k < next.len() implies #[trigger] ran_own(on, g0, next[k]) by {
         if k < runs.len() {
-            assert(ran_own(caps, g0, runs[k]));
+            assert(ran_own(on, g0, runs[k]));
         }
     }
     assert forall|k: int| n < k < next.len() implies #[trigger] continues(
+        on,
         next[k - 1],
         next[k].guest,
     ) by {
         if k < runs.len() {
-            assert(continues(runs[k - 1], runs[k].guest));
+            assert(continues(on, runs[k - 1], runs[k].guest));
         } else {
             assert(next[k - 1] == runs.last());
         }
@@ -1111,7 +1109,7 @@ pub proof fn lemma_ran(
 /// follows (`followed`), and ends with the run's own exit at one that hv-svm adjusted alone. And
 /// where hv puts the block back as `t`, it ends with a triple fault or an unsupported exit.
 pub proof fn lemma_after(
-    caps: SvmCaps,
+    on: On,
     before: Seq<Run>,
     runs: Seq<Run>,
     g0: Guest,
@@ -1120,20 +1118,14 @@ pub proof fn lemma_after(
     h: Guest,
 )
     requires
-        ran_last(caps, before, runs, g0, t, x),
+        ran_last(on, before, runs, g0, t, x),
     ensures
-        x is Some && followed(fault_of(runs.last()), x->0, h) ==> carried(
-            caps,
-            before,
-            runs,
-            g0,
-            h,
-        ),
+        x is Some && followed(fault_of(runs.last()), x->0, h) ==> carried(on, before, runs, g0, h),
         x is Some && adjusts(x->0, h) ==> forall|exit: Exit| #[trigger]
-            ended(caps, before, runs, g0, h, exit, true),
+            ended(on, before, runs, g0, h, exit, true),
         adjusts(t, h) ==> forall|exit: Exit|
             exit is TripleFault || exit is Unsupported ==> #[trigger] ended(
-                caps,
+                on,
                 before,
                 runs,
                 g0,
@@ -1153,7 +1145,7 @@ pub proof fn lemma_after(
 
 /// An `enter` that ended with view `g` ended with any that hv-svm adjusted since.
 pub proof fn lemma_ended(
-    caps: SvmCaps,
+    on: On,
     before: Seq<Run>,
     runs: Seq<Run>,
     g0: Guest,
@@ -1163,18 +1155,18 @@ pub proof fn lemma_ended(
     reported: bool,
 )
     requires
-        ended(caps, before, runs, g0, g, exit, reported),
+        ended(on, before, runs, g0, g, exit, reported),
         adjusts(g, h),
     ensures
-        ended(caps, before, runs, g0, h, exit, reported),
+        ended(on, before, runs, g0, h, exit, reported),
 {
     reveal(ended);
     lemma_adjusts(g, h);
     lemma_adjusts_trans(None, g0, g, h);
     lemma_adjusts_trans(None, runs.last().guest, g, h);
-    if runs.len() != before.len() && continues(runs.last(), g) {
+    if runs.len() != before.len() && continues(on, runs.last(), g) {
         let x = choose|x: Guest|
-            takes(runs.last(), x) && #[trigger] followed(fault_of(runs.last()), x, g);
+            takes(on, runs.last(), x) && #[trigger] followed(fault_of(runs.last()), x, g);
         lemma_adjusts_trans(fault_of(runs.last()), x, g, h);
     }
 }
