@@ -36,13 +36,12 @@ use hv_shootdown::refinement::proofs::lemma_reads_within;
 use hv_shootdown::refinement::{abs_cpu, covered, holds, protocol_ok};
 use hv_spec::invariant::inv;
 use hv_spec::prim::*;
-use hv_spec::state::{FrameState, State, TlbEntry};
+use hv_spec::state::{State, TlbEntry};
 use hv_spec::theorems::proofs::lemma_inv_t2;
 use vstd::prelude::*;
 
 use super::super::spec::pends;
 use super::*;
-use crate::ports::spec::pool_of;
 
 verus! {
 
@@ -114,24 +113,20 @@ pub open spec fn cpus_wrote<C: CacheModel>(
 }
 
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
-    /// Between calls, writes to frames that aren't hv's keep what physical memory holds of each
-    /// EPT, as a processor of cache model `C` reads it: every table of it is in one of hv's frames
-    /// (`lemma_tables_hv`), and no table is dropped and unreleased, since the quarantine is empty
-    /// while no invalidation is pending.
-    pub proof fn lemma_unowned_ept_writes<C: CacheModel>(
-        &self,
-        st: State,
-        pm: PhysMem,
-        pm2: PhysMem,
-    )
+    /// Between calls, writes that miss every table that hardware walks (`misses`) keep what
+    /// physical memory holds of each EPT, as a processor of cache model `C` reads it: no table is
+    /// dropped and unreleased, since the quarantine is empty while no invalidation is pending.
+    pub proof fn lemma_missed_ept_writes<C: CacheModel>(&self, pm: PhysMem, pm2: PhysMem)
         requires
-            self.refines(st),
+            self.wf(),
+            self.quiet(),
+            self.caches_safe(),
             self.mem_ok::<C>(pm),
-            forall|a: PhysAddr| #[trigger] pm2(a) != pm(a) ==> !st.hv_owned(frame_number(a) as nat),
+            self.misses(pm, pm2),
         ensures
             self.mem_ok::<C>(pm2),
     {
-        let written = |f: u64| !st.hv_owned(f as nat);
+        let written = |f: u64| !self.walked(f as nat);
         assert(written_within(pm, pm2, written));
         assert forall|f: Frame| !#[trigger] self.quarantine@.contains_key(f) by {
             if self.quarantine@.contains_key(f) {
@@ -147,36 +142,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             }
             assert forall|t: u64| #[trigger] self.ept_history(p).last().contains_key(t) implies t
                 % 0x1000 == 0 && !written(t >> 12) by {
-                self.lemma_tables_hv(st, p, t);
+                if p == ROOT {
+                    self.root.ept.lemma_tables();
+                } else {
+                    self.child(p).space.lemma_tables();
+                    assert(self.table_frames(p).contains((t / 4096) as nat));
+                }
                 assert(t >> 12 == t / 4096) by (bit_vector);
             }
             C::lemma_mem_kept(pm, pm2, self.ept_history(p).last(), self.dead()(p), written);
-        }
-    }
-
-    /// Between calls, every table of partition `p`'s current EPT memory is in one of hv's frames:
-    /// a child's in its pool frames, which hold its metadata, and the root's in its reserve, which
-    /// the table's invariant keeps in hv's own memory.
-    pub proof fn lemma_tables_hv(&self, st: State, p: PartitionId, t: u64)
-        requires
-            self.refines(st),
-            self.ept_partition(p),
-            self.ept_history(p).last().contains_key(t),
-        ensures
-            t % 4096 == 0,
-            st.hv_owned((t / 4096) as nat),
-    {
-        let f = (t / 4096) as nat;
-        if p == ROOT {
-            self.root.ept.lemma_tables();
-            assert(self.root.ept.tables().contains(f));
-            assert(self.root.ept.reserve().contains(f));
-        } else {
-            self.child(p).space.lemma_tables();
-            assert(self.child(p).space.tables().contains(f));
-            assert(self.metadata(p).contains(f));
-            assert(pool_of(self.frames@, p).contains(f));
-            assert(self.frames@[f] == (FrameState::HvPool { user: Some(p) }));
         }
     }
 }
@@ -419,7 +393,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
 
     /// Between calls, guests' writes, in contexts whose tags stand for their partitions' roots,
     /// keep `mem_ok`. Each reaches a frame that isn't one of hv's (`lemma_guest_write`), so it
-    /// misses every table of every EPT (`lemma_unowned_ept_writes`).
+    /// misses every table (`lemma_unowned`, `lemma_missed_ept_writes`).
     pub proof fn lemma_guest_writes<C: CacheModel<F = A::F>>(
         &self,
         st: State,
@@ -450,7 +424,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
         ensures
             self.mem_ok::<C>(pm2),
     {
-        assert forall|a: PhysAddr| #[trigger] pm2(a) != pm(a) implies !st.hv_owned(
+        assert forall|a: PhysAddr| #[trigger] pm2(a) != pm(a) implies !self.walked(
             frame_number(a) as nat,
         ) by {
             let c = choose|c: CpuId|
@@ -462,8 +436,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
                     a,
                 );
             self.lemma_guest_write::<C>(st, s, tlbs, pm, caps, eptp, c, ctxs(c), a);
+            self.lemma_unowned(self.unrun(st), frame_number(a) as nat);
         }
-        self.lemma_unowned_ept_writes::<C>(self.unrun(st), pm, pm2);
+        self.lemma_missed_ept_writes::<C>(pm, pm2);
     }
 
     /// Between calls, a word that one write of a CPU's processor (`cpu_wrote`), from physical
@@ -553,7 +528,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
     /// EPT's current memory: `hardware_wrote`'s guest clause, and `guests_wrote`, over its first
     /// and last memories. Each write is judged at the memory of its time (`lemma_cpu_write`), and
     /// changes no word in one of hv's frames (`lemma_guest_write`), so each memory of the trace
-    /// holds every EPT's current memory too (`lemma_unowned_ept_writes`).
+    /// holds every EPT's current memory too (`lemma_missed_ept_writes`).
     pub proof fn lemma_cpus_wrote<C: CacheModel<F = A::F>>(
         &self,
         st: State,
@@ -613,7 +588,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
                     self.lemma_cpu_write::<C>(st, s, tlbs, pm, pm1, pm2, caps, eptp, ctxs, a);
                 }
             }
-            assert forall|a: PhysAddr| #[trigger] pm2(a) != pm(a) implies !st.hv_owned(
+            assert forall|a: PhysAddr| #[trigger] pm2(a) != pm(a) implies !self.walked(
                 frame_number(a) as nat,
             ) by {
                 let c = choose|c: CpuId|
@@ -621,8 +596,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
                     Phase::Inside { p: st.running(c).partition }) && C::current(tlbs(c), ctxs(c))
                         && #[trigger] C::may_write(pm, caps, tlbs(c), ctxs(c), a);
                 self.lemma_guest_write::<C>(st, s, tlbs, pm, caps, eptp, c, ctxs(c), a);
+                self.lemma_unowned(self.unrun(st), frame_number(a) as nat);
             }
-            self.lemma_unowned_ept_writes::<C>(self.unrun(st), pm, pm2);
+            self.lemma_missed_ept_writes::<C>(pm, pm2);
         }
     }
 }

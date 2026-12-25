@@ -649,13 +649,15 @@ table is in one of them. No table is dropped and unreleased between calls, since
 processor's own writes to the tables that it walks change nothing there (the model's `walk_write`): EPT's walks write
 nothing, and NPT's, from N_CR3 or resumed below a cached entry (hv-hwspec's `npt_walk_may_write`), set accessed and
 dirty bits that hv's entries already set (`npt::cache::lemma_walk_write`). The models judge each write at the memory
-of its time, so `lemma_system_writes` takes a trace of hardware's writes between calls (`hardware_writes`), with the
+of its time, so `lemma_system_writes` takes a trace of memory's changes between calls (`memory_steps`), with the
 CPUs' caches and contexts and the IOMMUs' caches fixed through it. Each step is one CPU's write as its backend's
 model relates it (the cache model's `writes`: `guest_writes` under VMX, and `svm_may_access` and `npt_walk_may_write`
 under SVM), which isn't one store: it may change several words, each one that the model allows at the memory before
 the step (`lemma_writes`). Or it is devices' writes, which may change many words, each in a frame that an IOMMU
 reaches at the memory before the step (`devices_wrote`, by `dma_reaches`, which a read request's translation
-establishes as well as a write's, so it bounds devices' writes more loosely than `dma_may_access`).
+establishes as well as a write's, so it bounds devices' writes more loosely than `dma_may_access`). Or it is any write
+that misses every table that hardware walks (`misses`), whoever makes it (`lemma_missed_writes`, #3153): hv's own in its
+stacks, its VPs' records and its log, a processor's save of a guest's state at an exit, or an IOMMU's event in its log.
 `lemma_system_writes` assumes such a trace and proves, step by step, that it keeps `system_ok`; it doesn't check the
 trace. A trace of the CPUs' writes alone gives more, a bound from its first memory to its last: what a guest may
 write reads memory only through hv's tables (`lemma_may_write_kept`), so the trace changes only what the guests may
@@ -664,7 +666,7 @@ The rest is the composition's:
 
 | Obligation | Checked by |
 |---|---|
-| Physical memory changes only by writes that a model allows: hv's stores, as its tables' history records them; a guest's, where `may_access` allows (the cache model's `may_write`); a processor's own writes to the tables that it walks (`walk_write`: none under VMX, and under SVM NPT's accessed and dirty updates, `npt_walk_may_write`); a device's, where `dma_may_access` allows | TRUSTED: `DirectMem`'s rows and the hardware models. hv-partition derives where guests' and their walks' writes land from the models, step by step over a trace of hardware's writes, each judged at the memory of its time (`lemma_cpus_wrote`, `lemma_system_writes`, #2384). Open (#3153): the run loop doesn't supply that trace yet, since nothing calls `lemma_system_writes` |
+| Physical memory changes only by writes that a model allows, or that miss every table that hardware walks: hv's stores to its tables, as their history records them; a guest's, where `may_access` allows (the cache model's `may_write`); a processor's own writes to the tables that it walks (`walk_write`: none under VMX, and under SVM NPT's accessed and dirty updates, `npt_walk_may_write`); a device's, where `dma_may_access` allows; and hv's other stores, and those that a processor or an IOMMU makes by itself, which miss the tables | TRUSTED: `DirectMem`'s rows and the hardware models. hv-partition derives where guests' and their walks' writes land from the models, step by step over a trace of memory's changes, each judged at the memory of its time (`lemma_cpus_wrote`, `lemma_system_writes`, #2384), and shows that a write that misses every table keeps `system_ok` (`lemma_missed_writes`). Open (#3153): that memory changes in no other way, which no trusted row says yet: nothing calls `lemma_system_writes` |
 | hv writes an EPT's tables only through hv-paging's `DirectMem`, each store landing as the history records, and uses their frames for nothing else meanwhile | TRUSTED: `DirectMem`'s rows; review |
 | A dropped table mapped nothing when it was dropped, and nothing takes it for another use until the unmap's invalidation has finished | Verified: hv-paging's `disciplined` drops only empty tables, and the partition table's quarantine (#846) keeps them in the pool, where no take reaches them until then |
 | The root's EPT tables are in frames of hv's own memory, as its root table is | Verified: hv-ept says which frames hold the root EPT's tables (#1065), and its port names them and their reserve, which `Partitions::new` checks is `Hv` (#1079); #680's adapter, on main, carries the sentence |

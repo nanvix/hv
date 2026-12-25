@@ -17,8 +17,9 @@
 //! - hv's entry into a CPU's guest (`lemma_system_run`), after which the CPU's context's tags stand
 //!   for its partition's root, as the guest's fills need;
 //! - a CPU's fill of its cache (`lemma_system_fill`) or eviction from it (`lemma_system_evict`);
-//! - a trace of hardware's writes, guests' and devices', each judged by its hardware model at the
-//!   memory of its time (`lemma_system_writes`);
+//! - a trace of memory's changes: guests' and devices' writes, each judged by its hardware model
+//!   at the memory of its time, and writes that miss every table that hardware walks, such as hv's
+//!   own (`lemma_system_writes`);
 //! - an IOMMU's fill of its caches (`lemma_system_unit_fill`) or eviction from them
 //!   (`lemma_system_unit_evict`).
 //!
@@ -42,7 +43,6 @@ use vstd::prelude::*;
 use super::super::boot::Boot;
 use super::super::boot::proofs::lemma_state;
 use super::super::spec::pends;
-use super::memory::{hardware_write, hardware_writes};
 use super::takeover::{Takeover, taken};
 use super::units::with_unit;
 use super::*;
@@ -366,11 +366,12 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
     I,
     V,
 > {
-    /// A trace of hardware's writes between calls (`hardware_writes`), from physical memory
-    /// `pms[0]`, keeps `system_ok`. Each step changes only what `hardware_wrote` allows at the
-    /// memory before it (`lemma_hardware_write`): guests' and devices' writes miss every table, and
-    /// a processor's own writes to the tables that it walks leave them as they are
-    /// (`lemma_writes`), and what the CPUs cache doesn't depend on memory.
+    /// A trace of memory's changes between calls (`memory_steps`), from physical memory `pms[0]`,
+    /// keeps `system_ok`. A step of hardware's writes changes only what `hardware_wrote` allows at
+    /// the memory before it (`lemma_hardware_write`): guests' and devices' writes miss every table,
+    /// and a processor's own writes to the tables that it walks leave them as they are
+    /// (`lemma_writes`). Any other step misses every table (`lemma_missed_writes`). And what the
+    /// CPUs cache doesn't depend on memory.
     pub proof fn lemma_system_writes<C: CacheModel<F = A::F>>(
         &self,
         st: State,
@@ -384,7 +385,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
     )
         requires
             self.system_ok::<C>(st, s, tlbs, ctxs, pms[0], caches, caps, eptp),
-            hardware_writes::<C, I>(st, s, self.domain(), pms, caps, tlbs, ctxs, caches),
+            self.memory_steps::<C>(st, s, pms, caps, tlbs, ctxs, caches),
         ensures
             self.system_ok::<C>(st, s, tlbs, ctxs, pms.last(), caches, caps, eptp),
         decreases pms.len(),
@@ -392,10 +393,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
         if pms.len() > 1 {
             let n = pms.len() - 1;
             let pre = pms.subrange(0, n);
-            assert forall|k: int| 0 <= k < pre.len() - 1 implies #[trigger] hardware_write::<C, I>(
+            assert forall|k: int| 0 <= k < pre.len() - 1 implies #[trigger] self.memory_step::<C>(
                 st,
                 s,
-                self.domain(),
                 pre[k],
                 pre[k + 1],
                 caps,
@@ -403,26 +403,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
                 ctxs,
                 caches,
             ) by {
-                assert(hardware_write::<C, I>(
-                    st,
-                    s,
-                    self.domain(),
-                    pms[k],
-                    pms[k + 1],
-                    caps,
-                    tlbs,
-                    ctxs,
-                    caches,
-                ));
+                assert(self.memory_step::<C>(st, s, pms[k], pms[k + 1], caps, tlbs, ctxs, caches));
             }
             assert(pre[0] == pms[0]);
             self.lemma_system_writes::<C>(st, s, tlbs, ctxs, caches, caps, eptp, pre);
             let pm = pms[n - 1];
             assert(pre.last() == pm);
-            assert(hardware_write::<C, I>(
+            assert(self.memory_step::<C>(
                 st,
                 s,
-                self.domain(),
                 pms[n - 1],
                 pms[(n - 1) + 1],
                 caps,
@@ -430,8 +419,12 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
                 ctxs,
                 caches,
             ));
-            self.lemma_hardware_write::<C>(st, s, tlbs, pm, pms[n], caps, eptp, ctxs, caches);
-            self.lemma_writes::<C>(st, s, tlbs, pm, pms[n], caps, eptp, ctxs, caches);
+            if self.misses(pm, pms[n]) {
+                self.lemma_missed_writes::<C>(pm, pms[n], caches);
+            } else {
+                self.lemma_hardware_write::<C>(st, s, tlbs, pm, pms[n], caps, eptp, ctxs, caches);
+                self.lemma_writes::<C>(st, s, tlbs, pm, pms[n], caps, eptp, ctxs, caches);
+            }
         }
     }
 }
