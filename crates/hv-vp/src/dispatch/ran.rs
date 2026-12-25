@@ -19,6 +19,8 @@ use hv_virt::guest::Activity;
 use hv_virt::guest::spec::Guest;
 
 use crate::child::Stop;
+#[cfg(verus_keep_ghost)]
+use crate::child::calls::Call;
 use crate::child::steps::Steps;
 #[cfg(verus_keep_ghost)]
 use crate::child::steps::{Phase, Point};
@@ -96,9 +98,19 @@ impl<B: ControlBlock> Ran<B> {
             saved(end, shown, left, lost),
         ensures
             r.of(start, pic, reported(stop, lost), untaken, left),
+            r.steps == steps && r.end == end,
     {
         reveal(Ran::ok);
         Ran { steps, end, pic: untaken, stop, shown, lost, left }
+    }
+}
+
+/// The calls that a dispatch has to make of its host for its run `ran`: the ones that the run's steps
+/// ask for (`Steps::calls`), and none if the VP didn't run.
+pub open spec fn calls<B: ControlBlock>(ran: Option<Ran<B>>) -> Seq<Call> {
+    match ran {
+        Some(n) => n.steps.calls(),
+        None => Seq::empty(),
     }
 }
 
