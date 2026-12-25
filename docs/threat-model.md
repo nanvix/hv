@@ -136,22 +136,30 @@ flowchart LR
   FADT. hv reads the XSDT where the RSDP gives one, and the RSDT otherwise, as ACPI has an operating system do (6.5,
   §5.2.8), and doesn't look for a table that only the RSDT lists beside an XSDT. Where the root table lists no FADT, or
   two of one of these three, hv refuses to start (#3046).
-- The registers that the FADT names are where it has them, and nowhere else: the PM1 control registers, the sleep
-  control register, the SMI command port, and the reset register. hv polices the root's sleep requests there (T3), and
-  assumes that the platform has no other way to sleep. But the chipset decides where these registers are (#3085).
+- The PM1 control registers and the SMI command port are where the FADT has them, and nowhere else, and the platform has
+  no other way to sleep. hv polices the root's sleep requests there (T3), and refuses to start where the FADT names a
+  sleep register that it can't police, such as a hardware-reduced platform's sleep control register. But the chipset
+  decides where these registers are (#3085).
   - **When hv starts,** the firmware has given them no second place, such as another range of ports for PM1's. hv
     doesn't check that.
   - **From then on,** no software moves them. The firmware promises that with the WSMT's flag
     SYSTEM_RESOURCE_PROTECTION
     ([specification](https://download.microsoft.com/download/1/8/A/18A21244-EB67-4538-BAA2-1A54E0E490B6/WSMT.docx)):
     it "shall not allow any software to make changes to the locations of: […] any registers reported through ACPI fixed
-    tables (e.g. PMx Control registers, reset register, etc.)". hv reads that as covering a second place, too. It
-    refuses to start without the promise ([boot](architecture/boot.md#vt-d-first)), but only warns under the
-    development-only `unsafe_unlocked_platform`, which AMD's platforms still need. It can't check that the firmware
-    keeps the promise.
-  - **Otherwise,** the root could ask for S3 at ports where hv doesn't look, such as new ones that it gave PM1's
-    registers through the chipset's own. Memory keeps its contents in S3, and when the platform wakes up, the firmware
-    runs the root's code with no hv under it, so the root could read and write hv's memory (T2).
+    tables (e.g. PMx Control registers, reset register, etc.)". hv reads that as covering a second place, too.
+  - **The specification's table of flags has a shorter sentence:** the firmware "will not allow reconfiguration of
+    system resources via non-architectural mechanisms". hv goes by the long one, which says "any software" and names
+    PM1's registers. By the short one, a vendor could take a write to the base of PM1's ports for an architectural one,
+    since that's a PCI function's base register on Intel's chipsets. Intel describes the flag as the long one does: the
+    platform "has locked some system resource to prevent it from being modified by malicious software"
+    ([paper](https://github.com/tianocore-docs/Docs/blob/79b6a17a608dc3a2f20c14c62923c50cdf89a769/White_Papers/A_Tour_Beyond_BIOS_Secure_SMM_Communication.pdf),
+    page 13).
+  - **hv refuses to start without the promise** ([boot](architecture/boot.md#vt-d-first)), but can't check that the
+    firmware keeps it. Under the development-only `unsafe_unlocked_platform`, which AMD's platforms still need, hv only
+    warns where the promise is missing.
+  - **If any of this fails,** the root could ask for S3 at ports where hv doesn't look, such as new ones to which it
+    moved PM1's registers by writing the chipset's. Memory keeps its contents in S3, and when the platform wakes up, the
+    firmware runs the root's code with no hv under it, so the root could read and write hv's memory (T2).
 - The boot medium and hvloader are authentic: there's no Secure Boot signing or measured launch for hv yet.
 - The trusted base in [TRUSTED.md](TRUSTED.md) is correct, as are Verus, Z3, rustc, and the linker.
 - The root is configured as planned: no NMI watchdog at first, and s2idle as its only sleep state. How its VMMs start
