@@ -277,6 +277,8 @@ impl Block {
             final(self).entry_rip() == old(self).page().save.rip,
             final(self).spec_kicked() == kicked,
             final(self).spec_iret_step() == old(self).spec_iret_step(),
+            final(self).spec_ctrl_view() == old(self).spec_ctrl_view(),
+            final(self).virtualizes_spec_ctrl() == old(self).virtualizes_spec_ctrl(),
     {
         proof {
             use_type_invariant(&*self);
@@ -347,6 +349,8 @@ impl Block {
             final(self).spec_kicked() == old(self).spec_kicked(),
             final(self).rewind_rip() == old(self).page().save.rip,
             final(self).spec_iret_step() == old(self).spec_iret_step(),
+            final(self).spec_ctrl_view() == old(self).spec_ctrl_view(),
+            final(self).virtualizes_spec_ctrl() == old(self).virtualizes_spec_ctrl(),
     {
         proof {
             use_type_invariant(&*self);
@@ -382,6 +386,8 @@ impl Block {
             final(self).entry_rip() == old(self).entry_rip(),
             final(self).spec_kicked() == old(self).spec_kicked(),
             final(self).spec_iret_step() == old(self).spec_iret_step(),
+            final(self).spec_ctrl_view() == old(self).spec_ctrl_view(),
+            final(self).virtualizes_spec_ctrl() == old(self).virtualizes_spec_ctrl(),
             final(self).rewind_rip() == rip,
     {
         proof {

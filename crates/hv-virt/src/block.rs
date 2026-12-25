@@ -135,7 +135,7 @@ pub trait ControlBlock {
             Self::untouched(r) ==> !Self::switches(r, spec_ctrl),
     ;
 
-    /// The block's state beyond the view is the backend's canonical form of it, which follows from
+    /// The state beyond the view follows, in canonical form, from whose VP the block holds and from
     /// the view (VMX: the interrupt shadow's kind from RFLAGS.IF, the bits of the pending debug
     /// exceptions that `Reg::PendingDebug` leaves out from it and DR7, the link pointer, the
     /// reserved bits of the access rights and the descriptor-table limits, the XSS-exiting bitmap
