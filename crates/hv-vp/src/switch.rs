@@ -25,8 +25,9 @@
 //!
 //! `spec::switched` states the obligation, and `proofs::lemma_switched` proves, for either backend,
 //! that every register that a child reaches is the backend's or hv-vp's to switch. Whether each of
-//! them does so is a matter of its own contracts. `view::lemma_loaded` proves that hv's record of
-//! the VP holds, for each such register, the value that hv-spec's model of the VP gives it (T6).
+//! them does so is a matter of its own contracts, and `held` has the words for hv-vp's.
+//! `view::lemma_loaded` proves that hv's record of the VP holds, for each such register, the value
+//! that hv-spec's model of the VP gives it (T6).
 
 #[cfg(verus_keep_ghost)]
 pub mod alike;
@@ -52,6 +53,7 @@ pub mod forwarded;
 pub mod halt;
 #[cfg(verus_keep_ghost)]
 pub mod handled;
+pub mod held;
 #[cfg(verus_keep_ghost)]
 pub mod inject;
 #[cfg(verus_keep_ghost)]

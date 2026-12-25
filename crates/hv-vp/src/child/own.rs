@@ -21,6 +21,8 @@ use crate::exits::{self, IA32_PRED_CMD, PredCmd};
 use crate::record::Record;
 use crate::root::{complete, edx_eax};
 use crate::switch::IA32_XSS;
+#[cfg(verus_keep_ghost)]
+use crate::switch::held::Switched;
 use crate::vps::Blocks;
 
 #[cfg(verus_keep_ghost)]
@@ -34,7 +36,8 @@ verus! {
 /// components, and completes the instruction where it returns `Handled::Done`
 /// (`super::spec::handled`). It leaves none of the exits that it handles to the VMM
 /// (`super::spec::host_handles`). The run's log, `calls`, has an IBPB more exactly where the exit asks
-/// for one (`spec::calls`). `regs` says what the CPU holds in the registers that hv switches itself.
+/// for one (`spec::calls`). Of what the CPU holds in the registers that hv switches itself, `regs`, it
+/// changes only XCR0 and IA32_XSS, and each together with the record's (`Switched::reloads`).
 pub fn handle<B: ControlBlock, H: Host<B>>(
     rec: &mut Record<B>,
     host: &mut H,
@@ -53,6 +56,7 @@ pub fn handle<B: ControlBlock, H: Host<B>>(
         super::spec::host_handles(info.exit) ==> !(h is Vmm),
         spec::effect(*old(rec), *final(rec), info, h),
         final(calls)@.made() == spec::calls(old(calls)@.made(), old(rec).block.guest(), info.exit),
+        Switched::of(old(regs)@, *old(rec)).reloads::<B>(Switched::of(final(regs)@, *final(rec))),
 {
     proof {
         reveal(spec::effect);
@@ -94,6 +98,7 @@ fn xsetbv<B: ControlBlock, H: Host<B>>(
         final(rec).keeps_areas(*old(rec)),
         super::spec::handled(*old(rec), *final(rec), h is Done, info.insn_len),
         spec::effect(*old(rec), *final(rec), info, h),
+        Switched::of(old(regs)@, *old(rec)).reloads::<B>(Switched::of(final(regs)@, *final(rec))),
 {
     proof {
         reveal(spec::effect);
@@ -142,6 +147,7 @@ fn msr_exit<B: ControlBlock, H: Host<B>>(
         super::spec::handled(*old(rec), *final(rec), h is Done, info.insn_len),
         spec::effect(*old(rec), *final(rec), info, h),
         final(calls)@.made() == spec::calls(old(calls)@.made(), old(rec).block.guest(), info.exit),
+        Switched::of(old(regs)@, *old(rec)).reloads::<B>(Switched::of(final(regs)@, *final(rec))),
 {
     proof {
         reveal(spec::effect);
