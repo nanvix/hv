@@ -332,41 +332,45 @@ pub open spec fn debug_payload(dr6: u64, pending: u64, dr7: u64) -> u64 {
 }
 
 /// What an entry of guest `g` does with the guest's pending debug exceptions (`Block::take_debug`;
-/// svm-events-and-paging.md, "A pending debug exception"), which the VMCB has no field for. With
-/// nothing planned, as hv-virt's plan leaves it while a #DB is pending:
-/// - `Nothing` where none is pending that an entry delivers (hv-virt's `event::debug_pending`);
+/// svm-events-and-paging.md, "A pending debug exception"), which the VMCB has no field for:
+/// - `Nothing` where no bit is set;
+/// - `Discarded` where none is one that an entry delivers (hv-virt's `event::debug_pending`),
+///   whatever is planned. They're breakpoints that DR7 doesn't enable, which VMX's exit clears (SDM
+///   Vol. 3C §30.3.4), so that none waits for DR7 to enable it later.
+///
+/// Where an entry delivers one, with nothing planned, as hv-virt's plan leaves it then:
 /// - `Refused` under an interrupt shadow: VMX's entry holds the #DB until after the next
-///   instruction under blocking by MOV SS, and delivers it under blocking by STI (SDM Vol. 3C
-///   §29.7.3), and the view's one shadow bit can't tell the two apart;
+///   instruction under blocking by MOV SS, and delivers it under blocking by STI (§29.7.3), and the
+///   view's one shadow bit can't tell the two apart;
 /// - `Intercepted` where the block intercepts #DB: VMX delivers the #DB after its entry, and it
 ///   exits at once, so the run reports it without an entry, as hv-svm's own #DB intercept does;
 /// - `Injected` otherwise: the entry injects the #DB.
 ///
 /// With a delivery planned:
-/// - `Refused` for a software event under an interrupt shadow with a #DB pending: VMX's entry
-///   keeps the #DB under blocking by MOV SS and discards it under blocking by STI;
-/// - `Discarded` otherwise, where any pending bit is set, enabled or not: the delivery's entry
-///   discards them all, as VMX's does, so that none waits for DR7 to enable it later;
-/// - `Nothing` where none is set.
+/// - `Refused` for a software event under an interrupt shadow: VMX's entry keeps the #DB under
+///   blocking by MOV SS and discards it under blocking by STI;
+/// - `Discarded` otherwise: the delivery's entry discards every bit, enabled or not, as VMX's does.
 pub open spec fn own_debug(g: Guest) -> OwnDebug {
     let (pending, dr7) = (g.reg(Reg::PendingDebug), g.reg(Reg::Dr7));
-    match g.injection {
-        None => if !debug_pending(pending, dr7) {
-            OwnDebug::Nothing
-        } else if g.shadow {
-            OwnDebug::Refused
-        } else if g.intercepts.exceptions & 2 != 0 {
-            OwnDebug::Intercepted
-        } else {
-            OwnDebug::Injected
-        },
-        Some(i) => if i is Software && g.shadow && debug_pending(pending, dr7) {
-            OwnDebug::Refused
-        } else if pending != 0 {
-            OwnDebug::Discarded
-        } else {
-            OwnDebug::Nothing
-        },
+    if pending == 0 {
+        OwnDebug::Nothing
+    } else if !debug_pending(pending, dr7) {
+        OwnDebug::Discarded
+    } else {
+        match g.injection {
+            None => if g.shadow {
+                OwnDebug::Refused
+            } else if g.intercepts.exceptions & 2 != 0 {
+                OwnDebug::Intercepted
+            } else {
+                OwnDebug::Injected
+            },
+            Some(i) => if i is Software && g.shadow {
+                OwnDebug::Refused
+            } else {
+                OwnDebug::Discarded
+            },
+        }
     }
 }
 
