@@ -7,9 +7,9 @@ use vstd::prelude::*;
 
 use hv_abi_verus::diag::stats_scope;
 use hv_abi_verus::hypercall::{Status, status};
-use hv_spec::abi::decode::{Inputs, le_u32, le_u64};
+use hv_spec::abi::decode::{Inputs, diag, le_u32, le_u64};
 use hv_spec::abi::encode::{failure_output_page, output_page};
-use hv_spec::hypercall::{Hypercall, Output};
+use hv_spec::hypercall::{Hypercall, Output, valid};
 use hv_spec::state::{FrameState, State};
 
 use crate::handler::spec::{
@@ -89,6 +89,41 @@ pub open spec fn log_output(
             &&& after == le_bytes(r.0) + le_bytes(r.1) + le_bytes(r.2 as u64) + read.skip(24)
             &&& length == 24 + r.2
         }
+}
+
+/// Stats with control word `rcx` and input page `input` ran in state `s` as hv-spec has it, with
+/// status `st` and output `out` (`simple_ran`, `simple_wrote`). That says nothing of hv's output
+/// buffer `page`, or of the `length` that hv copies from it: hv-spec leaves Stats' output open, and
+/// the counts are in `stats_output`. It's opaque, so that `call::diag::stats`, which proves the
+/// counts, carries it whole: `call::diag::proofs::lemma_stats_ran` proves it.
+#[verifier::opaque]
+pub(super) open spec fn stats_ran(
+    s: State,
+    rcx: u64,
+    input: Seq<u8>,
+    st: Status,
+    out: Output,
+    page: Seq<u8>,
+    length: nat,
+) -> bool {
+    forall|i: Inputs|
+        i.rcx == rcx && i.page == input ==> {
+            &&& simple_ran(s, s, #[trigger] diag::decode(i), st, out)
+            &&& simple_wrote(s, i, diag::decode(i), st, out, page, length)
+        }
+}
+
+/// Status `st` is hv-spec's for Stats with control word `rcx` and input page `input` in state `s`,
+/// whatever the call's other inputs are.
+pub(super) open spec fn stats_answered(s: State, rcx: u64, input: Seq<u8>, st: Status) -> bool {
+    match diag::decode(Inputs { rcx: rcx as nat, page: input, ..arbitrary() }) {
+        Hypercall::Simple { call } => if st == status::SUCCESS {
+            valid(s, call)
+        } else {
+            simple_failed(s, s, call, st)
+        },
+        _ => st == status::INVALID_PARAMETER,
+    }
 }
 
 /// Stats' output `out`, for input page `input` in state `s`: the counts that the components take
