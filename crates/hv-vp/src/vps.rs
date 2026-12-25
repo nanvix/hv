@@ -50,6 +50,8 @@ use hv_spec::abi::decode::vp::{known_register, xsave_regs};
 #[cfg(verus_only)]
 use hv_spec::abi::held;
 #[cfg(verus_only)]
+use hv_spec::exit::maxphyaddr;
+#[cfg(verus_only)]
 use hv_spec::hypercall::partition::handleable_msrs;
 #[cfg(verus_only)]
 use hv_spec::hypercall::supported_cpuid;
@@ -623,6 +625,45 @@ fn side_set_state<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> +
             M::stop();
             unreached()
         },
+    }
+}
+
+/// Makes stage B VP `vp`, which is shut down, whose record is `rec`, and whose XSAVE components are
+/// `features`, active again (`regs::activate`), as a write of its internal activity state does. The
+/// record then agrees with the view with activity `activity`, which the VP's APIC side holds, and
+/// still parks in the slot whose key and VP tag are `at`. Its own function, so that `set_apic`'s
+/// proof doesn't look into the record's state.
+fn revive_record<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static>(
+    rec: &mut Record<B>,
+    features: u64,
+    Ghost(at): Ghost<(nat, nat)>,
+    Ghost(vp): Ghost<Vp>,
+    Ghost(activity): Ghost<Activity>,
+)
+    requires
+        spec::parks_parkable::<B, M>(),
+        M::parked(at.0, at.1, *old(rec)),
+        old(rec).apic,
+        regs::spec::agrees(vp, features, *old(rec)),
+        !(activity is Shutdown),
+    ensures
+        M::parked(at.0, at.1, *final(rec)),
+        final(rec).apic,
+        final(rec).limits == old(rec).limits,
+        regs::spec::agrees(Vp { activity, ..vp }, features, *final(rec)),
+{
+    proof {
+        proofs::lemma_parked::<B, M>(*rec);
+    }
+    regs::activate::<B, M>(rec, features, Ghost(vp));
+    proof {
+        proofs::lemma_parked::<B, M>(*rec);
+        regs::spec::lemma_agrees_activity(
+            Vp { activity: Activity::Active, ..vp },
+            activity,
+            features,
+            *rec,
+        );
     }
 }
 
@@ -1244,6 +1285,99 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             if ok && take {
                 crate::apic::lemma_sourced_events(end.events, p as nat);
                 regs::spec::lemma_agrees_names(vp, vp2, features, rec);
+            }
+            crate::apic::regs::setup::lemma_reads_class(vp2.regs, end);
+            Self::lemma_held_frame(before, *self);
+            assert(self.entry_wf(p as nat, i as nat));
+            Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
+            Self::lemma_keeps_writers_kept(before, *self);
+        }
+        ok
+    }
+
+    /// `Vps::set_apic` for a stage B VP in setup, whose APIC side its claimed record holds, and
+    /// whose physical addresses have `width` bits (hv-spec's `exit::maxphyaddr`). Only the port's
+    /// calls reach the record, so the write takes effect at the call, on the view, which holds the
+    /// side. It returns whether the side takes the entries. Its own function, so that `set_apic`'s
+    /// proof carries only the write of a finalized VP's side.
+    fn set_setup_apic(&mut self, p: u16, i: u32, entries: &[(u32, u128)], width: u64) -> (ok: bool)
+        requires
+            old(self).wf(),
+            old(self).phase(p as nat) == Some(hv_spec::state::Phase::Setup),
+            old(self).vps(p as nat).contains_key(i as nat),
+            stage_b(old(self).vps(p as nat)[i as nat]),
+            width as nat == maxphyaddr(old(self).vps(p as nat)[i as nat]),
+        ensures
+            final(self).wf(),
+            final(self).cpus() == old(self).cpus(),
+            final(self).enterable() == old(self).enterable(),
+            final(self).held() == old(self).held(),
+            forall|q: nat| q != p ==> #[trigger] final(self).vps(q) == old(self).vps(q),
+            forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
+            forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
+            forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).hypercall_page(q) == old(self).hypercall_page(q),
+            forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
+            forall|q: nat, j: nat| #[trigger]
+                final(self).parked_shut(q, j) == old(self).parked_shut(q, j),
+            ({
+                let vp = old(self).vps(p as nat)[i as nat];
+                let fold = apic_fold(vp, entries@, entries@.len());
+                &&& ok == (fold is Some)
+                &&& final(self).vps(p as nat) == old(self).vps(p as nat).insert(
+                    i as nat,
+                    match fold {
+                        Some((w, activity)) => apic_written(vp, w, activity),
+                        None => vp,
+                    },
+                )
+            }),
+    {
+        let ghost before = *self;
+        let ghost vp = before.vps_of(p as nat)[i as nat];
+        proof {
+            assert(before.part_wf(p as nat));
+            assert(before.present(p as nat, i as nat));
+            assert(before.entry_wf(p as nat, i as nat));
+            proofs::lemma_key_range(p as nat, i as nat, before.phases@.len());
+            reveal(side_wf);
+        }
+        let ghost rec = self.entry(p as nat, i as nat).claim->Some_0.record();
+        let (ok, Ghost(start), Ghost(end)) = match &mut self.entries[key(p, i)] {
+            Some(Entry { claim: Some(c), deadline, cr8, .. }) => {
+                let mut l = match c.get_mut().take_side() {
+                    Some(l) => l,
+                    None => unreached(),
+                };
+                let ghost start = view_of(Some(l))->Some_0;
+                let ok = l.set_registers(entries, width);
+                *deadline = l.vlapic.deadline();
+                *cr8 = l.vlapic.cr8();
+                let ghost end = view_of(Some(l))->Some_0;
+                let ghost side = l;
+                proof {
+                    proofs::lemma_side_moved::<B, M>(rec, Some(side));
+                    proofs::lemma_side_agrees(rec, Some(side));
+                }
+                c.get_mut().set_side(Some(l));
+                (ok, Ghost(start), Ghost(end))
+            },
+            _ => unreached(),
+        };
+        let ghost vp2 = if ok {
+            let (w, act) = apic_fold(vp, entries@, entries@.len())->Some_0;
+            apic_written(vp, w, act)
+        } else {
+            vp
+        };
+        self.vps = Ghost(self.vps@.insert(p as nat, self.vps_of(p as nat).insert(i as nat, vp2)));
+        proof {
+            reveal(side_view);
+            crate::apic::regs::setup::lemma_setup_fold(vp, start, width, entries@);
+            if ok {
+                crate::apic::regs::proofs::lemma_entries_sourced(start, width, entries@, p as nat);
+                crate::apic::lemma_sourced_events(end.events, p as nat);
+                regs::spec::lemma_agrees_names(vp, vp2, rec.limits.features, rec);
             }
             crate::apic::regs::setup::lemma_reads_class(vp2.regs, end);
             Self::lemma_held_frame(before, *self);
@@ -2736,6 +2870,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         }
         let ghost features = self.entry(p as nat, i as nat).limits.features;
         let ghost rec = self.entry(p as nat, i as nat).claim->Some_0.record();
+        let ghost slot = self.entry(p as nat, i as nat).slot;
         // The VP's physical-address width, from its CPUID table, capped at 63, as hv-spec's
         // `exit::maxphyaddr` has it.
         let physical = self.limits(p, i).physical;
@@ -2745,71 +2880,14 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             physical as u64
         };
         proof {
-            policy::spec::lemma_limits_ok(vp.cpuid, self.entry(p as nat, i as nat).limits);
-        }
-        let k = key(p, i);
-        if matches!(self.phases[p as usize], directory::Phase::Setup) {
-            // In setup, the VP's record holds its APIC side, which only the port's calls reach:
-            // the write takes effect at the call, on the view, which holds the side.
-            proof {
-                reveal(side_wf);
+            // Only the width: the limits say more of the CPUID table than this proof needs.
+            assert(width as nat == maxphyaddr(vp)) by {
+                policy::spec::lemma_limits_ok(vp.cpuid, self.entry(p as nat, i as nat).limits);
             }
-            let (ok, Ghost(start), Ghost(end)) = match &mut self.entries[k] {
-                Some(Entry { claim: Some(c), deadline, cr8, .. }) => {
-                    let ghost mid = c.record();
-                    let mut l = match c.get_mut().take_side() {
-                        Some(l) => l,
-                        None => unreached(),
-                    };
-                    let ghost start = view_of(Some(l))->Some_0;
-                    let ok = l.set_registers(entries, width);
-                    *deadline = l.vlapic.deadline();
-                    *cr8 = l.vlapic.cr8();
-                    let ghost end = view_of(Some(l))->Some_0;
-                    let ghost side = l;
-                    proof {
-                        reveal(side_wf);
-                        if ok {
-                            crate::apic::regs::proofs::lemma_entries_sourced(
-                                start,
-                                width,
-                                entries@,
-                                p as nat,
-                            );
-                        }
-                        assert(side_wf(Some(side), true, p as nat));
-                    }
-                    c.get_mut().set_side(Some(l));
-                    proof {
-                        proofs::lemma_side_moved::<B, M>(mid, Some(side));
-                        proofs::lemma_side_agrees(mid, Some(side));
-                    }
-                    (ok, Ghost(start), Ghost(end))
-                },
-                _ => unreached(),
-            };
-            let ghost vp2 = if ok {
-                let (w, act) = apic_fold(vp, entries@, n)->Some_0;
-                apic_written(vp, w, act)
-            } else {
-                vp
-            };
-            self.vps = Ghost(
-                self.vps@.insert(p as nat, self.vps_of(p as nat).insert(i as nat, vp2)),
-            );
+        }
+        if matches!(self.phases[p as usize], directory::Phase::Setup) {
+            let ok = self.set_setup_apic(p, i, entries, width);
             proof {
-                reveal(side_view);
-                reveal(side_wf);
-                crate::apic::regs::setup::lemma_setup_fold(vp, start, width, entries@);
-                if ok {
-                    crate::apic::lemma_sourced_events(end.events, p as nat);
-                    regs::spec::lemma_agrees_names(vp, vp2, features, rec);
-                }
-                crate::apic::regs::setup::lemma_reads_class(vp2.regs, end);
-                Self::lemma_held_frame(before, *self);
-                assert(self.entry_wf(p as nat, i as nat));
-                Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
-                Self::lemma_keeps_writers_kept(before, *self);
                 proofs::lemma_from_child(vp.events, p as nat);
             }
             return (ok, Ghost(vp));
@@ -2820,6 +2898,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         // its vLAPIC's. A write of the internal activity state revives a shut-down VP, whose record
         // holds its shutdown.
 
+        let k = key(p, i);
         let shut = matches!(self.record(p, i).block.activity(), hv_virt::guest::Activity::Shutdown);
         let revive = shut && crate::apic::regs::writes_activity(entries);
         let (ok, (d, class), Ghost(found), Ghost(after)) = match &mut self.entries[k] {
@@ -2858,24 +2937,13 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             *deadline = d;
             *cr8 = class;
             if ok && revive {
-                proof {
-                    proofs::lemma_parked::<B, M>(c.record());
-                }
-                regs::activate::<B, M>(
+                revive_record::<B, M>(
                     c.get_mut(),
                     limits.features,
+                    Ghost((slot.key(), slot.tag())),
                     Ghost(refreshed_side(vp, features, rec, after)),
+                    Ghost(vp2.activity),
                 );
-                proof {
-                    proofs::lemma_parked::<B, M>(c.record());
-                    let x = refreshed_side(vp, features, rec, after);
-                    regs::spec::lemma_agrees_activity(
-                        Vp { activity: hv_spec::state::Activity::Active, ..x },
-                        vp2.activity,
-                        features,
-                        c.record(),
-                    );
-                }
             }
         }
         self.vps = Ghost(self.vps@.insert(p as nat, self.vps_of(p as nat).insert(i as nat, vp2)));
