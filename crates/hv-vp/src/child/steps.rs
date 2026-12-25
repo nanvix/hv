@@ -88,7 +88,9 @@ pub struct Did {
 pub enum Own {
     /// Nothing.
     Not,
-    /// It read that the vLAPIC claims the xAPIC page at which the VP faulted (`Step::Probed`).
+    /// It read that the vLAPIC claims the xAPIC page at which the VP faulted (`Step::Probed`), and did no
+    /// access: it may still, or the vLAPIC no longer claimed the page when it went to (`Step::Accessed`), and
+    /// the VP makes its access again.
     Claimed,
     /// It did the VP's access to its vLAPIC, or completed its HLT and decided on it (`Step::Accessed`,
     /// `Step::Halted`), and the VP may run on.
@@ -109,10 +111,13 @@ impl Own {
         }
     }
 
-    /// hv did the VP's access to its vLAPIC, with outcome `o`.
+    /// hv did the VP's access to its vLAPIC, with outcome `o`. Where the vLAPIC no longer claims the page, hv
+    /// did none, as where it only read that the vLAPIC claims it.
     pub open spec fn accessed(o: Outcome) -> Own {
         if o is Fault {
             Own::Faulted
+        } else if o is Unclaimed {
+            Own::Claimed
         } else {
             Own::done(after_access(o))
         }
@@ -531,7 +536,8 @@ pub open spec fn probed<B: ControlBlock>(p: Probed, from: Point<B>, to: Point<B>
 
 /// Access `a` is the exit of a stage B VP at point `from` (`Accessed::named`), from the record that
 /// the entry left, and hv completed its instruction at `to` (`spec::vlapic_access`), and changed
-/// nothing else. hv does it once, and it leaves to the exit's end what `Own::accessed` says.
+/// nothing else. hv does it once, unless the vLAPIC no longer claims the page, and it leaves to the exit's
+/// end what `Own::accessed` says.
 pub open spec fn accessed<B: ControlBlock>(a: Accessed<B>, from: Point<B>, to: Point<B>) -> bool {
     &&& from.rec.apic
     &&& from.phase matches Phase::Exited { info, held, carried, did } && {
@@ -939,6 +945,32 @@ impl<B: ControlBlock> Steps<B> {
         self.lemma_calls(r, step, to);
         self.lemma_entries(r, step, to);
         r
+    }
+
+    /// What the list's end says of it (`ends`): it starts at `first`, each step's fact holds from the
+    /// point where the one before it ended, only the last one ends the run, with `stop`, and the last
+    /// point is the end's.
+    pub proof fn lemma_steps(
+        self,
+        rec: Record<B>,
+        left: Option<u8>,
+        phase: Phase,
+        stop: Option<Stop>,
+    )
+        requires
+            self.ends(rec, left, phase, stop),
+        ensures
+            self.at(0) == self.first(),
+            self.at(self.steps.len() as int) == (Point { rec, left, phase }),
+            forall|i: int|
+                0 <= i < self.steps.len() ==> {
+                    let (step, to) = #[trigger] self.steps[i];
+                    &&& step.ok(self.at(i), to)
+                    &&& self.at(i + 1) == to
+                    &&& i + 1 < self.steps.len() ==> step.stop() is None
+                    &&& i + 1 == self.steps.len() ==> step.stop() == stop
+                },
+    {
     }
 
     /// Adds that hv gave back the delivery that `u` says, at an exit whose entry carried the PIC's vector

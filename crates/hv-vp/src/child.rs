@@ -3218,6 +3218,16 @@ fn complete_access<B: ControlBlock>(block: &mut B, access: Access, o: Outcome, g
     }
 }
 
+/// The vLAPIC takes every access but one to a page that it doesn't claim.
+proof fn lemma_unclaimed<B: ControlBlock>(a: Accessed<B>)
+    requires
+        a.ok(),
+    ensures
+        a.outcome is Unclaimed ==> a.access is PageRead || a.access is PageWrite,
+{
+    reveal(applies);
+}
+
 /// Serves the stage B VP of record `rec`'s access `access` to its vLAPIC, of `len` bytes, which is
 /// hv-spec's `op`, from the APIC side that the host's lock holds (`apic::access::apply`), against
 /// the physical-address width of the VP's CPUID, capped at 63 (hv-spec's `exit::maxphyaddr`), with
@@ -3274,6 +3284,7 @@ fn vlapic_access<P: Processor<Block = B>, B: ControlBlock, M: Records<Record<B>>
         final(steps)@.at_exit(*final(rec), at.0, info, at.1, at.2),
         final(steps)@.did() == (Did { own: Own::accessed(r.0), ..old(steps)@.did() }),
         r.1 is Some ==> Own::accessed(r.0) is Done,
+        r.0 is Unclaimed ==> access is PageRead || access is PageWrite,
         access is PageRead || access is PageWrite ==> !(r.0 is Fault),
         *final(rec) == (Record { block: final(rec).block, ..*old(rec) }),
         final(rec).block.placement() == old(rec).block.placement(),
@@ -3337,6 +3348,7 @@ fn vlapic_access<P: Processor<Block = B>, B: ControlBlock, M: Records<Record<B>>
             vp: lock.pred().vp,
         };
         accessed(a);
+        lemma_unclaimed(a);
         let (held, carried, did) = (at.1, at.2, steps@.did());
         let phase = Phase::Exited { info, held, carried, did };
         let done = Did { own: Own::accessed(o), ..did };

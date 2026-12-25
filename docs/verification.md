@@ -236,8 +236,8 @@ Both pass with WHPX and with `-accel tcg`, and print
 **Builds and tests use plain cargo, which erases the ghost code. Verification is a separate gate that every
 PR passes: `cargo xtask verify`.** It runs one `cargo verus focus` per verified crate, under that crate's
 budget ([Budgets](#budgets-and-proof-stability)), with all of the crate's features, so that code that a
-feature gates is verified too (hv-iommu's `test-dma`, which only hv's test builds turn on). `cargo verus
-build` works too, for both bare-metal targets, but hv doesn't use it.
+feature gates is verified too (hv-iommu's `test-dma` and hv-vmx's `test-child`, which only hv's test builds turn
+on). `cargo verus build` works too, for both bare-metal targets, but hv doesn't use it.
 
 - **The `verus!` macro erases ghost code under plain rustc.** Without `verus_keep_ghost`,
   `verus_builtin_macros` drops spec and proof functions, contracts, `proof` blocks, and ghost variables,
