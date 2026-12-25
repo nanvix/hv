@@ -12,7 +12,7 @@ use hv_spec::system::proofs::lemma_next;
 use hv_spec::system::{Step as SpecStep, next};
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
-use hv_virt::event::spec::{after_inject, delivers};
+use hv_virt::event::spec::{after_inject, delivers, without_pic};
 
 use super::spec::{Leg, at, holds, runs_child, sound};
 use crate::apic::plan::spec::fresh;
@@ -53,6 +53,9 @@ proof fn lemma_plan_steps<B: ControlBlock>(leg: Leg<B>, l: Late<B>)
     reveal(Leg::takes);
     reveal(Late::of);
     let (s, cpu, a) = (leg.s, leg.cpu, l.planned_a);
+    assert(without_pic(s.vp(leg.v).events)) by {
+        reveal(Late::ok_a);
+    }
     let e = lemma_late_a(s, cpu, l, arbitrary());
     if fresh(a.redo, a.inject) is Some {
         let t = after_inject(s, cpu, e);

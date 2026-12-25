@@ -144,6 +144,29 @@ proof fn lemma_hlt_exit<B: ControlBlock>(
     reveal(Leg::exits);
 }
 
+/// hv-spec's `Exit::Hlt` is one of its exits of a stage A VP's HLT.
+proof fn lemma_is_hlt(e: HvExit)
+    requires
+        e is Hlt,
+    ensures
+        is_exit(e, false, Exit::Hlt),
+{
+    assert(model_exit(
+        e,
+        arbitrary(),
+        false,
+        true,
+        false,
+        false,
+        Seq::empty(),
+        false,
+        None,
+        ApicResult::Fault,
+        0,
+        arbitrary(),
+    ) == Some(Exit::Hlt));
+}
+
 /// A stage A VP's HLT, which hv completes before it forwards it: the VP's `Run`, and hv-spec's
 /// `Exit::Hlt` to the root (`exited::lemma_hlt_a`).
 proof fn lemma_hlt<B: ControlBlock>(leg: Leg<B>, e: Exited<B>, stop: Stop)
@@ -165,22 +188,7 @@ proof fn lemma_hlt<B: ControlBlock>(leg: Leg<B>, e: Exited<B>, stop: Stop)
     assert(leg.exits(b, end, Exit::Hlt, m)) by {
         reveal(Leg::exits);
     }
-    assert(is_exit(e.info.exit, false, Exit::Hlt)) by {
-        assert(model_exit(
-            e.info.exit,
-            arbitrary(),
-            false,
-            true,
-            false,
-            false,
-            Seq::empty(),
-            false,
-            None,
-            ApicResult::Fault,
-            0,
-            arbitrary(),
-        ) == Some(Exit::Hlt));
-    }
+    lemma_is_hlt(e.info.exit);
     assert(leg.takes(end));
     assert forall|t: State| #[trigger] leg.takes(t) implies leg.leads(t) by {
         let x = choose|x: Exit| #[trigger]
