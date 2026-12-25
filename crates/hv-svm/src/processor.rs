@@ -648,6 +648,7 @@ impl<H> Runner<H> {
         } else {
             None
         };
+        let ghost cpu = self.cpu;
         // SAFETY: SVM is on with this processor's host save area (`cpu::enable`), and hv runs with
         // RFLAGS.IF clear. The block's controls keep its guest within what hv gave it, with NMIs
         // intercepted, and no other processor runs it. The host VMCB holds hv's state,
@@ -655,7 +656,6 @@ impl<H> Runner<H> {
         // supports what `set_mitigations` turned on. The block's IA32_DEBUGCTL sets no bit but BTF
         // (`prepare_switch`), and its filter's MSRPM intercepts the guest's writes to the MSR
         // whatever its policy decides (`Filter`'s invariant, `filter::spec::guarded`).
-        let ghost cpu = self.cpu;
         let (e, Tracked(ran)) = unsafe {
             block.run(self.host, self.gate, &mut switch, kick, &mut self.cpu, prepared)
         };
