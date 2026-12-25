@@ -1100,9 +1100,10 @@ hold, below).
     accesses to both exit (T3), but no contract says of a run that it left them alone. The glue's `leave` counts on that
     for IA32_XSS, too, where it gives the root's back. That rests on review, host tests, and the root payloads' `world`
     case. And on an AMD CPU, a dispatch may zero x87's error pointers, the addresses of its last instruction and
-    operand, for the VP and for the root, since XSAVEC stores zeros for them where no #MF is pending. That a VP finds
-    none of the root's there rests on the CPU: XRSTOR always loads them only where CPUID Fn8000_0008_EBX[2] is 1, and hv
-    runs no children on AMD's older CPUs on bare metal (`Enumerated::below_floor`).
+    operand, and that instruction's opcode, for the VP and for the root, since XSAVEC may store zeros for them where no
+    #MF is pending. That a VP finds none of the root's there rests on the CPU: an AMD CPU's XRSTOR always loads them
+    only where CPUID Fn8000_0008_EBX[2] is 1, as from Zen 2 on, and hv runs no children on older ones on bare metal
+    (`Enumerated::below_floor`).
   - That hv-svm decodes the bytes that it fetched at a guest's RIP, where it completes the guest's instruction, steps
     the guest over it, or needs its length, for a software event that an exit cut short. The fetch says that its bytes
     are one memory's, as the guest's own fetch could read them (`fetch::fetch`), and the decoding says what it makes of
