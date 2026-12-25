@@ -761,6 +761,44 @@ impl<B: ControlBlock> Steps<B> {
         assert(r.steps.drop_last() =~= self.steps);
     }
 
+    /// `add`, but for the calls that the step asks for. Apart from it, so that this query doesn't have them.
+    proof fn push(
+        self,
+        rec: Record<B>,
+        left: Option<u8>,
+        phase: Phase,
+        step: Step<B>,
+        to: Point<B>,
+    ) -> (r: Self)
+        requires
+            self.ends(rec, left, phase, None),
+            step.ok(Point { rec, left, phase }, to),
+        ensures
+            r.steps == self.steps.push((step, to)),
+            r.start == self.start,
+            r.first() == self.first(),
+            r.ends(to.rec, to.left, to.phase, step.stop()),
+            r.rec() == to.rec,
+            step.stop() is None ==> (to.phase matches Phase::Exited { info, held, carried, did }
+                ==> {
+                &&& r.at_exit(to.rec, to.left, info, held, carried)
+                &&& r.did() == did
+            }),
+    {
+        hide(Step::ok);
+        let r = Steps { start: self.start, steps: self.steps.push((step, to)) };
+        assert forall|i: int| 0 <= i < r.steps.len() implies {
+            &&& (#[trigger] r.steps[i]).0.ok(r.at(i), r.steps[i].1)
+            &&& i + 1 < r.steps.len() ==> r.steps[i].0.stop() is None
+        } by {
+            assert(r.at(i) == self.at(i));
+            if i < self.steps.len() {
+                assert(self.steps[i] == r.steps[i]);
+            }
+        }
+        r
+    }
+
     /// Adds `step`, which leads from the point where the run is, with record `rec`, vector `left`, and
     /// phase `phase`, to point `to`, as the step's fact says (`Step::ok`).
     pub proof fn add(
@@ -786,21 +824,8 @@ impl<B: ControlBlock> Steps<B> {
                 &&& r.did() == did
             }),
     {
-        hide(Step::ok);
-        hide(Step::calls);
-        hide(Steps::calls);
-        hide(Steps::gated);
-        let r = Steps { start: self.start, steps: self.steps.push((step, to)) };
+        let r = self.push(rec, left, phase, step, to);
         self.lemma_calls(r, step, to);
-        assert forall|i: int| 0 <= i < r.steps.len() implies {
-            &&& (#[trigger] r.steps[i]).0.ok(r.at(i), r.steps[i].1)
-            &&& i + 1 < r.steps.len() ==> r.steps[i].0.stop() is None
-        } by {
-            assert(r.at(i) == self.at(i));
-            if i < self.steps.len() {
-                assert(self.steps[i] == r.steps[i]);
-            }
-        }
         r
     }
 
