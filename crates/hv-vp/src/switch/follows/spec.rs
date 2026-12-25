@@ -236,6 +236,10 @@ impl<B: ControlBlock> Leg<B> {
     /// hv-spec takes the exit that hv served itself, as `x` says, in this `way` from `b`, where the VP
     /// ran to the exit, to `t`: with the answer that hv gave the VP (`answered_as`), or as hv-spec's
     /// exit of hv's (`modeled`). Opaque, as `exits` is.
+    ///
+    /// For a call, `answered_as` takes it that the XMMs that hv read for it are the ones in the record's
+    /// XSAVE area. hv reads them from the CPU, and that area is as it was before the run, so this holds
+    /// only until the VP changes one of XMM0 to XMM5 (#3034).
     #[verifier::opaque]
     pub open spec fn serves(self, x: Served<B>, b: State, t: State, way: Way) -> bool {
         let (e, m) = (x.exited, x.exited.report());
@@ -377,7 +381,9 @@ impl<B: ControlBlock> Leg<B> {
     ///   in the list yet (#3030); and no write cleared one while the snapshot read them (`quiet`);
     /// - for an exit that hv forwards or serves, but a stage A VP's HLT, hv-spec takes hv's exit, as
     ///   hv-virt's `lemma_route` says of hv's routing, with what hv read of the host as the model has it
-    ///   (#3031, `answered_as`), and the platform's backend is the one of the host.
+    ///   (#3031, `answered_as`), and the platform's backend is the one of the host;
+    /// - for a call that hv serves, the VP's XMM0 to XMM5 are still the ones from before the run (`serves`,
+    ///   #3034). Past the first call where they aren't, nothing is said of the run yet.
     ///
     /// Where hv stops the machine, nothing helps: hv-spec's steps end there. A
     /// stage B VP's steps come next (#3034).
