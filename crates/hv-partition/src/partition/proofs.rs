@@ -92,7 +92,6 @@ pub proof fn lemma_retyped_run(pre: State)
 pub proof fn lemma_retyped_alike(view: State, s: State, s1: State, s2: State, t: State)
     requires
         guarded_alike(view, s),
-        inv(s),
         next(s, s1, Step::Invalidate { partition: ROOT }),
         guarded_alike(s1, s2),
         inv(s2),

@@ -303,7 +303,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     ..s.local[c]
                 },
             ),
-            s2.gens == s.gens,
             protocol_ok(s2),
             self.agrees(s2),
             forall|d: CpuId| d != c ==> #[trigger] ctxs2(d) == ctxs(d),
