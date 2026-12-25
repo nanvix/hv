@@ -129,7 +129,9 @@ pub open spec fn msr_handling(
 /// - the MSRs that point the processor at memory by a physical address, or by a linear address
 ///   that stays in effect while hv runs, so that the root's address space doesn't confine the
 ///   processor's accesses: the debug store (IA32_DS_AREA, 600H), PEBS (3F1H to 3F7H), Processor
-///   Trace (560H to 58FH), and hardware feedback (17D0H to 17D2H);
+///   Trace (560H to 58FH), hardware feedback (17D0H to 17D2H), and Remote Action Requests (EDH to
+///   F0H; SDM Vol. 4, Table 2-52, and Intel's white paper 341431), with which a processor does what
+///   another one asks, such as a TLB flush, and writes its answer at the physical address in EEH;
 /// - the range registers and memory encryption, which change how memory decodes: the SMRRs and
 ///   PRMRRs (1F2H to 1F5H), and TME's activation and exclusion range (982H to 984H);
 /// - AMD's (AMD64 APM Vol. 2, Table A-1, and AMD's PPRs): TSC_RATIO (C000_0104H), which scales the
@@ -149,6 +151,7 @@ pub open spec fn sealed(msr: nat) -> bool {
     ||| msr == 0x3a
     ||| msr == 0x79
     ||| msr == 0x9b
+    ||| 0xed <= msr <= 0xf0
     ||| msr == 0x600
     ||| 0x3f1 <= msr <= 0x3f7
     ||| 0x560 <= msr <= 0x58f
