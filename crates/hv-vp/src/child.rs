@@ -162,6 +162,8 @@ mod page;
 #[cfg(verus_keep_ghost)]
 pub(crate) mod proofs;
 #[cfg(verus_keep_ghost)]
+pub mod runs;
+#[cfg(verus_keep_ghost)]
 pub mod spec;
 pub mod steps;
 #[cfg(verus_keep_ghost)]
@@ -173,9 +175,13 @@ use call::CallRegs;
 #[cfg(verus_keep_ghost)]
 use calls::Call;
 use calls::Calls;
+#[cfg(verus_keep_ghost)]
+use runs::{all_on_own, on_own};
 use steps::Steps;
 #[cfg(verus_keep_ghost)]
-use steps::{Did, Own, Phase, Point, Reach, Step, displaced, may_be_page, passes, returns};
+use steps::{
+    Did, Entered, Made, Own, Phase, Point, Reach, Step, displaced, may_be_page, passes, returns,
+};
 
 verus! {
 
@@ -3242,6 +3248,16 @@ fn complete_access<B: ControlBlock>(block: &mut B, access: Access, o: Outcome, g
     }
 }
 
+/// The vLAPIC takes every access but one to a page that it doesn't claim.
+proof fn lemma_unclaimed<B: ControlBlock>(a: Accessed<B>)
+    requires
+        a.ok(),
+    ensures
+        a.outcome is Unclaimed ==> a.access is PageRead || a.access is PageWrite,
+{
+    reveal(applies);
+}
+
 /// Serves the stage B VP of record `rec`'s access `access` to its vLAPIC, of `len` bytes, which is
 /// hv-spec's `op`, from the APIC side that the host's lock holds (`apic::access::apply`), against
 /// the physical-address width of the VP's CPUID, capped at 63 (hv-spec's `exit::maxphyaddr`), with
@@ -3298,6 +3314,7 @@ fn vlapic_access<P: Processor<Block = B>, B: ControlBlock, M: Records<Record<B>>
         final(steps)@.at_exit(*final(rec), at.0, info, at.1, at.2),
         final(steps)@.did() == (Did { own: Own::accessed(r.0), ..old(steps)@.did() }),
         r.1 is Some ==> Own::accessed(r.0) is Done,
+        r.0 is Unclaimed ==> access is PageRead || access is PageWrite,
         access is PageRead || access is PageWrite ==> !(r.0 is Fault),
         *final(rec) == (Record { block: final(rec).block, ..*old(rec) }),
         final(rec).block.placement() == old(rec).block.placement(),
@@ -3361,6 +3378,7 @@ fn vlapic_access<P: Processor<Block = B>, B: ControlBlock, M: Records<Record<B>>
             vp: lock.pred().vp,
         };
         accessed(a);
+        lemma_unclaimed(a);
         let (held, carried, did) = (at.1, at.2, steps@.did());
         let phase = Phase::Exited { info, held, carried, did };
         let done = Did { own: Own::accessed(o), ..did };
@@ -3713,6 +3731,7 @@ fn plan_entry<B: ControlBlock, H: Host<B>>(
         r matches Some((plan, _, _, _, _)) ==> {
             &&& final(steps)@.first() == old(steps)@.first()
             &&& final(steps)@.calls() == old(steps)@.calls().push(Call::Refresh)
+            &&& final(steps)@.entries() == old(steps)@.entries()
             &&& final(steps)@.ends(
                 *rec,
                 final(pic).left,
@@ -3804,6 +3823,7 @@ proof fn planned<B: ControlBlock>(
     ensures
         r.first() == steps.first(),
         r.calls() == steps.calls().push(Call::Refresh),
+        r.entries() == steps.entries(),
         r.ends(rec, pic.left, Phase::Planned { inject, carried: pic.carried }, None),
 {
     let phase = Phase::Planned { inject, carried: pic.carried };
@@ -4772,6 +4792,8 @@ fn settle_exit<P: Processor, H: Host<P::Block>>(
         *final(rec) == (Record { block: final(rec).block, redo: final(rec).redo, ..*old(rec) }),
         final(cpu).cpu() == old(cpu).cpu(),
         final(cpu).caps() == old(cpu).caps(),
+        final(cpu).runs_on() == old(cpu).runs_on(),
+        final(cpu).runs() == old(cpu).runs(),
         final(cpu).current() == old(cpu).current(),
         ready(old(rec).block, old(cpu).caps()) ==> ready(final(rec).block, old(cpu).caps()),
         bus.of_side(final(last)@),
@@ -5172,6 +5194,8 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
         final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
         final(cpu).cpu() == old(cpu).cpu(),
         final(cpu).caps() == old(cpu).caps(),
+        final(cpu).runs_on() == old(cpu).runs_on(),
+        final(cpu).runs() == old(cpu).runs(),
         final(cpu).current() == old(cpu).current(),
         ready(old(rec).block, old(cpu).caps()) ==> ready(final(rec).block, old(cpu).caps()),
         final(rec).limits == old(rec).limits,
@@ -5546,6 +5570,7 @@ proof fn exit_ended<P: Processor>(
         s.first() == start.first(),
         s.calls() == log.1,
         !s.gated(),
+        s.entries() == start.entries(),
         r is None ==> s.ends(e.rec, b.back, Phase::Out, None),
         r matches Some((stop, _)) ==> s.ends(e.rec, b.back, Phase::Out, Some(stop)),
         serves_itself(e.ran.apic, d, e.info.exit) ==> r is None || r == Some(
@@ -5690,6 +5715,8 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
         final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
         final(cpu).cpu() == old(cpu).cpu(),
         final(cpu).caps() == old(cpu).caps(),
+        final(cpu).runs_on() == old(cpu).runs_on(),
+        final(cpu).runs() == old(cpu).runs(),
         final(cpu).current() == old(cpu).current(),
         ready(old(rec).block, old(cpu).caps()) ==> ready(final(rec).block, old(cpu).caps()),
         final(rec).limits == old(rec).limits,
@@ -5707,6 +5734,7 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
         final(steps)@.first() == old(steps)@.first(),
         final(calls)@.made() == final(steps)@.calls(),
         !final(steps)@.gated(),
+        final(steps)@.entries() == old(steps)@.entries(),
         r.0 is None ==> final(steps)@.ends(*final(rec), r.1.left, Phase::Out, None),
         r.0 matches Some(s) ==> final(steps)@.ends(*final(rec), r.1.left, Phase::Out, Some(s.0)),
 {
@@ -5800,7 +5828,8 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
 /// carry these steps, with which an assertion of the entry's tag made the loop's proof unstable
 /// (#2602). The entry uses up `check`, the CPU's check of what it caches under `root`
 /// (`Host::refresh`), or the run's log, `calls`, takes it as unused. The log takes the host's
-/// `entering` where the VP enters.
+/// `entering` where the VP enters. In each run of the guest that the CPU made for the entry, the VP ran
+/// on its own registers (`runs::on_own`), unless a machine check failed it.
 #[allow(clippy::too_many_arguments, reason = "the entry's plan and offset, and its ghost facts")]
 #[verifier::spinoff_prover]
 #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
@@ -5835,6 +5864,9 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
     ensures
         final(cpu).cpu() == old(cpu).cpu(),
         final(cpu).caps() == old(cpu).caps(),
+        final(cpu).runs_on() == old(cpu).runs_on(),
+        old(cpu).runs().is_prefix_of(final(cpu).runs()),
+        r is None || r->Some_0.exit is Gated ==> final(cpu).runs() == old(cpu).runs(),
         final(cpu).current() == old(cpu).current(),
         final(block).placement().id == old(block).placement().id,
         final(block).placement().cpu == old(block).placement().cpu,
@@ -5860,6 +5892,17 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
         ),
         r is Some && !r->Some_0.exit.entered() ==> r->Some_0.interrupted == p.inject,
         r is Some && len_fits(p.inject) ==> len_fits(r->Some_0.interrupted),
+        r matches Some(info) ==> info.exit != (Exit::MachineCheck { entry: true }) ==> on_own::<P>(
+            final(cpu).runs_on(),
+            old(cpu).runs().len() as int,
+            final(cpu).runs(),
+            Entered {
+                runs: (final(cpu).runs().len() - old(cpu).runs().len()) as nat,
+                before: old(block).guest(),
+                after: final(block).guest(),
+                exit: info.exit,
+            },
+        ),
         final(calls)@.made() == old(calls)@.made().push(
             if r is None {
                 Call::Unused
@@ -5901,8 +5944,10 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
             proofs::lemma_planned(top, pre, caps);
         }
     }
+    let ghost was = *cpu;
     let info = cpu.enter(block, Tracked(check));
     proof {
+        runs::lemma_entered(was, pre, *cpu, *block, info, top.guest());
         assert(ready(*block, caps)) by {
             proofs::lemma_ran(pre, *block, caps);
         }
@@ -5925,9 +5970,10 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
 /// and hv. An exit leaves the record but for its control block as it was, and `entry` still names
 /// the PIC's vectors of the record, `carried` and `left` (`pic_from`). The run's log, `calls`, has the
 /// calls that its steps ask for, as before: for an entry that ran the VP to its exit, the host's
-/// `entering`, `exited`, and `nmi` where the backend gave up an NMI (`steps::entered`). Its own
-/// function, so that `run`'s loop holds only this
-/// contract for the entry and the returns where it ran nothing (#2746).
+/// `entering`, `exited`, and `nmi` where the backend gave up an NMI (`steps::entered`). The runs of
+/// guests that the CPU has made since `start` stay the ones of the steps' entries
+/// (`runs::all_on_own`), unless a machine check stops hv. Its own function, so that `run`'s loop holds
+/// only this contract for the entry and the returns where it ran nothing (#2746).
 #[allow(clippy::too_many_arguments, reason = "`enter_planned`'s, with the run's deliveries")]
 #[verifier::spinoff_prover]
 #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
@@ -5949,8 +5995,10 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
     last: &mut Tracked<Option<LocalHistory::history>>,
     steps: &mut Ghost<Steps<P::Block>>,
     calls: &mut Tracked<Calls>,
+    Ghost(start): Ghost<Seq<P::Run>>,
 ) -> (r: Result<ExitInfo, Stop>)
     requires
+        all_on_own::<P>(old(cpu).runs_on(), start, old(cpu).runs(), old(steps)@.entries()),
         old(calls)@.made() == old(steps)@.calls(),
         old(steps)@.ends(*old(rec), left, Phase::Planned { inject: plan.inject, carried }, None),
         check.root() == root,
@@ -5977,6 +6025,7 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
     ensures
         final(cpu).cpu() == old(cpu).cpu(),
         final(cpu).caps() == old(cpu).caps(),
+        final(cpu).runs_on() == old(cpu).runs_on(),
         final(cpu).current() == old(cpu).current(),
         *final(rec) == (Record {
             block: final(rec).block,
@@ -6006,6 +6055,12 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
         },
         final(steps)@.first() == old(steps)@.first(),
         final(calls)@.made() == final(steps)@.calls(),
+        r == Err::<ExitInfo, Stop>(Stop::MachineCheck) || all_on_own::<P>(
+            final(cpu).runs_on(),
+            start,
+            final(cpu).runs(),
+            final(steps)@.entries(),
+        ),
         r is Ok ==> final(calls)@.made() == steps::entered(
             old(calls)@.made(),
             final(cpu).gave_up_on() == Some(GivenUp::Nmi),
@@ -6026,6 +6081,7 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
 {
     let ghost planned = *rec;
     let ghost phase = Phase::Planned { inject: plan.inject, carried };
+    let ghost (was, entries) = (cpu.runs(), steps@.entries());
     let offset = host.tsc_offset();
     let Some(info) = enter_planned(
         cpu,
@@ -6106,7 +6162,11 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
     proof {
         lemma_pic_from_block(entry, planned, *rec, carried, left);
         let to = Phase::Exited { info, held, carried, did: Did::nothing() };
-        let step = Step::Ran(given == Some(GivenUp::Nmi));
+        let runs = (cpu.runs().len() - was.len()) as nat;
+        let (before, after) = (planned.block.guest(), rec.block.guest());
+        let e = Entered { runs, before, after, exit: info.exit };
+        runs::lemma_one_more::<P>(cpu.runs_on(), start, was, cpu.runs(), entries, e);
+        let step = Step::Ran(Made { runs, nmi: given == Some(GivenUp::Nmi) });
         steps@ = steps@.add(planned, left, phase, step, Point { rec: *rec, left, phase: to });
     }
     Ok(info)
@@ -6175,6 +6235,7 @@ fn before_entry<'a, B: ControlBlock, H: Host<B>>(
         final(steps)@.first() == old(steps)@.first(),
         final(calls)@.made() == final(steps)@.calls(),
         r is Err ==> !final(steps)@.gated(),
+        final(steps)@.entries() == old(steps)@.entries(),
         r matches Err(s) ==> final(steps)@.ends(*final(rec), final(pic).left, Phase::Out, Some(s)),
         r matches Ok((plan, _, planning, entry, check)) ==> {
             &&& final(steps)@.ends(
@@ -6262,6 +6323,7 @@ proof fn returned_early<B: ControlBlock>(
         r.first() == steps.first(),
         r.calls() == Step::<B>::Yield(Stop::Interrupted, reach).calls(steps.calls()),
         !r.gated(),
+        r.entries() == steps.entries(),
         r.ends(rec, left, Phase::Out, Some(Stop::Interrupted)),
 {
     let to = Point { rec, left, phase: Phase::Out };
@@ -6307,7 +6369,8 @@ fn covers<B: ControlBlock, H: Host<B>>(host: &H, apic: bool, exit: Exit) -> (r: 
 /// then comes at or after (`Host::shown`), or `last` as it was if it holds the side in none. Its log,
 /// `calls`, has exactly the calls of the host that its steps ask for (`Steps::calls`). Where its last
 /// step says that the gate held the entry back (`Steps::gated`), it leaves the block of such an entry
-/// (`held_back`).
+/// (`held_back`). The runs of guests that the CPU made meanwhile are the ones of its steps' entries, and
+/// in each the VP ran on its own registers (`runs::all_on_own`, T6), unless a machine check stops hv.
 #[allow(clippy::too_many_arguments, reason = "the VP, its dispatch's state, and its steps")]
 #[verifier::spinoff_prover]
 pub fn run<P: Processor, H: Host<P::Block>>(
@@ -6325,6 +6388,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         old(steps)@.ends(*old(rec), pic, Phase::Out, None),
         old(steps)@.first() == (Point { rec: *old(rec), left: pic, phase: Phase::Out }),
         old(calls)@.made() == old(steps)@.calls(),
+        old(steps)@.entries() == Seq::<Entered>::empty(),
         old(checks).cpu() == old(cpu).cpu(),
         old(rec).wf(),
         old(rec).areas::<H::Memory>(),
@@ -6343,11 +6407,18 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         final(steps)@.ends(*final(rec), r.3, Phase::Out, Some(r.0)),
         final(calls)@.made() == final(steps)@.calls(),
         final(steps)@.gated() ==> held_back::<P>(final(rec).block),
+        r.0 is MachineCheck || all_on_own::<P>(
+            old(cpu).runs_on(),
+            old(cpu).runs(),
+            final(cpu).runs(),
+            final(steps)@.entries(),
+        ),
         r.4 is Some ==> r.0 is Interrupted && r.1 > 0 && r.2,
         r.4 matches Some(w) ==> bits(w).contains(true),
         final(rec).wf(),
         final(cpu).cpu() == old(cpu).cpu(),
         final(cpu).caps() == old(cpu).caps(),
+        final(cpu).runs_on() == old(cpu).runs_on(),
         final(cpu).current() == old(cpu).current(),
         final(rec).block.placement().id == old(rec).block.placement().id,
         final(rec).block.placement().cpu == old(rec).block.placement().cpu,
@@ -6365,6 +6436,9 @@ pub fn run<P: Processor, H: Host<P::Block>>(
     let ghost placement = rec.block.placement();
     let ghost intercepts = rec.block.guest().intercepts;
     let ghost caps = cpu.caps();
+    proof {
+        runs::lemma_none::<P>(cpu.runs_on(), cpu.runs());
+    }
     let mut handled: u32 = 0;
     let mut entered = false;
     let mut pic = Pic { left: pic, carried: pic_of(rec.redo, rec.redo_pic) };
@@ -6373,6 +6447,8 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             steps@.first() == old(steps)@.first(),
             steps@.ends(*rec, pic.left, Phase::Out, None),
             calls@.made() == steps@.calls(),
+            cpu.runs_on() == old(cpu).runs_on(),
+            all_on_own::<P>(cpu.runs_on(), old(cpu).runs(), cpu.runs(), steps@.entries()),
             handled < HANDLED_LIMIT,
             rec.wf(),
             rec.keeps_areas(*old(rec)),
@@ -6456,6 +6532,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             last,
             steps,
             calls,
+            Ghost(old(cpu).runs()),
         ) {
             Ok(info) => info,
             Err(stop) => return (stop, handled, entered, pic.left, None),
