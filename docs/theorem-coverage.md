@@ -1054,8 +1054,9 @@ hold, below).
     event for the next entry to deliver. `route` plans one event at most for that entry: the one whose delivery the exit
     cut short, the exception that the step caught, or what the instruction raises. The run then goes in with exactly the
     guest that `route` left, or that it started with, once it has taken a pending #DB, and with no step but one that it
-    armed on that guest (`processor::spec::goes_in`, which `Runner::enter_route` requires). An exit that the run gives
-    up on keeps its code, so the processor says where it was a machine check's (`processor::spec::gave_up_on`, #3184).
+    armed on that guest (`processor::spec::goes_in`, which `Runner::enter_route` requires before the VMRUN, and
+    `Runner::after_exit` of the guest and the step that the VMRUN had). An exit that the run gives up on keeps its code,
+    so the processor says where it was a machine check's (`processor::spec::gave_up_on`, #3184).
 
   Some of it holds by construction. hv-vmx's predicate says what a VMREAD of each field gave, not that it was this
   run's, and its `Invalid`, `Unfit`, and `Unkept` name states that the code records, so `gave` says that some such state

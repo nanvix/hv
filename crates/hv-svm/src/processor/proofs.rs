@@ -3,21 +3,25 @@
 
 //! What hv-virt's `Processor` asks of the entry checks on every processor: they split into the
 //! checks on a block's controls and those on its view's guest state, and the controls that hv
-//! keeps well formed for what the backend offers pass.
+//! keeps well formed for what the backend offers pass. And what the run keeps at its entries, over a
+//! VMRUN.
 
 use hv_virt::block::ControlBlock;
 use hv_virt::block::spec::controls_wf;
+use hv_virt::caps::Caps;
 use hv_virt::guest::spec::{Guest, ran};
 use hv_virt::guest::{Activity, Reg};
 use vstd::prelude::*;
 
 use super::Runner;
-use super::spec::{child_kept, usable};
+use super::spec::{child_kept, goes_in, holding, looping, usable};
 use crate::block::Block;
 use crate::block::entry::proofs as entry;
 use crate::block::entry::spec::accepts;
 use crate::block::events::spec::debug_taken;
-use crate::block::run::spec::owned_kept;
+use crate::block::run::proofs::lemma_same;
+use crate::block::run::spec::{owned_kept, same};
+use crate::step::Armed;
 
 verus! {
 
@@ -89,6 +93,96 @@ pub proof fn lemma_debug_taken(g0: Guest, g: Guest, h: Guest)
 {
     assert(h.reg(Reg::Cr0) == g.reg(Reg::Cr0) && h.reg(Reg::Cr4) == g.reg(Reg::Cr4));
     assert(h.reg(Reg::DebugCtl) == g.reg(Reg::DebugCtl));
+}
+
+/// What goes in at a VMRUN of the run (`goes_in`) is the guest of block `b` and its last route's
+/// record, so block `c`, which has the same, goes in as `b` does.
+pub(super) proof fn lemma_goes_in(b0: Block, b: Block, c: Block, armed: Option<Armed>)
+    requires
+        goes_in(b0, b, armed),
+        c.guest() == b.guest(),
+        c.spec_routed() == b.spec_routed(),
+    ensures
+        goes_in(b0, c, armed),
+{
+}
+
+/// At an entry of the run from runner `r0` and block `b0` (`looping`), the runner and the block have
+/// what a VMRUN asks of them (`Runner::enter_once`), and the guest is one that a run could have left.
+pub(super) proof fn lemma_enterable<H>(
+    r0: Runner<H>,
+    r: Runner<H>,
+    b0: Block,
+    b: Block,
+    armed: Option<Armed>,
+)
+    requires
+        looping(r0, r, b0, b, armed),
+        b0.canonical(),
+    ensures
+        r.spec_valid(&b),
+        b.canonical(),
+        b.guest().intercepts.nmi,
+        b.guest().nested_root == b0.guest().nested_root,
+        ran(b0.guest(), Guest { injection: None, ..b.guest() }),
+{
+}
+
+/// What the run keeps at an entry (`looping`), at runner `p` with block `b`, it keeps over the VMRUN,
+/// at runner `q` with block `c`, which the VMRUN entered.
+pub(super) proof fn lemma_looping<H>(
+    r0: Runner<H>,
+    p: Runner<H>,
+    q: Runner<H>,
+    b0: Block,
+    b: Block,
+    c: Block,
+    armed: Option<Armed>,
+)
+    requires
+        looping(r0, p, b0, b, armed),
+        q.id() == p.id(),
+        q.spec_offer() == p.spec_offer(),
+        q.spec_entry_caps() == p.spec_entry_caps(),
+        q.spec_current() == p.spec_current(),
+        q.spec_cached() == p.spec_cached(),
+        q.spec_linear() == p.spec_linear(),
+        q.spec_mitigations() == p.spec_mitigations(),
+        p.spec_iret() ==> q.spec_iret(),
+        q.spec_valid(&c),
+        c.guest() == b.guest(),
+        c.placement() == b.placement(),
+        b.canonical() ==> c.canonical(),
+        forall|x: Caps| #[trigger] c.filter_ok(x) == b.filter_ok(x),
+    ensures
+        looping(r0, q, b0, c, armed),
+{
+}
+
+/// And after a VMRUN that left nothing to keep, block `d` holds what `c` does, which is all that the
+/// run's end asks (`holding`).
+pub(super) proof fn lemma_holding<H>(
+    r0: Runner<H>,
+    r: Runner<H>,
+    b0: Block,
+    c: Block,
+    d: Block,
+    armed: Option<Armed>,
+)
+    requires
+        looping(r0, r, b0, c, armed),
+        child_kept(
+            b0.placement().child,
+            b0.guest().reg(Reg::DebugCtl),
+            b0.guest().activity,
+            c.guest(),
+        ),
+        same(d, c),
+    ensures
+        holding(r0, r, b0, d),
+        d.guest() == c.guest(),
+{
+    lemma_same(d, c);
 }
 
 } // verus!

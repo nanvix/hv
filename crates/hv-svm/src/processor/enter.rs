@@ -47,11 +47,13 @@ use hv_virt::guest::{Activity, Reg};
 use vstd::prelude::*;
 use vstd::slice::slice_subrange;
 
+#[cfg(verus_only)]
+use super::proofs::{lemma_enterable, lemma_goes_in, lemma_holding, lemma_looping};
 use super::refused::Refusal;
 #[cfg(verus_only)]
 use super::spec::{
-    at_entry, child_kept, enters, gave_up, goes_in, looping, ran_on, reentered, same_runner,
-    shadow_stepped,
+    at_entry, broke, child_kept, enters, gave_up, goes_in, holding, looping, ran_on, reentered,
+    same_runner, shadow_stepped,
 };
 use super::{Ran, Reentry, Runner};
 use crate::block::Block;
@@ -66,8 +68,6 @@ use crate::block::exit::spec::{holds_nmi, nmi_owed, source};
 #[cfg(verus_only)]
 use crate::block::exit::{End, Routed};
 use crate::block::run::Snapshot;
-#[cfg(verus_only)]
-use crate::block::run::proofs::lemma_same;
 #[cfg(verus_only)]
 use crate::block::run::spec::{holds, owned_kept};
 use crate::cpu::stall;
@@ -223,22 +223,8 @@ impl<H: Port + Reentry> Runner<H> {
         Ghost(b0): Ghost<Block>,
     ) -> (info: ExitInfo)
         requires
-            same_runner(r0, *self),
-            r0.spec_valid(&b0),
-            b0.guest().intercepts.nmi,
-            old(block).placement() == b0.placement(),
-            ran(b0.guest(), Guest { injection: None, ..old(block).guest() }),
-            b0.canonical() ==> old(block).canonical(),
-            forall|c: Caps| #[trigger] old(block).filter_ok(c) == b0.filter_ok(c),
-            child_kept(
-                b0.placement().child,
-                b0.guest().reg(Reg::DebugCtl),
-                b0.guest().activity,
-                old(block).guest(),
-            ),
-            len_fits(b0.guest().injection) ==> len_fits(old(block).guest().injection),
+            holding(r0, *self, b0, *old(block)),
             exit is Nmi || exit is TripleFault || exit is Unsupported,
-            nmi_owed(b0.guest()) ==> nmi_owed(old(block).guest()) || self.spec_iret(),
             exit is Nmi ==> code == 0 && reentered(*old(block)) && old(
                 block,
             ).spec_routed().end is Held,
@@ -291,11 +277,8 @@ impl<H: Port + Reentry> Runner<H> {
         Ghost(b0): Ghost<Block>,
     ) -> (info: ExitInfo)
         requires
-            same_runner(r0, *self),
-            r0.spec_valid(&b0),
+            holding(r0, *self, b0, *old(block)),
             holds(*first, b0),
-            old(block).placement() == b0.placement(),
-            b0.canonical() ==> old(block).canonical(),
             old(block).spec_routed().end is Held,
             !reentered(*old(block)),
         ensures
@@ -471,12 +454,13 @@ impl<H: Port + Reentry> Runner<H> {
     }
 
     /// After an exit that the run's last VMRUN took (`Ran::Exited`) from block `taken`, which
-    /// snapshot `s` holds: routes it through the exit pipeline (`Block::route`), with the bytes at
-    /// RIP where it asks for them. Once the block passes the entry checks, and a child's guest keeps
-    /// what the interface promises since `start`, the run ends with a report of an exit that
-    /// entered the guest, or enters again on `Again` and `Step`. Otherwise hv's wiring hears why
-    /// (`Reentry::refused`), and the run puts back the snapshot and ends with an unsupported exit.
-    /// The wiring hears of a reported exit that's unsupported too.
+    /// snapshot `s` holds, with a step's intercepts if `stepped`: routes it through the exit
+    /// pipeline (`Block::route`), with the bytes at RIP where it asks for them. Once the block
+    /// passes the entry checks, and a child's guest keeps what the interface promises since `start`,
+    /// the run ends with a report of an exit that entered the guest, or enters again on `Again` and
+    /// `Step`. Otherwise hv's wiring hears why (`Reentry::refused`), and the run puts back the
+    /// snapshot and ends with an unsupported exit. The wiring hears of a reported exit that's
+    /// unsupported too.
     #[allow(clippy::too_many_arguments, reason = "the snapshot, the step, the start, and ghosts")]
     #[verifier::spinoff_prover]
     fn after_exit(
@@ -486,11 +470,15 @@ impl<H: Port + Reentry> Runner<H> {
         start: &Start,
         s: &Snapshot,
         Ghost(taken): Ghost<Block>,
+        Ghost(stepped): Ghost<bool>,
         Ghost(r0): Ghost<Runner<H>>,
         Ghost(b0): Ghost<Block>,
     ) -> (n: Next)
         requires
             looping(r0, *self, b0, taken, armed),
+            // The VMRUN had the guest and the step that hv-svm may go in with (#3167).
+            goes_in(b0, taken, armed),
+            stepped == armed is Some,
             child_kept(start.child, start.debugctl, start.activity, taken.guest()),
             start.child == b0.placement().child,
             start.debugctl == b0.guest().reg(Reg::DebugCtl),
@@ -736,11 +724,8 @@ impl<H: Port + Reentry> Runner<H> {
     /// Enters the guest once (`Runner::enter_once`), with step `armed`, and with the processor's
     /// kick of itself where `kick`, from a block that the run keeps at each entry
     /// (`spec::looping`), and routes the exit (`after_exit`). Where the VMRUN left nothing to keep,
-    /// the run ends: with the gate's hold before anything ran, which puts back `first`, at the
-    /// run's first entry (not `again`), and otherwise as hv's NMI, a triple fault, or an
-    /// unsupported exit (`held`). The VMRUN uses up `check`. It's a function of its own, apart from
-    /// `run`'s loop, whose query
-    /// took 85% of rlimit 10 with it (#2355).
+    /// the run ends (`unkept`). The VMRUN uses up `check`. It's a function of its own, apart from
+    /// `run`'s loop, whose query took 85% of rlimit 10 with it (#2355).
     #[allow(clippy::too_many_arguments, reason = "the step, the kick, the start, and ghosts")]
     #[verifier::spinoff_prover]
     fn enter_route(
@@ -777,21 +762,65 @@ impl<H: Port + Reentry> Runner<H> {
                 &&& goes_in(b0, *final(block), a)
             },
     {
+        // Every way out of here returns what a callee promises of the run (`ran_on`, `looping`) and
+        // of the next VMRUN (`goes_in`) as it is, and lemmas carry them over this one.
+        hide(ran_on);
+        hide(looping);
+        hide(holding);
+        hide(goes_in);
         let ghost iret = self.iret@ || (armed matches Some(a) && a.iret);
         self.iret = Ghost(iret);
-        let (outcome, s, taken) = self.enter_once(block, armed, kick, Tracked(check));
+        let ghost b = *block;
         proof {
+            lemma_enterable(r0, *old(self), b0, b, armed);
+        }
+        let (outcome, s, taken, stepped) = self.enter_once(block, armed, kick, Tracked(check));
+        proof {
+            lemma_goes_in(b0, b, taken@, armed);
+            lemma_looping(r0, *old(self), *self, b0, b, taken@, armed);
             if !(outcome is Exited) {
-                lemma_same(*block, taken@);
+                lemma_holding(r0, *self, b0, taken@, *block, armed);
             }
         }
-        match outcome {
-            Ran::Gated => {
-                if !again {
-                    return Next::Done(self.not_run(block, first, Ghost(r0), Ghost(b0)));
-                }
-                Next::Done(self.held(block, armed, Exit::Nmi, 0, Ghost(r0), Ghost(b0)))
+        if let Ran::Exited = outcome {
+            return self.after_exit(block, armed, start, &s, taken, stepped, Ghost(r0), Ghost(b0));
+        }
+        Next::Done(self.unkept(block, armed, again, first, outcome, Ghost(r0), Ghost(b0)))
+    }
+
+    /// Ends the run after a VMRUN that left nothing to keep, and ended as `outcome`
+    /// (`Runner::enter_once`): with the gate's hold before anything ran, which puts back `first`, at
+    /// the run's first entry (not `again`), and otherwise as hv's NMI, a triple fault, or an
+    /// unsupported exit (`held`).
+    #[allow(clippy::too_many_arguments, reason = "the step, the entry, the outcome, and ghosts")]
+    fn unkept(
+        &self,
+        block: &mut Block,
+        armed: Option<Armed>,
+        again: bool,
+        first: &Snapshot,
+        outcome: Ran,
+        Ghost(r0): Ghost<Runner<H>>,
+        Ghost(b0): Ghost<Block>,
+    ) -> (info: ExitInfo)
+        requires
+            holding(r0, *self, b0, *old(block)),
+            holds(*first, b0),
+            match outcome {
+                Ran::Gated => old(block).spec_routed().end is Held && again == reentered(
+                    *old(block),
+                ),
+                Ran::Broken(e) => {
+                    &&& old(block).spec_routed().end matches End::Broken(c, why) && broke(c, why)
+                        && (c == VMEXIT_SHUTDOWN ==> e is TripleFault) && (c != VMEXIT_SHUTDOWN
+                        ==> e == Exit::Unsupported { reason: c as u32 })
+                },
+                Ran::Exited => false,
             },
+        ensures
+            ran_on(r0, *self, b0, *final(block), info),
+    {
+        match outcome {
             Ran::Broken(e) => {
                 // The put-back restored the code of the exit before. The failing VMRUN's is the
                 // one that `e` carries, which `held` reports in 32 bits, and a triple fault's is
@@ -800,9 +829,14 @@ impl<H: Port + Reentry> Runner<H> {
                     Exit::Unsupported { reason } => reason as u64,
                     _ => VMEXIT_SHUTDOWN,
                 };
-                Next::Done(self.held(block, armed, e, code, Ghost(r0), Ghost(b0)))
+                self.held(block, armed, e, code, Ghost(r0), Ghost(b0))
             },
-            Ran::Exited => self.after_exit(block, armed, start, &s, taken, Ghost(r0), Ghost(b0)),
+            // The gate's hold: this function never gets `Ran::Exited`.
+            _ => if again {
+                self.held(block, armed, Exit::Nmi, 0, Ghost(r0), Ghost(b0))
+            } else {
+                self.not_run(block, first, Ghost(r0), Ghost(b0))
+            },
         }
     }
 
