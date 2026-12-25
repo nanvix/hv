@@ -175,8 +175,9 @@ pub enum Step<B> {
     /// in stage B after the timer's `Expire`, or nothing (`switch::unplanned::lemma_late_a`,
     /// `switch::stage_b::early::lemma_late_b`).
     Planned(Late<B>),
-    /// The entry ran the VP to its exit: hv-spec's `Run`.
-    Ran,
+    /// The entry ran the VP to its exit: hv-spec's `Run`. If `true`, the backend gave up the exit, an
+    /// NMI's, which hv's NMI handler takes all the same (`Processor::given_up`).
+    Ran(bool),
     /// The exit's handling gave back an event that it displaced (`Untaken::ok`): hv-spec's `Untake`
     /// (`switch::stage_b::untake::lemma_untake_b`). `Untaken` is about a stage B VP's APIC side, with
     /// the entries that the hold of its lock found and left. A stage A VP's event goes back to its
@@ -220,8 +221,9 @@ pub enum Step<B> {
     /// (`Stop::Invalid`) as an exit, for the VP's invalid state (#3031). That they refused it is
     /// `child::enter_planned`'s code. `Reach` says how far hv got with an entry before.
     Yield(Stop, Reach),
-    /// hv stops the machine, for this reason (`halts`), so the VP no longer matters.
-    Halt(Stop),
+    /// hv stops the machine, for this reason (`halts`), so the VP no longer matters: at the entry
+    /// that it planned, if `true`, which reached the processor, or at an exit.
+    Halt(Stop, bool),
     /// hv finished the exit, a stage B VP's HLT or its access to its vLAPIC, whose work it did before
     /// (`finished`), and the run goes on, or ends for this reason. hv-spec's step for the exit is the work's:
     /// it has the return to the root that the work calls for, and the #GP(0) of an access that faults, which
@@ -247,31 +249,40 @@ impl<B: ControlBlock> Step<B> {
     /// The stop that the step ends the run with, if it does.
     pub open spec fn stop(self) -> Option<Stop> {
         match self {
-            Step::Planned(_) | Step::Ran | Step::Passed(_) | Step::Served(_) => None,
+            Step::Planned(_) | Step::Ran(_) | Step::Passed(_) | Step::Served(_) => None,
             Step::Untaken(_) | Step::PicBack(_) | Step::Probed(_) => None,
             Step::Accessed(_) | Step::Halted(..) => None,
             Step::Shut(_) | Step::Reflected(_) => Some(Stop::Shutdown),
-            Step::Forwarded(_, stop) | Step::Yield(stop, _) | Step::Halt(stop) => Some(stop),
+            Step::Forwarded(_, stop) | Step::Yield(stop, _) | Step::Halt(stop, _) => Some(stop),
             Step::Finished(stop) => stop,
         }
     }
 
     /// The run's calls of its host, which were `made`, with the ones that hv has to make for the step
     /// (`super::calls`): each entry that hv planned has its check, whose token goes unused if hv then
-    /// doesn't make the entry, and an exit that hv served has the calls that it asks for
-    /// (`own::spec::calls`).
+    /// doesn't make the entry; each entry that hv makes tells the host first, and each exit that
+    /// reached the processor tells it after (`entered`); an NMI's exit, which hv forwards, goes to hv's
+    /// NMI handler; and an exit that hv served has the calls that it asks for (`own::spec::calls`).
     pub open spec fn calls(self, made: Seq<Call>) -> Seq<Call> {
         match self {
             Step::Planned(_) => made.push(Call::Refresh),
             Step::Yield(_, Reach::Checked) => made.push(Call::Refresh).push(Call::Unused),
             Step::Yield(_, Reach::Planned) => made.push(Call::Unused),
-            Step::Yield(_, Reach::Unasked) | Step::Yield(_, Reach::Gated) => made,
+            Step::Yield(_, Reach::Gated) => made.push(Call::Entering),
+            Step::Yield(_, Reach::Unasked) => made,
             Step::Served(Served { exited: e, .. }) => own::spec::calls(
                 made,
                 e.ran.block.guest(),
                 e.info.exit,
             ),
-            Step::Ran | Step::Passed(_) | Step::Forwarded(..) | Step::Halt(_) => made,
+            Step::Ran(nmi) => entered(made, nmi),
+            Step::Halt(_, true) => entered(made, false),
+            Step::Forwarded(e, _) => if e.info.exit is Nmi {
+                made.push(Call::Nmi)
+            } else {
+                made
+            },
+            Step::Passed(_) | Step::Halt(_, false) => made,
             Step::Untaken(_) | Step::PicBack(_) | Step::Probed(_) => made,
             Step::Accessed(_) | Step::Halted(..) => made,
             Step::Shut(_) | Step::Reflected(_) | Step::Finished(_) => made,
@@ -286,7 +297,7 @@ impl<B: ControlBlock> Step<B> {
             ==> to.phase is Exited || self.stop() == Some(due)
         &&& match self {
             Step::Planned(l) => planned(l, from, to),
-            Step::Ran => ran(from, to),
+            Step::Ran(_) => ran(from, to),
             Step::Untaken(u) => u.ok() && gave_back(u, from, to),
             Step::PicBack(b) => b.ok() && pic_back(b, from, to),
             Step::Probed(p) => p.ok() && probed(p, from, to),
@@ -321,9 +332,21 @@ impl<B: ControlBlock> Step<B> {
                 &&& stop is Interrupted || stop is Invalid && from.phase is Planned
                 &&& yielded(from, to)
             },
-            Step::Halt(stop) => halts(stop, from),
+            Step::Halt(stop, entry) => halts(stop, entry, from),
             Step::Finished(stop) => finished(stop, from, to),
         }
+    }
+}
+
+/// The run's calls of its host, which were `made`, with the ones of an entry that reached the
+/// processor: the host learns of it right before it, and of its exit right after, and if `nmi`, hv's
+/// NMI handler takes the NMI of the exit that the backend gave up (`Processor::given_up`).
+pub open spec fn entered(made: Seq<Call>, nmi: bool) -> Seq<Call> {
+    let calls = made.push(Call::Entering).push(Call::Exited);
+    if nmi {
+        calls.push(Call::Nmi)
+    } else {
+        calls
     }
 }
 
@@ -571,12 +594,13 @@ pub open spec fn finished<B: ControlBlock>(
 }
 
 /// hv stops the machine for `stop` at point `from`: at an exit that's `fatal`, or where a machine check
-/// failed the entry that it planned, or had the backend give up its exit (`Processor::given_up`).
-pub open spec fn halts<B: ControlBlock>(stop: Stop, from: Point<B>) -> bool {
+/// failed the entry that it planned, or had the backend give up its exit (`Processor::given_up`), the
+/// entry's (`entry`).
+pub open spec fn halts<B: ControlBlock>(stop: Stop, entry: bool, from: Point<B>) -> bool {
     match from.phase {
         Phase::Out => false,
-        Phase::Planned { .. } => stop is MachineCheck,
-        Phase::Exited { info, .. } => fatal(info.exit, stop),
+        Phase::Planned { .. } => stop is MachineCheck && entry,
+        Phase::Exited { info, .. } => fatal(info.exit, stop) && !entry,
     }
 }
 
