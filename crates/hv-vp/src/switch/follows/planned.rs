@@ -37,6 +37,16 @@ pub(super) proof fn lemma_sound(s: State, t: State, step: SpecStep)
     lemma_next(s, t, step);
 }
 
+/// None of the events that a stage A plan read is the PIC's: they're all the VMM's.
+proof fn lemma_vmms<B: ControlBlock>(l: Late<B>)
+    requires
+        l.ok_a(),
+    ensures
+        without_pic(l.planned_a.words.events),
+{
+    reveal(Late::ok_a);
+}
+
 /// hv-spec has a step for a plan: `Inject` of the event that the plan took fresh, or none
 /// (`switch::unplanned::lemma_late_a`).
 proof fn lemma_plan_steps<B: ControlBlock>(leg: Leg<B>, l: Late<B>)
@@ -48,22 +58,28 @@ proof fn lemma_plan_steps<B: ControlBlock>(leg: Leg<B>, l: Late<B>)
     ensures
         exists|t: State| #[trigger] leg.takes(t),
 {
-    reveal(at);
-    reveal(Leg::given);
-    reveal(Leg::takes);
-    reveal(Late::of);
-    let (s, cpu, a) = (leg.s, leg.cpu, l.planned_a);
-    assert(without_pic(s.vp(leg.v).events)) by {
-        reveal(Late::ok_a);
+    let (s, cpu, v, a) = (leg.s, leg.cpu, leg.v, l.planned_a);
+    let i = fresh(a.redo, a.inject);
+    assert(l.ok_a() && runs_child(s, cpu, v, false) && holds(s, v, a.rec) && s.vp(v).events
+        == a.words.events && a.quiet) by {
+        reveal(at);
+        reveal(Leg::given);
+        reveal(Late::of);
     }
+    lemma_vmms(l);
     let e = lemma_late_a(s, cpu, l, arbitrary());
-    if fresh(a.redo, a.inject) is Some {
-        let t = after_inject(s, cpu, e);
-        assert(next(s, t, SpecStep::Inject { cpu, event: e }));
-        assert(leg.injects(s, t, fresh(a.redo, a.inject), false));
-        assert(leg.takes(t));
+    let t = if i is Some {
+        after_inject(s, cpu, e)
     } else {
-        assert(leg.takes(s));
+        s
+    };
+    assert(leg.injects(s, t, i, false)) by {
+        if i is Some {
+            assert(next(s, t, SpecStep::Inject { cpu, event: e }));
+        }
+    }
+    assert(leg.takes(t)) by {
+        reveal(Leg::takes);
     }
 }
 
