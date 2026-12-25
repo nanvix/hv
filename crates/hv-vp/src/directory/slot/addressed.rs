@@ -26,7 +26,7 @@ use crate::apic::{sourced, view_of};
 use crate::directory::{MAX_VPS, spec::key};
 
 #[cfg(verus_keep_ghost)]
-mod proofs;
+pub(in crate::directory) mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 
