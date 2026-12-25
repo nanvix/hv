@@ -22,6 +22,10 @@ use hv_virt::caps::Caps;
 use hv_virt::caps::Intercepts;
 use hv_virt::event::Plan;
 #[cfg(verus_only)]
+use hv_virt::filter::FilterPolicy;
+#[cfg(verus_only)]
+use hv_virt::filter::spec::Filter;
+#[cfg(verus_only)]
 use hv_virt::guest::CHILD_CR4;
 use hv_virt::guest::{CHILD_CR0, Owned, Reg};
 
@@ -31,6 +35,7 @@ use crate::directory::rearm::spec::marked;
 #[cfg(verus_only)]
 use crate::dispatch::CHILD_VP_TAG;
 use crate::exits::{OWNED_CR0, OWNED_CR4};
+use crate::switch::ChildFilter;
 #[cfg(verus_only)]
 use crate::switch::children_filter;
 #[cfg(verus_only)]
@@ -60,6 +65,13 @@ pub open spec fn child_intercepts(forced: Intercepts) -> Intercepts {
     }
 }
 
+/// `f` is the filter that `K` gives every child (`Blocks::filter`). Opaque, so that what the
+/// directory says of a parked record (`record::Record::parkable`) only carries it.
+#[verifier::opaque]
+pub open spec fn filtered<B: ControlBlock, K: Blocks<B>>(f: Filter) -> bool {
+    f == K::filter().view()
+}
+
 /// What the port needs of hv beside the directory's records, which hv's glue implements: a new
 /// control block and the exits that the CPUs force, on which the verified `child_block` builds a
 /// child VP's control block, the root's memory, the CPU's CPUID, the TSC, and host RAM, and a way
@@ -68,10 +80,21 @@ pub trait Blocks<B: ControlBlock> {
     /// The capabilities of hv's CPUs, which every CPU that runs a VP has.
     spec fn caps() -> Caps;
 
+    /// The filter that every child's control block has (`fresh`). It never changes once hv runs
+    /// partitions.
+    spec fn filter() -> ChildFilter;
+
+    /// `filter`, by which a dispatch refuses a CPU that doesn't switch IA32_SPEC_CTRL where the
+    /// children reach it (`dispatch::Refusal::Cpu`).
+    fn child_filter() -> (f: ChildFilter)
+        ensures
+            f == Self::filter(),
+    ;
+
     /// A new control block in the frame at physical address `region`, for a child's VP: inactive
     /// and never launched, canonical, and without a guest timer (hv-vmx's verified `Block::new`),
-    /// with the children's shared filter, which every CPU can use, as the glue's placement of its
-    /// bitmaps makes it.
+    /// with the children's shared filter (`filter`), which every CPU can use, as the glue's
+    /// placement of its bitmaps makes it.
     ///
     /// # Safety
     ///
@@ -85,7 +108,7 @@ pub trait Blocks<B: ControlBlock> {
             b.canonical(),
             b.guest().timer is None,
             b.filter_ok(Self::caps()),
-            children_filter(b.guest().filter),
+            b.guest().filter == Self::filter().view(),
     ;
 
     /// The exits that hv's CPUs force on, which hv checked at boot that its CPUs allow together
@@ -228,6 +251,7 @@ pub unsafe fn child_block<B: ControlBlock, K: Blocks<B>>(
         b.guest().reg(Reg::Cr0) == 0x10 | B::spec_fixed().cr0,
         b.guest().reg(Reg::Cr4) == B::spec_fixed().cr4,
         b.guest().injection is None,
+        filtered::<B, K>(b.guest().filter),
         children_filter(b.guest().filter),
         b.canonical(),
         controls_wf(&b, K::caps()),
@@ -247,6 +271,8 @@ pub unsafe fn child_block<B: ControlBlock, K: Blocks<B>>(
     b.set_reg(Reg::Cr4, fixed.cr4);
     proof {
         let (f0, f4) = (fixed.cr0, fixed.cr4);
+        reveal(filtered);
+        reveal(children_filter);
         B::lemma_fixed();
         assert(OWNED_CR0 & CHILD_CR0 == CHILD_CR0) by (compute_only);
         assert(OWNED_CR4 & CHILD_CR4 == CHILD_CR4) by (compute_only);

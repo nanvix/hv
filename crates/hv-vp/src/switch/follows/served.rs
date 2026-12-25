@@ -8,6 +8,7 @@
 use vstd::prelude::*;
 
 use hv_spec::exit::{Exit, ExitInfo as Report, exit, handled};
+use hv_spec::prim::ROOT;
 use hv_spec::state::{Backend, State};
 use hv_spec::system::proofs::elsewhere::lemma_runs_stay;
 use hv_spec::system::proofs::lemma_runs_inv;
@@ -29,12 +30,54 @@ use crate::switch::own::{
 };
 use crate::switch::reflected::lemma_injected_a;
 use crate::switch::served::lemma_served_a;
+use crate::switch::serving::{self, answers, flushes, grounds, unwaiting};
 
 verus! {
 
 /// The run's step is an exit that hv served itself, as `x` says.
 pub open spec fn is_served<B: ControlBlock>(leg: Leg<B>, x: Served<B>) -> bool {
     leg.step == Step::Served(x) && leg.starts()
+}
+
+/// hv-spec has a step for an exit that hv serves itself, in both stages, once the VP ran to it, if its
+/// state has the grounds for it, and its VP waits for no flush already (`switch::serving`), but for a
+/// call that flushes.
+pub(super) proof fn lemma_serves<B: ControlBlock>(leg: Leg<B>, x: Served<B>)
+    requires
+        is_served(leg, x),
+        !(x.exited.info.exit is Exception),
+        leg.runs(x.exited.at()),
+        runs_child(leg.ran(x.exited.at()), leg.cpu, leg.v, leg.from.rec.apic),
+        grounds(leg.ran(x.exited.at()), leg.cpu, x),
+        unwaiting(leg.ran(x.exited.at()), leg.v, x),
+        !flushes(leg.ran(x.exited.at()), leg.v, x),
+    ensures
+        exists|t: State| #[trigger] leg.takes(t),
+{
+    let (b, m) = (leg.ran(x.exited.at()), x.exited.report());
+    let (way, t) = if answers(x) {
+        let (y, t) = serving::lemma_answered(b, leg.cpu, x, m);
+        assert(leg.exits(b, t, y, m)) by {
+            reveal(Leg::exits);
+        }
+        (Way::Own(y), t)
+    } else {
+        assert(!b.partitions[ROOT].apic) by {
+            reveal(sound);
+        }
+        let y = serving::lemma_handled(b, leg.cpu, x, m);
+        let t = handled(b, leg.v, y, m);
+        assert(leg.exits(b, t, y, m)) by {
+            reveal(Leg::exits);
+        }
+        (Way::Handled(y), t)
+    };
+    assert(leg.serves(x, b, t, way)) by {
+        reveal(Leg::serves);
+    }
+    assert(leg.takes(t)) by {
+        reveal(Leg::takes);
+    }
 }
 
 /// An exit that hv served itself leaves the VP out of its entry, as the record has it.
@@ -254,11 +297,17 @@ pub(super) proof fn lemma_served<B: ControlBlock>(leg: Leg<B>)
         lemma_injected(leg, x);
     } else {
         let b = leg.ran(x.exited.at());
-        assert(leg.side is None && x.syscfg == (leg.s.platform.backend == Backend::Svm) && exists|
-            t: State,
-        | #[trigger]
-            leg.takes(t)) by {
+        lemma_at_exit(leg, x.exited, x.exited.at());
+        assert({
+            &&& x.syscfg == (leg.s.platform.backend == Backend::Svm)
+            &&& grounds(b, leg.cpu, x)
+            &&& unwaiting(b, leg.v, x)
+            &&& flushes(b, leg.v, x) ==> exists|t: State| #[trigger] leg.takes(t)
+        }) by {
             reveal(Leg::given);
+        }
+        if !flushes(b, leg.v, x) {
+            lemma_serves(leg, x);
         }
         assert forall|t: State| #[trigger] leg.takes(t) implies leg.leads(t) by {
             assert(exists|way: Way| #[trigger] leg.serves(x, b, t, way)) by {

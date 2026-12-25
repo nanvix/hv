@@ -1344,6 +1344,10 @@ impl Processor for Cpu {
         self.shared
     }
 
+    fn spec_ctrl_switched(&self) -> (b: bool) {
+        self.mitigations.spec_ctrl.is_some()
+    }
+
     fn check(&self, block: &Block) -> (ok: bool) {
         self.passes(block)
     }
