@@ -3696,7 +3696,7 @@ fn plan_a<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
         r.1@.plan() == r.0,
         bus.of_side(final(last)@),
 {
-    let (events, seen) = bus.snapshot(last);
+    let (events, seen) = bus.snapshot(Tracked(None), last);
     let mine = plan(rec.redo, events.nmi, above_cr8(events.interrupt, rec.cr8), state, debug);
     let ghost mut planned = Planned {
         words: seen@.value(),
