@@ -34,7 +34,7 @@ use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps;
 use hv_virt::event::Injection;
 #[cfg(verus_only)]
-use hv_virt::guest::spec::{Guest, real_mode};
+use hv_virt::guest::spec::{Guest, child_fixed, real_mode};
 use hv_virt::guest::{Activity, CHILD_CR0, Owned, Reg, Segment};
 
 use super::blocks::{Blocks, child_block};
@@ -895,7 +895,7 @@ pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         features_hosted(r),
         agrees(reset_vp(run_page), RESET_FEATURES, r),
         table_ok(Map::empty(), r),
-        real_mode(r.block.guest(), B::spec_fixed()),
+        real_mode(r.block.guest(), child_fixed(B::spec_fixed())),
         r.apic == (side is Some),
         r.side == side,
 {

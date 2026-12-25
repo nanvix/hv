@@ -19,7 +19,7 @@ use hv_hwspec::vmx::exits::{
 use hv_hwspec::vmx::guest::{guest_modeled, guest_state_ok};
 use hv_virt::block::ControlBlock;
 use hv_virt::guest::proofs::lemma_regs;
-use hv_virt::guest::spec::real_mode as real_view;
+use hv_virt::guest::spec::{child_fixed, real_mode as real_view};
 use hv_virt::guest::{Fixed, Owned, Reg};
 use vstd::prelude::*;
 
@@ -119,16 +119,16 @@ proof fn lemma_unrestricted(c: VmcsControls)
 }
 
 /// Block `b`'s guest state is in real mode as VM entry checks it (`vmcs::spec::real_mode`) if its
-/// view is (hv-virt's `real_mode`, with VMX's fixed bits), with IA32_PAT, the SYSENTER MSRs, and
-/// IA32_DEBUGCTL valid, if the block is canonical (`spec::canonical_guest`), and if no enabled
-/// breakpoint is pending (bit 12 of the pending debug exceptions, which the view doesn't show), as
-/// `Block::new` leaves it, and INIT then a SIPI.
+/// view is (hv-virt's `real_mode`, with VMX's fixed bits, or with a child's, `child_fixed`), with
+/// IA32_PAT, the SYSENTER MSRs, and IA32_DEBUGCTL valid, if the block is canonical
+/// (`spec::canonical_guest`), and if no enabled breakpoint is pending (bit 12 of the pending debug
+/// exceptions, which the view doesn't show), as `Block::new` leaves it, and INIT then a SIPI.
 pub(crate) proof fn lemma_view_real_mode(caps: VmxCaps, b: Block)
     requires
         fixed_ok(caps),
         b.is_canonical(),
         b.vmcs.checked.guest.pending_debug & 0x1000 == 0,
-        real_view(b.guest(), vmx_fixed()),
+        real_view(b.guest(), vmx_fixed()) || real_view(b.guest(), child_fixed(vmx_fixed())),
         pat_ok(b.guest().reg(Reg::Pat)),
         canonical(caps, b.guest().reg(Reg::SysenterEsp)),
         canonical(caps, b.guest().reg(Reg::SysenterEip)),
@@ -209,7 +209,7 @@ pub(crate) proof fn lemma_view_passes(caps: VmxCaps, b: Block, c: VmcsControls)
         fixed_ok(caps),
         b.is_canonical(),
         b.vmcs.checked.guest.pending_debug & 0x1000 == 0,
-        real_view(b.guest(), vmx_fixed()),
+        real_view(b.guest(), vmx_fixed()) || real_view(b.guest(), child_fixed(vmx_fixed())),
         pat_ok(b.guest().reg(Reg::Pat)),
         canonical(caps, b.guest().reg(Reg::SysenterEsp)),
         canonical(caps, b.guest().reg(Reg::SysenterEip)),

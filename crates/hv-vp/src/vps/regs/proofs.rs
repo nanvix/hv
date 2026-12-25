@@ -21,7 +21,7 @@ use hv_virt::block::ControlBlock;
 use hv_virt::block::spec::controls_wf;
 use hv_virt::caps::Caps;
 use hv_virt::event::Injection;
-use hv_virt::guest::spec::{Guest, real_mode};
+use hv_virt::guest::spec::{Guest, child_fixed, real_mode};
 use hv_virt::guest::{Activity, CHILD_CR0, CHILD_CR4, CHILD_MCE, Owned, Reg, Segment};
 
 use super::super::blocks::RESET_CR0;
@@ -964,7 +964,7 @@ proof fn lemma_reset_segment<B: ControlBlock>(r: Record<B>, s: Segment)
 }
 
 /// A new VP's control block is in real mode as RESET leaves a processor (hv-virt's `real_mode`),
-/// with the bits that the backend keeps set, and CR4.MCE. That's only the producer's premise:
+/// with the bits that stay set in a child (`child_fixed`). That's only the producer's premise:
 /// before VM entry accepts the block, hv-vmx's bridge (`block::proofs::lemma_view_passes`) also
 /// needs valid IA32_PAT, SYSENTER MSRs, and IA32_DEBUGCTL, the block's state beyond the view, and
 /// the entry's controls.
@@ -972,7 +972,7 @@ pub proof fn lemma_reset_real_mode<B: ControlBlock>(r: Record<B>)
     requires
         reset_record(r),
     ensures
-        real_mode(r.block.guest(), B::spec_fixed()),
+        real_mode(r.block.guest(), child_fixed(B::spec_fixed())),
 {
     assert(resettable(Reg::Rip) && resettable(Reg::Rflags) && resettable(Reg::Cr3));
     assert(resettable(Reg::Dr7) && resettable(Reg::Efer) && resettable(Reg::PendingDebug));

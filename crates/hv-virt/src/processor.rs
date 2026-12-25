@@ -286,15 +286,16 @@ pub trait Processor {
     /// which carry its kicks to other CPUs, so none may reach a guest's own IDT. A child's block
     /// runs only with the intercepts that a child can't turn off, so no guest can hold the CPU in a
     /// loop of exception deliveries without an exit, and with hv owning the bits of CR0 and CR4
-    /// whose effects or state VM transitions don't switch (`Guest::child_owned`). The exit leaves
-    /// the block valid, which a backend can make sure of without trusting the hardware: VMX checks
-    /// the state that the exit saved and, should a check fail, puts back the guest state from
-    /// before the entry and reports an unsupported exit. An exit that interrupts an NMI's delivery
-    /// leaves NMIs unblocked, since no handler runs yet: the backend drops the blocking that the
-    /// processor set for that delivery (VMX), so that hv can deliver the NMI again. The other way
-    /// round, an NMI that the guest took, or one whose handler runs at the entry, keeps NMIs
-    /// blocked until an IRET of the guest's may have ended the blocking (`iret_ran`), so that no
-    /// NMI's handler runs nested in another's, as on bare metal. A child's run
+    /// whose effects or state VM transitions don't switch, and CR4.MCE, which is set, so that a
+    /// machine check in the child exits (`Guest::child_owned`). The exit leaves the block valid,
+    /// which a backend can make sure of without trusting the hardware: VMX checks the state that
+    /// the exit saved and, should a check fail, puts back the guest state from before the entry and
+    /// reports an unsupported exit. An exit that interrupts an NMI's delivery leaves NMIs
+    /// unblocked, since no handler runs yet: the backend drops the blocking that the processor set
+    /// for that delivery (VMX), so that hv can deliver the NMI again. The other way round, an NMI
+    /// that the guest took, or one whose handler runs at the entry, keeps NMIs blocked until an
+    /// IRET of the guest's may have ended the blocking (`iret_ran`), so that no NMI's handler runs
+    /// nested in another's, as on bare metal. A child's run
     /// sets no bit of its IA32_DEBUGCTL, and leaves it in the activity that it had, or active: its
     /// HLT and its triple faults exit, as an INIT does from a VMX guest (SDM Vol. 3C §28.2), and an
     /// SVM guest has no activity but the block's. The backend checks both in the state that

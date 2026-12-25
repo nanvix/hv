@@ -9,7 +9,7 @@ use hv_hwspec::insn::{Insn, Mode};
 use hv_hwspec::svm::caps::SvmCaps;
 use hv_virt::block::ControlBlock;
 use hv_virt::exit::{CrOp, Exit};
-use hv_virt::guest::{CHILD_CR0, CHILD_CR4, Owned, Reg, Segment as Name};
+use hv_virt::guest::{CHILD_CR0, CHILD_CR4, CHILD_MCE, Owned, Reg, Segment as Name};
 use vstd::prelude::Tracked;
 
 use super::{Access, Regs, access, complete};
@@ -50,9 +50,9 @@ fn owned(mask: u64, shadow: u64) -> Owned {
     Owned { mask, shadow }
 }
 
-/// A child's ownership: CD and NW of CR0, and CHILD_CR4's bits, all read clear.
+/// A child's ownership: CD and NW of CR0, and CHILD_CR4's bits and MCE, all read clear.
 fn child() -> (Owned, Owned) {
-    (owned(CHILD_CR0, 0), owned(CHILD_CR4, 0))
+    (owned(CHILD_CR0, 0), owned(CHILD_CR4 | CHILD_MCE, 0))
 }
 
 fn read(gpr: u8, value: u64) -> Access {
@@ -91,6 +91,13 @@ fn reads_see_the_shadow_where_hv_owns_bits() {
     let mov = Insn::MovFromCr { cr: 4, gpr: 2 };
     let legacy = Mode::Legacy { d: true };
     assert_eq!(run(&r, high, legacy, mov, 0, 32), read(2, r.cr4));
+    // A child reads its own MCE, which is clear, where hv keeps the register's set.
+    let kept = Regs {
+        cr4: r.cr4 | CHILD_MCE,
+        ..r
+    };
+    let mov = Insn::MovFromCr { cr: 4, gpr: 1 };
+    assert_eq!(run(&kept, child(), Mode::Long, mov, 0, 64), read(1, r.cr4));
 }
 
 #[test]
@@ -130,6 +137,15 @@ fn a_completed_write_keeps_hvs_bits_and_takes_et() {
     let mov = Insn::MovToCr { cr: 0, gpr: 1 };
     let value = 0x8001_0023;
     let done = write(value | 0x10 | 0x6000_0000, r.cr4, r.efer, false);
+    assert_eq!(run(&r, child(), Mode::Long, mov, value, 64), done);
+    // It keeps MCE set, too, where a child sets OSXSAVE and leaves its own MCE clear.
+    let value = long().cr4 | 0x4_0000;
+    let r = Regs {
+        cr4: long().cr4 | CHILD_MCE,
+        ..long()
+    };
+    let mov = Insn::MovToCr { cr: 4, gpr: 1 };
+    let done = write(r.cr0, value | CHILD_MCE, r.efer, false);
     assert_eq!(run(&r, child(), Mode::Long, mov, value, 64), done);
 }
 
