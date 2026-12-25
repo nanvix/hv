@@ -13,8 +13,8 @@
 //! device that's slow, or takes no more stores, can't cost the next boot that record.
 //!
 //! After a fatal error, the CPU that reports it takes the ring, the GOP console, and the region
-//! over for good ([`take_over`]), so that its report reaches them, and then draws the panic screen
-//! ([`panic_screen`]).
+//! over for good ([`take_over`]). Its report goes to the ring and the region. Only the panic screen,
+//! which comes after the whole report, draws it ([`panic_screen`]).
 //!
 //! hv draws on the GOP console only until it hands the screen to the root ([`hand_over_screen`]),
 //! whose kernel drives it from then on. Only the panic screen draws there again, once it has taken
@@ -61,9 +61,9 @@ static RECORD: TicketLock<(), Unconstrained> = TicketLock::new(());
 static mut RING: LogRing = LogRing::empty();
 static mut GOP: Gop = Gop::off();
 static BUSY: AtomicU32 = AtomicU32::new(FREE);
-/// Whether records go to the GOP console: once it has cleared the screen ([`start_gop`]), so that a
-/// fault in its first store doesn't take the fault's report along, and until hv hands the screen to
-/// the root ([`hand_over_screen`]). Only a record that holds `BUSY` reads or clears it.
+/// Whether records go to the GOP console: once it has cleared the screen ([`start_gop`]), and until
+/// hv hands the screen to the root ([`hand_over_screen`]) or reports a fatal error ([`take_over`]).
+/// Only a record that holds `BUSY` reads or clears it.
 static SCREEN: AtomicBool = AtomicBool::new(false);
 
 /// `BUSY`'s value when no record holds it.
@@ -130,9 +130,7 @@ pub fn start_gop(boot: &BootInfo) {
     // SAFETY: the bootstrap processor calls this between records, before it starts the other CPUs,
     // so nothing else references the GOP console.
     start_on(unsafe { &mut *gop }, fb, boot.entry.identity_end);
-    // `Release` keeps the compiler from moving this ahead of the clear's stores: the report of a
-    // fault in one of them must find the screen off.
-    SCREEN.store(true, Ordering::Release);
+    SCREEN.store(true, Ordering::Relaxed);
 }
 
 /// Starts the console `gop` on `framebuffer`, if it's a linear framebuffer within the identity map,
@@ -348,12 +346,15 @@ fn flush(phys: u64) {
 /// interrupted never goes on, so the take-over doesn't wait for it, and neither does it for one on
 /// a CPU that has stopped for good (`stop`), which the report's kick stops; one on another CPU gets
 /// up to a second to end its line, and then the take-over happens anyway: that record then doesn't
-/// release them. From then on, the calling CPU's records always reach them, and other CPUs'
-/// records only reach the serial console. After that fallback, the report is best-effort: the late
-/// record and the report may write the ring, the screen, and the region at once while hv goes down.
-/// The take-over then ends the line that a record left unfinished, so that the report starts its
-/// own: after the fallback, without reading the ring, the screen, or the region, which the late
-/// record may still write.
+/// release them. From then on, the calling CPU's records always reach the ring and the region, and
+/// other CPUs' records only reach the serial console. After that fallback, the report is
+/// best-effort: while hv goes down, the late record may write the ring and the region as the report
+/// does, and the screen as the panic screen does. The take-over then ends the line that a record
+/// left unfinished, so that the report starts its own: after the fallback, without reading the ring
+/// or the region, which the late record may still write.
+///
+/// The report's records don't draw on the screen, since the panic screen shows them right after the
+/// last one. So a graphics device that takes no more stores can't cost any of them.
 pub fn take_over() {
     let me = percpu::current().index + 1;
     let taken = tsc::wait(TAKE_OVER_MICROSECONDS, || {
@@ -366,35 +367,28 @@ pub fn take_over() {
     if !taken {
         BUSY.store(me | FATAL, Ordering::Release);
     }
+    SCREEN.store(false, Ordering::Relaxed);
     end_line(taken);
 }
 
-/// Ends the line that a record left unfinished in the log ring, in the persistent log region, or on
-/// the GOP console's screen while hv has it, as one that a fatal error interrupts or a stopped CPU
-/// never ends does, so that the report starts a line of its own there (`stop::fatal`'s first line),
-/// and on the serial console. The caller holds `BUSY` for good; `taken` says whether it got it from a
-/// record that won't write again. If not, after the take-over's fallback, that record's CPU may still
-/// write, so this ends the line without reading the ring, the screen, or the region first, which at
-/// worst leaves an empty line. The serial console, which a record writes first and hv can't read
-/// back, always gets a line break. The screen needs its own check: a record reaches it last, so one
-/// that was cut there has ended its line everywhere else, and one that was cut before isn't on the
-/// screen at all, until the panic screen shows it.
+/// Ends the line that a record left unfinished in the log ring or in the persistent log region, as
+/// one that a fatal error interrupts or a stopped CPU never ends does, so that the report starts a
+/// line of its own there (`stop::fatal`'s first line), and on the serial console. The caller holds
+/// `BUSY` for good; `taken` says whether it got it from a record that won't write again. If not,
+/// after the take-over's fallback, that record's CPU may still write, so this ends the line without
+/// reading the ring or the region first, which at worst leaves an empty line. The serial console,
+/// which a record writes first and hv can't read back, always gets a line break.
 fn end_line(taken: bool) {
     let persistent = PERSISTENT.load(Ordering::Acquire);
-    let (ring, gop) = (&raw const RING, &raw mut GOP);
-    let (open, drawing) = if taken {
+    let open = !taken || {
+        let ring = &raw const RING;
         // SAFETY: the caller got `BUSY` from a record that won't write again, so it holds it alone,
-        // which makes these the only references to the ring, to the GOP console, and to the
-        // region, which `start_persistent` adopted if `persistent` isn't 0.
+        // which makes these the only references to the ring and to the region, which
+        // `start_persistent` adopted if `persistent` isn't 0.
         unsafe {
-            (
-                !ends_line(&*ring)
-                    || (persistent != 0 && !ends_line((*mapped::<Region>(persistent)).log())),
-                !(*gop).ends_line(),
-            )
+            !ends_line(&*ring)
+                || (persistent != 0 && !ends_line((*mapped::<Region>(persistent)).log()))
         }
-    } else {
-        (true, true)
     };
     let mut consoles = Consoles {
         exclusive: open,
@@ -404,12 +398,6 @@ fn end_line(taken: bool) {
     let _ = consoles.write_str("\n");
     if persistent != 0 {
         flush(persistent);
-    }
-    if drawing && SCREEN.load(Ordering::Relaxed) {
-        // SAFETY: as for each record of the report (`line`), the caller holds `BUSY` for good; after
-        // the take-over's fallback, the late record may still draw, which leaves the line break as
-        // best-effort as the report (`take_over`).
-        unsafe { (*gop).write(b"\n") };
     }
 }
 
@@ -614,9 +602,9 @@ fn line(level: LogLevel, args: fmt::Arguments<'_>) {
     }
 }
 
-/// Draws what the log ring holds from stream position `position` on, while hv has the screen. The
-/// caller holds `BUSY`. Of a record longer than the ring, that's the end, which fills any screen: the
-/// console has fewer cells than the ring has bytes.
+/// Draws what the log ring holds from stream position `position` on, if records go to the GOP
+/// console ([`SCREEN`]). The caller holds `BUSY`. Of a record longer than the ring, that's the end,
+/// which fills any screen: the console has fewer cells than the ring has bytes.
 fn draw(mut position: u64) {
     if !SCREEN.load(Ordering::Relaxed) {
         return;

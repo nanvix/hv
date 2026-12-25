@@ -242,7 +242,9 @@ logs that the alternate GPT header isn't at the end of the disk, and firmware us
   (`images/azurelinux/root.yaml`), so log in over SSH, or move that getty override and rebuild the image.
 - **The panic screen:** a fatal error after BootInfo's validation leaves hv's report on the display for
   `panic_seconds` (30 by default) under `[hv]` before the reset; raise it to read or photograph the report, or set 0
-  to reset at once ([crash diagnostics](architecture/crash-diagnostics.md)).
+  to reset at once ([crash diagnostics](architecture/crash-diagnostics.md)). The display shows none of the report
+  before the panic screen. If it stays on hv's last records and never turns red, COM1 and the next boot's replay have
+  the report, as far as hv got.
 - **The root's command line:** `cmdline` under `[root]`. For example, replace `rd.shell=0` with `rd.shell rd.debug`
   to get the initramfs's shell when it can't find the root partition, or add `systemd.log_level=debug`. hv appends
   its own parameters after it ([boot](architecture/boot.md)).
@@ -260,7 +262,7 @@ hv refuses to start on a machine whose firmware or hardware would leave a hole i
 reason, then stops as after any fatal error, by resetting the platform ([crash
 diagnostics](architecture/crash-diagnostics.md)). Where the report shows depends on how far hv got:
 
-- Once BootInfo is valid, on every console: COM1, the log ring, and the display, with the panic screen.
+- Once BootInfo is valid, on every console: COM1, the log ring, and the display, as the panic screen.
 - With an invalid BootInfo, only on the serial console, since hv starts the GOP console after validation.
 - When hvloader and hv disagree on BootInfo's magic or version, nowhere: hv resets before its consoles start, so a
   stick that resets right after hvloader's "starting hv" points there.

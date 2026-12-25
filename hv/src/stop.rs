@@ -65,12 +65,12 @@ pub fn reset_in_tests() {
 
 /// Stops hv after a fatal error, which `report` logs. The first CPU to call this reports: it kicks
 /// every other CPU that runs hv, which then stops for good, takes the consoles over, so that the
-/// report reaches the log ring, the GOP console, and the persistent log region, logs [`FATAL`],
-/// whatever the log's level, and then the report, logs whether the others stopped, and shows the
-/// panic screen. If another fatal error arrives on the reporting CPU while it reports, as when
-/// reporting faults, hv stops without reporting it, and a fatal error on another CPU meanwhile
-/// stops that CPU for good, so that the report and its reset go on. The calling CPU's per-CPU data
-/// must be installed, as it is once hv runs on its IDT.
+/// report reaches the log ring and the persistent log region, logs [`FATAL`], whatever the log's
+/// level, and then the report, logs whether the others stopped, and shows the panic screen. If
+/// another fatal error arrives on the reporting CPU while it reports, as when reporting faults, hv
+/// stops without reporting it, and a fatal error on another CPU meanwhile stops that CPU for good,
+/// so that the report and its reset go on. The calling CPU's per-CPU data must be installed, as it
+/// is once hv runs on its IDT.
 pub fn fatal(report: impl FnOnce()) -> ! {
     let cpu = percpu::current();
     let me = cpu.index + 1;
