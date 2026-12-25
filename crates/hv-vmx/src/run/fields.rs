@@ -15,6 +15,7 @@ use hv_hwspec::regs::{
 use hv_hwspec::vmx::controls::VmcsControls;
 use hv_hwspec::vmx::guest::{Segment, VmcsGuest};
 use hv_virt::block::ControlBlock;
+use hv_virt::block::spec::IA32_SPEC_CTRL;
 use hv_virt::guest::proofs::lemma_regs;
 use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Reg as View, Segment as Name};
@@ -331,11 +332,12 @@ pub open spec fn due(g: Guest, r: Reg) -> int {
 }
 
 /// What a child whose block hv-virt sees as `g` must find in register `r`, one that the transitions
-/// or hv-vmx's own code switch, at its next entry, in the same way as `due`: its block holds its CR2
-/// and debug registers, too. Of DR6, the processor fixes some bits, which this doesn't know
-/// (`soft_spec::due`).
+/// or hv-vmx's own code switch, at its next entry, in the same way as `due`: its block holds its
+/// CR2, its debug registers, and its IA32_SPEC_CTRL, too. Of DR6, the processor fixes some bits,
+/// which this doesn't know (`soft_spec::due`).
 pub open spec fn child_due(g: Guest, r: Reg) -> int {
     match r {
+        Reg::Msr(index) if index == IA32_SPEC_CTRL => g.spec_ctrl as int,
         Reg::Cr2 => g.reg(View::Cr2) as int,
         Reg::Dr(n) => g.reg(
             if n == 6 {
@@ -348,18 +350,18 @@ pub open spec fn child_due(g: Guest, r: Reg) -> int {
     }
 }
 
-/// hv-virt's interface speaks of register `r` in full (`Processor::exact`): the transitions or
-/// hv-vmx's own code switch it, and it's neither DR6, of which the processor fixes some bits, nor
-/// IA32_SPEC_CTRL, of which the processor's record of a run has only what the guest left.
-pub open spec fn exact(r: Reg) -> bool {
-    transitions_switch(r) || code_switches(r, false) && r != Reg::Dr(6)
+/// hv-virt's interface speaks of register `r` in full (`Processor::exact`), where `on` says whether
+/// hv switches IA32_SPEC_CTRL: the transitions or hv-vmx's own code switch it, and it isn't DR6, of
+/// which the processor fixes some bits.
+pub open spec fn exact(on: bool, r: Reg) -> bool {
+    transitions_switch(r) || code_switches(r, on) && r != Reg::Dr(6)
 }
 
 /// hv took what the guest of run `e` left into view `g`, but for the bits of CR0 and CR4 that hv owns
 /// (`kept`), in every register that the interface speaks of (`exact`).
-pub open spec fn takes(e: Run, g: Guest) -> bool {
+pub open spec fn takes(on: bool, e: Run, g: Guest) -> bool {
     forall|r: Reg|
-        exact(r) ==> kept(
+        exact(on, r) ==> kept(
             (g.cr0_owned.mask, g.cr4_owned.mask),
             r,
             #[trigger] (e.left)(r),

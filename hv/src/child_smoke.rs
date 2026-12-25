@@ -442,11 +442,11 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
 
     // The smoke's runs are short, and its CPUs aren't the root's yet, so neither the watchdog nor
     // the exit statistics follow them.
-    fn entering(&mut self) {
+    fn entering(&mut self, _: &mut Tracked<Calls>) {
         self.entries += 1;
     }
 
-    fn exited(&mut self, info: &ExitInfo) {
+    fn exited(&mut self, info: &ExitInfo, _: &mut Tracked<Calls>) {
         self.exits += 1;
         self.last = Some(info.exit);
         // The run answers every CPUID that reaches the processor (`hv_vp::child::cpuid_exit`).
@@ -455,7 +455,7 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
         }
     }
 
-    fn nmi(&mut self) {
+    fn nmi(&mut self, _: &mut Tracked<Calls>) {
         // SAFETY: the loop calls this right after the NMI's exit, before anything unblocks NMIs.
         unsafe { K::take_nmi() };
     }

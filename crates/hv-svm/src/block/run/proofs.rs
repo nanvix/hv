@@ -25,8 +25,8 @@ use super::Prepared;
 use super::regs::proofs::lemma_advanced;
 use super::regs::{adjusts, ran_on_own};
 use super::spec::{
-    Entry, adjusted_kept, alike, entered_from, entry, made, passes, run_frame, same, settled,
-    settled_rflags, settled_segment, switched,
+    Entry, adjusted_kept, alike, beside_kept, entered_from, entry, made, passes, run_frame, same,
+    settled, settled_rflags, settled_segment, switched,
 };
 use crate::asid::proofs::{lemma_must_flush, lemma_tlb_control};
 use crate::asid::spec::must_flush;
@@ -35,12 +35,12 @@ use crate::block::entry::proofs::{lemma_apic_unvirtualized_at_vmrun, lemma_compo
 use crate::block::entry::spec::{
     apic_unvirtualized, at_vmrun, composed, controls_ok, entered, rflags_fixed, valid, vm_ok,
 };
-use crate::block::spec::canonical_save;
-use crate::block::{Block, DEBUGCTL_BTF};
+use crate::block::spec::{canonical_save, joined, number, segment, with_dpl};
+use crate::block::{Block, DEBUGCTL_BTF, SVME};
 use crate::cpu::spec::moves_spec_ctrl;
 use crate::cpu::{Cpu, Vmrun};
 use crate::step::spec::vectors;
-use crate::view::spec::{form, normalized, segment_reg};
+use crate::view::spec::{attributes, form, normalized, reserved, segment_reg};
 use crate::vmcb::spec::zero;
 use crate::vmcb::{Control, Save, Vmcb};
 
@@ -64,15 +64,14 @@ pub(super) proof fn lemma_run_kept(a: Block, b: Block)
             ..a.guest()
         }),
         b.guest().reg(Reg::DebugCtl) == a.guest().reg(Reg::DebugCtl),
-        b.guest().reg(Reg::PendingDebug) == a.guest().reg(Reg::PendingDebug),
+        beside_kept(a.guest(), b.guest()),
         b.placement() == a.placement(),
         forall|c: Caps| #[trigger] b.filter_ok(c) == a.filter_ok(c),
         a.canonical() && save_defined(b.page().control.exit_code) ==> b.exited(),
 {
     lemma_reg(b, Reg::DebugCtl);
     lemma_reg(a, Reg::DebugCtl);
-    lemma_reg(b, Reg::PendingDebug);
-    lemma_reg(a, Reg::PendingDebug);
+    lemma_beside_kept(a, b);
     let (x, y) = (a.page()@, b.page()@);
     assert(y.control.tsc_offset == x.control.tsc_offset);
     assert(y.control.nested_cr3 == x.control.nested_cr3);
@@ -81,6 +80,73 @@ pub(super) proof fn lemma_run_kept(a: Block, b: Block)
     assert(y.control.nested_control == x.control.nested_control);
     assert(y.control.virtualization_extensions == x.control.virtualization_extensions);
     assert(y.control.vmcb_clean == x.control.vmcb_clean);
+}
+
+/// Block `b`, which differs from block `a` only in its VMCB, its general registers, DR0 to DR3, and
+/// its ASID, has what `a` has of the view beside these (`spec::beside_kept`).
+proof fn lemma_beside_kept(a: Block, b: Block)
+    requires
+        b == (Block { perm: b.perm, gprs: b.gprs, dr: b.dr, asid: b.asid, ..a }),
+    ensures
+        beside_kept(a.guest(), b.guest()),
+{
+    let (s, t) = (a.page().save, b.page().save);
+    lemma_reg(a, Reg::PendingDebug);
+    lemma_reg(b, Reg::PendingDebug);
+    lemma_reg(a, Reg::Efer);
+    lemma_reg(b, Reg::Efer);
+    let (x, y, k) = (
+        s.efer,
+        t.efer,
+        if a.svme {
+            SVME
+        } else {
+            0
+        },
+    );
+    assert(((x & !0x1000u64) | k) & 0x1000 == ((y & !0x1000u64) | k) & 0x1000) by (bit_vector);
+    lemma_reg(a, Reg::SysenterCs);
+    lemma_reg(b, Reg::SysenterCs);
+    let (h, x, y) = (a.sysenter_cs_high as u64, s.sysenter_cs, t.sysenter_cs);
+    assert(((h << 16) | (x & 0xffff)) >> 16 == ((h << 16) | (y & 0xffff)) >> 16) by (bit_vector);
+    lemma_reg(a, Reg::SysenterEsp);
+    lemma_reg(b, Reg::SysenterEsp);
+    lemma_joined_high(a.sysenter_esp_high as u64, s.sysenter_esp, t.sysenter_esp);
+    lemma_reg(a, Reg::SysenterEip);
+    lemma_reg(b, Reg::SysenterEip);
+    lemma_joined_high(a.sysenter_eip_high as u64, s.sysenter_eip, t.sysenter_eip);
+    assert forall|n: Name| #[trigger]
+        reserved(b.guest().reg(Reg::Attributes(n))) == reserved(
+            a.guest().reg(Reg::Attributes(n)),
+        ) by {
+        lemma_reg(a, Reg::Attributes(n));
+        lemma_reg(b, Reg::Attributes(n));
+        let r = a.reserved[number(n)] as u64;
+        lemma_reserved(segment(s, n).attributes as u64, r, s.cpl as u64);
+        lemma_reserved(segment(t, n).attributes as u64, r, t.cpl as u64);
+    }
+}
+
+/// The upper bits of SYSENTER_ESP or SYSENTER_EIP in the view don't depend on the VMCB's field.
+proof fn lemma_joined_high(h: u64, x: u64, y: u64)
+    ensures
+        joined(h, x) >> 32 == joined(h, y) >> 32,
+{
+    assert(((h << 32) | (x & 0xffff_ffff)) >> 32 == ((h << 32) | (y & 0xffff_ffff)) >> 32)
+        by (bit_vector);
+}
+
+/// Bits 11:8 of a segment's attributes in the view are the block's, `r`, whatever the VMCB has of
+/// them, `v`, and whatever SS's DPL is, `cpl`.
+proof fn lemma_reserved(v: u64, r: u64, cpl: u64)
+    ensures
+        reserved(attributes(v, r)) == r & 0xf,
+        reserved(with_dpl(attributes(v, r), cpl)) == r & 0xf,
+{
+    let a = attributes(v, r);
+    assert((((v & 0xff) | ((v & 0xf00) << 4) | ((r & 0xf) << 8)) >> 8) & 0xf == r & 0xf)
+        by (bit_vector);
+    assert((((a & !0x60u64) | ((cpl & 3) << 5)) >> 8) & 0xf == (a >> 8) & 0xf) by (bit_vector);
 }
 
 /// The VMRUN of a block `b` that hv prepared as `p` says, which left `a` and whose record is `v`
@@ -349,10 +415,10 @@ pub proof fn lemma_settled_rflags(x: u64, cr0: u64, efer: u64)
 /// Settling the state-save area that a run left in block `b` (`Block::settle`), which gives `a`,
 /// keeps what hv-svm changes itself around a run (`spec::adjusted_kept`), of which `regs::settles`
 /// doesn't speak.
-pub proof fn lemma_settled_adjusted(b: Block, a: Block)
+pub(super) proof fn lemma_settled_adjusted(b: Block, a: Block)
     requires
         a.page().save == settled(b.page().save),
-        a.reg_view(Reg::PendingDebug) == b.reg_view(Reg::PendingDebug),
+        a == (Block { perm: a.perm, ..b }),
     ensures
         adjusted_kept(b, a.guest()),
 {
@@ -363,8 +429,7 @@ pub proof fn lemma_settled_adjusted(b: Block, a: Block)
     lemma_reg(a, Reg::Dr6);
     lemma_reg(b, Reg::Dr6);
     lemma_reg(a, Reg::Rflags);
-    lemma_reg(a, Reg::PendingDebug);
-    lemma_reg(b, Reg::PendingDebug);
+    lemma_beside_kept(b, a);
 }
 
 /// Settling the state-save area that a run left in block `b` (`Block::settle`), which gives `a`, leaves

@@ -388,7 +388,7 @@ impl<B: ControlBlock> Leg<B> {
     }
 
     /// At the exit where the step starts, hv only read that the vLAPIC claims the page at which the VP
-    /// faulted, and did no access (`Own::Claimed`).
+    /// faulted, and did no access (`Own::Claimed`): the vLAPIC may no longer have claimed it by then.
     pub open spec fn claimed(self) -> bool {
         self.from.phase matches Phase::Exited { did, .. } && did.own is Claimed
     }
@@ -403,8 +403,8 @@ impl<B: ControlBlock> Leg<B> {
     ///   for an exception that shuts the VP down, or none for an exit after which the VP just runs on;
     ///   at a HLT, a due timer's `Expire` comes in between;
     /// - for the end of an exit for which hv did its work under a stage B VP's lock (`steps::finished`),
-    ///   none, `Exit::Yield` if the run ends there as hv's own return, or, where hv only knows that the
-    ///   vLAPIC claims the page, `Run`, since the VP makes its access again;
+    ///   none, `Exit::Yield` if the run ends there as hv's own return, or, where hv did no access to a page
+    ///   that the vLAPIC claimed (`claimed`), `Run`, since the VP makes its access again;
     /// - for hv's own return, `Exit::Yield`.
     #[verifier::opaque]
     pub open spec fn takes(self, t: State) -> bool {
@@ -417,7 +417,7 @@ impl<B: ControlBlock> Leg<B> {
             } else {
                 self.injects(s, t, fresh(l.planned_a.redo, l.planned_a.inject), false)
             },
-            Step::Ran | Step::Probed(_) => t == s,
+            Step::Ran(_) | Step::Probed(_) => t == s,
             Step::Untaken(u) => next(s, t, SpecStep::Untake { cpu, event: u.event }),
             Step::PicBack(b) => if apic && b.displaced() && (b.left is None || b.left
                 == b.carried) {
@@ -484,7 +484,7 @@ impl<B: ControlBlock> Leg<B> {
             } else {
                 exists|m: Report| #[trigger] self.exits(s, t, Exit::Yield, m)
             },
-            Step::Halt(_) => false,
+            Step::Halt(..) => false,
         }
     }
 
@@ -520,7 +520,11 @@ impl<B: ControlBlock> Leg<B> {
                 &&& l.planned_a.quiet
             },
             Step::Untaken(_) | Step::Probed(_) => apic,
-            Step::Accessed(a) => apic && may_access(a, self.s, self.regs(kept(self.from))),
+            Step::Accessed(a) => apic && (a.outcome is Unclaimed || may_access(
+                a,
+                self.s,
+                self.regs(kept(self.from)),
+            )),
             Step::Halted(_, d) => apic && d.window == x.window,
             Step::Forwarded(e, _) => e.info.exit is Hlt || exists|t: State| #[trigger]
                 self.takes(t),
@@ -533,9 +537,9 @@ impl<B: ControlBlock> Leg<B> {
                 ||| woken(self.from)
                 ||| holds(self.s, self.v, self.to.rec)
             },
-            Step::Ran | Step::PicBack(_) | Step::Passed(_) => true,
+            Step::Ran(_) | Step::PicBack(_) | Step::Passed(_) => true,
             Step::Shut(_) | Step::Reflected(_) | Step::Yield(..) => true,
-            Step::Halt(_) => false,
+            Step::Halt(..) => false,
         }
     }
 
