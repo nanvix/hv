@@ -10,7 +10,6 @@
 //! between (`followed`), and what the last one left is due next. Of a general register, that's the
 //! part that the guest's mode has at each point, as the rest is undefined there (hv-hwspec's
 //! `regs::gpr_held`), while hv's own part, what it hands over and takes back, is about all of it.
-//! That hv-svm's runner keeps to that at each VMRUN is still open (#3026).
 //!
 //! Four registers are left out, which hv-svm itself changes around a guest's runs (`adjusted`), and
 //! IA32_SPEC_CTRL (#3025). So is the interrupt shadow, which VMRUN loads and #VMEXIT saves too, but

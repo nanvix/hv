@@ -22,7 +22,8 @@ use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
 
 use super::Prepared;
-use super::regs::ran_on_own;
+use super::regs::proofs::lemma_advanced;
+use super::regs::{adjusts, ran_on_own};
 use super::spec::{
     Entry, alike, entered_from, entry, made, passes, rflags_kept, run_frame, same, settled,
     settled_rflags, settled_segment, switched,
@@ -117,7 +118,8 @@ pub proof fn lemma_switched(cpu: Cpu, taken: Block, b: Block, armed: bool)
 /// A VMRUN of block `b` on processor `cpu` is prepared (`Prepared::of`) with `r`, which the
 /// processor's pool gave for it, once hv composed it from `before`, which left `p.taken`
 /// (`Block::compose`), filled the trampoline's switch `s` (`Block::prepare_switch`), and wrote the
-/// RIP and the next RIP that it enters with, which left `b` (`Block::advance_for_injection`).
+/// RIP and the next RIP that it enters with, which left `b` (`Block::advance_for_injection`). RIP is
+/// the only register of the guest that this changes.
 pub proof fn lemma_prepared(
     p: Prepared<'_>,
     cpu: Cpu,
@@ -166,8 +168,10 @@ pub proof fn lemma_prepared(
         s.guest_debugctl & !DEBUGCTL_BTF == 0 && (p.armed ==> !s.debugctl),
     ensures
         p.of(cpu, b, s),
+        adjusts(p.taken.guest(), b.guest()),
 {
     reveal(Prepared::of);
+    lemma_advanced(p.taken.guest(), entered(cpu.spec_caps()@, p.taken).save.rip);
 }
 
 /// T8 at the VMRUN: each that hv prepared (`Prepared::of`), as all of `Block::run_raw`'s are,
