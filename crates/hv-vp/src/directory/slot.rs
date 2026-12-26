@@ -1321,21 +1321,39 @@ impl<R, M: Records<R>> Slot<R, M> {
     /// seal of the slot's event words, `seal`, unsealed (`take_unsealed`): the run page's event, or
     /// one that an exit displaced. It waits until a dispatch injects it. An external interrupt with
     /// vector 2 asserts an NMI, as with `assert`. Returns the history's entries for the words that
-    /// it found and left: only this event joined them (`gave`).
-    pub fn give(&self, e: Injection, Tracked(seal): Tracked<&EventProtocol::seal>) -> (r: Tracked<
-        (Entry, Entry),
-    >)
+    /// it found and left: only this event joined them (`gave`). With the seal unsealed, as
+    /// `snapshot` has it, the words that it found have every event of an earlier entry, `prev`, if
+    /// any, from which no write cleared bits.
+    pub fn give(
+        &self,
+        e: Injection,
+        prev: Tracked<Option<Entry>>,
+        Tracked(seal): Tracked<&EventProtocol::seal>,
+    ) -> (r: Tracked<(Entry, Entry)>)
         requires
             e is Nmi || e is Interrupt,
+            prev@ matches Some(p) ==> p.instance_id() == self.events_id(),
             seal.instance_id() == self.events_id(),
             seal.value() is Open,
         ensures
             r@.0.instance_id() == self.events_id(),
             gave(r@.0, r@.1, vector_of(e)),
+            r@.1.value().clears == seal.value()->clears,
+            prev@ matches Some(p) ==> standing(p.value()) && p.value().clears
+                == seal.value()->clears ==> p.value().events.subset_of(r@.0.value().events),
     {
+        let ghost first = prev@;
         let vector = vector(e);
         let (i, bits) = locate(vector);
-        self.events.give(i, bits, Ghost(vector as nat), Tracked(seal))
+        let r = self.events.give(i, bits, Ghost(vector as nat), prev, Tracked(seal));
+        proof {
+            if let Some(p) = first {
+                if standing(p.value()) && p.value().clears == seal.value()->clears {
+                    lemma_events_grown(p.value(), r@.0.value());
+                }
+            }
+        }
+        r
     }
 
     /// The events asserted for the slot's VP, as they all were at one time during the call: whether
@@ -1381,7 +1399,7 @@ impl<R, M: Records<R>> Slot<R, M> {
     /// NMI was, and the highest vector of the external interrupts that were, with the entry for the
     /// last read, which has those events (`has`). With the seal of the slot's event words, `seal`,
     /// unsealed, as `snapshot` has it, the events that it returns go no lower than any of `prev`'s,
-    /// if no write cleared bits since (`covers`).
+    /// if no write cleared bits since (`covers`), and the last read's entry has every one of them.
     pub fn reread(&self, prev: Tracked<Entry>, Tracked(seal): Tracked<&EventProtocol::seal>) -> (r:
         (Events, Tracked<Entry>))
         requires
@@ -1397,7 +1415,7 @@ impl<R, M: Records<R>> Slot<R, M> {
                 prev@.value(),
                 r.0.nmi,
                 r.0.interrupt,
-            ),
+            ) && prev@.value().events.subset_of(r.1@.value().events),
     {
         let ghost p = prev@;
         let (words, read) = self.events.reread(prev, Tracked(seal));
@@ -1406,6 +1424,7 @@ impl<R, M: Records<R>> Slot<R, M> {
             lemma_has(words@, read@.value(), interrupt);
             if standing(p.value()) && p.value().clears == seal.value()->clears {
                 lemma_covers(p.value(), words@, interrupt);
+                lemma_events_grown(p.value(), read@.value());
             }
         }
         (Events { nmi: words[NMI] != 0, interrupt }, read)

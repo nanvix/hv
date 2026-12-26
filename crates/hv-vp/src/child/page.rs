@@ -4,9 +4,10 @@
 //! A stage B VP's accesses to its xAPIC page in its run (docs/architecture/vlapic.md, "The assists,
 //! in order"): the page stays unmapped in the partition's nested tables, so each access is a nested
 //! fault, which `route` returns to the root, and which hv takes back where the vLAPIC claims the
-//! page (`page_exit`). hv fetches the VP's instruction (`fetch::fetch`), decodes the MOV in the
-//! VP's code (`code_mode`, `hv_guest::mov::decode`), and serves an aligned 4-byte access from the
-//! VP's vLAPIC (`vlapic_access`), as hv-spec's `Exit::Apic` with `ApicAccess::Page` says.
+//! page (`page_exit`). hv fetches the VP's instruction on its CPU (`fetch::fetch_on`), decodes the
+//! MOV in the VP's code (`code_mode`, `hv_guest::mov::decode`), and serves an aligned 4-byte access
+//! from the VP's vLAPIC (`vlapic_access`), as hv-spec's `Exit::Apic` with `ApicAccess::Page` says,
+//! with the bytes that it fetched after the exit (`spec::page_op`).
 
 use vstd::prelude::*;
 use vstd::slice::slice_subrange;
@@ -102,7 +103,7 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
     held: Option<Injection>,
     carried: Option<u8>,
     wake: &mut Option<WakeSet>,
-    Ghost(cpu): Ghost<P>,
+    cpu: &P,
     last: &mut Tracked<Last>,
     steps: &mut Ghost<Steps<B>>,
     Ghost(left): Ghost<Option<u8>>,
@@ -120,7 +121,7 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
         } && g == gpa && a == access,
         reports(info, old(rec).block.exit_report()),
         info.exit.described(old(rec).block.exit_report()),
-        returned(cpu, old(rec).block, info),
+        returned(*cpu, old(rec).block, info),
         len_fits(info.interrupted),
         len_fits(held),
         *old(wake) == None,
@@ -128,6 +129,7 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
         limits_ok(old(rec).table(), old(rec).limits),
         old(steps)@.at_exit(*old(rec), left, info, held, carried),
         old(steps)@.did().own is Not,
+        old(steps)@.now() == (cpu.cpu(), cpu.runs().len()),
     ensures
         r is None ==> final(steps)@.did().own.undone(),
         r matches Some(r) ==> final(steps)@.finishes(*final(rec), info, held, r),
@@ -220,12 +222,14 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
         _ => return None,
     }
     let features = host.features();
-    let f = fetch::fetch(&rec.block, &*host, &features);
+    let f = fetch::fetch_on(&rec.block, &*host, cpu, &features);
     let mode = code_mode(&rec.block);
     let bytes = slice_subrange(&f.bytes, 0, f.len);
     let found = decode(&mode, bytes)?;
     proof {
         crate::root::hvctl::proofs::lemma_gprs(mode, bytes@, found.mov, found.len as nat);
+        let at = (cpu.cpu(), cpu.runs().len());
+        assert(fetch::spec::fetched_at(features@, at.0, at.1, rec.block.guest(), bytes@));
     }
     let (load, size, gpr, store) = match found.mov {
         Mov::Load { size, dst } => (true, size, dst.index, 0),
@@ -266,7 +270,7 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
         store,
         host.tsc(),
         Ghost(info),
-        Ghost(cpu),
+        Ghost(*cpu),
         last,
         steps,
         Ghost((left, held, carried)),

@@ -5,7 +5,9 @@
 
 use hv_hwspec::svm::caps::SvmCaps;
 use hv_hwspec::svm::delivery::interrupt_shadow;
-use hv_hwspec::svm::exit::{VMEXIT_EXCP0, VMEXIT_INTR, VMEXIT_IRET, VMEXIT_NMI, VMEXIT_SMI};
+use hv_hwspec::svm::exit::{
+    VMEXIT_EXCP0, VMEXIT_INTR, VMEXIT_IOIO, VMEXIT_IRET, VMEXIT_NMI, VMEXIT_SMI,
+};
 use hv_spec::exit as model;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps;
@@ -20,7 +22,7 @@ use super::{End, Route, Routed};
 use crate::block::Block;
 use crate::block::complete::mode;
 use crate::block::events::spec::{
-    exit_interrupted, exit_nmi_blocked, rewinds, rewound, window_open,
+    exit_interrupted, exit_nmi_blocked, insn_matches, needs_insn, rewinds, rewound, window_open,
 };
 use crate::block::run::regs::fault;
 use crate::decode as insn;
@@ -30,12 +32,27 @@ use crate::exits::cr::spec::{access, done as cr_done, operand, regs};
 use crate::exits::decode::Decoded;
 use crate::exits::decode::spec::decode;
 use crate::exits::insn::Step;
-use crate::exits::insn::spec::{instruction, step};
+use crate::exits::insn::spec::{instruction, next_len, step};
 use crate::exits::msr::spec::{done as msr_done, raises};
 use crate::step::spec::{armed as stepping_over, finished, outcome, stepping};
 use crate::step::{Armed, BS, Finished, TF};
 
 verus! {
+
+/// Whether `Block::route` reads the bytes at the guest's RIP after block `b`'s exit
+/// (`Block::needs_bytes`): for a software event whose delivery the exit interrupted
+/// (`events::spec::needs_insn`), at an IRET's exit, or for an instruction that hv decodes, but not a
+/// one-byte IN or OUT.
+pub open spec fn needs_bytes(b: Block) -> bool {
+    let (c, g) = (b.page().control, b.guest());
+    let next = next_len(mode(g), g.reg(Reg::Rip), c.exit_info2);
+    c.exit_code != VMEXIT_EXCP0 + 8 && {
+        ||| needs_insn(g, b.entry_rip(), b.page().save.rip, c.exit_int_info)
+        ||| c.exit_code == VMEXIT_IRET
+        ||| decode(c.exit_code, c.exit_info1, c.exit_info2, g.reg(Reg::Dr6)) is Instruction && !(
+        c.exit_code == VMEXIT_IOIO && next == 1)
+    }
+}
 
 /// hv-spec's report of an exit, of an instruction of `len` bytes, with VMX's IDT-vectoring
 /// information and error code `v`: what `exit::cut_short` and hv-virt's `ExitInfo::reports` read of
@@ -167,15 +184,29 @@ pub open spec fn page_fault(b: Block) -> Option<u64> {
     fault(b.page().control.exit_code, b.page().control.exit_info2)
 }
 
+/// The instruction that the bytes `bytes` at the RIP of block `b`'s guest hold, if they hold one.
+pub open spec fn insn_at(b: Block, bytes: Seq<u8>) -> Option<insn::Decoded> {
+    match instruction(mode(b.guest()), bytes) {
+        Some((insn, len, lock)) => Some(insn::Decoded { insn, len: len as u8, lock }),
+        None => None,
+    }
+}
+
 /// The event whose delivery block `b`'s exit with EXITINTINFO `events` cut short
 /// (`events::spec::exit_interrupted`), with the bytes `bytes` at RIP: a software event of the guest's
 /// own has the length of the instruction there.
 pub open spec fn cut(b: Block, events: u64, bytes: Seq<u8>) -> Option<Injection> {
-    let d = match instruction(mode(b.guest()), bytes) {
-        Some((insn, len, lock)) => Some(insn::Decoded { insn, len: len as u8, lock }),
-        None => None,
-    };
-    exit_interrupted(b.guest(), b.entry_rip(), b.page().save.rip, events, d)
+    exit_interrupted(b.guest(), b.entry_rip(), b.page().save.rip, events, insn_at(b, bytes))
+}
+
+/// Where that event needs the instruction for its length (`events::spec::needs_insn`), the bytes
+/// `bytes` hold the one that raised it (`events::spec::insn_matches`). hv takes no other exit back,
+/// and reports no other: it gives up on one whose bytes hold another instruction, or none.
+pub open spec fn raised(b: Block, events: u64, bytes: Seq<u8>) -> bool {
+    needs_insn(b.guest(), b.entry_rip(), b.page().save.rip, events) ==> (insn_at(
+        b,
+        bytes,
+    ) matches Some(d) && insn_matches(events, d))
 }
 
 /// Where what the step of block `b`'s entry caught goes, if it stepped the guest (`armed`,
@@ -262,14 +293,17 @@ pub open spec fn gave(h: Handled, code: u64, len: u8, info: ExitInfo) -> bool {
 }
 
 /// The exit that report `info` gives is the one that the processor took, as `t` records it
-/// (`Routed`), which `exits::decode` decodes, or which completing its instruction gives
-/// (`exits::insn`), of the instruction's length (`gave`): by the instruction's step
-/// (`exits::insn::spec::step`), the backend's own result, the access to a control register that
-/// exits (`cr::spec::access`), the MSR exit for the MSR that ECX names, or #GP(0) where its hook
-/// raises that, or VMMCALL's hypercall.
+/// (`Routed`), which `exits::decode` decodes, of no length but a software event's that it cut short
+/// (`cut_len`), or which completing its instruction gives (`exits::insn`), of the instruction's
+/// length (`gave`): by the instruction's step (`exits::insn::spec::step`), the backend's own
+/// result, the access to a control register that exits (`cr::spec::access`), the MSR exit for the
+/// MSR that ECX names, or #GP(0) where its hook raises that, or VMMCALL's hypercall.
 pub open spec fn found(t: Routed, info: ExitInfo) -> bool {
     match decode(t.code, t.info1, t.info2, t.dr6) {
-        Decoded::Exit(e) => info.exit == e && info.reason == t.code as u32,
+        Decoded::Exit(e) => {
+            &&& info.exit == e && info.reason == t.code as u32
+            &&& info.insn_len == cut_len(info.interrupted)
+        },
         Decoded::Instruction => match t.step {
             Step::Done(h, len) => gave(h, t.code, len, info),
             Step::Cr { len, .. } => t.access matches Access::Exit(e) && gave(
@@ -290,13 +324,14 @@ pub open spec fn found(t: Routed, info: ExitInfo) -> bool {
 }
 
 /// The exit that report `info` gives comes from the exit that the processor took, as `t` records
-/// it (`Routed`): the one that it decodes to (`found`), or the run path's own NMI window, where
-/// the exit is the NMI after an entry that kicked its own CPU for one, and the window is open.
+/// it (`Routed`): the one that it decodes to (`found`), or the run path's own NMI window, of no
+/// length, where the exit is the NMI after an entry that kicked its own CPU for one, and the window
+/// is open.
 pub open spec fn source(t: Routed, info: ExitInfo) -> bool {
     ||| found(t, info)
     ||| {
         &&& t.code == VMEXIT_NMI && t.kicked && t.window
-        &&& info.exit is NmiWindow && info.reason == t.code as u32
+        &&& info.exit is NmiWindow && info.reason == t.code as u32 && info.insn_len == 0
     }
 }
 
@@ -441,7 +476,8 @@ pub open spec fn goes_back(
 /// The run may take the exit that block `b0` took, after an entry that stepped the guest if `armed`,
 /// back into the guest as `r` instead of reporting it, and `left` is exactly the guest that goes back
 /// in (`goes_back`): from block `b`, whose guest is the one that the exit left (`exited`), and with no
-/// event to deliver but the one that the exit cut short (`cut`), or one that the exit itself gives.
+/// event to deliver but the one that the exit cut short (`cut`, `raised`), or one that the exit itself
+/// gives.
 /// It leaves open whether the next entry kicks its own CPU (`Route::Again`'s `kick`), on which only
 /// the time of an NMI window's report depends.
 #[verifier::opaque]
@@ -454,7 +490,7 @@ pub open spec fn taken_back(
     left: Guest,
 ) -> bool {
     let c = b0.page().control;
-    exists|b: Block|
+    raised(b0, c.exit_int_info, bytes) && exists|b: Block|
         {
             &&& b.guest() == exited(b0, armed)
             &&& b.efer_bits() == b0.efer_bits()
