@@ -224,6 +224,7 @@ impl EventWord {
         bits: u64,
         Ghost(e): Ghost<Event>,
         Tracked(clock): Tracked<&ClockInvariant>,
+        Tracked(prev): Tracked<Option<Entry>>,
         Tracked(seal): Tracked<&EventProtocol::seal>,
     ) -> (r: Tracked<(Entry, Entry)>)
         requires
@@ -232,6 +233,7 @@ impl EventWord {
             e.source is Vmm,
             e.vector < 256,
             place(e.vector) == (self.index() as int, bits),
+            prev matches Some(p) ==> p.instance_id() == self.instance_id(),
             seal.instance_id() == self.instance_id(),
             seal.value() is Open,
         ensures
@@ -239,7 +241,9 @@ impl EventWord {
             next(r@.0, r@.1),
             standing(r@.0.value()),
             standing(r@.1.value()),
+            r@.0.value().clears == seal.value()->clears,
             r@.1.value() == with_set(r@.0.value(), self.index() as int, bits, e),
+            prev matches Some(p) ==> after(p, r@.0),
     {
         proof {
             use_type_invariant(self);
@@ -252,6 +256,12 @@ impl EventWord {
                 open_atomic_invariant_in_proof!(credit => clock => ticks => {
                     let tracked (mut time, mut now, found) = ticks;
                     self.instance.borrow().latest(found.key(), &time, &now, &found);
+                    self.instance.borrow().counted(&now, seal);
+                    if prev is Some {
+                        let tracked p = prev.tracked_unwrap();
+                        self.instance.borrow().latest(p.key(), &time, &now, &p);
+                        self.instance.borrow().only_grew(p.key(), found.key(), &p, &found);
+                    }
                     let tracked (Tracked(word), Tracked(latest)) = self.instance.borrow().give(
                         self.index@,
                         bits,
@@ -611,23 +621,29 @@ impl EventWords {
     }
 
     /// As `set`, but a dispatch's write, for which the words' seal, `seal`, is open. Returns the
-    /// history's entries for the words that it found and left (`gave`).
+    /// history's entries for the words that it found, which come after `prev`, if any, and left
+    /// (`gave`).
     pub fn give(
         &self,
         i: usize,
         bits: u64,
         Ghost(v): Ghost<nat>,
+        prev: Tracked<Option<Entry>>,
         Tracked(seal): Tracked<&EventProtocol::seal>,
     ) -> (r: Tracked<(Entry, Entry)>)
         requires
             i < WORDS,
             v < 256,
             place(v) == (i as int, bits),
+            prev@ matches Some(p) ==> p.instance_id() == self.instance_id(),
             seal.instance_id() == self.instance_id(),
             seal.value() is Open,
         ensures
             r@.0.instance_id() == self.instance_id(),
+            r@.0.value().clears == seal.value()->clears,
+            r@.1.value().clears == seal.value()->clears,
             gave(r@.0, r@.1, v),
+            prev@ matches Some(p) ==> after(p, r@.0),
     {
         proof {
             use_type_invariant(self);
@@ -636,6 +652,7 @@ impl EventWords {
             bits,
             Ghost(Event { source: IrqSource::Vmm, vector: v }),
             Tracked(self.clock.borrow()),
+            prev,
             Tracked(seal),
         )
     }
@@ -987,7 +1004,7 @@ impl EventWords {
     /// Reads every word once, after the history's entry `prev`, as a second look at the words that
     /// a write left as `prev`: the values, and the entry for the last read, whose words hold them.
     /// No write clears bits meanwhile, as the words' seal, `seal`, is open, so if none did since
-    /// `prev`, the values hold its words too.
+    /// `prev`, the values hold its words too, and so does the last read's entry.
     pub fn reread(&self, prev: Tracked<Entry>, Tracked(seal): Tracked<&EventProtocol::seal>) -> (r:
         ([u64; WORDS], Tracked<Entry>))
         requires
@@ -999,7 +1016,8 @@ impl EventWords {
             standing(r.1@.value()),
             r.1@.value().clears == seal.value()->clears,
             grown(r.0@, r.1@.value().words),
-            prev@.value().clears == seal.value()->clears ==> grown(prev@.value().words, r.0@),
+            prev@.value().clears == seal.value()->clears ==> grown(prev@.value().words, r.0@)
+                && grown(prev@.value().words, r.1@.value().words),
     {
         let ghost p = prev@;
         let Tracked(prev) = prev;
@@ -1007,6 +1025,7 @@ impl EventWords {
         proof {
             if p.value().clears == seal.value()->clears {
                 lemma_grown_trans(p.value().words, ends.0.value().words, values@);
+                lemma_grown_trans(p.value().words, values@, ends.1.value().words);
             }
         }
         (values, Tracked(ends.1))

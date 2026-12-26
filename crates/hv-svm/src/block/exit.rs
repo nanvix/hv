@@ -48,6 +48,8 @@ use super::events::insn_matches;
 use super::events::proofs::lemma_exit_vectoring;
 #[cfg(verus_keep_ghost)]
 use super::events::spec::{exit_vectoring, rewinds, window_open};
+#[cfg(verus_keep_ghost)]
+use crate::block::complete::mode;
 use crate::decode::decode;
 use crate::exits::cr::Access;
 #[cfg(verus_keep_ghost)]
@@ -158,7 +160,10 @@ impl Block {
     /// instruction, INT3's and INTO's exceptions among them, but a one-byte IN or OUT, which has
     /// nothing before its opcode for the IOIO exit's LOCK check to read (`exits::insn`). Otherwise
     /// it passes none.
-    pub fn needs_bytes(&self) -> bool {
+    pub fn needs_bytes(&self) -> (r: bool)
+        ensures
+            r == spec::needs_bytes(*self),
+    {
         proof {
             use_type_invariant(self);
         }
@@ -181,7 +186,10 @@ impl Block {
     /// The length of the instruction at the guest's RIP whose next RIP is `next`, as an IOIO exit's
     /// EXITINFO2 gives it: their difference, wrapped at 64 bits in 64-bit code, and at EIP's 32
     /// elsewhere (`exits::insn::spec::next_len`).
-    fn next_len(&self, next: u64) -> u64 {
+    fn next_len(&self, next: u64) -> (l: u64)
+        ensures
+            l == insn::spec::next_len(mode(self.guest()), self.guest().reg(Reg::Rip), next),
+    {
         let rip = self.reg(Reg::Rip);
         let diff = if next >= rip {
             next - rip
@@ -264,6 +272,11 @@ impl Block {
                 final(self).guest(),
             ),
             r is Report ==> spec::stepped(*old(self), armed),
+            r is Report ==> spec::raised(
+                *old(self),
+                old(self).page().control.exit_int_info,
+                bytes@,
+            ),
             r matches Route::Report(info) ==> info.interrupted == spec::cut(
                 *old(self),
                 old(self).page().control.exit_int_info,
@@ -349,6 +362,11 @@ impl Block {
                 final(self).guest(),
             ),
             r.0 is Report ==> spec::stepped(*old(self), armed),
+            r.0 is Report ==> spec::raised(
+                *old(self),
+                old(self).page().control.exit_int_info,
+                bytes@,
+            ),
             r.0 matches Route::Report(info) ==> info.interrupted == spec::cut(
                 *old(self),
                 old(self).page().control.exit_int_info,
@@ -530,6 +548,7 @@ impl Block {
                 x,
             ),
             i matches Some(x) ==> x == spec::cut(*old(self), events, bytes@),
+            i is Some ==> spec::raised(*old(self), events, bytes@),
             i matches Some(x) ==> (len_fits(old(self).guest().injection) ==> len_fits(x)),
             i matches Some(x) ==> (spec::nmi_owed(old(self).guest())
                 ==> final(self).guest().nmi_blocked || x == Some(Injection::Nmi)),
@@ -601,7 +620,7 @@ impl Block {
             r matches Some(Route::Report(info)) ==> {
                 &&& code == VMEXIT_NMI && kicked
                 &&& window_open(old(self).guest())
-                &&& info.exit is NmiWindow
+                &&& info.exit is NmiWindow && info.insn_len == 0
                 &&& info.reason == code as u32
             },
             r matches Some(x) ==> spec::own(code, kicked) && (x is Again || x is Step

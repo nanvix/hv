@@ -7,9 +7,11 @@
 
 use hv_guest::fetch::spec::{fetched, walk_blocked};
 use hv_guest::fetch::{Fetched, MAX_INSTRUCTION_LEN};
+use hv_guest::memo::Memo;
 use hv_guest::memory::GpaReader;
 use hv_hwspec::bits::bit;
 use hv_hwspec::linear::{Features, LinearRegs};
+use hv_spec::prim::CpuId;
 use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Reg, Segment};
 use vstd::prelude::*;
@@ -88,6 +90,37 @@ pub open spec fn instruction<M: GpaReader>(
         g,
         r.len as int,
     )
+}
+
+/// A read of the partition's memory on CPU `cpu`, which had made `runs` runs of guests by then
+/// (`Processor::runs`), may have returned `value` for the word at `gpa`: only a name for what the
+/// host's reads for a fetch returned (`super::Port::read_on`), which hv-guest's `RawReader::word`
+/// gives each word that the fetch's memo holds. By it, `fetched_at` says which bytes hv fetched,
+/// and when.
+pub uninterp spec fn word(gpa: u64, cpu: CpuId, runs: nat, value: u64) -> bool;
+
+/// hv fetched `bytes` at the CS:RIP of the guest in view `g` on CPU `cpu`, once that had made `runs`
+/// runs of guests, and before the next one: what the guest's own fetch would take there
+/// (`instruction`), with the paging features `features`, of one memory, each of whose words a read
+/// returned then (`word`). That says nothing of the word at which the bytes stop, which the host
+/// refused. It's hv-svm's `fetch::spec::fetched_at`, with no nested root, which the host's reads
+/// don't take.
+#[verifier::opaque]
+pub open spec fn fetched_at(
+    features: Features,
+    cpu: CpuId,
+    runs: nat,
+    g: Guest,
+    bytes: Seq<u8>,
+) -> bool {
+    exists|memo: Memo, r: Fetched|
+        {
+            &&& #[trigger] instruction(&memo, features, g, r)
+            &&& r.len <= MAX_INSTRUCTION_LEN
+            &&& forall|gpa: u64| #[trigger]
+                memo.entry(gpa) matches Some(Some(v)) ==> word(gpa, cpu, runs, v)
+            &&& bytes == r.bytes@.subrange(0, r.len as int)
+        }
 }
 
 } // verus!

@@ -56,6 +56,7 @@ use hv_vmx::cpu::{Cpu, Region};
 use hv_vmx::filter::{Bitmaps, Filter};
 use hv_vmx::run::SMOKE_HALT;
 use hv_vp::child::calls::Calls;
+use hv_vp::child::fetch::Port;
 use hv_vp::child::{ApicBus, Host, Stop, Windows};
 use hv_vp::directory::rearm::RearmCpus;
 use hv_vp::directory::{Directory, Records};
@@ -369,6 +370,12 @@ impl<K> Smoke<K> {
 /// The child's memory, which the smoke's run never fetches an instruction from: it reads nothing.
 impl<K> RawReader for Smoke<K> {
     fn read(&self, _: u64) -> Option<u64> {
+        None
+    }
+}
+
+impl<K> Port for Smoke<K> {
+    fn read_on<P: Processor>(&self, _: u64, _: &P) -> Option<u64> {
         None
     }
 }
