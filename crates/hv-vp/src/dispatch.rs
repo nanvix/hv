@@ -295,7 +295,7 @@ fn take_injection<B: ControlBlock, H: Host<B>>(
 {
     match event {
         Some(e) if !apic => {
-            let Tracked(entries) = bus.give(e, last);
+            let Tracked(entries) = bus.give(e, Tracked(None), last);
             (None, Ghost(Some(entries)))
         },
         Some(Injection::Interrupt { vector }) => (Some(vector), Ghost(None)),
