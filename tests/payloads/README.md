@@ -162,9 +162,10 @@ those of the CPUs that the case names add 1 to 15 of their registers and complem
 answers in registers. Natively, as `smi-native` runs it, that's what a CPU finds: its answer, when it gives
 a command itself, and as many changes as there were commands, when another CPU gives them. As a control, the
 case first has the handler change nothing. It also gives commands in the other widths, and reads the port.
-Under hv, as `svm-root-smi` and `vmx-root-smi` run it, the handler must find the command alone, and no command
-may change a register of any CPU, since a CPU may run hv just then (#3123). Commands must get through when two
-CPUs give them at once, too, and while hv kicks the CPUs all the time. Last, the case sends every CPU an SMI by an
+Under hv, as `svm-root-smi` and `vmx-root-smi` run it, the handler must find the registers of the CPU that gives
+the command, which gets the answer as it does natively. It must find nothing in any other CPU's, and no command
+may change one of those, since that CPU may run hv just then (#3123). Commands must get through when two CPUs
+give them at once, too, and while hv kicks the CPUs all the time. Last, the case sends every CPU an SMI by an
 IPI, which no command raised: natively, it runs the handlers, and under hv, it must reach no CPU (#3217).
 
 The `machine_check` case runs alone too, with `machine-check` on the command line, since hv stops in it: a child's

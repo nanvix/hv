@@ -11,7 +11,7 @@
 use super::{EVENTS, INSTRUCTIONS, Input, Kind, Op, Policies, Start, Step, Width};
 use crate::encode::Encoder;
 use crate::root::Config;
-use crate::root::io::Port;
+use crate::root::io::{Port, Ports};
 use crate::root::msrs::Msr;
 use crate::root::seeds::{IOMMUS, NESTED, Q35};
 
@@ -268,6 +268,29 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
         },
         ..run(ROOT, config)
     };
+    // The SMI command port: a byte OUT with parameters in RCX and RDX, whose handler sets CF, a byte
+    // IN, whose handler clears it, the S4BIOS request, which hv drops, and string I/O, which raises
+    // #GP.
+    let smi = vec![
+        step(Some([0xf0, 1, 2]), io(0xb2, Width::Byte, true, false), 2),
+        Step {
+            native: [1, 2, 3, 4],
+            taken: false,
+            ..step(None, io(0xb2, Width::Byte, false, false), 2)
+        },
+        step(rax(0xf2), io(0xb2, Width::Byte, true, false), 2),
+        step(None, io(0xb2, Width::Byte, true, true), 1),
+    ];
+    let smi = Input {
+        policies: Policies {
+            io: Ports {
+                smi: Some((0xb2, 0xf2)),
+                ..Q35
+            },
+            ..policies()
+        },
+        ..run(ROOT, smi)
+    };
     // The caller completes an ICR write the same way, single step included.
     let icr = [once(), vec![step(rax(0x4500), msr(0x830, true), 2)]].concat();
     // WRMSRs to IA32_DEBUGCTL under RFLAGS.TF, each stepping by the BTF that it replaces: the one
@@ -287,6 +310,7 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
         ("msrs", run(ROOT, msrs)),
         ("port-io", run(ROOT, ports)),
         ("port-io-config", config),
+        ("smi-commands", smi),
         ("single-step", run(traced, icr)),
         ("single-step-btf", run(branches, once())),
         ("single-step-debugctl", run(stepping, debugctl)),
