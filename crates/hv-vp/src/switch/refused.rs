@@ -10,7 +10,8 @@
 //! hv-spec has that exit only where hv may refuse the VP (`exit::refusable`). What the run's contract
 //! says of its checks gives it (`child::turned_away`, `lemma_refusable`):
 //! - The VP has a delivery to redo, the one that the entry was to make or held back, which is hv-spec's
-//!   pending interruption. Whether the checks refused the guest's state or the injection, no proof says.
+//!   pending interruption. Of the checks, the contract says nothing then: that they refused the entry is
+//!   the run's code.
 //! - Or it has none. Then the checks refused the guest's state, which the record's view gives back
 //!   (`record::proofs::lemma_state_of`), and the platform can't enter the VP in it: every state that it
 //!   can enter is one that hv's checks admit (`admits`). That's so for the enterable set that the
