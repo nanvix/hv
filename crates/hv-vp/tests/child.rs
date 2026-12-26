@@ -510,7 +510,7 @@ impl Host<Block> for Hv<'_> {
         self.tsc += self.nmi_takes;
     }
 
-    fn reopen(&mut self) -> bool {
+    fn reopen(&mut self, _: &mut Tracked<Calls>) -> bool {
         if let Some((_, vector)) = self.sends.take_if(|&mut (nmis, _)| nmis == self.nmis) {
             self.send(vector);
         }

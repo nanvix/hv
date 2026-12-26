@@ -489,7 +489,7 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
     }
 
     // The smoke test's processors have no gate, and hv runs no root yet that it could owe anything.
-    fn reopen(&mut self) -> bool {
+    fn reopen(&mut self, _: &mut Tracked<Calls>) -> bool {
         true
     }
 

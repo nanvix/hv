@@ -961,7 +961,7 @@ and hv-svm's runner enters the block, as TRUSTED.md's rows for hv's SVM root and
 |---|---|
 | Only this CPU touches its VMCS region and block | Review; TRUSTED: hv's root partition |
 | The record is written once, before it's published, and never changes after | Review; smp-smoke, root-smoke |
-| The gate is cleared (SeqCst) before the latch and the owed NMI are taken, or, by a child's run, looked for (`root::reopen`, #2892), and the entry checks it last, inside the entry window (#572). An NMI in the window is rewound to the window's start (#615), so the work that its kick brought gates the entry; the rewind requires that nothing the NMI handler serves loads, clears or writes a VMCS, or touches `vm_enter`'s frame | The protocol: `hv_vp::signal::window`'s proof (#575). The rewind's requirement: review. root-smoke's INIT/SIPI rounds and NMIs run the paths, but don't establish the ordering |
+| The gate is cleared (SeqCst) before the latch and the owed NMI are taken, or, by a child's run, looked for (`root::reopen`, #2892), and the entry checks it last, inside the entry window (#572). An NMI in the window is rewound to the window's start (#615), so the work that its kick brought gates the entry; the rewind requires that nothing the NMI handler serves loads, clears or writes a VMCS, or touches `vm_enter`'s frame | The protocol: `hv_vp::signal::window`'s proof (#575). A child's run follows that order by proof: before each entry's check and plan, its steps ask for a look of its own, the gate's opening and then the flush's mark, each of which adds itself to the run's log only where it found nothing that ends the run (hv-vp's `child::steps::looked`, #3213); that `root::reopen` opens the gate before it looks is TRUSTED (hv's DispatchVp glue). The rewind's requirement: review. root-smoke's INIT/SIPI rounds and NMIs run the paths, but don't establish the ordering |
 | An NMI exit reaches hv's NMI handler with NMIs still blocked; its `iretq` unblocks them | Review; root-smoke |
 | The NMIs that reach a vCPU waiting for its SIPI are dropped before each take of its latch; later ones stay owed | Review; root-smoke |
 | The intercepts pass the entry checks: PAUSE exiting only where forced, or nested and available | root-smoke |
@@ -1068,8 +1068,6 @@ Nothing checks:
   gives back, and for an IPI that the VP sends itself, hands the VMM the exit of a window that the VMM asked for, and
   forwards, serves, or refuses an exit by what its host answered of that exit (#3292). This is the run's code: review
   checks it, and hv-vp's run tests, in part;
-- that a child's run looks before each entry, once it has opened the CPU's entry gate, for what hv owes the root there
-  and for a flush's mark (#3213). This is the run's code, too: review checks it, and hv-vp's run tests;
 - the premises of the T7 refinement of the run's steps, which is on main and builds on #912's mapping too (#2231): that
   what hv reads of the host for the exits that take steps of their own is the model's, which hv's DispatchVp glue
   promises (#2938), the cross-CPU part of a flush wait's end, and of a stage B VP's events and registers during it and
