@@ -3,16 +3,16 @@
 
 //! The registers of a stage B VP once hv did its work at an exit (`spec::worked`, #2784): hv-spec's
 //! VP has those of each record that the exit's end leaves (`spec::ended`), as `spec::at` asks. After
-//! an access to an x2APIC MSR, they're the ones that `switch::synthetic` has hv-spec's `Exit::Apic`
-//! leave (`lemma_msr_ended`); after a HLT, that record is the one that the exit left
-//! (`lemma_ended_kept`).
+//! an access to an x2APIC MSR or by CR8, they're the ones that `switch::synthetic` and
+//! `switch::cr_exit` have hv-spec's `Exit::Apic` leave (`lemma_access_ended`); after a HLT, that
+//! record is the one that the exit left (`lemma_ended_kept`).
 
 use vstd::prelude::*;
 
 use hv_hwspec::lapic::access::Apic;
 use hv_hwspec::lapic::timer::Count;
 use hv_spec::abi::apic::{vlapic_names, with_vlapic_regs, written_regs};
-use hv_spec::exit::{msr_read, msr_refused, msr_written};
+use hv_spec::exit::{cr8_read, cr8_written, msr_read, msr_refused, msr_written};
 use hv_spec::prim::Regs;
 use hv_spec::state::State;
 use hv_virt::block::ControlBlock;
@@ -21,11 +21,14 @@ use super::super::side::lemma_held_over;
 use super::super::spec::{Leg, ended, holds, kept, worked};
 use super::work::{apic_end, lemma_runs};
 use crate::apic::access::Outcome;
-use crate::child::spec::{msr_answered, vlapic_access};
+use crate::apic::access::spec::applies;
+use crate::child::spec::{gpr_answered, msr_answered, vlapic_access};
 use crate::child::steps::{Phase, Point, Step};
 use crate::child::{Accessed, concluded};
 use crate::record::Record;
+use crate::switch::cr_exit::lemma_cr8_answered;
 use crate::switch::exited::lemma_held_saved;
+use crate::switch::stage_b::access::lemma_cr8_named;
 use crate::switch::synthetic::{lemma_msr_read, lemma_msr_refused, lemma_msr_written};
 
 verus! {
@@ -66,11 +69,22 @@ pub(super) proof fn lemma_ended_kept<B: ControlBlock>(p: Point<B>, rec: Record<B
     reveal(concluded);
 }
 
-/// After access `a` to an x2APIC MSR, which hv completed or which faults, hv-spec's VP in `t`, where
-/// its `Exit::Apic` led (`work::apic_end`), has the registers of record `rec`, which the exit's end
-/// leaves: `msr_read`, `msr_written` or `msr_refused` of the ones that the VP ran to, from the record
-/// that the exit left (`kept`), as `switch::synthetic` has them, but for the vLAPIC's.
-pub(super) proof fn lemma_msr_ended<B: ControlBlock>(
+/// A MOV to CR8 reads no value: the vLAPIC writes or refuses it (`exit::apic_allows`).
+proof fn lemma_cr8_write_reads<B: ControlBlock>(a: Accessed<B>)
+    requires
+        a.ok(),
+    ensures
+        a.access is Cr8Write ==> !(a.outcome is Read),
+{
+    reveal(applies);
+}
+
+/// After access `a` to an x2APIC MSR or by CR8, which hv completed or which faults, hv-spec's VP in
+/// `t`, where its `Exit::Apic` led (`work::apic_end`), has the registers of record `rec`, which the
+/// exit's end leaves: `msr_read`, `msr_written`, `cr8_read`, `cr8_written` or `msr_refused` of the
+/// ones that the VP ran to, from the record that the exit left (`kept`), as `switch::synthetic` and
+/// `switch::cr_exit` have them, but for the vLAPIC's.
+pub(super) proof fn lemma_access_ended<B: ControlBlock>(
     leg: Leg<B>,
     a: Accessed<B>,
     t: State,
@@ -90,14 +104,24 @@ pub(super) proof fn lemma_msr_ended<B: ControlBlock>(
 {
     let (k, l, m) = (kept(leg.from), a.left.value()->Some_0, a.rec.block.exit_report());
     let (b, f, pic, v) = (leg.ran(k), leg.side->Some_0, leg.from.left, leg.v);
+    let cr8 = a.access is Cr8Read || a.access is Cr8Write;
     lemma_runs(leg, k);
     lemma_held_saved(k, a.info, leg.from.phase->held, m);
     reveal(concluded);
     reveal(vlapic_access);
+    if cr8 {
+        lemma_cr8_named(a);
+    }
     let regs = b.vp(v).regs;
     let done = match a.outcome {
-        Outcome::Read(value) => {
-            assert(!(a.access is Cr8Read || a.access is PageRead));
+        Outcome::Read(value) => if cr8 {
+            lemma_cr8_write_reads(a);
+            let mid = choose|mid: B| #[trigger]
+                gpr_answered(a.rec.block, mid, leg.to.rec.block, a.gpr, value, a.len);
+            lemma_cr8_answered(k, Record { block: mid, ..k }, rec, a.gpr, value, a.len, m, f, pic);
+            cr8_read(regs, value as nat, m)
+        } else {
+            assert(!(a.access is PageRead));
             let mid = choose|mid: B| #[trigger]
                 msr_answered(a.rec.block, mid, leg.to.rec.block, value, a.len);
             lemma_msr_read(k, Record { block: mid, ..k }, rec, value, a.len, m, f, pic);
@@ -105,7 +129,13 @@ pub(super) proof fn lemma_msr_ended<B: ControlBlock>(
         },
         Outcome::Written(_) => {
             lemma_msr_written(k, rec, a.len, m, f, pic);
-            msr_written(regs, m)
+            if cr8 {
+                reveal(msr_written);
+                reveal(cr8_written);
+                cr8_written(regs, m)
+            } else {
+                msr_written(regs, m)
+            }
         },
         _ => {
             lemma_msr_refused(k, rec, m, f, pic);

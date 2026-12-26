@@ -168,8 +168,8 @@ proof fn lemma_again<B: ControlBlock>(leg: Leg<B>)
 }
 
 /// Once hv did its work for an exit, the run goes on with no step, since the record that hv leaves holds
-/// the VP already, or ends as hv's own return (`unplanned::lemma_unplanned_b`). At a HLT and an x2APIC
-/// MSR's access, `at` has it so (`worked`), and after another access, `Leg::given`.
+/// the VP already, or ends as hv's own return (`unplanned::lemma_unplanned_b`). At a HLT and an access
+/// to an x2APIC MSR or by CR8, `at` has it so (`worked`), and after another access, `Leg::given`.
 proof fn lemma_worked<B: ControlBlock>(leg: Leg<B>)
     requires
         leg.starts(),
