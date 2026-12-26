@@ -6291,6 +6291,7 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
         final(block).guest().nested_root == root,
         final(block).guest().activity is Active,
         ready(*final(block), caps),
+        r is Some ==> !crate::dispatch::spec_pae_paging(old(block).guest()),
         r matches Some(info) ==> info.wf(),
         r matches Some(info) ==> reports(info, final(block).exit_report()),
         r matches Some(info) ==> returned(*final(cpu), *final(block), info),

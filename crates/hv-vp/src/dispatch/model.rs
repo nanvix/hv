@@ -5,30 +5,34 @@
 //! exactly where hv-spec's `valid` allows the call, and the record with the VP's latches applied,
 //! from which the run starts once it takes the VP's pending event (`spec::started`), has the VP
 //! that hv-spec's DispatchVp enters, once it took the VMM's inputs (`hypercall::vp::take_inputs`)
-//! and applied the VP's latches (`apply_latches`).
+//! and applied the VP's latches (`apply_latches`). A refusal says why the call isn't valid, with a
+//! status that hv-spec explains (`lemma_status`).
 
 use vstd::prelude::*;
 
+use hv_abi_verus::hypercall::{Status, status as codes};
 use hv_abi_verus::register::register_name as name;
 use hv_spec::abi::apic::{apic_names, vlapic_names};
 use hv_spec::abi::decode::vp::{page_regs, taken, xmm};
+use hv_spec::abi::explain::{child_vp, event_valid, is};
 use hv_spec::abi::xsave::area_size;
 use hv_spec::abi::{reg, reg_value};
 use hv_spec::hypercall::vp::{
-    apply_latches, init_applied, latched_valid, sipi_applied, sleeps, take_inputs,
+    apply_latches, entry_activity, init_applied, latched_valid, sipi_applied, sleeps, state_valid,
+    take_inputs, values_valid,
 };
-use hv_spec::hypercall::{Call, valid};
+use hv_spec::hypercall::{Call, explains, valid};
 use hv_spec::prim::{RegId, Regs, VpRef};
 use hv_spec::state::{Activity, State, Vp};
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
 use hv_virt::processor::Processor;
 
-use super::Seen;
 use super::latch::spec::latched_as;
 use super::spec::{
     inputs_ok, latches, made, nmi_of, pic_of, read_as, reads, refusal, spares_deliveries,
 };
+use super::{Refusal, Seen};
 use crate::apic::halt::spec::pended;
 use crate::apic::history::LocalView;
 use crate::apic::latch::spec::applied;
@@ -115,12 +119,64 @@ pub proof fn lemma_page_spares(p: Seq<u8>, vp: Vp)
     lemma_page_regs_names(p, reg(name::ES), 6, 256, 16);
 }
 
+/// hv-spec's DispatchVp call `call` of state `s` isn't valid (`valid`) for the reason that a
+/// dispatch's refusal `f` of the VP that the call names gives, in the words of the call's failure
+/// statuses (`abi::explain::vp_explains`): the VP shut down; the inputs aren't well formed, hold a
+/// value that the VP can't hold, or ask for an event that hv doesn't inject; or the VP's state with
+/// the inputs taken isn't one that hv enters, or its latches give one that it doesn't
+/// (`latched_valid`).
+pub open spec fn refused_as(s: State, call: Call, f: Refusal) -> bool {
+    match call {
+        Call::DispatchVp { vp: v, dirty, event, window, inputs_wf } => match f {
+            Refusal::Shutdown => s.vp(v).activity is Shutdown,
+            Refusal::Inputs => !(inputs_wf && values_valid(s.vp(v), dirty) && event_valid(event)),
+            Refusal::Invalid | Refusal::Events => !(values_valid(s.vp(v), dirty) && state_valid(
+                s.platform,
+                s.vp(v).regs.union_prefer_right(dirty),
+                entry_activity(s.partitions[v.partition], s.vp(v)),
+            ) && latched_valid(s, v, dirty, event, window)),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Status `bad`, which the glue returns for the VMM's invalid inputs (`child::Host::inputs`), says
+/// which input DispatchVp call `call` of state `s` finds invalid: INVALID_PARAMETER for inputs that
+/// aren't well formed or an event that hv doesn't inject, and INVALID_REGISTER_VALUE for a value
+/// that the VP can't hold. The glue vouches for it, as for the inputs (`super::spec::read_as`).
+pub open spec fn bad_as(s: State, call: Call, bad: Status) -> bool {
+    match call {
+        Call::DispatchVp { vp: v, dirty, event, inputs_wf, .. } => {
+            ||| is(bad.0 as nat, codes::INVALID_PARAMETER) && !(inputs_wf && event_valid(event))
+            ||| is(bad.0 as nat, codes::INVALID_REGISTER_VALUE) && !values_valid(s.vp(v), dirty)
+        },
+        _ => false,
+    }
+}
+
+/// The status of a dispatch's refusal `f` of a VP that it held (`super::status`), for the reason
+/// that hv-spec's DispatchVp call `call` of `s` isn't valid (`refused_as`, which `lemma_dispatch_a`
+/// and `lemma_dispatch_b` give), is one that hv-spec explains (`explains`), if the call names a
+/// child's VP, and for invalid inputs, the glue's status says which (`bad_as`).
+pub proof fn lemma_status(s: State, call: Call, f: Refusal, bad: Status)
+    requires
+        call matches Call::DispatchVp { vp: v, .. } && child_vp(s, v),
+        refused_as(s, call, f),
+        f is Inputs ==> bad_as(s, call, bad),
+    ensures
+        explains(s, call, super::spec::status(f, bad).0 as nat),
+{
+    reveal(explains);
+}
+
 /// hv-spec's DispatchVp of stage A VP `v` of state `s` is the call that a dispatch on `cpu`, with
 /// MSR rules `rules`, makes of the VP that it saw as `seen` (T7): it runs the VP exactly where
 /// hv-spec's `valid` allows the call, and the record with the VP's latches applied, from which its
 /// run starts once it takes the VP's pending event (`super::spec::started`), has the model of the
 /// VP that hv-spec's DispatchVp enters, once it took the VMM's inputs (`take_inputs`), with the
 /// interrupt window that they ask for: a stage A VP latches nothing, and never sleeps (`sleeps`).
+/// A refusal says why the call isn't valid (`refused_as`).
 ///
 /// It takes what the dispatch says of the record that it made (`super::spec::made`); that the
 /// record that it found is checkable and well formed (`Record::wf`, as every parked record is,
@@ -131,8 +187,7 @@ pub proof fn lemma_page_spares(p: Seq<u8>, vp: Vp)
 /// `dirty`, `event`, `window`, and `inputs_wf`; and that `dirty` holds none of the registers that
 /// the check of the deliveries reads, as hv-spec's decode's never does
 /// (`super::spec::spares_deliveries`, `lemma_page_spares`). The checks of the partition, the VP,
-/// and the CPU that come before the dispatch, the slot's for an idle VP, and the statuses of the
-/// refusals are the glue's.
+/// and the CPU that come before the dispatch, and the slot's for an idle VP, are the glue's.
 pub proof fn lemma_dispatch_a<P: Processor>(
     cpu: &P,
     rules: MsrRules,
@@ -162,6 +217,11 @@ pub proof fn lemma_dispatch_a<P: Processor>(
         (refusal(cpu, seen, rules) is None) == valid(
             s,
             Call::DispatchVp { vp: v, dirty, event, window, inputs_wf },
+        ),
+        refusal(cpu, seen, rules) matches Some(f) ==> refused_as(
+            s,
+            Call::DispatchVp { vp: v, dirty, event, window, inputs_wf },
+            f,
         ),
         refusal(cpu, seen, rules) is None ==> {
             let t = apply_latches(take_inputs(s, v, dirty, event, window), v);
@@ -304,7 +364,8 @@ proof fn lemma_take_b<B: ControlBlock>(
 /// that the latches leave (`apic::latch::spec::applied`), has the model of the VP that hv-spec's
 /// DispatchVp leaves once it took the VMM's inputs (`take_inputs`) and applied the VP's latches
 /// (`apply_latches`), with the interrupt window that the inputs ask for. What DispatchVp then does
-/// with a VP that sleeps (`sleeps`, `exit::halt_decision`) isn't this lemma's.
+/// with a VP that sleeps (`sleeps`, `exit::halt_decision`) isn't this lemma's. A refusal says why
+/// the call isn't valid (`refused_as`).
 ///
 /// It takes what `lemma_dispatch_a` takes, but with the model of a stage B VP, of a stage B
 /// partition: the found record's, with APIC side `l` and the PIC's vector `before`
@@ -353,6 +414,11 @@ pub proof fn lemma_dispatch_b<P: Processor>(
         (refusal(cpu, seen, rules) is None) == valid(
             s,
             Call::DispatchVp { vp: v, dirty, event, window, inputs_wf },
+        ),
+        refusal(cpu, seen, rules) matches Some(f) ==> refused_as(
+            s,
+            Call::DispatchVp { vp: v, dirty, event, window, inputs_wf },
+            f,
         ),
         refusal(cpu, seen, rules) is None ==> {
             let i = seen.inputs->Some_0;
