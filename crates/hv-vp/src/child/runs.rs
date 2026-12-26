@@ -31,6 +31,7 @@ use hv_virt::processor::{Processor, kept};
 use vstd::prelude::*;
 
 use super::steps::Entered;
+use crate::record::spec::determined;
 use crate::switch::IA32_XSS;
 use crate::switch::held::Switched;
 
@@ -56,6 +57,9 @@ pub open spec fn left(e: Entered) -> Switched {
 ///   `Processor::lemma_passes` says: the first run found what the CPU held, each later one what the
 ///   one before it left, and the CPU holds what the last one left. That's what it held before in
 ///   XCR0 and IA32_XSS, which a child writes only through exits (`keeps`).
+///
+/// Both guests are ones that the record's view gives back (`determined`), so what hv-spec's model
+/// of the VP has says what the child ran on (`switch::finds::own`).
 #[verifier::opaque]
 pub open spec fn on_own<P: Processor>(
     on: P::On,
@@ -66,6 +70,7 @@ pub open spec fn on_own<P: Processor>(
     h: Guest,
     exit: Exit,
 ) -> bool {
+    &&& determined(g, P::Block::spec_fixed()) && determined(h, P::Block::spec_fixed())
     &&& runs.len() >= n
     &&& !exit.may_be_made() ==> runs.len() > n
     &&& keeps(held.0, held.1, true)
@@ -218,6 +223,152 @@ pub proof fn lemma_one_more<P: Processor>(
     assert(runs.take(now.0.len() as int) =~= now.0);
 }
 
+/// How many runs of the guest the CPU made in entries `entries`.
+pub open spec fn count(entries: Seq<Entered>) -> nat
+    decreases entries.len(),
+{
+    if entries.len() == 0 {
+        0
+    } else {
+        count(entries.drop_last()) + entries.last().made.runs
+    }
+}
+
+/// The first `k` of a run's entries have the first of its runs, and only theirs.
+proof fn lemma_first<P: Processor>(
+    on: P::On,
+    start: (Seq<P::Run>, Switched),
+    runs: Seq<P::Run>,
+    entries: Seq<Entered>,
+    k: int,
+)
+    requires
+        all_on_own::<P>(on, start, runs, entries),
+        0 <= k <= entries.len(),
+    ensures
+        runs.len() == start.0.len() + count(entries),
+        start.0.len() + count(entries.take(k)) <= runs.len(),
+        all_on_own::<P>(
+            on,
+            start,
+            runs.take((start.0.len() + count(entries.take(k))) as int),
+            entries.take(k),
+        ),
+    decreases entries.len(),
+{
+    if entries.len() > 0 {
+        let n = runs.len() - entries.last().made.runs;
+        let rest = entries.drop_last();
+        lemma_first::<P>(
+            on,
+            start,
+            runs.take(n),
+            rest,
+            if k < entries.len() {
+                k
+            } else {
+                k - 1
+            },
+        );
+        if k < entries.len() {
+            assert(rest.take(k) =~= entries.take(k));
+            let m = (start.0.len() + count(entries.take(k))) as int;
+            assert(runs.take(n).take(m) =~= runs.take(m));
+        }
+    }
+    if k == entries.len() {
+        assert(entries.take(k) =~= entries);
+        assert(runs.take(runs.len() as int) =~= runs);
+    }
+}
+
+/// The runs that the CPU made since a run began are the ones of its entries (`count`), and none
+/// else.
+pub proof fn lemma_count<P: Processor>(
+    on: P::On,
+    start: (Seq<P::Run>, Switched),
+    runs: Seq<P::Run>,
+    entries: Seq<Entered>,
+)
+    requires
+        all_on_own::<P>(on, start, runs, entries),
+    ensures
+        start.0.is_prefix_of(runs),
+        runs.len() == start.0.len() + count(entries),
+{
+    lemma_first::<P>(on, start, runs, entries, 0);
+    assert(entries.take(0) =~= Seq::empty());
+    assert(runs.take(start.0.len() as int) == start.0);
+}
+
+/// What a run's entry `k` did, by itself: its runs come right after the ones of the entries before
+/// it (`count`), it found what these left, but for the XCR0 and the IA32_XSS that hv set in
+/// between, and the child ran on its own registers in each (`on_own`). If the CPU held the record's
+/// XCR0 and IA32_XSS as the run began, it does before the entry and after it.
+pub proof fn lemma_entry<P: Processor>(
+    on: P::On,
+    start: (Seq<P::Run>, Switched),
+    runs: Seq<P::Run>,
+    entries: Seq<Entered>,
+    k: int,
+)
+    requires
+        all_on_own::<P>(on, start, runs, entries),
+        0 <= k < entries.len(),
+    ensures
+        ({
+            let (n, e) = (start.0.len() + count(entries.take(k)), entries[k]);
+            &&& n + e.made.runs <= runs.len()
+            &&& last(start.1, entries.take(k)).reloads::<P::Block>(found(e))
+            &&& start.1.current() ==> found(e).current() && left(e).current()
+            &&& on_own::<P>(
+                on,
+                n as int,
+                runs.take((n + e.made.runs) as int),
+                (e.made.had, e.made.has),
+                e.before,
+                e.after,
+                e.exit,
+            )
+        }),
+{
+    let n = (start.0.len() + count(entries.take(k))) as int;
+    lemma_first::<P>(on, start, runs, entries, k + 1);
+    lemma_first::<P>(on, start, runs, entries, k);
+    assert(entries.take(k + 1).drop_last() =~= entries.take(k));
+    if start.1.current() {
+        lemma_last_current::<P>(on, start, runs.take(n), entries.take(k));
+        lemma_last_current::<P>(
+            on,
+            start,
+            runs.take(n + entries[k].made.runs),
+            entries.take(k + 1),
+        );
+    }
+}
+
+/// All along a run that began so, the CPU holds the XCR0 and the IA32_XSS that the VP's record has
+/// (`Switched::current`): also as the last of its entries left it.
+pub proof fn lemma_last_current<P: Processor>(
+    on: P::On,
+    start: (Seq<P::Run>, Switched),
+    runs: Seq<P::Run>,
+    entries: Seq<Entered>,
+)
+    requires
+        all_on_own::<P>(on, start, runs, entries),
+        start.1.current(),
+    ensures
+        last(start.1, entries).current(),
+    decreases entries.len(),
+{
+    if entries.len() > 0 {
+        let n = runs.len() - entries.last().made.runs;
+        lemma_last_current::<P>(on, start, runs.take(n), entries.drop_last());
+        reveal(on_own);
+    }
+}
+
 /// An entry of child block `b` on CPU `p`, which left CPU `q` and block `c` with exit `info`, is one on
 /// the child's own registers (`on_own`), unless a machine check failed it. The CPU held `had` before in
 /// the registers that hv switches itself, and `has` after. The child's record before the entry has the
@@ -239,6 +390,8 @@ pub proof fn lemma_entered<P: Processor>(
         keeps(had, has, true),
         g.regs == b.guest().regs && g.syscall == b.guest().syscall && g.spec_ctrl
             == b.guest().spec_ctrl,
+        determined(g, P::Block::spec_fixed()),
+        determined(c.guest(), P::Block::spec_fixed()),
     ensures
         p.runs().is_prefix_of(q.runs()),
         info.exit is Gated ==> q.runs() == p.runs() && same::<P::Block>(had, has),

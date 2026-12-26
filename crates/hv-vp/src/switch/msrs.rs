@@ -14,6 +14,11 @@ mod tests;
 
 use vstd::prelude::*;
 
+use hv_virt::block::ControlBlock;
+
+#[cfg(verus_keep_ghost)]
+use super::spec::first_msr;
+
 verus! {
 
 /// IA32_LSTAR's place in `SWITCHED_MSRS`, and so in a record's `msrs`.
@@ -33,6 +38,19 @@ pub const XSS_SLOT: usize = 6;
 /// match, so always writing these two costs little.
 pub open spec fn always_written(slot: int) -> bool {
     slot == LSTAR_SLOT as int || slot == CSTAR_SLOT as int
+}
+
+/// The place in `SWITCHED_MSRS` where `enter` and `leave` start around the runs of a child of
+/// backend `B`: past the ones that the backend switches itself, if it does (`spec::first_msr`).
+pub fn first<B: ControlBlock>() -> (slot: usize)
+    ensures
+        slot == first_msr::<B>(),
+{
+    if B::syscall_in_block() {
+        5
+    } else {
+        0
+    }
 }
 
 /// The CPU's values of `SWITCHED_MSRS`, which hv's DispatchVp glue reads and writes with RDMSR and

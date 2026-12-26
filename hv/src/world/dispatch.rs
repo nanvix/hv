@@ -296,8 +296,8 @@ fn page_msr_in<K: RootBackend, D: VendorDomain>(
 }
 
 // `Child::enter` and `leave` take `SWITCHED_MSRS`' first five as the SYSCALL MSRs and
-// KernelGsBase that a backend keeps in the VP's block (`Backend::SYSCALL_IN_BLOCK`), in the order
-// that `set_syscall_msrs` and `syscall_msrs` use (hv-svm's `syscall_named`).
+// KernelGsBase that a backend keeps in the VP's block (hv-virt's `ControlBlock::syscall_in_block`),
+// in the order that `set_syscall_msrs` and `syscall_msrs` use (hv-svm's `syscall_named`).
 const _: () = assert!(
     SWITCHED_MSRS[0] == IA32_STAR
         && SWITCHED_MSRS[1] == IA32_LSTAR
@@ -803,13 +803,11 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         // writing LSTAR and CSTAR always, so that a dispatch's duration doesn't depend on the
         // root's kernel addresses, and the others only where their values differ
         // (`switch::msrs::enter`).
-        let first = if K::SYSCALL_IN_BLOCK {
+        if K::Block::syscall_in_block() {
             let m = &rec.msrs;
             K::set_syscall_msrs(&mut rec.block, [m[0], m[1], m[2], m[3], m[4]]);
-            5
-        } else {
-            0
-        };
+        }
+        let first = msrs::first::<K::Block>();
         msrs::enter(&mut CpuMsrs, first, &rec.msrs, &mut self.root.msrs);
     }
 
@@ -825,12 +823,10 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         // from the record rather than the CPU, which holds the same value: `enter` loaded it, and
         // the VP's accesses to it exit to hv-vp's `child::own::handle`, which writes the record's
         // and has `clear_xss` write the CPU's (`switch::msrs::leave`).
-        let first = if K::SYSCALL_IN_BLOCK {
+        if K::Block::syscall_in_block() {
             rec.msrs[..5].copy_from_slice(&K::syscall_msrs(&rec.block));
-            5
-        } else {
-            0
-        };
+        }
+        let first = msrs::first::<K::Block>();
         msrs::leave(&mut CpuMsrs, first, &self.root.msrs, &mut rec.msrs);
         let all = self.root.xcr0 | self.switched();
         // SAFETY: as in `enter`: XSAVEC keeps the VP's area compacted for its components, which
