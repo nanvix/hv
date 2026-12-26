@@ -13,12 +13,19 @@
 //! is hv's hardware model of the platform's locks (docs/TRUSTED.md). hv refuses to start on any
 //! other host bridge, unless hv.toml's development-only override lets it.
 //!
+//! Firmware must also have left off, on every CPU, the features with which a processor writes memory
+//! by itself, which [`writers`] lists: `check_writers` says which one, if any, is on.
+//!
 //! `check_known`, `check_closed`, and `check_smrr` make hv's decisions in the order that hv's boot
 //! takes them, and a [`Refusal`] says why hv refuses, in the words of hv's log, so that tools that
 //! predict hv's refusals off the machine print hv's own lines.
+//!
+//! [`units`] is the model of these host bridges' VT-d units, and checks that the DMAR leaves none
+//! of them out.
 
 use core::fmt;
 
+use units::Unit;
 use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
@@ -26,6 +33,10 @@ pub mod spec;
 pub mod table;
 #[cfg(test)]
 mod tests;
+pub mod units;
+pub mod writers;
+
+use writers::{Feature, WRITERS, Writer};
 
 verus! {
 
@@ -90,13 +101,14 @@ pub struct Lock {
     pub any: u64,
 }
 
-/// The CONFIG_ADDRESS value that reads the doubleword at `offset` of the host bridge's
-/// configuration space: enable (bit 31), bus 0, device 0, function 0, and the offset's doubleword.
-pub fn config_address(offset: u8) -> (address: u32)
+/// The CONFIG_ADDRESS value that reads the doubleword at `offset` of the configuration space of
+/// `function`, on bus 0: enable (bit 31), `function`'s device (bits 7:3) and function (bits 2:0),
+/// and the offset's doubleword. The host bridge is function 0.
+pub fn config_address(function: u8, offset: u8) -> (address: u32)
     ensures
-        address == spec::config_address(offset),
+        address == spec::config_address(function, offset),
 {
-    0x8000_0000u32 | (offset as u32 & 0xfc)
+    0x8000_0000u32 | (function as u32) << 8 | (offset as u32 & 0xfc)
 }
 
 /// Whether `value`, `lock`'s register, closes `lock`. A register that hv couldn't read (`None`),
@@ -172,7 +184,29 @@ pub fn smrr_covers(base: u64, mask: u64, start: u64, end: u64) -> (r: bool)
     }
 }
 
-/// Why hv refuses to start on the platform's locks.
+/// Whether the processor may have `writer`'s feature, from `max`, its highest basic CPUID leaf, and
+/// `leaf`, the EAX, EBX, ECX, and EDX of `writer`'s leaf.
+pub fn may_have(writer: &Writer, max: u32, leaf: &[u32; 4]) -> (r: bool)
+    ensures
+        r == spec::may_have(*writer, max, leaf@),
+{
+    writer.leaf <= max && (leaf[0] & writer.needs[0] != 0 || leaf[1] & writer.needs[1] != 0
+        || leaf[2] & writer.needs[2] != 0 || leaf[3] & writer.needs[3] != 0)
+}
+
+/// Whether `value`, what `writer`'s MSR reads, has the feature on. Nothing turns it on where the CPU
+/// doesn't have the feature or the MSR (`None`).
+pub fn on(writer: &Writer, value: Option<u64>) -> (r: bool)
+    ensures
+        r == spec::on(*writer, value),
+{
+    match value {
+        Some(value) => value & writer.on != 0,
+        None => false,
+    }
+}
+
+/// Why hv refuses to start on what firmware left, or on its host bridge's VT-d units.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     /// hv doesn't know the locks of the host bridge with these PCI vendor and device IDs.
@@ -185,6 +219,25 @@ pub enum Refusal {
     Smrr { base: Option<u64>, mask: Option<u64>, start: u64, end: u64 },
     /// The SMRR of the CPU that hv numbers `index` isn't the bootstrap processor's.
     CpuSmrr { index: u32 },
+    /// Firmware left `writer`'s feature on, on the CPU that hv numbers `index`: its MSR reads
+    /// `value`.
+    Writes { index: u32, writer: Writer, value: Option<u64> },
+    /// MCHBAR, which reads `mchbar`, has its window off, or not where hv can read all of it, so hv
+    /// can't tell where the VT-d units are.
+    Mchbar { mchbar: u64 },
+    /// `unit` is off, though there's a device behind it: its register reads `bar`.
+    UnitOff { unit: Unit, bar: u64 },
+    /// The DMAR leaves out `unit`, whose registers are `at` this address, though there's a device
+    /// behind it.
+    UnitLeftOut { unit: Unit, at: u64 },
+    /// `unit`'s registers are `at` this address, and so are those of another device's unit.
+    UnitsShareBase { unit: Unit, at: u64 },
+    /// PCIEXBAR, which reads `pciexbar`, has room for a second PCI segment, where the processor's
+    /// Thunderbolt ports may be.
+    SecondSegment { pciexbar: u32 },
+    /// The Thunderbolt port at this function of 00:07 has IDs that hv doesn't know, so it can't
+    /// tell which unit is the port's.
+    UnknownPort { function: u8, vendor: u16, device: u16 },
 }
 
 /// A refusal as hv's log says it, after `hv: error: `: "hv refuses to start: ", then why.
@@ -247,6 +300,31 @@ pub fn check_smrr(base: Option<u64>, mask: Option<u64>, tsegmb: u32, bgsm: u32) 
     }
 }
 
+/// Checks that firmware left every feature of [`WRITERS`] off on the CPU that hv numbers `index`,
+/// from `values`, what the MSR of each reads there, in order (`on`): if not, hv refuses with the
+/// first that's on.
+pub fn check_writers(index: u32, values: &[Option<u64>; 4]) -> (r: Result<(), Refusal>)
+    ensures
+        r is Ok <==> forall|i: int| 0 <= i < 4 ==> !#[trigger] spec::on(WRITERS@[i], values@[i]),
+        r matches Err(refusal) ==> exists|i: int|
+            0 <= i < 4 && #[trigger] spec::on(WRITERS@[i], values@[i]) && refusal == (
+            Refusal::Writes { index, writer: WRITERS@[i], value: values@[i] }),
+{
+    let mut i = 0;
+    while i < 4
+        invariant
+            i <= 4,
+            forall|j: int| 0 <= j < i ==> !#[trigger] spec::on(WRITERS@[j], values@[j]),
+        decreases 4 - i,
+    {
+        if on(&WRITERS[i], values[i]) {
+            return Err(Refusal::Writes { index, writer: WRITERS[i], value: values[i] });
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
 /// Says why hv refuses to start, for its log. Verus has no model of `core::fmt`, so it skips this
 /// (docs/TRUSTED.md).
 #[verifier::external]
@@ -296,6 +374,48 @@ impl fmt::Display for Refusal {
             },
             Refusal::CpuSmrr { index } => {
                 write!(f, "CPU {index}'s SMRR differs from the bootstrap processor's")
+            },
+            Refusal::Writes { index, writer, value } => {
+                let (feature, msr) = match writer.feature {
+                    Feature::ProcessorTrace => ("Processor Trace", "IA32_RTIT_CTL"),
+                    Feature::HardwareFeedback => (
+                        "the hardware feedback interface",
+                        "IA32_HW_FEEDBACK_CONFIG",
+                    ),
+                    Feature::Pebs => ("PEBS", "IA32_PEBS_ENABLE"),
+                    Feature::RemoteActionRequests => ("Remote Action Requests", "MSR_RAR_CONTROL"),
+                };
+                write!(f, "firmware left {feature} on, with which CPU {index} writes memory by ")?;
+                write!(f, "itself: {msr} (MSR {:#x}) ", writer.msr)?;
+                reading(f, value)
+            },
+            Refusal::Mchbar { mchbar } => {
+                f.write_str("hv can't tell where the host bridge's VT-d units are: MCHBAR ")?;
+                reading(f, Some(mchbar))
+            },
+            Refusal::UnitOff { unit, bar } => {
+                let (devices, register) = unit.names();
+                write!(f, "nothing translates the DMA of {devices}: {register} ")?;
+                reading(f, Some(bar))?;
+                f.write_str(", so its VT-d unit is off")
+            },
+            Refusal::UnitLeftOut { unit, at } => {
+                let (devices, register) = unit.names();
+                write!(f, "nothing translates the DMA of {devices}: the DMAR leaves out ")?;
+                write!(f, "{register}'s VT-d unit, at {at:#x}")
+            },
+            Refusal::UnitsShareBase { unit, at } => {
+                let (devices, _) = unit.names();
+                write!(f, "the VT-d unit of {devices} is at {at:#x}, and so is another one")
+            },
+            Refusal::SecondSegment { pciexbar } => {
+                f.write_str("hv can't tell where the Thunderbolt ports are: PCIEXBAR ")?;
+                reading(f, Some(pciexbar.into()))?;
+                f.write_str(", with room for a second PCI segment")
+            },
+            Refusal::UnknownPort { function, vendor, device } => {
+                write!(f, "hv doesn't know the VT-d unit of the Thunderbolt port at ")?;
+                write!(f, "00:07.{function}, {vendor:04x}:{device:04x}")
             },
         }
     }

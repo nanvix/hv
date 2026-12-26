@@ -115,9 +115,9 @@ fn msr_exits_follow_the_policy() {
 }
 
 #[test]
-fn interrupts_end_a_child_run() {
+fn interrupts_end_a_child_run_and_nmis_are_mailbox_work() {
     assert_eq!(child(Exit::ExternalInterrupt), Disposition::ToRoot);
-    assert_eq!(child(Exit::Nmi), Disposition::ToRoot);
+    assert_eq!(child(Exit::Nmi), Disposition::Nmi);
     assert_eq!(root(Exit::Nmi), Disposition::Nmi);
     // An entry that the gate held back is a kick that came before the entry.
     assert_eq!(child(Exit::Gated), Disposition::ToRoot);

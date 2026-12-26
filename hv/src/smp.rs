@@ -52,8 +52,10 @@ pub fn kick(cpu: &PerCpu) {
     }
 }
 
-/// Interrupts a VP run on the observed CPU, even if it is between planning and entry.
-/// A stale index may interrupt a later run; it never chooses a guest interrupt recipient.
+/// Has the VP's run on the observed CPU plan again, even if it is between planning and entry: the
+/// VP exits, or the closed gate holds its entry back. The run then goes on, or ends
+/// (`hv_vp::child::run`). A stale index may do so to a later run; it never chooses a guest
+/// interrupt recipient.
 pub(crate) struct VpKicks;
 
 impl Kick for VpKicks {

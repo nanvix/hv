@@ -7,10 +7,25 @@
 //! hv plans each entry's events, checks the control block against the entry checks, enters the
 //! child, and handles the exits that it handles itself, reflecting the exceptions that it
 //! intercepts, until an exit needs the VMM or hv returns the CPU to the root on its own: at a
-//! physical interrupt or an NMI, when its entry gate held the entry back, after it reflects an
-//! exception whose exit interrupted another delivery, and after `HANDLED_LIMIT` exits in a row
-//! that it handled itself. So a run ends within `HANDLED_LIMIT` entries, whatever the child does.
-//! A machine check stops hv instead (`Stop::MachineCheck`).
+//! physical interrupt, when a kick came for something that the run can't serve (below), when its
+//! entry gate held the entry back, after it reflects an exception whose exit interrupted another
+//! delivery, after `HANDLED_LIMIT` exits in a row that it handled itself, a kick's NMI among them,
+//! and at a second kick's NMI in a row (`second_kick`). So a run ends within `HANDLED_LIMIT`
+//! entries, whatever the child does and whoever kicks its CPU, and one of the root's interrupts
+//! usually waits through two kicks' exits at most (`at_bound`). A machine check stops hv instead
+//! (`Stop::MachineCheck`).
+//!
+//! A first kick doesn't end a run by itself. hv's NMI handler does the work of a shootdown's kick and of
+//! the watchdog's (`Host::nmi`). Anything else that a kick comes for, such as an interrupt for the
+//! VP, waits for the run, and its sender closes the CPU's entry gate before it kicks. So before
+//! each plan, the run opens the gate if it's closed, and only then looks for what ends it: an NMI,
+//! an INIT or a SIPI that hv owes the root's vCPU (`Host::reopen`), and the mark of another VP's
+//! TLB flush (`HeldBus::is_stale`). The plan finds the rest. Whatever comes later closes the gate
+//! again, which the entry checks last. `signal::window` proves this order for what hv owes the
+//! root. The first plan's opening matters too: a dispatch names its CPU in the VP's slot well
+//! before it plans, and without it, a kick that comes meanwhile would hold back an entry that has
+//! what it came for.
+//!
 //! Every event that hv was about to deliver stays pending across the return: a delivery to redo in
 //! the record, or an asserted event in the host's set. The VMM gets the windows that it asked
 //! for, once hv's own events are in, and never sees a nested fault that the partition's tables no
@@ -1172,11 +1187,12 @@ pub proof fn yielded_a<B: ControlBlock>(late: Late<B>)
 {
 }
 
-/// Right before a VP's run returns the CPU to the root before it planned an entry, for the proofs
-/// (T7): the record `rec` and the run page's PIC vector `pic` are the ones that the run's iteration
-/// started with (`start`, `left`), as the run's start or the last exit's handling left them, PIC
-/// mark included, which is hv-spec's `Exit::Yield` from there (`switch::unplanned`). Like
-/// `yielded`, it only requires, and it does nothing.
+/// Right before a VP's run returns the CPU to the root before it planned an entry, or at one of its
+/// bounds (`at_bound`), for the proofs (T7): the record `rec` and the run page's PIC vector `pic`
+/// are the ones that the run's iteration started with, or would have (`start`, `left`), as the
+/// run's start or the last exit's handling left them, PIC mark included, which is hv-spec's
+/// `Exit::Yield` from there (`switch::unplanned`). Like `yielded`, it only requires, and it does
+/// nothing.
 pub proof fn unplanned<B>(start: Record<B>, rec: Record<B>, left: Option<u8>, pic: Option<u8>)
     requires
         rec == start,
@@ -1229,11 +1245,19 @@ fn requeue<B: ControlBlock>(
 /// completes, and no triple fault or unsupported exit, which shut the VP down. A stage B VP's
 /// access to its xAPIC page is one too, since `d` returns it to the root, but hv may take it back
 /// (`page::page_exit`): hv completes the MOV, or has the VP make it again. If the run then returns,
-/// for a receiver that the access woke, an EOI that the vLAPIC broadcast, or the limit of handled
-/// exits, `finish_exit` states no `exited` there.
+/// for a receiver that the access woke, or an EOI that the vLAPIC broadcast, `finish_exit` states
+/// no `exited` there. Nor does it after a nested fault that the tables no longer cause, from which
+/// the run goes on (`went_on`).
 pub open spec fn forwarded(d: Disposition, e: Exit) -> bool {
     &&& d is ToRoot
     &&& !(e is Hlt || e is TripleFault || e is Unsupported)
+}
+
+/// hv handles an exit that disposition `d` routes without changing the VP's state but its delivery
+/// to redo (`keep`), and the run goes on: hv serves an NMI (`Host::nmi`), plans its own events
+/// again after one of its windows, or drops an INIT.
+pub open spec fn passed(d: Disposition) -> bool {
+    d is Nmi || d is Deliver || d is Drop
 }
 
 /// What a VP's run left of the VP when it returned the CPU to the root after an exit that it
@@ -1286,9 +1310,23 @@ pub proof fn exited<P: Processor>(cpu: P, exited: Exited<P::Block>)
 {
 }
 
-/// `handle_exit` forwarded an exit (`forwarded`): it changed only the record's delivery to redo,
-/// from `ran` to `rec` (`spec_keep`). Opaque, so that `finish_exit`'s query doesn't reason about
-/// records' fields (#2602).
+/// Right before the run goes on after an exit that changed nothing of the VP's state but its
+/// delivery to redo, for the proofs (T7): hv passed over the exit (`passed`), or it was a nested
+/// fault that the tables no longer cause. The run left the VP as `exited` says (`Exited::ok`), so
+/// the record holds the VP as the exit left it, and it's the exit that the backend reported
+/// (`Exited::report`) and that the entry on `cpu` returned (`returned`). Like `exited`, it only
+/// requires, and it does nothing.
+pub proof fn went_on<P: Processor>(cpu: P, exited: Exited<P::Block>)
+    requires
+        exited.ok(),
+        reports(exited.info, exited.report()),
+        returned(cpu, exited.ran.block, exited.info),
+{
+}
+
+/// `handle_exit` forwarded an exit (`forwarded`), or passed over it (`passed`): it changed only the
+/// record's delivery to redo, from `ran` to `rec` (`spec_keep`). Opaque, so that `finish_exit`'s
+/// query doesn't reason about records' fields (#2602).
 #[verifier::opaque]
 pub open spec fn redone<B>(
     ran: Record<B>,
@@ -1299,8 +1337,8 @@ pub open spec fn redone<B>(
     rec == Record { redo: spec_keep(info.interrupted, held), ..ran }
 }
 
-/// A record that `handle_exit` forwarded an exit with (`redone`), and that the run then gave only a
-/// new PIC mark, is the one that `exited` requires.
+/// A record that `handle_exit` forwarded or passed over an exit with (`redone`), and that the run
+/// then gave only a new PIC mark, is the one that `exited` and `went_on` require.
 proof fn lemma_redone<B>(
     ran: Record<B>,
     handled_rec: Record<B>,
@@ -1338,12 +1376,12 @@ pub open spec fn fatal(e: Exit, stop: Stop) -> bool {
 }
 
 /// The run may end for `stop` at exit `info`, which `route` returns to the root, and which doesn't
-/// shut the VP down: as hv's own return at an external interrupt and an NMI, which are the CPU's, and
-/// at every other with the exit itself, for the VMM. A nested fault may also be `fatal`. A stage B VP's
-/// may end the run as hv's own return as well, but only after hv's work for it (`steps::Own`).
+/// shut the VP down: as hv's own return at an external interrupt, which is the CPU's, and at every
+/// other with the exit itself, for the VMM. A nested fault may also be `fatal`. A stage B VP's may
+/// end the run as hv's own return as well, but only after hv's work for it (`steps::Own`).
 pub open spec fn handed(info: ExitInfo, stop: Stop) -> bool {
     match info.exit {
-        Exit::ExternalInterrupt | Exit::Nmi => stop is Interrupted,
+        Exit::ExternalInterrupt => stop is Interrupted,
         Exit::NestedFault { .. } => stop == Stop::Exit(info) || fatal(info.exit, stop),
         _ => stop == Stop::Exit(info),
     }
@@ -1351,9 +1389,10 @@ pub open spec fn handed(info: ExitInfo, stop: Stop) -> bool {
 
 /// Where the run goes after exit `info`, which disposition `d` routes and hv doesn't handle itself,
 /// as `r` says (`unserved_exit`): it ends with a shutdown at an exit that shuts the VP down
-/// (`shuts`), and for the exit's own reason at any other that `d` returns to the root (`handed`), but
-/// perhaps a nested fault, which the partition's tables may no longer cause; it ends where `d` resets
-/// the machine, for a machine check or not; and it goes on after one of hv's own windows, and an INIT.
+/// (`shuts`), and for the exit's own reason at any other that `d` returns to the root (`handed`),
+/// but perhaps a nested fault, which the partition's tables may no longer cause; it ends where `d`
+/// resets the machine, for a machine check or not; and it goes on after an NMI, one of hv's own
+/// windows, and an INIT.
 pub open spec fn leads(d: Disposition, info: ExitInfo, r: Option<(Stop, bool)>) -> bool {
     match d {
         Disposition::ToRoot => if shuts(d, info.exit) {
@@ -1369,7 +1408,7 @@ pub open spec fn leads(d: Disposition, info: ExitInfo, r: Option<(Stop, bool)>) 
         } else {
             Stop::Reset
         },
-        Disposition::Deliver | Disposition::Drop => r is None,
+        Disposition::Nmi | Disposition::Deliver | Disposition::Drop => r is None,
         _ => true,
     }
 }
@@ -2035,6 +2074,14 @@ impl<'a, R, M: Records<R>, K: Kick> ApicBus<'a, R, M, K> {
         self.directory.take_stale(self.partition, self.vp as u64)
     }
 
+    /// Whether the sender has a stale mark, which stays (`HeldBus::is_stale`).
+    fn is_stale(&self) -> bool
+        requires
+            self.wf(),
+    {
+        self.directory.is_stale(self.partition, self.vp as u64)
+    }
+
     /// Flushes the VPs of `targets` in the sender's partition, for the sender (`HeldBus::flush`).
     fn flush(&self, targets: &[u64; VP_WORDS])
         requires
@@ -2352,6 +2399,13 @@ pub trait Host<B: ControlBlock>: RawReader {
         ensures
             final(calls)@.made() == old(calls)@.made().push(Call::Nmi),
     ;
+
+    /// Before each plan, opens the CPU's entry gate if a kick closed it, and then looks whether hv
+    /// owes the root anything on this CPU: an NMI, or an INIT or a SIPI for its vCPU
+    /// (`signal::window`'s `Clear` and `Look`). True if it owes nothing, so that the VP may enter.
+    /// Otherwise the run ends, and the root's run loop takes what it's owed. A wrong answer would
+    /// only make the root wait, so no theorem needs one.
+    fn reopen(&mut self) -> bool;
 
     /// The partition's MSR policy covers `msr`: hv handles its accesses, rather than the VMM. Only
     /// an MSR that a policy can hold is covered (`spec::handleable`).
@@ -5318,7 +5372,7 @@ pub open spec fn handled_as<B: ControlBlock>(
     let x = e.info.exit;
     let on = r is None || r == Some((Stop::Interrupted, true));
     &&& leads(d, e.info, r)
-    &&& forwarded(d, x) || d is Deliver || d is Drop ==> redone(e.ran, e.rec, e.info, e.held)
+    &&& forwarded(d, x) || passed(d) ==> redone(e.ran, e.rec, e.info, e.held)
     &&& shuts(d, x) ==> shut_off(e.ran, e.rec, e.info, e.held)
     &&& halts_out(d, x) ==> halted_off(e.ran, e.rec, e.info, e.held)
     &&& serves_itself(e.ran.apic, d, x) ==> {
@@ -5331,7 +5385,7 @@ pub open spec fn handled_as<B: ControlBlock>(
     }
     &&& log.1 == if serves_itself(e.ran.apic, d, x) {
         own::spec::calls(log.0, e.ran.block.guest(), x)
-    } else if d is ToRoot && x is Nmi {
+    } else if d is Nmi {
         log.0.push(Call::Nmi)
     } else {
         log.0
@@ -5605,9 +5659,9 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
 /// Handles exit `info` for `handle_exit`, whose parameters and result it has, where `route` doesn't
 /// have hv handle it itself (`disposition`). hv keeps the delivery to redo (`keep`), and the run
 /// stops: for the root, with the VP shut down, or to stop the machine. Or the VP runs again (None):
-/// after one of hv's own windows, an INIT, or a nested fault that the partition's tables no longer
-/// cause. Its own function, so that `handle_exit`'s proof has one path for all of these exits
-/// (#3034). The run's log, `calls`, takes the NMI of an NMI's exit (`Host::nmi`).
+/// after an NMI, one of hv's own windows, an INIT, or a nested fault that the partition's tables no
+/// longer cause. Its own function, so that `handle_exit`'s proof has one path for all of these
+/// exits (#3034). The run's log, `calls`, takes an NMI's (`Host::nmi`).
 #[allow(clippy::too_many_arguments, reason = "`handle_exit`'s")]
 fn unserved_exit<B: ControlBlock, H: Host<B>>(
     rec: &mut Record<B>,
@@ -5646,12 +5700,16 @@ fn unserved_exit<B: ControlBlock, H: Host<B>>(
         r is None ==> final(rec).block.guest().activity == old(rec).block.guest().activity,
         final(rec).xcr0 == old(rec).xcr0 && final(rec).msrs == old(rec).msrs,
         bus.of_side(final(last)@),
-        forwarded(disposition, info.exit) || disposition is Deliver || disposition is Drop
-            ==> redone(*old(rec), *final(rec), info, held),
+        forwarded(disposition, info.exit) || passed(disposition) ==> redone(
+            *old(rec),
+            *final(rec),
+            info,
+            held,
+        ),
         leads(disposition, info, r),
         shuts(disposition, info.exit) ==> shut_off(*old(rec), *final(rec), info, held),
         halts_out(disposition, info.exit) ==> halted_off(*old(rec), *final(rec), info, held),
-        final(calls)@.made() == if disposition is ToRoot && info.exit is Nmi {
+        final(calls)@.made() == if disposition is Nmi {
             old(calls)@.made().push(Call::Nmi)
         } else {
             old(calls)@.made()
@@ -5661,12 +5719,14 @@ fn unserved_exit<B: ControlBlock, H: Host<B>>(
     let ghost ok = ready(rec.block, caps);
     rec.redo = keep(bus, rec.apic, carried, info.interrupted, held, last, steps);
     match disposition {
+        // If a kick sent the NMI, what it came for was there first. So the run finds it before
+        // its next entry, as it does an NMI that hv then owes the root (`run`).
+        Disposition::Nmi => {
+            host.nmi(calls);
+            None
+        },
         Disposition::ToRoot => match info.exit {
             Exit::ExternalInterrupt => Some((Stop::Interrupted, false)),
-            Exit::Nmi => {
-                host.nmi(calls);
-                Some((Stop::Interrupted, false))
-            },
             Exit::NestedFault { gpa, access, reserved, .. } => {
                 if reserved && host.malformed(gpa) {
                     Some((Stop::Reset, false))
@@ -5712,7 +5772,7 @@ fn unserved_exit<B: ControlBlock, H: Host<B>>(
             }
         },
         Disposition::Deliver | Disposition::Drop => None,
-        // `Nmi` and `Hypercall` are the root's: `route` gives no child's exit either.
+        // `Hypercall` is the root's: `route` gives it no child's exit.
         _ => Some((Stop::Exit(info), false)),
     }
 }
@@ -5818,9 +5878,10 @@ proof fn exit_ended<P: Processor>(
         lemma_redone(ran, handled, rec, info, held);
         exited(cpu, e);
         steps.add(mid, b.back, after, Step::Forwarded(e, stop->Some_0), to)
-    } else if forwarded(d, info.exit) && page is None || d is Deliver || d is Drop {
+    } else if forwarded(d, info.exit) && page is None || passed(d) {
         lemma_redone(ran, handled, rec, info, held);
-        assert(passes(info.exit)) by {
+        went_on(cpu, e);
+        assert(passes(info.exit) && (d is Nmi) == (info.exit is Nmi)) by {
             reveal(routed);
         }
         steps.add(mid, b.back, after, Step::Passed(e), to)
@@ -5862,11 +5923,11 @@ proof fn exit_ended<P: Processor>(
         }
     } else {
         // `route` stops the machine for a child's exit only where that's `fatal`, and gives none to
-        // `Nmi` or `Hypercall`, which are the root's.
+        // `Hypercall`, which is the root's.
         assert(d is Reset ==> info.exit is MachineCheck || info.exit is NestedMisconfig) by {
             reveal(routed);
         }
-        assert(!(d is Nmi || d is Hypercall)) by {
+        assert(!(d is Hypercall)) by {
             reveal(routed);
         }
         let step = if stop matches Some(s) && fatal(info.exit, s) {
@@ -5884,10 +5945,10 @@ proof fn exit_ended<P: Processor>(
 /// run's PIC vectors `pic`, as the entry's plan left them (`pic_from`, which `entry` witnesses),
 /// which it returns: a vector that the handling displaced goes back to the run page
 /// (`Pic::handled`), and the record's PIC mark follows. If the run then returns the CPU to the root
-/// after an exit that it forwards, it states what the run left of the VP, for the proofs
-/// (`exited`). The run's log, `calls`, has exactly the calls that its steps ask for (`Steps::calls`).
-/// Its own function, so that `run`'s loop, whose proof it made too costly, doesn't see what a
-/// forwarded exit leaves of the record (`redone`).
+/// after an exit that it forwards, or goes on after one that it passed over, it states what the run
+/// left of the VP, for the proofs (`exited`, `went_on`). The run's log, `calls`, has exactly the calls
+/// that its steps ask for (`Steps::calls`). Its own function, so that `run`'s loop, whose proof it made
+/// too costly, doesn't see what such an exit leaves of the record (`redone`).
 #[allow(clippy::too_many_arguments, reason = "`handle_exit`'s, with the run's PIC vectors")]
 #[verifier::spinoff_prover]
 #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
@@ -6459,15 +6520,18 @@ type EntryStart<'a, B> = (
     Tracked<Refreshed<'a>>,
 );
 
-/// What `run` does before each entry of the VP of record `rec`, on the CPU whose slot for its checks
-/// is `checks`: it makes the CPU's cached translations current (`Host::refresh`), and plans the entry
-/// (`plan_entry`). Or the run ends here, as hv's own return, if the partition is closing. A stage B
-/// VP's plan takes what it injects in its own hold (`plan_b`), and a slot that holds no APIC side, or
-/// a VP that isn't active there, ends the run so, too. So does a timer's deadline that hvdrv's timer
-/// would miss, so that hvdrv re-arms it at the deadline that the dispatch reports, with what the plan
-/// took waiting in the record (`requeue`): the record changes only there. The run's log, `calls`, has
-/// the calls that its steps ask for, as before. Its own function, so that `run`'s loop has one path for
-/// all of these returns, which took half of its proof (#3034).
+/// What `run` does before each entry of the VP of record `rec`, on the CPU whose slot for its
+/// checks is `checks`: it opens the CPU's entry gate and looks for what ends the run
+/// (`Host::reopen`, `HeldBus::is_stale`), makes the CPU's cached translations current
+/// (`Host::refresh`), and plans the entry (`plan_entry`). Or the run ends here, as hv's own return,
+/// if hv owes the root something on this CPU, another VP's TLB flush marked the VP, or the
+/// partition is closing. A stage B VP's plan takes what it injects in its own hold (`plan_b`), and
+/// a slot that holds no APIC side, or a VP that isn't active there, ends the run so, too. So does a
+/// timer's deadline that hvdrv's timer would miss, so that hvdrv re-arms it at the deadline that
+/// the dispatch reports, with what the plan took waiting in the record (`requeue`): the record
+/// changes only there. The run's log, `calls`, has the calls that its steps ask for, as before. Its
+/// own function, so that `run`'s loop has one path for all of these returns, which took half of its
+/// proof (#3034).
 #[allow(clippy::too_many_arguments, reason = "`run`'s, with the run's PIC vectors")]
 #[verifier::spinoff_prover]
 fn before_entry<'a, B: ControlBlock, H: Host<B>>(
@@ -6531,6 +6595,17 @@ fn before_entry<'a, B: ControlBlock, H: Host<B>>(
     // What the run's iteration starts from, which a return before the plan leaves (`unplanned`).
     let ghost start = *rec;
     let ghost left = pic.left;
+    // A kick may have closed the CPU's gate, at the last exit or while the dispatch prepared the
+    // run. The run opens it before it looks for what ends it, and before the plan, which finds the
+    // rest. A VP that another VP's TLB flush marked leaves its run, which the flush waits for, and
+    // drops its translations at its next dispatch, which takes the mark.
+    if !host.reopen() || bus.is_stale() {
+        proof {
+            unplanned(start, *rec, left, pic.left);
+            steps@ = returned_early(steps@, *rec, pic.left, Reach::Unasked);
+        }
+        return Err(Stop::Interrupted);
+    }
     let root = rec.block.nested_root();
     let Some(check) = host.refresh(
         bus.partition(),
@@ -6622,31 +6697,67 @@ fn covers<B: ControlBlock, H: Host<B>>(host: &H, apic: bool, exit: Exit) -> (r: 
     }
 }
 
+/// The last two of `exits` are kicks' exits: the second one came with no other exit in between.
+pub open spec fn second_kick(exits: Seq<Exit>) -> bool {
+    exits.len() > 1 && exits[exits.len() - 2] is Nmi && exits.last() is Nmi
+}
+
+/// Counts a run's exit `exit`, which hv handled itself, and returns whether the run ends there, at
+/// one of its two bounds: `HANDLED_LIMIT` such exits, or a second kick's exit in a row
+/// (`second_kick`). `before` are the run's exits before it, `handled` is how many they are, and
+/// `kicked` tells whether a kick's was the last. An NMI goes before an interrupt, so one of the
+/// root's interrupts may still wait after a kick's exit. The next entry lets it in, unless another
+/// kick comes by then. That one's exit ends the run, so the interrupt usually waits through two at
+/// most. But the entry itself can make another exit in between, before the VP runs any code: a
+/// nested fault as hv injects an event, or hv's own interrupt window. That starts the row again, and
+/// `HANDLED_LIMIT` bounds the wait.
+fn at_bound(
+    exit: Exit,
+    handled: &mut u32,
+    kicked: &mut bool,
+    Ghost(before): Ghost<Seq<Exit>>,
+) -> (r: bool)
+    requires
+        *old(handled) == before.len(),
+        before.len() < HANDLED_LIMIT,
+        *old(kicked) == (before.len() > 0 && before.last() is Nmi),
+    ensures
+        *final(handled) == before.push(exit).len(),
+        *final(kicked) == before.push(exit).last() is Nmi,
+        r == (before.push(exit).len() == HANDLED_LIMIT || second_kick(before.push(exit))),
+{
+    let again = *kicked && matches!(exit, Exit::Nmi);
+    *kicked = matches!(exit, Exit::Nmi);
+    *handled += 1;
+    *handled == HANDLED_LIMIT || again
+}
+
 /// Runs the child's VP of record `rec` on `cpu`, where its control block is current, until hv
 /// returns the CPU to the root, and says why, how many exits hv handled itself meanwhile, whether
-/// an entry ran the VP at all, which a closing partition, a block that fails the entry checks, a
-/// stage B VP's timer deadline that hvdrv's timer would miss, or a first entry that's gated or that a
-/// machine check fails prevents, and which of a stage B VP's PIC vectors its run page holds as the run
+/// an entry ran the VP at all, which something that hv owes the root on this CPU, the mark of
+/// another VP's TLB flush, a closing partition, a block that fails the entry checks, a stage B VP's
+/// timer deadline that hvdrv's timer would miss, or a first entry that's gated or that a machine
+/// check fails prevents, and which of a stage B VP's PIC vectors its run page holds as the run
 /// ends. `pic` is the one that the run page holds as the run starts, which the run injects once the
 /// vLAPIC accepts the PIC's interrupts and the VP can take it, and which an exit's handling that
 /// displaces it gives back. The VP is active as the run starts, and before each entry: an entry
-/// leaves it so (`Processor::enter`), and so does each exit after which the run goes on. It enters the
-/// VP at most
-/// `HANDLED_LIMIT` times, each time after the block passes the entry checks (T8) and only outside
-/// 32-bit PAE paging mode, whose page-directory pointers v0 doesn't load. It runs a checkable
-/// record, as DispatchVp's are, and keeps it checkable (T7, `record::spec::checkable`), so it
-/// plans no injection in a block that it leaves without entering it, and each exit's record has
-/// the guest that hv keeps a ready block's (`record::spec::child_guest`). A completed ICR that
-/// reaches a sleeping receiver ends the run interrupted, with its exact receipt bitmap;
-/// active-only delivery lets it continue. A stage B VP's APIC side, and the bus on which its ICR
-/// sends, are `bus`'s, the dispatch's, which hands the run only its held slot's side and its sends,
-/// never the `ApicBus` itself (`HeldBus`). The run leaves in `last` the last entry of the side's
-/// history that its holds of the side found or wrote, which its dispatch's read of the TPR's class
-/// then comes at or after (`Host::shown`), or `last` as it was if it holds the side in none. Its log,
-/// `calls`, has exactly the calls of the host that its steps ask for (`Steps::calls`). Where its last
-/// step says that the gate held the entry back (`Steps::gated`), it leaves the block of such an entry
-/// (`held_back`). The runs of guests that the CPU made meanwhile are the ones of its steps' entries, and
-/// in each the VP ran on its own registers (`runs::all_on_own`, T6), unless a machine check stops hv.
+/// leaves it so (`Processor::enter`), and so does each exit after which the run goes on. It enters
+/// the VP at most `HANDLED_LIMIT` times, and never after a second kick's exit in a row
+/// (`second_kick`), each time after the block passes the entry checks (T8) and only outside 32-bit
+/// PAE paging mode, whose page-directory pointers v0 doesn't load. It runs a checkable record, as
+/// DispatchVp's are, and keeps it checkable (T7, `record::spec::checkable`), so it plans no
+/// injection in a block that it leaves without entering it, and each exit's record has the guest
+/// that hv keeps a ready block's (`record::spec::child_guest`). A completed ICR that reaches a
+/// sleeping receiver ends the run interrupted, with its exact receipt bitmap; active-only delivery
+/// lets it continue. A stage B VP's APIC side, and the bus on which its ICR sends, are `bus`'s, the
+/// dispatch's, which hands the run only its held slot's side and its sends, never the `ApicBus`
+/// itself (`HeldBus`). The run leaves in `last` the last entry of the side's history that its holds
+/// of the side found or wrote, which its dispatch's read of the TPR's class then comes at or after
+/// (`Host::shown`), or `last` as it was if it holds the side in none. Its log, `calls`, has exactly
+/// the calls of the host that its steps ask for (`Steps::calls`). Where its last step says that the
+/// gate held the entry back (`Steps::gated`), it leaves the block of such an entry (`held_back`).
+/// The runs of guests that the CPU made meanwhile are the ones of its steps' entries, and in each
+/// the VP ran on its own registers (`runs::all_on_own`, T6), unless a machine check stops hv.
 #[allow(clippy::too_many_arguments, reason = "the VP, its dispatch's state, and its steps")]
 #[verifier::spinoff_prover]
 pub fn run<P: Processor, H: Host<P::Block>>(
@@ -6719,7 +6830,10 @@ pub fn run<P: Processor, H: Host<P::Block>>(
     proof {
         runs::lemma_none::<P>(cpu.runs_on(), (cpu.runs(), Switched::of(regs@, *rec)));
     }
+    // The run's exits so far, all of which hv handled itself.
+    let ghost mut exits: Seq<Exit> = Seq::empty();
     let mut handled: u32 = 0;
+    let mut kicked = false;
     let mut entered = false;
     let mut pic = Pic { left: pic, carried: pic_of(rec.redo, rec.redo_pic) };
     loop
@@ -6736,6 +6850,9 @@ pub fn run<P: Processor, H: Host<P::Block>>(
                 steps@.entries(),
             ),
             handled < HANDLED_LIMIT,
+            !second_kick(exits),
+            handled == exits.len(),
+            kicked == (exits.len() > 0 && exits.last() is Nmi),
             rec.wf(),
             rec.keeps_areas(*old(rec)),
             spec_ctrl_apart::<P>(old(rec).block.guest().filter, cpu.runs_on()),
@@ -6887,6 +7004,8 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             calls,
             regs,
         );
+        // What the exit's handling left, which the return at a bound must keep (`unplanned`).
+        let ghost (settled, settled_left) = (*rec, settled_pic.left);
         pic = settled_pic;
         if let Some((stop, counted)) = r {
             return (
@@ -6901,12 +7020,15 @@ pub fn run<P: Processor, H: Host<P::Block>>(
                 wake,
             );
         }
-        handled += 1;
-        if handled == HANDLED_LIMIT {
+        if at_bound(info.exit, &mut handled, &mut kicked, Ghost(exits)) {
             proof {
+                unplanned(settled, *rec, settled_left, pic.left);
                 steps@ = returned_early(steps@, *rec, pic.left, Reach::Unasked);
             }
             return (Stop::Interrupted, handled, true, pic.left, None);
+        }
+        proof {
+            exits = exits.push(info.exit);
         }
     }
 }

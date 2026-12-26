@@ -27,7 +27,7 @@ use super::outside::{ITEMS, cfg_test, end, is_punct, unraw};
 /// those. T1's is that TranslateGva's walk loads a word of RAM only where the child's address space
 /// maps it: `load_ram` is hv-paging's load for that walk, and hv-partition's port to it. T4's is
 /// that each CPU has one slot for its checks before an entry (hv-virt's `CheckSlot`), so that a
-/// check's token is of the CPU's latest one: only `check_slot` makes a slot, for hv's glue too, and
+/// check's token is of the CPU's latest one: `check_slot` is the one function that makes a slot, and
 /// only hv-svm's run takes a check back from a loan of one (`callers_check`), for its first VMRUN.
 const RESTRICTED: [(&str, &str); 15] = [
     ("callers_check", "T4"),

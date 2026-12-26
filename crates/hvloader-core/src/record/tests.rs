@@ -1,9 +1,10 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_bm_format::bootinfo::Reading;
 use hv_boot::locks::table;
 
-use super::{Cpu, digest, lock_msrs, mtrr_msrs, mtrrs, smrr_elsewhere, vmx_msrs};
+use super::{Cpu, digest, lock_msrs, mtrr_msrs, mtrrs, smrr_elsewhere, vmx_msrs, vtd_bases};
 
 #[test]
 fn lists_the_mtrrs_that_ia32_mtrrcap_reports() {
@@ -106,6 +107,55 @@ fn reads_the_lock_msrs_that_hvloader_may() {
         ..Cpu::default()
     };
     assert!(locks(guest, known, &[]).is_empty());
+}
+
+#[test]
+fn reads_the_registers_that_place_the_processors_own_vtd_units() {
+    const CONFIG: u32 = Reading::CONFIG;
+    const MCHBAR: u32 = Reading::MCHBAR;
+    // The registers read on the host bridge `ids`, where only the functions `there` are.
+    let bases = |ids: u32, mchbar: u32, there: &[u32]| {
+        let mut read = Vec::new();
+        let bridge = |offset| match offset {
+            0 => ids,
+            0x48 => mchbar,
+            _ => panic!("read {offset:#x}"),
+        };
+        vtd_bases(bridge, |space, index| {
+            read.push((space, index));
+            let absent = space == CONFIG && !there.contains(&(index >> 8));
+            Ok::<_, ()>(if absent { 0xffff_ffff } else { 0 })
+        })
+        .unwrap();
+        read
+    };
+    let units = [(MCHBAR, 0x5410), (MCHBAR, 0x5400)];
+    let (graphics, imaging) = ((CONFIG, 0x1000), (CONFIG, 0x2800));
+    // The 12th generation's H line, with neither device, and with both.
+    let bare = [&units[..], &[graphics, imaging]].concat();
+    assert_eq!(bases(0x4641_8086, 0xfedc_0001, &[]), bare);
+    let both = [
+        &units[..],
+        &[graphics, (CONFIG, 0x10c8), (CONFIG, 0x10cc)],
+        &[imaging, (CONFIG, 0x28f0), (CONFIG, 0x28f4)],
+        &[(MCHBAR, 0x7880)],
+    ];
+    assert_eq!(
+        bases(0x4641_8086, 0xfedc_0001, &[0x10, 0x28]),
+        both.concat()
+    );
+    // The 11th's Thunderbolt ports, whichever are there.
+    let ports = [
+        [(CONFIG, 0x3800), (MCHBAR, 0x7888)],
+        [(CONFIG, 0x3900), (MCHBAR, 0x7890)],
+        [(CONFIG, 0x3a00), (MCHBAR, 0x7898)],
+        [(CONFIG, 0x3b00), (MCHBAR, 0x78a0)],
+    ];
+    let eleventh = [bare, ports.concat()].concat();
+    assert_eq!(bases(0x9a14_8086, 0xfedc_0001, &[]), eleventh);
+    // None on another host bridge, or where MCHBAR's window is off.
+    assert!(bases(0x29c0_8086, 0xfedc_0001, &[]).is_empty());
+    assert!(bases(0x9a14_8086, 0xfedc_0000, &[]).is_empty());
 }
 
 #[test]

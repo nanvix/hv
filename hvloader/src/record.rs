@@ -15,6 +15,7 @@ use hv_bm_format::bootinfo::{
     Cpuid, MemoryMap, Payload, Reading, Rejected, Tag, VtdQueue, VtdUnit, Writer,
 };
 use hv_boot::locks;
+use hv_boot::locks::units::{HOST_BRIDGE, MCHBAR, WINDOW_BASE};
 use hv_intrinsics::msr;
 use hvloader_core::record;
 use uefi::boot;
@@ -98,6 +99,7 @@ pub fn write(
     full |= writer.section(Tag::CPUID, cpuid).is_err();
     full |= writer.section(Tag::VMX, vmx).is_err();
     full |= writer.section(Tag::LOCKS, platform_locks).is_err();
+    full |= writer.section(Tag::VTD_BASES, vtd_bases).is_err();
     // The units, where the record can tell them: none without a DMAR, and unknown if the lookup
     // failed, the DMAR doesn't parse, or hv refuses a unit's register base, which leaves their
     // sections out.
@@ -285,6 +287,30 @@ fn platform_locks(payload: &mut Payload<'_, '_>) -> Result<(), Rejected> {
     })
 }
 
+/// Puts in `payload` readings of the registers that place the processor's own VT-d units, which hv
+/// compares the DMAR with (hv's `vtd::check_units`), on a host bridge that hv knows
+/// (`hvloader_core::record::vtd_bases`).
+fn vtd_bases(payload: &mut Payload<'_, '_>) -> Result<(), Rejected> {
+    let mchbar = u64::from(config(MCHBAR)) | u64::from(config(MCHBAR + 4)) << 32;
+    record::vtd_bases(config, |space, index| {
+        let value = if space == Reading::CONFIG {
+            pci::read(locks::config_address((index >> 8) as u8, index as u8)).into()
+        } else {
+            // SAFETY: `vtd_bases` reads the window only where the host bridge is one of hv-boot's
+            // table and MCHBAR has it on: 128 KiB of registers, which the firmware's identity map
+            // covers as it covers the units'. `index` is a multiple of 8 in it, from a base that's
+            // a multiple of the window's size, and reading a register there changes nothing.
+            unsafe { register(mchbar & WINDOW_BASE, index.into()) }
+        };
+        payload.entry(&Reading {
+            space,
+            index,
+            value,
+        })?;
+        Ok(value)
+    })
+}
+
 /// Puts in `payload` readings of the MTRRs, where CPUID reports them: IA32_MTRRCAP, then those that
 /// it reports (`hvloader_core::record::mtrr_msrs`).
 fn mtrrs(payload: &mut Payload<'_, '_>) -> Result<(), Rejected> {
@@ -316,7 +342,7 @@ unsafe fn read_msr(payload: &mut Payload<'_, '_>, index: u32) -> Result<u64, Rej
 /// The doubleword at `offset` of the host bridge's configuration space, through the legacy
 /// configuration ports, as hv's lock check reads it.
 fn config(offset: u8) -> u32 {
-    pci::read(locks::config_address(offset))
+    pci::read(locks::config_address(HOST_BRIDGE, offset))
 }
 
 /// The ACPI regions of a memory map, ACPI reclaim and NVS memory, where hv reads the firmware's
@@ -440,13 +466,13 @@ fn vtd_queues(
     Ok(())
 }
 
-/// The register at `offset` from a VT-d unit's register base, `base`.
+/// The register at `offset` from `base`, a VT-d unit's register base or MCHBAR's window's.
 ///
 /// # Safety
 ///
-/// `base` is a unit's register base, nonzero and page-aligned, which the firmware's identity map
-/// covers as it covers the rest of the address space, and `offset` that of one of the unit's
-/// registers, which reads change nothing on.
+/// `base` is page-aligned, and a unit's nonzero register base or the window's, which the firmware's
+/// identity map covers as it covers the rest of the address space, and `offset` that of one of the
+/// registers there, which reads change nothing on.
 unsafe fn register<T>(base: u64, offset: u64) -> T {
     // SAFETY: the caller's; the registers are aligned to their sizes, from a page-aligned base.
     unsafe { ((base + offset) as *const T).read_volatile() }

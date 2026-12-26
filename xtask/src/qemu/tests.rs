@@ -177,8 +177,15 @@ fn msr_record<'a>(
     writer.finish()
 }
 
-/// Writes VT-d's sections: a unit's registers at each of `units`, and a queue at each of `queues`.
+/// Writes VT-d's sections: a unit's registers at each of `units`, a queue at each of `queues`, and
+/// no reading of the processor's own units, whose host bridge hv doesn't know.
 fn vtd(writer: &mut Writer<'_>, units: &[u64], queues: &[u64]) {
+    dmars_units(writer, units, queues);
+    writer.section(Tag::VTD_BASES, |_| Ok(())).unwrap();
+}
+
+/// Writes [`vtd`]'s sections of the DMAR's units alone.
+fn dmars_units(writer: &mut Writer<'_>, units: &[u64], queues: &[u64]) {
     let units = units.iter().map(|&base| VtdUnit {
         base,
         ..VtdUnit::default()
@@ -336,8 +343,29 @@ fn bootinfo_records_hold_the_dmars_units_in_its_order() {
         writer.section(Tag::DMAR, |p| p.put(&table)).unwrap();
         leaves(&mut writer, &[]);
         readings(&mut writer, &[], 64, true);
+        writer.section(Tag::VTD_BASES, |_| Ok(())).unwrap();
         check_record(writer.finish()).unwrap();
     }
+}
+
+#[test]
+fn bootinfo_records_read_no_own_vtd_unit_of_an_unknown_host_bridge() {
+    let mut buffer = [0; 2048];
+    let mut writer = Writer::new(&mut buffer).unwrap();
+    writer.memory_map(&MAP).unwrap();
+    leaves(&mut writer, &[]);
+    readings(&mut writer, &[], 64, true);
+    dmars_units(&mut writer, &[], &[]);
+    let register = Reading {
+        space: Reading::MCHBAR,
+        index: 0x5410,
+        value: 0,
+    };
+    let section = writer.section(Tag::VTD_BASES, |p| p.entry(&register));
+    section.unwrap();
+    let error = check_record(writer.finish()).unwrap_err().to_string();
+    let why = "section 13 reads register 0x5410 of space 6, which hvloader doesn't read there";
+    assert!(error.contains(why), "{error}");
 }
 
 #[test]

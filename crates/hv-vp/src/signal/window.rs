@@ -17,10 +17,9 @@
 //!   the gate as it is. A child's run does so from the vCPU's exit for DispatchVp, which starts the
 //!   run, and from each exit of its VP that hv handles itself. Under SVM, hv-svm does so for either
 //!   guest, after an exit that it handles by itself.
-//! - A kick's sender set the gate, so for a child's VP to enter again after a kick, its run has to
-//!   clear the gate too. It then looks for requests, and leaves them to the run loop (`Look`): if
-//!   there's one, the run ends, and the loop starts over. hv doesn't do that yet: a kick's exit ends
-//!   a child's run (#2892).
+//! - A kick's sender set the gate, so for a child's VP to enter again after a kick, its run clears
+//!   a gate that's set before it plans the entry (`child::run`). It then looks for requests, and
+//!   leaves them to the run loop (`Look`): if there's one, the run ends, and the loop starts over.
 //! - hv acks kicks in its NMI handler, or in the run loop after an NMI exit. When the NMI handler
 //!   interrupts the window, it returns to the window's start, so the check runs again.
 //!
@@ -39,13 +38,13 @@
 //!   in between: the clear then opens the gate that the request's sender had set.
 //!
 //! Each step is atomic, and the steps are sequentially consistent, which hv's x86 code provides
-//! (SDM Vol. 3A §11.2.2). The latch is locked, and the run loop clears the gate with an xchg, which
-//! the take's later reads can't pass. A sender's stores to the latch, the gate, and the mailbox
+//! (SDM Vol. 3A §11.2.2). The latch is locked, and whoever opens the gate does so with an xchg,
+//! which its later reads can't pass. A sender's stores to the latch, the gate, and the mailbox
 //! become visible in that order, and its MFENCE;LFENCE before the ICR write, which x2APIC mode
 //! doesn't serialize, makes them visible before the kick (§13.12.3). The run loop takes its
 //! requests in turn (the latch, then the NMI flag), and `Take` is its first read: past the take,
-//! every request that hv holds is posted in the model too. A child's run would look at the two in
-//! turn as well. `Look` is the read that finds a request, or the first one if neither does: only the
+//! every request that hv holds is posted in the model too. A child's run looks at the two in turn
+//! as well. `Look` is the read that finds a request, or the first one if neither does: only the
 //! CPU's own run loop takes requests, so one that neither read finds wasn't posted at the first.
 //! hv's entry window (its assembly) and its NMI handler's rewind are trusted to take the steps
 //! `Gated`, `Check`, `Enter`, and `Ack` as `transition` states them.

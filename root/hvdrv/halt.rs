@@ -15,6 +15,7 @@ use core::{
 use kernel::{bindings, container_of, cpu, prelude::*, task, types::Opaque};
 
 use crate::{
+    beat::Beat,
     helpers,
     hv_abi::{
         hypercall::CallCode,
@@ -29,10 +30,15 @@ use crate::{
 /// The run page's deadline for one beyond the reach of the root's TSC, for which hvdrv arms
 /// nothing; hv takes it as armed when the run page's `armed` holds it too.
 const NEVER: u64 = u64::MAX;
-/// The run page's deadline for one that has passed, for which hvdrv arms nothing and tells hv 0:
-/// hv's next dispatch expires the timer before it would enter the VP, and returns first if the VP's
-/// deadline is set again, so a timer that fired at once would only cost the VP an entry and an exit.
+/// The run page's deadline for one that has passed: hv's next dispatch expires the timer before it
+/// enters the VP, so a timer that fired at once would only cost the VP an entry and an exit. hvdrv
+/// arms its timer for the deadline that it expects next (`beat.rs`), or, if it expects none, arms
+/// nothing and tells hv 0: hv then returns first if the VP's deadline is set again.
 const PASSED: u64 = 1;
+/// How long before the deadline that it expects hvdrv arms the timer, in microseconds. A guest's own
+/// deadlines stray from their pace by less (docs/perf.md), and hv would return first for one before
+/// the timer. hvdrv waits out what's left once the timer has fired.
+const LEAD: u64 = 1;
 /// The furthest ahead that hvdrv arms the timer, in nanoseconds (about 18 minutes): one that
 /// fires before the deadline is armed again.
 const FURTHEST: u64 = 1 << 40;
@@ -52,6 +58,8 @@ pub(crate) struct Halt {
     deadline: AtomicU64,
     /// The deadline at which the timer is armed, or 0 for none.
     armed: AtomicU64,
+    /// The pace of the VP's deadlines.
+    beat: Beat,
     /// The CPU whose hrtimers hold the timer, while it's armed, and how many times that CPU had gone
     /// offline when hvdrv armed it.
     cpu: AtomicU32,
@@ -83,6 +91,7 @@ impl Halt {
             }),
             deadline: AtomicU64::new(0),
             armed: AtomicU64::new(0),
+            beat: Beat::new(),
             cpu: AtomicU32::new(0),
             offlined: AtomicU64::new(0),
             fired: AtomicBool::new(false),
@@ -159,34 +168,54 @@ impl Halt {
     }
 
     /// Takes the deadline that the run page reports as a dispatch of the VP returns.
-    pub(crate) fn set_deadline(&self, deadline: u64) {
+    pub(crate) fn set_deadline(&self, deadline: u64, tsc_khz: u64) {
+        match deadline {
+            0 | NEVER => {}
+            PASSED => self.beat.passed(tsc(), lead(tsc_khz)),
+            _ => self.beat.reported(deadline, lead(tsc_khz)),
+        }
         self.deadline.store(deadline, Ordering::Relaxed);
     }
 
-    /// Arms the timer at the VP's deadline, on the current CPU, unless it's armed there already;
-    /// returns the deadline at which it's armed, for the run page's `armed`. A deadline beyond the
-    /// TSC's reach ([`NEVER`]) counts as armed with no timer, and one that has passed ([`PASSED`]),
-    /// when hv reported it or since, as none. The VP's thread calls this with interrupts disabled,
-    /// so the CPU stays the same, and the timer's callback can't run on it. `offlined` counts the
-    /// times that the CPU went offline, when Linux moved its hrtimers, pinned ones too, so a timer
-    /// that was armed on it before then is armed again.
+    /// Arms the timer at the VP's deadline, on the current CPU, unless it's armed there already, or
+    /// a little before; returns where it's armed, for the run page's `armed`. A deadline beyond the
+    /// TSC's reach ([`NEVER`]) counts as armed with no timer. Once a deadline has passed
+    /// ([`PASSED`]), when hv reported it or since, the timer goes to the one that hvdrv expects
+    /// next, if any. The VP's thread calls this with interrupts disabled, so the CPU stays the same,
+    /// and the timer's callback can't run on it. `offlined` counts the times that the CPU went
+    /// offline, when Linux moved its hrtimers, pinned ones too, so a timer that was armed on it
+    /// before then is armed again.
     pub(crate) fn arm(&self, tsc_khz: u64, offlined: u64) -> u64 {
+        let lead = lead(tsc_khz);
+        let mut now = tsc();
         let mut deadline = self.deadline.load(Ordering::Relaxed);
-        if deadline != 0 && tsc() >= deadline {
+        if !matches!(deadline, 0 | PASSED | NEVER) && deadline.saturating_sub(now) <= 2 * lead {
+            // It's so close that a timer would only cost the VP an entry and an exit. The wait has
+            // no PAUSE, which can exit to hv where hv is nested.
+            while now < deadline {
+                now = tsc();
+            }
             // No timer wakes the VP's thread for it, so `sleep` mustn't wait for one.
             self.deadline.store(PASSED, Ordering::Relaxed);
-            deadline = 0;
+            self.beat.passed(now, lead);
+            deadline = PASSED;
+        }
+        // Without a deadline too: the guest's handler of the last tick may not have set the next one
+        // yet. If the guest has stopped its timer, that costs one interrupt at most.
+        if matches!(deadline, 0 | PASSED) {
+            deadline = self.beat.target(now, lead);
         }
         let cpu = (cpu::CpuId::current().as_u32(), offlined);
         let timed = deadline != 0 && deadline != NEVER;
-        let armed = self.armed.load(Ordering::Relaxed) == deadline;
+        let armed = self.armed.load(Ordering::Relaxed);
+        let early = timed && armed != 0 && deadline.wrapping_sub(armed) <= 2 * lead;
         let placed = (
             self.cpu.load(Ordering::Relaxed),
             self.offlined.load(Ordering::Relaxed),
         );
         let here = placed == cpu && !self.fired.load(Ordering::Acquire);
-        if armed && (!timed || here) {
-            return deadline;
+        if armed == deadline && !timed || early && here {
+            return armed;
         }
         // Cancelling waits for a callback that runs on another CPU, so a pinned timer can move.
         // SAFETY: The timer is set up.
@@ -244,6 +273,11 @@ unsafe extern "C" fn sleeper_woken(
     let halt = unsafe { &*(*entry).private.cast::<Halt>() };
     halt.wake();
     1
+}
+
+/// [`LEAD`] in cycles of the root's TSC.
+fn lead(tsc_khz: u64) -> u64 {
+    LEAD * tsc_khz / 1_000
 }
 
 /// The root's TSC.

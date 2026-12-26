@@ -218,12 +218,18 @@ sleepers before it checks its wake flag and leaves them once it's awake;
 and from the VP's timer. hvdrv reads the run page's deadline as each dispatch returns, and arms a per-VP hrtimer there,
 on the CPU that dispatches the VP: it moves the timer to that CPU before each dispatch, and arms it again there once the
 CPU has gone offline, when Linux moved it, so the timer's interrupt ends the VP's run, or wakes its sleeping thread, and
-it tells hv the deadline that it armed in the run page's `armed`, as hv's ABI asks. A deadline beyond the TSC's reach
+it tells hv where the timer is armed, in the run page's `armed`, as hv's ABI asks. A deadline beyond the TSC's reach
 (all ones) arms nothing, and hvdrv arms at most 2^40 ns ahead, then again when that passes. A deadline that has passed
 arms nothing either, whether hv reports it so (1) or it passes before hvdrv arms the timer again, as the one that
-wakes a halted VP's thread does. hvdrv tells hv 0 for it: hv's next dispatch expires the timer before it would enter
-the VP, so a timer that fired at once would only cost the VP an entry and an exit. A halted VP's thread doesn't
-sleep for it. hvdrv reads the wake set
+wakes a halted VP's thread does: hv's next dispatch expires the timer before it would enter the VP, so a timer that
+fired at once would only cost the VP an entry and an exit. A halted VP's thread doesn't sleep for it. For the same
+reason, hvdrv waits out a deadline that's at most 2 µs away, with interrupts off. It then tells hv 0, so hv returns once
+more for the next deadline, when a periodic count goes on or the guest sets one. A VP that ticks is spared that return.
+Once three of its deadlines have come equally far apart, hvdrv arms its timer for the next one as each passes, 1 µs
+before it, and tells hv that (`beat.rs`). It does so only with at least half a period left, since hv may keep a periodic
+count's next interrupt back for its floor. If hvdrv guesses wrong, that costs time, but no tick: hv still returns for a
+deadline before the timer, and a timer that fires before the deadline finds nothing due
+([performance](perf.md#known-costs) has what it saves). hvdrv reads the wake set
 once for each return, and wakes only the partition's VPs, since the VMM can write the run page too. A VP's wake flag,
 which hvdrv clears as a dispatch begins and checks once the thread is marked as sleeping, keeps a wake from getting
 lost; a spurious one costs a dispatch. While its thread sleeps, the VP still counts as running (`EBUSY`). An hvdrv that
@@ -312,8 +318,8 @@ argument is partly in read-only memory, and a call that took effect doesn't fail
 - **Host unit tests** cover the modules that don't use the kernel crate (above), in every `hvdrv-kmod` build.
 - **Without hv:** hvdrv reaches hv only through its `cpu` module, which its test build (`--cfg hvdrv_fake`)
   replaces with a fake hv, `tests/fake_hv.rs`. Its discovery leaves describe an hv v0 that offers stage B, and it
-  answers hvdrv's hypercalls as hv's ABI says, with small fixed capacities; its stage B VPs halt, wake others, or set a
-  deadline, as the test asks through their RAX. So hvdrv registers `/dev/hv` on a root without hv, and
+  answers hvdrv's hypercalls as hv's ABI says, with small fixed capacities; its stage B VPs halt, wake others, set a
+  deadline, or tick, as the test asks through their RAX. So hvdrv registers `/dev/hv` on a root without hv, and
   the user-space test, `tests/user/`, drives its ioctls. `tests/build.sh` builds both with the kernel's
   toolchain, and every `hvdrv-kmod` build runs it, so they keep building.
   `tests/check.sh` runs them on the root disk, as root: it checks that the installed hvdrv finds no hv, swaps in the

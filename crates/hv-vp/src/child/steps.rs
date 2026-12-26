@@ -278,7 +278,8 @@ pub enum Step<B> {
 
 /// How far hv got with an entry before it returned the CPU to the root on its own (`Step::Yield`).
 pub enum Reach {
-    /// hv began none: it had handled its last exit, or the partition is closing (`Host::refresh`).
+    /// hv began none: it had handled its last exit, or found before the entry what ends the run
+    /// (`Host::reopen`, `HeldBus::is_stale`), or the partition is closing (`Host::refresh`).
     Unasked,
     /// hv checked what the CPU caches for the VP (`Host::refresh`), and then planned no entry.
     Checked,
@@ -305,8 +306,8 @@ impl<B: ControlBlock> Step<B> {
     /// step (`super::calls`): each entry that hv planned has its check, whose token goes unused if
     /// hv then doesn't make the entry, and the read of the VMM's windows that its plan opens; each
     /// entry that hv makes tells the host first, and each exit that reached the processor tells it
-    /// after (`entered`); an NMI's exit, which hv forwards, goes to hv's NMI handler; and an exit
-    /// that hv served has the calls that it asks for (`own::spec::calls`).
+    /// after (`entered`); an NMI's exit, after which the VP runs on, goes to hv's NMI handler; and
+    /// an exit that hv served has the calls that it asks for (`own::spec::calls`).
     pub open spec fn calls(self, made: Seq<Call>) -> Seq<Call> {
         match self {
             Step::Planned(_, w) => made.push(Call::Refresh).push(Call::Windows(w)),
@@ -321,12 +322,12 @@ impl<B: ControlBlock> Step<B> {
             ),
             Step::Ran(m) => entered(made, m.nmi),
             Step::Halt(_, true) => entered(made, false),
-            Step::Forwarded(e, _) => if e.info.exit is Nmi {
+            Step::Passed(e) => if e.info.exit is Nmi {
                 made.push(Call::Nmi)
             } else {
                 made
             },
-            Step::Passed(_) | Step::Halt(_, false) => made,
+            Step::Forwarded(..) | Step::Halt(_, false) => made,
             Step::Untaken(_) | Step::Given(_) | Step::PicBack(_) | Step::Probed(_) => made,
             Step::Accessed(_) | Step::Halted(..) => made,
             Step::Shut(_) | Step::Reflected(_) | Step::Finished(_) => made,
@@ -684,12 +685,14 @@ pub open spec fn may_be_page(e: Exit) -> bool {
     e matches Exit::NestedFault { final_translation: true, reserved: false, .. }
 }
 
-/// Exit `e` is one for which hv may have nothing to do, so that the VP just runs on: one of hv's own
-/// windows, an INIT, or a nested fault that the partition's tables no longer cause. Nothing here shows
-/// that they don't, which is the host's word (`Host::spurious`), nor that a window is hv's own, and not
-/// one that the VMM asked for (#3292).
+/// Exit `e` is one for which hv may have nothing to do for the VP, so that the VP just runs on: an
+/// NMI, which hv serves for the CPU (`Host::nmi`), one of hv's own windows, an INIT, or a nested
+/// fault that the partition's tables no longer cause. Nothing here shows that they don't, which is
+/// the host's word (`Host::spurious`), nor that a window is hv's own, and not one that the VMM
+/// asked for (#3292).
 pub open spec fn passes(e: Exit) -> bool {
-    e is InterruptWindow || e is NmiWindow || e is TimerExpired || e is Init || e is NestedFault
+    ||| e is Nmi || e is InterruptWindow || e is NmiWindow || e is TimerExpired
+    ||| e is Init || e is NestedFault
 }
 
 /// hv finished the exit at point `from`, once it did its work for it under a stage B VP's lock (`Own`), and

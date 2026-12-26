@@ -23,7 +23,7 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo};
 use hv_acpi::dmar::{Dmar, RemappingStructure};
 use hv_bm_format::bootinfo::{Cpuid, Reading, Record, Tag, VtdQueue, VtdUnit, tco};
-use hvloader_core::record::{Cpu, IA32_MTRRCAP, lock_msrs, mtrr_msrs, vmx_msrs};
+use hvloader_core::record::{Cpu, IA32_MTRRCAP, lock_msrs, mtrr_msrs, vmx_msrs, vtd_bases};
 use hvloader_core::tco::{MIN_TICKS, TMR_TICKS};
 
 use self::scenario::{Bus, Exit, Iommu, Kernel, LocalDisk, Root, Scenario, Serial};
@@ -452,35 +452,53 @@ fn check_results(
     Ok(())
 }
 
-/// Checks that `tag`'s section holds a reading of exactly the MSRs that `plan` reads through its
-/// `read`, which gives each one's value from the section: hvloader-core's own conditions, over the
-/// record's values.
+/// The spaces of the readings in the section on the processor's own VT-d units.
+const VTD_BASES: [u32; 2] = [Reading::CONFIG, Reading::MCHBAR];
+
+/// Checks that `tag`'s section holds a reading of exactly the registers of `spaces` that `plan`
+/// reads through its `read`, by their space and index, which gives each one's value from the
+/// section: hvloader-core's own conditions, over the record's values.
+fn check_readings(
+    record: &Record<'_>,
+    tag: Tag,
+    spaces: &[u32],
+    plan: impl FnOnce(&mut dyn FnMut(u32, u32) -> Result<u64>) -> Result<()>,
+) -> Result<()> {
+    let readings: BTreeMap<(u32, u32), u64> =
+        (record.entries::<Reading>(tag).into_iter().flatten())
+            .filter(|reading| spaces.contains(&reading.space))
+            .map(|reading| ((reading.space, reading.index), reading.value))
+            .collect();
+    let mut read = BTreeSet::new();
+    plan(&mut |space, index| {
+        read.insert((space, index));
+        (readings.get(&(space, index)).copied()).with_context(|| {
+            format!(
+                "its section {} lacks register {index:#x} of space {space}, which hvloader reads \
+                 there",
+                tag.0
+            )
+        })
+    })?;
+    if let Some((space, index)) = readings.keys().find(|register| !read.contains(*register)) {
+        bail!(
+            "its section {} reads register {index:#x} of space {space}, which hvloader doesn't \
+             read there",
+            tag.0
+        );
+    }
+    Ok(())
+}
+
+/// [`check_readings`] of the MSRs in `tag`'s section.
 fn check_msrs(
     record: &Record<'_>,
     tag: Tag,
     plan: impl FnOnce(&mut dyn FnMut(u32) -> Result<u64>) -> Result<()>,
 ) -> Result<()> {
-    let readings: BTreeMap<u32, u64> = (record.entries::<Reading>(tag).into_iter().flatten())
-        .filter(|reading| reading.space == Reading::MSR)
-        .map(|reading| (reading.index, reading.value))
-        .collect();
-    let mut read = BTreeSet::new();
-    plan(&mut |index| {
-        read.insert(index);
-        (readings.get(&index).copied()).with_context(|| {
-            format!(
-                "its section {} lacks MSR {index:#x}, which hvloader reads there",
-                tag.0
-            )
-        })
-    })?;
-    if let Some(index) = readings.keys().find(|index| !read.contains(*index)) {
-        bail!(
-            "its section {} reads MSR {index:#x}, which hvloader doesn't read there",
-            tag.0
-        );
-    }
-    Ok(())
+    check_readings(record, tag, &[Reading::MSR], |read| {
+        plan(&mut |index| read(Reading::MSR, index))
+    })
 }
 
 /// hvloader's line on a boot whose TCO2_STS shows SECOND_TO_STS (its `Watchdog::find`).
@@ -577,7 +595,8 @@ fn check_boot(file: &[u8], native: bool) -> Result<()> {
 /// DRHD's register base; the VMX, lock, and MTRR readings, each in a space of its section's and
 /// none twice, the host bridge's 64 configuration doublewords among the locks', and in each section
 /// exactly the MSRs that hvloader-core's `record` module reads for the processor and the host
-/// bridge that the record describes, IA32_MTRRCAP read alike in the locks' and the MTRRs'; the TCO
+/// bridge that the record describes, IA32_MTRRCAP read alike in the locks' and the MTRRs'; exactly
+/// the registers that place that host bridge's own VT-d units, by the same module; the TCO
 /// as hvloader found it and as it armed it, with the timer running from at least 2 ticks and
 /// NO_REBOOT clear, if hvloader found a TCO; on a boot of hv, this build's BootInfo, whose header
 /// hv takes, which locates a map of that size and format, and the command line, which BootInfo
@@ -657,10 +676,11 @@ fn check_record(file: &[u8]) -> Result<()> {
             "it has VT-d units, though hv refuses a register base of its DMAR's"
         );
     }
-    let sections: [(Tag, &[u32]); 3] = [
+    let sections: [(Tag, &[u32]); 4] = [
         (Tag::VMX, &[Reading::MSR]),
         (Tag::LOCKS, &[Reading::HOST_BRIDGE, Reading::MSR]),
         (Tag::MTRRS, &[Reading::MSR]),
+        (Tag::VTD_BASES, &VTD_BASES),
     ];
     for (tag, spaces) in sections {
         let readings = (record.entries::<Reading>(tag))
@@ -702,12 +722,17 @@ fn check_record(file: &[u8]) -> Result<()> {
         ecx7: structured.ecx,
         edx7: structured.edx,
     };
-    let ids = record
-        .reading(Tag::LOCKS, Reading::HOST_BRIDGE, 0)
-        .unwrap_or_default() as u32;
+    let bridge = |offset: u8| {
+        let value = record.reading(Tag::LOCKS, Reading::HOST_BRIDGE, offset.into());
+        value.unwrap_or_default() as u32
+    };
+    let ids = bridge(0);
     check_msrs(&record, Tag::VMX, |read| vmx_msrs(&cpu, read))?;
     check_msrs(&record, Tag::LOCKS, |read| lock_msrs(&cpu, ids, read))?;
     check_msrs(&record, Tag::MTRRS, |read| mtrr_msrs(&cpu, read))?;
+    check_readings(&record, Tag::VTD_BASES, &VTD_BASES, |read| {
+        vtd_bases(bridge, read)
+    })?;
     let cap = |tag| record.reading(tag, Reading::MSR, IA32_MTRRCAP);
     ensure!(
         cap(Tag::LOCKS) == cap(Tag::MTRRS),

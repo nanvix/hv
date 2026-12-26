@@ -5,11 +5,11 @@
 //! command port with the firmware's S4BIOS request, and the soft-off state's sleep types from the
 //! DSDT. The root's port policy polices each of them (docs/architecture/root-partition.md): the
 //! root may enter no sleep state but S5, since the platform would resume without hv. So `find`
-//! refuses a FADT that names a sleep register that the policy can't police: a sleep control
-//! register (hardware-reduced ACPI), whose layout it doesn't know; a PM1 control register outside
-//! I/O space, past its first port's bit 0, or shorter than ACPI allows; a PM1 control register or
-//! SMI command port past port FFFFh, which names no I/O port; or two registers for one PM1 control
-//! block.
+//! refuses a FADT that names a sleep register that the policy can't police: a PM1 control register
+//! outside I/O space, past its first port's bit 0, or shorter than ACPI allows; a PM1 control
+//! register or SMI command port past port FFFFh, which names no I/O port; two registers for one PM1
+//! control block; or a sleep control register, unless it's the first or second byte of PM1a's
+//! control register, where the policy polices it too, on a platform that isn't hardware-reduced.
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -66,7 +66,9 @@ pub enum Block {
 /// police, or two for one PM1 control block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
-    /// SLEEP_CONTROL_REG names a register, at `address` in address space `space`.
+    /// SLEEP_CONTROL_REG names a register, at `address` in address space `space`, on a
+    /// hardware-reduced platform, or elsewhere than in the first two bytes of PM1a's control
+    /// register.
     SleepControl { address: u64, space: u8 },
     /// The block's X_PM1x_CNT_BLK names a register outside I/O space.
     Space { block: Block, address: u64, space: u8 },
@@ -96,23 +98,32 @@ const ABSENT: GenericAddress = GenericAddress {
 };
 
 /// The sleep controls that `fadt` names, with \_S5_'s sleep types from its DSDT in `mem`. Refuses
-/// the first register that the root's port policy can't police, in this order: the sleep control
-/// register, PM1a's, PM1b's, a PM1 register of a PM1_CNT_LEN below 2, without the second byte that
-/// holds SLP_EN, and SMI_CMD. What it accepts is what hv-partition's proof that the root's
-/// intercepts confine it (T3) takes of the platform.
+/// the first register that the root's port policy can't police, in this order: on a
+/// hardware-reduced platform, the sleep control register, wherever it is; PM1a's; PM1b's; a PM1
+/// register of a PM1_CNT_LEN below 2, without the second byte that holds SLP_EN; on any other
+/// platform, the sleep control register; and SMI_CMD. What it accepts is what hv-partition's proof
+/// that the root's intercepts confine it (T3) takes of the platform.
+///
+/// ACPI has only hardware-reduced platforms use the sleep control register (§4.8.3.7), but many
+/// others' FADTs name one, in PM1a's own ports: of 662 machines' in linuxhw/ACPI, a public
+/// collection, 142 do, 111 in PM1a's first byte and 31 in its second. The policy polices either
+/// byte as a sleep control register, too, with PM1a's sleep type for S5, which is also the sleep
+/// control register's (`spec::polices`). A hardware-reduced platform's is its only way to S5, and
+/// the policy has no sleep type to let through there (`soft_off`), so `find` refuses it.
 ///
 /// It takes every register that the FADT names, since a root can write to each. ACPI has OSPM
 /// ignore some of the fields (ACPI 6.5 §5.2.9): a PM1 control block's legacy one where the extended
 /// one names a register, and, on a hardware-reduced platform, those of every PM1 control block and
 /// SMI_CMD, which such a platform isn't supposed to have (§4.1), but which real ones' FADTs name.
-/// The policy lets no sleep request through PM1 there, since \_S5_ has no sleep type for it
-/// (`soft_off`).
-/// Where a block's two fields name different registers, `find` refuses, since hv can't tell which
-/// one is right.
+/// The policy lets no sleep request through PM1 there, since \_S5_ has no sleep type for it. Where a
+/// block's two fields name different registers, `find` refuses, since hv can't tell which one is
+/// right.
 pub fn find<M: AcpiMemory>(mem: &M, fadt: &Fadt) -> (r: Result<Controls, Refusal>)
     ensures
         r matches Ok(c) ==> {
-            &&& fadt.sleep_control_reg matches Some(g) ==> g.address == 0
+            &&& spec::polices(c, fadt.sleep_control_reg)
+            &&& fadt.flags & HW_REDUCED_ACPI != 0 ==> (fadt.sleep_control_reg matches Some(g)
+                ==> g.address == 0)
             &&& spec::names(fadt.pm1a_cnt_blk, fadt.x_pm1a_cnt_blk, fadt.pm1_cnt_len, c.pm1a)
             &&& spec::names(fadt.pm1b_cnt_blk, fadt.x_pm1b_cnt_blk, fadt.pm1_cnt_len, c.pm1b)
             &&& c.pm1a is Some || c.pm1b is Some ==> fadt.pm1_cnt_len >= 2
@@ -126,13 +137,17 @@ pub fn find<M: AcpiMemory>(mem: &M, fadt: &Fadt) -> (r: Result<Controls, Refusal
         },
 {
     let control = fadt.sleep_control_reg.unwrap_or(ABSENT);
-    if control.address != 0 {
-        return Err(Refusal::SleepControl { address: control.address, space: control.space_id });
+    let unpoliced = Refusal::SleepControl { address: control.address, space: control.space_id };
+    if fadt.flags & HW_REDUCED_ACPI != 0 && control.address != 0 {
+        return Err(unpoliced);
     }
     let pm1a = pm1(Block::Pm1a, fadt.pm1a_cnt_blk, fadt.x_pm1a_cnt_blk, fadt.pm1_cnt_len)?;
     let pm1b = pm1(Block::Pm1b, fadt.pm1b_cnt_blk, fadt.x_pm1b_cnt_blk, fadt.pm1_cnt_len)?;
     if (pm1a.is_some() || pm1b.is_some()) && fadt.pm1_cnt_len < 2 {
         return Err(Refusal::Length(fadt.pm1_cnt_len));
+    }
+    if control.address != 0 && !holds(pm1a, control) {
+        return Err(unpoliced);
     }
     if fadt.smi_cmd > 0xffff {
         return Err(Refusal::SmiCmd(fadt.smi_cmd));
@@ -176,6 +191,22 @@ fn pm1(block: Block, legacy: u32, extended: Option<GenericAddress>, len: u8) -> 
         Err(Refusal::Port { block, extended: wide, port })
     } else {
         Ok(Some(Pm1 { port: port as u16, len }))
+    }
+}
+
+/// Whether the sleep control register `reg` is the first or second byte of `pm1`: 8 bits wide, from
+/// bit 0 of that I/O port. The second byte of a register at FFFFh isn't at a port.
+fn holds(pm1: Option<Pm1>, reg: GenericAddress) -> (r: bool)
+    ensures
+        r == spec::holds(pm1, reg),
+{
+    match pm1 {
+        Some(b) => {
+            let first = b.port as u64;
+            reg.space_id == SYSTEM_IO && reg.bit_width == 8 && reg.bit_offset == 0 && reg.address
+                <= 0xffff && (reg.address == first || reg.address == first + 1)
+        },
+        None => false,
     }
 }
 

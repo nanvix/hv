@@ -134,7 +134,8 @@ holds:
 
 Unlike the QEMU scenarios' `hv.toml`, the image's has no development-only setting: it never sets
 `unsafe_vtd_without_catch_all`, `unsafe_unlocked_platform`, or `unsafe_missing_microcode`, so hv refuses a DMAR without
-a catch-all VT-d unit, a platform whose lock bits it can't check or whose firmware doesn't vouch for its SMI handlers,
+a catch-all VT-d unit, or without one of the processor's own units,
+a platform whose lock bits it can't check or whose firmware doesn't vouch for its SMI handlers,
 and a CPU that's known to lack a fix against speculation, as it must on real hardware
 ([what hv refuses](#what-hv-refuses-on-bare-metal)).
 
@@ -272,6 +273,20 @@ The refusals that real firmware may trip:
 - **No catch-all VT-d unit.** One DRHD must have INCLUDE_PCI_ALL set, since a device that no unit lists would do
   DMA without translation. QEMU's DMAR lists its devices instead, which is why only QEMU scenarios set the
   development-only override; never set it on a test machine.
+- **A VT-d unit that the DMAR leaves out.** The processor's graphics and its imaging unit have a VT-d unit of their own,
+  and so has each Thunderbolt port on the 11th generation. The catch-all doesn't replace them. hv reads from the
+  processor where the firmware placed these and the default one. It starts only if the DMAR lists the default unit and
+  that of each of these devices that's there, and if they're on ([boot](architecture/boot.md#vt-d-first), #3122).
+  - **The symptom** is `hv refuses to start: nothing translates the DMA of the graphics (00:02.0): the DMAR leaves out
+    GFXVTBAR's VT-d unit, at 0xfed90000`, or `…: GFXVTBAR reads 0x0, so its VT-d unit is off`, or the same of another
+    device with its register. Where one base belongs to two devices, it's `hv refuses to start: the VT-d unit of the
+    graphics (00:02.0) is at 0x…, and so is another one`. Where hv can't tell what's where, it's `…: hv can't tell where
+    the host bridge's VT-d units are: MCHBAR reads …`, `…: hv can't tell where the Thunderbolt ports are: PCIEXBAR reads
+    …`, or `…: hv doesn't know the VT-d unit of the Thunderbolt port at 00:07.0, VVVV:DDDD`.
+  - **What helps:** VT-d turned on in the firmware's setup for that device, too, or the device turned off there, or
+    newer firmware. Never set `unsafe_vtd_without_catch_all`, which makes this refusal a warning, on a test machine.
+  - **A warning that needs no action:** `VT-d: IPUVTDBAR reads 0x0, so hv takes the DMAR's word on the imaging unit's
+    VT-d unit`. Note the machine, since it shows how firmware uses that register.
 - **Platform lock bits.** Before it hands over, firmware must set MSR_BIOS_DONE's IA_UNTRUSTED on every thread,
   leave SMRR valid over TSEG on every CPU, and set the host bridge's lock bits. hv checks them on the host bridges
   that its table knows: the 11th generation Intel Core's UP3, UP4, and H35 lines, the 12th generation's S and H
@@ -280,6 +295,12 @@ The refusals that real firmware may trip:
   TSEG, …`, or `hv refuses to start: CPU N's SMRR differs from the bootstrap processor's`; or `hv refuses to
   start: hv doesn't know the lock bits of host bridge VVVV:DDDD` for any other host bridge. The development-only
   `unsafe_unlocked_platform` is for QEMU, whose q35 has no such locks; never set it on a test machine.
+- **A CPU feature that writes memory by itself.** Firmware must leave Processor Trace, the hardware feedback interface,
+  PEBS, and Remote Action Requests off on every CPU: the processor would go on writing where firmware told it to
+  ([boot](architecture/boot.md#vt-d-first), #3158). The symptom is `hv refuses to start: firmware left NAME on, with
+  which CPU N writes memory by itself: …`. For Processor Trace, look for an item of that name among the setup's CPU
+  settings, and switch it off: EDK2 has a debugging option that leaves it on. We know of no firmware that leaves another
+  one on. Linux doesn't show what firmware left: its own driver turns the hardware feedback interface on.
 - **SMI handlers that the firmware doesn't vouch for.** The root calls the firmware's SMI handlers, which run above hv
   with all of memory in reach, so hv starts only where the firmware promises that they check what they're asked for: its
   ACPI table WSMT sets all three flags, FIXED_COMM_BUFFERS, COMM_BUFFER_NESTED_PTR_PROTECTION, and
@@ -325,6 +346,11 @@ The refusals that real firmware may trip:
   address (MGAW); a processor without CLFLUSH; and units whose largest pages make the identity domain's tables
   outgrow the boot pool: with 4-KiB pages only, they take about 2 MiB per GiB of the memory that the platform
   describes ([boot](architecture/boot.md#vt-d-first)).
+- **A VT-d unit that doesn't finish a command.** hv polls a unit's status up to 1,000,000 times for each command, and
+  then refuses to start. The symptom is `hv refuses to start: VT-d: Unit(N, Timeout)`. The first such wait isn't for a
+  command of hv's: if firmware changed whether the unit's protected memory regions are enabled (PMEN_REG's EPM), and
+  the unit hasn't followed yet (PRS), hv waits until it has, since a unit takes one command at a time. The record of a
+  native boot shows PMEN_REG ([`bootinfo.bin`](#bootinfobin), "VT-d at hand-over").
 - **Firmware's invalidation queue stays on.** When firmware leaves VT-d's queued invalidation running, hv waits until
   each unit has fetched its descriptors and turns the queue off. QEMU's unit keeps the queue on unless the last
   descriptor it fetched was an invalidation wait, and real units may too. hv then refuses to start rather than add a
@@ -353,12 +379,15 @@ The refusals that real firmware may trip:
   Linux does.
 - **A sleep register that hv can't police.** The root may enter no sleep state but S5, since the platform would
   resume without hv, so hv polices every register that requests one ([root
-  partition](architecture/root-partition.md#intercepts)). It refuses a FADT with a sleep control register
-  (`SLEEP_CONTROL_REG`, hardware-reduced ACPI) in any address space, a PM1 control block (`X_PM1a_CNT_BLK` or
-  `X_PM1b_CNT_BLK`) outside I/O space or past its first port's bit 0, a PM1 control block or `SMI_CMD` past port
-  FFFFh, which names no I/O port, and a `PM1_CNT_LEN` below 2, and names the register in the log (owner decision,
-  2026-12-03, to revisit on the test machine if it trips). It also refuses a PM1 control block for which the older field
-  (`PM1a_CNT_BLK` or `PM1b_CNT_BLK`) and the newer one name different registers (#3046).
+  partition](architecture/root-partition.md#intercepts)). It refuses a FADT with a PM1 control block
+  (`X_PM1a_CNT_BLK` or `X_PM1b_CNT_BLK`) outside I/O space or past its first port's bit 0, a PM1 control block or
+  `SMI_CMD` past port FFFFh, which names no I/O port, and a `PM1_CNT_LEN` below 2, and names the register in the log
+  (owner decision, 2026-12-03, to revisit on the test machine if it trips). It also refuses a PM1 control block for
+  which the older field (`PM1a_CNT_BLK` or `PM1b_CNT_BLK`) and the newer one name different registers, and a sleep
+  control register (`SLEEP_CONTROL_REG`) on a hardware-reduced platform, and on any other platform unless it's the
+  first or second byte of PM1a's control register, where hv polices it. Many real machines name one there (#3046): hv's
+  check takes 656 of the 662 FADTs in [linuxhw/ACPI](https://github.com/linuxhw/ACPI), and the other 6 are of
+  hardware-reduced platforms.
 - **No x2APIC**, and an invalid BootInfo (hvloader and hv out of step).
 - **Memory past the root's tables.** The root's EPT or NPT ends at 48 address bits at most, and lower where Intel's
   TME-MK takes some of the processor's. hv's frame table ends there too. If the memory map lists memory past that end,
@@ -879,14 +908,15 @@ The checks, in hv's order:
 | `dmar-units` | At least one unit, each on PCI segment 0, with a nonzero, 4-KByte-aligned register base that no other unit shares, and one unit with INCLUDE_PCI_ALL |
 | `dmar-unit-count` | At most 1024 units, the status words that one frame holds |
 | `dmar-unit-window` | Each unit's registers end inside the entry identity map |
-| `acpi-sleep` | hv can police every sleep control that the FADT names: it names no sleep control register; its PM1 control blocks are I/O ports below 64 KiB, at bit offset 0, and at least 2 bytes long, and each block's older and newer field, where both name one, give the same port; and its SMI command port is below 64 KiB. Whether `\_S5_` is usable is no refusal, and goes in `detail` |
+| `dmar-own-units` | On a host bridge that hv knows, the registers that place the processor's own VT-d units show the default one, and that of each device that's there, on, and the DMAR lists each, at a base of its own. [Boot](architecture/boot.md#vt-d-first) has the rules, and what hv does where the imaging unit's is off |
+| `acpi-sleep` | hv can police every sleep control that the FADT names: its PM1 control blocks are I/O ports below 64 KiB, at bit offset 0, and at least 2 bytes long, and each block's older and newer field, where both name one, give the same port; its sleep control register, if it names one, is the first or second byte of PM1a's, and the platform isn't hardware-reduced; and its SMI command port is below 64 KiB. Whether `\_S5_` is usable is no refusal, and goes in `detail` |
 | `frame-table` | hv's frame table over the memory map, hv's ranges from BootInfo, the RMRRs, and the units' registers, below the physical-address limit that CPUID gives, capped at the root EPT's width |
 | `x2apic` | The bootstrap processor has an x2APIC |
 | `vtd-pool-reach` | The DMAR's host address width is at least 12 bits and covers the boot pool |
 | `vtd-clflush` | The bootstrap processor has CLFLUSH |
 | `vtd-units` | Before hv touches a unit, each one fits the identity domain: a host address width of 12 to 52 bits that covers the domain's tables, 4-level tables, the domain's page sizes, and a guest address width (MGAW) that covers the frames below the domain's bound |
 | `vtd-domain-pool` | The identity domain's tables and the context tables fit in the boot pool |
-| `vtd-takeover` | hv takes over each unit, from the last to the first: the unit's queue, status word, and root table lie within its host address width; it needs no write-buffer flushing, isn't in caching mode, drains, and has queued invalidation, 4-level tables, and an MGAW of 30 bits or more; its fault-recording registers lie inside its page; firmware's invalidation queue, if it's on, is fully fetched and then turns off; and the unit finishes hv's commands in time. One id covers them all, since hv checks them unit by unit |
+| `vtd-takeover` | hv takes over each unit, from the last to the first: the unit's queue, status word, and root table lie within its host address width; it needs no write-buffer flushing, isn't in caching mode, drains, and has queued invalidation, 4-level tables, and an MGAW of 30 bits or more; its fault-recording registers lie inside its page; a change of its protected memory regions that firmware left pending completes; firmware's invalidation queue, if it's on, is fully fetched and then turns off; and the unit finishes hv's commands in time. One id covers them all, since hv checks them unit by unit |
 | `root-mtrrs` | The processor has at most 16 variable MTRRs (IA32_MTRRCAP.VCNT), as many as the root has. A processor without MTRRs passes |
 | `root-maxphyaddr` | The processor's MAXPHYADDR (CPUID.80000008H:EAX[7:0]) is 32 to 52 bits, as the root's MTRRs need |
 | `root-ept` | The root's EPT covers the frame table, and its tables fit in the boot pool |
@@ -895,14 +925,17 @@ The checks, in hv's order:
 | `mitigations` | No CPU is known to lack a fix against speculation that it needs. The replay sees the bootstrap processor alone, so it never passes the check, and gives hv's message only where no other CPU could change it. On AMD's CPUs, what only hv's own writes find leaves it `unknown`, or a refusal without its message. The probe reads the CPUs under Linux, with the microcode that Linux loaded, if any, where hv loads none: the stick's initramfs has none for Intel's CPUs, but AMD's for AMD's, on which the probe may pass what hv refuses |
 
 The root's three checks run only when hv's VMX discovery accepts the processor: otherwise hv runs no root, and they
-pass. A test machine's hv.toml never sets the development-only overrides: with `unsafe_unlocked_platform`, hv only
-warns about the locks' checks, about SMI handlers that the firmware doesn't vouch for, and about an AMD IOMMU's
-capability block that doesn't lock; with `unsafe_vtd_without_catch_all`, it needs no catch-all unit; and with
-`unsafe_missing_microcode`, it only warns of what the CPUs lack. hv's other stops depend on hv.toml and on what its boot
-pool has left, rather than on the machine, and have no id: the deposit pool's and the partition table's refusals, and the
-boot pool's running out for VT-d, hv's page tables, the CPUs' stacks, or the APs' trampoline. Nor has the refusal of a
-processor that would stay outside hv ([boot](architecture/boot.md#every-processor-runs-hv)): only hv's boot shows whether
-each CPU comes online, in VMX operation or with SVM on.
+pass. A test machine's hv.toml never sets the development-only overrides: with `unsafe_unlocked_platform`, hv only warns
+about the locks' checks, about a CPU feature that firmware left on and that writes memory by itself, about SMI handlers
+that the firmware doesn't vouch for, and about an AMD IOMMU's capability block that doesn't lock; with
+`unsafe_vtd_without_catch_all`, it needs no catch-all unit, and only warns about a DMAR that leaves out one of the
+processor's own units; and with `unsafe_missing_microcode`, it only warns of what the CPUs lack. hv's other stops depend
+on hv.toml and on what its boot pool has left, rather than on the machine, and have no id: the deposit pool's and the
+partition table's refusals, and the boot pool's running out for VT-d, hv's page tables, the CPUs' stacks, or the APs'
+trampoline. Nor has the refusal of a processor that would stay outside hv
+([boot](architecture/boot.md#every-processor-runs-hv)): only hv's boot shows whether each CPU comes online, in VMX
+operation or with SVM on. And the refusal of a CPU feature that writes memory by itself has none, since Linux, under
+which the probe runs, may have turned one on itself.
 
 The probe predicts which CPUs run root vCPUs with SMT off, as on every stick that xtask builds: it reads no `hv.toml`,
 and none there sets `smt`. `survey-cpus`' count of root vCPUs, in its `detail`, and `acpi-root-view` go by that. An
@@ -943,11 +976,17 @@ the record once it holds every section that hvloader meant to write. A record wi
 couldn't write one of its sections, or it couldn't tell whether the machine has a DMAR: only its whole sections
 count, and a section that it lacks says nothing about the machine.
 
-Sections 5, 6, 9, 11 and 12 hold readings: 16-byte records of a register's space (`u32`: 1 for the host bridge's
-configuration space, at 00:00.0, through the legacy configuration ports; 2 for the MSRs; 3 for the platform
-watchdog's I/O registers, from TCOBASE; and 4 for the chipset's 32-bit registers in its root complex's register
-block, RCBA), its index there (`u32`: a doubleword's offset, the MSR's number, the offset from TCOBASE, or the
-offset in the register block), and its value (`u64`).
+Sections 5, 6, 9, 11, 12 and 13 hold readings: 16-byte records of a register's space and its index there (`u32` each),
+and its value (`u64`).
+
+| Space | Registers | Index |
+|---|---|---|
+| 1 | The host bridge's configuration space (00:00.0), through the legacy configuration ports | A doubleword's offset |
+| 2 | The MSRs | The MSR's number |
+| 3 | The platform watchdog's I/O registers | The offset from TCOBASE |
+| 4 | The chipset's 32-bit registers in its root complex's register block, RCBA | The offset in the block |
+| 5 | The configuration space of bus 0's other functions, through the same ports | The function's device in bits 15:11, its function in bits 10:8, and a doubleword's offset in bits 7:0 |
+| 6 | The 64-bit registers in the window that the host bridge's MCHBAR places | The offset in the window |
 
 | Tag | Section | Contents |
 |---|---|---|
@@ -964,7 +1003,9 @@ offset in the register block), and its value (`u64`).
 | 11 | Watchdog | Readings of the platform watchdog's (the TCO's) registers as hvloader finds them, before it clears their status bits and arms the timer: TCO1_STS (04h), TCO2_STS (06h), and TCO1_CNT (08h) in space 3, and GCS (3410h) in space 4, the root complex's register block; no section without a TCO that hvloader finds. TCO2_STS's SECOND_TO_STS set means that the timer ran out a second time since something last cleared the bit, which resets the machine unless GCS's NO_REBOOT is set: firmware may leave the timer running with NO_REBOOT set, which sets the bit without a reset. So a reader can take the bit for the previous boot's watchdog reset only where this section's GCS has NO_REBOOT clear, and where the previous boot's section 12, if it has one, shows its timer armed |
 | 12 | Watchdog, armed | Readings of the TCO as hvloader left it once it armed the timer, or tried to, right before hand-over: TCO1_CNT (08h) and TCO_TMR (12h) in space 3, and GCS (3410h) in space 4. A boot that hvloader hands over has TCO1_CNT's TMR_HLT and GCS's NO_REBOOT clear, and TCO_TMR's low ten bits at the 2 to 1023 ticks that hvloader programmed and read back. hvloader writes the record before it arms the timer too, so a record with the end marker but without this section is of a boot that never got past arming it, or whose second write failed, which its `hvloader.log` may not tell: hvloader saves the log before it writes the record, and again only where it powers the machine off, as when arming fails, so a boot that goes on shows a failed write on the console only; no section without a TCO that hvloader finds |
 
-A native boot writes sections 2 to 6 and 8 to 11, and a boot of hv writes them all. hv's link address and image
+| 13 | VT-d's own units | Readings of the registers that place the processor's own VT-d units, which hv compares the DMAR with, where hv's table knows the host bridge and its MCHBAR is on, and empty otherwise. In space 6: VTDPVC0BAR (5410h) and GFXVTBAR (5400h). In space 5: the IDs of the graphics (00:02.0) and of the imaging unit (00:05.0), and, where they're there, the graphics' own copy of its unit's base (C8h and CCh) and IPUVTDBAR (F0h and F4h), with the place that Intel's firmware code has for the latter, 7880h in space 6. On the 11th generation, also the IDs of the Thunderbolt ports (00:07.0 to 00:07.3), and the registers that place their units, 7888h to 78A0h in space 6. hv reads neither the graphics' copy nor 7880h: they show whether the sources agree |
+
+A native boot writes sections 2 to 6 and 8 to 13, and a boot of hv writes them all. hv's link address and image
 size come from the build of hv that the replay runs against. Section 2 is the map that hv gets, and section 1's
 BootInfo locates it: writing the record may change the map, as the firmware's file system allocates, so hvloader
 reads the map again after each write, and writes the record again while the descriptors changed, three times at
@@ -1131,7 +1172,8 @@ The report holds:
   and run it again, is listed apart, as a test that went on: the next boot's run of it decides. For a boot of hv that
   stopped on a check's refusal, which the predictions find by hv's stop line, the report adds the facts that the
   check reads, from the records of the last probe before it: the host bridge's and the lock registers
-  (`hostbridge.json` and `locks.json`) for the locks' checks, `dmar.json` for the DMAR's, the parts of `acpi.json`
+  (`hostbridge.json` and `locks.json`) for the locks' checks, `dmar.json` for the DMAR's (and `hostbridge.json` for
+  `dmar-own-units`, whose registers `hv-bm-replay` prints from the boot's `bootinfo.bin`), the parts of `acpi.json`
   that the ACPI tables' checks read (`acpi-*` and `survey-cpus`), and `cpu.json` for `mitigations`. A stop that names
   no check that the predictions know gets a note instead. For a boot that hung, or whose end nothing explained
   (`unknown`), the report adds the platform watchdog's evidence: how the boot's hvloader armed the TCO

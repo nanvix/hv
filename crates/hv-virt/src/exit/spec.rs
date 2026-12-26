@@ -457,7 +457,7 @@ pub open spec fn apic_access(e: Exit) -> Option<model::ApicAccess> {
 /// exception that hv reflects is. A child's HLT is stage A's `Exit::Hlt`, which hv forwards, or,
 /// with hv's decision, stage B's `Exit::StageBHlt`, where hv keeps the child's halts. The other
 /// exits are no exit step: a window of hv's own only leads to injections, hv drops a native INIT,
-/// the root's NMIs and gated entries are mailbox work, its hypercalls are the dispatcher's steps,
+/// NMIs and the root's gated entries are mailbox work, its hypercalls are the dispatcher's steps,
 /// and a reset, after a child's machine check too, ends the system.
 pub open spec fn model_exit(
     e: Exit,
@@ -568,11 +568,6 @@ pub open spec fn model_exit(
         } else {
             Some(model::Exit::ExternalInterrupt)
         },
-        Exit::Nmi => if root {
-            None
-        } else {
-            Some(model::Exit::Nmi)
-        },
         Exit::Hypercall => if root {
             None
         } else if refused {
@@ -632,7 +627,7 @@ pub open spec fn served(s: State, cpu: CpuId, x: model::Exit, info: model::ExitI
 /// Disposition `d` of an exit is what hv-spec's exit `x` does, with what the hardware reported
 /// about it (`info`): return the CPU to the root, or serve the exit (`served`). Serving a stage B
 /// HLT or broadcasting an EOI can itself end the run. A window of hv's own, a dropped exit, an
-/// NMI or a hypercall at the root, and a reset take no exit step.
+/// NMI, a hypercall at the root, and a reset take no exit step.
 pub open spec fn agrees(
     s: State,
     cpu: CpuId,
@@ -683,7 +678,8 @@ pub open spec fn after_handled(
 /// The state once hv has handled exit `x` of the child that `cpu` runs and then returned the CPU
 /// to the root on its own: hv-spec's `Exit::Yield`, with the same `info`. hv does so after it
 /// reflects an exception whose exit interrupted a delivery (`reflect::reflection`'s `to_root`),
-/// and after `HANDLED_LIMIT` exits in a row that it handled itself.
+/// after `HANDLED_LIMIT` exits in a row that it handled itself, and at a second NMI's exit in a
+/// row.
 pub open spec fn yielded(
     s: State,
     cpu: CpuId,

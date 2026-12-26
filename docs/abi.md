@@ -211,9 +211,10 @@ metadata.
 **VPs.** `CreateVp` makes a VP of a child in setup: idle, in its reset state, with an empty CPUID table, and with
 its run page. `DispatchVp` runs the VP on the calling CPU until an exit needs the VMM (exit: the message is in the
 run page) or hv returns the CPU with nothing for the VMM (interrupted: hvdrv takes any pending interrupt and
-dispatches again). hv returns that way when a physical interrupt arrives, and at two bounds that keep a child from
-holding a CPU in hv: after it reflects an exception whose exit interrupted another event's delivery, which stays
-pending for the next dispatch, and after 64 exits in a row that it handled itself. `DispatchVp` fails before
+dispatches again). hv returns that way, for example, when a physical interrupt arrives, and at three bounds that keep a
+child from holding a CPU in hv: after it reflects an exception whose exit interrupted another event's delivery, which
+stays pending for the next dispatch, after 64 exits in a row that it handled itself, and at a second NMI's exit in a
+row (provisional). `DispatchVp` fails before
 finalization and for a running or shut-down VP, and with `FEATURE_UNAVAILABLE` where children can't run: on a host
 where hv can't switch a child's state, since its CPUs share no VMX capabilities for children, lack `XSAVEC`
 or `XSAVES`, lack `IA32_TSC_AUX` (neither `RDTSCP` nor `RDPID`), which hv switches too, have protection keys without XSAVE's `PKRU` component, or can't hold the XSAVE components that a child
@@ -467,7 +468,7 @@ call that takes it starts, and checks its own copy; it writes its outputs when t
 | 267 | Interrupt priority | VMM | hv | The waiting interrupt's class, its vector's high 4 bits (TLFS `InterruptPriority`): the window opens once RFLAGS.IF is set, no shadow or pending event blocks it, and CR8 is below the class; 0 skips the CR8 check. An interrupt that hv holds back for CR8 doesn't block it. [Stage B](#stage-b-hvs-apic-for-children) takes only 0 |
 | 268 | Reserved (4 bytes) | | | Zero; hv doesn't read it |
 | 272 | Deadline (8 bytes) | hv | hvdrv | [Stage B](#stage-b-hvs-apic-for-children): when the vLAPIC's timer is due next, in the root's TSC, which hv doesn't offset: at its armed TSC deadline, or at the end of its count. It's the root's TSC at the return plus the cycles left until then, saturating at FFFF_FFFF_FFFF_FFFFh, or 1 if that has passed; 0 when the timer isn't armed, and for a count whose LVT entry is masked. It's 0 too for a count whose clock stands still (provisional). Written whenever a `DispatchVp` succeeds, and left as it was when one fails; zero in stage A |
-| 280 | Armed (8 bytes) | hvdrv | hv | Stage B: the root's TSC value at which `hvdrv`'s timer for the VP is armed, or 0 for none; all ones for a saturated deadline, for which `hvdrv` arms no timer: that deadline isn't below it, so the check doesn't loop; 0 for a deadline that has passed, as hv reported it (1) or since, for which `hvdrv` arms no timer either: hv's next `DispatchVp` expires the timer before it would enter the VP, and returns first if the guest sets a deadline again, so a timer that fired at once would only cost an entry and an exit. hv reads it once per `DispatchVp` |
+| 280 | Armed (8 bytes) | hvdrv | hv | Stage B: the root's TSC value at which `hvdrv`'s timer for the VP is armed, or 0 for none; all ones for a saturated deadline, for which `hvdrv` arms no timer: that deadline isn't below it, so the check doesn't loop. Once a deadline has passed, as hv reported it (1) or since, `hvdrv` arms no timer for it: hv's next `DispatchVp` expires the VP's timer before it enters the VP, so a timer that fired at once would only cost an entry and an exit. Instead, where the VP's deadlines have come at a steady pace, `hvdrv` arms its timer shortly before the one that it expects next, and this says where. Otherwise, this is 0, and that dispatch returns first if a deadline is set again. hv needn't know which it is: it returns for a deadline below this value, and for a later one, the timer only fires early. hv reads it once per `DispatchVp` |
 | 288 | Wake set (32 bytes) | hv | hvdrv | Stage B: bit i % 8 of byte i / 8 set when VP i of the partition got an event while halted or waiting for a SIPI, and clear for an index without a VP. Written whenever `DispatchVp` succeeds; zero except on `interrupted` or a superseding `UNRECOVERABLE_EXCEPTION` exit. A failed dispatch leaves it untouched and `hvdrv` ignores it |
 | 320 | Reserved | | | Zero; hv doesn't read it |
 
@@ -625,7 +626,9 @@ no kick call.
     last. From an end until its interrupt, the current count reads 1. Where hv itself runs under another hypervisor,
     and only there, the interrupts come at least 5 ms apart.
 - **IPIs, INIT, and SIPI.** The vLAPIC resolves a child's IPIs among its partition's VPs.
-  - A receiver that runs on another CPU is kicked, and its dispatch ends `interrupted`.
+  - A receiver that runs on another CPU takes an interrupt in the dispatch that it's in, once it can, or in a later
+    one if that dispatch ends first. An INIT or a SIPI ends that dispatch as `interrupted`, unless something else ends
+    it first, and applies in the next one.
   - A halted receiver, or one that waits for a SIPI, joins the sender's wake set: the sender's dispatch ends
     `interrupted` at once, so that a sender that spins until the receiver answers doesn't keep it asleep, and the run
     page's wake set names the VPs that `hvdrv` wakes. If the final XSAVE check shuts down the sender after delivery,

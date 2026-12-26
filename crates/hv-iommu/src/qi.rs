@@ -113,6 +113,7 @@ pub unsafe fn enable<B: Bus, M: TableMem>(
             !regs.hw().srtp,
             regs.hw().te == regs.hw().tes,
             regs.hw().ire == regs.hw().ires,
+            regs.hw().epm == regs.hw().prs,
             regs.hw().te == old(regs).hw().te,
             regs.hw().rta == old(regs).hw().rta,
             regs.hw().ire == old(regs).hw().ire,

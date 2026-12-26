@@ -31,7 +31,9 @@ pub const INTEL: u16 = 0x8086;
 /// The host bridges whose locks hv knows: bus 0, device 0, function 0 of vendor [`INTEL`], by
 /// device ID, from the "Host Device ID (DID0)" tables of their datasheets' volume 1, for the lines
 /// whose volume 2 gives the host bridge's registers (Intel document numbers in parentheses). A
-/// device ID that more than one line lists names the same host bridge in each.
+/// device ID that more than one line lists names the same host bridge in each. Before a line comes
+/// in whose processors have architectural PEBS (CPUID.23H:EAX[5]), [`writers`](super::writers) needs
+/// a row for it.
 pub const HOST_BRIDGES: [u16; 21] = [
 // 11th generation Intel Core, UP3, UP4, and H35 lines (631121, Table 15-3; 631122).
 
