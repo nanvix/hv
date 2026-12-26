@@ -6,9 +6,9 @@
 //! covers TSEG on every CPU. It refuses to start if firmware left a lock open, or if it doesn't
 //! know the host bridge, unless hv.toml's development-only override lets it. A lock MSR that the
 //! processor doesn't have counts as open. hv also refuses to start, under the same override, where
-//! firmware left on a feature with which a CPU writes memory by itself, unless the firmware vouches
-//! for its SMI handlers in its WSMT, and unless it locked the chipset's switch for SMIs, which hv tries
-//! to move.
+//! firmware left on a feature with which a CPU writes memory by itself, where it doesn't vouch for
+//! its SMI handlers in its WSMT, and where it left the chipset's switch for SMIs open, which hv
+//! tries to move.
 
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
