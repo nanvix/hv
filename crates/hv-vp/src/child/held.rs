@@ -191,7 +191,9 @@ impl<'b, 'a, R, M: Records<R>, K: Kick> HeldBus<'b, 'a, R, M, K> {
             r.1@.value().clears == last@.words.value()->clears,
             has(r.1@.value(), r.0.nmi, r.0.interrupt),
             standing(prev@.value()) && prev@.value().clears == last@.words.value()->clears
-                ==> covers(prev@.value(), r.0.nmi, r.0.interrupt),
+                ==> covers(prev@.value(), r.0.nmi, r.0.interrupt) && prev@.value().events.subset_of(
+                r.1@.value().events,
+            ),
     {
         proof {
             use_type_invariant(self);
@@ -230,21 +232,27 @@ impl<'b, 'a, R, M: Records<R>, K: Kick> HeldBus<'b, 'a, R, M, K> {
     }
 
     /// Asserts `e`, an NMI or an external interrupt, for the bus's VP, with the seal that `last`
-    /// holds (`Slot::give`). Returns the entries that it found and left.
+    /// holds (`Slot::give`). Returns the entries that it found, with every event of an earlier
+    /// entry, `prev`, if any, from which no write cleared bits, and left.
     // Plain builds erase `last`, which only ghost code reads.
     #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
-    pub fn give(&self, e: Injection, last: &Tracked<Last>) -> (r: Tracked<(Entry, Entry)>)
+    pub fn give(&self, e: Injection, prev: Tracked<Option<Entry>>, last: &Tracked<Last>) -> (r:
+        Tracked<(Entry, Entry)>)
         requires
             e is Nmi || e is Interrupt,
+            prev@ matches Some(p) ==> p.instance_id() == self.events_id(),
             self.of_side(last@),
         ensures
             r@.0.instance_id() == self.events_id(),
             gave(r@.0, r@.1, vector_of(e)),
+            r@.1.value().clears == last@.words.value()->clears,
+            prev@ matches Some(p) ==> standing(p.value()) && p.value().clears
+                == last@.words.value()->clears ==> p.value().events.subset_of(r@.0.value().events),
     {
         proof {
             use_type_invariant(self);
         }
-        self.bus.slot().0.give(e, Tracked(&last.borrow().words))
+        self.bus.slot().0.give(e, prev, Tracked(&last.borrow().words))
     }
 
     /// The bus's VP's index in its partition.

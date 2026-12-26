@@ -13,6 +13,8 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use hv_guest::regs::Features;
+#[cfg(verus_keep_ghost)]
+use hv_hwspec::linear;
 use hv_hwspec::svm::caps::SvmCaps;
 #[cfg(verus_only)]
 use hv_hwspec::svm::exit::VMEXIT_INVALID;
@@ -278,6 +280,11 @@ impl Cpu {
             caps: self.spec_caps()@,
             spec_ctrl: self.spec_mitigations().mitigations.spec_ctrl is Some,
         }
+    }
+
+    /// hv's index of the processor, which no other has (`enable`).
+    pub open spec fn id(&self) -> nat {
+        self.spec_asids().spec_cpu() as nat
     }
 
     /// The processor's guest ASIDs, in specifications.
@@ -664,11 +671,17 @@ impl Paging {
         Paging { features: features() }
     }
 
+    /// The features, in specifications.
+    pub closed spec fn spec_features(&self) -> linear::Features {
+        self.features@
+    }
+
     /// The features, which are well formed, and AMD's.
     pub fn features(&self) -> (f: &Features)
         ensures
             f.wf(),
             f.amd,
+            f@ == self.spec_features(),
     {
         proof {
             use_type_invariant(self);

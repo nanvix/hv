@@ -391,9 +391,12 @@ breakpoint that DR7 enables, the entry delivers them before any NMI or interrupt
 delivery to redo or pending event 0 goes first, though, and that entry keeps them only after a software interrupt or
 exception under blocking by MOV SS (Intel SDM Vol. 3C §29.7.3). hv sets the single-step bit itself when it
 completes an instruction for a VP whose RFLAGS.TF is set, where the processor would raise the trap; no other write
-changes the register implicitly. With an interrupt shadow, VM entry needs the bit set exactly when RFLAGS.TF is (and
-the guest's IA32_DEBUGCTL.BTF clear), so `DispatchVp` fails with `INVALID_REGISTER_VALUE` otherwise. A VMM that
-saves and restores a VP's registers saves and restores this register too; it resets to zero, and INIT clears it. The
+changes the register implicitly. With an interrupt shadow, VM entry on Intel needs the bit set exactly when RFLAGS.TF is
+(and the guest's IA32_DEBUGCTL.BTF clear), so `DispatchVp` fails with `INVALID_REGISTER_VALUE` otherwise. On AMD, with
+an interrupt shadow, it fails so if the register holds a single step, or a breakpoint that DR7 enables, even where
+another exception would go first or the dispatch would return `halted`: hv can't tell whether STI or MOV SS made the
+shadow, which decides when the debug exception comes. A VMM that saves and restores a VP's registers saves and restores
+this register too; it resets to zero, and INIT clears it. The
 run page's injection is separate: hv queues it as `AssertInterrupt` would. VMX's unusable segments read as not present, and a segment set with P clear becomes
 unusable, as in KVM. x87 and the other XSAVE features travel in the XSAVE state, which holds the XMM registers too,
 and the APIC registers stay the VMM's until stage B.

@@ -30,6 +30,7 @@ use hv_virt::processor::Processor;
 use hv_virt::reflect::RFLAGS_RF;
 use hv_vp::apic::{Activity as Side, Local, store};
 use hv_vp::child::calls::Calls;
+use hv_vp::child::fetch::Port;
 use hv_vp::child::{ApicBus, HeldBus, Host, Stop, Windows, delivery_ok, take_event};
 use hv_vp::directory::interrupt::Fixed;
 use hv_vp::directory::rearm::RearmCpus;
@@ -315,7 +316,8 @@ impl<'a> Hv<'a> {
 
     /// Asserts `e`, an NMI or an external interrupt, in that slot's event words.
     fn give(&self, e: Injection) {
-        self.held_slot().give(e, Tracked::assume_new());
+        self.held_slot()
+            .give(e, Tracked::assume_new(), Tracked::assume_new());
     }
 
     /// The events asserted in that slot's event words: whether an NMI is, and the vectors of the
@@ -349,6 +351,12 @@ impl RawReader for Hv<'_> {
         let start = usize::try_from(gpa).ok()?;
         let word = self.ram.get(start..start.checked_add(8)?)?;
         Some(u64::from_le_bytes(word.try_into().unwrap()))
+    }
+}
+
+impl Port for Hv<'_> {
+    fn read_on<P: Processor>(&self, gpa: u64, _: &P) -> Option<u64> {
+        self.read(gpa)
     }
 }
 
